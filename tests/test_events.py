@@ -171,3 +171,23 @@ def test_local_embedder_offline_and_uncached(monkeypatch):
     with pytest.raises(EmbeddingUnavailable, match="not in the local cache"):
         LocalEmbedder("m").encode(["a"])
     assert fake.calls == [True]
+
+
+def test_progress_bar_hidden_during_cached_load_only(monkeypatch):
+    hf_logging = pytest.importorskip("transformers.utils.logging")
+    fake = _FakeSTModule(cached=True)
+    seen = []
+    real_init = fake.SentenceTransformer.__init__
+
+    def recording_init(self, name, local_files_only=False):
+        seen.append(hf_logging.is_progress_bar_enabled())
+        real_init(self, name, local_files_only)
+
+    monkeypatch.setattr(fake.SentenceTransformer, "__init__", recording_init)
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
+    hf_logging.enable_progress_bar()
+
+    LocalEmbedder("m").encode(["a"])
+
+    assert seen == [False]  # hidden while loading
+    assert hf_logging.is_progress_bar_enabled()  # restored afterwards

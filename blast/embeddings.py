@@ -6,6 +6,7 @@ vectors from different models are never compared with each other.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import threading
@@ -35,6 +36,24 @@ class Embedder(Protocol):
         ...
 
 
+@contextlib.contextmanager
+def _quiet_model_loading():
+    """Hide transformers' "Loading weights" progress bar, then restore the
+    caller's setting (it is process-global)."""
+    try:
+        from transformers.utils import logging as hf_logging
+    except ImportError:
+        yield
+        return
+    was_enabled = hf_logging.is_progress_bar_enabled()
+    hf_logging.disable_progress_bar()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            hf_logging.enable_progress_bar()
+
+
 class LocalEmbedder:
     """Runs sentence-transformers in this process. The model loads on first use,
     so code paths that never embed (e.g. the task queue) never pay for it."""
@@ -62,7 +81,8 @@ class LocalEmbedder:
         # revision?" request to huggingface.co for every model file, on every
         # process start. Only go online if the model isn't cached yet.
         try:
-            return SentenceTransformer(self.model_id, local_files_only=True)
+            with _quiet_model_loading():
+                return SentenceTransformer(self.model_id, local_files_only=True)
         except Exception as cached_err:
             if os.environ.get("HF_HUB_OFFLINE", "").lower() in ("1", "true", "yes"):
                 raise EmbeddingUnavailable(
