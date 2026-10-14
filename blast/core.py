@@ -1,22 +1,41 @@
 import fcntl
 import json
+import logging
 import os
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import IO, Any, Dict, Iterator, List, Optional
+
 import numpy as np
 
-# Lightweight embedding model (~80MB, fast CPU inference)
-try:
-    from sentence_transformers import SentenceTransformer
-    _MODEL = SentenceTransformer("all-MiniLM-L6-v2")
-except ImportError:
-    _MODEL = None
+from .embeddings import Embedder, default_embedder
+
+log = logging.getLogger(__name__)
+
+
+class TaskExistsError(ValueError):
+    """register_task() was called with a task_id that is already registered."""
+
+
+def _iter_records(f: IO[str], path: Path) -> Iterator[Dict[str, Any]]:
+    """Parse JSONL from an open file, skipping (and logging) malformed lines,
+    e.g. a line truncated by a crash mid-write."""
+    for lineno, line in enumerate(f, 1):
+        if not line.strip():
+            continue
+        try:
+            yield json.loads(line)
+        except json.JSONDecodeError:
+            log.warning("skipping malformed line %d in %s", lineno, path)
 
 
 class BlastEngine:
-    def __init__(self, root_dir: Optional[str] = None):
+    def __init__(
+        self,
+        root_dir: Optional[str] = None,
+        embedder: Optional[Embedder] = None,
+    ):
         default_home = os.environ.get("BLAST_HOME", str(Path.home() / ".blast"))
         self.root = Path(root_dir or default_home)
         self.root.mkdir(parents=True, exist_ok=True)
@@ -28,12 +47,28 @@ class BlastEngine:
         for f in (self.events_file, self.tasks_file, self.blackboard_file):
             f.touch(exist_ok=True)
 
-    def _get_embedding(self, text: str) -> List[float]:
-        if _MODEL is None:
-            # Fallback if sentence-transformers is not yet installed in env
-            return [0.0] * 384
-        emb = _MODEL.encode(text, normalize_embeddings=True)
-        return emb.tolist()
+        self._embedder = embedder
+
+    @property
+    def embedder(self) -> Embedder:
+        # Resolved lazily: task-queue-only users never load a model.
+        if self._embedder is None:
+            self._embedder = default_embedder()
+        return self._embedder
+
+    def _get_embedding(self, text: str) -> np.ndarray:
+        # Raises EmbeddingUnavailable instead of silently returning zeros.
+        return self.embedder.encode([text])[0]
+
+    @staticmethod
+    def _append(path: Path, entry: Dict[str, Any]) -> None:
+        with open(path, "a", encoding="utf-8") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                f.write(json.dumps(entry) + "\n")
+                f.flush()
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
 
     # =========================================================================
     # EVENT LOGGING WITH METADATA & EMBEDDING
@@ -69,17 +104,10 @@ class BlastEngine:
             "category": category,
             "summary": summary,
             "payload": payload or {},
-            "embedding": embedding,
+            "embed_model": self.embedder.model_id,
+            "embedding": embedding.tolist(),
         }
-
-        with open(self.events_file, "a", encoding="utf-8") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            try:
-                f.write(json.dumps(entry) + "\n")
-                f.flush()
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
-
+        self._append(self.events_file, entry)
         return eid
 
     def query_events(
@@ -93,44 +121,59 @@ class BlastEngine:
     ) -> List[Dict[str, Any]]:
         """
         Filter by metadata first, then rank by embedding cosine similarity.
+        Events embedded by a different model than the current one are skipped.
         """
-        query_vec = np.array(self._get_embedding(query_text), dtype=np.float32)
+        query_vec = self._get_embedding(query_text)
+        model_id = self.embedder.model_id
         candidates = []
+        skipped_model = 0
 
         with open(self.events_file, "r", encoding="utf-8") as f:
-            for line in f:
-                if not line.strip():
-                    continue
-                record = json.loads(line)
+            fcntl.flock(f, fcntl.LOCK_SH)
+            try:
+                records = list(_iter_records(f, self.events_file))
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
 
-                # 1. Metadata Filters
-                if filter_workspace and record.get("workspace") != filter_workspace:
-                    continue
-                if filter_repo and record.get("repo") != filter_repo:
-                    continue
-                if filter_task_id and record.get("task_id") != filter_task_id:
-                    continue
-                if filter_category and record.get("category") != filter_category:
-                    continue
+        for record in records:
+            # 1. Metadata Filters
+            if filter_workspace and record.get("workspace") != filter_workspace:
+                continue
+            if filter_repo and record.get("repo") != filter_repo:
+                continue
+            if filter_task_id and record.get("task_id") != filter_task_id:
+                continue
+            if filter_category and record.get("category") != filter_category:
+                continue
 
-                # 2. Cosine Distance
-                doc_vec = np.array(record["embedding"], dtype=np.float32)
-                # Since vectors are normalized, dot product == cosine similarity
-                similarity = float(np.dot(query_vec, doc_vec))
+            # Vectors from another model (or legacy records without a model
+            # id, e.g. the old all-zeros fallback) are not comparable.
+            doc_vec = np.asarray(record.get("embedding") or [], dtype=np.float32)
+            if record.get("embed_model") != model_id or doc_vec.shape != query_vec.shape:
+                skipped_model += 1
+                continue
 
-                candidates.append({
-                    "similarity": round(similarity, 4),
-                    "id": record["id"],
-                    "summary": record["summary"],
-                    "category": record["category"],
-                    "metadata": {
-                        "workspace": record.get("workspace"),
-                        "repo": record.get("repo"),
-                        "task_id": record.get("task_id"),
-                        "author": record.get("author"),
-                    },
-                    "payload": record.get("payload"),
-                })
+            # 2. Cosine similarity (vectors are normalized, so dot == cosine)
+            similarity = float(np.dot(query_vec, doc_vec))
+
+            candidates.append({
+                "similarity": round(similarity, 4),
+                "id": record["id"],
+                "summary": record["summary"],
+                "category": record["category"],
+                "metadata": {
+                    "workspace": record.get("workspace"),
+                    "repo": record.get("repo"),
+                    "task_id": record.get("task_id"),
+                    "author": record.get("author"),
+                },
+                "payload": record.get("payload"),
+            })
+
+        if skipped_model:
+            log.warning(
+                "skipped %d event(s) not embedded with %s", skipped_model, model_id
+            )
 
         # Rank by highest similarity
         candidates.sort(key=lambda x: x["similarity"], reverse=True)
@@ -140,13 +183,34 @@ class BlastEngine:
     # TASK SYSTEM (State Machine & Atomic Claims)
     # =========================================================================
 
+    def _load_tasks(self, f: IO[str]) -> Dict[str, Dict[str, Any]]:
+        """Replay the task log (last entry per task_id wins). Caller holds the lock."""
+        f.seek(0)
+        tasks: Dict[str, Dict[str, Any]] = {}
+        for t in _iter_records(f, self.tasks_file):
+            tasks[t["task_id"]] = t
+        return tasks
+
+    @staticmethod
+    def _write_locked(f: IO[str], entry: Dict[str, Any]) -> None:
+        f.seek(0, 2)
+        f.write(json.dumps(entry) + "\n")
+        f.flush()
+
     def register_task(
         self,
         task_id: str,
         description: str,
         dependencies: Optional[List[str]] = None,
         metadata: Optional[Dict[str, Any]] = None,
-    ) -> None:
+        exist_ok: bool = False,
+    ) -> bool:
+        """Register a new PENDING task.
+
+        Returns True if registered. If task_id already exists, raises
+        TaskExistsError, or returns False without changing anything when
+        exist_ok=True (it never resets an existing task's state).
+        """
         entry = {
             "task_id": task_id,
             "description": description,
@@ -158,11 +222,15 @@ class BlastEngine:
             "metadata": metadata or {},
             "timestamp": time.time(),
         }
-        with open(self.tasks_file, "a", encoding="utf-8") as f:
+        with open(self.tasks_file, "a+", encoding="utf-8") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                f.write(json.dumps(entry) + "\n")
-                f.flush()
+                if task_id in self._load_tasks(f):
+                    if exist_ok:
+                        return False
+                    raise TaskExistsError(f"task {task_id!r} is already registered")
+                self._write_locked(f, entry)
+                return True
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
@@ -173,15 +241,10 @@ class BlastEngine:
         filter_metadata: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         now = time.time()
-        with open(self.tasks_file, "r+", encoding="utf-8") as f:
+        with open(self.tasks_file, "a+", encoding="utf-8") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                f.seek(0)
-                tasks: Dict[str, Dict[str, Any]] = {}
-                for line in f:
-                    if line.strip():
-                        t = json.loads(line)
-                        tasks[t["task_id"]] = t
+                tasks = self._load_tasks(f)
 
                 target_id = None
                 for tid, task in tasks.items():
@@ -219,27 +282,24 @@ class BlastEngine:
                     "lease_until": now + lease_secs,
                     "timestamp": now,
                 }
-                f.seek(0, 2)
-                f.write(json.dumps(claimed) + "\n")
-                f.flush()
+                self._write_locked(f, claimed)
                 return claimed
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
     def complete_task(self, task_id: str, worker_id: str, output: Dict[str, Any]) -> bool:
+        """Mark a RUNNING task COMPLETED. Only the worker currently holding it may
+        do so; returns False otherwise (unknown task, other worker, already done)."""
         now = time.time()
-        with open(self.tasks_file, "r+", encoding="utf-8") as f:
+        with open(self.tasks_file, "a+", encoding="utf-8") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                f.seek(0)
-                tasks: Dict[str, Dict[str, Any]] = {}
-                for line in f:
-                    if line.strip():
-                        t = json.loads(line)
-                        tasks[t["task_id"]] = t
-
-                target = tasks.get(task_id)
-                if not target or target["assigned_to"] != worker_id:
+                target = self._load_tasks(f).get(task_id)
+                if (
+                    not target
+                    or target["status"] != "RUNNING"
+                    or target["assigned_to"] != worker_id
+                ):
                     return False
 
                 done = {
@@ -248,9 +308,7 @@ class BlastEngine:
                     "output": output,
                     "timestamp": now,
                 }
-                f.seek(0, 2)
-                f.write(json.dumps(done) + "\n")
-                f.flush()
+                self._write_locked(f, done)
                 return True
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
