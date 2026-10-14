@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "blast"
+version = "0.1.0"
+description = "File-backed shared memory and task queue for multi-agent workflows"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26",
+    "sentence-transformers>=3.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools]
+packages = ["blast"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
