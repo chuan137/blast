@@ -6,13 +6,20 @@ vectors from different models are never compared with each other.
 """
 from __future__ import annotations
 
+import json
 import os
 import threading
-from typing import Protocol, Sequence, runtime_checkable
+import urllib.error
+import urllib.request
+from typing import Optional, Protocol, Sequence, runtime_checkable
 
 import numpy as np
 
 DEFAULT_MODEL = os.environ.get("BLAST_EMBED_MODEL", "all-MiniLM-L6-v2")
+DEFAULT_URL = "http://127.0.0.1:8765"
+
+# The embed server is local: never route it through http_proxy/https_proxy.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class EmbeddingUnavailable(RuntimeError):
@@ -58,5 +65,64 @@ class LocalEmbedder:
         return np.asarray(vecs, dtype=np.float32)
 
 
+class RemoteEmbedder:
+    """Client for a running ``blast-embed-server``. The model stays loaded in
+    the server, so each call costs milliseconds instead of a model load."""
+
+    def __init__(self, url: str = DEFAULT_URL, timeout: float = 30.0):
+        self.url = url.rstrip("/")
+        self.timeout = timeout
+        self._model_id: Optional[str] = None
+
+    def _request(self, path: str, body: Optional[dict] = None, timeout: Optional[float] = None) -> dict:
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(
+            self.url + path, data=data, headers={"Content-Type": "application/json"}
+        )
+        try:
+            with _DIRECT.open(req, timeout=timeout or self.timeout) as resp:
+                return json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")
+            raise EmbeddingUnavailable(f"embed server {self.url}{path}: HTTP {e.code} {detail}") from e
+        except (urllib.error.URLError, OSError) as e:
+            raise EmbeddingUnavailable(f"embed server {self.url} unreachable: {e}") from e
+
+    def health(self, timeout: Optional[float] = None) -> dict:
+        return self._request("/health", timeout=timeout)
+
+    @property
+    def model_id(self) -> str:
+        if self._model_id is None:
+            self._model_id = self.health()["model"]
+        return self._model_id
+
+    def encode(self, texts: Sequence[str]) -> np.ndarray:
+        resp = self._request("/embed", {"texts": list(texts)})
+        if self._model_id is not None and resp["model"] != self._model_id:
+            raise EmbeddingUnavailable(
+                f"embed server switched model {self._model_id} -> {resp['model']}"
+            )
+        self._model_id = resp["model"]
+        return np.asarray(resp["embeddings"], dtype=np.float32)
+
+
 def default_embedder() -> Embedder:
-    return LocalEmbedder()
+    """Pick the embedding backend.
+
+    BLAST_EMBED_URL=local  -> always embed in-process
+    BLAST_EMBED_URL=<url>  -> always use that server (error if it is down)
+    unset                  -> use the server on DEFAULT_URL if it answers
+                              quickly, otherwise embed in-process
+    """
+    setting = os.environ.get("BLAST_EMBED_URL", "").strip()
+    if setting.lower() == "local":
+        return LocalEmbedder()
+    if setting:
+        return RemoteEmbedder(setting)
+    remote = RemoteEmbedder(DEFAULT_URL)
+    try:
+        remote._model_id = remote.health(timeout=0.3)["model"]
+        return remote
+    except EmbeddingUnavailable:
+        return LocalEmbedder()

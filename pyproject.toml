@@ -12,6 +12,9 @@ dependencies = [
     "sentence-transformers>=3.0",
 ]
 
+[project.scripts]
+blast-embed-server = "blast.server:main"
+
 [dependency-groups]
 dev = ["pytest>=8.0"]
 
