@@ -54,8 +54,24 @@ class LocalEmbedder:
                         raise EmbeddingUnavailable(
                             "sentence-transformers is not installed (run ./setup.sh)"
                         ) from e
-                    self._model = SentenceTransformer(self.model_id)
+                    self._model = self._open(SentenceTransformer)
         return self._model
+
+    def _open(self, SentenceTransformer):
+        # Cache first: loading by name otherwise sends an "is there a newer
+        # revision?" request to huggingface.co for every model file, on every
+        # process start. Only go online if the model isn't cached yet.
+        try:
+            return SentenceTransformer(self.model_id, local_files_only=True)
+        except Exception as cached_err:
+            if os.environ.get("HF_HUB_OFFLINE", "").lower() in ("1", "true", "yes"):
+                raise EmbeddingUnavailable(
+                    f"{self.model_id} is not in the local cache and HF_HUB_OFFLINE is set"
+                ) from cached_err
+            try:
+                return SentenceTransformer(self.model_id)  # first use: download
+            except Exception as e:
+                raise EmbeddingUnavailable(f"cannot load {self.model_id}: {e}") from e
 
     def encode(self, texts: Sequence[str]) -> np.ndarray:
         model = self._load()

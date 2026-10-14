@@ -128,3 +128,46 @@ def test_embedder_is_resolved_lazily(tmp_path, monkeypatch):
 
     engine.push_event("now we embed")
     assert created == [1]
+
+
+class _FakeSTModule:
+    """Stands in for the sentence_transformers module and records each load."""
+
+    def __init__(self, cached: bool):
+        self.cached = cached
+        self.calls = []
+        module = self
+
+        class SentenceTransformer:
+            def __init__(self, name, local_files_only=False):
+                module.calls.append(local_files_only)
+                if local_files_only and not module.cached:
+                    raise OSError("not in cache")
+
+            def encode(self, texts, **kw):
+                return FakeEmbedder().encode(texts)
+
+        self.SentenceTransformer = SentenceTransformer
+
+
+@pytest.mark.parametrize("cached,expected_calls", [(True, [True]), (False, [True, False])])
+def test_local_embedder_prefers_cache(monkeypatch, cached, expected_calls):
+    fake = _FakeSTModule(cached)
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+
+    emb = LocalEmbedder("m")
+    emb.encode(["a"])
+    emb.encode(["b"])  # loaded once, no further lookups
+
+    assert fake.calls == expected_calls
+
+
+def test_local_embedder_offline_and_uncached(monkeypatch):
+    fake = _FakeSTModule(cached=False)
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+
+    with pytest.raises(EmbeddingUnavailable, match="not in the local cache"):
+        LocalEmbedder("m").encode(["a"])
+    assert fake.calls == [True]
