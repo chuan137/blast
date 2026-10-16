@@ -1,9 +1,10 @@
 """Blast: file-backed shared memory and task queue for multi-agent workflows."""
-from .core import BlastEngine, TaskExistsError
+from .core import BlastEngine, SupersedeError, TaskExistsError
 from .embeddings import Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmbedder
 
 __all__ = [
     "BlastEngine",
+    "SupersedeError",
     "TaskExistsError",
     "Embedder",
     "EmbeddingUnavailable",

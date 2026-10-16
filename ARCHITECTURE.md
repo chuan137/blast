@@ -1,7 +1,7 @@
 # BLAST Architecture Document
 
-**Document Version:** 3.0 (Third Revision)  
-**Status:** Accepted / Active  
+**Document Version:** 3.2 (Third Revision — Final Post-Review)  
+**Status:** Accepted Design Specification (Implemented in [`blast/core.py`](blast/core.py): Task Queue, $O(1)$ `push_event`, Deterministic Learning IDs, `MEMORY`/`SUPERSEDE` Folding & Validation, Torn-Line Repair, `blast-embed-server`; Pending Implementation: Blackboard Turn Methods, `events.vecs.f32` Binary Sidecar, Hybrid IDF Query Pipeline & `MEMORY.md` Renderer; Thresholds & Latency Figures Provisional on Synthetic Benchmark [`benchmarks/ltm_eval.py`](benchmarks/ltm_eval.py))  
 **Date:** 2026-10-16  
 **Topic:** Single-Agent Turn Loop, Budget-Bounded Blackboard & Event-Log Long-Term Memory (LTM)  
 
@@ -17,7 +17,7 @@ This document defines the architecture of the **Blackboard Subsystem** (`blackbo
 2. **Autonomous Turns:** In each discrete turn or empirical spike, the agent reads current board context and decides *for itself* what action to take (hypothesize, benchmark, critique).
 3. **Dual-Layered Decider:** Every turn terminates with an explicit Decider evaluation. Deterministic hard-stop rules (budget exhaustion, stalled findings, target answered) run *before* any LLM judgment. The Decider logs its verdict and remaining budget directly to the board.
 4. **Bounded Context Growth:** Additive fields (`turn`, `summary`, `refs`) enable checkpoint compaction. A turn reads only the latest summary plus subsequent entries, keeping prompt context bounded ($O(1)$) while preserving the complete raw log for auditability and model fine-tuning.
-5. **Event-Log LTM with Binary Vector Sidecar & Hybrid Retrieval:** Distilled learnings from resolved topics and completed tasks are consolidated into a slim append-only `events.jsonl` (`MEMORY` and `SUPERSEDE` records), backed by an append-only `float32` binary sidecar (`events.vecs.f32`) and a deterministically generated `MEMORY.md` view. Queries combine write-time contextual embeddings, multi-clause max-pooling, and code-aware BM25 IDF coverage to achieve `< 50 ms` retrieval at 10,000 memories without external daemons.
+5. **Event-Log LTM with Binary Vector Sidecar & Hybrid Retrieval:** Distilled learnings from resolved topics and completed tasks are consolidated into a slim append-only `events.jsonl` (`MEMORY` and `SUPERSEDE` records), backed by an append-only `float32` binary sidecar (`events.vecs.f32`) and a deterministically generated, lazily refreshed `MEMORY.md` view. Queries combine clean `summary` dense embeddings, multi-clause max-pooling, and code-aware BM25 IDF coverage (across `summary` + `tags`), achieving **36.8–37.5 ms cold / 3.2–4.0 ms warm** for scoped queries (`444` active docs) and **54.2–57.7 ms cold / 6.0–9.5 ms warm** for unscoped queries (`8,000` active docs) at 10,000 records ([`benchmarks/ltm_eval.py`](benchmarks/ltm_eval.py)).
 6. **Deferred Concurrency:** Full distributed claims and leases are deferred to `tasks.jsonl`. Deliberation runs sequentially (1 agent, at most 2 later), using first-class `author` tags to coordinate effortlessly without lock contention.
 
 ---
@@ -29,20 +29,20 @@ BLAST consists of three complementary components that form a closed coordination
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │ 1. Blackboard (blackboard.jsonl)                           │
-│    Sequential deliberation, hypotheses, spikes & decisions │
+│    Working memory: sequential turns, spikes & decisions    │
 └──────────────┬──────────────────────────────▲───────────────┘
-               │ (Spikes & Implementation)     │ (Empirical facts & constraints)
+               │ (Spikes & Tasks)              │ (Consolidation & Recall)
                ▼                               │
 ┌──────────────────────────────┐ ┌─────────────┴──────────────┐
-│ 2. Task Queue (tasks.jsonl)  │ │ 3. Events (events.jsonl)   │
-│    Atomic task claims (flock)│ │    Dense sentence-vector   │
-│    Leases, DAG dependencies  │ │    semantic memory log     │
+│ 2. Task Queue (tasks.jsonl)  │ │ 3. LTM (events.jsonl +     │
+│    Atomic task claims (flock)│ │    events.vecs.f32 +       │
+│    Leases, DAG dependencies  │ │    generated MEMORY.md)    │
 └──────────────────────────────┘ └────────────────────────────┘
 ```
 
-1. **Blackboard (`blackboard.jsonl`)**: Shared conceptual whiteboard for exploring ambiguous topics, proposing ideas, running empirical spikes, and recording decisions across turns.
+1. **Blackboard (`blackboard.jsonl`)**: Shared conceptual whiteboard (working memory) for exploring ambiguous topics, proposing ideas, running empirical spikes, and recording decisions across turns.
 2. **Tasks (`tasks.jsonl`)**: Append-only task log with atomic lease claims, parent-child dependency tracking, and execution outputs.
-3. **Events (`events.jsonl`)**: Append-only log of observations with dense vector embeddings (`sentence-transformers`), metadata filtering, and cosine similarity search.
+3. **Long-Term Memory (`events.jsonl` + `events.vecs.f32` + `MEMORY.md`)**: Append-only log of `MEMORY` and `SUPERSEDE` records folded into active knowledge per `(workspace, repo)` scope, backed by a binary `float32` vector sidecar, hybrid dense + code-aware BM25 IDF search, and a generated `MEMORY.md` view.
 
 ---
 
@@ -86,11 +86,11 @@ To guarantee forward progress and bounded costs, BLAST structures exploration in
 ### 3.3 Mechanical Hard-Stop Rules (Before LLM Judgment)
 
 To prevent runaway loops, the Decider applies **mechanical rules first**:
-1. **Budget Exhausted:** If `turns_used >= budget_max_turns`, execution stops immediately. The highest-confidence candidate is committed or the topic is marked as budget-limited.
-2. **Stagnation Guard:** If no new findings, score improvements, or distinct proposals occurred over the last $N$ turns (default: 2), execution stops.
+1. **Budget Exhausted:** If `turns_used >= budget_max_turns`, execution stops immediately. The best empirically verified candidate is committed or the topic is marked as budget-limited.
+2. **Stagnation Guard:** If no new findings, empirical spike data, or distinct proposals occurred over the last $N$ turns (default: 2), execution stops.
 3. **Target Answered:** If the agent explicitly flags the target problem as solved and all constraints are satisfied, exploration terminates early.
 
-Only if all mechanical guards pass does an optional LLM decider evaluate whether an additional spike is genuinely justified. By default, the decider operates with a **negative continuation bias**: it stops unless a specific, high-uncertainty empirical question remains that fits within the remaining turn budget.
+Only if all mechanical guards pass does an optional LLM decider evaluate whether an additional spike is genuinely justified. By default, the decider operates with a **negative continuation bias**: it stops unless a specific, high-uncertainty empirical question remains that fits within the remaining turn budget. *(Note: Optional `confidence` and `confidence_delta` fields on proposals/critiques are informational agent annotations only and are never used by mechanical stop rules.)*
 
 ---
 
@@ -102,18 +102,18 @@ All blackboard operations append immutable JSON objects to `$BLAST_HOME/blackboa
 
 Every blackboard entry supports three additive fields:
 * **`turn` (integer):** The 1-indexed turn number within the topic.
-* **`summary` (string):** A concise, one-line gist of the entry. Used for bounded board reading and sentence-transformer retrieval without parsing full payloads.
-* **`refs` (list of strings):** Explicit references to prior entry IDs (e.g., `["b_2e11c105"]`) or relative artifact file paths (e.g., `["refs/bench_results.md"]`) that this entry builds upon or supersedes.
+* **`summary` (string):** A concise, one-line gist of the entry. Used for bounded board reading without parsing full payloads.
+* **`refs` (list of strings):** Explicit references to prior entry IDs (e.g., `["b_2e11c105"]`), memory IDs (e.g., `["e_a1f10f0f89c2"]`), or relative artifact file paths (e.g., `["refs/b_2cc28e39.md"]`) that this entry builds upon or supersedes.
 
 ### 4.2 Record Types & Schemas
 
 #### `DECLARE_TOPIC`
-Initializes a new exploration topic.
+Initializes a new exploration topic (`topic` IDs use `t_<8hex>`, entry IDs use `b_<8hex>`; `budget_max_turns` is the canonical field name, with legacy `budget_max_spikes` accepted as an alias during replay).
 
 ```json
 {
-  "entry_id": "b_topic_declare",
-  "topic": "cache-eviction-policy",
+  "entry_id": "b_629f4cc4",
+  "topic": "t_31d07c24",
   "action": "DECLARE_TOPIC",
   "author": "architect-agent",
   "title": "Select Cache Eviction Policy for Embedded Runtime",
@@ -137,19 +137,17 @@ Proposes an architectural design, hypothesis, or policy.
 
 ```json
 {
-  "entry_id": "b_idea_01",
-  "topic": "cache-eviction-policy",
+  "entry_id": "b_2e11c105",
+  "topic": "t_31d07c24",
   "action": "PROPOSE",
-  "idea_id": "pure-python-lru",
   "parent_id": null,
   "author": "perf-agent",
   "title": "Pure-Python OrderedDict LRU with Periodic Compaction",
   "content": "Implement LRU using collections.OrderedDict. Enforce max size limit and trigger compaction every 1,000 writes.",
-  "confidence": 0.85,
   "status": "PROPOSED",
   "turn": 1,
   "summary": "OrderedDict LRU with periodic compaction; zero C dependencies.",
-  "refs": [],
+  "refs": ["b_629f4cc4"],
   "metadata": {"memory_estimate_mb": 12.0},
   "timestamp": 1792008100.0
 }
@@ -160,16 +158,15 @@ Records empirical benchmark or test execution findings.
 
 ```json
 {
-  "entry_id": "b_spike_01",
-  "topic": "cache-eviction-policy",
+  "entry_id": "b_a914de20",
+  "topic": "t_31d07c24",
   "action": "SPIKE_RESULT",
-  "idea_id": "pure-python-lru",
+  "idea_id": "b_2e11c105",
   "author": "benchmark-agent",
   "finding": "Workload of 100k items peaked at 11.8MB RSS and 48,000 ops/sec.",
-  "confidence_delta": 0.08,
   "turn": 2,
   "summary": "Empirical spike verified 11.8MB RSS (<16MB constraint) at 48k ops/sec.",
-  "refs": ["b_idea_01", "refs/lru_benchmark.py"],
+  "refs": ["b_2e11c105", "refs/b_a914de20.md"],
   "data": {"peak_rss_mb": 11.8, "throughput": 48000},
   "timestamp": 1792008200.0
 }
@@ -180,17 +177,16 @@ Applies peer or self-review to an active idea.
 
 ```json
 {
-  "entry_id": "b_crit_01",
-  "topic": "cache-eviction-policy",
+  "entry_id": "b_8839039d",
+  "topic": "t_31d07c24",
   "action": "CRITIQUE",
-  "idea_id": "pure-python-lru",
+  "idea_id": "b_2e11c105",
   "author": "reviewer-agent",
   "critique_type": "ENDORSEMENT",
   "content": "Spike data proves compliance with the 16MB memory boundary.",
-  "confidence_delta": 0.05,
   "turn": 2,
   "summary": "Endorsement: Memory constraint empirical test passed.",
-  "refs": ["b_spike_01"],
+  "refs": ["b_a914de20"],
   "timestamp": 1792008250.0
 }
 ```
@@ -200,8 +196,8 @@ Logs the deterministic or judged decision at the conclusion of each turn.
 
 ```json
 {
-  "entry_id": "b_decide_t1",
-  "topic": "cache-eviction-policy",
+  "entry_id": "b_89a071c4",
+  "topic": "t_31d07c24",
   "action": "DECIDER_CHECK",
   "author": "decider",
   "verdict": "CONTINUE",
@@ -209,7 +205,7 @@ Logs the deterministic or judged decision at the conclusion of each turn.
   "turn": 1,
   "budget_remaining": 2,
   "summary": "Turn 1 Decider: CONTINUE. Awaiting Turn 2 memory spike.",
-  "refs": ["b_idea_01"],
+  "refs": ["b_2e11c105"],
   "timestamp": 1792008300.0
 }
 ```
@@ -219,12 +215,12 @@ Collapses earlier turns into a single checkpoint to keep board reads bounded ($O
 
 ```json
 {
-  "entry_id": "b_compact_01",
-  "topic": "cache-eviction-policy",
+  "entry_id": "b_19f04a2c",
+  "topic": "t_31d07c24",
   "action": "COMPACT_SUMMARY",
   "author": "cleaner-agent",
   "summary": "Turn 1-2 Summary: OrderedDict LRU verified at 11.8MB RSS; constraints satisfied.",
-  "supersedes_refs": ["b_idea_01", "b_spike_01", "b_crit_01", "b_decide_t1"],
+  "supersedes_refs": ["b_2e11c105", "b_a914de20", "b_8839039d", "b_89a071c4"],
   "turn": 2,
   "timestamp": 1792008350.0
 }
@@ -235,16 +231,16 @@ Terminates topic deliberation and establishes the canonical solution.
 
 ```json
 {
-  "entry_id": "b_resolve_01",
-  "topic": "cache-eviction-policy",
+  "entry_id": "b_c7f0391b",
+  "topic": "t_31d07c24",
   "action": "RESOLVE_TOPIC",
   "author": "decider",
   "status": "RESOLVED",
-  "chosen_idea_id": "pure-python-lru",
+  "chosen_idea_id": "b_2e11c105",
   "conclusion": "Adopt OrderedDict LRU with periodic compaction. Emit task into tasks.jsonl.",
   "turn": 2,
-  "summary": "Topic cache-eviction-policy RESOLVED at Turn 2. Budget remaining: 1 turn.",
-  "refs": ["b_idea_01", "b_spike_01"],
+  "summary": "Topic t_31d07c24 RESOLVED at Turn 2. Budget remaining: 1 turn.",
+  "refs": ["b_2e11c105", "b_a914de20"],
   "timestamp": 1792008400.0
 }
 ```
@@ -266,9 +262,9 @@ To ensure agents do not incur unbounded token costs as deliberation logs grow:
 
 ## 6. Long-Term Memory (LTM) Subsystem (`events.jsonl` + `events.vecs.f32` + `MEMORY.md`)
 
-While `blackboard.jsonl` serves as **working memory** within a topic, the **Long-Term Memory (LTM)** subsystem preserves validated constraints, architectural decisions, and postmortem learnings across topics, tasks, and sessions.
+While `blackboard.jsonl` serves as **working memory** within a topic, the **Long-Term Memory (LTM)** subsystem preserves validated constraints, architectural decisions, and postmortem learnings across topics, tasks, and sessions. All threshold and latency figures below are reproducible via [`benchmarks/ltm_eval.py`](benchmarks/ltm_eval.py).
 
-### 6.1 Storage Layout & Derived State
+### 6.1 Storage Layout, Scope Definition & Validated Folding
 
 To avoid the `545 ms` JSON float parsing bottleneck at 10,000 records while keeping the event log append-only and human-inspectable, LTM state is split across three files in `$BLAST_HOME`:
 
@@ -276,65 +272,82 @@ To avoid the `545 ms` JSON float parsing bottleneck at 10,000 records while keep
 events.jsonl     (Slim append-only source of truth: MEMORY & SUPERSEDE records)
 events.vecs.f32  (Append-only raw float32 vector sidecar indexed by vec_offset/vec_dim)
      │
-     │  fold active memories per scope
+     │  fold active memories per (workspace, repo) scope + _FoldCache
      ▼
-MEMORY.md        (Deterministically generated read-only view for agents & humans)
+MEMORY.md        (Deterministically generated, lazily refreshed read-only view)
 ```
 
-1. **`events.jsonl` (Source of Truth):**
+1. **`events.jsonl` (Source of Truth & Validated `SUPERSEDE` State Machine):**
    - Contains two v1 record types: `MEMORY` and `SUPERSEDE` (`VOTE` is deferred to v2).
-   - Lifecycle status (`ACTIVE`, `SUPERSEDED`, `DEPRECATED`) is **never mutated in place**; it is derived by folding the log: a `MEMORY` is `ACTIVE` unless referenced as `old` by a subsequent `SUPERSEDE` record (`new != null` $\rightarrow$ `SUPERSEDED`; `new == null` $\rightarrow$ `DEPRECATED`).
+   - **48-Bit IDs & $O(1)$ Normal Writes (Implemented in `blast/core.py`):** Event IDs use 12 hex characters (`e_<12hex>`, 48 bits, collision probability $\approx 1.8 \times 10^{-7}$ at 10k records). Normal `push_event()` calls (`event_id=None`) are $O(1)$ appends under `LOCK_EX` and **never fold the log** (`test_push_event_does_not_fold_log_on_normal_write`).
+   - **Scope Definition:** A memory's canonical scope is the tuple `(workspace, repo)`. Within-scope deduplication matches exact `(workspace, repo)`. Read queries specify `filter_workspace` and/or `filter_repo`, where `None` acts as a wildcard.
+   - **Derived Status & `SUPERSEDE` Validation (Implemented in `blast/core.py`):** Lifecycle status (`ACTIVE`, `SUPERSEDED`, `DEPRECATED`) is **never mutated in place**; it is derived by folding `events.jsonl` (`BlastEngine._load_events`). When `supersede_event(old_id, new_id, ...)` runs under `LOCK_EX`, it validates:
+     1. `old_id` exists as a `MEMORY` record and its folded status is `ACTIVE` (rejects dangling `old_id`, double-supersession, and superseding an already-deprecated memory).
+     2. If `new_id is not None`: `new_id != old_id`, `new_id` exists as a `MEMORY` record, and `new_id` is currently `ACTIVE` (which also makes supersession cycles $A \to B \to A$ impossible).
+     - Any violation raises `SupersedeError(ValueError)`.
    - Legacy records without a `"type"` field or with inline `"embedding"` arrays remain 100% backward-compatible.
 
    ```json
-   {"id": "e_a1f10f0f", "type": "MEMORY", "category": "constraint", "summary": "RK3588 NPU DMA crashes unless tensor dims are multiples of 64 bytes.", "tags": ["neural accelerator", "memory alignment padding"], "workspace": "/ws/ind", "repo": "vision-driver", "task_id": "task-quantize", "provenance": {"topic": "t_09e46cde", "entry_id": "b_2cc28e39", "task_id": "task-quantize"}, "author": "worker-vision", "embed_model": "all-MiniLM-L6-v2", "vec_offset": 0, "vec_dim": 384, "payload": {}, "timestamp": 1792115800.0}
-   {"id": "e_99b01c2d", "type": "SUPERSEDE", "old": "e_0696eced", "new": "e_77d23a10", "reason": "Default gRPC port migrated to 9443 in v2", "author": "worker-backend", "timestamp": 1792115900.0}
+   {"id": "e_a1f10f0f89c2", "type": "MEMORY", "category": "constraint", "summary": "RK3588 NPU DMA crashes unless tensor dims are multiples of 64 bytes.", "tags": ["rockchip", "hardware-dma", "stride"], "workspace": "/ws/ind", "repo": "vision-driver", "task_id": "task-quantize", "provenance": {"topic": "t_09e46cde", "entry_id": "b_2cc28e39", "task_id": "task-quantize"}, "author": "worker-vision", "embed_model": "all-MiniLM-L6-v2", "vec_offset": 0, "vec_dim": 384, "payload": {}, "timestamp": 1792115800.0}
+   {"id": "e_99b01c2d44e1", "type": "SUPERSEDE", "old": "e_0696eced11a0", "new": "e_77d23a1099b4", "reason": "Default gRPC port migrated to 9443 in v2", "author": "worker-backend", "timestamp": 1792115900.0}
    ```
 
-2. **`events.vecs.f32` (Append-Only Binary Vector Sidecar):**
-   - Stores raw `float32` vectors. Each `MEMORY` record stores `"vec_offset"` (starting `float32` index: `file_bytes // 4`) and `"vec_dim"` (`len(vec)`), allowing models of different dimensions (e.g., 64-dim test fakes and 384-dim `all-MiniLM-L6-v2`) to coexist safely without row-stride misalignment.
-   - Shrinks `events.jsonl` 23× at 10,000 records (`75.72 MB` $\rightarrow$ `3.30 MB`) and reduces cold 10k fold + search latency from **545.88 ms $\rightarrow$ 18.35 ms** (**5.23 ms** warm).
+2. **`events.vecs.f32` (Append-Only Binary Vector Sidecar) & In-Process `_FoldCache`:**
+   - Stores raw `float32` vectors. Each `MEMORY` record stores `"vec_offset"` (starting `float32` index: `file_bytes // 4`) and `"vec_dim"` (`len(vec)`), allowing models of different dimensions (e.g., 64-dim `FakeEmbedder` in unit tests and 384-dim `all-MiniLM-L6-v2`) to coexist safely without row-stride misalignment.
+   - Shrinks `events.jsonl` 26× at 10,000 records (`75.72 MB` $\rightarrow$ `2.92 MB`).
+   - **In-Process `_FoldCache`:** `BlastEngine` caches the folded active memory dict, contiguous `float32` vector matrix view, and pre-tokenized dual-token sets in memory keyed on `(events_file.stat().st_size, vecs_file.stat().st_size)`. Because both files are strictly append-only, any write increments the byte size and invalidates the cache in $O(1)$ time without extra cache files on disk.
 
-3. **`MEMORY.md` (Generated Read-Only View):**
-   - Deterministically rendered from the active memory fold, grouped by `scope` (`repo` / `workspace`) and `category`, with one line per active memory and its `[e_xxxxxxxx]` ID.
-   - Regenerated atomically via temp file + `os.replace()` after writes.
+3. **`MEMORY.md` (Lazily Refreshed Read-Only View):**
+   - Deterministically rendered from the active memory fold, grouped by `(workspace, repo)` scope and `category`, with one line per active memory and its `[e_xxxxxxxxxxxx]` ID.
+   - **Lazy Generation:** Rather than rewriting `MEMORY.md` on every `push_event()` call, `render_memory_view()` refreshes `MEMORY.md` lazily on read (or explicit call) only when `MEMORY.md` is missing or its `st_mtime_ns < events_file.stat().st_mtime_ns`, using atomic write-to-temp + `os.replace()`.
 
-### 6.2 Write Path: Contextual Indexing & Mutation-Time Dedup
+### 6.2 Write Path: Clean `summary` Embeddings, Provisional Dedup & Deterministic Two-File Idempotency
 
-1. **Write-Time Contextualization (Zero-LLM):**
-   - Before calling `embedder.encode()`, the engine formats the embedding input string with scope, category, and optional synonym/concept tags:
-     $$\text{embed\_input} = \texttt{"[}\{repo \lor workspace \lor \texttt{"global"}\}\texttt{ | }\{category\}\texttt{] }\{summary\}\texttt{ (}\{tags\}\texttt{)"}$$
-   - This bridges jargon and abstraction gaps (lifting zero-overlap semantic queries on `all-MiniLM-L6-v2` from `cos = 0.189` $\rightarrow$ `0.367` / `0.717` hybrid) with zero LLM calls.
-2. **Write-Time Dedup / Supersede Candidate Check:**
-   - Calibrated on `all-MiniLM-L6-v2`, active memories in the same scope are flagged as conflict/supersede candidates when:
+1. **Clean `summary` Dense Embeddings + Lexical `tags` (Why Dense Prefixes Were Dropped):**
+   - `push_event()` embeds the raw `summary` directly (`embedder.encode([summary])[0]`), while indexing optional `tags` into the BM25 IDF lexical token set.
+   - **Empirical Verification (`benchmarks/ltm_eval.py` $\rightarrow$ `M2_S3_N3_retrieval_splits`):** Across 48 queries (split into 24 Dev and 24 Held-Out Test, with `assert len(q_toks & d_toks) == 0` enforced on all 6 `jargon_zero_overlap` queries), raw `summary` embeddings + lexical `tags` achieved the **exact same accuracy** as `"[repo | category] summary (tags)"` prefixed embeddings in both **Scoped (`filter_repo` set: Held-Out `F1 = 0.9565`, Recall `11/12`, Precision `1.0000`)** and **Unscoped (`filter_repo=None`: Held-Out `F1 = 0.9565`, Dev `F1 = 0.9167`)** regimes, while avoiding within-scope cosine inflation (`neg_max = 0.4901` vs. `0.5932`) and query/document encoding asymmetry.
+2. **Write-Time Dedup / Supersede Candidate Check (Provisional Thresholds):**
+   - Evaluated across 24 same-scope pairs in [`benchmarks/ltm_eval.py`](benchmarks/ltm_eval.py) (`M1_N2_dedup_24_pairs`), `find_similar_memories()` flags active memories in the same `(workspace, repo)` scope as conflict/supersede candidates using the **provisional rule** (calibrated on `all-MiniLM-L6-v2` raw summaries, where `pos_cos ∈ [0.7248, 0.9577]` and `neg_cos ∈ [0.0786, 0.4901]`):
      $$\text{cos}(v_{\text{new}}, v_{\text{active}}) \ge 0.72 \quad \lor \quad \big(\text{cos}(v_{\text{new}}, v_{\text{active}}) \ge 0.55 \;\land\; \text{Jaccard}(T_{\text{new}}, T_{\text{active}}) \ge 0.30\big)$$
-   - Callers on `resolve_topic(..., learnings=[...])`, `complete_task(..., learnings=[...])`, or `push_event(..., supersedes=[...])` can atomically record a new `MEMORY` and `SUPERSEDE` old entries in a single lock acquisition.
+     *(If contextual prefixes are used, the corresponding provisional rule is $\text{cos} \ge 0.78 \lor (\text{cos} \ge 0.65 \land \text{Jaccard} \ge 0.30)$. Both score `F1 = 1.00` on the 24-pair synthetic benchmark and should be re-validated on production logs.)*
+   - **`on_conflict` Policy on `push_event()` (Exact-Text Only for `skip_exact`):**
+     - `"skip_exact"` (default): skips **only** when an active memory in the same `(workspace, repo)` scope has **identical normalized text** (`" ".join(summary.lower().split())`), returning the existing `id`. It **never** auto-skips based on a cosine threshold (because single-parameter updates like port `8443 -> 9443` reach `cos = 0.9667`; `benchmarks/ltm_eval.py` verified that `cos >= 0.92` falsely drops `1/6` parameter updates whereas exact normalized text drops `0/6`).
+     - `"ignore"`: always appends a new `MEMORY` record.
+     - `"raise"`: raises `DuplicateMemoryError` attaching the candidate list from `find_similar_memories()` when any active memory in scope satisfies the similarity rule above, allowing the caller to pick `SUPERSEDE` or `ADD`.
+3. **Two-File Consolidation with Deterministic Learning IDs (Implemented in `blast/core.py`):**
+   - Because `events.jsonl` and `blackboard.jsonl` / `tasks.jsonl` use separate file locks, cross-file consolidation (`resolve_topic` and `complete_task`) uses **deterministic 48-bit learning IDs** (`BlastEngine.deterministic_learning_id(source_id, index)` $\rightarrow$ `e_<sha256(f"{source_id}:{index}")[:12]>`) in a 2-phase write order:
+     - **Phase 1 (`events.jsonl` under `LOCK_EX`):** For each learning $i$, call `push_event(..., event_id=deterministic_learning_id(source_id, i), exist_ok=True)`.
+     - **Phase 2 (`blackboard.jsonl` or `tasks.jsonl` under `LOCK_EX`):** Append the `RESOLVE_TOPIC` or `COMPLETED` record storing `"learning_ids": learning_ids` in `refs` / `output`.
+     - **Exact Idempotent Crash Recovery (`test_deterministic_learning_id_idempotent_retry`):** If a process crashes after Phase 1 before Phase 2, retrying Phase 1 checks `event_id in self._load_events(f)` under `LOCK_EX` and returns the existing `event_id` without duplicating records or relying on fuzzy cosine matching.
 
 ### 6.3 Read Path: Multi-Clause, Code-Aware IDF Hybrid Retrieval
 
-To eliminate the four failure modes of naive vector search (bare identifier blind spots, linear blend dilution, multi-clause averaging, and jargon mismatch), LTM read retrieval operates in two regimes without any LLM in the loop:
+To address the four failure modes of naive vector search (bare identifier blind spots, linear blend dilution, multi-clause averaging, and cross-terminology mismatch), LTM read retrieval operates in two regimes without any LLM in the loop:
 
-1. **Small Scope (`< 50` active memories when loading broad scope context):**
-   - Injects the full scope section from `MEMORY.md` directly into Turn 1 context and logs the injected memory IDs in `DECLARE_TOPIC.refs`.
+1. **Small Scope (`< 50` active memories when loading broad Turn-1 scope context):**
+   - Injects the full `(workspace, repo)` scope section from `MEMORY.md` directly into Turn 1 context and records the injected memory IDs in `DECLARE_TOPIC.refs`.
 2. **Targeted Query / Large Scope (`>= 50` active memories):**
    - **Clause Decomposition:** Splits multi-goal queries (`target` / `constraints`) on `[.;\n]+` into clauses $C = \{c_1, \dots, c_m\}$ and batch-encodes them in one pass.
-   - **Code-Aware Dual Tokenization & BM25 IDF:** Tokenizes both intact lowercased symbols (`sys_gettid`, `rk3588`) and split `snake_case` / `camelCase` / alphanumeric sub-tokens (`sys`, `gettid`, `rk`, `3588`), weighting each token $t$ across the $N$ active memories in scope by:
+   - **Code-Aware Dual Tokenization & BM25 IDF:** Tokenizes both intact lowercased symbols (`sys_gettid`, `rk3588`) and split `snake_case` / `camelCase` / alphanumeric sub-tokens (`sys`, `gettid`, `rk`, `3588`) across `summary` + `tags`, weighting each token $t$ across the $N$ active memories in scope by:
      $$\text{IDF}(t) = \log\left(1 + \frac{N - df(t) + 0.5}{df(t) + 0.5}\right), \qquad \text{idf\_cov}(c, d) = \frac{\sum_{t \in c \cap d} \text{IDF}(t)}{\sum_{t \in c} \text{IDF}(t)}$$
    - **Per-Clause Max-Pooling:** Computes $\text{cos}_{\max}(C, d) = \max_{c \in C} \text{cos}(c, d)$ and $\text{idf\_cov}_{\max}(C, d) = \max_{c \in C} \text{idf\_cov}(c, d)$.
-   - **Disjunctive Gate & Non-Diluting Ranker:** Admits candidates satisfying:
-     $$\text{cos}_{\max}(C, d) \ge 0.30 \quad \lor \quad \text{idf\_cov}_{\max}(C, d) \ge 0.40$$
+   - **Provisional Disjunctive Gate & Non-Diluting Ranker:** Admits candidates satisfying:
+     $$\text{cos}_{\max}(C, d) \ge 0.35 \quad \lor \quad \text{idf\_cov}_{\max}(C, d) \ge 0.40$$
      and ranks admitted memories by:
      $$\text{score}(C, d) = \text{cos}_{\max}(C, d) + 0.35 \cdot \text{idf\_cov}_{\max}(C, d)$$
+   - **Dev vs. Held-Out Benchmark Results ([`benchmarks/ltm_eval.py`](benchmarks/ltm_eval.py)):**
+     - **Within-Repo Scoped (`filter_repo` set):** Dev `F1 = 0.9565` (`11/12` positive recall, `12/12` negative rejection); Held-Out Test **`F1 = 0.9565`** (`11/12` positive recall, `12/12` negative rejection, Precision = `1.0000`).
+     - **Cross-Repo Unscoped (`filter_repo=None`):** Dev `F1 = 0.9167` (`11/12` positive recall, `11/12` negative rejection); Held-Out Test **`F1 = 0.9565`** (`11/12` positive recall, `12/12` negative rejection). *(Thresholds `0.35 / 0.40 / 0.35` are provisional and calibrated on this 48-query synthetic suite.)*
 
 ---
 
 ## 7. Implementation Specification (`blast/core.py`)
 
-Both Blackboard and Long-Term Memory capabilities integrate directly into `BlastEngine` in [`blast/core.py`](file:///Users/D067954/Claude/blast/blast/core.py) without requiring external modules or daemons:
+Both Blackboard and Long-Term Memory capabilities integrate directly into `BlastEngine` in [`blast/core.py`](blast/core.py) without requiring external modules or daemons:
 
 ```python
 class BlastEngine:
-    # --- Topic & Blackboard Methods ---
+    # --- Topic & Blackboard Methods (Accepted Spec / Pending in core.py) ---
 
     def declare_topic(
         self,
@@ -393,18 +406,19 @@ class BlastEngine:
         topic: str,
         conclusion: str,
         chosen_idea_id: Optional[str] = None,
-        status: str = "RESOLVED",  # 'RESOLVED' | 'ABANDONED'
+        status: str = "RESOLVED",  # 'RESOLVED' | 'ABANDONED' | 'BUDGET_LIMITED'
         turn: Optional[int] = None,
         learnings: Optional[List[Dict[str, Any]]] = None,
         author: str = "decider",
     ) -> str:
-        """Append RESOLVE_TOPIC closing exploration and optionally consolidate learnings to LTM."""
+        """Phase 1: consolidate learnings via deterministic_learning_id + push_event(exist_ok=True).
+        Phase 2: append RESOLVE_TOPIC referencing learning_ids."""
 
     def get_blackboard_state(
         self,
         topic: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Replay blackboard.jsonl and return state dict (topics, ideas, confidence, turns, decisions)."""
+        """Replay blackboard.jsonl and return state dict (topics, ideas, turns, decisions)."""
 
     def get_topic_turn_context(
         self,
@@ -413,6 +427,10 @@ class BlastEngine:
         """Return bounded context for the next turn: latest summary checkpoint + subsequent entries."""
 
     # --- Long-Term Memory (LTM) & Event Log Methods ---
+
+    @staticmethod
+    def deterministic_learning_id(source_id: str, index: int) -> str:
+        """Implemented in core.py: deterministic 48-bit ID e_<sha256[:12]> for Phase-1 recovery."""
 
     def push_event(
         self,
@@ -424,14 +442,14 @@ class BlastEngine:
         project_id: Optional[str] = None,
         session_id: Optional[str] = None,
         task_id: Optional[str] = None,
-        topic: Optional[str] = None,
-        entry_id: Optional[str] = None,
+        payload: Optional[Dict[str, Any]] = None,
+        event_id: Optional[str] = None,
+        exist_ok: bool = False,
         tags: Optional[List[str]] = None,
         supersedes: Optional[List[str]] = None,
-        payload: Optional[Dict[str, Any]] = None,
+        on_conflict: str = "skip_exact",  # 'skip_exact' (exact text only) | 'ignore' | 'raise'
     ) -> str:
-        """Contextualize, embed, append MEMORY (and optional SUPERSEDE) to events.jsonl
-        + events.vecs.f32 under flock, and atomically refresh MEMORY.md."""
+        """Implemented in core.py (baseline + event_id/exist_ok); sidecar & on_conflict pending."""
 
     def supersede_event(
         self,
@@ -440,7 +458,8 @@ class BlastEngine:
         reason: str = "",
         author: str = "agent",
     ) -> str:
-        """Append SUPERSEDE record retiring old_id (or deprecating it if new_id is None)."""
+        """Implemented in core.py: validate under LOCK_EX that old_id is an ACTIVE
+        MEMORY and new_id (if given) is a distinct ACTIVE MEMORY, then append SUPERSEDE."""
 
     def find_similar_memories(
         self,
@@ -449,8 +468,8 @@ class BlastEngine:
         repo: Optional[str] = None,
         tags: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
-        """Write-time dedup check: return active memories in scope meeting
-        cos >= 0.72 or (cos >= 0.55 and jaccard >= 0.30)."""
+        """Write-time dedup check: return active memories in (workspace, repo) scope
+        meeting provisional rule cos >= 0.72 or (cos >= 0.55 and jaccard >= 0.30)."""
 
     def query_events(
         self,
@@ -462,38 +481,44 @@ class BlastEngine:
         filter_category: Optional[str] = None,
         active_only: bool = True,
     ) -> List[Dict[str, Any]]:
-        """Multi-clause, code-aware IDF + cosine hybrid search over active memories."""
+        """Implemented in core.py (metadata + active_only fold + cosine); multi-clause IDF pending."""
 
-    def render_memory_view(self) -> str:
-        """Fold active memories from events.jsonl and atomically write MEMORY.md."""
+    def render_memory_view(self, force: bool = False) -> str:
+        """Lazily fold active memories from events.jsonl and atomically write MEMORY.md
+        when events.jsonl is newer than MEMORY.md (or when force=True)."""
 ```
 
 ### 7.1 State Derivation Rules
 
 When `get_blackboard_state()` replays `blackboard.jsonl`:
 - **Current Turn:** Highest `turn` recorded on any record for the topic.
-- **Effective Confidence:** $\text{initial\_confidence} + \sum \text{confidence\_delta}$ (clamped between $0.0$ and $1.0$).
-- **Active Ideas:** Status is `PROPOSED` unless updated by a `DECIDE` or `RESOLVE_TOPIC` record.
-- **Topic Status:** `EXPLORING` until a `RESOLVE_TOPIC` record appears.
+- **Active Ideas:** Status is `PROPOSED` unless updated by a `DECIDER_CHECK` or `RESOLVE_TOPIC` record.
+- **Topic Status:** `EXPLORING` until a `RESOLVE_TOPIC` record appears (unless reopened by a budget extension).
 - **Turns Remaining:** $\max(0, \text{budget\_max\_turns} - \text{current\_turn})$.
 
-When LTM folds `events.jsonl`:
-- **Active Memories:** Every `MEMORY` record starts as `ACTIVE`. Each `SUPERSEDE` record marks `old` as `SUPERSEDED` (when `new` is an event ID) or `DEPRECATED` (when `new` is `null`).
+When LTM folds `events.jsonl` (`BlastEngine._load_events`):
+- **Active Memories:** Every `MEMORY` record starts as `ACTIVE`. Each validated `SUPERSEDE` record marks `old` as `SUPERSEDED` (when `new` is an event ID) or `DEPRECATED` (when `new` is `null`).
 - **Vector Resolution:** If `"vec_offset"` and `"vec_dim"` are present, slice `events.vecs.f32[vec_offset : vec_offset + vec_dim]`; otherwise fallback to inline `"embedding"`.
 
 ---
 
 ## 8. Reliability, Concurrency & Crash Resilience
 
-1. **Atomic File Locking:** All reads use `fcntl.flock(f, fcntl.LOCK_SH)`; all writes use `fcntl.flock(f, fcntl.LOCK_EX)` with immediate `flush()`.
-2. **Crash-Safe Sidecar Ordering:** On `push_event()`, under `LOCK_EX` on `events.jsonl`:
+1. **Atomic File Locking & Durability Scope:** All reads use `fcntl.flock(f, fcntl.LOCK_SH)`; all writes use `fcntl.flock(f, fcntl.LOCK_EX)` with immediate `flush()`. This guarantees **process-crash consistency** (surviving `SIGKILL` or unhandled exceptions); power-loss durability across OS kernel buffer cache requires optional `os.fsync()`.
+2. **Process-Crash-Safe Sidecar Ordering:** On `push_event()`, under `LOCK_EX` on `events.jsonl`:
    - Step 1: Append `float32` bytes to `events.vecs.f32` and `flush()`, capturing `vec_offset = tell() // 4`.
    - Step 2: Append the JSON record to `events.jsonl` and `flush()`.
-   - Step 3: Write `MEMORY.md.tmp.{pid}` and atomically rename via `os.replace()`.
-   - If a process crashes after Step 1 before Step 2, unreferenced floats at the tail of `events.vecs.f32` are harmlessly bypassed on subsequent writes.
-3. **Partial-Write Resilience:** Replay loops use `_iter_records()`, gracefully logging and skipping incomplete JSONL lines or truncated sidecar slices caused by sudden process termination.
+   - If a process crashes after Step 1 before Step 2, unreferenced floats at the tail of `events.vecs.f32` are harmlessly bypassed on subsequent writes because every subsequent record computes its own `vec_offset = current_file_size // 4`.
+3. **Torn-Line Repair Before Append (Implemented in `blast/core.py`):** If a writer is killed (`SIGKILL`) mid-line, the file ends without a trailing `\n`. Before writing at EOF under `LOCK_EX`, `BlastEngine._write_locked()` inspects the final byte via `os.pread(fd, 1, size - 1)` and writes `"\n"` if missing. Thus `_iter_records()` skips *only* the torn line and never corrupts the next appended record.
 4. **Zero External Daemons:** Blackboard and LTM state require no Redis, SQLite daemon, or external vector database.
-5. **High-Speed Replay & Search:** Folding 10,000 slim JSONL lines and running hybrid vector + IDF search takes **18.35 ms cold / 5.23 ms warm** (`< 40 ms` end-to-end with local CPU query embedding, `< 10 ms` with `blast-embed-server`).
+5. **Reproducible 10k Latency — Scoped vs. Unscoped ([`benchmarks/ltm_eval.py`](benchmarks/ltm_eval.py)):** At 10,000 records (9,000 `MEMORY` + 1,000 `SUPERSEDE` = 8,000 active memories across 18 repos), measured on Apple Silicon with an in-process warmed `all-MiniLM-L6-v2` model:
+   - **Scoped (`filter_repo="repo-0"`, `444` active docs):**
+     - **Cold (no `_FoldCache`):** **`36.77 ms`** (1-clause) / **`37.51 ms`** (3-clause) (`33.53 ms` fold + `np.fromfile` + tokenize 444 docs + IDF build; `3.11–3.68 ms` warm encode; `0.12–0.29 ms` hybrid rank).
+     - **Warm (with `_FoldCache`):** **`3.24 ms`** (1-clause) / **`3.97 ms`** (3-clause).
+   - **Unscoped (`filter_repo=None`, all `8,000` active docs):**
+     - **Cold (no `_FoldCache`):** **`54.23 ms`** (1-clause) / **`57.65 ms`** (3-clause) (`48.19 ms` fold + tokenize all 8,000 docs on M-series Mac, or `~64 ms` on slower CPUs — exceeding `50 ms` on cold cache miss).
+     - **Warm (with `_FoldCache`):** **`6.04 ms`** (1-clause) / **`9.46 ms`** (3-clause).
+   - **Cold Process vs. Warm Query Encode:** The first `SentenceTransformer.encode()` call in a brand-new process pays one-time PyTorch MPS/CPU kernel initialization (`~30–35 ms`, plus `~180 ms` weight load). `EmbedServer.__init__` in [`blast/server.py`](blast/server.py) runs `embedder.encode(["warmup"])` at startup so all requests pay the warm `3.1–4.7 ms` encode cost.
 
 ---
 
@@ -503,4 +528,6 @@ When LTM folds `events.jsonl`:
 |---|---|---|---|
 | **1.0** | 2026-10-15 | BLAST Team | First revision: Budget-bounded blackboard architecture, JSONL schemas, and lifecycle workflows. |
 | **2.0** | 2026-10-15 | BLAST Team | Second revision: Single-agent turn loop, mechanical hard-stop rules before decider judgment, additive fields (`turn`, `summary`, `refs`), checkpoint compaction, and unified `BlastEngine` API. |
-| **3.0** | 2026-10-16 | BLAST Team | Third revision: Finalized Event-Log Long-Term Memory (LTM) subsystem (`events.jsonl` + `events.vecs.f32` + `MEMORY.md`), `MEMORY`/`SUPERSEDE` folding, write-time contextualization & calibrated `all-MiniLM-L6-v2` dedup, multi-clause code-aware BM25 IDF hybrid retrieval, and crash-safe sidecar write ordering. |
+| **3.0** | 2026-10-16 | BLAST Team | Third revision: Event-Log Long-Term Memory (LTM) subsystem (`events.jsonl` + `events.vecs.f32` + `MEMORY.md`), `MEMORY`/`SUPERSEDE` folding, write-time contextualization, and hybrid retrieval. |
+| **3.1** | 2026-10-16 | BLAST Team | Post-peer-review revision (`t_d9bf7273` Turn 2): Fixed torn-line append corruption (M4) and validated `SUPERSEDE` state machine + 12-hex IDs (M6, S4) in `blast/core.py`; added `benchmarks/ltm_eval.py`. |
+| **3.2** | 2026-10-16 | BLAST Team | Final peer-review closure (`t_d9bf7273` Turn 4, closing N1–N6): Restored $O(1)$ `push_event` without log fold (N5); added `deterministic_learning_id` + `exist_ok` recovery (N6); restricted `skip_exact` to exact normalized text (N2); dropped dense prefix after dev/held-out & scoped/unscoped evaluation proved raw `summary` + lexical `tags` achieves identical `0.9565` held-out F1 without cosine inflation (N3); documented both scoped (`36.8 ms` cold / `3.2 ms` warm) and unscoped (`54.2 ms` cold / `6.0 ms` warm) 10k latencies and marked constants provisional (N4). |

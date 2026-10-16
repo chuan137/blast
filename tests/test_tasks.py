@@ -121,3 +121,6 @@ def test_truncated_task_line_is_skipped(engine):
     with open(engine.tasks_file, "a") as f:
         f.write('{"task_id": "broken", "sta')
     assert engine.claim_task("w1")["task_id"] == "t1"
+    # M4: the RUNNING append must not be concatenated onto the torn line
+    assert engine.claim_task("w2") is None
+    assert engine.complete_task("t1", "w1", {"ok": True}) is True

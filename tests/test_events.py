@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from blast import BlastEngine, EmbeddingUnavailable, LocalEmbedder
+from blast import BlastEngine, EmbeddingUnavailable, LocalEmbedder, SupersedeError
 from fakes import FakeEmbedder
 
 
@@ -94,15 +94,73 @@ def test_legacy_records_without_model_are_skipped(engine):
     assert len(engine.query_events("s")) == 1
 
 
-def test_truncated_line_is_skipped_not_fatal(engine, caplog):
-    engine.push_event("good event")
+def test_truncated_line_is_skipped_and_next_append_survives(engine, caplog):
+    engine.push_event("first good event")
     with open(engine.events_file, "a") as f:
-        f.write('{"id": "e_partial", "embed')  # writer died mid-line
+        f.write('{"id": "e_partial", "embed')  # writer died mid-line (no trailing \n)
 
-    results = engine.query_events("good event")
+    # M4: a subsequent append must repair the missing newline so the new record
+    # is not concatenated onto the torn line and lost.
+    engine.push_event("second good event")
 
-    assert [r["summary"] for r in results] == ["good event"]
+    results = engine.query_events("good event", top_k=5)
+    assert {r["summary"] for r in results} == {"first good event", "second good event"}
     assert "malformed line" in caplog.text
+
+
+def test_supersede_event_folds_and_validates(engine):
+    old_id = engine.push_event("grpc port is 8443", category="config")
+    new_id = engine.push_event("grpc port is 9443", category="config")
+    dep_id = engine.push_event("obsolete flag --legacy", category="config")
+
+    # Supersede old_id -> new_id and deprecate dep_id -> None
+    engine.supersede_event(old_id, new_id, reason="migrated port to 9443")
+    engine.supersede_event(dep_id, None, reason="flag removed")
+
+    # Default active_only=True excludes SUPERSEDED and DEPRECATED memories
+    active = engine.query_events("grpc port flag", top_k=10)
+    assert [r["id"] for r in active] == [new_id]
+
+    # active_only=False returns all with derived status
+    all_res = {r["id"]: r["status"] for r in engine.query_events("grpc port flag", top_k=10, active_only=False)}
+    assert all_res == {old_id: "SUPERSEDED", new_id: "ACTIVE", dep_id: "DEPRECATED"}
+
+    # M6 validation checks:
+    with pytest.raises(SupersedeError, match="unknown memory"):
+        engine.supersede_event("e_does_not_exist", new_id)
+    with pytest.raises(SupersedeError, match="already SUPERSEDED"):
+        engine.supersede_event(old_id, new_id)  # double-supersede rejected
+    with pytest.raises(SupersedeError, match="already DEPRECATED"):
+        engine.supersede_event(dep_id, new_id)
+    with pytest.raises(SupersedeError, match="with itself"):
+        engine.supersede_event(new_id, new_id)
+    with pytest.raises(SupersedeError, match="unknown replacement"):
+        engine.supersede_event(new_id, "e_missing_new")
+    with pytest.raises(SupersedeError, match="not ACTIVE"):
+        engine.supersede_event(new_id, old_id)  # cycle new_id -> old_id rejected
+
+
+def test_push_event_does_not_fold_log_on_normal_write(engine, monkeypatch):
+    # N5: normal push_event must be an O(1) append and never fold events.jsonl
+    monkeypatch.setattr(
+        engine,
+        "_load_events",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("_load_events called on push_event")),
+    )
+    eid = engine.push_event("fast O(1) write")
+    assert eid.startswith("e_") and len(eid) == 14
+
+
+def test_deterministic_learning_id_idempotent_retry(engine):
+    # N6: deterministic learning IDs allow Phase-1 retry after a two-file crash
+    # without duplicating records or relying on fuzzy cosine matching.
+    lid = engine.deterministic_learning_id("b_resolve_01", 0)
+    first = engine.push_event("port changed from 8443 to 9443", event_id=lid, exist_ok=True)
+    second = engine.push_event("port changed from 8443 to 9443 (retry)", event_id=lid, exist_ok=True)
+    assert first == lid == second
+    assert len(_records(engine)) == 1
+    with pytest.raises(ValueError, match="already exists"):
+        engine.push_event("duplicate without exist_ok", event_id=lid, exist_ok=False)
 
 
 def test_missing_backend_raises_and_writes_nothing(tmp_path, monkeypatch):
