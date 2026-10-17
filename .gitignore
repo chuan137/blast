@@ -3,3 +3,4 @@ __pycache__/
 *.egg-info/
 test_blast_home/
 .claude/settings.local.json
+build/

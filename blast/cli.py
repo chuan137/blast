@@ -631,7 +631,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     setup = sub.add_parser("setup", help="install agent integrations").add_subparsers(dest="cmd", required=True)
     sp = setup.add_parser("claude", help="install the skill + hooks into .claude/")
-    sp.add_argument("--dir", help="project directory (default: cwd)")
+    sp.add_argument("--dir", help="project directory (default: $CLAUDE_PROJECT_DIR, else the git root, else cwd)")
     sp.add_argument("--user", action="store_true", help="install into ~/.claude instead")
     sp.add_argument("--blast-home", help="pin BLAST_HOME for this project (settings.local.json)")
     sp.set_defaults(fn=cmd_setup_claude, no_engine=True)

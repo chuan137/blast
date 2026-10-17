@@ -2,7 +2,7 @@
 
 Idempotent: re-run after upgrading blast to refresh the skill and hook commands.
 
-    blast setup claude                       # this project: ./.claude/
+    blast setup claude                       # this project: <git root>/.claude/
     blast setup claude --dir ~/src/other     # another project
     blast setup claude --user                # ~/.claude/ (every project)
     blast setup claude --blast-home ./test_blast_home   # also pin BLAST_HOME (settings.local.json)
@@ -78,9 +78,25 @@ def merge_settings(settings: Dict[str, Any], exe: str) -> Dict[str, Any]:
     return settings
 
 
+def project_root(start: Optional[Path] = None) -> Path:
+    """$CLAUDE_PROJECT_DIR, else the enclosing git work tree, else the start dir (cwd)."""
+    env = os.environ.get("CLAUDE_PROJECT_DIR")
+    if env:
+        return Path(env).expanduser().resolve()
+    start = (start or Path.cwd()).resolve()
+    for d in (start, *start.parents):
+        if (d / ".git").exists():  # dir, or file for worktrees/submodules
+            return d
+    return start
+
+
 def setup_claude(project_dir: Optional[str] = None, user: bool = False,
                  blast_home: Optional[str] = None) -> List[str]:
-    base = Path.home() / ".claude" if user else Path(project_dir or os.getcwd()).expanduser().resolve() / ".claude"
+    if user:
+        base = Path.home() / ".claude"
+    else:
+        root = Path(project_dir).expanduser().resolve() if project_dir else project_root()
+        base = root / ".claude"
     done = []
 
     skill_dst = base / "skills" / SKILL_NAME / "SKILL.md"

@@ -218,3 +218,22 @@ def test_setup_claude_is_idempotent_and_keeps_other_hooks(tmp_path, capsys):
     assert (claude / "skills" / "blast-blackboard" / "SKILL.md").read_text().startswith("---\nname: blast-blackboard")
     local = json.loads((claude / "settings.local.json").read_text())
     assert local["env"]["BLAST_HOME"] == str((tmp_path / "home").resolve())
+
+
+def test_setup_claude_defaults_to_git_root_not_cwd(tmp_path, monkeypatch, capsys):
+    (tmp_path / ".git").mkdir()
+    sub = tmp_path / "blast" / "pkg"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(sub)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    assert main(["setup", "claude"]) == 0
+    capsys.readouterr()
+    assert (tmp_path / ".claude" / "settings.json").exists()
+    assert not (sub / ".claude").exists()
+
+    # inside a Claude Code session the project dir wins
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(other))
+    assert main(["setup", "claude"]) == 0
+    assert (other / ".claude" / "skills" / "blast-blackboard" / "SKILL.md").exists()
