@@ -1,5 +1,7 @@
 import json
 import multiprocessing as mp
+import os
+import signal
 import time
 import numpy as np
 import pytest
@@ -265,3 +267,68 @@ def test_T3_rollback_resurrects_superseded(tmp_path):
     e.complete_task("t1", "w1", {}, learnings=[{"summary": "w1 lesson"}])
     st = {r["id"]: r["status"] for r in eng(tmp_path).query_events("config value", active_only=False, gate=False)}
     assert st.get(victim) == "DEPRECATED", f"supersede erased, victim is {st.get(victim)}"
+
+
+# =========================================================================
+# T4-T5 Peer Review Repros (from b_4db19c15)
+# =========================================================================
+
+# T4: winner completes first with its learnings; loser's Phase-1 push hits exist_ok on the same
+#     deterministic ID, then loser's rollback deletes the WINNER's learning by ID
+def test_T4_rollback_deletes_winner_learning(tmp_path):
+    e = eng(tmp_path)
+    w2 = eng(tmp_path)
+    e.register_task("t1", {})
+    e.claim_task("w1", lease_secs=0)
+    time.sleep(0.01)
+    orig = e.push_event
+    fired = {"x": False}
+
+    def racing(*a, **k):
+        if not fired["x"]:
+            fired["x"] = True
+            assert w2.claim_task("w2") is not None
+            assert w2.complete_task("t1", "w2", {}, learnings=[{"summary": "winner lesson"}])
+        return orig(*a, **k)
+
+    e.push_event = racing
+    assert e.complete_task("t1", "w1", {}, learnings=[{"summary": "loser lesson"}]) is False
+    assert "winner lesson" in mems(e), f"winner's committed learning deleted: {mems(e)}"
+
+
+def _rollback_child(p):
+    e = eng(p)
+    e.register_task("t1", {})
+    e.claim_task("w1", lease_secs=0)
+    time.sleep(0.01)
+    orig = e.push_event
+
+    def racing(*a, **k):
+        r = orig(*a, **k)
+        e.claim_task("w2")
+        return r
+
+    e.push_event = racing
+    e.complete_task("t1", "w1", {}, learnings=[{"summary": "doomed lesson"}])
+
+
+# T5: rollback rewrites events.jsonl in place (truncate(0) + rewrite); a crash mid-rewrite loses the log
+def test_T5_crash_during_rewrite_loses_log(tmp_path):
+    e = eng(tmp_path)
+    with open(e.events_file, "a") as f:  # 200k pre-existing records, written directly for speed
+        for i in range(200_000):
+            f.write(json.dumps({"id": f"e_{i:012x}", "type": "MEMORY", "summary": f"fact {i}", "embed_model": "fake-bow"}) + "\n")
+    n0 = sum(1 for _ in open(e.events_file))
+    ctx = mp.get_context("fork")
+    p = ctx.Process(target=_rollback_child, args=(tmp_path,))
+    p.start()
+    t0 = time.time()
+    while time.time() - t0 < 20:
+        if os.path.getsize(e.events_file) < 1000:  # truncate(0) happened, rewrite in progress
+            os.kill(p.pid, signal.SIGKILL)
+            break
+        time.sleep(0.0005)
+    p.join()
+    n1 = sum(1 for _ in open(e.events_file))
+    assert n1 >= n0, f"log lost {n0 - n1} of {n0} records after crash during rollback rewrite"
+

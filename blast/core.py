@@ -138,6 +138,7 @@ class BlastEngine:
 
         self._embedder = embedder
         self._fold_cache: Optional[Dict[str, Any]] = None
+        self._last_event_created: bool = False
 
     @property
     def embedder(self) -> Embedder:
@@ -502,6 +503,7 @@ class BlastEngine:
                     memories = self._load_events(f)
                     if event_id in memories:
                         if exist_ok:
+                            self._last_event_created = False
                             return event_id
                         raise ValueError(f"event {event_id!r} already exists")
                     eid = event_id
@@ -529,6 +531,7 @@ class BlastEngine:
                                     self._supersede_locked(
                                         f, old_id, new_id=existing_id, reason=f"Superseded by existing {existing_id}", author=author
                                     )
+                            self._last_event_created = False
                             return existing_id
                     eid = self._new_event_id()
 
@@ -599,6 +602,7 @@ class BlastEngine:
                         post_events_size,
                         post_vecs_size,
                     )
+                self._last_event_created = True
                 return eid
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -1073,12 +1077,13 @@ class BlastEngine:
         # Phase 1: Consolidate learnings
         items = learnings or output.get("learnings")
         learning_ids: List[str] = []
+        written_ids: List[str] = []
         if items and isinstance(items, list):
             for idx, item in enumerate(items):
                 if not isinstance(item, dict) or not item.get("summary"):
                     continue
                 lid = self.deterministic_learning_id(task_id, idx)
-                self.push_event(
+                res_id = self.push_event(
                     summary=item["summary"],
                     category=item.get("category", "observation"),
                     author=worker_id,
@@ -1090,7 +1095,9 @@ class BlastEngine:
                     exist_ok=True,
                     tags=item.get("tags"),
                 )
-                learning_ids.append(lid)
+                learning_ids.append(res_id)
+                if getattr(self, "_last_event_created", False):
+                    written_ids.append(res_id)
 
         # Phase 2: Append COMPLETED record to tasks.jsonl under LOCK_EX
         with open(self.tasks_file, "a+", encoding="utf-8", errors="replace") as f:
@@ -1102,31 +1109,44 @@ class BlastEngine:
                     or target["status"] != "RUNNING"
                     or target["assigned_to"] != worker_id
                 ):
-                    # T1-T3 / R4: If completion is rejected, remove only this task's Phase-1 learnings without truncating the log or deleting foreign writes
-                    if learning_ids:
-                        target_ids = set(learning_ids)
+                    # T1-T5 / R4: If completion is rejected, remove only this task's newly written Phase-1 learnings
+                    # without truncating the log in place, deleting foreign records, or deleting winner's learnings
+                    if written_ids:
+                        target_ids = set(written_ids)
                         if self.events_file.exists():
                             with open(self.events_file, "r+", encoding="utf-8", errors="replace") as ef:
                                 fcntl.flock(ef, fcntl.LOCK_EX)
                                 try:
                                     ef.seek(0)
                                     kept_lines = []
+                                    found = False
                                     for line in ef:
                                         stripped = line.strip()
                                         if not stripped:
                                             continue
                                         try:
                                             rec = json.loads(stripped)
-                                            if rec.get("id") in target_ids:
+                                            if rec.get("id") in target_ids and rec.get("author") == worker_id:
+                                                found = True
                                                 continue
                                         except Exception:
                                             pass
                                         kept_lines.append(line if line.endswith("\n") else line + "\n")
-                                    ef.seek(0)
-                                    ef.truncate(0)
-                                    for l in kept_lines:
-                                        ef.write(l)
-                                    ef.flush()
+                                    if found:
+                                        tmp_file = self.events_file.with_name(f".events.tmp.{uuid.uuid4().hex}")
+                                        try:
+                                            with open(tmp_file, "w", encoding="utf-8") as tf:
+                                                for l in kept_lines:
+                                                    tf.write(l)
+                                                tf.flush()
+                                                os.fsync(tf.fileno())
+                                            os.replace(tmp_file, self.events_file)
+                                        finally:
+                                            if tmp_file.exists():
+                                                try:
+                                                    tmp_file.unlink()
+                                                except OSError:
+                                                    pass
                                 finally:
                                     fcntl.flock(ef, fcntl.LOCK_UN)
                         self._fold_cache = None
