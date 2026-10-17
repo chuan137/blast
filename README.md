@@ -31,6 +31,42 @@ task = blast.claim_task("worker-1", lease_secs=300)
 blast.complete_task(task["task_id"], "worker-1", {"artifact": "model.rknn"})
 ```
 
+## Agents: `blast` CLI, skill and hooks
+
+Agents drive the blackboard turn loop through the `blast` CLI (a bash tool), so
+they need no Python glue. Every write goes through `BlastEngine`, which enforces
+one action per turn, the decider step, the budget and the mechanical stop rules.
+
+```bash
+blast bb ls                                   # open topics
+blast bb show t_3d98e3e4                      # bounded turn context + a "next:" line
+blast bb spike t_3d98e3e4 --idea b_16733e7a --finding "16/16 repros pass" --attach report.md
+blast bb check t_3d98e3e4                     # mechanical stop rules
+blast bb decide t_3d98e3e4 stop --reason "..." --target-answered
+blast bb resolve t_3d98e3e4 --conclusion "..." --learning "reusable fact" --repo blast
+```
+
+`blast --help` and `blast bb <cmd> --help` list every option. Text options take a
+literal, `-` (stdin) or `@file`. Exit code 3 means the turn rules refused the write.
+
+Claude Code integration (skill + hooks), once per project:
+
+```bash
+uv tool install --editable .                  # puts `blast` on PATH (optional inside this repo: uv run blast)
+blast setup claude --blast-home ./test_blast_home
+```
+
+This installs the `blast-blackboard` skill into `.claude/skills/` (the turn
+protocol: read, one action, decider, resolve with learnings), merges three hooks
+into `.claude/settings.json`, and pins `BLAST_HOME` in `.claude/settings.local.json`:
+
+| Hook | Does |
+|---|---|
+| `SessionStart` | lists open topics as context (silent when none) |
+| `Stop`, `SubagentStop` | blocks ending the session while a turn this session recorded has no decider check, or a STOP it wrote is unresolved (matched via entry ids in the transcript; blocks once, fails open) |
+
+Use `--user` to install into `~/.claude` for every project. Re-run after upgrading.
+
 ## Server
 
 Loading the model costs a few seconds per process. For many short-lived
