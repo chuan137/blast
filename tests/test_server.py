@@ -8,22 +8,17 @@ import pytest
 
 from blast import BlastEngine, EmbeddingUnavailable, LocalEmbedder, RemoteEmbedder
 from blast import embeddings
-from blast.server import MAX_TEXTS, make_server
-from fakes import FakeEmbedder
+from blast.server import MAX_TEXTS
+from fakes import BrokenEmbedder, FakeEmbedder, SlowEmbedder
 
 
 @pytest.fixture
-def server():
-    srv = make_server(FakeEmbedder("served-model"), port=0)  # port 0 = any free port
-    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-    thread.start()
-    yield srv
-    srv.shutdown()
-    srv.server_close()
+def server(start_server):
+    return start_server(FakeEmbedder("served-model"))
 
 
-def _post(url, raw: bytes):
-    req = urllib.request.Request(url + "/embed", data=raw, headers={"Content-Type": "application/json"})
+def _post(url, raw: bytes, ctype="application/json"):
+    req = urllib.request.Request(url + "/embed", data=raw, headers={"Content-Type": ctype})
     try:
         with embeddings._DIRECT.open(req, timeout=5) as r:
             return r.status, json.loads(r.read())
@@ -31,8 +26,72 @@ def _post(url, raw: bytes):
         return e.code, json.loads(e.read())
 
 
-def test_health(server):
-    assert RemoteEmbedder(server.url).health() == {"status": "ok", "model": "served-model", "dim": 64}
+def test_health(server, tmp_path):
+    assert RemoteEmbedder(server.url).health() == {
+        "status": "ok", "model": "served-model", "dim": 64, "blast_home": str(tmp_path),
+    }
+
+
+def test_no_embed_mode(start_server):
+    srv = start_server(None)
+    with pytest.raises(EmbeddingUnavailable, match="503"):
+        RemoteEmbedder(srv.url).health()
+    status, body = _post(srv.url, b'{"texts": ["x"]}')
+    assert status == 503 and "error" in body
+
+
+def test_auto_skips_server_without_model(monkeypatch, start_server):
+    monkeypatch.delenv("BLAST_EMBED_URL", raising=False)
+    monkeypatch.setattr(embeddings, "DEFAULT_URL", start_server(None).url)
+    assert isinstance(embeddings.default_embedder(), LocalEmbedder)
+
+
+def test_dashboard_serves_while_model_loads(start_server):
+    slow = SlowEmbedder()
+    srv = start_server(slow, wait=False)
+    health = RemoteEmbedder(srv.url).health(timeout=1)
+    assert (health["status"], health["model"], health["dim"]) == ("loading", "slow-model", None)
+    with embeddings._DIRECT.open(srv.url + "/api/state", timeout=1) as r:
+        assert r.status == 200
+
+    result = {}
+    t = threading.Thread(target=lambda: result.update(vec=RemoteEmbedder(srv.url).encode(["hello"])))
+    t.start()
+    t.join(0.3)
+    assert t.is_alive()  # /embed waits for the load instead of failing
+    slow.release()
+    t.join(5)
+    assert result["vec"].shape == (1, 64)
+    assert RemoteEmbedder(srv.url).health()["status"] == "ok"
+
+
+def test_auto_picks_server_while_loading(monkeypatch, start_server):
+    slow = SlowEmbedder()
+    srv = start_server(slow, wait=False)
+    monkeypatch.delenv("BLAST_EMBED_URL", raising=False)
+    monkeypatch.setattr(embeddings, "DEFAULT_URL", srv.url)
+    try:
+        assert isinstance(embeddings.default_embedder(), RemoteEmbedder)  # don't load a 2nd copy
+    finally:
+        slow.release()
+
+
+def test_failed_model_load_keeps_dashboard(start_server, monkeypatch):
+    srv = start_server(BrokenEmbedder())
+    status, body = _post(srv.url, b'{"texts": ["x"]}')
+    assert status == 503 and "not in the local cache" in body["error"]
+    with pytest.raises(EmbeddingUnavailable, match="503"):
+        RemoteEmbedder(srv.url).health()
+    with embeddings._DIRECT.open(srv.url + "/api/state", timeout=1) as r:
+        assert r.status == 200
+    monkeypatch.delenv("BLAST_EMBED_URL", raising=False)
+    monkeypatch.setattr(embeddings, "DEFAULT_URL", srv.url)
+    assert isinstance(embeddings.default_embedder(), LocalEmbedder)
+
+
+def test_requires_json_content_type(server):
+    status, body = _post(server.url, b'{"texts": ["x"]}', ctype="text/plain")
+    assert status == 415 and "error" in body
 
 
 def test_remote_matches_local_vectors(server):

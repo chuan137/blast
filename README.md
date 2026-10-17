@@ -31,31 +31,54 @@ task = blast.claim_task("worker-1", lease_secs=300)
 blast.complete_task(task["task_id"], "worker-1", {"artifact": "model.rknn"})
 ```
 
-## Embedding server
+## Server
 
 Loading the model costs a few seconds per process. For many short-lived
-agents, run one server that keeps the model in memory:
+agents, run one server that keeps the model in memory. The same process
+serves the dashboard:
 
 ```bash
-uv run blast-embed-server            # http://127.0.0.1:8765, localhost only
+uv run blast-server                          # http://127.0.0.1:8765, localhost only
+uv run blast-server --home ./test_blast_home # inspect another blast home
+uv run blast-server --no-embed               # dashboard only, no model load
+uv run blast-server --host 0.0.0.0            # also reachable from other devices on your network
 ```
 
-`BlastEngine()` picks the backend automatically:
+The dashboard is up immediately; the model (20+ s) loads in the background.
+`/health` reports `"status": "loading"` meanwhile, and `/embed` calls wait for
+the load to finish, so agents started early share it instead of each loading
+their own copy. If the model fails to load, the dashboard keeps running and
+`/health` returns 503.
+
+Open http://127.0.0.1:8765/ for the deliberation inspector: topics replayed
+from `blackboard.jsonl`, live-refreshed as agents write, with buttons to
+extend a topic's budget or resolve it. The page is `blast/static/dashboard.html`.
+
+`BlastEngine()` picks the embedding backend automatically:
 
 | `BLAST_EMBED_URL` | Backend |
 |---|---|
-| unset | the server on 127.0.0.1:8765 if it is running, else in-process |
+| unset | the server on 127.0.0.1:8765 if it has a model loaded, else in-process |
 | `local` | always in-process |
 | `http://host:port` | always that server; errors if it is down |
 
 Task operations never load a model.
 
-HTTP API (usable from any language):
+HTTP API (JSON; POST bodies need `Content-Type: application/json`):
 
 ```
-GET  /health -> {"status": "ok", "model": "all-MiniLM-L6-v2", "dim": 384}
-POST /embed  {"texts": ["..."]} -> {"model": ..., "dim": 384, "embeddings": [[...]]}
+GET  /health                    -> {"status": "ok" | "loading", "model": "all-MiniLM-L6-v2", "dim": 384, "blast_home": ...}
+                                   (503 if the model failed to load or with --no-embed)
+POST /embed                     {"texts": ["..."]} -> {"model": ..., "dim": 384, "embeddings": [[...]]}
+GET  /api/state                 -> {"topics": [...], "files": {...}}
+GET  /api/live                  server-sent events, "refresh" whenever the blackboard changes
+POST /api/topics/extend-budget  {"topic": "t_...", "additional_turns": 2, "reason": "..."}
+POST /api/topics/resolve        {"topic": "t_...", "status": "RESOLVED|ABANDONED|BUDGET_LIMITED", "conclusion": "..."}
 ```
+
+There is no auth: anything that can reach the port can write to the
+blackboard. Keep the default localhost bind unless you trust your network;
+with `--host 0.0.0.0` the server logs the address to open from other devices.
 
 Every event stores the model id it was embedded with; queries skip events from
 a different model, so switching models never mixes incompatible vectors.

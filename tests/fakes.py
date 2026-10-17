@@ -35,3 +35,29 @@ class ExplodingEmbedder:
 
     def encode(self, texts):
         raise AssertionError("embedder should not have been used")
+
+
+class SlowEmbedder(FakeEmbedder):
+    """Blocks its first encode (the server's warmup load) until release() is called."""
+
+    def __init__(self, model_id: str = "slow-model"):
+        super().__init__(model_id)
+        self.gate = __import__("threading").Event()
+
+    def release(self):
+        self.gate.set()
+
+    def encode(self, texts):
+        if not self.gate.wait(10):
+            raise AssertionError("SlowEmbedder never released")
+        return super().encode(texts)
+
+
+class BrokenEmbedder:
+    """Fails to load, like a model missing from the cache."""
+
+    model_id = "broken-model"
+
+    def encode(self, texts):
+        from blast import EmbeddingUnavailable
+        raise EmbeddingUnavailable("broken-model is not in the local cache")

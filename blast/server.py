@@ -1,117 +1,341 @@
-"""Blast embedding server: keeps one model loaded and serves embeddings over
-local HTTP, so short-lived agent processes don't each pay the model load.
+"""Blast server: one local process that keeps the embedding model loaded and
+serves the dashboard, so short-lived agents don't each pay the model load.
 
-    uv run blast-embed-server                 # 127.0.0.1:8765
-    uv run blast-embed-server --port 9000
+    uv run blast-server                          # http://127.0.0.1:8765
+    uv run blast-server --home ./test_blast_home
+    uv run blast-server --no-embed               # dashboard only, no model
 
-API (JSON):
-    GET  /health  -> {"status": "ok", "model": str, "dim": int}
+The dashboard is up as soon as the port is bound; the model loads in a
+background thread. /embed requests that arrive meanwhile wait for that load
+rather than failing, so agents share one load instead of each doing their own.
+
+Embeddings (used by RemoteEmbedder):
+    GET  /health  -> {"status": "ok" | "loading", "model": str, "dim": int | null, "blast_home": str}
+                     503 {"status": "failed" | "unavailable", "error": str, ...}
+                     when the model failed to load or the server runs with --no-embed
     POST /embed   {"texts": [str, ...]}
                   -> {"model": str, "dim": int, "embeddings": [[float, ...], ...]}
+
+Dashboard:
+    GET  /                          inspector UI
+    GET  /api/state                 topics replayed from blackboard.jsonl
+    GET  /api/live                  server-sent events: "refresh" on blackboard change
+    POST /api/topics/extend-budget  {"topic", "additional_turns"?, "reason"?, "author"?}
+    POST /api/topics/resolve        {"topic", "status"?, "conclusion"?, "author"?}
+
+Binds to localhost by default and has no auth: anything that can reach the
+port can embed and write to the blackboard.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import logging
+import os
 import signal
+import socket
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional
+from urllib.parse import urlsplit
 
+from . import dashboard
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder
 
 log = logging.getLogger("blast.server")
 
+DEFAULT_PORT = 8765
 MAX_BODY_BYTES = 4 * 1024 * 1024
 MAX_TEXTS = 512
+LIVE_POLL_SECS = 0.5
+LIVE_KEEPALIVE_SECS = 15.0
+MODEL_WAIT_SECS = 120.0  # how long /embed waits for a model still loading
 
 
-class EmbedServer(ThreadingHTTPServer):
+def blast_home(override: Optional[str] = None) -> Path:
+    """--home, else $BLAST_HOME, else ~/.blast (same rule as BlastEngine)."""
+    home = override or os.environ.get("BLAST_HOME") or str(Path.home() / ".blast")
+    return Path(home).expanduser().resolve()
+
+
+class HTTPError(Exception):
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+class BlastServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 128  # default 5 drops bursts of parallel agents (1s SYN retry)
 
-    def __init__(self, address, embedder: Embedder):
+    def __init__(self, address, embedder: Optional[Embedder], home: Path):
         self.embedder = embedder
         self.encode_lock = threading.Lock()  # one encode at a time on the model
-        self.dim = int(embedder.encode(["warmup"]).shape[1])  # load before serving
-        super().__init__(address, _Handler)
+        self.dim: Optional[int] = None
+        self.model_state = "off" if embedder is None else "loading"  # -> ready | failed
+        self.model_error: Optional[str] = None
+        self.model_settled = threading.Event()  # set once state leaves "loading"
+        if embedder is None:
+            self.model_settled.set()
+        self.home = home
+        self.blackboard_file = home / "blackboard.jsonl"
+        self.refs_dir = home / "refs"
+        self.stopping = threading.Event()  # ends /api/live streams on shutdown
+        self._load_started = False
+        super().__init__(address, _Handler)  # bind first: a busy port fails before the slow load
+
+    def serve_forever(self, *args: Any, **kwargs: Any) -> None:
+        if self.embedder is not None and not self._load_started:
+            self._load_started = True
+            threading.Thread(target=self._load_model, name="blast-model-load", daemon=True).start()
+        super().serve_forever(*args, **kwargs)
+
+    def _load_model(self) -> None:
+        log.info("loading %s in the background ...", self.embedder.model_id)
+        started = time.perf_counter()
+        try:
+            self.dim = int(self.embedder.encode(["warmup"]).shape[1])
+        except Exception as e:  # EmbeddingUnavailable, or anything torch throws
+            self.model_error = str(e)
+            self.model_state = "failed"
+            log.error("cannot load model %s: %s (dashboard still serving)", self.embedder.model_id, e)
+        else:
+            self.model_state = "ready"
+            log.info("model %s ready in %.1fs (dim=%d)",
+                     self.embedder.model_id, time.perf_counter() - started, self.dim)
+        finally:
+            self.model_settled.set()
+
+    def wait_for_model(self, timeout: Optional[float] = None) -> bool:
+        """Block until the model is loaded; False if it failed, is off, or timed out."""
+        self.model_settled.wait(timeout)
+        return self.model_state == "ready"
 
     @property
     def url(self) -> str:
         host, port = self.server_address[:2]
         return f"http://{host}:{port}"
 
+    def shutdown(self) -> None:
+        self.stopping.set()
+        super().shutdown()
+
+    def server_close(self) -> None:
+        self.stopping.set()
+        super().server_close()
+
 
 class _Handler(BaseHTTPRequestHandler):
-    server: EmbedServer
+    server: BlastServer
     protocol_version = "HTTP/1.1"
 
-    def _send(self, code: int, body: Dict[str, Any]) -> None:
-        data = json.dumps(body).encode()
+    # -- plumbing -------------------------------------------------------------
+
+    def _send(self, code: int, data: bytes, content_type: str) -> None:
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
-    def _error(self, code: int, message: str) -> None:
-        self._send(code, {"error": message})
+    def _json(self, code: int, body: Any) -> None:
+        self._send(code, json.dumps(body).encode(), "application/json")
 
-    def do_GET(self) -> None:
-        if self.path == "/health":
-            self._send(200, {"status": "ok", "model": self.server.embedder.model_id, "dim": self.server.dim})
-        else:
-            self._error(404, "not found")
-
-    def do_POST(self) -> None:
-        if self.path != "/embed":
-            return self._error(404, "not found")
+    def _body(self) -> Any:
+        # Requiring a JSON content type means a cross-site page can't POST here
+        # without a CORS preflight, which this server never approves.
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            raise HTTPError(415, "Content-Type must be application/json")
         length = int(self.headers.get("Content-Length") or 0)
         if length > MAX_BODY_BYTES:
-            return self._error(413, f"body larger than {MAX_BODY_BYTES} bytes")
+            raise HTTPError(413, f"body larger than {MAX_BODY_BYTES} bytes")
         try:
-            body = json.loads(self.rfile.read(length) or b"null")
+            return json.loads(self.rfile.read(length) or b"null")
         except json.JSONDecodeError:
-            return self._error(400, "invalid JSON")
-        texts = body.get("texts") if isinstance(body, dict) else None
-        if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
-            return self._error(400, 'expected {"texts": [string, ...]}')
-        if len(texts) > MAX_TEXTS:
-            return self._error(413, f"at most {MAX_TEXTS} texts per request")
+            raise HTTPError(400, "invalid JSON")
 
-        started = time.perf_counter()
+    def _dispatch(self, routes: Dict[str, Callable[[], None]]) -> None:
+        route = routes.get(urlsplit(self.path).path)
         try:
-            with self.server.encode_lock:
-                vecs = self.server.embedder.encode(texts) if texts else []
-        except EmbeddingUnavailable as e:
-            return self._error(503, str(e))
+            if route is None:
+                raise HTTPError(404, "not found")
+            route()
+        except HTTPError as e:
+            self._json(e.code, {"error": str(e)})
         except Exception as e:  # keep serving other clients
-            log.exception("encode failed")
-            return self._error(500, f"encode failed: {e}")
-        log.debug("embedded %d text(s) in %.1f ms", len(texts), (time.perf_counter() - started) * 1e3)
+            log.exception("%s %s failed", self.command, self.path)
+            self._json(500, {"error": f"internal error: {e}"})
 
-        self._send(200, {
-            "model": self.server.embedder.model_id,
-            "dim": self.server.dim,
-            "embeddings": [v.tolist() for v in vecs],
+    def do_GET(self) -> None:
+        self._dispatch({
+            "/": self._ui,
+            "/health": self._health,
+            "/api/state": self._state,
+            "/api/live": self._live,
+        })
+
+    def do_POST(self) -> None:
+        self._dispatch({
+            "/embed": self._embed,
+            "/api/topics/extend-budget": self._extend_budget,
+            "/api/topics/resolve": self._resolve,
         })
 
     def log_message(self, fmt: str, *args: Any) -> None:
         log.debug("%s %s", self.address_string(), fmt % args)
 
+    # -- embeddings -----------------------------------------------------------
 
-def make_server(embedder: Embedder, host: str = "127.0.0.1", port: int = 8765) -> EmbedServer:
-    return EmbedServer((host, port), embedder)
+    def _health(self) -> None:
+        srv = self.server
+        info = {"blast_home": str(srv.home)}
+        state = srv.model_state
+        if state == "off":
+            return self._json(503, {"status": "unavailable", "error": "server runs with --no-embed", **info})
+        if state == "failed":
+            return self._json(503, {"status": "failed", "error": srv.model_error, **info})
+        # "loading" still answers 200, so clients pick this server and wait for
+        # its load instead of each loading the model themselves.
+        self._json(200, {"status": "ok" if state == "ready" else "loading",
+                         "model": srv.embedder.model_id, "dim": srv.dim, **info})
+
+    def _embed(self) -> None:
+        srv = self.server
+        body = self._body()
+        texts = body.get("texts") if isinstance(body, dict) else None
+        if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
+            raise HTTPError(400, 'expected {"texts": [string, ...]}')
+        if len(texts) > MAX_TEXTS:
+            raise HTTPError(413, f"at most {MAX_TEXTS} texts per request")
+        if not srv.wait_for_model(MODEL_WAIT_SECS):
+            if srv.model_state == "off":
+                raise HTTPError(503, "no embedding model: server runs with --no-embed")
+            if srv.model_state == "failed":
+                raise HTTPError(503, f"model failed to load: {srv.model_error}")
+            raise HTTPError(503, f"model still loading after {MODEL_WAIT_SECS:.0f}s")
+
+        started = time.perf_counter()
+        try:
+            with srv.encode_lock:
+                vecs = srv.embedder.encode(texts) if texts else []
+        except EmbeddingUnavailable as e:
+            raise HTTPError(503, str(e))
+        log.debug("embedded %d text(s) in %.1f ms", len(texts), (time.perf_counter() - started) * 1e3)
+        self._json(200, {
+            "model": srv.embedder.model_id,
+            "dim": srv.dim,
+            "embeddings": [v.tolist() for v in vecs],
+        })
+
+    # -- dashboard ------------------------------------------------------------
+
+    def _ui(self) -> None:
+        self._send(200, dashboard.ui_html(), "text/html; charset=utf-8")
+
+    def _state(self) -> None:
+        self._json(200, dashboard.replay_blackboard(self.server.blackboard_file, self.server.refs_dir))
+
+    def _live(self) -> None:
+        """Push a refresh event whenever blackboard.jsonl changes."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.close_connection = True  # stream has no length; end it with the socket
+
+        def stamp():
+            try:
+                st = self.server.blackboard_file.stat()
+                return (st.st_mtime_ns, st.st_size)
+            except FileNotFoundError:
+                return None
+
+        last, last_write = stamp(), time.monotonic()
+        try:
+            while not self.server.stopping.wait(LIVE_POLL_SECS):
+                cur = stamp()
+                if cur != last:
+                    last = cur
+                    self.wfile.write(b'data: {"type": "refresh"}\n\n')
+                elif time.monotonic() - last_write >= LIVE_KEEPALIVE_SECS:
+                    self.wfile.write(b": keepalive\n\n")  # notices closed tabs
+                else:
+                    continue
+                self.wfile.flush()
+                last_write = time.monotonic()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _topic_body(self) -> Dict[str, Any]:
+        body = self._body()
+        if not isinstance(body, dict):
+            raise HTTPError(400, "expected a JSON object")
+        topic = body.get("topic")
+        if not isinstance(topic, str) or not topic:
+            raise HTTPError(400, "missing topic")
+        known = dashboard.replay_blackboard(self.server.blackboard_file)["topics"]
+        if not any(t["id"] == topic for t in known):
+            raise HTTPError(404, f"unknown topic {topic}")
+        return body
+
+    def _topic_action(self, fn: Callable[..., Dict[str, Any]], **kwargs: Any) -> None:
+        try:
+            entry = fn(self.server.blackboard_file, **kwargs)
+        except ValueError as e:
+            raise HTTPError(400, str(e))
+        log.info("%s %s (entry %s)", entry["action"], entry["topic"], entry["entry_id"])
+        self._json(200, {"status": "ok", "entry": entry})
+
+    def _extend_budget(self) -> None:
+        b = self._topic_body()
+        self._topic_action(
+            dashboard.extend_budget, topic=b["topic"],
+            additional_turns=b.get("additional_turns", 1),
+            reason=b.get("reason"), author=str(b.get("author", "human")),
+        )
+
+    def _resolve(self) -> None:
+        b = self._topic_body()
+        self._topic_action(
+            dashboard.resolve_topic, topic=b["topic"],
+            status=b.get("status", "RESOLVED"),
+            conclusion=b.get("conclusion"), author=str(b.get("author", "human")),
+        )
+
+
+def lan_address() -> Optional[str]:
+    """This machine's address on the local network (no packets are sent)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))  # any non-local address: picks the LAN interface
+            ip = s.getsockname()[0]
+        return None if ip.startswith("127.") else ip
+    except OSError:
+        return None
+
+
+def make_server(
+    embedder: Optional[Embedder],
+    host: str = "127.0.0.1",
+    port: int = DEFAULT_PORT,
+    home: Optional[Path] = None,
+) -> BlastServer:
+    """embedder=None serves the dashboard only (/embed and /health return 503)."""
+    return BlastServer((host, port), embedder, home or blast_home())
 
 
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--host", default="127.0.0.1", help="bind address (default: localhost only)")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="bind address (default: localhost only; 0.0.0.0 = reachable on your local network)")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--home", help="blast home (default: $BLAST_HOME or ~/.blast)")
     parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--no-embed", action="store_true", help="don't load a model; dashboard only")
     parser.add_argument("-v", "--verbose", action="store_true", help="log every request")
     args = parser.parse_args(argv)
 
@@ -119,17 +343,18 @@ def main(argv=None) -> None:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    log.info("loading %s ...", args.model)
-    started = time.perf_counter()
+    embedder = None if args.no_embed else LocalEmbedder(args.model)
     try:
-        server = make_server(LocalEmbedder(args.model), args.host, args.port)
-    except EmbeddingUnavailable as e:
-        log.error("cannot load model: %s", e)
-        sys.exit(1)
+        server = make_server(embedder, args.host, args.port, blast_home(args.home))
     except OSError as e:
         log.error("cannot bind %s:%d: %s", args.host, args.port, e)
         sys.exit(1)
-    log.info("model ready in %.1fs (dim=%d); serving on %s", time.perf_counter() - started, server.dim, server.url)
+    log.info("serving on %s (blast home: %s)", server.url, server.home)
+    if args.host in ("0.0.0.0", "::", ""):
+        ip = lan_address()
+        log.warning("reachable from your local network%s; there is no auth, so anyone on it can "
+                    "use the dashboard and write to the blackboard",
+                    f" at http://{ip}:{server.server_address[1]}/" if ip else "")
 
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:

@@ -102,10 +102,11 @@ class LocalEmbedder:
 
 
 class RemoteEmbedder:
-    """Client for a running ``blast-embed-server``. The model stays loaded in
+    """Client for a running ``blast-server``. The model stays loaded in
     the server, so each call costs milliseconds instead of a model load."""
 
-    def __init__(self, url: str = DEFAULT_URL, timeout: float = 30.0):
+    # Long enough to sit out a model load the server is still doing (~20-30s).
+    def __init__(self, url: str = DEFAULT_URL, timeout: float = 120.0):
         self.url = url.rstrip("/")
         self.timeout = timeout
         self._model_id: Optional[str] = None

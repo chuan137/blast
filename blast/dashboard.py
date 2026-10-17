@@ -1,0 +1,155 @@
+"""Dashboard logic: replay blackboard.jsonl into topics for the inspector UI,
+and append the human actions it offers (extend a topic's budget, resolve it).
+
+HTTP lives in ``blast.server``; the UI page is ``blast/static/dashboard.html``.
+"""
+from __future__ import annotations
+
+import fcntl
+import time
+import uuid
+from importlib import resources
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from .core import BlastEngine, _iter_records
+
+RESOLVE_STATUSES = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
+DEFAULT_BUDGET = 3
+
+
+def ui_html() -> bytes:
+    """The dashboard page, shipped inside the package."""
+    return resources.files("blast").joinpath("static/dashboard.html").read_bytes()
+
+
+def _read_records(blackboard_file: Path) -> List[Dict[str, Any]]:
+    if not blackboard_file.exists():
+        return []
+    with open(blackboard_file, "r", encoding="utf-8", errors="replace") as f:
+        fcntl.flock(f, fcntl.LOCK_SH)
+        try:
+            return list(_iter_records(f, blackboard_file))
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def _new_topic(r: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": r["topic"],
+        "title": r.get("title", r["topic"]),
+        "target": r.get("target", ""),
+        "constraints": r.get("constraints", []),
+        "status": r.get("status", "EXPLORING"),
+        "budget_max_turns": r.get("budget_max_turns", r.get("budget_max_spikes", DEFAULT_BUDGET)),
+        "turns_map": {},
+        "files": set(),
+    }
+
+
+def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Fold blackboard.jsonl into {"topics": [...], "files": {...}}.
+
+    Records for a topic seen before its DECLARE_TOPIC are ignored."""
+    topics: Dict[str, Dict[str, Any]] = {}  # insertion order = declaration order
+
+    for r in _read_records(blackboard_file):
+        tid = r.get("topic")
+        if not tid:
+            continue
+        action = r.get("action")
+        if action == "DECLARE_TOPIC":
+            if tid not in topics:
+                topics[tid] = _new_topic(r)
+            else:  # re-declared: reopened, maybe with a new budget
+                if "budget_max_turns" in r:
+                    topics[tid]["budget_max_turns"] = r["budget_max_turns"]
+                topics[tid]["status"] = "EXPLORING"
+        t = topics.get(tid)
+        if t is None:
+            continue
+        if action == "EXTEND_BUDGET":
+            t["budget_max_turns"] = (t["budget_max_turns"] or DEFAULT_BUDGET) + r.get("additional_turns", 1)
+            t["status"] = "EXPLORING"
+        elif action == "RESOLVE_TOPIC":
+            t["status"] = r.get("status", "RESOLVED")
+            t["conclusion"] = r.get("conclusion", "")
+
+        t["turns_map"].setdefault(r.get("turn", 1), []).append(r)
+        for ref in r.get("refs", []):
+            if isinstance(ref, str) and ("/" in ref or ref.endswith(".md")):
+                t["files"].add(ref)
+
+    topics_list = []
+    for t in topics.values():
+        turns_map = t.pop("turns_map")
+        t["turns"] = [{"turn": n, "entries": turns_map[n], "anomalies": []} for n in sorted(turns_map)]
+        t["total_turns"] = len(t["turns"])
+        t["total_entries"] = sum(len(e) for e in turns_map.values())
+        t["anomalies"] = []
+        t["changed_files"] = []
+        t["files"] = sorted(t["files"])
+        topics_list.append(t)
+
+    return {"topics": topics_list, "files": _load_ref_files(refs_dir)}
+
+
+def _load_ref_files(refs_dir: Optional[Path]) -> Dict[str, Any]:
+    files: Dict[str, Any] = {}
+    if not refs_dir or not refs_dir.is_dir():
+        return files
+    for p in sorted(refs_dir.glob("*.md")):
+        try:
+            content = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        key = f"refs/{p.name}"
+        files[key] = {
+            "path": key,
+            "filename": p.name,
+            "content": content,
+            "lines": len(content.splitlines()),
+            "lang": "markdown",
+        }
+    return files
+
+
+def _append_action(blackboard_file: Path, action: str, topic: str, author: str, **fields: Any) -> Dict[str, Any]:
+    entry = {
+        "entry_id": f"b_{uuid.uuid4().hex[:8]}",
+        "topic": topic,
+        "action": action,
+        "author": author,
+        **fields,
+        "timestamp": time.time(),
+    }
+    blackboard_file.parent.mkdir(parents=True, exist_ok=True)
+    BlastEngine._append(blackboard_file, entry)
+    return entry
+
+
+def extend_budget(blackboard_file: Path, topic: str, additional_turns: int = 1,
+                  reason: Optional[str] = None, author: str = "human") -> Dict[str, Any]:
+    if not topic:
+        raise ValueError("missing topic")
+    if isinstance(additional_turns, bool) or not isinstance(additional_turns, int) or additional_turns < 1:
+        raise ValueError("additional_turns must be a positive integer")
+    return _append_action(
+        blackboard_file, "EXTEND_BUDGET", topic, author,
+        additional_turns=additional_turns,
+        reason=reason or f"Budget extended by {additional_turns} turn(s)",
+    )
+
+
+def resolve_topic(blackboard_file: Path, topic: str, status: str = "RESOLVED",
+                  conclusion: Optional[str] = None, author: str = "human") -> Dict[str, Any]:
+    if not topic:
+        raise ValueError("missing topic")
+    status = str(status).upper()
+    if status not in RESOLVE_STATUSES:
+        raise ValueError(f"status must be one of {', '.join(RESOLVE_STATUSES)}")
+    return _append_action(
+        blackboard_file, "RESOLVE_TOPIC", topic, author,
+        status=status,
+        conclusion=conclusion or f"Topic resolved as {status}",
+    )

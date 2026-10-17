@@ -13,13 +13,17 @@ dependencies = [
 ]
 
 [project.scripts]
-blast-embed-server = "blast.server:main"
+blast-server = "blast.server:main"
+blast-embed-server = "blast.server:main"  # old name, kept for existing scripts
 
 [dependency-groups]
 dev = ["pytest>=8.0"]
 
 [tool.setuptools]
 packages = ["blast"]
+
+[tool.setuptools.package-data]
+blast = ["static/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
