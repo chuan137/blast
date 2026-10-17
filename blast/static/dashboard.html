@@ -95,10 +95,7 @@
     .quiet-select { background: transparent; border: 0; outline: none; cursor: pointer; font-size: 12px; color: var(--text-faint); }
     .quiet-select:hover { color: var(--text-main); }
     .quiet-select option { background: var(--bg-surface); color: var(--text-main); }
-    .title-select { min-width: 0; max-width: 100%; background: transparent; border: 0; outline: none; cursor: pointer;
-      font-size: 14px; color: var(--text-main); padding: 4px 2px; border-radius: 8px; text-overflow: ellipsis; }
-    .title-select:hover { background: var(--bg-elevated); }
-    .title-select option { background: var(--bg-surface); color: var(--text-main); }
+    .file-picker option { background: var(--bg-surface); color: var(--text-main); }
     .section-label { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; font-size: 12px; color: var(--text-faint); }
     .section-label .count { margin-left: 4px; }
     .nav-item { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px; border-radius: 8px; font-size: 13px;
@@ -142,24 +139,59 @@
     .turn-divider { display: flex; align-items: center; gap: 10px; padding-top: 8px; font-size: 12px; color: var(--text-faint); }
     .turn-divider::before, .turn-divider::after { content: ""; flex: 1; height: 1px; background: var(--border-subtle); }
 
+    /* Pinned topic header */
+    .status-quiet { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: 6px; font-size: 12px; color: var(--text-faint); white-space: nowrap; }
+    .status-quiet .dot { width: 6px; height: 6px; border-radius: 999px; background: var(--dot, var(--text-faint)); }
+    .status-quiet.s-resolved { --dot: var(--accent-green); }
+    .status-quiet.s-exploring { --dot: var(--accent-blue); }
+    .status-quiet.s-budget { --dot: var(--accent-amber); }
+    @container centerbar (max-width: 460px) { #center-bar .status-quiet .sep, #topic-turns-badge { display: none; } }
+    .goal { padding: 0 12px 10px; cursor: default; }
+    .pane-title { flex: 1; min-width: 0; padding-left: 6px; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .file-picker { position: relative; cursor: pointer; }
+    .file-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+    .file-picker.is-single { display: none; }
+    .bar-title { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--text-main); }
+    .pane-sub { flex-shrink: 0; padding: 0 18px 10px; }
+    .file-meta { display: block; min-width: 0; height: 20px; font-size: 13px; line-height: 20px; color: var(--text-faint);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .file-meta.is-clipped { cursor: pointer; }
+    .file-meta.is-open { height: auto; white-space: normal; cursor: default; }
+    .file-meta .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--text-sub); }
+    .file-meta .dot-sep { margin: 0 2px; }
+    #topic-head.sidebar-closed .goal { padding-left: 50px; }  /* line up with the title when the sidebar button shows */
+    .goal-line { display: flex; align-items: baseline; gap: 12px; min-height: 20px; line-height: 20px; }
+    .goal:not(.is-open) .goal-line { height: 20px; align-items: center; }
+    .goal-text { flex: 1; min-width: 0; color: var(--text-sub); line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .goal.is-open .goal-text { white-space: normal; color: var(--text-main); }
+    .goal-more { display: none; margin-top: 8px; color: var(--text-sub); line-height: 1.55; }
+    .goal.is-open .goal-more { display: block; }
+    .goal.is-open { max-height: 40vh; overflow-y: auto; }
+    .goal.is-expandable:not(.is-open) { cursor: pointer; }
+    .goal.is-expandable:not(.is-open):hover .goal-text { color: var(--text-main); }
+    .goal-label { margin-bottom: 2px; font-size: 12px; color: var(--text-faint); }
+    .goal-toggle { display: none; flex-shrink: 0; align-items: center; gap: 2px; font-size: 12px; color: var(--text-faint); white-space: nowrap; }
+    .goal.is-expandable .goal-toggle { display: inline-flex; }
+    .goal-toggle:hover { color: var(--text-main); }
+    .goal-toggle svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; transition: transform .15s; }
+    .goal.is-open .goal-toggle svg { transform: rotate(180deg); }
+
     /* View menu (three-dot) */
     .menu-wrap { position: relative; flex-shrink: 0; }
-    .view-switch { height: 32px; flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; padding: 0 8px 0 10px;
-      border-radius: 8px; font-size: 13px; color: var(--text-sub); transition: background-color .15s, color .15s; }
-    .view-switch:hover, .view-switch.is-open { background: var(--bg-elevated); color: var(--text-main); }
-    .view-switch svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
-      transition: transform .15s; }
-    .view-switch.is-open svg { transform: rotate(180deg); }
     .menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 45; min-width: 180px; padding: 4px;
       background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.28); }
     .menu.hidden { display: none; }
     .menu-label { padding: 6px 8px 4px; font-size: 11px; color: var(--text-faint); }
     .menu-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 8px; border-radius: 6px;
       font-size: 13px; color: var(--text-sub); text-align: left; }
+    .menu-item { white-space: nowrap; }
     .menu-item:hover { background: var(--bg-elevated); color: var(--text-main); }
     .menu-item .check { width: 14px; height: 14px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 2; visibility: hidden; }
     .menu-item.is-active { color: var(--text-main); }
     .menu-item.is-active .check { visibility: visible; }
+    .icon-btn.is-open { background: var(--bg-elevated); color: var(--text-main); }
+    .menu-item .icon { width: 14px; height: 14px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .menu-sep { height: 1px; margin: 4px 4px; background: var(--border-subtle); }
     .menu-item .kbd { margin-left: auto; font-size: 11px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
     #window-controls { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
@@ -209,15 +241,16 @@
 
     <!-- CENTER -->
     <main class="flex-1 flex flex-col bg-[var(--bg-canvas)] overflow-hidden min-w-0">
-      <div id="center-bar" class="bar">
+      <div id="center-bar" class="bar" style="container: centerbar / inline-size">
         <button id="sidebar-open-btn" onclick="toggleLeftSidebar()" class="icon-btn hidden" title="Show sidebar ([)">
           <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 4.5v15"/></svg>
         </button>
         <div class="flex items-center gap-2 min-w-0 flex-1 text-[14px]">
           <span class="text-[var(--text-sub)] flex-shrink-0">Topics</span>
           <span class="text-[var(--text-faint)] flex-shrink-0">/</span>
-          <span id="topic-status-dot" class="w-2 h-2 rounded-full flex-shrink-0 bg-blue-400"></span>
-          <span id="topic-title-text" class="truncate text-[var(--text-main)]"></span>
+          <span id="topic-title-text" class="bar-title truncate"></span>
+          <!-- Topic status lives inline with the title: no extra row -->
+          <span id="topic-status-pill" class="status-quiet"><span class="dot"></span><span id="topic-status-text"></span><span class="sep">·</span><span id="topic-turns-badge"></span></span>
         </div>
 
         <div id="topic-anomaly-pill" class="hidden items-center gap-1 h-8 px-2.5 rounded-lg bg-amber-500/10 text-amber-500 text-[13px]">
@@ -225,15 +258,19 @@
         </div>
 
         <div id="view-menu-wrap" class="menu-wrap">
-          <button id="view-menu-btn" onclick="toggleViewMenu(event)" class="view-switch" title="Switch view (1 / 2 / 3)" aria-haspopup="menu" aria-expanded="false">
-            <span id="view-menu-label">Deliberation</span>
-            <svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>
+          <button id="view-menu-btn" onclick="toggleViewMenu(event)" class="icon-btn" title="View and topic actions" aria-haspopup="menu" aria-expanded="false">
+            <svg viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="12" cy="5.5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="18.5" r="1.6"/></g></svg>
           </button>
           <div id="view-menu" class="menu hidden" role="menu">
             <div class="menu-label">View</div>
             <button id="mode-btn-thread" class="menu-item is-active" role="menuitemradio" onclick="switchViewMode('THREAD'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Deliberation</span><span class="kbd">1</span></button>
             <button id="mode-btn-timeline" class="menu-item" role="menuitemradio" onclick="switchViewMode('TIMELINE'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Timeline</span><span class="kbd">2</span></button>
             <button id="mode-btn-audit" class="menu-item" role="menuitemradio" onclick="switchViewMode('AUDIT'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Audit</span><span class="kbd">3</span></button>
+            <div class="menu-sep"></div>
+            <div class="menu-label">Topic</div>
+            <button class="menu-item" role="menuitem" onclick="closeViewMenu(); openExtendBudgetModal()"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>Extend budget…</span></button>
+            <button class="menu-item" role="menuitem" onclick="closeViewMenu(); openResolveModal()"><svg class="icon" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4" rx="1"/><path d="M5.5 8.5v10a1 1 0 001 1h11a1 1 0 001-1v-10M10 12.5h4"/></svg><span>Close topic…</span></button>
+            <button class="menu-item" role="menuitem" onclick="closeViewMenu(); copyTopicId()"><svg class="icon" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg><span>Copy topic id</span><span id="topic-id-text" class="kbd font-mono"></span></button>
           </div>
         </div>
 
@@ -249,33 +286,24 @@
         </div>
       </div>
 
-      <div id="center-scroll" class="flex-1 overflow-y-auto">
-        <div class="max-w-3xl mx-auto px-6 pt-2 pb-10">
-          <!-- Topic intro: metadata + goal, part of the content, not chrome -->
-          <div class="pb-5 mb-5 border-b border-[var(--border-subtle)] space-y-2">
-            <div class="flex items-center gap-2">
-              <div class="meta flex-1">
-                <span id="topic-status-text"></span>
-                <span>·</span>
-                <span id="topic-turns-badge"></span>
-                <span>·</span>
-                <span id="topic-id-text" class="font-mono"></span>
-              </div>
-              <button onclick="openExtendBudgetModal()" class="text-btn" title="Give this topic more turns">Extend budget</button>
-              <button onclick="openResolveModal()" class="text-btn" title="Resolve or close this topic">Close topic</button>
-            </div>
-            <details id="topic-target-drawer" class="group">
-              <summary class="flex items-baseline gap-2 cursor-pointer text-[13px] text-[var(--text-sub)] hover:text-[var(--text-main)]">
-                <span class="group-open:rotate-90 transition-transform text-[10px] text-[var(--text-faint)]">▶</span>
-                <span id="topic-target-preview" class="truncate group-open:whitespace-normal"></span>
-              </summary>
-              <div class="mt-2 ml-4 space-y-1.5 text-[13px] text-[var(--text-sub)]">
-                <div id="topic-target-full" class="hidden"></div>
-                <div id="topic-constraints-list" class="space-y-1"></div>
-              </div>
-            </details>
+      <!-- Topic goal: a one-line subtitle under the title, aligned with it.
+           Click to read the full goal and constraints. -->
+      <section id="topic-head" class="flex-shrink-0 border-b border-[var(--border-subtle)]">
+        <div id="topic-goal" class="goal" onclick="toggleGoal(event)">
+          <div class="goal-line">
+            <div id="topic-target-preview" class="goal-text"></div>
+            <button type="button" id="topic-goal-toggle" class="goal-toggle"><span>More</span>
+              <svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
           </div>
+          <div id="topic-goal-more" class="goal-more">
+            <div class="goal-label">Constraints</div>
+            <div id="topic-constraints-list" class="space-y-1"></div>
+          </div>
+        </div>
+      </section>
 
+      <div id="center-scroll" class="flex-1 overflow-y-auto">
+        <div class="max-w-3xl mx-auto px-6 pt-5 pb-10">
           <div id="view-thread" class="space-y-4"></div>
           <div id="view-timeline" class="hidden space-y-4"></div>
           <div id="view-audit" class="hidden space-y-4"></div>
@@ -289,19 +317,24 @@
     <!-- RIGHT: FILE PANEL -->
     <aside id="right-inspector" class="flex-shrink-0 bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] flex flex-col h-full z-10" style="width: 420px; min-width: 260px; max-width: 80vw;">
       <div id="inspector-bar" class="bar">
-        <select id="inspector-file-selector" onchange="openWorkspaceFile(this.value)" class="title-select" title="Files referenced by this topic"></select>
-        <span class="flex-1"></span>
+        <div id="inspector-title" class="pane-title"></div>
+        <!-- File picker: an icon button with the native select laid over it -->
+        <label class="icon-btn file-picker" title="Switch file">
+          <svg viewBox="0 0 24 24"><path d="M8 9.5l4-4 4 4M8 14.5l4 4 4-4"/></svg>
+          <select id="inspector-file-selector" onchange="openWorkspaceFile(this.value)" aria-label="Switch file"></select>
+        </label>
         <button onclick="copyActiveFileContent()" class="icon-btn" title="Copy file content">
           <svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg>
         </button>
       </div>
+      <!-- File metadata: one line, same height as the topic goal row so both
+           dividers sit on one horizontal line across the window -->
+      <div class="pane-sub border-b border-[var(--border-subtle)]">
+        <div id="inspector-file-meta" class="file-meta" onclick="if (this.classList.contains('is-clipped') || this.classList.contains('is-open')) this.classList.toggle('is-open')"></div>
+      </div>
 
-      <div class="flex-1 overflow-y-auto px-5 pt-2 pb-6">
+      <div class="flex-1 overflow-y-auto px-5 pt-4 pb-6">
         <div id="inspector-file-content" class="text-[13px] text-[var(--text-sub)] leading-relaxed"></div>
-        <div class="mt-6 pt-3 border-t border-[var(--border-subtle)]">
-          <div class="section-label" style="padding-left: 0">Cited by</div>
-          <div id="inspector-backlinks-container" class="flex flex-wrap gap-1.5"></div>
-        </div>
       </div>
     </aside>
 
@@ -586,12 +619,30 @@
       titleEl.innerText = topic.title;
       titleEl.title = topic.title;
       document.title = topic.title + ' · BLAST';
-      document.getElementById('topic-status-dot').className = 'w-2 h-2 rounded-full flex-shrink-0 ' + statusDot(topic.status);
       document.getElementById('topic-status-text').innerText = statusLabel(topic.status);
-      document.getElementById('topic-turns-badge').innerText = 'Turn ' + topic.total_turns + (topic.budget_max_turns ? ' of ' + topic.budget_max_turns : '');
+      document.getElementById('topic-status-pill').className = 'status-quiet ' +
+        ({ RESOLVED: 's-resolved', EXPLORING: 's-exploring', BUDGET_LIMITED: 's-budget' }[topic.status] || '');
+      const used = topic.total_turns || 0, max = topic.budget_max_turns || 0;
+      document.getElementById('topic-turns-badge').innerText = max ? used + '/' + max + ' turns' : used + (used === 1 ? ' turn' : ' turns');
       document.getElementById('topic-id-text').innerText = topic.id;
 
       document.getElementById('topic-target-preview').innerText = topic.target || 'No goal recorded.';
+      const goal = document.getElementById('topic-goal');
+      goal.classList.remove('is-open');
+      const declares = [];
+      topic.turns.forEach(function(tn) { tn.entries.forEach(function(e) { if (e.action === 'DECLARE_TOPIC') declares.push(e); }); });
+      const fmtWhen = function(ts) {
+        return ts ? new Date(ts * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+      };
+      // Who opened the topic is metadata: it lives in the status tooltip, not the goal block
+      var tip = [statusLabel(topic.status)];
+      if (declares.length) {
+        const first = declares[0], last = declares[declares.length - 1];
+        tip.push('Opened by ' + (first.author || 'agent') + (first.timestamp ? ', ' + fmtWhen(first.timestamp) : ''));
+        if (declares.length > 1) tip.push('Reopened ' + fmtWhen(last.timestamp));
+      }
+      tip.push(topic.id);
+      document.getElementById('topic-status-pill').title = tip.join('\n');
 
       const constraintsContainer = document.getElementById('topic-constraints-list');
       constraintsContainer.innerHTML = (topic.constraints && topic.constraints.length > 0)
@@ -600,12 +651,39 @@
           }).join('')
         : '<div class="text-[var(--text-faint)]">No constraints recorded.</div>';
 
+      requestAnimationFrame(syncGoalExpandable);
+
       var anomaly = (topic.anomalies && topic.anomalies[0]) || null;
       topic.turns.forEach(function(tn) { if (!anomaly && tn.anomalies && tn.anomalies.length) anomaly = tn.anomalies[0]; });
       const pill = document.getElementById('topic-anomaly-pill');
       pill.classList.toggle('hidden', !anomaly);
       pill.classList.toggle('flex', !!anomaly);
       if (anomaly) document.getElementById('topic-anomaly-desc').innerText = anomaly.label || anomaly.type;
+    }
+
+    // Offer "More" only when something is hidden: a cut-off goal or constraints
+    function syncGoalExpandable() {
+      const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
+      const goal = document.getElementById('topic-goal');
+      const t = document.getElementById('topic-target-preview');
+      const n = topic && topic.constraints ? topic.constraints.length : 0;
+      const open = goal.classList.contains('is-open');
+      goal.classList.toggle('is-expandable', open || n > 0 || t.scrollWidth > t.clientWidth + 1);
+      goal.dataset.moreLabel = n ? n + ' constraint' + (n === 1 ? '' : 's') : 'More';
+      document.querySelector('#topic-goal-toggle span').textContent = open ? 'Less' : goal.dataset.moreLabel;
+    }
+
+    function toggleGoal(e) {
+      const goal = document.getElementById('topic-goal');
+      if (!goal.classList.contains('is-expandable')) return;
+      if (goal.classList.contains('is-open') && !e.target.closest('#topic-goal-toggle')) return;  // collapse via the button only
+      goal.classList.toggle('is-open');
+      syncGoalExpandable();
+    }
+
+    function copyTopicId() {
+      const id = currentTopicId;
+      if (id && navigator.clipboard) navigator.clipboard.writeText(id).then(function() { showToast('Copied ' + id); });
     }
 
     // Switch View Mode (Thread / Timeline / Audit)
@@ -616,8 +694,6 @@
         document.getElementById('mode-btn-' + m).classList.toggle('is-active', on);
         document.getElementById('view-' + m).classList.toggle('hidden', !on);
       });
-      document.getElementById('view-menu-label').textContent =
-        { THREAD: 'Deliberation', TIMELINE: 'Timeline', AUDIT: 'Audit' }[mode];
       renderActiveView();
     }
 
@@ -652,11 +728,15 @@
       var html = '';
 
       topic.turns.forEach(function(turnObj) {
-        html += (
-          '<div class="turn-divider">Turn ' + turnObj.turn + '</div>'
-        );
-
+        var dividerDone = false;
         turnObj.entries.forEach(function(entry) {
+          // The declare record is what the pinned header shows (goal, constraints,
+          // opener), so the thread skips it and starts at the first real entry.
+          if (entry.action === 'DECLARE_TOPIC') return;
+          if (!dividerDone) {
+            html += '<div class="turn-divider">Turn ' + turnObj.turn + '</div>';
+            dividerDone = true;
+          }
           if (entry.action === 'DECIDER_CHECK') {
             html += renderDeciderCard(entry);
           } else {
@@ -898,6 +978,7 @@
         return '<option value="' + f + '" ' + selected + '>' + f + '</option>';
       }).join('');
 
+      select.parentElement.classList.toggle('is-single', allUnique.length < 2);
       if (allUnique.length > 0) {
         if (!allUnique.includes(currentFileKey)) {
           currentFileKey = allUnique[0];
@@ -928,38 +1009,61 @@
     function displayFileContent(key) {
       const file = FILES_DATA[key];
       const viewer = document.getElementById('inspector-file-content');
+      const meta = document.getElementById('inspector-file-meta');
+      const titleEl = document.getElementById('inspector-title');
       if (!file) {
+        titleEl.textContent = String(key || '').split('/').pop();
+        titleEl.title = key || '';
         viewer.innerHTML = '<div class="p-4 text-center text-xs text-[var(--text-faint)]">File content not inlined.</div>';
+        meta.innerHTML = '<span>' + escapeHtml(key || '') + '</span><span>·</span><span>Not inlined</span>';
         return;
       }
 
       renderFilesList();
+      // Panel title: the document's own H1 when it has one, else the file name.
+      // The H1 is then dropped from the body so it isn't shown twice.
+      // Agents also put a provenance line under the H1 ("Topic: … · Entry: … · Turn 3");
+      // that moves into the panel's metadata row so there is one row, not two.
+      var docTitle = file.filename || key;
+      var provenance = null;
       if (file.lang === 'markdown') {
         viewer.innerHTML = renderMarkdown(file.content);
+        const h1 = viewer.querySelector('h1');  // only if it opens the document
+        if (h1 && h1.textContent.trim() && viewer.textContent.trim().indexOf(h1.textContent.trim()) === 0) {
+          docTitle = h1.textContent.trim().replace(/^ref\s*:\s*/i, '') || h1.textContent.trim();  // "Ref: …" prefix is noise here
+          const next = h1.nextElementSibling;
+          if (next && next.tagName === 'P' && /^topic\s*:/i.test(next.textContent.trim())) {
+            provenance = next.innerHTML;
+            next.remove();
+          }
+          h1.remove();
+        }
       } else {
         viewer.innerHTML = renderCode(file.content);
       }
+      titleEl.textContent = docTitle;
+      titleEl.title = docTitle + '\n' + (file.path || key);
+      const selfId = String(file.filename || '').replace(/\.[^.]+$/, '');  // refs/b_xxx.md was written by entry b_xxx
 
-      // Backlinks
-      const backlinks = [];
-      TOPICS_DATA.forEach(function(t) {
-        t.turns.forEach(function(turn) {
-          turn.entries.forEach(function(e) {
-            if ((e.refs || []).some(function(r) { return r === key || r.endsWith(file.filename); })) {
-              backlinks.push({ topic: t.id, entry: e.entry_id });
-            }
-          });
+      const segs = [];
+      if (provenance) {
+        // Keep the provenance segments that add something: drop "Topic: <current topic>"
+        // and "Entry: <this file's own entry>", which the dashboard already shows.
+        provenance.split(/\s+·\s+/).forEach(function(seg) {
+          const tmp = document.createElement('span');
+          tmp.innerHTML = seg;
+          const text = tmp.textContent.trim();
+          if (/^topic\s*:\s*/i.test(text) && text.indexOf(currentTopicId) !== -1) return;
+          if (/^entry\s*:\s*/i.test(text) && selfId && text.indexOf(selfId) !== -1) return;
+          tmp.querySelectorAll('code').forEach(function(c) { c.className = 'mono'; });
+          tmp.querySelectorAll('strong, em').forEach(function(b) { b.replaceWith(document.createTextNode(b.textContent)); });
+          if (text) segs.push(tmp.innerHTML);
         });
-      });
-
-      const backlinksContainer = document.getElementById('inspector-backlinks-container');
-      if (backlinks.length > 0) {
-        backlinksContainer.innerHTML = backlinks.slice(0, 4).map(function(b) {
-          return '<button onclick="selectTopicAndEntry(\'' + b.topic + '\', \'' + b.entry + '\')" class="chip" title="' + b.topic + '">' + b.entry + '</button>';
-        }).join('');
-      } else {
-        backlinksContainer.innerHTML = '<span class="meta">No entries cite this file.</span>';
       }
+      if (!segs.length) segs.push('<span class="mono">' + escapeHtml(file.path || key) + '</span>');
+      meta.innerHTML = segs.join(' <span class="dot-sep">·</span> ');
+      meta.classList.remove('is-open');
+      requestAnimationFrame(function() { meta.classList.toggle('is-clipped', meta.scrollWidth > meta.clientWidth + 1); });
     }
 
     function selectTopicAndEntry(tid, eid) {
@@ -980,6 +1084,8 @@
       leftSidebarOpen = !leftSidebarOpen;
       document.getElementById('left-sidebar').classList.toggle('-ml-72', !leftSidebarOpen);
       document.getElementById('sidebar-open-btn').classList.toggle('hidden', leftSidebarOpen);
+      document.getElementById('topic-head').classList.toggle('sidebar-closed', !leftSidebarOpen);
+      requestAnimationFrame(syncGoalExpandable);
       applyResponsiveLayout();
     }
 
@@ -1326,6 +1432,7 @@
       initRightSplitter();
       applyResponsiveLayout();
       window.addEventListener('resize', applyResponsiveLayout);
+      window.addEventListener('resize', syncGoalExpandable);
       // Clicking the thread dismisses the overlaid file panel
       document.querySelector('main').addEventListener('mousedown', function(e) {
         if (!e.target.closest('.file-link, [onclick*="openWorkspaceFile"], #inspector-open-btn')) dismissInspectorOverlay();
