@@ -23,8 +23,12 @@ def test_push_event_stores_metadata_and_model(engine):
     )
     (rec,) = _records(engine)
     assert rec["id"] == eid
-    assert rec["embed_model"] == "fake-bow"
-    assert len(rec["embedding"]) == 64
+    assert rec["vec_dim"] == 64
+    assert rec["vec_offset"] == 0
+    assert engine.vecs_file.exists()
+    assert engine.vecs_file.stat().st_size == 64 * 4
+    vec = engine._resolve_vector(rec)
+    assert vec is not None and len(vec) == 64
     assert (rec["category"], rec["author"], rec["workspace"], rec["repo"], rec["task_id"]) == (
         "constraint", "w1", "/ws", "r", "t",
     )

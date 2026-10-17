@@ -1,8 +1,8 @@
 # BLAST Architecture Document
 
-**Document Version:** 3.2 (Third Revision — Final Post-Review)  
-**Status:** Accepted Design Specification (Implemented in [`blast/core.py`](blast/core.py): Task Queue, $O(1)$ `push_event`, Deterministic Learning IDs, `MEMORY`/`SUPERSEDE` Folding & Validation, Torn-Line Repair, `blast-embed-server`; Pending Implementation: Blackboard Turn Methods, `events.vecs.f32` Binary Sidecar, Hybrid IDF Query Pipeline & `MEMORY.md` Renderer; Thresholds & Latency Figures Provisional on Synthetic Benchmark [`benchmarks/ltm_eval.py`](benchmarks/ltm_eval.py))  
-**Date:** 2026-10-16  
+**Document Version:** 3.3 (Third Revision — Event-Log LTM Implementation Complete)  
+**Status:** Accepted Design Specification (Fully Implemented in [`blast/core.py`](blast/core.py): Task Queue, Blackboard Subsystem & Turn Loop, Event-Log Long-Term Memory (LTM) Subsystem with `events.vecs.f32` Binary Sidecar, Multi-Clause BM25 IDF Hybrid Retrieval, `MEMORY.md` View Renderer, Deterministic Learning IDs, `MEMORY`/`SUPERSEDE` Folding & Validation, Torn-Line Repair, `blast-server`; Thresholds & Latency Figures Reproducible on [`benchmarks/ltm_eval.py`](benchmarks/ltm_eval.py))  
+**Date:** 2026-10-17  
 **Topic:** Single-Agent Turn Loop, Budget-Bounded Blackboard & Event-Log Long-Term Memory (LTM)  
 
 ---
@@ -347,7 +347,7 @@ Both Blackboard and Long-Term Memory capabilities integrate directly into `Blast
 
 ```python
 class BlastEngine:
-    # --- Topic & Blackboard Methods (Accepted Spec / Pending in core.py) ---
+    # --- Topic & Blackboard Methods (Implemented in core.py) ---
 
     def declare_topic(
         self,
@@ -449,7 +449,7 @@ class BlastEngine:
         supersedes: Optional[List[str]] = None,
         on_conflict: str = "skip_exact",  # 'skip_exact' (exact text only) | 'ignore' | 'raise'
     ) -> str:
-        """Implemented in core.py (baseline + event_id/exist_ok); sidecar & on_conflict pending."""
+        """Implemented in core.py: binary sidecar append, deterministic learning ID recovery, tags, supersedes, and on_conflict ('skip_exact', 'ignore', 'raise')."""
 
     def supersede_event(
         self,
@@ -468,7 +468,7 @@ class BlastEngine:
         repo: Optional[str] = None,
         tags: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
-        """Write-time dedup check: return active memories in (workspace, repo) scope
+        """Implemented in core.py: write-time dedup check returning active memories in (workspace, repo) scope
         meeting provisional rule cos >= 0.72 or (cos >= 0.55 and jaccard >= 0.30)."""
 
     def query_events(
@@ -481,10 +481,10 @@ class BlastEngine:
         filter_category: Optional[str] = None,
         active_only: bool = True,
     ) -> List[Dict[str, Any]]:
-        """Implemented in core.py (metadata + active_only fold + cosine); multi-clause IDF pending."""
+        """Implemented in core.py: multi-clause decomposition, code-aware dual tokenization, BM25 IDF coverage, max-pooling, and provisional disjunctive gate."""
 
     def render_memory_view(self, force: bool = False) -> str:
-        """Lazily fold active memories from events.jsonl and atomically write MEMORY.md
+        """Implemented in core.py: lazily fold active memories from events.jsonl and atomically write MEMORY.md
         when events.jsonl is newer than MEMORY.md (or when force=True)."""
 ```
 
@@ -531,3 +531,4 @@ When LTM folds `events.jsonl` (`BlastEngine._load_events`):
 | **3.0** | 2026-10-16 | BLAST Team | Third revision: Event-Log Long-Term Memory (LTM) subsystem (`events.jsonl` + `events.vecs.f32` + `MEMORY.md`), `MEMORY`/`SUPERSEDE` folding, write-time contextualization, and hybrid retrieval. |
 | **3.1** | 2026-10-16 | BLAST Team | Post-peer-review revision (`t_d9bf7273` Turn 2): Fixed torn-line append corruption (M4) and validated `SUPERSEDE` state machine + 12-hex IDs (M6, S4) in `blast/core.py`; added `benchmarks/ltm_eval.py`. |
 | **3.2** | 2026-10-16 | BLAST Team | Final peer-review closure (`t_d9bf7273` Turn 4, closing N1–N6): Restored $O(1)$ `push_event` without log fold (N5); added `deterministic_learning_id` + `exist_ok` recovery (N6); restricted `skip_exact` to exact normalized text (N2); dropped dense prefix after dev/held-out & scoped/unscoped evaluation proved raw `summary` + lexical `tags` achieves identical `0.9565` held-out F1 without cosine inflation (N3); documented both scoped (`36.8 ms` cold / `3.2 ms` warm) and unscoped (`54.2 ms` cold / `6.0 ms` warm) 10k latencies and marked constants provisional (N4). |
+| **3.3** | 2026-10-17 | BLAST Team | Completed Event-Log LTM v1 subsystem implementation in `blast/core.py` (Topic B): `events.vecs.f32` binary vector sidecar, multi-clause BM25 IDF hybrid retrieval pipeline, deterministic `MEMORY.md` view renderer, `on_conflict` policies (`skip_exact`, `ignore`, `raise`), `find_similar_memories` dedup, and comprehensive test suite in `tests/test_ltm.py`. |

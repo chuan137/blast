@@ -2,11 +2,13 @@ import fcntl
 import hashlib
 import json
 import logging
+import math
 import os
+import re
 import time
 import uuid
 from pathlib import Path
-from typing import IO, Any, Dict, Iterator, List, Optional, Set
+from typing import IO, Any, Dict, Iterator, List, Optional, Set, Tuple
 
 import numpy as np
 
@@ -21,6 +23,14 @@ class TaskExistsError(ValueError):
 
 class SupersedeError(ValueError):
     """supersede_event() was called with an invalid or already-retired memory ID."""
+
+
+class DuplicateMemoryError(ValueError):
+    """push_event() found conflicting/duplicate active memories under on_conflict='raise'."""
+
+    def __init__(self, message: str, candidates: Optional[List[Dict[str, Any]]] = None):
+        super().__init__(message)
+        self.candidates = candidates or []
 
 
 class TopicExistsError(ValueError):
@@ -47,6 +57,55 @@ def _iter_records(f: IO[str], path: Path) -> Iterator[Dict[str, Any]]:
             log.warning("skipping malformed line %d in %s", lineno, path)
 
 
+_LTM_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "do", "for", "from", "if",
+    "in", "into", "is", "it", "no", "not", "of", "on", "or", "so", "that", "the",
+    "their", "then", "there", "these", "they", "this", "to", "use", "using",
+    "was", "when", "with", "without", "must", "should", "can", "will", "via",
+    "ensure", "avoid", "valid", "mode", "default", "issue", "issues", "error",
+}
+
+_IDENT_RE = re.compile(r"[A-Za-z0-9_]+")
+_SUBSPLIT_RE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?=[A-Z][a-z]|\d|\b)|\d+")
+
+
+def code_dual_tokenize(text: str) -> Set[str]:
+    """Extract both intact lowercased symbols (e.g. 'sys_gettid', 'rk3588')
+    and camelCase/snake_case/alphanumeric sub-tokens ('sys', 'gettid', 'rk', '3588')."""
+    tokens: Set[str] = set()
+    for match in _IDENT_RE.finditer(text):
+        raw = match.group(0)
+        low = raw.lower()
+        if len(low) >= 2 and low not in _LTM_STOPWORDS:
+            tokens.add(low)
+        for part in raw.split("_"):
+            if not part:
+                continue
+            for sub in _SUBSPLIT_RE.findall(part):
+                s_low = sub.lower()
+                if len(s_low) >= 2 and s_low not in _LTM_STOPWORDS:
+                    tokens.add(s_low)
+    return tokens
+
+
+def normalize_exact_text(text: str) -> str:
+    """Normalize whitespace and lower-case text for exact-duplicate detection."""
+    return " ".join(text.strip().lower().split())
+
+
+def split_clauses(query: str) -> List[str]:
+    """Split multi-clause query on [.;\n]+ into trimmed non-empty clauses."""
+    clauses = [c.strip() for c in re.split(r"[.;\n]+", query) if c.strip()]
+    return clauses or [query.strip()]
+
+
+def jaccard_sim(a: Set[str], b: Set[str]) -> float:
+    """Compute Jaccard similarity between two token sets."""
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
 class BlastEngine:
     def __init__(
         self,
@@ -58,13 +117,18 @@ class BlastEngine:
         self.root.mkdir(parents=True, exist_ok=True)
 
         self.events_file = self.root / "events.jsonl"
+        self.vecs_file = self.root / "events.vecs.f32"
+        self.memory_md_file = self.root / "MEMORY.md"
         self.tasks_file = self.root / "tasks.jsonl"
         self.blackboard_file = self.root / "blackboard.jsonl"
+        self.refs_dir = self.root / "refs"
+        self.refs_dir.mkdir(parents=True, exist_ok=True)
 
         for f in (self.events_file, self.tasks_file, self.blackboard_file):
             f.touch(exist_ok=True)
 
         self._embedder = embedder
+        self._fold_cache: Optional[Dict[str, Any]] = None
 
     @property
     def embedder(self) -> Embedder:
@@ -128,6 +192,96 @@ class BlastEngine:
                     memories[old_id]["superseded_by"] = new_id
         return memories
 
+    def _resolve_vector(
+        self,
+        record: Dict[str, Any],
+        all_floats: Optional[np.ndarray] = None,
+    ) -> Optional[np.ndarray]:
+        """Resolve float32 vector from sidecar (events.vecs.f32) or inline embedding."""
+        vec_offset = record.get("vec_offset")
+        vec_dim = record.get("vec_dim")
+        if vec_offset is not None and vec_dim is not None:
+            if all_floats is not None and len(all_floats) >= vec_offset + vec_dim:
+                return all_floats[vec_offset : vec_offset + vec_dim]
+            elif self.vecs_file.exists():
+                try:
+                    with open(self.vecs_file, "rb") as vf:
+                        vf.seek(vec_offset * 4)
+                        raw = vf.read(vec_dim * 4)
+                        if len(raw) == vec_dim * 4:
+                            return np.frombuffer(raw, dtype=np.float32)
+                except OSError:
+                    pass
+        inline = record.get("embedding")
+        if inline is not None and len(inline) > 0:
+            return np.asarray(inline, dtype=np.float32)
+        return None
+
+    def _get_fold_cache(self, f: Optional[IO[str]] = None) -> Dict[str, Any]:
+        """Return cached folded memories, active vectors, and dual-token sets.
+        Keyed on (events_file_size, vecs_file_size)."""
+        events_size = self.events_file.stat().st_size if self.events_file.exists() else 0
+        vecs_size = self.vecs_file.stat().st_size if self.vecs_file.exists() else 0
+        key = (events_size, vecs_size)
+
+        if self._fold_cache is not None and self._fold_cache.get("key") == key:
+            return self._fold_cache
+
+        if f is not None:
+            memories = self._load_events(f)
+        elif self.events_file.exists():
+            with open(self.events_file, "r", encoding="utf-8", errors="replace") as ef:
+                fcntl.flock(ef, fcntl.LOCK_SH)
+                try:
+                    memories = self._load_events(ef)
+                finally:
+                    fcntl.flock(ef, fcntl.LOCK_UN)
+        else:
+            memories = {}
+
+        if self.vecs_file.exists() and vecs_size > 0:
+            try:
+                all_floats = np.fromfile(self.vecs_file, dtype=np.float32)
+            except OSError:
+                all_floats = np.empty((0,), dtype=np.float32)
+        else:
+            all_floats = np.empty((0,), dtype=np.float32)
+
+        active_memories: List[Dict[str, Any]] = []
+        active_vectors: Dict[str, np.ndarray] = {}
+        active_tokens: Dict[str, Set[str]] = {}
+        scope_exact_index: Dict[Tuple[Optional[str], Optional[str]], Dict[str, str]] = {}
+
+        for eid, m in memories.items():
+            if m.get("status") == "ACTIVE":
+                active_memories.append(m)
+                vec = self._resolve_vector(m, all_floats)
+                if vec is not None:
+                    active_vectors[eid] = vec
+                full_text = m.get("summary", "")
+                if m.get("tags"):
+                    full_text += " " + " ".join(m["tags"])
+                active_tokens[eid] = code_dual_tokenize(full_text)
+
+                scope = (m.get("workspace"), m.get("repo"))
+                exact_norm = normalize_exact_text(m.get("summary", ""))
+                if m.get("embed_model") == self.embedder.model_id:
+                    if scope not in scope_exact_index:
+                        scope_exact_index[scope] = {}
+                    scope_exact_index[scope][exact_norm] = eid
+
+        cache = {
+            "key": key,
+            "memories": memories,
+            "active_memories": active_memories,
+            "active_vectors": active_vectors,
+            "active_tokens": active_tokens,
+            "scope_exact_index": scope_exact_index,
+            "all_floats": all_floats,
+        }
+        self._fold_cache = cache
+        return cache
+
     @staticmethod
     def _new_event_id(existing: Optional[Dict[str, Any]] = None) -> str:
         """Generate a 48-bit random event ID (collision p ~ 1.8e-7 at 10k events)."""
@@ -172,45 +326,66 @@ class BlastEngine:
         payload: Optional[Dict[str, Any]] = None,
         event_id: Optional[str] = None,
         exist_ok: bool = False,
+        tags: Optional[List[str]] = None,
+        supersedes: Optional[List[str]] = None,
+        on_conflict: str = "skip_exact",  # 'skip_exact' (exact text only) | 'ignore' | 'raise'
     ) -> str:
         """
         Record a memory event with explicit metadata and automatic dense embedding.
+        Writes float32 bytes to events.vecs.f32 sidecar and JSON record to events.jsonl.
         Normal writes (event_id=None) are O(1) appends under LOCK_EX without folding
-        the log (N5). When a deterministic event_id is provided (N6), checks under
-        LOCK_EX whether event_id already exists (returning it if exist_ok=True).
+        the log unless on_conflict requires checking.
         """
-        if event_id is None:
-            embedding = self._get_embedding(summary)
-            eid = self._new_event_id()
-            entry = {
-                "id": eid,
-                "type": "MEMORY",
-                "timestamp": time.time(),
-                "author": author,
-                "workspace": workspace,
-                "repo": repo,
-                "project_id": project_id,
-                "session_id": session_id,
-                "task_id": task_id,
-                "category": category,
-                "summary": summary,
-                "payload": payload or {},
-                "embed_model": self.embedder.model_id,
-                "embedding": embedding.tolist(),
-            }
-            self._append(self.events_file, entry)
-            return eid
+        if on_conflict not in ("skip_exact", "ignore", "raise"):
+            raise ValueError(
+                f"invalid on_conflict policy: {on_conflict!r} (expected 'skip_exact', 'ignore', or 'raise')"
+            )
 
-        embedding = self._get_embedding(summary)
+        if on_conflict == "raise":
+            candidates = self.find_similar_memories(
+                summary, workspace=workspace, repo=repo, tags=tags
+            )
+            if candidates:
+                raise DuplicateMemoryError(
+                    f"Found {len(candidates)} conflicting active memory/memories in scope ({workspace!r}, {repo!r})",
+                    candidates=candidates,
+                )
+
         with open(self.events_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                if event_id in self._load_events(f):
-                    if exist_ok:
-                        return event_id
-                    raise ValueError(f"event {event_id!r} already exists")
+                # 1. Deterministic event_id check or skip_exact check
+                if event_id is not None:
+                    memories = self._load_events(f)
+                    if event_id in memories:
+                        if exist_ok:
+                            return event_id
+                        raise ValueError(f"event {event_id!r} already exists")
+                    eid = event_id
+                else:
+                    if on_conflict == "skip_exact" and self.events_file.exists() and self.events_file.stat().st_size > 0:
+                        cache = self._get_fold_cache(f)
+                        scope_idx = cache["scope_exact_index"].get((workspace, repo), {})
+                        norm = normalize_exact_text(summary)
+                        if norm in scope_idx:
+                            return scope_idx[norm]
+                    eid = self._new_event_id()
+
+                # 2. Dense embedding
+                embedding = self._get_embedding(summary)
+                vec_bytes = np.asarray(embedding, dtype=np.float32).tobytes()
+
+                # Step 1 (sidecar): Append float32 bytes to events.vecs.f32
+                with open(self.vecs_file, "ab+") as vf:
+                    vf.seek(0, 2)
+                    vec_offset = vf.tell() // 4
+                    vf.write(vec_bytes)
+                    vf.flush()
+                vec_dim = len(embedding)
+
+                # Step 2: Append JSON record to events.jsonl
                 entry = {
-                    "id": event_id,
+                    "id": eid,
                     "type": "MEMORY",
                     "timestamp": time.time(),
                     "author": author,
@@ -221,14 +396,67 @@ class BlastEngine:
                     "task_id": task_id,
                     "category": category,
                     "summary": summary,
+                    "tags": tags or [],
                     "payload": payload or {},
                     "embed_model": self.embedder.model_id,
-                    "embedding": embedding.tolist(),
+                    "vec_offset": vec_offset,
+                    "vec_dim": vec_dim,
                 }
                 self._write_locked(f, entry)
-                return event_id
+
+                # Step 3: Handle supersedes if provided
+                if supersedes:
+                    for old_id in supersedes:
+                        self._supersede_locked(
+                            f, old_id, new_id=eid, reason=f"Superseded by {eid}", author=author
+                        )
+
+                self._fold_cache = None
+                return eid
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
+
+    def _supersede_locked(
+        self,
+        f: IO[str],
+        old_id: str,
+        new_id: Optional[str] = None,
+        reason: str = "",
+        author: str = "agent",
+    ) -> str:
+        """Append a validated SUPERSEDE record while holding LOCK_EX on f."""
+        memories = self._load_events(f)
+        old_rec = memories.get(old_id)
+        if old_rec is None:
+            raise SupersedeError(f"unknown memory {old_id!r}")
+        if old_rec["status"] != "ACTIVE":
+            raise SupersedeError(
+                f"memory {old_id!r} is already {old_rec['status']}"
+            )
+        if new_id is not None:
+            if new_id == old_id:
+                raise SupersedeError("cannot supersede a memory with itself")
+            new_rec = memories.get(new_id)
+            if new_rec is None:
+                raise SupersedeError(f"unknown replacement memory {new_id!r}")
+            if new_rec["status"] != "ACTIVE":
+                raise SupersedeError(
+                    f"replacement memory {new_id!r} is not ACTIVE ({new_rec['status']})"
+                )
+
+        sid = self._new_event_id(memories)
+        entry = {
+            "id": sid,
+            "type": "SUPERSEDE",
+            "old": old_id,
+            "new": new_id,
+            "reason": reason,
+            "author": author,
+            "timestamp": time.time(),
+        }
+        self._write_locked(f, entry)
+        self._fold_cache = None
+        return sid
 
     def supersede_event(
         self,
@@ -243,39 +471,68 @@ class BlastEngine:
         with open(self.events_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                memories = self._load_events(f)
-                old_rec = memories.get(old_id)
-                if old_rec is None:
-                    raise SupersedeError(f"unknown memory {old_id!r}")
-                if old_rec["status"] != "ACTIVE":
-                    raise SupersedeError(
-                        f"memory {old_id!r} is already {old_rec['status']}"
-                    )
-                if new_id is not None:
-                    if new_id == old_id:
-                        raise SupersedeError("cannot supersede a memory with itself")
-                    new_rec = memories.get(new_id)
-                    if new_rec is None:
-                        raise SupersedeError(f"unknown replacement memory {new_id!r}")
-                    if new_rec["status"] != "ACTIVE":
-                        raise SupersedeError(
-                            f"replacement memory {new_id!r} is not ACTIVE ({new_rec['status']})"
-                        )
-
-                sid = self._new_event_id(memories)
-                entry = {
-                    "id": sid,
-                    "type": "SUPERSEDE",
-                    "old": old_id,
-                    "new": new_id,
-                    "reason": reason,
-                    "author": author,
-                    "timestamp": time.time(),
-                }
-                self._write_locked(f, entry)
-                return sid
+                return self._supersede_locked(
+                    f, old_id, new_id=new_id, reason=reason, author=author
+                )
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
+
+    def find_similar_memories(
+        self,
+        text: str,
+        workspace: Optional[str] = None,
+        repo: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Write-time dedup check: return active memories in (workspace, repo) scope
+        meeting provisional rule cos >= 0.72 or (cos >= 0.55 and jaccard >= 0.30).
+        """
+        if not self.events_file.exists() or self.events_file.stat().st_size == 0:
+            return []
+
+        cache = self._get_fold_cache()
+        scope_mems = [
+            m for m in cache["active_memories"]
+            if m.get("workspace") == workspace and m.get("repo") == repo
+        ]
+        if not scope_mems:
+            return []
+
+        query_vec = self._get_embedding(text)
+        model_id = self.embedder.model_id
+        q_text = text + (" " + " ".join(tags) if tags else "")
+        q_toks = code_dual_tokenize(q_text)
+
+        candidates = []
+        for m in scope_mems:
+            mid = m["id"]
+            m_vec = cache["active_vectors"].get(mid)
+            if m_vec is None or m.get("embed_model") != model_id or m_vec.shape != query_vec.shape:
+                continue
+
+            cos = float(np.dot(query_vec, m_vec))
+            m_toks = cache["active_tokens"].get(mid) or set()
+            jacc = jaccard_sim(q_toks, m_toks)
+
+            if cos >= 0.72 or (cos >= 0.55 and jacc >= 0.30):
+                candidates.append({
+                    "id": mid,
+                    "summary": m["summary"],
+                    "category": m.get("category", "observation"),
+                    "workspace": m.get("workspace"),
+                    "repo": m.get("repo"),
+                    "tags": m.get("tags", []),
+                    "similarity": round(cos, 4),
+                    "cos": round(cos, 4),
+                    "jaccard": round(jacc, 4),
+                    "author": m.get("author"),
+                    "status": m.get("status", "ACTIVE"),
+                    "payload": m.get("payload", {}),
+                })
+
+        candidates.sort(key=lambda x: x["similarity"], reverse=True)
+        return candidates
 
     def query_events(
         self,
@@ -286,28 +543,42 @@ class BlastEngine:
         filter_task_id: Optional[str] = None,
         filter_category: Optional[str] = None,
         active_only: bool = True,
+        gate: bool = True,
     ) -> List[Dict[str, Any]]:
         """
-        Filter by metadata and lifecycle status first, then rank by embedding cosine similarity.
-        Events embedded by a different model than the current one are skipped.
+        Multi-clause, code-aware IDF hybrid retrieval:
+        1. Metadata and lifecycle status filtering.
+        2. Clause decomposition on [.;\n]+ with batch embedding and cosine max-pooling.
+        3. Code-aware dual tokenization (intact symbols + sub-tokens) and BM25 IDF coverage.
+        4. Provisional disjunctive gate (cos_max >= 0.35 or idf_cov_max >= 0.40).
+        5. Score ranking: score = cos_max + 0.35 * idf_cov_max.
         """
-        query_vec = self._get_embedding(query_text)
+        # Multi-clause decomposition and embedder validation
+        clauses = split_clauses(query_text)
+        q_vecs = self.embedder.encode(clauses)
+        if isinstance(q_vecs, list):
+            q_vecs = np.asarray(q_vecs, dtype=np.float32)
+        norms = np.linalg.norm(q_vecs, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        q_vecs = q_vecs / norms
+
+        if not self.events_file.exists() or self.events_file.stat().st_size == 0:
+            return []
+
+        cache = self._get_fold_cache()
+        pool = cache["active_memories"] if active_only else list(cache["memories"].values())
+
         model_id = self.embedder.model_id
-        candidates = []
+        candidates: List[Dict[str, Any]] = []
+        cand_vecs: List[np.ndarray] = []
+        cand_tokens: List[Set[str]] = []
         skipped_model = 0
 
-        with open(self.events_file, "r", encoding="utf-8", errors="replace") as f:
-            fcntl.flock(f, fcntl.LOCK_SH)
-            try:
-                memories = self._load_events(f)
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
-
-        for record in memories.values():
+        for record in pool:
             if active_only and record.get("status", "ACTIVE") != "ACTIVE":
                 continue
 
-            # 1. Metadata Filters
+            # Metadata filters
             if filter_workspace and record.get("workspace") != filter_workspace:
                 continue
             if filter_repo and record.get("repo") != filter_repo:
@@ -317,39 +588,166 @@ class BlastEngine:
             if filter_category and record.get("category") != filter_category:
                 continue
 
-            # Vectors from another model (or legacy records without a model
-            # id, e.g. the old all-zeros fallback) are not comparable.
-            doc_vec = np.asarray(record.get("embedding") or [], dtype=np.float32)
-            if record.get("embed_model") != model_id or doc_vec.shape != query_vec.shape:
+            rid = record["id"]
+            doc_vec = cache["active_vectors"].get(rid) if active_only else self._resolve_vector(record, cache["all_floats"])
+            if doc_vec is None or record.get("embed_model") != model_id:
                 skipped_model += 1
                 continue
 
-            # 2. Cosine similarity (vectors are normalized, so dot == cosine)
-            similarity = float(np.dot(query_vec, doc_vec))
+            dtoks = cache["active_tokens"].get(rid)
+            if dtoks is None:
+                dtext = record.get("summary", "")
+                if record.get("tags"):
+                    dtext += " " + " ".join(record["tags"])
+                dtoks = code_dual_tokenize(dtext)
 
-            candidates.append({
-                "similarity": round(similarity, 4),
-                "id": record["id"],
-                "summary": record["summary"],
-                "category": record["category"],
-                "status": record.get("status", "ACTIVE"),
-                "metadata": {
-                    "workspace": record.get("workspace"),
-                    "repo": record.get("repo"),
-                    "task_id": record.get("task_id"),
-                    "author": record.get("author"),
-                },
-                "payload": record.get("payload"),
-            })
+            candidates.append(record)
+            cand_vecs.append(doc_vec)
+            cand_tokens.append(dtoks)
 
         if skipped_model:
             log.warning(
                 "skipped %d event(s) not embedded with %s", skipped_model, model_id
             )
 
-        # Rank by highest similarity
-        candidates.sort(key=lambda x: x["similarity"], reverse=True)
-        return candidates[:top_k]
+        if not candidates:
+            return []
+
+        cand_mat = np.stack(cand_vecs, axis=0)  # shape: (N_cand, dim)
+        if q_vecs.shape[1] != cand_mat.shape[1]:
+            log.warning("query dimension mismatch with candidates")
+            return []
+
+        # Cosine max-pooling across clauses: shape (len(clauses), N_cand) -> max across axis 0
+        cos_matrix = q_vecs @ cand_mat.T
+        cos_max = np.max(cos_matrix, axis=0)  # shape: (N_cand,)
+
+        # Code-aware BM25 IDF coverage across candidates
+        n_act = len(candidates)
+        df_map: Dict[str, int] = {}
+        for dtok in cand_tokens:
+            for tok in dtok:
+                df_map[tok] = df_map.get(tok, 0) + 1
+
+        idf_map = {
+            tok: math.log(1.0 + (n_act - c + 0.5) / (c + 0.5))
+            for tok, c in df_map.items()
+        }
+
+        # Max IDF coverage across clauses for each candidate
+        idf_cov_max = np.zeros(n_act, dtype=np.float32)
+        for cl in clauses:
+            ct = code_dual_tokenize(cl)
+            dn = sum(idf_map.get(t, 5.0) for t in ct) or 1.0
+            for idx, dt in enumerate(cand_tokens):
+                ov = ct & dt
+                if ov:
+                    v = sum(idf_map.get(t, 5.0) for t in ov) / dn
+                    if v > idf_cov_max[idx]:
+                        idf_cov_max[idx] = v
+
+        results = []
+        for idx, rec in enumerate(candidates):
+            c_max = float(cos_max[idx])
+            i_max = float(idf_cov_max[idx])
+
+            # Provisional disjunctive gate
+            if gate and not (c_max >= 0.35 or i_max >= 0.40):
+                continue
+
+            score = c_max + 0.35 * i_max
+
+            results.append({
+                "similarity": round(score, 4),
+                "score": round(score, 4),
+                "cos_sim": round(c_max, 4),
+                "idf_cov": round(i_max, 4),
+                "id": rec["id"],
+                "summary": rec["summary"],
+                "category": rec.get("category", "observation"),
+                "status": rec.get("status", "ACTIVE"),
+                "tags": rec.get("tags", []),
+                "metadata": {
+                    "workspace": rec.get("workspace"),
+                    "repo": rec.get("repo"),
+                    "task_id": rec.get("task_id"),
+                    "author": rec.get("author"),
+                },
+                "payload": rec.get("payload", {}),
+            })
+
+        results.sort(key=lambda x: x["score"], reverse=True)
+        return results[:top_k]
+
+    def render_memory_view(self, force: bool = False) -> str:
+        """
+        Lazily fold active memories from events.jsonl and atomically write MEMORY.md
+        when events.jsonl is newer than MEMORY.md (or when force=True).
+        Deterministically rendered, grouped by (workspace, repo) scope and category.
+        """
+        if not force and self.memory_md_file.exists():
+            if not self.events_file.exists():
+                return self.memory_md_file.read_text(encoding="utf-8")
+            if self.memory_md_file.stat().st_mtime_ns >= self.events_file.stat().st_mtime_ns:
+                return self.memory_md_file.read_text(encoding="utf-8")
+
+        cache = self._get_fold_cache()
+        active = cache["active_memories"]
+
+        lines = [
+            "# BLAST Active Long-Term Memory (MEMORY.md)",
+            "",
+            "Auto-generated deterministic view of active memories from `events.jsonl`.",
+            f"Total active memories: {len(active)}",
+            "",
+        ]
+
+        if not active:
+            lines.extend([
+                "*(No active memories recorded)*",
+                "",
+            ])
+        else:
+            grouped: Dict[Tuple[Optional[str], Optional[str]], Dict[str, List[Dict[str, Any]]]] = {}
+            for m in active:
+                scope = (m.get("workspace"), m.get("repo"))
+                cat = m.get("category") or "general"
+                grouped.setdefault(scope, {}).setdefault(cat, []).append(m)
+
+            sorted_scopes = sorted(
+                grouped.keys(),
+                key=lambda s: (s[0] or "", s[1] or ""),
+            )
+
+            for ws, repo in sorted_scopes:
+                ws_str = ws if ws is not None else "(none)"
+                repo_str = repo if repo is not None else "(none)"
+                lines.append(f"## Scope: `{ws_str}` | `{repo_str}`")
+                lines.append("")
+
+                cats = grouped[(ws, repo)]
+                for cat in sorted(cats.keys()):
+                    lines.append(f"### `{cat}`")
+                    mems = sorted(cats[cat], key=lambda x: x["id"])
+                    for m in mems:
+                        tags_str = f" (tags: {', '.join(sorted(m['tags']))})" if m.get("tags") else ""
+                        lines.append(f"- `[{m['id']}]` {m['summary']}{tags_str}")
+                    lines.append("")
+
+        content = "\n".join(lines).rstrip() + "\n"
+
+        tmp_file = self.root / f".MEMORY.md.tmp.{uuid.uuid4().hex}"
+        try:
+            tmp_file.write_text(content, encoding="utf-8")
+            os.replace(tmp_file, self.memory_md_file)
+        finally:
+            if tmp_file.exists():
+                try:
+                    tmp_file.unlink()
+                except OSError:
+                    pass
+
+        return content
 
     # =========================================================================
     # TASK SYSTEM (State Machine & Atomic Claims)
@@ -1095,6 +1493,7 @@ class BlastEngine:
                     payload=pl,
                     event_id=lid,
                     exist_ok=True,
+                    tags=item.get("tags"),
                 )
                 learning_ids.append(lid)
 
@@ -1150,8 +1549,21 @@ class BlastEngine:
             return state["topics"][topic]
         return state
 
-    def get_topic_turn_context(self, topic: str) -> Dict[str, Any]:
-        """Return bounded context for the next turn: latest summary checkpoint + subsequent entries (G4)."""
+    def get_topic_turn_context(
+        self,
+        topic: str,
+        workspace: Optional[str] = None,
+        repo: Optional[str] = None,
+        include_ltm: bool = False,
+    ) -> Dict[str, Any]:
+        """Return bounded context for the next turn: latest summary checkpoint + subsequent entries (G4).
+
+        If include_ltm is True and next_turn == 1:
+        - If active memories in (workspace, repo) scope < 50: injects the scope memories
+          from MEMORY.md / events into 'ltm_memories' with 'ltm_source': 'memory_md_scope'.
+        - If active memories in (workspace, repo) scope >= 50: runs query_events on topic title
+          and target, returning results in 'ltm_memories' with 'ltm_source': 'hybrid_query'.
+        """
         t = self.get_blackboard_state(topic)
         entries = t["entries"]
 
@@ -1174,7 +1586,7 @@ class BlastEngine:
 
         next_t = t["current_turn"] if t["awaiting_decider"] else (t["current_turn"] + 1)
 
-        return {
+        ctx = {
             "topic": topic,
             "title": t["title"],
             "target": t["target"],
@@ -1191,6 +1603,37 @@ class BlastEngine:
             "subsequent_entries": subsequent,
             "last_decider_check": t["last_decider_check"],
         }
+
+        if include_ltm and next_t == 1:
+            try:
+                cache = self._get_fold_cache()
+                all_active = cache.get("active_memories", [])
+                scoped_active = [
+                    m for m in all_active
+                    if (workspace is None or m.get("workspace") == workspace)
+                    and (repo is None or m.get("repo") == repo)
+                ]
+                if len(scoped_active) < 50:
+                    ctx["ltm_source"] = "memory_md_scope"
+                    ctx["ltm_memories"] = scoped_active
+                    ctx["ltm_refs"] = [m["id"] for m in scoped_active]
+                else:
+                    q = f"{t.get('title', '')}. {t.get('target', '')}".strip()
+                    results = self.query_events(
+                        q,
+                        filter_workspace=workspace,
+                        filter_repo=repo,
+                        top_k=10,
+                    )
+                    ctx["ltm_source"] = "hybrid_query"
+                    ctx["ltm_memories"] = results
+                    ctx["ltm_refs"] = [m["id"] for m in results]
+            except Exception:
+                ctx["ltm_source"] = "unavailable"
+                ctx["ltm_memories"] = []
+                ctx["ltm_refs"] = []
+
+        return ctx
 
     def resolve_ref(self, ref: str) -> Optional[Dict[str, Any]]:
         """Dual-target reference resolver: resolves blackboard entries (b_), memory
@@ -1226,5 +1669,11 @@ class BlastEngine:
                 content = target_path.read_text(encoding="utf-8", errors="replace")
                 return {"type": "file", "path": ref, "content": content}
             except OSError:
+                return None
+        if ref == "MEMORY.md" and self.events_file.exists():
+            try:
+                content = self.render_memory_view()
+                return {"type": "file", "path": "MEMORY.md", "content": content}
+            except Exception:
                 return None
         return None

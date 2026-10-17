@@ -96,6 +96,26 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None) ->
 
 def _load_ref_files(refs_dir: Optional[Path]) -> Dict[str, Any]:
     files: Dict[str, Any] = {}
+    if refs_dir:
+        candidates = []
+        if refs_dir.name == "refs":
+            candidates.append(refs_dir.parent / "MEMORY.md")
+        candidates.append(refs_dir / "MEMORY.md")
+        for mem_p in candidates:
+            if mem_p.is_file():
+                try:
+                    content = mem_p.read_text(encoding="utf-8", errors="replace")
+                    files["MEMORY.md"] = {
+                        "path": "MEMORY.md",
+                        "filename": "MEMORY.md",
+                        "content": content,
+                        "lines": len(content.splitlines()),
+                        "lang": "markdown",
+                    }
+                    break
+                except OSError:
+                    pass
+
     if not refs_dir or not refs_dir.is_dir():
         return files
     for p in sorted(refs_dir.glob("*.md")):
