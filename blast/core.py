@@ -54,6 +54,58 @@ class TurnOrderError(ValueError):
     """Turn lifecycle invariant was violated (e.g. action when awaiting decision or invalid turn order)."""
 
 
+# A blackboard entry carries one text field, `summary` (Markdown): its first line
+# (or first sentence) is the headline shown in bounded reads, the rest elaborates.
+# Anything longer than the cap belongs in an attached refs/ file.
+SUMMARY_MAX_CHARS = 1500
+_SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
+
+
+def _require_summary(summary: Optional[str]) -> str:
+    text = (summary or "").strip()
+    if not text:
+        raise ValueError("summary is required: its first line is the headline, the rest elaborates")
+    if len(text) > SUMMARY_MAX_CHARS:
+        raise ValueError(
+            f"summary is {len(text)} chars (max {SUMMARY_MAX_CHARS}); "
+            f"keep the gist here and put the details in an attached refs/ file"
+        )
+    return text
+
+
+def entry_text(rec: Dict[str, Any]) -> str:
+    """The entry's full text. Records written before `summary` became the only text
+    field also carry title/content/finding/reason/conclusion; fold those in so old
+    and new records read the same."""
+    summary = (rec.get("summary") or "").strip()
+    act = rec.get("action")
+    if act == "DECIDER_CHECK":  # legacy summary was "Turn N Decider: X. <reason>"
+        return (rec.get("reason") or summary).strip()
+    if act == "RESOLVE_TOPIC":  # legacy summary was "Topic t_ STATUS: <conclusion>"
+        return (rec.get("conclusion") or summary).strip()
+    if act == "EXTEND_BUDGET":
+        return (rec.get("reason") or summary).strip()
+    head = summary or (rec.get("title") or "").strip()
+    parts = [head] if head else []
+    for key in ("finding", "content"):
+        body = (rec.get(key) or "").strip()
+        if not body or any(body in p for p in parts):
+            continue
+        if head and body.startswith(head):
+            body = body[len(head):].strip()
+        if body:
+            parts.append(body)
+    return "\n\n".join(parts)
+
+
+def headline(text: str) -> str:
+    """First line of a summary, or its first sentence when it is a single line."""
+    text = (text or "").strip()
+    first = text.split("\n", 1)[0].strip().lstrip("#").strip()
+    m = _SENTENCE_END.search(first)
+    return first[: m.end()] if m and "\n" not in text else first
+
+
 def _iter_records(f: IO[str], path: Path) -> Iterator[Dict[str, Any]]:
     """Parse JSONL from an open file, skipping (and logging) malformed lines,
     e.g. a line truncated by a crash mid-write."""
@@ -1266,7 +1318,7 @@ class BlastEngine:
                 t["learning_ids"] = []
             elif action == "RESOLVE_TOPIC":
                 t["status"] = str(rec.get("status", "RESOLVED")).upper()
-                t["conclusion"] = rec.get("conclusion")
+                t["conclusion"] = entry_text(rec)
                 t["chosen_idea_id"] = rec.get("chosen_idea_id")
                 t["learning_ids"] = list(rec.get("learning_ids") or [])
                 t["awaiting_decider"] = False
@@ -1312,12 +1364,12 @@ class BlastEngine:
             for r in turn_actions[tn]:
                 act = r.get("action")
                 if act == "PROPOSE":
-                    txt = " ".join((r.get("content") or r.get("summary") or r.get("title") or "").lower().split())
+                    txt = " ".join(entry_text(r).lower().split())
                     if txt and txt not in seen_proposals:
                         seen_proposals.add(txt)
                         is_prod = True
                 elif act == "SPIKE_RESULT":
-                    txt = " ".join((r.get("finding") or r.get("content") or "").lower().split())
+                    txt = " ".join(entry_text(r).lower().split())
                     data_str = json.dumps(r.get("data") or {}, sort_keys=True)
                     key = f"{txt}|{data_str}"
                     if key != "|{}" and key not in seen_spikes:
@@ -1388,17 +1440,14 @@ class BlastEngine:
         self,
         topic: str,
         action: str,  # 'PROPOSE' | 'SPIKE_RESULT' | 'CRITIQUE'
-        content: str = "",
+        summary: str = "",
         *,
-        finding: Optional[str] = None,
         idea_id: Optional[str] = None,
         parent_id: Optional[str] = None,
-        title: Optional[str] = None,
         critique_type: Optional[str] = None,
         confidence: Optional[float] = None,
         confidence_delta: Optional[float] = None,
         turn: Optional[int] = None,
-        summary: Optional[str] = None,
         refs: Optional[List[str]] = None,
         data: Optional[Dict[str, Any]] = None,
         metadata: Optional[Dict[str, Any]] = None,
@@ -1410,6 +1459,7 @@ class BlastEngine:
         act = action.upper()
         if act not in ("PROPOSE", "SPIKE_RESULT", "CRITIQUE"):
             raise ValueError(f"action must be one of ('PROPOSE', 'SPIKE_RESULT', 'CRITIQUE'), got {action!r}")
+        summary = _require_summary(summary)
 
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -1443,14 +1493,12 @@ class BlastEngine:
                     "action": act,
                     "author": author,
                     "turn": next_turn,
-                    "summary": summary or (f"{act}: {title}" if title else f"{act} in turn {next_turn}"),
+                    "summary": summary,
                     "refs": list(refs or []),
                     "timestamp": time.time(),
                 }
 
                 if act == "PROPOSE":
-                    entry["title"] = title or f"Proposal {eid}"
-                    entry["content"] = content
                     entry["parent_id"] = parent_id
                     entry["status"] = "PROPOSED"
                     if confidence is not None:
@@ -1458,13 +1506,8 @@ class BlastEngine:
                     if metadata:
                         entry["metadata"] = metadata
                 elif act == "SPIKE_RESULT":
-                    if title:
-                        entry["title"] = title
                     if idea_id:
                         entry["idea_id"] = idea_id
-                    entry["finding"] = finding if finding is not None else content
-                    if content:
-                        entry["content"] = content
                     if data:
                         entry["data"] = data
                     if confidence is not None:
@@ -1472,12 +1515,9 @@ class BlastEngine:
                     if confidence_delta is not None:
                         entry["confidence_delta"] = confidence_delta
                 elif act == "CRITIQUE":
-                    if title:
-                        entry["title"] = title
                     if idea_id:
                         entry["idea_id"] = idea_id
                     entry["critique_type"] = critique_type or "CRITIQUE"
-                    entry["content"] = content
                     if confidence_delta is not None:
                         entry["confidence_delta"] = confidence_delta
                     if data:
@@ -1572,10 +1612,9 @@ class BlastEngine:
         self,
         topic: str,
         verdict: str,  # 'CONTINUE' | 'STOP'
-        reason: str,
+        summary: str,
         turn: Optional[int] = None,
         budget_remaining: Optional[int] = None,
-        summary: Optional[str] = None,
         refs: Optional[List[str]] = None,
         author: str = "decider",
         target_answered: bool = False,
@@ -1588,6 +1627,7 @@ class BlastEngine:
         ver = verdict.upper()
         if ver not in ("CONTINUE", "STOP"):
             raise ValueError(f"verdict must be 'CONTINUE' or 'STOP', got {verdict!r}")
+        summary = _require_summary(summary)
 
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -1609,20 +1649,20 @@ class BlastEngine:
 
                 cur_turn = t["current_turn"]
                 effective_verdict = ver
-                effective_reason = reason
+                effective_summary = summary
 
                 # Mechanical hard-stops override judgment
                 if target_answered:
                     effective_verdict = "STOP"
-                    effective_reason = f"[Mechanical Stop: TARGET_ANSWERED] {reason}".strip()
+                    effective_summary = f"[Mechanical Stop: TARGET_ANSWERED] {summary}"
                 elif t["turns_used"] >= t["budget_max_turns"]:
                     effective_verdict = "STOP"
-                    effective_reason = f"[Mechanical Stop: BUDGET_EXHAUSTED] {reason}".strip()
+                    effective_summary = f"[Mechanical Stop: BUDGET_EXHAUSTED] {summary}"
                 elif max_stagnant_turns is not None and max_stagnant_turns > 0:
                     stag = self._compute_stagnant_turns(t["entries"])
                     if stag >= max_stagnant_turns:
                         effective_verdict = "STOP"
-                        effective_reason = f"[Mechanical Stop: STAGNATION] {reason}".strip()
+                        effective_summary = f"[Mechanical Stop: STAGNATION] {summary}"
 
                 rem = (
                     budget_remaining
@@ -1640,10 +1680,9 @@ class BlastEngine:
                     "action": "DECIDER_CHECK",
                     "author": author,
                     "verdict": effective_verdict,
-                    "reason": effective_reason,
                     "turn": cur_turn,
                     "budget_remaining": rem,
-                    "summary": summary or f"Turn {cur_turn} Decider: {effective_verdict}. {effective_reason}",
+                    "summary": effective_summary,
                     "refs": list(refs or []),
                     "timestamp": time.time(),
                 }
@@ -1656,9 +1695,8 @@ class BlastEngine:
         self,
         topic: str,
         additional_turns: int = 1,
-        reason: str = "",
+        summary: str = "",
         author: str = "decider",
-        summary: Optional[str] = None,
         refs: Optional[List[str]] = None,
     ) -> str:
         """Append EXTEND_BUDGET record reopening deliberation or adding turns (R4 governance).
@@ -1682,8 +1720,7 @@ class BlastEngine:
                     "action": "EXTEND_BUDGET",
                     "author": author,
                     "additional_turns": additional_turns,
-                    "reason": reason or f"Budget extended by {additional_turns} turn(s)",
-                    "summary": summary or f"Extend budget by {additional_turns} turn(s): {reason}",
+                    "summary": (summary or "").strip() or f"Budget extended by {additional_turns} turn(s)",
                     "refs": list(refs or []),
                     "timestamp": time.time(),
                 }
@@ -1731,12 +1768,11 @@ class BlastEngine:
     def resolve_topic(
         self,
         topic: str,
-        conclusion: str,
+        summary: str,
         chosen_idea_id: Optional[str] = None,
         status: str = "RESOLVED",  # 'RESOLVED' | 'ABANDONED' | 'BUDGET_LIMITED'
         turn: Optional[int] = None,
         learnings: Optional[List[Dict[str, Any]]] = None,
-        summary: Optional[str] = None,
         refs: Optional[List[str]] = None,
         author: str = "decider",
         entry_id: Optional[str] = None,
@@ -1747,6 +1783,7 @@ class BlastEngine:
         st = status.upper()
         if st not in ("RESOLVED", "ABANDONED", "BUDGET_LIMITED"):
             raise ValueError(f"status must be one of ('RESOLVED', 'ABANDONED', 'BUDGET_LIMITED'), got {status!r}")
+        summary = _require_summary(summary)
 
         # Pre-validate topic existence and status under LOCK_SH before Phase 1 to prevent orphan memories (BB1)
         with open(self.blackboard_file, "r", encoding="utf-8", errors="replace") as f:
@@ -1810,9 +1847,8 @@ class BlastEngine:
                     "action": "RESOLVE_TOPIC",
                     "author": author,
                     "status": st,
-                    "conclusion": conclusion,
                     "chosen_idea_id": chosen_idea_id,
-                    "summary": summary or f"Topic {topic} {st}: {conclusion}",
+                    "summary": summary,
                     "refs": all_refs,
                     "learning_ids": learning_ids,
                     "timestamp": time.time(),

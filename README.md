@@ -40,10 +40,10 @@ one action per turn, the decider step, the budget and the mechanical stop rules.
 ```bash
 blast bb ls                                   # open topics
 blast bb show t_3d98e3e4                      # bounded turn context + a "next:" line
-blast bb spike t_3d98e3e4 --idea b_16733e7a --finding "16/16 repros pass" --attach report.md
+blast bb spike t_3d98e3e4 --idea b_16733e7a --summary "16/16 repros pass" --attach report.md
 blast bb check t_3d98e3e4                     # mechanical stop rules
-blast bb decide t_3d98e3e4 stop --reason "..." --target-answered
-blast bb resolve t_3d98e3e4 --conclusion "..." --learning "reusable fact" --repo blast
+blast bb decide t_3d98e3e4 stop --summary "..." --target-answered
+blast bb resolve t_3d98e3e4 --summary "..." --learning "reusable fact" --repo blast
 ```
 
 `blast --help` and `blast bb <cmd> --help` list every option. Text options take a

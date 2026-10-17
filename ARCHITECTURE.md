@@ -102,7 +102,7 @@ All blackboard operations append immutable JSON objects to `$BLAST_HOME/blackboa
 
 Every blackboard entry supports three additive fields:
 * **`turn` (integer):** The 1-indexed turn number within the topic.
-* **`summary` (string):** A concise, one-line gist of the entry. Used for bounded board reading without parsing full payloads.
+* **`summary` (string, Markdown):** The entry's only text field. Its first line (or first sentence, when it is a single line) is the headline: bounded board reads and dashboard cards show only that; the rest elaborates on the headline rather than restating it. Capped at 1,500 characters for turn actions, decider checks and resolutions; longer material belongs in an attached `refs/` file. Records written before this rule also carry `title`/`content`/`finding`/`reason`/`conclusion`; readers fold those into one text (`blast.core.entry_text`).
 * **`refs` (list of strings):** Explicit references to prior entry IDs (e.g., `["b_2e11c105"]`), memory IDs (e.g., `["e_a1f10f0f89c2"]`), or relative artifact file paths (e.g., `["refs/b_2cc28e39.md"]`) that this entry builds upon or supersedes.
 
 ### 4.2 Record Types & Schemas
@@ -142,11 +142,9 @@ Proposes an architectural design, hypothesis, or policy.
   "action": "PROPOSE",
   "parent_id": null,
   "author": "perf-agent",
-  "title": "Pure-Python OrderedDict LRU with Periodic Compaction",
-  "content": "Implement LRU using collections.OrderedDict. Enforce max size limit and trigger compaction every 1,000 writes.",
   "status": "PROPOSED",
   "turn": 1,
-  "summary": "OrderedDict LRU with periodic compaction; zero C dependencies.",
+  "summary": "Pure-Python OrderedDict LRU with periodic compaction.\n\nEnforce a max size and compact every 1,000 writes; zero C dependencies.",
   "refs": ["b_629f4cc4"],
   "metadata": {"memory_estimate_mb": 12.0},
   "timestamp": 1792008100.0
@@ -163,9 +161,8 @@ Records empirical benchmark or test execution findings.
   "action": "SPIKE_RESULT",
   "idea_id": "b_2e11c105",
   "author": "benchmark-agent",
-  "finding": "Workload of 100k items peaked at 11.8MB RSS and 48,000 ops/sec.",
   "turn": 2,
-  "summary": "Empirical spike verified 11.8MB RSS (<16MB constraint) at 48k ops/sec.",
+  "summary": "OrderedDict LRU peaks at 11.8MB RSS (<16MB) at 48k ops/sec.\n\nWorkload: 100k items; full run in refs/b_a914de20.md.",
   "refs": ["b_2e11c105", "refs/b_a914de20.md"],
   "data": {"peak_rss_mb": 11.8, "throughput": 48000},
   "timestamp": 1792008200.0
@@ -183,9 +180,8 @@ Applies peer or self-review to an active idea.
   "idea_id": "b_2e11c105",
   "author": "reviewer-agent",
   "critique_type": "ENDORSEMENT",
-  "content": "Spike data proves compliance with the 16MB memory boundary.",
   "turn": 2,
-  "summary": "Endorsement: Memory constraint empirical test passed.",
+  "summary": "Spike data proves compliance with the 16MB memory boundary.",
   "refs": ["b_a914de20"],
   "timestamp": 1792008250.0
 }
@@ -201,10 +197,9 @@ Logs the deterministic or judged decision at the conclusion of each turn.
   "action": "DECIDER_CHECK",
   "author": "decider",
   "verdict": "CONTINUE",
-  "reason": "Idea proposed but empirical memory verification needed in Turn 2.",
   "turn": 1,
   "budget_remaining": 2,
-  "summary": "Turn 1 Decider: CONTINUE. Awaiting Turn 2 memory spike.",
+  "summary": "Idea proposed but empirical memory verification needed in Turn 2.",
   "refs": ["b_2e11c105"],
   "timestamp": 1792008300.0
 }
@@ -237,9 +232,8 @@ Terminates topic deliberation and establishes the canonical solution.
   "author": "decider",
   "status": "RESOLVED",
   "chosen_idea_id": "b_2e11c105",
-  "conclusion": "Adopt OrderedDict LRU with periodic compaction. Emit task into tasks.jsonl.",
   "turn": 2,
-  "summary": "Topic t_31d07c24 RESOLVED at Turn 2. Budget remaining: 1 turn.",
+  "summary": "Adopt OrderedDict LRU with periodic compaction.\n\nEmit the implementation task into tasks.jsonl.",
   "refs": ["b_2e11c105", "b_a914de20"],
   "timestamp": 1792008400.0
 }
@@ -364,14 +358,12 @@ class BlastEngine:
         self,
         topic: str,
         action: str,  # 'PROPOSE' | 'SPIKE_RESULT' | 'CRITIQUE'
-        content: str,
+        summary: str,  # Markdown, <= 1500 chars; first line is the headline
         idea_id: Optional[str] = None,
         parent_id: Optional[str] = None,
-        title: Optional[str] = None,
         confidence: Optional[float] = None,
         confidence_delta: float = 0.0,
         turn: Optional[int] = None,
-        summary: Optional[str] = None,
         refs: Optional[List[str]] = None,
         metadata: Optional[Dict[str, Any]] = None,
         author: str = "agent",
@@ -382,10 +374,9 @@ class BlastEngine:
         self,
         topic: str,
         verdict: str,  # 'CONTINUE' | 'STOP'
-        reason: str,
+        summary: str,  # mechanical stops prefix "[Mechanical Stop: RULE] "
         turn: int,
         budget_remaining: int,
-        summary: Optional[str] = None,
         refs: Optional[List[str]] = None,
         author: str = "decider",
     ) -> str:
@@ -404,7 +395,7 @@ class BlastEngine:
     def resolve_topic(
         self,
         topic: str,
-        conclusion: str,
+        summary: str,  # the conclusion
         chosen_idea_id: Optional[str] = None,
         status: str = "RESOLVED",  # 'RESOLVED' | 'ABANDONED' | 'BUDGET_LIMITED'
         turn: Optional[int] = None,

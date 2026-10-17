@@ -20,8 +20,8 @@ Dashboard:
     GET  /                          inspector UI
     GET  /api/state                 topics replayed from blackboard.jsonl
     GET  /api/live                  server-sent events: "refresh" on blackboard change
-    POST /api/topics/extend-budget  {"topic", "additional_turns"?, "reason"?, "author"?}
-    POST /api/topics/resolve        {"topic", "status"?, "conclusion"?, "author"?}
+    POST /api/topics/extend-budget  {"topic", "additional_turns"?, "summary"?, "author"?}
+    POST /api/topics/resolve        {"topic", "status"?, "summary"?, "author"?}
 
 Binds to localhost by default and has no auth: anything that can reach the
 port can embed and write to the blackboard.
@@ -295,7 +295,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._topic_action(
             dashboard.extend_budget, topic=b["topic"],
             additional_turns=b.get("additional_turns", 1),
-            reason=b.get("reason"), author=str(b.get("author", "human")),
+            summary=b.get("summary"), author=str(b.get("author", "human")),
         )
 
     def _resolve(self) -> None:
@@ -303,7 +303,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._topic_action(
             dashboard.resolve_topic, topic=b["topic"],
             status=b.get("status", "RESOLVED"),
-            conclusion=b.get("conclusion"), author=str(b.get("author", "human")),
+            summary=b.get("summary"), author=str(b.get("author", "human")),
         )
 
 

@@ -22,24 +22,31 @@ inside the blast repo `uv run blast ...` works too. `BLAST_HOME` picks the board
    `blast bb ref b_...|e_...|refs/<file>`. Don't read `blackboard.jsonl` directly:
    `show` gives the bounded view (latest checkpoint + entries after it).
 2. **Act, exactly once.** Pick the single action that most reduces uncertainty:
-   - `blast bb propose <topic> --title T --summary S --content @plan.md` — a new idea or refinement (`--parent b_...`).
-   - `blast bb spike <topic> --idea b_... --finding "..." --data '{"p95_ms": 3.2}' --attach report.md` — something you *ran*: a benchmark, repro, test run, code change. Prefer spikes over more proposals.
-   - `blast bb critique <topic> --idea b_... --type CHALLENGE|ENDORSEMENT --content @review.md` — review with evidence.
+   - `blast bb propose <topic> --summary @idea.md` — a new idea or refinement (`--parent b_...`).
+   - `blast bb spike <topic> --idea b_... --summary "..." --data '{"p95_ms": 3.2}' --attach report.md` — something you *ran*: a benchmark, repro, test run, code change. Prefer spikes over more proposals.
+   - `blast bb critique <topic> --idea b_... --type CHALLENGE|ENDORSEMENT --summary @review.md` — review with evidence.
 
-   Always give `--summary`: one line a later turn can read without opening the body.
-   Long material goes in a file via `--attach` (copied to `refs/<entry_id>.<ext>`), not into `--content`.
-   Cite what you build on with `--ref`.
+   `--summary` is the entry's only text: Markdown, at most 1500 characters.
+   - **First line = headline.** A later turn (and the dashboard card) shows only
+     the first line, or the first sentence if there is one line. Make it the
+     claim itself ("OrderedDict LRU fits in 11.8 MB RSS"), not a restatement of
+     the topic target and not a label ("Proposal", "Spike result").
+   - **Then elaborate, don't repeat.** After a blank line, continue from the
+     headline: reasoning, numbers, caveats, as paragraphs, lists or a small table.
+   - **Details go in files.** Anything longer (full plans, logs, benchmark output)
+     goes in `--attach` (copied to `refs/<entry_id>.<ext>`); the CLI refuses an
+     over-long summary. Cite what you build on with `--ref`.
 3. **Decide**: `blast bb check <topic>` runs the mechanical rules (budget,
-   stagnation, target answered). Then `blast bb decide <topic> continue|stop --reason "..."`.
+   stagnation, target answered). Then `blast bb decide <topic> continue|stop --summary "..."`.
    - The decider has a **negative continuation bias**: STOP unless one specific,
      high-uncertainty empirical question remains that fits the remaining budget.
-     Name that question in the reason when you continue.
+     Name that question in the summary when you continue.
    - Use `--target-answered` when the target and every constraint are met.
    - Respect decider rules written into the topic's constraints (e.g. "no STOP
      before a reviewer endorsement").
    - The CLI may force STOP (budget/stagnation); the output says so.
 4. **If the verdict is STOP, resolve** in the same session:
-   `blast bb resolve <topic> --status RESOLVED|BUDGET_LIMITED|ABANDONED --chosen b_... --conclusion "..." --learning "..." --repo R`.
+   `blast bb resolve <topic> --status RESOLVED|BUDGET_LIMITED|ABANDONED --chosen b_... --summary "..." --learning "..." --repo R`.
    Learnings go to long-term memory: write each as a standalone, reusable fact
    (a constraint, a measured number, a decision and its reason), not a turn log.
    Repeat `--learning`, or pass `--learnings @file.json` for categories/tags.

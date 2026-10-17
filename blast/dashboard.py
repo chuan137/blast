@@ -12,10 +12,11 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .core import BlastEngine, _iter_records
+from .core import SUMMARY_MAX_CHARS, BlastEngine, _iter_records, entry_text
 
 RESOLVE_STATUSES = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
 DEFAULT_BUDGET = 3
+LEGACY_TEXT_FIELDS = ("title", "content", "finding", "reason", "conclusion")
 
 
 def ui_html() -> bytes:
@@ -73,8 +74,12 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None) ->
             t["status"] = "EXPLORING"
         elif action == "RESOLVE_TOPIC":
             t["status"] = r.get("status", "RESOLVED")
-            t["conclusion"] = r.get("conclusion", "")
+            t["conclusion"] = entry_text(r)
 
+        # The UI renders one text per entry: hand it the folded summary, so
+        # records written before summary became the only text field read the same.
+        if action != "DECLARE_TOPIC":
+            r = {**{k: v for k, v in r.items() if k not in LEGACY_TEXT_FIELDS}, "summary": entry_text(r)}
         t["turns_map"].setdefault(r.get("turn", 1), []).append(r)
         for ref in r.get("refs", []):
             if isinstance(ref, str) and ("/" in ref or ref.endswith(".md")):
@@ -148,8 +153,15 @@ def _append_action(blackboard_file: Path, action: str, topic: str, author: str, 
     return entry
 
 
+def _human_summary(summary: Optional[str], default: str) -> str:
+    text = (summary or "").strip() or default
+    if len(text) > SUMMARY_MAX_CHARS:
+        raise ValueError(f"summary is {len(text)} chars (max {SUMMARY_MAX_CHARS})")
+    return text
+
+
 def extend_budget(blackboard_file: Path, topic: str, additional_turns: int = 1,
-                  reason: Optional[str] = None, author: str = "human") -> Dict[str, Any]:
+                  summary: Optional[str] = None, author: str = "human") -> Dict[str, Any]:
     if not topic:
         raise ValueError("missing topic")
     if isinstance(additional_turns, bool) or not isinstance(additional_turns, int) or additional_turns < 1:
@@ -157,12 +169,12 @@ def extend_budget(blackboard_file: Path, topic: str, additional_turns: int = 1,
     return _append_action(
         blackboard_file, "EXTEND_BUDGET", topic, author,
         additional_turns=additional_turns,
-        reason=reason or f"Budget extended by {additional_turns} turn(s)",
+        summary=_human_summary(summary, f"Budget extended by {additional_turns} turn(s)"),
     )
 
 
 def resolve_topic(blackboard_file: Path, topic: str, status: str = "RESOLVED",
-                  conclusion: Optional[str] = None, author: str = "human") -> Dict[str, Any]:
+                  summary: Optional[str] = None, author: str = "human") -> Dict[str, Any]:
     if not topic:
         raise ValueError("missing topic")
     status = str(status).upper()
@@ -171,5 +183,5 @@ def resolve_topic(blackboard_file: Path, topic: str, status: str = "RESOLVED",
     return _append_action(
         blackboard_file, "RESOLVE_TOPIC", topic, author,
         status=status,
-        conclusion=conclusion or f"Topic resolved as {status}",
+        summary=_human_summary(summary, f"Topic resolved as {status}"),
     )

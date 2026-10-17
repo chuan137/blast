@@ -113,13 +113,49 @@
     .card:hover { border-color: var(--border-medium); }
     .card-head { display: flex; align-items: center; gap: 8px; padding: 14px 16px 0; }
     .card-body { padding: 8px 16px 14px; }
-    .card-title { font-weight: 500; color: var(--text-main); margin-bottom: 4px; }
     .card-text { color: var(--text-sub); line-height: 1.6; }
-    .card-more { display: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
-    .card.is-open .card-more { display: block; }
-    .card-more .prose-block { color: var(--text-sub); line-height: 1.65; white-space: pre-wrap; }
-    .card-more .facts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 10px; font-size: 12px; color: var(--text-faint); }
-    .card-more .facts b { font-weight: 500; color: var(--text-sub); }
+    /* One summary per entry: the headline when collapsed, the whole text in place when open */
+    .card-text .sum-head { color: var(--text-main); }
+    .card-text .sum-full { display: none; }
+    .card.is-open .card-text .sum-head { display: none; }
+    .card.is-open .card-text .sum-full { display: block; }
+    /* A CONTINUE decider is routine: one quiet line, click for the full text */
+    .card.decider-min { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; padding: 2px 16px;
+      border: 0; background: transparent; font-size: 12px; color: var(--text-faint); }
+    .decider-min .verdict { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; white-space: nowrap; }
+    .decider-min .card-text { flex: 1; min-width: 0; color: var(--text-faint); line-height: 1.6; }
+    .decider-min .card-text .sum-head { color: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .decider-min.is-open .card-text { flex-basis: 100%; margin-top: 4px; color: var(--text-sub); }
+    .decider-min .card-text.is-expandable:hover { color: var(--text-sub); }
+    .decider-min .rich > p:first-child { color: inherit; }
+    .card.decider-stop { border-style: dashed; background: transparent; }
+    .card.decider-stop.is-forced { border-style: solid; border-color: color-mix(in srgb, var(--accent-amber) 45%, transparent);
+      background: color-mix(in srgb, var(--accent-amber) 6%, transparent); }
+    .rule-tag { font-size: 12px; color: var(--text-faint); }
+    .is-forced .rule-tag { color: var(--accent-amber); }
+    /* Expandable text toggles on click; a trailing ellipsis says there is more */
+    .card-text.is-expandable { cursor: pointer; border-radius: 6px; }
+    .card-text.is-expandable:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 4px; }
+    .card-text.is-expandable .sum-head::after { content: " …"; color: var(--text-faint); }
+    .card-text.is-expandable:hover .sum-head::after { color: var(--text-main); }
+    .rich > * + * { margin-top: 8px; }
+    .rich > p:first-child { color: var(--text-main); }
+    .rich ul, .rich ol { padding-left: 20px; }
+    .rich ul { list-style: disc; }
+    .rich ol { list-style: decimal; }
+    .rich li + li { margin-top: 2px; }
+    .rich .rich-h { font-weight: 600; color: var(--text-main); }
+    .rich code { padding: 1px 4px; border-radius: 4px; background: var(--bg-elevated); color: var(--text-main);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .rich pre { padding: 10px 12px; border-radius: 8px; background: var(--bg-elevated); overflow-x: auto; }
+    .rich pre code { padding: 0; background: none; }
+    .rich blockquote { padding-left: 10px; border-left: 2px solid var(--border-medium); }
+    .rich table { border-collapse: collapse; font-size: 12px; }
+    .rich th, .rich td { padding: 4px 8px; border: 1px solid var(--border-subtle); text-align: left; }
+    .rich th { font-weight: 500; color: var(--text-main); }
+    .rich a { color: var(--accent-blue); text-decoration: underline; text-underline-offset: 2px; }
+    .card .facts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 10px; font-size: 12px; color: var(--text-faint); }
+    .card .facts b { font-weight: 500; color: var(--text-sub); }
     .card-foot { display: flex; align-items: center; gap: 4px 16px; flex-wrap: wrap; min-height: 40px; padding: 6px 16px;
       border-top: 1px solid var(--border-subtle); background: var(--bg-canvas); font-size: 12px; }
     .file-link { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; color: var(--text-sub);
@@ -128,16 +164,12 @@
     button.file-link:hover { color: var(--text-main); text-decoration: underline; text-underline-offset: 3px; }
     span.file-link { color: var(--text-faint); cursor: default; }
     .file-link.is-modified svg { color: var(--accent-amber); }
-    .more-btn { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; margin-right: -8px;
-      border-radius: 6px; color: var(--text-faint); }
-    .more-btn:hover { color: var(--text-main); background: var(--bg-elevated); }
-    .more-btn svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; transition: transform .15s; }
-    .card.is-open .more-btn svg { transform: rotate(180deg); }
     /* Narrow windows: the file panel slides over the thread instead of squeezing it */
     #right-inspector.is-overlay { position: absolute; top: 0; right: 0; bottom: 0; z-index: 40;
       max-width: calc(100vw - 48px); box-shadow: -16px 0 40px rgba(0, 0, 0, .28); }
-    .turn-divider { display: flex; align-items: center; gap: 10px; padding-top: 8px; font-size: 12px; color: var(--text-faint); }
-    .turn-divider::before, .turn-divider::after { content: ""; flex: 1; height: 1px; background: var(--border-subtle); }
+    #view-thread .turn + .turn { margin-top: 36px; }
+    .turn > * + * { margin-top: 16px; }
+    .turn > .decider-min { margin-top: 10px; }
 
     /* Pinned topic header */
     .status-quiet { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: 6px; font-size: 12px; color: var(--text-faint); white-space: nowrap; }
@@ -304,7 +336,7 @@
 
       <div id="center-scroll" class="flex-1 overflow-y-auto">
         <div class="max-w-3xl mx-auto px-6 pt-5 pb-10">
-          <div id="view-thread" class="space-y-4"></div>
+          <div id="view-thread"></div>
           <div id="view-timeline" class="hidden space-y-4"></div>
           <div id="view-audit" class="hidden space-y-4"></div>
         </div>
@@ -727,22 +759,16 @@
       const container = document.getElementById('view-thread');
       var html = '';
 
+      // No dividers: the decider closes each turn and carries its number, and
+      // the gap between turn groups does the separating.
       topic.turns.forEach(function(turnObj) {
-        var dividerDone = false;
-        turnObj.entries.forEach(function(entry) {
+        var cards = turnObj.entries.map(function(entry) {
           // The declare record is what the pinned header shows (goal, constraints,
           // opener), so the thread skips it and starts at the first real entry.
-          if (entry.action === 'DECLARE_TOPIC') return;
-          if (!dividerDone) {
-            html += '<div class="turn-divider">Turn ' + turnObj.turn + '</div>';
-            dividerDone = true;
-          }
-          if (entry.action === 'DECIDER_CHECK') {
-            html += renderDeciderCard(entry);
-          } else {
-            html += renderEntryCard(entry, topic);
-          }
-        });
+          if (entry.action === 'DECLARE_TOPIC') return '';
+          return entry.action === 'DECIDER_CHECK' ? renderDeciderCard(entry) : renderEntryCard(entry, topic);
+        }).join('');
+        if (cards) html += '<section class="turn">' + cards + '</section>';
       });
 
       container.innerHTML = html;
@@ -776,7 +802,6 @@
 
     var ICON_FILE = '<svg viewBox="0 0 24 24"><path d="M13.5 3.5H7a2 2 0 00-2 2v13a2 2 0 002 2h10a2 2 0 002-2V9z"/><path d="M13.5 3.5V9H19"/></svg>';
     var ICON_EDIT = '<svg viewBox="0 0 24 24"><path d="M12 20.5h8"/><path d="M16.5 4.5a2.1 2.1 0 013 3L8 19l-4 1 1-4z"/></svg>';
-    var ICON_CHEVRON = '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>';
 
     function renderFileLink(f) {
       var key = resolveFileKey(f.path);
@@ -788,22 +813,109 @@
         : '<span class="' + cls + '" title="' + tip + '">' + icon + '<span class="truncate">' + escapeHtml(f.path) + '</span></span>';
     }
 
-    function toggleCard(btn) {
-      var card = btn.closest('.card');
-      var open = card.classList.toggle('is-open');
-      btn.querySelector('span').innerText = open ? 'Less' : 'More';
-      btn.setAttribute('aria-expanded', open);
+    // An entry's summary is Markdown: the first line (or first sentence, for a
+    // single line) is the headline; the rest elaborates. Mirrors core.headline().
+    function splitSummary(text) {
+      text = (text || '').trim();
+      var nl = text.indexOf('\n');
+      var first = (nl === -1 ? text : text.slice(0, nl)).trim().replace(/^#+\s*/, '');
+      if (nl === -1) {
+        var m = /[.!?](?=\s|$)/.exec(first);
+        if (m) first = first.slice(0, m.index + 1);
+      }
+      return { head: first, full: text, hasMore: text.replace(/^#+\s*/, '') !== first };
     }
 
-    // Entry card: header (who/what/id) · body (title, summary, more) · footer (files, toggle)
+    function renderInline(t) {
+      var codes = [];
+      t = escapeHtml(t).replace(/`([^`]+)`/g, function(_, c) { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
+      t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+           .replace(/(^|[^*\w])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+           .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+      return t.replace(/\u0000(\d+)\u0000/g, function(_, i) { return '<code>' + codes[+i] + '</code>'; });
+    }
+
+    // Block-level Markdown for entry summaries: paragraphs, headings, lists,
+    // fenced code, quotes and pipe tables. Everything is escaped first.
+    function renderRich(md) {
+      var lines = (md || '').replace(/\r\n?/g, '\n').split('\n');
+      var out = [], i = 0;
+      var isList = function(l) { return /^\s*([-*+]|\d+[.)])\s+/.test(l); };
+      var isTable = function(l) { return /^\s*\|.*\|\s*$/.test(l); };
+      while (i < lines.length) {
+        var line = lines[i];
+        if (!line.trim()) { i++; continue; }
+        if (/^\s*```/.test(line)) {
+          var code = [];
+          for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
+          i++;
+          out.push('<pre><code>' + escapeHtml(code.join('\n')) + '</code></pre>');
+        } else if (/^#{1,6}\s/.test(line)) {
+          out.push('<p class="rich-h">' + renderInline(line.replace(/^#+\s*/, '')) + '</p>');
+          i++;
+        } else if (isList(line)) {
+          var ordered = /^\s*\d/.test(line), items = [];
+          for (; i < lines.length && (isList(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length)); i++) {
+            if (isList(lines[i])) items.push(lines[i].replace(/^\s*([-*+]|\d+[.)])\s+/, ''));
+            else items[items.length - 1] += ' ' + lines[i].trim();
+          }
+          var tag = ordered ? 'ol' : 'ul';
+          out.push('<' + tag + '>' + items.map(function(it) { return '<li>' + renderInline(it) + '</li>'; }).join('') + '</' + tag + '>');
+        } else if (isTable(line)) {
+          var rows = [];
+          for (; i < lines.length && isTable(lines[i]); i++) rows.push(lines[i].trim().replace(/^\||\|$/g, '').split('|').map(function(c) { return c.trim(); }));
+          var hasHead = rows.length > 1 && rows[1].every(function(c) { return /^:?-+:?$/.test(c); });
+          var html = '<table>';
+          rows.forEach(function(r, ri) {
+            if (hasHead && ri === 1) return;
+            var td = hasHead && ri === 0 ? 'th' : 'td';
+            html += '<tr>' + r.map(function(c) { return '<' + td + '>' + renderInline(c) + '</' + td + '>'; }).join('') + '</tr>';
+          });
+          out.push(html + '</table>');
+        } else if (/^\s*>/.test(line)) {
+          var q = [];
+          for (; i < lines.length && /^\s*>/.test(lines[i]); i++) q.push(lines[i].replace(/^\s*>\s?/, ''));
+          out.push('<blockquote>' + renderInline(q.join(' ')) + '</blockquote>');
+        } else {
+          var para = [];
+          for (; i < lines.length && lines[i].trim() && !/^\s*```/.test(lines[i]) && !/^#{1,6}\s/.test(lines[i])
+                 && !isList(lines[i]) && !isTable(lines[i]) && !/^\s*>/.test(lines[i]); i++) para.push(lines[i].trim());
+          out.push('<p>' + renderInline(para.join(' ')) + '</p>');
+        }
+      }
+      return '<div class="rich">' + out.join('') + '</div>';
+    }
+
+    function renderSummary(text) {
+      var s = splitSummary(text);
+      return {
+        hasMore: s.hasMore,
+        html: '<div class="card-text' + (s.hasMore ? ' is-expandable" role="button" tabindex="0" aria-expanded="false"' +
+                ' onclick="toggleCard(this, event)" onkeydown="toggleCardKey(this, event)"' : '"') + '>' +
+                '<div class="sum-head">' + renderInline(s.head) + '</div>' +
+                (s.hasMore ? '<div class="sum-full">' + renderRich(s.full) + '</div>' : '') +
+              '</div>',
+      };
+    }
+
+    function toggleCard(el, e) {
+      // Let links work and text be selected without collapsing the card
+      if (e && (e.target.closest('a') || String(window.getSelection() || ''))) return;
+      el.setAttribute('aria-expanded', el.closest('.card').classList.toggle('is-open'));
+    }
+
+    function toggleCardKey(el, e) {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      toggleCard(el);
+    }
+
+    // Entry card: header (who/what/id) · body (summary headline, click to expand in place) · footer (files)
     function renderEntryCard(entry, topic) {
       var author = entry.author || 'agent';
       var action = entry.action || 'ACTION';
       var eid = entry.entry_id;
-
-      var summary = entry.summary || (entry.content ? (entry.content.length > 160 ? entry.content.substring(0, 160) + '…' : entry.content) : '');
-      var title = entry.title && entry.title !== summary ? entry.title : '';
-      var more = (entry.content && entry.content !== summary) ? entry.content : (entry.finding || entry.conclusion || '');
+      var sum = renderSummary(entry.summary);
 
       var facts = [];
       if (entry.data) Object.keys(entry.data).forEach(function(k) {
@@ -813,7 +925,6 @@
       if (entry.confidence !== undefined) facts.push('<span>confidence <b>' + escapeHtml(String(entry.confidence)) + '</b></span>');
 
       var files = entryFiles(entry);
-      var hasMore = !!more || facts.length > 0;
 
       return (
         '<article id="entry-' + eid + '" class="card">' +
@@ -823,37 +934,52 @@
             '<span class="meta ml-auto font-mono">' + eid + '</span>' +
           '</header>' +
           '<div class="card-body">' +
-            (title ? '<div class="card-title">' + escapeHtml(title) + '</div>' : '') +
-            (summary ? '<div class="card-text">' + escapeHtml(summary) + '</div>' : '') +
-            (hasMore ? (
-              '<div class="card-more">' +
-                (more ? '<div class="prose-block">' + escapeHtml(more) + '</div>' : '') +
-                (facts.length ? '<div class="facts">' + facts.join('') + '</div>' : '') +
-              '</div>'
-            ) : '') +
+            sum.html +
+            (facts.length ? '<div class="facts">' + facts.join('') + '</div>' : '') +
           '</div>' +
-          (files.length || hasMore ? (
-            '<footer class="card-foot">' +
-              files.map(renderFileLink).join('') +
-              (hasMore ? '<button type="button" class="more-btn" onclick="toggleCard(this)" aria-expanded="false"><span>More</span>' + ICON_CHEVRON + '</button>' : '') +
-            '</footer>'
-          ) : '') +
+          (files.length ? '<footer class="card-foot">' + files.map(renderFileLink).join('') + '</footer>' : '') +
         '</article>'
       );
     }
 
+    // Rules that force a STOP without the question being answered
+    var FORCED_STOPS = { BUDGET_EXHAUSTED: 'budget exhausted', STAGNATION: 'stagnated' };
+
+    // CONTINUE is routine, so it gets one quiet line. STOP needs attention:
+    // a full card, opened by default; amber when a rule forced it.
     function renderDeciderCard(entry) {
       var isStop = entry.verdict === 'STOP';
       var remaining = entry.budget_remaining !== undefined ? entry.budget_remaining + ' turn(s) left' : '';
+      // The engine prefixes mechanical stops with "[Mechanical Stop: RULE] ";
+      // show the rule in the header instead of the text.
+      var text = entry.summary || 'Decider judgment recorded.';
+      var m = /^\[Mechanical Stop: ([A-Z_]+)\]\s*/.exec(text);
+      var rule = m ? m[1] : null;
+      if (m) text = text.slice(m[0].length) || 'Decider judgment recorded.';
+      var forced = !!FORCED_STOPS[rule];
+      var ruleLabel = rule ? (FORCED_STOPS[rule] || rule.toLowerCase().replace(/_/g, ' ')) : '';
+      var sum = renderSummary(text);
+      var turnLabel = entry.turn ? 'Turn ' + entry.turn + ' · ' : '';
+      if (!isStop) {
+        return (
+          '<article id="entry-' + entry.entry_id + '" class="card decider-min" title="' + entry.entry_id + '">' +
+            '<span class="verdict"><span class="w-1.5 h-1.5 rounded-full bg-blue-400"></span>' + turnLabel + 'Decider: ' +
+              escapeHtml(String(entry.verdict || 'continue').toLowerCase()) + (remaining ? ' · ' + remaining : '') + '</span>' +
+            sum.html +
+          '</article>'
+        );
+      }
+      if (sum.hasMore) sum.html = sum.html.replace('aria-expanded="false"', 'aria-expanded="true"');
       return (
-        '<article id="entry-' + entry.entry_id + '" class="card" style="border-style: dashed; background: transparent">' +
+        '<article id="entry-' + entry.entry_id + '" class="card decider-stop' + (forced ? ' is-forced' : '') + (sum.hasMore ? ' is-open' : '') + '">' +
           '<header class="card-head">' +
-            '<span class="w-1.5 h-1.5 rounded-full flex-shrink-0 ' + (isStop ? 'bg-emerald-400' : 'bg-blue-400') + '"></span>' +
-            '<span class="font-medium text-[var(--text-main)]">Decider: ' + escapeHtml(isStop ? 'stop' : String(entry.verdict || '').toLowerCase()) + '</span>' +
+            '<span class="w-1.5 h-1.5 rounded-full flex-shrink-0 ' + (forced ? 'bg-amber-400' : 'bg-emerald-400') + '"></span>' +
+            '<span class="font-medium text-[var(--text-main)]">' + turnLabel + 'Decider: stop</span>' +
+            (ruleLabel ? '<span class="rule-tag">' + escapeHtml(ruleLabel) + '</span>' : '') +
             (remaining ? '<span class="meta">· ' + remaining + '</span>' : '') +
             '<span class="meta ml-auto font-mono">' + entry.entry_id + '</span>' +
           '</header>' +
-          '<div class="card-body"><div class="card-text">' + escapeHtml(entry.reason || entry.summary || 'Decider judgment recorded.') + '</div></div>' +
+          '<div class="card-body">' + sum.html + '</div>' +
         '</article>'
       );
     }
@@ -878,7 +1004,7 @@
                 return (
                   '<div onclick="jumpToEntry(\'' + e.entry_id + '\')" class="nav-item">' +
                       '<span class="chip">' + escapeHtml(e.action) + '</span>' +
-                      '<span class="label text-[var(--text-main)]">' + escapeHtml(e.title || e.summary || e.verdict || '') + '</span>' +
+                      '<span class="label text-[var(--text-main)]">' + escapeHtml(splitSummary(e.summary).head || e.verdict || '') + '</span>' +
                       '<span class="aside font-mono">' + e.entry_id + '</span>' +
                   '</div>'
                 );
@@ -1296,7 +1422,7 @@
           body: JSON.stringify({
             topic: topic.id,
             additional_turns: chosenAdditionalTurns,
-            reason: reason,
+            summary: reason,
             author: 'human'
           })
         }).then(function(res) {
@@ -1336,7 +1462,7 @@
           body: JSON.stringify({
             topic: topic.id,
             status: chosenResolveStatus,
-            conclusion: conclusion,
+            summary: conclusion,
             author: 'human'
           })
         }).then(function(res) {

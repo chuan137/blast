@@ -5,10 +5,13 @@ from pathlib import Path
 import pytest
 
 from blast.core import (
+    SUMMARY_MAX_CHARS,
     BlastEngine,
     TopicClosedError,
     TopicExistsError,
     TurnOrderError,
+    entry_text,
+    headline,
 )
 from blast.dashboard import replay_blackboard
 from fakes import FakeEmbedder
@@ -55,8 +58,7 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
     eid1 = engine.record_turn(
         tid,
         action="PROPOSE",
-        title="LRU Cache",
-        content="Implement OrderedDict LRU with periodic cleanup.",
+        summary="Implement OrderedDict LRU with periodic cleanup.",
     )
     assert eid1.startswith("b_")
 
@@ -67,13 +69,13 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
 
     # Invariant: Cannot record a second action in Turn 1 before decider evaluates
     with pytest.raises(TurnOrderError, match="awaiting decide_turn"):
-        engine.record_turn(tid, action="SPIKE_RESULT", content="Premature spike")
+        engine.record_turn(tid, action="SPIKE_RESULT", summary="Premature spike")
 
     # Turn 1: Decider check -> CONTINUE
     dec_id1 = engine.decide_turn(
         tid,
         verdict="CONTINUE",
-        reason="LRU proposed, empirical RSS spike needed in Turn 2.",
+        summary="LRU proposed, empirical RSS spike needed in Turn 2.",
     )
     assert dec_id1.startswith("b_")
 
@@ -87,7 +89,7 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
         tid,
         action="SPIKE_RESULT",
         idea_id=eid1,
-        finding="Workload peaked at 11.8MB RSS (<16MB constraint).",
+        summary="Workload peaked at 11.8MB RSS (<16MB constraint).",
         data={"peak_rss_mb": 11.8},
     )
     assert eid2.startswith("b_")
@@ -96,7 +98,7 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
     engine.decide_turn(
         tid,
         verdict="CONTINUE",
-        reason="RSS constraint satisfied; peer critique needed.",
+        summary="RSS constraint satisfied; peer critique needed.",
     )
 
     # Turn 3: CRITIQUE
@@ -105,7 +107,7 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
         action="CRITIQUE",
         idea_id=eid1,
         critique_type="ENDORSEMENT",
-        content="Empirical verification passes all constraints.",
+        summary="Empirical verification passes all constraints.",
     )
     assert eid3.startswith("b_")
 
@@ -113,11 +115,11 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
     dec_id3 = engine.decide_turn(
         tid,
         verdict="CONTINUE",  # Decider tries to continue, but mechanical stop forces STOP!
-        reason="Target met.",
+        summary="Target met.",
     )
     state = engine.get_blackboard_state(tid)
     assert state["last_decider_check"]["verdict"] == "STOP"
-    assert "BUDGET_EXHAUSTED" in state["last_decider_check"]["reason"]
+    assert "BUDGET_EXHAUSTED" in state["last_decider_check"]["summary"]
     assert state["halted_by_decider"] is True
 
 
@@ -126,17 +128,17 @@ def test_mechanical_hard_stops_evaluation(engine):
     engine.declare_topic(tid, title="Hard Stops Test", budget_max_turns=2)
 
     # 1. Target answered rule
-    engine.record_turn(tid, action="PROPOSE", content="Direct solution")
+    engine.record_turn(tid, action="PROPOSE", summary="Direct solution")
     check1 = engine.check_turn_stop_rules(tid, target_answered=True)
     assert check1["should_stop"] is True
     assert check1["rule"] == "TARGET_ANSWERED"
     assert check1["recommended_status"] == "RESOLVED"
 
     # Clean decider check to move to Turn 2
-    engine.decide_turn(tid, verdict="CONTINUE", reason="Need Turn 2")
+    engine.decide_turn(tid, verdict="CONTINUE", summary="Need Turn 2")
 
     # 2. Budget exhausted rule at Turn 2/2
-    engine.record_turn(tid, action="SPIKE_RESULT", content="Spike run")
+    engine.record_turn(tid, action="SPIKE_RESULT", summary="Spike run")
     check2 = engine.check_turn_stop_rules(tid, target_answered=False)
     assert check2["should_stop"] is True
     assert check2["rule"] == "BUDGET_EXHAUSTED"
@@ -148,54 +150,54 @@ def test_stagnation_guard(engine):
     engine.declare_topic(tid, title="Stagnation Test", budget_max_turns=5)
 
     # Turn 1: Productive proposal
-    engine.record_turn(tid, action="PROPOSE", content="Initial idea")
-    engine.decide_turn(tid, verdict="CONTINUE", reason="Proceed")
+    engine.record_turn(tid, action="PROPOSE", summary="Initial idea")
+    engine.decide_turn(tid, verdict="CONTINUE", summary="Proceed")
 
     # Turn 2: Non-productive repetition / critique without spike
-    engine.record_turn(tid, action="CRITIQUE", content="Just discussing, no new data")
-    engine.decide_turn(tid, verdict="CONTINUE", reason="Proceed")
+    engine.record_turn(tid, action="CRITIQUE", summary="Just discussing, no new data")
+    engine.decide_turn(tid, verdict="CONTINUE", summary="Proceed")
 
     # 1 stagnant turn so far
     check = engine.check_turn_stop_rules(tid, max_stagnant_turns=2)
     assert check["should_stop"] is False
 
     # Turn 3: Another non-productive critique
-    engine.record_turn(tid, action="CRITIQUE", content="Still discussing, no new data")
+    engine.record_turn(tid, action="CRITIQUE", summary="Still discussing, no new data")
     check2 = engine.check_turn_stop_rules(tid, max_stagnant_turns=2)
     assert check2["should_stop"] is True
     assert check2["rule"] == "STAGNATION"
 
     # If decider runs with max_stagnant_turns=2, mechanical stop overrides
-    engine.decide_turn(tid, verdict="CONTINUE", reason="Wants to chat", max_stagnant_turns=2)
+    engine.decide_turn(tid, verdict="CONTINUE", summary="Wants to chat", max_stagnant_turns=2)
     state = engine.get_blackboard_state(tid)
     assert state["last_decider_check"]["verdict"] == "STOP"
-    assert "STAGNATION" in state["last_decider_check"]["reason"]
+    assert "STAGNATION" in state["last_decider_check"]["summary"]
 
 
 def test_budget_governance_and_extension_r4(engine):
     tid = "t_gov"
     engine.declare_topic(tid, title="Governance Test", budget_max_turns=1)
 
-    engine.record_turn(tid, action="PROPOSE", content="Idea")
-    engine.decide_turn(tid, verdict="STOP", reason="Budget reached")
+    engine.record_turn(tid, action="PROPOSE", summary="Idea")
+    engine.decide_turn(tid, verdict="STOP", summary="Budget reached")
 
     # Topic is halted: further turns are rejected
     with pytest.raises(TopicClosedError, match="is closed"):
-        engine.record_turn(tid, action="PROPOSE", content="Rogue proposal")
+        engine.record_turn(tid, action="PROPOSE", summary="Rogue proposal")
 
     # Regular agent cannot extend its own budget (R4)
     with pytest.raises(PermissionError, match="only 'decider' or 'human'"):
         engine.extend_topic_budget(tid, additional_turns=1, author="worker-agent")
 
     # Authorized decider/human can extend budget
-    engine.extend_topic_budget(tid, additional_turns=2, reason="Approval by decider", author="decider")
+    engine.extend_topic_budget(tid, additional_turns=2, summary="Approval by decider", author="decider")
     state = engine.get_blackboard_state(tid)
     assert state["budget_max_turns"] == 3
     assert state["status"] == "EXPLORING"
     assert state["halted_by_decider"] is False
 
     # Now Turn 2 is allowed
-    eid = engine.record_turn(tid, action="SPIKE_RESULT", content="Second spike after extension")
+    eid = engine.record_turn(tid, action="SPIKE_RESULT", summary="Second spike after extension")
     assert eid.startswith("b_")
 
 
@@ -203,11 +205,11 @@ def test_compaction_and_bounded_turn_context_g4(engine):
     tid = "t_compact"
     engine.declare_topic(tid, title="Compaction Test", budget_max_turns=4)
 
-    t1_id = engine.record_turn(tid, action="PROPOSE", content="Proposal 1")
-    engine.decide_turn(tid, verdict="CONTINUE", reason="Ok")
+    t1_id = engine.record_turn(tid, action="PROPOSE", summary="Proposal 1")
+    engine.decide_turn(tid, verdict="CONTINUE", summary="Ok")
 
-    t2_id = engine.record_turn(tid, action="SPIKE_RESULT", content="Spike 1")
-    engine.decide_turn(tid, verdict="CONTINUE", reason="Ok")
+    t2_id = engine.record_turn(tid, action="SPIKE_RESULT", summary="Spike 1")
+    engine.decide_turn(tid, verdict="CONTINUE", summary="Ok")
 
     # Compact turns 1-2
     c_id = engine.compact_topic(
@@ -218,7 +220,7 @@ def test_compaction_and_bounded_turn_context_g4(engine):
     assert c_id.startswith("b_")
 
     # Turn 3 occurs after compaction
-    t3_id = engine.record_turn(tid, action="CRITIQUE", content="Critique after compaction")
+    t3_id = engine.record_turn(tid, action="CRITIQUE", summary="Critique after compaction")
 
     ctx = engine.get_topic_turn_context(tid)
     assert ctx["latest_summary"] == "Turns 1-2 checkpoint: Proposal 1 verified by Spike 1."
@@ -232,13 +234,13 @@ def test_compaction_and_bounded_turn_context_g4(engine):
 def test_resolve_topic_2phase_consolidation(engine):
     tid = "t_resolve"
     engine.declare_topic(tid, title="Consolidation Test", budget_max_turns=2)
-    p_id = engine.record_turn(tid, action="PROPOSE", content="Final candidate")
-    engine.decide_turn(tid, verdict="STOP", reason="Target resolved")
+    p_id = engine.record_turn(tid, action="PROPOSE", summary="Final candidate")
+    engine.decide_turn(tid, verdict="STOP", summary="Target resolved")
 
     # Phase 1 + 2: resolve_topic consolidates learnings into events.jsonl
     res_id = engine.resolve_topic(
         tid,
-        conclusion="Adopt final candidate.",
+        summary="Adopt final candidate.",
         chosen_idea_id=p_id,
         status="RESOLVED",
         learnings=[
@@ -262,7 +264,7 @@ def test_resolve_ref_dual_target_g3(engine, tmp_path):
     # 1. Blackboard entry reference
     tid = "t_ref_test"
     engine.declare_topic(tid, title="Ref Test")
-    eid = engine.record_turn(tid, action="PROPOSE", content="Idea to reference")
+    eid = engine.record_turn(tid, action="PROPOSE", summary="Idea to reference")
     ref_b = engine.resolve_ref(eid)
     assert ref_b["type"] == "blackboard_entry"
     assert ref_b["record"]["entry_id"] == eid
@@ -290,14 +292,14 @@ def test_resolve_ref_dual_target_g3(engine, tmp_path):
 def test_torn_line_recovery_on_blackboard(engine):
     tid = "t_torn"
     engine.declare_topic(tid, title="Torn Line Test")
-    engine.record_turn(tid, action="PROPOSE", content="Clean idea")
+    engine.record_turn(tid, action="PROPOSE", summary="Clean idea")
 
     # Simulate process crash mid-write without trailing newline
     with open(engine.blackboard_file, "a") as f:
         f.write('{"topic": "t_torn", "action": "SPIKE_')
 
     # M4: subsequent append must repair the newline so the new record is not lost
-    engine.decide_turn(tid, verdict="CONTINUE", reason="Decider after crash")
+    engine.decide_turn(tid, verdict="CONTINUE", summary="Decider after crash")
     state = engine.get_blackboard_state(tid)
     assert state["last_decider_check"]["verdict"] == "CONTINUE"
 
@@ -305,11 +307,11 @@ def test_torn_line_recovery_on_blackboard(engine):
 def test_dashboard_replay_compatibility(engine):
     tid = "t_dash_compat"
     engine.declare_topic(tid, title="Dashboard Compatibility", budget_max_turns=3)
-    p_id = engine.record_turn(tid, action="PROPOSE", content="Prop", refs=["refs/b_spec.md"])
-    engine.decide_turn(tid, verdict="CONTINUE", reason="Next")
-    engine.record_turn(tid, action="SPIKE_RESULT", idea_id=p_id, content="Spike")
-    engine.decide_turn(tid, verdict="STOP", reason="Done")
-    engine.resolve_topic(tid, conclusion="All good")
+    p_id = engine.record_turn(tid, action="PROPOSE", summary="Prop", refs=["refs/b_spec.md"])
+    engine.decide_turn(tid, verdict="CONTINUE", summary="Next")
+    engine.record_turn(tid, action="SPIKE_RESULT", idea_id=p_id, summary="Spike")
+    engine.decide_turn(tid, verdict="STOP", summary="Done")
+    engine.resolve_topic(tid, summary="All good")
 
     # Verify blast.dashboard.replay_blackboard parses the file without errors
     dash_state = replay_blackboard(engine.blackboard_file)
@@ -326,7 +328,7 @@ def test_bb1_resolve_topic_pre_validation_prevents_orphan_learnings(engine):
     with pytest.raises(ValueError, match="unknown topic"):
         engine.resolve_topic(
             "t_nonexistent",
-            conclusion="Invalid",
+            summary="Invalid",
             learnings=[{"summary": "Orphan memory on unknown topic"}],
         )
     with open(engine.events_file, "r", encoding="utf-8") as f:
@@ -335,11 +337,11 @@ def test_bb1_resolve_topic_pre_validation_prevents_orphan_learnings(engine):
     # 2. Resolving already closed topic raises TopicClosedError without pushing duplicate events
     tid = "t_closed_guard"
     engine.declare_topic(tid, title="Closed Guard")
-    engine.record_turn(tid, action="PROPOSE", content="Solution")
-    engine.decide_turn(tid, verdict="STOP", reason="Done")
+    engine.record_turn(tid, action="PROPOSE", summary="Solution")
+    engine.decide_turn(tid, verdict="STOP", summary="Done")
     engine.resolve_topic(
         tid,
-        conclusion="Initial resolution",
+        summary="Initial resolution",
         learnings=[{"summary": "Legitimate learning"}],
     )
 
@@ -350,7 +352,7 @@ def test_bb1_resolve_topic_pre_validation_prevents_orphan_learnings(engine):
     with pytest.raises(TopicClosedError, match="already RESOLVED"):
         engine.resolve_topic(
             tid,
-            conclusion="Second illegal resolution",
+            summary="Second illegal resolution",
             learnings=[{"summary": "Orphan memory on already-resolved topic"}],
         )
 
@@ -363,13 +365,13 @@ def test_bb2_reopen_and_re_resolve_learning_ids_and_cleared_fields(engine):
     """BB2: Reopen + re-resolve must clear stale fields and produce distinct learning IDs."""
     tid = "t_reopen"
     engine.declare_topic(tid, title="Reopen Test", budget_max_turns=1)
-    p_id = engine.record_turn(tid, action="PROPOSE", content="Candidate 1")
-    engine.decide_turn(tid, verdict="STOP", reason="Close turn 1")
+    p_id = engine.record_turn(tid, action="PROPOSE", summary="Candidate 1")
+    engine.decide_turn(tid, verdict="STOP", summary="Close turn 1")
 
     # Resolution 1
     engine.resolve_topic(
         tid,
-        conclusion="Resolution 1 conclusion",
+        summary="Resolution 1 conclusion",
         chosen_idea_id=p_id,
         learnings=[{"summary": "Learning from round 1"}],
     )
@@ -381,7 +383,7 @@ def test_bb2_reopen_and_re_resolve_learning_ids_and_cleared_fields(engine):
     lid1 = state1["learning_ids"][0]
 
     # Reopen topic via EXTEND_BUDGET
-    engine.extend_topic_budget(tid, additional_turns=1, author="decider", reason="Need round 2")
+    engine.extend_topic_budget(tid, additional_turns=1, author="decider", summary="Need round 2")
     state_reopened = engine.get_blackboard_state(tid)
     assert state_reopened["status"] == "EXPLORING"
     assert state_reopened["halted_by_decider"] is False
@@ -390,13 +392,13 @@ def test_bb2_reopen_and_re_resolve_learning_ids_and_cleared_fields(engine):
     assert state_reopened["learning_ids"] == []
 
     # Turn 2 in round 2
-    s_id = engine.record_turn(tid, action="SPIKE_RESULT", content="Spike round 2")
-    engine.decide_turn(tid, verdict="STOP", reason="Close turn 2")
+    s_id = engine.record_turn(tid, action="SPIKE_RESULT", summary="Spike round 2")
+    engine.decide_turn(tid, verdict="STOP", summary="Close turn 2")
 
     # Resolution 2
     engine.resolve_topic(
         tid,
-        conclusion="Resolution 2 conclusion",
+        summary="Resolution 2 conclusion",
         chosen_idea_id=s_id,
         learnings=[{"summary": "Learning from round 2"}],
     )
@@ -426,27 +428,60 @@ def test_bb3_decide_turn_stagnation_guard_default_and_rem_clamping(engine):
     engine.declare_topic(tid, title="Stagnation Default", budget_max_turns=5)
 
     # Turn 1: Productive proposal
-    engine.record_turn(tid, action="PROPOSE", content="Original idea")
-    engine.decide_turn(tid, verdict="CONTINUE", reason="Continue")
+    engine.record_turn(tid, action="PROPOSE", summary="Original idea")
+    engine.decide_turn(tid, verdict="CONTINUE", summary="Continue")
 
     # Turn 2: Non-productive critique (1 stagnant turn)
-    engine.record_turn(tid, action="CRITIQUE", content="Non-productive chat 1")
-    engine.decide_turn(tid, verdict="CONTINUE", reason="Continue")
+    engine.record_turn(tid, action="CRITIQUE", summary="Non-productive chat 1")
+    engine.decide_turn(tid, verdict="CONTINUE", summary="Continue")
 
     # Turn 3: Non-productive critique (2 stagnant turns) -> triggers default stagnation guard
-    engine.record_turn(tid, action="CRITIQUE", content="Non-productive chat 2")
-    engine.decide_turn(tid, verdict="CONTINUE", reason="Decider requested continue")
+    engine.record_turn(tid, action="CRITIQUE", summary="Non-productive chat 2")
+    engine.decide_turn(tid, verdict="CONTINUE", summary="Decider requested continue")
 
     state = engine.get_blackboard_state(tid)
     assert state["last_decider_check"]["verdict"] == "STOP"
-    assert "STAGNATION" in state["last_decider_check"]["reason"]
+    assert "STAGNATION" in state["last_decider_check"]["summary"]
 
     # Budget remaining clamping test
     tid_clamp = "t_rem_clamp"
     engine.declare_topic(tid_clamp, title="Clamping Test", budget_max_turns=3)
-    engine.record_turn(tid_clamp, action="PROPOSE", content="Clamp idea")
-    engine.decide_turn(tid_clamp, verdict="CONTINUE", reason="Ok", budget_remaining=99)
+    engine.record_turn(tid_clamp, action="PROPOSE", summary="Clamp idea")
+    engine.decide_turn(tid_clamp, verdict="CONTINUE", summary="Ok", budget_remaining=99)
     state_clamp = engine.get_blackboard_state(tid_clamp)
     # 1 turn used out of 3 -> remaining must be clamped to 2, not 99
     assert state_clamp["last_decider_check"]["budget_remaining"] == 2
 
+
+
+def test_summary_is_the_only_text_field(engine):
+    tid = "t_summary"
+    engine.declare_topic(tid, title="Summary", budget_max_turns=3)
+    with pytest.raises(ValueError, match="summary is required"):
+        engine.record_turn(tid, "PROPOSE", "   ")
+    with pytest.raises(ValueError, match="attached refs/ file"):
+        engine.record_turn(tid, "PROPOSE", "x" * (SUMMARY_MAX_CHARS + 1))
+    engine.record_turn(tid, "PROPOSE", "Use an LRU.\n\n- bounded\n- pure Python")
+    engine.decide_turn(tid, "STOP", "Done.", target_answered=True)
+    engine.resolve_topic(tid, "Adopt the LRU.")
+    entries = engine.get_blackboard_state(tid)["entries"]
+    for rec in entries[1:]:
+        assert not {"title", "content", "finding", "reason", "conclusion"} & rec.keys()
+    assert entries[2]["summary"] == "[Mechanical Stop: TARGET_ANSWERED] Done."
+    assert engine.get_blackboard_state(tid)["conclusion"] == "Adopt the LRU."
+
+
+def test_headline_is_first_line_or_first_sentence():
+    assert headline("Use an LRU.\n\nBecause it is bounded.") == "Use an LRU."
+    assert headline("Use an LRU. Because it is bounded.") == "Use an LRU."
+    assert headline("## Use v2.1 of the cache\nmore") == "Use v2.1 of the cache"
+    assert headline("No full stop here") == "No full stop here"
+
+
+def test_entry_text_folds_legacy_fields():
+    assert entry_text({"action": "PROPOSE", "title": "T", "summary": "Gist.", "content": "Gist. Then details."}) \
+        == "Gist.\n\nThen details."
+    assert entry_text({"action": "SPIKE_RESULT", "summary": "Gist", "finding": "11.8MB", "content": "11.8MB"}) \
+        == "Gist\n\n11.8MB"
+    assert entry_text({"action": "DECIDER_CHECK", "summary": "Turn 1 Decider: STOP. why", "reason": "why"}) == "why"
+    assert entry_text({"action": "RESOLVE_TOPIC", "summary": "Topic t_x RESOLVED: c", "conclusion": "c"}) == "c"

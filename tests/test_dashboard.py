@@ -84,14 +84,14 @@ def test_state_ignores_query_string(server):
 
 def test_extend_budget(server):
     code, res = call(server, "POST", "/api/topics/extend-budget",
-                     {"topic": "t_test1", "additional_turns": 2, "reason": "Deep spike required"})
+                     {"topic": "t_test1", "additional_turns": 2, "summary": "Deep spike required"})
     assert code == 200 and res["entry"]["action"] == "EXTEND_BUDGET"
     assert topic(server)["budget_max_turns"] == 5
 
 
 def test_resolve_topic(server):
     code, res = call(server, "POST", "/api/topics/resolve",
-                     {"topic": "t_test1", "status": "resolved", "conclusion": "Decision verified"})
+                     {"topic": "t_test1", "status": "resolved", "summary": "Decision verified"})
     assert code == 200 and res["entry"]["status"] == "RESOLVED"
     t = topic(server)
     assert (t["status"], t["conclusion"]) == ("RESOLVED", "Decision verified")
@@ -139,3 +139,19 @@ def test_live_pushes_refresh_on_write(server):
             chunk = s.recv(4096)
             assert chunk, "stream closed before refresh"
             buf += chunk
+
+
+def test_replay_folds_legacy_text_into_summary(home):
+    legacy = [
+        {"entry_id": "b_p1", "topic": "t_test1", "action": "PROPOSE", "turn": 1, "title": "Smoke",
+         "summary": "Placeholder idea", "content": "Test-only proposal."},
+        {"entry_id": "b_d1", "topic": "t_test1", "action": "DECIDER_CHECK", "turn": 1, "verdict": "STOP",
+         "reason": "Works.", "summary": "Turn 1 Decider: STOP. Works."},
+    ]
+    with open(home / "blackboard.jsonl", "a") as f:
+        f.writelines(json.dumps(r) + "\n" for r in legacy)
+    t = replay_blackboard(home / "blackboard.jsonl")["topics"][0]
+    prop, dec = t["turns"][0]["entries"][1:]
+    assert prop["summary"] == "Placeholder idea\n\nTest-only proposal." and "content" not in prop
+    assert dec["summary"] == "Works." and "reason" not in dec
+    assert t["turns"][0]["entries"][0]["title"] == "Test Topic"  # declare keeps its topic title

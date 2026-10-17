@@ -6,20 +6,22 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb ls                                  open topics
     blast bb show [TOPIC]                        bounded context for the next turn + what to do next
     blast bb declare TITLE --target ... --constraint ... --budget 3
-    blast bb propose  [TOPIC] --title ... --content ...
-    blast bb spike    [TOPIC] --finding ... --data '{"rss_mb": 11.8}' --attach report.md
-    blast bb critique [TOPIC] --type CHALLENGE --idea b_... --content ...
+    blast bb propose  [TOPIC] --summary ...
+    blast bb spike    [TOPIC] --summary ... --data '{"rss_mb": 11.8}' --attach report.md
+    blast bb critique [TOPIC] --type CHALLENGE --idea b_... --summary ...
     blast bb check    [TOPIC]                    mechanical stop rules (read-only)
-    blast bb decide   [TOPIC] continue|stop --reason ...
-    blast bb resolve  [TOPIC] --conclusion ... --learning ... [--status RESOLVED]
+    blast bb decide   [TOPIC] continue|stop --summary ...
+    blast bb resolve  [TOPIC] --summary ... --learning ... [--status RESOLVED]
     blast bb compact  [TOPIC] --summary ...
-    blast bb extend   [TOPIC] --turns 1 --reason ...     (humans only)
+    blast bb extend   [TOPIC] --turns 1 --summary ...     (humans only)
     blast bb ref      b_... | e_... | refs/<file>
     blast mem query TEXT [--repo R] [--k 5]
     blast hook session-start | stop              Claude Code hooks (read hook JSON on stdin)
     blast setup claude [--user] [--blast-home H] install the blast-blackboard skill + hooks
 
 TOPIC may be omitted when $BLAST_TOPIC is set or exactly one topic is open.
+--summary is an entry's only text (Markdown, max 1500 chars): the first line is the
+headline shown in bounded reads, the rest elaborates. Longer material goes in --attach.
 Text options accept a literal, "-" for stdin, or "@path" to read a file.
 Author defaults to $BLAST_AUTHOR (else "agent"); decide/resolve write as "decider".
 Exit codes: 0 ok, 2 bad input, 3 refused by the turn rules (read the "next:" line).
@@ -34,7 +36,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .core import BlastEngine, TopicClosedError, TopicExistsError, TurnOrderError
+from .core import BlastEngine, TopicClosedError, TopicExistsError, TurnOrderError, entry_text, headline
 
 ACTIONS = ("PROPOSE", "SPIKE_RESULT", "CRITIQUE")
 CLOSED = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
@@ -132,12 +134,12 @@ def next_step(t: Dict[str, Any]) -> str:
         return f"topic is {t['status']}; nothing to do (a human can reopen it with extend)."
     if t["awaiting_decider"]:
         return (f"turn {t['current_turn']} has its action. End the turn: "
-                f"blast bb check {tid}, then blast bb decide {tid} continue|stop --reason \"...\"")
+                f"blast bb check {tid}, then blast bb decide {tid} continue|stop --summary \"...\"")
     if t["halted_by_decider"]:
         return (f"decider said STOP. Close it: blast bb resolve {tid} --status RESOLVED|BUDGET_LIMITED|ABANDONED "
-                f"--conclusion \"...\" --learning \"...\"")
+                f"--summary \"...\" --learning \"...\"")
     if t["turns_used"] >= t["budget_max_turns"]:
-        return f"budget used up. blast bb resolve {tid} --status BUDGET_LIMITED --conclusion \"...\" (or ask a human to extend)"
+        return f"budget used up. blast bb resolve {tid} --status BUDGET_LIMITED --summary \"...\" (or ask a human to extend)"
     nt = t["current_turn"] + 1
     return (f"turn {nt}/{t['budget_max_turns']} is open: record exactly one action "
             f"(blast bb propose | spike | critique {tid} ...)")
@@ -157,7 +159,7 @@ def _entry_line(e: Dict[str, Any]) -> str:
         tag = f"[+{e.get('additional_turns', 1)}] "
     target = e.get("idea_id") or e.get("parent_id")
     on = f" -> {target}" if target else ""
-    line = f"{e.get('entry_id', '?')} {turn:>3} {act:<15} {e.get('author', '?')}{on}: {tag}{e.get('summary', '')}"
+    line = f"{e.get('entry_id', '?')} {turn:>3} {act:<15} {e.get('author', '?')}{on}: {tag}{headline(entry_text(e))}"
     refs = [r for r in (e.get("refs") or []) if r != target]
     if refs:
         line += f"  (refs: {', '.join(refs)})"
@@ -166,11 +168,12 @@ def _entry_line(e: Dict[str, Any]) -> str:
 
 def _entry_body(e: Dict[str, Any]) -> List[str]:
     out = []
-    for key in ("target", "content", "finding", "reason", "conclusion"):
-        val = e.get(key)
-        if val and val != e.get("summary"):
-            body = str(val).strip().replace("\n", "\n      ")
-            out.append(f"    {key}: {body}")
+    text, head = entry_text(e), headline(entry_text(e))
+    rest = text[text.find(head) + len(head):].strip() if head in text else text
+    if rest:  # the entry line already shows the headline
+        out.append("    " + rest.replace("\n", "\n    "))
+    if e.get("target"):
+        out.append(f"    target: {e['target']}")
     if e.get("data"):
         out.append(f"    data: {json.dumps(e['data'], sort_keys=True)}")
     if e.get("constraints"):
@@ -290,7 +293,7 @@ def _record(args, eng: BlastEngine, action: str, **fields) -> None:
     rels = _attach(eng, eid, args.attach)
     try:
         eng.record_turn(
-            tid, action, entry_id=eid, turn=args.turn, summary=args.summary,
+            tid, action, _text(args.summary), entry_id=eid, turn=args.turn,
             refs=_split_ids(args.ref) + rels, author=_author(args), **fields,
         )
     except BaseException:
@@ -300,20 +303,17 @@ def _record(args, eng: BlastEngine, action: str, **fields) -> None:
 
 
 def cmd_propose(args, eng):
-    _record(args, eng, "PROPOSE", title=args.title, content=_text(args.content) or "",
-            parent_id=args.parent, confidence=args.confidence,
+    _record(args, eng, "PROPOSE", parent_id=args.parent, confidence=args.confidence,
             metadata=_json_arg(args.meta, "--meta"))
 
 
 def cmd_spike(args, eng):
-    _record(args, eng, "SPIKE_RESULT", finding=_text(args.finding), title=args.title,
-            idea_id=args.idea, data=_json_arg(args.data, "--data"),
+    _record(args, eng, "SPIKE_RESULT", idea_id=args.idea, data=_json_arg(args.data, "--data"),
             confidence=args.confidence, confidence_delta=args.confidence_delta)
 
 
 def cmd_critique(args, eng):
-    _record(args, eng, "CRITIQUE", content=_text(args.content) or "", idea_id=args.idea,
-            critique_type=args.type.upper(), title=args.title,
+    _record(args, eng, "CRITIQUE", idea_id=args.idea, critique_type=args.type.upper(),
             data=_json_arg(args.data, "--data"), confidence_delta=args.confidence_delta)
 
 
@@ -327,11 +327,11 @@ def cmd_check(args, eng):
     lines = [f"{res['verdict']}" + (f" ({res['rule']})" if res["rule"] else "") + f": {res['reason']}",
              f"turn {res['turn']}, {res['turns_used']} used, {res['budget_remaining']} remaining"]
     if res["should_stop"]:
-        lines.append(f"next: blast bb decide {tid} stop --reason \"...\", then resolve "
+        lines.append(f"next: blast bb decide {tid} stop --summary \"...\", then resolve "
                      f"--status {res['recommended_status']}")
     else:
         lines.append(f"decider: {res['decider_prompt_hint']}")
-        lines.append(f"next: blast bb decide {tid} stop|continue --reason \"<the specific open question, or why it is done>\"")
+        lines.append(f"next: blast bb decide {tid} stop|continue --summary \"<the specific open question, or why it is done>\"")
     print("\n".join(lines))
 
 
@@ -339,8 +339,7 @@ def cmd_decide(args, eng):
     tid = _resolve_topic(eng, args.topic)
     eid = BlastEngine._new_entry_id(eng.get_blackboard_state()["entries"])
     eng.decide_turn(
-        tid, args.verdict.upper(), reason=_text(args.reason), turn=args.turn,
-        summary=args.summary, refs=_split_ids(args.ref), author=_author(args, "decider"),
+        tid, args.verdict.upper(), _text(args.summary), turn=args.turn, refs=_split_ids(args.ref), author=_author(args, "decider"),
         target_answered=args.target_answered, max_stagnant_turns=args.max_stagnant, entry_id=eid,
     )
     rec = eng.get_blackboard_state(tid)["last_decider_check"] or {}
@@ -379,8 +378,8 @@ def cmd_resolve(args, eng):
     t = eng.get_blackboard_state(tid)
     eid = BlastEngine._new_entry_id(eng.get_blackboard_state()["entries"])
     eng.resolve_topic(
-        tid, conclusion=_text(args.conclusion), chosen_idea_id=args.chosen, status=args.status.upper(),
-        turn=t["current_turn"] or None, learnings=learnings or None, summary=args.summary,
+        tid, _text(args.summary), chosen_idea_id=args.chosen, status=args.status.upper(),
+        turn=t["current_turn"] or None, learnings=learnings or None,
         refs=_split_ids(args.ref), author=_author(args, "decider"), entry_id=eid,
     )
     extra = [f"learnings -> long-term memory: {len(learnings)}"] if learnings else []
@@ -393,7 +392,7 @@ def cmd_compact(args, eng):
     if not sup:  # default: everything since the previous checkpoint
         ctx = eng.get_topic_turn_context(tid)
         sup = [e["entry_id"] for e in ctx["subsequent_entries"] if e.get("entry_id")]
-    eid = eng.compact_topic(tid, summary=_text(args.summary), supersedes_refs=sup,
+    eid = eng.compact_topic(tid, summary=_text(args.summary) or "", supersedes_refs=sup,
                             author=_author(args), refs=_split_ids(args.ref))
     _wrote(args, eng, tid, eid, [f"supersedes {len(sup)} entries"])
 
@@ -401,7 +400,7 @@ def cmd_compact(args, eng):
 def cmd_extend(args, eng):
     tid = _resolve_topic(eng, args.topic)
     try:
-        eid = eng.extend_topic_budget(tid, additional_turns=args.turns, reason=_text(args.reason) or "",
+        eid = eng.extend_topic_budget(tid, additional_turns=args.turns, summary=_text(args.summary) or "",
                                       author=args.author or "human")
     except PermissionError as e:
         raise CliError(str(e))
@@ -468,12 +467,12 @@ def owed_by_transcript(eng: BlastEngine, transcript: str) -> List[str]:
         pend = _pending_action(t)
         if pend and pend.get("entry_id") and pend["entry_id"] in transcript:
             owed.append(f"{t['topic']}: turn {t['current_turn']} action {pend['entry_id']} has no decider check. "
-                        f"Run `blast bb check {t['topic']}` then `blast bb decide {t['topic']} continue|stop --reason ...`.")
+                        f"Run `blast bb check {t['topic']}` then `blast bb decide {t['topic']} continue|stop --summary ...`.")
             continue
         dc = t.get("last_decider_check") or {}
         if t["halted_by_decider"] and dc.get("verdict") == "STOP" and dc.get("entry_id", "") in transcript:
             owed.append(f"{t['topic']}: decider {dc['entry_id']} said STOP but the topic is not resolved. "
-                        f"Run `blast bb resolve {t['topic']} --conclusion ... --learning ...`.")
+                        f"Run `blast bb resolve {t['topic']} --summary ... --learning ...`.")
     return owed
 
 
@@ -507,10 +506,12 @@ def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", help="machine-readable output")
 
-    def write_opts(sp, topic=True):
+    def write_opts(sp, topic=True, summary_required=True):
         if topic:
             sp.add_argument("topic", nargs="?", help="t_... (default: $BLAST_TOPIC or the only open topic)")
-        sp.add_argument("--summary", help="one-line gist shown in bounded reads")
+        sp.add_argument("--summary", required=summary_required,
+                        help="the entry's text, Markdown (text, -, or @file; max 1500 chars): "
+                             "headline first line, then the elaboration")
         sp.add_argument("--ref", action="append", help="b_/e_ id or refs/ path (repeat or comma-separate)")
         sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
 
@@ -518,7 +519,6 @@ def build_parser() -> argparse.ArgumentParser:
         write_opts(sp)
         sp.add_argument("--attach", action="append", help="copy a file into refs/<entry_id>.<ext> and ref it")
         sp.add_argument("--turn", type=int, help="assert the turn number")
-        sp.add_argument("--title")
 
     bb = sub.add_parser("bb", help="blackboard").add_subparsers(dest="cmd", required=True)
 
@@ -528,7 +528,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("show", parents=[common], help="bounded context for the next turn")
     sp.add_argument("topic", nargs="?")
-    sp.add_argument("--full", action="store_true", help="include content/finding/reason bodies")
+    sp.add_argument("--full", action="store_true", help="full summaries, not just headlines")
     sp.add_argument("--last", type=int, default=0, help="only the last N entries since the checkpoint")
     sp.add_argument("--ltm", action="store_true", help="inject long-term memory (turn 1 only)")
     sp.add_argument("--repo")
@@ -541,12 +541,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--target", help="what counts as answered")
     sp.add_argument("--constraint", action="append", help="repeatable")
     sp.add_argument("--budget", type=int, default=3, help="max turns (default 3)")
-    write_opts(sp, topic=False)
+    write_opts(sp, topic=False, summary_required=False)
     sp.set_defaults(fn=cmd_declare)
 
     sp = bb.add_parser("propose", parents=[common], help="turn action: propose an idea")
     action_opts(sp)
-    sp.add_argument("--content", help="the proposal (text, -, or @file)")
     sp.add_argument("--parent", help="idea this refines")
     sp.add_argument("--confidence", type=float)
     sp.add_argument("--meta", help="JSON object")
@@ -554,7 +553,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("spike", parents=[common], help="turn action: record an empirical result")
     action_opts(sp)
-    sp.add_argument("--finding", required=True, help="what was measured (text, -, or @file)")
     sp.add_argument("--idea", help="idea this tests")
     sp.add_argument("--data", help="JSON object of measurements")
     sp.add_argument("--confidence", type=float)
@@ -565,7 +563,6 @@ def build_parser() -> argparse.ArgumentParser:
     action_opts(sp)
     sp.add_argument("--type", default="CHALLENGE", help="CHALLENGE | ENDORSEMENT | ... (default CHALLENGE)")
     sp.add_argument("--idea", help="idea under review")
-    sp.add_argument("--content", required=True, help="the critique (text, -, or @file)")
     sp.add_argument("--data", help="JSON object")
     sp.add_argument("--confidence-delta", type=float)
     sp.set_defaults(fn=cmd_critique)
@@ -579,7 +576,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp = bb.add_parser("decide", parents=[common], help="end the turn with a decider verdict")
     sp.add_argument("topic", nargs="?")
     sp.add_argument("verdict", type=str.lower, choices=["continue", "stop"])
-    sp.add_argument("--reason", required=True)
     sp.add_argument("--target-answered", action="store_true")
     sp.add_argument("--max-stagnant", type=int, default=2)
     sp.add_argument("--turn", type=int)
@@ -588,7 +584,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("resolve", parents=[common], help="close a topic, pushing learnings to LTM")
     write_opts(sp)
-    sp.add_argument("--conclusion", required=True)
     sp.add_argument("--status", default="RESOLVED", type=str.upper,
                     choices=["RESOLVED", "ABANDONED", "BUDGET_LIMITED"])
     sp.add_argument("--chosen", help="winning idea b_...")
@@ -608,7 +603,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = bb.add_parser("extend", parents=[common], help="add turns / reopen (humans only)")
     sp.add_argument("topic", nargs="?")
     sp.add_argument("--turns", type=int, default=1)
-    sp.add_argument("--reason", default="")
+    sp.add_argument("--summary", default="", help="why (text, -, or @file)")
     sp.add_argument("--author", help="'human' (default) or 'decider'")
     sp.set_defaults(fn=cmd_extend)
 
