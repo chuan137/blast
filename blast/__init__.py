@@ -7,6 +7,12 @@ from .core import (
     TopicClosedError,
     TopicExistsError,
     TurnOrderError,
+    DEFAULT_DEDUP_COS_THRESHOLD,
+    DEFAULT_DEDUP_LOW_COS_THRESHOLD,
+    DEFAULT_DEDUP_JACCARD_THRESHOLD,
+    DEFAULT_GATE_COS_THRESHOLD,
+    DEFAULT_GATE_IDF_COV_THRESHOLD,
+    DEFAULT_HYBRID_IDF_WEIGHT,
 )
 from .embeddings import Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmbedder
 
@@ -18,6 +24,12 @@ __all__ = [
     "TopicClosedError",
     "TopicExistsError",
     "TurnOrderError",
+    "DEFAULT_DEDUP_COS_THRESHOLD",
+    "DEFAULT_DEDUP_LOW_COS_THRESHOLD",
+    "DEFAULT_DEDUP_JACCARD_THRESHOLD",
+    "DEFAULT_GATE_COS_THRESHOLD",
+    "DEFAULT_GATE_IDF_COV_THRESHOLD",
+    "DEFAULT_HYBRID_IDF_WEIGHT",
     "Embedder",
     "EmbeddingUnavailable",
     "LocalEmbedder",

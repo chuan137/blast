@@ -305,7 +305,8 @@ def test_multi_clause_query_decomposition(engine):
         assert "score" in r
         assert "cos_sim" in r
         assert "idf_cov" in r
-        assert r["similarity"] == r["score"]
+        assert r["similarity"] == r["cos_sim"]
+        assert r["score"] >= r["cos_sim"]
 
 
 def test_code_aware_bm25_idf_ranking(engine):
@@ -341,25 +342,28 @@ def test_provisional_gate_rejects_noise(engine):
 
 def test_fold_cache_hit_and_invalidation(engine):
     engine.push_event("Initial event for cache test")
-
-    # First query builds cache
-    assert engine._fold_cache is None
-    engine.query_events("Initial event")
     assert engine._fold_cache is not None
     key1 = engine._fold_cache["key"]
 
-    # Second query reuses cache
+    # Query reuses cache
     engine.query_events("Initial event")
     assert engine._fold_cache["key"] == key1
 
-    # Writing new event invalidates cache
+    # Writing new event updates cache with new key (L4 O(1) incremental update)
     engine.push_event("Second event modifying size")
-    assert engine._fold_cache is None
-
-    # Next query rebuilds cache with new key
-    engine.query_events("Second event")
     assert engine._fold_cache is not None
-    assert engine._fold_cache["key"] != key1
+    key2 = engine._fold_cache["key"]
+    assert key2 != key1
+
+    # Next query reuses updated cache
+    engine.query_events("Second event")
+    assert engine._fold_cache["key"] == key2
+
+    # External append (foreign process) triggers cache reload on size mismatch
+    with open(engine.events_file, "a") as f:
+        f.write("\n")
+    engine.query_events("Second event")
+    assert engine._fold_cache["key"] != key2
 
 
 def test_render_memory_view(engine):
@@ -420,6 +424,7 @@ def test_render_memory_view(engine):
 
 @pytest.mark.model
 def test_real_model_find_similar_and_query(tmp_path):
+    pytest.importorskip("sentence_transformers")
     from blast.embeddings import LocalEmbedder
 
     embedder = LocalEmbedder()
@@ -490,4 +495,138 @@ def test_turn_1_ltm_injection_and_dashboard_memory_md(engine):
     assert "MEMORY.md" in state["files"]
     assert state["files"]["MEMORY.md"]["path"] == "MEMORY.md"
     assert "Always use O_DIRECT" in state["files"]["MEMORY.md"]["content"]
+
+
+# =========================================================================
+# PEER REVIEW REGRESSION TESTS (L1-L6 & L9)
+# =========================================================================
+
+def _recs(e):
+    if not e.events_file.exists():
+        return []
+    return [json.loads(l) for l in open(e.events_file) if l.strip()]
+
+
+def test_L1_torn_sidecar_tail_misaligns(tmp_path):
+    """L1: Torn sidecar tail (non-multiple-of-4) must be truncated/aligned so subsequent vectors match."""
+    e = BlastEngine(str(tmp_path), embedder=FakeEmbedder())
+    e.push_event("alpha beta gamma")
+    with open(e.vecs_file, "ab") as vf:
+        vf.write(b"\x00\x00\x80")  # crash mid-float (3 bytes)
+    eid = e.push_event("delta epsilon zeta")
+    rec = [r for r in _recs(e) if r["id"] == eid][0]
+    got = e._resolve_vector(rec)
+    want = FakeEmbedder().encode(["delta epsilon zeta"])[0]
+    assert np.allclose(got, want), "stored vector != vector written"
+
+
+def test_L2_supersedes_validate_before_write(tmp_path):
+    """L2: push_event(supersedes=[bad]) must validate all targets before writing anything."""
+    e = BlastEngine(str(tmp_path), embedder=FakeEmbedder())
+    good = e.push_event("old fact one")
+    n0 = len(_recs(e))
+    with pytest.raises(SupersedeError):
+        e.push_event("new fact", supersedes=[good, "e_000000000000"])
+    assert len(_recs(e)) == n0, "records written despite SupersedeError"
+
+
+def test_L3_skip_exact_applies_supersedes(tmp_path):
+    """L3: skip_exact hit must still apply supersedes against the existing ID."""
+    e = BlastEngine(str(tmp_path), embedder=FakeEmbedder())
+    old = e.push_event("use flag --x")
+    keep = e.push_event("prefer flag --y")
+    r = e.push_event("prefer flag --y", supersedes=[old])
+    assert r == keep
+    st = {m["id"]: m["status"] for m in e.query_events("flag", active_only=False)}
+    assert st[old] == "SUPERSEDED", "caller asked to supersede old; silently ignored"
+
+
+def test_L4_default_push_is_O_1(tmp_path):
+    """L4: default push_event must not refold the log on every write."""
+    e = BlastEngine(str(tmp_path), embedder=FakeEmbedder())
+    calls = {"n": 0}
+    orig = e._load_events
+
+    def counted(f):
+        calls["n"] += 1
+        return orig(f)
+
+    e._load_events = counted
+    for i in range(20):
+        e.push_event(f"fact number {i}")
+    assert calls["n"] == 0, f"default push folded log {calls['n']} times in 20 writes"
+
+
+def _raiser(p, q):
+    e = BlastEngine(str(p), embedder=FakeEmbedder())
+    try:
+        q.put(e.push_event("shared identical lesson text", on_conflict="raise"))
+    except DuplicateMemoryError:
+        q.put("DUP")
+
+
+def test_L5_raise_toctou(tmp_path):
+    """L5: on_conflict='raise' check runs under LOCK_EX preventing concurrent duplicates."""
+    import multiprocessing as mp
+    from tests import fakes
+    orig = fakes.FakeEmbedder.encode
+    ctx = mp.get_context("fork")
+
+    def slow(self, t):
+        time.sleep(0.3)
+        return orig(self, t)
+
+    fakes.FakeEmbedder.encode = slow
+    e = BlastEngine(str(tmp_path), embedder=FakeEmbedder())
+    e.push_event("unrelated seed")
+    q = ctx.Queue()
+    ps = [ctx.Process(target=_raiser, args=(tmp_path, q)) for _ in range(2)]
+    for p in ps:
+        p.start()
+    for p in ps:
+        p.join()
+    fakes.FakeEmbedder.encode = orig
+    out = [q.get() for _ in ps]
+    assert out.count("DUP") >= 1, f"both writers succeeded: {out}"
+
+
+def test_L6_idf_on_corpus_not_filtered_pool(tmp_path):
+    """L6: IDF coverage must be computed over corpus, invariant to scope filter."""
+    e = BlastEngine(str(tmp_path), embedder=FakeEmbedder())
+    tid = e.push_event("sys_gettid returns ENOSYS on rk3588", repo="k")
+    for i in range(30):
+        e.push_event(f"unrelated note {i} about build caching", repo="other")
+    q = "why does sys_gettid fail on rk3588 boards"
+    full = {r["id"]: r for r in e.query_events(q, gate=False)}
+    scoped = {r["id"]: r for r in e.query_events(q, filter_repo="k", gate=False)}
+    assert abs(full[tid]["idf_cov"] - scoped[tid]["idf_cov"]) < 0.05, "same doc, same query, different lexical score by filter"
+
+
+def test_L9_complete_task_learnings_hook(tmp_path):
+    """L9: complete_task must consolidate learnings into events.jsonl with deterministic IDs."""
+    e = BlastEngine(str(tmp_path), embedder=FakeEmbedder())
+    e.register_task("task_deploy", "Deploy application")
+    e.claim_task("worker_1")
+    learnings = [
+        {"summary": "Never mount NFS with async on SQLite databases", "tags": ["nfs", "sqlite"]},
+        {"summary": "Always run health check after migration", "tags": ["migration"]},
+    ]
+    ok = e.complete_task(
+        "task_deploy",
+        "worker_1",
+        output={"status": "ok"},
+        learnings=learnings,
+    )
+    assert ok is True
+    # Verify events written
+    mems = list(e.get_active_memories().values()) if hasattr(e, "get_active_memories") else e.query_events("NFS SQLite")
+    assert len(mems) >= 1
+    # Check deterministic learning IDs
+    id0 = e.deterministic_learning_id("task_deploy", 0)
+    id1 = e.deterministic_learning_id("task_deploy", 1)
+    res0 = e.resolve_ref(id0)
+    res1 = e.resolve_ref(id1)
+    assert res0 is not None and res0["record"]["summary"] == "Never mount NFS with async on SQLite databases"
+    assert res1 is not None and res1["record"]["summary"] == "Always run health check after migration"
+
 

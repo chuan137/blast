@@ -1,3 +1,4 @@
+import collections
 import fcntl
 import hashlib
 import json
@@ -15,6 +16,14 @@ import numpy as np
 from .embeddings import Embedder, default_embedder
 
 log = logging.getLogger(__name__)
+
+# Provisional LTM thresholds calibrated in benchmarks/ltm_eval.py
+DEFAULT_DEDUP_COS_THRESHOLD = 0.72
+DEFAULT_DEDUP_LOW_COS_THRESHOLD = 0.55
+DEFAULT_DEDUP_JACCARD_THRESHOLD = 0.30
+DEFAULT_GATE_COS_THRESHOLD = 0.35
+DEFAULT_GATE_IDF_COV_THRESHOLD = 0.40
+DEFAULT_HYBRID_IDF_WEIGHT = 0.35
 
 
 class TaskExistsError(ValueError):
@@ -227,6 +236,22 @@ class BlastEngine:
         if self._fold_cache is not None and self._fold_cache.get("key") == key:
             return self._fold_cache
 
+        if events_size == 0 and vecs_size == 0:
+            cache = {
+                "key": (0, 0),
+                "memories": {},
+                "active_memories": [],
+                "active_vectors": {},
+                "active_tokens": {},
+                "scope_exact_index": {},
+                "all_floats": np.empty((0,), dtype=np.float32),
+                "token_df": collections.Counter(),
+                "corpus_idf": {},
+                "max_idf": 1.0,
+            }
+            self._fold_cache = cache
+            return cache
+
         if f is not None:
             memories = self._load_events(f)
         elif self.events_file.exists():
@@ -270,6 +295,16 @@ class BlastEngine:
                         scope_exact_index[scope] = {}
                     scope_exact_index[scope][exact_norm] = eid
 
+        token_df: collections.Counter[str] = collections.Counter()
+        for toks in active_tokens.values():
+            for t in toks:
+                token_df[t] += 1
+        N = len(active_memories)
+        corpus_idf: Dict[str, float] = {}
+        for t, df in token_df.items():
+            corpus_idf[t] = math.log(1.0 + (N - df + 0.5) / (df + 0.5))
+        max_idf = max(corpus_idf.values()) if corpus_idf else 1.0
+
         cache = {
             "key": key,
             "memories": memories,
@@ -278,9 +313,82 @@ class BlastEngine:
             "active_tokens": active_tokens,
             "scope_exact_index": scope_exact_index,
             "all_floats": all_floats,
+            "token_df": token_df,
+            "corpus_idf": corpus_idf,
+            "max_idf": max_idf,
         }
         self._fold_cache = cache
         return cache
+
+    def _update_fold_cache_on_push(
+        self,
+        entry: Dict[str, Any],
+        embedding: np.ndarray,
+        events_size: int,
+        vecs_size: int,
+    ) -> None:
+        """Incrementally update _fold_cache after an in-process push_event."""
+        if self._fold_cache is None:
+            self._fold_cache = {
+                "key": (0, 0),
+                "memories": {},
+                "active_memories": [],
+                "active_vectors": {},
+                "active_tokens": {},
+                "scope_exact_index": {},
+                "all_floats": np.empty((0,), dtype=np.float32),
+                "token_df": collections.Counter(),
+                "corpus_idf": {},
+                "max_idf": 1.0,
+            }
+        cache = self._fold_cache
+        eid = entry["id"]
+        cache["key"] = (events_size, vecs_size)
+        cache["memories"][eid] = entry
+        cache["active_memories"].append(entry)
+        cache["active_vectors"][eid] = np.asarray(embedding, dtype=np.float32)
+        full_text = entry.get("summary", "")
+        if entry.get("tags"):
+            full_text += " " + " ".join(entry["tags"])
+        toks = code_dual_tokenize(full_text)
+        cache["active_tokens"][eid] = toks
+        for t in toks:
+            cache["token_df"][t] += 1
+        N = len(cache["active_memories"])
+        for t in toks:
+            df = cache["token_df"][t]
+            cache["corpus_idf"][t] = math.log(1.0 + (N - df + 0.5) / (df + 0.5))
+        cache["max_idf"] = max(cache["corpus_idf"].values()) if cache["corpus_idf"] else 1.0
+
+        scope = (entry.get("workspace"), entry.get("repo"))
+        norm = normalize_exact_text(entry.get("summary", ""))
+        if entry.get("embed_model") == self.embedder.model_id:
+            cache["scope_exact_index"].setdefault(scope, {})[norm] = eid
+
+    def _update_fold_cache_on_supersede(
+        self,
+        old_id: str,
+        new_id: Optional[str],
+        events_size: int,
+    ) -> None:
+        """Incrementally update _fold_cache after an in-process supersede."""
+        if self._fold_cache is None:
+            return
+        cache = self._fold_cache
+        cache["key"] = (events_size, cache["key"][1])
+        if old_id in cache["memories"]:
+            cache["memories"][old_id]["status"] = "SUPERSEDED" if new_id is not None else "DEPRECATED"
+            cache["memories"][old_id]["superseded_by"] = new_id
+        cache["active_memories"] = [m for m in cache["active_memories"] if m["id"] != old_id]
+        cache["active_vectors"].pop(old_id, None)
+        old_toks = cache["active_tokens"].pop(old_id, None)
+        if old_toks:
+            for t in old_toks:
+                cache["token_df"][t] = max(0, cache["token_df"][t] - 1)
+        for scope_dict in cache["scope_exact_index"].values():
+            keys_to_remove = [k for k, v in scope_dict.items() if v == old_id]
+            for k in keys_to_remove:
+                del scope_dict[k]
 
     @staticmethod
     def _new_event_id(existing: Optional[Dict[str, Any]] = None) -> str:
@@ -341,20 +449,32 @@ class BlastEngine:
                 f"invalid on_conflict policy: {on_conflict!r} (expected 'skip_exact', 'ignore', or 'raise')"
             )
 
-        if on_conflict == "raise":
-            candidates = self.find_similar_memories(
-                summary, workspace=workspace, repo=repo, tags=tags
-            )
-            if candidates:
-                raise DuplicateMemoryError(
-                    f"Found {len(candidates)} conflicting active memory/memories in scope ({workspace!r}, {repo!r})",
-                    candidates=candidates,
-                )
+        # 1. Compute embedding outside the lock (avoid holding LOCK_EX during neural net inference)
+        embedding = self._get_embedding(summary)
+        query_vec = np.asarray(embedding, dtype=np.float32)
+        vec_bytes = query_vec.tobytes()
+        vec_dim = len(query_vec)
 
         with open(self.events_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                # 1. Deterministic event_id check or skip_exact check
+                # 2. L5: If on_conflict == 'raise', check similar memories under LOCK_EX
+                if on_conflict == "raise":
+                    candidates = self.find_similar_memories(
+                        summary,
+                        workspace=workspace,
+                        repo=repo,
+                        tags=tags,
+                        query_vec=query_vec,
+                        f=f,
+                    )
+                    if candidates:
+                        raise DuplicateMemoryError(
+                            f"Found {len(candidates)} conflicting active memory/memories in scope ({workspace!r}, {repo!r})",
+                            candidates=candidates,
+                        )
+
+                # 3. Deterministic event_id check or skip_exact check
                 if event_id is not None:
                     memories = self._load_events(f)
                     if event_id in memories:
@@ -363,27 +483,60 @@ class BlastEngine:
                         raise ValueError(f"event {event_id!r} already exists")
                     eid = event_id
                 else:
-                    if on_conflict == "skip_exact" and self.events_file.exists() and self.events_file.stat().st_size > 0:
+                    f.seek(0, 2)
+                    events_size = f.tell()
+                    if events_size > 0 and on_conflict == "skip_exact":
                         cache = self._get_fold_cache(f)
                         scope_idx = cache["scope_exact_index"].get((workspace, repo), {})
                         norm = normalize_exact_text(summary)
                         if norm in scope_idx:
-                            return scope_idx[norm]
+                            existing_id = scope_idx[norm]
+                            # L3: Apply supersedes against existing_id if specified
+                            if supersedes:
+                                memories = self._load_events(f)
+                                for old_id in supersedes:
+                                    if old_id == existing_id:
+                                        raise SupersedeError("cannot supersede a memory with itself")
+                                    old_rec = memories.get(old_id)
+                                    if old_rec is None:
+                                        raise SupersedeError(f"unknown memory {old_id!r}")
+                                    if old_rec.get("type") != "MEMORY":
+                                        raise SupersedeError(f"cannot supersede non-MEMORY event {old_id!r}")
+                                    if old_rec.get("status") != "ACTIVE":
+                                        raise SupersedeError(f"memory {old_id!r} is already {old_rec.get('status')}")
+                                for old_id in supersedes:
+                                    self._supersede_locked(
+                                        f, old_id, new_id=existing_id, reason=f"Superseded by existing {existing_id}", author=author
+                                    )
+                            return existing_id
                     eid = self._new_event_id()
 
-                # 2. Dense embedding
-                embedding = self._get_embedding(summary)
-                vec_bytes = np.asarray(embedding, dtype=np.float32).tobytes()
+                # 4. L2: Validate all supersedes targets BEFORE writing anything
+                if supersedes:
+                    memories = self._load_events(f)
+                    for old_id in supersedes:
+                        old_rec = memories.get(old_id)
+                        if old_rec is None:
+                            raise SupersedeError(f"unknown memory {old_id!r}")
+                        if old_rec.get("type") != "MEMORY":
+                            raise SupersedeError(f"cannot supersede non-MEMORY event {old_id!r}")
+                        if old_rec.get("status") != "ACTIVE":
+                            raise SupersedeError(f"memory {old_id!r} is already {old_rec.get('status')}")
 
-                # Step 1 (sidecar): Append float32 bytes to events.vecs.f32
-                with open(self.vecs_file, "ab+") as vf:
+                # 5. L1: Sidecar write with 4-byte float boundary truncation/alignment
+                with open(self.vecs_file, "a+b") as vf:
                     vf.seek(0, 2)
-                    vec_offset = vf.tell() // 4
+                    cur_size = vf.tell()
+                    misaligned = cur_size % 4
+                    if misaligned:
+                        vf.truncate(cur_size - misaligned)
+                        cur_size -= misaligned
+                    vec_offset = cur_size // 4
                     vf.write(vec_bytes)
                     vf.flush()
-                vec_dim = len(embedding)
+                    new_vecs_size = vf.tell()
 
-                # Step 2: Append JSON record to events.jsonl
+                # 6. Append JSON record to events.jsonl
                 entry = {
                     "id": eid,
                     "type": "MEMORY",
@@ -403,15 +556,18 @@ class BlastEngine:
                     "vec_dim": vec_dim,
                 }
                 self._write_locked(f, entry)
+                new_events_size = f.tell()
 
-                # Step 3: Handle supersedes if provided
+                # 7. Apply supersedes
                 if supersedes:
                     for old_id in supersedes:
                         self._supersede_locked(
                             f, old_id, new_id=eid, reason=f"Superseded by {eid}", author=author
                         )
+                    new_events_size = f.tell()
 
-                self._fold_cache = None
+                # 8. L4: Incremental cache update
+                self._update_fold_cache_on_push(entry, query_vec, new_events_size, new_vecs_size)
                 return eid
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -455,7 +611,7 @@ class BlastEngine:
             "timestamp": time.time(),
         }
         self._write_locked(f, entry)
-        self._fold_cache = None
+        self._update_fold_cache_on_supersede(old_id, new_id, f.tell())
         return sid
 
     def supersede_event(
@@ -483,15 +639,20 @@ class BlastEngine:
         workspace: Optional[str] = None,
         repo: Optional[str] = None,
         tags: Optional[List[str]] = None,
+        query_vec: Optional[np.ndarray] = None,
+        f: Optional[IO[str]] = None,
+        cos_threshold: float = DEFAULT_DEDUP_COS_THRESHOLD,
+        low_cos_threshold: float = DEFAULT_DEDUP_LOW_COS_THRESHOLD,
+        jaccard_threshold: float = DEFAULT_DEDUP_JACCARD_THRESHOLD,
     ) -> List[Dict[str, Any]]:
         """
         Write-time dedup check: return active memories in (workspace, repo) scope
-        meeting provisional rule cos >= 0.72 or (cos >= 0.55 and jaccard >= 0.30).
+        meeting provisional rule cos >= cos_threshold or (cos >= low_cos_threshold and jaccard >= jaccard_threshold).
         """
         if not self.events_file.exists() or self.events_file.stat().st_size == 0:
             return []
 
-        cache = self._get_fold_cache()
+        cache = self._get_fold_cache(f)
         scope_mems = [
             m for m in cache["active_memories"]
             if m.get("workspace") == workspace and m.get("repo") == repo
@@ -499,7 +660,8 @@ class BlastEngine:
         if not scope_mems:
             return []
 
-        query_vec = self._get_embedding(text)
+        if query_vec is None:
+            query_vec = np.asarray(self._get_embedding(text), dtype=np.float32)
         model_id = self.embedder.model_id
         q_text = text + (" " + " ".join(tags) if tags else "")
         q_toks = code_dual_tokenize(q_text)
@@ -515,7 +677,7 @@ class BlastEngine:
             m_toks = cache["active_tokens"].get(mid) or set()
             jacc = jaccard_sim(q_toks, m_toks)
 
-            if cos >= 0.72 or (cos >= 0.55 and jacc >= 0.30):
+            if cos >= cos_threshold or (cos >= low_cos_threshold and jacc >= jaccard_threshold):
                 candidates.append({
                     "id": mid,
                     "summary": m["summary"],
@@ -544,14 +706,17 @@ class BlastEngine:
         filter_category: Optional[str] = None,
         active_only: bool = True,
         gate: bool = True,
+        gate_cos_threshold: float = DEFAULT_GATE_COS_THRESHOLD,
+        gate_idf_cov_threshold: float = DEFAULT_GATE_IDF_COV_THRESHOLD,
+        hybrid_idf_weight: float = DEFAULT_HYBRID_IDF_WEIGHT,
     ) -> List[Dict[str, Any]]:
         """
         Multi-clause, code-aware IDF hybrid retrieval:
         1. Metadata and lifecycle status filtering.
         2. Clause decomposition on [.;\n]+ with batch embedding and cosine max-pooling.
         3. Code-aware dual tokenization (intact symbols + sub-tokens) and BM25 IDF coverage.
-        4. Provisional disjunctive gate (cos_max >= 0.35 or idf_cov_max >= 0.40).
-        5. Score ranking: score = cos_max + 0.35 * idf_cov_max.
+        4. Provisional disjunctive gate (cos_max >= gate_cos_threshold or idf_cov_max >= gate_idf_cov_threshold).
+        5. Score ranking: score = cos_max + hybrid_idf_weight * idf_cov_max.
         """
         # Multi-clause decomposition and embedder validation
         clauses = split_clauses(query_text)
@@ -622,27 +787,20 @@ class BlastEngine:
         cos_matrix = q_vecs @ cand_mat.T
         cos_max = np.max(cos_matrix, axis=0)  # shape: (N_cand,)
 
-        # Code-aware BM25 IDF coverage across candidates
-        n_act = len(candidates)
-        df_map: Dict[str, int] = {}
-        for dtok in cand_tokens:
-            for tok in dtok:
-                df_map[tok] = df_map.get(tok, 0) + 1
-
-        idf_map = {
-            tok: math.log(1.0 + (n_act - c + 0.5) / (c + 0.5))
-            for tok, c in df_map.items()
-        }
+        # Corpus-level BM25 IDF coverage (L6 fix: IDF is computed over the entire active corpus, not filtered pool)
+        idf_map = cache.get("corpus_idf") or {}
+        max_idf = cache.get("max_idf", 1.0)
 
         # Max IDF coverage across clauses for each candidate
+        n_act = len(candidates)
         idf_cov_max = np.zeros(n_act, dtype=np.float32)
         for cl in clauses:
             ct = code_dual_tokenize(cl)
-            dn = sum(idf_map.get(t, 5.0) for t in ct) or 1.0
+            dn = sum(idf_map.get(t, max_idf) for t in ct) or 1.0
             for idx, dt in enumerate(cand_tokens):
                 ov = ct & dt
                 if ov:
-                    v = sum(idf_map.get(t, 5.0) for t in ov) / dn
+                    v = sum(idf_map.get(t, max_idf) for t in ov) / dn
                     if v > idf_cov_max[idx]:
                         idf_cov_max[idx] = v
 
@@ -652,14 +810,14 @@ class BlastEngine:
             i_max = float(idf_cov_max[idx])
 
             # Provisional disjunctive gate
-            if gate and not (c_max >= 0.35 or i_max >= 0.40):
+            if gate and not (c_max >= gate_cos_threshold or i_max >= gate_idf_cov_threshold):
                 continue
 
-            score = c_max + 0.35 * i_max
+            score = c_max + hybrid_idf_weight * i_max
 
             results.append({
-                "similarity": round(score, 4),
-                "score": round(score, 4),
+                "similarity": round(c_max, 4),  # cosine similarity in [-1, 1] (N-a fix)
+                "score": round(score, 4),        # hybrid score
                 "cos_sim": round(c_max, 4),
                 "idf_cov": round(i_max, 4),
                 "id": rec["id"],
@@ -851,10 +1009,56 @@ class BlastEngine:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
-    def complete_task(self, task_id: str, worker_id: str, output: Dict[str, Any]) -> bool:
+    def complete_task(
+        self,
+        task_id: str,
+        worker_id: str,
+        output: Dict[str, Any],
+        learnings: Optional[List[Dict[str, Any]]] = None,
+    ) -> bool:
         """Mark a RUNNING task COMPLETED. Only the worker currently holding it may
-        do so; returns False otherwise (unknown task, other worker, already done)."""
+        do so; returns False otherwise (unknown task, other worker, already done).
+        Phase 1 consolidates optional learnings into events.jsonl via deterministic_learning_id(task_id, idx)."""
         now = time.time()
+        # Verify task is currently assigned to this worker first under LOCK_SH
+        if self.tasks_file.exists():
+            with open(self.tasks_file, "r", encoding="utf-8", errors="replace") as f:
+                fcntl.flock(f, fcntl.LOCK_SH)
+                try:
+                    target = self._load_tasks(f).get(task_id)
+                    if (
+                        not target
+                        or target["status"] != "RUNNING"
+                        or target["assigned_to"] != worker_id
+                    ):
+                        return False
+                finally:
+                    fcntl.flock(f, fcntl.LOCK_UN)
+
+        # Phase 1: Consolidate learnings
+        items = learnings or output.get("learnings")
+        learning_ids: List[str] = []
+        if items and isinstance(items, list):
+            for idx, item in enumerate(items):
+                if not isinstance(item, dict) or not item.get("summary"):
+                    continue
+                lid = self.deterministic_learning_id(task_id, idx)
+                self.push_event(
+                    summary=item["summary"],
+                    category=item.get("category", "observation"),
+                    author=worker_id,
+                    workspace=item.get("workspace"),
+                    repo=item.get("repo"),
+                    task_id=task_id,
+                    payload=item.get("payload"),
+                    event_id=lid,
+                    exist_ok=True,
+                    tags=item.get("tags"),
+                )
+                learning_ids.append(lid)
+            output["learning_ids"] = learning_ids
+
+        # Phase 2: Append COMPLETED record to tasks.jsonl under LOCK_EX
         with open(self.tasks_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
