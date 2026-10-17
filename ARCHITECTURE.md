@@ -519,6 +519,7 @@ When LTM folds `events.jsonl` (`BlastEngine._load_events`):
      - **Cold (no `_FoldCache`):** **`54.23 ms`** (1-clause) / **`57.65 ms`** (3-clause) (`48.19 ms` fold + tokenize all 8,000 docs on M-series Mac, or `~64 ms` on slower CPUs — exceeding `50 ms` on cold cache miss).
      - **Warm (with `_FoldCache`):** **`6.04 ms`** (1-clause) / **`9.46 ms`** (3-clause).
    - **Cold Process vs. Warm Query Encode:** The first `SentenceTransformer.encode()` call in a brand-new process pays one-time PyTorch MPS/CPU kernel initialization (`~30–35 ms`, plus `~180 ms` weight load). `EmbedServer.__init__` in [`blast/server.py`](blast/server.py) runs `embedder.encode(["warmup"])` at startup so all requests pay the warm `3.1–4.7 ms` encode cost.
+   - **Benchmark Execution Scope:** Note that `benchmarks/ltm_eval.py` is an offline synthetic calibration benchmark that imports tokenization and scoring primitives from `blast.core` to measure dataset accuracy and threshold margins; it operates directly on synthetic vectors and test arrays rather than exercising the full `BlastEngine` file-locking runtime. Runtime correctness, crash recovery, and multi-process concurrency invariants are verified by the pytest test suite in `tests/`.
 
 ---
 

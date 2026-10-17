@@ -1070,9 +1070,6 @@ class BlastEngine:
                 finally:
                     fcntl.flock(f, fcntl.LOCK_UN)
 
-        events_start = self.events_file.stat().st_size if self.events_file.exists() else 0
-        vecs_start = self.vecs_file.stat().st_size if self.vecs_file.exists() else 0
-
         # Phase 1: Consolidate learnings
         items = learnings or output.get("learnings")
         learning_ids: List[str] = []
@@ -1105,18 +1102,33 @@ class BlastEngine:
                     or target["status"] != "RUNNING"
                     or target["assigned_to"] != worker_id
                 ):
-                    # R4: If completion is rejected, roll back Phase-1 learnings to avoid leaking orphan memories
+                    # T1-T3 / R4: If completion is rejected, remove only this task's Phase-1 learnings without truncating the log or deleting foreign writes
                     if learning_ids:
+                        target_ids = set(learning_ids)
                         if self.events_file.exists():
-                            with open(self.events_file, "a+", encoding="utf-8", errors="replace") as ef:
+                            with open(self.events_file, "r+", encoding="utf-8", errors="replace") as ef:
                                 fcntl.flock(ef, fcntl.LOCK_EX)
                                 try:
-                                    ef.truncate(events_start)
+                                    ef.seek(0)
+                                    kept_lines = []
+                                    for line in ef:
+                                        stripped = line.strip()
+                                        if not stripped:
+                                            continue
+                                        try:
+                                            rec = json.loads(stripped)
+                                            if rec.get("id") in target_ids:
+                                                continue
+                                        except Exception:
+                                            pass
+                                        kept_lines.append(line if line.endswith("\n") else line + "\n")
+                                    ef.seek(0)
+                                    ef.truncate(0)
+                                    for l in kept_lines:
+                                        ef.write(l)
+                                    ef.flush()
                                 finally:
                                     fcntl.flock(ef, fcntl.LOCK_UN)
-                        if self.vecs_file.exists():
-                            with open(self.vecs_file, "a+b") as vf:
-                                vf.truncate(vecs_start)
                         self._fold_cache = None
                     return False
 
