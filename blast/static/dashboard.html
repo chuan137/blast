@@ -88,10 +88,6 @@
     .text-btn { height: 32px; flex-shrink: 0; padding: 0 12px; border-radius: 8px; font-size: 13px; color: var(--text-main);
       background: var(--bg-elevated); transition: background-color .15s; }
     .text-btn:hover { background: var(--border-medium); }
-    .segmented { display: inline-flex; flex-shrink: 0; padding: 2px; gap: 2px; border-radius: 9px; background: var(--bg-elevated); }
-    .segmented button { height: 28px; padding: 0 10px; border-radius: 7px; font-size: 13px; color: var(--text-sub); transition: background-color .15s, color .15s; }
-    .segmented button:hover { color: var(--text-main); }
-    .segmented button.is-active { background: var(--bg-surface); color: var(--text-main); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
     .field { height: 32px; border-radius: 8px; border: 1px solid var(--border-subtle); background: var(--bg-canvas);
       color: var(--text-main); font-size: 13px; padding: 0 10px; outline: none; }
     .field::placeholder { color: var(--text-faint); }
@@ -146,6 +142,27 @@
     .turn-divider { display: flex; align-items: center; gap: 10px; padding-top: 8px; font-size: 12px; color: var(--text-faint); }
     .turn-divider::before, .turn-divider::after { content: ""; flex: 1; height: 1px; background: var(--border-subtle); }
 
+    /* View menu (three-dot) */
+    .menu-wrap { position: relative; flex-shrink: 0; }
+    .view-switch { height: 32px; flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; padding: 0 8px 0 10px;
+      border-radius: 8px; font-size: 13px; color: var(--text-sub); transition: background-color .15s, color .15s; }
+    .view-switch:hover, .view-switch.is-open { background: var(--bg-elevated); color: var(--text-main); }
+    .view-switch svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+      transition: transform .15s; }
+    .view-switch.is-open svg { transform: rotate(180deg); }
+    .menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 45; min-width: 180px; padding: 4px;
+      background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.28); }
+    .menu.hidden { display: none; }
+    .menu-label { padding: 6px 8px 4px; font-size: 11px; color: var(--text-faint); }
+    .menu-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 8px; border-radius: 6px;
+      font-size: 13px; color: var(--text-sub); text-align: left; }
+    .menu-item:hover { background: var(--bg-elevated); color: var(--text-main); }
+    .menu-item .check { width: 14px; height: 14px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 2; visibility: hidden; }
+    .menu-item.is-active { color: var(--text-main); }
+    .menu-item.is-active .check { visibility: visible; }
+    .menu-item .kbd { margin-left: auto; font-size: 11px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+    #window-controls { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
     details > summary::-webkit-details-marker { display: none; }
     details > summary { list-style: none; }
   </style>
@@ -192,7 +209,7 @@
 
     <!-- CENTER -->
     <main class="flex-1 flex flex-col bg-[var(--bg-canvas)] overflow-hidden min-w-0">
-      <div class="bar">
+      <div id="center-bar" class="bar">
         <button id="sidebar-open-btn" onclick="toggleLeftSidebar()" class="icon-btn hidden" title="Show sidebar ([)">
           <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 4.5v15"/></svg>
         </button>
@@ -207,18 +224,29 @@
           <span id="topic-anomaly-desc">Anomaly</span>
         </div>
 
-        <div class="segmented" role="tablist">
-          <button id="mode-btn-thread" class="is-active" onclick="switchViewMode('THREAD')" title="Deliberation (1)">Deliberation</button>
-          <button id="mode-btn-timeline" onclick="switchViewMode('TIMELINE')" title="Timeline (2)">Timeline</button>
-          <button id="mode-btn-audit" onclick="switchViewMode('AUDIT')" title="Audit (3)">Audit</button>
+        <div id="view-menu-wrap" class="menu-wrap">
+          <button id="view-menu-btn" onclick="toggleViewMenu(event)" class="view-switch" title="Switch view (1 / 2 / 3)" aria-haspopup="menu" aria-expanded="false">
+            <span id="view-menu-label">Deliberation</span>
+            <svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>
+          </button>
+          <div id="view-menu" class="menu hidden" role="menu">
+            <div class="menu-label">View</div>
+            <button id="mode-btn-thread" class="menu-item is-active" role="menuitemradio" onclick="switchViewMode('THREAD'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Deliberation</span><span class="kbd">1</span></button>
+            <button id="mode-btn-timeline" class="menu-item" role="menuitemradio" onclick="switchViewMode('TIMELINE'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Timeline</span><span class="kbd">2</span></button>
+            <button id="mode-btn-audit" class="menu-item" role="menuitemradio" onclick="switchViewMode('AUDIT'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Audit</span><span class="kbd">3</span></button>
+          </div>
         </div>
 
-        <button onclick="toggleTheme()" class="icon-btn" title="Toggle theme (T)">
-          <svg id="theme-icon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z"/></svg>
-        </button>
-        <button id="inspector-open-btn" onclick="toggleRightInspector()" class="icon-btn" title="Toggle file panel (])">
-          <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M15 4.5v15"/></svg>
-        </button>
+        <!-- Window controls: always at the page's right edge. They live in this bar
+             while the file panel is closed and move into the panel's bar when open. -->
+        <div id="window-controls">
+          <button onclick="toggleTheme()" class="icon-btn" title="Toggle theme (T)">
+            <svg id="theme-icon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z"/></svg>
+          </button>
+          <button id="inspector-open-btn" onclick="toggleRightInspector()" class="icon-btn" title="Toggle file panel (])">
+            <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M15 4.5v15"/></svg>
+          </button>
+        </div>
       </div>
 
       <div id="center-scroll" class="flex-1 overflow-y-auto">
@@ -260,14 +288,11 @@
 
     <!-- RIGHT: FILE PANEL -->
     <aside id="right-inspector" class="flex-shrink-0 bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] flex flex-col h-full z-10" style="width: 420px; min-width: 260px; max-width: 80vw;">
-      <div class="bar">
+      <div id="inspector-bar" class="bar">
         <select id="inspector-file-selector" onchange="openWorkspaceFile(this.value)" class="title-select" title="Files referenced by this topic"></select>
         <span class="flex-1"></span>
         <button onclick="copyActiveFileContent()" class="icon-btn" title="Copy file content">
           <svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg>
-        </button>
-        <button onclick="toggleRightInspector()" class="icon-btn" title="Close (])">
-          <svg viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>
         </button>
       </div>
 
@@ -591,7 +616,25 @@
         document.getElementById('mode-btn-' + m).classList.toggle('is-active', on);
         document.getElementById('view-' + m).classList.toggle('hidden', !on);
       });
+      document.getElementById('view-menu-label').textContent =
+        { THREAD: 'Deliberation', TIMELINE: 'Timeline', AUDIT: 'Audit' }[mode];
       renderActiveView();
+    }
+
+    function toggleViewMenu(e) {
+      if (e) e.stopPropagation();
+      const menu = document.getElementById('view-menu');
+      const open = menu.classList.toggle('hidden') === false;
+      const btn = document.getElementById('view-menu-btn');
+      btn.classList.toggle('is-open', open);
+      btn.setAttribute('aria-expanded', open);
+    }
+
+    function closeViewMenu() {
+      document.getElementById('view-menu').classList.add('hidden');
+      const btn = document.getElementById('view-menu-btn');
+      btn.classList.remove('is-open');
+      btn.setAttribute('aria-expanded', 'false');
     }
 
     function renderActiveView() {
@@ -954,6 +997,11 @@
       inspector.classList.toggle('hidden', !rightInspectorOpen);
       inspector.classList.toggle('is-overlay', rightInspectorOpen && inspectorOverlay);
       if (resizer) resizer.classList.toggle('hidden', !rightInspectorOpen || inspectorOverlay);
+      // Keep theme + panel toggle at the page's right edge: in the panel bar when it's open
+      const controls = document.getElementById('window-controls');
+      const host = document.getElementById(rightInspectorOpen ? 'inspector-bar' : 'center-bar');
+      if (controls.parentElement !== host) host.appendChild(controls);
+      document.getElementById('inspector-open-btn').title = (rightInspectorOpen ? 'Hide' : 'Show') + ' file panel (])';
     }
 
     // Window size changed (or the sidebar did): close the panel when it no longer
@@ -1258,7 +1306,7 @@
         if (e.key === 'Escape') closeModals();
         return;
       }
-      if (e.key === 'Escape') { closeModals(); dismissInspectorOverlay(); }
+      if (e.key === 'Escape') { closeViewMenu(); closeModals(); dismissInspectorOverlay(); }
       else if (e.key === '[') toggleLeftSidebar();
       else if (e.key === ']') toggleRightInspector();
       else if (e.key === 't' || e.key === 'T') toggleTheme();
@@ -1281,6 +1329,9 @@
       // Clicking the thread dismisses the overlaid file panel
       document.querySelector('main').addEventListener('mousedown', function(e) {
         if (!e.target.closest('.file-link, [onclick*="openWorkspaceFile"], #inspector-open-btn')) dismissInspectorOverlay();
+      });
+      document.addEventListener('mousedown', function(e) {
+        if (!e.target.closest('#view-menu-wrap')) closeViewMenu();
       });
       initLiveConnection();
     });
