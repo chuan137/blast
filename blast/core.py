@@ -324,11 +324,15 @@ class BlastEngine:
         self,
         entry: Dict[str, Any],
         embedding: np.ndarray,
-        events_size: int,
-        vecs_size: int,
+        pre_events_size: int,
+        pre_vecs_size: int,
+        post_events_size: int,
+        post_vecs_size: int,
     ) -> None:
-        """Incrementally update _fold_cache after an in-process push_event."""
-        if self._fold_cache is None:
+        """Incrementally update _fold_cache after an in-process push_event.
+        R1 & R2: Only update if cache was already loaded AND matches pre-write file sizes.
+        Otherwise invalidate so the next read cleanly folds the full log."""
+        if self._fold_cache is None and (pre_events_size, pre_vecs_size) == (0, 0):
             self._fold_cache = {
                 "key": (0, 0),
                 "memories": {},
@@ -341,9 +345,14 @@ class BlastEngine:
                 "corpus_idf": {},
                 "max_idf": 1.0,
             }
+
+        if self._fold_cache is None or self._fold_cache.get("key") != (pre_events_size, pre_vecs_size):
+            self._fold_cache = None
+            return
+
         cache = self._fold_cache
         eid = entry["id"]
-        cache["key"] = (events_size, vecs_size)
+        cache["key"] = (post_events_size, post_vecs_size)
         cache["memories"][eid] = entry
         cache["active_memories"].append(entry)
         cache["active_vectors"][eid] = np.asarray(embedding, dtype=np.float32)
@@ -369,13 +378,17 @@ class BlastEngine:
         self,
         old_id: str,
         new_id: Optional[str],
-        events_size: int,
+        pre_events_size: int,
+        post_events_size: int,
     ) -> None:
-        """Incrementally update _fold_cache after an in-process supersede."""
-        if self._fold_cache is None:
+        """Incrementally update _fold_cache after an in-process supersede.
+        R1 & R2: Only update if cache was already loaded AND matches pre-write events file size.
+        Otherwise invalidate."""
+        if self._fold_cache is None or self._fold_cache.get("key", (None, None))[0] != pre_events_size:
+            self._fold_cache = None
             return
         cache = self._fold_cache
-        cache["key"] = (events_size, cache["key"][1])
+        cache["key"] = (post_events_size, cache["key"][1])
         if old_id in cache["memories"]:
             cache["memories"][old_id]["status"] = "SUPERSEDED" if new_id is not None else "DEPRECATED"
             cache["memories"][old_id]["superseded_by"] = new_id
@@ -449,6 +462,13 @@ class BlastEngine:
                 f"invalid on_conflict policy: {on_conflict!r} (expected 'skip_exact', 'ignore', or 'raise')"
             )
 
+        # R3: Validate supersedes duplicates immediately before doing any work
+        if supersedes:
+            if len(set(supersedes)) != len(supersedes):
+                raise SupersedeError("duplicate memory IDs in supersedes list")
+            if event_id is not None and event_id in supersedes:
+                raise SupersedeError("cannot supersede a memory with itself")
+
         # 1. Compute embedding outside the lock (avoid holding LOCK_EX during neural net inference)
         embedding = self._get_embedding(summary)
         query_vec = np.asarray(embedding, dtype=np.float32)
@@ -458,6 +478,9 @@ class BlastEngine:
         with open(self.events_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
+                f.seek(0, 2)
+                pre_events_size = f.tell()
+
                 # 2. L5: If on_conflict == 'raise', check similar memories under LOCK_EX
                 if on_conflict == "raise":
                     candidates = self.find_similar_memories(
@@ -483,9 +506,7 @@ class BlastEngine:
                         raise ValueError(f"event {event_id!r} already exists")
                     eid = event_id
                 else:
-                    f.seek(0, 2)
-                    events_size = f.tell()
-                    if events_size > 0 and on_conflict == "skip_exact":
+                    if pre_events_size > 0 and on_conflict == "skip_exact":
                         cache = self._get_fold_cache(f)
                         scope_idx = cache["scope_exact_index"].get((workspace, repo), {})
                         norm = normalize_exact_text(summary)
@@ -511,10 +532,12 @@ class BlastEngine:
                             return existing_id
                     eid = self._new_event_id()
 
-                # 4. L2: Validate all supersedes targets BEFORE writing anything
+                # 4. L2 / R3: Validate all supersedes targets BEFORE writing anything
                 if supersedes:
                     memories = self._load_events(f)
                     for old_id in supersedes:
+                        if old_id == eid:
+                            raise SupersedeError("cannot supersede a memory with itself")
                         old_rec = memories.get(old_id)
                         if old_rec is None:
                             raise SupersedeError(f"unknown memory {old_id!r}")
@@ -526,15 +549,15 @@ class BlastEngine:
                 # 5. L1: Sidecar write with 4-byte float boundary truncation/alignment
                 with open(self.vecs_file, "a+b") as vf:
                     vf.seek(0, 2)
-                    cur_size = vf.tell()
-                    misaligned = cur_size % 4
+                    pre_vecs_size = vf.tell()
+                    misaligned = pre_vecs_size % 4
                     if misaligned:
-                        vf.truncate(cur_size - misaligned)
-                        cur_size -= misaligned
-                    vec_offset = cur_size // 4
+                        vf.truncate(pre_vecs_size - misaligned)
+                        pre_vecs_size -= misaligned
+                    vec_offset = pre_vecs_size // 4
                     vf.write(vec_bytes)
                     vf.flush()
-                    new_vecs_size = vf.tell()
+                    post_vecs_size = vf.tell()
 
                 # 6. Append JSON record to events.jsonl
                 entry = {
@@ -556,7 +579,7 @@ class BlastEngine:
                     "vec_dim": vec_dim,
                 }
                 self._write_locked(f, entry)
-                new_events_size = f.tell()
+                post_events_size = f.tell()
 
                 # 7. Apply supersedes
                 if supersedes:
@@ -564,10 +587,18 @@ class BlastEngine:
                         self._supersede_locked(
                             f, old_id, new_id=eid, reason=f"Superseded by {eid}", author=author
                         )
-                    new_events_size = f.tell()
-
-                # 8. L4: Incremental cache update
-                self._update_fold_cache_on_push(entry, query_vec, new_events_size, new_vecs_size)
+                    # Cache invalidation on supersedes
+                    self._fold_cache = None
+                else:
+                    # 8. L4 / R1 / R2: Incremental cache update (validating pre-write sizes)
+                    self._update_fold_cache_on_push(
+                        entry,
+                        query_vec,
+                        pre_events_size,
+                        pre_vecs_size,
+                        post_events_size,
+                        post_vecs_size,
+                    )
                 return eid
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -581,6 +612,9 @@ class BlastEngine:
         author: str = "agent",
     ) -> str:
         """Append a validated SUPERSEDE record while holding LOCK_EX on f."""
+        f.seek(0, 2)
+        pre_events_size = f.tell()
+
         memories = self._load_events(f)
         old_rec = memories.get(old_id)
         if old_rec is None:
@@ -611,7 +645,8 @@ class BlastEngine:
             "timestamp": time.time(),
         }
         self._write_locked(f, entry)
-        self._update_fold_cache_on_supersede(old_id, new_id, f.tell())
+        post_events_size = f.tell()
+        self._update_fold_cache_on_supersede(old_id, new_id, pre_events_size, post_events_size)
         return sid
 
     def supersede_event(
@@ -1035,6 +1070,9 @@ class BlastEngine:
                 finally:
                     fcntl.flock(f, fcntl.LOCK_UN)
 
+        events_start = self.events_file.stat().st_size if self.events_file.exists() else 0
+        vecs_start = self.vecs_file.stat().st_size if self.vecs_file.exists() else 0
+
         # Phase 1: Consolidate learnings
         items = learnings or output.get("learnings")
         learning_ids: List[str] = []
@@ -1056,7 +1094,6 @@ class BlastEngine:
                     tags=item.get("tags"),
                 )
                 learning_ids.append(lid)
-            output["learning_ids"] = learning_ids
 
         # Phase 2: Append COMPLETED record to tasks.jsonl under LOCK_EX
         with open(self.tasks_file, "a+", encoding="utf-8", errors="replace") as f:
@@ -1068,12 +1105,29 @@ class BlastEngine:
                     or target["status"] != "RUNNING"
                     or target["assigned_to"] != worker_id
                 ):
+                    # R4: If completion is rejected, roll back Phase-1 learnings to avoid leaking orphan memories
+                    if learning_ids:
+                        if self.events_file.exists():
+                            with open(self.events_file, "a+", encoding="utf-8", errors="replace") as ef:
+                                fcntl.flock(ef, fcntl.LOCK_EX)
+                                try:
+                                    ef.truncate(events_start)
+                                finally:
+                                    fcntl.flock(ef, fcntl.LOCK_UN)
+                        if self.vecs_file.exists():
+                            with open(self.vecs_file, "a+b") as vf:
+                                vf.truncate(vecs_start)
+                        self._fold_cache = None
                     return False
+
+                out = dict(output)
+                if learning_ids:
+                    out["learning_ids"] = learning_ids
 
                 done = {
                     **target,
                     "status": "COMPLETED",
-                    "output": output,
+                    "output": out,
                     "timestamp": now,
                 }
                 self._write_locked(f, done)

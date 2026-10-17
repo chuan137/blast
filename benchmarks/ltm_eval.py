@@ -35,55 +35,15 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from blast.embeddings import LocalEmbedder
-
-# ---------------------------------------------------------------------------
-# 1. Code-Aware Dual Tokenizer & BM25 IDF
-# ---------------------------------------------------------------------------
-
-_STOPWORDS = {
-    "a", "an", "and", "are", "as", "at", "be", "by", "do", "for", "from", "if",
-    "in", "into", "is", "it", "no", "not", "of", "on", "or", "so", "that", "the",
-    "their", "then", "there", "these", "they", "this", "to", "use", "using",
-    "was", "when", "with", "without", "must", "should", "can", "will", "via",
-    "ensure", "avoid", "valid", "mode", "default", "issue", "issues", "error",
-}
-
-_IDENT_RE = re.compile(r"[A-Za-z0-9_]+")
-_SUBSPLIT_RE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?=[A-Z][a-z]|\d|\b)|\d+")
-
-
-def code_dual_tokenize(text: str) -> Set[str]:
-    """Extract both intact lowercased symbols (e.g. 'sys_gettid', 'rk3588')
-    and camelCase/snake_case/alphanumeric sub-tokens ('sys', 'gettid', 'rk', '3588')."""
-    tokens: Set[str] = set()
-    for match in _IDENT_RE.finditer(text):
-        raw = match.group(0)
-        low = raw.lower()
-        if len(low) >= 2 and low not in _STOPWORDS:
-            tokens.add(low)
-        for part in raw.split("_"):
-            if not part:
-                continue
-            for sub in _SUBSPLIT_RE.findall(part):
-                s_low = sub.lower()
-                if len(s_low) >= 2 and s_low not in _STOPWORDS:
-                    tokens.add(s_low)
-    return tokens
-
-
-def normalize_exact_text(text: str) -> str:
-    return " ".join(text.strip().lower().split())
-
-
-def split_clauses(query: str) -> List[str]:
-    clauses = [c.strip() for c in re.split(r"[.;\n]+", query) if c.strip()]
-    return clauses or [query.strip()]
-
-
-def jaccard_sim(a: Set[str], b: Set[str]) -> float:
-    if not a or not b:
-        return 0.0
-    return len(a & b) / len(a | b)
+from blast.core import (
+    code_dual_tokenize,
+    normalize_exact_text,
+    split_clauses,
+    jaccard_sim,
+    _STOPWORDS,
+    _IDENT_RE,
+    _SUBSPLIT_RE,
+)
 
 
 # ---------------------------------------------------------------------------
