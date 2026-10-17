@@ -108,7 +108,7 @@ Every blackboard entry supports three additive fields:
 ### 4.2 Record Types & Schemas
 
 #### `DECLARE_TOPIC`
-Initializes a new exploration topic (`topic` IDs use `t_<8hex>`, entry IDs use `b_<8hex>`; `budget_max_turns` is the canonical field name, with legacy `budget_max_spikes` accepted as an alias during replay).
+Initializes a new exploration topic (`topic` IDs use `t_<8hex>`, entry IDs use `b_<8hex>`; `budget_max_turns` is the standard field name).
 
 ```json
 {

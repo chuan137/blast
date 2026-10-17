@@ -6,7 +6,7 @@ import os
 import time
 import uuid
 from pathlib import Path
-from typing import IO, Any, Dict, Iterator, List, Optional
+from typing import IO, Any, Dict, Iterator, List, Optional, Set
 
 import numpy as np
 
@@ -21,6 +21,18 @@ class TaskExistsError(ValueError):
 
 class SupersedeError(ValueError):
     """supersede_event() was called with an invalid or already-retired memory ID."""
+
+
+class TopicExistsError(ValueError):
+    """declare_topic() was called with a topic ID that is already declared."""
+
+
+class TopicClosedError(ValueError):
+    """An operation was attempted on a topic that is resolved, abandoned, budget-limited, or halted."""
+
+
+class TurnOrderError(ValueError):
+    """Turn lifecycle invariant was violated (e.g. action when awaiting decision or invalid turn order)."""
 
 
 def _iter_records(f: IO[str], path: Path) -> Iterator[Dict[str, Any]]:
@@ -125,10 +137,26 @@ class BlastEngine:
                 return eid
 
     @staticmethod
-    def deterministic_learning_id(source_id: str, index: int) -> str:
-        """Deterministic 48-bit ID derived from (source_id, index) for idempotent
+    def _new_entry_id(existing: Optional[Dict[str, Any]] = None) -> str:
+        """Generate a 32-bit random blackboard entry ID (b_<8hex>)."""
+        while True:
+            eid = f"b_{uuid.uuid4().hex[:8]}"
+            if existing is None or eid not in existing:
+                return eid
+
+    @staticmethod
+    def _new_topic_id() -> str:
+        """Generate a 32-bit random topic ID (t_<8hex>)."""
+        return f"t_{uuid.uuid4().hex[:8]}"
+
+    @staticmethod
+    def deterministic_learning_id(
+        source_id: str, index: int, resolve_seq: Optional[int] = None
+    ) -> str:
+        """Deterministic 48-bit ID derived from (source_id, index, [resolve_seq]) for idempotent
         two-file crash recovery (N6)."""
-        digest = hashlib.sha256(f"{source_id}:{index}".encode("utf-8")).hexdigest()[:12]
+        key = f"{source_id}:r{resolve_seq}:{index}" if resolve_seq is not None else f"{source_id}:{index}"
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
         return f"e_{digest}"
 
     def push_event(
@@ -450,3 +478,753 @@ class BlastEngine:
                 return True
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
+
+    # =========================================================================
+    # BLACKBOARD SUBSYSTEM (Working Memory, Turn Loop & Bounded Deliberation)
+    # =========================================================================
+
+    def _load_blackboard(self, f: IO[str]) -> Dict[str, Any]:
+        """Replay blackboard.jsonl into derived topic, idea, and entry states.
+        Caller holds the lock on f."""
+        f.seek(0)
+        topics: Dict[str, Dict[str, Any]] = {}
+        entries_by_id: Dict[str, Dict[str, Any]] = {}
+        ideas: Dict[str, Dict[str, Any]] = {}
+
+        for rec in _iter_records(f, self.blackboard_file):
+            eid = rec.get("entry_id")
+            if eid:
+                entries_by_id[eid] = rec
+
+            tid = rec.get("topic")
+            if not tid:
+                continue
+
+            action = rec.get("action")
+            if action == "DECLARE_TOPIC":
+                if tid not in topics:
+                    budget = rec.get("budget_max_turns", 3)
+                    topics[tid] = {
+                        "topic": tid,
+                        "declare_entry_id": eid,
+                        "title": rec.get("title", tid),
+                        "target": rec.get("target", ""),
+                        "constraints": list(rec.get("constraints") or []),
+                        "status": rec.get("status", "EXPLORING"),
+                        "budget_max_turns": budget,
+                        "current_turn": 0,
+                        "turns_used": 0,
+                        "turns_map": {},
+                        "awaiting_decider": False,
+                        "halted_by_decider": False,
+                        "last_decider_check": None,
+                        "latest_compact": None,
+                        "chosen_idea_id": None,
+                        "conclusion": None,
+                        "learning_ids": [],
+                        "entries": [],
+                        "resolve_count": 0,
+                    }
+                else:
+                    if "budget_max_turns" in rec:
+                        topics[tid]["budget_max_turns"] = rec["budget_max_turns"]
+                    topics[tid]["status"] = "EXPLORING"
+                    topics[tid]["halted_by_decider"] = False
+
+            t = topics.get(tid)
+            if t is None:
+                continue
+
+            t["entries"].append(rec)
+            raw_turn = rec.get("turn")
+            if isinstance(raw_turn, int) and raw_turn > 0:
+                t["turns_map"].setdefault(raw_turn, []).append(rec)
+
+            if action == "PROPOSE":
+                act_turn = raw_turn if isinstance(raw_turn, int) and raw_turn > 0 else (t["current_turn"] + 1)
+                t["current_turn"] = max(t["current_turn"], act_turn)
+                t["awaiting_decider"] = True
+                if eid:
+                    ideas[eid] = {
+                        **rec,
+                        "status": rec.get("status", "PROPOSED"),
+                        "topic": tid,
+                    }
+            elif action == "SPIKE_RESULT":
+                act_turn = raw_turn if isinstance(raw_turn, int) and raw_turn > 0 else (t["current_turn"] + 1)
+                t["current_turn"] = max(t["current_turn"], act_turn)
+                t["awaiting_decider"] = True
+            elif action == "CRITIQUE":
+                act_turn = raw_turn if isinstance(raw_turn, int) and raw_turn > 0 else (t["current_turn"] + 1)
+                t["current_turn"] = max(t["current_turn"], act_turn)
+                t["awaiting_decider"] = True
+            elif action == "DECIDER_CHECK":
+                t["last_decider_check"] = rec
+                t["awaiting_decider"] = False
+                verdict = str(rec.get("verdict", "CONTINUE")).upper()
+                if verdict == "STOP":
+                    t["halted_by_decider"] = True
+                else:
+                    t["halted_by_decider"] = False
+            elif action == "COMPACT_SUMMARY":
+                t["latest_compact"] = rec
+            elif action == "EXTEND_BUDGET":
+                add = rec.get("additional_turns", 1)
+                t["budget_max_turns"] += add
+                t["status"] = "EXPLORING"
+                t["halted_by_decider"] = False
+                t["conclusion"] = None
+                t["chosen_idea_id"] = None
+                t["learning_ids"] = []
+            elif action == "RESOLVE_TOPIC":
+                t["status"] = str(rec.get("status", "RESOLVED")).upper()
+                t["conclusion"] = rec.get("conclusion")
+                t["chosen_idea_id"] = rec.get("chosen_idea_id")
+                t["learning_ids"] = list(rec.get("learning_ids") or [])
+                t["awaiting_decider"] = False
+                t["halted_by_decider"] = True
+                t["resolve_count"] = t.get("resolve_count", 0) + 1
+
+        for t in topics.values():
+            action_turns = set()
+            for rec in t["entries"]:
+                rn = rec.get("turn")
+                if isinstance(rn, int) and rn > 0 and rec.get("action") in ("PROPOSE", "SPIKE_RESULT", "CRITIQUE"):
+                    action_turns.add(rn)
+            t["turns_used"] = len(action_turns)
+            t["budget_remaining"] = max(0, t["budget_max_turns"] - t["turns_used"])
+
+        return {
+            "topics": topics,
+            "entries": entries_by_id,
+            "ideas": ideas,
+        }
+
+    @staticmethod
+    def _compute_stagnant_turns(entries: List[Dict[str, Any]]) -> int:
+        """Count trailing consecutive turns that produced neither fresh spike findings/data
+        nor distinct proposals (G1 stagnation rule)."""
+        turn_actions: Dict[int, List[Dict[str, Any]]] = {}
+        for r in entries:
+            t_num = r.get("turn")
+            act = r.get("action")
+            if t_num and isinstance(t_num, int) and act in ("PROPOSE", "SPIKE_RESULT", "CRITIQUE"):
+                turn_actions.setdefault(t_num, []).append(r)
+
+        if not turn_actions:
+            return 0
+
+        sorted_turns = sorted(turn_actions.keys())
+        seen_proposals: Set[str] = set()
+        seen_spikes: Set[str] = set()
+        turn_productive: Dict[int, bool] = {}
+
+        for tn in sorted_turns:
+            is_prod = False
+            for r in turn_actions[tn]:
+                act = r.get("action")
+                if act == "PROPOSE":
+                    txt = " ".join((r.get("content") or r.get("summary") or r.get("title") or "").lower().split())
+                    if txt and txt not in seen_proposals:
+                        seen_proposals.add(txt)
+                        is_prod = True
+                elif act == "SPIKE_RESULT":
+                    txt = " ".join((r.get("finding") or r.get("content") or "").lower().split())
+                    data_str = json.dumps(r.get("data") or {}, sort_keys=True)
+                    key = f"{txt}|{data_str}"
+                    if key != "|{}" and key not in seen_spikes:
+                        seen_spikes.add(key)
+                        is_prod = True
+            turn_productive[tn] = is_prod
+
+        stagnant_count = 0
+        for tn in reversed(sorted_turns):
+            if not turn_productive[tn]:
+                stagnant_count += 1
+            else:
+                break
+        return stagnant_count
+
+    def declare_topic(
+        self,
+        topic: str,
+        title: str,
+        target: str = "",
+        constraints: Optional[List[str]] = None,
+        budget_max_turns: int = 3,
+        author: str = "agent",
+        summary: Optional[str] = None,
+        refs: Optional[List[str]] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        exist_ok: bool = False,
+    ) -> str:
+        """Initialize an exploration topic. Topic declaration is a bookend and does
+        not consume a numbered turn. Rejects duplicates unless exist_ok=True (R4)."""
+        if not topic or not isinstance(topic, str):
+            raise ValueError("topic must be a non-empty string")
+        if isinstance(budget_max_turns, bool) or not isinstance(budget_max_turns, int) or budget_max_turns < 1:
+            raise ValueError("budget_max_turns must be an integer >= 1")
+
+        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                state = self._load_blackboard(f)
+                if topic in state["topics"]:
+                    if exist_ok:
+                        return state["topics"][topic]["declare_entry_id"] or ""
+                    raise TopicExistsError(f"topic {topic!r} is already declared")
+
+                eid = self._new_entry_id(state["entries"])
+                entry = {
+                    "entry_id": eid,
+                    "topic": topic,
+                    "action": "DECLARE_TOPIC",
+                    "author": author,
+                    "title": title,
+                    "target": target,
+                    "constraints": list(constraints or []),
+                    "status": "EXPLORING",
+                    "budget_max_turns": budget_max_turns,
+                    "summary": summary or f"Declare topic: {title}",
+                    "refs": list(refs or []),
+                    "timestamp": time.time(),
+                }
+                if metadata:
+                    entry["metadata"] = metadata
+                self._write_locked(f, entry)
+                return eid
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    def record_turn(
+        self,
+        topic: str,
+        action: str,  # 'PROPOSE' | 'SPIKE_RESULT' | 'CRITIQUE'
+        content: str = "",
+        *,
+        finding: Optional[str] = None,
+        idea_id: Optional[str] = None,
+        parent_id: Optional[str] = None,
+        title: Optional[str] = None,
+        critique_type: Optional[str] = None,
+        confidence: Optional[float] = None,
+        confidence_delta: Optional[float] = None,
+        turn: Optional[int] = None,
+        summary: Optional[str] = None,
+        refs: Optional[List[str]] = None,
+        data: Optional[Dict[str, Any]] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        author: str = "agent",
+        entry_id: Optional[str] = None,
+    ) -> str:
+        """Append exactly one agent contribution for the current turn (PROPOSE,
+        SPIKE_RESULT, or CRITIQUE). Enforces 1-action per turn gating (TurnOrderError)."""
+        act = action.upper()
+        if act not in ("PROPOSE", "SPIKE_RESULT", "CRITIQUE"):
+            raise ValueError(f"action must be one of ('PROPOSE', 'SPIKE_RESULT', 'CRITIQUE'), got {action!r}")
+
+        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                state = self._load_blackboard(f)
+                if topic not in state["topics"]:
+                    raise ValueError(f"unknown topic {topic!r}")
+                t = state["topics"][topic]
+
+                if t["status"] != "EXPLORING" or t["halted_by_decider"]:
+                    raise TopicClosedError(f"topic {topic!r} is closed ({t['status']})")
+
+                if t["awaiting_decider"]:
+                    raise TurnOrderError(
+                        f"turn {t['current_turn']} on topic {topic!r} has already recorded an action "
+                        f"and is awaiting decide_turn()"
+                    )
+
+                next_turn = t["current_turn"] + 1
+                if next_turn > t["budget_max_turns"]:
+                    raise TopicClosedError(
+                        f"turn budget exhausted for topic {topic!r} ({t['turns_used']}/{t['budget_max_turns']} turns used)"
+                    )
+                if turn is not None and turn != next_turn:
+                    raise TurnOrderError(f"expected turn {next_turn}, got {turn}")
+
+                eid = entry_id or self._new_entry_id(state["entries"])
+                entry: Dict[str, Any] = {
+                    "entry_id": eid,
+                    "topic": topic,
+                    "action": act,
+                    "author": author,
+                    "turn": next_turn,
+                    "summary": summary or (f"{act}: {title}" if title else f"{act} in turn {next_turn}"),
+                    "refs": list(refs or []),
+                    "timestamp": time.time(),
+                }
+
+                if act == "PROPOSE":
+                    entry["title"] = title or f"Proposal {eid}"
+                    entry["content"] = content
+                    entry["parent_id"] = parent_id
+                    entry["status"] = "PROPOSED"
+                    if confidence is not None:
+                        entry["confidence"] = confidence
+                    if metadata:
+                        entry["metadata"] = metadata
+                elif act == "SPIKE_RESULT":
+                    if title:
+                        entry["title"] = title
+                    if idea_id:
+                        entry["idea_id"] = idea_id
+                    entry["finding"] = finding if finding is not None else content
+                    if content:
+                        entry["content"] = content
+                    if data:
+                        entry["data"] = data
+                    if confidence is not None:
+                        entry["confidence"] = confidence
+                    if confidence_delta is not None:
+                        entry["confidence_delta"] = confidence_delta
+                elif act == "CRITIQUE":
+                    if title:
+                        entry["title"] = title
+                    if idea_id:
+                        entry["idea_id"] = idea_id
+                    entry["critique_type"] = critique_type or "CRITIQUE"
+                    entry["content"] = content
+                    if confidence_delta is not None:
+                        entry["confidence_delta"] = confidence_delta
+                    if data:
+                        entry["data"] = data
+
+                self._write_locked(f, entry)
+                return eid
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    def check_turn_stop_rules(
+        self,
+        topic: str,
+        max_stagnant_turns: int = 2,
+        target_answered: bool = False,
+    ) -> Dict[str, Any]:
+        """Evaluate mechanical hard-stop rules before any LLM decider judgment (G1, ARCHITECTURE §3.3)."""
+        with open(self.blackboard_file, "r", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_SH)
+            try:
+                state = self._load_blackboard(f)
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+        if topic not in state["topics"]:
+            raise ValueError(f"unknown topic {topic!r}")
+        t = state["topics"][topic]
+        current_turn = t["current_turn"]
+        turns_used = t["turns_used"]
+        budget_max = t["budget_max_turns"]
+        rem = t["budget_remaining"]
+
+        # 1. Target Answered
+        if target_answered:
+            return {
+                "should_stop": True,
+                "verdict": "STOP",
+                "rule": "TARGET_ANSWERED",
+                "reason": "Target problem answered and all constraints satisfied.",
+                "recommended_status": "RESOLVED",
+                "turn": current_turn,
+                "turns_used": turns_used,
+                "budget_remaining": rem,
+            }
+
+        # 2. Budget Exhausted
+        if turns_used >= budget_max:
+            return {
+                "should_stop": True,
+                "verdict": "STOP",
+                "rule": "BUDGET_EXHAUSTED",
+                "reason": f"Turn budget exhausted ({turns_used}/{budget_max} turns used).",
+                "recommended_status": "BUDGET_LIMITED",
+                "turn": current_turn,
+                "turns_used": turns_used,
+                "budget_remaining": 0,
+            }
+
+        # 3. Stagnation Guard
+        stagnant_turns = self._compute_stagnant_turns(t["entries"])
+        if max_stagnant_turns > 0 and stagnant_turns >= max_stagnant_turns:
+            return {
+                "should_stop": True,
+                "verdict": "STOP",
+                "rule": "STAGNATION",
+                "reason": f"Stagnation guard: no new findings or distinct proposals in the last {stagnant_turns} turns.",
+                "recommended_status": "BUDGET_LIMITED",
+                "turn": current_turn,
+                "turns_used": turns_used,
+                "stagnant_turns": stagnant_turns,
+                "budget_remaining": rem,
+            }
+
+        # 4. Continuation permitted under budget
+        return {
+            "should_stop": False,
+            "verdict": "CONTINUE",
+            "rule": None,
+            "reason": f"Budget allows exploration ({rem} turn(s) remaining).",
+            "recommended_status": "EXPLORING",
+            "turn": current_turn,
+            "turns_used": turns_used,
+            "stagnant_turns": stagnant_turns,
+            "budget_remaining": rem,
+            "decider_prompt_hint": (
+                f"Default to STOP unless there is a specific, high-uncertainty empirical "
+                f"unknown that can be resolved within the remaining {rem} turns."
+            ),
+        }
+
+    def decide_turn(
+        self,
+        topic: str,
+        verdict: str,  # 'CONTINUE' | 'STOP'
+        reason: str,
+        turn: Optional[int] = None,
+        budget_remaining: Optional[int] = None,
+        summary: Optional[str] = None,
+        refs: Optional[List[str]] = None,
+        author: str = "decider",
+        target_answered: bool = False,
+        max_stagnant_turns: int = 2,
+        entry_id: Optional[str] = None,
+    ) -> str:
+        """Append DECIDER_CHECK entry concluding turn t. Mechanical hard stops run
+        before judgment; forces STOP if budget is exhausted, stagnation triggered, or
+        target answered (G1)."""
+        ver = verdict.upper()
+        if ver not in ("CONTINUE", "STOP"):
+            raise ValueError(f"verdict must be 'CONTINUE' or 'STOP', got {verdict!r}")
+
+        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                state = self._load_blackboard(f)
+                if topic not in state["topics"]:
+                    raise ValueError(f"unknown topic {topic!r}")
+                t = state["topics"][topic]
+
+                if t["status"] != "EXPLORING" or t["halted_by_decider"]:
+                    raise TopicClosedError(f"topic {topic!r} is closed ({t['status']})")
+
+                if not t["awaiting_decider"]:
+                    raise TurnOrderError(
+                        f"no pending action awaiting decision on turn {t['current_turn']} for topic {topic!r}"
+                    )
+                if turn is not None and turn != t["current_turn"]:
+                    raise TurnOrderError(f"expected decision for turn {t['current_turn']}, got {turn}")
+
+                cur_turn = t["current_turn"]
+                effective_verdict = ver
+                effective_reason = reason
+
+                # Mechanical hard-stops override judgment
+                if target_answered:
+                    effective_verdict = "STOP"
+                    effective_reason = f"[Mechanical Stop: TARGET_ANSWERED] {reason}".strip()
+                elif t["turns_used"] >= t["budget_max_turns"]:
+                    effective_verdict = "STOP"
+                    effective_reason = f"[Mechanical Stop: BUDGET_EXHAUSTED] {reason}".strip()
+                elif max_stagnant_turns is not None and max_stagnant_turns > 0:
+                    stag = self._compute_stagnant_turns(t["entries"])
+                    if stag >= max_stagnant_turns:
+                        effective_verdict = "STOP"
+                        effective_reason = f"[Mechanical Stop: STAGNATION] {reason}".strip()
+
+                rem = (
+                    budget_remaining
+                    if budget_remaining is not None
+                    else max(0, t["budget_max_turns"] - t["turns_used"])
+                )
+                rem = max(0, min(rem, t["budget_max_turns"] - t["turns_used"]))
+                if effective_verdict == "STOP":
+                    rem = min(rem, t["budget_max_turns"] - t["turns_used"])
+
+                eid = entry_id or self._new_entry_id(state["entries"])
+                entry = {
+                    "entry_id": eid,
+                    "topic": topic,
+                    "action": "DECIDER_CHECK",
+                    "author": author,
+                    "verdict": effective_verdict,
+                    "reason": effective_reason,
+                    "turn": cur_turn,
+                    "budget_remaining": rem,
+                    "summary": summary or f"Turn {cur_turn} Decider: {effective_verdict}. {effective_reason}",
+                    "refs": list(refs or []),
+                    "timestamp": time.time(),
+                }
+                self._write_locked(f, entry)
+                return eid
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    def extend_topic_budget(
+        self,
+        topic: str,
+        additional_turns: int = 1,
+        reason: str = "",
+        author: str = "decider",
+        summary: Optional[str] = None,
+        refs: Optional[List[str]] = None,
+    ) -> str:
+        """Append EXTEND_BUDGET record reopening deliberation or adding turns (R4 governance).
+        Only 'decider' or 'human' can extend budget."""
+        if author not in ("decider", "human"):
+            raise PermissionError(f"only 'decider' or 'human' may extend topic budget, got {author!r}")
+        if isinstance(additional_turns, bool) or not isinstance(additional_turns, int) or additional_turns < 1:
+            raise ValueError("additional_turns must be an integer >= 1")
+
+        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                state = self._load_blackboard(f)
+                if topic not in state["topics"]:
+                    raise ValueError(f"unknown topic {topic!r}")
+
+                eid = self._new_entry_id(state["entries"])
+                entry = {
+                    "entry_id": eid,
+                    "topic": topic,
+                    "action": "EXTEND_BUDGET",
+                    "author": author,
+                    "additional_turns": additional_turns,
+                    "reason": reason or f"Budget extended by {additional_turns} turn(s)",
+                    "summary": summary or f"Extend budget by {additional_turns} turn(s): {reason}",
+                    "refs": list(refs or []),
+                    "timestamp": time.time(),
+                }
+                self._write_locked(f, entry)
+                return eid
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    def compact_topic(
+        self,
+        topic: str,
+        summary: str,
+        supersedes_refs: List[str],
+        turn: Optional[int] = None,
+        author: str = "agent",
+        refs: Optional[List[str]] = None,
+    ) -> str:
+        """Append COMPACT_SUMMARY entry collapsing earlier turns into a bounded checkpoint (G4)."""
+        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                state = self._load_blackboard(f)
+                if topic not in state["topics"]:
+                    raise ValueError(f"unknown topic {topic!r}")
+                t = state["topics"][topic]
+
+                c_turn = turn if turn is not None else max(1, t["current_turn"])
+                eid = self._new_entry_id(state["entries"])
+                entry = {
+                    "entry_id": eid,
+                    "topic": topic,
+                    "action": "COMPACT_SUMMARY",
+                    "author": author,
+                    "summary": summary,
+                    "supersedes_refs": list(supersedes_refs),
+                    "turn": c_turn,
+                    "refs": list(refs or []),
+                    "timestamp": time.time(),
+                }
+                self._write_locked(f, entry)
+                return eid
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    def resolve_topic(
+        self,
+        topic: str,
+        conclusion: str,
+        chosen_idea_id: Optional[str] = None,
+        status: str = "RESOLVED",  # 'RESOLVED' | 'ABANDONED' | 'BUDGET_LIMITED'
+        turn: Optional[int] = None,
+        learnings: Optional[List[Dict[str, Any]]] = None,
+        summary: Optional[str] = None,
+        refs: Optional[List[str]] = None,
+        author: str = "decider",
+        entry_id: Optional[str] = None,
+    ) -> str:
+        """Resolve topic deliberation with 2-phase consolidation: Phase 1 pushes
+        distilled learnings into events.jsonl using deterministic learning IDs for
+        idempotent crash recovery; Phase 2 appends RESOLVE_TOPIC referencing learning IDs."""
+        st = status.upper()
+        if st not in ("RESOLVED", "ABANDONED", "BUDGET_LIMITED"):
+            raise ValueError(f"status must be one of ('RESOLVED', 'ABANDONED', 'BUDGET_LIMITED'), got {status!r}")
+
+        # Pre-validate topic existence and status under LOCK_SH before Phase 1 to prevent orphan memories (BB1)
+        with open(self.blackboard_file, "r", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_SH)
+            try:
+                pre_state = self._load_blackboard(f)
+                if topic not in pre_state["topics"]:
+                    raise ValueError(f"unknown topic {topic!r}")
+                pre_t = pre_state["topics"][topic]
+                if pre_t["status"] in ("RESOLVED", "ABANDONED", "BUDGET_LIMITED"):
+                    raise TopicClosedError(f"topic {topic!r} is already {pre_t['status']}")
+                resolve_seq = pre_t.get("resolve_count", 0)
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+        # Phase 1: Distilled learnings consolidation into events.jsonl
+        learning_ids: List[str] = []
+        if learnings:
+            for idx, item in enumerate(learnings):
+                lid = self.deterministic_learning_id(topic, idx, resolve_seq=resolve_seq)
+                s = item.get("summary") or item.get("text") or str(item)
+                cat = item.get("category", "observation")
+                auth = item.get("author", author)
+                ws = item.get("workspace")
+                rp = item.get("repo")
+                pl = item.get("payload")
+                self.push_event(
+                    summary=s,
+                    category=cat,
+                    author=auth,
+                    workspace=ws,
+                    repo=rp,
+                    task_id=topic,
+                    payload=pl,
+                    event_id=lid,
+                    exist_ok=True,
+                )
+                learning_ids.append(lid)
+
+        # Phase 2: Append RESOLVE_TOPIC to blackboard.jsonl
+        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                state = self._load_blackboard(f)
+                if topic not in state["topics"]:
+                    raise ValueError(f"unknown topic {topic!r}")
+                t = state["topics"][topic]
+                if t["status"] in ("RESOLVED", "ABANDONED", "BUDGET_LIMITED"):
+                    raise TopicClosedError(f"topic {topic!r} is already {t['status']}")
+
+                all_refs = list(refs or [])
+                for lid in learning_ids:
+                    if lid not in all_refs:
+                        all_refs.append(lid)
+
+                eid = entry_id or self._new_entry_id(state["entries"])
+                entry = {
+                    "entry_id": eid,
+                    "topic": topic,
+                    "action": "RESOLVE_TOPIC",
+                    "author": author,
+                    "status": st,
+                    "conclusion": conclusion,
+                    "chosen_idea_id": chosen_idea_id,
+                    "summary": summary or f"Topic {topic} {st}: {conclusion}",
+                    "refs": all_refs,
+                    "learning_ids": learning_ids,
+                    "timestamp": time.time(),
+                }
+                if turn is not None:
+                    entry["turn"] = turn
+                self._write_locked(f, entry)
+                return eid
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    def get_blackboard_state(self, topic: Optional[str] = None) -> Dict[str, Any]:
+        """Replay blackboard.jsonl and return full state or a specific topic's state."""
+        with open(self.blackboard_file, "r", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_SH)
+            try:
+                state = self._load_blackboard(f)
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+        if topic is not None:
+            if topic not in state["topics"]:
+                raise KeyError(f"unknown topic {topic!r}")
+            return state["topics"][topic]
+        return state
+
+    def get_topic_turn_context(self, topic: str) -> Dict[str, Any]:
+        """Return bounded context for the next turn: latest summary checkpoint + subsequent entries (G4)."""
+        t = self.get_blackboard_state(topic)
+        entries = t["entries"]
+
+        latest_compact = None
+        compact_idx = -1
+        for i, e in enumerate(entries):
+            if e.get("action") == "COMPACT_SUMMARY":
+                latest_compact = e
+                compact_idx = i
+
+        if latest_compact is not None:
+            checkpoint = latest_compact
+            superseded = set(latest_compact.get("supersedes_refs") or [])
+            subsequent = [e for e in entries[compact_idx + 1:] if e.get("entry_id") not in superseded]
+        else:
+            declare_rec = next((e for e in entries if e.get("action") == "DECLARE_TOPIC"), None)
+            checkpoint = declare_rec or {}
+            d_idx = entries.index(declare_rec) if declare_rec else -1
+            subsequent = entries[d_idx + 1:] if d_idx >= 0 else entries
+
+        next_t = t["current_turn"] if t["awaiting_decider"] else (t["current_turn"] + 1)
+
+        return {
+            "topic": topic,
+            "title": t["title"],
+            "target": t["target"],
+            "constraints": t["constraints"],
+            "status": t["status"],
+            "budget_max_turns": t["budget_max_turns"],
+            "current_turn": t["current_turn"],
+            "next_turn": next_t,
+            "turns_used": t["turns_used"],
+            "turns_remaining": t["budget_remaining"],
+            "awaiting_decider": t["awaiting_decider"],
+            "checkpoint": checkpoint,
+            "latest_summary": checkpoint.get("summary") or t["target"],
+            "subsequent_entries": subsequent,
+            "last_decider_check": t["last_decider_check"],
+        }
+
+    def resolve_ref(self, ref: str) -> Optional[Dict[str, Any]]:
+        """Dual-target reference resolver: resolves blackboard entries (b_), memory
+        events (e_), or relative companion files under BLAST_HOME (G3)."""
+        if not isinstance(ref, str) or not ref.strip():
+            return None
+        ref = ref.strip()
+        if ref.startswith("b_"):
+            state = self.get_blackboard_state()
+            entry = state["entries"].get(ref)
+            if entry:
+                return {"type": "blackboard_entry", "id": ref, "record": entry}
+            return None
+        if ref.startswith("e_"):
+            with open(self.events_file, "r", encoding="utf-8", errors="replace") as f:
+                fcntl.flock(f, fcntl.LOCK_SH)
+                try:
+                    memories = self._load_events(f)
+                finally:
+                    fcntl.flock(f, fcntl.LOCK_UN)
+            mem = memories.get(ref)
+            if mem:
+                return {"type": "memory_event", "id": ref, "record": mem}
+            return None
+
+        target_path = (self.root / ref).resolve()
+        try:
+            target_path.relative_to(self.root.resolve())
+        except ValueError:
+            raise ValueError(f"path traversal outside BLAST_HOME is forbidden: {ref!r}")
+        if target_path.is_file():
+            try:
+                content = target_path.read_text(encoding="utf-8", errors="replace")
+                return {"type": "file", "path": ref, "content": content}
+            except OSError:
+                return None
+        return None

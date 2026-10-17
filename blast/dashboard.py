@@ -41,7 +41,7 @@ def _new_topic(r: Dict[str, Any]) -> Dict[str, Any]:
         "target": r.get("target", ""),
         "constraints": r.get("constraints", []),
         "status": r.get("status", "EXPLORING"),
-        "budget_max_turns": r.get("budget_max_turns", r.get("budget_max_spikes", DEFAULT_BUDGET)),
+        "budget_max_turns": r.get("budget_max_turns", DEFAULT_BUDGET),
         "turns_map": {},
         "files": set(),
     }
