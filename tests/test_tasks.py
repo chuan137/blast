@@ -3,13 +3,13 @@ import time
 import pytest
 
 from blast import BlastEngine, TaskExistsError
-from fakes import ExplodingEmbedder
+from fakes import ExplodingEmbedder, bound_engine
 
 
 @pytest.fixture
 def engine(tmp_path):
     # Task operations must never touch the embedder.
-    return BlastEngine(str(tmp_path), embedder=ExplodingEmbedder())
+    return bound_engine(str(tmp_path), embedder=ExplodingEmbedder())
 
 
 def test_claim_returns_running_task_with_lease(engine):
@@ -107,11 +107,11 @@ def test_filter_metadata(engine):
 
 
 def test_state_survives_new_engine_instance(tmp_path):
-    first = BlastEngine(str(tmp_path), embedder=ExplodingEmbedder())
+    first = bound_engine(str(tmp_path), embedder=ExplodingEmbedder())
     first.register_task("t1", "d")
     first.claim_task("w1")
 
-    second = BlastEngine(str(tmp_path), embedder=ExplodingEmbedder())
+    second = bound_engine(str(tmp_path), embedder=ExplodingEmbedder())
     assert second.claim_task("w2") is None
     assert second.complete_task("t1", "w1", {}) is True
 

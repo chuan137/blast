@@ -3,7 +3,7 @@ import json
 import multiprocessing as mp
 
 from blast import BlastEngine
-from fakes import FakeEmbedder
+from fakes import FakeEmbedder, bound_engine
 
 N_PROCS = 6
 
@@ -18,7 +18,7 @@ def _push_worker(root, worker, n):
 
 
 def _claim_worker(root, worker, out):
-    engine = BlastEngine(root, embedder=FakeEmbedder())
+    engine = bound_engine(root, embedder=FakeEmbedder())
     claimed = []
     while (task := engine.claim_task(worker, lease_secs=60)) is not None:
         claimed.append(task["task_id"])
@@ -48,7 +48,7 @@ def test_concurrent_pushes_produce_valid_lines(tmp_path):
 
 def test_each_task_claimed_exactly_once(tmp_path):
     root, n_tasks = str(tmp_path), 60
-    engine = BlastEngine(root, embedder=FakeEmbedder())
+    engine = bound_engine(root, embedder=FakeEmbedder())
     for i in range(n_tasks):
         engine.register_task(f"t{i}", "work")
 

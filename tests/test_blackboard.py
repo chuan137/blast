@@ -14,12 +14,12 @@ from blast.core import (
     headline,
 )
 from blast.dashboard import replay_blackboard
-from fakes import FakeEmbedder
+from fakes import FakeEmbedder, bound_engine
 
 
 @pytest.fixture
 def engine(tmp_path):
-    return BlastEngine(str(tmp_path), embedder=FakeEmbedder())
+    return bound_engine(str(tmp_path), embedder=FakeEmbedder())
 
 
 def test_declare_topic_bookend_and_exist_ok(engine):
@@ -276,7 +276,7 @@ def test_resolve_ref_dual_target_g3(engine, tmp_path):
     assert ref_e["record"]["id"] == mid
 
     # 3. Companion file reference under BLAST_HOME
-    refs_dir = Path(engine.root) / "refs"
+    refs_dir = engine.refs_dir
     refs_dir.mkdir(exist_ok=True)
     comp_file = refs_dir / "note.md"
     comp_file.write_text("# Empirical Details\nVerified.")

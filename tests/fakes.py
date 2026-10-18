@@ -61,3 +61,23 @@ class BrokenEmbedder:
     def encode(self, texts):
         from blast import EmbeddingUnavailable
         raise EmbeddingUnavailable("broken-model is not in the local cache")
+
+
+TEST_PROJECT = "test"
+
+
+def bound_engine(root, embedder=None, project=TEST_PROJECT):
+    """A BlastEngine bound to `project` in home `root`, registering it on first use."""
+    from pathlib import Path
+
+    from blast import BlastEngine
+    from blast.projects import ProjectExistsError, UnknownProjectError, init_project, load_project
+
+    try:
+        load_project(Path(root), project)
+    except UnknownProjectError:
+        try:
+            init_project(Path(root), project)
+        except ProjectExistsError:
+            pass
+    return BlastEngine(str(root), embedder=embedder, project=project)

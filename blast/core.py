@@ -14,6 +14,16 @@ from typing import IO, Any, Dict, Iterator, List, Optional, Set, Tuple
 import numpy as np
 
 from .embeddings import Embedder, default_embedder
+from .projects import (
+    PROJECT_ID_RE,
+    NoProjectError,
+    Project,
+    UnknownProjectError,
+    default_home,
+    list_projects,
+    load_project,
+    no_project_hint,
+)
 
 log = logging.getLogger(__name__)
 
@@ -168,29 +178,84 @@ def jaccard_sim(a: Set[str], b: Set[str]) -> float:
 
 
 class BlastEngine:
+    """One BLAST_HOME. Long-term memory lives at the home root and is shared; the
+    blackboard, task queue and refs/ belong to a project (``projects/<id>/``).
+
+    ``project`` binds the engine to a registered project (default ``$BLAST_PROJECT``).
+    An unbound engine still serves long-term memory; blackboard and task calls raise
+    NoProjectError. ``for_project(id)`` gives a bound engine on the same home."""
+
     def __init__(
         self,
         root_dir: Optional[str] = None,
         embedder: Optional[Embedder] = None,
+        project: Optional[str] = None,
     ):
-        default_home = os.environ.get("BLAST_HOME", str(Path.home() / ".blast"))
-        self.root = Path(root_dir or default_home)
+        self.root = default_home(root_dir)
         self.root.mkdir(parents=True, exist_ok=True)
 
         self.events_file = self.root / "events.jsonl"
         self.vecs_file = self.root / "events.vecs.f32"
         self.memory_md_file = self.root / "MEMORY.md"
-        self.tasks_file = self.root / "tasks.jsonl"
-        self.blackboard_file = self.root / "blackboard.jsonl"
-        self.refs_dir = self.root / "refs"
-        self.refs_dir.mkdir(parents=True, exist_ok=True)
+        self.events_file.touch(exist_ok=True)
 
-        for f in (self.events_file, self.tasks_file, self.blackboard_file):
-            f.touch(exist_ok=True)
+        # project=None -> $BLAST_PROJECT; project="" -> explicitly unbound.
+        pid = (os.environ.get("BLAST_PROJECT") if project is None else project) or None
+        self.project: Optional[Project] = load_project(self.root, pid) if pid else None
+        if self.project is not None:
+            self.project.ensure_files()
 
         self._embedder = embedder
         self._fold_cache: Optional[Dict[str, Any]] = None
         self._last_event_created: bool = False
+
+    # -- project binding ---------------------------------------------------------
+
+    @property
+    def project_id(self) -> Optional[str]:
+        return self.project.id if self.project else None
+
+    def _bound(self) -> Project:
+        if self.project is None:
+            raise NoProjectError(no_project_hint(self.root, os.getcwd()))
+        return self.project
+
+    @property
+    def project_dir(self) -> Path:
+        return self._bound().dir
+
+    @property
+    def blackboard_file(self) -> Path:
+        return self._bound().blackboard_file
+
+    @property
+    def tasks_file(self) -> Path:
+        return self._bound().tasks_file
+
+    @property
+    def refs_dir(self) -> Path:
+        return self._bound().refs_dir
+
+    def for_project(self, project: str) -> "BlastEngine":
+        """A sibling engine bound to another project of this home (same embedder)."""
+        return BlastEngine(str(self.root), embedder=self._embedder, project=project)
+
+    def projects(self) -> List[Project]:
+        return list_projects(self.root)
+
+    def _learning_source(self, source_id: str) -> str:
+        """Topic and task ids are only unique within a project, so the deterministic
+        learning id is seeded with the project too. Otherwise two projects resolving a
+        topic of the same name would derive the same ids, and the second project's
+        learnings would be skipped as already written."""
+        return f"{self.project_id}/{source_id}" if self.project_id else source_id
+
+    def _scope_defaults(self, item: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+        """(workspace, repo) for a learning: its own, else the bound project's."""
+        p = self.project
+        ws = item["workspace"] if item.get("workspace") is not None else (p.workspace if p else None)
+        rp = item["repo"] if item.get("repo") is not None else (p.repo if p else None)
+        return ws, rp
 
     @property
     def embedder(self) -> Embedder:
@@ -787,12 +852,21 @@ class BlastEngine:
         candidates.sort(key=lambda x: x["similarity"], reverse=True)
         return candidates
 
+    @staticmethod
+    def _repo_matches(rec_repo: Optional[str], filter_repo: Any) -> bool:
+        if filter_repo is None:
+            return True
+        if isinstance(filter_repo, str):
+            return rec_repo == filter_repo if filter_repo else True
+        repos = [r for r in filter_repo if r]
+        return True if not repos else (rec_repo in repos)
+
     def query_events(
         self,
         query_text: str,
         top_k: int = 5,
         filter_workspace: Optional[str] = None,
-        filter_repo: Optional[str] = None,
+        filter_repo: Any = None,
         filter_task_id: Optional[str] = None,
         filter_category: Optional[str] = None,
         active_only: bool = True,
@@ -837,7 +911,7 @@ class BlastEngine:
             # Metadata filters
             if filter_workspace and record.get("workspace") != filter_workspace:
                 continue
-            if filter_repo and record.get("repo") != filter_repo:
+            if not self._repo_matches(record.get("repo"), filter_repo):
                 continue
             if filter_task_id and record.get("task_id") != filter_task_id:
                 continue
@@ -1111,6 +1185,7 @@ class BlastEngine:
         do so; returns False otherwise (unknown task, other worker, already done).
         Phase 1 consolidates optional learnings into events.jsonl via deterministic_learning_id(task_id, idx)."""
         now = time.time()
+        self._bound()
         # Verify task is currently assigned to this worker first under LOCK_SH
         if self.tasks_file.exists():
             with open(self.tasks_file, "r", encoding="utf-8", errors="replace") as f:
@@ -1134,13 +1209,15 @@ class BlastEngine:
             for idx, item in enumerate(items):
                 if not isinstance(item, dict) or not item.get("summary"):
                     continue
-                lid = self.deterministic_learning_id(task_id, idx)
+                lid = self.deterministic_learning_id(self._learning_source(task_id), idx)
+                ws, rp = self._scope_defaults(item)
                 res_id = self.push_event(
                     summary=item["summary"],
                     category=item.get("category", "observation"),
                     author=worker_id,
-                    workspace=item.get("workspace"),
-                    repo=item.get("repo"),
+                    workspace=ws,
+                    repo=rp,
+                    project_id=self.project_id,
                     task_id=task_id,
                     payload=item.get("payload"),
                     event_id=lid,
@@ -1803,12 +1880,11 @@ class BlastEngine:
         learning_ids: List[str] = []
         if learnings:
             for idx, item in enumerate(learnings):
-                lid = self.deterministic_learning_id(topic, idx, resolve_seq=resolve_seq)
+                lid = self.deterministic_learning_id(self._learning_source(topic), idx, resolve_seq=resolve_seq)
                 s = item.get("summary") or item.get("text") or str(item)
                 cat = item.get("category", "observation")
                 auth = item.get("author", author)
-                ws = item.get("workspace")
-                rp = item.get("repo")
+                ws, rp = self._scope_defaults(item)
                 pl = item.get("payload")
                 self.push_event(
                     summary=s,
@@ -1816,6 +1892,7 @@ class BlastEngine:
                     author=auth,
                     workspace=ws,
                     repo=rp,
+                    project_id=self.project_id,
                     task_id=topic,
                     payload=pl,
                     event_id=lid,
@@ -1879,7 +1956,7 @@ class BlastEngine:
         self,
         topic: str,
         workspace: Optional[str] = None,
-        repo: Optional[str] = None,
+        repo: Any = None,
         include_ltm: bool = False,
     ) -> Dict[str, Any]:
         """Return bounded context for the next turn: latest summary checkpoint + subsequent entries (G4).
@@ -1937,7 +2014,7 @@ class BlastEngine:
                 scoped_active = [
                     m for m in all_active
                     if (workspace is None or m.get("workspace") == workspace)
-                    and (repo is None or m.get("repo") == repo)
+                    and self._repo_matches(m.get("repo"), repo)
                 ]
                 if len(scoped_active) < 50:
                     ctx["ltm_source"] = "memory_md_scope"
@@ -1961,17 +2038,35 @@ class BlastEngine:
 
         return ctx
 
-    def resolve_ref(self, ref: str) -> Optional[Dict[str, Any]]:
-        """Dual-target reference resolver: resolves blackboard entries (b_), memory
-        events (e_), or relative companion files under BLAST_HOME (G3)."""
+    def resolve_ref(self, ref: str, *, _allow_project_prefix: bool = True) -> Optional[Dict[str, Any]]:
+        """Resolve a ref (G3):
+
+        - ``b_...``            entry on this project's board
+        - ``e_...``            long-term memory event (shared by every project)
+        - ``refs/<file>`` etc. file under this project's directory
+        - ``MEMORY.md``        the shared long-term memory view
+        - ``<project>:<ref>``  any of the above, in another project of this home
+        """
         if not isinstance(ref, str) or not ref.strip():
             return None
         ref = ref.strip()
+        pid, sep, rest = ref.partition(":")
+        if sep and rest and PROJECT_ID_RE.match(pid):
+            if not _allow_project_prefix:
+                return None
+            try:
+                other = self if pid == self.project_id else self.for_project(pid)
+            except UnknownProjectError:
+                return None
+            res = other.resolve_ref(rest, _allow_project_prefix=False)
+            if res is not None and res.get("type") != "memory_event" and res.get("path") != "MEMORY.md":
+                res["project"] = pid
+            return res
         if ref.startswith("b_"):
             state = self.get_blackboard_state()
             entry = state["entries"].get(ref)
             if entry:
-                return {"type": "blackboard_entry", "id": ref, "record": entry}
+                return {"type": "blackboard_entry", "id": ref, "record": entry, "project": self.project_id}
             return None
         if ref.startswith("e_"):
             with open(self.events_file, "r", encoding="utf-8", errors="replace") as f:
@@ -1985,21 +2080,23 @@ class BlastEngine:
                 return {"type": "memory_event", "id": ref, "record": mem}
             return None
 
-        target_path = (self.root / ref).resolve()
-        try:
-            target_path.relative_to(self.root.resolve())
-        except ValueError:
-            raise ValueError(f"path traversal outside BLAST_HOME is forbidden: {ref!r}")
-        if target_path.is_file():
-            try:
-                content = target_path.read_text(encoding="utf-8", errors="replace")
-                return {"type": "file", "path": ref, "content": content}
-            except OSError:
-                return None
-        if ref == "MEMORY.md" and self.events_file.exists():
+        if ref == "MEMORY.md":
             try:
                 content = self.render_memory_view()
                 return {"type": "file", "path": "MEMORY.md", "content": content}
             except Exception:
+                return None
+
+        base = self.project_dir
+        target_path = (base / ref).resolve()
+        try:
+            target_path.relative_to(base.resolve())
+        except ValueError:
+            raise ValueError(f"path traversal outside the project directory is forbidden: {ref!r}")
+        if target_path.is_file():
+            try:
+                content = target_path.read_text(encoding="utf-8", errors="replace")
+                return {"type": "file", "path": ref, "content": content, "project": self.project_id}
+            except OSError:
                 return None
         return None

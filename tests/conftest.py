@@ -4,7 +4,7 @@ import pytest
 
 from blast import BlastEngine
 from blast.server import make_server
-from fakes import FakeEmbedder
+from fakes import FakeEmbedder, bound_engine
 
 
 @pytest.fixture
@@ -14,7 +14,7 @@ def embedder():
 
 @pytest.fixture
 def engine(tmp_path, embedder):
-    return BlastEngine(root_dir=str(tmp_path), embedder=embedder)
+    return bound_engine(str(tmp_path), embedder=embedder)
 
 
 @pytest.fixture

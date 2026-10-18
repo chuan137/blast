@@ -183,6 +183,16 @@
     .file-picker { position: relative; cursor: pointer; }
     .file-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
     .file-picker.is-single { display: none; }
+    .project-pick { position: relative; display: inline-flex; align-items: center; gap: 2px; min-width: 0; height: 28px;
+      padding: 0 4px 0 6px; border-radius: 6px; font-size: 13px; color: var(--text-sub); cursor: pointer; }
+    .project-pick:hover { background: var(--bg-elevated); color: var(--text-main); }
+    .project-pick svg { width: 14px; height: 14px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.6;
+      stroke-linecap: round; stroke-linejoin: round; }
+    .project-pick select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+    .project-pick option { background: var(--bg-surface); color: var(--text-main); }
+    .project-pick.is-single { cursor: default; }
+    .project-pick.is-single:hover { background: transparent; color: var(--text-sub); }
+    .project-pick.is-single svg, .project-pick.is-single select { display: none; }
     .bar-title { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--text-main); }
     .pane-sub { flex-shrink: 0; padding: 0 18px 10px; }
     .file-meta { display: block; min-width: 0; height: 20px; font-size: 13px; line-height: 20px; color: var(--text-faint);
@@ -241,7 +251,13 @@
         <button onclick="toggleLeftSidebar()" class="icon-btn" title="Hide sidebar ([)">
           <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 4.5v15"/></svg>
         </button>
-        <span class="text-[14px] font-semibold tracking-tight">BLAST</span>
+        <span class="text-[14px] font-semibold tracking-tight flex-shrink-0">BLAST</span>
+        <span id="project-sep" class="hidden text-[var(--text-faint)] flex-shrink-0">/</span>
+        <label id="project-pick" class="project-pick hidden" title="Project: each has its own blackboard">
+          <span id="project-name" class="truncate"></span>
+          <svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>
+          <select id="project-select" onchange="switchProject(this.value)" aria-label="Switch project"></select>
+        </label>
         <span id="server-status-pill" class="hidden w-1.5 h-1.5 rounded-full bg-emerald-500" title="Live: updates as agents write"></span>
       </div>
 
@@ -643,9 +659,30 @@
     }
 
     // Center bar breadcrumb + topic intro
+    function clearTopicView() {
+      const titleEl = document.getElementById('topic-title-text');
+      titleEl.innerText = currentProjectId ? 'No topics in ' + currentProjectId : 'No topics';
+      titleEl.title = '';
+      document.title = 'BLAST';
+      document.getElementById('topic-status-text').innerText = '';
+      document.getElementById('topic-turns-badge').innerText = '';
+      document.getElementById('topic-status-pill').className = 'status-quiet hidden';
+      document.getElementById('topic-id-text').innerText = '';
+      document.getElementById('topic-target-preview').innerText = '';
+      document.getElementById('topic-constraints-list').innerHTML = '';
+      const pill = document.getElementById('topic-anomaly-pill');
+      pill.classList.add('hidden');
+      pill.classList.remove('flex');
+      document.getElementById('view-thread').innerHTML =
+        '<div class="p-8 text-[var(--text-faint)]">Nothing on this board yet. Agents declare topics with ' +
+        '<span class="font-mono">blast bb declare</span>.</div>';
+      document.getElementById('view-timeline').innerHTML = '';
+      document.getElementById('view-audit').innerHTML = '';
+    }
+
     function renderTopicHeader() {
       const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
-      if (!topic) return;
+      if (!topic) { if (isServerMode) clearTopicView(); return; }
 
       const titleEl = document.getElementById('topic-title-text');
       titleEl.innerText = topic.title;
@@ -1420,6 +1457,7 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            project: currentProjectId,
             topic: topic.id,
             additional_turns: chosenAdditionalTurns,
             summary: reason,
@@ -1442,7 +1480,8 @@
         renderTopicsList();
         renderTopicHeader();
 
-        const cliCmd = 'uv run blast extend-topic ' + topic.id + ' --turns ' + chosenAdditionalTurns;
+        const projFlag = currentProjectId ? ' --project ' + currentProjectId : '';
+        const cliCmd = 'blast' + projFlag + ' bb extend ' + topic.id + ' --turns ' + chosenAdditionalTurns;
         navigator.clipboard.writeText(cliCmd).catch(function() {});
         showToast('✓ Extended in memory · Copied CLI command to clipboard');
       }
@@ -1460,6 +1499,7 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            project: currentProjectId,
             topic: topic.id,
             status: chosenResolveStatus,
             summary: conclusion,
@@ -1481,7 +1521,8 @@
         renderTopicsList();
         renderTopicHeader();
 
-        const cliCmd = 'uv run blast resolve-topic ' + topic.id + ' --status ' + chosenResolveStatus;
+        const projFlag = currentProjectId ? ' --project ' + currentProjectId : '';
+        const cliCmd = 'blast' + projFlag + ' bb resolve ' + topic.id + ' --status ' + chosenResolveStatus;
         navigator.clipboard.writeText(cliCmd).catch(function() {});
         showToast('✓ Resolved in memory · Copied CLI command to clipboard');
       }
@@ -1491,27 +1532,103 @@
     // LIVE SERVER STATE & SSE SYNC
     // =========================================================================
 
-    function loadLiveState() {
-      if (!isServerMode) return;
-      fetch('/api/state')
+    // One server serves every project of the blast home; the dashboard shows one at a time.
+    let currentProjectId = null;
+    try {
+      currentProjectId = new URLSearchParams(window.location.search).get('project') ||
+        localStorage.getItem('blast-project');
+    } catch (e) {}
+    let liveSource = null;
+    let stateRequest = 0;
+
+    function projectQuery() {
+      return currentProjectId ? '?project=' + encodeURIComponent(currentProjectId) : '';
+    }
+
+    function renderProjectPicker(projects) {
+      const pick = document.getElementById('project-pick');
+      const shown = projects.length > 0;
+      pick.classList.toggle('hidden', !shown);
+      document.getElementById('project-sep').classList.toggle('hidden', !shown);
+      pick.classList.toggle('is-single', projects.length < 2);
+      document.getElementById('project-name').innerText = currentProjectId || '';
+      const select = document.getElementById('project-select');
+      select.innerHTML = projects.map(function(p) {
+        const open = p.open_topics ? ' (' + p.open_topics + ' open)' : '';
+        return '<option value="' + escapeHtml(p.id) + '"' + (p.id === currentProjectId ? ' selected' : '') + '>' +
+          escapeHtml(p.id) + open + '</option>';
+      }).join('');
+      const cur = projects.find(function(p) { return p.id === currentProjectId; });
+      pick.title = cur ? 'Project ' + cur.id + (cur.repo ? ' · repo ' + cur.repo : '') +
+        (cur.roots && cur.roots.length ? '\n' + cur.roots.join('\n') : '') : '';
+    }
+
+    function loadProjects() {
+      return fetch('/api/projects')
         .then(function(r) { return r.json(); })
         .then(function(data) {
-          if (data && data.topics && data.topics.length > 0) {
-            TOPICS_DATA = data.topics;
-            if (!TOPICS_DATA.some(function(t) { return t.id === currentTopicId; })) {
-              currentTopicId = TOPICS_DATA[0].id;
-            }
-            if (data.files && Object.keys(data.files).length > 0) {
-              FILES_DATA = Object.assign({}, FILES_DATA, data.files);
-            }
-            renderTopicsList();
-            renderFilesList();
-            renderTopicHeader();
-            renderActiveView();
-            populateInspectorFiles();
+          const projects = (data && data.projects) || [];
+          if (!projects.some(function(p) { return p.id === currentProjectId; })) {
+            currentProjectId = projects.length ? projects[0].id : null;
+          }
+          renderProjectPicker(projects);
+          if (!projects.length && data && data.legacy_board) {
+            showToast('This home has a pre-project board: run blast project migrate <id>');
           }
         })
         .catch(function() {});
+    }
+
+    function switchProject(id) {
+      if (!id || id === currentProjectId) return;
+      currentProjectId = id;
+      try { localStorage.setItem('blast-project', id); } catch (e) {}
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('project', id);
+        history.replaceState(null, '', url);
+      } catch (e) {}
+      document.getElementById('project-name').innerText = id;
+      TOPICS_DATA = [];
+      FILES_DATA = {};
+      currentTopicId = null;
+      currentFileKey = null;
+      renderTopicsList();
+      renderFilesList();
+      renderTopicHeader();
+      populateInspectorFiles();
+      loadLiveState();
+      connectLive();
+      loadProjects();
+    }
+
+    function loadLiveState() {
+      if (!isServerMode) return;
+      const req = ++stateRequest;
+      fetch('/api/state' + projectQuery())
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+          if (req !== stateRequest || !data || !data.topics) return;  // a newer request (or project) won
+          TOPICS_DATA = data.topics;
+          if (!TOPICS_DATA.some(function(t) { return t.id === currentTopicId; })) {
+            currentTopicId = TOPICS_DATA.length ? TOPICS_DATA[0].id : null;
+          }
+          FILES_DATA = data.files || {};
+          renderTopicsList();
+          renderFilesList();
+          renderTopicHeader();
+          renderActiveView();
+          populateInspectorFiles();
+        })
+        .catch(function() {});
+    }
+
+    function connectLive() {
+      if (liveSource) liveSource.close();
+      try {
+        liveSource = new EventSource('/api/live' + projectQuery());
+        liveSource.onmessage = function() { loadLiveState(); };
+      } catch (e) {}
     }
 
     function initLiveConnection() {
@@ -1522,14 +1639,10 @@
         pill.classList.remove('hidden');
       }
 
-      loadLiveState();
-
-      try {
-        const es = new EventSource('/api/live');
-        es.onmessage = function(event) {
-          loadLiveState();
-        };
-      } catch (e) {}
+      loadProjects().then(function() {
+        loadLiveState();
+        connectLive();
+      });
     }
 
     // Keyboard Shortcuts

@@ -7,11 +7,11 @@ import numpy as np
 import pytest
 
 from blast import BlastEngine, DuplicateMemoryError, SupersedeError
-from fakes import FakeEmbedder
+from fakes import FakeEmbedder, bound_engine
 
 
 def eng(p):
-    return BlastEngine(str(p), embedder=FakeEmbedder())
+    return bound_engine(str(p), embedder=FakeEmbedder())
 
 
 def recs(e):

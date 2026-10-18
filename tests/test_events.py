@@ -4,7 +4,7 @@ import sys
 import pytest
 
 from blast import BlastEngine, EmbeddingUnavailable, LocalEmbedder, SupersedeError
-from fakes import FakeEmbedder
+from fakes import bound_engine, FakeEmbedder
 
 
 def _records(engine):
@@ -183,7 +183,7 @@ def test_embedder_is_resolved_lazily(tmp_path, monkeypatch):
 
     created = []
     monkeypatch.setattr(blast.core, "default_embedder", lambda: created.append(1) or FakeEmbedder())
-    engine = BlastEngine(str(tmp_path))
+    engine = bound_engine(str(tmp_path))
     engine.register_task("t", "d")
     engine.claim_task("w")
     assert created == []

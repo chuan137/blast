@@ -5,12 +5,12 @@ import pytest
 
 from blast import BlastEngine
 from blast.cli import main
-from fakes import FakeEmbedder
+from fakes import FakeEmbedder, bound_engine
 
 
 @pytest.fixture
 def engine(tmp_path):
-    return BlastEngine(str(tmp_path), embedder=FakeEmbedder())
+    return bound_engine(str(tmp_path), embedder=FakeEmbedder())
 
 
 @pytest.fixture
@@ -62,7 +62,7 @@ def test_full_turn_loop(run, engine, tmp_path):
     spike = engine.get_blackboard_state(tid)["entries"][-1]
     assert spike["data"] == {"rss_mb": 11.8}
     rel = f"refs/{spike['entry_id']}.md"
-    assert rel in spike["refs"] and (tmp_path / rel).read_text() == "# bench\n11.8MB\n"
+    assert rel in spike["refs"] and (engine.project_dir / rel).read_text() == "# bench\n11.8MB\n"
 
     code, out, _ = run("bb", "decide", "stop", "--summary", "constraints met", "--target-answered")
     assert code == 0 and "[STOP]" in out and "resolve" in out
@@ -106,7 +106,7 @@ def test_failed_record_removes_attachment(run, engine, tmp_path):
     f.write_text("x")
     code, _, _ = run("bb", "spike", tid, "--summary", "y", "--attach", str(f))
     assert code == 3
-    assert list((tmp_path / "refs").iterdir()) == []
+    assert list(engine.refs_dir.iterdir()) == []
 
 
 def test_mechanical_stop_is_reported(run, engine):

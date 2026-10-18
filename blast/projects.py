@@ -1,0 +1,382 @@
+"""Projects: the blackboard partition inside one BLAST_HOME.
+
+    $BLAST_HOME/
+      events.jsonl  events.vecs.f32  MEMORY.md     long-term memory, shared by every project
+      projects/<id>/
+        project.json                               id, name, workspace, repo, roots
+        blackboard.jsonl  tasks.jsonl  refs/       this project's working memory
+
+A project is registered explicitly (``blast project init``) and is found, in order,
+from an explicit id, ``$BLAST_PROJECT``, or the current directory falling under one of
+its ``roots`` (the longest matching root wins). Nothing falls back to a default
+project: an unresolved write is refused, so two projects never share a board by accident.
+
+A project's ``(workspace, repo)`` is its default long-term-memory scope: learnings it
+writes are stamped with it, and reads default to it.
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
+
+PROJECT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+PROJECT_FILE = "project.json"
+BOARD_FILES = ("blackboard.jsonl", "tasks.jsonl")
+
+
+class ProjectError(ValueError):
+    pass
+
+
+class NoProjectError(ProjectError):
+    """No project could be resolved for this call."""
+
+
+class UnknownProjectError(ProjectError):
+    pass
+
+
+class ProjectExistsError(ProjectError):
+    pass
+
+
+def default_home(override: Optional[str] = None) -> Path:
+    """--home, else $BLAST_HOME, else ~/.blast."""
+    return Path(override or os.environ.get("BLAST_HOME") or (Path.home() / ".blast")).expanduser()
+
+
+def projects_dir(home: Path) -> Path:
+    return Path(home) / "projects"
+
+
+def _norm(path: Any) -> str:
+    return str(Path(path).expanduser().resolve())
+
+
+def _norm_repos(repos: Any = None, repo: Any = None) -> List[str]:
+    raw: List[str] = []
+    for src in (repo, repos):
+        items = [src] if isinstance(src, str) else list(src or [])
+        for item in items:
+            if item:
+                raw.extend(x.strip() for x in str(item).split(",") if x.strip())
+    return list(dict.fromkeys(raw))
+
+
+@dataclass
+class Project:
+    id: str
+    dir: Path
+    name: str = ""
+    workspace: Optional[str] = None
+    repo: Optional[str] = None
+    repos: List[str] = field(default_factory=list)
+    roots: List[str] = field(default_factory=list)
+    created: float = 0.0
+
+    def __post_init__(self) -> None:
+        self.repos = _norm_repos(self.repos, self.repo)
+        self.repo = self.repos[0] if self.repos else None
+
+    @property
+    def blackboard_file(self) -> Path:
+        return self.dir / "blackboard.jsonl"
+
+    @property
+    def tasks_file(self) -> Path:
+        return self.dir / "tasks.jsonl"
+
+    @property
+    def refs_dir(self) -> Path:
+        return self.dir / "refs"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"id": self.id, "name": self.name or self.id, "workspace": self.workspace,
+                "repo": self.repo, "repos": list(self.repos), "roots": list(self.roots), "created": self.created}
+
+    def ensure_files(self) -> None:
+        self.refs_dir.mkdir(parents=True, exist_ok=True)
+        for f in (self.blackboard_file, self.tasks_file):
+            f.touch(exist_ok=True)
+
+
+def validate_id(pid: str) -> str:
+    if not isinstance(pid, str) or not PROJECT_ID_RE.match(pid):
+        raise ProjectError(
+            f"invalid project id {pid!r}: use 1-64 chars of a-z 0-9 . _ - starting with a letter or digit")
+    return pid
+
+
+@contextmanager
+def _registry_lock(home: Path) -> Iterator[None]:
+    """Serialises registry changes (init, add-root, add-repo, migrate) across processes."""
+    pdir = projects_dir(home)
+    pdir.mkdir(parents=True, exist_ok=True)
+    with open(pdir / ".lock", "a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def _write_project(p: Project) -> None:
+    tmp = p.dir / (PROJECT_FILE + ".tmp")
+    tmp.write_text(json.dumps(p.to_dict(), indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, p.dir / PROJECT_FILE)
+
+
+def _read_project(pdir: Path) -> Project:
+    data = json.loads((pdir / PROJECT_FILE).read_text(encoding="utf-8"))
+    return Project(
+        id=pdir.name, dir=pdir, name=data.get("name") or pdir.name,
+        workspace=data.get("workspace"), repo=data.get("repo"), repos=data.get("repos") or [],
+        roots=[str(r) for r in data.get("roots") or []], created=float(data.get("created") or 0),
+    )
+
+
+def load_project(home: Path, pid: str) -> Project:
+    validate_id(pid)
+    pdir = projects_dir(home) / pid
+    if not (pdir / PROJECT_FILE).is_file():
+        known = ", ".join(p.id for p in list_projects(home)) or "none"
+        raise UnknownProjectError(f"unknown project {pid!r} in {home} (known: {known}; blast project init {pid})")
+    return _read_project(pdir)
+
+
+def list_projects(home: Path) -> List[Project]:
+    pdir = projects_dir(home)
+    if not pdir.is_dir():
+        return []
+    out = []
+    for d in sorted(pdir.iterdir()):
+        if d.is_dir() and (d / PROJECT_FILE).is_file() and PROJECT_ID_RE.match(d.name):
+            try:
+                out.append(_read_project(d))
+            except (OSError, ValueError):
+                continue  # a half-written or hand-broken project.json must not hide the others
+    return out
+
+
+def _root_owner(projects: List[Project], root: str, exclude_id: Optional[str] = None) -> Optional[Project]:
+    return next((p for p in projects if p.id != exclude_id and root in p.roots), None)
+
+
+def _norm_roots(roots: Optional[List[str]]) -> List[str]:
+    return list(dict.fromkeys(_norm(r) for r in (roots or [])))
+
+
+def init_project(home: Path, pid: str, roots: Optional[List[str]] = None, name: Optional[str] = None,
+                 workspace: Optional[str] = None, repo: Optional[Any] = None,
+                 repos: Optional[List[str]] = None) -> Project:
+    """Register a project. A root may belong to one project only; nested roots are fine
+    (the deepest one wins when resolving)."""
+    validate_id(pid)
+    roots = _norm_roots(roots)
+    norm_repos = _norm_repos(repos, repo)
+    with _registry_lock(home):
+        pdir = projects_dir(home) / pid
+        if (pdir / PROJECT_FILE).exists():
+            raise ProjectExistsError(f"project {pid!r} already exists")
+        existing = list_projects(home)
+        for r in roots:
+            owner = _root_owner(existing, r, exclude_id=pid)
+            if owner:
+                raise ProjectExistsError(f"{r} already belongs to project {owner.id!r}")
+        pdir.mkdir(exist_ok=True)
+        p = Project(id=pid, dir=pdir, name=name or pid, workspace=workspace, repos=norm_repos,
+                    roots=roots, created=time.time())
+        p.ensure_files()
+        _write_project(p)
+        return p
+
+
+def add_root(home: Path, pid: str, root: str) -> Project:
+    root = _norm(root)
+    with _registry_lock(home):
+        p = load_project(home, pid)
+        owner = _root_owner(list_projects(home), root, exclude_id=pid)
+        if owner:
+            raise ProjectExistsError(f"{root} already belongs to project {owner.id!r}")
+        if root not in p.roots:
+            p.roots.append(root)
+            _write_project(p)
+        return p
+
+
+def add_repo(home: Path, pid: str, repo: Any) -> Project:
+    new_repos = _norm_repos(repo)
+    if not new_repos:
+        raise ProjectError("repo must not be empty")
+    with _registry_lock(home):
+        p = load_project(home, pid)
+        changed = False
+        for r in new_repos:
+            if r not in p.repos:
+                p.repos.append(r)
+                changed = True
+        p.repo = p.repos[0] if p.repos else None
+        if changed:
+            _write_project(p)
+        return p
+
+
+def project_for_path(home: Path, path: Any) -> Optional[Project]:
+    """The project whose deepest root contains path."""
+    target = Path(_norm(path))
+    best: Tuple[int, Optional[Project]] = (-1, None)
+    for p in list_projects(home):
+        for r in p.roots:
+            rp = Path(r)
+            if target == rp or rp in target.parents:
+                depth = len(rp.parts)
+                if depth > best[0]:
+                    best = (depth, p)
+    return best[1]
+
+
+def resolve_project(home: Path, explicit: Optional[str] = None, cwd: Optional[Any] = None,
+                    env: Optional[Mapping[str, str]] = None) -> Tuple[Project, str]:
+    """(project, how it was found). Raises NoProjectError with a hint when nothing matches."""
+    env = os.environ if env is None else env
+    if explicit:
+        return load_project(home, explicit), "--project"
+    if env.get("BLAST_PROJECT"):
+        return load_project(home, env["BLAST_PROJECT"]), "$BLAST_PROJECT"
+    here = cwd if cwd is not None else os.getcwd()
+    p = project_for_path(home, here)
+    if p:
+        return p, "cwd"
+    raise NoProjectError(no_project_hint(home, here))
+
+
+def no_project_hint(home: Path, cwd: Any) -> str:
+    msg = f"no blast project for {_norm(cwd)}"
+    legacy = legacy_board(home)
+    if legacy:
+        return (f"{msg}; {home} still has a pre-project board ({legacy}). "
+                f"Move it into a project with: blast project migrate <id> --root <repo dir>")
+    known = [p.id for p in list_projects(home)]
+    if known:
+        msg += f" (known: {', '.join(known)})"
+    return msg + ". Register this directory with `blast project init <id>`, or pass --project / set $BLAST_PROJECT"
+
+
+# --------------------------------------------------------------------------- legacy layout
+
+def _nonempty(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def legacy_board(home: Path) -> Optional[Path]:
+    """The pre-project blackboard.jsonl at the home root, if it holds anything."""
+    f = Path(home) / "blackboard.jsonl"
+    return f if _nonempty(f) else None
+
+
+def _legacy_items(home: Path) -> List[Path]:
+    home = Path(home)
+    items = [home / n for n in BOARD_FILES if _nonempty(home / n)]
+    refs = home / "refs"
+    if refs.is_dir():
+        items += sorted(p for p in refs.iterdir() if p.is_file())
+    return items
+
+
+def migrate_legacy(home: Path, pid: str, roots: Optional[List[str]] = None, name: Optional[str] = None,
+                   workspace: Optional[str] = None, repo: Optional[Any] = None,
+                   repos: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Move a pre-project home's blackboard.jsonl, tasks.jsonl and refs/* into projects/<pid>/.
+
+    Files are renamed, never rewritten, so every record and every `refs/...` string stays
+    byte-identical and still resolves (refs/ moves with its board). The target project is
+    created if needed; an existing one is used only while its board, queue and refs are empty."""
+    home = Path(home)
+    validate_id(pid)
+    norm_roots = _norm_roots(roots)
+    norm_repos = _norm_repos(repos, repo)
+    with _registry_lock(home):
+        items = _legacy_items(home)
+        if not items:
+            raise ProjectError(f"nothing to migrate: {home} has no pre-project blackboard, tasks or refs")
+        existing = list_projects(home)
+        for r in norm_roots:
+            owner = _root_owner(existing, r, exclude_id=pid)
+            if owner:
+                raise ProjectExistsError(f"{r} already belongs to project {owner.id!r}")
+
+        pdir = projects_dir(home) / pid
+        if (pdir / PROJECT_FILE).is_file():
+            p = _read_project(pdir)
+            busy = [f.name for f in (p.blackboard_file, p.tasks_file) if _nonempty(f)]
+            if p.refs_dir.is_dir():
+                busy += [f"refs/{x.name}" for x in sorted(p.refs_dir.iterdir())]
+            if busy:
+                raise ProjectExistsError(
+                    f"project {pid!r} already has data ({', '.join(busy[:3])}); migrate into a new project id")
+            changed = False
+            for r in norm_roots:
+                if r not in p.roots:
+                    p.roots.append(r)
+                    changed = True
+            if name is not None and name != p.name:
+                p.name = name
+                changed = True
+            if workspace is not None and workspace != p.workspace:
+                p.workspace = workspace
+                changed = True
+            for rp in norm_repos:
+                if rp not in p.repos:
+                    p.repos.append(rp)
+                    changed = True
+            p.repo = p.repos[0] if p.repos else None
+            p.ensure_files()
+            if changed:
+                _write_project(p)
+        else:
+            pdir.mkdir(exist_ok=True)
+            p = Project(id=pid, dir=pdir, name=name or pid, workspace=workspace, repos=norm_repos,
+                        roots=norm_roots, created=time.time())
+            p.ensure_files()
+            _write_project(p)
+
+        moved: List[str] = []
+        for src in items:
+            rel = src.relative_to(home)
+            dst = p.dir / rel
+            if src.name in BOARD_FILES and src.parent == home:
+                # Hold the old file's lock while renaming so no writer is mid-append.
+                with open(src, "a+") as f:
+                    fcntl.flock(f, fcntl.LOCK_EX)
+                    try:
+                        os.replace(src, dst)
+                    finally:
+                        fcntl.flock(f, fcntl.LOCK_UN)
+            else:
+                os.replace(src, dst)
+            moved.append(str(rel))
+
+        for n in BOARD_FILES:
+            placeholder = home / n
+            if placeholder.is_file() and not _nonempty(placeholder):
+                try:
+                    placeholder.unlink()
+                except OSError:
+                    pass
+        legacy_refs = home / "refs"
+        if legacy_refs.is_dir():
+            try:
+                legacy_refs.rmdir()
+            except OSError:
+                pass
+    return {"project": p.id, "dir": str(p.dir), "moved": moved}

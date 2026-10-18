@@ -7,6 +7,7 @@ import pytest
 
 from blast import embeddings
 from blast.dashboard import replay_blackboard
+from blast.projects import init_project
 from fakes import FakeEmbedder
 
 DECLARE = {
@@ -22,16 +23,17 @@ DECLARE = {
 
 @pytest.fixture
 def home(tmp_path):
-    (tmp_path / "refs").mkdir()
-    (tmp_path / "refs" / "b_note.md").write_text("# note\nline two\n")
-    (tmp_path / "blackboard.jsonl").write_text(json.dumps(DECLARE) + "\n")
-    return tmp_path
+    """The only project's directory (projects/demo/) in blast home tmp_path."""
+    p = init_project(tmp_path, "demo")
+    (p.refs_dir / "b_note.md").write_text("# note\nline two\n")
+    p.blackboard_file.write_text(json.dumps(DECLARE) + "\n")
+    return p.dir
 
 
 @pytest.fixture(params=["with-model", "no-embed"])
-def server(request, start_server, home):
+def server(request, start_server, home, tmp_path):
     """Dashboard routes must work whether or not a model is loaded."""
-    return start_server(FakeEmbedder() if request.param == "with-model" else None, home=home)
+    return start_server(FakeEmbedder() if request.param == "with-model" else None, home=tmp_path)
 
 
 def call(srv, method, path, body=None, ctype="application/json"):
@@ -155,3 +157,64 @@ def test_replay_folds_legacy_text_into_summary(home):
     assert prop["summary"] == "Placeholder idea\n\nTest-only proposal." and "content" not in prop
     assert dec["summary"] == "Works." and "reason" not in dec
     assert t["turns"][0]["entries"][0]["title"] == "Test Topic"  # declare keeps its topic title
+
+
+# ---------------------------------------------------------------- projects
+
+def test_projects_listed_and_state_is_per_project(start_server, home, tmp_path):
+    other = init_project(tmp_path, "other")
+    other.blackboard_file.write_text(json.dumps({**DECLARE, "topic": "t_other", "title": "Other"}) + "\n")
+    srv = start_server(None, home=tmp_path)
+
+    code, res = call(srv, "GET", "/api/projects")
+    assert code == 200 and [p["id"] for p in res["projects"]] == ["demo", "other"]
+    assert all(p["open_topics"] == 1 for p in res["projects"]) and res["legacy_board"] is None
+
+    code, res = call(srv, "GET", "/api/state")  # ambiguous now
+    assert code == 400 and "project" in res["error"]
+    code, res = call(srv, "GET", "/api/state?project=other")
+    assert code == 200 and res["project"] == "other" and [t["id"] for t in res["topics"]] == ["t_other"]
+    assert "refs/b_note.md" not in res["files"]  # refs belong to demo
+    code, res = call(srv, "GET", "/api/state?project=nope")
+    assert code == 404
+
+
+def test_write_goes_to_the_named_project_only(start_server, home, tmp_path):
+    other = init_project(tmp_path, "other")
+    other.blackboard_file.write_text(json.dumps(DECLARE) + "\n")  # same topic id in both projects
+    srv = start_server(None, home=tmp_path)
+    before = (home / "blackboard.jsonl").read_text()
+
+    code, res = call(srv, "POST", "/api/topics/resolve", {"topic": "t_test1"})
+    assert code == 400  # which project?
+    code, res = call(srv, "POST", "/api/topics/resolve", {"project": "other", "topic": "t_test1"})
+    assert code == 200 and res["project"] == "other"
+    assert (home / "blackboard.jsonl").read_text() == before
+    assert "RESOLVE_TOPIC" in other.blackboard_file.read_text()
+
+
+def test_state_on_an_empty_home(start_server, tmp_path):
+    srv = start_server(None, home=tmp_path)
+    assert call(srv, "GET", "/api/state") == (200, {"project": None, "topics": [], "files": {}})
+    assert call(srv, "GET", "/api/projects")[1]["projects"] == []
+
+
+def test_replay_buckets_unturned_records_and_cross_project_refs(home, tmp_path):
+    other = init_project(tmp_path, "other")
+    (other.refs_dir / "b_cross.md").write_text("# cross\nbody\n")
+    entries = [
+        {"entry_id": "b_t2", "topic": "t_test1", "action": "PROPOSE", "turn": 2,
+         "summary": "Turn 2 proposal", "refs": ["other:refs/b_cross.md", "other:../secret.md"]},
+        {"entry_id": "b_ext", "topic": "t_test1", "action": "EXTEND_BUDGET",
+         "additional_turns": 2, "turn": None, "summary": "Extend in turn 2"},
+        {"entry_id": "b_res", "topic": "t_test1", "action": "RESOLVE_TOPIC",
+         "status": "RESOLVED", "summary": "Resolved in turn 2"},
+    ]
+    with open(home / "blackboard.jsonl", "a") as f:
+        f.writelines(json.dumps(r) + "\n" for r in entries)
+    state = replay_blackboard(home / "blackboard.jsonl", home / "refs")
+    t = state["topics"][0]
+    assert [turn["turn"] for turn in t["turns"]] == [1, 2]
+    assert [e["entry_id"] for e in t["turns"][1]["entries"]] == ["b_t2", "b_ext", "b_res"]
+    assert state["files"]["other:refs/b_cross.md"]["content"] == "# cross\nbody\n"
+    assert "other:../secret.md" not in state["files"]

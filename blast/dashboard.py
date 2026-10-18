@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .core import SUMMARY_MAX_CHARS, BlastEngine, _iter_records, entry_text
+from .projects import PROJECT_ID_RE
 
 RESOLVE_STATUSES = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
 DEFAULT_BUDGET = 3
@@ -43,16 +44,22 @@ def _new_topic(r: Dict[str, Any]) -> Dict[str, Any]:
         "constraints": r.get("constraints", []),
         "status": r.get("status", "EXPLORING"),
         "budget_max_turns": r.get("budget_max_turns", DEFAULT_BUDGET),
+        "current_turn": 1,
         "turns_map": {},
         "files": set(),
     }
 
 
-def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None) -> Dict[str, Any]:
-    """Fold blackboard.jsonl into {"topics": [...], "files": {...}}.
+def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
+                      memory_md: Optional[Path] = None) -> Dict[str, Any]:
+    """Fold one project's blackboard.jsonl into {"topics": [...], "files": {...}}.
 
+    files holds the project's refs/*.md, any cross-project <project>:refs/*.md
+    cited by topics, and the shared MEMORY.md (memory_md, which lives at the
+    home root, not beside the project's refs/).
     Records for a topic seen before its DECLARE_TOPIC are ignored."""
     topics: Dict[str, Dict[str, Any]] = {}  # insertion order = declaration order
+    referenced_files: set[str] = set()
 
     for r in _read_records(blackboard_file):
         tid = r.get("topic")
@@ -80,13 +87,22 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None) ->
         # records written before summary became the only text field read the same.
         if action != "DECLARE_TOPIC":
             r = {**{k: v for k, v in r.items() if k not in LEGACY_TEXT_FIELDS}, "summary": entry_text(r)}
-        t["turns_map"].setdefault(r.get("turn", 1), []).append(r)
+
+        raw_turn = r.get("turn")
+        if isinstance(raw_turn, int) and not isinstance(raw_turn, bool) and raw_turn > 0:
+            turn_num = raw_turn
+            t["current_turn"] = max(t["current_turn"], turn_num)
+        else:
+            turn_num = t["current_turn"]
+        t["turns_map"].setdefault(turn_num, []).append(r)
         for ref in r.get("refs", []):
             if isinstance(ref, str) and ("/" in ref or ref.endswith(".md")):
                 t["files"].add(ref)
+                referenced_files.add(ref)
 
     topics_list = []
     for t in topics.values():
+        t.pop("current_turn", None)
         turns_map = t.pop("turns_map")
         t["turns"] = [{"turn": n, "entries": turns_map[n], "anomalies": []} for n in sorted(turns_map)]
         t["total_turns"] = len(t["turns"])
@@ -96,16 +112,21 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None) ->
         t["files"] = sorted(t["files"])
         topics_list.append(t)
 
-    return {"topics": topics_list, "files": _load_ref_files(refs_dir)}
+    return {"topics": topics_list, "files": _load_ref_files(refs_dir, memory_md, referenced_files)}
 
 
-def _load_ref_files(refs_dir: Optional[Path]) -> Dict[str, Any]:
+def _load_ref_files(
+    refs_dir: Optional[Path],
+    memory_md: Optional[Path] = None,
+    referenced_files: Optional[set[str]] = None,
+) -> Dict[str, Any]:
     files: Dict[str, Any] = {}
+    candidates = [memory_md] if memory_md else []
     if refs_dir:
-        candidates = []
         if refs_dir.name == "refs":
             candidates.append(refs_dir.parent / "MEMORY.md")
         candidates.append(refs_dir / "MEMORY.md")
+    if candidates:
         for mem_p in candidates:
             if mem_p.is_file():
                 try:
@@ -121,21 +142,52 @@ def _load_ref_files(refs_dir: Optional[Path]) -> Dict[str, Any]:
                 except OSError:
                     pass
 
-    if not refs_dir or not refs_dir.is_dir():
-        return files
-    for p in sorted(refs_dir.glob("*.md")):
-        try:
-            content = p.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        key = f"refs/{p.name}"
-        files[key] = {
-            "path": key,
-            "filename": p.name,
-            "content": content,
-            "lines": len(content.splitlines()),
-            "lang": "markdown",
-        }
+    if refs_dir and refs_dir.is_dir():
+        for p in sorted(refs_dir.glob("*.md")):
+            try:
+                content = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            key = f"refs/{p.name}"
+            files[key] = {
+                "path": key,
+                "filename": p.name,
+                "content": content,
+                "lines": len(content.splitlines()),
+                "lang": "markdown",
+            }
+
+    pdir_root = None
+    if memory_md is not None:
+        pdir_root = memory_md.parent / "projects"
+    elif refs_dir is not None and refs_dir.parent.parent.name == "projects":
+        pdir_root = refs_dir.parent.parent
+
+    if pdir_root and pdir_root.is_dir() and referenced_files:
+        for ref in sorted(referenced_files):
+            pid, sep, rest = ref.partition(":")
+            if not (sep and rest and PROJECT_ID_RE.match(pid)):
+                continue
+            other_dir = (pdir_root / pid).resolve()
+            if not (other_dir / "project.json").is_file():
+                continue
+            target = (other_dir / rest).resolve()
+            try:
+                target.relative_to(other_dir)
+            except ValueError:
+                continue
+            if target.is_file() and target.suffix == ".md":
+                try:
+                    content = target.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                files[ref] = {
+                    "path": ref,
+                    "filename": f"{pid}:{target.name}",
+                    "content": content,
+                    "lines": len(content.splitlines()),
+                    "lang": "markdown",
+                }
     return files
 
 

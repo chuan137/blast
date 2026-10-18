@@ -16,12 +16,14 @@ Embeddings (used by RemoteEmbedder):
     POST /embed   {"texts": [str, ...]}
                   -> {"model": str, "dim": int, "embeddings": [[float, ...], ...]}
 
-Dashboard:
+Dashboard (one server serves every project of the home):
     GET  /                          inspector UI
-    GET  /api/state                 topics replayed from blackboard.jsonl
-    GET  /api/live                  server-sent events: "refresh" on blackboard change
-    POST /api/topics/extend-budget  {"topic", "additional_turns"?, "summary"?, "author"?}
-    POST /api/topics/resolve        {"topic", "status"?, "summary"?, "author"?}
+    GET  /api/projects              [{"id", "name", "workspace", "repo", "roots", "open_topics"}, ...]
+    GET  /api/state?project=ID      that project's topics, replayed from its blackboard.jsonl
+    GET  /api/live?project=ID       server-sent events: "refresh" on that blackboard's change
+    POST /api/topics/extend-budget  {"project", "topic", "additional_turns"?, "summary"?, "author"?}
+    POST /api/topics/resolve        {"project", "topic", "status"?, "summary"?, "author"?}
+project may be omitted while the home has exactly one project.
 
 Binds to localhost by default and has no auth: anything that can reach the
 port can embed and write to the blackboard.
@@ -40,10 +42,11 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from . import dashboard
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder
+from .projects import Project, ProjectError, UnknownProjectError, legacy_board, list_projects, load_project
 
 log = logging.getLogger("blast.server")
 
@@ -81,8 +84,6 @@ class BlastServer(ThreadingHTTPServer):
         if embedder is None:
             self.model_settled.set()
         self.home = home
-        self.blackboard_file = home / "blackboard.jsonl"
-        self.refs_dir = home / "refs"
         self.stopping = threading.Event()  # ends /api/live streams on shutdown
         self._load_started = False
         super().__init__(address, _Handler)  # bind first: a busy port fails before the slow load
@@ -113,6 +114,22 @@ class BlastServer(ThreadingHTTPServer):
         """Block until the model is loaded; False if it failed, is off, or timed out."""
         self.model_settled.wait(timeout)
         return self.model_state == "ready"
+
+    def project(self, pid: Optional[str]) -> Project:
+        """The named project, or the only one when none is named."""
+        if pid:
+            try:
+                return load_project(self.home, pid)
+            except UnknownProjectError as e:
+                raise HTTPError(404, str(e))
+            except ProjectError as e:
+                raise HTTPError(400, str(e))
+        projects = list_projects(self.home)
+        if len(projects) == 1:
+            return projects[0]
+        if not projects:
+            raise HTTPError(404, f"no projects in {self.home} (blast project init <id>)")
+        raise HTTPError(400, "several projects: pass project=<id> (GET /api/projects lists them)")
 
     @property
     def url(self) -> str:
@@ -174,6 +191,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._dispatch({
             "/": self._ui,
             "/health": self._health,
+            "/api/projects": self._projects,
             "/api/state": self._state,
             "/api/live": self._live,
         })
@@ -236,11 +254,30 @@ class _Handler(BaseHTTPRequestHandler):
     def _ui(self) -> None:
         self._send(200, dashboard.ui_html(), "text/html; charset=utf-8")
 
+    def _query(self, name: str) -> Optional[str]:
+        vals = parse_qs(urlsplit(self.path).query).get(name)
+        return vals[0] if vals else None
+
+    def _projects(self) -> None:
+        out = []
+        for p in list_projects(self.server.home):
+            topics = dashboard.replay_blackboard(p.blackboard_file)["topics"]
+            out.append(p.to_dict() | {"open_topics": sum(1 for t in topics if t["status"] == "EXPLORING")})
+        legacy = legacy_board(self.server.home)
+        self._json(200, {"projects": out, "legacy_board": str(legacy) if legacy else None})
+
     def _state(self) -> None:
-        self._json(200, dashboard.replay_blackboard(self.server.blackboard_file, self.server.refs_dir))
+        srv = self.server
+        pid = self._query("project")
+        if not pid and not list_projects(srv.home):
+            return self._json(200, {"project": None, "topics": [], "files": {}})
+        p = srv.project(pid)
+        state = dashboard.replay_blackboard(p.blackboard_file, p.refs_dir, memory_md=srv.home / "MEMORY.md")
+        self._json(200, {"project": p.id, **state})
 
     def _live(self) -> None:
-        """Push a refresh event whenever blackboard.jsonl changes."""
+        """Push a refresh event whenever the project's blackboard.jsonl changes."""
+        board = self.server.project(self._query("project")).blackboard_file
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -249,7 +286,7 @@ class _Handler(BaseHTTPRequestHandler):
 
         def stamp():
             try:
-                st = self.server.blackboard_file.stat()
+                st = board.stat()
                 return (st.st_mtime_ns, st.st_size)
             except FileNotFoundError:
                 return None
@@ -270,38 +307,42 @@ class _Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _topic_body(self) -> Dict[str, Any]:
+    def _topic_body(self) -> "tuple[Dict[str, Any], Project]":
         body = self._body()
         if not isinstance(body, dict):
             raise HTTPError(400, "expected a JSON object")
         topic = body.get("topic")
         if not isinstance(topic, str) or not topic:
             raise HTTPError(400, "missing topic")
-        known = dashboard.replay_blackboard(self.server.blackboard_file)["topics"]
+        pid = body.get("project") or self._query("project")
+        if pid is not None and not isinstance(pid, str):
+            raise HTTPError(400, "project must be a string")
+        p = self.server.project(pid)
+        known = dashboard.replay_blackboard(p.blackboard_file)["topics"]
         if not any(t["id"] == topic for t in known):
-            raise HTTPError(404, f"unknown topic {topic}")
-        return body
+            raise HTTPError(404, f"unknown topic {topic} in project {p.id}")
+        return body, p
 
-    def _topic_action(self, fn: Callable[..., Dict[str, Any]], **kwargs: Any) -> None:
+    def _topic_action(self, p: Project, fn: Callable[..., Dict[str, Any]], **kwargs: Any) -> None:
         try:
-            entry = fn(self.server.blackboard_file, **kwargs)
+            entry = fn(p.blackboard_file, **kwargs)
         except ValueError as e:
             raise HTTPError(400, str(e))
-        log.info("%s %s (entry %s)", entry["action"], entry["topic"], entry["entry_id"])
-        self._json(200, {"status": "ok", "entry": entry})
+        log.info("%s %s:%s (entry %s)", entry["action"], p.id, entry["topic"], entry["entry_id"])
+        self._json(200, {"status": "ok", "project": p.id, "entry": entry})
 
     def _extend_budget(self) -> None:
-        b = self._topic_body()
+        b, p = self._topic_body()
         self._topic_action(
-            dashboard.extend_budget, topic=b["topic"],
+            p, dashboard.extend_budget, topic=b["topic"],
             additional_turns=b.get("additional_turns", 1),
             summary=b.get("summary"), author=str(b.get("author", "human")),
         )
 
     def _resolve(self) -> None:
-        b = self._topic_body()
+        b, p = self._topic_body()
         self._topic_action(
-            dashboard.resolve_topic, topic=b["topic"],
+            p, dashboard.resolve_topic, topic=b["topic"],
             status=b.get("status", "RESOLVED"),
             summary=b.get("summary"), author=str(b.get("author", "human")),
         )
@@ -349,7 +390,12 @@ def main(argv=None) -> None:
     except OSError as e:
         log.error("cannot bind %s:%d: %s", args.host, args.port, e)
         sys.exit(1)
-    log.info("serving on %s (blast home: %s)", server.url, server.home)
+    log.info("serving on %s (blast home: %s, projects: %s)", server.url, server.home,
+             ", ".join(p.id for p in list_projects(server.home)) or "none yet")
+    legacy = legacy_board(server.home)
+    if legacy:
+        log.warning("%s is a pre-project board and is not shown; move it into a project with "
+                    "`blast project migrate <id> --root <repo dir>`", legacy)
     if args.host in ("0.0.0.0", "::", ""):
         ip = lan_address()
         log.warning("reachable from your local network%s; there is no auth, so anyone on it can "

@@ -6,6 +6,7 @@ Idempotent: re-run after upgrading blast to refresh the skill and hook commands.
     blast setup claude --dir ~/src/other     # another project
     blast setup claude --user                # ~/.claude/ (every project)
     blast setup claude --blast-home ./test_blast_home   # also pin BLAST_HOME (settings.local.json)
+    blast setup claude --project blast       # also pin BLAST_PROJECT (else it is found from the cwd)
 """
 from __future__ import annotations
 
@@ -22,8 +23,12 @@ SKILL_SRC = Path(__file__).parent / "skills" / SKILL_NAME / "SKILL.md"
 ALLOW = [
     "Bash(blast bb:*)",
     "Bash(blast mem query:*)",
+    "Bash(blast project ls:*)",
+    "Bash(blast project show:*)",
     "Bash(uv run blast bb:*)",
     "Bash(uv run blast mem query:*)",
+    "Bash(uv run blast project ls:*)",
+    "Bash(uv run blast project show:*)",
 ]
 HOOKS = {"SessionStart": "session-start", "Stop": "stop", "SubagentStop": "stop"}
 
@@ -91,7 +96,7 @@ def project_root(start: Optional[Path] = None) -> Path:
 
 
 def setup_claude(project_dir: Optional[str] = None, user: bool = False,
-                 blast_home: Optional[str] = None) -> List[str]:
+                 blast_home: Optional[str] = None, project: Optional[str] = None) -> List[str]:
     if user:
         base = Path.home() / ".claude"
     else:
@@ -109,11 +114,15 @@ def setup_claude(project_dir: Optional[str] = None, user: bool = False,
     _save(settings_path, merge_settings(_load(settings_path), exe))
     done.append(f"hooks    {settings_path}  (SessionStart, Stop, SubagentStop -> {exe} hook ...)")
 
+    env: Dict[str, str] = {}
     if blast_home:
-        home = str(Path(blast_home).expanduser().resolve())
+        env["BLAST_HOME"] = str(Path(blast_home).expanduser().resolve())
+    if project:
+        env["BLAST_PROJECT"] = project
+    if env:
         local_path = base / ("settings.json" if user else "settings.local.json")
         local = _load(local_path)
-        local.setdefault("env", {})["BLAST_HOME"] = home
+        local.setdefault("env", {}).update(env)
         _save(local_path, local)
-        done.append(f"env      {local_path}  BLAST_HOME={home}")
+        done.append(f"env      {local_path}  " + " ".join(f"{k}={v}" for k, v in env.items()))
     return done

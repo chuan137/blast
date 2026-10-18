@@ -1,15 +1,15 @@
 # BLAST Architecture Document
 
-**Document Version:** 3.4 (Fourth Revision — Event-Log LTM v1 Peer Review Closure)  
+**Document Version:** 3.5 (Projects: Partitioned Working Memory, Shared LTM)  
 **Status:** Provisional (Peer-Reviewed) (Fully Implemented in [`blast/core.py`](blast/core.py): Task Queue, Blackboard Subsystem & Turn Loop, Event-Log Long-Term Memory (LTM) Subsystem with `events.vecs.f32` Binary Sidecar, Multi-Clause BM25 IDF Hybrid Retrieval, `MEMORY.md` View Renderer, Deterministic Learning IDs, `MEMORY`/`SUPERSEDE` Folding & Validation, Torn-Line Repair, `blast-server`; Provisional Thresholds & Latency Figures on [`benchmarks/ltm_eval.py`](benchmarks/ltm_eval.py))  
-**Date:** 2026-10-17  
+**Date:** 2026-10-18  
 **Topic:** Single-Agent Turn Loop, Budget-Bounded Blackboard & Event-Log Long-Term Memory (LTM)  
 
 ---
 
 ## 1. Executive Summary
 
-BLAST is a lightweight, file-backed shared memory and task queue designed for agent workflows. All persistent state resides in `$BLAST_HOME` (default: `~/.blast`) using append-only files synchronized via POSIX file locking (`fcntl.flock`).
+BLAST is a lightweight, file-backed shared memory and task queue designed for agent workflows. All persistent state resides in `$BLAST_HOME` (default: `~/.blast`) using append-only files synchronized via POSIX file locking (`fcntl.flock`). Working memory (blackboard, task queue, `refs/`) is partitioned per **project** under `projects/<id>/`; long-term memory stays at the home root and is shared by every project (§2.1).
 
 This document defines the architecture of the **Blackboard Subsystem** (`blackboard.jsonl`, working memory) and the **Long-Term Memory (LTM) Subsystem** (`events.jsonl` + `events.vecs.f32` + `MEMORY.md`, distilled semantic/episodic knowledge):
 
@@ -43,6 +43,27 @@ BLAST consists of three complementary components that form a closed coordination
 1. **Blackboard (`blackboard.jsonl`)**: Shared conceptual whiteboard (working memory) for exploring ambiguous topics, proposing ideas, running empirical spikes, and recording decisions across turns.
 2. **Tasks (`tasks.jsonl`)**: Append-only task log with atomic lease claims, parent-child dependency tracking, and execution outputs.
 3. **Long-Term Memory (`events.jsonl` + `events.vecs.f32` + `MEMORY.md`)**: Append-only log of `MEMORY` and `SUPERSEDE` records folded into active knowledge per `(workspace, repo)` scope, backed by a binary `float32` vector sidecar, hybrid dense + code-aware BM25 IDF search, and a generated `MEMORY.md` view.
+
+### 2.1 Projects: Partitioned Working Memory, Shared LTM (Implemented in `blast/projects.py`)
+
+One `$BLAST_HOME` serves many repos. Components 1 and 2 belong to a project; component 3 is shared (full rationale, alternatives and limitations: [`docs/design/projects.md`](docs/design/projects.md)):
+
+```
+$BLAST_HOME/
+  events.jsonl  events.vecs.f32  MEMORY.md     LTM: one store, scoped by (workspace, repo)
+  projects/<id>/
+    project.json                               {"id", "name", "workspace", "repo", "repos", "roots": [abs paths], "created"}
+    blackboard.jsonl  tasks.jsonl  refs/       this project's working memory
+```
+
+1. **Physical partition, not a `project` field.** Each project has its own log files, so isolation holds by construction: a replay, a lock and a write touch only that project, and a stray record can never land on another project's board. Archiving a project is a directory move. The append-only record schemas of §4 are unchanged.
+2. **Explicit registration, no default.** `blast project init <id>` (`init_project`) registers a project; ids match `^[a-z0-9][a-z0-9._-]{0,63}$`. A root directory belongs to one project; nested roots are allowed. Registry changes (`init`, `add-root`, `add-repo`, `migrate`) are serialised by `flock` on `projects/.lock`; `project.json` is written via `os.replace`.
+3. **Resolution order:** explicit (`--project`, `BlastEngine(project=...)`) → `$BLAST_PROJECT` → the project whose deepest root contains the current directory (CLI and hooks only). An unresolved blackboard or task call raises `NoProjectError`; it never falls back to a shared board. `BlastEngine(project="")` is explicitly unbound and serves LTM only.
+4. **Project = default LTM scope (single or multi-repo).** A project's `(workspace, repo)` (where `repos` defaults to the root directory names and can be extended via repeatable `--repo` or `blast project add-repo`) is stamped onto learnings written by `resolve_topic` and `complete_task` unless the learning names its own, along with `project_id`. CLI reads (`mem query`, `bb show --ltm`) default to matching any repo in `project.repos`; `--scope workspace|all` widens. LTM records keep their `(workspace, repo)` scope semantics (§6.1), so two projects sharing a repo share its memories.
+5. **Ids are per project.** Topic, entry and task ids are unique only within a project. `deterministic_learning_id` is therefore seeded with `<project>/<topic or task id>`: without it, two projects resolving a topic of the same name derive the same learning ids, and the second project's learnings are skipped as already written.
+6. **Refs:** `b_...` and relative paths (`refs/...`) resolve inside the current project (path traversal out of the project directory is refused); `e_...` and `MEMORY.md` resolve in the shared LTM; `<project>:<ref>` reaches another project of the same home.
+7. **Agents and humans:** the `SessionStart` hook lists only the session's project's open topics (resolved from the hook's `cwd`); the `Stop` hook checks every project, since a session may write to another project with `--project`. One `blast-server` serves all projects: `/api/projects`, and `?project=` (or a `project` body field) on state, live and write endpoints, optional while the home has a single project.
+8. **Migration:** `blast project migrate <id>` renames a pre-project home's root `blackboard.jsonl`, `tasks.jsonl` and `refs/*` into `projects/<id>/` (under the old file's lock), so records and `refs/...` strings stay byte-identical and valid. It refuses to merge into a project that already holds data.
 
 ---
 
@@ -96,14 +117,14 @@ Only if all mechanical guards pass does an optional LLM decider evaluate whether
 
 ## 4. Blackboard State Machine & JSONL Schema
 
-All blackboard operations append immutable JSON objects to `$BLAST_HOME/blackboard.jsonl`. Complete state is reconstructed by replaying the log sequentially.
+All blackboard operations append immutable JSON objects to the project's `$BLAST_HOME/projects/<id>/blackboard.jsonl` (§2.1). Complete state is reconstructed by replaying the log sequentially.
 
 ### 4.1 First-Class Additive Fields
 
 Every blackboard entry supports three additive fields:
 * **`turn` (integer):** The 1-indexed turn number within the topic.
 * **`summary` (string, Markdown):** The entry's only text field. Its first line (or first sentence, when it is a single line) is the headline: bounded board reads and dashboard cards show only that; the rest elaborates on the headline rather than restating it. Capped at 1,500 characters for turn actions, decider checks and resolutions; longer material belongs in an attached `refs/` file. Records written before this rule also carry `title`/`content`/`finding`/`reason`/`conclusion`; readers fold those into one text (`blast.core.entry_text`).
-* **`refs` (list of strings):** Explicit references to prior entry IDs (e.g., `["b_2e11c105"]`), memory IDs (e.g., `["e_a1f10f0f89c2"]`), or relative artifact file paths (e.g., `["refs/b_2cc28e39.md"]`) that this entry builds upon or supersedes.
+* **`refs` (list of strings):** Explicit references to prior entry IDs (e.g., `["b_2e11c105"]`), memory IDs (e.g., `["e_a1f10f0f89c2"]`), or relative artifact file paths (e.g., `["refs/b_2cc28e39.md"]`, relative to the project directory) that this entry builds upon or supersedes. Prefix any of these with `<project>:` to cite another project of the same home.
 
 ### 4.2 Record Types & Schemas
 
@@ -525,3 +546,4 @@ When LTM folds `events.jsonl` (`BlastEngine._load_events`):
 | **3.2** | 2026-10-16 | BLAST Team | Final peer-review closure (`t_d9bf7273` Turn 4, closing N1–N6): Restored $O(1)$ `push_event` without log fold (N5); added `deterministic_learning_id` + `exist_ok` recovery (N6); restricted `skip_exact` to exact normalized text (N2); dropped dense prefix after dev/held-out & scoped/unscoped evaluation proved raw `summary` + lexical `tags` achieves identical `0.9565` held-out F1 without cosine inflation (N3); documented both scoped (`36.8 ms` cold / `3.2 ms` warm) and unscoped (`54.2 ms` cold / `6.0 ms` warm) 10k latencies and marked constants provisional (N4). |
 | **3.3** | 2026-10-17 | BLAST Team | Completed Event-Log LTM v1 subsystem implementation in `blast/core.py` (Topic B): `events.vecs.f32` binary vector sidecar, multi-clause BM25 IDF hybrid retrieval pipeline, deterministic `MEMORY.md` view renderer, `on_conflict` policies (`skip_exact`, `ignore`, `raise`), `find_similar_memories` dedup, and comprehensive test suite in `tests/test_ltm.py`. |
 | **3.4** | 2026-10-17 | BLAST Team | Peer-review closure (Turn 4, closing R1–R5): Fixed cold-cache partial seeding (R1) and foreign-append masking (R2) via pre-write size verification; guarded duplicate supersedes (R3); made `complete_task` learnings rollback atomic on completion rejection without mutating caller output (R4); restored provisional status wording (R5). |
+| **3.5** | 2026-10-18 | BLAST Team | Projects (§2.1, `blast/projects.py`): blackboard, task queue and `refs/` partitioned under `projects/<id>/` with explicit registration and flag → `$BLAST_PROJECT` → cwd resolution; LTM shared, with the project's `(workspace, repo)` as default scope; project-seeded deterministic learning ids; `<project>:<ref>` cross-project refs; project-aware hooks, multi-project `blast-server`/dashboard; byte-preserving `blast project migrate`. |

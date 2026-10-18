@@ -8,7 +8,41 @@ File-backed shared memory and task queue for multi-agent workflows.
 - **Tasks**: append-only task log with atomic claims (`flock`), leases,
   dependencies and completion.
 
-All state lives in `$BLAST_HOME` (default `~/.blast`).
+All state lives in `$BLAST_HOME` (default `~/.blast`). Long-term memory sits at
+the home root and is shared; each project gets its own blackboard, task queue and
+`refs/` under `projects/<id>/`:
+
+```
+$BLAST_HOME/
+  events.jsonl  events.vecs.f32  MEMORY.md     long-term memory, shared
+  projects/<id>/
+    project.json                               id, workspace, repo, roots
+    blackboard.jsonl  tasks.jsonl  refs/       this project's working memory
+```
+
+## Projects
+
+```bash
+blast project init blast                      # register; root = the git root (or cwd)
+blast project init infra --root ~/src/infra --workspace /ws/platform --repo infra
+blast project ls                              # * marks the current one, with open-topic counts
+blast project show                            # current project and how it was found
+blast project add-root blast ~/src/blast-docs
+```
+
+Commands find the project from `--project ID`, else `$BLAST_PROJECT`, else the
+registered project whose root contains the current directory (the deepest root
+wins). There is no default project: `blast bb ...` refuses to run in an
+unregistered directory, so two repos never share a board by accident.
+
+A project's `(workspace, repo)` is its long-term-memory scope. Learnings written
+by `bb resolve` and `complete_task` are stamped with it, and `mem query` and
+`bb show --ltm` search it by default (`--scope workspace|all` widens).
+Entry ids are per project; cite another project's entry as `<project>:b_...`.
+
+A home created before projects keeps its board at the root; move it with
+`blast project migrate <id> --root <repo dir>`. Files are renamed, not
+rewritten, so every record and `refs/...` path stays valid.
 
 ## Setup
 
@@ -22,7 +56,7 @@ uv run pytest       # ~1s; real-model tests run only if the model is cached
 ```python
 from blast import BlastEngine
 
-blast = BlastEngine()
+blast = BlastEngine(project="vision")       # default $BLAST_PROJECT; without one, LTM only
 blast.push_event("NPU needs 64-byte aligned tensors", category="constraint", repo="vision-driver")
 blast.query_events("tensor padding", filter_repo="vision-driver", top_k=3)
 
@@ -38,12 +72,12 @@ they need no Python glue. Every write goes through `BlastEngine`, which enforces
 one action per turn, the decider step, the budget and the mechanical stop rules.
 
 ```bash
-blast bb ls                                   # open topics
+blast bb ls                                   # this project's open topics
 blast bb show t_3d98e3e4                      # bounded turn context + a "next:" line
 blast bb spike t_3d98e3e4 --idea b_16733e7a --summary "16/16 repros pass" --attach report.md
 blast bb check t_3d98e3e4                     # mechanical stop rules
 blast bb decide t_3d98e3e4 stop --summary "..." --target-answered
-blast bb resolve t_3d98e3e4 --summary "..." --learning "reusable fact" --repo blast
+blast bb resolve t_3d98e3e4 --summary "..." --learning "reusable fact"   # scoped to the project
 ```
 
 `blast --help` and `blast bb <cmd> --help` list every option. Text options take a
@@ -53,17 +87,20 @@ Claude Code integration (skill + hooks), once per project:
 
 ```bash
 uv tool install --editable .                  # puts `blast` on PATH (optional inside this repo: uv run blast)
-blast setup claude --blast-home ./test_blast_home
+blast project init blast                      # once per repo, unless already registered
+blast setup claude --blast-home ./test_blast_home   # add --project ID to pin one explicitly
 ```
 
 This installs the `blast-blackboard` skill into `.claude/skills/` (the turn
 protocol: read, one action, decider, resolve with learnings), merges three hooks
-into `.claude/settings.json`, and pins `BLAST_HOME` in `.claude/settings.local.json`:
+into `.claude/settings.json`, and pins `BLAST_HOME` (and `BLAST_PROJECT` with
+`--project`) in `.claude/settings.local.json`. Without a pin the project is found
+from the session's directory; `setup` warns when no project claims it.
 
 | Hook | Does |
 |---|---|
-| `SessionStart` | lists open topics as context (silent when none) |
-| `Stop`, `SubagentStop` | blocks ending the session while a turn this session recorded has no decider check, or a STOP it wrote is unresolved (matched via entry ids in the transcript; blocks once, fails open) |
+| `SessionStart` | lists the session's project's open topics as context (silent when none) |
+| `Stop`, `SubagentStop` | blocks ending the session while a turn this session recorded has no decider check, or a STOP it wrote is unresolved, in any project (matched via entry ids in the transcript; blocks once, fails open) |
 
 Use `--user` to install into `~/.claude` for every project. Re-run after upgrading.
 
@@ -86,9 +123,11 @@ the load to finish, so agents started early share it instead of each loading
 their own copy. If the model fails to load, the dashboard keeps running and
 `/health` returns 503.
 
-Open http://127.0.0.1:8765/ for the deliberation inspector: topics replayed
-from `blackboard.jsonl`, live-refreshed as agents write, with buttons to
-extend a topic's budget or resolve it. The page is `blast/static/dashboard.html`.
+Open http://127.0.0.1:8765/ for the deliberation inspector: one server shows
+every project of the home, picked from the header (`?project=ID` links to one).
+Topics are replayed from that project's `blackboard.jsonl`, live-refreshed as
+agents write, with buttons to extend a topic's budget or resolve it. The page is
+`blast/static/dashboard.html`.
 
 `BlastEngine()` picks the embedding backend automatically:
 
@@ -106,11 +145,14 @@ HTTP API (JSON; POST bodies need `Content-Type: application/json`):
 GET  /health                    -> {"status": "ok" | "loading", "model": "all-MiniLM-L6-v2", "dim": 384, "blast_home": ...}
                                    (503 if the model failed to load or with --no-embed)
 POST /embed                     {"texts": ["..."]} -> {"model": ..., "dim": 384, "embeddings": [[...]]}
-GET  /api/state                 -> {"topics": [...], "files": {...}}
-GET  /api/live                  server-sent events, "refresh" whenever the blackboard changes
-POST /api/topics/extend-budget  {"topic": "t_...", "additional_turns": 2, "reason": "..."}
-POST /api/topics/resolve        {"topic": "t_...", "status": "RESOLVED|ABANDONED|BUDGET_LIMITED", "conclusion": "..."}
+GET  /api/projects              -> {"projects": [{"id", "workspace", "repo", "roots", "open_topics"}, ...], "legacy_board": null}
+GET  /api/state?project=ID      -> {"project": "ID", "topics": [...], "files": {...}}
+GET  /api/live?project=ID       server-sent events, "refresh" whenever that project's blackboard changes
+POST /api/topics/extend-budget  {"project": "ID", "topic": "t_...", "additional_turns": 2, "summary": "..."}
+POST /api/topics/resolve        {"project": "ID", "topic": "t_...", "status": "RESOLVED|ABANDONED|BUDGET_LIMITED", "summary": "..."}
 ```
+
+`project` may be omitted while the home has a single project.
 
 There is no auth: anything that can reach the port can write to the
 blackboard. Keep the default localhost bind unless you trust your network;

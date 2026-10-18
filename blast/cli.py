@@ -14,11 +14,16 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb resolve  [TOPIC] --summary ... --learning ... [--status RESOLVED]
     blast bb compact  [TOPIC] --summary ...
     blast bb extend   [TOPIC] --turns 1 --summary ...     (humans only)
-    blast bb ref      b_... | e_... | refs/<file>
-    blast mem query TEXT [--repo R] [--k 5]
+    blast bb ref      b_... | e_... | refs/<file> | <project>:<ref>
+    blast mem query TEXT [--scope project|workspace|all] [--repo R] [--k 5]
+    blast project init ID [--root DIR] [--workspace W] [--repo R ...]
+    blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...] | migrate ID [--root DIR]
     blast hook session-start | stop              Claude Code hooks (read hook JSON on stdin)
-    blast setup claude [--user] [--blast-home H] install the blast-blackboard skill + hooks
+    blast setup claude [--user] [--blast-home H] [--project ID]  install the skill + hooks
 
+Every board lives in a project ($BLAST_HOME/projects/<id>/); long-term memory is shared.
+The project is --project, else $BLAST_PROJECT, else the registered project whose root
+contains the current directory. bb commands refuse to run when none matches.
 TOPIC may be omitted when $BLAST_TOPIC is set or exactly one topic is open.
 --summary is an entry's only text (Markdown, max 1500 chars): the first line is the
 headline shown in bounded reads, the rest elaborates. Longer material goes in --attach.
@@ -37,6 +42,21 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .core import BlastEngine, TopicClosedError, TopicExistsError, TurnOrderError, entry_text, headline
+from .projects import (
+    NoProjectError,
+    Project,
+    ProjectError,
+    add_repo,
+    add_root,
+    default_home,
+    init_project,
+    legacy_board,
+    list_projects,
+    load_project,
+    migrate_legacy,
+    project_for_path,
+    resolve_project,
+)
 
 ACTIONS = ("PROPOSE", "SPIKE_RESULT", "CRITIQUE")
 CLOSED = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
@@ -182,7 +202,7 @@ def _entry_body(e: Dict[str, Any]) -> List[str]:
 
 
 def _attach(eng: BlastEngine, eid: str, paths: Optional[List[str]]) -> List[str]:
-    """Copy companion files into $BLAST_HOME/refs/ named after the entry id."""
+    """Copy companion files into the project's refs/, named after the entry id."""
     rels: List[str] = []
     for i, p in enumerate(paths or []):
         src = Path(p).expanduser()
@@ -191,16 +211,30 @@ def _attach(eng: BlastEngine, eid: str, paths: Optional[List[str]]) -> List[str]
         name = f"{eid}{src.suffix or '.md'}" if i == 0 else f"{eid}_{src.stem}{src.suffix}"
         rels.append(f"refs/{name}")
     for p, rel in zip(paths or [], rels):
-        shutil.copyfile(Path(p).expanduser(), eng.root / rel)
+        shutil.copyfile(Path(p).expanduser(), eng.project_dir / rel)
     return rels
 
 
 def _unattach(eng: BlastEngine, rels: List[str]) -> None:
     for rel in rels:
         try:
-            (eng.root / rel).unlink()
+            (eng.project_dir / rel).unlink()
         except OSError:
             pass
+
+
+def _ltm_scope(eng: BlastEngine, scope: Optional[str], workspace: Optional[str],
+               repo: Optional[str]) -> "tuple[Optional[str], Any]":
+    """LTM filters: explicit --workspace/--repo win, else the project's scope.
+    scope: project = (workspace, repos), workspace = workspace only, all = no filter."""
+    explicit_repos = _split_ids([repo]) if repo is not None else []
+    explicit_repo: Any = (explicit_repos[0] if len(explicit_repos) == 1 else explicit_repos) if explicit_repos else repo
+    p = eng.project
+    if p is None or (scope or "project") == "all":
+        return workspace, explicit_repo
+    proj_repo: Any = p.repos if len(p.repos) > 1 else p.repo
+    return (workspace if workspace is not None else p.workspace,
+            explicit_repo if repo is not None or scope == "workspace" else proj_repo)
 
 
 def _emit(args: argparse.Namespace, payload: Dict[str, Any], lines: List[str]) -> None:
@@ -229,7 +263,7 @@ def cmd_ls(args, eng: BlastEngine) -> None:
                           | {"flag": _flag(t)} for t in topics], indent=2))
         return
     if not topics:
-        print("no open topics" + ("" if args.all else " (--all shows closed ones)"))
+        print(f"no open topics in project {eng.project_id}" + ("" if args.all else " (--all shows closed ones)"))
         return
     for t in topics:
         print(f"{t['topic']}  {t['turns_used']}/{t['budget_max_turns']} turns  {_flag(t):<22} {t['title']}")
@@ -237,7 +271,8 @@ def cmd_ls(args, eng: BlastEngine) -> None:
 
 def cmd_show(args, eng: BlastEngine) -> None:
     tid = _resolve_topic(eng, args.topic)
-    ctx = eng.get_topic_turn_context(tid, workspace=args.workspace, repo=args.repo, include_ltm=args.ltm)
+    ws, repo = _ltm_scope(eng, "project", args.workspace, args.repo)
+    ctx = eng.get_topic_turn_context(tid, workspace=ws, repo=repo, include_ltm=args.ltm)
     t = eng.get_blackboard_state(tid)
     if args.json:
         print(json.dumps(ctx | {"next": next_step(t)}, indent=2, default=str))
@@ -423,8 +458,9 @@ def cmd_ref(args, eng):
 
 
 def cmd_mem_query(args, eng):
-    res = eng.query_events(args.text, top_k=args.k, filter_workspace=args.workspace,
-                           filter_repo=args.repo, filter_category=args.category)
+    ws, repo = _ltm_scope(eng, args.scope, args.workspace, args.repo)
+    res = eng.query_events(args.text, top_k=args.k, filter_workspace=ws,
+                           filter_repo=repo, filter_category=args.category)
     if args.json:
         print(json.dumps([{k: v for k, v in r.items() if k != "embedding"} for r in res], indent=2, default=str))
         return
@@ -433,7 +469,8 @@ def cmd_mem_query(args, eng):
     for r in res:
         score = r.get("score")
         s = f"{score:.2f} " if isinstance(score, (int, float)) else ""
-        print(f"{s}{r.get('id')} [{r.get('category')}] {r.get('repo') or '-'}: {r.get('summary')}")
+        repo = (r.get("metadata") or {}).get("repo") or r.get("repo") or "-"
+        print(f"{s}{r.get('id')} [{r.get('category')}] {repo}: {r.get('summary')}")
 
 
 # --------------------------------------------------------------------------- hooks
@@ -446,12 +483,38 @@ def _read_hook_input() -> Dict[str, Any]:
         return {}
 
 
+def _hook_project_engine(args, eng: BlastEngine, data: Dict[str, Any]) -> Optional[BlastEngine]:
+    """The session's project: the engine's own, else --project / $BLAST_PROJECT / the hook's cwd."""
+    if eng.project is not None:
+        return eng
+    cwd = data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    explicit = _project_arg(args)
+    try:
+        proj, _ = resolve_project(eng.root, explicit=explicit, cwd=cwd)
+    except ProjectError:
+        if explicit:
+            return None
+        proj = project_for_path(eng.root, cwd)
+        if proj is None:
+            return None
+    return eng.for_project(proj.id)
+
+
 def hook_session_start(args, eng) -> None:
-    """Claude Code SessionStart: stdout becomes context. Silent when nothing is open."""
-    topics = [t for t in eng.get_blackboard_state()["topics"].values() if _is_open(t)]
+    """Claude Code SessionStart: stdout becomes context. Lists the open topics of this
+    session's project only; silent when there are none or no project matches."""
+    data = _read_hook_input()
+    peng = _hook_project_engine(args, eng, data)
+    if peng is None:
+        legacy = legacy_board(eng.root)
+        if legacy:
+            print(f"blast: {legacy} is a pre-project board, and blast bb commands refuse to run until it is "
+                  f"moved into a project: blast project migrate <id> --root <repo dir>")
+        return
+    topics = [t for t in peng.get_blackboard_state()["topics"].values() if _is_open(t)]
     if not topics:
         return
-    lines = [f"blast blackboard at {eng.root.resolve()}:{len(topics)} open topic(s)"]
+    lines = [f"blast project {peng.project_id} ({peng.project_dir}): {len(topics)} open topic(s)"]
     for t in topics:
         lines.append(f"- {t['topic']} \"{t['title']}\" {t['turns_used']}/{t['budget_max_turns']} turns, {_flag(t)}")
     lines.append("Work on a topic with the blast-blackboard skill; `blast bb show <topic>` gives the turn context.")
@@ -459,25 +522,30 @@ def hook_session_start(args, eng) -> None:
 
 
 def owed_by_transcript(eng: BlastEngine, transcript: str) -> List[str]:
-    """Topics where this session wrote the pending record but has not finished the turn."""
+    """Topics of eng's project where this session wrote the pending record but has not
+    finished the turn."""
     owed = []
+    pid = eng.project_id
     for t in eng.get_blackboard_state()["topics"].values():
         if not _is_open(t):
             continue
+        tid = t["topic"]
         pend = _pending_action(t)
         if pend and pend.get("entry_id") and pend["entry_id"] in transcript:
-            owed.append(f"{t['topic']}: turn {t['current_turn']} action {pend['entry_id']} has no decider check. "
-                        f"Run `blast bb check {t['topic']}` then `blast bb decide {t['topic']} continue|stop --summary ...`.")
+            owed.append(f"{pid}:{tid}: turn {t['current_turn']} action {pend['entry_id']} has no decider check. "
+                        f"Run `blast bb check {tid} --project {pid}` then "
+                        f"`blast bb decide {tid} continue|stop --summary ... --project {pid}`.")
             continue
         dc = t.get("last_decider_check") or {}
         if t["halted_by_decider"] and dc.get("verdict") == "STOP" and dc.get("entry_id", "") in transcript:
-            owed.append(f"{t['topic']}: decider {dc['entry_id']} said STOP but the topic is not resolved. "
-                        f"Run `blast bb resolve {t['topic']} --summary ... --learning ...`.")
+            owed.append(f"{pid}:{tid}: decider {dc['entry_id']} said STOP but the topic is not resolved. "
+                        f"Run `blast bb resolve {tid} --summary ... --learning ... --project {pid}`.")
     return owed
 
 
 def hook_stop(args, eng) -> None:
-    """Claude Code Stop / SubagentStop: block ending while this session owes a decider step."""
+    """Claude Code Stop / SubagentStop: block ending while this session owes a decider step.
+    Checks every project of the home: a session can write to another project with --project."""
     data = _read_hook_input()
     if data.get("stop_hook_active"):
         return  # already blocked once this stop; never loop
@@ -489,10 +557,128 @@ def hook_stop(args, eng) -> None:
         transcript = Path(path).expanduser().read_text(encoding="utf-8", errors="replace")
     except OSError:
         return
-    owed = owed_by_transcript(eng, transcript)
+    owed: List[str] = []
+    for p in list_projects(eng.root):
+        peng = eng if p.id == eng.project_id else eng.for_project(p.id)
+        owed += owed_by_transcript(peng, transcript)
     if owed:
         reason = "blast turn protocol: finish the turn before stopping.\n" + "\n".join(owed)
         print(json.dumps({"decision": "block", "reason": reason}))
+
+
+# --------------------------------------------------------------------------- projects
+
+def _home(args) -> Path:
+    return default_home(args.home)
+
+
+def _project_arg(args) -> Optional[str]:
+    return getattr(args, "project_sub", None) or getattr(args, "project", None)
+
+
+def _default_root() -> str:
+    from .setup_claude import project_root
+    return str(project_root())
+
+
+def _resolve_roots(args) -> List[str]:
+    if args.no_root:
+        return []
+    if args.root:
+        return [str(Path(r).expanduser().resolve()) for r in args.root]
+    return [_default_root()]
+
+
+def _project_line(p: Project, open_count: Optional[int] = None, current: bool = False) -> str:
+    repos_str = ", ".join(p.repos) if p.repos else (p.repo or "-")
+    scope = f"{p.workspace or '-'} | {repos_str}"
+    n = "" if open_count is None else f"  {open_count} open"
+    roots = ", ".join(p.roots) or "(no roots: --project / $BLAST_PROJECT only)"
+    return f"{'*' if current else ' '} {p.id:<20} scope {scope}{n}  roots {roots}"
+
+
+def _open_count(home: Path, p: Project) -> int:
+    eng = BlastEngine(str(home), project=p.id)
+    return sum(1 for t in eng.get_blackboard_state()["topics"].values() if _is_open(t))
+
+
+def _legacy_note(home: Path) -> List[str]:
+    legacy = legacy_board(home)
+    if not legacy:
+        return []
+    return [f"note: {legacy} is a pre-project board; move it into a project with "
+            f"`blast project migrate <id> --root <repo dir>`"]
+
+
+def _default_repos(args, roots: List[str]) -> List[str]:
+    given = _split_ids(args.repo if isinstance(args.repo, list) else ([args.repo] if args.repo else []))
+    if given:
+        return given
+    from_roots = [Path(r).name for r in roots if Path(r).name]
+    return from_roots or [args.id]
+
+
+def cmd_project_init(args) -> None:
+    home = _home(args)
+    roots = _resolve_roots(args)
+    repos = _default_repos(args, roots)
+    p = init_project(home, args.id, roots=roots, name=args.name, workspace=args.workspace, repos=repos)
+    lines = [f"project {p.id} registered at {p.dir}", _project_line(p)]
+    _emit(args, {"project": p.to_dict(), "dir": str(p.dir)}, lines + _legacy_note(home))
+
+
+def cmd_project_add_root(args) -> None:
+    p = add_root(_home(args), args.id, str(Path(args.dir).expanduser()) if args.dir else _default_root())
+    _emit(args, {"project": p.to_dict()}, [_project_line(p)])
+
+
+def cmd_project_add_repo(args) -> None:
+    repos = _split_ids(args.repos)
+    if not repos:
+        raise CliError("pass at least one repo name")
+    p = add_repo(_home(args), args.id, repos)
+    _emit(args, {"project": p.to_dict()}, [_project_line(p)])
+
+
+def cmd_project_ls(args) -> None:
+    home = _home(args)
+    try:
+        current = resolve_project(home, explicit=_project_arg(args))[0].id
+    except (NoProjectError, ValueError):
+        current = None
+    projects = list_projects(home)
+    if args.json:
+        print(json.dumps([p.to_dict() | {"dir": str(p.dir), "open_topics": _open_count(home, p),
+                                         "current": p.id == current} for p in projects], indent=2))
+        return
+    lines = [_project_line(p, _open_count(home, p), p.id == current) for p in projects]
+    if not projects:
+        lines = [f"no projects in {home} (blast project init <id>)"]
+    print("\n".join(lines + _legacy_note(home)))
+
+
+def cmd_project_show(args) -> None:
+    home = _home(args)
+    p, how = resolve_project(home, explicit=_project_arg(args))
+    repos_str = ", ".join(p.repos) if p.repos else (p.repo or "-")
+    _emit(args, {"project": p.to_dict(), "dir": str(p.dir), "resolved_by": how},
+          [f"{p.id} (from {how})", f"dir       {p.dir}", f"workspace {p.workspace or '-'}",
+           f"repo      {repos_str}", f"roots     {', '.join(p.roots) or '-'}"])
+
+
+def cmd_project_migrate(args) -> None:
+    home = _home(args)
+    roots = _resolve_roots(args)
+    given = _split_ids(args.repo if isinstance(args.repo, list) else ([args.repo] if args.repo else []))
+    try:
+        load_project(home, args.id)
+        repos = given
+    except ValueError:
+        repos = _default_repos(args, roots)
+    res = migrate_legacy(home, args.id, roots=roots, name=args.name, workspace=args.workspace, repos=repos)
+    _emit(args, res, [f"moved {len(res['moved'])} item(s) into {res['dir']}"] +
+          [f"  {m}" for m in res["moved"][:20]] +
+          ([f"  ... {len(res['moved']) - 20} more"] if len(res["moved"]) > 20 else []))
 
 
 # --------------------------------------------------------------------------- parser
@@ -501,10 +687,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="blast", description=__doc__.split("\n\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--home", help="blast home (default $BLAST_HOME, else ~/.blast)")
+    p.add_argument("--project", help="project id (default $BLAST_PROJECT, else the project whose root holds cwd)")
     sub = p.add_subparsers(dest="group", required=True)
 
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", help="machine-readable output")
+    # Also accepted after the subcommand; a separate dest so it can't clobber the global one.
+    common.add_argument("--project", dest="project_sub", metavar="ID", help=argparse.SUPPRESS)
 
     def write_opts(sp, topic=True, summary_required=True):
         if topic:
@@ -607,37 +796,102 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--author", help="'human' (default) or 'decider'")
     sp.set_defaults(fn=cmd_extend)
 
-    sp = bb.add_parser("ref", parents=[common], help="resolve b_/e_ ids or refs/ files")
+    sp = bb.add_parser("ref", parents=[common], help="resolve b_/e_ ids, refs/ files, or <project>:<ref>")
     sp.add_argument("ref")
-    sp.set_defaults(fn=cmd_ref)
+    sp.set_defaults(fn=cmd_ref, project_mode="optional")
 
     mem = sub.add_parser("mem", help="long-term memory").add_subparsers(dest="cmd", required=True)
     sp = mem.add_parser("query", parents=[common], help="hybrid search over active memories")
     sp.add_argument("text")
     sp.add_argument("--k", type=int, default=5)
+    sp.add_argument("--scope", choices=["project", "workspace", "all"], default="project",
+                    help="project = its (workspace, repo); workspace = its workspace; all (default project, "
+                         "or all outside a project)")
     sp.add_argument("--repo")
     sp.add_argument("--workspace")
     sp.add_argument("--category")
-    sp.set_defaults(fn=cmd_mem_query)
+    sp.set_defaults(fn=cmd_mem_query, project_mode="optional")
+
+    proj = sub.add_parser("project", help="projects: one blackboard each, shared LTM").add_subparsers(
+        dest="cmd", required=True)
+    sp = proj.add_parser("init", parents=[common], help="register a project")
+    sp.add_argument("id", help="a-z 0-9 . _ - (e.g. blast)")
+    sp.add_argument("--root", action="append",
+                    help="directory whose subtree uses this project (repeatable; default: the git root, else cwd)")
+    sp.add_argument("--no-root", action="store_true", help="no root: reachable via --project / $BLAST_PROJECT only")
+    sp.add_argument("--name")
+    sp.add_argument("--workspace", help="LTM workspace for this project's learnings")
+    sp.add_argument("--repo", action="append",
+                    help="LTM repo(s) for this project (repeatable or comma-separated; default: the root's dir name)")
+    sp.set_defaults(fn=cmd_project_init, no_engine=True)
+    sp = proj.add_parser("ls", parents=[common], help="list projects (* = the current one)")
+    sp.set_defaults(fn=cmd_project_ls, no_engine=True)
+    sp = proj.add_parser("show", parents=[common], help="the current project and how it was resolved")
+    sp.set_defaults(fn=cmd_project_show, no_engine=True)
+    sp = proj.add_parser("add-root", parents=[common], help="add a directory to a project")
+    sp.add_argument("id")
+    sp.add_argument("dir", nargs="?", help="default: the git root, else cwd")
+    sp.set_defaults(fn=cmd_project_add_root, no_engine=True)
+    sp = proj.add_parser("add-repo", parents=[common], help="associate additional LTM repo name(s) with a project")
+    sp.add_argument("id")
+    sp.add_argument("repos", nargs="+", help="repo name(s) to include in this project's LTM scope")
+    sp.set_defaults(fn=cmd_project_add_repo, no_engine=True)
+    sp = proj.add_parser("migrate", parents=[common],
+                         help="move a pre-project home's blackboard, tasks and refs/ into a project")
+    sp.add_argument("id")
+    sp.add_argument("--root", action="append", help="as for init")
+    sp.add_argument("--no-root", action="store_true")
+    sp.add_argument("--name")
+    sp.add_argument("--workspace")
+    sp.add_argument("--repo", action="append")
+    sp.set_defaults(fn=cmd_project_migrate, no_engine=True)
 
     hook = sub.add_parser("hook", help="Claude Code hook handlers").add_subparsers(dest="cmd", required=True)
-    hook.add_parser("session-start").set_defaults(fn=hook_session_start, is_hook=True)
-    hook.add_parser("stop").set_defaults(fn=hook_stop, is_hook=True)
+    hook.add_parser("session-start", parents=[common]).set_defaults(fn=hook_session_start, is_hook=True)
+    hook.add_parser("stop", parents=[common]).set_defaults(fn=hook_stop, is_hook=True)
 
     setup = sub.add_parser("setup", help="install agent integrations").add_subparsers(dest="cmd", required=True)
     sp = setup.add_parser("claude", help="install the skill + hooks into .claude/")
     sp.add_argument("--dir", help="project directory (default: $CLAUDE_PROJECT_DIR, else the git root, else cwd)")
     sp.add_argument("--user", action="store_true", help="install into ~/.claude instead")
     sp.add_argument("--blast-home", help="pin BLAST_HOME for this project (settings.local.json)")
+    sp.add_argument("--project", dest="pin_project", metavar="ID",
+                    help="pin BLAST_PROJECT (settings.local.json); otherwise pinned if dir belongs to a project")
     sp.set_defaults(fn=cmd_setup_claude, no_engine=True)
     return p
 
 
 def cmd_setup_claude(args, eng=None) -> None:
-    from .setup_claude import setup_claude
-    for line in setup_claude(args.dir, user=args.user, blast_home=args.blast_home):
+    from .setup_claude import project_root, setup_claude
+    home = default_home(args.blast_home or args.home)
+    pin = args.pin_project
+    root = None if args.user else (Path(args.dir).expanduser().resolve() if args.dir else project_root())
+    if pin:
+        load_project(home, pin)  # refuse to pin a project that doesn't exist
+    elif root is not None:
+        matched = project_for_path(home, root)
+        if matched is not None:
+            pin = matched.id
+    for line in setup_claude(args.dir, user=args.user, blast_home=args.blast_home, project=pin):
         print(line)
+    if not pin and root is not None:
+        print(f"note: no blast project in {home} claims {root}; blast bb commands will refuse to run there "
+              f"until you run `blast project init <id> --root {root}`" +
+              (f" (or `blast --home {args.blast_home} project init ...`)" if args.blast_home else ""))
     print("restart Claude Code (or open /hooks) to load the hooks")
+
+
+def _engine(args) -> BlastEngine:
+    """An engine on the resolved project. Commands with project_mode="optional" fall back
+    to an unbound engine (long-term memory only) when no project matches."""
+    home = default_home(args.home)
+    try:
+        proj, _ = resolve_project(home, explicit=_project_arg(args))
+    except NoProjectError:
+        if getattr(args, "project_mode", "required") == "optional":
+            return BlastEngine(str(home), project="")
+        raise
+    return BlastEngine(str(home), project=proj.id)
 
 
 def main(argv: Optional[List[str]] = None, engine: Optional[BlastEngine] = None) -> int:
@@ -645,15 +899,24 @@ def main(argv: Optional[List[str]] = None, engine: Optional[BlastEngine] = None)
     if getattr(args, "is_hook", False):
         # Hooks must never break the agent session: fail open, silently.
         try:
-            args.fn(args, engine or BlastEngine(root_dir=args.home))
+            eng = engine
+            if eng is None:
+                try:
+                    eng = BlastEngine(
+                        root_dir=args.home,
+                        project=_project_arg(args) or os.environ.get("BLAST_PROJECT") or "",
+                    )
+                except ValueError:  # a pinned project that doesn't exist: the stop hook still checks the rest
+                    eng = BlastEngine(root_dir=args.home, project="")
+            args.fn(args, eng)
         except Exception as e:  # noqa: BLE001
             print(f"blast hook {args.cmd}: {e}", file=sys.stderr)
         return 0
-    if getattr(args, "no_engine", False):
-        args.fn(args)
-        return 0
     try:
-        eng = engine or BlastEngine(root_dir=args.home)
+        if getattr(args, "no_engine", False):
+            args.fn(args)
+            return 0
+        eng = engine or _engine(args)
         args.fn(args, eng)
         return 0
     except CliError as e:
