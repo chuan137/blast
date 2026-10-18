@@ -528,7 +528,6 @@ def benchmark_m3_n4_10k_latency(embedder: LocalEmbedder) -> Dict[str, object]:
                     "id": f"e_{i:012x}",
                     "type": "MEMORY",
                     "repo": repos[i % len(repos)],
-                    "workspace": "/ws/prod",
                     "category": "constraint",
                     "summary": f"Component {i} constraint on {w1} {w2} requires {w3} check.",
                     "tags": [w1, w2],

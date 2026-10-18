@@ -250,12 +250,10 @@ class BlastEngine:
         learnings would be skipped as already written."""
         return f"{self.project_id}/{source_id}" if self.project_id else source_id
 
-    def _scope_defaults(self, item: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
-        """(workspace, repo) for a learning: its own, else the bound project's."""
+    def _repo_default(self, item: Dict[str, Any]) -> Optional[str]:
+        """repo for a learning: its own, else the bound project's primary repo."""
         p = self.project
-        ws = item["workspace"] if item.get("workspace") is not None else (p.workspace if p else None)
-        rp = item["repo"] if item.get("repo") is not None else (p.repo if p else None)
-        return ws, rp
+        return item["repo"] if item.get("repo") is not None else (p.repo if p else None)
 
     @property
     def embedder(self) -> Embedder:
@@ -393,7 +391,7 @@ class BlastEngine:
         active_memories: List[Dict[str, Any]] = []
         active_vectors: Dict[str, np.ndarray] = {}
         active_tokens: Dict[str, Set[str]] = {}
-        scope_exact_index: Dict[Tuple[Optional[str], Optional[str]], Dict[str, str]] = {}
+        scope_exact_index: Dict[Optional[str], Dict[str, str]] = {}
 
         for eid, m in memories.items():
             if m.get("status") == "ACTIVE":
@@ -406,7 +404,7 @@ class BlastEngine:
                     full_text += " " + " ".join(m["tags"])
                 active_tokens[eid] = code_dual_tokenize(full_text)
 
-                scope = (m.get("workspace"), m.get("repo"))
+                scope = m.get("repo")
                 exact_norm = normalize_exact_text(m.get("summary", ""))
                 if m.get("embed_model") == self.embedder.model_id:
                     if scope not in scope_exact_index:
@@ -487,7 +485,7 @@ class BlastEngine:
             cache["corpus_idf"][t] = math.log(1.0 + (N - df + 0.5) / (df + 0.5))
         cache["max_idf"] = max(cache["corpus_idf"].values()) if cache["corpus_idf"] else 1.0
 
-        scope = (entry.get("workspace"), entry.get("repo"))
+        scope = entry.get("repo")
         norm = normalize_exact_text(entry.get("summary", ""))
         if entry.get("embed_model") == self.embedder.model_id:
             cache["scope_exact_index"].setdefault(scope, {})[norm] = eid
@@ -557,7 +555,6 @@ class BlastEngine:
         summary: str,
         category: str = "observation",
         author: str = "agent",
-        workspace: Optional[str] = None,
         repo: Optional[str] = None,
         project_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -603,7 +600,6 @@ class BlastEngine:
                 if on_conflict == "raise":
                     candidates = self.find_similar_memories(
                         summary,
-                        workspace=workspace,
                         repo=repo,
                         tags=tags,
                         query_vec=query_vec,
@@ -611,7 +607,7 @@ class BlastEngine:
                     )
                     if candidates:
                         raise DuplicateMemoryError(
-                            f"Found {len(candidates)} conflicting active memory/memories in scope ({workspace!r}, {repo!r})",
+                            f"Found {len(candidates)} conflicting active memory/memories in repo {repo!r}",
                             candidates=candidates,
                         )
 
@@ -627,7 +623,7 @@ class BlastEngine:
                 else:
                     if pre_events_size > 0 and on_conflict == "skip_exact":
                         cache = self._get_fold_cache(f)
-                        scope_idx = cache["scope_exact_index"].get((workspace, repo), {})
+                        scope_idx = cache["scope_exact_index"].get(repo, {})
                         norm = normalize_exact_text(summary)
                         if norm in scope_idx:
                             existing_id = scope_idx[norm]
@@ -685,7 +681,6 @@ class BlastEngine:
                     "type": "MEMORY",
                     "timestamp": time.time(),
                     "author": author,
-                    "workspace": workspace,
                     "repo": repo,
                     "project_id": project_id,
                     "session_id": session_id,
@@ -792,7 +787,6 @@ class BlastEngine:
     def find_similar_memories(
         self,
         text: str,
-        workspace: Optional[str] = None,
         repo: Optional[str] = None,
         tags: Optional[List[str]] = None,
         query_vec: Optional[np.ndarray] = None,
@@ -802,7 +796,7 @@ class BlastEngine:
         jaccard_threshold: float = DEFAULT_DEDUP_JACCARD_THRESHOLD,
     ) -> List[Dict[str, Any]]:
         """
-        Write-time dedup check: return active memories in (workspace, repo) scope
+        Write-time dedup check: return active memories in repo scope
         meeting provisional rule cos >= cos_threshold or (cos >= low_cos_threshold and jaccard >= jaccard_threshold).
         """
         if not self.events_file.exists() or self.events_file.stat().st_size == 0:
@@ -811,7 +805,7 @@ class BlastEngine:
         cache = self._get_fold_cache(f)
         scope_mems = [
             m for m in cache["active_memories"]
-            if m.get("workspace") == workspace and m.get("repo") == repo
+            if m.get("repo") == repo
         ]
         if not scope_mems:
             return []
@@ -838,7 +832,6 @@ class BlastEngine:
                     "id": mid,
                     "summary": m["summary"],
                     "category": m.get("category", "observation"),
-                    "workspace": m.get("workspace"),
                     "repo": m.get("repo"),
                     "tags": m.get("tags", []),
                     "similarity": round(cos, 4),
@@ -865,7 +858,6 @@ class BlastEngine:
         self,
         query_text: str,
         top_k: int = 5,
-        filter_workspace: Optional[str] = None,
         filter_repo: Any = None,
         filter_task_id: Optional[str] = None,
         filter_category: Optional[str] = None,
@@ -909,8 +901,6 @@ class BlastEngine:
                 continue
 
             # Metadata filters
-            if filter_workspace and record.get("workspace") != filter_workspace:
-                continue
             if not self._repo_matches(record.get("repo"), filter_repo):
                 continue
             if filter_task_id and record.get("task_id") != filter_task_id:
@@ -991,7 +981,6 @@ class BlastEngine:
                 "status": rec.get("status", "ACTIVE"),
                 "tags": rec.get("tags", []),
                 "metadata": {
-                    "workspace": rec.get("workspace"),
                     "repo": rec.get("repo"),
                     "task_id": rec.get("task_id"),
                     "author": rec.get("author"),
@@ -1006,7 +995,7 @@ class BlastEngine:
         """
         Lazily fold active memories from events.jsonl and atomically write MEMORY.md
         when events.jsonl is newer than MEMORY.md (or when force=True).
-        Deterministically rendered, grouped by (workspace, repo) scope and category.
+        Deterministically rendered, grouped by repo scope and category.
         """
         if not force and self.memory_md_file.exists():
             if not self.events_file.exists():
@@ -1031,24 +1020,23 @@ class BlastEngine:
                 "",
             ])
         else:
-            grouped: Dict[Tuple[Optional[str], Optional[str]], Dict[str, List[Dict[str, Any]]]] = {}
+            grouped: Dict[Optional[str], Dict[str, List[Dict[str, Any]]]] = {}
             for m in active:
-                scope = (m.get("workspace"), m.get("repo"))
+                repo = m.get("repo")
                 cat = m.get("category") or "general"
-                grouped.setdefault(scope, {}).setdefault(cat, []).append(m)
+                grouped.setdefault(repo, {}).setdefault(cat, []).append(m)
 
-            sorted_scopes = sorted(
+            sorted_repos = sorted(
                 grouped.keys(),
-                key=lambda s: (s[0] or "", s[1] or ""),
+                key=lambda r: r or "",
             )
 
-            for ws, repo in sorted_scopes:
-                ws_str = ws if ws is not None else "(none)"
+            for repo in sorted_repos:
                 repo_str = repo if repo is not None else "(none)"
-                lines.append(f"## Scope: `{ws_str}` | `{repo_str}`")
+                lines.append(f"## Scope: `{repo_str}`")
                 lines.append("")
 
-                cats = grouped[(ws, repo)]
+                cats = grouped[repo]
                 for cat in sorted(cats.keys()):
                     lines.append(f"### `{cat}`")
                     mems = sorted(cats[cat], key=lambda x: x["id"])
@@ -1210,12 +1198,11 @@ class BlastEngine:
                 if not isinstance(item, dict) or not item.get("summary"):
                     continue
                 lid = self.deterministic_learning_id(self._learning_source(task_id), idx)
-                ws, rp = self._scope_defaults(item)
+                rp = self._repo_default(item)
                 res_id = self.push_event(
                     summary=item["summary"],
                     category=item.get("category", "observation"),
                     author=worker_id,
-                    workspace=ws,
                     repo=rp,
                     project_id=self.project_id,
                     task_id=task_id,
@@ -1884,13 +1871,12 @@ class BlastEngine:
                 s = item.get("summary") or item.get("text") or str(item)
                 cat = item.get("category", "observation")
                 auth = item.get("author", author)
-                ws, rp = self._scope_defaults(item)
+                rp = self._repo_default(item)
                 pl = item.get("payload")
                 self.push_event(
                     summary=s,
                     category=cat,
                     author=auth,
-                    workspace=ws,
                     repo=rp,
                     project_id=self.project_id,
                     task_id=topic,
@@ -1955,16 +1941,15 @@ class BlastEngine:
     def get_topic_turn_context(
         self,
         topic: str,
-        workspace: Optional[str] = None,
         repo: Any = None,
         include_ltm: bool = False,
     ) -> Dict[str, Any]:
         """Return bounded context for the next turn: latest summary checkpoint + subsequent entries (G4).
 
         If include_ltm is True and next_turn == 1:
-        - If active memories in (workspace, repo) scope < 50: injects the scope memories
+        - If active memories in repo scope < 50: injects the scope memories
           from MEMORY.md / events into 'ltm_memories' with 'ltm_source': 'memory_md_scope'.
-        - If active memories in (workspace, repo) scope >= 50: runs query_events on topic title
+        - If active memories in repo scope >= 50: runs query_events on topic title
           and target, returning results in 'ltm_memories' with 'ltm_source': 'hybrid_query'.
         """
         t = self.get_blackboard_state(topic)
@@ -2013,8 +1998,7 @@ class BlastEngine:
                 all_active = cache.get("active_memories", [])
                 scoped_active = [
                     m for m in all_active
-                    if (workspace is None or m.get("workspace") == workspace)
-                    and self._repo_matches(m.get("repo"), repo)
+                    if self._repo_matches(m.get("repo"), repo)
                 ]
                 if len(scoped_active) < 50:
                     ctx["ltm_source"] = "memory_md_scope"
@@ -2024,7 +2008,6 @@ class BlastEngine:
                     q = f"{t.get('title', '')}. {t.get('target', '')}".strip()
                     results = self.query_events(
                         q,
-                        filter_workspace=workspace,
                         filter_repo=repo,
                         top_k=10,
                     )

@@ -144,7 +144,7 @@ def test_cross_project_refs(home):
 
 
 def test_learnings_are_scoped_to_the_project_and_do_not_collide(home):
-    init_project(home, "a", workspace="/ws", repo="ra")
+    init_project(home, "a", repo="ra")
     init_project(home, "b", repo="rb")
     a, b = eng(home, "a"), eng(home, "b")
     for e, text in ((a, "a learned this"), (b, "b learned that")):
@@ -154,8 +154,8 @@ def test_learnings_are_scoped_to_the_project_and_do_not_collide(home):
     lb = b.get_blackboard_state("t_same")["learning_ids"]
     assert la != lb  # before projects were seeded in, b's learning id equalled a's and was dropped
     ra, rb = a.resolve_ref(la[0])["record"], a.resolve_ref(lb[0])["record"]
-    assert (ra["summary"], ra["workspace"], ra["repo"], ra["project_id"]) == ("a learned this", "/ws", "ra", "a")
-    assert (rb["summary"], rb["workspace"], rb["repo"], rb["project_id"]) == ("b learned that", None, "rb", "b")
+    assert (ra["summary"], ra["repo"], ra["project_id"]) == ("a learned this", "ra", "a")
+    assert (rb["summary"], rb["repo"], rb["project_id"]) == ("b learned that", "rb", "b")
 
 
 def test_explicit_learning_scope_wins(home):
@@ -259,7 +259,7 @@ def test_cli_project_lifecycle(cli, home, tmp_path):
     repo = tmp_path / "repo"
     (repo / "pkg").mkdir(parents=True)
     (repo / ".git").mkdir()
-    code, out, _ = cli("project", "init", "demo", "--workspace", "/ws", cwd=repo / "pkg")
+    code, out, _ = cli("project", "init", "demo", cwd=repo / "pkg")
     assert code == 0 and "project demo registered" in out
     code, out, _ = cli("project", "show", "--json", cwd=repo / "pkg")
     shown = json.loads(out)

@@ -42,7 +42,7 @@ BLAST consists of three complementary components that form a closed coordination
 
 1. **Blackboard (`blackboard.jsonl`)**: Shared conceptual whiteboard (working memory) for exploring ambiguous topics, proposing ideas, running empirical spikes, and recording decisions across turns.
 2. **Tasks (`tasks.jsonl`)**: Append-only task log with atomic lease claims, parent-child dependency tracking, and execution outputs.
-3. **Long-Term Memory (`events.jsonl` + `events.vecs.f32` + `MEMORY.md`)**: Append-only log of `MEMORY` and `SUPERSEDE` records folded into active knowledge per `(workspace, repo)` scope, backed by a binary `float32` vector sidecar, hybrid dense + code-aware BM25 IDF search, and a generated `MEMORY.md` view.
+3. **Long-Term Memory (`events.jsonl` + `events.vecs.f32` + `MEMORY.md`)**: Append-only log of `MEMORY` and `SUPERSEDE` records folded into active knowledge per `repo` scope, backed by a binary `float32` vector sidecar, hybrid dense + code-aware BM25 IDF search, and a generated `MEMORY.md` view.
 
 ### 2.1 Projects: Partitioned Working Memory, Shared LTM (Implemented in `blast/projects.py`)
 
@@ -50,16 +50,16 @@ One `$BLAST_HOME` serves many repos. Components 1 and 2 belong to a project; com
 
 ```
 $BLAST_HOME/
-  events.jsonl  events.vecs.f32  MEMORY.md     LTM: one store, scoped by (workspace, repo)
+  events.jsonl  events.vecs.f32  MEMORY.md     LTM: one store, scoped by repo
   projects/<id>/
-    project.json                               {"id", "name", "workspace", "repo", "repos", "roots": [abs paths], "created"}
+    project.json                               {"id", "name", "repo", "repos", "roots": [abs paths], "created"}
     blackboard.jsonl  tasks.jsonl  refs/       this project's working memory
 ```
 
 1. **Physical partition, not a `project` field.** Each project has its own log files, so isolation holds by construction: a replay, a lock and a write touch only that project, and a stray record can never land on another project's board. Archiving a project is a directory move. The append-only record schemas of §4 are unchanged.
 2. **Explicit registration, no default.** `blast project init <id>` (`init_project`) registers a project; ids match `^[a-z0-9][a-z0-9._-]{0,63}$`. A root directory belongs to one project; nested roots are allowed. Registry changes (`init`, `add-root`, `add-repo`, `migrate`) are serialised by `flock` on `projects/.lock`; `project.json` is written via `os.replace`.
 3. **Resolution order:** explicit (`--project`, `BlastEngine(project=...)`) → `$BLAST_PROJECT` → the project whose deepest root contains the current directory (CLI and hooks only). An unresolved blackboard or task call raises `NoProjectError`; it never falls back to a shared board. `BlastEngine(project="")` is explicitly unbound and serves LTM only.
-4. **Project = default LTM scope (single or multi-repo).** A project's `(workspace, repo)` (where `repos` defaults to the root directory names and can be extended via repeatable `--repo` or `blast project add-repo`) is stamped onto learnings written by `resolve_topic` and `complete_task` unless the learning names its own, along with `project_id`. CLI reads (`mem query`, `bb show --ltm`) default to matching any repo in `project.repos`; `--scope workspace|all` widens. LTM records keep their `(workspace, repo)` scope semantics (§6.1), so two projects sharing a repo share its memories.
+4. **Project = default LTM scope (single or multi-repo).** A project's primary `repo` (where `repos` defaults to the root directory names and can be extended via repeatable `--repo` or `blast project add-repo`) is stamped onto learnings written by `resolve_topic` and `complete_task` unless the learning names its own, along with `project_id`. CLI reads (`mem query`, `bb show --ltm`) default to matching any repo in `project.repos`; `--scope all` widens. LTM records keep their `repo` scope semantics (§6.1), so two projects sharing a repo share its memories.
 5. **Ids are per project.** Topic, entry and task ids are unique only within a project. `deterministic_learning_id` is therefore seeded with `<project>/<topic or task id>`: without it, two projects resolving a topic of the same name derive the same learning ids, and the second project's learnings are skipped as already written.
 6. **Refs:** `b_...` and relative paths (`refs/...`) resolve inside the current project (path traversal out of the project directory is refused); `e_...` and `MEMORY.md` resolve in the shared LTM; `<project>:<ref>` reaches another project of the same home.
 7. **Agents and humans:** the `SessionStart` hook lists only the session's project's open topics (resolved from the hook's `cwd`); the `Stop` hook checks every project, since a session may write to another project with `--project`. One `blast-server` serves all projects: `/api/projects`, and `?project=` (or a `project` body field) on state, live and write endpoints, optional while the home has a single project.
@@ -287,7 +287,7 @@ To avoid the `545 ms` JSON float parsing bottleneck at 10,000 records while keep
 events.jsonl     (Slim append-only source of truth: MEMORY & SUPERSEDE records)
 events.vecs.f32  (Append-only raw float32 vector sidecar indexed by vec_offset/vec_dim)
      │
-     │  fold active memories per (workspace, repo) scope + _FoldCache
+     │  fold active memories per repo scope + _FoldCache
      ▼
 MEMORY.md        (Deterministically generated, lazily refreshed read-only view)
 ```
@@ -295,7 +295,7 @@ MEMORY.md        (Deterministically generated, lazily refreshed read-only view)
 1. **`events.jsonl` (Source of Truth & Validated `SUPERSEDE` State Machine):**
    - Contains two v1 record types: `MEMORY` and `SUPERSEDE` (`VOTE` is deferred to v2).
    - **48-Bit IDs & $O(1)$ Normal Writes (Implemented in `blast/core.py`):** Event IDs use 12 hex characters (`e_<12hex>`, 48 bits, collision probability $\approx 1.8 \times 10^{-7}$ at 10k records). Normal `push_event()` calls (`event_id=None`) are $O(1)$ appends under `LOCK_EX` and **never fold the log** (`test_push_event_does_not_fold_log_on_normal_write`).
-   - **Scope Definition:** A memory's canonical scope is the tuple `(workspace, repo)`. Within-scope deduplication matches exact `(workspace, repo)`. Read queries specify `filter_workspace` and/or `filter_repo`, where `None` acts as a wildcard.
+   - **Scope Definition:** A memory's canonical scope is `repo`. Within-scope deduplication matches exact `repo`. Read queries specify `filter_repo` (string, list of strings, or `None` as a wildcard).
    - **Derived Status & `SUPERSEDE` Validation (Implemented in `blast/core.py`):** Lifecycle status (`ACTIVE`, `SUPERSEDED`, `DEPRECATED`) is **never mutated in place**; it is derived by folding `events.jsonl` (`BlastEngine._load_events`). When `supersede_event(old_id, new_id, ...)` runs under `LOCK_EX`, it validates:
      1. `old_id` exists as a `MEMORY` record and its folded status is `ACTIVE` (rejects dangling `old_id`, double-supersession, and superseding an already-deprecated memory).
      2. If `new_id is not None`: `new_id != old_id`, `new_id` exists as a `MEMORY` record, and `new_id` is currently `ACTIVE` (which also makes supersession cycles $A \to B \to A$ impossible).
@@ -303,7 +303,7 @@ MEMORY.md        (Deterministically generated, lazily refreshed read-only view)
    - Legacy records without a `"type"` field or with inline `"embedding"` arrays remain 100% backward-compatible.
 
    ```json
-   {"id": "e_a1f10f0f89c2", "type": "MEMORY", "category": "constraint", "summary": "RK3588 NPU DMA crashes unless tensor dims are multiples of 64 bytes.", "tags": ["rockchip", "hardware-dma", "stride"], "workspace": "/ws/ind", "repo": "vision-driver", "task_id": "task-quantize", "provenance": {"topic": "t_09e46cde", "entry_id": "b_2cc28e39", "task_id": "task-quantize"}, "author": "worker-vision", "embed_model": "all-MiniLM-L6-v2", "vec_offset": 0, "vec_dim": 384, "payload": {}, "timestamp": 1792115800.0}
+   {"id": "e_a1f10f0f89c2", "type": "MEMORY", "category": "constraint", "summary": "RK3588 NPU DMA crashes unless tensor dims are multiples of 64 bytes.", "tags": ["rockchip", "hardware-dma", "stride"], "repo": "vision-driver", "task_id": "task-quantize", "provenance": {"topic": "t_09e46cde", "entry_id": "b_2cc28e39", "task_id": "task-quantize"}, "author": "worker-vision", "embed_model": "all-MiniLM-L6-v2", "vec_offset": 0, "vec_dim": 384, "payload": {}, "timestamp": 1792115800.0}
    {"id": "e_99b01c2d44e1", "type": "SUPERSEDE", "old": "e_0696eced11a0", "new": "e_77d23a1099b4", "reason": "Default gRPC port migrated to 9443 in v2", "author": "worker-backend", "timestamp": 1792115900.0}
    ```
 
@@ -313,7 +313,7 @@ MEMORY.md        (Deterministically generated, lazily refreshed read-only view)
    - **In-Process `_FoldCache`:** `BlastEngine` caches the folded active memory dict, contiguous `float32` vector matrix view, and pre-tokenized dual-token sets in memory keyed on `(events_file.stat().st_size, vecs_file.stat().st_size)`. Because both files are strictly append-only, any write increments the byte size and invalidates the cache in $O(1)$ time without extra cache files on disk.
 
 3. **`MEMORY.md` (Lazily Refreshed Read-Only View):**
-   - Deterministically rendered from the active memory fold, grouped by `(workspace, repo)` scope and `category`, with one line per active memory and its `[e_xxxxxxxxxxxx]` ID.
+   - Deterministically rendered from the active memory fold, grouped by `repo` scope and `category`, with one line per active memory and its `[e_xxxxxxxxxxxx]` ID.
    - **Lazy Generation:** Rather than rewriting `MEMORY.md` on every `push_event()` call, `render_memory_view()` refreshes `MEMORY.md` lazily on read (or explicit call) only when `MEMORY.md` is missing or its `st_mtime_ns < events_file.stat().st_mtime_ns`, using atomic write-to-temp + `os.replace()`.
 
 ### 6.2 Write Path: Clean `summary` Embeddings, Provisional Dedup & Deterministic Two-File Idempotency
@@ -322,11 +322,11 @@ MEMORY.md        (Deterministically generated, lazily refreshed read-only view)
    - `push_event()` embeds the raw `summary` directly (`embedder.encode([summary])[0]`), while indexing optional `tags` into the BM25 IDF lexical token set.
    - **Empirical Verification (`benchmarks/ltm_eval.py` $\rightarrow$ `M2_S3_N3_retrieval_splits`):** Across 48 queries (split into 24 Dev and 24 Held-Out Test, with `assert len(q_toks & d_toks) == 0` enforced on all 6 `jargon_zero_overlap` queries), raw `summary` embeddings + lexical `tags` achieved the **exact same accuracy** as `"[repo | category] summary (tags)"` prefixed embeddings in both **Scoped (`filter_repo` set: Held-Out `F1 = 0.9565`, Recall `11/12`, Precision `1.0000`)** and **Unscoped (`filter_repo=None`: Held-Out `F1 = 0.9565`, Dev `F1 = 0.9167`)** regimes, while avoiding within-scope cosine inflation (`neg_max = 0.4901` vs. `0.5932`) and query/document encoding asymmetry.
 2. **Write-Time Dedup / Supersede Candidate Check (Provisional Thresholds):**
-   - Evaluated across 24 same-scope pairs in [`benchmarks/ltm_eval.py`](benchmarks/ltm_eval.py) (`M1_N2_dedup_24_pairs`), `find_similar_memories()` flags active memories in the same `(workspace, repo)` scope as conflict/supersede candidates using the **provisional rule** (calibrated on `all-MiniLM-L6-v2` raw summaries, where `pos_cos ∈ [0.7248, 0.9577]` and `neg_cos ∈ [0.0786, 0.4901]`):
+   - Evaluated across 24 same-scope pairs in [`benchmarks/ltm_eval.py`](benchmarks/ltm_eval.py) (`M1_N2_dedup_24_pairs`), `find_similar_memories()` flags active memories in the same `repo` scope as conflict/supersede candidates using the **provisional rule** (calibrated on `all-MiniLM-L6-v2` raw summaries, where `pos_cos ∈ [0.7248, 0.9577]` and `neg_cos ∈ [0.0786, 0.4901]`):
      $$\text{cos}(v_{\text{new}}, v_{\text{active}}) \ge 0.72 \quad \lor \quad \big(\text{cos}(v_{\text{new}}, v_{\text{active}}) \ge 0.55 \;\land\; \text{Jaccard}(T_{\text{new}}, T_{\text{active}}) \ge 0.30\big)$$
      *(If contextual prefixes are used, the corresponding provisional rule is $\text{cos} \ge 0.78 \lor (\text{cos} \ge 0.65 \land \text{Jaccard} \ge 0.30)$. Both score `F1 = 1.00` on the 24-pair synthetic benchmark and should be re-validated on production logs.)*
    - **`on_conflict` Policy on `push_event()` (Exact-Text Only for `skip_exact`):**
-     - `"skip_exact"` (default): skips **only** when an active memory in the same `(workspace, repo)` scope has **identical normalized text** (`" ".join(summary.lower().split())`), returning the existing `id`. It **never** auto-skips based on a cosine threshold (because single-parameter updates like port `8443 -> 9443` reach `cos = 0.9667`; `benchmarks/ltm_eval.py` verified that `cos >= 0.92` falsely drops `1/6` parameter updates whereas exact normalized text drops `0/6`).
+     - `"skip_exact"` (default): skips **only** when an active memory in the same `repo` scope has **identical normalized text** (`" ".join(summary.lower().split())`), returning the existing `id`. It **never** auto-skips based on a cosine threshold (because single-parameter updates like port `8443 -> 9443` reach `cos = 0.9667`; `benchmarks/ltm_eval.py` verified that `cos >= 0.92` falsely drops `1/6` parameter updates whereas exact normalized text drops `0/6`).
      - `"ignore"`: always appends a new `MEMORY` record.
      - `"raise"`: raises `DuplicateMemoryError` attaching the candidate list from `find_similar_memories()` when any active memory in scope satisfies the similarity rule above, allowing the caller to pick `SUPERSEDE` or `ADD`.
 3. **Two-File Consolidation with Deterministic Learning IDs (Implemented in `blast/core.py`):**
@@ -340,7 +340,7 @@ MEMORY.md        (Deterministically generated, lazily refreshed read-only view)
 To address the four failure modes of naive vector search (bare identifier blind spots, linear blend dilution, multi-clause averaging, and cross-terminology mismatch), LTM read retrieval operates in two regimes without any LLM in the loop:
 
 1. **Small Scope (`< 50` active memories when loading broad Turn-1 scope context):**
-   - Injects the full `(workspace, repo)` scope section from `MEMORY.md` directly into Turn 1 context and records the injected memory IDs in `DECLARE_TOPIC.refs`.
+   - Injects the full `repo` scope section from `MEMORY.md` directly into Turn 1 context and records the injected memory IDs in `DECLARE_TOPIC.refs`.
 2. **Targeted Query / Large Scope (`>= 50` active memories):**
    - **Clause Decomposition:** Splits multi-goal queries (`target` / `constraints`) on `[.;\n]+` into clauses $C = \{c_1, \dots, c_m\}$ and batch-encodes them in one pass.
    - **Code-Aware Dual Tokenization & BM25 IDF:** Tokenizes both intact lowercased symbols (`sys_gettid`, `rk3588`) and split `snake_case` / `camelCase` / alphanumeric sub-tokens (`sys`, `gettid`, `rk`, `3588`) across `summary` + `tags`, weighting each token $t$ across the $N$ active memories in scope by:
@@ -449,7 +449,6 @@ class BlastEngine:
         summary: str,
         category: str = "observation",
         author: str = "agent",
-        workspace: Optional[str] = None,
         repo: Optional[str] = None,
         project_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -476,19 +475,17 @@ class BlastEngine:
     def find_similar_memories(
         self,
         text: str,
-        workspace: Optional[str] = None,
         repo: Optional[str] = None,
         tags: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
-        """Implemented in core.py: write-time dedup check returning active memories in (workspace, repo) scope
+        """Implemented in core.py: write-time dedup check returning active memories in repo scope
         meeting provisional rule cos >= 0.72 or (cos >= 0.55 and jaccard >= 0.30)."""
 
     def query_events(
         self,
         query_text: str,
         top_k: int = 5,
-        filter_workspace: Optional[str] = None,
-        filter_repo: Optional[str] = None,
+        filter_repo: Any = None,
         filter_task_id: Optional[str] = None,
         filter_category: Optional[str] = None,
         active_only: bool = True,
@@ -546,4 +543,4 @@ When LTM folds `events.jsonl` (`BlastEngine._load_events`):
 | **3.2** | 2026-10-16 | BLAST Team | Final peer-review closure (`t_d9bf7273` Turn 4, closing N1–N6): Restored $O(1)$ `push_event` without log fold (N5); added `deterministic_learning_id` + `exist_ok` recovery (N6); restricted `skip_exact` to exact normalized text (N2); dropped dense prefix after dev/held-out & scoped/unscoped evaluation proved raw `summary` + lexical `tags` achieves identical `0.9565` held-out F1 without cosine inflation (N3); documented both scoped (`36.8 ms` cold / `3.2 ms` warm) and unscoped (`54.2 ms` cold / `6.0 ms` warm) 10k latencies and marked constants provisional (N4). |
 | **3.3** | 2026-10-17 | BLAST Team | Completed Event-Log LTM v1 subsystem implementation in `blast/core.py` (Topic B): `events.vecs.f32` binary vector sidecar, multi-clause BM25 IDF hybrid retrieval pipeline, deterministic `MEMORY.md` view renderer, `on_conflict` policies (`skip_exact`, `ignore`, `raise`), `find_similar_memories` dedup, and comprehensive test suite in `tests/test_ltm.py`. |
 | **3.4** | 2026-10-17 | BLAST Team | Peer-review closure (Turn 4, closing R1–R5): Fixed cold-cache partial seeding (R1) and foreign-append masking (R2) via pre-write size verification; guarded duplicate supersedes (R3); made `complete_task` learnings rollback atomic on completion rejection without mutating caller output (R4); restored provisional status wording (R5). |
-| **3.5** | 2026-10-18 | BLAST Team | Projects (§2.1, `blast/projects.py`): blackboard, task queue and `refs/` partitioned under `projects/<id>/` with explicit registration and flag → `$BLAST_PROJECT` → cwd resolution; LTM shared, with the project's `(workspace, repo)` as default scope; project-seeded deterministic learning ids; `<project>:<ref>` cross-project refs; project-aware hooks, multi-project `blast-server`/dashboard; byte-preserving `blast project migrate`. |
+| **3.5** | 2026-10-18 | BLAST Team | Projects (§2.1, `blast/projects.py`): blackboard, task queue and `refs/` partitioned under `projects/<id>/` with explicit registration and flag → `$BLAST_PROJECT` → cwd resolution; LTM shared, with the project's `repo` / `repos` as default scope; project-seeded deterministic learning ids; `<project>:<ref>` cross-project refs; project-aware hooks, multi-project `blast-server`/dashboard; byte-preserving `blast project migrate`. |

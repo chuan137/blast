@@ -60,8 +60,8 @@ Ids are per project: to cite an entry from another project, write `<project>:b_.
    - The CLI may force STOP (budget/stagnation); the output says so.
 4. **If the verdict is STOP, resolve** in the same session:
    `blast bb resolve <topic> --status RESOLVED|BUDGET_LIMITED|ABANDONED --chosen b_... --summary "..." --learning "..."`.
-   Learnings go to long-term memory, scoped to the project's workspace and repo
-   (override with `--repo`/`--workspace` only when a fact belongs elsewhere). Write each
+   Learnings go to long-term memory, scoped to the project's repo
+   (override with `--repo` only when a fact belongs elsewhere). Write each
    as a standalone, reusable fact (a constraint, a measured number, a decision and its
    reason), not a turn log.
    Repeat `--learning`, or pass `--learnings @file.json` for categories/tags.
@@ -78,6 +78,6 @@ decider check, or a STOP you wrote is unresolved.
   Keep budgets small (2-4). The topic id is printed; set `BLAST_TOPIC` to skip it in later commands.
 - `blast bb compact <topic> --summary "T1-3: ..."` when `show` gets long; it checkpoints everything since the last checkpoint.
 - `blast bb extend` is for humans (or the dashboard). Do not extend your own budget; resolve `BUDGET_LIMITED` and propose a follow-up topic instead.
-- `blast mem query "text"` searches long-term memory in the project's scope
-  (`--scope workspace` or `--scope all` to widen).
+- `blast mem query "text"` searches long-term memory in the project's repo(s)
+  (`--scope all` to widen).
 - Add `--json` to any command for machine-readable output.

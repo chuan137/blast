@@ -16,7 +16,6 @@ def test_push_event_stores_metadata_and_model(engine):
         "NPU needs 64 byte alignment",
         category="constraint",
         author="w1",
-        workspace="/ws",
         repo="r",
         task_id="t",
         payload={"k": 1},
@@ -29,8 +28,8 @@ def test_push_event_stores_metadata_and_model(engine):
     assert engine.vecs_file.stat().st_size == 64 * 4
     vec = engine._resolve_vector(rec)
     assert vec is not None and len(vec) == 64
-    assert (rec["category"], rec["author"], rec["workspace"], rec["repo"], rec["task_id"]) == (
-        "constraint", "w1", "/ws", "r", "t",
+    assert (rec["category"], rec["author"], rec["repo"], rec["task_id"]) == (
+        "constraint", "w1", "r", "t",
     )
     assert rec["payload"] == {"k": 1}
 
@@ -50,7 +49,6 @@ def test_query_ranks_by_similarity(engine):
 @pytest.mark.parametrize(
     "field,kwarg",
     [
-        ("workspace", "filter_workspace"),
         ("repo", "filter_repo"),
         ("task_id", "filter_task_id"),
         ("category", "filter_category"),

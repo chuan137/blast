@@ -11,14 +11,14 @@ Before this change one `$BLAST_HOME` held exactly one blackboard, one task queue
 | One home per project (pin `BLAST_HOME` per repo) | LTM is split, so a learning from one repo is invisible to the next. The server and dashboard serve one home, so you need one server per project. Hooks see one home. |
 | One shared home | Every project's topics land on one board. The `SessionStart` hook lists all of them as context. Every write replays the whole file under one lock. `bb ls` and the "only open topic" shortcut stop working once two projects each have a topic open. |
 
-LTM already has a scope, `(workspace, repo)`; the blackboard had none. `ARCHITECTURE.md` listed a `project_id` parameter on `push_event` that nothing populated.
+LTM already has a `repo` scope; the blackboard had none. `ARCHITECTURE.md` listed a `project_id` parameter on `push_event` that nothing populated.
 
 ## 2. Goals and non-goals
 
 **Goals**
 
 1. Each project's blackboard, task queue and companion files are isolated from every other project's.
-2. LTM stays one store, so learnings carry across projects, and a project can read narrowly (its own scope) or broadly (its workspace, or everything).
+2. LTM stays one store, so learnings carry across projects, and a project can read narrowly (its own repo(s)) or broadly (everything).
 3. Agents get the right board without configuration in the common case: work in a repo, get that repo's board.
 4. It is never ambiguous which board a write goes to. A wrong guess is worse than a refusal.
 5. Existing homes migrate without rewriting a single record.
@@ -29,13 +29,13 @@ LTM already has a scope, `(workspace, repo)`; the blackboard had none. `ARCHITEC
 - Access control between projects. Every agent that can reach the home can pass `--project` for any project; isolation here prevents accidents, not misuse.
 - Renaming or deleting projects (§11).
 - Cross-machine homes. Roots are absolute paths on one machine (§11).
-- A hierarchy above projects. "Workspace" is an attribute of a project, not a container (§4.1).
+- A hierarchy above projects (§4.1).
 
 ## 3. Layout
 
 ```
 $BLAST_HOME/
-  events.jsonl  events.vecs.f32  MEMORY.md     LTM: one store, scoped by (workspace, repo)
+  events.jsonl  events.vecs.f32  MEMORY.md     LTM: one store, scoped by repo
   projects/
     .lock                                      flock for registry changes
     <id>/
@@ -48,7 +48,7 @@ $BLAST_HOME/
 `project.json`:
 
 ```json
-{"id": "blast", "name": "blast", "workspace": null, "repo": "blast",
+{"id": "blast", "name": "blast", "repo": "blast", "repos": ["blast"],
  "roots": ["/Users/D067954/Claude/blast"], "created": 1792303530.22}
 ```
 
@@ -56,13 +56,11 @@ Project ids match `^[a-z0-9][a-z0-9._-]{0,63}$`, so they are safe as directory n
 
 ## 4. Decisions
 
-### 4.1 One level: project is the partition, workspace is an attribute
+### 4.1 One level: project is the partition, `repos` is its LTM scope
 
-A project carries `workspace` and `repo`, which together are its default LTM scope. There is no `workspaces/<w>/projects/<p>/` hierarchy.
+A project carries `repos` (and `repo`, its primary/first entry), which is its default LTM scope. There is no container hierarchy above `projects/<p>/`.
 
-*Why:* this maps directly onto the LTM's existing `(workspace, repo)` scope instead of inventing a second scoping system. A project can move to another workspace by editing one field, without moving files. "Everything in this workspace" is a read-time filter (`--scope workspace`), which is all a hierarchy would have bought.
-
-*Rejected:* two-level directories. Every path, the resolution rules and the dashboard picker get deeper, and moving a project between workspaces becomes a directory move with ref-rewriting implications.
+*Why:* this maps directly onto LTM's `repo` scope instead of inventing a second scoping system. A single-repo project has `repos: ["<repo>"]`; a multi-repo work directory (`~/work/auth-v2`) lists every repo it touches (`repos: ["gateway", "auth-service"]`).
 
 ### 4.2 Physical partition, not a `project` field in one log
 
@@ -108,17 +106,16 @@ Roots are resolved absolute paths. A root belongs to one project, but nested roo
 
 ### 4.6 LTM stays shared; the project supplies the default scope (single or multi-repo)
 
-Learnings written by `resolve_topic` and `complete_task` are stamped with the project's `workspace` and primary `repo` unless the learning names its own (`--repo`), plus `project_id` (the record field already existed). A project also carries `repos` (populated via repeatable `--repo` on `blast project init` or `blast project add-repo <id> <repo ...>`), supporting a dedicated **work directory** (`~/work/auth-v2`) that touches several git repositories without symlinks or repo ownership conflicts. On the read side, the CLI defaults to the project's scope:
+Learnings written by `resolve_topic` and `complete_task` are stamped with the project's primary `repo` unless the learning names its own (`--repo`), plus `project_id` (the record field already existed). A project also carries `repos` (populated via repeatable `--repo` on `blast project init` or `blast project add-repo <id> <repo ...>`), supporting a dedicated **work directory** (`~/work/auth-v2`) that touches several git repositories without symlinks or repo ownership conflicts. On the read side, the CLI defaults to the project's scope:
 
 | `--scope` | Filter |
 |---|---|
-| `project` (default inside a project) | `workspace = project.workspace`, `repo in project.repos` |
-| `workspace` | `workspace = project.workspace` |
+| `project` (default inside a project) | `repo in project.repos` |
 | `all` (default outside a project) | none |
 
-Explicit `--workspace` / `--repo` always win. `bb show --ltm` uses the project scope.
+Explicit `--repo` always wins. `bb show --ltm` uses the project scope.
 
-LTM keeps its existing scope semantics: dedup (`skip_exact`, `find_similar_memories`) runs within `(workspace, repo)`, and `None` is a wildcard on reads. Two projects that share a repo share its memories, which is intended. `project_id` is recorded for provenance and is not a filter.
+LTM keeps its existing scope semantics: dedup (`skip_exact`, `find_similar_memories`) runs within `repo`, and `None` is a wildcard on reads. Two projects that share a repo share its memories, which is intended. `project_id` is recorded for provenance and is not a filter.
 
 `repos` defaults to the root directory names at `init`, which matches how memories were already scoped (the existing `blast` memories have `repo: "blast"`).
 
@@ -154,7 +151,7 @@ Both still fail open, and the stop hook still blocks at most once per stop.
 One `blast-server` serves all projects of its home:
 
 ```
-GET  /api/projects              [{id, name, workspace, repo, roots, open_topics}], legacy_board
+GET  /api/projects              [{id, name, repo, repos, roots, open_topics}], legacy_board
 GET  /api/state?project=ID      that project's topics + its refs/*.md + the shared MEMORY.md
 GET  /api/live?project=ID       SSE refresh on that project's blackboard.jsonl
 POST /api/topics/extend-budget  {"project", "topic", ...}
@@ -184,7 +181,7 @@ Until a home is migrated, `bb` commands refuse with a migrate hint, the session-
 from blast import BlastEngine
 from blast.projects import init_project, resolve_project, list_projects, migrate_legacy
 
-init_project(home, "infra", roots=["~/src/infra"], workspace="/ws/platform", repo="infra")
+init_project(home, "infra", roots=["~/src/infra"], repo="infra")
 
 eng = BlastEngine(project="infra")        # or $BLAST_PROJECT; project="" = LTM only
 eng.declare_topic(...)                    # writes projects/infra/blackboard.jsonl

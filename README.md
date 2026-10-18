@@ -3,7 +3,7 @@
 File-backed shared memory and task queue for multi-agent workflows.
 
 - **Events**: append-only JSONL log of observations with metadata
-  (workspace, repo, task, author) and a sentence embedding. Queries filter on
+  (repo, task, author) and a sentence embedding. Queries filter on
   metadata, then rank by cosine similarity.
 - **Tasks**: append-only task log with atomic claims (`flock`), leases,
   dependencies and completion.
@@ -16,7 +16,7 @@ the home root and is shared; each project gets its own blackboard, task queue an
 $BLAST_HOME/
   events.jsonl  events.vecs.f32  MEMORY.md     long-term memory, shared
   projects/<id>/
-    project.json                               id, workspace, repo, roots
+    project.json                               id, repo, repos, roots
     blackboard.jsonl  tasks.jsonl  refs/       this project's working memory
 ```
 
@@ -24,10 +24,11 @@ $BLAST_HOME/
 
 ```bash
 blast project init blast                      # register; root = the git root (or cwd)
-blast project init infra --root ~/src/infra --workspace /ws/platform --repo infra
+blast project init infra --root ~/src/infra --repo infra
 blast project ls                              # * marks the current one, with open-topic counts
 blast project show                            # current project and how it was found
 blast project add-root blast ~/src/blast-docs
+blast project add-repo infra gateway auth-service
 ```
 
 Commands find the project from `--project ID`, else `$BLAST_PROJECT`, else the
@@ -35,9 +36,9 @@ registered project whose root contains the current directory (the deepest root
 wins). There is no default project: `blast bb ...` refuses to run in an
 unregistered directory, so two repos never share a board by accident.
 
-A project's `(workspace, repo)` is its long-term-memory scope. Learnings written
-by `bb resolve` and `complete_task` are stamped with it, and `mem query` and
-`bb show --ltm` search it by default (`--scope workspace|all` widens).
+A project's `repos` (and primary `repo`) is its long-term-memory scope. Learnings written
+by `bb resolve` and `complete_task` are stamped with `repo`, and `mem query` and
+`bb show --ltm` search all `project.repos` by default (`--scope all` widens).
 Entry ids are per project; cite another project's entry as `<project>:b_...`.
 
 A home created before projects keeps its board at the root; move it with
@@ -145,7 +146,7 @@ HTTP API (JSON; POST bodies need `Content-Type: application/json`):
 GET  /health                    -> {"status": "ok" | "loading", "model": "all-MiniLM-L6-v2", "dim": 384, "blast_home": ...}
                                    (503 if the model failed to load or with --no-embed)
 POST /embed                     {"texts": ["..."]} -> {"model": ..., "dim": 384, "embeddings": [[...]]}
-GET  /api/projects              -> {"projects": [{"id", "workspace", "repo", "roots", "open_topics"}, ...], "legacy_board": null}
+GET  /api/projects              -> {"projects": [{"id", "repo", "repos", "roots", "open_topics"}, ...], "legacy_board": null}
 GET  /api/state?project=ID      -> {"project": "ID", "topics": [...], "files": {...}}
 GET  /api/live?project=ID       server-sent events, "refresh" whenever that project's blackboard changes
 POST /api/topics/extend-budget  {"project": "ID", "topic": "t_...", "additional_turns": 2, "summary": "..."}

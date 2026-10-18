@@ -15,8 +15,8 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb compact  [TOPIC] --summary ...
     blast bb extend   [TOPIC] --turns 1 --summary ...     (humans only)
     blast bb ref      b_... | e_... | refs/<file> | <project>:<ref>
-    blast mem query TEXT [--scope project|workspace|all] [--repo R] [--k 5]
-    blast project init ID [--root DIR] [--workspace W] [--repo R ...]
+    blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
+    blast project init ID [--root DIR] [--repo R ...]
     blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...] | migrate ID [--root DIR]
     blast hook session-start | stop              Claude Code hooks (read hook JSON on stdin)
     blast setup claude [--user] [--blast-home H] [--project ID]  install the skill + hooks
@@ -223,18 +223,15 @@ def _unattach(eng: BlastEngine, rels: List[str]) -> None:
             pass
 
 
-def _ltm_scope(eng: BlastEngine, scope: Optional[str], workspace: Optional[str],
-               repo: Optional[str]) -> "tuple[Optional[str], Any]":
-    """LTM filters: explicit --workspace/--repo win, else the project's scope.
-    scope: project = (workspace, repos), workspace = workspace only, all = no filter."""
+def _ltm_scope(eng: BlastEngine, scope: Optional[str], repo: Optional[str]) -> Any:
+    """LTM repo filter: explicit --repo wins, else the project's repos (or None for --scope all)."""
     explicit_repos = _split_ids([repo]) if repo is not None else []
     explicit_repo: Any = (explicit_repos[0] if len(explicit_repos) == 1 else explicit_repos) if explicit_repos else repo
     p = eng.project
     if p is None or (scope or "project") == "all":
-        return workspace, explicit_repo
+        return explicit_repo
     proj_repo: Any = p.repos if len(p.repos) > 1 else p.repo
-    return (workspace if workspace is not None else p.workspace,
-            explicit_repo if repo is not None or scope == "workspace" else proj_repo)
+    return explicit_repo if repo is not None else proj_repo
 
 
 def _emit(args: argparse.Namespace, payload: Dict[str, Any], lines: List[str]) -> None:
@@ -271,8 +268,8 @@ def cmd_ls(args, eng: BlastEngine) -> None:
 
 def cmd_show(args, eng: BlastEngine) -> None:
     tid = _resolve_topic(eng, args.topic)
-    ws, repo = _ltm_scope(eng, "project", args.workspace, args.repo)
-    ctx = eng.get_topic_turn_context(tid, workspace=ws, repo=repo, include_ltm=args.ltm)
+    repo = _ltm_scope(eng, "project", args.repo)
+    ctx = eng.get_topic_turn_context(tid, repo=repo, include_ltm=args.ltm)
     t = eng.get_blackboard_state(tid)
     if args.json:
         print(json.dumps(ctx | {"next": next_step(t)}, indent=2, default=str))
@@ -391,7 +388,7 @@ def _learnings(args) -> List[Dict[str, Any]]:
     if args.learnings:
         loaded = _json_arg(args.learnings, "--learnings")
         if not isinstance(loaded, list):
-            raise CliError("--learnings must be a JSON list of {summary, category?, tags?, repo?, workspace?}")
+            raise CliError("--learnings must be a JSON list of {summary, category?, tags?, repo?}")
         for it in loaded:
             items.append({"summary": it} if isinstance(it, str) else dict(it))
     for it in items:
@@ -400,8 +397,6 @@ def _learnings(args) -> List[Dict[str, Any]]:
         it.setdefault("category", args.category)
         if args.repo:
             it.setdefault("repo", args.repo)
-        if args.workspace:
-            it.setdefault("workspace", args.workspace)
         if args.tag:
             it.setdefault("tags", list(args.tag))
     return items
@@ -458,8 +453,8 @@ def cmd_ref(args, eng):
 
 
 def cmd_mem_query(args, eng):
-    ws, repo = _ltm_scope(eng, args.scope, args.workspace, args.repo)
-    res = eng.query_events(args.text, top_k=args.k, filter_workspace=ws,
+    repo = _ltm_scope(eng, args.scope, args.repo)
+    res = eng.query_events(args.text, top_k=args.k,
                            filter_repo=repo, filter_category=args.category)
     if args.json:
         print(json.dumps([{k: v for k, v in r.items() if k != "embedding"} for r in res], indent=2, default=str))
@@ -591,10 +586,9 @@ def _resolve_roots(args) -> List[str]:
 
 def _project_line(p: Project, open_count: Optional[int] = None, current: bool = False) -> str:
     repos_str = ", ".join(p.repos) if p.repos else (p.repo or "-")
-    scope = f"{p.workspace or '-'} | {repos_str}"
     n = "" if open_count is None else f"  {open_count} open"
     roots = ", ".join(p.roots) or "(no roots: --project / $BLAST_PROJECT only)"
-    return f"{'*' if current else ' '} {p.id:<20} scope {scope}{n}  roots {roots}"
+    return f"{'*' if current else ' '} {p.id:<20} repo {repos_str}{n}  roots {roots}"
 
 
 def _open_count(home: Path, p: Project) -> int:
@@ -622,7 +616,7 @@ def cmd_project_init(args) -> None:
     home = _home(args)
     roots = _resolve_roots(args)
     repos = _default_repos(args, roots)
-    p = init_project(home, args.id, roots=roots, name=args.name, workspace=args.workspace, repos=repos)
+    p = init_project(home, args.id, roots=roots, name=args.name, repos=repos)
     lines = [f"project {p.id} registered at {p.dir}", _project_line(p)]
     _emit(args, {"project": p.to_dict(), "dir": str(p.dir)}, lines + _legacy_note(home))
 
@@ -662,7 +656,7 @@ def cmd_project_show(args) -> None:
     p, how = resolve_project(home, explicit=_project_arg(args))
     repos_str = ", ".join(p.repos) if p.repos else (p.repo or "-")
     _emit(args, {"project": p.to_dict(), "dir": str(p.dir), "resolved_by": how},
-          [f"{p.id} (from {how})", f"dir       {p.dir}", f"workspace {p.workspace or '-'}",
+          [f"{p.id} (from {how})", f"dir       {p.dir}",
            f"repo      {repos_str}", f"roots     {', '.join(p.roots) or '-'}"])
 
 
@@ -675,7 +669,7 @@ def cmd_project_migrate(args) -> None:
         repos = given
     except ValueError:
         repos = _default_repos(args, roots)
-    res = migrate_legacy(home, args.id, roots=roots, name=args.name, workspace=args.workspace, repos=repos)
+    res = migrate_legacy(home, args.id, roots=roots, name=args.name, repos=repos)
     _emit(args, res, [f"moved {len(res['moved'])} item(s) into {res['dir']}"] +
           [f"  {m}" for m in res["moved"][:20]] +
           ([f"  ... {len(res['moved']) - 20} more"] if len(res["moved"]) > 20 else []))
@@ -721,7 +715,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--last", type=int, default=0, help="only the last N entries since the checkpoint")
     sp.add_argument("--ltm", action="store_true", help="inject long-term memory (turn 1 only)")
     sp.add_argument("--repo")
-    sp.add_argument("--workspace")
     sp.set_defaults(fn=cmd_show)
 
     sp = bb.add_parser("declare", parents=[common], help="declare a topic")
@@ -777,11 +770,10 @@ def build_parser() -> argparse.ArgumentParser:
                     choices=["RESOLVED", "ABANDONED", "BUDGET_LIMITED"])
     sp.add_argument("--chosen", help="winning idea b_...")
     sp.add_argument("--learning", action="append", help="one distilled, reusable fact (repeatable)")
-    sp.add_argument("--learnings", help="JSON list (text, -, or @file) of {summary, category, tags, repo, workspace}")
+    sp.add_argument("--learnings", help="JSON list (text, -, or @file) of {summary, category, tags, repo}")
     sp.add_argument("--category", default="decision", help="category for --learning items (default decision)")
     sp.add_argument("--tag", action="append", help="tag for --learning items")
     sp.add_argument("--repo")
-    sp.add_argument("--workspace")
     sp.set_defaults(fn=cmd_resolve)
 
     sp = bb.add_parser("compact", parents=[common], help="checkpoint: collapse entries into one summary")
@@ -804,11 +796,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp = mem.add_parser("query", parents=[common], help="hybrid search over active memories")
     sp.add_argument("text")
     sp.add_argument("--k", type=int, default=5)
-    sp.add_argument("--scope", choices=["project", "workspace", "all"], default="project",
-                    help="project = its (workspace, repo); workspace = its workspace; all (default project, "
+    sp.add_argument("--scope", choices=["project", "all"], default="project",
+                    help="project = its repo(s); all = no repo filter (default project, "
                          "or all outside a project)")
     sp.add_argument("--repo")
-    sp.add_argument("--workspace")
     sp.add_argument("--category")
     sp.set_defaults(fn=cmd_mem_query, project_mode="optional")
 
@@ -820,7 +811,6 @@ def build_parser() -> argparse.ArgumentParser:
                     help="directory whose subtree uses this project (repeatable; default: the git root, else cwd)")
     sp.add_argument("--no-root", action="store_true", help="no root: reachable via --project / $BLAST_PROJECT only")
     sp.add_argument("--name")
-    sp.add_argument("--workspace", help="LTM workspace for this project's learnings")
     sp.add_argument("--repo", action="append",
                     help="LTM repo(s) for this project (repeatable or comma-separated; default: the root's dir name)")
     sp.set_defaults(fn=cmd_project_init, no_engine=True)
@@ -842,7 +832,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--root", action="append", help="as for init")
     sp.add_argument("--no-root", action="store_true")
     sp.add_argument("--name")
-    sp.add_argument("--workspace")
     sp.add_argument("--repo", action="append")
     sp.set_defaults(fn=cmd_project_migrate, no_engine=True)
 

@@ -145,33 +145,28 @@ def test_backward_compatibility_inline_embeddings(engine):
 def test_find_similar_memories(engine):
     eid1 = engine.push_event(
         "RK3588 NPU DMA crashes unless tensor dims are multiples of 64 bytes.",
-        workspace="/ws/prod",
         repo="vision-driver",
         tags=["rockchip", "dma"],
     )
-    # Different repo in same workspace
+    # Different repo
     eid2 = engine.push_event(
         "gRPC HTTP2 streams max concurrency set to 100.",
-        workspace="/ws/prod",
         repo="rpc-gateway",
     )
-    # Different workspace
+    # Another different repo with identical text
     eid3 = engine.push_event(
         "RK3588 NPU DMA crashes unless tensor dims are multiples of 64 bytes.",
-        workspace="/ws/other",
-        repo="vision-driver",
+        repo="other-driver",
     )
 
     # Paraphrase with sufficient overlap for bag-of-words FakeEmbedder
     sims = engine.find_similar_memories(
         "RK3588 NPU DMA driver fails when tensor dims not 64 bytes.",
-        workspace="/ws/prod",
         repo="vision-driver",
         tags=["dma"],
     )
     assert len(sims) == 1
     assert sims[0]["id"] == eid1
-    assert sims[0]["workspace"] == "/ws/prod"
     assert sims[0]["repo"] == "vision-driver"
     assert sims[0]["similarity"] >= 0.55
     assert sims[0]["jaccard"] >= 0.30
@@ -179,7 +174,6 @@ def test_find_similar_memories(engine):
     # Query in rpc-gateway should find eid2, not eid1
     sims_rpc = engine.find_similar_memories(
         "gRPC HTTP2 streams max concurrency set to 100.",
-        workspace="/ws/prod",
         repo="rpc-gateway",
     )
     assert len(sims_rpc) == 1
@@ -189,7 +183,6 @@ def test_find_similar_memories(engine):
 def test_on_conflict_skip_exact(engine):
     eid1 = engine.push_event(
         "Default gRPC port is 8443",
-        workspace="/ws/prod",
         repo="rpc-gateway",
         on_conflict="skip_exact",
     )
@@ -197,7 +190,6 @@ def test_on_conflict_skip_exact(engine):
     # Identical normalized text in same scope: skipped and returns eid1
     eid1_retry = engine.push_event(
         "  default   grpc  port is  8443 \n",
-        workspace="/ws/prod",
         repo="rpc-gateway",
         on_conflict="skip_exact",
     )
@@ -208,7 +200,6 @@ def test_on_conflict_skip_exact(engine):
     # Parameter update: text is not identical -> NOT skipped, new event created
     eid2 = engine.push_event(
         "Default gRPC port is 9443",
-        workspace="/ws/prod",
         repo="rpc-gateway",
         on_conflict="skip_exact",
     )
@@ -219,7 +210,6 @@ def test_on_conflict_skip_exact(engine):
     # Same text but different repo scope -> NOT skipped
     eid3 = engine.push_event(
         "Default gRPC port is 8443",
-        workspace="/ws/prod",
         repo="auth-service",
         on_conflict="skip_exact",
     )
@@ -230,13 +220,11 @@ def test_on_conflict_skip_exact(engine):
 def test_on_conflict_ignore(engine):
     eid1 = engine.push_event(
         "Repeatable observation statement",
-        workspace="/ws",
         repo="r",
         on_conflict="ignore",
     )
     eid2 = engine.push_event(
         "Repeatable observation statement",
-        workspace="/ws",
         repo="r",
         on_conflict="ignore",
     )
@@ -247,7 +235,6 @@ def test_on_conflict_ignore(engine):
 def test_on_conflict_raise(engine):
     engine.push_event(
         "RK3588 NPU DMA crashes unless tensor dims are multiples of 64 bytes.",
-        workspace="/ws/ind",
         repo="vision-driver",
         tags=["rockchip", "dma"],
     )
@@ -255,13 +242,12 @@ def test_on_conflict_raise(engine):
     with pytest.raises(DuplicateMemoryError) as exc_info:
         engine.push_event(
             "RK3588 NPU DMA driver fails when tensor dims not 64 bytes.",
-            workspace="/ws/ind",
             repo="vision-driver",
             tags=["dma"],
             on_conflict="raise",
         )
     assert len(exc_info.value.candidates) >= 1
-    assert exc_info.value.candidates[0]["workspace"] == "/ws/ind"
+    assert exc_info.value.candidates[0]["repo"] == "vision-driver"
 
     # Invalid policy raises ValueError
     with pytest.raises(ValueError, match="invalid on_conflict policy"):
@@ -370,20 +356,17 @@ def test_render_memory_view(engine):
     eid1 = engine.push_event(
         "RK3588 NPU DMA crashes unless tensor dims are multiples of 64 bytes.",
         category="constraint",
-        workspace="/ws/prod",
         repo="vision-driver",
         tags=["rockchip", "dma"],
     )
     eid2 = engine.push_event(
         "Default gRPC port changed to 9443.",
         category="config",
-        workspace="/ws/prod",
         repo="rpc-gateway",
     )
     eid_old = engine.push_event(
         "Obsolete configuration parameter",
         category="config",
-        workspace="/ws/prod",
         repo="rpc-gateway",
     )
     engine.supersede_event(eid_old, None, reason="deprecated")
@@ -397,8 +380,8 @@ def test_render_memory_view(engine):
     assert f"[{eid_old}]" not in md_content
 
     # Scope and category headings
-    assert "## Scope: `/ws/prod` | `vision-driver`" in md_content
-    assert "## Scope: `/ws/prod` | `rpc-gateway`" in md_content
+    assert "## Scope: `vision-driver`" in md_content
+    assert "## Scope: `rpc-gateway`" in md_content
     assert "### `constraint`" in md_content
     assert "### `config`" in md_content
     assert "(tags: dma, rockchip)" in md_content
@@ -432,7 +415,6 @@ def test_real_model_find_similar_and_query(tmp_path):
 
     eid1 = engine.push_event(
         "RK3588 NPU DMA crashes unless tensor dims are multiples of 64 bytes.",
-        workspace="/ws/prod",
         repo="vision-driver",
         tags=["rockchip", "dma"],
     )
@@ -441,7 +423,6 @@ def test_real_model_find_similar_and_query(tmp_path):
     paraphrase = "NPU DMA driver faults if tensor dimension is not a multiple of 64 bytes."
     sims = engine.find_similar_memories(
         paraphrase,
-        workspace="/ws/prod",
         repo="vision-driver",
         tags=["dma"],
     )
@@ -462,7 +443,6 @@ def test_turn_1_ltm_injection_and_dashboard_memory_md(engine):
     # 1. Push an event in scope
     eid = engine.push_event(
         "Always use O_DIRECT with 4096-byte aligned buffers",
-        workspace="/ws/alpha",
         repo="storage-engine",
         tags=["io", "alignment"],
     )
@@ -481,7 +461,6 @@ def test_turn_1_ltm_injection_and_dashboard_memory_md(engine):
     # 4. get_topic_turn_context with include_ltm=True for Turn 1
     ctx_ltm = engine.get_topic_turn_context(
         "t_storage_fix",
-        workspace="/ws/alpha",
         repo="storage-engine",
         include_ltm=True,
     )

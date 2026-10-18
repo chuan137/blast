@@ -3,7 +3,7 @@
     $BLAST_HOME/
       events.jsonl  events.vecs.f32  MEMORY.md     long-term memory, shared by every project
       projects/<id>/
-        project.json                               id, name, workspace, repo, roots
+        project.json                               id, name, repo, repos, roots
         blackboard.jsonl  tasks.jsonl  refs/       this project's working memory
 
 A project is registered explicitly (``blast project init``) and is found, in order,
@@ -11,8 +11,8 @@ from an explicit id, ``$BLAST_PROJECT``, or the current directory falling under 
 its ``roots`` (the longest matching root wins). Nothing falls back to a default
 project: an unresolved write is refused, so two projects never share a board by accident.
 
-A project's ``(workspace, repo)`` is its default long-term-memory scope: learnings it
-writes are stamped with it, and reads default to it.
+A project's ``repos`` is its default long-term-memory scope: learnings it writes are
+stamped with its primary ``repo``, and reads default to matching its ``repos``.
 """
 from __future__ import annotations
 
@@ -75,7 +75,6 @@ class Project:
     id: str
     dir: Path
     name: str = ""
-    workspace: Optional[str] = None
     repo: Optional[str] = None
     repos: List[str] = field(default_factory=list)
     roots: List[str] = field(default_factory=list)
@@ -98,7 +97,7 @@ class Project:
         return self.dir / "refs"
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"id": self.id, "name": self.name or self.id, "workspace": self.workspace,
+        return {"id": self.id, "name": self.name or self.id,
                 "repo": self.repo, "repos": list(self.repos), "roots": list(self.roots), "created": self.created}
 
     def ensure_files(self) -> None:
@@ -137,7 +136,7 @@ def _read_project(pdir: Path) -> Project:
     data = json.loads((pdir / PROJECT_FILE).read_text(encoding="utf-8"))
     return Project(
         id=pdir.name, dir=pdir, name=data.get("name") or pdir.name,
-        workspace=data.get("workspace"), repo=data.get("repo"), repos=data.get("repos") or [],
+        repo=data.get("repo"), repos=data.get("repos") or [],
         roots=[str(r) for r in data.get("roots") or []], created=float(data.get("created") or 0),
     )
 
@@ -174,8 +173,7 @@ def _norm_roots(roots: Optional[List[str]]) -> List[str]:
 
 
 def init_project(home: Path, pid: str, roots: Optional[List[str]] = None, name: Optional[str] = None,
-                 workspace: Optional[str] = None, repo: Optional[Any] = None,
-                 repos: Optional[List[str]] = None) -> Project:
+                 repo: Optional[Any] = None, repos: Optional[List[str]] = None) -> Project:
     """Register a project. A root may belong to one project only; nested roots are fine
     (the deepest one wins when resolving)."""
     validate_id(pid)
@@ -191,7 +189,7 @@ def init_project(home: Path, pid: str, roots: Optional[List[str]] = None, name: 
             if owner:
                 raise ProjectExistsError(f"{r} already belongs to project {owner.id!r}")
         pdir.mkdir(exist_ok=True)
-        p = Project(id=pid, dir=pdir, name=name or pid, workspace=workspace, repos=norm_repos,
+        p = Project(id=pid, dir=pdir, name=name or pid, repos=norm_repos,
                     roots=roots, created=time.time())
         p.ensure_files()
         _write_project(p)
@@ -294,8 +292,7 @@ def _legacy_items(home: Path) -> List[Path]:
 
 
 def migrate_legacy(home: Path, pid: str, roots: Optional[List[str]] = None, name: Optional[str] = None,
-                   workspace: Optional[str] = None, repo: Optional[Any] = None,
-                   repos: Optional[List[str]] = None) -> Dict[str, Any]:
+                   repo: Optional[Any] = None, repos: Optional[List[str]] = None) -> Dict[str, Any]:
     """Move a pre-project home's blackboard.jsonl, tasks.jsonl and refs/* into projects/<pid>/.
 
     Files are renamed, never rewritten, so every record and every `refs/...` string stays
@@ -332,9 +329,6 @@ def migrate_legacy(home: Path, pid: str, roots: Optional[List[str]] = None, name
             if name is not None and name != p.name:
                 p.name = name
                 changed = True
-            if workspace is not None and workspace != p.workspace:
-                p.workspace = workspace
-                changed = True
             for rp in norm_repos:
                 if rp not in p.repos:
                     p.repos.append(rp)
@@ -345,7 +339,7 @@ def migrate_legacy(home: Path, pid: str, roots: Optional[List[str]] = None, name
                 _write_project(p)
         else:
             pdir.mkdir(exist_ok=True)
-            p = Project(id=pid, dir=pdir, name=name or pid, workspace=workspace, repos=norm_repos,
+            p = Project(id=pid, dir=pdir, name=name or pid, repos=norm_repos,
                         roots=norm_roots, created=time.time())
             p.ensure_files()
             _write_project(p)

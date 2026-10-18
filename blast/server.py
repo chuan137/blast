@@ -18,7 +18,7 @@ Embeddings (used by RemoteEmbedder):
 
 Dashboard (one server serves every project of the home):
     GET  /                          inspector UI
-    GET  /api/projects              [{"id", "name", "workspace", "repo", "roots", "open_topics"}, ...]
+    GET  /api/projects              [{"id", "name", "repo", "repos", "roots", "open_topics"}, ...]
     GET  /api/state?project=ID      that project's topics, replayed from its blackboard.jsonl
     GET  /api/live?project=ID       server-sent events: "refresh" on that blackboard's change
     POST /api/topics/extend-budget  {"project", "topic", "additional_turns"?, "summary"?, "author"?}
