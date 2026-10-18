@@ -24,6 +24,8 @@
       --accent-blue: #3b82f6;
       --accent-amber: #f59e0b;
       --accent-purple: #8b5cf6;
+      --accent-pink: #db2777;
+      --accent-cyan: #0891b2;
     }
 
     html.dark {
@@ -39,6 +41,8 @@
       --accent-blue: #60a5fa;
       --accent-amber: #fbbf24;
       --accent-purple: #a78bfa;
+      --accent-pink: #f472b6;
+      --accent-cyan: #22d3ee;
     }
 
     body {
@@ -108,36 +112,6 @@
     .chip { display: inline-flex; align-items: center; height: 22px; padding: 0 6px; border-radius: 6px; background: var(--bg-elevated);
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text-sub); }
     button.chip:hover { color: var(--text-main); }
-    .card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 12px; overflow: hidden;
-      transition: border-color .15s; }
-    .card:hover { border-color: var(--border-medium); }
-    .card-head { display: flex; align-items: center; gap: 8px; padding: 14px 16px 0; }
-    .card-body { padding: 8px 16px 14px; }
-    .card-text { color: var(--text-sub); line-height: 1.6; }
-    /* One summary per entry: the headline when collapsed, the whole text in place when open */
-    .card-text .sum-head { color: var(--text-main); }
-    .card-text .sum-full { display: none; }
-    .card.is-open .card-text .sum-head { display: none; }
-    .card.is-open .card-text .sum-full { display: block; }
-    /* A CONTINUE decider is routine: one quiet line, click for the full text */
-    .card.decider-min { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; padding: 2px 16px;
-      border: 0; background: transparent; font-size: 12px; color: var(--text-faint); }
-    .decider-min .verdict { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; white-space: nowrap; }
-    .decider-min .card-text { flex: 1; min-width: 0; color: var(--text-faint); line-height: 1.6; }
-    .decider-min .card-text .sum-head { color: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .decider-min.is-open .card-text { flex-basis: 100%; margin-top: 4px; color: var(--text-sub); }
-    .decider-min .card-text.is-expandable:hover { color: var(--text-sub); }
-    .decider-min .rich > p:first-child { color: inherit; }
-    .card.decider-stop { border-style: dashed; background: transparent; }
-    .card.decider-stop.is-forced { border-style: solid; border-color: color-mix(in srgb, var(--accent-amber) 45%, transparent);
-      background: color-mix(in srgb, var(--accent-amber) 6%, transparent); }
-    .rule-tag { font-size: 12px; color: var(--text-faint); }
-    .is-forced .rule-tag { color: var(--accent-amber); }
-    /* Expandable text toggles on click; a trailing ellipsis says there is more */
-    .card-text.is-expandable { cursor: pointer; border-radius: 6px; }
-    .card-text.is-expandable:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 4px; }
-    .card-text.is-expandable .sum-head::after { content: " …"; color: var(--text-faint); }
-    .card-text.is-expandable:hover .sum-head::after { color: var(--text-main); }
     .rich > * + * { margin-top: 8px; }
     .rich > p:first-child { color: var(--text-main); }
     .rich ul, .rich ol { padding-left: 20px; }
@@ -154,10 +128,106 @@
     .rich th, .rich td { padding: 4px 8px; border: 1px solid var(--border-subtle); text-align: left; }
     .rich th { font-weight: 500; color: var(--text-main); }
     .rich a { color: var(--accent-blue); text-decoration: underline; text-underline-offset: 2px; }
-    .card .facts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 10px; font-size: 12px; color: var(--text-faint); }
-    .card .facts b { font-weight: 500; color: var(--text-sub); }
-    .card-foot { display: flex; align-items: center; gap: 4px 16px; flex-wrap: wrap; min-height: 40px; padding: 6px 16px;
-      border-top: 1px solid var(--border-subtle); background: var(--bg-canvas); font-size: 12px; }
+    /* ---- Deliberation stream: a chat log, not a stack of cards. Messages hang
+       off an avatar gutter; decider checks and other board events are one quiet
+       line between them. ---- */
+    .stream { --gutter: 28px; }
+    .msg, .evt { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); column-gap: 12px;
+      margin-left: -8px; margin-right: -8px; padding-left: 8px; padding-right: 8px; border-radius: 10px; }
+    .msg { padding-top: 6px; padding-bottom: 6px; }
+    .msg + .msg { margin-top: 12px; }
+    .msg.is-cont { margin-top: 0; }
+    .msg-gutter { padding-top: 1px; }
+    .avatar { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 999px;
+      font-size: 11px; font-weight: 600; letter-spacing: .02em; color: var(--hue);
+      background: color-mix(in srgb, var(--hue) 16%, transparent); }
+    .msg-main { min-width: 0; }
+    .msg-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; height: 22px; line-height: 22px; }
+    .msg-author { min-width: 0; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .msg-kind { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; font-size: 12px; color: var(--text-faint); white-space: nowrap; }
+    .msg-kind .tick { width: 6px; height: 6px; border-radius: 999px; background: var(--tick, var(--text-faint)); transform: translateY(-1px); }
+    .msg-time { flex-shrink: 0; font-size: 12px; color: var(--text-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .msg-id { margin-left: auto; flex-shrink: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+      color: var(--text-faint); opacity: 0; transition: opacity .15s, color .15s; }
+    .msg:hover .msg-id, .msg-id:focus-visible { opacity: 1; }
+    .msg-id:hover { color: var(--text-main); }
+    .msg-reply { display: flex; align-items: center; gap: 6px; max-width: 100%; margin: 0 0 2px; font-size: 12px; color: var(--text-faint); text-align: left; }
+    .msg-reply svg { width: 13px; height: 13px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .msg-reply .who { flex-shrink: 0; color: var(--text-sub); }
+    .msg-reply .quote { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .msg-reply .quote code { font-size: 11px; }
+    button.msg-reply:hover, button.msg-reply:hover .who { color: var(--text-main); }
+    .msg-text { position: relative; max-height: calc(1.6em * 6); overflow: hidden; font-size: 13.5px; line-height: 1.6;
+      color: var(--text-sub); user-select: text; }
+    .msg-text .rich-empty { color: var(--text-faint); font-style: italic; }
+    .msg-text.is-clamped { cursor: pointer; -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent);
+      mask-image: linear-gradient(to bottom, #000 55%, transparent); }
+    .msg.is-open .msg-text { max-height: none; cursor: auto; -webkit-mask-image: none; mask-image: none; }
+    .msg-more { display: none; margin-top: 2px; font-size: 12px; color: var(--text-faint); }
+    .msg-more:hover { color: var(--text-main); }
+    .msg.has-more .msg-more { display: inline-block; }
+    .msg-more .less, .msg.is-open .msg-more .more { display: none; }
+    .msg.is-open .msg-more .less { display: inline; }
+    .msg-facts { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 6px; font-size: 12px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+    .msg-facts b { font-weight: 500; color: var(--text-sub); }
+    .msg-files { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; font-size: 12px; }
+
+    /* Board events (decider checks, budget changes, reopenings): one line in the
+       stream, click to read the full text. A STOP stays open and reads brighter. */
+    .evt { margin-top: 14px; margin-bottom: 14px; font-size: 12px; color: var(--text-faint); }
+    .evt.is-decider { margin-bottom: 26px; }  /* a decider closes its turn */
+    .evt-icon { grid-row: 1; display: flex; align-items: center; justify-content: center; height: 20px; color: var(--evt, var(--text-faint)); }
+    .evt-icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .evt-line { grid-column: 2; display: flex; align-items: baseline; gap: 8px; min-width: 0; height: 20px; line-height: 20px; }
+    .evt-label { flex-shrink: 0; white-space: nowrap; color: var(--text-sub); }
+    .evt-label b { font-weight: 500; color: var(--text-main); }
+    .evt-head { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .evt-head code { font-size: 11px; }
+    .evt-chev { width: 12px; height: 12px; flex-shrink: 0; align-self: center; fill: none; stroke: currentColor; stroke-width: 2;
+      opacity: 0; transition: opacity .15s, transform .15s; }
+    .evt.is-expandable .evt-line { cursor: pointer; border-radius: 6px; }
+    .evt.is-expandable .evt-line:hover, .evt.is-expandable .evt-line:hover .evt-label { color: var(--text-main); }
+    .evt.is-expandable .evt-line:hover .evt-chev, .evt.is-open .evt-chev { opacity: 1; }
+    .evt-line:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 2px; }
+    .evt.is-open .evt-chev { transform: rotate(180deg); }
+    .evt.is-open .evt-head { visibility: hidden; }
+    .evt-body { display: none; grid-column: 2; margin-top: 2px; font-size: 13px; line-height: 1.6; color: var(--text-sub); user-select: text; }
+    .evt-body .rich > p:first-child { color: inherit; }
+    .evt.is-open .evt-body { display: block; }
+    .evt.is-stop { --evt: var(--accent-green); }
+    .evt.is-stop .evt-label { color: var(--text-main); }
+    .evt.is-forced { --evt: var(--accent-amber); }
+    .rule-tag { color: var(--text-faint); }
+    .is-forced .rule-tag { color: var(--accent-amber); }
+    /* The topic is still running: a quiet "typing" line at the end of the stream */
+    .evt.is-live { margin-bottom: 0; }
+    .dots { display: inline-flex; gap: 3px; }
+    .dots i { width: 4px; height: 4px; border-radius: 999px; background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
+    .dots i:nth-child(2) { animation-delay: .16s; }
+    .dots i:nth-child(3) { animation-delay: .32s; }
+    @keyframes dot-pulse { 0%, 80%, 100% { opacity: .2; } 40% { opacity: 1; } }
+
+    /* Live arrivals slide in; a jumped-to entry flashes */
+    .is-new { animation: stream-in .32s ease-out both; }
+    @keyframes stream-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+    .flash { animation: flash 1.6s ease-out; }
+    @keyframes flash { 0%, 35% { background: color-mix(in srgb, var(--accent-blue) 12%, transparent); } 100% { background: transparent; } }
+    .jump-latest { position: absolute; left: 50%; bottom: 16px; z-index: 20; transform: translateX(-50%); display: inline-flex; align-items: center;
+      gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; background: var(--bg-surface); color: var(--text-main); font-size: 12px;
+      box-shadow: 0 0 0 1px var(--border-subtle), 0 8px 24px rgba(0, 0, 0, .25); }
+    .jump-latest.hidden { display: none; }
+    .jump-latest svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+    /* Timeline and audit views: same quiet language, no boxes */
+    .tl-turn + .tl-turn { margin-top: 24px; }
+    .tl-head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 8px 4px; font-size: 12px; color: var(--text-faint); }
+    .tl-head b { font-weight: 500; color: var(--text-main); font-size: 13px; }
+    .tl-kind { flex-shrink: 0; width: 112px; font-size: 12px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .audit-stats { display: flex; flex-wrap: wrap; gap: 12px 48px; padding: 4px 0 8px; }
+    .audit-stats .num { margin-top: 2px; font-size: 22px; font-weight: 600; color: var(--text-main); font-variant-numeric: tabular-nums; }
+    .audit-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 32px; padding: 0 8px; border-radius: 8px; font-size: 12px; }
+    .audit-row:hover { background: var(--bg-elevated); }
+
     .file-link { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; color: var(--text-sub);
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
     .file-link svg { width: 14px; height: 14px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
@@ -167,9 +237,6 @@
     /* Narrow windows: the file panel slides over the thread instead of squeezing it */
     #right-inspector.is-overlay { position: absolute; top: 0; right: 0; bottom: 0; z-index: 40;
       max-width: calc(100vw - 48px); box-shadow: -16px 0 40px rgba(0, 0, 0, .28); }
-    #view-thread .turn + .turn { margin-top: 36px; }
-    .turn > * + * { margin-top: 16px; }
-    .turn > .decider-min { margin-top: 10px; }
 
     /* Pinned topic header */
     .status-quiet { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: 6px; font-size: 12px; color: var(--text-faint); white-space: nowrap; }
@@ -288,7 +355,7 @@
     </aside>
 
     <!-- CENTER -->
-    <main class="flex-1 flex flex-col bg-[var(--bg-canvas)] overflow-hidden min-w-0">
+    <main class="relative flex-1 flex flex-col bg-[var(--bg-canvas)] overflow-hidden min-w-0">
       <div id="center-bar" class="bar" style="container: centerbar / inline-size">
         <button id="sidebar-open-btn" onclick="toggleLeftSidebar()" class="icon-btn hidden" title="Show sidebar ([)">
           <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 4.5v15"/></svg>
@@ -353,10 +420,13 @@
       <div id="center-scroll" class="flex-1 overflow-y-auto">
         <div class="max-w-3xl mx-auto px-6 pt-5 pb-10">
           <div id="view-thread"></div>
-          <div id="view-timeline" class="hidden space-y-4"></div>
+          <div id="view-timeline" class="hidden"></div>
           <div id="view-audit" class="hidden space-y-4"></div>
         </div>
       </div>
+      <button id="jump-latest" type="button" class="jump-latest hidden" onclick="jumpToLatest()">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg><span></span>
+      </button>
     </main>
 
     <!-- SPLITTER -->
@@ -786,29 +856,73 @@
       if (currentViewMode === 'THREAD') renderThread();
       else if (currentViewMode === 'TIMELINE') renderTimeline();
       else if (currentViewMode === 'AUDIT') renderAudit();
+      syncJumpLatest();
     }
 
-    // VIEW 1: Render Deliberation Conversation Stream
+    // VIEW 1: the deliberation as a chat stream. Agents' entries are messages;
+    // decider checks, budget extensions and reopenings are one quiet line in
+    // between. Live updates append without losing what the reader opened.
+    var streamState = { topicId: null, seen: {}, expand: {}, pendingNew: 0 };
+
     function renderThread() {
       const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
       if (!topic) return;
 
       const container = document.getElementById('view-thread');
-      var html = '';
+      const scroller = document.getElementById('center-scroll');
+      const switched = streamState.topicId !== topic.id;
+      const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
+      const seen = streamState.seen[topic.id];  // unset on a topic's first render: nothing animates in
+      const nextSeen = {};
+      const byId = {};
+      topic.turns.forEach(function(tn) { tn.entries.forEach(function(e) { if (e.entry_id) byId[e.entry_id] = e; }); });
 
-      // No dividers: the decider closes each turn and carries its number, and
-      // the gap between turn groups does the separating.
+      var html = '', prev = null, fresh = 0, declares = 0;
       topic.turns.forEach(function(turnObj) {
-        var cards = turnObj.entries.map(function(entry) {
-          // The declare record is what the pinned header shows (goal, constraints,
-          // opener), so the thread skips it and starts at the first real entry.
-          if (entry.action === 'DECLARE_TOPIC') return '';
-          return entry.action === 'DECIDER_CHECK' ? renderDeciderCard(entry) : renderEntryCard(entry, topic);
-        }).join('');
-        if (cards) html += '<section class="turn">' + cards + '</section>';
+        turnObj.entries.forEach(function(entry) {
+          var out;
+          if (entry.action === 'DECLARE_TOPIC') {
+            // The first declare is what the pinned header shows; a later one reopened the topic
+            if (declares++ === 0) return;
+            out = renderEventRow(entry, 'reopen');
+            prev = null;
+          } else if (entry.action === 'DECIDER_CHECK') {
+            out = renderDeciderRow(entry);
+            prev = null;
+          } else if (entry.action === 'EXTEND_BUDGET') {
+            out = renderEventRow(entry, 'extend');
+            prev = null;
+          } else {
+            // Consecutive entries by one author in one turn read as one speaker
+            var cont = !!prev && prev.author === (entry.author || 'agent') && prev.turn === turnObj.turn;
+            out = renderMessage(entry, byId, cont);
+            prev = { author: entry.author || 'agent', turn: turnObj.turn };
+          }
+          if (entry.entry_id) {
+            if (seen && !seen[entry.entry_id]) { fresh++; out = out.replace(/^<(\w+) class="/, '<$1 class="is-new '); }
+            nextSeen[entry.entry_id] = 1;
+          }
+          html += out;
+        });
       });
+      html += renderLiveTail(topic);
 
-      container.innerHTML = html;
+      container.innerHTML = html ? '<div class="stream">' + html + '</div>'
+        : '<div class="py-8 text-[var(--text-faint)]">No entries yet.</div>';
+      streamState.seen[topic.id] = nextSeen;
+      streamState.topicId = topic.id;
+
+      syncClamps(container);
+      if (switched) {
+        // A live topic opens at its newest entry, a closed one at its start
+        scroller.scrollTop = topic.status === 'EXPLORING' ? scroller.scrollHeight : 0;
+        streamState.pendingNew = 0;
+      } else if (fresh && nearBottom) {
+        scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
+      } else if (fresh) {
+        streamState.pendingNew += fresh;
+      }
+      syncJumpLatest();
     }
 
     // Files an entry touches: refs it cites, plus files it says it modified.
@@ -923,36 +1037,68 @@
       return '<div class="rich">' + out.join('') + '</div>';
     }
 
-    function renderSummary(text) {
-      var s = splitSummary(text);
-      return {
-        hasMore: s.hasMore,
-        html: '<div class="card-text' + (s.hasMore ? ' is-expandable" role="button" tabindex="0" aria-expanded="false"' +
-                ' onclick="toggleCard(this, event)" onkeydown="toggleCardKey(this, event)"' : '"') + '>' +
-                '<div class="sum-head">' + renderInline(s.head) + '</div>' +
-                (s.hasMore ? '<div class="sum-full">' + renderRich(s.full) + '</div>' : '') +
-              '</div>',
-      };
+    var ICON_REPLY = '<svg viewBox="0 0 24 24"><path d="M9 8l-4 4 4 4"/><path d="M5 12h9a5 5 0 015 5v2"/></svg>';
+    var ICON_NEXT = '<svg viewBox="0 0 24 24"><path d="M5 12h13"/><path d="M13 7l5 5-5 5"/></svg>';
+    var ICON_CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+    var ICON_HALT = '<svg viewBox="0 0 24 24"><path d="M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7z"/><path d="M12 8v4.5M12 15.8v.2"/></svg>';
+    var ICON_PLUS = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>';
+    var ICON_REOPEN = '<svg viewBox="0 0 24 24"><path d="M4 5v5h5"/><path d="M5 15a7.5 7.5 0 102-7.8L4 10"/></svg>';
+
+    // One stable color per author, from the accent set; humans stay neutral
+    var AVATAR_HUES = ['--accent-blue', '--accent-purple', '--accent-green', '--accent-amber', '--accent-pink', '--accent-cyan'];
+    function renderAvatar(author) {
+      var words = String(author).split(/[-_\s.]+/).filter(function(w) { return w && !/^agent$/i.test(w); });
+      var initials = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || String(author)).slice(0, 2)).toUpperCase();
+      var hue = 'var(--text-sub)';
+      if (!/^human$/i.test(author)) {
+        var h = 0;
+        for (var i = 0; i < author.length; i++) h = (h * 31 + author.charCodeAt(i)) >>> 0;
+        hue = 'var(' + AVATAR_HUES[h % AVATAR_HUES.length] + ')';
+      }
+      return '<span class="avatar" style="--hue: ' + hue + '" aria-hidden="true">' + escapeHtml(initials) + '</span>';
     }
 
-    function toggleCard(el, e) {
-      // Let links work and text be selected without collapsing the card
-      if (e && (e.target.closest('a') || String(window.getSelection() || ''))) return;
-      el.setAttribute('aria-expanded', el.closest('.card').classList.toggle('is-open'));
+    // What kind of message an entry is, as a word and a colored tick
+    function entryKind(entry) {
+      var a = entry.action || '';
+      if (a === 'PROPOSE') return { label: entry.parent_id ? 'revised proposal' : 'proposal', tick: 'var(--accent-blue)' };
+      if (a === 'SPIKE_RESULT') return { label: 'spike result', tick: 'var(--accent-purple)' };
+      if (a === 'CRITIQUE') {
+        var ct = String(entry.critique_type || '').toUpperCase();
+        if (ct === 'ENDORSEMENT') return { label: 'endorsement', tick: 'var(--accent-green)' };
+        if (ct === 'CHALLENGE') return { label: 'challenge', tick: 'var(--accent-amber)' };
+        return { label: 'critique', tick: 'var(--accent-amber)' };
+      }
+      if (a === 'RESOLVE_TOPIC') {
+        var st = entry.status || 'RESOLVED';
+        return { label: 'closed · ' + statusLabel(st).toLowerCase(),
+                 tick: st === 'RESOLVED' ? 'var(--accent-green)' : st === 'BUDGET_LIMITED' ? 'var(--accent-amber)' : 'var(--text-faint)' };
+      }
+      return { label: a.toLowerCase().replace(/_/g, ' ') || 'entry', tick: '' };
     }
 
-    function toggleCardKey(el, e) {
-      if (e.key !== 'Enter' && e.key !== ' ') return;
-      e.preventDefault();
-      toggleCard(el);
+    function fmtClock(ts) {
+      if (!ts) return '';
+      var d = new Date(ts * 1000);
+      var t = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+      return d.toDateString() === new Date().toDateString() ? t : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ', ' + t;
     }
 
-    // Entry card: header (who/what/id) · body (summary headline, click to expand in place) · footer (files)
-    function renderEntryCard(entry, topic) {
+    function fmtFull(ts) { return ts ? new Date(ts * 1000).toLocaleString() : ''; }
+
+    function relTime(ts) {
+      var s = Math.max(0, Date.now() / 1000 - ts);
+      if (s < 45) return 'just now';
+      if (s < 3600) return Math.max(1, Math.round(s / 60)) + ' min ago';
+      if (s < 86400) return Math.round(s / 3600) + ' h ago';
+      return Math.round(s / 86400) + ' d ago';
+    }
+
+    function renderMessage(entry, byId, cont) {
       var author = entry.author || 'agent';
-      var action = entry.action || 'ACTION';
-      var eid = entry.entry_id;
-      var sum = renderSummary(entry.summary);
+      var eid = entry.entry_id || '';
+      var kind = entryKind(entry);
+      var open = streamState.expand[eid] === true;
 
       var facts = [];
       if (entry.data) Object.keys(entry.data).forEach(function(k) {
@@ -960,112 +1106,247 @@
         if (k !== 'file' && v !== null && typeof v !== 'object') facts.push('<span>' + escapeHtml(k) + ' <b>' + escapeHtml(String(v)) + '</b></span>');
       });
       if (entry.confidence !== undefined) facts.push('<span>confidence <b>' + escapeHtml(String(entry.confidence)) + '</b></span>');
-
       var files = entryFiles(entry);
 
+      // A critique or spike answers a proposal; a revision answers its parent
+      var reply = '';
+      var ref = entry.idea_id || entry.parent_id;
+      if (typeof ref === 'string' && ref && ref !== eid) {
+        var target = byId[ref];
+        reply = target
+          ? '<button type="button" class="msg-reply" onclick="jumpToEntry(\'' + escapeHtml(ref) + '\')" title="Jump to ' + escapeHtml(ref) + '">' +
+              ICON_REPLY + '<span class="who">' + escapeHtml(target.author || 'agent') + '</span>' +
+              '<span class="quote">' + renderInline(splitSummary(target.summary).head) + '</span></button>'
+          : '<span class="msg-reply">' + ICON_REPLY + '<span>on <span class="font-mono">' + escapeHtml(ref) + '</span></span></span>';
+      }
+
+      var text = (entry.summary || '').trim();
       return (
-        '<article id="entry-' + eid + '" class="card">' +
-          '<header class="card-head">' +
-            '<span class="font-medium text-[var(--text-main)] truncate">' + escapeHtml(author) + '</span>' +
-            '<span class="chip">' + escapeHtml(action) + '</span>' +
-            '<span class="meta ml-auto font-mono">' + eid + '</span>' +
-          '</header>' +
-          '<div class="card-body">' +
-            sum.html +
-            (facts.length ? '<div class="facts">' + facts.join('') + '</div>' : '') +
+        '<article class="msg' + (cont ? ' is-cont' : '') + (open ? ' is-open' : '') + '" id="entry-' + eid + '" data-eid="' + eid + '">' +
+          '<div class="msg-gutter">' + (cont ? '' : renderAvatar(author)) + '</div>' +
+          '<div class="msg-main">' +
+            '<header class="msg-head">' +
+              (cont ? '' : '<span class="msg-author">' + escapeHtml(author) + '</span>') +
+              '<span class="msg-kind"' + (kind.tick ? ' style="--tick: ' + kind.tick + '"' : '') + '><span class="tick"></span>' + escapeHtml(kind.label) + '</span>' +
+              '<span class="msg-time" title="' + escapeHtml(fmtFull(entry.timestamp)) + '">' + escapeHtml(fmtClock(entry.timestamp)) + '</span>' +
+              (eid ? '<button type="button" class="msg-id" onclick="copyText(\'' + eid + '\')" title="Copy entry id">' + eid + '</button>' : '') +
+            '</header>' +
+            reply +
+            '<div class="msg-text" onclick="expandMsgText(this, event)">' +
+              (text ? renderRich(text) : '<div class="rich-empty">No summary.</div>') +
+            '</div>' +
+            '<button type="button" class="msg-more" onclick="toggleMsg(this)"><span class="more">Show more</span><span class="less">Show less</span></button>' +
+            (facts.length ? '<div class="msg-facts">' + facts.join('') + '</div>' : '') +
+            (files.length ? '<div class="msg-files">' + files.map(renderFileLink).join('') + '</div>' : '') +
           '</div>' +
-          (files.length ? '<footer class="card-foot">' + files.map(renderFileLink).join('') + '</footer>' : '') +
         '</article>'
       );
+    }
+
+    // Long messages show their first lines; "Show more" opens them in place
+    function syncClamps(root) {
+      root.querySelectorAll('.msg').forEach(function(m) {
+        var t = m.querySelector('.msg-text');
+        if (m.classList.contains('is-open')) { m.classList.add('has-more'); return; }
+        var clamped = t.scrollHeight > t.clientHeight + 2;
+        t.classList.toggle('is-clamped', clamped);
+        m.classList.toggle('has-more', clamped);
+      });
+    }
+
+    function setMsgOpen(m, open) {
+      m.classList.toggle('is-open', open);
+      streamState.expand[m.dataset.eid] = open;
+      if (!open) {
+        m.querySelector('.msg-text').classList.add('is-clamped');
+        if (m.getBoundingClientRect().top < document.getElementById('center-scroll').getBoundingClientRect().top) {
+          m.scrollIntoView({ block: 'start' });
+        }
+      }
+    }
+
+    function toggleMsg(btn) {
+      var m = btn.closest('.msg');
+      setMsgOpen(m, !m.classList.contains('is-open'));
+    }
+
+    function expandMsgText(el, e) {
+      // Clicking a cut-off message opens it; links and text selection still work
+      if (!el.classList.contains('is-clamped') || e.target.closest('a') || String(window.getSelection() || '')) return;
+      var m = el.closest('.msg');
+      if (!m.classList.contains('is-open')) setMsgOpen(m, true);
+    }
+
+    function toggleEvt(el, e) {
+      if (e && (e.target.closest('a') || String(window.getSelection() || ''))) return;
+      var row = el.closest('.evt');
+      if (!row.classList.contains('is-expandable')) return;
+      var open = row.classList.toggle('is-open');
+      el.setAttribute('aria-expanded', open);
+      if (row.dataset.eid) streamState.expand[row.dataset.eid] = open;
+    }
+
+    function toggleEvtKey(el, e) {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      toggleEvt(el);
+    }
+
+    function copyText(text) {
+      if (text && navigator.clipboard) navigator.clipboard.writeText(text).then(function() { showToast('Copied ' + text); });
     }
 
     // Rules that force a STOP without the question being answered
     var FORCED_STOPS = { BUDGET_EXHAUSTED: 'budget exhausted', STAGNATION: 'stagnated' };
 
-    // CONTINUE is routine, so it gets one quiet line. STOP needs attention:
-    // a full card, opened by default; amber when a rule forced it.
-    function renderDeciderCard(entry) {
-      var isStop = entry.verdict === 'STOP';
-      var remaining = entry.budget_remaining !== undefined ? entry.budget_remaining + ' turn(s) left' : '';
-      // The engine prefixes mechanical stops with "[Mechanical Stop: RULE] ";
-      // show the rule in the header instead of the text.
-      var text = entry.summary || 'Decider judgment recorded.';
-      var m = /^\[Mechanical Stop: ([A-Z_]+)\]\s*/.exec(text);
-      var rule = m ? m[1] : null;
-      if (m) text = text.slice(m[0].length) || 'Decider judgment recorded.';
-      var forced = !!FORCED_STOPS[rule];
-      var ruleLabel = rule ? (FORCED_STOPS[rule] || rule.toLowerCase().replace(/_/g, ' ')) : '';
-      var sum = renderSummary(text);
-      var turnLabel = entry.turn ? 'Turn ' + entry.turn + ' · ' : '';
-      if (!isStop) {
-        return (
-          '<article id="entry-' + entry.entry_id + '" class="card decider-min" title="' + entry.entry_id + '">' +
-            '<span class="verdict"><span class="w-1.5 h-1.5 rounded-full bg-blue-400"></span>' + turnLabel + 'Decider: ' +
-              escapeHtml(String(entry.verdict || 'continue').toLowerCase()) + (remaining ? ' · ' + remaining : '') + '</span>' +
-            sum.html +
-          '</article>'
-        );
-      }
-      if (sum.hasMore) sum.html = sum.html.replace('aria-expanded="false"', 'aria-expanded="true"');
+    function eventRow(o) {
+      var s = splitSummary(o.text || '');
+      var expandable = o.expandable !== undefined ? o.expandable : s.hasMore;
+      var open = expandable && (o.eid && o.eid in streamState.expand ? streamState.expand[o.eid] : !!o.open);
+      var line = '<span class="evt-label">' + o.label + '</span>' +
+                 '<span class="evt-head">' + (o.headHtml !== undefined ? o.headHtml : renderInline(s.head)) + '</span>' +
+                 (expandable ? '<svg class="evt-chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>' : '');
       return (
-        '<article id="entry-' + entry.entry_id + '" class="card decider-stop' + (forced ? ' is-forced' : '') + (sum.hasMore ? ' is-open' : '') + '">' +
-          '<header class="card-head">' +
-            '<span class="w-1.5 h-1.5 rounded-full flex-shrink-0 ' + (forced ? 'bg-amber-400' : 'bg-emerald-400') + '"></span>' +
-            '<span class="font-medium text-[var(--text-main)]">' + turnLabel + 'Decider: stop</span>' +
-            (ruleLabel ? '<span class="rule-tag">' + escapeHtml(ruleLabel) + '</span>' : '') +
-            (remaining ? '<span class="meta">· ' + remaining + '</span>' : '') +
-            '<span class="meta ml-auto font-mono">' + entry.entry_id + '</span>' +
-          '</header>' +
-          '<div class="card-body">' + sum.html + '</div>' +
-        '</article>'
+        '<div class="evt' + (o.cls ? ' ' + o.cls : '') + (expandable ? ' is-expandable' : '') + (open ? ' is-open' : '') + '"' +
+          (o.eid ? ' id="entry-' + o.eid + '" data-eid="' + o.eid + '"' : '') + (o.title ? ' title="' + escapeHtml(o.title) + '"' : '') + '>' +
+          '<span class="evt-icon">' + o.icon + '</span>' +
+          (expandable
+            ? '<div class="evt-line" role="button" tabindex="0" aria-expanded="' + open + '" onclick="toggleEvt(this, event)" onkeydown="toggleEvtKey(this, event)">' + line + '</div>' +
+              '<div class="evt-body">' + renderRich(s.full) + '</div>'
+            : '<div class="evt-line">' + line + '</div>') +
+        '</div>'
       );
     }
 
-    // VIEW 2: Visual Timeline
+    // CONTINUE is routine: one quiet line. STOP is the turn's outcome: it reads
+    // brighter and starts open; amber when a rule forced it.
+    function renderDeciderRow(entry) {
+      var isStop = entry.verdict === 'STOP';
+      var text = (entry.summary || '').trim() || 'Decider judgment recorded.';
+      // The engine prefixes mechanical stops with "[Mechanical Stop: RULE] "; the rule goes in the label
+      var m = /^(?:\[Mechanical Stop: ([A-Z_]+)\]\s*)+/.exec(text);  // some records repeat it
+      var rule = m ? m[1] : null;
+      if (m) text = text.slice(m[0].length);
+      // ...and the label already says "Turn N · Decider: stop"
+      text = text.replace(/^Turn\s+\d+\s+Decider:\s*(STOP|CONTINUE)\.?\s*/i, '') || 'Decider judgment recorded.';
+      var forced = !!FORCED_STOPS[rule];
+      var ruleLabel = rule ? (FORCED_STOPS[rule] || rule.toLowerCase().replace(/_/g, ' ')) : '';
+      var left = entry.budget_remaining !== undefined
+        ? entry.budget_remaining + (entry.budget_remaining === 1 ? ' turn left' : ' turns left') : '';
+      var label = (entry.turn ? '<b>Turn ' + entry.turn + '</b> · ' : '') +
+        'Decider: ' + escapeHtml(isStop ? 'stop' : String(entry.verdict || 'continue').toLowerCase()) +
+        (ruleLabel ? ' · <span class="rule-tag">' + escapeHtml(ruleLabel) + '</span>' : '') +
+        (left ? ' · ' + left : '');
+      return eventRow({
+        cls: 'is-decider' + (isStop ? ' is-stop' : '') + (forced ? ' is-forced' : ''),
+        eid: entry.entry_id, title: (entry.entry_id || '') + (entry.timestamp ? ' · ' + fmtFull(entry.timestamp) : ''),
+        icon: isStop ? (forced ? ICON_HALT : ICON_CHECK) : ICON_NEXT,
+        label: label, text: text, expandable: true, open: isStop,
+      });
+    }
+
+    // Budget extensions and reopenings: who did it, one line
+    function renderEventRow(entry, kind) {
+      var who = '<b>' + escapeHtml(entry.author || 'agent') + '</b>';
+      var label, icon, text = (entry.summary || entry.reason || '').trim();
+      if (kind === 'extend') {
+        var n = entry.additional_turns || 1;
+        label = who + ' extended the budget by ' + n + (n === 1 ? ' turn' : ' turns');
+        icon = ICON_PLUS;
+        if (/^Budget extended by \d+ turn/i.test(text)) text = '';  // the default text repeats the label
+      } else {
+        label = who + ' reopened the topic' + (entry.budget_max_turns ? ' · budget ' + entry.budget_max_turns + ' turns' : '');
+        icon = ICON_REOPEN;
+      }
+      return eventRow({
+        eid: entry.entry_id, title: (entry.entry_id || '') + (entry.timestamp ? ' · ' + fmtFull(entry.timestamp) : ''),
+        icon: icon, label: label + (text ? ' ·' : ''), text: text,
+      });
+    }
+
+    // While a topic is open, the stream ends in a "typing" line: whose move it is
+    function renderLiveTail(topic) {
+      if (topic.status !== 'EXPLORING') return '';
+      var last = null, lastTs = 0;
+      topic.turns.forEach(function(tn) { tn.entries.forEach(function(e) {
+        last = e;
+        if (e.timestamp > lastTs) lastTs = e.timestamp;
+      }); });
+      var lastTurn = topic.turns.length ? topic.turns[topic.turns.length - 1].turn : 1;
+      var label;
+      if (!last || (last.action === 'DECLARE_TOPIC' && topic.total_entries <= 1)) label = 'Waiting for the first turn';
+      else if (last.action === 'DECIDER_CHECK' && last.verdict !== 'STOP') label = 'Waiting for turn ' + (lastTurn + 1);
+      else if (last.action === 'DECIDER_CHECK' || last.action === 'DECLARE_TOPIC' || last.action === 'EXTEND_BUDGET') label = 'Waiting for the next turn';
+      else label = 'Turn ' + lastTurn + ' in progress';
+      return eventRow({
+        cls: 'is-live', icon: '<span class="dots"><i></i><i></i><i></i></span>',
+        label: label,
+        headHtml: lastTs ? '<span data-since="' + lastTs + '">last entry ' + relTime(lastTs) + '</span>' : '',
+        expandable: false,
+      });
+    }
+
+    function refreshRelativeTimes() {
+      document.querySelectorAll('[data-since]').forEach(function(el) {
+        el.textContent = 'last entry ' + relTime(+el.dataset.since);
+      });
+    }
+
+    // "N new entries" pill, while the reader is scrolled up and entries arrive
+    function syncJumpLatest() {
+      var sc = document.getElementById('center-scroll');
+      var btn = document.getElementById('jump-latest');
+      var away = sc.scrollHeight - sc.scrollTop - sc.clientHeight > 160;
+      if (!away) streamState.pendingNew = 0;
+      var show = currentViewMode === 'THREAD' && away && streamState.pendingNew > 0;
+      btn.classList.toggle('hidden', !show);
+      if (show) btn.querySelector('span').textContent =
+        streamState.pendingNew + (streamState.pendingNew === 1 ? ' new entry' : ' new entries');
+    }
+
+    function jumpToLatest() {
+      var sc = document.getElementById('center-scroll');
+      sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
+      streamState.pendingNew = 0;
+      syncJumpLatest();
+    }
+
+    // VIEW 2: Timeline, one compact row per entry, grouped by turn
     function renderTimeline() {
       const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
       if (!topic) return;
 
       const container = document.getElementById('view-timeline');
-      var html = '<div class="space-y-4">';
-
-      topic.turns.forEach(function(turnObj) {
-        html += (
-          '<div class="p-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-2.5">' +
-            '<div class="flex items-center justify-between">' +
-              '<span class="font-medium text-[var(--text-main)]">Turn ' + turnObj.turn + '</span>' +
-              '<span class="meta">' + turnObj.entries.length + ' entries</span>' +
-            '</div>' +
-            '<div class="space-y-1.5">' +
-              turnObj.entries.map(function(e) {
-                return (
-                  '<div onclick="jumpToEntry(\'' + e.entry_id + '\')" class="nav-item">' +
-                      '<span class="chip">' + escapeHtml(e.action) + '</span>' +
-                      '<span class="label text-[var(--text-main)]">' + escapeHtml(splitSummary(e.summary).head || e.verdict || '') + '</span>' +
-                      '<span class="aside font-mono">' + e.entry_id + '</span>' +
-                  '</div>'
-                );
-              }).join('') +
-            '</div>' +
-          '</div>'
+      container.innerHTML = topic.turns.map(function(turnObj) {
+        var n = turnObj.entries.length;
+        return (
+          '<section class="tl-turn">' +
+            '<div class="tl-head"><b>Turn ' + turnObj.turn + '</b><span>' + n + (n === 1 ? ' entry' : ' entries') + '</span></div>' +
+            turnObj.entries.map(function(e) {
+              var kind = e.action === 'DECIDER_CHECK' ? 'decider · ' + String(e.verdict || '').toLowerCase()
+                : e.action === 'DECLARE_TOPIC' ? 'declared' : e.action === 'EXTEND_BUDGET' ? 'budget +' + (e.additional_turns || 1)
+                : entryKind(e).label;
+              var head = e.action === 'DECLARE_TOPIC' ? (e.title || '')
+                : splitSummary(String(e.summary || '').replace(/^(?:\[Mechanical Stop: [A-Z_]+\]\s*)+/, '')).head;
+              return (
+                '<div onclick="jumpToEntry(\'' + e.entry_id + '\')" class="nav-item">' +
+                  '<span class="tl-kind">' + escapeHtml(kind) + '</span>' +
+                  '<span class="label text-[var(--text-main)]">' + renderInline(head || '') + '</span>' +
+                  '<span class="aside">' + escapeHtml(e.author || '') + '</span>' +
+                '</div>'
+              );
+            }).join('') +
+          '</section>'
         );
-      });
-
-      html += '</div>';
-      container.innerHTML = html;
+      }).join('');
     }
 
-    // VIEW 3: Audit Overview
+    // VIEW 3: Audit overview
     function renderAudit() {
       const container = document.getElementById('view-audit');
-      var totalTopics = TOPICS_DATA.length;
-      var totalTurns = 0;
-      var totalEntries = 0;
-      var alerts = [];
-
+      var totalTurns = 0, alerts = [];
       TOPICS_DATA.forEach(function(t) {
         totalTurns += t.total_turns;
-        totalEntries += t.total_entries;
         if (t.anomalies) t.anomalies.forEach(function(a) { alerts.push(Object.assign({ topic: t.id }, a)); });
         t.turns.forEach(function(tn) {
           if (tn.anomalies) tn.anomalies.forEach(function(a) { alerts.push(Object.assign({ topic: t.id }, a)); });
@@ -1073,53 +1354,35 @@
       });
 
       container.innerHTML = (
-        '<div class="space-y-4">' +
-          '<div class="grid grid-cols-3 gap-2">' +
-            '<div class="p-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)]">' +
-              '<div class="meta">Topics</div>' +
-              '<div class="text-[20px] font-semibold tabular-nums text-[var(--text-main)] mt-0.5">' + totalTopics + '</div>' +
-            '</div>' +
-            '<div class="p-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)]">' +
-              '<div class="meta">Turns Replayed</div>' +
-              '<div class="text-[20px] font-semibold tabular-nums text-[var(--text-main)] mt-0.5">' + totalTurns + '</div>' +
-            '</div>' +
-            '<div class="p-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)]">' +
-              '<div class="meta">Governance Alerts</div>' +
-              '<div class="text-[20px] font-semibold tabular-nums text-amber-500 mt-0.5">' + alerts.length + '</div>' +
-            '</div>' +
-          '</div>' +
-
-          '<div class="p-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-2">' +
-            '<div class="font-medium text-[var(--text-main)]">Process alerts</div>' +
-            (alerts.length ? '' : '<div class="meta">None detected.</div>') +
-            '<div class="space-y-1.5">' +
-              alerts.map(function(a) {
-                return (
-                  '<div class="flex items-center justify-between p-2 rounded bg-[var(--bg-elevated)] text-xs">' +
-                    '<div class="flex items-center gap-2">' +
-                                            '<button onclick="selectTopic(\'' + a.topic + '\')" class="font-mono text-blue-500 font-semibold hover:underline">' + a.topic + '</button>' +
-                      '<span class="text-[var(--text-sub)]">' + escapeHtml(a.label || a.type) + '</span>' +
-                    '</div>' +
-                    '<span class="font-mono text-[10px] text-amber-500 uppercase font-semibold">' + (a.severity || 'warning') + '</span>' +
-                  '</div>'
-                );
-              }).join('') +
-            '</div>' +
-          '</div>' +
-        '</div>'
+        '<div class="audit-stats">' +
+          '<div><div class="meta">Topics</div><div class="num">' + TOPICS_DATA.length + '</div></div>' +
+          '<div><div class="meta">Turns replayed</div><div class="num">' + totalTurns + '</div></div>' +
+          '<div><div class="meta">Governance alerts</div><div class="num"' + (alerts.length ? ' style="color: var(--accent-amber)"' : '') + '>' + alerts.length + '</div></div>' +
+        '</div>' +
+        '<div class="section-label" style="padding-left: 8px; padding-right: 8px">Process alerts</div>' +
+        (alerts.length ? alerts.map(function(a) {
+          return (
+            '<div class="audit-row">' +
+              '<div class="flex items-center gap-3 min-w-0">' +
+                '<button onclick="selectTopic(\'' + a.topic + '\')" class="font-mono text-[var(--accent-blue)] hover:underline">' + a.topic + '</button>' +
+                '<span class="text-[var(--text-sub)] truncate">' + escapeHtml(a.label || a.type) + '</span>' +
+              '</div>' +
+              '<span class="text-[var(--accent-amber)]">' + escapeHtml(a.severity || 'warning') + '</span>' +
+            '</div>'
+          );
+        }).join('') : '<div class="px-2 meta">None detected.</div>')
       );
     }
 
     function jumpToEntry(eid) {
-      switchViewMode('THREAD');
-      setTimeout(function() {
-        const el = document.getElementById('entry-' + eid);
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          el.classList.add('ring-1', 'ring-blue-500');
-          setTimeout(function() { el.classList.remove('ring-1', 'ring-blue-500'); }, 1500);
-        }
-      }, 100);
+      if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
+      const el = document.getElementById('entry-' + eid);
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.classList.remove('flash');
+      void el.offsetWidth;  // restart the animation
+      el.classList.add('flash');
+      setTimeout(function() { el.classList.remove('flash'); }, 1700);
     }
 
     // Populate Inspector Files Dropdown
@@ -1672,6 +1935,9 @@
       applyResponsiveLayout();
       window.addEventListener('resize', applyResponsiveLayout);
       window.addEventListener('resize', syncGoalExpandable);
+      window.addEventListener('resize', function() { syncClamps(document.getElementById('view-thread')); });
+      document.getElementById('center-scroll').addEventListener('scroll', syncJumpLatest, { passive: true });
+      setInterval(refreshRelativeTimes, 30000);
       // Clicking the thread dismisses the overlaid file panel
       document.querySelector('main').addEventListener('mousedown', function(e) {
         if (!e.target.closest('.file-link, [onclick*="openWorkspaceFile"], #inspector-open-btn')) dismissInspectorOverlay();
