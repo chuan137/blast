@@ -9,7 +9,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import IO, Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import IO, Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 import numpy as np
 
@@ -23,6 +23,17 @@ from .projects import (
     list_projects,
     load_project,
     no_project_hint,
+)
+from .runs import (
+    AGENT_FINISHED,
+    AGENT_STARTED,
+    HOST,
+    OUTCOMES,
+    RUN_ACTIONS,
+    Alive,
+    active_runs,
+    pair_runs,
+    pid_alive,
 )
 
 log = logging.getLogger(__name__)
@@ -62,6 +73,10 @@ class TopicClosedError(ValueError):
 
 class TurnOrderError(ValueError):
     """Turn lifecycle invariant was violated (e.g. action when awaiting decision or invalid turn order)."""
+
+
+class RunConflictError(ValueError):
+    """start_run() refused: another agent run is active on the topic, or the role's per-directory limit is reached."""
 
 
 # A blackboard entry carries one text field, `summary` (Markdown): its first line
@@ -1923,6 +1938,135 @@ class BlastEngine:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
+    # -- agent runs (AGENT_STARTED / AGENT_FINISHED, see blast/runs.py) ----------
+
+    def start_run(
+        self,
+        topic: str,
+        role: str,
+        launch: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]],
+        *,
+        timeout: float,
+        author: str = "agent",
+        cwd: Optional[str] = None,
+        max_per_cwd: Optional[int] = None,
+        now: Optional[float] = None,
+        alive: Alive = pid_alive,
+    ) -> Optional[Dict[str, Any]]:
+        """Claim ``topic`` for one agent run and record it as AGENT_STARTED.
+
+        Everything happens under the board's LOCK_EX, which is what makes check-and-start
+        atomic across runners (blast-server, a manual round, another server on the home):
+
+        1. Refuse with RunConflictError while any run is active on the topic, or while
+           ``max_per_cwd`` runs of ``role`` are active in ``cwd`` on this board.
+        2. Call ``launch(topic_state)``. It re-checks that the role is due, spawns the
+           process (``Popen`` returns in about a millisecond) and returns the fields to
+           record, at least ``{"pid": ..., "session_id": ...}``; or None to skip, in
+           which case nothing is written.
+        3. Append AGENT_STARTED and return it.
+
+        The spawned agent's own ``blast bb`` writes block on the same lock until step 3
+        is on disk, so they always land after AGENT_STARTED.
+        """
+        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
+            raise ValueError("timeout must be a positive number of seconds")
+        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                state = self._load_blackboard(f)
+                t = state["topics"].get(topic)
+                if t is None:
+                    raise ValueError(f"unknown topic {topic!r}")
+                now = time.time() if now is None else now
+
+                busy = active_runs(t["entries"], now, alive)
+                if busy:
+                    s = busy[-1]["started"]
+                    raise RunConflictError(
+                        f"{s.get('role')} run {s.get('entry_id')} (pid {s.get('pid')}) is already "
+                        f"active on topic {topic!r}")
+                if max_per_cwd is not None and cwd is not None:
+                    in_cwd = sum(
+                        1 for other in state["topics"].values()
+                        for r in active_runs(other["entries"], now, alive)
+                        if r["started"].get("role") == role and r["started"].get("cwd") == cwd)
+                    if in_cwd >= max_per_cwd:
+                        raise RunConflictError(f"{in_cwd} {role} run(s) already active in {cwd}")
+
+                fields = launch(t)
+                if fields is None:
+                    return None
+                entry: Dict[str, Any] = {
+                    "entry_id": self._new_entry_id(state["entries"]),
+                    "topic": topic,
+                    "action": AGENT_STARTED,
+                    "role": role,
+                    "author": author,
+                    "cwd": cwd,
+                    "timeout": float(timeout),
+                    "host": HOST,
+                    **fields,
+                }
+                entry.setdefault("summary", f"{role} run started (pid {entry.get('pid')})")
+                entry["timestamp"] = now
+                self._write_locked(f, entry)
+                return entry
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    def finish_run(
+        self,
+        topic: str,
+        started_id: str,
+        outcome: str,
+        *,
+        session_id: Optional[str] = None,
+        cost_usd: Optional[float] = None,
+        data: Optional[Dict[str, Any]] = None,
+        author: Optional[str] = None,
+    ) -> str:
+        """Append AGENT_FINISHED for the run started by entry ``started_id``.
+
+        Idempotent: if the run already has a finish, its entry id is returned and nothing
+        is written. Works on closed topics too, since a run may resolve its own topic.
+        """
+        if outcome not in OUTCOMES:
+            raise ValueError(f"outcome must be one of {OUTCOMES}, got {outcome!r}")
+        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                state = self._load_blackboard(f)
+                t = state["topics"].get(topic)
+                if t is None:
+                    raise ValueError(f"unknown topic {topic!r}")
+                run = next((r for r in pair_runs(t["entries"]) if r["started"].get("entry_id") == started_id), None)
+                if run is None:
+                    raise ValueError(f"no {AGENT_STARTED} {started_id!r} on topic {topic!r}")
+                if run["finished"] is not None:
+                    return run["finished"]["entry_id"]
+                s = run["started"]
+                entry: Dict[str, Any] = {
+                    "entry_id": self._new_entry_id(state["entries"]),
+                    "topic": topic,
+                    "action": AGENT_FINISHED,
+                    "started_id": started_id,
+                    "role": s.get("role"),
+                    "author": author or s.get("author"),
+                    "session_id": session_id or s.get("session_id"),
+                    "outcome": outcome,
+                    "summary": f"{s.get('role')} run finished: {outcome}",
+                }
+                if cost_usd is not None:
+                    entry["cost_usd"] = cost_usd
+                if data:
+                    entry["data"] = data
+                entry["timestamp"] = time.time()
+                self._write_locked(f, entry)
+                return entry["entry_id"]
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
     def get_blackboard_state(self, topic: Optional[str] = None) -> Dict[str, Any]:
         """Replay blackboard.jsonl and return full state or a specific topic's state."""
         with open(self.blackboard_file, "r", encoding="utf-8", errors="replace") as f:
@@ -1971,6 +2115,8 @@ class BlastEngine:
             checkpoint = declare_rec or {}
             d_idx = entries.index(declare_rec) if declare_rec else -1
             subsequent = entries[d_idx + 1:] if d_idx >= 0 else entries
+        # Run bookkeeping (AGENT_STARTED/FINISHED) is for runners, not for the next turn's prompt.
+        subsequent = [e for e in subsequent if e.get("action") not in RUN_ACTIONS]
 
         next_t = t["current_turn"] if t["awaiting_decider"] else (t["current_turn"] + 1)
 

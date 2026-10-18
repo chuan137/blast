@@ -2,6 +2,7 @@
 from .core import (
     BlastEngine,
     DuplicateMemoryError,
+    RunConflictError,
     SupersedeError,
     TaskExistsError,
     TopicClosedError,
@@ -19,6 +20,7 @@ from .embeddings import Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmb
 __all__ = [
     "BlastEngine",
     "DuplicateMemoryError",
+    "RunConflictError",
     "SupersedeError",
     "TaskExistsError",
     "TopicClosedError",

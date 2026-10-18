@@ -1,0 +1,188 @@
+"""Watch every project's blackboard and start agent runs for the roles subscribed to it.
+
+    d = Dispatcher(home)
+    d.subscribe(reviewer_spec())
+    d.start()          # background thread; d.stop() kills live runs and records them abandoned
+
+A scan replays each ``projects/<id>/blackboard.jsonl`` and, per subscribed role with a free
+slot, starts ``run_round`` in a thread for each topic open for that role (TopicOpen). Scans run
+when a board's ``(st_mtime_ns, st_size)`` changes (agents write through the ``blast`` CLI), when
+``poke()`` is called (the server's own writes), when one of our runs finishes (a slot frees up),
+and every ``rescan_secs`` (a manual run whose process died, or timed out, frees its topic
+without writing to the board).
+
+Limits: ``spec.max_running`` across all projects is enforced here; ``spec.max_per_cwd`` here
+for our own runs and again atomically by ``BlastEngine.start_run`` against every runner's.
+"""
+from __future__ import annotations
+
+import logging
+import signal
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+from ..core import BlastEngine
+from ..projects import Project, list_projects
+from ..runs import Alive, pid_alive
+from .policy import REVIEWER, open_work
+from .runner import LiveRuns, RoleSpec, log_run, run_round
+
+log = logging.getLogger("blast.agents")
+
+Key = Tuple[str, str]  # (project_id, topic_id)
+Handler = Callable[[Dict[str, Any]], None]
+
+
+class Dispatcher:
+    def __init__(self, home: Path, *, interval: float = 1.0, rescan_secs: float = 30.0,
+                 alive: Alive = pid_alive, runner: Callable[..., Dict[str, Any]] = run_round) -> None:
+        self.home = Path(home)
+        self.interval = interval
+        self.rescan_secs = rescan_secs
+        self.alive = alive
+        self.runner = runner
+        self.live = LiveRuns()
+        self.specs: Dict[str, RoleSpec] = {}
+        self.handlers: Dict[str, Optional[Handler]] = {}
+        self._lock = threading.Lock()
+        self._running: Dict[Key, Tuple[str, str]] = {}  # (project, topic) -> (role, cwd)
+        self._threads: Set[threading.Thread] = set()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def subscribe(self, spec: RoleSpec, handler: Optional[Handler] = None) -> "Dispatcher":
+        """Run ``spec`` on topics open for it; ``handler`` gets each run_round result."""
+        self.specs[spec.name] = spec
+        self.handlers[spec.name] = handler
+        return self
+
+    def poke(self) -> None:
+        """Scan now (call after writing to a board yourself)."""
+        self._wake.set()
+
+    # -- scanning ------------------------------------------------------------------
+
+    def _stamps(self) -> Dict[str, Tuple[int, int]]:
+        out = {}
+        for board in sorted((self.home / "projects").glob("*/blackboard.jsonl")):
+            try:
+                st = board.stat()
+            except FileNotFoundError:
+                continue
+            out[str(board)] = (st.st_mtime_ns, st.st_size)
+        return out
+
+    @staticmethod
+    def _cwd(p: Project) -> Optional[str]:
+        return str(Path(p.roots[0]).expanduser().resolve()) if p.roots else None
+
+    def scan(self) -> List[Key]:
+        """Start runs for every (role, topic) open now, within limits. Returns what was started."""
+        started: List[Key] = []
+        if not self.specs:
+            return started
+        reviewer_enabled = REVIEWER in self.specs
+        for p in list_projects(self.home):
+            cwd = self._cwd(p)
+            if cwd is None:
+                continue
+            try:
+                topics = BlastEngine(str(self.home), project=p.id).get_blackboard_state()["topics"]
+            except Exception as e:  # noqa: BLE001 - one broken board must not stop the others
+                log.warning("project %s: cannot read board: %s", p.id, e)
+                continue
+            for tid, t in topics.items():  # board order: oldest declared first
+                for spec in self.specs.values():
+                    if self._stop.is_set():
+                        return started
+                    if not self._has_slot(spec, cwd) or (p.id, tid) in self._running:
+                        continue
+                    if open_work(t, spec.name, max_attempts=spec.max_attempts,
+                                 reviewer_enabled=reviewer_enabled, alive=self.alive) is None:
+                        continue
+                    self._spawn(p.id, tid, spec, cwd)
+                    started.append((p.id, tid))
+                    break  # one run per topic
+        return started
+
+    def _has_slot(self, spec: RoleSpec, cwd: str) -> bool:
+        with self._lock:
+            mine = [c for r, c in self._running.values() if r == spec.name]
+        return len(mine) < spec.max_running and mine.count(cwd) < spec.max_per_cwd
+
+    def _spawn(self, project: str, topic: str, spec: RoleSpec, cwd: str) -> None:
+        key = (project, topic)
+        with self._lock:
+            self._running[key] = (spec.name, cwd)
+
+        def go() -> None:
+            out: Dict[str, Any] = {"project": project, "topic": topic, "role": spec.name, "ran": False}
+            try:
+                out = self.runner(self.home, project, topic, spec, cwd=cwd, live=self.live,
+                                  reviewer_enabled=REVIEWER in self.specs, alive=self.alive)
+                log_run(out)
+            except Exception:  # noqa: BLE001
+                log.exception("%s %s:%s: run failed", spec.name, project, topic)
+            finally:
+                with self._lock:
+                    self._running.pop(key, None)
+                    self._threads.discard(threading.current_thread())
+                self._wake.set()  # a slot freed up: rescan everything
+            handler = self.handlers.get(spec.name)
+            if handler is not None:
+                try:
+                    handler(out)
+                except Exception:  # noqa: BLE001
+                    log.exception("%s handler failed", spec.name)
+
+        th = threading.Thread(target=go, name=f"blast-{spec.name}-{topic}", daemon=True)
+        with self._lock:
+            self._threads.add(th)
+        th.start()
+
+    # -- lifecycle -----------------------------------------------------------------
+
+    def run(self) -> None:
+        """Watch until stop(). Blocking."""
+        last: Optional[Dict[str, Tuple[int, int]]] = None
+        last_scan = 0.0
+        while not self._stop.is_set():
+            poked = self._wake.is_set()
+            self._wake.clear()
+            cur = self._stamps()
+            if poked or cur != last or time.monotonic() - last_scan >= self.rescan_secs:
+                last, last_scan = cur, time.monotonic()
+                try:
+                    self.scan()
+                except Exception:  # noqa: BLE001
+                    log.exception("scan failed")
+            self._wake.wait(self.interval)
+
+    def start(self) -> "Dispatcher":
+        self._thread = threading.Thread(target=self.run, name="blast-dispatch", daemon=True)
+        self._thread.start()
+        return self
+
+    def running(self) -> Dict[Key, Tuple[str, str]]:
+        with self._lock:
+            return dict(self._running)
+
+    def stop(self, timeout: float = 30.0) -> None:
+        """Stop scanning, kill live runs' process groups, and wait for them to record
+        AGENT_FINISHED (outcome ``abandoned``)."""
+        self._stop.set()
+        self._wake.set()
+        self.live.abandoning.set()
+        n = self.live.kill_all(signal.SIGKILL)
+        if n:
+            log.info("stopping: killed %d agent run(s)", n)
+        with self._lock:
+            threads = list(self._threads)
+        deadline = time.monotonic() + timeout
+        for th in threads:
+            th.join(max(0.0, deadline - time.monotonic()))
+        if self._thread is not None:
+            self._thread.join(max(0.0, deadline - time.monotonic()))

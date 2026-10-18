@@ -1,0 +1,54 @@
+"""The plugin's Stop hook: ``python -m blast.reviewer hook-stop`` (see plugin/hooks/hooks.json)."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Optional
+
+from ..agents.policy import REVIEWER_AUTHOR, reviewer_due
+from ..core import BlastEngine
+
+
+def hook_stop(stdin=None, env=None) -> Optional[str]:
+    """Returns the block JSON (or None) and never raises.
+
+    Blocks once while (a) this session owes a decider check or a resolve
+    (same rule as `blast hook stop`), or (b) the topic is still due for review.
+    """
+    env = env if env is not None else os.environ
+    try:
+        data = json.load(stdin or sys.stdin)
+    except (ValueError, OSError):
+        data = {}
+    if not isinstance(data, dict) or data.get("stop_hook_active"):
+        return None
+    topic = env.get("BLAST_TOPIC")
+    if not topic:
+        return None
+    try:
+        from ..cli import owed_by_transcript
+
+        eng = BlastEngine(root_dir=env.get("BLAST_HOME"), project=env.get("BLAST_PROJECT"))
+        reasons = []
+        path = data.get("transcript_path")
+        if path:
+            try:
+                transcript = Path(path).expanduser().read_text(encoding="utf-8", errors="replace")
+                reasons += owed_by_transcript(eng, transcript)
+            except OSError:
+                pass
+        pending = reviewer_due(eng.get_blackboard_state(topic), env.get("BLAST_AUTHOR", REVIEWER_AUTHOR))
+        if pending:
+            reasons.append(
+                f"{topic}: {pending['action']} {pending['entry_id']} (turn {pending.get('turn')}) still has no "
+                f"review. Record exactly one `blast bb critique {topic} --type ENDORSEMENT|CHALLENGE ...`, "
+                f"then `blast bb check {topic}` and `blast bb decide {topic} continue|stop --summary ...`.")
+        if not reasons:
+            return None
+        return json.dumps({"decision": "block",
+                           "reason": "blast reviewer: finish the review turn before stopping.\n" + "\n".join(reasons)})
+    except Exception as e:  # noqa: BLE001 - hooks fail open
+        print(f"blast reviewer hook: {e}", file=sys.stderr)
+        return None

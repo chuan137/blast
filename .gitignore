@@ -4,3 +4,4 @@ __pycache__/
 test_blast_home/
 .claude/settings.local.json
 build/
+dist/

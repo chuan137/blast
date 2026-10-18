@@ -4,6 +4,7 @@ serves the dashboard, so short-lived agents don't each pay the model load.
     uv run blast-server                          # http://127.0.0.1:8765
     uv run blast-server --home ./test_blast_home
     uv run blast-server --no-embed               # dashboard only, no model
+    uv run blast-server --reviewer               # + Claude reviewer rounds on every project (blast/agents)
 
 The dashboard is up as soon as the port is bound; the model loads in a
 background thread. /embed requests that arrive meanwhile wait for that load
@@ -85,6 +86,7 @@ class BlastServer(ThreadingHTTPServer):
             self.model_settled.set()
         self.home = home
         self.stopping = threading.Event()  # ends /api/live streams on shutdown
+        self.dispatcher: Optional[Any] = None  # blast.agents.dispatch.Dispatcher, poked after our writes
         self._load_started = False
         super().__init__(address, _Handler)  # bind first: a busy port fails before the slow load
 
@@ -329,6 +331,8 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             raise HTTPError(400, str(e))
         log.info("%s %s:%s (entry %s)", entry["action"], p.id, entry["topic"], entry["entry_id"])
+        if self.server.dispatcher is not None:
+            self.server.dispatcher.poke()
         self._json(200, {"status": "ok", "project": p.id, "entry": entry})
 
     def _extend_budget(self) -> None:
@@ -378,6 +382,13 @@ def main(argv=None) -> None:
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--no-embed", action="store_true", help="don't load a model; dashboard only")
     parser.add_argument("-v", "--verbose", action="store_true", help="log every request")
+    parser.add_argument("--reviewer", action="store_true",
+                        help="watch every project's blackboard and run a Claude reviewer round (claude -p, one "
+                             "process per round, in the project's first root) whenever a proposal or spike is due")
+    parser.add_argument("--reviewer-model", help="model for reviewer rounds (default: Claude Code's)")
+    parser.add_argument("--reviewer-plugin", help="plugin dir or .zip (default: $BLAST_REVIEWER_PLUGIN, "
+                                                  "else the one in blast/reviewer/plugin)")
+    parser.add_argument("--reviewer-timeout", type=float, default=600.0, help="seconds per round (default 600)")
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -402,12 +413,23 @@ def main(argv=None) -> None:
                     "use the dashboard and write to the blackboard",
                     f" at http://{ip}:{server.server_address[1]}/" if ip else "")
 
+    if args.reviewer:
+        from .agents.dispatch import Dispatcher
+        from .reviewer import reviewer_spec
+
+        spec = reviewer_spec(plugin=Path(args.reviewer_plugin) if args.reviewer_plugin else None,
+                             model=args.reviewer_model, timeout=args.reviewer_timeout)
+        server.dispatcher = Dispatcher(server.home).subscribe(spec).start()
+        log.info("reviewer: watching every project's board for proposals and spikes to review")
+
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if server.dispatcher is not None:
+            server.dispatcher.stop()  # kills live rounds, records them abandoned
         server.server_close()
         log.info("stopped")
 

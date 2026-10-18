@@ -704,6 +704,7 @@
             '<span class="w-1.5 h-1.5 rounded-full flex-shrink-0 ' + statusDot(t.status) + '"></span>' +
             '<span class="label">' + escapeHtml(t.title) + '</span>' +
             (topicHasAlert(t) ? '<span class="aside" style="color: var(--accent-amber)" title="Process alert">!</span>' : '') +
+            (t.active_run ? '<span class="aside" style="color: var(--accent-blue)" title="' + escapeHtml(t.active_run.role) + ' running">●</span>' : '') +
             '<span class="aside">' + turns + '</span>' +
           '</div>'
         );
@@ -807,7 +808,8 @@
       document.getElementById('topic-status-pill').className = 'status-quiet ' +
         ({ RESOLVED: 's-resolved', EXPLORING: 's-exploring', BUDGET_LIMITED: 's-budget' }[topic.status] || '');
       const used = topic.total_turns || 0, max = topic.budget_max_turns || 0;
-      document.getElementById('topic-turns-badge').innerText = max ? used + '/' + max + ' turns' : used + (used === 1 ? ' turn' : ' turns');
+      document.getElementById('topic-turns-badge').innerText = (max ? used + '/' + max + ' turns' : used + (used === 1 ? ' turn' : ' turns')) +
+        (topic.active_run ? ' · ' + topic.active_run.role + ' running' : '');
       document.getElementById('topic-id-text').innerText = topic.id;
 
       document.getElementById('topic-target-preview').innerText = topic.target || 'No goal recorded.';

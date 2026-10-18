@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${BLAST_REVIEWER_PY:-python3}\" -m blast.reviewer hook-stop",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

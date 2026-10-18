@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 
 from .core import SUMMARY_MAX_CHARS, BlastEngine, _iter_records, entry_text
 from .projects import PROJECT_ID_RE
+from .runs import RUN_ACTIONS, pair_runs, run_summary
 
 RESOLVE_STATUSES = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
 DEFAULT_BUDGET = 3
@@ -46,6 +47,7 @@ def _new_topic(r: Dict[str, Any]) -> Dict[str, Any]:
         "budget_max_turns": r.get("budget_max_turns", DEFAULT_BUDGET),
         "current_turn": 1,
         "turns_map": {},
+        "run_records": [],
         "files": set(),
     }
 
@@ -53,6 +55,9 @@ def _new_topic(r: Dict[str, Any]) -> Dict[str, Any]:
 def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
                       memory_md: Optional[Path] = None) -> Dict[str, Any]:
     """Fold one project's blackboard.jsonl into {"topics": [...], "files": {...}}.
+
+    Agent run records (AGENT_STARTED/FINISHED) are not turn entries: each topic gets
+    them as ``runs`` (one flat summary per run) and ``active_run`` (the live one, or None).
 
     files holds the project's refs/*.md, any cross-project <project>:refs/*.md
     cited by topics, and the shared MEMORY.md (memory_md, which lives at the
@@ -82,6 +87,9 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
         elif action == "RESOLVE_TOPIC":
             t["status"] = r.get("status", "RESOLVED")
             t["conclusion"] = entry_text(r)
+        elif action in RUN_ACTIONS:  # run bookkeeping: folded into t["runs"], not a card
+            t["run_records"].append(r)
+            continue
 
         # The UI renders one text per entry: hand it the folded summary, so
         # records written before summary became the only text field read the same.
@@ -110,6 +118,8 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
         t["anomalies"] = []
         t["changed_files"] = []
         t["files"] = sorted(t["files"])
+        t["runs"] = [run_summary(run) for run in pair_runs(t.pop("run_records"))]
+        t["active_run"] = next((r for r in reversed(t["runs"]) if r["active"]), None)
         topics_list.append(t)
 
     return {"topics": topics_list, "files": _load_ref_files(refs_dir, memory_md, referenced_files)}

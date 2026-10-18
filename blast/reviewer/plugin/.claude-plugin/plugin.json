@@ -1,0 +1,6 @@
+{
+  "name": "blast-reviewer",
+  "version": "0.0.0-dev",
+  "description": "Reviewer role for the blast blackboard: one headless turn per process that critiques the latest proposal or spike, runs the decider, and cannot stop until both are recorded.",
+  "author": { "name": "blast" }
+}
