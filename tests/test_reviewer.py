@@ -1,13 +1,13 @@
-"""The reviewer role on blast.agents: due policy, claude command, Stop hook, packaged plugin."""
+"""The reviewer role on blast.agents: due policy, isolated claude command, Stop hook."""
 import io
 import json
-from pathlib import Path
+import sys
 
 import pytest
 
 from blast.agents.policy import REVIEWER, REVIEWER_AUTHOR, reviewer_due
 from blast.agents.runner import RunContext
-from blast.reviewer import PLUGIN_DIR, build_command, reviewer_env, reviewer_spec
+from blast.reviewer import INSTRUCTIONS, build_command, reviewer_env, reviewer_spec
 from blast.reviewer.hook import hook_stop
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
@@ -68,24 +68,32 @@ def _ctx(tmp_path, kind="review", resume=False):
                       cwd=str(tmp_path), work={"kind": kind, "entry": entry}, session_id="sid-1", resume=resume)
 
 
-def test_command_and_env(tmp_path, monkeypatch):
+def test_command_is_isolated_and_carries_instructions_and_hook(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDECODE", "1")
     ctx = _ctx(tmp_path)
-    cmd = build_command(ctx, PLUGIN_DIR, model="sonnet")
+    cmd = build_command(ctx, model="sonnet")
     assert cmd[:2] == ["claude", "-p"] and "b_1" in cmd[2]
     assert cmd[cmd.index("--session-id") + 1] == "sid-1" and "--resume" not in cmd
     assert cmd[cmd.index("--model") + 1] == "sonnet"
-    resumed = build_command(_ctx(tmp_path, resume=True), PLUGIN_DIR)
+    for flag in ("--strict-mcp-config", "--disable-slash-commands"):
+        assert flag in cmd
+    assert cmd[cmd.index("--setting-sources") + 1] == "project"
+    assert "--plugin-dir" not in cmd and "Skill" not in cmd[cmd.index("--tools") + 1]
+    system = cmd[cmd.index("--append-system-prompt") + 1]
+    assert REVIEWER_AUTHOR in system and "# Reviewer turn" in system
+    hook = json.loads(cmd[cmd.index("--settings") + 1])["hooks"]["Stop"][0]["hooks"][0]["command"]
+    assert hook.endswith("-m blast.reviewer hook-stop") and sys.executable in hook
+
+    resumed = build_command(_ctx(tmp_path, resume=True))
     assert resumed[resumed.index("--resume") + 1] == "sid-1"
-    assert "Finish your open reviewer turn" in build_command(_ctx(tmp_path, kind="finish"), PLUGIN_DIR)[2]
+    assert "Finish your open reviewer turn" in build_command(_ctx(tmp_path, kind="finish"))[2]
 
     env = reviewer_env(ctx)
     assert env["BLAST_PROJECT"] == TEST_PROJECT and env["BLAST_TOPIC"] == "t_1"
     assert env["BLAST_AUTHOR"] == REVIEWER_AUTHOR and "CLAUDECODE" not in env
 
-    spec = reviewer_spec(plugin=Path("rel/plugin"))
+    spec = reviewer_spec()
     assert spec.name == REVIEWER and spec.author == REVIEWER_AUTHOR
-    assert Path(spec.command(ctx)[spec.command(ctx).index("--plugin-dir") + 1]).is_absolute()
 
 
 def _hook(tmp_path, tid, **data):
@@ -116,9 +124,5 @@ def test_hook_is_silent_outside_reviewer_sessions(tmp_path):
     assert hook_stop(io.StringIO("not json"), {"BLAST_TOPIC": "t_x", "BLAST_HOME": str(tmp_path)}) is None
 
 
-def test_plugin_ships_in_the_package():
-    manifest = json.loads((PLUGIN_DIR / ".claude-plugin" / "plugin.json").read_text())
-    assert manifest["name"] == "blast-reviewer"
-    hooks = json.loads((PLUGIN_DIR / "hooks" / "hooks.json").read_text())
-    assert "blast.reviewer hook-stop" in hooks["hooks"]["Stop"][0]["hooks"][0]["command"]
-    assert (PLUGIN_DIR / "skills" / "review-turn" / "SKILL.md").exists()
+def test_instructions_ship_in_the_package():
+    assert INSTRUCTIONS.read_text().startswith("# Reviewer turn")

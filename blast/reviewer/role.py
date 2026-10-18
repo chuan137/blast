@@ -1,27 +1,31 @@
-"""The reviewer role: ``claude -p`` with the bundled plugin, one process per review turn."""
+"""The reviewer role: one minimal ``claude -p`` process per review turn.
+
+The child loads none of the caller's Claude Code setup: no MCP servers
+(``--strict-mcp-config``), no user settings, plugins, hooks or CLAUDE.md
+(``--setting-sources project``: only the reviewed project's own), and no skills
+(``--disable-slash-commands``). The review procedure (review_turn.md) is appended to
+the system prompt and the Stop hook is passed with ``--settings``.
+"""
 from __future__ import annotations
 
+import json
 import os
+import shlex
 import shutil
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from ..agents.policy import REVIEWER, REVIEWER_AUTHOR
 from ..agents.runner import RoleSpec, RunContext
 
-PLUGIN_DIR = Path(__file__).resolve().parent / "plugin"
-TOOLS = "Bash,Read,Grep,Glob,Skill"
-ALLOWED = ["Bash(blast bb:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob", "Skill"]
+INSTRUCTIONS = Path(__file__).resolve().parent / "review_turn.md"
+TOOLS = "Bash,Read,Grep,Glob"
+ALLOWED = ["Bash(blast bb:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
+ISOLATION = ["--strict-mcp-config", "--setting-sources", "project", "--disable-slash-commands"]
 # Set when the caller is itself a Claude Code session; the child must not inherit them.
 PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT")
 DEFAULT_TIMEOUT = 600.0
-
-
-def default_plugin_dir() -> Path:
-    """$BLAST_REVIEWER_PLUGIN (a built dir or .zip), else the plugin shipped in this package."""
-    env = os.environ.get("BLAST_REVIEWER_PLUGIN")
-    return Path(env).expanduser().resolve() if env else PLUGIN_DIR
 
 
 def _blast_bin_dir() -> Optional[str]:
@@ -40,7 +44,6 @@ def reviewer_env(ctx: RunContext) -> Dict[str, str]:
         BLAST_PROJECT=ctx.project,
         BLAST_TOPIC=ctx.topic,
         BLAST_AUTHOR=ctx.author,
-        BLAST_REVIEWER_PY=sys.executable,  # the plugin's Stop hook runs this python
     )
     bindir = _blast_bin_dir()
     if bindir:
@@ -48,28 +51,37 @@ def reviewer_env(ctx: RunContext) -> Dict[str, str]:
     return env
 
 
+def hook_settings() -> Dict[str, Any]:
+    """--settings for the child: the Stop hook, run by this same python."""
+    cmd = f"{shlex.quote(sys.executable)} -m blast.reviewer hook-stop"
+    return {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": cmd, "timeout": 30}]}]}}
+
+
+def system_prompt(ctx: RunContext) -> str:
+    return (f"You are {ctx.author}, the reviewer for blast topic {ctx.topic}. You run headless: "
+            f"nobody will answer questions. Never modify files.\n\n{INSTRUCTIONS.read_text(encoding='utf-8')}")
+
+
 def reviewer_prompt(ctx: RunContext) -> str:
     entry = ctx.work.get("entry") or {}
     if ctx.work.get("kind") == "finish":
         return (f"Finish your open reviewer turn on blast topic {ctx.topic}: {entry.get('action')} "
                 f"{entry.get('entry_id')} is on the board but the turn is not closed. Run the decider "
-                f"(and resolve on STOP) with the review-turn skill.")
+                f"(steps 4-5 of the reviewer turn), and resolve on STOP.")
     return (f"Take one reviewer turn on blast topic {ctx.topic}: review {entry.get('action')} "
-            f"{entry.get('entry_id')} (turn {entry.get('turn')}) with the review-turn skill.")
+            f"{entry.get('entry_id')} (turn {entry.get('turn')}).")
 
 
-def build_command(ctx: RunContext, plugin: Path, model: Optional[str] = None,
-                  claude_bin: str = "claude") -> List[str]:
+def build_command(ctx: RunContext, model: Optional[str] = None, claude_bin: str = "claude") -> List[str]:
     cmd = [
         claude_bin, "-p", reviewer_prompt(ctx),
         "--output-format", "json",
-        "--plugin-dir", str(plugin),
+        *ISOLATION,
+        "--settings", json.dumps(hook_settings()),
         "--tools", TOOLS,
         "--allowed-tools", *ALLOWED,
         "--permission-mode", "dontAsk",  # anything not allowed is denied, never prompted
-        "--append-system-prompt",
-        f"You are {ctx.author}, the reviewer for blast topic {ctx.topic}. You run headless: "
-        "nobody will answer questions. Never modify files.",
+        "--append-system-prompt", system_prompt(ctx),
     ]
     cmd += ["--resume", ctx.session_id] if ctx.resume else ["--session-id", ctx.session_id]
     if model:
@@ -77,10 +89,8 @@ def build_command(ctx: RunContext, plugin: Path, model: Optional[str] = None,
     return cmd
 
 
-def reviewer_spec(*, plugin: Optional[Path] = None, model: Optional[str] = None,
-                  timeout: float = DEFAULT_TIMEOUT, claude_bin: str = "claude", **limits) -> RoleSpec:
+def reviewer_spec(*, model: Optional[str] = None, timeout: float = DEFAULT_TIMEOUT,
+                  claude_bin: str = "claude", **limits) -> RoleSpec:
     """The reviewer as a RoleSpec for ``blast.agents.run_round`` and the dispatcher."""
-    # absolute: claude runs in the project root, where a relative plugin path would not resolve
-    plugin_path = Path(plugin).expanduser().resolve() if plugin else default_plugin_dir()
     return RoleSpec(name=REVIEWER, author=REVIEWER_AUTHOR, timeout=timeout, env=reviewer_env,
-                    command=lambda ctx: build_command(ctx, plugin_path, model, claude_bin), **limits)
+                    command=lambda ctx: build_command(ctx, model, claude_bin), **limits)

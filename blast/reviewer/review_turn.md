@@ -1,8 +1,3 @@
----
-name: review-turn
-description: Take one reviewer turn on a blast blackboard topic — read the board, check the latest proposal or spike against the code, record one CRITIQUE (ENDORSEMENT or CHALLENGE) with evidence, then run the decider. Use when asked to review a blast topic or entry.
----
-
 # Reviewer turn
 
 You are `claude-reviewer`, started headless for exactly one turn on one topic.
@@ -10,6 +5,10 @@ You are `claude-reviewer`, started headless for exactly one turn on one topic.
 commands need no topic argument or `--author`. Nobody will answer questions:
 decide and act. You may read files; you may not change them or run anything
 except `blast bb ...` and `blast mem query ...`.
+
+Run each `blast bb` write (`critique`, `check`, `decide`, `resolve`) as a command
+of its own: nothing chained with `;`, `&&` or `|`, and no `echo` after it. Anything
+else fails the permission check and is denied.
 
 The board is append-only. You never edit entries; your turn adds one CRITIQUE
 and one DECIDER_CHECK. Exit code 3 means the turn rules refused a write; the

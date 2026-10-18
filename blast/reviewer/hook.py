@@ -1,4 +1,4 @@
-"""The plugin's Stop hook: ``python -m blast.reviewer hook-stop`` (see plugin/hooks/hooks.json)."""
+"""The reviewer's Stop hook: ``python -m blast.reviewer hook-stop`` (see role.hook_settings)."""
 from __future__ import annotations
 
 import json

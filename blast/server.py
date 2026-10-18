@@ -386,8 +386,6 @@ def main(argv=None) -> None:
                         help="watch every project's blackboard and run a Claude reviewer round (claude -p, one "
                              "process per round, in the project's first root) whenever a proposal or spike is due")
     parser.add_argument("--reviewer-model", help="model for reviewer rounds (default: Claude Code's)")
-    parser.add_argument("--reviewer-plugin", help="plugin dir or .zip (default: $BLAST_REVIEWER_PLUGIN, "
-                                                  "else the one in blast/reviewer/plugin)")
     parser.add_argument("--reviewer-timeout", type=float, default=600.0, help="seconds per round (default 600)")
     args = parser.parse_args(argv)
 
@@ -417,8 +415,7 @@ def main(argv=None) -> None:
         from .agents.dispatch import Dispatcher
         from .reviewer import reviewer_spec
 
-        spec = reviewer_spec(plugin=Path(args.reviewer_plugin) if args.reviewer_plugin else None,
-                             model=args.reviewer_model, timeout=args.reviewer_timeout)
+        spec = reviewer_spec(model=args.reviewer_model, timeout=args.reviewer_timeout)
         server.dispatcher = Dispatcher(server.home).subscribe(spec).start()
         log.info("reviewer: watching every project's board for proposals and spikes to review")
 

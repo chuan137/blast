@@ -18,7 +18,6 @@ from ..projects import resolve_project
 from .hook import hook_stop
 from .role import DEFAULT_TIMEOUT, reviewer_spec
 
-PLUGIN_HELP = "plugin dir or .zip (default: $BLAST_REVIEWER_PLUGIN, else the one in blast/reviewer/plugin)"
 log = logging.getLogger("blast.reviewer")
 
 
@@ -29,7 +28,6 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def round_opts(sp):
-        sp.add_argument("--plugin", type=Path, help=PLUGIN_HELP)
         sp.add_argument("--model")
         sp.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
 
@@ -41,7 +39,7 @@ def main(argv=None) -> int:
     sp = sub.add_parser("watch", help="watch every project's board and run rounds as reviews come due")
     round_opts(sp)
     sp.add_argument("--interval", type=float, default=1.0)
-    sub.add_parser("hook-stop", help="Claude Code Stop hook (used by the plugin)")
+    sub.add_parser("hook-stop", help="Claude Code Stop hook (passed to reviewer runs)")
     a = p.parse_args(argv)
 
     if a.cmd == "hook-stop":
@@ -52,7 +50,7 @@ def main(argv=None) -> int:
 
     home = Path(a.home or os.environ.get("BLAST_HOME") or Path.home() / ".blast")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    spec = reviewer_spec(plugin=a.plugin, model=a.model, timeout=a.timeout)
+    spec = reviewer_spec(model=a.model, timeout=a.timeout)
     if a.cmd == "round":
         proj, _ = resolve_project(home, a.project, cwd=Path.cwd())
         print(json.dumps(run_round(home, proj.id, a.topic, spec, cwd=a.cwd), indent=2))

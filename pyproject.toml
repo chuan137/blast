@@ -25,7 +25,7 @@ packages = ["blast", "blast.agents", "blast.reviewer"]
 
 [tool.setuptools.package-data]
 blast = ["static/*.html", "skills/*/SKILL.md"]
-"blast.reviewer" = ["plugin/.claude-plugin/*.json", "plugin/hooks/*.json", "plugin/skills/*/SKILL.md"]
+"blast.reviewer" = ["review_turn.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
