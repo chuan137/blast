@@ -669,7 +669,7 @@
       const search = (document.getElementById('search-input').value || '').toLowerCase();
       const filter = document.getElementById('topic-status-filter').value;
 
-      const filtered = TOPICS_DATA.filter(function(t) {
+      var filtered = TOPICS_DATA.filter(function(t) {
         if (search && !t.title.toLowerCase().includes(search) && !t.id.toLowerCase().includes(search)) return false;
         if (filter === 'ACTIVE') return t.status === 'EXPLORING';
         if (filter === 'RESOLVED') return t.status === 'RESOLVED';
@@ -683,17 +683,59 @@
         return;
       }
 
+      // Newest activity first (TOPICS_DATA is kept sorted); a search looks through all of them
+      var hidden = 0;
+      if (!search && !topicsShowAll && filtered.length > TOPICS_LIMIT) {
+        var shown = filtered.slice(0, TOPICS_LIMIT);
+        var cur = filtered.find(function(t) { return t.id === currentTopicId; });
+        if (cur && shown.indexOf(cur) === -1) shown.push(cur);  // the open topic stays visible
+        hidden = filtered.length - shown.length;
+        filtered = shown;
+      }
+
       container.innerHTML = filtered.map(function(t) {
         const turns = t.total_turns + (t.budget_max_turns ? '/' + t.budget_max_turns : '');
+        const last = topicLastActivity(t);
         return (
-          '<div onclick="selectTopic(\'' + t.id + '\')" class="nav-item' + (t.id === currentTopicId ? ' is-active' : '') + '" title="' + escapeHtml(t.title) + ' · ' + t.id + '">' +
+          '<div onclick="selectTopic(\'' + t.id + '\')" class="nav-item' + (t.id === currentTopicId ? ' is-active' : '') + '" title="' + escapeHtml(t.title) + ' · ' + t.id + (last ? '\nLast activity ' + escapeHtml(fmtFull(last)) : '') + '">' +
             '<span class="w-1.5 h-1.5 rounded-full flex-shrink-0 ' + statusDot(t.status) + '"></span>' +
             '<span class="label">' + escapeHtml(t.title) + '</span>' +
             (topicHasAlert(t) ? '<span class="aside" style="color: var(--accent-amber)" title="Process alert">!</span>' : '') +
             '<span class="aside">' + turns + '</span>' +
           '</div>'
         );
-      }).join('');
+      }).join('') +
+      (hidden ? '<button type="button" class="nav-item w-full text-left text-[var(--text-faint)]" onclick="setTopicsShowAll(true)"><span class="label">Show all ' + (filtered.length + hidden) + '</span></button>'
+       : (!search && topicsShowAll && TOPICS_DATA.length > TOPICS_LIMIT
+          ? '<button type="button" class="nav-item w-full text-left text-[var(--text-faint)]" onclick="setTopicsShowAll(false)"><span class="label">Show fewer</span></button>' : ''));
+    }
+
+    const TOPICS_LIMIT = 10;
+    let topicsShowAll = false;
+    try { topicsShowAll = localStorage.getItem('blast-topics-all') === '1'; } catch (e) {}
+
+    function setTopicsShowAll(on) {
+      topicsShowAll = on;
+      try { localStorage.setItem('blast-topics-all', on ? '1' : '0'); } catch (e) {}
+      renderTopicsList();
+    }
+
+    // When a topic last moved: its newest entry's timestamp
+    function topicLastActivity(t) {
+      if (t._last === undefined) {
+        t._last = 0;
+        t.turns.forEach(function(tn) { tn.entries.forEach(function(e) {
+          if (typeof e.timestamp === 'number' && e.timestamp > t._last) t._last = e.timestamp;
+        }); });
+      }
+      return t._last;
+    }
+
+    function sortTopicsByActivity(topics) {
+      return topics
+        .map(function(t, i) { return { t: t, i: i, last: topicLastActivity(t) }; })
+        .sort(function(a, b) { return (b.last - a.last) || (b.i - a.i); })  // ties: later-declared first
+        .map(function(x) { return x.t; });
     }
 
     // Left sidebar: companion files under blast home refs/
@@ -1872,7 +1914,7 @@
         .then(function(r) { return r.json(); })
         .then(function(data) {
           if (req !== stateRequest || !data || !data.topics) return;  // a newer request (or project) won
-          TOPICS_DATA = data.topics;
+          TOPICS_DATA = sortTopicsByActivity(data.topics);  // newest activity first; [0] is the default topic
           if (!TOPICS_DATA.some(function(t) { return t.id === currentTopicId; })) {
             currentTopicId = TOPICS_DATA.length ? TOPICS_DATA[0].id : null;
           }
