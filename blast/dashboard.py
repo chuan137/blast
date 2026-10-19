@@ -6,6 +6,7 @@ HTTP lives in ``blast.server``; the UI page is ``blast/static/dashboard.html``.
 from __future__ import annotations
 
 import fcntl
+import re
 import time
 import uuid
 from importlib import resources
@@ -50,6 +51,19 @@ def _new_topic(r: Dict[str, Any]) -> Dict[str, Any]:
         "run_records": [],
         "files": set(),
     }
+
+
+def _modified_files(r: Dict[str, Any]) -> List[str]:
+    """Paths an entry says it changed (files_modified / changed_files / data.file)."""
+    out = []
+    for f in list(r.get("files_modified") or []) + list(r.get("changed_files") or []):
+        f = f.get("path") if isinstance(f, dict) else f
+        if isinstance(f, str) and f:
+            out.append(f)
+    data = r.get("data")
+    if isinstance(data, dict) and isinstance(data.get("file"), str) and data["file"]:
+        out.append(data["file"])
+    return out
 
 
 def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
@@ -107,6 +121,8 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
             if isinstance(ref, str) and ("/" in ref or ref.endswith(".md")):
                 t["files"].add(ref)
                 referenced_files.add(ref)
+        for f in _modified_files(r):
+            t["files"].add(f)
 
     topics_list = []
     for t in topics.values():
@@ -199,6 +215,92 @@ def _load_ref_files(
                     "lang": "markdown",
                 }
     return files
+
+
+MAX_PROJECT_FILE_BYTES = 512 * 1024
+_LINE_SUFFIX = re.compile(r"^(.*?)(?::(\d+)(?:[-:]\d+)?|#L(\d+)(?:-L?\d+)?)$")
+_LANGS = {
+    ".py": "python", ".md": "markdown", ".markdown": "markdown", ".js": "javascript", ".mjs": "javascript",
+    ".ts": "typescript", ".tsx": "typescript", ".jsx": "javascript", ".json": "json", ".jsonl": "json",
+    ".toml": "ini", ".ini": "ini", ".cfg": "ini", ".yml": "yaml", ".yaml": "yaml", ".sh": "bash",
+    ".bash": "bash", ".zsh": "bash", ".html": "xml", ".xml": "xml", ".svg": "xml", ".css": "css",
+    ".sql": "sql", ".go": "go", ".rs": "rust", ".java": "java", ".rb": "ruby", ".c": "c", ".h": "c",
+    ".cpp": "cpp", ".hpp": "cpp",
+}
+
+
+class ProjectFileError(Exception):
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _within(path: Path, root: Path) -> Optional[Path]:
+    try:
+        return path.relative_to(root)
+    except ValueError:
+        return None
+
+
+def read_project_file(roots: List[str], path: str) -> Dict[str, Any]:
+    """Read one file a topic cites from the project's workspace, for the file panel.
+
+    path is what the agent wrote: relative to one of the project's roots (first root
+    that has it wins) or absolute inside one, optionally with a line suffix
+    (``core.py:120``, ``core.py#L120``). Read-only and scoped: the resolved file
+    (symlinks followed) must sit inside a root, and hidden paths (.git, .env, .venv, …),
+    binaries and files over MAX_PROJECT_FILE_BYTES are refused.
+    Raises ProjectFileError with an HTTP status code."""
+    if not isinstance(path, str) or not path.strip() or len(path) > 1024 or "\0" in path:
+        raise ProjectFileError(400, "path must be a non-empty string")
+    if not roots:
+        raise ProjectFileError(404, "project has no workspace roots (blast project add-root)")
+    path = path.strip()
+    attempts = [(path, None)]
+    m = _LINE_SUFFIX.match(path)
+    if m and m.group(1):
+        attempts.append((m.group(1), int(m.group(2) or m.group(3))))
+
+    resolved_roots = [Path(r).expanduser().resolve() for r in roots]
+    for candidate, line in attempts:
+        p = Path(candidate)
+        for root in resolved_roots:
+            target = p if p.is_absolute() else root / p
+            rel = _within(target, root)  # as written: absolute paths must name this root
+            if rel is None:
+                continue
+            if any(part.startswith(".") and part != ".." for part in rel.parts):
+                raise ProjectFileError(403, f"{path} is a hidden path; not shown")
+            if not target.exists():
+                continue
+            real = target.resolve()
+            real_rel = _within(real, root)
+            if real_rel is None:
+                raise ProjectFileError(403, f"{path} resolves outside the project's workspace")
+            if any(part.startswith(".") for part in real_rel.parts):
+                raise ProjectFileError(403, f"{path} is a hidden path; not shown")
+            if not real.is_file():
+                raise ProjectFileError(400, f"{path} is not a file")
+            size = real.stat().st_size
+            if size > MAX_PROJECT_FILE_BYTES:
+                raise ProjectFileError(413, f"{path} is {size // 1024} KB; the panel shows files up to "
+                                            f"{MAX_PROJECT_FILE_BYTES // 1024} KB")
+            data = real.read_bytes()
+            if b"\0" in data[:8192]:
+                raise ProjectFileError(415, f"{path} looks binary; not shown")
+            content = data.decode("utf-8", errors="replace")
+            return {
+                "path": path,
+                "filename": real.name,
+                "content": content,
+                "lines": len(content.splitlines()),
+                "lang": _LANGS.get(real.suffix.lower(), "plaintext"),
+                "line": line,
+                "root": str(root),
+                "rel": str(real_rel),
+                "project_file": True,
+            }
+    raise ProjectFileError(404, f"{path} not found in the project's workspace")
 
 
 def _append_action(blackboard_file: Path, action: str, topic: str, author: str, **fields: Any) -> Dict[str, Any]:

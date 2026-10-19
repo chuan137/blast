@@ -22,6 +22,9 @@ Dashboard (one server serves every project of the home):
     GET  /api/projects              [{"id", "name", "repo", "repos", "roots", "open_topics"}, ...]
     GET  /api/state?project=ID      that project's topics, replayed from its blackboard.jsonl
     GET  /api/live?project=ID       server-sent events: "refresh" on that blackboard's change
+    GET  /api/file?project=ID&path=P  a workspace file a topic cites, read-only: P is relative to
+                                    one of the project's roots (or absolute inside one); hidden
+                                    paths, binaries and files over 512 KB are refused
     POST /api/topics/extend-budget  {"project", "topic", "additional_turns"?, "summary"?, "author"?}
     POST /api/topics/resolve        {"project", "topic", "status"?, "summary"?, "author"?}
 project may be omitted while the home has exactly one project.
@@ -196,6 +199,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/projects": self._projects,
             "/api/state": self._state,
             "/api/live": self._live,
+            "/api/file": self._file,
         })
 
     def do_POST(self) -> None:
@@ -276,6 +280,14 @@ class _Handler(BaseHTTPRequestHandler):
         p = srv.project(pid)
         state = dashboard.replay_blackboard(p.blackboard_file, p.refs_dir, memory_md=srv.home / "MEMORY.md")
         self._json(200, {"project": p.id, **state})
+
+    def _file(self) -> None:
+        """One workspace file a topic cites, read-only, from inside the project's roots."""
+        p = self.server.project(self._query("project"))
+        try:
+            self._json(200, dashboard.read_project_file(p.roots, self._query("path") or ""))
+        except dashboard.ProjectFileError as e:
+            raise HTTPError(e.code, str(e))
 
     def _live(self) -> None:
         """Push a refresh event whenever the project's blackboard.jsonl changes."""

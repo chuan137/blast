@@ -149,6 +149,10 @@ POST /embed                     {"texts": ["..."]} -> {"model": ..., "dim": 384,
 GET  /api/projects              -> {"projects": [{"id", "repo", "repos", "roots", "open_topics"}, ...], "legacy_board": null}
 GET  /api/state?project=ID      -> {"project": "ID", "topics": [...], "files": {...}}
 GET  /api/live?project=ID       server-sent events, "refresh" whenever that project's blackboard changes
+GET  /api/file?project=ID&path=blast/core.py
+                                -> {"path", "filename", "content", "lang", "line", ...}: a workspace file,
+                                   read-only, from inside the project's roots (no hidden paths, binaries
+                                   or files over 512 KB)
 POST /api/topics/extend-budget  {"project": "ID", "topic": "t_...", "additional_turns": 2, "summary": "..."}
 POST /api/topics/resolve        {"project": "ID", "topic": "t_...", "status": "RESOLVED|ABANDONED|BUDGET_LIMITED", "summary": "..."}
 ```
@@ -156,7 +160,7 @@ POST /api/topics/resolve        {"project": "ID", "topic": "t_...", "status": "R
 `project` may be omitted while the home has a single project.
 
 There is no auth: anything that can reach the port can write to the
-blackboard. Keep the default localhost bind unless you trust your network;
+blackboard and read text files under the project's roots. Keep the default localhost bind unless you trust your network;
 with `--host 0.0.0.0` the server logs the address to open from other devices.
 
 Every event stores the model id it was embedded with; queries skip events from

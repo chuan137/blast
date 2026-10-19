@@ -1,6 +1,7 @@
 import json
 import socket
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -218,3 +219,84 @@ def test_replay_buckets_unturned_records_and_cross_project_refs(home, tmp_path):
     assert [e["entry_id"] for e in t["turns"][1]["entries"]] == ["b_t2", "b_ext", "b_res"]
     assert state["files"]["other:refs/b_cross.md"]["content"] == "# cross\nbody\n"
     assert "other:../secret.md" not in state["files"]
+
+
+# ---------------------------------------------------------------- workspace files
+
+@pytest.fixture
+def workspace(start_server, tmp_path):
+    """A project with one root holding a few files, and a server over its home."""
+    home = tmp_path / "home"
+    root = tmp_path / "repo"
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg" / "core.py").write_text("def f():\n    return 1\n")
+    (root / "notes.md").write_text("# Notes\n")
+    (root / ".env").write_text("SECRET=1\n")
+    (root / ".git").mkdir()
+    (root / ".git" / "config").write_text("[core]\n")
+    (root / "blob.bin").write_bytes(b"\x00\x01\x02")
+    (root / "big.txt").write_text("x" * (512 * 1024 + 1))
+    (tmp_path / "outside.txt").write_text("outside\n")
+    (root / "escape.txt").symlink_to(tmp_path / "outside.txt")
+    p = init_project(home, "demo", roots=[str(root)])
+    p.blackboard_file.write_text(json.dumps(DECLARE) + "\n")
+    return start_server(None, home=home), root
+
+
+def test_workspace_file_is_served_read_only(workspace):
+    srv, root = workspace
+    code, res = call(srv, "GET", "/api/file?path=pkg/core.py")
+    assert code == 200
+    assert (res["filename"], res["content"], res["lang"], res["rel"], res["line"]) == (
+        "core.py", "def f():\n    return 1\n", "python", "pkg/core.py", None)
+    code, res = call(srv, "GET", "/api/file?project=demo&path=" + str(root / "notes.md"))  # absolute, inside
+    assert code == 200 and res["lang"] == "markdown"
+
+
+@pytest.mark.parametrize("suffix", [":2", ":2-3", "#L2", "#L2-L3"])
+def test_workspace_file_line_suffix(workspace, suffix):
+    srv, _ = workspace
+    code, res = call(srv, "GET", "/api/file?path=pkg/core.py" + urllib.parse.quote(suffix))
+    assert code == 200 and res["line"] == 2 and res["path"] == "pkg/core.py" + suffix
+
+
+@pytest.mark.parametrize("path, code", [
+    ("", 400),
+    ("missing.py", 404),
+    ("../outside.txt", 403),      # traversal out of the root
+    ("escape.txt", 403),          # symlink out of the root
+    (".env", 403),                # hidden
+    (".git/config", 403),
+    ("blob.bin", 415),
+    ("big.txt", 413),
+    ("pkg", 400),                 # a directory
+])
+def test_workspace_file_refusals(workspace, path, code):
+    srv, _ = workspace
+    got, res = call(srv, "GET", "/api/file?path=" + urllib.parse.quote(path))
+    assert got == code and "error" in res
+
+
+def test_workspace_file_absolute_outside_roots(workspace, tmp_path):
+    srv, _ = workspace
+    got, _ = call(srv, "GET", "/api/file?path=" + urllib.parse.quote(str(tmp_path / "outside.txt")))
+    assert got == 404
+
+
+def test_workspace_file_without_roots(server):
+    got, res = call(server, "GET", "/api/file?path=README.md")
+    assert got == 404 and "roots" in res["error"]
+
+
+def test_replay_lists_cited_and_modified_workspace_files(home):
+    entry = {"entry_id": "b_p", "topic": "t_test1", "action": "PROPOSE", "summary": "x",
+             "refs": ["blast/core.py:120"], "files_modified": ["blast/server.py", {"path": "tests/t.py"}]}
+    with open(home / "blackboard.jsonl", "a") as f:
+        f.write(json.dumps(entry) + "\n")
+    t = replay_blackboard(home / "blackboard.jsonl", home / "refs")["topics"][0]
+    assert t["files"] == ["blast/core.py:120", "blast/server.py", "tests/t.py"]
+
+
+def test_workspace_hidden_path_refused_even_when_missing(workspace):
+    srv, _ = workspace
+    assert call(srv, "GET", "/api/file?path=.secrets")[0] == 403  # no existence probe

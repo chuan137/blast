@@ -10,6 +10,7 @@
     } catch (e) {}
   </script>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
   <style>
     :root {
       --bg-canvas: #fafafa;
@@ -80,6 +81,24 @@
 
     .code-line:hover { background-color: rgba(255, 255, 255, 0.04); }
     html:not(.dark) .code-line:hover { background-color: rgba(0, 0, 0, 0.03); }
+    .code-line.is-target, html:not(.dark) .code-line.is-target { background-color: rgba(59, 130, 246, 0.14); }
+
+    /* Syntax colours for workspace files (highlight.js token classes), one set per theme */
+    .hljs-comment, .hljs-quote { color: var(--text-faint); font-style: italic; }
+    .hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-built_in { color: #7c3aed; }
+    .hljs-string, .hljs-regexp, .hljs-template-variable, .hljs-addition { color: #047857; }
+    .hljs-number, .hljs-symbol, .hljs-bullet { color: #b45309; }
+    .hljs-title, .hljs-section, .hljs-name { color: #2563eb; }
+    .hljs-attr, .hljs-attribute, .hljs-variable, .hljs-property { color: #0e7490; }
+    .hljs-type, .hljs-title.class_ { color: #c2410c; }
+    .hljs-meta, .hljs-deletion { color: #be185d; }
+    .dark .hljs-keyword, .dark .hljs-selector-tag, .dark .hljs-literal, .dark .hljs-built_in { color: #c4b5fd; }
+    .dark .hljs-string, .dark .hljs-regexp, .dark .hljs-template-variable, .dark .hljs-addition { color: #86efac; }
+    .dark .hljs-number, .dark .hljs-symbol, .dark .hljs-bullet { color: #fcd34d; }
+    .dark .hljs-title, .dark .hljs-section, .dark .hljs-name { color: #93c5fd; }
+    .dark .hljs-attr, .dark .hljs-attribute, .dark .hljs-variable, .dark .hljs-property { color: #67e8f9; }
+    .dark .hljs-type, .dark .hljs-title.class_ { color: #fdba74; }
+    .dark .hljs-meta, .dark .hljs-deletion { color: #f9a8d4; }
 
     /* ---- One chrome system: every column's header is a .bar of the same
        height, so their contents sit on one line across the window. ---- */
@@ -630,16 +649,32 @@
       return '<div class="prose-minimal">' + html + '</div>';
     }
 
-    function renderCode(code) {
+    // Highlight a whole file, then split it into lines: a token spanning lines
+    // (a docstring, say) is closed at each line end and reopened on the next.
+    function highlightLines(code, lang) {
+      var plain = function() { return code.split('\n').map(escapeHtml); };
+      if (!window.hljs || !lang || lang === 'plaintext' || !hljs.getLanguage(lang)) return plain();
+      var html;
+      try { html = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value; } catch (e) { return plain(); }
+      var open = [];
+      return html.split('\n').map(function(line) {
+        var out = open.join('') + line;
+        line.replace(/<span[^>]*>|<\/span>/g, function(tag) { if (tag[1] === '/') open.pop(); else open.push(tag); return tag; });
+        return out + '</span>'.repeat(open.length);
+      });
+    }
+
+    function renderCode(code, lang, targetLine) {
       if (!code) return '<div class="text-[var(--text-faint)] italic">Empty file</div>';
-      var lines = code.split('\n');
+      var lines = highlightLines(code.replace(/\n$/, ''), lang);
+      var gutter = String(lines.length).length;
       return (
         '<div class="font-mono text-xs leading-relaxed overflow-x-auto">' +
         lines.map(function(line, idx) {
           return (
-            '<div class="code-line flex items-baseline py-0.2 px-1 rounded">' +
-              '<span class="w-9 text-right pr-2 select-none text-[var(--text-faint)] text-[10px]">' + (idx + 1) + '</span>' +
-              '<span class="text-[var(--text-main)] flex-1 whitespace-pre">' + (escapeHtml(line) || ' ') + '</span>' +
+            '<div id="code-L' + (idx + 1) + '" class="code-line flex items-baseline px-1 rounded' + (idx + 1 === targetLine ? ' is-target' : '') + '">' +
+              '<span class="text-right pr-3 select-none text-[var(--text-faint)] text-[10px] flex-shrink-0" style="min-width:' + (gutter + 2) + 'ch">' + (idx + 1) + '</span>' +
+              '<span class="text-[var(--text-main)] flex-1 whitespace-pre">' + (line || ' ') + '</span>' +
             '</div>'
           );
         }).join('') +
@@ -649,6 +684,10 @@
 
     function escapeHtml(t) {
       return (t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function escapeAttr(t) {
+      return escapeHtml(t).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 
     // Status → dot color, used everywhere a topic status is shown
@@ -767,6 +806,7 @@
 
     // Select Active Topic
     function selectTopic(tid) {
+      if (tid !== currentTopicId) openedWorkspaceKey = null;
       currentTopicId = tid;
       renderTopicsList();
       renderTopicHeader();
@@ -991,24 +1031,64 @@
       return out;
     }
 
+    // A cited path → its key in FILES_DATA (refs, MEMORY.md), or null for a workspace file.
     function resolveFileKey(path) {
       if (FILES_DATA[path]) return path;
       if (FILES_DATA['refs/' + path]) return 'refs/' + path;
+      if (path.indexOf('/') !== -1 && path.indexOf('refs/') === -1) return null;  // a workspace path
       var name = path.split('/').pop();
       return Object.keys(FILES_DATA).find(function(k) { return FILES_DATA[k].filename === name; }) || null;
+    }
+
+    // Workspace files (anything outside refs/) are fetched read-only from /api/file
+    // when opened, and cached per project. An entry is a file or {error}.
+    var PROJECT_FILES = {};
+    var projectFileFetches = {};
+    var openedWorkspaceKey = null;  // opened from an entry; kept in the picker until the topic changes
+
+    function getFile(key) {
+      if (FILES_DATA[key]) return FILES_DATA[key];
+      var pf = PROJECT_FILES[key];
+      return pf && !pf.error ? pf : null;
+    }
+
+    function fetchProjectFile(key) {
+      if (projectFileFetches[key]) return projectFileFetches[key];
+      var url = '/api/file?' + (currentProjectId ? 'project=' + encodeURIComponent(currentProjectId) + '&' : '') +
+        'path=' + encodeURIComponent(key);
+      var project = currentProjectId;
+      var req = fetch(url)
+        .then(function(r) {
+          return r.json().then(function(b) { return r.ok ? b : { error: (b && b.error) || 'HTTP ' + r.status }; });
+        })
+        .catch(function() { return { error: 'Could not reach blast-server' }; })
+        .then(function(f) {
+          delete projectFileFetches[key];
+          if (project !== currentProjectId) return f;  // switched project meanwhile
+          f.fetchedAt = Date.now();
+          var prev = PROJECT_FILES[key];
+          PROJECT_FILES[key] = f;
+          if (currentFileKey === key && (!prev || prev.content !== f.content || prev.error !== f.error)) {
+            displayFileContent(key, true);
+          }
+          return f;
+        });
+      projectFileFetches[key] = req;
+      return req;
     }
 
     var ICON_FILE = '<svg viewBox="0 0 24 24"><path d="M13.5 3.5H7a2 2 0 00-2 2v13a2 2 0 002 2h10a2 2 0 002-2V9z"/><path d="M13.5 3.5V9H19"/></svg>';
     var ICON_EDIT = '<svg viewBox="0 0 24 24"><path d="M12 20.5h8"/><path d="M16.5 4.5a2.1 2.1 0 013 3L8 19l-4 1 1-4z"/></svg>';
 
     function renderFileLink(f) {
-      var key = resolveFileKey(f.path);
+      var key = resolveFileKey(f.path) || f.path;
       var cls = 'file-link' + (f.modified ? ' is-modified' : '');
       var icon = f.modified ? ICON_EDIT : ICON_FILE;
-      var tip = (f.modified ? 'Modified' : 'Referenced') + (key ? ' · open in file panel' : ' · outside blast home, no preview');
-      return key
-        ? '<button type="button" class="' + cls + '" onclick="openWorkspaceFile(\'' + key + '\')" title="' + tip + '">' + icon + '<span class="truncate">' + escapeHtml(f.path) + '</span></button>'
-        : '<span class="' + cls + '" title="' + tip + '">' + icon + '<span class="truncate">' + escapeHtml(f.path) + '</span></span>';
+      var tip = (f.modified ? 'Modified' : 'Referenced') + ' · open in file panel';
+      if (!isServerMode && !FILES_DATA[key]) {
+        return '<span class="' + cls + '" title="' + (f.modified ? 'Modified' : 'Referenced') + ' · no preview">' + icon + '<span class="truncate">' + escapeHtml(f.path) + '</span></span>';
+      }
+      return '<button type="button" class="' + cls + '" data-path="' + escapeAttr(key) + '" onclick="openWorkspaceFile(this.dataset.path)" title="' + tip + '">' + icon + '<span class="truncate">' + escapeHtml(f.path) + '</span></button>';
     }
 
     // An entry's summary is Markdown: the first line (or first sentence, for a
@@ -1441,14 +1521,17 @@
       const topicFiles = topic.files || [];
       const changedFiles = (topic.changed_files || []).map(function(c) { return c.path; });
 
-      const allUnique = Array.from(new Set(topicFiles.concat(changedFiles)));
+      const allUnique = Array.from(new Set(topicFiles.concat(changedFiles).map(function(f) { return resolveFileKey(f) || f; })));
+      if (currentFileKey && currentFileKey === openedWorkspaceKey && allUnique.indexOf(currentFileKey) === -1) {
+        allUnique.push(currentFileKey);  // a workspace file opened from an entry stays selectable
+      }
       if (allUnique.length === 0 && Object.keys(FILES_DATA).length > 0) {
         allUnique.push(Object.keys(FILES_DATA)[0]);
       }
 
       select.innerHTML = allUnique.map(function(f) {
         const selected = f === currentFileKey ? 'selected' : '';
-        return '<option value="' + f + '" ' + selected + '>' + f + '</option>';
+        return '<option value="' + escapeAttr(f) + '" ' + selected + '>' + escapeHtml(f) + '</option>';
       }).join('');
 
       select.parentElement.classList.toggle('is-single', allUnique.length < 2);
@@ -1461,29 +1544,43 @@
     }
 
     function openWorkspaceFile(filepath) {
-      var key = filepath;
-      if (!FILES_DATA[key] && !key.startsWith('refs/') && FILES_DATA['refs/' + key]) {
-        key = 'refs/' + key;
-      }
-      if (!FILES_DATA[key]) {
-        var found = Object.keys(FILES_DATA).find(function(k) { return k.endsWith(filepath) || filepath.endsWith(FILES_DATA[k].filename); });
-        if (found) key = found;
-      }
+      var key = resolveFileKey(filepath) || filepath;
 
       if (!rightInspectorOpen) toggleRightInspector();
 
+      var changed = currentFileKey !== key;
       currentFileKey = key;
+      if (!FILES_DATA[key]) openedWorkspaceKey = key;
+      if (changed) populateInspectorFiles();  // a workspace file not cited at topic level joins the picker
       const select = document.getElementById('inspector-file-selector');
       if (select) select.value = key;
 
-      displayFileContent(key);
+      displayFileContent(key, false, true);
     }
 
-    function displayFileContent(key) {
-      const file = FILES_DATA[key];
+    // fromFetch: re-render after /api/file answered; opened: the user just opened it
+    // (scroll to the cited line). Live refreshes call it with neither.
+    function displayFileContent(key, fromFetch, opened) {
+      let file = FILES_DATA[key];
       const viewer = document.getElementById('inspector-file-content');
       const meta = document.getElementById('inspector-file-meta');
       const titleEl = document.getElementById('inspector-title');
+      if (!file && key && isServerMode) {
+        const pf = PROJECT_FILES[key];
+        // Workspace files change while agents work: refetch when reopened or on a live refresh.
+        if (!fromFetch && (!pf || opened || Date.now() - pf.fetchedAt > 2000)) fetchProjectFile(key);
+        if (!pf || pf.error) {
+          titleEl.textContent = String(key).split(/[\/]/).pop().replace(/(:\d+.*|#L\d+.*)$/, '');
+          titleEl.title = key;
+          viewer.innerHTML = '<div class="p-4 text-center text-xs text-[var(--text-faint)]">' +
+            (pf ? escapeHtml(pf.error) : 'Loading…') + '</div>';
+          meta.innerHTML = '<span class="mono">' + escapeHtml(key) + '</span>';
+          meta.classList.remove('is-open', 'is-clipped');
+          return;
+        }
+        file = pf;
+        if (fromFetch) opened = true;  // first content for this open: go to the cited line
+      }
       if (!file) {
         titleEl.textContent = String(key || '').split('/').pop();
         titleEl.title = key || '';
@@ -1512,8 +1609,9 @@
           h1.remove();
         }
       } else {
-        viewer.innerHTML = renderCode(file.content);
+        viewer.innerHTML = renderCode(file.content, file.lang, file.line);
       }
+      if (file.project_file && file.lang !== 'markdown') docTitle = file.filename;
       titleEl.textContent = docTitle;
       titleEl.title = docTitle + '\n' + (file.path || key);
       const selfId = String(file.filename || '').replace(/\.[^.]+$/, '');  // refs/b_xxx.md was written by entry b_xxx
@@ -1533,10 +1631,25 @@
           if (text) segs.push(tmp.innerHTML);
         });
       }
+      if (file.project_file) {
+        // A workspace file: its path in the repo, the cited line, and that it's read-only.
+        segs.length = 0;
+        segs.push('<span class="mono" title="' + escapeAttr(file.root + '/' + file.rel) + '">' + escapeHtml(file.rel) + '</span>');
+        if (file.line) segs.push('<span>line ' + file.line + '</span>');
+        segs.push('<span>read-only</span>');
+      }
       if (!segs.length) segs.push('<span class="mono">' + escapeHtml(file.path || key) + '</span>');
       meta.innerHTML = segs.join(' <span class="dot-sep">·</span> ');
       meta.classList.remove('is-open');
       requestAnimationFrame(function() { meta.classList.toggle('is-clipped', meta.scrollWidth > meta.clientWidth + 1); });
+      const scroller = viewer.parentElement;
+      if (opened) {
+        const target = file.line && viewer.querySelector('#code-L' + file.line);
+        if (target) requestAnimationFrame(function() {
+          scroller.scrollTop += target.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight / 3;
+        });
+        else if (!fromFetch || file.project_file) scroller.scrollTop = 0;
+      }
     }
 
     function selectTopicAndEntry(tid, eid) {
@@ -1545,7 +1658,7 @@
     }
 
     function copyActiveFileContent() {
-      const file = FILES_DATA[currentFileKey];
+      const file = getFile(currentFileKey);
       if (file && file.content) {
         navigator.clipboard.writeText(file.content).then(function() {
           showToast('Copied ' + file.filename);
@@ -1901,6 +2014,7 @@
       document.getElementById('project-name').innerText = id;
       TOPICS_DATA = [];
       FILES_DATA = {};
+      PROJECT_FILES = {};
       currentTopicId = null;
       currentFileKey = null;
       renderTopicsList();
