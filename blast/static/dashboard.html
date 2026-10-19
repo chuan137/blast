@@ -177,9 +177,7 @@
     .msg-text { position: relative; max-height: calc(1.65em * 6); overflow: hidden; margin-top: 1px; font-size: 14px; line-height: 1.65;
       color: var(--text-body); user-select: text; }
     .msg-text .rich > p:first-child { color: inherit; }
-    /* Only the headline (first line, or first sentence) stands out, never a whole paragraph */
-    .msg-text .lead { font-weight: 500; color: var(--text-main); }
-    .msg-text .lead + .rich { margin-top: 8px; }
+    .msg-text .rich + .rich { margin-top: 8px; }
     .msg-text .rich-empty { color: var(--text-faint); font-style: italic; }
     /* Only the last visible line fades, so cut-off text never looks like dim metadata */
     .msg-text.is-clamped { cursor: pointer; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.65em), transparent);
@@ -240,10 +238,13 @@
     /* The topic is still running: a quiet "typing" line at the end of the stream */
     .evt.is-live { margin-bottom: 0; }
     .dots { display: inline-flex; gap: 3px; }
-    .dots i { width: 4px; height: 4px; border-radius: 999px; background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
-    .dots i:nth-child(2) { animation-delay: .16s; }
-    .dots i:nth-child(3) { animation-delay: .32s; }
+    .dots i { width: 4px; height: 4px; border-radius: 999px; background: var(--text-faint); }  /* waiting: still */
+    /* An agent run is in progress (reviewer, worker): only then do the dots pulse */
+    .evt.is-working .dots i { background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
+    .evt.is-working .dots i:nth-child(2) { animation-delay: .16s; }
+    .evt.is-working .dots i:nth-child(3) { animation-delay: .32s; }
     @keyframes dot-pulse { 0%, 80%, 100% { opacity: .2; } 40% { opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .evt.is-working .dots i { animation: none; } }
 
     /* Live arrivals slide in; a jumped-to entry flashes */
     .is-new { animation: stream-in .32s ease-out both; }
@@ -1335,18 +1336,29 @@
     }
 
     // Long messages show their first lines; "Show more" opens them in place
-    // Headline first (the first line, or the first sentence of a one-line text), then the rest
+    // The headline (first line, or first sentence of a one-line text) runs into the rest
+    // as one paragraph; it keeps its own line only when it is a Markdown heading or the
+    // rest opens with a list, table, quote or code block.
     function renderLead(text) {
-      var head = text, rest = '';
+      var head = text, rest = '', isHeading = false;
       var nl = text.indexOf('\n');
       if (nl !== -1) {
+        isHeading = /^#+\s/.test(text);
         head = text.slice(0, nl).replace(/^#+\s*/, '').trim();
         rest = text.slice(nl + 1).trim();
       } else {
         var m = /[.!?](?=\s)/.exec(text);
         if (m) { head = text.slice(0, m.index + 1); rest = text.slice(m.index + 1).trim(); }
       }
-      return '<p class="lead">' + renderInline(head) + '</p>' + (rest ? renderRich(rest) : '');
+      var lead = '<span class="lead">' + renderInline(head) + '</span>';
+      if (!rest) return '<div class="rich"><p>' + lead + '</p></div>';
+      var body = renderRich(rest);
+      if (!isHeading && body.indexOf('<div class="rich"><p>') === 0) {
+        // A title-style headline gets a period so it doesn't run into the next sentence
+        if (!/[.!?:;\u2026)]$/.test(head) || /\)$/.test(head)) lead = lead.replace(/<\/span>$/, '.</span>');
+        return body.replace('<div class="rich"><p>', '<div class="rich"><p>' + lead + ' ');
+      }
+      return '<div class="rich"><p>' + lead + '</p></div>' + body;
     }
 
     function syncClamp(m) {
@@ -1473,8 +1485,22 @@
       });
     }
 
-    // While a topic is open, the stream ends in a "typing" line: whose move it is
+    // While a topic is open, the stream ends in a "typing" line: whose move it is.
+    // When an agent run is in progress on it (topic.active_run, from AGENT_STARTED
+    // without AGENT_FINISHED), the line names it and its dots pulse.
     function renderLiveTail(topic) {
+      var run = topic.active_run;
+      if (run) {
+        var who = run.role || run.author || 'agent';
+        var turnNow = topic.turns.length ? topic.turns[topic.turns.length - 1].turn : 1;
+        return eventRow({
+          cls: 'is-live is-working', icon: '<span class="dots"><i></i><i></i><i></i></span>',
+          title: [run.author, run.session_id ? 'session ' + run.session_id : '', run.started_id].filter(Boolean).join(' · '),
+          label: '<b>' + escapeHtml(who) + '</b> working on turn ' + turnNow,
+          headHtml: run.started_at ? '<span data-since="' + run.started_at + '" data-prefix="started ">started ' + relTime(run.started_at) + '</span>' : '',
+          expandable: false,
+        });
+      }
       if (topic.status !== 'EXPLORING') return '';
       var last = null, lastTs = 0;
       topic.turns.forEach(function(tn) { tn.entries.forEach(function(e) {
@@ -1490,15 +1516,19 @@
       return eventRow({
         cls: 'is-live', icon: '<span class="dots"><i></i><i></i><i></i></span>',
         label: label,
-        headHtml: lastTs ? '<span data-since="' + lastTs + '">last entry ' + relTime(lastTs) + '</span>' : '',
+        headHtml: lastTs ? '<span data-since="' + lastTs + '" data-prefix="last entry ">last entry ' + relTime(lastTs) + '</span>' : '',
         expandable: false,
       });
     }
 
     function refreshRelativeTimes() {
       document.querySelectorAll('[data-since]').forEach(function(el) {
-        el.textContent = 'last entry ' + relTime(+el.dataset.since);
+        el.textContent = (el.dataset.prefix || '') + relTime(+el.dataset.since);
       });
+      // A run that dies without AGENT_FINISHED sends no event; while one shows as
+      // working, re-ask the server so the line stops once the run has expired.
+      var topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
+      if (topic && topic.active_run) loadLiveState();
     }
 
     // "N new entries" pill, while the reader is scrolled up and entries arrive
