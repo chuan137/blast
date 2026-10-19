@@ -64,6 +64,7 @@
     ::-webkit-scrollbar-thumb:hover { background: rgba(156, 163, 175, 0.45); }
 
     .prose-minimal h1 { font-size: 16px; font-weight: 600; margin-top: 0.5rem; margin-bottom: 0.5rem; color: var(--text-main); }
+    .prose-minimal h1.doc-title { font-size: 18px; line-height: 1.35; letter-spacing: -0.01em; margin-top: 0; margin-bottom: 0.85rem; }
     .prose-minimal h2 { font-size: 14px; font-weight: 600; margin-top: 1.1rem; margin-bottom: 0.4rem; color: var(--text-main); }
     .prose-minimal h3 { font-size: 13px; font-weight: 600; margin-top: 0.9rem; margin-bottom: 0.35rem; color: var(--text-main); }
     .prose-minimal p { margin-bottom: 0.7rem; line-height: 1.65; color: var(--text-sub); font-size: 13px; }
@@ -269,6 +270,24 @@
     .file-picker { position: relative; cursor: pointer; }
     .file-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
     .file-picker.is-single { display: none; }
+    /* File panel tabs: one per open file, scrolling sideways when they don't fit */
+    .file-tabs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+    .file-tabs::-webkit-scrollbar { display: none; }
+    .file-tabs.fade-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+    .file-tabs.fade-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent); }
+    .file-tabs.fade-l.fade-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
+    .file-tab { flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px; height: 32px; max-width: 200px; padding: 0 4px 0 10px;
+      border-radius: 8px; font-size: 13px; color: var(--text-sub); cursor: pointer; transition: background-color .15s, color .15s; }
+    .file-tab:hover { background: var(--bg-elevated); color: var(--text-main); }
+    .file-tab.is-active { background: var(--bg-elevated); color: var(--text-main); font-weight: 500; }
+    .file-tab .tab-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .file-tab .tab-dir { color: var(--text-faint); font-weight: 400; }
+    .file-tab .tab-close { width: 20px; height: 20px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+      border-radius: 5px; color: var(--text-faint); visibility: hidden; }
+    .file-tab:hover .tab-close, .file-tab.is-active .tab-close { visibility: visible; }
+    .file-tab .tab-close:hover { background: var(--border-medium); color: var(--text-main); }
+    .file-tab .tab-close svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+    .file-tabs-empty { padding-left: 6px; font-size: 13px; color: var(--text-faint); white-space: nowrap; }
     .project-pick { position: relative; display: inline-flex; align-items: center; gap: 2px; min-width: 0; height: 28px;
       padding: 0 4px 0 6px; border-radius: 6px; font-size: 13px; color: var(--text-sub); cursor: pointer; }
     .project-pick:hover { background: var(--bg-elevated); color: var(--text-main); }
@@ -457,11 +476,11 @@
     <!-- RIGHT: FILE PANEL -->
     <aside id="right-inspector" class="flex-shrink-0 bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] flex flex-col h-full z-10" style="width: 420px; min-width: 260px; max-width: 80vw;">
       <div id="inspector-bar" class="bar">
-        <div id="inspector-title" class="pane-title"></div>
-        <!-- File picker: an icon button with the native select laid over it -->
-        <label class="icon-btn file-picker" title="Switch file">
+        <div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div>
+        <!-- Open another of the topic's files: an icon button with the native select laid over it -->
+        <label class="icon-btn file-picker" title="Open a file from this topic">
           <svg viewBox="0 0 24 24"><path d="M8 9.5l4-4 4 4M8 14.5l4 4 4-4"/></svg>
-          <select id="inspector-file-selector" onchange="openWorkspaceFile(this.value)" aria-label="Switch file"></select>
+          <select id="inspector-file-selector" onchange="if (this.value) openWorkspaceFile(this.value); this.value = ''" aria-label="Open a file from this topic"></select>
         </label>
         <button onclick="copyActiveFileContent()" class="icon-btn" title="Copy file content">
           <svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg>
@@ -806,7 +825,6 @@
 
     // Select Active Topic
     function selectTopic(tid) {
-      if (tid !== currentTopicId) openedWorkspaceKey = null;
       currentTopicId = tid;
       renderTopicsList();
       renderTopicHeader();
@@ -1044,7 +1062,6 @@
     // when opened, and cached per project. An entry is a file or {error}.
     var PROJECT_FILES = {};
     var projectFileFetches = {};
-    var openedWorkspaceKey = null;  // opened from an entry; kept in the picker until the topic changes
 
     function getFile(key) {
       if (FILES_DATA[key]) return FILES_DATA[key];
@@ -1512,50 +1529,166 @@
       setTimeout(function() { el.classList.remove('flash'); }, 1700);
     }
 
-    // Populate Inspector Files Dropdown
-    function populateInspectorFiles() {
-      const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
-      if (!topic) return;
+    // ---- File panel tabs ----------------------------------------------------
+    // Open files stay open across topics, like editor tabs; currentFileKey is
+    // the active one. Kept per project in localStorage.
+    let openTabs = [];
+    let tabsRestoredFor;  // project whose saved tabs were restored (undefined: none yet)
 
-      const select = document.getElementById('inspector-file-selector');
-      const topicFiles = topic.files || [];
-      const changedFiles = (topic.changed_files || []).map(function(c) { return c.path; });
+    function tabsStorageKey() { return 'blast-tabs:' + (currentProjectId || ''); }
 
-      const allUnique = Array.from(new Set(topicFiles.concat(changedFiles).map(function(f) { return resolveFileKey(f) || f; })));
-      if (currentFileKey && currentFileKey === openedWorkspaceKey && allUnique.indexOf(currentFileKey) === -1) {
-        allUnique.push(currentFileKey);  // a workspace file opened from an entry stays selectable
-      }
-      if (allUnique.length === 0 && Object.keys(FILES_DATA).length > 0) {
-        allUnique.push(Object.keys(FILES_DATA)[0]);
-      }
-
-      select.innerHTML = allUnique.map(function(f) {
-        const selected = f === currentFileKey ? 'selected' : '';
-        return '<option value="' + escapeAttr(f) + '" ' + selected + '>' + escapeHtml(f) + '</option>';
-      }).join('');
-
-      select.parentElement.classList.toggle('is-single', allUnique.length < 2);
-      if (allUnique.length > 0) {
-        if (!allUnique.includes(currentFileKey)) {
-          currentFileKey = allUnique[0];
-        }
-        displayFileContent(currentFileKey);
-      }
+    function saveTabs() {
+      try { localStorage.setItem(tabsStorageKey(), JSON.stringify({ tabs: openTabs, active: currentFileKey })); } catch (e) {}
     }
 
+    function restoreTabs() {
+      if (tabsRestoredFor === currentProjectId) return;
+      if (!TOPICS_DATA.length && !Object.keys(FILES_DATA).length) return;  // state not loaded yet
+      tabsRestoredFor = currentProjectId;
+      let saved = null;
+      try { saved = JSON.parse(localStorage.getItem(tabsStorageKey()) || 'null'); } catch (e) {}
+      if (!saved || !Array.isArray(saved.tabs)) return;
+      // Refs that are gone are dropped; workspace files are checked when shown.
+      openTabs = saved.tabs.filter(function(k) {
+        return typeof k === 'string' && (FILES_DATA[k] || (isServerMode && resolveFileKey(k) === null && k.indexOf('refs/') !== 0));
+      });
+      currentFileKey = openTabs.indexOf(saved.active) !== -1 ? saved.active : (openTabs[0] || null);
+    }
+
+    // Tab label: the file name, plus its folder when two open tabs share a name.
+    function tabParts(key) {
+      const clean = String(key).replace(/(:\d+.*|#L\d+.*)$/, '');
+      const parts = clean.split('/');
+      const name = parts.pop();
+      const dup = openTabs.some(function(k) {
+        return k !== key && String(k).replace(/(:\d+.*|#L\d+.*)$/, '').split('/').pop() === name;
+      });
+      return { name: name, dir: dup && parts.length ? parts[parts.length - 1] + '/' : '' };
+    }
+
+    function renderTabs() {
+      const host = document.getElementById('file-tabs');
+      if (!openTabs.length) {
+        host.innerHTML = '<span class="file-tabs-empty">No file open</span>';
+        return;
+      }
+      host.innerHTML = openTabs.map(function(key) {
+        const t = tabParts(key);
+        const active = key === currentFileKey;
+        return '<div class="file-tab' + (active ? ' is-active' : '') + '" role="tab" aria-selected="' + active + '" data-key="' + escapeAttr(key) + '"' +
+          ' title="' + escapeAttr(key) + '" onclick="activateTab(this.dataset.key)" onauxclick="if (event.button === 1) closeTab(this.dataset.key)">' +
+          '<span class="tab-label">' + (t.dir ? '<span class="tab-dir">' + escapeHtml(t.dir) + '</span>' : '') + escapeHtml(t.name) + '</span>' +
+          '<span class="tab-close" role="button" aria-label="Close" title="Close" onclick="event.stopPropagation(); closeTab(this.parentElement.dataset.key)">' +
+            '<svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></span>' +
+        '</div>';
+      }).join('');
+      const act = host.querySelector('.file-tab.is-active');
+      if (act) {  // bring the active tab into view (only this row scrolls)
+        const pad = 28;
+        if (act.offsetLeft - pad < host.scrollLeft) host.scrollLeft = act.offsetLeft - pad;
+        else if (act.offsetLeft + act.offsetWidth + pad > host.scrollLeft + host.clientWidth) {
+          host.scrollLeft = act.offsetLeft + act.offsetWidth + pad - host.clientWidth;
+        }
+      }
+      syncTabFades();
+    }
+
+    // Fade an edge of the tab row when more tabs are hidden past it.
+    function syncTabFades() {
+      const host = document.getElementById('file-tabs');
+      host.classList.toggle('fade-l', host.scrollLeft > 1);
+      host.classList.toggle('fade-r', host.scrollLeft + host.clientWidth < host.scrollWidth - 1);
+    }
+
+    (function initTabRow() {
+      const host = document.getElementById('file-tabs');
+      host.addEventListener('scroll', syncTabFades, { passive: true });
+      host.addEventListener('wheel', function(e) {  // a vertical wheel scrolls the row sideways
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && host.scrollWidth > host.clientWidth) {
+          host.scrollLeft += e.deltaY;
+          e.preventDefault();
+        }
+      }, { passive: false });
+      new ResizeObserver(syncTabFades).observe(host);
+    })();
+
+    function activateTab(key) {
+      if (key === currentFileKey) return;
+      currentFileKey = key;
+      renderTabs();
+      saveTabs();
+      displayFileContent(key);
+    }
+
+    function closeTab(key) {
+      const i = openTabs.indexOf(key);
+      if (i === -1) return;
+      openTabs.splice(i, 1);
+      if (key === currentFileKey) {
+        currentFileKey = openTabs[i] || openTabs[i - 1] || null;
+        if (currentFileKey) displayFileContent(currentFileKey, false, true);
+        else showNoFile();
+      }
+      renderTabs();
+      saveTabs();
+    }
+
+    function showNoFile() {
+      document.getElementById('inspector-file-content').innerHTML =
+        '<div class="p-4 text-center text-xs text-[var(--text-faint)]">Open a file from an entry, or pick one of this topic\'s files above.</div>';
+      const meta = document.getElementById('inspector-file-meta');
+      meta.innerHTML = '';
+      meta.classList.remove('is-open', 'is-clipped');
+    }
+
+    // The picker lists the current topic's files; with no tab open, the first one opens.
+    function populateInspectorFiles() {
+      restoreTabs();
+      const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
+      const select = document.getElementById('inspector-file-selector');
+      const topicFiles = topic ? (topic.files || []).concat((topic.changed_files || []).map(function(c) { return c.path; })) : [];
+      const allUnique = Array.from(new Set(topicFiles.map(function(f) { return resolveFileKey(f) || f; })));
+
+      select.innerHTML = '<option value="" disabled selected hidden></option>' + allUnique.map(function(f) {
+        return '<option value="' + escapeAttr(f) + '">' + escapeHtml(f) + (openTabs.indexOf(f) !== -1 ? '  (open)' : '') + '</option>';
+      }).join('');
+      select.parentElement.classList.toggle('is-single', allUnique.length === 0);
+
+      if (!openTabs.length && allUnique.length) {
+        openTabs.push(allUnique[0]);
+        currentFileKey = allUnique[0];
+        saveTabs();
+        renderTabs();
+        displayFileContent(currentFileKey, false, true);
+        return;
+      }
+      renderTabs();
+      if (currentFileKey) displayFileContent(currentFileKey);
+      else showNoFile();
+    }
+
+    // Open a file in a tab (a new one right of the active tab, or its existing one).
     function openWorkspaceFile(filepath) {
       var key = resolveFileKey(filepath) || filepath;
 
       if (!rightInspectorOpen) toggleRightInspector();
 
-      var changed = currentFileKey !== key;
+      if (openTabs.indexOf(key) === -1) {
+        const at = openTabs.indexOf(currentFileKey);
+        openTabs.splice(at === -1 ? openTabs.length : at + 1, 0, key);
+      }
       currentFileKey = key;
-      if (!FILES_DATA[key]) openedWorkspaceKey = key;
-      if (changed) populateInspectorFiles();  // a workspace file not cited at topic level joins the picker
-      const select = document.getElementById('inspector-file-selector');
-      if (select) select.value = key;
-
+      renderTabs();
+      saveTabs();
+      populateInspectorFilesPicker();
       displayFileContent(key, false, true);
+    }
+
+    function populateInspectorFilesPicker() {
+      document.querySelectorAll('#inspector-file-selector option[value]').forEach(function(o) {
+        if (!o.value) return;
+        o.textContent = o.value + (openTabs.indexOf(o.value) !== -1 ? '  (open)' : '');
+      });
     }
 
     // fromFetch: re-render after /api/file answered; opened: the user just opened it
@@ -1564,14 +1697,11 @@
       let file = FILES_DATA[key];
       const viewer = document.getElementById('inspector-file-content');
       const meta = document.getElementById('inspector-file-meta');
-      const titleEl = document.getElementById('inspector-title');
       if (!file && key && isServerMode) {
         const pf = PROJECT_FILES[key];
         // Workspace files change while agents work: refetch when reopened or on a live refresh.
         if (!fromFetch && (!pf || opened || Date.now() - pf.fetchedAt > 2000)) fetchProjectFile(key);
         if (!pf || pf.error) {
-          titleEl.textContent = String(key).split(/[\/]/).pop().replace(/(:\d+.*|#L\d+.*)$/, '');
-          titleEl.title = key;
           viewer.innerHTML = '<div class="p-4 text-center text-xs text-[var(--text-faint)]">' +
             (pf ? escapeHtml(pf.error) : 'Loading…') + '</div>';
           meta.innerHTML = '<span class="mono">' + escapeHtml(key) + '</span>';
@@ -1582,38 +1712,30 @@
         if (fromFetch) opened = true;  // first content for this open: go to the cited line
       }
       if (!file) {
-        titleEl.textContent = String(key || '').split('/').pop();
-        titleEl.title = key || '';
         viewer.innerHTML = '<div class="p-4 text-center text-xs text-[var(--text-faint)]">File content not inlined.</div>';
         meta.innerHTML = '<span>' + escapeHtml(key || '') + '</span><span>·</span><span>Not inlined</span>';
         return;
       }
 
       renderFilesList();
-      // Panel title: the document's own H1 when it has one, else the file name.
-      // The H1 is then dropped from the body so it isn't shown twice.
-      // Agents also put a provenance line under the H1 ("Topic: … · Entry: … · Turn 3");
-      // that moves into the panel's metadata row so there is one row, not two.
-      var docTitle = file.filename || key;
+      // A document's own title (its opening H1) stays at the top of its text; the
+      // tab shows the file name. Agents put a provenance line under the H1
+      // ("Topic: … · Entry: … · Turn 3"); that moves into the metadata row.
       var provenance = null;
       if (file.lang === 'markdown') {
         viewer.innerHTML = renderMarkdown(file.content);
         const h1 = viewer.querySelector('h1');  // only if it opens the document
         if (h1 && h1.textContent.trim() && viewer.textContent.trim().indexOf(h1.textContent.trim()) === 0) {
-          docTitle = h1.textContent.trim().replace(/^ref\s*:\s*/i, '') || h1.textContent.trim();  // "Ref: …" prefix is noise here
+          h1.classList.add('doc-title');
           const next = h1.nextElementSibling;
           if (next && next.tagName === 'P' && /^topic\s*:/i.test(next.textContent.trim())) {
             provenance = next.innerHTML;
             next.remove();
           }
-          h1.remove();
         }
       } else {
         viewer.innerHTML = renderCode(file.content, file.lang, file.line);
       }
-      if (file.project_file && file.lang !== 'markdown') docTitle = file.filename;
-      titleEl.textContent = docTitle;
-      titleEl.title = docTitle + '\n' + (file.path || key);
       const selfId = String(file.filename || '').replace(/\.[^.]+$/, '');  // refs/b_xxx.md was written by entry b_xxx
 
       const segs = [];
@@ -2017,6 +2139,8 @@
       PROJECT_FILES = {};
       currentTopicId = null;
       currentFileKey = null;
+      openTabs = [];
+      tabsRestoredFor = undefined;
       renderTopicsList();
       renderFilesList();
       renderTopicHeader();
