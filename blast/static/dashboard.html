@@ -19,6 +19,7 @@
       --border-subtle: rgba(0, 0, 0, 0.07);
       --border-medium: rgba(0, 0, 0, 0.12);
       --text-main: #18181b;
+      --text-body: #3f3f46;
       --text-sub: #52525b;
       --text-faint: #a1a1aa;
       --accent-green: #10b981;
@@ -36,6 +37,7 @@
       --border-subtle: rgba(255, 255, 255, 0.07);
       --border-medium: rgba(255, 255, 255, 0.14);
       --text-main: #f4f4f6;
+      --text-body: #d4d4d8;
       --text-sub: #9ca3af;
       --text-faint: #6b7280;
       --accent-green: #34d399;
@@ -171,26 +173,42 @@
       color: var(--text-faint); opacity: 0; transition: opacity .15s, color .15s; }
     .msg:hover .msg-id, .msg-id:focus-visible { opacity: 1; }
     .msg-id:hover { color: var(--text-main); }
-    .msg-reply { display: flex; align-items: center; gap: 6px; max-width: 100%; margin: 0 0 2px; font-size: 12px; color: var(--text-faint); text-align: left; }
-    .msg-reply svg { width: 13px; height: 13px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-    .msg-reply .who { flex-shrink: 0; color: var(--text-sub); }
-    .msg-reply .quote { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .msg-reply .quote code { font-size: 11px; }
-    button.msg-reply:hover, button.msg-reply:hover .who { color: var(--text-main); }
-    .msg-text { position: relative; max-height: calc(1.6em * 6); overflow: hidden; font-size: 13.5px; line-height: 1.6;
-      color: var(--text-sub); user-select: text; }
+    /* The message itself: brighter and a touch larger than everything around it */
+    .msg-text { position: relative; max-height: calc(1.65em * 6); overflow: hidden; margin-top: 1px; font-size: 14px; line-height: 1.65;
+      color: var(--text-body); user-select: text; }
+    .msg-text .rich > p:first-child { color: inherit; }
+    /* Only the headline (first line, or first sentence) stands out, never a whole paragraph */
+    .msg-text .lead { font-weight: 500; color: var(--text-main); }
+    .msg-text .lead + .rich { margin-top: 8px; }
     .msg-text .rich-empty { color: var(--text-faint); font-style: italic; }
-    .msg-text.is-clamped { cursor: pointer; -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent);
-      mask-image: linear-gradient(to bottom, #000 55%, transparent); }
+    /* Only the last visible line fades, so cut-off text never looks like dim metadata */
+    .msg-text.is-clamped { cursor: pointer; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.65em), transparent);
+      mask-image: linear-gradient(to bottom, #000 calc(100% - 1.65em), transparent); }
     .msg.is-open .msg-text { max-height: none; cursor: auto; -webkit-mask-image: none; mask-image: none; }
-    .msg-more { display: none; margin-top: 2px; font-size: 12px; color: var(--text-faint); }
+    .msg-more { display: none; align-items: center; gap: 4px; margin-top: 2px; font-size: 12px; color: var(--text-faint); }
     .msg-more:hover { color: var(--text-main); }
-    .msg.has-more .msg-more { display: inline-block; }
-    .msg-more .less, .msg.is-open .msg-more .more { display: none; }
+    .msg-more svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
+    .msg.is-open .msg-more svg { transform: rotate(180deg); }
+    .msg.has-more .msg-more, .msg.has-meta .msg-more { display: inline-flex; }
+    .msg-more .less, .msg.is-open .msg-more .more, .msg:not(.has-more) .msg-more .more { display: none; }
     .msg.is-open .msg-more .less { display: inline; }
-    .msg-facts { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 6px; font-size: 12px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
-    .msg-facts b { font-weight: 500; color: var(--text-sub); }
-    .msg-files { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; font-size: 12px; }
+    /* Folded metadata: a count on the control line; opening the message shows it */
+    .msg.has-more .msg-more .cnt::before { content: '\00b7'; margin: 0 6px 0 2px; }
+    .msg.is-open .msg-more .cnt { display: none; }
+    .msg.has-meta:not(.is-open) .msg-meta { display: none; }
+    /* Day dividers: dates live here, so headers carry only the clock */
+    .day-sep { display: flex; align-items: center; gap: 12px; margin: 20px 0 14px; font-size: 11px; color: var(--text-faint); }
+    .day-sep::before, .day-sep::after { content: ''; flex: 1; height: 1px; background: var(--border-subtle); }
+    .stream > .day-sep:first-child { margin-top: 0; }
+    /* Metadata under the text: small, dim, monospace, so it never reads as prose */
+    .msg-meta { margin-top: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 18px; color: var(--text-faint); }
+    .msg-facts { display: flex; flex-wrap: wrap; gap: 0 14px; font-variant-numeric: tabular-nums; }
+    .msg-facts b { font-weight: 400; color: var(--text-sub); }
+    .msg-files { display: flex; flex-wrap: wrap; gap: 0 16px; }
+    .msg-facts + .msg-files { margin-top: 4px; }
+    .msg-files .file-link { color: var(--text-faint); }
+    .msg-files button.file-link:hover { color: var(--text-main); }
+    .msg-files .file-link svg { width: 13px; height: 13px; }
 
     /* Board events (decider checks, budget changes, reopenings): one line in the
        stream, click to read the full text. A STOP stays open and reads brighter. */
@@ -984,20 +1002,23 @@
       const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
       const seen = streamState.seen[topic.id];  // unset on a topic's first render: nothing animates in
       const nextSeen = {};
-      const byId = {};
-      topic.turns.forEach(function(tn) { tn.entries.forEach(function(e) { if (e.entry_id) byId[e.entry_id] = e; }); });
 
-      var html = '', prev = null, fresh = 0, declares = 0;
+      var html = '', prev = null, fresh = 0, declares = 0, lastDay = null;
       topic.turns.forEach(function(turnObj) {
-        turnObj.entries.forEach(function(entry) {
+        turnObj.entries.forEach(function(entry, idx) {
           var out;
+          // The first declare is what the pinned header shows; a later one reopened the topic
+          if (entry.action === 'DECLARE_TOPIC' && declares++ === 0) return;
+          var day = entry.timestamp ? new Date(entry.timestamp * 1000).toDateString() : null;
+          var newDay = !!day && day !== lastDay;
+          if (newDay) { html += renderDaySep(entry.timestamp); lastDay = day; prev = null; }
           if (entry.action === 'DECLARE_TOPIC') {
-            // The first declare is what the pinned header shows; a later one reopened the topic
-            if (declares++ === 0) return;
             out = renderEventRow(entry, 'reopen');
             prev = null;
           } else if (entry.action === 'DECIDER_CHECK') {
-            out = renderDeciderRow(entry);
+            // A close right after says it all: the STOP then stays folded
+            var closedNext = turnObj.entries.slice(idx + 1).some(function(e) { return e.action === 'RESOLVE_TOPIC'; });
+            out = renderDeciderRow(entry, closedNext);
             prev = null;
           } else if (entry.action === 'EXTEND_BUDGET') {
             out = renderEventRow(entry, 'extend');
@@ -1005,7 +1026,7 @@
           } else {
             // Consecutive entries by one author in one turn read as one speaker
             var cont = !!prev && prev.author === (entry.author || 'agent') && prev.turn === turnObj.turn;
-            out = renderMessage(entry, byId, cont);
+            out = renderMessage(entry, cont, turnObj.turn);
             prev = { author: entry.author || 'agent', turn: turnObj.turn };
           }
           if (entry.entry_id) {
@@ -1186,7 +1207,6 @@
       return '<div class="rich">' + out.join('') + '</div>';
     }
 
-    var ICON_REPLY = '<svg viewBox="0 0 24 24"><path d="M9 8l-4 4 4 4"/><path d="M5 12h9a5 5 0 015 5v2"/></svg>';
     var ICON_NEXT = '<svg viewBox="0 0 24 24"><path d="M5 12h13"/><path d="M13 7l5 5-5 5"/></svg>';
     var ICON_CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
     var ICON_HALT = '<svg viewBox="0 0 24 24"><path d="M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7z"/><path d="M12 8v4.5M12 15.8v.2"/></svg>';
@@ -1227,10 +1247,35 @@
     }
 
     function fmtClock(ts) {
-      if (!ts) return '';
-      var d = new Date(ts * 1000);
-      var t = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-      return d.toDateString() === new Date().toDateString() ? t : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ', ' + t;
+      return ts ? new Date(ts * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : '';
+    }
+
+    function renderDaySep(ts) {
+      var d = new Date(ts * 1000), today = new Date(), yday = new Date();
+      yday.setDate(today.getDate() - 1);
+      var label = d.toDateString() === today.toDateString() ? 'Today'
+        : d.toDateString() === yday.toDateString() ? 'Yesterday'
+        : d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric',
+            year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' });
+      return '<div class="day-sep"><span>' + escapeHtml(label) + '</span></div>';
+    }
+
+    // Agents often open with what the header already says ("CHALLENGE …",
+    // "Turn 2 spike: …", "Topic t_… RESOLVED: …"); the stream drops that lead-in.
+    var LEAD_INS = [
+      /^(?:CHALLENGE|ENDORSEMENT|CRITIQUE)\b[\s:\-\u2013\u2014]*/,
+      /^(?:challenge|endorsement|endorse|critique)\s*:\s*/i,
+      /^Turn\s+\d+\s+(?:spike|(?:counter-)?proposal|critique|(?:peer\s+)?review|fix(?:es)?)(?:\s+result)?\s*[:\-\u2013\u2014]\s*/i,
+      /^Topic\s+t_\w+\s+(?:RESOLVED|ABANDONED|BUDGET_LIMITED)\b(?:\s+at\s+\d+\/\d+)?\s*[:.\-\u2013\u2014]\s*/i,
+    ];
+    function cleanLead(text) {
+      var t = text;
+      for (var pass = 0; pass < 3; pass++) {
+        var before = t;
+        LEAD_INS.forEach(function(re) { t = t.replace(re, ''); });
+        if (t === before) break;
+      }
+      return t.trim() ? t.charAt(0).toUpperCase() + t.slice(1) : text;
     }
 
     function fmtFull(ts) { return ts ? new Date(ts * 1000).toLocaleString() : ''; }
@@ -1243,7 +1288,7 @@
       return Math.round(s / 86400) + ' d ago';
     }
 
-    function renderMessage(entry, byId, cont) {
+    function renderMessage(entry, cont, turnNum) {
       var author = entry.author || 'agent';
       var eid = entry.entry_id || '';
       var kind = entryKind(entry);
@@ -1256,58 +1301,69 @@
       });
       if (entry.confidence !== undefined) facts.push('<span>confidence <b>' + escapeHtml(String(entry.confidence)) + '</b></span>');
       var files = entryFiles(entry);
+      // More than a line of facts and files folds behind a count until the message is opened
+      var foldMeta = facts.length + files.length > 3;
+      var counts = [];
+      if (foldMeta && facts.length) counts.push(facts.length + (facts.length === 1 ? ' fact' : ' facts'));
+      if (foldMeta && files.length) counts.push(files.length + (files.length === 1 ? ' file' : ' files'));
 
-      // A critique or spike answers a proposal; a revision answers its parent
-      var reply = '';
-      var ref = entry.idea_id || entry.parent_id;
-      if (typeof ref === 'string' && ref && ref !== eid) {
-        var target = byId[ref];
-        reply = target
-          ? '<button type="button" class="msg-reply" onclick="jumpToEntry(\'' + escapeHtml(ref) + '\')" title="Jump to ' + escapeHtml(ref) + '">' +
-              ICON_REPLY + '<span class="who">' + escapeHtml(target.author || 'agent') + '</span>' +
-              '<span class="quote">' + renderInline(splitSummary(target.summary).head) + '</span></button>'
-          : '<span class="msg-reply">' + ICON_REPLY + '<span>on <span class="font-mono">' + escapeHtml(ref) + '</span></span></span>';
-      }
-
-      var text = (entry.summary || '').trim();
+      var text = cleanLead((entry.summary || '').trim());
       return (
-        '<article class="msg' + (cont ? ' is-cont' : '') + (open ? ' is-open' : '') + '" id="entry-' + eid + '" data-eid="' + eid + '">' +
+        '<article class="msg' + (cont ? ' is-cont' : '') + (foldMeta ? ' has-meta' : '') + (open ? ' is-open' : '') + '" id="entry-' + eid + '" data-eid="' + eid + '">' +
           '<div class="msg-gutter">' + (cont ? '' : renderAvatar(author)) + '</div>' +
           '<div class="msg-main">' +
             '<header class="msg-head">' +
               (cont ? '' : '<span class="msg-author">' + escapeHtml(author) + '</span>') +
               '<span class="msg-kind"' + (kind.tick ? ' style="--tick: ' + kind.tick + '"' : '') + '><span class="tick"></span>' + escapeHtml(kind.label) + '</span>' +
-              '<span class="msg-time" title="' + escapeHtml(fmtFull(entry.timestamp)) + '">' + escapeHtml(fmtClock(entry.timestamp)) + '</span>' +
+              '<span class="msg-time" title="' + escapeHtml(fmtFull(entry.timestamp)) + '">' +
+                (turnNum ? 'Turn ' + turnNum + (entry.timestamp ? ' \u00b7 ' : '') : '') + escapeHtml(fmtClock(entry.timestamp)) + '</span>' +
               (eid ? '<button type="button" class="msg-id" onclick="copyText(\'' + eid + '\')" title="Copy entry id">' + eid + '</button>' : '') +
             '</header>' +
-            reply +
             '<div class="msg-text" onclick="expandMsgText(this, event)">' +
-              (text ? renderRich(text) : '<div class="rich-empty">No summary.</div>') +
+              (text ? renderLead(text) : '<div class="rich-empty">No summary.</div>') +
             '</div>' +
-            '<button type="button" class="msg-more" onclick="toggleMsg(this)"><span class="more">Show more</span><span class="less">Show less</span></button>' +
-            (facts.length ? '<div class="msg-facts">' + facts.join('') + '</div>' : '') +
-            (files.length ? '<div class="msg-files">' + files.map(renderFileLink).join('') + '</div>' : '') +
+            '<button type="button" class="msg-more" onclick="toggleMsg(this)"><span class="more">Show more</span><span class="less">Show less</span>' +
+              (counts.length ? '<span class="cnt">' + counts.join(' \u00b7 ') + '</span>' : '') +
+              '<svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>' +
+            (facts.length || files.length ? '<div class="msg-meta">' +
+              (facts.length ? '<div class="msg-facts">' + facts.join('') + '</div>' : '') +
+              (files.length ? '<div class="msg-files">' + files.map(renderFileLink).join('') + '</div>' : '') +
+            '</div>' : '') +
           '</div>' +
         '</article>'
       );
     }
 
     // Long messages show their first lines; "Show more" opens them in place
-    function syncClamps(root) {
-      root.querySelectorAll('.msg').forEach(function(m) {
-        var t = m.querySelector('.msg-text');
-        if (m.classList.contains('is-open')) { m.classList.add('has-more'); return; }
-        var clamped = t.scrollHeight > t.clientHeight + 2;
-        t.classList.toggle('is-clamped', clamped);
-        m.classList.toggle('has-more', clamped);
-      });
+    // Headline first (the first line, or the first sentence of a one-line text), then the rest
+    function renderLead(text) {
+      var head = text, rest = '';
+      var nl = text.indexOf('\n');
+      if (nl !== -1) {
+        head = text.slice(0, nl).replace(/^#+\s*/, '').trim();
+        rest = text.slice(nl + 1).trim();
+      } else {
+        var m = /[.!?](?=\s)/.exec(text);
+        if (m) { head = text.slice(0, m.index + 1); rest = text.slice(m.index + 1).trim(); }
+      }
+      return '<p class="lead">' + renderInline(head) + '</p>' + (rest ? renderRich(rest) : '');
     }
+
+    function syncClamp(m) {
+      var t = m.querySelector('.msg-text');
+      if (m.classList.contains('is-open')) { m.classList.add('has-more'); return; }
+      var clamped = t.scrollHeight > t.clientHeight + 2;
+      t.classList.toggle('is-clamped', clamped);
+      m.classList.toggle('has-more', clamped);
+    }
+
+    function syncClamps(root) { root.querySelectorAll('.msg').forEach(syncClamp); }
 
     function setMsgOpen(m, open) {
       m.classList.toggle('is-open', open);
       streamState.expand[m.dataset.eid] = open;
       if (!open) {
-        m.querySelector('.msg-text').classList.add('is-clamped');
+        syncClamp(m);
         if (m.getBoundingClientRect().top < document.getElementById('center-scroll').getBoundingClientRect().top) {
           m.scrollIntoView({ block: 'start' });
         }
@@ -1369,7 +1425,7 @@
 
     // CONTINUE is routine: one quiet line. STOP is the turn's outcome: it reads
     // brighter and starts open; amber when a rule forced it.
-    function renderDeciderRow(entry) {
+    function renderDeciderRow(entry, closedNext) {
       var isStop = entry.verdict === 'STOP';
       var text = (entry.summary || '').trim() || 'Decider judgment recorded.';
       // The engine prefixes mechanical stops with "[Mechanical Stop: RULE] "; the rule goes in the label
@@ -1386,11 +1442,15 @@
         'Decider: ' + escapeHtml(isStop ? 'stop' : String(entry.verdict || 'continue').toLowerCase()) +
         (ruleLabel ? ' · <span class="rule-tag">' + escapeHtml(ruleLabel) + '</span>' : '') +
         (left ? ' · ' + left : '');
+      // The one-line view leads with the reason, not the rule check the label already sums up
+      var head = text.replace(/^Mechanical rules pass(?:ed)?\s*(?:\([^)]*\))?\s*[.;:,]?\s*/i, '');
+      if (ruleLabel) head = head.replace(/^Mechanical hard[- ]stop[^:]*:\s*[^.]*\.\s*/i, '');
       return eventRow({
+        headHtml: renderInline(splitSummary(head || text).head),
         cls: 'is-decider' + (isStop ? ' is-stop' : '') + (forced ? ' is-forced' : ''),
         eid: entry.entry_id, title: (entry.entry_id || '') + (entry.timestamp ? ' · ' + fmtFull(entry.timestamp) : ''),
         icon: isStop ? (forced ? ICON_HALT : ICON_CHECK) : ICON_NEXT,
-        label: label, text: text, expandable: true, open: isStop,
+        label: label, text: text, expandable: true, open: isStop && !closedNext,
       });
     }
 
