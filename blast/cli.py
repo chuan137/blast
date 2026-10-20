@@ -470,11 +470,23 @@ def cmd_mem_query(args, eng):
 
 # --------------------------------------------------------------------------- hooks
 
+def _hook_debug(message: str, **fields: Any) -> None:
+    if os.environ.get("BLAST_HOOK_DEBUG") == "1":
+        print(f"[blast hook] {message} {json.dumps(fields, default=str)}", file=sys.stderr)
+
+
 def _read_hook_input() -> Dict[str, Any]:
+    _hook_debug("waiting for JSON on stdin")
     try:
         data = json.load(sys.stdin)
+        if isinstance(data, dict):
+            _hook_debug("received input", keys=sorted(data), cwd=data.get("cwd"),
+                        event=data.get("hook_event_name"))
+        else:
+            _hook_debug("ignoring non-object input", input_type=type(data).__name__)
         return data if isinstance(data, dict) else {}
-    except (ValueError, OSError):
+    except (ValueError, OSError) as error:
+        _hook_debug("cannot read hook input", error=str(error))
         return {}
 
 
@@ -499,21 +511,27 @@ def hook_session_start(args, eng) -> None:
     """Claude Code SessionStart: stdout becomes context. Lists the open topics of this
     session's project only; silent when there are none or no project matches."""
     data = _read_hook_input()
+    _hook_debug("resolving session project", home=eng.root,
+                cwd=data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     peng = _hook_project_engine(args, eng, data)
     if peng is None:
         legacy = legacy_board(eng.root)
+        _hook_debug("no matching project", legacy_board=legacy)
         if legacy:
             print(f"blast: {legacy} is a pre-project board, and blast bb commands refuse to run until it is "
                   f"moved into a project: blast project migrate <id> --root <repo dir>")
         return
     topics = [t for t in peng.get_blackboard_state()["topics"].values() if _is_open(t)]
+    _hook_debug("project resolved", project=peng.project_id, open_topics=len(topics))
     if not topics:
+        _hook_debug("no open topics; no context emitted")
         return
     lines = [f"blast project {peng.project_id} ({peng.project_dir}): {len(topics)} open topic(s)"]
     for t in topics:
         lines.append(f"- {t['topic']} \"{t['title']}\" {t['turns_used']}/{t['budget_max_turns']} turns, {_flag(t)}")
     lines.append("Work on a topic with the blast-blackboard skill; `blast bb show <topic>` gives the turn context.")
     print("\n".join(lines))
+    _hook_debug("session context emitted", topics=[t["topic"] for t in topics])
 
 
 def owed_by_transcript(eng: BlastEngine, transcript: str) -> List[str]:
@@ -843,7 +861,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = setup.add_parser("claude", help="install the skill + hooks into .claude/")
     sp.add_argument("--dir", help="project directory (default: $CLAUDE_PROJECT_DIR, else the git root, else cwd)")
     sp.add_argument("--user", action="store_true", help="install into ~/.claude instead")
-    sp.add_argument("--blast-home", help="pin BLAST_HOME for this project (settings.local.json)")
+    sp.add_argument("--blast-home", help="set env.BLAST_HOME in settings.local.json")
     sp.add_argument("--project", dest="pin_project", metavar="ID",
                     help="pin BLAST_PROJECT (settings.local.json); otherwise pinned if dir belongs to a project")
     sp.set_defaults(fn=cmd_setup_claude, no_engine=True)
@@ -861,7 +879,7 @@ def cmd_setup_claude(args, eng=None) -> None:
         matched = project_for_path(home, root)
         if matched is not None:
             pin = matched.id
-    for line in setup_claude(args.dir, user=args.user, blast_home=args.blast_home, project=pin):
+    for line in setup_claude(args.dir, user=args.user, blast_home=str(home), project=pin):
         print(line)
     if not pin and root is not None:
         print(f"note: no blast project in {home} claims {root}; blast bb commands will refuse to run there "

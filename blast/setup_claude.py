@@ -5,7 +5,7 @@ Idempotent: re-run after upgrading blast to refresh the skill and hook commands.
     blast setup claude                       # this project: <git root>/.claude/
     blast setup claude --dir ~/src/other     # another project
     blast setup claude --user                # ~/.claude/ (every project)
-    blast setup claude --blast-home ./test_blast_home   # also pin BLAST_HOME (settings.local.json)
+    blast setup claude --blast-home ./test_blast_home   # set env.BLAST_HOME in settings.local.json
     blast setup claude --project blast       # also pin BLAST_PROJECT (else it is found from the cwd)
 """
 from __future__ import annotations
@@ -79,7 +79,8 @@ def merge_settings(settings: Dict[str, Any], exe: str) -> Dict[str, Any]:
         for g in groups:  # drop stale blast hooks, keep everything else
             g["hooks"] = [h for h in g.get("hooks", []) if not _is_blast_hook(h)]
         groups[:] = [g for g in groups if g.get("hooks")]
-        groups.append({"hooks": [{"type": "command", "command": f"{exe} hook {sub}", "timeout": 30}]})
+        command = f'{exe} hook {sub} 2>> "$HOME/.blast-hook.log"'
+        groups.append({"hooks": [{"type": "command", "command": command, "timeout": 30}]})
     return settings
 
 

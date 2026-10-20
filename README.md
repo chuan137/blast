@@ -94,8 +94,10 @@ blast setup claude --blast-home ./test_blast_home   # add --project ID to pin on
 
 This installs the `blast-blackboard` skill into `.claude/skills/` (the turn
 protocol: read, one action, decider, resolve with learnings), merges three hooks
-into `.claude/settings.json`, and pins `BLAST_HOME` (and `BLAST_PROJECT` with
-`--project`) in `.claude/settings.local.json`. Without a pin the project is found
+into `.claude/settings.json`, and saves the effective `BLAST_HOME` in the `env`
+section of `.claude/settings.local.json`: `--blast-home`, then `--home`, then
+`$BLAST_HOME`, then `~/.blast`. It also pins `BLAST_PROJECT` with
+`--project` or when the directory matches a registered project. Without a project pin the project is found
 from the session's directory; `setup` warns when no project claims it.
 
 | Hook | Does |
@@ -104,6 +106,11 @@ from the session's directory; `setup` warns when no project claims it.
 | `Stop`, `SubagentStop` | blocks ending the session while a turn this session recorded has no decider check, or a STOP it wrote is unresolved, in any project (matched via entry ids in the transcript; blocks once, fails open) |
 
 Use `--user` to install into `~/.claude` for every project. Re-run after upgrading.
+
+For hook diagnostics, set `"BLAST_HOOK_DEBUG": "1"` under `env` in
+`.claude/settings.local.json` (`"true"` does not work), then restart Claude Code.
+Watch with `tail -f ~/.blast-hook.log`; setup preserves the stderr redirect.
+Remove the flag or set it to `"0"` to disable debugging.
 
 ## Server
 

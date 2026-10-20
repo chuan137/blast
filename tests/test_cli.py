@@ -148,6 +148,26 @@ def test_session_start_lists_open_topics_or_stays_silent(run):
     assert tid in out and "blast-blackboard skill" in out
 
 
+def test_session_start_debug_logs_only_to_stderr(run, monkeypatch):
+    monkeypatch.delenv("BLAST_HOOK_DEBUG", raising=False)
+    code, out, err = _hook(run, "session-start", {})
+    assert code == 0 and out == "" and err == ""
+
+    monkeypatch.setenv("BLAST_HOOK_DEBUG", "1")
+    code, out, err = _hook(run, "session-start", {"cwd": "/example", "secret": "not logged"})
+    assert code == 0 and out == ""
+    assert "waiting for JSON on stdin" in err
+    assert '"cwd": "/example"' in err
+    assert "no open topics; no context emitted" in err
+    assert "not logged" not in err
+
+    tid = _declare(run)
+    code, out, err = _hook(run, "session-start", {})
+    assert code == 0 and tid in out
+    assert "[blast hook]" not in out
+    assert "session context emitted" in err and tid in err
+
+
 def test_stop_hook_blocks_only_this_sessions_unfinished_turn(run, tmp_path):
     tid = _declare(run)
     _, out, _ = run("bb", "propose", tid, "--summary", "A")
@@ -213,11 +233,38 @@ def test_setup_claude_is_idempotent_and_keeps_other_hooks(tmp_path, capsys):
     assert len(s["permissions"]["allow"]) == len(set(s["permissions"]["allow"]))
     stop_cmds = [h["command"] for g in s["hooks"]["Stop"] for h in g["hooks"]]
     assert stop_cmds.count("echo hi") == 1
-    assert sum(c.endswith("hook stop") for c in stop_cmds) == 1
-    assert any(h["command"].endswith("hook session-start") for g in s["hooks"]["SessionStart"] for h in g["hooks"])
+    assert sum('hook stop 2>> "$HOME/.blast-hook.log"' in c for c in stop_cmds) == 1
+    for event, sub in (("SessionStart", "session-start"), ("Stop", "stop"), ("SubagentStop", "stop")):
+        commands = [h["command"] for g in s["hooks"][event] for h in g["hooks"]]
+        assert sum(c.endswith(f'hook {sub} 2>> "$HOME/.blast-hook.log"') for c in commands) == 1
     assert (claude / "skills" / "blast-blackboard" / "SKILL.md").read_text().startswith("---\nname: blast-blackboard")
     local = json.loads((claude / "settings.local.json").read_text())
     assert local["env"]["BLAST_HOME"] == str((tmp_path / "home").resolve())
+
+
+@pytest.mark.parametrize("source", ["default", "env", "home", "blast-home"])
+def test_setup_claude_pins_effective_home(tmp_path, monkeypatch, capsys, source):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("BLAST_HOME", raising=False)
+    home = tmp_path / ".blast" if source == "default" else tmp_path / "custom-home"
+    argv = ["setup", "claude", "--dir", str(tmp_path)]
+    if source == "env":
+        monkeypatch.setenv("BLAST_HOME", str(home))
+    elif source == "home":
+        argv = ["--home", str(home), *argv]
+    elif source == "blast-home":
+        argv += ["--blast-home", str(home)]
+    local_path = tmp_path / ".claude" / "settings.local.json"
+    local_path.parent.mkdir()
+    local_path.write_text(json.dumps({"env": {"OTHER": "keep"}, "permissions": {"allow": []}}))
+
+    for _ in range(2):
+        assert main(argv) == 0
+    capsys.readouterr()
+    local = json.loads(local_path.read_text())
+    assert local["env"]["BLAST_HOME"] == str(home.resolve())
+    assert local["env"]["OTHER"] == "keep"
+    assert local["permissions"] == {"allow": []}
 
 
 def test_setup_claude_defaults_to_git_root_not_cwd(tmp_path, monkeypatch, capsys):
