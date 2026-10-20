@@ -177,6 +177,11 @@ def test_stop_hook_blocks_only_this_sessions_unfinished_turn(run, tmp_path):
     _, out_other, _ = _hook(run, "stop", {"transcript_path": str(transcript)})
     assert out_other == ""  # someone else's pending turn: don't block
 
+    _, shown, _ = run("bb", "show", tid)
+    transcript.write_text(json.dumps({"tool_result": shown}) + "\n")
+    _, out_read, _ = _hook(run, "stop", {"transcript_path": str(transcript)})
+    assert out_read == ""  # only read the pending entry: still not this session's turn
+
     transcript.write_text(json.dumps({"tool_result": out}) + "\n")
     _, hook_out, _ = _hook(run, "stop", {"transcript_path": str(transcript)})
     decision = json.loads(hook_out)
@@ -284,3 +289,4 @@ def test_setup_claude_defaults_to_git_root_not_cwd(tmp_path, monkeypatch, capsys
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(other))
     assert main(["setup", "claude"]) == 0
     assert (other / ".claude" / "skills" / "blast-blackboard" / "SKILL.md").exists()
+

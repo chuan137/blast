@@ -343,7 +343,7 @@ def test_stop_hook_checks_every_project(cli, home, tmp_path):
     b.declare_topic("t_b", title="x")
     pending = b.record_turn("t_b", "PROPOSE", "idea")
     transcript = tmp_path / "t.jsonl"
-    transcript.write_text(f"wrote {pending}\n")
+    transcript.write_text(f"recorded {pending}  T1 PROPOSE\n")
     (tmp_path / "a").mkdir()
     _, out, _ = cli("hook", "stop", stdin=json.dumps({"transcript_path": str(transcript),
                                                        "cwd": str(tmp_path / "a")}))

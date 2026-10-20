@@ -5,3 +5,6 @@ test_blast_home/
 .claude/settings.local.json
 build/
 .e2e/
+
+# Unaccepted proposal drafts
+*.draft.md

@@ -539,18 +539,22 @@ def owed_by_transcript(eng: BlastEngine, transcript: str) -> List[str]:
     finished the turn."""
     owed = []
     pid = eng.project_id
+
+    def wrote(eid: str) -> bool:  # the line _wrote prints; a bare id also shows up in reads (show, ls refs/)
+        return bool(eid) and f"recorded {eid}" in transcript
+
     for t in eng.get_blackboard_state()["topics"].values():
         if not _is_open(t):
             continue
         tid = t["topic"]
         pend = _pending_action(t)
-        if pend and pend.get("entry_id") and pend["entry_id"] in transcript:
+        if pend and wrote(pend.get("entry_id", "")):
             owed.append(f"{pid}:{tid}: turn {t['current_turn']} action {pend['entry_id']} has no decider check. "
                         f"Run `blast bb check {tid} --project {pid}` then "
                         f"`blast bb decide {tid} continue|stop --summary ... --project {pid}`.")
             continue
         dc = t.get("last_decider_check") or {}
-        if t["halted_by_decider"] and dc.get("verdict") == "STOP" and dc.get("entry_id", "") in transcript:
+        if t["halted_by_decider"] and dc.get("verdict") == "STOP" and wrote(dc.get("entry_id", "")):
             owed.append(f"{pid}:{tid}: decider {dc['entry_id']} said STOP but the topic is not resolved. "
                         f"Run `blast bb resolve {tid} --summary ... --learning ... --project {pid}`.")
     return owed
