@@ -336,6 +336,18 @@ def test_session_start_points_at_migration_for_a_legacy_home(cli, home, tmp_path
     assert "blast project migrate" in out
 
 
+def test_copilot_session_start_uses_session_cwd_and_json(cli, home, tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    init_project(home, "copilot", roots=[repo])
+    eng(home, "copilot").declare_topic("t_copilot", title="Copilot topic")
+    _, out, err = cli("hook", "copilot-session-start", stdin=json.dumps({"cwd": str(repo)}), cwd=tmp_path)
+    assert not err
+    assert "t_copilot" in json.loads(out)["additionalContext"]
+    _, out, _ = cli("hook", "copilot-session-start", stdin=json.dumps({"cwd": str(tmp_path)}))
+    assert out == ""
+
+
 def test_stop_hook_checks_every_project(cli, home, tmp_path):
     init_project(home, "a", roots=[tmp_path / "a"])
     init_project(home, "b")

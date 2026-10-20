@@ -19,6 +19,8 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast project init ID [--root DIR] [--repo R ...]
     blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...] | migrate ID [--root DIR]
     blast hook session-start | stop              Claude Code hooks (read hook JSON on stdin)
+    blast setup agent [--dir DIR] [--user]       install the skill for general agents
+    blast setup copilot [--dir DIR] [--blast-home H] [--project ID]  install the skill + repo hooks
     blast setup claude [--user] [--blast-home H] [--project ID]  install the skill + hooks
 
 Every board lives in a project ($BLAST_HOME/projects/<id>/); long-term memory is shared.
@@ -41,8 +43,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .core import BlastEngine, TopicClosedError, TopicExistsError, TurnOrderError, entry_text, headline
-from .projects import (
+from ..core import BlastEngine, TopicClosedError, TopicExistsError, TurnOrderError, entry_text, headline
+from ..projects import (
     NoProjectError,
     Project,
     ProjectError,
@@ -511,6 +513,20 @@ def hook_session_start(args, eng) -> None:
     """Claude Code SessionStart: stdout becomes context. Lists the open topics of this
     session's project only; silent when there are none or no project matches."""
     data = _read_hook_input()
+    context = _session_context(args, eng, data)
+    if context:
+        print(context)
+
+
+def hook_copilot_session_start(args, eng) -> None:
+    """Copilot CLI sessionStart consumes JSON additionalContext, not plain text."""
+    data = _read_hook_input()
+    context = _session_context(args, eng, data)
+    if context:
+        print(json.dumps({"additionalContext": context}))
+
+
+def _session_context(args, eng, data: Dict[str, Any]) -> Optional[str]:
     _hook_debug("resolving session project", home=eng.root,
                 cwd=data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     peng = _hook_project_engine(args, eng, data)
@@ -518,8 +534,8 @@ def hook_session_start(args, eng) -> None:
         legacy = legacy_board(eng.root)
         _hook_debug("no matching project", legacy_board=legacy)
         if legacy:
-            print(f"blast: {legacy} is a pre-project board, and blast bb commands refuse to run until it is "
-                  f"moved into a project: blast project migrate <id> --root <repo dir>")
+            return (f"blast: {legacy} is a pre-project board, and blast bb commands refuse to run until it is "
+                    f"moved into a project: blast project migrate <id> --root <repo dir>")
         return
     topics = [t for t in peng.get_blackboard_state()["topics"].values() if _is_open(t)]
     _hook_debug("project resolved", project=peng.project_id, open_topics=len(topics))
@@ -530,8 +546,8 @@ def hook_session_start(args, eng) -> None:
     for t in topics:
         lines.append(f"- {t['topic']} \"{t['title']}\" {t['turns_used']}/{t['budget_max_turns']} turns, {_flag(t)}")
     lines.append("Work on a topic with the blast-blackboard skill; `blast bb show <topic>` gives the turn context.")
-    print("\n".join(lines))
     _hook_debug("session context emitted", topics=[t["topic"] for t in topics])
+    return "\n".join(lines)
 
 
 def owed_by_transcript(eng: BlastEngine, transcript: str) -> List[str]:
@@ -561,13 +577,13 @@ def owed_by_transcript(eng: BlastEngine, transcript: str) -> List[str]:
 
 
 def hook_stop(args, eng) -> None:
-    """Claude Code Stop / SubagentStop: block ending while this session owes a decider step.
+    """Claude/Copilot stop: block ending while this session owes a decider step.
     Checks every project of the home: a session can write to another project with --project."""
     data = _read_hook_input()
     if data.get("stop_hook_active"):
         return  # already blocked once this stop; never loop
     path = data.get("agent_transcript_path") if data.get("hook_event_name") == "SubagentStop" else None
-    path = path or data.get("transcript_path")
+    path = path or data.get("transcript_path") or data.get("transcriptPath")
     if not path:
         return
     try:
@@ -857,11 +873,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--repo", action="append")
     sp.set_defaults(fn=cmd_project_migrate, no_engine=True)
 
-    hook = sub.add_parser("hook", help="Claude Code hook handlers").add_subparsers(dest="cmd", required=True)
+    hook = sub.add_parser("hook", help="agent hook handlers").add_subparsers(dest="cmd", required=True)
     hook.add_parser("session-start", parents=[common]).set_defaults(fn=hook_session_start, is_hook=True)
+    hook.add_parser("copilot-session-start", parents=[common]).set_defaults(
+        fn=hook_copilot_session_start, is_hook=True)
     hook.add_parser("stop", parents=[common]).set_defaults(fn=hook_stop, is_hook=True)
 
     setup = sub.add_parser("setup", help="install agent integrations").add_subparsers(dest="cmd", required=True)
+    sp = setup.add_parser("agent", help="install the skill into .agents/")
+    sp.add_argument("--dir", help="project directory (default: the git root, else cwd)")
+    sp.add_argument("--user", action="store_true", help="install into ~/.agents instead")
+    sp.set_defaults(fn=cmd_setup_agent, no_engine=True)
+    sp = setup.add_parser("copilot", help="install the skill + repo hooks for Copilot CLI")
+    sp.add_argument("--dir", help="project directory (default: the git root, else cwd)")
+    sp.add_argument("--blast-home", help="blast home used by the hooks (default: effective BLAST_HOME)")
+    sp.add_argument("--project", dest="pin_project", metavar="ID",
+                    help="pin the hook's blast project; otherwise resolve from the session's cwd")
+    sp.set_defaults(fn=cmd_setup_copilot, no_engine=True)
     sp = setup.add_parser("claude", help="install the skill + hooks into .claude/")
     sp.add_argument("--dir", help="project directory (default: $CLAUDE_PROJECT_DIR, else the git root, else cwd)")
     sp.add_argument("--user", action="store_true", help="install into ~/.claude instead")
@@ -870,6 +898,23 @@ def build_parser() -> argparse.ArgumentParser:
                     help="pin BLAST_PROJECT (settings.local.json); otherwise pinned if dir belongs to a project")
     sp.set_defaults(fn=cmd_setup_claude, no_engine=True)
     return p
+
+
+def cmd_setup_agent(args, eng=None) -> None:
+    from .setup_agent import setup_agent
+    for line in setup_agent(args.dir, user=args.user):
+        print(line)
+
+
+def cmd_setup_copilot(args, eng=None) -> None:
+    from .setup_copilot import setup_copilot
+    home = default_home(args.blast_home or args.home)
+    pin = args.pin_project
+    if pin:
+        load_project(home, pin)
+    for line in setup_copilot(args.dir, blast_home=str(home), project=pin):
+        print(line)
+    print("restart Copilot CLI to load the repository hooks")
 
 
 def cmd_setup_claude(args, eng=None) -> None:
@@ -945,7 +990,3 @@ def main(argv: Optional[List[str]] = None, engine: Optional[BlastEngine] = None)
     except (ValueError, KeyError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-
-
-if __name__ == "__main__":
-    sys.exit(main())

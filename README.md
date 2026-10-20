@@ -72,6 +72,9 @@ Agents drive the blackboard turn loop through the `blast` CLI (a bash tool), so
 they need no Python glue. Every write goes through `BlastEngine`, which enforces
 one action per turn, the decider step, the budget and the mechanical stop rules.
 
+The CLI and agent setup integrations live in the `blast.cli` package.
+Both `blast` and `python -m blast.cli` run the same entry point.
+
 ```bash
 blast bb ls                                   # this project's open topics
 blast bb show t_3d98e3e4                      # bounded turn context + a "next:" line
@@ -84,15 +87,57 @@ blast bb resolve t_3d98e3e4 --summary "..." --learning "reusable fact"   # scope
 `blast --help` and `blast bb <cmd> --help` list every option. Text options take a
 literal, `-` (stdin) or `@file`. Exit code 3 means the turn rules refused the write.
 
-Claude Code integration (skill + hooks), once per project:
+General-agent skill installation, once per project:
 
 ```bash
 uv tool install --editable .                  # puts `blast` on PATH (optional inside this repo: uv run blast)
 blast project init blast                      # once per repo, unless already registered
+blast setup agent                             # install under .agents/skills/
+```
+
+This installs the `blast-blackboard` skill into `.agents/skills/`, where general
+agents can discover it. Use `--dir DIR` to target another project, or `--user`
+to install into `~/.agents/skills/` for every project.
+
+### Copilot CLI hooks (per repository)
+
+```bash
+blast setup copilot                           # skill + .github/hooks/blast.json
+blast setup copilot --dir ~/src/other          # target another repository
+blast setup copilot --blast-home ./test_blast_home  # choose the hooks' blast home
+```
+
+This installs the skill under `.agents/skills/` and configures repository-local
+Copilot CLI hooks for macOS/Linux:
+
+| Hook | Does |
+|---|---|
+| `sessionStart` | injects the session project's open topics through JSON `additionalContext` |
+| `agentStop`, `subagentStop` | blocks completion when this session's transcript records an unfinished turn, using the same checks as the Claude hooks |
+
+The hooks use the effective blast home (`--blast-home`, `--home`, `$BLAST_HOME`,
+then `~/.blast`) and resolve the project from the session's working directory.
+Use `--project ID` to pin an existing project instead. The hook flags apply only
+to the hooks, not the agent's shell: when using a custom home or project, also set
+`BLAST_HOME` / `BLAST_PROJECT` for the CLI's shell commands.
+
+Re-running setup refreshes blast's hooks without duplicating them and preserves
+unrelated hooks. Restart Copilot CLI after installing or updating. Errors append
+to `~/.blast-hook.log`; hook failures do not break the session. The main stop hook
+blocks once per stop cycle; subagents also have Copilot's continuation limit.
+These are local installations: generated hook commands contain absolute paths
+for this machine. Each developer should run setup; do not share those paths as a
+portable repository configuration.
+
+### Claude Code hooks
+
+Claude Code integration (skill + hooks) remains available separately:
+
+```bash
 blast setup claude --blast-home ./test_blast_home   # add --project ID to pin one explicitly
 ```
 
-This installs the `blast-blackboard` skill into `.claude/skills/` (the turn
+This installs the same skill into `.claude/skills/` (the turn
 protocol: read, one action, decider, resolve with learnings), merges three hooks
 into `.claude/settings.json`, and saves the effective `BLAST_HOME` in the `env`
 section of `.claude/settings.local.json`: `--blast-home`, then `--home`, then

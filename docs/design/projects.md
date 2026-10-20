@@ -1,6 +1,6 @@
 # Design: Projects — partitioned working memory, shared long-term memory
 
-**Status:** Implemented (2026-10-18) · **Code:** [`blast/projects.py`](../../blast/projects.py), [`blast/core.py`](../../blast/core.py), [`blast/cli.py`](../../blast/cli.py), [`blast/server.py`](../../blast/server.py) · **Tests:** [`tests/test_projects.py`](../../tests/test_projects.py), [`tests/test_dashboard.py`](../../tests/test_dashboard.py) · **Summary in:** [`ARCHITECTURE.md` §2.1](../../ARCHITECTURE.md)
+**Status:** Implemented (2026-10-18) · **Code:** [`blast/projects.py`](../../blast/projects.py), [`blast/core.py`](../../blast/core.py), [`blast/cli/__init__.py`](../../blast/cli/__init__.py), [`blast/server.py`](../../blast/server.py) · **Tests:** [`tests/test_projects.py`](../../tests/test_projects.py), [`tests/test_dashboard.py`](../../tests/test_dashboard.py) · **Summary in:** [`ARCHITECTURE.md` §2.1](../../ARCHITECTURE.md)
 
 ## 1. Problem
 

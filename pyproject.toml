@@ -21,7 +21,7 @@ blast-embed-server = "blast.server:main"  # old name, kept for existing scripts
 dev = ["pytest>=8.0"]
 
 [tool.setuptools]
-packages = ["blast", "blast.agents", "blast.reviewer"]
+packages = ["blast", "blast.cli", "blast.agents", "blast.reviewer"]
 
 [tool.setuptools.package-data]
 blast = ["static/*.html", "skills/*/SKILL.md"]

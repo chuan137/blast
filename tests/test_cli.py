@@ -1,11 +1,25 @@
 import io
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from blast import BlastEngine
 from blast.cli import main
 from fakes import FakeEmbedder, bound_engine
+
+
+def test_cli_module_entry_point(tmp_path):
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    result = subprocess.run(
+        [sys.executable, "-m", "blast.cli", "setup", "--help"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert all(name in result.stdout for name in ("agent", "claude", "copilot"))
 
 
 @pytest.fixture
@@ -221,6 +235,31 @@ def test_hooks_fail_open(run):
 
 # ---------------------------------------------------------------- setup
 
+def test_setup_agent_installs_skill_in_general_agent_directory(tmp_path, monkeypatch, capsys):
+    (tmp_path / ".git").mkdir()
+    sub = tmp_path / "pkg"
+    sub.mkdir()
+    monkeypatch.chdir(sub)
+
+    assert main(["setup", "agent"]) == 0
+    capsys.readouterr()
+    skill = tmp_path / ".agents" / "skills" / "blast-blackboard" / "SKILL.md"
+    assert skill.read_text().startswith("---\nname: blast-blackboard")
+    assert not (sub / ".agents").exists()
+
+
+def test_setup_agent_supports_directory_and_user_install(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    project = tmp_path / "project"
+    project.mkdir()
+
+    assert main(["setup", "agent", "--dir", str(project)]) == 0
+    assert main(["setup", "agent", "--user"]) == 0
+    capsys.readouterr()
+    assert (project / ".agents" / "skills" / "blast-blackboard" / "SKILL.md").exists()
+    assert (tmp_path / ".agents" / "skills" / "blast-blackboard" / "SKILL.md").exists()
+
+
 def test_setup_claude_is_idempotent_and_keeps_other_hooks(tmp_path, capsys):
     claude = tmp_path / ".claude"
     claude.mkdir()
@@ -289,4 +328,3 @@ def test_setup_claude_defaults_to_git_root_not_cwd(tmp_path, monkeypatch, capsys
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(other))
     assert main(["setup", "claude"]) == 0
     assert (other / ".claude" / "skills" / "blast-blackboard" / "SKILL.md").exists()
-
