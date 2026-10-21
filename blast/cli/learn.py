@@ -54,6 +54,13 @@ def _extractor(args, session_id: str, agent: Optional[str] = None):
                      cwd=cwd, agent=agent, log_path=args.log, require_tools=not args.all_requests)
 
 
+def _announce(ex) -> None:
+    """Say where events go, so a BLAST_HOME / --bus mismatch with the pipeline shows at once."""
+    bus = ex.bus
+    where = bus.path(ex.channel) if hasattr(bus, "path") else f"{bus.url} channel {ex.channel}"
+    print(f"[blast] session {ex.session_id}: publishing to {where}", file=sys.stderr)
+
+
 # -- extract ---------------------------------------------------------------------------------
 
 def cmd_extract_wrap(args) -> None:
@@ -63,6 +70,7 @@ def cmd_extract_wrap(args) -> None:
         raise SystemExit("blast learn wrap: give the agent command after --, e.g. blast learn wrap -- claude")
     _logging(logging.WARNING)  # the agent owns the terminal
     ex = _extractor(args, args.session or new_session_id(), agent=Path(cmd[0]).name)
+    _announce(ex)
     rc = wrap(cmd, ex, upstream=args.upstream, port=args.port)
     print(f"[blast] session {ex.session_id}: {ex.published} turn(s) published to bus channel {ex.channel}",
           file=sys.stderr)
@@ -74,6 +82,7 @@ def cmd_extract_proxy(args) -> None:
     from ..extract.proxy import ANTHROPIC_URL
     _logging(logging.INFO)
     ex = _extractor(args, args.session or new_session_id(), agent=args.agent_name)
+    _announce(ex)
     serve(ex, args.upstream or ANTHROPIC_URL, host=args.host, port=args.port)
 
 
@@ -93,7 +102,7 @@ def cmd_extract_replay(args) -> None:
 
 def cmd_pipeline_run(args) -> None:
     from ..pipeline import build_pipeline
-    _logging(logging.INFO)
+    _logging(logging.DEBUG if args.verbose else logging.INFO)
     home = _home(args)
     pipe = build_pipeline(home, bus=_bus(args), gate=args.gate, writer=args.writer, dry_run=args.dry_run,
                           gate_on_error=args.gate_on_error, consumer=args.consumer)
@@ -203,6 +212,8 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
 
     sp = learn.add_parser("run", parents=[common], help="follow the extract channel and process turns")
     bus_opt(sp)
+    sp.add_argument("-v", "--verbose", action="store_true",
+                    help="debug log: each turn, the gate's verdict, the writer's memories")
     sp.add_argument("--gate", default="claude:haiku", help="light engine for the yes/no gate (default claude:haiku)")
     sp.add_argument("--writer", default="claude:sonnet", help="engine that writes memories (default claude:sonnet)")
     sp.add_argument("--gate-on-error", choices=["drop", "keep"], default="drop",

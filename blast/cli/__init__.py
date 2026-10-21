@@ -903,8 +903,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="pin BLAST_PROJECT (settings.local.json); otherwise pinned if dir belongs to a project")
     sp.set_defaults(fn=cmd_setup_claude, no_engine=True)
 
-    from .flow import add_parsers as add_flow_parsers
-    add_flow_parsers(sub, common)
+    from .learn import add_parsers as add_learn_parsers
+    add_learn_parsers(sub, common)
     return p
 
 

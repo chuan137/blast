@@ -85,6 +85,9 @@ class Extractor:
         data.update(project=self.project, cwd=self.cwd, agent=self.agent)
         self._publish("turn.extracted", data)
         self.published += 1
+        log.debug("extract %s: turn %s published: steps=%s tools=%s incomplete=%s user=%s", self.channel,
+                  data.get("turn_id"), data.get("steps"), data.get("tools"), data.get("incomplete"),
+                  " ".join(str(data.get("user") or "").split())[:160])
 
     def session_started(self, **extra: Any) -> None:
         self._publish("session.started", {"session_id": self.session_id, "agent": self.agent,
@@ -126,6 +129,7 @@ class Extractor:
                 self._log("agent_request", body, session_id)
             self._log("agent_response", {"text": "", "raw_sse": raw, "path": path, "status": status}, session_id)
         if not is_model_call(method, path) or body is None:
+            log.debug("extract %s: %s %s -> %s not a model call, ignored", session_id, method, path, status)
             return
         self._model_call(path, status, body, raw, session_id, started, ended)
 
@@ -133,9 +137,13 @@ class Extractor:
                     started: Optional[float], ended: Optional[float]) -> None:
         provider = detect_provider(path, body, raw)
         if provider is None:
+            log.debug("extract %s: %s -> %s provider not recognised, ignored", session_id, path, status)
             return
         reply = parse_response(raw, provider)
         messages, has_tools = request_messages(provider, body)
+        log.debug("extract %s: %s %s -> %s model=%s messages=%d has_tools=%s stop=%s tool_uses=%s error=%s",
+                  session_id, provider, path, status, reply.model or body.get("model"), len(messages),
+                  has_tools, reply.stop_reason, [t.name for t in reply.tool_uses], reply.error)
         ended = ended or time.time()
         self._publish("exchange.captured", {
             "session_id": session_id, "provider": provider, "model": reply.model or body.get("model"),
@@ -147,6 +155,8 @@ class Extractor:
             turn = self.turns.add(session_id, provider, messages, has_tools, reply, status=status, at=ended)
         if turn is not None:
             self._publish_turn(turn)
+        else:
+            log.debug("extract %s: exchange held (turn still open, or no tools / failed call)", session_id)
 
     def flush_idle(self, now: Optional[float] = None) -> int:
         with self._lock:

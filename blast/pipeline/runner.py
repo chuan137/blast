@@ -27,6 +27,11 @@ from .stages import Gate, Writer
 
 log = logging.getLogger("blast.pipeline")
 
+
+def _snip(text: Any, n: int = 160) -> str:
+    t = " ".join(str(text or "").split())
+    return t if len(t) <= n else t[:n] + "..."
+
 SOURCE_CHANNEL = "extract"
 OUT_CHANNEL = "pipeline"
 TURN_TYPE = "turn.extracted"
@@ -66,8 +71,15 @@ class Pipeline:
         if not turn.get("turn_id"):
             return {**base, "outcome": "skipped", "reason": "event has no turn_id"}
         self.stats["turns"] += 1
+        log.debug("pipeline %s: turn %s session=%s project=%s agent=%s model=%s steps=%s tools=%s incomplete=%s",
+                  base["turn_id"], event.id, base["session_id"], base["project"], turn.get("agent"),
+                  turn.get("model"), turn.get("steps"), turn.get("tools"), turn.get("incomplete"))
+        log.debug("pipeline %s: user: %s", base["turn_id"], _snip(turn.get("user")))
 
         verdict = self.gate(turn)
+        log.debug("pipeline %s: gate %s %s (%s, %.1fs)%s", base["turn_id"], verdict.engine,
+                  "keep" if verdict.keep else "drop", _snip(verdict.reason), verdict.seconds,
+                  f" error={verdict.error}" if verdict.error else "")
         self._emit("gate.decided", {**base, **verdict.to_dict()})
         if not verdict.keep:
             return {**base, "outcome": "dropped", "reason": verdict.reason}
@@ -78,10 +90,14 @@ class Pipeline:
         except Exception as e:  # noqa: BLE001 - lookup is advisory; write without it
             log.warning("pipeline %s: related-memory lookup failed: %s", base["turn_id"], e)
             related = []
+        log.debug("pipeline %s: %d related memories", base["turn_id"], len(related))
         try:
             memories, secs = self.writer(turn, related, verdict)
         except (EngineError, ValueError) as e:
             return self._failed(base, "writer", e)
+        log.debug("pipeline %s: writer %s proposed %d memories in %.1fs%s", base["turn_id"],
+                  self.writer.engine.name, len(memories), secs,
+                  "".join(f"\n    [{m.category}] {_snip(m.summary, 200)}" for m in memories))
         if not memories:
             self._emit("write.empty", {**base, "engine": self.writer.engine.name, "seconds": secs})
             return {**base, "outcome": "empty"}
@@ -90,6 +106,7 @@ class Pipeline:
         except Exception as e:  # noqa: BLE001
             return self._failed(base, "sink", e)
         self.stats["written"] += sum(1 for w in written if w.get("created"))
+        log.debug("pipeline %s: wrote %s to %s", base["turn_id"], written, self.sink.name)
         self._emit("memory.written", {**base, "memories": written, "sink": self.sink.name,
                                       "engine": self.writer.engine.name, "seconds": secs})
         return {**base, "outcome": "written", "memories": written}
