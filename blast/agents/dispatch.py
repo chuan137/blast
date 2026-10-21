@@ -183,6 +183,9 @@ class Dispatcher:
             threads = list(self._threads)
         deadline = time.monotonic() + timeout
         for th in threads:
-            th.join(max(0.0, deadline - time.monotonic()))
+            try:
+                th.join(max(0.0, deadline - time.monotonic()))
+            except RuntimeError:
+                pass
         if self._thread is not None:
             self._thread.join(max(0.0, deadline - time.monotonic()))
