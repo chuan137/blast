@@ -6,7 +6,7 @@
     MemorySink  commits memories to blast long-term memory (BlastEngine.push_event)
     JsonlSink   appends them to a file instead (dry runs, evaluation)
 
-Prompts live next to this file (gate.md, writer.md) and can be replaced per instance.
+Prompts live in blast/prompts/pipeline/ (gate.md, writer.md) and can be replaced per instance.
 """
 from __future__ import annotations
 
@@ -29,9 +29,9 @@ from .engines import EngineError, LLMEngine, parse_json, timed
 
 log = logging.getLogger("blast.pipeline")
 
-HERE = Path(__file__).resolve().parent
-GATE_PROMPT = HERE / "gate.md"
-WRITER_PROMPT = HERE / "writer.md"
+PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts" / "pipeline"
+GATE_PROMPT = PROMPTS_DIR / "gate.md"
+WRITER_PROMPT = PROMPTS_DIR / "writer.md"
 
 
 def render_turn(turn: Dict[str, Any], max_chars: int) -> str:

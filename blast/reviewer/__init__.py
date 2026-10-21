@@ -11,8 +11,8 @@ itself through the ``blast bb`` CLI; a Stop hook keeps the turn open until both 
 board.
 
 Modules:
-    role            the ``claude -p`` command and environment, ``reviewer_spec``
-    review_turn.md  the review procedure, appended to the reviewer's system prompt
+    role                           the ``claude -p`` command and environment, ``reviewer_spec``
+    prompts/reviewer/review_turn.md the review procedure, appended to the reviewer's system prompt
     hook            the Stop hook (passed to the child with ``--settings``)
     __main__        ``python -m blast.reviewer round|watch|hook-stop``
 """

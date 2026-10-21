@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 from ..agents.policy import REVIEWER, REVIEWER_AUTHOR
 from ..agents.runner import RoleSpec, RunContext
 
-INSTRUCTIONS = Path(__file__).resolve().parent / "review_turn.md"
+INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "review_turn.md"
 TOOLS = "Bash,Read,Grep,Glob"
 ALLOWED = ["Bash(blast bb:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
 ISOLATION = ["--strict-mcp-config", "--setting-sources", "project", "--disable-slash-commands"]

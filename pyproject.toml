@@ -24,9 +24,7 @@ dev = ["pytest>=8.0"]
 packages = ["blast", "blast.core", "blast.cli", "blast.agents", "blast.reviewer", "blast.extract", "blast.pipeline"]
 
 [tool.setuptools.package-data]
-blast = ["static/*.html", "skills/*/SKILL.md"]
-"blast.reviewer" = ["review_turn.md"]
-"blast.pipeline" = ["gate.md", "writer.md"]
+blast = ["static/*.html", "skills/*/SKILL.md", "prompts/*/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

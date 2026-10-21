@@ -61,10 +61,10 @@ flowchart LR
 
 ## Pipeline (`blast/pipeline`)
 
-- `Gate` (prompt `gate.md`): the four-point rubric, "most turns are a no", JSON `{"keep", "reason"}`;
+- `Gate` (prompt `blast/prompts/pipeline/gate.md`): the four-point rubric, "most turns are a no", JSON `{"keep", "reason"}`;
   a bare yes/no is accepted too. Empty turns are dropped without a call. A failed call drops the
   turn by default (`--gate-on-error keep` flips it).
-- `Writer` (prompt `writer.md`): the rubric, categories `constraint | decision | postmortem |
+- `Writer` (prompt `blast/prompts/pipeline/writer.md`): the rubric, categories `constraint | decision | postmortem |
   observation`, the gate's reason, and the 5 closest existing memories with ids. Returns at most 3
   memories; `supersedes` is kept only for ids it was shown (no blind supersession).
 - `MemorySink`: `push_event(author="curator", payload.origin="curator", event_id=deterministic_learning_id("pipeline:<turn_id>", i), exist_ok=True)`,
