@@ -708,7 +708,10 @@ class BlackboardMixin:
                 auth = item.get("author", author)
                 rp = getattr(self, "_repo_default", lambda x: None)(item)
                 pl = item.get("payload")
-                push_fn = getattr(self, "push_memory", getattr(self, "push_event", None))
+                if "push_event" in getattr(self, "__dict__", {}) and "push_memory" not in getattr(self, "__dict__", {}):
+                    push_fn = self.push_event
+                else:
+                    push_fn = getattr(self, "push_memory", getattr(self, "push_event", None))
                 if push_fn:
                     push_fn(
                         summary=s,

@@ -1,7 +1,9 @@
 """Blast: file-backed shared memory and task queue for multi-agent workflows."""
 from .core import (
+    CATEGORIES,
     BlastEngine,
     DuplicateMemoryError,
+    Memory,
     RunConflictError,
     SupersedeError,
     TaskExistsError,
@@ -19,6 +21,8 @@ from .embeddings import Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmb
 
 __all__ = [
     "BlastEngine",
+    "Memory",
+    "CATEGORIES",
     "DuplicateMemoryError",
     "RunConflictError",
     "SupersedeError",

@@ -18,6 +18,12 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
+from ..core.memory import (
+    CATEGORIES,
+    MAX_SUMMARY_CHARS,
+    Memory,
+    format_memory_bullets as _related_block,
+)
 from ..extract.turns import clip
 from .engines import EngineError, LLMEngine, parse_json, timed
 
@@ -26,8 +32,6 @@ log = logging.getLogger("blast.pipeline")
 HERE = Path(__file__).resolve().parent
 GATE_PROMPT = HERE / "gate.md"
 WRITER_PROMPT = HERE / "writer.md"
-CATEGORIES = ("constraint", "decision", "postmortem", "observation")
-MAX_SUMMARY_CHARS = 1000
 
 
 def render_turn(turn: Dict[str, Any], max_chars: int) -> str:
@@ -114,22 +118,6 @@ class Gate:
 
 
 # -- writer --------------------------------------------------------------------------------
-
-@dataclass
-class Memory:
-    summary: str
-    category: str = "observation"
-    tags: List[str] = field(default_factory=list)
-    supersedes: List[str] = field(default_factory=list)
-
-    def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
-
-
-def _related_block(related: Sequence[Dict[str, Any]]) -> str:
-    if not related:
-        return "(none)"
-    return "\n".join(f"- {m['id']} [{m.get('category', 'observation')}] {m.get('summary', '')}" for m in related)
 
 
 def parse_memories(text: str, allowed_supersedes: Sequence[str], limit: int) -> List[Memory]:

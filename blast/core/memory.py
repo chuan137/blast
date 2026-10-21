@@ -13,8 +13,9 @@ import re
 import sys
 import time
 import uuid
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import IO, Any, Dict, List, Optional, Set, Tuple
+from typing import IO, Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 
@@ -28,6 +29,39 @@ from .common import (
 from .errors import DuplicateMemoryError, SupersedeError
 
 log = logging.getLogger(__name__)
+
+CATEGORIES = ("constraint", "decision", "postmortem", "observation")
+MAX_SUMMARY_CHARS = 1000
+
+
+@dataclass
+class Memory:
+    summary: str
+    category: str = "observation"
+    tags: List[str] = field(default_factory=list)
+    supersedes: List[str] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def format_memory_bullets(memories: Sequence[Dict[str, Any]]) -> str:
+    """Format a list of memory dicts/objects as Markdown bullet points (- e_... [category] summary)."""
+    if not memories:
+        return "(none)"
+    lines = []
+    for m in memories:
+        if isinstance(m, dict):
+            mid = m.get("id", "")
+            cat = m.get("category", "observation")
+            summary = m.get("summary", "")
+        else:
+            mid = getattr(m, "id", "")
+            cat = getattr(m, "category", "observation")
+            summary = getattr(m, "summary", "")
+        prefix = f"- {mid} " if mid else "- "
+        lines.append(f"{prefix}[{cat}] {summary}")
+    return "\n".join(lines)
 
 # Provisional LTM thresholds calibrated in benchmarks/ltm_eval.py
 DEFAULT_DEDUP_COS_THRESHOLD = 0.72
@@ -368,8 +402,8 @@ class MemoryMixin:
 
     def push_memory(
         self,
-        summary: str,
-        category: str = "observation",
+        memory: Union[str, Memory, None] = None,
+        category: Optional[str] = None,
         author: str = "agent",
         repo: Optional[str] = None,
         project_id: Optional[str] = None,
@@ -382,6 +416,9 @@ class MemoryMixin:
         supersedes: Optional[List[str]] = None,
         on_conflict: str = "skip_exact",  # 'skip_exact' (exact text only) | 'ignore' | 'raise'
         event_id: Optional[str] = None,   # alias for memory_id
+        on_supersede_conflict: str = "raise",  # 'raise' | 'ignore'
+        *,
+        summary: Optional[str] = None,
     ) -> str:
         """
         Record a memory with explicit metadata and automatic dense embedding.
@@ -389,6 +426,20 @@ class MemoryMixin:
         Normal writes (memory_id=None) are O(1) appends under LOCK_EX without folding
         the log unless on_conflict requires checking.
         """
+        if isinstance(memory, Memory):
+            summary = memory.summary
+            category = category or memory.category
+            tags = tags if tags is not None else list(memory.tags)
+            supersedes = supersedes if supersedes is not None else list(memory.supersedes)
+        elif memory is not None:
+            summary = str(memory)
+            category = category or "observation"
+        elif summary is not None:
+            summary = str(summary)
+            category = category or "observation"
+        else:
+            raise ValueError("memory or summary is required")
+
         target_id = memory_id if memory_id is not None else event_id
 
         if on_conflict not in ("skip_exact", "ignore", "raise"):
@@ -449,17 +500,27 @@ class MemoryMixin:
                             # L3: Apply supersedes against existing_id if specified
                             if supersedes:
                                 memories = self._load_memories(f)
+                                valid_supersedes = []
                                 for old_id in supersedes:
                                     if old_id == existing_id:
+                                        if on_supersede_conflict == "ignore":
+                                            continue
                                         raise SupersedeError("cannot supersede a memory with itself")
                                     old_rec = memories.get(old_id)
                                     if old_rec is None:
+                                        if on_supersede_conflict == "ignore":
+                                            continue
                                         raise SupersedeError(f"unknown memory {old_id!r}")
                                     if old_rec.get("type") != "MEMORY":
+                                        if on_supersede_conflict == "ignore":
+                                            continue
                                         raise SupersedeError(f"cannot supersede non-MEMORY event {old_id!r}")
                                     if old_rec.get("status") != "ACTIVE":
+                                        if on_supersede_conflict == "ignore":
+                                            continue
                                         raise SupersedeError(f"memory {old_id!r} is already {old_rec.get('status')}")
-                                for old_id in supersedes:
+                                    valid_supersedes.append(old_id)
+                                for old_id in valid_supersedes:
                                     self._supersede_locked(
                                         f, old_id, new_id=existing_id, reason=f"Superseded by existing {existing_id}", author=author
                                     )
@@ -470,16 +531,27 @@ class MemoryMixin:
                 # 4. L2 / R3: Validate all supersedes targets BEFORE writing anything
                 if supersedes:
                     memories = self._load_memories(f)
+                    valid_supersedes = []
                     for old_id in supersedes:
                         if old_id == eid:
+                            if on_supersede_conflict == "ignore":
+                                continue
                             raise SupersedeError("cannot supersede a memory with itself")
                         old_rec = memories.get(old_id)
                         if old_rec is None:
+                            if on_supersede_conflict == "ignore":
+                                continue
                             raise SupersedeError(f"unknown memory {old_id!r}")
                         if old_rec.get("type") != "MEMORY":
+                            if on_supersede_conflict == "ignore":
+                                continue
                             raise SupersedeError(f"cannot supersede non-MEMORY event {old_id!r}")
                         if old_rec.get("status") != "ACTIVE":
+                            if on_supersede_conflict == "ignore":
+                                continue
                             raise SupersedeError(f"memory {old_id!r} is already {old_rec.get('status')}")
+                        valid_supersedes.append(old_id)
+                    supersedes = valid_supersedes
 
                 # 5. L1: Sidecar write with 4-byte float boundary truncation/alignment
                 with open(self.vecs_file, "a+b") as vf:

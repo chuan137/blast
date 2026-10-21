@@ -6,7 +6,9 @@ and task completion with optional 2-phase learning consolidation.
 import fcntl
 import json
 import logging
+import os
 import time
+import uuid
 from pathlib import Path
 from typing import IO, Any, Dict, List, Optional
 
@@ -170,7 +172,10 @@ class TasksMixin:
                 lid = det_fn(source_fn(task_id), idx)
                 repo_fn = getattr(self, "_repo_default", lambda x: x.get("repo") or (self.project.repo if self.project else None))
                 rp = repo_fn(item)
-                push_fn = getattr(self, "push_memory", getattr(self, "push_event", None))
+                if "push_event" in getattr(self, "__dict__", {}) and "push_memory" not in getattr(self, "__dict__", {}):
+                    push_fn = self.push_event
+                else:
+                    push_fn = getattr(self, "push_memory", getattr(self, "push_event", None))
                 if push_fn:
                     res_id = push_fn(
                         summary=item["summary"],
@@ -207,13 +212,35 @@ class TasksMixin:
                                 fcntl.flock(ef, fcntl.LOCK_EX)
                                 try:
                                     ef.seek(0)
-                                    recs = list(iter_records(ef, self.events_file))
-                                    filtered = [r for r in recs if r.get("id") not in target_ids]
-                                    if len(filtered) != len(recs):
-                                        ef.seek(0)
-                                        ef.truncate()
-                                        for r in filtered:
-                                            write_locked(ef, r)
+                                    kept_lines = []
+                                    found = False
+                                    for line in ef:
+                                        stripped = line.strip()
+                                        if not stripped:
+                                            continue
+                                        try:
+                                            rec = json.loads(stripped)
+                                            if rec.get("id") in target_ids and rec.get("author") == worker_id:
+                                                found = True
+                                                continue
+                                        except Exception:
+                                            pass
+                                        kept_lines.append(line if line.endswith("\n") else line + "\n")
+                                    if found:
+                                        tmp_file = self.events_file.with_name(f".events.tmp.{uuid.uuid4().hex}")
+                                        try:
+                                            with open(tmp_file, "w", encoding="utf-8") as tf:
+                                                for l in kept_lines:
+                                                    tf.write(l)
+                                                tf.flush()
+                                                os.fsync(tf.fileno())
+                                            os.replace(tmp_file, self.events_file)
+                                        finally:
+                                            if tmp_file.exists():
+                                                try:
+                                                    tmp_file.unlink()
+                                                except OSError:
+                                                    pass
                                         setattr(self, "_fold_cache", None)
                                 finally:
                                     fcntl.flock(ef, fcntl.LOCK_UN)

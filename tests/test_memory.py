@@ -259,3 +259,50 @@ def test_memory_method_aliases(tmp_path):
     assert eng.query_events == eng.query_memories
     assert eng.supersede_event == eng.supersede_memory
     assert eng.memories_file == eng.events_file
+
+
+def test_push_memory_with_memory_dataclass_and_bullet_format(tmp_path):
+    from blast import Memory
+    from blast.core.memory import format_memory_bullets
+
+    eng = bound_engine(str(tmp_path))
+    mem = Memory(
+        summary="Always use 64-byte alignment for DMA transfers",
+        category="constraint",
+        tags=["dma", "npu"],
+    )
+    mid = eng.push_memory(mem)
+    assert mid.startswith("e_")
+
+    res = eng.query_memories("DMA alignment")
+    assert len(res) == 1
+    assert res[0]["summary"] == mem.summary
+    assert res[0]["category"] == "constraint"
+    assert res[0]["tags"] == ["dma", "npu"]
+
+    bullets = format_memory_bullets(res)
+    assert f"- {mid} [constraint] {mem.summary}" in bullets
+
+
+def test_push_memory_on_supersede_conflict_ignore(tmp_path):
+    eng = bound_engine(str(tmp_path))
+    # Should not raise SupersedeError when target doesn't exist under on_supersede_conflict="ignore"
+    mid = eng.push_memory(
+        "New fact superseding stale id",
+        supersedes=["e_000000000000"],
+        on_supersede_conflict="ignore",
+    )
+    assert mid.startswith("e_")
+    res = eng.query_memories("superseding stale id")
+    assert len(res) == 1
+
+
+def test_push_memory_with_keyword_summary(tmp_path):
+    eng = bound_engine(str(tmp_path))
+    mid = eng.push_memory(summary="Keyword summary test", category="decision")
+    assert mid.startswith("e_")
+    res = eng.query_memories("Keyword summary test")
+    assert len(res) == 1
+    assert res[0]["summary"] == "Keyword summary test"
+    assert res[0]["category"] == "decision"
+
