@@ -233,8 +233,8 @@ finished agent turn on an **event bus**; a **pipeline** follows the bus, asks a 
 memories into LTM. Design: `docs/design/extract-pipeline.md`.
 
 ```bash
-blast extract wrap -- claude                  # run Claude Code through a capture proxy (codex: OPENAI_BASE_URL)
-blast pipeline run                            # gate claude:haiku, writer claude:sonnet -> long-term memory
+blast learn wrap -- claude                  # run Claude Code through a capture proxy (codex: OPENAI_BASE_URL)
+blast learn run                            # gate claude:haiku, writer claude:sonnet -> long-term memory
 uv run blast-server --pipeline                # or: the server runs the pipeline in-process
 blast bus tail pipeline -f                    # watch decisions and writes
 ```
@@ -254,9 +254,9 @@ settings), `anthropic:<model>` (`$ANTHROPIC_API_KEY`), `openai:<model>[@<base_ur
 (any OpenAI-compatible endpoint; default Ollama on localhost, e.g. `openai:qwen2.5:3b`).
 
 ```bash
-blast pipeline run --gate openai:qwen2.5:3b --writer claude:sonnet
-blast pipeline run --from-start --once --dry-run /tmp/memories.jsonl   # try it on the backlog, write nothing
-blast extract replay ~/.agent_transcripts/session_*.jsonl              # logs from proxy/logger_proxy.py
+blast learn run --gate openai:qwen2.5:3b --writer claude:sonnet
+blast learn run --from-start --once --dry-run /tmp/memories.jsonl   # try it on the backlog, write nothing
+blast learn replay ~/.agent_transcripts/session_*.jsonl              # logs from proxy/logger_proxy.py
 ```
 
 Memories are written with `author="curator"`, the turn's project scope and session, and an

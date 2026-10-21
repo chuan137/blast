@@ -17,7 +17,7 @@ through a different entry point:
     in-process, live      the pipeline follows the bus while the agent runs
     replayed log          proxy --log file -> extract replay -> pipeline; replays are idempotent
     blast-server          extractor publishes over HTTP; the server runs the pipeline
-    CLI                   `blast extract wrap` (subprocess) -> `blast pipeline run` -> `blast mem query`
+    CLI                   `blast learn wrap` (subprocess) -> `blast learn run` -> `blast mem query`
 """
 import json
 import os
@@ -399,7 +399,7 @@ def test_cli_wrap_then_pipeline_run_then_mem_query(tmp_path, home, models, start
 
     log = tmp_path / "wrap.jsonl"
     proc = subprocess.run(
-        [sys.executable, "-m", "blast.cli", "--home", str(home), "--project", PROJECT, "extract", "wrap",
+        [sys.executable, "-m", "blast.cli", "--home", str(home), "--project", PROJECT, "learn", "wrap",
          "--upstream", models.url, "--log", str(log), "--",
          sys.executable, str(FAKE_AGENT), FIX_REQUEST, RENAME_REQUEST],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
@@ -418,14 +418,14 @@ def test_cli_wrap_then_pipeline_run_then_mem_query(tmp_path, home, models, start
     assert fix["session_id"] == session_id and fix["agent"] == Path(sys.executable).name
 
     capsys.readouterr()
-    assert main(["--home", str(home), "--project", PROJECT, "pipeline", "run", "--from-start", "--once",
+    assert main(["--home", str(home), "--project", PROJECT, "learn", "run", "--from-start", "--once",
                  "--idle", "1", "--gate", models.spec("gate"), "--writer", models.spec("writer")]) == 0
     assert "turns 2, kept 1, memories written 1, failed 0" in capsys.readouterr().err
     mem = assert_pipeline_outcome(bus, turns, models)
     assert_in_ltm(home, mem, turns[0], session_id)
 
     # Running it again: the cursor is past both turns, so nothing is handled.
-    assert main(["--home", str(home), "--project", PROJECT, "pipeline", "run", "--once", "--idle", "0.5",
+    assert main(["--home", str(home), "--project", PROJECT, "learn", "run", "--once", "--idle", "0.5",
                  "--gate", models.spec("gate"), "--writer", models.spec("writer")]) == 0
     assert "turns 0, kept 0" in capsys.readouterr().err
     assert len(models.llm("gate")) == 2

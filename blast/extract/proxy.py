@@ -4,9 +4,9 @@ unchanged (streams included), and hands each finished call to an ``Extractor``.
 The blast-lib version of proxy/logger_proxy.py + wrap_agent.sh, on the standard library
 only (no FastAPI, uvicorn or httpx), so it ships with the package:
 
-    blast extract wrap -- claude              # proxy on a free port, ANTHROPIC_BASE_URL -> it
-    blast extract wrap -- codex               # OPENAI_BASE_URL instead
-    blast extract proxy --port 9787           # long-running, for agents you start yourself
+    blast learn wrap -- claude              # proxy on a free port, ANTHROPIC_BASE_URL -> it
+    blast learn wrap -- codex               # OPENAI_BASE_URL instead
+    blast learn proxy --port 9787           # long-running, for agents you start yourself
 
 Requests leave through urllib, so HTTPS_PROXY / NO_PROXY and the system CA store apply
 as for any Python client. The proxy asks the upstream for an uncompressed reply
@@ -20,6 +20,7 @@ import os
 import random
 import signal
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -67,6 +68,15 @@ class CaptureProxy(ThreadingHTTPServer):
     def url(self) -> str:
         host, port = self.server_address[:2]
         return f"http://{host}:{port}"
+
+    def handle_error(self, request, client_address) -> None:
+        # The agent dropping an idle keep-alive connection is routine; socketserver's default
+        # would dump a traceback onto the terminal the agent owns.
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionError, TimeoutError)):
+            log.debug("client %s disconnected: %s", client_address, exc)
+        else:
+            log.error("error handling request from %s", client_address, exc_info=True)
 
     def serve_forever(self, *args: Any, **kwargs: Any) -> None:
         threading.Thread(target=self._tick, name="blast-extract-tick", daemon=True).start()
@@ -122,7 +132,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             resp, status = e, e.code
         except (urllib.error.URLError, OSError) as e:
             msg = json.dumps({"type": "error", "error": {"type": "proxy_error",
-                                                         "message": f"blast extract proxy: upstream: {e}"}})
+                                                         "message": f"blast learn proxy: upstream: {e}"}})
             data = msg.encode()
             self.send_response(502)
             self.send_header("Content-Type", "application/json")

@@ -19,7 +19,7 @@ Related: [`ltm-writes-v3.draft.md`](ltm-writes-v3.draft.md) (rubric, categories,
 
 ```mermaid
 flowchart LR
-  A[agent<br/>claude / codex] -- ANTHROPIC_BASE_URL --> P[capture proxy<br/>blast extract wrap]
+  A[agent<br/>claude / codex] -- ANTHROPIC_BASE_URL --> P[capture proxy<br/>blast learn wrap]
   P -- bytes unchanged --> U[model API]
   P --> X[Extractor<br/>TurnAssembler]
   X -- turn.extracted --> E[(bus: extract)]

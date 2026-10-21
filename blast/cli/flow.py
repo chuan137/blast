@@ -1,9 +1,9 @@
-"""blast extract / pipeline / bus: the capture -> gate -> write flow and the bus between them.
+"""blast learn / bus: the capture -> gate -> write flow and the bus between them.
 
-    blast extract wrap [--log FILE] -- claude ...        run an agent through a capture proxy
-    blast extract proxy [--port 9787] [--upstream URL]   standalone capture proxy
-    blast extract replay FILE...                         feed proxy/logger_proxy.py logs through
-    blast pipeline run [--gate claude:haiku] [--writer claude:sonnet] [--from-start] [--once] [--dry-run FILE]
+    blast learn wrap [--log FILE] -- claude ...        run an agent through a capture proxy
+    blast learn proxy [--port 9787] [--upstream URL]   standalone capture proxy
+    blast learn replay FILE...                         feed proxy/logger_proxy.py logs through
+    blast learn run [--gate claude:haiku] [--writer claude:sonnet] [--from-start] [--once] [--dry-run FILE]
     blast bus ls
     blast bus tail CHANNEL [-f] [--from-start | --since ID] [--types a,b] [--json]
     blast bus publish CHANNEL TYPE [JSON] [--source NAME]
@@ -60,7 +60,7 @@ def cmd_extract_wrap(args) -> None:
     from ..extract import new_session_id, wrap
     cmd = args.agent[1:] if args.agent[:1] == ["--"] else args.agent
     if not cmd:
-        raise SystemExit("blast extract wrap: give the agent command after --, e.g. blast extract wrap -- claude")
+        raise SystemExit("blast learn wrap: give the agent command after --, e.g. blast learn wrap -- claude")
     _logging(logging.WARNING)  # the agent owns the terminal
     ex = _extractor(args, args.session or new_session_id(), agent=Path(cmd[0]).name)
     rc = wrap(cmd, ex, upstream=args.upstream, port=args.port)
@@ -176,9 +176,9 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
         sp.add_argument("--all-requests", action="store_true",
                         help="also assemble turns from requests without tools (title generation, quota checks)")
 
-    ex = sub.add_parser("extract", help="capture agent model traffic as turns on the bus").add_subparsers(
+    learn = sub.add_parser("learn", help="capture agent traffic, gate it, write long-term memory").add_subparsers(
         dest="cmd", required=True)
-    sp = ex.add_parser("wrap", parents=[common], help="run an agent through a capture proxy",
+    sp = learn.add_parser("wrap", parents=[common], help="run an agent through a capture proxy",
                        description="Run AGENT with its model API traffic going through a capture proxy on a "
                                    "free port (ANTHROPIC_BASE_URL, or OPENAI_BASE_URL for codex).")
     extract_opts(sp)
@@ -187,7 +187,7 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
     sp.add_argument("agent", nargs=argparse.REMAINDER, help="-- AGENT [ARGS...]")
     sp.set_defaults(fn=cmd_extract_wrap, no_engine=True)
 
-    sp = ex.add_parser("proxy", parents=[common], help="standalone capture proxy (foreground)")
+    sp = learn.add_parser("proxy", parents=[common], help="standalone capture proxy (foreground)")
     extract_opts(sp)
     sp.add_argument("--host", default="127.0.0.1")
     sp.add_argument("--port", type=int, default=9787)
@@ -195,15 +195,13 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
     sp.add_argument("--agent", dest="agent_name", help="label for the captured agent")
     sp.set_defaults(fn=cmd_extract_proxy, no_engine=True)
 
-    sp = ex.add_parser("replay", parents=[common], help="extract turns from capture logs")
+    sp = learn.add_parser("replay", parents=[common], help="extract turns from capture logs")
     extract_opts(sp)
     sp.add_argument("files", nargs="+", help="JSONL logs from proxy/logger_proxy.py or --log")
     sp.add_argument("--agent", dest="agent_name", help="label for the captured agent")
     sp.set_defaults(fn=cmd_extract_replay, no_engine=True)
 
-    pl = sub.add_parser("pipeline", help="gate + write extracted turns into long-term memory").add_subparsers(
-        dest="cmd", required=True)
-    sp = pl.add_parser("run", parents=[common], help="follow the extract channel and process turns")
+    sp = learn.add_parser("run", parents=[common], help="follow the extract channel and process turns")
     bus_opt(sp)
     sp.add_argument("--gate", default="claude:haiku", help="light engine for the yes/no gate (default claude:haiku)")
     sp.add_argument("--writer", default="claude:sonnet", help="engine that writes memories (default claude:sonnet)")

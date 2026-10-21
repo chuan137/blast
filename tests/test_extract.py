@@ -340,7 +340,7 @@ def test_cli_bus_and_replay(tmp_path, capsys, monkeypatch):
     log.write_text(json.dumps({"event": "agent_request", "session_id": "s", "data": body([user("q")])}) + "\n" +
                    json.dumps({"event": "agent_response", "session_id": "s",
                                "data": {"raw_sse": anthropic_reply("a")}}) + "\n")
-    assert main(["--home", home, "extract", "replay", str(log)]) == 0
+    assert main(["--home", home, "learn", "replay", str(log)]) == 0
     assert "1 turn(s)" in capsys.readouterr().out
     assert main(["--home", home, "bus", "ls"]) == 0
     out = capsys.readouterr().out
