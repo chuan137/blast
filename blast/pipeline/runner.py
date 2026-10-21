@@ -133,7 +133,7 @@ class Pipeline:
 
 
 class PipelineThread:
-    """A pipeline running in a daemon thread (blast-server --pipeline)."""
+    """A pipeline running in a daemon thread (blast-server --learn)."""
 
     def __init__(self, pipeline: Pipeline):
         self.pipeline = pipeline

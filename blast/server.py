@@ -36,7 +36,7 @@ Event bus (blast/bus.py; the extractor and the pipeline talk through it):
                                     resumes from the Last-Event-ID header when since is absent
     POST /api/bus/<channel>         {"type", "data"?, "source"?} -> {"event": {...}}
 
-    uv run blast-server --pipeline  # + follow the "extract" channel: light-model gate, then writer (blast/pipeline)
+    uv run blast-server --learn  # + follow the "extract" channel: light-model gate, then writer (blast/pipeline)
 
 Binds to localhost by default and has no auth: anything that can reach the
 port can embed and write to the blackboard.
@@ -101,7 +101,7 @@ class BlastServer(ThreadingHTTPServer):
         self.stopping = threading.Event()  # ends /api/live streams on shutdown
         self.dispatcher: Optional[Any] = None  # blast.agents.dispatch.Dispatcher, poked after our writes
         self.bus = LocalBus(home)
-        self.pipeline: Optional[Any] = None  # blast.pipeline.PipelineThread when run with --pipeline
+        self.pipeline: Optional[Any] = None  # blast.pipeline.PipelineThread when run with --learn
         self._load_started = False
         super().__init__(address, _Handler)  # bind first: a busy port fails before the slow load
 
@@ -520,12 +520,12 @@ def main(argv=None) -> None:
                              "process per round, in the project's first root) whenever a proposal or spike is due")
     parser.add_argument("--reviewer-model", help="model for reviewer rounds (default: Claude Code's)")
     parser.add_argument("--reviewer-timeout", type=float, default=600.0, help="seconds per round (default 600)")
-    parser.add_argument("--pipeline", action="store_true",
+    parser.add_argument("--learn", action="store_true",
                         help="follow the bus's extract channel: gate each agent turn with a light model, "
                              "write long-term memories for the kept ones (blast/pipeline)")
-    parser.add_argument("--gate", default=None, help="gate engine (default claude:haiku)")
-    parser.add_argument("--writer", default=None, help="writer engine (default claude:sonnet)")
-    parser.add_argument("--pipeline-dry-run", metavar="FILE",
+    parser.add_argument("--learn-gate", default=None, help="gate engine (default claude:haiku)")
+    parser.add_argument("--learn-writer", default=None, help="writer engine (default claude:sonnet)")
+    parser.add_argument("--learn-dry-run", metavar="FILE",
                         help="append the pipeline's memories to FILE instead of long-term memory")
     args = parser.parse_args(argv)
 
@@ -559,8 +559,8 @@ def main(argv=None) -> None:
         server.dispatcher = Dispatcher(server.home).subscribe(spec).start()
         log.info("reviewer: watching every project's board for proposals and spikes to review")
 
-    if args.pipeline:
-        start_pipeline(server, gate=args.gate, writer=args.writer, dry_run=args.pipeline_dry_run)
+    if args.learn:
+        start_pipeline(server, gate=args.learn_gate, writer=args.learn_writer, dry_run=args.learn_dry_run)
 
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:

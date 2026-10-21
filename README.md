@@ -235,7 +235,7 @@ memories into LTM. Design: `docs/design/extract-pipeline.md`.
 ```bash
 blast learn wrap -- claude                  # run Claude Code through a capture proxy (codex: OPENAI_BASE_URL)
 blast learn run                            # gate claude:haiku, writer claude:sonnet -> long-term memory
-uv run blast-server --pipeline                # or: the server runs the pipeline in-process
+uv run blast-server --learn                   # or: the server runs the pipeline in-process
 blast bus tail pipeline -f                    # watch decisions and writes
 ```
 
