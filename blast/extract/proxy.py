@@ -141,6 +141,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
 
+        captured = False
         chunks: List[bytes] = []
         client_gone = False
         try:
@@ -163,6 +164,10 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                     client_gone = True  # agent hung up (interrupt): stop reading upstream too
                     break
             if not client_gone:
+                srv.extractor.capture(method=self.command, path=self.path, status=status, request=body,
+                                      response=b"".join(chunks), session_id=self.headers.get(SESSION_HEADER),
+                                      started=started, ended=time.time())
+                captured = True
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
@@ -172,11 +177,12 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             client_gone = True
         finally:
             resp.close()
+            if not captured:
+                srv.extractor.capture(method=self.command, path=self.path, status=status, request=body,
+                                      response=b"".join(chunks), session_id=self.headers.get(SESSION_HEADER),
+                                      started=started, ended=time.time())
         if client_gone:
             self.close_connection = True
-        srv.extractor.capture(method=self.command, path=self.path, status=status, request=body,
-                              response=b"".join(chunks), session_id=self.headers.get(SESSION_HEADER),
-                              started=started, ended=time.time())
 
 
 def start_proxy(extractor: Extractor, upstream: str, host: str = "127.0.0.1", port: int = 0) -> CaptureProxy:

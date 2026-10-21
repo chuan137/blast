@@ -111,7 +111,7 @@ def test_hook_blocks_until_reviewed(engine, tmp_path):
 
     engine.record_turn(tid, "CRITIQUE", "holds", idea_id=eid, critique_type="ENDORSEMENT", author=REVIEWER_AUTHOR)
     transcript = tmp_path / "t.jsonl"
-    transcript.write_text(json.dumps({"tool_result": state(engine, tid)["entries"][-1]["entry_id"]}))
+    transcript.write_text(json.dumps({"tool_result": f"recorded {state(engine, tid)['entries'][-1]['entry_id']}"}))
     out = json.loads(_hook(tmp_path, tid, transcript_path=str(transcript)))
     assert "no decider check" in out["reason"]  # critique recorded, decider owed
 

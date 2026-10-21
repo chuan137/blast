@@ -313,6 +313,8 @@ def test_setup_claude_pins_effective_home(tmp_path, monkeypatch, capsys, source)
 
 
 def test_setup_claude_defaults_to_git_root_not_cwd(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("BLAST_HOME", raising=False)
     (tmp_path / ".git").mkdir()
     sub = tmp_path / "blast" / "pkg"
     sub.mkdir(parents=True)
