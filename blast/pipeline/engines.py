@@ -26,7 +26,8 @@ ANTHROPIC_API = "https://api.anthropic.com"
 OLLAMA_API = "http://localhost:11434/v1"
 # Set when the caller is itself a Claude Code session; the child must not inherit them.
 PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT")
-ISOLATION = ["--strict-mcp-config", "--setting-sources", "project", "--disable-slash-commands"]
+ISOLATION = ["--strict-mcp-config", "--setting-sources", "project", "--disable-slash-commands",
+             "--no-session-persistence"]
 
 
 class EngineError(RuntimeError):
@@ -46,7 +47,8 @@ def _is_local(url: str) -> bool:
 class ClaudeCLIEngine:
     """``claude -p`` with every tool and integration off: a plain completion.
 
-    Runs in an empty temporary directory so no project's CLAUDE.md or settings load.
+    Runs in an empty temporary directory so no project's CLAUDE.md or settings load, and
+    with ``--no-session-persistence`` so no transcript is left under ``~/.claude/projects``.
     ``BLAST_RUNNER=server`` marks the child so blast hooks never curate it, and a
     loopback ``ANTHROPIC_BASE_URL`` (a capture proxy) is dropped so the pipeline's own
     calls are not captured and fed back to itself.
