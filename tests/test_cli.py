@@ -57,6 +57,7 @@ def test_full_turn_loop(run, engine, tmp_path):
 
     code, out, _ = run("bb", "propose", "--summary", "OrderedDict LRU", "--author", "perf")
     assert code == 0 and "PROPOSE" in out and "End the turn" in out
+    assert "optional preview" in out
     idea = engine.get_blackboard_state(tid)["entries"][-1]["entry_id"]
 
     # A second action in the same turn is refused with exit 3 and a next: hint

@@ -44,7 +44,8 @@ def hook_stop(stdin=None, env=None) -> Optional[str]:
             reasons.append(
                 f"{topic}: {pending['action']} {pending['entry_id']} (turn {pending.get('turn')}) still has no "
                 f"review. Record exactly one `blast bb critique {topic} --type ENDORSEMENT|CHALLENGE ...`, "
-                f"then `blast bb check {topic}` and `blast bb decide {topic} continue|stop --summary ...`.")
+                f"then `blast bb decide {topic} continue|stop --summary ...` "
+                f"(optional preview: `blast bb check {topic}`).")
         if not reasons:
             return None
         return json.dumps({"decision": "block",

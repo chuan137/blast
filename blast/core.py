@@ -1607,29 +1607,18 @@ class BlastEngine:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
-    def check_turn_stop_rules(
-        self,
-        topic: str,
-        max_stagnant_turns: int = 2,
+    @classmethod
+    def _evaluate_stop_rules(
+        cls,
+        topic_state: Dict[str, Any],
+        max_stagnant_turns: Optional[int] = 2,
         target_answered: bool = False,
     ) -> Dict[str, Any]:
-        """Evaluate mechanical hard-stop rules before any LLM decider judgment (G1, ARCHITECTURE §3.3)."""
-        with open(self.blackboard_file, "r", encoding="utf-8", errors="replace") as f:
-            fcntl.flock(f, fcntl.LOCK_SH)
-            try:
-                state = self._load_blackboard(f)
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
-
-        if topic not in state["topics"]:
-            raise ValueError(f"unknown topic {topic!r}")
-        t = state["topics"][topic]
-        current_turn = t["current_turn"]
-        turns_used = t["turns_used"]
-        budget_max = t["budget_max_turns"]
-        rem = t["budget_remaining"]
-
-        # 1. Target Answered
+        """Evaluate the mechanical hard stops shared by preview and decision paths."""
+        current_turn = topic_state["current_turn"]
+        turns_used = topic_state["turns_used"]
+        budget_max = topic_state["budget_max_turns"]
+        rem = topic_state["budget_remaining"]
         if target_answered:
             return {
                 "should_stop": True,
@@ -1641,8 +1630,6 @@ class BlastEngine:
                 "turns_used": turns_used,
                 "budget_remaining": rem,
             }
-
-        # 2. Budget Exhausted
         if turns_used >= budget_max:
             return {
                 "should_stop": True,
@@ -1654,10 +1641,12 @@ class BlastEngine:
                 "turns_used": turns_used,
                 "budget_remaining": 0,
             }
-
-        # 3. Stagnation Guard
-        stagnant_turns = self._compute_stagnant_turns(t["entries"])
-        if max_stagnant_turns > 0 and stagnant_turns >= max_stagnant_turns:
+        stagnant_turns = cls._compute_stagnant_turns(topic_state["entries"])
+        if (
+            max_stagnant_turns is not None
+            and max_stagnant_turns > 0
+            and stagnant_turns >= max_stagnant_turns
+        ):
             return {
                 "should_stop": True,
                 "verdict": "STOP",
@@ -1670,7 +1659,6 @@ class BlastEngine:
                 "budget_remaining": rem,
             }
 
-        # 4. Continuation permitted under budget
         return {
             "should_stop": False,
             "verdict": "CONTINUE",
@@ -1686,6 +1674,28 @@ class BlastEngine:
                 f"unknown that can be resolved within the remaining {rem} turns."
             ),
         }
+
+    def check_turn_stop_rules(
+        self,
+        topic: str,
+        max_stagnant_turns: int = 2,
+        target_answered: bool = False,
+    ) -> Dict[str, Any]:
+        """Preview the mechanical hard stops used when deciding a turn."""
+        with open(self.blackboard_file, "r", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_SH)
+            try:
+                state = self._load_blackboard(f)
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+        if topic not in state["topics"]:
+            raise ValueError(f"unknown topic {topic!r}")
+        return self._evaluate_stop_rules(
+            state["topics"][topic],
+            max_stagnant_turns=max_stagnant_turns,
+            target_answered=target_answered,
+        )
 
     def decide_turn(
         self,
@@ -1730,18 +1740,14 @@ class BlastEngine:
                 effective_verdict = ver
                 effective_summary = summary
 
-                # Mechanical hard-stops override judgment
-                if target_answered:
+                stop_rules = self._evaluate_stop_rules(
+                    t,
+                    max_stagnant_turns=max_stagnant_turns,
+                    target_answered=target_answered,
+                )
+                if stop_rules["should_stop"]:
                     effective_verdict = "STOP"
-                    effective_summary = f"[Mechanical Stop: TARGET_ANSWERED] {summary}"
-                elif t["turns_used"] >= t["budget_max_turns"]:
-                    effective_verdict = "STOP"
-                    effective_summary = f"[Mechanical Stop: BUDGET_EXHAUSTED] {summary}"
-                elif max_stagnant_turns is not None and max_stagnant_turns > 0:
-                    stag = self._compute_stagnant_turns(t["entries"])
-                    if stag >= max_stagnant_turns:
-                        effective_verdict = "STOP"
-                        effective_summary = f"[Mechanical Stop: STAGNATION] {summary}"
+                    effective_summary = f"[Mechanical Stop: {stop_rules['rule']}] {summary}"
 
                 rem = (
                     budget_remaining

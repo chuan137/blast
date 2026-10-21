@@ -79,13 +79,15 @@ Both `blast` and `python -m blast.cli` run the same entry point.
 blast bb ls                                   # this project's open topics
 blast bb show t_3d98e3e4                      # bounded turn context + a "next:" line
 blast bb spike t_3d98e3e4 --idea b_16733e7a --summary "16/16 repros pass" --attach report.md
-blast bb check t_3d98e3e4                     # mechanical stop rules
+blast bb check t_3d98e3e4                     # optional preview of mechanical stop rules
 blast bb decide t_3d98e3e4 stop --summary "..." --target-answered
 blast bb resolve t_3d98e3e4 --summary "..." --learning "reusable fact"   # scoped to the project
 ```
 
 `blast --help` and `blast bb <cmd> --help` list every option. Text options take a
 literal, `-` (stdin) or `@file`. Exit code 3 means the turn rules refused the write.
+Use `blast bb decide` to end a turn; `blast bb check` is an optional read-only
+preview, while `decide` enforces the mechanical stop rules when recording the verdict.
 
 General-agent skill installation, once per project:
 

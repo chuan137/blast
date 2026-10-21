@@ -49,8 +49,9 @@ Ids are per project: to cite an entry from another project, write `<project>:b_.
    - **Details go in files.** Anything longer (full plans, logs, benchmark output)
      goes in `--attach` (copied to `refs/<entry_id>.<ext>`); the CLI refuses an
      over-long summary. Cite what you build on with `--ref`.
-3. **Decide**: `blast bb check <topic>` runs the mechanical rules (budget,
-   stagnation, target answered). Then `blast bb decide <topic> continue|stop --summary "..."`.
+3. **Decide**: `blast bb decide <topic> continue|stop --summary "..."` ends the
+   turn and enforces mechanical rules (budget, stagnation, target answered).
+   Use `blast bb check <topic>` only when you want a read-only preview.
    - The decider has a **negative continuation bias**: STOP unless one specific,
      high-uncertainty empirical question remains that fits the remaining budget.
      Name that question in the summary when you continue.

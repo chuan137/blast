@@ -55,10 +55,11 @@ blast bb critique --idea <b_... idea id> --type ENDORSEMENT|CHALLENGE \
 ## 4. Decide
 
 ```bash
-blast bb check
 blast bb decide continue|stop --summary "<why>"
 ```
 
+- `blast bb check` is an optional read-only preview; `decide` enforces the
+  mechanical stop rules when it records the verdict.
 - After a **CHALLENGE** with budget left: `continue`, and name the fix the
   author's next turn should make.
 - After an **ENDORSEMENT** that meets the target and every constraint:

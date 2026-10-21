@@ -9,7 +9,7 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb propose  [TOPIC] --summary ...
     blast bb spike    [TOPIC] --summary ... --data '{"rss_mb": 11.8}' --attach report.md
     blast bb critique [TOPIC] --type CHALLENGE --idea b_... --summary ...
-    blast bb check    [TOPIC]                    mechanical stop rules (read-only)
+    blast bb check    [TOPIC]                    optional preview of mechanical stop rules
     blast bb decide   [TOPIC] continue|stop --summary ...
     blast bb resolve  [TOPIC] --summary ... --learning ... [--status RESOLVED]
     blast bb compact  [TOPIC] --summary ...
@@ -159,8 +159,9 @@ def next_step(t: Dict[str, Any]) -> str:
     if not _is_open(t):
         return f"topic is {t['status']}; nothing to do (a human can reopen it with extend)."
     if t["awaiting_decider"]:
-        return (f"turn {t['current_turn']} has its action. End the turn: "
-                f"blast bb check {tid}, then blast bb decide {tid} continue|stop --summary \"...\"")
+        return (f"turn {t['current_turn']} has its action. End the turn with "
+                f"blast bb decide {tid} continue|stop --summary \"...\" "
+                f"(optional preview: blast bb check {tid})")
     if t["halted_by_decider"]:
         return (f"decider said STOP. Close it: blast bb resolve {tid} --status RESOLVED|BUDGET_LIMITED|ABANDONED "
                 f"--summary \"...\" --learning \"...\"")
@@ -570,8 +571,8 @@ def owed_by_transcript(eng: BlastEngine, transcript: str) -> List[str]:
         pend = _pending_action(t)
         if pend and wrote(pend.get("entry_id", "")):
             owed.append(f"{pid}:{tid}: turn {t['current_turn']} action {pend['entry_id']} has no decider check. "
-                        f"Run `blast bb check {tid} --project {pid}` then "
-                        f"`blast bb decide {tid} continue|stop --summary ... --project {pid}`.")
+                        f"Run `blast bb decide {tid} continue|stop --summary ... --project {pid}` "
+                        f"(optional preview: `blast bb check {tid} --project {pid}`).")
             continue
         dc = t.get("last_decider_check") or {}
         if t["halted_by_decider"] and dc.get("verdict") == "STOP" and wrote(dc.get("entry_id", "")):
@@ -791,7 +792,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--confidence-delta", type=float)
     sp.set_defaults(fn=cmd_critique)
 
-    sp = bb.add_parser("check", parents=[common], help="mechanical stop rules (read-only)")
+    sp = bb.add_parser("check", parents=[common], help="optional read-only preview of mechanical stop rules")
     sp.add_argument("topic", nargs="?")
     sp.add_argument("--target-answered", action="store_true")
     sp.add_argument("--max-stagnant", type=int, default=2)

@@ -171,7 +171,7 @@ def test_stagnation_guard(engine):
     engine.decide_turn(tid, verdict="CONTINUE", summary="Wants to chat", max_stagnant_turns=2)
     state = engine.get_blackboard_state(tid)
     assert state["last_decider_check"]["verdict"] == "STOP"
-    assert "STAGNATION" in state["last_decider_check"]["summary"]
+    assert state["last_decider_check"]["summary"] == "[Mechanical Stop: STAGNATION] Wants to chat"
 
 
 def test_budget_governance_and_extension_r4(engine):
