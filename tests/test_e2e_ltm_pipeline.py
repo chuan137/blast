@@ -17,7 +17,7 @@ through a different entry point:
     in-process, live      the pipeline follows the bus while the agent runs
     replayed log          proxy --log file -> extract replay -> pipeline; replays are idempotent
     blast-server          extractor publishes over HTTP; the server runs the pipeline
-    CLI                   `blast learn wrap` (subprocess) -> `blast learn run` -> `blast mem query`
+    CLI                   `blast wrap` (subprocess) -> `blast learn run` -> `blast mem query`
 """
 import json
 import os
@@ -399,7 +399,7 @@ def test_cli_wrap_then_pipeline_run_then_mem_query(tmp_path, home, models, start
 
     log = tmp_path / "wrap.jsonl"
     proc = subprocess.run(
-        [sys.executable, "-m", "blast.cli", "--home", str(home), "--project", PROJECT, "learn", "wrap",
+        [sys.executable, "-m", "blast.cli", "--home", str(home), "--project", PROJECT, "wrap",
          "--upstream", models.url, "--log", str(log), "--",
          sys.executable, str(FAKE_AGENT), FIX_REQUEST, RENAME_REQUEST],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)

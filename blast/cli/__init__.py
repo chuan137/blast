@@ -22,7 +22,7 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast setup agent [--dir DIR] [--user]       install the skill for general agents
     blast setup copilot [--dir DIR] [--blast-home H] [--project ID]  install the skill + repo hooks
     blast setup claude [--user] [--blast-home H] [--project ID]  install the skill + hooks
-    blast learn wrap -- claude ...                capture an agent's model traffic as turns on the bus
+    blast wrap [--bus URL] -- claude ...          run an agent with the skill + bus injected, traffic captured
     blast learn proxy | replay FILE...            standalone capture proxy / ingest capture logs
     blast learn run [--gate claude:haiku] [--writer claude:sonnet]  gate + write turns to LTM
     blast bus ls | tail CHANNEL [-f] | publish CHANNEL TYPE [JSON]     the event bus (see blast/bus.py)
@@ -905,6 +905,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     from .learn import add_parsers as add_learn_parsers
     add_learn_parsers(sub, common)
+    from .wrap import add_parsers as add_wrap_parsers
+    add_wrap_parsers(sub, common)
     return p
 
 

@@ -4,8 +4,8 @@ unchanged (streams included), and hands each finished call to an ``Extractor``.
 The blast-lib version of proxy/logger_proxy.py + wrap_agent.sh, on the standard library
 only (no FastAPI, uvicorn or httpx), so it ships with the package:
 
-    blast learn wrap -- claude              # proxy on a free port, ANTHROPIC_BASE_URL -> it
-    blast learn wrap -- codex               # OPENAI_BASE_URL instead
+    blast wrap -- claude              # proxy on a free port, ANTHROPIC_BASE_URL -> it
+    blast wrap -- codex               # OPENAI_BASE_URL instead
     blast learn proxy --port 9787           # long-running, for agents you start yourself
 
 Requests leave through urllib, so HTTPS_PROXY / NO_PROXY and the system CA store apply

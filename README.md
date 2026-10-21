@@ -233,7 +233,7 @@ finished agent turn on an **event bus**; a **pipeline** follows the bus, asks a 
 memories into LTM. Design: `docs/design/extract-pipeline.md`.
 
 ```bash
-blast learn wrap -- claude                  # run Claude Code through a capture proxy (codex: OPENAI_BASE_URL)
+blast wrap -- claude                        # claude with the skill + bus injected and traffic captured (codex: OPENAI_BASE_URL)
 blast learn run                            # gate claude:haiku, writer claude:sonnet -> long-term memory
 uv run blast-server --learn                   # or: the server runs the pipeline in-process
 blast bus tail pipeline -f                    # watch decisions and writes

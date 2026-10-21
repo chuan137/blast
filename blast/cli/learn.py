@@ -1,6 +1,5 @@
 """blast learn / bus: the capture -> gate -> write flow and the bus between them.
 
-    blast learn wrap [--log FILE] -- claude ...        run an agent through a capture proxy
     blast learn proxy [--port 9787] [--upstream URL]   standalone capture proxy
     blast learn replay FILE...                         feed proxy/logger_proxy.py logs through
     blast learn run [--gate claude:haiku] [--writer claude:sonnet] [--from-start] [--once] [--dry-run FILE]
@@ -62,20 +61,6 @@ def _announce(ex) -> None:
 
 
 # -- extract ---------------------------------------------------------------------------------
-
-def cmd_extract_wrap(args) -> None:
-    from ..extract import new_session_id, wrap
-    cmd = args.agent[1:] if args.agent[:1] == ["--"] else args.agent
-    if not cmd:
-        raise SystemExit("blast learn wrap: give the agent command after --, e.g. blast learn wrap -- claude")
-    _logging(logging.WARNING)  # the agent owns the terminal
-    ex = _extractor(args, args.session or new_session_id(), agent=Path(cmd[0]).name)
-    _announce(ex)
-    rc = wrap(cmd, ex, upstream=args.upstream, port=args.port)
-    print(f"[blast] session {ex.session_id}: {ex.published} turn(s) published to bus channel {ex.channel}",
-          file=sys.stderr)
-    sys.exit(rc)
-
 
 def cmd_extract_proxy(args) -> None:
     from ..extract import new_session_id, serve
@@ -171,31 +156,24 @@ def cmd_bus_publish(args) -> None:
 
 # -- parser ----------------------------------------------------------------------------------
 
+def bus_opt(sp) -> None:
+    sp.add_argument("--bus", metavar="URL", help="blast-server URL to publish/follow over HTTP+SSE "
+                                                   "(default $BLAST_BUS_URL, else the home's bus files)")
+
+
+def extract_opts(sp) -> None:
+    bus_opt(sp)
+    sp.add_argument("--channel", default="extract", help="bus channel to publish to (default extract)")
+    sp.add_argument("--session", help="session id (default: generated)")
+    sp.add_argument("--log", help="also append raw request/reply records to this JSONL file "
+                                  "(proxy/logger_proxy.py format; replayable)")
+    sp.add_argument("--all-requests", action="store_true",
+                    help="also assemble turns from requests without tools (title generation, quota checks)")
+
+
 def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
-    def bus_opt(sp):
-        sp.add_argument("--bus", metavar="URL", help="blast-server URL to publish/follow over HTTP+SSE "
-                                                       "(default $BLAST_BUS_URL, else the home's bus files)")
-
-    def extract_opts(sp):
-        bus_opt(sp)
-        sp.add_argument("--channel", default="extract", help="bus channel to publish to (default extract)")
-        sp.add_argument("--session", help="session id (default: generated)")
-        sp.add_argument("--log", help="also append raw request/reply records to this JSONL file "
-                                      "(proxy/logger_proxy.py format; replayable)")
-        sp.add_argument("--all-requests", action="store_true",
-                        help="also assemble turns from requests without tools (title generation, quota checks)")
-
     learn = sub.add_parser("learn", help="capture agent traffic, gate it, write long-term memory").add_subparsers(
         dest="cmd", required=True)
-    sp = learn.add_parser("wrap", parents=[common], help="run an agent through a capture proxy",
-                       description="Run AGENT with its model API traffic going through a capture proxy on a "
-                                   "free port (ANTHROPIC_BASE_URL, or OPENAI_BASE_URL for codex).")
-    extract_opts(sp)
-    sp.add_argument("--port", type=int, default=0, help="proxy port (default: any free port)")
-    sp.add_argument("--upstream", help="model API base URL (default: by agent)")
-    sp.add_argument("agent", nargs=argparse.REMAINDER, help="-- AGENT [ARGS...]")
-    sp.set_defaults(fn=cmd_extract_wrap, no_engine=True)
-
     sp = learn.add_parser("proxy", parents=[common], help="standalone capture proxy (foreground)")
     extract_opts(sp)
     sp.add_argument("--host", default="127.0.0.1")
