@@ -29,6 +29,15 @@ Dashboard (one server serves every project of the home):
     POST /api/topics/resolve        {"project", "topic", "status"?, "summary"?, "author"?}
 project may be omitted while the home has exactly one project.
 
+Event bus (blast/bus.py; the extractor and the pipeline talk through it):
+    GET  /api/bus                   {"channels": [{"name", "bytes"}, ...]}
+    GET  /api/bus/<channel>         server-sent events, one per bus event (id, event = type, data = JSON)
+                                    ?since=<id>|end  ?types=a,b  ?follow=0  ?keepalive=<secs>
+                                    resumes from the Last-Event-ID header when since is absent
+    POST /api/bus/<channel>         {"type", "data"?, "source"?} -> {"event": {...}}
+
+    uv run blast-server --pipeline  # + follow the "extract" channel: light-model gate, then writer (blast/pipeline)
+
 Binds to localhost by default and has no auth: anything that can reach the
 port can embed and write to the blackboard.
 """
@@ -49,6 +58,7 @@ from typing import Any, Callable, Dict, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from . import dashboard
+from .bus import BusError, LocalBus, check_channel
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder
 from .projects import Project, ProjectError, UnknownProjectError, legacy_board, list_projects, load_project
 
@@ -90,6 +100,8 @@ class BlastServer(ThreadingHTTPServer):
         self.home = home
         self.stopping = threading.Event()  # ends /api/live streams on shutdown
         self.dispatcher: Optional[Any] = None  # blast.agents.dispatch.Dispatcher, poked after our writes
+        self.bus = LocalBus(home)
+        self.pipeline: Optional[Any] = None  # blast.pipeline.PipelineThread when run with --pipeline
         self._load_started = False
         super().__init__(address, _Handler)  # bind first: a busy port fails before the slow load
 
@@ -181,7 +193,10 @@ class _Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "invalid JSON")
 
     def _dispatch(self, routes: Dict[str, Callable[[], None]]) -> None:
-        route = routes.get(urlsplit(self.path).path)
+        path = urlsplit(self.path).path
+        route = routes.get(path)
+        if route is None and path.startswith("/api/bus/"):
+            route = routes.get("/api/bus/*")
         try:
             if route is None:
                 raise HTTPError(404, "not found")
@@ -200,6 +215,8 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/state": self._state,
             "/api/live": self._live,
             "/api/file": self._file,
+            "/api/bus": self._bus_channels,
+            "/api/bus/*": self._bus_stream,
         })
 
     def do_POST(self) -> None:
@@ -207,6 +224,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/embed": self._embed,
             "/api/topics/extend-budget": self._extend_budget,
             "/api/topics/resolve": self._resolve,
+            "/api/bus/*": self._bus_publish,
         })
 
     def log_message(self, fmt: str, *args: Any) -> None:
@@ -321,6 +339,77 @@ class _Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    # -- event bus ------------------------------------------------------------
+
+    def _bus_channel(self) -> str:
+        name = urlsplit(self.path).path[len("/api/bus/"):]
+        try:
+            return check_channel(name)
+        except BusError as e:
+            raise HTTPError(400, str(e))
+
+    def _bus_channels(self) -> None:
+        self._json(200, {"channels": self.server.bus.channels()})
+
+    def _bus_publish(self) -> None:
+        channel = self._bus_channel()
+        body = self._body()
+        if not isinstance(body, dict):
+            raise HTTPError(400, 'expected {"type": str, "data"?: object, "source"?: str}')
+        source = body.get("source")
+        if source is not None and not isinstance(source, str):
+            raise HTTPError(400, "source must be a string")
+        try:
+            ev = self.server.bus.publish(channel, body.get("type"), body.get("data"), source=source)
+        except BusError as e:
+            raise HTTPError(400, str(e))
+        self._json(200, {"event": ev.to_dict()})
+
+    def _bus_stream(self) -> None:
+        """Server-sent events for one channel: the backlog after ``since``, then live ones."""
+        srv = self.server
+        bus = srv.bus
+        channel = self._bus_channel()
+        since = self._query("since") or self.headers.get("Last-Event-ID") or "end"
+        try:
+            pos = bus.head(channel) if since == "end" else int(since)
+            types = self._query("types") or None
+            follow = (self._query("follow") or "1") not in ("0", "false", "no")
+            keepalive = min(60.0, max(0.5, float(self._query("keepalive") or LIVE_KEEPALIVE_SECS)))
+            first, pos = bus.read(channel, pos, types)  # also validates since
+        except ValueError as e:  # BusError, or since/keepalive not a number
+            raise HTTPError(400, str(e))
+
+        from .sse import encode
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.close_connection = True  # stream has no length; end it with the socket
+
+        def send(events) -> None:
+            for ev in events:
+                self.wfile.write(encode(json.dumps(ev.to_dict(), ensure_ascii=False), event=ev.type,
+                                        id=str(ev.id)))
+            self.wfile.flush()
+
+        try:
+            send(first)
+            last_write = time.monotonic()
+            while follow and not srv.stopping.is_set():
+                if bus.wait(channel, pos, min(LIVE_POLL_SECS, keepalive)):
+                    events, pos = bus.read(channel, pos, types)
+                    if events:
+                        send(events)
+                        last_write = time.monotonic()
+                elif time.monotonic() - last_write >= keepalive:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    last_write = time.monotonic()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def _topic_body(self) -> "tuple[Dict[str, Any], Project]":
         body = self._body()
         if not isinstance(body, dict):
@@ -385,6 +474,38 @@ def make_server(
     return BlastServer((host, port), embedder, home or blast_home())
 
 
+class _SharedEmbedder:
+    """The server's model for in-process users (the pipeline's memory writes): waits for
+    the background load and takes the same one-encode-at-a-time lock as /embed."""
+
+    def __init__(self, server: BlastServer):
+        self.server = server
+
+    @property
+    def model_id(self) -> str:
+        return self.server.embedder.model_id
+
+    def encode(self, texts):
+        if not self.server.wait_for_model(MODEL_WAIT_SECS):
+            raise EmbeddingUnavailable(self.server.model_error or "embedding model not ready")
+        with self.server.encode_lock:
+            return self.server.embedder.encode(texts)
+
+
+def start_pipeline(server: BlastServer, gate: Optional[str] = None, writer: Optional[str] = None,
+                   dry_run: Optional[str] = None) -> Any:
+    """Run blast.pipeline on the server's bus in a thread; stopped by the caller on shutdown."""
+    from .pipeline import DEFAULT_GATE, DEFAULT_WRITER, Pipeline, PipelineThread, build_pipeline
+
+    embedder = _SharedEmbedder(server) if server.embedder is not None else None
+    pipe: Pipeline = build_pipeline(server.home, bus=server.bus, gate=gate or DEFAULT_GATE,
+                                    writer=writer or DEFAULT_WRITER, embedder=embedder, dry_run=dry_run)
+    server.pipeline = PipelineThread(pipe).start()
+    log.info("pipeline: following bus channel %r (gate %s, writer %s) -> %s", pipe.source,
+             pipe.gate.engine.name, pipe.writer.engine.name, dry_run or "long-term memory")
+    return server.pipeline
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--host", default="127.0.0.1",
@@ -399,6 +520,13 @@ def main(argv=None) -> None:
                              "process per round, in the project's first root) whenever a proposal or spike is due")
     parser.add_argument("--reviewer-model", help="model for reviewer rounds (default: Claude Code's)")
     parser.add_argument("--reviewer-timeout", type=float, default=600.0, help="seconds per round (default 600)")
+    parser.add_argument("--pipeline", action="store_true",
+                        help="follow the bus's extract channel: gate each agent turn with a light model, "
+                             "write long-term memories for the kept ones (blast/pipeline)")
+    parser.add_argument("--gate", default=None, help="gate engine (default claude:haiku)")
+    parser.add_argument("--writer", default=None, help="writer engine (default claude:sonnet)")
+    parser.add_argument("--pipeline-dry-run", metavar="FILE",
+                        help="append the pipeline's memories to FILE instead of long-term memory")
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -431,12 +559,17 @@ def main(argv=None) -> None:
         server.dispatcher = Dispatcher(server.home).subscribe(spec).start()
         log.info("reviewer: watching every project's board for proposals and spikes to review")
 
+    if args.pipeline:
+        start_pipeline(server, gate=args.gate, writer=args.writer, dry_run=args.pipeline_dry_run)
+
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if server.pipeline is not None:
+            server.pipeline.stop()
         if server.dispatcher is not None:
             server.dispatcher.stop()  # kills live rounds, records them abandoned
         server.server_close()

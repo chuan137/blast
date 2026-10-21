@@ -1,0 +1,347 @@
+import json
+import threading
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from blast.bus import LocalBus
+from blast.extract import Extractor, TurnAssembler, parse_response, request_messages, start_proxy
+from blast.extract.apis import detect_provider
+
+
+def sse(*events):
+    return "".join(f"event: {e.get('type', 'message')}\ndata: {json.dumps(e)}\n\n" for e in events)
+
+
+def anthropic_reply(text=None, tool=None, stop="end_turn", model="claude-test"):
+    evs = [{"type": "message_start", "message": {"model": model, "usage": {"input_tokens": 10}}}]
+    i = 0
+    if text:
+        evs += [{"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": text[:3]}},
+                {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": text[3:]}},
+                {"type": "content_block_stop", "index": i}]
+        i += 1
+    if tool:
+        name, args = tool
+        js = json.dumps(args)
+        evs += [{"type": "content_block_start", "index": i,
+                 "content_block": {"type": "tool_use", "id": "toolu_1", "name": name, "input": {}}},
+                {"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": js[:5]}},
+                {"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": js[5:]}},
+                {"type": "content_block_stop", "index": i}]
+    evs += [{"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 7}},
+            {"type": "message_stop"}]
+    return sse(*evs)
+
+
+def body(messages, tools=True):
+    b = {"model": "claude-test", "system": [{"type": "text", "text": "You are Claude Code"}],
+         "messages": messages, "max_tokens": 1000, "stream": True}
+    if tools:
+        b["tools"] = [{"name": "Bash", "input_schema": {}}]
+    return b
+
+
+def user(text):
+    return {"role": "user", "content": [{"type": "text", "text": text}]}
+
+
+def assistant(text, tool=None):
+    content = [{"type": "text", "text": text}]
+    if tool:
+        content.append({"type": "tool_use", "id": "toolu_1", "name": tool[0], "input": tool[1]})
+    return {"role": "assistant", "content": content}
+
+
+def tool_result(text, error=False):
+    return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1",
+                                         "content": [{"type": "text", "text": text}], "is_error": error}]}
+
+
+# -- parsing -----------------------------------------------------------------------------------
+
+def test_parse_anthropic_stream():
+    r = parse_response(anthropic_reply("Running tests", ("Bash", {"command": "pytest -q"}), stop="tool_use"))
+    assert r.provider == "anthropic" and r.model == "claude-test"
+    assert r.text == "Running tests"
+    assert [(t.name, json.loads(t.text)) for t in r.tool_uses] == [("Bash", {"command": "pytest -q"})]
+    assert r.stop_reason == "tool_use" and not r.ends_turn
+    assert r.usage == {"input_tokens": 10, "output_tokens": 7}
+    assert parse_response(anthropic_reply("done")).ends_turn
+
+
+def test_parse_anthropic_json_and_error():
+    msg = {"type": "message", "model": "m", "stop_reason": "end_turn", "usage": {"input_tokens": 1},
+           "content": [{"type": "text", "text": "Hi"}, {"type": "tool_use", "name": "Read", "input": {"p": 1}}]}
+    r = parse_response(json.dumps(msg))
+    assert r.text == "Hi" and r.tool_uses[0].name == "Read" and not r.ends_turn
+    err = parse_response(json.dumps({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}))
+    assert err.error == "Overloaded"
+
+
+def test_parse_openai_chat_stream_with_tool_calls():
+    raw = sse(
+        {"model": "gpt-x", "choices": [{"delta": {"role": "assistant", "content": "Let me check"}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"name": "shell", "arguments": '{"cmd"'}}]}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": ': "ls"}'}}]}}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    ) + "data: [DONE]\n\n"
+    r = parse_response(raw, "chat")
+    assert r.text == "Let me check" and r.model == "gpt-x"
+    assert [(t.name, t.text) for t in r.tool_uses] == [("shell", '{"cmd": "ls"}')]
+    assert r.stop_reason == "tool_use"
+
+
+def test_parse_openai_responses_stream():
+    raw = sse(
+        {"type": "response.output_text.delta", "delta": "Hello"},
+        {"type": "response.output_text.delta", "delta": " world"},
+        {"type": "response.output_text.done", "text": "Hello world"},
+        {"type": "response.completed", "response": {"model": "gpt-5", "status": "completed",
+                                                    "usage": {"input_tokens": 3, "output_tokens": 2}}},
+    )
+    r = parse_response(raw, "responses")
+    assert r.text == "Hello world" and r.ends_turn and r.model == "gpt-5"
+
+
+def test_broken_frames_are_counted_not_raised():
+    r = parse_response("data: {broken}\n\n" + anthropic_reply("ok"))
+    assert r.bad_frames == 1 and r.text == "ok"
+
+
+def test_detect_provider():
+    assert detect_provider("/v1/messages?beta=true") == "anthropic"
+    assert detect_provider("/v1/chat/completions") == "chat"
+    assert detect_provider("/v1/responses") == "responses"
+    assert detect_provider("", None, anthropic_reply("x")) == "anthropic"
+
+
+def test_request_messages_normalizes_tool_results():
+    msgs, has_tools = request_messages("anthropic", body([user("hi"), assistant("ok", ("Bash", {})),
+                                                          tool_result("boom", error=True)]))
+    assert has_tools and [m.role for m in msgs] == ["user", "assistant", "user"]
+    tr = msgs[2].parts[0]
+    assert tr.kind == "tool_result" and tr.text == "boom" and tr.is_error
+
+
+# -- turns -------------------------------------------------------------------------------------
+
+def add(asm, messages, reply, tools=True, status=200, session="s"):
+    msgs, has_tools = request_messages("anthropic", body(messages, tools))
+    return asm.add(session, "anthropic", msgs, has_tools, parse_response(reply), status=status)
+
+
+def test_steps_of_a_tool_loop_become_one_turn():
+    asm = TurnAssembler()
+    u1 = user("<system-reminder>injected noise</system-reminder>Fix the flaky test")
+    a1 = assistant("Running tests", ("Bash", {"command": "pytest"}))
+    assert add(asm, [u1], anthropic_reply("Running tests", ("Bash", {"command": "pytest"}), "tool_use")) is None
+    turn = add(asm, [u1, a1, tool_result("1 failed: port 8443 in use", error=True)],
+               anthropic_reply("Fixed: bind 9443 instead; 8443 is held by nginx"))
+    assert turn is not None and turn.steps == 2 and not turn.incomplete
+    assert turn.user == "Fix the flaky test"
+    assert "injected noise" not in turn.transcript
+    assert turn.transcript.count("Fix the flaky test") == 1
+    order = [line.split(":")[0] for line in turn.transcript.splitlines()]
+    assert order == ["USER", "ASSISTANT", "TOOL_CALL Bash", "TOOL_RESULT (error)", "ASSISTANT"]
+    assert turn.tools == {"Bash": 1} and turn.tool_errors == 1
+    assert turn.usage == {"input_tokens": 20, "output_tokens": 14}
+
+    a2 = assistant("Fixed: bind 9443 instead; 8443 is held by nginx")
+    turn2 = add(asm, [u1, a1, tool_result("x"), a2, user("thanks")], anthropic_reply("You're welcome"))
+    assert turn2.user == "thanks" and "Fix the flaky" not in turn2.transcript
+    assert turn2.turn_id != turn.turn_id and turn2.conversation == turn.conversation
+
+
+def test_requests_without_tools_are_skipped():
+    asm = TurnAssembler()
+    assert add(asm, [user("Write a 5-word title")], anthropic_reply("A title"), tools=False) is None
+    assert TurnAssembler(require_tools=False).add(
+        "s", "anthropic", *request_messages("anthropic", body([user("t")], tools=False)),
+        parse_response(anthropic_reply("x"))) is not None
+
+
+def test_resumed_session_history_is_not_a_new_turn():
+    asm = TurnAssembler()
+    turn = add(asm, [user("old request"), assistant("old answer"), user("new request")], anthropic_reply("ok"))
+    assert turn.user == "new request" and "old request" not in turn.transcript
+
+
+def test_retried_request_is_not_counted_twice():
+    asm = TurnAssembler()
+    assert add(asm, [user("do it")], json.dumps({"type": "error", "error": {"message": "Overloaded"}}),
+               status=529) is None
+    turn = add(asm, [user("do it")], anthropic_reply("done"))
+    assert turn.transcript.count("do it") == 1 and turn.steps == 2 and "Overloaded" in turn.transcript
+
+
+def test_idle_turns_are_flushed_as_incomplete():
+    asm = TurnAssembler()
+    msgs, has_tools = request_messages("anthropic", body([user("long job")]))
+    asm.add("s", "anthropic", msgs, has_tools, parse_response(anthropic_reply("", ("Bash", {}), "tool_use")), at=100.0)
+    assert asm.flush_idle(60, now=150.0) == []
+    [turn] = asm.flush_idle(60, now=161.0)
+    assert turn.incomplete and turn.user == "long job"
+    assert asm.flush_all() == []
+
+
+# -- proxy -------------------------------------------------------------------------------------
+
+class FakeAPI(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self):
+        self.seen = []
+        super().__init__(("127.0.0.1", 0), _FakeAPIHandler)
+        threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.server_address[1]}"
+
+
+REPLY = anthropic_reply("Port 8443 is taken by nginx; use 9443.")
+
+
+class _FakeAPIHandler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        req = json.loads(self.rfile.read(n) or b"null")
+        self.server.seen.append({"path": self.path, "body": req,
+                                 "headers": {k.lower(): v for k, v in self.headers.items()}})
+        if self.path.startswith("/v1/messages/count_tokens"):
+            data = json.dumps({"input_tokens": 12}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        elif req.get("model") == "bad":
+            data = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": "nope"}}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        else:  # stream with no length: body ends with the connection
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            raw = REPLY.encode()
+            for i in range(0, len(raw), 50):
+                self.wfile.write(raw[i:i + 50])
+                self.wfile.flush()
+
+
+def post(url, payload, headers=None):
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "x-api-key": "sk-test",
+                                          **(headers or {})})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=10) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+@pytest.fixture
+def api():
+    srv = FakeAPI()
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_proxy_passes_bytes_through_and_publishes_turns(tmp_path, api):
+    bus = LocalBus(tmp_path)
+    log = tmp_path / "capture.jsonl"
+    ex = Extractor(bus, session_id="s1", project="blast", cwd="/w", agent="claude", log_path=log)
+    proxy = start_proxy(ex, api.url)
+    try:
+        status, data = post(proxy.url + "/v1/messages?beta=true", body([user("why does the gateway fail?")]))
+        assert status == 200 and data == REPLY.encode()  # byte-for-byte, stream reassembled
+
+        status, data = post(proxy.url + "/v1/messages/count_tokens", body([user("x")]))
+        assert status == 200 and json.loads(data) == {"input_tokens": 12}
+
+        status, data = post(proxy.url + "/v1/messages", {**body([user("y")]), "model": "bad"})
+        assert status == 400 and json.loads(data)["error"]["message"] == "nope"
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+
+    fwd = api.seen[0]
+    assert fwd["path"] == "/v1/messages?beta=true"
+    assert fwd["headers"]["x-api-key"] == "sk-test" and fwd["headers"]["accept-encoding"] == "identity"
+
+    events, _ = bus.read("extract")
+    types = [e.type for e in events]
+    assert types.count("exchange.captured") == 2  # count_tokens is not a model call
+    turns = [e.data for e in events if e.type == "turn.extracted"]
+    assert len(turns) == 1
+    t = turns[0]
+    assert t["session_id"] == "s1" and t["project"] == "blast" and t["agent"] == "claude" and t["cwd"] == "/w"
+    assert t["user"] == "why does the gateway fail?" and "use 9443" in t["transcript"]
+    assert ex.close() == 1  # the failed request left a step open; close() flushes it as incomplete
+    errors = [e.data for e in bus.read("extract")[0] if e.type == "exchange.captured" and e.data["status"] == 400]
+    assert errors and errors[0]["error"] == "nope"
+
+    # The --log file is replayable and yields the same turn.
+    replayed = Extractor(LocalBus(tmp_path / "replay"), session_id="s1").replay(log)
+    assert replayed == 2  # the good turn, plus the failed request's open step flushed at the end
+
+
+def test_proxy_reports_unreachable_upstream(tmp_path):
+    ex = Extractor(LocalBus(tmp_path))
+    proxy = start_proxy(ex, "http://127.0.0.1:9")  # discard port: nothing listens
+    try:
+        status, data = post(proxy.url + "/v1/messages", body([user("x")]))
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+    assert status == 502 and json.loads(data)["error"]["type"] == "proxy_error"
+
+
+def test_replay_of_logger_proxy_logs(tmp_path):
+    log = tmp_path / "session_1.jsonl"
+    u1 = user("Remember: always run tests with -x")
+    recs = [
+        {"event": "agent_request", "session_id": "session_1", "data": body([u1])},
+        {"event": "agent_response", "session_id": "session_1", "data": {"text": "", "raw_sse": json.dumps({"input_tokens": 9})}},
+        {"event": "agent_request", "session_id": "session_1", "data": body([u1])},
+        {"event": "agent_response", "session_id": "session_1", "data": {"text": "Noted.", "raw_sse": anthropic_reply("Noted.")}},
+    ]
+    log.write_text("".join(json.dumps(r) + "\n" for r in recs) + "not json\n")
+    bus = LocalBus(tmp_path)
+    assert Extractor(bus).replay(log) == 1
+    [t] = [e.data for e in bus.read("extract")[0] if e.type == "turn.extracted"]
+    assert t["session_id"] == "session_1" and t["transcript"].count("always run tests") == 1
+
+
+def test_cli_bus_and_replay(tmp_path, capsys, monkeypatch):
+    from blast.cli import main
+    monkeypatch.delenv("BLAST_BUS_URL", raising=False)
+    home = str(tmp_path / "home")
+    assert main(["--home", home, "bus", "publish", "notes", "note.added", '{"text": "hi"}', "--source", "me"]) == 0
+    capsys.readouterr()
+    assert main(["--home", home, "bus", "tail", "notes", "--json"]) == 0
+    [line] = capsys.readouterr().out.splitlines()
+    ev = json.loads(line)
+    assert ev["type"] == "note.added" and ev["data"] == {"text": "hi"} and ev["source"] == "me"
+
+    log = tmp_path / "s.jsonl"
+    log.write_text(json.dumps({"event": "agent_request", "session_id": "s", "data": body([user("q")])}) + "\n" +
+                   json.dumps({"event": "agent_response", "session_id": "s",
+                               "data": {"raw_sse": anthropic_reply("a")}}) + "\n")
+    assert main(["--home", home, "extract", "replay", str(log)]) == 0
+    assert "1 turn(s)" in capsys.readouterr().out
+    assert main(["--home", home, "bus", "ls"]) == 0
+    out = capsys.readouterr().out
+    assert "extract" in out and "notes" in out

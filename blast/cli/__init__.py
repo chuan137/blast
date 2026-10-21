@@ -22,6 +22,10 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast setup agent [--dir DIR] [--user]       install the skill for general agents
     blast setup copilot [--dir DIR] [--blast-home H] [--project ID]  install the skill + repo hooks
     blast setup claude [--user] [--blast-home H] [--project ID]  install the skill + hooks
+    blast extract wrap -- claude ...             capture an agent's model traffic as turns on the bus
+    blast extract proxy | replay FILE...         standalone capture proxy / ingest capture logs
+    blast pipeline run [--gate claude:haiku] [--writer claude:sonnet]  gate + write turns to LTM
+    blast bus ls | tail CHANNEL [-f] | publish CHANNEL TYPE [JSON]     the event bus (see blast/bus.py)
 
 Every board lives in a project ($BLAST_HOME/projects/<id>/); long-term memory is shared.
 The project is --project, else $BLAST_PROJECT, else the registered project whose root
@@ -897,6 +901,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--project", dest="pin_project", metavar="ID",
                     help="pin BLAST_PROJECT (settings.local.json); otherwise pinned if dir belongs to a project")
     sp.set_defaults(fn=cmd_setup_claude, no_engine=True)
+
+    from .flow import add_parsers as add_flow_parsers
+    add_flow_parsers(sub, common)
     return p
 
 

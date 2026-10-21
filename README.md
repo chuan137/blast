@@ -207,6 +207,10 @@ GET  /api/file?project=ID&path=blast/core.py
                                    or files over 512 KB)
 POST /api/topics/extend-budget  {"project": "ID", "topic": "t_...", "additional_turns": 2, "summary": "..."}
 POST /api/topics/resolve        {"project": "ID", "topic": "t_...", "status": "RESOLVED|ABANDONED|BUDGET_LIMITED", "summary": "..."}
+GET  /api/bus                   -> {"channels": [{"name", "bytes"}, ...]}
+GET  /api/bus/CHANNEL           server-sent events, one per bus event (?since=ID|end, ?types=a,b, ?follow=0;
+                                   resumes from Last-Event-ID)
+POST /api/bus/CHANNEL           {"type": "turn.extracted", "data": {...}, "source": "..."} -> {"event": {...}}
 ```
 
 `project` may be omitted while the home has a single project.
@@ -217,3 +221,42 @@ with `--host 0.0.0.0` the server logs the address to open from other devices.
 
 Every event stores the model id it was embedded with; queries skip events from
 a different model, so switching models never mixes incompatible vectors.
+
+## Capture -> gate -> write (extractor, pipeline, event bus)
+
+Long-term memory can also be written from what agents actually do, without the agent
+remembering to: an **extractor** captures an agent's model traffic and publishes each
+finished agent turn on an **event bus**; a **pipeline** follows the bus, asks a light model
+"anything worth keeping here? yes/no", and only for a yes has a real model write the
+memories into LTM. Design: `docs/design/extract-pipeline.md`.
+
+```bash
+blast extract wrap -- claude                  # run Claude Code through a capture proxy (codex: OPENAI_BASE_URL)
+blast pipeline run                            # gate claude:haiku, writer claude:sonnet -> long-term memory
+uv run blast-server --pipeline                # or: the server runs the pipeline in-process
+blast bus tail pipeline -f                    # watch decisions and writes
+```
+
+The bus is append-only JSONL under `$BLAST_HOME/bus/<channel>.jsonl`; an event's id is
+its byte offset, so it is also its resume point. Processes on one machine can use the
+files directly; `--bus http://127.0.0.1:8765` (or `$BLAST_BUS_URL`) goes through
+blast-server instead (POST to publish, SSE to follow). Channels:
+
+| Channel | Events |
+|---|---|
+| `extract` | `session.started`, `exchange.captured` (one model call), `turn.extracted` (the pipeline's input), `session.ended` |
+| `pipeline` | `gate.decided`, `memory.written`, `write.empty`, `stage.failed` (each with `turn_id` and `ref` = the turn's event id) |
+
+Engines are specs: `claude:<model>` (Claude Code CLI, isolated: no tools, MCP, hooks or
+settings), `anthropic:<model>` (`$ANTHROPIC_API_KEY`), `openai:<model>[@<base_url>]`
+(any OpenAI-compatible endpoint; default Ollama on localhost, e.g. `openai:qwen2.5:3b`).
+
+```bash
+blast pipeline run --gate openai:qwen2.5:3b --writer claude:sonnet
+blast pipeline run --from-start --once --dry-run /tmp/memories.jsonl   # try it on the backlog, write nothing
+blast extract replay ~/.agent_transcripts/session_*.jsonl              # logs from proxy/logger_proxy.py
+```
+
+Memories are written with `author="curator"`, the turn's project scope and session, and an
+id derived from the turn, so a turn handled twice writes nothing twice. The pipeline's
+position is saved in `bus/cursors/pipeline.json`.
