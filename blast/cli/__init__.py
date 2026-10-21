@@ -461,7 +461,7 @@ def cmd_ref(args, eng):
 
 def cmd_mem_query(args, eng):
     repo = _ltm_scope(eng, args.scope, args.repo)
-    res = eng.query_events(args.text, top_k=args.k,
+    res = eng.query_memories(args.text, top_k=args.k,
                            filter_repo=repo, filter_category=args.category)
     if args.json:
         print(json.dumps([{k: v for k, v in r.items() if k != "embedding"} for r in res], indent=2, default=str))

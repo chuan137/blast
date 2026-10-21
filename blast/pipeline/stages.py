@@ -211,7 +211,7 @@ class MemorySink:
         if not query.strip():
             return []
         repos = eng.project.repos if eng.project else None
-        return eng.query_events(query, top_k=k, filter_repo=repos or None)
+        return eng.query_memories(query, top_k=k, filter_repo=repos or None)
 
     def write(self, turn: Dict[str, Any], memories: Sequence[Memory], verdict: Optional[Verdict] = None,
               ref: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -226,10 +226,10 @@ class MemorySink:
                           payload={"origin": "curator", "via": "pipeline", "turn_id": turn["turn_id"],
                                    "gate": verdict.reason if verdict else None, "bus_ref": ref})
             try:
-                got = eng.push_event(m.summary, supersedes=m.supersedes or None, **kwargs)
+                got = eng.push_memory(m.summary, supersedes=m.supersedes or None, **kwargs)
             except SupersedeError as e:  # the target was retired meanwhile: keep the memory, drop the link
                 log.warning("pipeline: %s: cannot supersede %s (%s); writing without", eid, m.supersedes, e)
-                got = eng.push_event(m.summary, **kwargs)
+                got = eng.push_memory(m.summary, **kwargs)
             out.append({"id": got, "created": bool(getattr(eng, "_last_event_created", True)), **m.to_dict()})
         return out
 

@@ -11,8 +11,8 @@ def _records(engine):
     return [json.loads(l) for l in engine.events_file.read_text().splitlines() if l.strip()]
 
 
-def test_push_event_stores_metadata_and_model(engine):
-    eid = engine.push_event(
+def test_push_memory_stores_metadata_and_model(engine):
+    eid = engine.push_memory(
         "NPU needs 64 byte alignment",
         category="constraint",
         author="w1",
@@ -35,11 +35,11 @@ def test_push_event_stores_metadata_and_model(engine):
 
 
 def test_query_ranks_by_similarity(engine):
-    engine.push_event("camera frame timeout raised")
-    engine.push_event("tensor alignment must be 64 bytes")
-    engine.push_event("grpc port is 8443")
+    engine.push_memory("camera frame timeout raised")
+    engine.push_memory("tensor alignment must be 64 bytes")
+    engine.push_memory("grpc port is 8443")
 
-    results = engine.query_events("tensor alignment padding", top_k=3)
+    results = engine.query_memories("tensor alignment padding", top_k=3)
 
     assert results[0]["summary"] == "tensor alignment must be 64 bytes"
     sims = [r["similarity"] for r in results]
@@ -55,10 +55,10 @@ def test_query_ranks_by_similarity(engine):
     ],
 )
 def test_metadata_filters(engine, field, kwarg):
-    engine.push_event("same text", **{field: "keep"})
-    engine.push_event("same text", **{field: "drop"})
+    engine.push_memory("same text", **{field: "keep"})
+    engine.push_memory("same text", **{field: "drop"})
 
-    results = engine.query_events("same text", **{kwarg: "keep"})
+    results = engine.query_memories("same text", **{kwarg: "keep"})
 
     assert len(results) == 1
     rec = {r["id"]: r for r in _records(engine)}[results[0]["id"]]
@@ -67,12 +67,12 @@ def test_metadata_filters(engine, field, kwarg):
 
 def test_top_k_limits_results(engine):
     for i in range(5):
-        engine.push_event(f"event {i}")
-    assert len(engine.query_events("event", top_k=2)) == 2
+        engine.push_memory(f"event {i}")
+    assert len(engine.query_memories("event", top_k=2)) == 2
 
 
 def test_query_empty_store(engine):
-    assert engine.query_events("anything") == []
+    assert engine.query_memories("anything") == []
 
 
 def test_events_from_other_models_are_skipped(tmp_path):
@@ -91,65 +91,65 @@ def test_legacy_records_without_model_are_skipped(engine):
     # The pre-fix fallback wrote all-zero vectors with no model id.
     with open(engine.events_file, "a") as f:
         f.write(json.dumps({"id": "old", "summary": "s", "category": "c", "embedding": [0.0] * 384}) + "\n")
-    engine.push_event("s")
-    assert [r["id"] for r in engine.query_events("s")] != ["old"]
-    assert len(engine.query_events("s")) == 1
+    engine.push_memory("s")
+    assert [r["id"] for r in engine.query_memories("s")] != ["old"]
+    assert len(engine.query_memories("s")) == 1
 
 
 def test_truncated_line_is_skipped_and_next_append_survives(engine, caplog):
-    engine.push_event("first good event")
+    engine.push_memory("first good event")
     with open(engine.events_file, "a") as f:
         f.write('{"id": "e_partial", "embed')  # writer died mid-line (no trailing \n)
 
     # M4: a subsequent append must repair the missing newline so the new record
     # is not concatenated onto the torn line and lost.
-    engine.push_event("second good event")
+    engine.push_memory("second good event")
 
-    results = engine.query_events("good event", top_k=5)
+    results = engine.query_memories("good event", top_k=5)
     assert {r["summary"] for r in results} == {"first good event", "second good event"}
     assert "malformed line" in caplog.text
 
 
-def test_supersede_event_folds_and_validates(engine):
-    old_id = engine.push_event("grpc port is 8443", category="config")
-    new_id = engine.push_event("grpc port is 9443", category="config")
-    dep_id = engine.push_event("obsolete flag --legacy", category="config")
+def test_supersede_memory_folds_and_validates(engine):
+    old_id = engine.push_memory("grpc port is 8443", category="config")
+    new_id = engine.push_memory("grpc port is 9443", category="config")
+    dep_id = engine.push_memory("obsolete flag --legacy", category="config")
 
     # Supersede old_id -> new_id and deprecate dep_id -> None
-    engine.supersede_event(old_id, new_id, reason="migrated port to 9443")
-    engine.supersede_event(dep_id, None, reason="flag removed")
+    engine.supersede_memory(old_id, new_id, reason="migrated port to 9443")
+    engine.supersede_memory(dep_id, None, reason="flag removed")
 
     # Default active_only=True excludes SUPERSEDED and DEPRECATED memories
-    active = engine.query_events("grpc port flag", top_k=10)
+    active = engine.query_memories("grpc port flag", top_k=10)
     assert [r["id"] for r in active] == [new_id]
 
     # active_only=False returns all with derived status
-    all_res = {r["id"]: r["status"] for r in engine.query_events("grpc port flag", top_k=10, active_only=False)}
+    all_res = {r["id"]: r["status"] for r in engine.query_memories("grpc port flag", top_k=10, active_only=False)}
     assert all_res == {old_id: "SUPERSEDED", new_id: "ACTIVE", dep_id: "DEPRECATED"}
 
     # M6 validation checks:
     with pytest.raises(SupersedeError, match="unknown memory"):
-        engine.supersede_event("e_does_not_exist", new_id)
+        engine.supersede_memory("e_does_not_exist", new_id)
     with pytest.raises(SupersedeError, match="already SUPERSEDED"):
-        engine.supersede_event(old_id, new_id)  # double-supersede rejected
+        engine.supersede_memory(old_id, new_id)  # double-supersede rejected
     with pytest.raises(SupersedeError, match="already DEPRECATED"):
-        engine.supersede_event(dep_id, new_id)
+        engine.supersede_memory(dep_id, new_id)
     with pytest.raises(SupersedeError, match="with itself"):
-        engine.supersede_event(new_id, new_id)
+        engine.supersede_memory(new_id, new_id)
     with pytest.raises(SupersedeError, match="unknown replacement"):
-        engine.supersede_event(new_id, "e_missing_new")
+        engine.supersede_memory(new_id, "e_missing_new")
     with pytest.raises(SupersedeError, match="not ACTIVE"):
-        engine.supersede_event(new_id, old_id)  # cycle new_id -> old_id rejected
+        engine.supersede_memory(new_id, old_id)  # cycle new_id -> old_id rejected
 
 
-def test_push_event_does_not_fold_log_on_normal_write(engine, monkeypatch):
+def test_push_memory_does_not_fold_log_on_normal_write(engine, monkeypatch):
     # N5: normal push_event must be an O(1) append and never fold events.jsonl
     monkeypatch.setattr(
         engine,
         "_load_events",
         lambda *a, **kw: (_ for _ in ()).throw(AssertionError("_load_events called on push_event")),
     )
-    eid = engine.push_event("fast O(1) write")
+    eid = engine.push_memory("fast O(1) write")
     assert eid.startswith("e_") and len(eid) == 14
 
 
@@ -157,12 +157,12 @@ def test_deterministic_learning_id_idempotent_retry(engine):
     # N6: deterministic learning IDs allow Phase-1 retry after a two-file crash
     # without duplicating records or relying on fuzzy cosine matching.
     lid = engine.deterministic_learning_id("b_resolve_01", 0)
-    first = engine.push_event("port changed from 8443 to 9443", event_id=lid, exist_ok=True)
-    second = engine.push_event("port changed from 8443 to 9443 (retry)", event_id=lid, exist_ok=True)
+    first = engine.push_memory("port changed from 8443 to 9443", event_id=lid, exist_ok=True)
+    second = engine.push_memory("port changed from 8443 to 9443 (retry)", event_id=lid, exist_ok=True)
     assert first == lid == second
     assert len(_records(engine)) == 1
     with pytest.raises(ValueError, match="already exists"):
-        engine.push_event("duplicate without exist_ok", event_id=lid, exist_ok=False)
+        engine.push_memory("duplicate without exist_ok", event_id=lid, exist_ok=False)
 
 
 def test_missing_backend_raises_and_writes_nothing(tmp_path, monkeypatch):
@@ -170,9 +170,9 @@ def test_missing_backend_raises_and_writes_nothing(tmp_path, monkeypatch):
     engine = BlastEngine(str(tmp_path), embedder=LocalEmbedder())
 
     with pytest.raises(EmbeddingUnavailable):
-        engine.push_event("x")
+        engine.push_memory("x")
     with pytest.raises(EmbeddingUnavailable):
-        engine.query_events("x")
+        engine.query_memories("x")
     assert engine.events_file.read_text() == ""
 
 
@@ -186,7 +186,7 @@ def test_embedder_is_resolved_lazily(tmp_path, monkeypatch):
     engine.claim_task("w")
     assert created == []
 
-    engine.push_event("now we embed")
+    engine.push_memory("now we embed")
     assert created == [1]
 
 
@@ -251,3 +251,11 @@ def test_progress_bar_hidden_during_cached_load_only(monkeypatch):
 
     assert seen == [False]  # hidden while loading
     assert hf_logging.is_progress_bar_enabled()  # restored afterwards
+
+
+def test_memory_method_aliases(tmp_path):
+    eng = bound_engine(str(tmp_path))
+    assert eng.push_event == eng.push_memory
+    assert eng.query_events == eng.query_memories
+    assert eng.supersede_event == eng.supersede_memory
+    assert eng.memories_file == eng.events_file
