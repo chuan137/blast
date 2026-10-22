@@ -2,6 +2,7 @@
 
     blast learn proxy [--port 9787] [--upstream URL]   standalone capture proxy
     blast learn replay FILE...                         feed proxy/logger_proxy.py logs through
+    blast learn audit [--from-start | --since ID | --since-time T] [--json]
     blast learn run [--gate claude:haiku] [--writer claude:sonnet] [--from-start] [--once] [--dry-run FILE]
     blast bus ls
     blast bus tail CHANNEL [-f] [--from-start | --since ID] [--types a,b] [--json]
@@ -81,6 +82,28 @@ def cmd_extract_replay(args) -> None:
         print(f"{f}: {n} turn(s) -> bus channel {ex.channel}")
     if len(args.files) > 1:
         print(f"total: {total}")
+
+
+def cmd_audit(args) -> None:
+    from ..extract.audit import audit
+    bus = _bus(args)
+    if args.since_time is not None:
+        events = [e for e in bus.read(args.channel, 0)[0] if e.ts >= args.since_time]
+    else:
+        events = bus.read(args.channel, 0 if args.from_start else args.since or 0)[0]
+    report = audit(events, samples=args.samples, seed=args.seed)
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return
+    print(f"{report['turns']} turns, {report['sessions']} sessions, {report['conversations']} conversations "
+          f"(git {report['git']['commit']}{' dirty' if report['git']['dirty'] else ''})")
+    for c, n in report["categories"].items():
+        print(f"  user {c:<18} {n:>4}  {' '.join(report['turn_ids'][c][:3])}")
+    print(f"  harness markers: {report['marker_hits'] or 'none'}; merged steps: {report['merged_steps']['count']}")
+    print(f"  user chars: {report['user_chars']}; exchanges {report['exchanges']} "
+          f"(no tools {report['exchanges_without_tools']}); problems {report['parse_problems']}")
+    for s in report["samples"]:
+        print(f"  sample {s['turn_id']}: {s['user'][:100]!r}")
 
 
 # -- pipeline --------------------------------------------------------------------------------
@@ -187,6 +210,17 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
     sp.add_argument("files", nargs="+", help="JSONL logs from proxy/logger_proxy.py or --log")
     sp.add_argument("--agent", dest="agent_name", help="label for the captured agent")
     sp.set_defaults(fn=cmd_extract_replay, no_engine=True)
+
+    sp = learn.add_parser("audit", parents=[common], help="check what the extracted turns' user fields hold")
+    bus_opt(sp)
+    sp.add_argument("--channel", default="extract")
+    g = sp.add_mutually_exclusive_group()
+    g.add_argument("--from-start", action="store_true", help="the whole channel")
+    g.add_argument("--since", type=int, help="events after this id")
+    g.add_argument("--since-time", type=float, help="events after this unix time")
+    sp.add_argument("--samples", type=int, default=5, help="random turns to show (default 5)")
+    sp.add_argument("--seed", type=int, default=0)
+    sp.set_defaults(fn=cmd_audit, no_engine=True)
 
     sp = learn.add_parser("run", parents=[common], help="follow the extract channel and process turns")
     bus_opt(sp)
