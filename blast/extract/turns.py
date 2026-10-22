@@ -2,10 +2,15 @@
 
 An agent turn is everything between the user's message and the agent's final reply: one
 model call per step of its tool loop. Each request carries the whole conversation, so
-the assembler keeps, per conversation, how many messages it has already seen and takes
-only the new ones (the user's message, tool results) from each request, plus the reply
+the assembler takes only the new messages (the user's message, tool results) from each request, plus the reply
 (text, tool calls). When a reply ends the turn (``end_turn``, ``max_tokens``, ...) the
 steps are condensed into one ``Turn``: the unit the pipeline judges.
+
+Each conversation keeps its **main line**: the message hashes of its last request. A request
+that extends it brings new messages; one that is a shorter prefix of it is an older request
+logged late (ignored); a new prompt answered in one call is held, because Claude Code's side
+calls (suggestion mode, recap) fork the main line exactly like that: if the next request goes
+on from the main line before it, it was a side call and never becomes a turn.
 
 A turn the user interrupts (a new prompt while a call was in flight, its reply never captured)
 is closed as incomplete when the prompt arrives; ``take_interrupted`` hands such turns over.
@@ -36,6 +41,7 @@ TRANSCRIPT_HEAD = 10000
 _NOISE = re.compile(r"<(system-reminder|local-command-stdout|command-name|command-message|command-args)>"
                     r".*?</\1>", re.S)
 _BLANKS = re.compile(r"\n{3,}")
+SIDE_CALL_PREFIXES = ("[SUGGESTION MODE", "The user stepped away")
 
 
 def clean(text: str) -> str:
@@ -75,10 +81,23 @@ class _Conversation:
     key: str
     session_id: str
     provider: str = ""
-    seen: int = 0
+    main: List[str] = field(default_factory=list)  # message hashes of the main line's last request
     turns: int = 0
     steps: List[Step] = field(default_factory=list)
     last: float = 0.0
+    held: Optional["_Held"] = None
+
+
+@dataclass
+class _Held:
+    """A one-step turn that may be a side call: kept until the next request shows whether the
+    main line went on from it."""
+    turn: "Turn"
+    exchange: Optional[Dict[str, Any]]
+    hashes: List[str]
+    main_before: List[str]
+    turns_before: int
+    at: float
 
 
 @dataclass
@@ -140,12 +159,30 @@ def render_reply(r: Response) -> "tuple[List[str], List[str]]":
     return lines, names
 
 
-def _new_messages(messages: List[Message], seen: Optional[int]) -> List[Message]:
-    """Messages added since the last request of this conversation (assistant ones included). For a
-    conversation seen for the first time (or rewound), only what follows the last assistant
-    message: a resumed session's whole history is not a new turn."""
-    if seen is not None and len(messages) >= seen:
-        return messages[seen:]  # equal length: the same request again (a retry), nothing new
+def message_hash(m: Message) -> str:
+    """Identity of a message across requests (cache markers and thinking blocks do not count)."""
+    h = hashlib.sha1(m.role.encode())
+    for p in m.parts:
+        h.update(f"\0{p.kind}\0{p.name or ''}\0{int(bool(p.is_error))}\0".encode())
+        h.update(p.text.encode("utf-8", "replace"))
+    return h.hexdigest()[:16]
+
+
+def _common(a: List[str], b: List[str]) -> int:
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def _new_messages(messages: List[Message], hashes: List[str], main: Optional[List[str]]) -> List[Message]:
+    """Messages added since the main line's last request (assistant ones included). For a
+    conversation seen for the first time, or a request that leaves the main line (a rewind),
+    only what follows the last assistant message: old history is not a new turn."""
+    if main is not None and _common(hashes, main) == len(main):
+        return messages[len(main):]  # the same messages again (a retry): nothing new
     last_assistant = max((i for i, m in enumerate(messages) if m.role == "assistant"), default=-1)
     return messages[last_assistant + 1:]
 
@@ -169,6 +206,11 @@ def _split_interrupted(new: List[Message]) -> "tuple[Optional[List[Message]], Li
             [m for m in new[cut + 1:] if m.role != "assistant"])
 
 
+def _side_call_text(text: str) -> bool:
+    """Backstop for a held turn that no later request resolves: Claude Code's side-call prompts."""
+    return text.lstrip().startswith(SIDE_CALL_PREFIXES)
+
+
 def conversation_key(session_id: str, messages: List[Message]) -> str:
     first = next((m for m in messages if m.role == "user"), None)
     seed = ""
@@ -178,29 +220,58 @@ def conversation_key(session_id: str, messages: List[Message]) -> str:
 
 
 class TurnAssembler:
-    """Not thread-safe: the caller serializes ``add`` / ``flush_*``."""
+    """Not thread-safe: the caller serializes ``add`` / ``flush_*`` / ``take_ready``.
+
+    Everything to publish is queued, in order, for ``take_ready``: ``("exchange", data)`` per model
+    call given an ``exchange`` (with its ``kind``: main, side_call, stale, no_tools) and
+    ``("turn", Turn)``. ``add`` and ``flush_*`` also return the turns they finish.
+    """
 
     def __init__(self, require_tools: bool = True, max_conversations: int = 256):
         self.require_tools = require_tools
         self.max_conversations = max_conversations
         self._convs: Dict[str, _Conversation] = {}
-        self._interrupted: List[Turn] = []
+        self._ready: List[tuple] = []
+
+    def take_ready(self) -> List[tuple]:
+        ready, self._ready = self._ready, []
+        return ready
+
+    def _exchange(self, exchange: Optional[Dict[str, Any]], kind: str) -> None:
+        if exchange is not None:
+            self._ready.append(("exchange", dict(exchange, kind=kind)))
+
+    def _emit(self, turn: Turn) -> Turn:
+        self._ready.append(("turn", turn))
+        return turn
 
     def add(self, session_id: str, provider: str, messages: List[Message], has_tools: bool,
-            reply: Response, status: int = 200, at: Optional[float] = None) -> Optional[Turn]:
-        """Record one model call; the finished ``Turn`` when this reply ended it."""
+            reply: Response, status: int = 200, at: Optional[float] = None,
+            exchange: Optional[Dict[str, Any]] = None) -> Optional[Turn]:
+        """Record one model call; the ``Turn`` this call finished, if any (an interrupted turn it
+        closed goes only to ``take_ready``)."""
         if not messages or (self.require_tools and not has_tools):
+            self._exchange(exchange, "no_tools")
             return None
         at = time.time() if at is None else at
         key = conversation_key(session_id, messages)
         conv = self._convs.get(key)
-        tail, new = _split_interrupted(_new_messages(messages, conv.seen if conv else None))
+        hashes = [message_hash(m) for m in messages]
+        done: Optional[Turn] = None
+        if conv is not None and conv.held is not None:
+            done = self._resolve(conv, hashes)
+        if conv is not None and len(hashes) < len(conv.main) and _common(hashes, conv.main) == len(hashes):
+            self._exchange(exchange, "stale")  # an older request of the main line, logged late
+            return done
+        tail, new = _split_interrupted(_new_messages(messages, hashes, conv.main if conv else None))
         if conv is not None and conv.steps and tail is not None:
             self._interrupt(conv, tail)
         if conv is None:
             conv = self._convs[key] = _Conversation(key=key, session_id=session_id)
             self._prune()
-        conv.seen = len(messages)
+        fresh = not conv.steps
+        main_before, turns_before = conv.main, conv.turns
+        conv.main = hashes
         conv.last = at
         conv.provider = provider
 
@@ -211,34 +282,73 @@ class TurnAssembler:
             reply_lines.append(f"API_ERROR: HTTP {status}")
         conv.steps.append(Step(lines + reply_lines, user_text, tools, tool_errors, reply.stop_reason,
                                reply.model, dict(reply.usage), err, at))
-        if status < 400 and reply.ends_turn:
-            return self._close(conv, incomplete=False)
-        return None
+        if not (status < 400 and reply.ends_turn):
+            self._exchange(exchange, "main")
+            return done
+        turn = self._close(conv, incomplete=False)
+        if fresh and any(_typed(m) for m in new):
+            # A new prompt answered in one call: Claude Code's side calls (suggestion mode, recap)
+            # look exactly like this; only the next request tells them apart.
+            conv.held = _Held(turn, exchange, hashes, main_before, turns_before, at)
+            return done
+        self._exchange(exchange, "main")
+        return self._emit(turn)
 
-    def take_interrupted(self) -> List[Turn]:
-        """Turns closed (incomplete) because the user's next prompt arrived before their last reply."""
-        turns, self._interrupted = self._interrupted, []
-        return turns
+    def _resolve(self, conv: _Conversation, hashes: List[str]) -> Optional[Turn]:
+        """The next request arrived: a held turn is real if it goes on from it, a side call if it
+        goes on from the main line before it."""
+        h, conv.held = conv.held, None
+        if _common(hashes, h.hashes) < len(h.hashes) and _common(hashes, h.main_before) == len(h.main_before) \
+                and h.main_before:
+            self._exchange(h.exchange, "side_call")
+            conv.main, conv.turns = h.main_before, h.turns_before
+            return None
+        self._exchange(h.exchange, "main")
+        return self._emit(h.turn)
+
+    def _settle(self, conv: _Conversation) -> Optional[Turn]:
+        """No request will resolve a held turn (idle, closing): fall back to its text."""
+        h, conv.held = conv.held, None
+        if _side_call_text(h.turn.user):
+            self._exchange(h.exchange, "side_call")
+            conv.main, conv.turns = h.main_before, h.turns_before
+            return None
+        self._exchange(h.exchange, "main")
+        return self._emit(h.turn)
 
     def _interrupt(self, conv: _Conversation, tail: List[Message]) -> None:
         lines, user_text, tool_errors = render_new(tail)
         if lines:  # the results of the last step's tool calls: the agent's work, keep it
             conv.steps.append(Step(lines, user_text, [], tool_errors, None, None, {}, None, conv.last))
-        self._interrupted.append(self._close(conv, incomplete=True))
+        self._emit(self._close(conv, incomplete=True))
 
     def flush_idle(self, idle_secs: float, now: Optional[float] = None) -> List[Turn]:
-        """Turns whose agent went quiet mid-loop (crash, interrupt): closed as incomplete."""
+        """Turns whose agent went quiet mid-loop (crash, interrupt): closed as incomplete; held
+        turns no request resolved: settled."""
         now = time.time() if now is None else now
-        return [self._close(c, incomplete=True)
-                for c in list(self._convs.values()) if c.steps and now - c.last >= idle_secs]
+        out: List[Turn] = []
+        for c in list(self._convs.values()):
+            if c.held is not None and now - c.held.at >= idle_secs:
+                t = self._settle(c)
+                out += [t] if t else []
+            if c.steps and now - c.last >= idle_secs:
+                out.append(self._emit(self._close(c, incomplete=True)))
+        return out
 
     def flush_all(self) -> List[Turn]:
-        return [self._close(c, incomplete=True) for c in list(self._convs.values()) if c.steps]
+        out: List[Turn] = []
+        for c in list(self._convs.values()):
+            if c.held is not None:
+                t = self._settle(c)
+                out += [t] if t else []
+            if c.steps:
+                out.append(self._emit(self._close(c, incomplete=True)))
+        return out
 
     def _prune(self) -> None:
         if len(self._convs) <= self.max_conversations:
             return
-        idle = sorted((c for c in self._convs.values() if not c.steps), key=lambda c: c.last)
+        idle = sorted((c for c in self._convs.values() if not c.steps and c.held is None), key=lambda c: c.last)
         for c in idle[: len(self._convs) - self.max_conversations]:
             del self._convs[c.key]
 
@@ -277,4 +387,4 @@ class TurnAssembler:
         )
 
 
-__all__ = ["Turn", "TurnAssembler", "clean", "clip", "conversation_key"]
+__all__ = ["SIDE_CALL_PREFIXES", "Turn", "TurnAssembler", "clean", "clip", "conversation_key", "message_hash"]

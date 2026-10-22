@@ -11,7 +11,8 @@ Messages) and the pipeline's gate and writer (OpenAI-compatible chat, as for a l
 Ollama). Memories go through the real BlastEngine with the bag-of-words FakeEmbedder.
 
 The session: a title request (no tools), then a turn that fixes a port conflict through a
-two-call tool loop (worth remembering), then a routine rename (not). Each test drives it
+two-call tool loop (worth remembering), then a routine rename (not); after each turn a
+suggestion-mode side call, which must never become a turn. Each test drives it
 through a different entry point:
 
     in-process, live      the pipeline follows the bus while the agent runs
@@ -98,6 +99,8 @@ def agent_model(body):
                           ("toolu_lsof", "Bash", {"command": "lsof -i :8443"}), "tool_use")
         return stream(FIX_ANSWER)
     text = " ".join(b.get("text", "") for b in content if b["type"] == "text")
+    if text.startswith("[SUGGESTION MODE"):
+        return stream("run the tests")
     if "gateway" in text.lower():
         return stream("Running the gateway tests first.",
                       ("toolu_pytest", "Bash", {"command": "pytest -q tests/test_gateway.py"}), "tool_use")
@@ -298,14 +301,17 @@ def test_live_session_is_captured_gated_and_remembered(home, models):
         follower.join(5)
     assert not follower.is_alive()
 
-    # The agent saw exactly what the model sent: title + 3 tool-loop steps + rename.
+    # The agent saw exactly what the model sent: title + 3 tool-loop steps + suggestion + rename + suggestion.
     assert answers == [FIX_ANSWER, RENAME_ANSWER]
-    assert len(agent.received) == 5 and agent.received == models.sent
+    assert len(agent.received) == 7 and agent.received == models.sent
     assert sum(1 for p, _ in models.agent_calls if "count_tokens" in p) == 2
 
-    # Extractor: one exchange per model call (count_tokens is not one), two turns.
+    # Extractor: one exchange per model call (count_tokens is not one), two turns. The suggestion after
+    # the fix is known as a side call once the rename goes on from the main line; the one after the
+    # rename is still held (no later request), which also settles the rename as real.
     extract = events(bus, "extract")
-    assert sum(1 for e in extract if e.type == "exchange.captured") == 5
+    kinds = [e.data["kind"] for e in extract if e.type == "exchange.captured"]
+    assert sorted(kinds) == ["main"] * 4 + ["no_tools", "side_call"]
     turns = [e for e in extract if e.type == "turn.extracted"]
     fix, _ = assert_session_turns(turns)
     assert fix["session_id"] == SESSION  # from Claude Code's session header, not the extractor's default

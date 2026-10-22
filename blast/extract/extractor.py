@@ -8,7 +8,9 @@
 Events it publishes on its channel (default ``extract``):
 
     session.started   {session_id, agent, cwd, project, proxy}
-    exchange.captured {session_id, provider, model, path, status, stop_reason, tools, usage, seconds}
+    exchange.captured {session_id, provider, model, path, status, stop_reason, tools, usage, seconds,
+                       kind: main | side_call | stale | no_tools}; a possible side call's is
+                       published once the next request shows what it was
     turn.extracted    a ``Turn`` (see turns.py) + {project, cwd, agent}: the pipeline's input
     session.ended     {session_id, returncode}
 
@@ -145,35 +147,39 @@ class Extractor:
                   session_id, provider, path, status, reply.model or body.get("model"), len(messages),
                   has_tools, reply.stop_reason, [t.name for t in reply.tool_uses], reply.error)
         ended = ended or time.time()
-        self._publish("exchange.captured", {
+        exchange = {
             "session_id": session_id, "provider": provider, "model": reply.model or body.get("model"),
             "path": path, "status": status, "stop_reason": reply.stop_reason, "has_tools": has_tools,
             "tools": [t.name for t in reply.tool_uses], "usage": reply.usage, "error": reply.error,
             "seconds": round(ended - started, 3) if started else None,
-        })
+        }
         with self._lock:
-            turn = self.turns.add(session_id, provider, messages, has_tools, reply, status=status, at=ended)
-            interrupted = self.turns.take_interrupted()
-        for t in interrupted:
-            self._publish_turn(t)
-        if turn is not None:
-            self._publish_turn(turn)
-        else:
-            log.debug("extract %s: exchange held (turn still open, or no tools / failed call)", session_id)
+            self.turns.add(session_id, provider, messages, has_tools, reply, status=status, at=ended,
+                           exchange=exchange)
+            ready = self.turns.take_ready()
+        self._publish_ready(ready)
+
+    def _publish_ready(self, ready) -> int:
+        n = 0
+        for kind, item in ready:
+            if kind == "turn":
+                self._publish_turn(item)
+                n += 1
+            else:
+                self._publish("exchange.captured", item)
+        return n
 
     def flush_idle(self, now: Optional[float] = None) -> int:
         with self._lock:
-            turns = self.turns.flush_idle(self.idle_secs, now)
-        for t in turns:
-            self._publish_turn(t)
-        return len(turns)
+            self.turns.flush_idle(self.idle_secs, now)
+            ready = self.turns.take_ready()
+        return self._publish_ready(ready)
 
     def close(self) -> int:
         with self._lock:
-            turns = self.turns.flush_all()
-        for t in turns:
-            self._publish_turn(t)
-        return len(turns)
+            self.turns.flush_all()
+            ready = self.turns.take_ready()
+        return self._publish_ready(ready)
 
     # -- replay ---------------------------------------------------------------------------
 

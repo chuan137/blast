@@ -13,7 +13,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-SIDE_CALL = ("[SUGGESTION MODE", "The user stepped away")
+from .turns import SIDE_CALL_PREFIXES as SIDE_CALL
+
 SKILL_BODY = "Base directory for this skill"
 MID_TURN = "The user sent a new message while you were working"
 MARKERS = ("[SUGGESTION MODE", "The user stepped away", "<local-command-caveat>", "SessionStart:", "# Environment",
@@ -97,6 +98,7 @@ def audit(events: List[Any], samples: int = 5, seed: int = 0) -> Dict[str, Any]:
         "incomplete_turns": sum(1 for t in turns if t.get("incomplete")),
         "exchanges": len(exchanges),
         "exchanges_without_tools": sum(1 for x in exchanges if not x.get("has_tools")),
+        "exchange_kinds": dict(Counter(x.get("kind", "unknown") for x in exchanges)),
         "merged_steps": {"count": len(merged), "turn_ids": merged[:5]},
         "parse_problems": {"bad_frames": sum(1 for x in exchanges if x.get("error")),
                            "unknown_providers": sum(1 for x in exchanges if not x.get("provider"))},
@@ -111,6 +113,8 @@ def data(report: Dict[str, Any]) -> Dict[str, Any]:
                            "merged_steps": report["merged_steps"]["count"],
                            "turns_with_marker": report["turns_with_marker"],
                            "user_at_cap": report["user_chars"]["at_cap"],
+                           "side_call_exchanges": report["exchange_kinds"].get("side_call", 0),
+                           "stale_exchanges": report["exchange_kinds"].get("stale", 0),
                            "commit": report["git"]["commit"], "dirty": report["git"]["dirty"]}
     out.update({f"user_{c}": n for c, n in report["categories"].items()})
     return out

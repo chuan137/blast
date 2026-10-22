@@ -151,7 +151,8 @@ def test_steps_of_a_tool_loop_become_one_turn():
     assert turn.usage == {"input_tokens": 20, "output_tokens": 14}
 
     a2 = assistant("Fixed: bind 9443 instead; 8443 is held by nginx")
-    turn2 = add(asm, [u1, a1, tool_result("x"), a2, user("thanks")], anthropic_reply("You're welcome"))
+    assert add(asm, [u1, a1, tool_result("x"), a2, user("thanks")], anthropic_reply("You're welcome")) is None
+    [turn2] = asm.flush_all()  # a one-call turn is held until a later request (or the end) settles it
     assert turn2.user == "thanks" and "Fix the flaky" not in turn2.transcript
     assert turn2.turn_id != turn.turn_id and turn2.conversation == turn.conversation
 
@@ -159,14 +160,16 @@ def test_steps_of_a_tool_loop_become_one_turn():
 def test_requests_without_tools_are_skipped():
     asm = TurnAssembler()
     assert add(asm, [user("Write a 5-word title")], anthropic_reply("A title"), tools=False) is None
-    assert TurnAssembler(require_tools=False).add(
-        "s", "anthropic", *request_messages("anthropic", body([user("t")], tools=False)),
-        parse_response(anthropic_reply("x"))) is not None
+    asm = TurnAssembler(require_tools=False)
+    asm.add("s", "anthropic", *request_messages("anthropic", body([user("t")], tools=False)),
+            parse_response(anthropic_reply("x")))
+    assert len(asm.flush_all()) == 1
 
 
 def test_resumed_session_history_is_not_a_new_turn():
     asm = TurnAssembler()
-    turn = add(asm, [user("old request"), assistant("old answer"), user("new request")], anthropic_reply("ok"))
+    add(asm, [user("old request"), assistant("old answer"), user("new request")], anthropic_reply("ok"))
+    [turn] = asm.flush_all()
     assert turn.user == "new request" and "old request" not in turn.transcript
 
 
@@ -176,6 +179,64 @@ def test_retried_request_is_not_counted_twice():
                status=529) is None
     turn = add(asm, [user("do it")], anthropic_reply("done"))
     assert turn.transcript.count("do it") == 1 and turn.steps == 2 and "Overloaded" in turn.transcript
+
+
+def turns_ready(asm):
+    return [x for kind, x in asm.take_ready() if kind == "turn"]
+
+
+SUGGEST = "[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]"
+
+
+def test_side_call_between_turns_never_becomes_a_turn():
+    # Claude Code forks the main line after a turn: history + one injected prompt, same tools.
+    asm = TurnAssembler()
+    u1, a1 = user("fix the gateway"), assistant("", ("Bash", {}))
+    tr, a2 = tool_result("bound 9443"), assistant("Fixed.")
+    ex = {"model": "m"}
+    add(asm, [u1], anthropic_reply("", ("Bash", {}), "tool_use"))
+    fix = asm.add("s", "anthropic", *request_messages("anthropic", body([u1, a1, tr])),
+                  parse_response(anthropic_reply("Fixed.")), exchange=ex)
+    assert fix is not None and fix.steps == 2
+    asm.add("s", "anthropic", *request_messages("anthropic", body([u1, a1, tr, a2, user(SUGGEST)])),
+            parse_response(anthropic_reply("run the tests")), exchange=ex)
+    # the real next request goes on from the main line, not from the suggestion
+    second = [u1, a1, tr, a2, user("now rename it")]
+    asm.add("s", "anthropic", *request_messages("anthropic", body(second)),
+            parse_response(anthropic_reply("", ("Bash", {}), "tool_use")), exchange=ex)
+    done = asm.add("s", "anthropic", *request_messages("anthropic", body(
+        second + [assistant("", ("Bash", {})), tool_result("ok")])), parse_response(anthropic_reply("Renamed.")),
+        exchange=ex)
+    assert done.user == "now rename it" and done.steps == 2 and "SUGGESTION" not in done.transcript
+    ready = asm.take_ready()
+    assert [x.user for k, x in ready if k == "turn"] == ["fix the gateway", "now rename it"]
+    assert [x["kind"] for k, x in ready if k == "exchange"] == ["main", "side_call", "main", "main"]
+
+
+def test_one_call_turn_is_published_when_the_main_line_goes_on_from_it():
+    asm = TurnAssembler()
+    u1, a1 = user("hi"), assistant("hello")
+    assert add(asm, [u1], anthropic_reply("hello")) is None  # held
+    turn = add(asm, [u1, a1, user(SUGGEST)], anthropic_reply("thanks"))
+    assert turn is not None and turn.user == "hi"  # the next request extends it: it was real
+    assert asm.flush_all() == []  # the suggestion, settled by its text: no turn
+
+
+def test_stale_request_logged_late_is_ignored():
+    # Trimmed from a raw capture: an aborted call's request reached the log long after the main
+    # line moved on; it is a prefix of the main line and must not re-render history.
+    asm = TurnAssembler()
+    u1, a1 = user("build it"), assistant("", ("Bash", {}))
+    tr, a2 = tool_result("ok"), assistant("(no content)")
+    add(asm, [u1], anthropic_reply("", ("Bash", {}), "tool_use"))
+    full = [u1, a1, tr, a2, user("next question"), assistant("", ("Bash", {})), tool_result("r")]
+    add(asm, full[:5], anthropic_reply("", ("Bash", {}), "tool_use"))
+    turns_ready(asm)
+    assert asm.add("s", "anthropic", *request_messages("anthropic", body([u1, a1, tr])),
+                   parse_response(anthropic_reply("")), exchange={}) is None
+    assert [x["kind"] for k, x in asm.take_ready() if k == "exchange"] == ["stale"]
+    turn = add(asm, full, anthropic_reply("answer"))
+    assert turn.user == "next question" and turn.steps == 2 and "build it" not in turn.transcript
 
 
 def test_interrupted_turn_is_closed_by_the_next_prompt():
@@ -190,13 +251,13 @@ def test_interrupted_turn_is_closed_by_the_next_prompt():
         {"type": "text", "text": "<local-command-stdout>Set model to Opus</local-command-stdout>"},
         {"type": "text", "text": "did you create the topic"}]}
     msgs = [u1, a1, tool_result("7 failed, 320 passed"), assistant("(no content)"), prompt]
-    turn = add(asm, msgs, anthropic_reply("Not yet."))
-    [old] = asm.take_interrupted()
+    assert add(asm, msgs, anthropic_reply("Not yet.")) is None  # the interrupted turn goes to take_ready
+    [old] = turns_ready(asm)
+    [turn] = asm.flush_all()
     assert old.incomplete and old.user == "build the audit" and "7 failed, 320 passed" in old.transcript
     assert "did you create" not in old.transcript
     assert turn is not None and turn.user == "did you create the topic" and turn.steps == 1
     assert "7 failed" not in turn.transcript and not turn.incomplete
-    assert asm.take_interrupted() == []
 
 
 def test_mid_turn_text_next_to_tool_results_does_not_split_the_turn():
@@ -208,7 +269,7 @@ def test_mid_turn_text_next_to_tool_results_does_not_split_the_turn():
         {"type": "tool_result", "tool_use_id": "toolu_1", "content": [{"type": "text", "text": "ok"}]},
         {"type": "text", "text": "Tool loaded."}]}
     turn = add(asm, [u1, a1, mid], anthropic_reply("done"))
-    assert asm.take_interrupted() == [] and turn.steps == 2 and turn.user == "long job"
+    assert turns_ready(asm) == [turn] and turn.steps == 2 and turn.user == "long job"
 
 
 def test_idle_turns_are_flushed_as_incomplete():
@@ -314,15 +375,17 @@ def test_proxy_passes_bytes_through_and_publishes_turns(tmp_path, api):
     assert fwd["path"] == "/v1/messages?beta=true"
     assert fwd["headers"]["x-api-key"] == "sk-test" and fwd["headers"]["accept-encoding"] == "identity"
 
+    # The one-call turn is held (it could be a side call) until a later request or close(); the
+    # failed request left a step open, which close() flushes as incomplete.
+    assert ex.close() == 2
     events, _ = bus.read("extract")
     types = [e.type for e in events]
     assert types.count("exchange.captured") == 2  # count_tokens is not a model call
     turns = [e.data for e in events if e.type == "turn.extracted"]
-    assert len(turns) == 1
+    assert len(turns) == 2 and turns[1]["incomplete"]
     t = turns[0]
     assert t["session_id"] == "s1" and t["project"] == "blast" and t["agent"] == "claude" and t["cwd"] == "/w"
     assert t["user"] == "why does the gateway fail?" and "use 9443" in t["transcript"]
-    assert ex.close() == 1  # the failed request left a step open; close() flushes it as incomplete
     errors = [e.data for e in bus.read("extract")[0] if e.type == "exchange.captured" and e.data["status"] == 400]
     assert errors and errors[0]["error"] == "nope"
 

@@ -101,7 +101,8 @@ def cmd_audit(args) -> None:
         print(f"  user {c:<18} {n:>4}  {' '.join(report['turn_ids'][c][:3])}")
     print(f"  harness markers: {report['marker_hits'] or 'none'}; merged steps: {report['merged_steps']['count']}")
     print(f"  user chars: {report['user_chars']}; exchanges {report['exchanges']} "
-          f"(no tools {report['exchanges_without_tools']}); problems {report['parse_problems']}")
+          f"(no tools {report['exchanges_without_tools']}, kinds {report['exchange_kinds']}); "
+          f"problems {report['parse_problems']}")
     for s in report["samples"]:
         print(f"  sample {s['turn_id']}: {s['user'][:100]!r}")
 

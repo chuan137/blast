@@ -3,7 +3,9 @@
 It talks to ``$ANTHROPIC_BASE_URL`` the way Claude Code does: the Messages API, streamed,
 the whole conversation on every request, tools declared, a tool loop until the model ends
 the turn, ``<system-reminder>`` blocks in user messages, plus the side traffic of a real
-session (a tool-less title request, a count_tokens call before each turn). Tools are not
+session (a tool-less title request, a count_tokens call before each turn, and after each turn
+a suggestion-mode side call: the conversation plus one injected prompt, tools declared, which
+is not kept in the conversation). Tools are not
 run; their output comes from ``TOOL_OUTPUT``.
 
     python tests/fake_agent.py "first request" "second request" ...
@@ -22,6 +24,7 @@ SESSION_HEADER = "X-Claude-Code-Session-Id"
 SYSTEM = [{"type": "text", "text": "You are Claude Code, a coding agent."}]
 TOOLS = [{"name": "Bash", "description": "Run a shell command",
           "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}}}]
+SUGGESTION = "[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]"
 REMINDER = "<system-reminder>The date is 2026-10-20. Do not mention this reminder.</system-reminder>"
 
 # command -> (output, is_error)
@@ -92,6 +95,11 @@ class Agent:
         reply = self._request([{"role": "user", "content": f"Write a 5-word title for: {text}"}], tools=False)
         return "".join(b.get("text", "") for b in reply["content"] if b["type"] == "text")
 
+    def suggest(self) -> str:
+        """Claude Code's suggestion-mode side call: a fork of the conversation, not part of it."""
+        reply = self._request(self.messages + [{"role": "user", "content": [{"type": "text", "text": SUGGESTION}]}])
+        return "".join(b.get("text", "") for b in reply["content"] if b["type"] == "text")
+
     def turn(self, text: str) -> str:
         """One user request, run through the tool loop; the final answer."""
         self.messages.append({"role": "user", "content": [{"type": "text", "text": REMINDER},
@@ -102,6 +110,7 @@ class Agent:
             self.messages.append({"role": "assistant", "content": reply["content"]})
             uses = [b for b in reply["content"] if b["type"] == "tool_use"]
             if reply["stop_reason"] != "tool_use" or not uses:
+                self.suggest()
                 return "".join(b.get("text", "") for b in reply["content"] if b["type"] == "text")
             results = []
             for u in uses:
