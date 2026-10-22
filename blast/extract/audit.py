@@ -18,7 +18,8 @@ from .turns import SIDE_CALL_PREFIXES as SIDE_CALL
 SKILL_BODY = "Base directory for this skill"
 MID_TURN = "The user sent a new message while you were working"
 MARKERS = ("[SUGGESTION MODE", "The user stepped away", "<local-command-caveat>", "SessionStart:", "# Environment",
-           SKILL_BODY, MID_TURN, "<system-reminder>", "Today's date is")
+           SKILL_BODY, MID_TURN, "<system-reminder>", "Today's date is", "You are powered by the model",
+           "The user hasn't heard from you")
 _XML_START = re.compile(r"\s*<[A-Za-z][\w:-]*[\s>]")
 CATEGORIES = ("side_call_prompt", "empty", "skill_body_only", "prompt_buried", "prompt_clean")
 

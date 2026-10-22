@@ -41,7 +41,12 @@ TRANSCRIPT_HEAD = 10000
 _NOISE = re.compile(r"<(system-reminder|local-command-stdout|command-name|command-message|command-args)>"
                     r".*?</\1>", re.S)
 _BLANKS = re.compile(r"\n{3,}")
+_ELEMENTS = re.compile(r"(?:\s*<([A-Za-z][\w-]*)(?:\s[^>]*)?>.*?</\1>)+\s*", re.S)
+_COMMAND_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.S)
+_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 SIDE_CALL_PREFIXES = ("[SUGGESTION MODE", "The user stepped away")
+MID_TURN = "The user sent a new message while you were working"
+SKILL_BODY = "Base directory for this skill"
 
 
 def clean(text: str) -> str:
@@ -74,6 +79,7 @@ class Step:
     usage: Dict[str, int]
     error: Optional[str]
     at: float
+    context_chars: int = 0
 
 
 @dataclass
@@ -118,31 +124,87 @@ class Turn:
     tool_errors: int
     usage: Dict[str, int]
     errors: List[str]
+    context_chars: int = 0  # harness text (environment, hooks, reminders, skill bodies) left out of user
 
     def to_dict(self) -> Dict[str, Any]:
         return dict(self.__dict__)
 
 
-def render_new(messages: List[Message]) -> "tuple[List[str], str, int]":
+def _tags_only(text: str) -> bool:
+    """A block that is nothing but ``<tag>...</tag>`` elements: the harness's (reminders, command
+    echoes, hook output), never typed ("<div> is broken" is not one)."""
+    return bool(_ELEMENTS.fullmatch(text))
+
+
+def _command(text: str) -> Optional[str]:
+    """``/name args`` of a slash-command block (``<command-name>`` + ``<command-args>``)."""
+    name = _COMMAND_NAME.search(text)
+    if not name:
+        return None
+    args = _COMMAND_ARGS.search(text)
+    return " ".join(x for x in (name.group(1).strip(), args.group(1).strip() if args else "") if x)
+
+
+def user_texts(m: Message) -> "tuple[List[str], int]":
+    """What the user wrote in a message, by block structure: (texts, chars of harness text left out).
+
+    ``role: system`` messages (environment, SessionStart hook output, harness notes) and blocks
+    made only of tags are harness text; a slash command counts as ``/name args`` and the expanded
+    body after it does not; a local command (after a ``<local-command-caveat>``, or followed by its
+    ``<local-command-stdout>``) is not the user's prompt at all;
+    text next to tool results is the harness's ("Tool loaded.") except a mid-turn message, which
+    is unwrapped. Injected skill bodies are left out by their header (a backstop)."""
+    texts = [p.text for p in m.parts if p.kind == "text"]
+    if m.role == "system":
+        return [], sum(len(t) for t in texts)
+    beside_results = any(p.kind == "tool_result" for p in m.parts)
+    out: List[str] = []
+    context = 0
+    local = expanded = False
+    for i, t in enumerate(texts):
+        if t.lstrip().startswith(MID_TURN):
+            out.append(t.lstrip()[len(MID_TURN):].lstrip(" :\n"))
+            context += len(MID_TURN)
+            continue
+        if _tags_only(t.strip()):
+            cmd = _command(t)
+            local = local or (i + 1 < len(texts) and "<local-command-stdout>" in texts[i + 1])
+            if cmd and not local:
+                out.append(cmd)
+                expanded = True
+            local = "<local-command-caveat>" in t
+            context += len(t) if not cmd or local else 0
+            continue
+        if expanded or beside_results or t.lstrip().startswith(SKILL_BODY):
+            context += len(t)
+            continue
+        c = clean(t)
+        context += len(t) - len(c)
+        if c:
+            out.append(c)
+    return out, context
+
+
+def render_new(messages: List[Message]) -> "tuple[List[str], str, int, int]":
     """Transcript lines for the new (non-assistant) messages of a request:
-    (lines, the user's own text, tool results reporting errors)."""
+    (lines, the user's own text, tool results reporting errors, chars of harness text left out)."""
     lines: List[str] = []
     user: List[str] = []
-    errors = 0
+    errors = context = 0
     for m in messages:
+        texts, dropped = user_texts(m)
+        context += dropped
+        for t in texts:
+            user.append(t)
+            lines.append(f"USER: {clip(t, USER_CHARS)}")
         for p in m.parts:
-            if p.kind == "text":
-                t = clean(p.text)
-                if t:
-                    user.append(t)
-                    lines.append(f"USER: {clip(t, USER_CHARS)}")
-            elif p.kind == "tool_result":
+            if p.kind == "tool_result":
                 errors += p.is_error
                 tag = "TOOL_RESULT (error)" if p.is_error else "TOOL_RESULT"
                 lines.append(f"{tag}: {clip(clean(p.text), TOOL_RESULT_CHARS)}")
             elif p.kind in ("image", "document"):
                 lines.append(f"USER: [{p.kind}]")
-    return lines, "\n\n".join(user), errors
+    return lines, "\n\n".join(user), errors, context
 
 
 def render_reply(r: Response) -> "tuple[List[str], List[str]]":
@@ -275,13 +337,13 @@ class TurnAssembler:
         conv.last = at
         conv.provider = provider
 
-        lines, user_text, tool_errors = render_new(new)
+        lines, user_text, tool_errors, context = render_new(new)
         reply_lines, tools = render_reply(reply)
         err = reply.error or (f"HTTP {status}" if status >= 400 else None)
         if status >= 400 and not reply.error:
             reply_lines.append(f"API_ERROR: HTTP {status}")
         conv.steps.append(Step(lines + reply_lines, user_text, tools, tool_errors, reply.stop_reason,
-                               reply.model, dict(reply.usage), err, at))
+                               reply.model, dict(reply.usage), err, at, context))
         if not (status < 400 and reply.ends_turn):
             self._exchange(exchange, "main")
             return done
@@ -317,9 +379,9 @@ class TurnAssembler:
         return self._emit(h.turn)
 
     def _interrupt(self, conv: _Conversation, tail: List[Message]) -> None:
-        lines, user_text, tool_errors = render_new(tail)
+        lines, user_text, tool_errors, context = render_new(tail)
         if lines:  # the results of the last step's tool calls: the agent's work, keep it
-            conv.steps.append(Step(lines, user_text, [], tool_errors, None, None, {}, None, conv.last))
+            conv.steps.append(Step(lines, user_text, [], tool_errors, None, None, {}, None, conv.last, context))
         self._emit(self._close(conv, incomplete=True))
 
     def flush_idle(self, idle_secs: float, now: Optional[float] = None) -> List[Turn]:
@@ -384,6 +446,7 @@ class TurnAssembler:
             tool_errors=sum(s.tool_errors for s in steps),
             usage=dict(usage),
             errors=[s.error for s in steps if s.error][:5],
+            context_chars=sum(s.context_chars for s in steps),
         )
 
 

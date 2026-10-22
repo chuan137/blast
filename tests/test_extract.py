@@ -272,6 +272,62 @@ def test_mid_turn_text_next_to_tool_results_does_not_split_the_turn():
     assert turns_ready(asm) == [turn] and turn.steps == 2 and turn.user == "long job"
 
 
+def text_blocks(role, *texts):
+    return {"role": role, "content": [{"type": "text", "text": t} for t in texts]}
+
+
+def test_user_keeps_only_the_typed_prompt():
+    # Block layout trimmed from raw captures: reminders, a local command's caveat/echo/output, the
+    # typed prompt, then a role=system message with the environment and SessionStart hook output.
+    first = text_blocks(
+        "user", "<system-reminder>\nCodebase and user instructions are shown below.\n</system-reminder>",
+        "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a "
+        "request.</local-command-caveat>",
+        "<command-name>/model</command-name>\n            <command-message>model</command-message>\n"
+        "            <command-args></command-args>",
+        "<local-command-stdout>Set model to `Haiku 5.5`</local-command-stdout>",
+        "hi what model are you")
+    env = {"role": "system", "content": [
+        {"type": "text", "text": "SessionStart:startup hook success: blast project blast\n\n# Environment\n"
+                                 "You have been invoked in the following environment: \n" + "x" * 5000},
+        {"type": "tool_addition"}]}
+    asm = TurnAssembler()
+    add(asm, [first, env], anthropic_reply("Haiku 5.5."))
+    [turn] = asm.flush_all()
+    assert turn.user == "hi what model are you"
+    assert "Environment" not in turn.transcript and "SessionStart" not in turn.transcript
+    assert "/model" not in turn.transcript and "Set model" not in turn.transcript
+    assert turn.context_chars > 5000
+
+
+def test_slash_command_keeps_its_name_and_args_not_its_body():
+    cmd = text_blocks("user", "<system-reminder>ctx</system-reminder>",
+                      "<command-message>loop</command-message>\n<command-name>/loop</command-name>\n"
+                      "<command-args>Follow docs/prompts/fix-extractor.md</command-args>",
+                      "# /loop — schedule a recurring or self-paced prompt\n\nParse the input below ...")
+    asm = TurnAssembler()
+    add(asm, [cmd], anthropic_reply("ok"))
+    [turn] = asm.flush_all()
+    assert turn.user == "/loop Follow docs/prompts/fix-extractor.md"
+    assert "schedule a recurring" not in turn.transcript
+
+
+def test_harness_notes_mid_turn_are_context_and_mid_turn_messages_are_unwrapped():
+    asm = TurnAssembler()
+    u1, a1 = user("long job"), assistant("", ("Bash", {}))
+    add(asm, [u1], anthropic_reply("", ("Bash", {}), "tool_use"))
+    nudge = text_blocks("system", "The user hasn't heard from you in a while — say what you're doing.")
+    mid = {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": [{"type": "text", "text": "ok"}]},
+        {"type": "text", "text": "Tool loaded."},
+        {"type": "text", "text": "The user sent a new message while you were working:\nalso update the docs"}]}
+    turn = add(asm, [u1, a1, mid, nudge], anthropic_reply("done"))
+    assert turn.user == "long job"
+    assert "USER: also update the docs" in turn.transcript
+    assert "hasn't heard" not in turn.transcript and "Tool loaded" not in turn.transcript
+    assert "while you were working" not in turn.transcript
+
+
 def test_idle_turns_are_flushed_as_incomplete():
     asm = TurnAssembler()
     msgs, has_tools = request_messages("anthropic", body([user("long job")]))

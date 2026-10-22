@@ -89,7 +89,7 @@ def agent_model(body):
     """The agent's model, scripted on the conversation's last message."""
     if "tools" not in body:
         return stream("Gateway port conflict fix")
-    content = body["messages"][-1]["content"]
+    content = [m for m in body["messages"] if m["role"] != "system"][-1]["content"]
     if isinstance(content, str):
         content = [{"type": "text", "text": content}]
     results = [b for b in content if b["type"] == "tool_result"]
@@ -247,6 +247,7 @@ def assert_session_turns(turns):
     assert not fix["incomplete"]
     assert "nginx" in fix["transcript"] and "9443" in fix["transcript"]
     assert "system-reminder" not in fix["transcript"] and "Do not mention" not in fix["transcript"]
+    assert "# Environment" not in fix["transcript"] and fix["context_chars"] > 100
     assert rename["user"] == RENAME_REQUEST and FIX_REQUEST not in rename["transcript"]
     return fix, rename
 

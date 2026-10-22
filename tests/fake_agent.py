@@ -3,7 +3,7 @@
 It talks to ``$ANTHROPIC_BASE_URL`` the way Claude Code does: the Messages API, streamed,
 the whole conversation on every request, tools declared, a tool loop until the model ends
 the turn, ``<system-reminder>`` blocks in user messages, plus the side traffic of a real
-session (a tool-less title request, a count_tokens call before each turn, and after each turn
+session (a role=system context message after the first prompt, a tool-less title request, a count_tokens call before each turn, and after each turn
 a suggestion-mode side call: the conversation plus one injected prompt, tools declared, which
 is not kept in the conversation). Tools are not
 run; their output comes from ``TOOL_OUTPUT``.
@@ -25,6 +25,9 @@ SYSTEM = [{"type": "text", "text": "You are Claude Code, a coding agent."}]
 TOOLS = [{"name": "Bash", "description": "Run a shell command",
           "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}}}]
 SUGGESTION = "[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]"
+# After the first prompt Claude Code adds a role=system message: hook output, environment, skills.
+CONTEXT = ("SessionStart:startup hook success: project test\n\n# Environment\nYou have been invoked in the "
+           "following environment: \n - Primary working directory: /work\n - Platform: linux")
 REMINDER = "<system-reminder>The date is 2026-10-20. Do not mention this reminder.</system-reminder>"
 
 # command -> (output, is_error)
@@ -102,8 +105,11 @@ class Agent:
 
     def turn(self, text: str) -> str:
         """One user request, run through the tool loop; the final answer."""
+        first = not self.messages
         self.messages.append({"role": "user", "content": [{"type": "text", "text": REMINDER},
                                                           {"type": "text", "text": text}]})
+        if first:
+            self.messages.append({"role": "system", "content": [{"type": "text", "text": CONTEXT}]})
         self._post("/v1/messages/count_tokens", {"model": "claude-sonnet-test", "messages": self.messages})
         for _ in range(self.max_steps):
             reply = self._request(self.messages)
