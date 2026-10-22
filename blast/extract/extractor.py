@@ -7,12 +7,16 @@
 
 Events it publishes on its channel (default ``extract``):
 
-    session.started   {session_id, agent, cwd, project, proxy}
-    exchange.captured {session_id, provider, model, path, status, stop_reason, tools, usage, seconds,
+    session.started   {session_id, run_id, agent, cwd, project, proxy}
+    exchange.captured {session_id, run_id, provider, model, path, status, stop_reason, tools, usage, seconds,
                        kind: main | side_call | stale | no_tools}; a possible side call's is
                        published once the next request shows what it was
-    turn.extracted    a ``Turn`` (see turns.py) + {project, cwd, agent}: the pipeline's input
-    session.ended     {session_id, returncode}
+    turn.extracted    a ``Turn`` (see turns.py) + {project, cwd, agent, run_id}: the pipeline's input
+    session.ended     {session_id, run_id, agent_session_ids, returncode}
+
+``run_id`` is this extractor's session id (the wrapper's), on every event: turns and exchanges
+carry the agent's own session id (Claude Code's session header) in ``session_id``, so ``run_id``
+is what joins them with their session.started / session.ended.
 
 Capture never raises into its caller: a proxy must keep serving the agent whatever the
 extractor makes of the traffic.
@@ -25,7 +29,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Deque, Dict, Optional, Union
+from typing import Any, Deque, Dict, List, Optional, Union
 
 from ..bus import Bus
 from .apis import detect_provider, is_model_call, parse_response, request_messages
@@ -72,6 +76,7 @@ class Extractor:
         self.source = source
         self.turns = TurnAssembler(require_tools=require_tools)
         self.published = 0  # turn.extracted events
+        self.agent_session_ids: List[str] = []  # the agent's session ids seen, in order
         self._lock = threading.Lock()
 
     # -- publishing -----------------------------------------------------------------------
@@ -84,7 +89,7 @@ class Extractor:
 
     def _publish_turn(self, turn) -> None:
         data = turn.to_dict()
-        data.update(project=self.project, cwd=self.cwd, agent=self.agent)
+        data.update(project=self.project, cwd=self.cwd, agent=self.agent, run_id=self.session_id)
         self._publish("turn.extracted", data)
         self.published += 1
         log.debug("extract %s: turn %s published: steps=%s tools=%s incomplete=%s user=%s", self.channel,
@@ -92,11 +97,14 @@ class Extractor:
                   " ".join(str(data.get("user") or "").split())[:160])
 
     def session_started(self, **extra: Any) -> None:
-        self._publish("session.started", {"session_id": self.session_id, "agent": self.agent,
-                                          "cwd": self.cwd, "project": self.project, **extra})
+        self._publish("session.started", {"session_id": self.session_id, "run_id": self.session_id,
+                                          "agent": self.agent, "cwd": self.cwd, "project": self.project, **extra})
 
     def session_ended(self, **extra: Any) -> None:
-        self._publish("session.ended", {"session_id": self.session_id, **extra})
+        with self._lock:
+            ids = list(self.agent_session_ids)
+        self._publish("session.ended", {"session_id": self.session_id, "run_id": self.session_id,
+                                        "agent_session_ids": ids, **extra})
 
     # -- capture --------------------------------------------------------------------------
 
@@ -148,12 +156,14 @@ class Extractor:
                   has_tools, reply.stop_reason, [t.name for t in reply.tool_uses], reply.error)
         ended = ended or time.time()
         exchange = {
-            "session_id": session_id, "provider": provider, "model": reply.model or body.get("model"),
+            "session_id": session_id, "run_id": self.session_id, "provider": provider, "model": reply.model or body.get("model"),
             "path": path, "status": status, "stop_reason": reply.stop_reason, "has_tools": has_tools,
             "tools": [t.name for t in reply.tool_uses], "usage": reply.usage, "error": reply.error,
             "seconds": round(ended - started, 3) if started else None,
         }
         with self._lock:
+            if session_id not in self.agent_session_ids:
+                self.agent_session_ids.append(session_id)
             self.turns.add(session_id, provider, messages, has_tools, reply, status=status, at=ended,
                            exchange=exchange)
             ready = self.turns.take_ready()

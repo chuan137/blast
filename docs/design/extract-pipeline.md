@@ -49,14 +49,24 @@ flowchart LR
   streamed or not, into `Message`/`Response`, stop reasons mapped onto Anthropic's names.
 - `turns.py` assembles a turn per conversation (session + first message): each request's new
   non-assistant messages plus the reply, until a reply ends the turn (`end_turn`, `max_tokens`, ...).
+  New messages are found against the conversation's main line by message hashes, not by count.
   First sight of a conversation (resumed session) and rewinds take only what follows the last
-  assistant message; a retried request adds nothing. `<system-reminder>` blocks are stripped;
-  tool results and inputs are clipped (head + tail); the transcript is capped at 30k chars.
+  assistant message; a retried request adds nothing; an older request logged late (a prefix of
+  the main line) is ignored. A new prompt answered in one call is held until the next request:
+  Claude Code's side calls (suggestion mode, recap) fork the main line that way and never become
+  turns. An uncaptured reply followed by a typed prompt closes the open turn as incomplete.
+  `user` is the typed text by block structure: `role: system` messages, tag-only blocks, local
+  commands, slash-command bodies and text beside tool results are left out (`context_chars`);
+  a slash command counts as `/name args`; mid-turn messages are unwrapped.
+  Tool results and inputs are clipped (head + tail); the transcript is capped at 30k chars.
   Requests without tools (title generation, quota checks) are skipped.
 - `proxy.py` forwards with urllib (env proxies and system CAs apply), asks upstream for
   `identity` encoding, streams the reply back chunk by chunk, then hands the call to the
   extractor. Capture never raises into the proxy.
-- `extractor.py` publishes `exchange.captured` per call and `turn.extracted` per turn, closes
+- `extractor.py` publishes `exchange.captured` per call (with `kind`: main, side_call, stale,
+  no_tools) and `turn.extracted` per turn. Turns and exchanges carry the agent's session id
+  (Claude Code's header) in `session_id` and the wrapper's in `run_id`, which joins them with
+  `session.started` / `session.ended` (the latter lists `agent_session_ids`). It closes
   turns idle for 5 minutes as `incomplete`, and replays logger_proxy logs (`--log` writes the same format).
 
 ## Pipeline (`blast/pipeline`)

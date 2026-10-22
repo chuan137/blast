@@ -497,3 +497,27 @@ def test_cli_bus_and_replay(tmp_path, capsys, monkeypatch):
     assert main(["--home", home, "bus", "ls"]) == 0
     out = capsys.readouterr().out
     assert "extract" in out and "notes" in out
+
+
+def test_session_events_join_the_turns_of_the_run(tmp_path, api):
+    # The wrapper's session.started/ended carry its own id; Claude Code sends its session id in a
+    # header, and turns carry that one. run_id joins them; session.ended lists the agent's ids.
+    bus = LocalBus(tmp_path)
+    ex = Extractor(bus, session_id="session_1_abcd", project="blast")
+    ex.session_started(proxy="p")
+    proxy = start_proxy(ex, api.url)
+    try:
+        post(proxy.url + "/v1/messages?beta=true", body([user("why does the gateway fail?")]),
+             headers={"X-Claude-Code-Session-Id": "cc-uuid-1"})
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+    ex.close()
+    ex.session_ended(returncode=0)
+    events, _ = bus.read("extract")
+    started, ended = events[0].data, events[-1].data
+    [turn] = [e.data for e in events if e.type == "turn.extracted"]
+    [exch] = [e.data for e in events if e.type == "exchange.captured"]
+    assert turn["session_id"] == "cc-uuid-1" and exch["session_id"] == "cc-uuid-1"
+    assert started["run_id"] == ended["run_id"] == turn["run_id"] == exch["run_id"] == "session_1_abcd"
+    assert ended["agent_session_ids"] == ["cc-uuid-1"]

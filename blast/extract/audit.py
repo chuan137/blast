@@ -64,6 +64,7 @@ def audit(events: List[Any], samples: int = 5, seed: int = 0) -> Dict[str, Any]:
     """``events``: bus events of one channel (any types)."""
     turns = [e.data for e in events if e.type == "turn.extracted"]
     exchanges = [e.data for e in events if e.type == "exchange.captured"]
+    runs = {e.data.get("run_id") or e.data.get("session_id") for e in events if e.type == "session.started"}
     cats: Counter = Counter()
     marker_hits: Counter = Counter()
     lengths: List[int] = []
@@ -97,6 +98,8 @@ def audit(events: List[Any], samples: int = 5, seed: int = 0) -> Dict[str, Any]:
                                    "mean": round(len(turns) / len(per_conv), 2) if per_conv else 0},
         "sessions": len({t.get("session_id") for t in turns}),
         "incomplete_turns": sum(1 for t in turns if t.get("incomplete")),
+        "session_starts": len(runs),
+        "turns_joinable": sum(1 for t in turns if (t.get("run_id") or t.get("session_id")) in runs),
         "exchanges": len(exchanges),
         "exchanges_without_tools": sum(1 for x in exchanges if not x.get("has_tools")),
         "exchange_kinds": dict(Counter(x.get("kind", "unknown") for x in exchanges)),
@@ -114,6 +117,7 @@ def data(report: Dict[str, Any]) -> Dict[str, Any]:
                            "merged_steps": report["merged_steps"]["count"],
                            "turns_with_marker": report["turns_with_marker"],
                            "user_at_cap": report["user_chars"]["at_cap"],
+                           "turns_joinable": report["turns_joinable"],
                            "side_call_exchanges": report["exchange_kinds"].get("side_call", 0),
                            "stale_exchanges": report["exchange_kinds"].get("stale", 0),
                            "commit": report["git"]["commit"], "dirty": report["git"]["dirty"]}

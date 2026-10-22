@@ -423,6 +423,7 @@ def test_cli_wrap_then_pipeline_run_then_mem_query(tmp_path, home, models, start
     turns = [e for e in extract if e.type == "turn.extracted"]
     fix, _ = assert_session_turns(turns)
     assert fix["session_id"] == session_id and fix["agent"] == Path(sys.executable).name
+    assert fix["run_id"] == session_id and extract[-1].data["agent_session_ids"] == [session_id]
 
     capsys.readouterr()
     assert main(["--home", str(home), "--project", PROJECT, "learn", "run", "--from-start", "--once",
