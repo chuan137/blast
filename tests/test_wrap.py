@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+import io
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from blast.cli.wrap import _banner, format_banner
+
+
+def _fake_extractor(session_id="s_test123", project="blast", channel="extract", bus_path="/tmp/bus"):
+    ex = MagicMock()
+    ex.session_id = session_id
+    ex.project = project
+    ex.channel = channel
+    ex.bus = MagicMock()
+    ex.bus.path = MagicMock(return_value=Path(bus_path))
+    return ex
+
+
+class _FakeStream:
+    def __init__(self, encoding="utf-8", isatty=False):
+        self.encoding = encoding
+        self._isatty = isatty
+        self.buffer = []
+
+    def isatty(self):
+        return self._isatty
+
+    def write(self, s):
+        self.buffer.append(s)
+
+    def getvalue(self):
+        return "".join(self.buffer)
+
+
+def test_format_banner_unicode():
+    ex = _fake_extractor()
+    cmd = ["claude"]
+    banner = format_banner(ex, cmd, asked=True, injected=True, color=False)
+    lines = banner.splitlines()
+
+    assert len(lines) == 7  # top border + 5 content lines + bottom border
+    assert lines[0].startswith("╭─ blast wrap") and lines[0].endswith("╮")
+    assert lines[-1].startswith("╰") and lines[-1].endswith("╯")
+    assert banner.endswith("\n")
+
+    # Check that each interior line has the box character and consistent length
+    for line in lines[1:-1]:
+        assert line.startswith("│ ")
+        assert line.endswith(" │")
+        assert len(line) == len(lines[0])
+
+    # Check icon and info side-by-side
+    assert "◈" in banner
+    assert "○" in banner
+    assert "agent   claude" in banner
+    assert "session s_test123" in banner
+    assert "project blast" in banner
+    assert "/tmp/bus" in banner
+    assert "board   on  (skill + hooks + permissions)" in banner
+
+
+def test_format_banner_ascii_fallback():
+    ex = _fake_extractor()
+    cmd = ["claude"]
+    stream = _FakeStream(encoding="ascii")
+    banner = format_banner(ex, cmd, asked=True, injected=True, stream=stream, color=False)
+    lines = banner.splitlines()
+
+    assert len(lines) == 7
+    assert lines[0].startswith("+- blast wrap") and lines[0].endswith("+")
+    assert lines[-1].startswith("+") and lines[-1].endswith("+")
+    assert "◈" not in banner
+    assert "*" in banner
+    assert "o" in banner
+    assert "agent   claude" in banner
+
+
+def test_format_banner_color():
+    ex = _fake_extractor()
+    cmd = ["claude"]
+    colored = format_banner(ex, cmd, asked=True, injected=True, color=True)
+    uncolored = format_banner(ex, cmd, asked=True, injected=True, color=False)
+
+    assert "\033[" in colored
+    assert "\033[" not in uncolored
+
+
+def test_format_banner_board_variations():
+    ex = _fake_extractor(project="blast")
+
+    # Not claude (with project set)
+    b1 = format_banner(ex, ["python3", "agent.py"], asked=True, injected=False, color=False)
+    assert "board   off (not claude)" in b1
+
+    # No project
+    ex.project = None
+    b2 = format_banner(ex, ["claude"], asked=True, injected=False, color=False)
+    assert "board   off (no project resolved)" in b2
+
+    # Not asked (--no-blackboard)
+    ex.project = "blast"
+    b3 = format_banner(ex, ["claude"], asked=False, injected=False, color=False)
+    assert "board   off (--no-blackboard)" in b3
+
+
+def test_banner_prints_to_stderr(monkeypatch):
+    ex = _fake_extractor()
+    err = _FakeStream(encoding="utf-8")
+    monkeypatch.setattr("sys.stderr", err)
+
+    _banner(ex, ["claude"], asked=True, injected=True)
+    output = err.getvalue()
+
+    assert "blast wrap" in output
+    assert "agent   claude" in output
+    assert "╭" in output
+    assert output.endswith("\n\n")  # empty line below banner
+
+
+def test_format_banner_bus_home_shortening():
+    home_bus = str(Path.home() / ".blast" / "bus" / "extract.jsonl")
+    ex = _fake_extractor(bus_path=home_bus)
+    banner = format_banner(ex, ["claude"], asked=True, injected=True, color=False)
+    assert "~/.blast/bus/extract.jsonl" in banner

@@ -18,7 +18,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, TextIO
 
 from .learn import _extractor, _logging, extract_opts
 from .setup_claude import ALLOW, merge_settings
@@ -37,10 +37,15 @@ def inject_claude(cmd: List[str], plugin_dir: Path) -> List[str]:
     return [cmd[0], "--plugin-dir", str(plugin_dir), "--settings", json.dumps(settings), *cmd[1:]]
 
 
-def _banner(ex, cmd: List[str], asked: bool, injected: bool) -> None:
-    """A boxed startup summary on stderr: where events go, which project, what was injected."""
+def format_banner(ex, cmd: List[str], asked: bool, injected: bool,
+                  stream: Optional[TextIO] = None, color: Optional[bool] = None) -> str:
+    """Format a startup summary with a multi-line ASCII art icon and side-by-side info."""
     bus = ex.bus
     where = str(bus.path(ex.channel)) if hasattr(bus, "path") else f"{bus.url} channel {ex.channel}"
+    home = str(Path.home())
+    if where.startswith(home + "/") or where == home:
+        where = "~" + where[len(home):]
+
     if injected and Path(cmd[0]).name == "claude":
         board = "on  (skill + hooks + permissions)"
     elif not asked:
@@ -49,15 +54,104 @@ def _banner(ex, cmd: List[str], asked: bool, injected: bool) -> None:
         board = "off (no project resolved)"
     else:
         board = "off (not claude)"
-    rows = [("agent", " ".join(cmd[:1])), ("session", ex.session_id), ("project", ex.project or "none (turns untagged)"),
-            ("bus", where), ("board", board)]
-    lines = [f"{k:<8}{v}" for k, v in rows]
-    width = max(len(l) for l in lines + ["blast wrap"]) + 2
-    out = ["\u2554" + "\u2550" * width + "\u2557", "\u2551 " + "\u2736 blast wrap".ljust(width - 1) + "\u2551",
-           "\u255f" + "\u2500" * width + "\u2562"]
-    out += ["\u2551 " + l.ljust(width - 1) + "\u2551" for l in lines]
-    out.append("\u255a" + "\u2550" * width + "\u255d")
-    print("\n".join(out), file=sys.stderr)
+
+    target_stream = stream if stream is not None else sys.stderr
+    use_color = (target_stream.isatty() and not os.environ.get("NO_COLOR")) if color is None else color
+    encoding = getattr(target_stream, "encoding", None) or "utf-8"
+
+    can_unicode = True
+    try:
+        "╭─╮│╰─╯○◈".encode(encoding)
+    except (UnicodeEncodeError, LookupError):
+        can_unicode = False
+
+    if can_unicode:
+        box_tl, box_tr, box_bl, box_br, box_h, box_v = "╭", "╮", "╰", "╯", "─", "│"
+        node = "○"
+        core = "◈"
+        raw_icon = [
+            "   ○       ○   ",
+            "  ╭┴───────┴╮  ",
+            "  │  ◈ ─ ◈  │  ",
+            "  ╰┬───────┬╯  ",
+            "   ○       ○   ",
+        ]
+    else:
+        box_tl, box_tr, box_bl, box_br, box_h, box_v = "+", "+", "+", "+", "-", "|"
+        node = "o"
+        core = "*"
+        raw_icon = [
+            "   o       o   ",
+            "  +---------+  ",
+            "  |  * - *  |  ",
+            "  +---------+  ",
+            "   o       o   ",
+        ]
+
+    ESC = "\033["
+    RESET = f"{ESC}0m" if use_color else ""
+    BOLD = f"{ESC}1m" if use_color else ""
+    DIM = f"{ESC}2m" if use_color else ""
+    AMBER = f"{ESC}33m" if use_color else ""
+    CYAN = f"{ESC}36m" if use_color else ""
+    WHITE = f"{ESC}1;37m" if use_color else ""
+    GREEN = f"{ESC}32m" if use_color else ""
+
+    if use_color:
+        col_icon = [
+            f"   {CYAN}{node}{RESET}       {CYAN}{node}{RESET}   ",
+            f"{DIM}{raw_icon[1]}{RESET}",
+            f"{DIM}{raw_icon[2][:5]}{WHITE}{core}{DIM}{raw_icon[2][6:9]}{WHITE}{core}{DIM}{raw_icon[2][10:]}{RESET}",
+            f"{DIM}{raw_icon[3]}{RESET}",
+            f"   {CYAN}{node}{RESET}       {CYAN}{node}{RESET}   ",
+        ]
+    else:
+        col_icon = raw_icon
+
+    if use_color and board.startswith("on"):
+        board_disp = f"{GREEN}on{RESET}" + board[2:]
+    elif use_color and board.startswith("off"):
+        board_disp = f"{AMBER}off{RESET}" + board[3:]
+    else:
+        board_disp = board
+
+    rows = [
+        ("agent", " ".join(cmd[:1]), " ".join(cmd[:1])),
+        ("session", ex.session_id, ex.session_id),
+        ("project", ex.project or "none (turns untagged)", ex.project or "none (turns untagged)"),
+        ("bus", where, where),
+        ("board", board, board_disp),
+    ]
+
+    raw_info = [f"{k:<8}{v}" for k, v, _ in rows]
+    if use_color:
+        disp_info = [f"{DIM}{k:<8}{RESET}{disp_v}" for k, _, disp_v in rows]
+    else:
+        disp_info = raw_info
+
+    icon_w = len(raw_icon[0])
+    max_info = max(len(l) for l in raw_info)
+    inner_w = icon_w + 3 + max_info
+
+    rem = max(0, inner_w - 11)
+    if use_color:
+        top = f"{DIM}{box_tl}{box_h}{RESET} {BOLD}blast wrap{RESET} {DIM}{box_h * rem}{box_tr}{RESET}"
+        bot = f"{DIM}{box_bl}" + box_h * (inner_w + 2) + f"{box_br}{RESET}"
+    else:
+        top = f"{box_tl}{box_h} blast wrap {box_h * rem}{box_tr}"
+        bot = f"{box_bl}" + box_h * (inner_w + 2) + f"{box_br}"
+
+    out = [top]
+    for col_i, raw_inf, disp_inf in zip(col_icon, raw_info, disp_info):
+        pad = " " * (max_info - len(raw_inf))
+        out.append(f"{DIM}{box_v}{RESET} {col_i}   {disp_inf}{pad} {DIM}{box_v}{RESET}")
+    out.append(bot)
+    return "\n".join(out) + "\n"
+
+
+def _banner(ex, cmd: List[str], asked: bool, injected: bool) -> None:
+    """A boxed startup summary on stderr with a multi-line ASCII art icon on the left."""
+    print(format_banner(ex, cmd, asked, injected), file=sys.stderr)
 
 
 def cmd_wrap(args) -> None:
