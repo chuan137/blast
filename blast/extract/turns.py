@@ -7,6 +7,9 @@ only the new ones (the user's message, tool results) from each request, plus the
 (text, tool calls). When a reply ends the turn (``end_turn``, ``max_tokens``, ...) the
 steps are condensed into one ``Turn``: the unit the pipeline judges.
 
+A turn the user interrupts (a new prompt while a call was in flight, its reply never captured)
+is closed as incomplete when the prompt arrives; ``take_interrupted`` hands such turns over.
+
 A conversation is (session, first message): the agent's main loop and each subagent are
 separate conversations; requests without tools (title generation, quota checks) are
 skipped unless ``require_tools=False``.
@@ -138,15 +141,32 @@ def render_reply(r: Response) -> "tuple[List[str], List[str]]":
 
 
 def _new_messages(messages: List[Message], seen: Optional[int]) -> List[Message]:
-    """Messages added since the last request of this conversation. For a conversation seen
-    for the first time (or rewound), only what follows the last assistant message: a
-    resumed session's whole history is not a new turn."""
+    """Messages added since the last request of this conversation (assistant ones included). For a
+    conversation seen for the first time (or rewound), only what follows the last assistant
+    message: a resumed session's whole history is not a new turn."""
     if seen is not None and len(messages) >= seen:
-        new = messages[seen:]  # equal length: the same request again (a retry), nothing new
-    else:
-        last_assistant = max((i for i, m in enumerate(messages) if m.role == "assistant"), default=-1)
-        new = messages[last_assistant + 1:]
-    return [m for m in new if m.role != "assistant"]
+        return messages[seen:]  # equal length: the same request again (a retry), nothing new
+    last_assistant = max((i for i, m in enumerate(messages) if m.role == "assistant"), default=-1)
+    return messages[last_assistant + 1:]
+
+
+def _typed(m: Message) -> bool:
+    """A user message the user typed: text, no tool results (text next to tool results is the
+    harness's, e.g. "Tool loaded.")."""
+    return m.role == "user" and any(p.kind == "text" for p in m.parts) and not any(
+        p.kind == "tool_result" for p in m.parts)
+
+
+def _split_interrupted(new: List[Message]) -> "tuple[Optional[List[Message]], List[Message]]":
+    """(what still belongs to the previous turn, or None; what is this request's). An assistant
+    message among the new ones is a reply we never captured (the user interrupted the call);
+    when a typed prompt follows it, the turn before it ended there."""
+    cut = max((i for i, m in enumerate(new) if m.role == "assistant"
+               and any(_typed(n) for n in new[i + 1:])), default=-1)
+    if cut < 0:
+        return None, [m for m in new if m.role != "assistant"]
+    return ([m for m in new[:cut] if m.role != "assistant"],
+            [m for m in new[cut + 1:] if m.role != "assistant"])
 
 
 def conversation_key(session_id: str, messages: List[Message]) -> str:
@@ -164,6 +184,7 @@ class TurnAssembler:
         self.require_tools = require_tools
         self.max_conversations = max_conversations
         self._convs: Dict[str, _Conversation] = {}
+        self._interrupted: List[Turn] = []
 
     def add(self, session_id: str, provider: str, messages: List[Message], has_tools: bool,
             reply: Response, status: int = 200, at: Optional[float] = None) -> Optional[Turn]:
@@ -173,7 +194,9 @@ class TurnAssembler:
         at = time.time() if at is None else at
         key = conversation_key(session_id, messages)
         conv = self._convs.get(key)
-        new = _new_messages(messages, conv.seen if conv else None)
+        tail, new = _split_interrupted(_new_messages(messages, conv.seen if conv else None))
+        if conv is not None and conv.steps and tail is not None:
+            self._interrupt(conv, tail)
         if conv is None:
             conv = self._convs[key] = _Conversation(key=key, session_id=session_id)
             self._prune()
@@ -191,6 +214,17 @@ class TurnAssembler:
         if status < 400 and reply.ends_turn:
             return self._close(conv, incomplete=False)
         return None
+
+    def take_interrupted(self) -> List[Turn]:
+        """Turns closed (incomplete) because the user's next prompt arrived before their last reply."""
+        turns, self._interrupted = self._interrupted, []
+        return turns
+
+    def _interrupt(self, conv: _Conversation, tail: List[Message]) -> None:
+        lines, user_text, tool_errors = render_new(tail)
+        if lines:  # the results of the last step's tool calls: the agent's work, keep it
+            conv.steps.append(Step(lines, user_text, [], tool_errors, None, None, {}, None, conv.last))
+        self._interrupted.append(self._close(conv, incomplete=True))
 
     def flush_idle(self, idle_secs: float, now: Optional[float] = None) -> List[Turn]:
         """Turns whose agent went quiet mid-loop (crash, interrupt): closed as incomplete."""

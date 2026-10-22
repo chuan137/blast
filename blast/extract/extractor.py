@@ -153,6 +153,9 @@ class Extractor:
         })
         with self._lock:
             turn = self.turns.add(session_id, provider, messages, has_tools, reply, status=status, at=ended)
+            interrupted = self.turns.take_interrupted()
+        for t in interrupted:
+            self._publish_turn(t)
         if turn is not None:
             self._publish_turn(turn)
         else:

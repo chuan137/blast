@@ -178,6 +178,39 @@ def test_retried_request_is_not_counted_twice():
     assert turn.transcript.count("do it") == 1 and turn.steps == 2 and "Overloaded" in turn.transcript
 
 
+def test_interrupted_turn_is_closed_by_the_next_prompt():
+    # Trimmed from a raw capture: the user ran /model while a call was in flight; that call's reply was
+    # never captured, Claude Code recorded "(no content)", and the next request carries the new prompt.
+    asm = TurnAssembler()
+    u1 = user("build the audit")
+    a1 = assistant("", ("Bash", {"command": "pytest"}))
+    assert add(asm, [u1], anthropic_reply("", ("Bash", {"command": "pytest"}), "tool_use")) is None
+    prompt = {"role": "user", "content": [
+        {"type": "text", "text": "<command-name>/model</command-name>"},
+        {"type": "text", "text": "<local-command-stdout>Set model to Opus</local-command-stdout>"},
+        {"type": "text", "text": "did you create the topic"}]}
+    msgs = [u1, a1, tool_result("7 failed, 320 passed"), assistant("(no content)"), prompt]
+    turn = add(asm, msgs, anthropic_reply("Not yet."))
+    [old] = asm.take_interrupted()
+    assert old.incomplete and old.user == "build the audit" and "7 failed, 320 passed" in old.transcript
+    assert "did you create" not in old.transcript
+    assert turn is not None and turn.user == "did you create the topic" and turn.steps == 1
+    assert "7 failed" not in turn.transcript and not turn.incomplete
+    assert asm.take_interrupted() == []
+
+
+def test_mid_turn_text_next_to_tool_results_does_not_split_the_turn():
+    asm = TurnAssembler()
+    u1 = user("long job")
+    a1 = assistant("", ("Bash", {}))
+    add(asm, [u1], anthropic_reply("", ("Bash", {}), "tool_use"))
+    mid = {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": [{"type": "text", "text": "ok"}]},
+        {"type": "text", "text": "Tool loaded."}]}
+    turn = add(asm, [u1, a1, mid], anthropic_reply("done"))
+    assert asm.take_interrupted() == [] and turn.steps == 2 and turn.user == "long job"
+
+
 def test_idle_turns_are_flushed_as_incomplete():
     asm = TurnAssembler()
     msgs, has_tools = request_messages("anthropic", body([user("long job")]))
