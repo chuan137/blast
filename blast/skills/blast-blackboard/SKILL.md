@@ -34,8 +34,8 @@ Ids are per project: to cite an entry from another project, write `<project>:b_.
 on turn 1 to pull the project's long-term memory). Open anything you build on with
 `blast bb ref b_...|e_...|refs/<file>`. Don't read `blackboard.jsonl` directly:
 `show` gives the bounded view (latest checkpoint + entries after it).
-2. **Act, exactly once.** Pick the single action that most reduces uncertainty:
-* `blast bb act <topic> --kind propose|spike|critique --summary ...` — record this turn's one action.
+2. **Record exactly once.** Pick the single contribution that most reduces uncertainty:
+* `blast bb record <topic> --kind propose|spike|critique --summary ...` — record this turn's one contribution.
   * `propose`: optionally use `--link refines=b_...` to link the proposal being refined and `--confidence <number>` to record confidence.
   * `spike`: optionally use `--link tests=b_...` to link the tested proposal and `--confidence <number>` to record confidence.
   * `critique`: optionally use `--link reviews=b_...` to link the reviewed proposal and `--verdict CHALLENGE|ENDORSEMENT` to label the review.
@@ -153,7 +153,7 @@ When the turn is a focused check or tight turnaround, compress into 2–3 high-d
 
 ## Summary examples
 
-### Standard spike summary (`blast bb act ... --kind spike --attach <project-dir>/refs/<topic>-trace.log`)
+### Standard spike summary (`blast bb record ... --kind spike --attach <project-dir>/refs/<topic>-trace.log`)
 
 ```markdown
 Prompts reach the gate clean: all 9 replayed turns hold only what the user typed
@@ -167,7 +167,7 @@ Prompts reach the gate clean: all 9 replayed turns hold only what the user typed
 
 ```
 
-### Micro critique summary (`blast bb act ... --kind critique --verdict CHALLENGE --attach <project-dir>/refs/<topic>-patch_review.diff`)
+### Micro critique summary (`blast bb record ... --kind critique --verdict CHALLENGE --attach <project-dir>/refs/<topic>-patch_review.diff`)
 
 ```markdown
 CHALLENGE: Migration script drops foreign keys prematurely on active connections

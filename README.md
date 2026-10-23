@@ -78,7 +78,7 @@ Both `blast` and `python -m blast.cli` run the same entry point.
 ```bash
 blast bb ls                                   # this project's open topics
 blast bb show t_3d98e3e4                      # bounded turn context + a "next:" line
-blast bb act t_3d98e3e4 --kind spike --link tests=b_16733e7a --summary "16/16 repros pass" --attach report.md
+blast bb record t_3d98e3e4 --kind spike --link tests=b_16733e7a --summary "16/16 repros pass" --attach report.md
 blast bb check t_3d98e3e4                     # optional preview of mechanical stop rules
 blast bb decide t_3d98e3e4 stop --summary "..." --target-answered
 blast bb resolve t_3d98e3e4 --summary "..." --learning "reusable fact"   # scoped to the project

@@ -55,13 +55,13 @@ def test_full_turn_loop(run, engine, tmp_path):
     code, out, _ = run("bb", "show")  # only open topic is picked implicitly
     assert code == 0 and tid in out and "turn 1/3 is open" in out
 
-    code, out, _ = run("bb", "act", "--kind", "propose", "--summary", "OrderedDict LRU", "--author", "perf")
+    code, out, _ = run("bb", "record", "--kind", "propose", "--summary", "OrderedDict LRU", "--author", "perf")
     assert code == 0 and "PROPOSE" in out and "End the turn" in out
     assert "optional preview" in out
     idea = engine.get_blackboard_state(tid)["entries"][-1]["entry_id"]
 
     # A second action in the same turn is refused with exit 3 and a next: hint
-    code, _, err = run("bb", "act", "--kind", "spike", "--summary", "x")
+    code, _, err = run("bb", "record", "--kind", "spike", "--summary", "x")
     assert code == 3 and "refused" in err and "next:" in err
 
     code, out, _ = run("bb", "check")
@@ -71,7 +71,7 @@ def test_full_turn_loop(run, engine, tmp_path):
 
     report = tmp_path / "bench.md"
     report.write_text("# bench\n11.8MB\n")
-    code, out, _ = run("bb", "act", tid, "--kind", "spike", "--link", f"tests={idea}",
+    code, out, _ = run("bb", "record", tid, "--kind", "spike", "--link", f"tests={idea}",
                        "--summary", "11.8MB RSS", "--attach", str(report))
     assert code == 0
     spike = engine.get_blackboard_state(tid)["entries"][-1]
@@ -96,13 +96,13 @@ def test_full_turn_loop(run, engine, tmp_path):
 
 def test_stdin_and_file_text(run, engine, tmp_path):
     tid = _declare(run)
-    code, _, _ = run("bb", "act", tid, "--kind", "propose", "--summary", "-", stdin="from stdin\n")
+    code, _, _ = run("bb", "record", tid, "--kind", "propose", "--summary", "-", stdin="from stdin\n")
     assert code == 0
     assert engine.get_blackboard_state(tid)["entries"][-1]["summary"] == "from stdin"
     run("bb", "decide", tid, "continue", "--summary", "r")
     f = tmp_path / "c.txt"
     f.write_text("from file")
-    code, _, _ = run("bb", "act", tid, "--kind", "critique", "--verdict", "endorsement", "--summary", f"@{f}")
+    code, _, _ = run("bb", "record", tid, "--kind", "critique", "--verdict", "endorsement", "--summary", f"@{f}")
     rec = engine.get_blackboard_state(tid)["entries"][-1]
     assert code == 0 and rec["summary"] == "from file" and rec["critique_type"] == "ENDORSEMENT"
 
@@ -114,9 +114,9 @@ def test_topic_required_when_ambiguous(run):
     assert code == 2 and "several open topics" in err
 
 
-def test_act_dispatches_by_kind(run, engine):
+def test_record_dispatches_by_kind(run, engine):
     tid = _declare(run)
-    code, _, _ = run("bb", "act", tid, "--kind", "propose", "--summary", "A", "--confidence", "0.7",
+    code, _, _ = run("bb", "record", tid, "--kind", "propose", "--summary", "A", "--confidence", "0.7",
                      "--link", "refines=b_parent")
     assert code == 0
     proposal = engine.get_blackboard_state(tid)["entries"][-1]
@@ -124,7 +124,7 @@ def test_act_dispatches_by_kind(run, engine):
     assert proposal["links"] == [{"relation": "refines", "entry_id": "b_parent"}]
 
     run("bb", "decide", tid, "continue", "--summary", "test spike")
-    code, _, _ = run("bb", "act", tid, "--kind", "spike", "--summary", "Measured", "--link",
+    code, _, _ = run("bb", "record", tid, "--kind", "spike", "--summary", "Measured", "--link",
                      f"tests={proposal['entry_id']}", "--changed-file", "src/cache.py")
     assert code == 0
     spike = engine.get_blackboard_state(tid)["entries"][-1]
@@ -133,7 +133,7 @@ def test_act_dispatches_by_kind(run, engine):
     assert spike["changed_files"] == ["src/cache.py"]
 
     run("bb", "decide", tid, "continue", "--summary", "review result")
-    code, _, _ = run("bb", "act", tid, "--kind", "critique", "--summary", "Accepted", "--link",
+    code, _, _ = run("bb", "record", tid, "--kind", "critique", "--summary", "Accepted", "--link",
                      f"reviews={proposal['entry_id']}", "--verdict", "endorsement")
     assert code == 0
     critique = engine.get_blackboard_state(tid)["entries"][-1]
@@ -143,33 +143,33 @@ def test_act_dispatches_by_kind(run, engine):
 
 def test_old_action_commands_are_removed():
     parser = build_parser()
-    for command in ("propose", "spike", "critique"):
+    for command in ("act", "propose", "spike", "critique"):
         with pytest.raises(SystemExit) as exc:
             parser.parse_args(["bb", command, "--summary", "legacy"])
         assert exc.value.code == 2
     with pytest.raises(SystemExit) as exc:
-        parser.parse_args(["bb", "act", "--kind", "spike", "--summary", "x", "--data", "{}"])
+        parser.parse_args(["bb", "record", "--kind", "spike", "--summary", "x", "--data", "{}"])
     assert exc.value.code == 2
 
 
 def test_failed_record_removes_attachment(run, engine, tmp_path):
     tid = _declare(run)
-    run("bb", "act", tid, "--kind", "propose", "--summary", "A")
+    run("bb", "record", tid, "--kind", "propose", "--summary", "A")
     f = tmp_path / "x.md"
     f.write_text("x")
-    code, _, _ = run("bb", "act", tid, "--kind", "spike", "--summary", "y", "--attach", str(f))
+    code, _, _ = run("bb", "record", tid, "--kind", "spike", "--summary", "y", "--attach", str(f))
     assert code == 3
     assert list(engine.refs_dir.iterdir()) == []
 
 
 def test_project_ref_attachment_is_not_copied(run, engine):
     tid = _declare(run)
-    run("bb", "act", tid, "--kind", "propose", "--summary", "A")
+    run("bb", "record", tid, "--kind", "propose", "--summary", "A")
     run("bb", "decide", tid, "continue", "--summary", "more")
     attachment = engine.refs_dir / "shared-report.md"
     attachment.write_text("central artifact")
 
-    code, _, _ = run("bb", "act", tid, "--kind", "spike", "--summary", "B", "--attach", str(attachment))
+    code, _, _ = run("bb", "record", tid, "--kind", "spike", "--summary", "B", "--attach", str(attachment))
     assert code == 0
     spike = engine.get_blackboard_state(tid)["entries"][-1]
     assert spike["refs"] == ["refs/shared-report.md"]
@@ -181,7 +181,7 @@ def test_project_ref_attachment_is_not_copied(run, engine):
 
 def test_mechanical_stop_is_reported(run, engine):
     tid = _declare(run, budget=1)
-    run("bb", "act", tid, "--kind", "propose", "--summary", "A")
+    run("bb", "record", tid, "--kind", "propose", "--summary", "A")
     code, out, _ = run("bb", "decide", tid, "continue", "--summary", "more")
     assert code == 0 and "forced to STOP" in out
 
@@ -196,7 +196,7 @@ def test_extend_is_human_only(run):
 
 def test_compact_defaults_to_everything_since_checkpoint(run, engine):
     tid = _declare(run)
-    run("bb", "act", tid, "--kind", "propose", "--summary", "A")
+    run("bb", "record", tid, "--kind", "propose", "--summary", "A")
     run("bb", "decide", tid, "continue", "--summary", "r")
     code, out, _ = run("bb", "compact", tid, "--summary", "T1: proposed A")
     assert code == 0 and "supersedes 2 entries" in out
@@ -240,7 +240,7 @@ def test_session_start_debug_logs_only_to_stderr(run, monkeypatch):
 
 def test_stop_hook_blocks_only_this_sessions_unfinished_turn(run, tmp_path):
     tid = _declare(run)
-    _, out, _ = run("bb", "act", tid, "--kind", "propose", "--summary", "A")
+    _, out, _ = run("bb", "record", tid, "--kind", "propose", "--summary", "A")
     transcript = tmp_path / "t.jsonl"
 
     transcript.write_text("unrelated session\n")
@@ -274,7 +274,7 @@ def test_stop_hook_blocks_only_this_sessions_unfinished_turn(run, tmp_path):
 
 def test_subagent_stop_uses_agent_transcript(run, tmp_path):
     tid = _declare(run)
-    _, out, _ = run("bb", "act", tid, "--kind", "propose", "--summary", "A")
+    _, out, _ = run("bb", "record", tid, "--kind", "propose", "--summary", "A")
     main_t, agent_t = tmp_path / "main.jsonl", tmp_path / "agent.jsonl"
     main_t.write_text(out)
     agent_t.write_text("nothing")

@@ -6,7 +6,7 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb ls                                  open topics
     blast bb show [TOPIC]                        bounded context for the next turn + what to do next
     blast bb declare TITLE --target ... --constraint ... --budget 3
-    blast bb act [TOPIC] --kind propose|spike|critique --summary ...
+    blast bb record [TOPIC] --kind propose|spike|critique --summary ...
     blast bb check    [TOPIC]                    optional preview of mechanical stop rules
     blast bb decide   [TOPIC] continue|stop --summary ...
     blast bb resolve  [TOPIC] --summary ... --learning ... [--status RESOLVED]
@@ -167,7 +167,7 @@ def next_step(t: Dict[str, Any]) -> str:
         return f"budget used up. blast bb resolve {tid} --status BUDGET_LIMITED --summary \"...\" (or ask a human to extend)"
     nt = t["current_turn"] + 1
     return (f"turn {nt}/{t['budget_max_turns']} is open: record exactly one action "
-            f"(blast bb act {tid} --kind propose|spike|critique ...)")
+            f"(blast bb record {tid} --kind propose|spike|critique ...)")
 
 
 def _entry_line(e: Dict[str, Any]) -> str:
@@ -354,7 +354,7 @@ def _record(args, eng: BlastEngine, action: str, **fields) -> None:
     _wrote(args, eng, tid, eid)
 
 
-def cmd_act(args, eng):
+def cmd_record(args, eng):
     relation = {"propose": "refines", "spike": "tests", "critique": "reviews"}[args.kind]
     links = []
     for value in args.link or []:
@@ -794,7 +794,7 @@ def build_parser() -> argparse.ArgumentParser:
     write_opts(sp, topic=False, summary_required=False)
     sp.set_defaults(fn=cmd_declare)
 
-    sp = bb.add_parser("act", parents=[common], help="record a turn action")
+    sp = bb.add_parser("record", parents=[common], help="record a turn contribution")
     sp.add_argument("--kind", required=True, choices=["propose", "spike", "critique"],
                     help="action kind")
     action_opts(sp)
@@ -803,7 +803,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--verdict", choices=["CHALLENGE", "ENDORSEMENT"],
                     type=str.upper, help="critique judgment")
     sp.add_argument("--confidence", type=float, help="proposal or spike confidence")
-    sp.set_defaults(fn=cmd_act)
+    sp.set_defaults(fn=cmd_record)
 
     sp = bb.add_parser("check", parents=[common], help="optional read-only preview of mechanical stop rules")
     sp.add_argument("topic", nargs="?")

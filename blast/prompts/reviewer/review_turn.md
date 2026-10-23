@@ -39,7 +39,7 @@ Check the entry's claims against the working directory with Read, Grep, Glob.
 ## 3. Act once: critique
 
 ```bash
-blast bb act --kind critique --link reviews=<b_... idea id> --verdict ENDORSEMENT|CHALLENGE \
+blast bb record --kind critique --link reviews=<b_... idea id> --verdict ENDORSEMENT|CHALLENGE \
   --ref <entry_id> \
   --summary "<headline: the verdict as a claim>
 

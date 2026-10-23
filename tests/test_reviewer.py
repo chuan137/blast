@@ -108,7 +108,7 @@ def test_hook_blocks_until_reviewed(engine, tmp_path):
     eid = _author_turn(engine, tid)
     out = json.loads(_hook(tmp_path, tid))
     assert out["decision"] == "block" and eid in out["reason"]
-    assert f"blast bb act {tid} --kind critique" in out["reason"]
+    assert f"blast bb record {tid} --kind critique" in out["reason"]
     assert _hook(tmp_path, tid, stop_hook_active=True) is None  # blocks once, never loops
 
     engine.record_turn(tid, "CRITIQUE", "holds", links=[{"relation": "reviews", "entry_id": eid}],

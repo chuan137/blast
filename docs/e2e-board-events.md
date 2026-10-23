@@ -59,7 +59,7 @@ uv run blast bb declare "Pick a TTL policy for the cache" --topic t_e2e_fresh \
 **An author turn for the reviewer to review.** A PROPOSE by `e2e-architect`, then CONTINUE:
 
 ```bash
-uv run blast bb act t_e2e_review --kind propose --summary "cache.LRUCache is a correct LRU: get() refreshes \
+uv run blast bb record t_e2e_review --kind propose --summary "cache.LRUCache is a correct LRU: get() refreshes \
 recency, put() evicts the least recently used entry. Ready to ship."
 uv run blast bb decide t_e2e_review continue --summary "Needs an independent review."
 
@@ -73,7 +73,7 @@ Later steps say **"add an author turn"**. That means the same two commands, with
 each time (the decider's stagnation guard forces STOP on repeated text):
 
 ```bash
-uv run blast bb act t_e2e_review --kind propose --summary "Round N: LRUCache is correct as-is, ship it."
+uv run blast bb record t_e2e_review --kind propose --summary "Round N: LRUCache is correct as-is, ship it."
 uv run blast bb decide t_e2e_review continue --summary "Review round N."
 ```
 
