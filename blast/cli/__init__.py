@@ -6,9 +6,7 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb ls                                  open topics
     blast bb show [TOPIC]                        bounded context for the next turn + what to do next
     blast bb declare TITLE --target ... --constraint ... --budget 3
-    blast bb propose  [TOPIC] --summary ...
-    blast bb spike    [TOPIC] --summary ... --data '{"rss_mb": 11.8}' --attach report.md
-    blast bb critique [TOPIC] --type CHALLENGE --idea b_... --summary ...
+    blast bb act [TOPIC] --kind propose|spike|critique --summary ...
     blast bb check    [TOPIC]                    optional preview of mechanical stop rules
     blast bb decide   [TOPIC] continue|stop --summary ...
     blast bb resolve  [TOPIC] --summary ... --learning ... [--status RESOLVED]
@@ -169,7 +167,7 @@ def next_step(t: Dict[str, Any]) -> str:
         return f"budget used up. blast bb resolve {tid} --status BUDGET_LIMITED --summary \"...\" (or ask a human to extend)"
     nt = t["current_turn"] + 1
     return (f"turn {nt}/{t['budget_max_turns']} is open: record exactly one action "
-            f"(blast bb propose | spike | critique {tid} ...)")
+            f"(blast bb act {tid} --kind propose|spike|critique ...)")
 
 
 def _entry_line(e: Dict[str, Any]) -> str:
@@ -348,19 +346,21 @@ def _record(args, eng: BlastEngine, action: str, **fields) -> None:
     _wrote(args, eng, tid, eid)
 
 
-def cmd_propose(args, eng):
-    _record(args, eng, "PROPOSE", parent_id=args.parent, confidence=args.confidence,
-            metadata=_json_arg(args.meta, "--meta"))
-
-
-def cmd_spike(args, eng):
-    _record(args, eng, "SPIKE_RESULT", idea_id=args.idea, data=_json_arg(args.data, "--data"),
-            confidence=args.confidence, confidence_delta=args.confidence_delta)
-
-
-def cmd_critique(args, eng):
-    _record(args, eng, "CRITIQUE", idea_id=args.idea, critique_type=args.type.upper(),
-            data=_json_arg(args.data, "--data"), confidence_delta=args.confidence_delta)
+def cmd_act(args, eng):
+    if args.kind == "propose":
+        if args.idea is not None or args.type is not None or args.data is not None:
+            raise CliError("--idea, --type, and --data are only valid for spike or critique actions")
+        _record(args, eng, "PROPOSE", parent_id=args.parent, confidence=args.confidence)
+    elif args.kind == "spike":
+        if args.parent is not None or args.type is not None:
+            raise CliError("--parent is only valid for propose; --type is only valid for critique")
+        _record(args, eng, "SPIKE_RESULT", idea_id=args.idea,
+                data=_json_arg(args.data, "--data"), confidence=args.confidence)
+    else:
+        if args.parent is not None or args.confidence is not None:
+            raise CliError("--parent is only valid for propose; --confidence is not valid for critique")
+        _record(args, eng, "CRITIQUE", idea_id=args.idea,
+                critique_type=(args.type or "CHALLENGE").upper(), data=_json_arg(args.data, "--data"))
 
 
 def cmd_check(args, eng):
@@ -776,28 +776,16 @@ def build_parser() -> argparse.ArgumentParser:
     write_opts(sp, topic=False, summary_required=False)
     sp.set_defaults(fn=cmd_declare)
 
-    sp = bb.add_parser("propose", parents=[common], help="turn action: propose an idea")
+    sp = bb.add_parser("act", parents=[common], help="record a turn action")
+    sp.add_argument("--kind", required=True, choices=["propose", "spike", "critique"],
+                    help="action kind")
     action_opts(sp)
-    sp.add_argument("--parent", help="idea this refines")
-    sp.add_argument("--confidence", type=float)
-    sp.add_argument("--meta", help="JSON object")
-    sp.set_defaults(fn=cmd_propose)
-
-    sp = bb.add_parser("spike", parents=[common], help="turn action: record an empirical result")
-    action_opts(sp)
-    sp.add_argument("--idea", help="idea this tests")
-    sp.add_argument("--data", help="JSON object of measurements")
-    sp.add_argument("--confidence", type=float)
-    sp.add_argument("--confidence-delta", type=float)
-    sp.set_defaults(fn=cmd_spike)
-
-    sp = bb.add_parser("critique", parents=[common], help="turn action: critique or endorse an idea")
-    action_opts(sp)
-    sp.add_argument("--type", default="CHALLENGE", help="CHALLENGE | ENDORSEMENT | ... (default CHALLENGE)")
-    sp.add_argument("--idea", help="idea under review")
-    sp.add_argument("--data", help="JSON object")
-    sp.add_argument("--confidence-delta", type=float)
-    sp.set_defaults(fn=cmd_critique)
+    sp.add_argument("--parent", help="proposal this refines (propose only)")
+    sp.add_argument("--idea", help="idea this tests or reviews (spike/critique only)")
+    sp.add_argument("--type", help="critique type: CHALLENGE or ENDORSEMENT")
+    sp.add_argument("--data", help="JSON evidence or measurements (spike/critique)")
+    sp.add_argument("--confidence", type=float, help="proposal or spike confidence")
+    sp.set_defaults(fn=cmd_act)
 
     sp = bb.add_parser("check", parents=[common], help="optional read-only preview of mechanical stop rules")
     sp.add_argument("topic", nargs="?")

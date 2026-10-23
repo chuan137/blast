@@ -39,8 +39,8 @@ Check the entry's claims against the working directory with Read, Grep, Glob.
 ## 3. Act once: critique
 
 ```bash
-blast bb critique --idea <b_... idea id> --type ENDORSEMENT|CHALLENGE \
-  --ref <entry_id> --confidence-delta <-0.5..0.5> \
+blast bb act --kind critique --idea <b_... idea id> --type ENDORSEMENT|CHALLENGE \
+  --ref <entry_id> \
   --summary "<headline: the verdict as a claim>
 
 <evidence: file:line, numbers, what you checked>

@@ -34,7 +34,7 @@ and any `user` that starts with an XML-like tag.
   `blast bb declare "Extractor: user prompts and noise" --target "Audit over all replayed raw captures meets every target in docs/prompts/fix-extractor.md" --constraint "One fix per iteration, each followed by a data spike" --constraint "Never resolve or extend; the user closes the topic" --budget 8`
   and cite `t_bfe96178` / `b_d32f6acb` in its first entry. Use `BLAST_AUTHOR=claude-extractor-loop`.
 - Every iteration ends with exactly one action and one decider:
-  - the action is a `blast bb spike` (for iterations that only analyse, too), first line = the result
+  - the action is `blast bb act --kind spike` (for iterations that only analyse, too), first line = the result
     ("Side calls no longer become turns: empty user 11 -> 0 over 212 replayed turns"), the audit numbers in
     `--data`, the full analysis in `--attach`, `--ref` to the previous iteration's entry;
   - then `blast bb decide <topic> continue --summary "..."` naming the next iteration's question.
