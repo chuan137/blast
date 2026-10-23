@@ -346,7 +346,7 @@ def _record(args, eng: BlastEngine, action: str, **fields) -> None:
         eng.record_turn(
             tid, action, _text(args.summary), entry_id=eid,
             refs=_split_ids(args.ref) + rels, author=_author(args),
-            changed_files=args.changed_file, **fields,
+            **fields,
         )
     except BaseException:
         _unattach(eng, copied_rels)
@@ -768,7 +768,6 @@ def build_parser() -> argparse.ArgumentParser:
     def record_opts(sp):
         write_opts(sp)
         sp.add_argument("--attach", action="append", help="attach a project file in place, or copy an external file into refs/")
-        sp.add_argument("--changed-file", action="append", help="file changed by this action (repeatable)")
 
     bb = sub.add_parser("bb", help="blackboard").add_subparsers(dest="cmd", required=True)
 

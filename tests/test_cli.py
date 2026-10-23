@@ -125,12 +125,12 @@ def test_record_dispatches_by_kind(run, engine):
 
     run("bb", "decide", tid, "continue", "--summary", "test spike")
     code, _, _ = run("bb", "record", tid, "--kind", "spike", "--summary", "Measured", "--link",
-                     f"tests={proposal['entry_id']}", "--changed-file", "src/cache.py")
+                     f"tests={proposal['entry_id']}")
     assert code == 0
     spike = engine.get_blackboard_state(tid)["entries"][-1]
     assert spike["action"] == "SPIKE_RESULT"
     assert spike["links"] == [{"relation": "tests", "entry_id": proposal["entry_id"]}]
-    assert spike["changed_files"] == ["src/cache.py"]
+    assert "changed_files" not in spike
 
     run("bb", "decide", tid, "continue", "--summary", "review result")
     code, _, _ = run("bb", "record", tid, "--kind", "critique", "--summary", "Accepted", "--link",
@@ -152,6 +152,9 @@ def test_old_action_commands_are_removed():
     assert exc.value.code == 2
     with pytest.raises(SystemExit) as exc:
         parser.parse_args(["bb", "record", "--kind", "spike", "--summary", "x", "--turn", "1"])
+    assert exc.value.code == 2
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["bb", "record", "--kind", "spike", "--summary", "x", "--changed-file", "src/a.py"])
     assert exc.value.code == 2
 
 

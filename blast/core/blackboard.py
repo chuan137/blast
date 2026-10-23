@@ -336,7 +336,6 @@ class BlackboardMixin:
         confidence: Optional[float] = None,
         turn: Optional[int] = None,
         refs: Optional[List[str]] = None,
-        changed_files: Optional[List[str]] = None,
         author: str = "agent",
         entry_id: Optional[str] = None,
     ) -> str:
@@ -352,8 +351,6 @@ class BlackboardMixin:
             if (not isinstance(link, dict) or link.get("relation") != expected_relation
                     or not isinstance(link.get("entry_id"), str) or not link["entry_id"]):
                 raise ValueError(f"{act} links must use relation {expected_relation!r} and a non-empty entry_id")
-        if changed_files is not None and any(not isinstance(path, str) or not path for path in changed_files):
-            raise ValueError("changed_files must contain non-empty paths")
 
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -402,9 +399,6 @@ class BlackboardMixin:
                         entry["confidence"] = confidence
                 elif act == "CRITIQUE":
                     entry["critique_type"] = critique_type or "CRITIQUE"
-                if changed_files:
-                    entry["changed_files"] = list(changed_files)
-
                 write_locked(f, entry)
                 return eid
             finally:

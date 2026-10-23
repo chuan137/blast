@@ -39,7 +39,7 @@ on turn 1 to pull the project's long-term memory). Open anything you build on wi
   * `propose`: optionally use `--link refines=b_...` to link the proposal being refined and `--confidence <number>` to record confidence.
   * `spike`: optionally use `--link tests=b_...` to link the tested proposal and `--confidence <number>` to record confidence.
   * `critique`: optionally use `--link reviews=b_...` to link the reviewed proposal and `--verdict CHALLENGE|ENDORSEMENT` to label the review.
-  * All kinds accept repeatable `--attach <path>` options for supporting files and `--changed-file <path>` for files changed by the action.
+  * All kinds accept repeatable `--attach <path>` options for supporting files.
 
 
 `--summary` is the entry's only text: Markdown, at most 1500 characters.
