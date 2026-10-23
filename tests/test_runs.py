@@ -190,7 +190,7 @@ def test_reviewer_is_due_after_another_authors_proposal(engine):
     assert open_work(t, EXPLORE, alive=DEAD) is None
     assert open_work(t, EXPLORE, reviewer_enabled=False, alive=DEAD)["kind"] == "turn"
 
-    engine.record_turn(tid, action="CRITIQUE", idea_id=pid_, critique_type="CHALLENGE",
+    engine.record_turn(tid, action="CRITIQUE", links=[{"relation": "reviews", "entry_id": pid_}], critique_type="CHALLENGE",
                        summary="Needs numbers.", author=REVIEWER_AUTHOR)
     engine.decide_turn(tid, verdict="CONTINUE", summary="Measure it.")
     t = _state(engine, tid)

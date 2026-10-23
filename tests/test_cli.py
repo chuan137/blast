@@ -71,11 +71,11 @@ def test_full_turn_loop(run, engine, tmp_path):
 
     report = tmp_path / "bench.md"
     report.write_text("# bench\n11.8MB\n")
-    code, out, _ = run("bb", "act", tid, "--kind", "spike", "--idea", idea, "--summary", "11.8MB RSS",
-                       "--data", '{"rss_mb": 11.8}', "--attach", str(report))
+    code, out, _ = run("bb", "act", tid, "--kind", "spike", "--link", f"tests={idea}",
+                       "--summary", "11.8MB RSS", "--attach", str(report))
     assert code == 0
     spike = engine.get_blackboard_state(tid)["entries"][-1]
-    assert spike["data"] == {"rss_mb": 11.8}
+    assert spike["links"] == [{"relation": "tests", "entry_id": idea}]
     rel = f"refs/{spike['entry_id']}.md"
     assert rel in spike["refs"] and (engine.project_dir / rel).read_text() == "# bench\n11.8MB\n"
 
@@ -102,7 +102,7 @@ def test_stdin_and_file_text(run, engine, tmp_path):
     run("bb", "decide", tid, "continue", "--summary", "r")
     f = tmp_path / "c.txt"
     f.write_text("from file")
-    code, _, _ = run("bb", "act", tid, "--kind", "critique", "--type", "endorsement", "--summary", f"@{f}")
+    code, _, _ = run("bb", "act", tid, "--kind", "critique", "--verdict", "endorsement", "--summary", f"@{f}")
     rec = engine.get_blackboard_state(tid)["entries"][-1]
     assert code == 0 and rec["summary"] == "from file" and rec["critique_type"] == "ENDORSEMENT"
 
@@ -116,25 +116,29 @@ def test_topic_required_when_ambiguous(run):
 
 def test_act_dispatches_by_kind(run, engine):
     tid = _declare(run)
-    code, _, _ = run("bb", "act", tid, "--kind", "propose", "--summary", "A", "--confidence", "0.7")
+    code, _, _ = run("bb", "act", tid, "--kind", "propose", "--summary", "A", "--confidence", "0.7",
+                     "--link", "refines=b_parent")
     assert code == 0
     proposal = engine.get_blackboard_state(tid)["entries"][-1]
     assert proposal["action"] == "PROPOSE" and proposal["confidence"] == 0.7
+    assert proposal["links"] == [{"relation": "refines", "entry_id": "b_parent"}]
 
     run("bb", "decide", tid, "continue", "--summary", "test spike")
-    code, _, _ = run("bb", "act", tid, "--kind", "spike", "--summary", "Measured", "--idea",
-                     proposal["entry_id"], "--data", '{"samples": 3}')
+    code, _, _ = run("bb", "act", tid, "--kind", "spike", "--summary", "Measured", "--link",
+                     f"tests={proposal['entry_id']}", "--changed-file", "src/cache.py")
     assert code == 0
     spike = engine.get_blackboard_state(tid)["entries"][-1]
-    assert spike["action"] == "SPIKE_RESULT" and spike["idea_id"] == proposal["entry_id"]
-    assert spike["data"] == {"samples": 3}
+    assert spike["action"] == "SPIKE_RESULT"
+    assert spike["links"] == [{"relation": "tests", "entry_id": proposal["entry_id"]}]
+    assert spike["changed_files"] == ["src/cache.py"]
 
     run("bb", "decide", tid, "continue", "--summary", "review result")
-    code, _, _ = run("bb", "act", tid, "--kind", "critique", "--summary", "Accepted", "--idea",
-                     proposal["entry_id"], "--type", "endorsement")
+    code, _, _ = run("bb", "act", tid, "--kind", "critique", "--summary", "Accepted", "--link",
+                     f"reviews={proposal['entry_id']}", "--verdict", "endorsement")
     assert code == 0
     critique = engine.get_blackboard_state(tid)["entries"][-1]
     assert critique["action"] == "CRITIQUE" and critique["critique_type"] == "ENDORSEMENT"
+    assert critique["links"] == [{"relation": "reviews", "entry_id": proposal["entry_id"]}]
 
 
 def test_old_action_commands_are_removed():
@@ -143,6 +147,9 @@ def test_old_action_commands_are_removed():
         with pytest.raises(SystemExit) as exc:
             parser.parse_args(["bb", command, "--summary", "legacy"])
         assert exc.value.code == 2
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["bb", "act", "--kind", "spike", "--summary", "x", "--data", "{}"])
+    assert exc.value.code == 2
 
 
 def test_failed_record_removes_attachment(run, engine, tmp_path):

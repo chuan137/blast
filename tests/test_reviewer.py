@@ -53,7 +53,8 @@ def test_not_due_while_awaiting_decider_or_after_stop(engine):
 def test_not_due_after_own_critique_or_without_budget(engine):
     tid = _topic(engine, budget=2)
     eid = _author_turn(engine, tid)
-    engine.record_turn(tid, "CRITIQUE", "LRU holds", idea_id=eid, critique_type="ENDORSEMENT", author=REVIEWER_AUTHOR)
+    engine.record_turn(tid, "CRITIQUE", "LRU holds", links=[{"relation": "reviews", "entry_id": eid}],
+                       critique_type="ENDORSEMENT", author=REVIEWER_AUTHOR)
     engine.decide_turn(tid, "CONTINUE", "author next", author=REVIEWER_AUTHOR)
     assert reviewer_due(state(engine, tid)) is None  # reviewer's own turn
     engine.declare_topic("t_2", "x", budget_max_turns=1)
@@ -110,7 +111,8 @@ def test_hook_blocks_until_reviewed(engine, tmp_path):
     assert f"blast bb act {tid} --kind critique" in out["reason"]
     assert _hook(tmp_path, tid, stop_hook_active=True) is None  # blocks once, never loops
 
-    engine.record_turn(tid, "CRITIQUE", "holds", idea_id=eid, critique_type="ENDORSEMENT", author=REVIEWER_AUTHOR)
+    engine.record_turn(tid, "CRITIQUE", "holds", links=[{"relation": "reviews", "entry_id": eid}],
+                       critique_type="ENDORSEMENT", author=REVIEWER_AUTHOR)
     transcript = tmp_path / "t.jsonl"
     transcript.write_text(json.dumps({"tool_result": f"recorded {state(engine, tid)['entries'][-1]['entry_id']}"}))
     out = json.loads(_hook(tmp_path, tid, transcript_path=str(transcript)))

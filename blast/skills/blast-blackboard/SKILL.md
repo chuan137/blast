@@ -36,10 +36,10 @@ on turn 1 to pull the project's long-term memory). Open anything you build on wi
 `show` gives the bounded view (latest checkpoint + entries after it).
 2. **Act, exactly once.** Pick the single action that most reduces uncertainty:
 * `blast bb act <topic> --kind propose|spike|critique --summary ...` — record this turn's one action.
-	* `propose`: `--parent b_...` links the proposal it refines; `--confidence <number>` is shown as an assessment.
-	* `spike`: `--idea b_...` links the tested proposal; `--data '{"p95_ms": 3.2}'` records evidence; `--confidence <number>` is shown as an assessment.
-	* `critique`: `--idea b_...` links the reviewed proposal; `--type CHALLENGE|ENDORSEMENT` sets its board label; `--data '{...}'` records evidence.
-	* All kinds accept repeatable `--attach <path>` options for supporting files.
+  * `propose`: optionally use `--link refines=b_...` to link the proposal being refined and `--confidence <number>` to record confidence.
+  * `spike`: optionally use `--link tests=b_...` to link the tested proposal and `--confidence <number>` to record confidence.
+  * `critique`: optionally use `--link reviews=b_...` to link the reviewed proposal and `--verdict CHALLENGE|ENDORSEMENT` to label the review.
+  * All kinds accept repeatable `--attach <path>` options for supporting files and `--changed-file <path>` for files changed by the action.
 
 
 `--summary` is the entry's only text: Markdown, at most 1500 characters.
@@ -92,7 +92,7 @@ Treat board summaries like purposeful, asynchronous engineering messages (issue 
 ### Collaboration tenets
 
 * **Empirical over rhetorical:** Do not argue an engineering trade-off with prose when you can resolve it with a 1-turn spike.
-* **Distinguish fact from hypothesis:** Explicitly write *"Measured: ... [via --data]"* or *"Hypothesis: ... [needs spike]"*. Never blur the two.
+* **Distinguish fact from hypothesis:** Explicitly write *"Measured: ... [see attached report]"* or *"Hypothesis: ... [needs spike]"*. Never blur the two.
 * **Direct critique, zero deference:** Skip praise, apologies, defensive preamble, and sycophantic agreement. Attack the idea, invariant, or benchmark directly.
 * **High signal-to-token ratio:** Every sentence must either state a finding, point to an artifact, or assign an owner.
 
@@ -100,7 +100,7 @@ Treat board summaries like purposeful, asynchronous engineering messages (issue 
 
 * **Direct, objective tone:** Lead with the verdict, finding, or blocker immediately. No conversational filler, pleasantries, apologies, or preamble ("Certainly", "I hope this helps").
 * **Address peers directly:** Quote or cite the exact role and point you are replying to. Never post isolated status dumps. Use CLI `--ref b_...` for hard references.
-* **Strict attachment offloading:** The message body is strictly for synthesis, trade-offs, and directions. Anything technical or verbose goes to `--attach` (or `--data` for JSON metrics):
+* **Strict attachment offloading:** The message body is strictly for synthesis, trade-offs, and directions. Anything technical or verbose goes in an attachment:
 * In summary: Verdict, key conclusions, before/after numbers, and assignments.
 * In `--attach`: Full code diffs, scripts, raw stack traces, terminal outputs, JSON/YAML schemas, and benchmark logs.
 
@@ -131,7 +131,7 @@ When the turn is a focused check or tight turnaround, compress into 2–3 high-d
 * **Worker (`propose`, `spike`):**
 * Headline is the direct answer.
 * Quote the prompt/decider target line.
-* State facts, measurements (`--data`), and what is now known. Attach repro/logs via `--attach`.
+* State facts, findings, and what is now known. Attach detailed measurements and repros via `--attach`.
 * Name what remains open and who owns it.
 
 
@@ -153,7 +153,7 @@ When the turn is a focused check or tight turnaround, compress into 2–3 high-d
 
 ## Summary examples
 
-### Standard spike summary (`blast bb act ... --kind spike --attach <project-dir>/refs/<topic>-trace.log --data '{"clean": 9}'`)
+### Standard spike summary (`blast bb act ... --kind spike --attach <project-dir>/refs/<topic>-trace.log`)
 
 ```markdown
 Prompts reach the gate clean: all 9 replayed turns hold only what the user typed
@@ -167,7 +167,7 @@ Prompts reach the gate clean: all 9 replayed turns hold only what the user typed
 
 ```
 
-### Micro critique summary (`blast bb act ... --kind critique --type CHALLENGE --attach <project-dir>/refs/<topic>-patch_review.diff`)
+### Micro critique summary (`blast bb act ... --kind critique --verdict CHALLENGE --attach <project-dir>/refs/<topic>-patch_review.diff`)
 
 ```markdown
 CHALLENGE: Migration script drops foreign keys prematurely on active connections

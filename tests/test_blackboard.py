@@ -88,9 +88,8 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
     eid2 = engine.record_turn(
         tid,
         action="SPIKE_RESULT",
-        idea_id=eid1,
+        links=[{"relation": "tests", "entry_id": eid1}],
         summary="Workload peaked at 11.8MB RSS (<16MB constraint).",
-        data={"peak_rss_mb": 11.8},
     )
     assert eid2.startswith("b_")
 
@@ -105,7 +104,7 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
     eid3 = engine.record_turn(
         tid,
         action="CRITIQUE",
-        idea_id=eid1,
+        links=[{"relation": "reviews", "entry_id": eid1}],
         critique_type="ENDORSEMENT",
         summary="Empirical verification passes all constraints.",
     )
@@ -309,7 +308,7 @@ def test_dashboard_replay_compatibility(engine):
     engine.declare_topic(tid, title="Dashboard Compatibility", budget_max_turns=3)
     p_id = engine.record_turn(tid, action="PROPOSE", summary="Prop", refs=["refs/b_spec.md"])
     engine.decide_turn(tid, verdict="CONTINUE", summary="Next")
-    engine.record_turn(tid, action="SPIKE_RESULT", idea_id=p_id, summary="Spike")
+    engine.record_turn(tid, action="SPIKE_RESULT", links=[{"relation": "tests", "entry_id": p_id}], summary="Spike")
     engine.decide_turn(tid, verdict="STOP", summary="Done")
     engine.resolve_topic(tid, summary="All good")
 

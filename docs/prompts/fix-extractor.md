@@ -5,8 +5,8 @@ Run this prompt repeatedly in **one Claude Code session**, with the built-in sel
 collects and analyses data, record the result on the board, run the decider, stop.
 
 Don't rely on what you remember from earlier iterations: the state lives on the board topic and in git.
-Each spike's `--data` holds that iteration's audit numbers, so the board is also the metrics history.
-Read both at the start of every iteration.
+Each spike attaches that iteration's full JSON audit report, so the board preserves a consistent evidence history.
+Read the latest attachment at the start of every iteration.
 
 ## The goal
 
@@ -35,8 +35,7 @@ and any `user` that starts with an XML-like tag.
   and cite `t_bfe96178` / `b_d32f6acb` in its first entry. Use `BLAST_AUTHOR=claude-extractor-loop`.
 - Every iteration ends with exactly one action and one decider:
   - the action is `blast bb act --kind spike` (for iterations that only analyse, too), first line = the result
-    ("Side calls no longer become turns: empty user 11 -> 0 over 212 replayed turns"), the audit numbers in
-    `--data`, the full analysis in `--attach`, `--ref` to the previous iteration's entry;
+    ("Side calls no longer become turns: empty user 11 -> 0 over 212 replayed turns"), the JSON audit report and full analysis in `--attach`, `--ref` to the previous iteration's entry;
   - then `blast bb decide <topic> continue --summary "..."` naming the next iteration's question.
 - **Never resolve the topic and never extend its budget.** When the targets are met (see Done), or when the
   budget is used up, say so and stop the loop.
@@ -45,7 +44,7 @@ and any `user` that starts with an XML-like tag.
 
 ### 1. Read the state
 - `blast bb show <topic> --full` and the attachment of the latest spike (`blast bb ref b_...`)
-- the `--data` of the baseline spike and of the last two spikes (`blast bb show <topic> --json`),
+- the attached JSON reports of the baseline spike and the last two spikes (`blast bb ref b_...`),
   `git log --oneline -8`, `git status`
 - First iteration only, also read: `docs/design/extract-pipeline.md`; `blast/extract/turns.py`
   (`_new_messages`, `conversation_key`, `clean`, `render_new`, `TurnAssembler`), `extractor.py`, `proxy.py`,
@@ -91,7 +90,7 @@ and any `user` that starts with an XML-like tag.
    new patterns (new markers, new kinds of side calls) in sessions that ran older code.
 4. **Measure** `capture()` time per call during the replay (p50 / p95).
 5. **Read** 5 random sample turns yourself.
-6. **Analyse**: compare with the previous iteration and with the baseline (their spikes' `--data`). Classify each
+6. **Analyse**: compare with the previous iteration and with the baseline (their attached JSON reports). Classify each
    finding as fixed / regressed / new issue, with turn ids and the raw capture they came from.
 
 ### 5. Record on the board, then stop
@@ -111,8 +110,8 @@ Add `blast learn audit` (code in `blast/extract/audit.py`, CLI in `blast/cli/lea
   turns per conversation, side-call exchanges, merged steps (a side-call prompt plus tool calls in one turn),
   parse problems (`bad_frames`, unknown providers), N random sample turns (`turn_id`, first 200 chars of
   `user`, first 3 transcript lines); `--json`, including the git commit and a dirty flag
-- it only reads and reports; it writes no files. The numbers are kept by recording them in each spike's
-  `--data`, with the same keys every iteration so they compare
+- it only reads and reports; it writes no files. Save its full JSON output under the selected project's
+  `refs/` directory and attach that file to each spike; the audit report has a consistent schema across runs
 
 Baseline: the audit on the current live bus must reproduce the table below (30 / 14 / 11 / 1 / 2 / 2). If it
 doesn't, find out why before anything else. Also record the replay baseline over the raw captures.

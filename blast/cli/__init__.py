@@ -182,10 +182,17 @@ def _entry_line(e: Dict[str, Any]) -> str:
         tag = f"[{e.get('status')}] "
     elif act == "EXTEND_BUDGET":
         tag = f"[+{e.get('additional_turns', 1)}] "
-    target = e.get("idea_id") or e.get("parent_id")
-    on = f" -> {target}" if target else ""
+    links = e.get("links") or []
+    if links:
+        link_text = ", ".join(f"{link['relation']} {link['entry_id']}" for link in links)
+        targets = {link["entry_id"] for link in links}
+    else:
+        target = e.get("idea_id") or e.get("parent_id")
+        link_text = target or ""
+        targets = {target} if target else set()
+    on = f" -> {link_text}" if link_text else ""
     line = f"{e.get('entry_id', '?')} {turn:>3} {act:<15} {e.get('author', '?')}{on}: {tag}{headline(entry_text(e))}"
-    refs = [r for r in (e.get("refs") or []) if r != target]
+    refs = [r for r in (e.get("refs") or []) if r not in targets]
     if refs:
         line += f"  (refs: {', '.join(refs)})"
     return line
@@ -199,7 +206,7 @@ def _entry_body(e: Dict[str, Any]) -> List[str]:
         out.append("    " + rest.replace("\n", "\n    "))
     if e.get("target"):
         out.append(f"    target: {e['target']}")
-    if e.get("data"):
+    if e.get("data") and e.get("action") not in ("PROPOSE", "SPIKE_RESULT", "CRITIQUE"):
         out.append(f"    data: {json.dumps(e['data'], sort_keys=True)}")
     if e.get("constraints"):
         out.append(f"    constraints: {'; '.join(e['constraints'])}")
@@ -338,7 +345,8 @@ def _record(args, eng: BlastEngine, action: str, **fields) -> None:
     try:
         eng.record_turn(
             tid, action, _text(args.summary), entry_id=eid, turn=args.turn,
-            refs=_split_ids(args.ref) + rels, author=_author(args), **fields,
+            refs=_split_ids(args.ref) + rels, author=_author(args),
+            changed_files=args.changed_file, **fields,
         )
     except BaseException:
         _unattach(eng, copied_rels)
@@ -347,20 +355,29 @@ def _record(args, eng: BlastEngine, action: str, **fields) -> None:
 
 
 def cmd_act(args, eng):
-    if args.kind == "propose":
-        if args.idea is not None or args.type is not None or args.data is not None:
-            raise CliError("--idea, --type, and --data are only valid for spike or critique actions")
-        _record(args, eng, "PROPOSE", parent_id=args.parent, confidence=args.confidence)
-    elif args.kind == "spike":
-        if args.parent is not None or args.type is not None:
-            raise CliError("--parent is only valid for propose; --type is only valid for critique")
-        _record(args, eng, "SPIKE_RESULT", idea_id=args.idea,
-                data=_json_arg(args.data, "--data"), confidence=args.confidence)
+    relation = {"propose": "refines", "spike": "tests", "critique": "reviews"}[args.kind]
+    links = []
+    for value in args.link or []:
+        link_relation, separator, entry_id = value.partition("=")
+        if not separator or not entry_id:
+            raise CliError("--link must be RELATION=ENTRY_ID")
+        if link_relation != relation:
+            raise CliError(f"--kind {args.kind} accepts --link {relation}=ENTRY_ID")
+        links.append({"relation": link_relation, "entry_id": entry_id})
+
+    if args.kind == "critique":
+        if args.confidence is not None:
+            raise CliError("--confidence is only valid for propose or spike actions")
+        _record(args, eng, "CRITIQUE", links=links,
+                critique_type=(args.verdict or "CHALLENGE").upper())
+    elif args.kind == "propose":
+        if args.verdict is not None:
+            raise CliError("--verdict is only valid for critique actions")
+        _record(args, eng, "PROPOSE", links=links, confidence=args.confidence)
     else:
-        if args.parent is not None or args.confidence is not None:
-            raise CliError("--parent is only valid for propose; --confidence is not valid for critique")
-        _record(args, eng, "CRITIQUE", idea_id=args.idea,
-                critique_type=(args.type or "CHALLENGE").upper(), data=_json_arg(args.data, "--data"))
+        if args.verdict is not None:
+            raise CliError("--verdict is only valid for critique actions")
+        _record(args, eng, "SPIKE_RESULT", links=links, confidence=args.confidence)
 
 
 def cmd_check(args, eng):
@@ -751,6 +768,7 @@ def build_parser() -> argparse.ArgumentParser:
     def action_opts(sp):
         write_opts(sp)
         sp.add_argument("--attach", action="append", help="attach a project file in place, or copy an external file into refs/")
+        sp.add_argument("--changed-file", action="append", help="file changed by this action (repeatable)")
         sp.add_argument("--turn", type=int, help="assert the turn number")
 
     bb = sub.add_parser("bb", help="blackboard").add_subparsers(dest="cmd", required=True)
@@ -780,10 +798,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--kind", required=True, choices=["propose", "spike", "critique"],
                     help="action kind")
     action_opts(sp)
-    sp.add_argument("--parent", help="proposal this refines (propose only)")
-    sp.add_argument("--idea", help="idea this tests or reviews (spike/critique only)")
-    sp.add_argument("--type", help="critique type: CHALLENGE or ENDORSEMENT")
-    sp.add_argument("--data", help="JSON evidence or measurements (spike/critique)")
+    sp.add_argument("--link", action="append", metavar="RELATION=ENTRY_ID",
+                    help="typed link: refines=b_..., tests=b_..., or reviews=b_... (repeatable)")
+    sp.add_argument("--verdict", choices=["CHALLENGE", "ENDORSEMENT"],
+                    type=str.upper, help="critique judgment")
     sp.add_argument("--confidence", type=float, help="proposal or spike confidence")
     sp.set_defaults(fn=cmd_act)
 

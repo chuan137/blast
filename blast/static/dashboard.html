@@ -1069,7 +1069,8 @@
       [].concat(entry.files_modified || [], entry.changed_files || []).forEach(function(f) {
         add(typeof f === 'object' && f ? f.path : f, true);
       });
-      if (entry.data && typeof entry.data.file === 'string') add(entry.data.file, true);
+        if (!['PROPOSE', 'SPIKE_RESULT', 'CRITIQUE'].includes(entry.action)
+          && entry.data && typeof entry.data.file === 'string') add(entry.data.file, true);
       (entry.refs || []).forEach(function(r) {
         if (typeof r === 'string' && (r.includes('/') || /\.[a-z0-9]+$/i.test(r))) add(r, false);
       });
@@ -1231,7 +1232,11 @@
     // What kind of message an entry is, as a word and a colored tick
     function entryKind(entry) {
       var a = entry.action || '';
-      if (a === 'PROPOSE') return { label: entry.parent_id ? 'revised proposal' : 'proposal', tick: 'var(--accent-blue)' };
+      if (a === 'PROPOSE') {
+        var links = entry.links || [];
+        var refines = links.some(function(link) { return link.relation === 'refines'; }) || (!links.length && entry.parent_id);
+        return { label: refines ? 'revised proposal' : 'proposal', tick: 'var(--accent-blue)' };
+      }
       if (a === 'SPIKE_RESULT') return { label: 'spike result', tick: 'var(--accent-purple)' };
       if (a === 'CRITIQUE') {
         var ct = String(entry.critique_type || '').toUpperCase();
@@ -1296,9 +1301,16 @@
       var open = streamState.expand[eid] === true;
 
       var facts = [];
-      if (entry.data) Object.keys(entry.data).forEach(function(k) {
-        var v = entry.data[k];
+      var actionData = ['PROPOSE', 'SPIKE_RESULT', 'CRITIQUE'].includes(entry.action) ? null : entry.data;
+      if (actionData) Object.keys(actionData).forEach(function(k) {
+        var v = actionData[k];
         if (k !== 'file' && v !== null && typeof v !== 'object') facts.push('<span>' + escapeHtml(k) + ' <b>' + escapeHtml(String(v)) + '</b></span>');
+      });
+      var links = entry.links || [];
+      if (!links.length && entry.parent_id) links = [{ relation: 'refines', entry_id: entry.parent_id }];
+      if (!links.length && entry.idea_id) links = [{ relation: entry.action === 'CRITIQUE' ? 'reviews' : 'tests', entry_id: entry.idea_id }];
+      links.forEach(function(link) {
+        facts.push('<span>' + escapeHtml(link.relation) + ' <b>' + escapeHtml(link.entry_id) + '</b></span>');
       });
       if (entry.confidence !== undefined) facts.push('<span>confidence <b>' + escapeHtml(String(entry.confidence)) + '</b></span>');
       var files = entryFiles(entry);

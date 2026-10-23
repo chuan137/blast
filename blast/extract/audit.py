@@ -1,5 +1,5 @@
 """Audit of the ``turn.extracted`` events on a bus channel: does each turn's ``user`` hold what
-the user typed? Read-only; the numbers are kept by recording ``Audit.data()`` on a board entry.
+the user typed? Read-only; attach the complete JSON report to the corresponding board entry.
 
 Categories of ``user`` (exclusive, first that applies): ``side_call_prompt``, ``empty``,
 ``skill_body_only``, ``prompt_buried`` (harness text around the prompt), ``prompt_clean``.
@@ -109,17 +109,3 @@ def audit(events: List[Any], samples: int = 5, seed: int = 0) -> Dict[str, Any]:
         "samples": [{"turn_id": t.get("turn_id"), "user": (t.get("user") or "")[:200],
                      "transcript": (t.get("transcript") or "").splitlines()[:3]} for t in picked],
     }
-
-
-def data(report: Dict[str, Any]) -> Dict[str, Any]:
-    """The flat numbers to record in a board entry's ``--data`` (same keys every iteration)."""
-    out: Dict[str, Any] = {"turns": report["turns"], "sessions": report["sessions"],
-                           "merged_steps": report["merged_steps"]["count"],
-                           "turns_with_marker": report["turns_with_marker"],
-                           "user_at_cap": report["user_chars"]["at_cap"],
-                           "turns_joinable": report["turns_joinable"],
-                           "side_call_exchanges": report["exchange_kinds"].get("side_call", 0),
-                           "stale_exchanges": report["exchange_kinds"].get("stale", 0),
-                           "commit": report["git"]["commit"], "dirty": report["git"]["dirty"]}
-    out.update({f"user_{c}": n for c, n in report["categories"].items()})
-    return out

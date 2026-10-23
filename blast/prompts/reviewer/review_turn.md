@@ -39,7 +39,7 @@ Check the entry's claims against the working directory with Read, Grep, Glob.
 ## 3. Act once: critique
 
 ```bash
-blast bb act --kind critique --idea <b_... idea id> --type ENDORSEMENT|CHALLENGE \
+blast bb act --kind critique --link reviews=<b_... idea id> --verdict ENDORSEMENT|CHALLENGE \
   --ref <entry_id> \
   --summary "<headline: the verdict as a claim>
 
@@ -47,7 +47,7 @@ blast bb act --kind critique --idea <b_... idea id> --type ENDORSEMENT|CHALLENGE
 <for CHALLENGE: each concrete fix the author must make, one per line>"
 ```
 
-- `--idea` is the PROPOSE entry's own id, or the SPIKE_RESULT's `idea_id`.
+- `--link reviews=` points to the PROPOSE or SPIKE_RESULT entry being reviewed.
 - First line is the headline the next turn sees: make it the verdict itself
   ("LRU spike holds: 11.8 MB RSS matches refs/e_17.log"), not "Review".
 - At most 1500 characters. Pass the summary as a quoted string (not a heredoc).

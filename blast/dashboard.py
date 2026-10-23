@@ -60,9 +60,10 @@ def _modified_files(r: Dict[str, Any]) -> List[str]:
         f = f.get("path") if isinstance(f, dict) else f
         if isinstance(f, str) and f:
             out.append(f)
-    data = r.get("data")
-    if isinstance(data, dict) and isinstance(data.get("file"), str) and data["file"]:
-        out.append(data["file"])
+    if r.get("action") not in ("PROPOSE", "SPIKE_RESULT", "CRITIQUE"):
+        data = r.get("data")
+        if isinstance(data, dict) and isinstance(data.get("file"), str) and data["file"]:
+            out.append(data["file"])
     return out
 
 

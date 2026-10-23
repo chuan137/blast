@@ -261,10 +261,8 @@ class BlackboardMixin:
                         is_prod = True
                 elif act == "SPIKE_RESULT":
                     txt = " ".join(entry_text(r).lower().split())
-                    data_str = json.dumps(r.get("data") or {}, sort_keys=True)
-                    key = f"{txt}|{data_str}"
-                    if key != "|{}" and key not in seen_spikes:
-                        seen_spikes.add(key)
+                    if txt and txt not in seen_spikes:
+                        seen_spikes.add(txt)
                         is_prod = True
             turn_productive[tn] = is_prod
 
@@ -333,15 +331,12 @@ class BlackboardMixin:
         action: str,  # 'PROPOSE' | 'SPIKE_RESULT' | 'CRITIQUE'
         summary: str = "",
         *,
-        idea_id: Optional[str] = None,
-        parent_id: Optional[str] = None,
+        links: Optional[List[Dict[str, str]]] = None,
         critique_type: Optional[str] = None,
         confidence: Optional[float] = None,
-        confidence_delta: Optional[float] = None,
         turn: Optional[int] = None,
         refs: Optional[List[str]] = None,
-        data: Optional[Dict[str, Any]] = None,
-        metadata: Optional[Dict[str, Any]] = None,
+        changed_files: Optional[List[str]] = None,
         author: str = "agent",
         entry_id: Optional[str] = None,
     ) -> str:
@@ -351,6 +346,14 @@ class BlackboardMixin:
         if act not in ("PROPOSE", "SPIKE_RESULT", "CRITIQUE"):
             raise ValueError(f"action must be one of ('PROPOSE', 'SPIKE_RESULT', 'CRITIQUE'), got {action!r}")
         summary = _require_summary(summary)
+        expected_relation = {"PROPOSE": "refines", "SPIKE_RESULT": "tests", "CRITIQUE": "reviews"}[act]
+        normalized_links = list(links or [])
+        for link in normalized_links:
+            if (not isinstance(link, dict) or link.get("relation") != expected_relation
+                    or not isinstance(link.get("entry_id"), str) or not link["entry_id"]):
+                raise ValueError(f"{act} links must use relation {expected_relation!r} and a non-empty entry_id")
+        if changed_files is not None and any(not isinstance(path, str) or not path for path in changed_files):
+            raise ValueError("changed_files must contain non-empty paths")
 
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -385,34 +388,22 @@ class BlackboardMixin:
                     "author": author,
                     "turn": next_turn,
                     "summary": summary,
+                    "links": normalized_links,
                     "refs": list(refs or []),
                     "timestamp": time.time(),
                 }
 
                 if act == "PROPOSE":
-                    entry["parent_id"] = parent_id
                     entry["status"] = "PROPOSED"
                     if confidence is not None:
                         entry["confidence"] = confidence
-                    if metadata:
-                        entry["metadata"] = metadata
                 elif act == "SPIKE_RESULT":
-                    if idea_id:
-                        entry["idea_id"] = idea_id
-                    if data:
-                        entry["data"] = data
                     if confidence is not None:
                         entry["confidence"] = confidence
-                    if confidence_delta is not None:
-                        entry["confidence_delta"] = confidence_delta
                 elif act == "CRITIQUE":
-                    if idea_id:
-                        entry["idea_id"] = idea_id
                     entry["critique_type"] = critique_type or "CRITIQUE"
-                    if confidence_delta is not None:
-                        entry["confidence_delta"] = confidence_delta
-                    if data:
-                        entry["data"] = data
+                if changed_files:
+                    entry["changed_files"] = list(changed_files)
 
                 write_locked(f, entry)
                 return eid
