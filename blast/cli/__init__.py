@@ -344,7 +344,7 @@ def _record(args, eng: BlastEngine, action: str, **fields) -> None:
     rels, copied_rels = _attach(eng, eid, args.attach)
     try:
         eng.record_turn(
-            tid, action, _text(args.summary), entry_id=eid, turn=args.turn,
+            tid, action, _text(args.summary), entry_id=eid,
             refs=_split_ids(args.ref) + rels, author=_author(args),
             changed_files=args.changed_file, **fields,
         )
@@ -765,11 +765,10 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--ref", action="append", help="b_/e_ id or refs/ path (repeat or comma-separate)")
         sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
 
-    def action_opts(sp):
+    def record_opts(sp):
         write_opts(sp)
         sp.add_argument("--attach", action="append", help="attach a project file in place, or copy an external file into refs/")
         sp.add_argument("--changed-file", action="append", help="file changed by this action (repeatable)")
-        sp.add_argument("--turn", type=int, help="assert the turn number")
 
     bb = sub.add_parser("bb", help="blackboard").add_subparsers(dest="cmd", required=True)
 
@@ -797,7 +796,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = bb.add_parser("record", parents=[common], help="record a turn contribution")
     sp.add_argument("--kind", required=True, choices=["propose", "spike", "critique"],
                     help="action kind")
-    action_opts(sp)
+    record_opts(sp)
     sp.add_argument("--link", action="append", metavar="RELATION=ENTRY_ID",
                     help="typed link: refines=b_..., tests=b_..., or reviews=b_... (repeatable)")
     sp.add_argument("--verdict", choices=["CHALLENGE", "ENDORSEMENT"],

@@ -150,6 +150,9 @@ def test_old_action_commands_are_removed():
     with pytest.raises(SystemExit) as exc:
         parser.parse_args(["bb", "record", "--kind", "spike", "--summary", "x", "--data", "{}"])
     assert exc.value.code == 2
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["bb", "record", "--kind", "spike", "--summary", "x", "--turn", "1"])
+    assert exc.value.code == 2
 
 
 def test_failed_record_removes_attachment(run, engine, tmp_path):
