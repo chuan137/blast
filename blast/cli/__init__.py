@@ -208,18 +208,25 @@ def _entry_body(e: Dict[str, Any]) -> List[str]:
     return out
 
 
-def _attach(eng: BlastEngine, eid: str, paths: Optional[List[str]]) -> List[str]:
-    """Copy companion files into the project's refs/, named after the entry id."""
+def _attach(eng: BlastEngine, eid: str, paths: Optional[List[str]]) -> tuple[List[str], List[str]]:
+    """Register project files in place and copy external files into refs/."""
     rels: List[str] = []
+    copied: List[tuple[Path, str]] = []
     for i, p in enumerate(paths or []):
-        src = Path(p).expanduser()
+        src = Path(p).expanduser().resolve()
         if not src.is_file():
             raise CliError(f"--attach: no such file {src}")
-        name = f"{eid}{src.suffix or '.md'}" if i == 0 else f"{eid}_{src.stem}{src.suffix}"
-        rels.append(f"refs/{name}")
-    for p, rel in zip(paths or [], rels):
-        shutil.copyfile(Path(p).expanduser(), eng.project_dir / rel)
-    return rels
+        try:
+            rel = src.relative_to(eng.refs_dir.resolve()).as_posix()
+            rel = f"refs/{rel}"
+        except ValueError:
+            name = f"{eid}{src.suffix or '.md'}" if i == 0 else f"{eid}_{src.stem}{src.suffix}"
+            rel = f"refs/{name}"
+            copied.append((src, rel))
+        rels.append(rel)
+    for src, rel in copied:
+        shutil.copyfile(src, eng.project_dir / rel)
+    return rels, [rel for _, rel in copied]
 
 
 def _unattach(eng: BlastEngine, rels: List[str]) -> None:
@@ -329,14 +336,14 @@ def cmd_declare(args, eng: BlastEngine) -> None:
 def _record(args, eng: BlastEngine, action: str, **fields) -> None:
     tid = _resolve_topic(eng, args.topic)
     eid = BlastEngine._new_entry_id(eng.get_blackboard_state()["entries"])
-    rels = _attach(eng, eid, args.attach)
+    rels, copied_rels = _attach(eng, eid, args.attach)
     try:
         eng.record_turn(
             tid, action, _text(args.summary), entry_id=eid, turn=args.turn,
             refs=_split_ids(args.ref) + rels, author=_author(args), **fields,
         )
     except BaseException:
-        _unattach(eng, rels)
+        _unattach(eng, copied_rels)
         raise
     _wrote(args, eng, tid, eid)
 
@@ -743,7 +750,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     def action_opts(sp):
         write_opts(sp)
-        sp.add_argument("--attach", action="append", help="copy a file into refs/<entry_id>.<ext> and ref it")
+        sp.add_argument("--attach", action="append", help="attach a project file in place, or copy an external file into refs/")
         sp.add_argument("--turn", type=int, help="assert the turn number")
 
     bb = sub.add_parser("bb", help="blackboard").add_subparsers(dest="cmd", required=True)

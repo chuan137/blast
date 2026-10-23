@@ -124,6 +124,23 @@ def test_failed_record_removes_attachment(run, engine, tmp_path):
     assert list(engine.refs_dir.iterdir()) == []
 
 
+def test_project_ref_attachment_is_not_copied(run, engine):
+    tid = _declare(run)
+    run("bb", "propose", tid, "--summary", "A")
+    run("bb", "decide", tid, "continue", "--summary", "more")
+    attachment = engine.refs_dir / "shared-report.md"
+    attachment.write_text("central artifact")
+
+    code, _, _ = run("bb", "spike", tid, "--summary", "B", "--attach", str(attachment))
+    assert code == 0
+    spike = engine.get_blackboard_state(tid)["entries"][-1]
+    assert spike["refs"] == ["refs/shared-report.md"]
+    assert list(engine.refs_dir.iterdir()) == [attachment]
+
+    code, out, _ = run("bb", "ref", "refs/shared-report.md")
+    assert code == 0 and "central artifact" in out
+
+
 def test_mechanical_stop_is_reported(run, engine):
     tid = _declare(run, budget=1)
     run("bb", "propose", tid, "--summary", "A")
