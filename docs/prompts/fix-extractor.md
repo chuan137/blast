@@ -78,7 +78,7 @@ and any `user` that starts with an XML-like tag.
 - `uv run pytest` green, then **one commit for the fix** with its tests, in the repo's commit style.
 
 ### 4. Spike: collect data and analyse (every iteration)
-1. **Collect.** Raw captures: `/tmp/blast/log/*.jsonl` (this session writes one too, and it grows every
+1. **Collect.** Raw captures: `$BLAST_HOME/sessions/*/capture.jsonl` (enable with `blast wrap --log`; each capture grows every
    iteration) and `~/.agent_transcripts/session_*.jsonl` if present. List what's new since the last
    iteration, and record the list of files with their sizes in the spike. If a file listed in an earlier
    spike is gone (macOS empties `/tmp` on reboot and cleans old files), say so in the spike, compare only
@@ -127,7 +127,7 @@ building on it:
   skill bodies and reminders.
 If the captures don't cover suggestion mode, a recap, a SessionStart hook, a skill and a mid-turn message,
 say which are missing in the spike and ask the user to trigger them in this session or another
-`blast wrap --log /tmp/blast/log/<name>.jsonl` session. Side calls can't be produced with `claude -p`.
+`blast wrap --log` session (it writes `$BLAST_HOME/sessions/<session-id>/capture.jsonl`). Side calls can't be produced with `claude -p`.
 
 ## Evidence so far (`~/.blast/bus/extract.jsonl`, 30 `turn.extracted`)
 

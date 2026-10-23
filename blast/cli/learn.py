@@ -51,7 +51,9 @@ def _extractor(args, session_id: str, agent: Optional[str] = None):
     home = _home(args)
     cwd = os.getcwd()
     return Extractor(_bus(args), channel=args.channel, session_id=session_id, project=_project(args, home, cwd),
-                     cwd=cwd, agent=agent, log_path=args.log, require_tools=not args.all_requests)
+                     cwd=cwd, agent=agent, log_path=args.log,
+                     event_log_path=getattr(args, "event_log", None),
+                     require_tools=not args.all_requests)
 
 
 def _announce(ex) -> None:
@@ -185,12 +187,17 @@ def bus_opt(sp) -> None:
                                                    "(default $BLAST_BUS_URL, else the home's bus files)")
 
 
-def extract_opts(sp) -> None:
+def extract_opts(sp, *, log_help: Optional[str] = None, log_enable: bool = False) -> None:
     bus_opt(sp)
     sp.add_argument("--channel", default="extract", help="bus channel to publish to (default extract)")
     sp.add_argument("--session", help="session id (default: generated)")
-    sp.add_argument("--log", help="also append raw request/reply records to this JSONL file "
-                                  "(proxy/logger_proxy.py format; replayable)")
+    if log_enable:
+        sp.add_argument("--log-file", metavar="FILE", help=log_help)
+        sp.add_argument("--log", action="store_true",
+                        help="enable raw capture logging at the default session path")
+    else:
+        sp.add_argument("--log", help=log_help or "also append raw request/reply records to this JSONL file "
+                                                  "(proxy/logger_proxy.py format; replayable)")
     sp.add_argument("--all-requests", action="store_true",
                     help="also assemble turns from requests without tools (title generation, quota checks)")
 

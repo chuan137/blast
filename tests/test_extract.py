@@ -521,3 +521,16 @@ def test_session_events_join_the_turns_of_the_run(tmp_path, api):
     assert turn["session_id"] == "cc-uuid-1" and exch["session_id"] == "cc-uuid-1"
     assert started["run_id"] == ended["run_id"] == turn["run_id"] == exch["run_id"] == "session_1_abcd"
     assert ended["agent_session_ids"] == ["cc-uuid-1"]
+
+
+def test_session_event_log_copies_published_events(tmp_path):
+    bus = LocalBus(tmp_path)
+    event_log = tmp_path / "sessions" / "s1" / "events.jsonl"
+    ex = Extractor(bus, session_id="s1", event_log_path=event_log)
+
+    ex.session_started(agent="claude")
+    ex.session_ended(returncode=0)
+
+    bus_events, _ = bus.read("extract")
+    sidecar_events = [json.loads(line) for line in event_log.read_text().splitlines()]
+    assert sidecar_events == [event.to_dict() for event in bus_events]

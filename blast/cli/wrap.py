@@ -1,6 +1,6 @@
 """blast wrap: run an agent connected to blast, with nothing installed in its settings.
 
-    blast wrap [--bus URL] [--log FILE] [--no-blackboard] -- claude ...
+    blast wrap [--bus URL] [--log | --log-file FILE] [--no-blackboard] -- claude ...
 
 The wrapper starts a capture proxy, publishes the agent's turns on the bus, and, when
 blackboard injection is enabled for a resolved project, injects the blast-blackboard skill,
@@ -21,10 +21,26 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, TextIO
 
 from .learn import _extractor, _logging, extract_opts
+from .learn import _home
 from .setup_claude import ALLOW, merge_settings
 from .setup_common import SKILL_NAME, SKILL_SRC, blast_executable
 
 SYSTEM_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "wrap" / "session.md"
+
+
+def _wrap_session_dir(args, session_id: str) -> Path:
+    filename = "".join(c if c.isalnum() or c in "-_" else "_" for c in session_id).strip("_")
+    filename = filename or "session"
+    return _home(args) / "sessions" / filename
+
+
+def _wrap_log_path(args, session_id: str) -> Optional[Path]:
+    custom_path = getattr(args, "log_file", None)
+    if custom_path is not None:
+        return Path(custom_path).expanduser()
+    if not getattr(args, "log", False):
+        return None
+    return _wrap_session_dir(args, session_id) / "capture.jsonl"
 
 
 def inject_claude(cmd: List[str], plugin_dir: Path, system_prompt: Optional[str] = None) -> List[str]:
@@ -184,7 +200,15 @@ def cmd_wrap(args) -> None:
     if not cmd:
         raise SystemExit("blast wrap: give the agent command after --, e.g. blast wrap -- claude")
     _logging(logging.WARNING)  # the agent owns the terminal
-    ex = _extractor(args, args.session or new_session_id(), agent=Path(cmd[0]).name)
+    session_id = args.session or new_session_id()
+    args.log = _wrap_log_path(args, session_id)
+    args.event_log = _wrap_session_dir(args, session_id) / "events.jsonl"
+    ex = _extractor(args, session_id, agent=Path(cmd[0]).name)
+    if ex.log_path is None:
+        print("[blast] raw capture logging disabled", file=sys.stderr)
+    else:
+        print(f"[blast] raw capture log: {ex.log_path}", file=sys.stderr)
+    print(f"[blast] session event log: {ex.event_log_path}", file=sys.stderr)
     blackboard = args.blackboard and bool(ex.project)
     _banner(ex, cmd, args.blackboard, blackboard)
 
@@ -206,7 +230,7 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
                                     "OPENAI_BASE_URL for codex) and connect it to blast: for claude the "
                                     "Blast system context, skill, hooks and permissions are injected for this run only; "
                                     "--bus is passed on as BLAST_BUS_URL. --no-blackboard only captures, as does a run with no resolvable project.")
-    extract_opts(sp)
+    extract_opts(sp, log_help="enable raw capture logging at this path", log_enable=True)
     sp.add_argument("--port", type=int, default=0, help="proxy port (default: any free port)")
     sp.add_argument("--upstream", help="model API base URL (default: by agent)")
     sp.add_argument("--blackboard", action=argparse.BooleanOptionalAction, default=True,

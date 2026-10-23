@@ -105,6 +105,16 @@ and settings live in a temporary plugin directory;
 existing agent settings and installed skills are not changed. Other agents run
 through the traffic-capturing proxy, but do not receive this Claude Code
 injection. Use `--no-blackboard` to disable injection.
+By default, `blast wrap` writes each run's structured events to
+`$BLAST_HOME/sessions/<session-id>/events.jsonl` (`~/.blast/sessions/` by
+default) and continues publishing them to the shared bus for `blast learn run`.
+Raw capture logging is off by default. Pass `--log` to write replayable raw
+traffic to `$BLAST_HOME/sessions/<session-id>/capture.jsonl`, or pass
+`--log-file FILE` to enable it at a custom path. Session events remain
+available regardless of raw logging. Raw captures
+contain the API requests and responses sent through the proxy, which may include
+prompts and model output; they are separate from Claude Code's own transcript.
+The event path and raw capture status/path are printed when the run starts.
 
 `blast setup claude` is still available to configure the effective `BLAST_HOME`
 and `BLAST_PROJECT` in Claude's local settings when needed, for example:

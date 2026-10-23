@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from blast.cli.wrap import _banner, format_banner, inject_claude
+from blast.cli.wrap import _banner, _wrap_log_path, _wrap_session_dir, format_banner, inject_claude
 from fakes import FakeEmbedder, bound_engine
 
 
@@ -126,6 +126,41 @@ def test_format_banner_bus_home_shortening():
     ex = _fake_extractor(bus_path=home_bus)
     banner = format_banner(ex, ["claude"], asked=True, injected=True, color=False)
     assert "~/.blast/bus/extract.jsonl" in banner
+
+
+def test_wrap_log_path_is_disabled_by_default(tmp_path):
+    args = SimpleNamespace(home=str(tmp_path), log_file=None, log=False)
+
+    assert _wrap_log_path(args, "session_42") is None
+
+
+def test_wrap_log_flag_uses_session_folder_and_sanitizes_session_id(tmp_path):
+    args = SimpleNamespace(home=str(tmp_path), log_file=None, log=True)
+    path = _wrap_log_path(args, "../../session:42")
+
+    assert path == tmp_path / "sessions" / "session_42" / "capture.jsonl"
+    assert _wrap_session_dir(args, "../../session:42") == path.parent
+
+
+def test_wrap_log_path_honors_explicit_log(tmp_path):
+    custom = tmp_path / "captures" / "manual.jsonl"
+    args = SimpleNamespace(home=str(tmp_path), log_file=str(custom), log=False)
+
+    assert _wrap_log_path(args, "session_42") == custom
+
+
+def test_log_file_enables_capture_without_log_flag(tmp_path):
+    from blast.cli import build_parser
+
+    args = build_parser().parse_args(["wrap", "--log-file", "custom.jsonl", "--", "claude"])
+    assert _wrap_log_path(args, "session_42") == Path("custom.jsonl")
+
+
+def test_log_flag_uses_default_path_from_cli(tmp_path):
+    from blast.cli import build_parser
+
+    args = build_parser().parse_args(["--home", str(tmp_path), "wrap", "--log", "--", "claude"])
+    assert _wrap_log_path(args, "session_42") == tmp_path / "sessions" / "session_42" / "capture.jsonl"
 
 
 def test_inject_claude_adds_skill_hooks_and_permissions(tmp_path, monkeypatch):

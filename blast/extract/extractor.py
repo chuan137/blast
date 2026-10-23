@@ -63,7 +63,8 @@ def _token_count(raw: str) -> bool:
 class Extractor:
     def __init__(self, bus: Bus, *, channel: str = CHANNEL, session_id: str = "default",
                  project: Optional[str] = None, cwd: Optional[str] = None, agent: Optional[str] = None,
-                 log_path: Optional[Union[str, Path]] = None, require_tools: bool = True,
+                 log_path: Optional[Union[str, Path]] = None,
+                 event_log_path: Optional[Union[str, Path]] = None, require_tools: bool = True,
                  idle_secs: float = IDLE_SECS, source: str = "extractor"):
         self.bus = bus
         self.channel = channel
@@ -72,6 +73,7 @@ class Extractor:
         self.cwd = cwd
         self.agent = agent
         self.log_path = Path(log_path) if log_path else None
+        self.event_log_path = Path(event_log_path) if event_log_path else None
         self.idle_secs = idle_secs
         self.source = source
         self.turns = TurnAssembler(require_tools=require_tools)
@@ -83,9 +85,17 @@ class Extractor:
 
     def _publish(self, type_: str, data: Dict[str, Any]) -> None:
         try:
-            self.bus.publish(self.channel, type_, data, source=self.source)
+            event = self.bus.publish(self.channel, type_, data, source=self.source)
         except Exception as e:  # noqa: BLE001 - a dead bus must not take the agent down
             log.warning("extract: cannot publish %s: %s", type_, e)
+            return
+        if self.event_log_path is not None:
+            try:
+                self.event_log_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(self.event_log_path, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(event.to_dict(), ensure_ascii=False) + "\n")
+            except OSError as e:
+                log.warning("extract: cannot write session events %s: %s", self.event_log_path, e)
 
     def _publish_turn(self, turn) -> None:
         data = turn.to_dict()
