@@ -17,10 +17,8 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast project init ID [--root DIR] [--repo R ...]
     blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...] | migrate ID [--root DIR]
     blast hook session-start | stop              Claude Code hooks (read hook JSON on stdin)
-    blast setup agent [--dir DIR] [--user]       install the skill for general agents
-    blast setup copilot [--dir DIR] [--blast-home H] [--project ID]  install the skill + repo hooks
-    blast setup claude [--user] [--blast-home H] [--project ID]  install the skill + hooks
-    blast wrap [--bus URL] -- claude ...          run an agent with the skill + bus injected, traffic captured
+    blast setup claude [--user] [--blast-home H] [--project ID]  configure Claude's BLAST environment
+    blast wrap [--bus URL] -- claude ...          run an agent with skill + hooks injected, traffic captured
     blast learn proxy | replay FILE...            standalone capture proxy / ingest capture logs
     blast learn run [--gate claude:haiku] [--writer claude:sonnet]  gate + write turns to LTM
     blast bus ls | tail CHANNEL [-f] | publish CHANNEL TYPE [JSON]     the event bus (see blast/bus.py)
@@ -890,20 +888,10 @@ def build_parser() -> argparse.ArgumentParser:
         fn=hook_copilot_session_start, is_hook=True)
     hook.add_parser("stop", parents=[common]).set_defaults(fn=hook_stop, is_hook=True)
 
-    setup = sub.add_parser("setup", help="install agent integrations").add_subparsers(dest="cmd", required=True)
-    sp = setup.add_parser("agent", help="install the skill into .agents/")
-    sp.add_argument("--dir", help="project directory (default: the git root, else cwd)")
-    sp.add_argument("--user", action="store_true", help="install into ~/.agents instead")
-    sp.set_defaults(fn=cmd_setup_agent, no_engine=True)
-    sp = setup.add_parser("copilot", help="install the skill + repo hooks for Copilot CLI")
-    sp.add_argument("--dir", help="project directory (default: the git root, else cwd)")
-    sp.add_argument("--blast-home", help="blast home used by the hooks (default: effective BLAST_HOME)")
-    sp.add_argument("--project", dest="pin_project", metavar="ID",
-                    help="pin the hook's blast project; otherwise resolve from the session's cwd")
-    sp.set_defaults(fn=cmd_setup_copilot, no_engine=True)
-    sp = setup.add_parser("claude", help="install the skill + hooks into .claude/")
+    setup = sub.add_parser("setup", help="configure agent environment").add_subparsers(dest="cmd", required=True)
+    sp = setup.add_parser("claude", help="configure BLAST_HOME and BLAST_PROJECT for Claude Code")
     sp.add_argument("--dir", help="project directory (default: $CLAUDE_PROJECT_DIR, else the git root, else cwd)")
-    sp.add_argument("--user", action="store_true", help="install into ~/.claude instead")
+    sp.add_argument("--user", action="store_true", help="configure ~/.claude instead")
     sp.add_argument("--blast-home", help="set env.BLAST_HOME in settings.local.json")
     sp.add_argument("--project", dest="pin_project", metavar="ID",
                     help="pin BLAST_PROJECT (settings.local.json); otherwise pinned if dir belongs to a project")
@@ -914,23 +902,6 @@ def build_parser() -> argparse.ArgumentParser:
     from .wrap import add_parsers as add_wrap_parsers
     add_wrap_parsers(sub, common)
     return p
-
-
-def cmd_setup_agent(args, eng=None) -> None:
-    from .setup_agent import setup_agent
-    for line in setup_agent(args.dir, user=args.user):
-        print(line)
-
-
-def cmd_setup_copilot(args, eng=None) -> None:
-    from .setup_copilot import setup_copilot
-    home = default_home(args.blast_home or args.home)
-    pin = args.pin_project
-    if pin:
-        load_project(home, pin)
-    for line in setup_copilot(args.dir, blast_home=str(home), project=pin):
-        print(line)
-    print("restart Copilot CLI to load the repository hooks")
 
 
 def cmd_setup_claude(args, eng=None) -> None:
@@ -950,7 +921,7 @@ def cmd_setup_claude(args, eng=None) -> None:
         print(f"note: no blast project in {home} claims {root}; blast bb commands will refuse to run there "
               f"until you run `blast project init <id> --root {root}`" +
               (f" (or `blast --home {args.blast_home} project init ...`)" if args.blast_home else ""))
-    print("restart Claude Code (or open /hooks) to load the hooks")
+    print("restart Claude Code to load the configured BLAST environment")
 
 
 def _engine(args) -> BlastEngine:

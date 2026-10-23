@@ -2,10 +2,10 @@
 
     blast wrap [--bus URL] [--log FILE] [--no-blackboard] -- claude ...
 
-The wrapper starts a capture proxy, publishes the agent's turns on the bus, and gives the
-agent what `blast setup claude` would otherwise write to disk: the blast-blackboard skill,
-the hooks and the permissions (a per-run plugin dir and --settings, Claude Code only), and
-BLAST_BUS_URL / BLAST_SESSION_ID in the agent's process env. BLAST_HOME and BLAST_PROJECT
+The wrapper starts a capture proxy, publishes the agent's turns on the bus, and, when
+blackboard injection is enabled for a resolved project, injects the blast-blackboard skill,
+hooks and permissions for Claude Code (a per-run plugin dir and --settings). It also sets
+BLAST_BUS_URL / BLAST_SESSION_ID in the agent's process env; BLAST_HOME and BLAST_PROJECT
 are left as the caller set them.
 """
 from __future__ import annotations

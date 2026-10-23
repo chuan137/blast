@@ -1,4 +1,4 @@
-"""Shared helpers for agent skill and hook installation."""
+"""Shared helpers for agent configuration and wrap injection."""
 from __future__ import annotations
 
 import json
@@ -20,13 +20,6 @@ def project_root(start: Optional[Path] = None) -> Path:
         if (directory / ".git").exists():
             return directory
     return start
-
-
-def install_skill(base: Path) -> str:
-    skill_dst = base / "skills" / SKILL_NAME / "SKILL.md"
-    skill_dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(SKILL_SRC, skill_dst)
-    return f"skill    {skill_dst}"
 
 
 def blast_executable() -> str:

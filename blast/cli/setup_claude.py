@@ -1,12 +1,10 @@
-"""`blast setup claude`: install the blast-blackboard skill and hooks into Claude Code.
+"""`blast setup claude`: configure BLAST environment variables for Claude Code.
 
-Idempotent: re-run after upgrading blast to refresh the skill and hook commands.
+When enabled for a resolved Claude project, `blast wrap` injects the skill,
+hooks and permissions per run.
 
-    blast setup claude                       # this project: <git root>/.claude/
-    blast setup claude --dir ~/src/other     # another project
-    blast setup claude --user                # ~/.claude/ (every project)
-    blast setup claude --blast-home ./test_blast_home   # set env.BLAST_HOME in settings.local.json
-    blast setup claude --project blast       # also pin BLAST_PROJECT (else it is found from the cwd)
+    blast setup claude --blast-home ./test_blast_home
+    blast setup claude --project blast
 """
 from __future__ import annotations
 
@@ -14,7 +12,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .setup_common import blast_executable, install_skill, load_settings, save_settings
+from .setup_common import load_settings, save_settings
 from .setup_common import project_root as find_project_root
 
 ALLOW = [
@@ -68,13 +66,6 @@ def setup_claude(project_dir: Optional[str] = None, user: bool = False,
     else:
         root = Path(project_dir).expanduser().resolve() if project_dir else project_root()
         base = root / ".claude"
-    done = [install_skill(base)]
-
-    exe = blast_executable()
-    settings_path = base / "settings.json"
-    save_settings(settings_path, merge_settings(load_settings(settings_path), exe))
-    done.append(f"hooks    {settings_path}  (SessionStart, Stop, SubagentStop -> {exe} hook ...)")
-
     env: Dict[str, str] = {}
     if blast_home:
         env["BLAST_HOME"] = str(Path(blast_home).expanduser().resolve())
@@ -85,5 +76,5 @@ def setup_claude(project_dir: Optional[str] = None, user: bool = False,
         local = load_settings(local_path)
         local.setdefault("env", {}).update(env)
         save_settings(local_path, local)
-        done.append(f"env      {local_path}  " + " ".join(f"{k}={v}" for k, v in env.items()))
-    return done
+        return [f"env      {local_path}  " + " ".join(f"{k}={v}" for k, v in env.items())]
+    return []

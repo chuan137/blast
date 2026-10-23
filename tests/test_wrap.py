@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import io
+import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from blast.cli.wrap import _banner, format_banner
+from blast.cli.wrap import _banner, format_banner, inject_claude
 
 
 def _fake_extractor(session_id="s_test123", project="blast", channel="extract", bus_path="/tmp/bus"):
@@ -123,3 +124,18 @@ def test_format_banner_bus_home_shortening():
     ex = _fake_extractor(bus_path=home_bus)
     banner = format_banner(ex, ["claude"], asked=True, injected=True, color=False)
     assert "~/.blast/bus/extract.jsonl" in banner
+
+
+def test_inject_claude_adds_skill_hooks_and_permissions(tmp_path, monkeypatch):
+    monkeypatch.setattr("blast.cli.wrap.blast_executable", lambda: "blast")
+    plugin_dir = tmp_path / "plugin"
+    cmd = inject_claude(["claude", "--resume"], plugin_dir)
+
+    assert cmd[:3] == ["claude", "--plugin-dir", str(plugin_dir)]
+    assert cmd[5:] == ["--resume"]
+    assert cmd[3] == "--settings"
+    settings = json.loads(cmd[4])
+    assert {"SessionStart", "Stop", "SubagentStop"} <= settings["hooks"].keys()
+    assert "Bash(blast bb:*)" in settings["permissions"]["allow"]
+    assert (plugin_dir / "skills" / "blast-blackboard" / "SKILL.md").is_file()
+    assert (plugin_dir / ".claude-plugin" / "plugin.json").is_file()

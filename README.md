@@ -72,7 +72,7 @@ Agents drive the blackboard turn loop through the `blast` CLI (a bash tool), so
 they need no Python glue. Every write goes through `BlastEngine`, which enforces
 one action per turn, the decider step, the budget and the mechanical stop rules.
 
-The CLI and agent setup integrations live in the `blast.cli` package.
+The CLI and wrap integrations live in the `blast.cli` package.
 Both `blast` and `python -m blast.cli` run the same entry point.
 
 ```bash
@@ -89,75 +89,34 @@ literal, `-` (stdin) or `@file`. Exit code 3 means the turn rules refused the wr
 Use `blast bb decide` to end a turn; `blast bb check` is an optional read-only
 preview, while `decide` enforces the mechanical stop rules when recording the verdict.
 
-General-agent skill installation, once per project:
+For a wrapped Claude Code run, setup is not needed:
 
 ```bash
 uv tool install --editable .                  # puts `blast` on PATH (optional inside this repo: uv run blast)
 blast project init blast                      # once per repo, unless already registered
-blast setup agent                             # install under .agents/skills/
+blast wrap -- claude
 ```
 
-This installs the `blast-blackboard` skill into `.agents/skills/`, where general
-agents can discover it. Use `--dir DIR` to target another project, or `--user`
-to install into `~/.agents/skills/` for every project.
+When blackboard injection is enabled (the default) and the working directory
+resolves to a Blast project, `blast wrap` injects the `blast-blackboard` skill,
+the `SessionStart`, `Stop` and `SubagentStop` hooks, and the needed permissions
+for that run only. The skill and settings live in a temporary plugin directory;
+existing agent settings and installed skills are not changed. Other agents run
+through the traffic-capturing proxy, but do not receive this Claude Code
+injection. Use `--no-blackboard` to disable injection.
 
-### Copilot CLI hooks (per repository)
-
-```bash
-blast setup copilot                           # skill + .github/hooks/blast.json
-blast setup copilot --dir ~/src/other          # target another repository
-blast setup copilot --blast-home ./test_blast_home  # choose the hooks' blast home
-```
-
-This installs the skill under `.agents/skills/` and configures repository-local
-Copilot CLI hooks for macOS/Linux:
-
-| Hook | Does |
-|---|---|
-| `sessionStart` | injects the session project's open topics through JSON `additionalContext` |
-| `agentStop`, `subagentStop` | blocks completion when this session's transcript records an unfinished turn, using the same checks as the Claude hooks |
-
-The hooks use the effective blast home (`--blast-home`, `--home`, `$BLAST_HOME`,
-then `~/.blast`) and resolve the project from the session's working directory.
-Use `--project ID` to pin an existing project instead. The hook flags apply only
-to the hooks, not the agent's shell: when using a custom home or project, also set
-`BLAST_HOME` / `BLAST_PROJECT` for the CLI's shell commands.
-
-Re-running setup refreshes blast's hooks without duplicating them and preserves
-unrelated hooks. Restart Copilot CLI after installing or updating. Errors append
-to `~/.blast-hook.log`; hook failures do not break the session. The main stop hook
-blocks once per stop cycle; subagents also have Copilot's continuation limit.
-These are local installations: generated hook commands contain absolute paths
-for this machine. Each developer should run setup; do not share those paths as a
-portable repository configuration.
-
-### Claude Code hooks
-
-Claude Code integration (skill + hooks) remains available separately:
+`blast setup claude` is still available to configure the effective `BLAST_HOME`
+and `BLAST_PROJECT` in Claude's local settings when needed, for example:
 
 ```bash
 blast setup claude --blast-home ./test_blast_home   # add --project ID to pin one explicitly
 ```
 
-This installs the same skill into `.claude/skills/` (the turn
-protocol: read, one action, decider, resolve with learnings), merges three hooks
-into `.claude/settings.json`, and saves the effective `BLAST_HOME` in the `env`
-section of `.claude/settings.local.json`: `--blast-home`, then `--home`, then
-`$BLAST_HOME`, then `~/.blast`. It also pins `BLAST_PROJECT` with
-`--project` or when the directory matches a registered project. Without a project pin the project is found
-from the session's directory; `setup` warns when no project claims it.
-
-| Hook | Does |
-|---|---|
-| `SessionStart` | lists the session's project's open topics as context (silent when none) |
-| `Stop`, `SubagentStop` | blocks ending the session while a turn this session recorded has no decider check, or a STOP it wrote is unresolved, in any project (matched via entry ids in the transcript; blocks once, fails open) |
-
-Use `--user` to install into `~/.claude` for every project. Re-run after upgrading.
-
-For hook diagnostics, set `"BLAST_HOOK_DEBUG": "1"` under `env` in
-`.claude/settings.local.json` (`"true"` does not work), then restart Claude Code.
-Watch with `tail -f ~/.blast-hook.log`; setup preserves the stderr redirect.
-Remove the flag or set it to `"0"` to disable debugging.
+This command only configures environment variables; it does not install a skill
+or write hooks/permissions. It preserves unrelated settings. Without an explicit
+project pin, it uses the project registered for the target directory when one
+matches, otherwise Claude resolves the project from its working directory.
+Restart Claude Code to load changed environment settings.
 
 ## Server
 

@@ -19,7 +19,8 @@ def test_cli_module_entry_point(tmp_path):
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10,
     )
     assert result.returncode == 0, result.stderr
-    assert all(name in result.stdout for name in ("agent", "claude", "copilot"))
+    assert "claude" in result.stdout
+    assert "agent" not in result.stdout and "copilot" not in result.stdout
 
 
 @pytest.fixture
@@ -297,55 +298,40 @@ def test_hooks_fail_open(run):
 
 # ---------------------------------------------------------------- setup
 
-def test_setup_agent_installs_skill_in_general_agent_directory(tmp_path, monkeypatch, capsys):
-    (tmp_path / ".git").mkdir()
-    sub = tmp_path / "pkg"
-    sub.mkdir()
-    monkeypatch.chdir(sub)
-
-    assert main(["setup", "agent"]) == 0
-    capsys.readouterr()
-    skill = tmp_path / ".agents" / "skills" / "blast-blackboard" / "SKILL.md"
-    assert skill.read_text().startswith("---\nname: blast-blackboard")
-    assert not (sub / ".agents").exists()
+@pytest.mark.parametrize("integration", ["agent", "copilot"])
+def test_setup_no_longer_installs_persistent_integrations(integration):
+    with pytest.raises(SystemExit) as exc:
+        main(["setup", integration])
+    assert exc.value.code == 2
 
 
-def test_setup_agent_supports_directory_and_user_install(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    project = tmp_path / "project"
-    project.mkdir()
-
-    assert main(["setup", "agent", "--dir", str(project)]) == 0
-    assert main(["setup", "agent", "--user"]) == 0
-    capsys.readouterr()
-    assert (project / ".agents" / "skills" / "blast-blackboard" / "SKILL.md").exists()
-    assert (tmp_path / ".agents" / "skills" / "blast-blackboard" / "SKILL.md").exists()
-
-
-def test_setup_claude_is_idempotent_and_keeps_other_hooks(tmp_path, capsys):
+def test_setup_claude_only_configures_environment(tmp_path, capsys):
     claude = tmp_path / ".claude"
     claude.mkdir()
-    other = {"type": "command", "command": "echo hi"}
-    (claude / "settings.json").write_text(json.dumps({
+    settings = claude / "settings.json"
+    original_settings = json.dumps({
         "permissions": {"allow": ["Bash(ls:*)"]},
-        "hooks": {"Stop": [{"hooks": [other]}]},
-    }))
+        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo hi"}]}]},
+    })
+    settings.write_text(original_settings)
     for _ in range(2):
         assert main(["setup", "claude", "--dir", str(tmp_path), "--blast-home", str(tmp_path / "home")]) == 0
     capsys.readouterr()
 
-    s = json.loads((claude / "settings.json").read_text())
-    assert s["permissions"]["allow"][0] == "Bash(ls:*)" and "Bash(blast bb:*)" in s["permissions"]["allow"]
-    assert len(s["permissions"]["allow"]) == len(set(s["permissions"]["allow"]))
-    stop_cmds = [h["command"] for g in s["hooks"]["Stop"] for h in g["hooks"]]
-    assert stop_cmds.count("echo hi") == 1
-    assert sum('hook stop 2>> "$HOME/.blast-hook.log"' in c for c in stop_cmds) == 1
-    for event, sub in (("SessionStart", "session-start"), ("Stop", "stop"), ("SubagentStop", "stop")):
-        commands = [h["command"] for g in s["hooks"][event] for h in g["hooks"]]
-        assert sum(c.endswith(f'hook {sub} 2>> "$HOME/.blast-hook.log"') for c in commands) == 1
-    assert (claude / "skills" / "blast-blackboard" / "SKILL.md").read_text().startswith("---\nname: blast-blackboard")
+    assert settings.read_text() == original_settings
     local = json.loads((claude / "settings.local.json").read_text())
     assert local["env"]["BLAST_HOME"] == str((tmp_path / "home").resolve())
+    assert not (claude / "skills").exists()
+
+
+def test_setup_claude_user_configures_environment_only(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert main(["setup", "claude", "--user", "--blast-home", str(tmp_path / "home")]) == 0
+    capsys.readouterr()
+
+    settings = tmp_path / ".claude" / "settings.json"
+    assert json.loads(settings.read_text())["env"]["BLAST_HOME"] == str((tmp_path / "home").resolve())
+    assert not (tmp_path / ".claude" / "skills").exists()
 
 
 @pytest.mark.parametrize("source", ["default", "env", "home", "blast-home"])
@@ -383,7 +369,8 @@ def test_setup_claude_defaults_to_git_root_not_cwd(tmp_path, monkeypatch, capsys
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     assert main(["setup", "claude"]) == 0
     capsys.readouterr()
-    assert (tmp_path / ".claude" / "settings.json").exists()
+    assert (tmp_path / ".claude" / "settings.local.json").exists()
+    assert not (tmp_path / ".claude" / "settings.json").exists()
     assert not (sub / ".claude").exists()
 
     # inside a Claude Code session the project dir wins
@@ -391,4 +378,5 @@ def test_setup_claude_defaults_to_git_root_not_cwd(tmp_path, monkeypatch, capsys
     other.mkdir()
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(other))
     assert main(["setup", "claude"]) == 0
-    assert (other / ".claude" / "skills" / "blast-blackboard" / "SKILL.md").exists()
+    assert (other / ".claude" / "settings.local.json").exists()
+    assert not (other / ".claude" / "skills").exists()
