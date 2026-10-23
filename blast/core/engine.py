@@ -117,17 +117,16 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin, TasksMixin):
         t = self.get_blackboard_state(topic)
         entries = t["entries"]
 
-        latest_compact = None
-        compact_idx = -1
+        latest_checkpoint = None
+        checkpoint_idx = -1
         for i, e in enumerate(entries):
-            if e.get("action") == "COMPACT_SUMMARY":
-                latest_compact = e
-                compact_idx = i
+            if e.get("action") in ("CHECKPOINT", "COMPACT_SUMMARY"):
+                latest_checkpoint = e
+                checkpoint_idx = i
 
-        if latest_compact is not None:
-            checkpoint = latest_compact
-            superseded = set(latest_compact.get("supersedes_refs") or [])
-            subsequent = [e for e in entries[compact_idx + 1:] if e.get("entry_id") not in superseded]
+        if latest_checkpoint is not None:
+            checkpoint = latest_checkpoint
+            subsequent = entries[checkpoint_idx + 1:]
         else:
             declare_rec = next((e for e in entries if e.get("action") == "DECLARE_TOPIC"), None)
             checkpoint = declare_rec or {}

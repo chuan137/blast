@@ -143,7 +143,7 @@ def test_record_dispatches_by_kind(run, engine):
 
 def test_old_action_commands_are_removed():
     parser = build_parser()
-    for command in ("act", "propose", "spike", "critique"):
+    for command in ("act", "propose", "spike", "critique", "compact"):
         with pytest.raises(SystemExit) as exc:
             parser.parse_args(["bb", command, "--summary", "legacy"])
         assert exc.value.code == 2
@@ -200,12 +200,12 @@ def test_extend_is_human_only(run):
     assert code == 0
 
 
-def test_compact_defaults_to_everything_since_checkpoint(run, engine):
+def test_checkpoint_updates_bounded_context(run, engine):
     tid = _declare(run)
     run("bb", "record", tid, "--kind", "propose", "--summary", "A")
     run("bb", "decide", tid, "continue", "--summary", "r")
-    code, out, _ = run("bb", "compact", tid, "--summary", "T1: proposed A")
-    assert code == 0 and "supersedes 2 entries" in out
+    code, out, _ = run("bb", "checkpoint", tid, "--summary", "T1: proposed A")
+    assert code == 0 and "CHECKPOINT" in out
     code, out, _ = run("bb", "show", tid)
     assert "checkpoint" in out and "(no entries since the checkpoint)" in out
 

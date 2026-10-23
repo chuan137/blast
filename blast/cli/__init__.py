@@ -10,7 +10,7 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb check    [TOPIC]                    optional preview of mechanical stop rules
     blast bb decide   [TOPIC] continue|stop --summary ...
     blast bb resolve  [TOPIC] --summary ... --learning ... [--status RESOLVED]
-    blast bb compact  [TOPIC] --summary ...
+    blast bb checkpoint [TOPIC] --summary ...
     blast bb extend   [TOPIC] --turns 1 --summary ...     (humans only)
     blast bb ref      b_... | e_... | refs/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
@@ -303,7 +303,7 @@ def cmd_show(args, eng: BlastEngine) -> None:
         out.append("constraints:")
         out += [f"  - {c}" for c in ctx["constraints"]]
     cp = ctx["checkpoint"] or {}
-    if cp.get("action") == "COMPACT_SUMMARY":
+    if cp.get("action") in ("CHECKPOINT", "COMPACT_SUMMARY"):
         out.append(f"checkpoint {cp.get('entry_id')} (T{cp.get('turn')}): {cp.get('summary')}")
     out.append("")
     entries = ctx["subsequent_entries"]
@@ -447,15 +447,11 @@ def cmd_resolve(args, eng):
     _wrote(args, eng, tid, eid, extra)
 
 
-def cmd_compact(args, eng):
+def cmd_checkpoint(args, eng):
     tid = _resolve_topic(eng, args.topic)
-    sup = _split_ids(args.supersedes)
-    if not sup:  # default: everything since the previous checkpoint
-        ctx = eng.get_topic_turn_context(tid)
-        sup = [e["entry_id"] for e in ctx["subsequent_entries"] if e.get("entry_id")]
-    eid = eng.compact_topic(tid, summary=_text(args.summary) or "", supersedes_refs=sup,
-                            author=_author(args), refs=_split_ids(args.ref))
-    _wrote(args, eng, tid, eid, [f"supersedes {len(sup)} entries"])
+    eid = eng.checkpoint_topic(tid, summary=_text(args.summary) or "",
+                               author=_author(args), refs=_split_ids(args.ref))
+    _wrote(args, eng, tid, eid)
 
 
 def cmd_extend(args, eng):
@@ -830,10 +826,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--repo")
     sp.set_defaults(fn=cmd_resolve)
 
-    sp = bb.add_parser("compact", parents=[common], help="checkpoint: collapse entries into one summary")
+    sp = bb.add_parser("checkpoint", parents=[common], help="replace prior turn context with a cumulative summary")
     write_opts(sp)
-    sp.add_argument("--supersedes", action="append", help="ids (default: all since the last checkpoint)")
-    sp.set_defaults(fn=cmd_compact)
+    sp.set_defaults(fn=cmd_checkpoint)
 
     sp = bb.add_parser("extend", parents=[common], help="add turns / reopen (humans only)")
     sp.add_argument("topic", nargs="?")

@@ -198,7 +198,7 @@ Next for @worker: run spike against 5 multiline terminal edge cases with `--budg
 * `blast bb ls` (this project's open topics; `--all` includes closed). `blast project ls` lists projects.
 * `blast bb declare "Title" --target "what counts as answered" --constraint "..." --budget 3`.
 Keep budgets small (2-4). The topic id is printed; set `BLAST_TOPIC` to skip it in later commands.
-* `blast bb compact <topic> --summary "T1-3: ..."` when `show` gets long; it checkpoints everything since the last checkpoint.
+* `blast bb checkpoint <topic> --summary "..."` when `show` gets long. The summary must preserve the full useful history to date, including current decisions, evidence, unresolved questions, and next steps.
 * `blast bb extend` is for humans (or the dashboard). Do not extend your own budget; resolve `BUDGET_LIMITED` and propose a follow-up topic instead.
 * `blast mem query "text"` searches long-term memory in the project's repo(s)
 (`--scope all` to widen).

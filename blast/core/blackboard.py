@@ -1,7 +1,7 @@
 """Blackboard subsystem for blast.
 
 Handles working memory: topics, turns, proposals, empirical spikes, critiques,
-mechanical stop rules, decider checks, compact checkpoints, and agent runs.
+mechanical stop rules, decider checks, checkpoints, and agent runs.
 """
 import fcntl
 import json
@@ -149,7 +149,7 @@ class BlackboardMixin:
                         "awaiting_decider": False,
                         "halted_by_decider": False,
                         "last_decider_check": None,
-                        "latest_compact": None,
+                        "latest_checkpoint": None,
                         "chosen_idea_id": None,
                         "conclusion": None,
                         "learning_ids": [],
@@ -197,8 +197,8 @@ class BlackboardMixin:
                     t["halted_by_decider"] = True
                 else:
                     t["halted_by_decider"] = False
-            elif action == "COMPACT_SUMMARY":
-                t["latest_compact"] = rec
+            elif action in ("CHECKPOINT", "COMPACT_SUMMARY"):
+                t["latest_checkpoint"] = rec
             elif action == "EXTEND_BUDGET":
                 add = rec.get("additional_turns", 1)
                 t["budget_max_turns"] += add
@@ -611,16 +611,15 @@ class BlackboardMixin:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
-    def compact_topic(
+    def checkpoint_topic(
         self,
         topic: str,
         summary: str,
-        supersedes_refs: List[str],
-        turn: Optional[int] = None,
         author: str = "agent",
         refs: Optional[List[str]] = None,
     ) -> str:
-        """Append COMPACT_SUMMARY entry collapsing earlier turns into a bounded checkpoint (G4)."""
+        """Append a checkpoint with the cumulative context needed for future turns."""
+        summary = _require_summary(summary)
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
@@ -628,17 +627,16 @@ class BlackboardMixin:
                 if topic not in state["topics"]:
                     raise ValueError(f"unknown topic {topic!r}")
                 t = state["topics"][topic]
-
-                c_turn = turn if turn is not None else max(1, t["current_turn"])
+                if t["awaiting_decider"]:
+                    raise TurnOrderError("cannot checkpoint while an action is awaiting a decision")
                 eid = self._new_entry_id(state["entries"])
                 entry = {
                     "entry_id": eid,
                     "topic": topic,
-                    "action": "COMPACT_SUMMARY",
+                    "action": "CHECKPOINT",
                     "author": author,
                     "summary": summary,
-                    "supersedes_refs": list(supersedes_refs),
-                    "turn": c_turn,
+                    "turn": t["current_turn"],
                     "refs": list(refs or []),
                     "timestamp": time.time(),
                 }

@@ -200,34 +200,41 @@ def test_budget_governance_and_extension_r4(engine):
     assert eid.startswith("b_")
 
 
-def test_compaction_and_bounded_turn_context_g4(engine):
-    tid = "t_compact"
-    engine.declare_topic(tid, title="Compaction Test", budget_max_turns=4)
+def test_checkpoint_and_bounded_turn_context_g4(engine):
+    tid = "t_checkpoint"
+    engine.declare_topic(tid, title="Checkpoint Test", budget_max_turns=4)
 
     t1_id = engine.record_turn(tid, action="PROPOSE", summary="Proposal 1")
+    with pytest.raises(TurnOrderError, match="awaiting a decision"):
+        engine.checkpoint_topic(tid, summary="Incomplete checkpoint")
     engine.decide_turn(tid, verdict="CONTINUE", summary="Ok")
 
     t2_id = engine.record_turn(tid, action="SPIKE_RESULT", summary="Spike 1")
     engine.decide_turn(tid, verdict="CONTINUE", summary="Ok")
 
-    # Compact turns 1-2
-    c_id = engine.compact_topic(
-        tid,
-        summary="Turns 1-2 checkpoint: Proposal 1 verified by Spike 1.",
-        supersedes_refs=[t1_id, t2_id],
-    )
+    # Checkpoint turns 1-2 with a cumulative summary.
+    c_id = engine.checkpoint_topic(tid, summary="Turns 1-2: Proposal 1 verified by Spike 1.")
     assert c_id.startswith("b_")
 
-    # Turn 3 occurs after compaction
+    # Turn 3 occurs after the checkpoint.
     t3_id = engine.record_turn(tid, action="CRITIQUE", summary="Critique after compaction")
 
     ctx = engine.get_topic_turn_context(tid)
-    assert ctx["latest_summary"] == "Turns 1-2 checkpoint: Proposal 1 verified by Spike 1."
-    # Superseded entries t1_id and t2_id are excluded from subsequent_entries
+    assert ctx["latest_summary"] == "Turns 1-2: Proposal 1 verified by Spike 1."
+    # Earlier entries are represented by the checkpoint; the raw log remains intact.
     subsequent_ids = [e["entry_id"] for e in ctx["subsequent_entries"]]
     assert t1_id not in subsequent_ids
     assert t2_id not in subsequent_ids
     assert t3_id in subsequent_ids
+    raw_ids = {entry["entry_id"] for entry in engine.get_blackboard_state(tid)["entries"]}
+    assert {t1_id, t2_id}.issubset(raw_ids)
+
+
+def test_checkpoint_requires_nonempty_summary(engine):
+    tid = "t_checkpoint_summary"
+    engine.declare_topic(tid, title="Checkpoint Summary")
+    with pytest.raises(ValueError, match="summary is required"):
+        engine.checkpoint_topic(tid, summary="  ")
 
 
 def test_resolve_topic_2phase_consolidation(engine):

@@ -226,17 +226,16 @@ Logs the deterministic or judged decision at the conclusion of each turn.
 }
 ```
 
-#### `COMPACT_SUMMARY`
-Collapses earlier turns into a single checkpoint to keep board reads bounded ($O(1)$ context).
+#### `CHECKPOINT`
+Replaces earlier turn context with a cumulative summary to keep board reads bounded while preserving the append-only audit log.
 
 ```json
 {
   "entry_id": "b_19f04a2c",
   "topic": "t_31d07c24",
-  "action": "COMPACT_SUMMARY",
+  "action": "CHECKPOINT",
   "author": "cleaner-agent",
-  "summary": "Turn 1-2 Summary: OrderedDict LRU verified at 11.8MB RSS; constraints satisfied.",
-  "supersedes_refs": ["b_2e11c105", "b_a914de20", "b_8839039d", "b_89a071c4"],
+  "summary": "Cumulative summary through Turn 2: ...",
   "turn": 2,
   "timestamp": 1792008350.0
 }
@@ -266,12 +265,12 @@ Terminates topic deliberation and establishes the canonical solution.
 
 To ensure agents do not incur unbounded token costs as deliberation logs grow:
 
-1. **Checkpointing:** An agent or cleaner can append a `COMPACT_SUMMARY` entry. The entry contains a condensed narrative and a list of `supersedes_refs`.
+1. **Checkpointing:** An agent can run `blast bb checkpoint` after a turn is decided. It appends a non-empty cumulative summary; it is rejected while a turn is awaiting a decision.
 2. **Turn Read Resolution:** When `get_topic_turn_context(topic)` prepares the prompt context for Turn $t$:
-   - It scans backwards for the most recent `COMPACT_SUMMARY` (or `DECLARE_TOPIC` if no compaction exists).
+  - It scans backwards for the most recent `CHECKPOINT` (or legacy `COMPACT_SUMMARY`, or `DECLARE_TOPIC` if neither exists).
    - It loads that summary as the foundational baseline.
-   - It appends only entries created *after* that compaction checkpoint.
-3. **Full Audit Log Retained:** Older raw entries remain permanently on disk in `blackboard.jsonl` for offline auditability, debugging, and training data generation.
+  - It appends only entries created *after* that checkpoint.
+3. **Full Audit Log Retained:** Checkpointing never deletes entries; older raw records remain permanently on disk in `blackboard.jsonl` for auditability, debugging, and training data generation.
 
 ---
 
@@ -403,15 +402,13 @@ class BlastEngine:
     ) -> str:
         """Append DECIDER_CHECK entry recording end-of-turn judgment."""
 
-    def compact_topic(
+    def checkpoint_topic(
         self,
         topic: str,
         summary: str,
-        supersedes_refs: List[str],
-        turn: int,
         author: str = "agent",
     ) -> str:
-        """Append COMPACT_SUMMARY collapsing prior entries into a checkpoint."""
+      """Append a cumulative CHECKPOINT after the current turn is decided."""
 
     def resolve_topic(
         self,
