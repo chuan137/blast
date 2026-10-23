@@ -37,6 +37,7 @@ class Part:
 class Message:
     role: str                      # user | assistant
     parts: List[Part] = field(default_factory=list)
+    cached: bool = False           # carries a cache breakpoint (Anthropic ``cache_control``)
 
     def text(self) -> str:
         return "\n".join(p.text for p in self.parts if p.kind == "text" and p.text)
@@ -120,6 +121,7 @@ def _anthropic_message(m: Dict[str, Any]) -> Message:
     if isinstance(content, str):
         msg.parts.append(Part("text", content))
         return msg
+    msg.cached = any(isinstance(b, dict) and b.get("cache_control") for b in content or [])
     for b in content or []:
         if not isinstance(b, dict):
             continue

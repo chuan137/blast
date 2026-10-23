@@ -84,7 +84,12 @@ class Agent:
         with self._opener.open(req, timeout=30) as r:
             return r.read()
 
-    def _request(self, messages: List[Dict[str, Any]], tools: bool = True) -> Dict[str, Any]:
+    def _request(self, messages: List[Dict[str, Any]], tools: bool = True, main: bool = True) -> Dict[str, Any]:
+        if main and messages and isinstance(messages[-1].get("content"), list):
+            # Claude Code marks the last message of a main-loop request for caching; side calls don't
+            last = dict(messages[-1], content=[dict(b) for b in messages[-1]["content"]])
+            last["content"][-1]["cache_control"] = {"type": "ephemeral"}
+            messages = messages[:-1] + [last]
         body: Dict[str, Any] = {"model": "claude-sonnet-test", "max_tokens": 4096, "stream": True,
                                 "system": SYSTEM, "messages": messages}
         if tools:
@@ -100,7 +105,7 @@ class Agent:
 
     def suggest(self) -> str:
         """Claude Code's suggestion-mode side call: a fork of the conversation, not part of it."""
-        reply = self._request(self.messages + [{"role": "user", "content": [{"type": "text", "text": SUGGESTION}]}])
+        reply = self._request(self.messages + [{"role": "user", "content": SUGGESTION}], main=False)
         return "".join(b.get("text", "") for b in reply["content"] if b["type"] == "text")
 
     def turn(self, text: str) -> str:

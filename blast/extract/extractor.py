@@ -76,7 +76,8 @@ class Extractor:
         self.event_log_path = Path(event_log_path) if event_log_path else None
         self.idle_secs = idle_secs
         self.source = source
-        self.turns = TurnAssembler(require_tools=require_tools)
+        # Only Claude Code marks main-loop requests for caching the way the side-call rule expects.
+        self.turns = TurnAssembler(require_tools=require_tools, cache_mark=agent in (None, "claude"))
         self.published = 0  # turn.extracted events
         self.agent_session_ids: List[str] = []  # the agent's session ids seen, in order
         self._lock = threading.Lock()

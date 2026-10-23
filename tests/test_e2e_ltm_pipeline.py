@@ -307,12 +307,11 @@ def test_live_session_is_captured_gated_and_remembered(home, models):
     assert len(agent.received) == 7 and agent.received == models.sent
     assert sum(1 for p, _ in models.agent_calls if "count_tokens" in p) == 2
 
-    # Extractor: one exchange per model call (count_tokens is not one), two turns. The suggestion after
-    # the fix is known as a side call once the rename goes on from the main line; the one after the
-    # rename is still held (no later request), which also settles the rename as real.
+    # Extractor: one exchange per model call (count_tokens is not one), two turns. Both suggestions
+    # lack the cache mark of a main-loop request: side calls; the one after the rename confirms it.
     extract = events(bus, "extract")
     kinds = [e.data["kind"] for e in extract if e.type == "exchange.captured"]
-    assert sorted(kinds) == ["main"] * 4 + ["no_tools", "side_call"]
+    assert sorted(kinds) == ["main"] * 4 + ["no_tools", "side_call", "side_call"]
     turns = [e for e in extract if e.type == "turn.extracted"]
     fix, _ = assert_session_turns(turns)
     assert fix["session_id"] == SESSION  # from Claude Code's session header, not the extractor's default

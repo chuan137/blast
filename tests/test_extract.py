@@ -38,11 +38,22 @@ def anthropic_reply(text=None, tool=None, stop="end_turn", model="claude-test"):
 
 
 def body(messages, tools=True):
+    """A Claude Code request: the last message of a main-loop request carries a cache breakpoint;
+    a side call's prompt (``side()``) is a plain string without one."""
+    if messages and isinstance(messages[-1].get("content"), list):
+        last = dict(messages[-1], content=[dict(b) for b in messages[-1]["content"]])
+        last["content"][-1]["cache_control"] = {"type": "ephemeral"}
+        messages = messages[:-1] + [last]
     b = {"model": "claude-test", "system": [{"type": "text", "text": "You are Claude Code"}],
          "messages": messages, "max_tokens": 1000, "stream": True}
     if tools:
         b["tools"] = [{"name": "Bash", "input_schema": {}}]
     return b
+
+
+def side(text):
+    """A side call's injected prompt, as Claude Code sends it: plain string content."""
+    return {"role": "user", "content": text}
 
 
 def user(text):
@@ -198,7 +209,7 @@ def test_side_call_between_turns_never_becomes_a_turn():
     fix = asm.add("s", "anthropic", *request_messages("anthropic", body([u1, a1, tr])),
                   parse_response(anthropic_reply("Fixed.")), exchange=ex)
     assert fix is not None and fix.steps == 2
-    asm.add("s", "anthropic", *request_messages("anthropic", body([u1, a1, tr, a2, user(SUGGEST)])),
+    asm.add("s", "anthropic", *request_messages("anthropic", body([u1, a1, tr, a2, side(SUGGEST)])),
             parse_response(anthropic_reply("run the tests")), exchange=ex)
     # the real next request goes on from the main line, not from the suggestion
     second = [u1, a1, tr, a2, user("now rename it")]
@@ -213,13 +224,40 @@ def test_side_call_between_turns_never_becomes_a_turn():
     assert [x["kind"] for k, x in ready if k == "exchange"] == ["main", "side_call", "main", "main"]
 
 
-def test_one_call_turn_is_published_when_the_main_line_goes_on_from_it():
+def test_cache_mark_rule_is_only_for_claude_code():
+    # Other agents on the Anthropic API place cache marks their own way: fall back to the main line.
+    asm = TurnAssembler(cache_mark=False)
+    u1, a1 = user("hi"), assistant("hello")
+    plain = {"role": "user", "content": [{"type": "text", "text": "next"}]}
+    assert add(asm, [u1], anthropic_reply("hello")) is None
+    turn = asm.add("s", "anthropic", *request_messages("anthropic", {"messages": [u1, a1, plain], "tools": [{}]}),
+                   parse_response(anthropic_reply("ok")))
+    assert turn is not None and turn.user == "hi"
+
+
+def test_side_call_confirms_the_held_turn_it_goes_on_from_and_is_dropped():
     asm = TurnAssembler()
     u1, a1 = user("hi"), assistant("hello")
-    assert add(asm, [u1], anthropic_reply("hello")) is None  # held
-    turn = add(asm, [u1, a1, user(SUGGEST)], anthropic_reply("thanks"))
-    assert turn is not None and turn.user == "hi"  # the next request extends it: it was real
-    assert asm.flush_all() == []  # the suggestion, settled by its text: no turn
+    assert add(asm, [u1], anthropic_reply("hello")) is None  # held until a later request
+    turn = add(asm, [u1, a1, side(SUGGEST)], anthropic_reply("thanks"))
+    assert turn is not None and turn.user == "hi"  # the side call forked from it: it was real
+    assert asm.flush_all() == []  # the side call itself: never a turn
+
+
+def test_side_call_cut_off_by_the_next_prompt_never_joins_its_turn():
+    # Trimmed from a raw capture (x_aacef7745b2c): the user sent a prompt while the suggestion
+    # call was streaming; Claude Code aborted it, so its reply has text but no stop reason.
+    asm = TurnAssembler()
+    u1, a1 = user("fix the gateway"), assistant("Fixed.")
+    add(asm, [u1], anthropic_reply("Fixed."))
+    cut = anthropic_reply("commit this").split("event: message_delta")[0]
+    first = add(asm, [u1, a1, side(SUGGEST)], cut)
+    assert first is not None and first.user == "fix the gateway" and "commit this" not in first.transcript
+    second = [u1, a1, user("now rename it")]
+    add(asm, second, anthropic_reply("", ("Bash", {}), "tool_use"))
+    done = add(asm, second + [assistant("", ("Bash", {})), tool_result("ok")], anthropic_reply("Renamed."))
+    assert done is not None and done.user == "now rename it" and done.steps == 2
+    assert "SUGGESTION" not in done.transcript and "commit this" not in done.transcript
 
 
 def test_stale_request_logged_late_is_ignored():

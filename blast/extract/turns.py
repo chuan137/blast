@@ -289,8 +289,9 @@ class TurnAssembler:
     ``("turn", Turn)``. ``add`` and ``flush_*`` also return the turns they finish.
     """
 
-    def __init__(self, require_tools: bool = True, max_conversations: int = 256):
+    def __init__(self, require_tools: bool = True, max_conversations: int = 256, cache_mark: bool = True):
         self.require_tools = require_tools
+        self.cache_mark = cache_mark  # Claude Code: a request without a cache mark is a side call
         self.max_conversations = max_conversations
         self._convs: Dict[str, _Conversation] = {}
         self._ready: List[tuple] = []
@@ -322,6 +323,12 @@ class TurnAssembler:
         done: Optional[Turn] = None
         if conv is not None and conv.held is not None:
             done = self._resolve(conv, hashes)
+        if self.cache_mark and provider == "anthropic" and not messages[-1].cached:
+            # Claude Code marks the last message of every main-loop request for caching; its side
+            # calls (suggestion, recap) fork the main request without the mark. A side call can
+            # confirm a held turn it goes on from (above), but never starts, joins or moves one.
+            self._exchange(exchange, "side_call")
+            return done
         if conv is not None and len(hashes) < len(conv.main) and _common(hashes, conv.main) == len(hashes):
             self._exchange(exchange, "stale")  # an older request of the main line, logged late
             return done
