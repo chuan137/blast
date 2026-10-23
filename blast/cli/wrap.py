@@ -11,9 +11,12 @@ process env; BLAST_HOME and BLAST_PROJECT are left as the caller set them.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -25,7 +28,8 @@ from .learn import _home
 from .setup_claude import ALLOW, merge_settings
 from .setup_common import SKILL_NAME, SKILL_SRC, blast_executable
 
-SYSTEM_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "wrap" / "session.md"
+SESSION_START_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "wrap" / "session_start.md"
+TOPIC_PICKER = re.compile(r"\s*<topic_picker>.*?</topic_picker>", re.DOTALL)
 
 
 def _wrap_session_dir(args, session_id: str) -> Path:
@@ -68,13 +72,23 @@ def inject_claude(cmd: List[str], plugin_dir: Path, system_prompt: Optional[str]
 
 
 def _wrapped_system_prompt(args, ex) -> str:
+    """The session prompt, plus the `blast bb ls` listing and a topic-picker instruction
+    when the session's project has open topics."""
     from .. import BlastEngine
-    from . import _session_context
-    from .learn import _home
+    from . import _hook_project_engine, cmd_ls
 
+    template = SESSION_START_PROMPT.read_text(encoding="utf-8")
     engine = BlastEngine(str(_home(args)), project=ex.project or "")
-    context = _session_context(args, engine, {"cwd": ex.cwd}) or ""
-    return SYSTEM_PROMPT.read_text(encoding="utf-8").format(context=context)
+    peng = _hook_project_engine(args, engine, {"cwd": ex.cwd})
+    topics = ""
+    if peng is not None:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cmd_ls(argparse.Namespace(all=False, json=False), peng)
+        topics = out.getvalue().strip()
+    if not topics or topics.startswith("no open topics"):
+        return TOPIC_PICKER.sub("", template).strip()
+    return template.format(project=peng.project_id, project_dir=peng.project_dir, topics=topics).strip()
 
 
 def format_banner(ex, home: Path, asked: bool, injected: bool, log_enabled: bool,

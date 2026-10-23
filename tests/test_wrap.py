@@ -225,5 +225,22 @@ def test_wrapped_system_prompt_includes_project_topics(tmp_path):
     prompt = _wrapped_system_prompt(args, ex)
 
     assert "This is a Blast session." in prompt
-    assert "blast project test" in prompt
-    assert 't_startup "Startup context"' in prompt
+    assert '<open_topics project="test"' in prompt
+    listing = prompt.index("t_startup  0/3 turns")
+    assert "Startup context" in prompt
+    assert prompt.index("AskUserQuestion") > listing
+
+
+def test_wrapped_system_prompt_skips_topic_picker_without_open_topics(tmp_path):
+    from blast.cli.wrap import _wrapped_system_prompt
+
+    bound_engine(tmp_path, embedder=FakeEmbedder())
+    ex = _fake_extractor(project="test")
+    ex.cwd = str(tmp_path)
+    args = SimpleNamespace(home=str(tmp_path), project=None, project_sub=None)
+
+    prompt = _wrapped_system_prompt(args, ex)
+
+    assert prompt.startswith("This is a Blast session.")
+    assert "AskUserQuestion" not in prompt
+    assert "topic_picker" not in prompt
