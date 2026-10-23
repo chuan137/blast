@@ -30,6 +30,8 @@ from .setup_common import SKILL_NAME, SKILL_SRC, blast_executable
 
 SESSION_START_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "wrap" / "session_start.md"
 TOPIC_PICKER = re.compile(r"\s*<topic_picker>.*?</topic_picker>", re.DOTALL)
+# AskUserQuestion takes at most 4 options, and one of them is "None of these".
+MAX_PICKER_TOPICS = 3
 
 
 def _wrap_session_dir(args, session_id: str) -> Path:
@@ -72,8 +74,8 @@ def inject_claude(cmd: List[str], plugin_dir: Path, system_prompt: Optional[str]
 
 
 def _wrapped_system_prompt(args, ex) -> str:
-    """The session prompt, plus the `blast bb ls` listing and a topic-picker instruction
-    when the session's project has open topics."""
+    """The session prompt, plus the `blast bb ls` listing (capped at MAX_PICKER_TOPICS) and a
+    topic-picker instruction when the session's project has open topics."""
     from .. import BlastEngine
     from . import _hook_project_engine, cmd_ls
 
@@ -88,6 +90,11 @@ def _wrapped_system_prompt(args, ex) -> str:
         topics = out.getvalue().strip()
     if not topics or topics.startswith("no open topics"):
         return TOPIC_PICKER.sub("", template).strip()
+    lines = topics.splitlines()
+    if len(lines) > MAX_PICKER_TOPICS:
+        hidden = len(lines) - MAX_PICKER_TOPICS
+        lines = [*lines[:MAX_PICKER_TOPICS], f"... {hidden} more open topic(s); `blast bb ls` lists all"]
+        topics = "\n".join(lines)
     return template.format(project=peng.project_id, project_dir=peng.project_dir, topics=topics).strip()
 
 

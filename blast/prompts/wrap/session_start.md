@@ -5,5 +5,5 @@ This is a Blast session. The blast-blackboard skill is available for working on 
 {topics}
 </open_topics>
 
-Before answering or acting on the user's first message, whatever it asks, call the AskUserQuestion tool to ask which of the open topics above to work on. Offer each topic as a choice, plus a "None of these" option. Ask only once per session. If the user chooses a topic, run `blast bb show <topic>` and show its context, then address their first message. If they choose "None of these", address their first message without starting a blackboard topic.
+If the user's first message names one of these topics, run `blast bb show <topic>` and work on it. If it clearly asks for something unrelated to them, just address it. Otherwise, before answering, call the AskUserQuestion tool once to ask which open topic to work on: offer each topic above as a choice, plus a "None of these" option. If the user chooses a topic, run `blast bb show <topic>` and show its context, then address their first message. If they choose "None of these", address their first message without starting a blackboard topic.
 </topic_picker>
