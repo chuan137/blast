@@ -77,16 +77,15 @@ def _wrapped_system_prompt(args, ex) -> str:
     return SYSTEM_PROMPT.read_text(encoding="utf-8").format(context=context)
 
 
-def format_banner(ex, cmd: List[str], asked: bool, injected: bool,
+def format_banner(ex, home: Path, asked: bool, injected: bool, log_enabled: bool,
                   stream: Optional[TextIO] = None, color: Optional[bool] = None) -> str:
     """Format a startup summary with a multi-line ASCII art icon and side-by-side info."""
-    bus = ex.bus
-    where = str(bus.path(ex.channel)) if hasattr(bus, "path") else f"{bus.url} channel {ex.channel}"
-    home = str(Path.home())
-    if where.startswith(home + "/") or where == home:
-        where = "~" + where[len(home):]
+    home_path = str(home.expanduser())
+    user_home = str(Path.home())
+    if home_path.startswith(user_home + "/") or home_path == user_home:
+        home_path = "~" + home_path[len(user_home):]
 
-    if injected and Path(cmd[0]).name == "claude":
+    if injected:
         board = "on  (skill + prompt + hooks + permissions)"
     elif not asked:
         board = "off (--no-blackboard)"
@@ -114,7 +113,6 @@ def format_banner(ex, cmd: List[str], asked: bool, injected: bool,
             "  ╭┴───────┴╮  ",
             "  │  ◈ ─ ◈  │  ",
             "  ╰┬───────┬╯  ",
-            "   ○       ○   ",
         ]
     else:
         box_tl, box_tr, box_bl, box_br, box_h, box_v = "+", "+", "+", "+", "-", "|"
@@ -125,7 +123,6 @@ def format_banner(ex, cmd: List[str], asked: bool, injected: bool,
             "  +---------+  ",
             "  |  * - *  |  ",
             "  +---------+  ",
-            "   o       o   ",
         ]
 
     ESC = "\033["
@@ -143,7 +140,6 @@ def format_banner(ex, cmd: List[str], asked: bool, injected: bool,
             f"{DIM}{raw_icon[1]}{RESET}",
             f"{DIM}{raw_icon[2][:5]}{WHITE}{core}{DIM}{raw_icon[2][6:9]}{WHITE}{core}{DIM}{raw_icon[2][10:]}{RESET}",
             f"{DIM}{raw_icon[3]}{RESET}",
-            f"   {CYAN}{node}{RESET}       {CYAN}{node}{RESET}   ",
         ]
     else:
         col_icon = raw_icon
@@ -156,16 +152,17 @@ def format_banner(ex, cmd: List[str], asked: bool, injected: bool,
         board_disp = board
 
     rows = [
-        ("agent", " ".join(cmd[:1]), " ".join(cmd[:1])),
         ("session", ex.session_id, ex.session_id),
-        ("project", ex.project or "none (turns untagged)", ex.project or "none (turns untagged)"),
-        ("bus", where, where),
+        ("location", f"{home_path} / {ex.project or 'none (turns untagged)'}",
+         f"{home_path} / {ex.project or 'none (turns untagged)'}"),
+        ("log", "enabled" if log_enabled else "disabled", "enabled" if log_enabled else "disabled"),
         ("board", board, board_disp),
     ]
 
-    raw_info = [f"{k:<8}{v}" for k, v, _ in rows]
+    label_width = max(8, max(len(k) for k, _, _ in rows))
+    raw_info = [f"{k:<{label_width}} {v}" for k, v, _ in rows]
     if use_color:
-        disp_info = [f"{DIM}{k:<8}{RESET}{disp_v}" for k, _, disp_v in rows]
+        disp_info = [f"{DIM}{k:<{label_width}} {RESET}{disp_v}" for k, _, disp_v in rows]
     else:
         disp_info = raw_info
 
@@ -189,9 +186,9 @@ def format_banner(ex, cmd: List[str], asked: bool, injected: bool,
     return "\n".join(out) + "\n"
 
 
-def _banner(ex, cmd: List[str], asked: bool, injected: bool) -> None:
+def _banner(ex, home: Path, asked: bool, injected: bool, log_enabled: bool) -> None:
     """A boxed startup summary on stderr with a multi-line ASCII art icon on the left."""
-    print(format_banner(ex, cmd, asked, injected), file=sys.stderr)
+    print(format_banner(ex, home, asked, injected, log_enabled), file=sys.stderr)
 
 
 def cmd_wrap(args) -> None:
@@ -204,13 +201,8 @@ def cmd_wrap(args) -> None:
     args.log = _wrap_log_path(args, session_id)
     args.event_log = _wrap_session_dir(args, session_id) / "events.jsonl"
     ex = _extractor(args, session_id, agent=Path(cmd[0]).name)
-    if ex.log_path is None:
-        print("[blast] raw capture logging disabled", file=sys.stderr)
-    else:
-        print(f"[blast] raw capture log: {ex.log_path}", file=sys.stderr)
-    print(f"[blast] session event log: {ex.event_log_path}", file=sys.stderr)
     blackboard = args.blackboard and bool(ex.project)
-    _banner(ex, cmd, args.blackboard, blackboard)
+    _banner(ex, _home(args), args.blackboard, blackboard, ex.log_path is not None)
 
     env: Dict[str, str] = dict(os.environ)  # BLAST_HOME / BLAST_PROJECT pass through as set
     if args.bus:

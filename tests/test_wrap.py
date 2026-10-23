@@ -38,11 +38,11 @@ class _FakeStream:
 
 def test_format_banner_unicode():
     ex = _fake_extractor()
-    cmd = ["claude"]
-    banner = format_banner(ex, cmd, asked=True, injected=True, color=False)
+    home = Path.home() / ".blast"
+    banner = format_banner(ex, home, asked=True, injected=True, log_enabled=True, color=False)
     lines = banner.splitlines()
 
-    assert len(lines) == 7  # top border + 5 content lines + bottom border
+    assert len(lines) == 6  # top border + 4 content lines + bottom border
     assert lines[0].startswith("╭─ blast wrap") and lines[0].endswith("╮")
     assert lines[-1].startswith("╰") and lines[-1].endswith("╯")
     assert banner.endswith("\n")
@@ -56,34 +56,36 @@ def test_format_banner_unicode():
     # Check icon and info side-by-side
     assert "◈" in banner
     assert "○" in banner
-    assert "agent   claude" in banner
-    assert "session s_test123" in banner
-    assert "project blast" in banner
-    assert "/tmp/bus" in banner
-    assert "board   on  (skill + prompt + hooks + permissions)" in banner
+    assert "session  s_test123" in banner
+    assert "location ~/.blast / blast" in banner
+    assert "log      enabled" in banner
+    assert "/tmp/bus" not in banner
+    assert "agent" not in banner
+    assert "board    on  (skill + prompt + hooks + permissions)" in banner
 
 
 def test_format_banner_ascii_fallback():
     ex = _fake_extractor()
-    cmd = ["claude"]
     stream = _FakeStream(encoding="ascii")
-    banner = format_banner(ex, cmd, asked=True, injected=True, stream=stream, color=False)
+    banner = format_banner(ex, Path("/tmp/blast-home"), asked=True, injected=True, log_enabled=False,
+                           stream=stream, color=False)
     lines = banner.splitlines()
 
-    assert len(lines) == 7
+    assert len(lines) == 6
     assert lines[0].startswith("+- blast wrap") and lines[0].endswith("+")
     assert lines[-1].startswith("+") and lines[-1].endswith("+")
     assert "◈" not in banner
     assert "*" in banner
     assert "o" in banner
-    assert "agent   claude" in banner
+    assert "location /tmp/blast-home / blast" in banner
+    assert "log      disabled" in banner
 
 
 def test_format_banner_color():
     ex = _fake_extractor()
-    cmd = ["claude"]
-    colored = format_banner(ex, cmd, asked=True, injected=True, color=True)
-    uncolored = format_banner(ex, cmd, asked=True, injected=True, color=False)
+    home = Path("/tmp/blast-home")
+    colored = format_banner(ex, home, asked=True, injected=True, log_enabled=True, color=True)
+    uncolored = format_banner(ex, home, asked=True, injected=True, log_enabled=True, color=False)
 
     assert "\033[" in colored
     assert "\033[" not in uncolored
@@ -93,18 +95,21 @@ def test_format_banner_board_variations():
     ex = _fake_extractor(project="blast")
 
     # Not claude (with project set)
-    b1 = format_banner(ex, ["python3", "agent.py"], asked=True, injected=False, color=False)
-    assert "board   off (not claude)" in b1
+    b1 = format_banner(ex, Path("/tmp/blast-home"), asked=True, injected=False,
+                       log_enabled=False, color=False)
+    assert "board    off (not claude)" in b1
 
     # No project
     ex.project = None
-    b2 = format_banner(ex, ["claude"], asked=True, injected=False, color=False)
-    assert "board   off (no project resolved)" in b2
+    b2 = format_banner(ex, Path("/tmp/blast-home"), asked=True, injected=False,
+                       log_enabled=False, color=False)
+    assert "board    off (no project resolved)" in b2
 
     # Not asked (--no-blackboard)
     ex.project = "blast"
-    b3 = format_banner(ex, ["claude"], asked=False, injected=False, color=False)
-    assert "board   off (--no-blackboard)" in b3
+    b3 = format_banner(ex, Path("/tmp/blast-home"), asked=False, injected=False,
+                       log_enabled=False, color=False)
+    assert "board    off (--no-blackboard)" in b3
 
 
 def test_banner_prints_to_stderr(monkeypatch):
@@ -112,20 +117,23 @@ def test_banner_prints_to_stderr(monkeypatch):
     err = _FakeStream(encoding="utf-8")
     monkeypatch.setattr("sys.stderr", err)
 
-    _banner(ex, ["claude"], asked=True, injected=True)
+    _banner(ex, Path("/tmp/blast-home"), asked=True, injected=True, log_enabled=False)
     output = err.getvalue()
 
     assert "blast wrap" in output
-    assert "agent   claude" in output
+    assert "location /tmp/blast-home / blast" in output
     assert "╭" in output
     assert output.endswith("\n\n")  # empty line below banner
 
 
-def test_format_banner_bus_home_shortening():
-    home_bus = str(Path.home() / ".blast" / "bus" / "extract.jsonl")
-    ex = _fake_extractor(bus_path=home_bus)
-    banner = format_banner(ex, ["claude"], asked=True, injected=True, color=False)
-    assert "~/.blast/bus/extract.jsonl" in banner
+def test_format_banner_shows_blast_home_without_log_path():
+    ex = _fake_extractor(bus_path="/secret/path/capture.jsonl")
+    banner = format_banner(ex, Path.home() / ".blast", asked=True, injected=True,
+                           log_enabled=True, color=False)
+    assert "~/.blast" in banner
+    assert "enabled" in banner
+    assert "capture.jsonl" not in banner
+    assert "/secret/path" not in banner
 
 
 def test_wrap_log_path_is_disabled_by_default(tmp_path):
