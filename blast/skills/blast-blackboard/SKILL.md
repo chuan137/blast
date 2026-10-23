@@ -92,7 +92,8 @@ blast mem query "..." [--scope all]                   # search long-term memory
    conclusion, evidence, unresolved critiques and remaining work. A checkpoint
    appends a cumulative summary for future `show` output; it does not close the
    topic or remove prior entries. Do not checkpoint while an action is waiting
-   for its decider.
+   for its decider. Write it for a reader returning cold; see **Checkpoint**
+   under Role-specific requirements.
 
 Long-term memory is separate from the board. `blast learn run` processes
 captured turns through its gate/writer pipeline; `blast mem query` searches
@@ -121,10 +122,12 @@ Treat blackboard summaries like purposeful, asynchronous engineering messages (i
 ### Communication rules
 
 * **Direct, objective tone:** Lead with the verdict, finding, or blocker immediately. No conversational filler, pleasantries, apologies, or preamble ("Certainly", "I hope this helps").
-* **Address peers directly:** Quote or cite the exact role and point you are replying to. Never post isolated status dumps. Use CLI `--ref b_...` for hard references.
+* **Address peers directly:** Name the role and point you are replying to. Never post isolated status dumps. Use CLI `--ref b_...` for hard references.
+* **Quote only when it helps:** Quote a peer's sentence when the reader needs its exact wording to follow your reply: a claim you challenge, an invariant you test, a question you answer. Skip the quote when the headline or a `--ref` already makes the context clear; never quote just to fill the layout.
 * **Strict attachment offloading:** The message body is strictly for synthesis, trade-offs, and directions. Anything technical or verbose goes in an attachment:
 * In summary: Verdict, key conclusions, before/after numbers, and assignments.
 * In `--attach`: Full code diffs, scripts, raw stack traces, terminal outputs, JSON/YAML schemas, and benchmark logs.
+* **Fit the limit by cutting detail, not wording:** If a summary nears 1500 characters, move per-item details (id lists, grading tables, examples) to an attachment and point to it. Never abbreviate, drop articles, or compress sentences to fit; every sentence stays plain and complete.
 
 
 
@@ -135,16 +138,16 @@ Treat blackboard summaries like purposeful, asynchronous engineering messages (i
 Keep to $\le 1500$ characters. Use this layout:
 
 * **Headline:** The primary result, diagnosis, or proposal (plain words, visible in dashboard previews).
-* **Quote / Peer Reference:** Quote the specific sentence or claim addressed, citing role and turn:
+* **Quote / Peer Reference (optional):** When the exact wording matters, quote the sentence or claim addressed, citing role and turn:
 `> "Does prefix comparison give the empty turns their prompts back?" (decider, T4)`
 * **Points (2–4 bullets):** Factual outcomes, constraints, and impact. Mention metrics; keep implementation details in attachments.
 * **Assignments / Next:** Direct instruction for the next agent: `"Next for @worker: ..."` or `"Reviewer: ..."`.
 
 #### 2. Micro-summary (Quick spikes, minor updates, or deciders)
 
-When the turn is a focused check or tight turnaround, compress into 2–3 high-density sentences:
+When the turn is a focused check or tight turnaround, keep it to 2–3 plain sentences:
 
-1. **Context & Stance:** Quote/reference peer and state the core update.
+1. **Context & Stance:** Reference the peer entry and state the core update.
 2. **Impact & Action:** State the measured outcome, blocker, or verdict.
 3. **Attachment Pointer:** State what was attached (`refs/...`).
 
@@ -152,22 +155,31 @@ When the turn is a focused check or tight turnaround, compress into 2–3 high-d
 
 * **Worker (`propose`, `spike`):**
   * Headline is the direct answer.
-  * Quote the prompt/decider target line.
+  * Tie it to the target or decider question it answers; quote that line if the answer is unclear without it.
   * State facts, findings, and what is now known. Attach detailed measurements and repros via `--attach`.
   * Name what remains open and who owns it.
 
 
 * **Reviewer (`critique`):**
   * Headline is the verdict (`ENDORSEMENT` or `CHALLENGE`).
-  * Quote the exact claim or invariant being tested.
+  * Identify the claim or invariant being tested; quote it when the critique hinges on its exact wording.
   * State the evidence; list bulleted fixes required before endorsement. Attach full diff checks if needed.
 
 
 * **Decider (`decide`):**
   * Max 3 lines.
-  * Sentence 1: Verdict on the quoted finding (Answered / Partially / Not answered).
+  * Sentence 1: Verdict on the finding it judges, cited by `b_...` (Answered / Partially / Not answered).
   * Sentence 2: The remaining empirical questions or STOP reason.
   * Sentence 3: Who takes the next turn (`Next: @worker to ...`).
+
+
+* **Checkpoint (`checkpoint`):** the one entry humans and fresh sessions read first, so write it for a reader returning cold, not for a peer mid-thread.
+  * Headline: where the topic stands, in plain words.
+  * One scope line with counts (window, sample size), so every percentage has a denominator.
+  * Key numbers as a small `Measured | Target` table; everything else in prose.
+  * Findings ordered by severity, each with a bold label, its effect, its likely cause, and an explicit `Measured` or `Hypothesis` tag on every finding.
+  * Describe failures by what went wrong; ids go in parentheses at most. No undefined abbreviations.
+  * End with **Next for @role**: the exact command or phrase to run, where the context lives, and what the next turn checks first.
 
 
 
@@ -205,11 +217,28 @@ CHALLENGE: Migration script drops foreign keys prematurely on active connections
 ### Decider summary (`blast bb decide continue ...`)
 
 ```markdown
-Partially answered: prompt extraction verified, but multiline inputs remain unverified.
-
-> "Prompts reach the gate clean on 9 replayed turns" (worker, T5)
+Partially answered: prompt extraction verified on 9 replayed turns (b_...), but multiline inputs remain unverified.
 
 Next for @worker: test five multiline terminal edge cases in the next turn.
+
+```
+
+### Checkpoint summary (`blast bb checkpoint ...`)
+
+```markdown
+Baseline misses all three targets; root causes are still hypotheses
+
+Window Oct 22 16:03 – Oct 23 17:30: 25 turns, 6 kept, 6 memories.
+
+| | Measured | Target |
+|---|---|---|
+| Clean turns | 64% | ≥95% |
+| Gate precision | 50% | ≥80% |
+
+- **Live leak:** a real 28-step turn stored a side-call prompt as the user's request (x_aacef7745b2c). Measured.
+- **Memories reversed within minutes:** two were replaced 6 minutes after writing because the user undid the change. Measured; cause is a hypothesis: the gate cannot see what follows a turn.
+
+**Next for @monitor:** say "take a turn on t_801c87df"; the window starts at 2026-10-23T17:30; first check whether the leak is a live bug or a stale process.
 
 ```
 
