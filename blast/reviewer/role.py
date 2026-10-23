@@ -3,8 +3,9 @@
 The child loads none of the caller's Claude Code setup: no MCP servers
 (``--strict-mcp-config``), no user settings, plugins, hooks or CLAUDE.md
 (``--setting-sources project``: only the reviewed project's own), and no skills
-(``--disable-slash-commands``). The review procedure (review_turn.md) is appended to
-the system prompt and the Stop hook is passed with ``--settings``.
+(``--disable-slash-commands``). The task prompt and review procedure are in
+``blast/prompts/reviewer/``; the procedure is appended to the system prompt and
+the Stop hook is passed with ``--settings``.
 """
 from __future__ import annotations
 
@@ -20,6 +21,8 @@ from ..agents.policy import REVIEWER, REVIEWER_AUTHOR
 from ..agents.runner import RoleSpec, RunContext
 
 INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "review_turn.md"
+REVIEW_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "review_task.md"
+FINISH_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "finish_task.md"
 TOOLS = "Bash,Read,Grep,Glob"
 ALLOWED = ["Bash(blast bb:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
 ISOLATION = ["--strict-mcp-config", "--setting-sources", "project", "--disable-slash-commands"]
@@ -65,11 +68,15 @@ def system_prompt(ctx: RunContext) -> str:
 def reviewer_prompt(ctx: RunContext) -> str:
     entry = ctx.work.get("entry") or {}
     if ctx.work.get("kind") == "finish":
-        return (f"Finish your open reviewer turn on blast topic {ctx.topic}: {entry.get('action')} "
-                f"{entry.get('entry_id')} is on the board but the turn is not closed. Run the decider "
-                f"(steps 4-5 of the reviewer turn), and resolve on STOP.")
-    return (f"Take one reviewer turn on blast topic {ctx.topic}: review {entry.get('action')} "
-            f"{entry.get('entry_id')} (turn {entry.get('turn')}).")
+        template = FINISH_PROMPT
+    else:
+        template = REVIEW_PROMPT
+    return template.read_text(encoding="utf-8").rstrip("\n").format(
+        topic=ctx.topic,
+        action=entry.get("action"),
+        entry_id=entry.get("entry_id"),
+        turn=entry.get("turn"),
+    )
 
 
 def build_command(ctx: RunContext, model: Optional[str] = None, claude_bin: str = "claude") -> List[str]:

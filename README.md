@@ -98,9 +98,10 @@ blast wrap -- claude
 ```
 
 When blackboard injection is enabled (the default) and the working directory
-resolves to a Blast project, `blast wrap` injects the `blast-blackboard` skill,
-the `SessionStart`, `Stop` and `SubagentStop` hooks, and the needed permissions
-for that run only. The skill and settings live in a temporary plugin directory;
+resolves to a Blast project, `blast wrap` appends the Blast session context to
+Claude's system prompt, and injects the `blast-blackboard` skill, `Stop` and
+`SubagentStop` hooks, and the needed permissions for that run only. The skill
+and settings live in a temporary plugin directory;
 existing agent settings and installed skills are not changed. Other agents run
 through the traffic-capturing proxy, but do not receive this Claude Code
 injection. Use `--no-blackboard` to disable injection.
@@ -192,7 +193,7 @@ finished agent turn on an **event bus**; a **pipeline** follows the bus, asks a 
 memories into LTM. Design: `docs/design/extract-pipeline.md`.
 
 ```bash
-blast wrap -- claude                        # claude with the skill + bus injected and traffic captured (codex: OPENAI_BASE_URL)
+blast wrap -- claude                        # claude with Blast context + skill injected and traffic captured
 blast learn run                            # gate claude:haiku, writer claude:sonnet -> long-term memory
 uv run blast-server --learn                   # or: the server runs the pipeline in-process
 blast bus tail pipeline -f                    # watch decisions and writes

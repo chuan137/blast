@@ -4,9 +4,9 @@
 
 The wrapper starts a capture proxy, publishes the agent's turns on the bus, and, when
 blackboard injection is enabled for a resolved project, injects the blast-blackboard skill,
-hooks and permissions for Claude Code (a per-run plugin dir and --settings). It also sets
-BLAST_BUS_URL / BLAST_SESSION_ID in the agent's process env; BLAST_HOME and BLAST_PROJECT
-are left as the caller set them.
+the session context in Claude's appended system prompt, and hooks and permissions (a per-run
+plugin dir and --settings). It also sets BLAST_BUS_URL / BLAST_SESSION_ID in the agent's
+process env; BLAST_HOME and BLAST_PROJECT are left as the caller set them.
 """
 from __future__ import annotations
 
@@ -24,9 +24,11 @@ from .learn import _extractor, _logging, extract_opts
 from .setup_claude import ALLOW, merge_settings
 from .setup_common import SKILL_NAME, SKILL_SRC, blast_executable
 
+SYSTEM_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "wrap" / "session.md"
 
-def inject_claude(cmd: List[str], plugin_dir: Path) -> List[str]:
-    """``cmd`` plus the skill (as a per-run plugin) and the blast hooks/permissions."""
+
+def inject_claude(cmd: List[str], plugin_dir: Path, system_prompt: Optional[str] = None) -> List[str]:
+    """Add per-run Blast skill, system context, hooks and permissions to ``cmd``."""
     skill = plugin_dir / "skills" / SKILL_NAME / "SKILL.md"
     skill.parent.mkdir(parents=True)
     shutil.copyfile(SKILL_SRC, skill)
@@ -34,7 +36,29 @@ def inject_claude(cmd: List[str], plugin_dir: Path) -> List[str]:
     manifest.parent.mkdir(parents=True)
     manifest.write_text(json.dumps({"name": "blast", "description": "blast-blackboard skill"}), encoding="utf-8")
     settings = merge_settings({}, blast_executable())
-    return [cmd[0], "--plugin-dir", str(plugin_dir), "--settings", json.dumps(settings), *cmd[1:]]
+    wrapped = [cmd[0], "--plugin-dir", str(plugin_dir), "--settings", json.dumps(settings), *cmd[1:]]
+    if system_prompt:
+        append_flag = "--append-system-prompt"
+        existing = next((i for i, arg in enumerate(wrapped) if arg == append_flag), None)
+        existing_equals = next((i for i, arg in enumerate(wrapped)
+                                if arg.startswith(append_flag + "=")), None)
+        if existing is not None and existing + 1 < len(wrapped):
+            wrapped[existing + 1] += "\n\n" + system_prompt
+        elif existing_equals is not None:
+            wrapped[existing_equals] += "\n\n" + system_prompt
+        else:
+            wrapped.extend([append_flag, system_prompt])
+    return wrapped
+
+
+def _wrapped_system_prompt(args, ex) -> str:
+    from .. import BlastEngine
+    from . import _session_context
+    from .learn import _home
+
+    engine = BlastEngine(str(_home(args)), project=ex.project or "")
+    context = _session_context(args, engine, {"cwd": ex.cwd}) or ""
+    return SYSTEM_PROMPT.read_text(encoding="utf-8").format(context=context)
 
 
 def format_banner(ex, cmd: List[str], asked: bool, injected: bool,
@@ -47,7 +71,7 @@ def format_banner(ex, cmd: List[str], asked: bool, injected: bool,
         where = "~" + where[len(home):]
 
     if injected and Path(cmd[0]).name == "claude":
-        board = "on  (skill + hooks + permissions)"
+        board = "on  (skill + prompt + hooks + permissions)"
     elif not asked:
         board = "off (--no-blackboard)"
     elif not ex.project:
@@ -169,7 +193,7 @@ def cmd_wrap(args) -> None:
         env["BLAST_BUS_URL"] = args.bus
     with tempfile.TemporaryDirectory(prefix="blast-wrap-") as tmp:
         if blackboard and Path(cmd[0]).name == "claude":
-            cmd = inject_claude(cmd, Path(tmp) / "plugin")
+            cmd = inject_claude(cmd, Path(tmp) / "plugin", _wrapped_system_prompt(args, ex))
         rc = wrap(cmd, ex, upstream=args.upstream, port=args.port, env=env)
     print(f"[blast] session {ex.session_id}: {ex.published} turn(s) published to bus channel {ex.channel}",
           file=sys.stderr)
@@ -180,12 +204,12 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
     sp = sub.add_parser("wrap", parents=[common], help="run an agent with blast injected and its traffic captured",
                         description="Run AGENT through a capture proxy on a free port (ANTHROPIC_BASE_URL, or "
                                     "OPENAI_BASE_URL for codex) and connect it to blast: for claude the "
-                                    "blast-blackboard skill, hooks and permissions are injected for this run only; "
+                                    "Blast system context, skill, hooks and permissions are injected for this run only; "
                                     "--bus is passed on as BLAST_BUS_URL. --no-blackboard only captures, as does a run with no resolvable project.")
     extract_opts(sp)
     sp.add_argument("--port", type=int, default=0, help="proxy port (default: any free port)")
     sp.add_argument("--upstream", help="model API base URL (default: by agent)")
     sp.add_argument("--blackboard", action=argparse.BooleanOptionalAction, default=True,
-                    help="inject the blast-blackboard skill, hooks and permissions (claude only; default on)")
+                    help="inject Blast system context, skill, hooks and permissions (claude only; default on)")
     sp.add_argument("agent", nargs=argparse.REMAINDER, help="-- AGENT [ARGS...]")
     sp.set_defaults(fn=cmd_wrap, no_engine=True)

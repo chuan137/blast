@@ -25,7 +25,7 @@ ALLOW = [
     "Bash(uv run blast project ls:*)",
     "Bash(uv run blast project show:*)",
 ]
-HOOKS = {"SessionStart": "session-start", "Stop": "stop", "SubagentStop": "stop"}
+HOOKS = {"Stop": "stop", "SubagentStop": "stop"}
 
 
 def _is_blast_hook(h: Dict[str, Any]) -> bool:
@@ -41,6 +41,15 @@ def merge_settings(settings: Dict[str, Any], exe: str) -> Dict[str, Any]:
             allow.append(rule)
 
     hooks = settings.setdefault("hooks", {})
+    # Wrapped Claude sessions receive startup context through --append-system-prompt.
+    # Remove a SessionStart hook left by older Blast versions, but retain other hooks.
+    groups = hooks.get("SessionStart", [])
+    for group in groups:
+        group["hooks"] = [hook for hook in group.get("hooks", []) if not _is_blast_hook(hook)]
+    groups[:] = [group for group in groups if group.get("hooks")]
+    if not groups:
+        hooks.pop("SessionStart", None)
+
     for event, sub in HOOKS.items():
         groups: List[Dict[str, Any]] = hooks.setdefault(event, [])
         for g in groups:  # drop stale blast hooks, keep everything else

@@ -3,9 +3,11 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from blast.cli.wrap import _banner, format_banner, inject_claude
+from fakes import FakeEmbedder, bound_engine
 
 
 def _fake_extractor(session_id="s_test123", project="blast", channel="extract", bus_path="/tmp/bus"):
@@ -58,7 +60,7 @@ def test_format_banner_unicode():
     assert "session s_test123" in banner
     assert "project blast" in banner
     assert "/tmp/bus" in banner
-    assert "board   on  (skill + hooks + permissions)" in banner
+    assert "board   on  (skill + prompt + hooks + permissions)" in banner
 
 
 def test_format_banner_ascii_fallback():
@@ -129,13 +131,56 @@ def test_format_banner_bus_home_shortening():
 def test_inject_claude_adds_skill_hooks_and_permissions(tmp_path, monkeypatch):
     monkeypatch.setattr("blast.cli.wrap.blast_executable", lambda: "blast")
     plugin_dir = tmp_path / "plugin"
-    cmd = inject_claude(["claude", "--resume"], plugin_dir)
+    prompt = "blast project blast: 1 open topic"
+    cmd = inject_claude(["claude", "--resume"], plugin_dir, prompt)
 
     assert cmd[:3] == ["claude", "--plugin-dir", str(plugin_dir)]
-    assert cmd[5:] == ["--resume"]
+    assert cmd[5:7] == ["--resume", "--append-system-prompt"]
+    assert cmd[7] == prompt
     assert cmd[3] == "--settings"
     settings = json.loads(cmd[4])
-    assert {"SessionStart", "Stop", "SubagentStop"} <= settings["hooks"].keys()
+    assert {"Stop", "SubagentStop"} <= settings["hooks"].keys()
+    assert "SessionStart" not in settings["hooks"]
     assert "Bash(blast bb:*)" in settings["permissions"]["allow"]
     assert (plugin_dir / "skills" / "blast-blackboard" / "SKILL.md").is_file()
     assert (plugin_dir / ".claude-plugin" / "plugin.json").is_file()
+
+
+def test_inject_claude_removes_old_blast_session_hook_but_keeps_other_hooks():
+    from blast.cli.setup_claude import merge_settings
+
+    old = {"hooks": {"SessionStart": [
+        {"hooks": [{"type": "command", "command": "/usr/bin/blast hook session-start"}]},
+        {"hooks": [{"type": "command", "command": "other startup hook"}]},
+    ]}}
+    settings = merge_settings(old, "blast")
+    assert settings["hooks"]["SessionStart"] == [
+        {"hooks": [{"type": "command", "command": "other startup hook"}]}
+    ]
+
+
+def test_inject_claude_appends_to_existing_system_prompt(tmp_path, monkeypatch):
+    monkeypatch.setattr("blast.cli.wrap.blast_executable", lambda: "blast")
+    cmd = inject_claude(
+        ["claude", "--append-system-prompt", "user context"],
+        tmp_path / "plugin",
+        "Blast context",
+    )
+    index = cmd.index("--append-system-prompt")
+    assert cmd[index + 1] == "user context\n\nBlast context"
+
+
+def test_wrapped_system_prompt_includes_project_topics(tmp_path):
+    from blast.cli.wrap import _wrapped_system_prompt
+
+    engine = bound_engine(tmp_path, embedder=FakeEmbedder())
+    engine.declare_topic("t_startup", "Startup context", target="show topic", budget_max_turns=3)
+    ex = _fake_extractor(project="test")
+    ex.cwd = str(tmp_path)
+    args = SimpleNamespace(home=str(tmp_path), project=None, project_sub=None)
+
+    prompt = _wrapped_system_prompt(args, ex)
+
+    assert "This is a Blast session." in prompt
+    assert "blast project test" in prompt
+    assert 't_startup "Startup context"' in prompt

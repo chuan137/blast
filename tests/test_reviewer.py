@@ -73,7 +73,8 @@ def test_command_is_isolated_and_carries_instructions_and_hook(tmp_path, monkeyp
     monkeypatch.setenv("CLAUDECODE", "1")
     ctx = _ctx(tmp_path)
     cmd = build_command(ctx, model="sonnet")
-    assert cmd[:2] == ["claude", "-p"] and "b_1" in cmd[2]
+    assert cmd[:2] == ["claude", "-p"]
+    assert cmd[2] == "Take one reviewer turn on blast topic t_1: review PROPOSE b_1 (turn 1)."
     assert cmd[cmd.index("--session-id") + 1] == "sid-1" and "--resume" not in cmd
     assert cmd[cmd.index("--model") + 1] == "sonnet"
     for flag in ("--strict-mcp-config", "--disable-slash-commands"):
@@ -87,7 +88,11 @@ def test_command_is_isolated_and_carries_instructions_and_hook(tmp_path, monkeyp
 
     resumed = build_command(_ctx(tmp_path, resume=True))
     assert resumed[resumed.index("--resume") + 1] == "sid-1"
-    assert "Finish your open reviewer turn" in build_command(_ctx(tmp_path, kind="finish"))[2]
+    assert build_command(_ctx(tmp_path, kind="finish"))[2] == (
+        "Finish your open reviewer turn on blast topic t_1: PROPOSE b_1 is on the board "
+        "but the turn is not closed. Run the decider (steps 4-5 of the reviewer turn), "
+        "and resolve on STOP."
+    )
 
     env = reviewer_env(ctx)
     assert env["BLAST_PROJECT"] == TEST_PROJECT and env["BLAST_TOPIC"] == "t_1"

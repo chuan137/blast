@@ -9,7 +9,7 @@ Before this change one `$BLAST_HOME` held exactly one blackboard, one task queue
 | Option | What breaks |
 |---|---|
 | One home per project (pin `BLAST_HOME` per repo) | LTM is split, so a learning from one repo is invisible to the next. The server and dashboard serve one home, so you need one server per project. Hooks see one home. |
-| One shared home | Every project's topics land on one board. The `SessionStart` hook lists all of them as context. Every write replays the whole file under one lock. `bb ls` and the "only open topic" shortcut stop working once two projects each have a topic open. |
+| One shared home | Every project's topics land on one board. Startup context can list unrelated projects' topics. Every write replays the whole file under one lock. `bb ls` and the "only open topic" shortcut stop working once two projects each have a topic open. |
 
 LTM already has a `repo` scope; the blackboard had none. `ARCHITECTURE.md` listed a `project_id` parameter on `push_event` that nothing populated.
 
@@ -139,9 +139,10 @@ Because `refs/` moved with its board, every existing `refs/...` string in old re
 
 *Why `:` and not `/`:* `<project>/b_...` cannot be told apart from a relative path (`benchmarks/ltm_eval.py`). A project id never contains `:`, and relative paths in practice don't.
 
-### 4.9 Hooks
+### 4.9 Startup context and hooks
 
-- **SessionStart** resolves the project from the hook input's `cwd` (else `$CLAUDE_PROJECT_DIR`, else the process cwd), honouring `$BLAST_PROJECT`, and lists only that project's open topics. It stays silent when no project matches, except for a one-line migration hint when the home still has a pre-project board.
+- **Wrapped Claude sessions** resolve the project from the wrapper's cwd and append only that project's open topics to Claude's system prompt. The wrapper preserves Claude's default system prompt and any caller-provided appended prompt.
+- **SessionStart** remains available to other integrations and resolves the project from the hook input's `cwd` (else `$CLAUDE_PROJECT_DIR`, else the process cwd), honouring `$BLAST_PROJECT`; it stays silent when no project matches, except for a one-line migration hint when the home still has a pre-project board.
 - **Stop / SubagentStop** checks **every** project. It matches entry ids from the transcript, which is cheap. A session can write to another project with `--project`, so checking only the cwd project would let it walk away from an unfinished turn. The block reason names the project (`b:t_x`) and includes `--project` in the suggested commands.
 
 Both still fail open, and the stop hook still blocks at most once per stop.
