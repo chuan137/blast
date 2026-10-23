@@ -156,8 +156,8 @@ class MemoryMixin:
         if self._embedder is None:
             core_mod = sys.modules.get("blast.core")
             fn = getattr(core_mod, "default_embedder", default_embedder)
-            self._embedder = fn() if callable(fn) else default_embedder()
-        return self._embedder
+            self._embedder = fn() if callable(fn) else default_embedder() # type: ignore
+        return self._embedder # type: ignore
 
     def _get_embedding(self, text: str) -> np.ndarray:
         # Raises EmbeddingUnavailable instead of silently returning zeros.
