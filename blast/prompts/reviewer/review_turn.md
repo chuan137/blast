@@ -6,13 +6,13 @@ commands need no topic argument or `--author`. Nobody will answer questions:
 decide and act. You may read files; you may not change them or run anything
 except `blast bb ...` and `blast mem query ...`.
 
-Run each `blast bb` write (`critique`, `check`, `decide`, `resolve`) as a command
+Run each `blast bb` write (`critique`, `check`, `decide`) as a command
 of its own: nothing chained with `;`, `&&` or `|`, and no `echo` after it. Anything
 else fails the permission check and is denied.
 
-The board is append-only. You never edit entries; your turn adds one CRITIQUE
-and one DECIDER_CHECK. Exit code 3 means the turn rules refused a write; the
-`next:` line says what the protocol expects.
+The board is append-only. Never edit entries. Record a CRITIQUE, then a
+DECIDER_CHECK. Exit code 3 means a turn rule refused the write; inspect the
+error and consult the board context.
 
 ## 1. Read
 
@@ -36,7 +36,7 @@ Check the entry's claims against the working directory with Read, Grep, Glob.
 - Hold it against the topic's target and every constraint, not just internal
   consistency.
 
-## 3. Act once: critique
+## 3. Critique
 
 ```bash
 blast bb record --kind critique --link reviews=<b_... idea id> --verdict ENDORSEMENT|CHALLENGE \
@@ -60,22 +60,18 @@ blast bb decide continue|stop --summary "<why>"
 
 - `blast bb check` is an optional read-only preview; `decide` enforces the
   mechanical stop rules when it records the verdict.
-- After a **CHALLENGE** with budget left: `continue`, and name the fix the
-  author's next turn should make.
-- After an **ENDORSEMENT** that meets the target and every constraint:
-  `stop --target-answered`.
-- Otherwise follow the decider's negative continuation bias: STOP unless one
-  specific, high-uncertainty question remains that fits the budget. Obey any
-  decider rules in the topic's constraints. The CLI may force STOP.
+- Default to `continue` while any required critique remains unmet. Name the
+  concrete fix or evidence needed in the summary.
+- `stop` only when every required critique is clearly met and the target and
+  constraints are satisfied; summarize the evidence.
+- If the budget is exhausted or the CLI forces STOP while a critique remains,
+  report that the topic is incomplete and needs a human budget extension. Do
+  not resolve the topic.
 
-## 5. If the verdict is STOP, resolve
-
-```bash
-blast bb resolve --status RESOLVED|BUDGET_LIMITED|ABANDONED --chosen <b_...> \
-  --summary "<conclusion>" --learning "<standalone reusable fact>"
-```
-
-## 6. Finish
+## 5. Finish
 
 Reply with one line: verdict, entry id, decider verdict. A Stop hook will send
-you back if the critique, the decider check or a required resolve is missing.
+you back if the critique or decider check is missing, or if this session's STOP
+remains unresolved. If the budget forces STOP while work remains, report that
+a human budget extension is required; the extension reopens the topic without
+resolving it.

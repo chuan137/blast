@@ -80,7 +80,7 @@ def test_full_turn_loop(run, engine, tmp_path):
     rel = f"refs/{spike['entry_id']}.md"
     assert rel in spike["refs"] and (engine.project_dir / rel).read_text() == "# bench\n11.8MB\n"
 
-    code, out, _ = run("bb", "decide", "stop", "--summary", "constraints met", "--target-answered")
+    code, out, _ = run("bb", "decide", "stop", "--summary", "target and constraints are met")
     assert code == 0 and "[STOP]" in out and "resolve" in out
 
     code, out, _ = run("bb", "resolve", "--summary", "Adopt LRU", "--chosen", idea,
@@ -157,6 +157,14 @@ def test_old_action_commands_are_removed():
     with pytest.raises(SystemExit) as exc:
         parser.parse_args(["bb", "record", "--kind", "spike", "--summary", "x", "--changed-file", "src/a.py"])
     assert exc.value.code == 2
+    for command in ("check", "decide"):
+        argv = ["bb", command, "--target-answered"]
+        if command == "decide":
+            argv.insert(2, "stop")
+            argv += ["--summary", "done"]
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args(argv)
+        assert exc.value.code == 2
 
 
 def test_failed_record_removes_attachment(run, engine, tmp_path):

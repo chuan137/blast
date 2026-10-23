@@ -32,7 +32,7 @@ def inject_claude(cmd: List[str], plugin_dir: Path) -> List[str]:
     shutil.copyfile(SKILL_SRC, skill)
     manifest = plugin_dir / ".claude-plugin" / "plugin.json"
     manifest.parent.mkdir(parents=True)
-    manifest.write_text(json.dumps({"name": "blast", "description": "blast blackboard skill"}), encoding="utf-8")
+    manifest.write_text(json.dumps({"name": "blast", "description": "blast-blackboard skill"}), encoding="utf-8")
     settings = merge_settings({}, blast_executable())
     return [cmd[0], "--plugin-dir", str(plugin_dir), "--settings", json.dumps(settings), *cmd[1:]]
 

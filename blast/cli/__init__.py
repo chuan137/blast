@@ -380,8 +380,7 @@ def cmd_record(args, eng):
 
 def cmd_check(args, eng):
     tid = _resolve_topic(eng, args.topic)
-    res = eng.check_turn_stop_rules(tid, max_stagnant_turns=args.max_stagnant,
-                                    target_answered=args.target_answered)
+    res = eng.check_turn_stop_rules(tid, max_stagnant_turns=args.max_stagnant)
     if args.json:
         print(json.dumps(res, indent=2))
         return
@@ -401,7 +400,7 @@ def cmd_decide(args, eng):
     eid = BlastEngine._new_entry_id(eng.get_blackboard_state()["entries"])
     eng.decide_turn(
         tid, args.verdict.upper(), _text(args.summary), turn=args.turn, refs=_split_ids(args.ref), author=_author(args, "decider"),
-        target_answered=args.target_answered, max_stagnant_turns=args.max_stagnant, entry_id=eid,
+        max_stagnant_turns=args.max_stagnant, entry_id=eid,
     )
     rec = eng.get_blackboard_state(tid)["last_decider_check"] or {}
     extra = []
@@ -799,14 +798,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("check", parents=[common], help="optional read-only preview of mechanical stop rules")
     sp.add_argument("topic", nargs="?")
-    sp.add_argument("--target-answered", action="store_true")
     sp.add_argument("--max-stagnant", type=int, default=2)
     sp.set_defaults(fn=cmd_check)
 
     sp = bb.add_parser("decide", parents=[common], help="end the turn with a decider verdict")
     sp.add_argument("topic", nargs="?")
     sp.add_argument("verdict", type=str.lower, choices=["continue", "stop"])
-    sp.add_argument("--target-answered", action="store_true")
     sp.add_argument("--max-stagnant", type=int, default=2)
     sp.add_argument("--turn", type=int)
     write_opts(sp, topic=False)
