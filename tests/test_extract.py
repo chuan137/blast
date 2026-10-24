@@ -211,6 +211,44 @@ def test_threaded_request_after_an_unknown_reply_is_flagged_not_assembled():
     assert asm.flush_all() == []
 
 
+def test_stop_hook_feedback_reopens_the_held_turn():
+    asm = TurnAssembler(hold_turns=True)
+    assert add(asm, [user("Fix it")], anthropic_reply("Editing", ("Bash", {"command": "sed"}), "tool_use",
+                                                       msg_id="msg_1")) is None
+    assert add(asm, [tool_result("edited")], anthropic_reply("Done", msg_id="msg_2"), after="msg_1") is None
+    # A blocking Stop hook: the agent goes on after end_turn, so the turn is not over.
+    assert add(asm, [user("Stop hook feedback:\nrun the tests first")],
+               anthropic_reply("Testing", ("Bash", {"command": "pytest"}), "tool_use", msg_id="msg_3"),
+               after="msg_2") is None
+    assert add(asm, [tool_result("passed")], anthropic_reply("Tests pass", msg_id="msg_4"), after="msg_3") is None
+    turn = add(asm, [user("thanks")], anthropic_reply("Welcome", msg_id="msg_5"), after="msg_4")
+    assert turn is not None and turn.steps == 4 and turn.user == "Fix it" and not turn.incomplete
+    assert "HOOK: run the tests first" in turn.transcript and "USER: Stop hook" not in turn.transcript
+    [last] = asm.flush_all()
+    assert last.user == "thanks"
+
+
+def test_forked_subagent_gets_its_own_conversation():
+    asm = TurnAssembler()
+    ask, fork_call = user("Do two things"), assistant("Forking", ("Agent", {"prompt": "thing two"}))
+    add(asm, [ask], anthropic_reply("Forking", ("Agent", {"prompt": "thing two"}), "tool_use", msg_id="msg_1"))
+    parent = add(asm, [tool_result("Fork started")], anthropic_reply("Thing one done", msg_id="msg_2"), after="msg_1")
+    # The fork resends the parent's conversation up to the Agent call, with its brief next to the
+    # call's result: a branch off the main line, where the parent has gone on.
+    started = {"role": "user", "content": tool_result("Fork started")["content"] + [
+        {"type": "text", "text": "You are a worker fork: do thing two"}]}
+    msgs, has_tools = request_messages("anthropic", body([ask, fork_call, started]))
+    assert asm.add("s", "anthropic", msgs, has_tools, parse_response(anthropic_reply(
+        "On it", ("Bash", {"command": "make two"}), "tool_use", msg_id="msg_f1")), thread={"type": "create"}) is None
+    fork = add(asm, [tool_result("two made")], anthropic_reply("Thing two done", msg_id="msg_f2"), after="msg_f1")
+    assert parent is not None and fork is not None and fork.conversation != parent.conversation
+    assert fork.steps == 2 and "Thing two done" in fork.transcript and "make two" not in parent.transcript
+    # The parent's next prompt is still the parent's.
+    nxt = add(asm, [user("and now?")], anthropic_reply("All done", msg_id="msg_3"), after="msg_2")
+    [nxt] = [nxt] if nxt else asm.flush_all()
+    assert nxt.user == "and now?" and nxt.conversation == parent.conversation
+
+
 def test_resumed_session_history_is_not_a_new_turn():
     asm = TurnAssembler()
     add(asm, [user("old request"), assistant("old answer"), user("new request")], anthropic_reply("ok"))
@@ -517,7 +555,9 @@ def test_proxy_passes_bytes_through_and_publishes_turns(tmp_path, api):
     errors = [e.data for e in bus.read("extract")[0] if e.type == "exchange.captured" and e.data["status"] == 400]
     assert errors and errors[0]["error"] == "nope"
 
-    # The --log file is replayable and yields the same turn.
+    # The --log file holds one line per model call (count_tokens is not one), and replays to the same turns.
+    recs = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [r["event"] for r in recs] == ["exchange", "exchange"] and recs[0]["data"]["status"] == 200
     replayed = Extractor(LocalBus(tmp_path / "replay"), session_id="s1").replay(log)
     assert replayed == 2  # the good turn, plus the failed request's open step flushed at the end
 

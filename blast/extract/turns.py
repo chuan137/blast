@@ -12,11 +12,17 @@ logged late (ignored); a new prompt answered in one call is held, because Claude
 calls (suggestion mode, recap) fork the main line exactly like that: if the next request goes
 on from the main line before it, it was a side call and never becomes a turn.
 
+With ``hold_turns`` (Claude Code) every finished turn is held the same way until the main line's
+next request: a blocking Stop hook makes the agent go on after ``end_turn``, and a request whose
+only new message is the hook's feedback reopens the turn instead of starting one.
+
 A turn the user interrupts (a new prompt while a call was in flight, its reply never captured)
 is closed as incomplete when the prompt arrives; ``take_interrupted`` hands such turns over.
 
 A conversation is (session, first message): the agent's main loop and each subagent are
-separate conversations; requests without tools (title generation, quota checks) are
+separate conversations (a threaded request stays in the conversation of the reply it follows,
+and a ``thread: create`` that branches off its conversation's main line is a forked subagent,
+which gets a conversation of its own); requests without tools (title generation, quota checks) are
 skipped unless ``require_tools=False``.
 
 A threaded request (Claude Code's ``thread: continue``) sends only its new messages and no
@@ -52,6 +58,7 @@ _COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 SIDE_CALL_PREFIXES = ("[SUGGESTION MODE", "The user stepped away")
 MID_TURN = "The user sent a new message while you were working"
 SKILL_BODY = "Base directory for this skill"
+STOP_HOOK = "Stop hook feedback:"
 
 
 def clean(text: str) -> str:
@@ -101,14 +108,16 @@ class _Conversation:
 
 @dataclass
 class _Held:
-    """A one-step turn that may be a side call: kept until the next request shows whether the
-    main line went on from it."""
+    """A finished turn kept until the next request shows what it was: a one-step turn may be a
+    side call (``side``: its exchange is held too), and any turn may go on after a Stop hook."""
     turn: "Turn"
+    steps: List[Step]
     exchange: Optional[Dict[str, Any]]
     hashes: List[str]
     main_before: List[str]
     turns_before: int
     at: float
+    side: bool = True
 
 
 @dataclass
@@ -117,6 +126,7 @@ class _Thread:
     messages: List[Message]
     has_tools: bool
     reply: Message
+    key: str  # its conversation
 
 
 def reply_message(r: Response) -> Message:
@@ -172,7 +182,8 @@ def user_texts(m: Message) -> "tuple[List[str], int]":
     body after it does not; a local command (after a ``<local-command-caveat>``, or followed by its
     ``<local-command-stdout>``) is not the user's prompt at all;
     text next to tool results is the harness's ("Tool loaded.") except a mid-turn message, which
-    is unwrapped. Injected skill bodies are left out by their header (a backstop)."""
+    is unwrapped. Injected skill bodies are left out by their header (a backstop), and so is a
+    Stop hook's feedback (``render_new`` shows it as the hook's)."""
     texts = [p.text for p in m.parts if p.kind == "text"]
     if m.role == "system":
         return [], sum(len(t) for t in texts)
@@ -181,6 +192,9 @@ def user_texts(m: Message) -> "tuple[List[str], int]":
     context = 0
     local = expanded = False
     for i, t in enumerate(texts):
+        if t.lstrip().startswith(STOP_HOOK):
+            context += len(t)
+            continue
         if t.lstrip().startswith(MID_TURN):
             out.append(t.lstrip()[len(MID_TURN):].lstrip(" :\n"))
             context += len(MID_TURN)
@@ -216,6 +230,9 @@ def render_new(messages: List[Message]) -> "tuple[List[str], str, int, int]":
         for t in texts:
             user.append(t)
             lines.append(f"USER: {clip(t, USER_CHARS)}")
+        if m.role == "user":
+            lines += [f"HOOK: {clip(clean(p.text.lstrip()[len(STOP_HOOK):]), USER_CHARS)}" for p in m.parts
+                      if p.kind == "text" and p.text.lstrip().startswith(STOP_HOOK)]
         for p in m.parts:
             if p.kind == "tool_result":
                 errors += p.is_error
@@ -287,6 +304,14 @@ def _split_interrupted(new: List[Message]) -> "tuple[Optional[List[Message]], Li
             [m for m in new[cut + 1:] if m.role != "assistant"])
 
 
+def _hook_continuation(new: List[Message]) -> bool:
+    """The request's new messages are only a Stop hook's feedback (and harness notes): the agent
+    goes on with the turn the hook would not let it end."""
+    users = [m for m in new if m.role == "user"]
+    return bool(users) and all(_typed(m) and all(p.text.lstrip().startswith(STOP_HOOK)
+                                                 for p in m.parts if p.kind == "text") for m in users)
+
+
 def _side_call_text(text: str) -> bool:
     """Backstop for a held turn that no later request resolves: Claude Code's side-call prompts."""
     return text.lstrip().startswith(SIDE_CALL_PREFIXES)
@@ -309,9 +334,10 @@ class TurnAssembler:
     """
 
     def __init__(self, require_tools: bool = True, max_conversations: int = 256, cache_mark: bool = True,
-                 max_threads: int = 64):
+                 max_threads: int = 64, hold_turns: bool = False):
         self.require_tools = require_tools
         self.cache_mark = cache_mark  # Claude Code: a request without a cache mark is a side call
+        self.hold_turns = hold_turns  # Claude Code: a finished turn waits for the next request (Stop hooks)
         self.max_conversations = max_conversations
         self.max_threads = max_threads
         self._convs: Dict[str, _Conversation] = {}
@@ -342,24 +368,34 @@ class TurnAssembler:
                 return None
             messages = prev.messages + [prev.reply] + messages
             has_tools = prev.has_tools
+            key = prev.key
+        else:
+            key = conversation_key(session_id, messages)
+            parent = self._convs.get(key)
+            if isinstance(thread, dict) and thread.get("type") == "create" and parent is not None \
+                    and _common([message_hash(m) for m in messages], parent.main) < len(parent.main):
+                # A forked subagent resends its parent's conversation up to the call that forked it,
+                # where the parent has gone on: it branches off the main line. Claude Code's other
+                # creates (a new prompt, a retry after a 404) extend it. The fork's steps must not
+                # join the parent's turns.
+                key = f"{key}+{reply.message_id or len(self._convs)}"
         if reply.message_id and messages:
-            self._threads[reply.message_id] = _Thread(messages, has_tools, reply_message(reply))
+            self._threads[reply.message_id] = _Thread(messages, has_tools, reply_message(reply), key)
             while len(self._threads) > self.max_threads:
                 self._threads.popitem(last=False)
-        return self._add(session_id, provider, messages, has_tools, reply, status, at, exchange)
+        return self._add(key, session_id, provider, messages, has_tools, reply, status, at, exchange)
 
-    def _add(self, session_id: str, provider: str, messages: List[Message], has_tools: bool,
+    def _add(self, key: str, session_id: str, provider: str, messages: List[Message], has_tools: bool,
              reply: Response, status: int, at: Optional[float],
              exchange: Optional[Dict[str, Any]]) -> Optional[Turn]:
         if not messages or (self.require_tools and not has_tools):
             self._exchange(exchange, "no_tools")
             return None
         at = time.time() if at is None else at
-        key = conversation_key(session_id, messages)
         conv = self._convs.get(key)
         hashes = [message_hash(m) for m in messages]
         done: Optional[Turn] = None
-        if conv is not None and conv.held is not None:
+        if conv is not None and conv.held is not None and conv.held.side:
             done = self._resolve(conv, hashes)
         if self.cache_mark and provider == "anthropic" and not messages[-1].cached:
             # Claude Code marks the last message of every main-loop request for caching; its side
@@ -373,6 +409,13 @@ class TurnAssembler:
         tail, new = _split_interrupted(_new_messages(messages, hashes, conv.main if conv else None))
         if conv is not None and conv.steps and tail is not None:
             self._interrupt(conv, tail)
+        if conv is not None and conv.held is not None:
+            if _hook_continuation(new):  # the turn goes on: its steps are open again
+                h, conv.held = conv.held, None
+                conv.steps, conv.turns = h.steps, h.turns_before
+            else:
+                done = self._emit(conv.held.turn)
+                conv.held = None
         if conv is None:
             conv = self._convs[key] = _Conversation(key=key, session_id=session_id)
             self._prune()
@@ -392,13 +435,17 @@ class TurnAssembler:
         if not (status < 400 and reply.ends_turn):
             self._exchange(exchange, "main")
             return done
+        steps = conv.steps
         turn = self._close(conv, incomplete=False)
         if fresh and any(_typed(m) for m in new):
             # A new prompt answered in one call: Claude Code's side calls (suggestion mode, recap)
             # look exactly like this; only the next request tells them apart.
-            conv.held = _Held(turn, exchange, hashes, main_before, turns_before, at)
+            conv.held = _Held(turn, steps, exchange, hashes, main_before, turns_before, at)
             return done
         self._exchange(exchange, "main")
+        if self.hold_turns:
+            conv.held = _Held(turn, steps, None, hashes, main_before, turns_before, at, side=False)
+            return done
         return self._emit(turn)
 
     def _resolve(self, conv: _Conversation, hashes: List[str]) -> Optional[Turn]:
@@ -411,12 +458,16 @@ class TurnAssembler:
             conv.main, conv.turns = h.main_before, h.turns_before
             return None
         self._exchange(h.exchange, "main")
+        if self.hold_turns:  # a real turn, which a Stop hook may still continue
+            h.side, h.exchange = False, None
+            conv.held = h
+            return None
         return self._emit(h.turn)
 
     def _settle(self, conv: _Conversation) -> Optional[Turn]:
         """No request will resolve a held turn (idle, closing): fall back to its text."""
         h, conv.held = conv.held, None
-        if _side_call_text(h.turn.user):
+        if h.side and _side_call_text(h.turn.user):
             self._exchange(h.exchange, "side_call")
             conv.main, conv.turns = h.main_before, h.turns_before
             return None

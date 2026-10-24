@@ -293,6 +293,9 @@ def test_live_session_is_captured_gated_and_remembered(home, models):
     proxy = start_proxy(ex, models.url)
     try:
         agent, answers = run_session(proxy.url)
+        # The last turn waits for a next request that could reopen it (a Stop hook); the agent then
+        # goes quiet, so the proxy's idle flush publishes it.
+        ex.flush_idle(now=time.time() + ex.idle_secs)
         wait_for(lambda: len(events(bus, "pipeline", "gate.decided")) == 2
                  and events(bus, "pipeline", "memory.written"))
     finally:
@@ -333,12 +336,14 @@ def test_live_session_is_captured_gated_and_remembered(home, models):
 def test_replayed_capture_log_reaches_memory_once(tmp_path, home, models):
     log = tmp_path / "capture.jsonl"
     live = LocalBus(tmp_path / "live")
-    proxy = start_proxy(Extractor(live, project=PROJECT, log_path=log), models.url)
+    capture = Extractor(live, project=PROJECT, log_path=log)
+    proxy = start_proxy(capture, models.url)
     try:
         run_session(proxy.url)
     finally:
         proxy.shutdown()
         proxy.server_close()
+    capture.close()  # the session ended: its last turn, held for a next request, is published
     live_ids = [e.data["turn_id"] for e in events(live, "extract", "turn.extracted")]
 
     bus = LocalBus(home)
@@ -373,9 +378,11 @@ def test_server_pipeline_handles_turns_published_over_http(home, models, start_s
     from blast.server import start_pipeline
     pipe_thread = start_pipeline(srv, gate=models.spec("gate"), writer=models.spec("writer"))
     remote = RemoteBus(srv.url, keepalive=0.5)
-    proxy = start_proxy(Extractor(remote, project=PROJECT, agent="claude"), models.url)
+    ex = Extractor(remote, project=PROJECT, agent="claude")
+    proxy = start_proxy(ex, models.url)
     try:
         run_session(proxy.url)
+        ex.flush_idle(now=time.time() + ex.idle_secs)  # the last turn is held until the agent goes quiet
         wait_for(lambda: len(events(remote, "pipeline", "gate.decided")) == 2)
     finally:
         proxy.shutdown()

@@ -1,7 +1,7 @@
 """The extractor: captured model calls in, events on the bus out.
 
     Extractor.capture(...)      one model call (request bytes, reply bytes); thread-safe
-    Extractor.replay(path)      the same for a log written by proxy/logger_proxy.py (or --log)
+    Extractor.replay(path)      the same for a capture log (--log) or a proxy/logger_proxy.py log
     Extractor.flush_idle()      close turns whose agent went quiet; the proxy calls it periodically
     Extractor.close()           close whatever is still open
 
@@ -76,11 +76,14 @@ class Extractor:
         self.event_log_path = Path(event_log_path) if event_log_path else None
         self.idle_secs = idle_secs
         self.source = source
-        # Only Claude Code marks main-loop requests for caching the way the side-call rule expects.
-        self.turns = TurnAssembler(require_tools=require_tools, cache_mark=agent in (None, "claude"))
+        # Only Claude Code marks main-loop requests for caching the way the side-call rule expects,
+        # and only its Stop hooks continue a finished turn.
+        claude = agent in (None, "claude")
+        self.turns = TurnAssembler(require_tools=require_tools, cache_mark=claude, hold_turns=claude)
         self.published = 0  # turn.extracted events
         self.agent_session_ids: List[str] = []  # the agent's session ids seen, in order
         self._lock = threading.Lock()
+        self._log_lock = threading.Lock()
 
     # -- publishing -----------------------------------------------------------------------
 
@@ -119,13 +122,16 @@ class Extractor:
 
     # -- capture --------------------------------------------------------------------------
 
-    def _log(self, event: str, payload: Dict[str, Any], session_id: str) -> None:
+    def _log(self, payload: Dict[str, Any], session_id: str) -> None:
+        """One ``exchange`` line per model call, request and reply together: replay never has to
+        pair them up, so concurrent calls cannot cross."""
         if self.log_path is None:
             return
+        line = json.dumps({"event": "exchange", "session_id": session_id, "data": payload}) + "\n"
         try:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.log_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps({"event": event, "session_id": session_id, "data": payload}) + "\n")
+            with self._log_lock, open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(line)
         except OSError as e:
             log.warning("extract: cannot write %s: %s", self.log_path, e)
 
@@ -144,14 +150,13 @@ class Extractor:
             body = json.loads(_decode(request)) if request else None
         except ValueError:
             body = None
-        raw = _decode(response)
-        if self.log_path is not None:
-            if body is not None:
-                self._log("agent_request", body, session_id)
-            self._log("agent_response", {"text": "", "raw_sse": raw, "path": path, "status": status}, session_id)
         if not is_model_call(method, path) or body is None:
+            # Not logged either: plugin listings and telemetry were 70% of a session's log.
             log.debug("extract %s: %s %s -> %s not a model call, ignored", session_id, method, path, status)
             return
+        raw = _decode(response)
+        self._log({"request": body, "raw_sse": raw, "path": path, "status": status,
+                   "started": started, "ended": ended}, session_id)
         self._model_call(path, status, body, raw, session_id, started, ended)
 
     def _model_call(self, path: str, status: int, body: Any, raw: str, session_id: str,
@@ -205,9 +210,10 @@ class Extractor:
     # -- replay ---------------------------------------------------------------------------
 
     def replay(self, path: Union[str, Path], path_hint: str = "") -> int:
-        """Feed a capture log (``{"event": "agent_request" | "agent_response", ...}`` lines,
-        as written by proxy/logger_proxy.py) through the extractor; returns the turns
-        published. Requests and replies pair up in order, per session."""
+        """Feed a capture log through the extractor; returns the turns published. A line is one
+        model call (``{"event": "exchange", ...}``, written by ``--log``) or half of one
+        (``agent_request`` / ``agent_response``, as proxy/logger_proxy.py and older ``--log``
+        files write them; they pair up in order, per session)."""
         before = self.published
         pending: Dict[str, Deque[Any]] = {}
         with open(path, encoding="utf-8") as f:
@@ -219,7 +225,13 @@ class Extractor:
                     continue
                 sid = rec.get("session_id") or self.session_id
                 data = rec.get("data") or {}
-                if rec.get("event") == "agent_request":
+                if rec.get("event") == "exchange":
+                    body = data.get("request")
+                    if isinstance(body, dict):
+                        self._replayed(path, n, sid, str(data.get("path") or "/v1/messages"),
+                                       int(data.get("status") or 200), body, data.get("raw_sse") or "",
+                                       data.get("started"), data.get("ended"))
+                elif rec.get("event") == "agent_request":
                     pending.setdefault(sid, deque()).append(data)
                 elif rec.get("event") == "agent_response":
                     queue = pending.get(sid)
@@ -234,12 +246,16 @@ class Extractor:
                             prov or "", "/v1/messages")
                     if "count_tokens" in req_path or not isinstance(body, dict) or _token_count(raw):
                         continue
-                    try:
-                        self._model_call(req_path, int(data.get("status") or 200), body, raw, sid, None, None)
-                    except Exception:  # noqa: BLE001
-                        log.exception("replay %s:%d: failed", path, n)
+                    self._replayed(path, n, sid, req_path, int(data.get("status") or 200), body, raw, None, None)
         self.close()
         return self.published - before
+
+    def _replayed(self, path, n: int, sid: str, req_path: str, status: int, body: Dict[str, Any], raw: str,
+                  started: Optional[float], ended: Optional[float]) -> None:
+        try:
+            self._model_call(req_path, status, body, raw, sid, started, ended)
+        except Exception:  # noqa: BLE001
+            log.exception("replay %s:%d: failed", path, n)
 
 
 __all__ = ["CHANNEL", "Extractor"]
