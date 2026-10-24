@@ -42,8 +42,14 @@ def _project(args, home: Path, cwd: str) -> Optional[str]:
     return p.id if p else None
 
 
-def _logging(level: int) -> None:
-    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s", stream=sys.stderr)
+def _logging(level: int, path: Optional[Path] = None) -> None:
+    """Log to stderr, or append to ``path`` (made if missing) when the terminal belongs to someone else."""
+    fmt = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+    if path is None:
+        logging.basicConfig(level=level, format=fmt, stream=sys.stderr)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(level=level, format=fmt, filename=path, encoding="utf-8")
 
 
 def _extractor(args, session_id: str, agent: Optional[str] = None):

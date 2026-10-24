@@ -230,8 +230,8 @@ def cmd_wrap(args) -> None:
     cmd = args.agent[1:] if args.agent[:1] == ["--"] else args.agent
     if not cmd:
         raise SystemExit("blast wrap: give the agent command after --, e.g. blast wrap -- claude")
-    _logging(logging.WARNING)  # the agent owns the terminal
     session_id = args.session or new_session_id()
+    _logging(logging.WARNING, _wrap_session_dir(args, session_id) / "proxy.log")  # the agent owns the terminal
     args.log = _wrap_log_path(args, session_id)
     args.event_log = _wrap_session_dir(args, session_id) / "events.jsonl"
     ex = _extractor(args, session_id, agent=Path(cmd[0]).name)
