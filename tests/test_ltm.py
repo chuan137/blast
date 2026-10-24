@@ -601,8 +601,8 @@ def test_L9_complete_task_learnings_hook(tmp_path):
     mems = list(e.get_active_memories().values()) if hasattr(e, "get_active_memories") else e.query_events("NFS SQLite")
     assert len(mems) >= 1
     # Check deterministic learning IDs
-    id0 = e.deterministic_learning_id(e._learning_source("task_deploy"), 0)
-    id1 = e.deterministic_learning_id(e._learning_source("task_deploy"), 1)
+    done = [json.loads(l) for l in open(e.tasks_file) if '"COMPLETED"' in l][-1]
+    id0, id1 = done["learning_ids"]
     res0 = e.resolve_ref(id0)
     res1 = e.resolve_ref(id1)
     assert res0 is not None and res0["record"]["summary"] == "Never mount NFS with async on SQLite databases"

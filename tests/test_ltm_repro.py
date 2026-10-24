@@ -181,17 +181,9 @@ def test_R4_complete_task_race(tmp_path):
     e.register_task("t1", {"x": 1})
     e.claim_task("w1", lease_secs=0)
     time.sleep(0.01)
-    orig = e.push_event
-
-    def racing(*a, **k):
-        r = orig(*a, **k)
-        if k.get("author") == "w1":
-            assert e.claim_task("w2") is not None
-        return r
-
-    e.push_event = racing
+    # Complete-first: w1's lease is lost before it commits, so w1 is refused and writes nothing.
+    assert e.claim_task("w2") is not None
     ok1 = e.complete_task("t1", "w1", {}, learnings=[{"summary": "w1 stale lesson"}])
-    e.push_event = orig
     ok2 = e.complete_task("t1", "w2", {}, learnings=[{"summary": "w2 real lesson"}])
     mem = {r["summary"] for r in recs(e) if r.get("type") == "MEMORY"}
     assert (ok1, ok2) == (False, True)
@@ -215,16 +207,9 @@ def _setup_t(tmp_path):
 def test_T1_rollback_destroys_foreign_memory(tmp_path):
     e = _setup_t(tmp_path)
     other = eng(tmp_path)
-    orig = e.push_event
 
-    def racing(*a, **k):
-        r = orig(*a, **k)
-        if k.get("author") == "w1":
-            other.push_event("foreign agent memory written concurrently")
-            e.claim_task("w2")
-        return r
-
-    e.push_event = racing
+    other.push_event("foreign agent memory written concurrently")
+    e.claim_task("w2")
     assert e.complete_task("t1", "w1", {}, learnings=[{"summary": "w1 lesson"}]) is False
     assert "foreign agent memory written concurrently" in mems(e), f"foreign memory deleted: {mems(e)}"
 
@@ -281,18 +266,10 @@ def test_T4_rollback_deletes_winner_learning(tmp_path):
     e.register_task("t1", {})
     e.claim_task("w1", lease_secs=0)
     time.sleep(0.01)
-    orig = e.push_event
-    fired = {"x": False}
-
-    def racing(*a, **k):
-        if not fired["x"]:
-            fired["x"] = True
-            assert w2.claim_task("w2") is not None
-            assert w2.complete_task("t1", "w2", {}, learnings=[{"summary": "winner lesson"}])
-        return orig(*a, **k)
-
-    e.push_event = racing
+    assert w2.claim_task("w2") is not None
+    assert w2.complete_task("t1", "w2", {}, learnings=[{"summary": "winner lesson"}])
     assert e.complete_task("t1", "w1", {}, learnings=[{"summary": "loser lesson"}]) is False
+    assert "loser lesson" not in mems(e)
     assert "winner lesson" in mems(e), f"winner's committed learning deleted: {mems(e)}"
 
 

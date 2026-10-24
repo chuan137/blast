@@ -140,60 +140,18 @@ class TasksMixin:
         learnings: Optional[List[Dict[str, Any]]] = None,
     ) -> bool:
         """Mark a RUNNING task COMPLETED. Only the worker currently holding it may
-        do so; returns False otherwise (unknown task, other worker, already done).
-        Phase 1 consolidates optional learnings into events.jsonl via deterministic_learning_id(task_id, idx)."""
+        do so; returns False otherwise (unknown task, other worker, already done) having
+        written nothing anywhere.
+
+        Complete-first: the COMPLETED record is committed under the tasks LOCK_EX with the
+        learnings embedded and their ids planned from the claim (task_id + the RUNNING
+        record's timestamp), so no two claims share an id. The pushes into events.jsonl
+        follow the commit and are idempotent; a crash in between is repaired by
+        recover_learnings()."""
         now = time.time()
         self._bound()
-        # Verify task is currently assigned to this worker first under LOCK_SH
-        if self.tasks_file.exists():
-            with open(self.tasks_file, "r", encoding="utf-8", errors="replace") as f:
-                fcntl.flock(f, fcntl.LOCK_SH)
-                try:
-                    target = self._load_tasks(f).get(task_id)
-                    if (
-                        not target
-                        or target["status"] != "RUNNING"
-                        or target["assigned_to"] != worker_id
-                    ):
-                        return False
-                finally:
-                    fcntl.flock(f, fcntl.LOCK_UN)
-
-        # Phase 1: Consolidate learnings
+        self._recover_once()
         items = learnings or output.get("learnings")
-        learning_ids: List[str] = []
-        written_ids: List[str] = []
-        if items and isinstance(items, list):
-            for idx, item in enumerate(items):
-                if not isinstance(item, dict) or not item.get("summary"):
-                    continue
-                source_fn = getattr(self, "_learning_source", lambda x: f"{getattr(self, 'project_id', '')}/{x}" if getattr(self, "project_id", None) else x)
-                det_fn = getattr(self, "deterministic_learning_id", deterministic_learning_id)
-                lid = det_fn(source_fn(task_id), idx)
-                repo_fn = getattr(self, "_repo_default", lambda x: x.get("repo") or (self.project.repo if self.project else None))
-                rp = repo_fn(item)
-                if "push_event" in getattr(self, "__dict__", {}) and "push_memory" not in getattr(self, "__dict__", {}):
-                    push_fn = self.push_event
-                else:
-                    push_fn = getattr(self, "push_memory", getattr(self, "push_event", None))
-                if push_fn:
-                    res_id = push_fn(
-                        summary=item["summary"],
-                        category=item.get("category", "observation"),
-                        author=worker_id,
-                        repo=rp,
-                        project_id=getattr(self, "project_id", None),
-                        task_id=task_id,
-                        payload=item.get("payload"),
-                        event_id=lid,
-                        exist_ok=True,
-                        tags=item.get("tags"),
-                    )
-                    learning_ids.append(res_id)
-                    if getattr(self, "_last_event_created", False):
-                        written_ids.append(res_id)
-
-        # Phase 2: Append COMPLETED record to tasks.jsonl under LOCK_EX
         with open(self.tasks_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
@@ -203,58 +161,16 @@ class TasksMixin:
                     or target["status"] != "RUNNING"
                     or target["assigned_to"] != worker_id
                 ):
-                    # T1-T5 / R4: If completion is rejected, remove only this task's newly written Phase-1 learnings
-                    # without truncating the log in place, deleting foreign records, or deleting winner's learnings
-                    if written_ids:
-                        target_ids = set(written_ids)
-                        if self.events_file.exists():
-                            with open(self.events_file, "r+", encoding="utf-8", errors="replace") as ef:
-                                fcntl.flock(ef, fcntl.LOCK_EX)
-                                try:
-                                    ef.seek(0)
-                                    kept_lines = []
-                                    found = False
-                                    for line in ef:
-                                        stripped = line.strip()
-                                        if not stripped:
-                                            continue
-                                        try:
-                                            rec = json.loads(stripped)
-                                            if rec.get("id") in target_ids and rec.get("author") == worker_id:
-                                                found = True
-                                                continue
-                                        except Exception:
-                                            pass
-                                        kept_lines.append(line if line.endswith("\n") else line + "\n")
-                                    if found:
-                                        tmp_file = self.events_file.with_name(f".events.tmp.{uuid.uuid4().hex}")
-                                        try:
-                                            with open(tmp_file, "w", encoding="utf-8") as tf:
-                                                for l in kept_lines:
-                                                    tf.write(l)
-                                                tf.flush()
-                                                os.fsync(tf.fileno())
-                                            os.replace(tmp_file, self.events_file)
-                                        finally:
-                                            if tmp_file.exists():
-                                                try:
-                                                    tmp_file.unlink()
-                                                except OSError:
-                                                    pass
-                                        setattr(self, "_fold_cache", None)
-                                finally:
-                                    fcntl.flock(ef, fcntl.LOCK_UN)
                     return False
-
-                entry = {
-                    **target,
-                    "status": "COMPLETED",
-                    "output": output,
-                    "timestamp": now,
-                }
-                if learning_ids:
-                    entry["learning_ids"] = learning_ids
+                plan = self._plan_learnings(
+                    f"{task_id}:{target['timestamp']}", items, author=worker_id
+                )
+                entry = {**target, "status": "COMPLETED", "output": output, "timestamp": now}
+                if plan:
+                    entry["learning_ids"] = [p["id"] for p in plan]
+                    entry["learnings"] = plan
                 write_locked(f, entry)
-                return True
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
+        self._push_planned_learnings(plan, task_id=task_id)
+        return True

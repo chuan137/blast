@@ -514,6 +514,7 @@ class BlackboardMixin:
         if ver not in ("CONTINUE", "STOP"):
             raise ValueError(f"verdict must be 'CONTINUE' or 'STOP', got {verdict!r}")
         summary = _require_summary(summary)
+        self._recover_once()
 
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -657,60 +658,15 @@ class BlackboardMixin:
         author: str = "decider",
         entry_id: Optional[str] = None,
     ) -> str:
-        """Resolve topic deliberation with 2-phase consolidation: Phase 1 pushes
-        distilled learnings into events.jsonl using deterministic learning IDs for
-        idempotent crash recovery; Phase 2 appends RESOLVE_TOPIC referencing learning IDs."""
+        """Resolve a topic, complete-first: RESOLVE_TOPIC is committed under the board's
+        LOCK_EX with the learnings embedded and their ids keyed on its entry_id, then the
+        learnings are pushed idempotently. A losing resolver raises TopicClosedError having
+        written nothing; a crash after the commit is repaired by recover_learnings()."""
         st = status.upper()
         if st not in ("RESOLVED", "ABANDONED", "BUDGET_LIMITED"):
             raise ValueError(f"status must be one of ('RESOLVED', 'ABANDONED', 'BUDGET_LIMITED'), got {status!r}")
         summary = _require_summary(summary)
 
-        # Pre-validate topic existence and status under LOCK_SH before Phase 1 to prevent orphan memories (BB1)
-        with open(self.blackboard_file, "r", encoding="utf-8", errors="replace") as f:
-            fcntl.flock(f, fcntl.LOCK_SH)
-            try:
-                pre_state = self._load_blackboard(f)
-                if topic not in pre_state["topics"]:
-                    raise ValueError(f"unknown topic {topic!r}")
-                pre_t = pre_state["topics"][topic]
-                if pre_t["status"] in ("RESOLVED", "ABANDONED", "BUDGET_LIMITED"):
-                    raise TopicClosedError(f"topic {topic!r} is already {pre_t['status']}")
-                resolve_seq = pre_t.get("resolve_count", 0)
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
-
-        # Phase 1: Distilled learnings consolidation into events.jsonl
-        learning_ids: List[str] = []
-        if learnings:
-            for idx, item in enumerate(learnings):
-                source = getattr(self, "_learning_source", lambda x: x)(topic)
-                det_fn = getattr(self, "deterministic_learning_id", deterministic_learning_id)
-                lid = det_fn(source, idx, resolve_seq=resolve_seq)
-                s = item.get("summary") or item.get("text") or str(item)
-                cat = item.get("category", "observation")
-                auth = item.get("author", author)
-                rp = getattr(self, "_repo_default", lambda x: None)(item)
-                pl = item.get("payload")
-                if "push_event" in getattr(self, "__dict__", {}) and "push_memory" not in getattr(self, "__dict__", {}):
-                    push_fn = self.push_event
-                else:
-                    push_fn = getattr(self, "push_memory", getattr(self, "push_event", None))
-                if push_fn:
-                    push_fn(
-                        summary=s,
-                        category=cat,
-                        author=auth,
-                        repo=rp,
-                        project_id=getattr(self, "project_id", None),
-                        task_id=topic,
-                        payload=pl,
-                        event_id=lid,
-                        exist_ok=True,
-                        tags=item.get("tags"),
-                    )
-                learning_ids.append(lid)
-
-        # Phase 2: Append RESOLVE_TOPIC to blackboard.jsonl
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
@@ -721,12 +677,14 @@ class BlackboardMixin:
                 if t["status"] in ("RESOLVED", "ABANDONED", "BUDGET_LIMITED"):
                     raise TopicClosedError(f"topic {topic!r} is already {t['status']}")
 
+                eid = entry_id or self._new_entry_id(state["entries"])
+                plan = self._plan_learnings(f"{topic}:{eid}", learnings, author=author)
+                learning_ids = [p["id"] for p in plan]
                 all_refs = list(refs or [])
                 for lid in learning_ids:
                     if lid not in all_refs:
                         all_refs.append(lid)
 
-                eid = entry_id or self._new_entry_id(state["entries"])
                 entry = {
                     "entry_id": eid,
                     "topic": topic,
@@ -739,12 +697,15 @@ class BlackboardMixin:
                     "learning_ids": learning_ids,
                     "timestamp": time.time(),
                 }
+                if plan:
+                    entry["learnings"] = plan
                 if turn is not None:
                     entry["turn"] = turn
                 write_locked(f, entry)
-                return eid
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
+        self._push_planned_learnings(plan, task_id=topic)
+        return eid
 
     # -- agent runs (AGENT_STARTED / AGENT_FINISHED, see blast/runs.py) ----------
 

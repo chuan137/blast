@@ -173,7 +173,8 @@ def test_task_learnings_scoped_too(home):
     a.register_task("k", "x")
     a.claim_task("w")
     assert a.complete_task("k", "w", {}, learnings=[{"summary": "task fact"}])
-    lid = a.deterministic_learning_id(a._learning_source("k"), 0)
+    done = [json.loads(l) for l in open(a.tasks_file) if '"COMPLETED"' in l][-1]
+    lid = done["learning_ids"][0]
     assert a.resolve_ref(lid)["record"]["repo"] == "ra"
 
 

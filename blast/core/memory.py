@@ -400,6 +400,105 @@ class MemoryMixin:
     ) -> str:
         return deterministic_learning_id(source_id, index, resolve_seq)
 
+    def _plan_learnings(
+        self, key: str, items: Any, *, author: str, resolve_seq: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
+        """Normalise learnings into self-contained records with ids derived from ``key``
+        (a claim or a RESOLVE_TOPIC entry). The plan is stored in the committing record, so
+        recovery needs nothing but that record."""
+        plan: List[Dict[str, Any]] = []
+        if not isinstance(items, list):
+            return plan
+        source = self._learning_source(key)
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            summary = item.get("summary") or item.get("text")
+            if not summary:
+                continue
+            plan.append(
+                {
+                    "id": self.deterministic_learning_id(source, idx, resolve_seq),
+                    "summary": summary,
+                    "category": item.get("category", "observation"),
+                    "author": item.get("author", author),
+                    "repo": self._repo_default(item),
+                    "payload": item.get("payload"),
+                    "tags": item.get("tags"),
+                }
+            )
+        return plan
+
+    def _push_planned_learnings(self, plan: List[Dict[str, Any]], *, task_id: str) -> None:
+        """Idempotent: the exist_ok check runs under the events.jsonl lock, so racing
+        pushers and recovery write each planned id exactly once."""
+        for p in plan or []:
+            self.push_event(
+                summary=p["summary"],
+                category=p.get("category", "observation"),
+                author=p.get("author", "agent"),
+                repo=p.get("repo"),
+                project_id=self.project_id,
+                task_id=task_id,
+                payload=p.get("payload"),
+                event_id=p["id"],
+                exist_ok=True,
+                tags=p.get("tags"),
+            )
+
+    def _recover_once(self) -> None:
+        """Run recovery the first time this engine commits, so a crashed predecessor's
+        unpushed learnings surface without a separate startup step."""
+        if not getattr(self, "_recovered", False):
+            self._recovered = True
+            self.recover_learnings()
+
+    def _present_event_ids(self) -> set:
+        """Fold events.jsonl once under LOCK_SH. A stale answer is safe: the per-id
+        exist_ok check under LOCK_EX in push_event stays the authority."""
+        if not Path(self.events_file).exists():
+            return set()
+        with open(self.events_file, "r", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_SH)
+            try:
+                return set(self._load_memories(f))
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    def recover_learnings(self) -> int:
+        """Re-push learnings of COMPLETED / RESOLVE_TOPIC records whose pushes were lost to
+        a crash after the commit. Returns how many ids were missing. Safe to run while
+        other workers are pushing."""
+        recovered = 0
+        present = self._present_event_ids()
+        for path, kind in ((self.tasks_file, "tasks"), (self.blackboard_file, "bb")):
+            if not Path(path).exists():
+                continue
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                fcntl.flock(f, fcntl.LOCK_SH)
+                try:
+                    recs = [r for r in iter_records(f, Path(path)) if r.get("learnings")]
+                finally:
+                    fcntl.flock(f, fcntl.LOCK_UN)
+            for r in recs:
+                if kind == "tasks" and r.get("status") != "COMPLETED":
+                    continue
+                if kind == "bb" and r.get("action") != "RESOLVE_TOPIC":
+                    continue
+                owner = r.get("task_id") or r.get("topic")
+                for p in r["learnings"]:
+                    if p["id"] in present:
+                        continue
+                    self.push_event(
+                        summary=p["summary"], category=p.get("category", "observation"),
+                        author=p.get("author", "agent"), repo=p.get("repo"),
+                        project_id=self.project_id, task_id=owner, payload=p.get("payload"),
+                        event_id=p["id"], exist_ok=True, tags=p.get("tags"),
+                    )
+                    if getattr(self, "_last_event_created", False):
+                        recovered += 1
+        return recovered
+
     def push_memory(
         self,
         memory: Union[str, Memory, None] = None,
@@ -559,8 +658,11 @@ class MemoryMixin:
                     pre_vecs_size = vf.tell()
                     misaligned = pre_vecs_size % 4
                     if misaligned:
-                        vf.truncate(pre_vecs_size - misaligned)
-                        pre_vecs_size -= misaligned
+                        # Append-only: pad a torn tail to the float boundary instead of
+                        # truncating it. Vectors are addressed by vec_offset, so the
+                        # padding bytes are never read.
+                        vf.write(b"\x00" * (4 - misaligned))
+                        pre_vecs_size += 4 - misaligned
                     vec_offset = pre_vecs_size // 4
                     vf.write(vec_bytes)
                     vf.flush()
