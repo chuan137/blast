@@ -1,5 +1,10 @@
+import http.client
 import json
+import shutil
+import socket
+import ssl
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -488,6 +493,43 @@ def test_proxy_passes_bytes_through_and_publishes_turns(tmp_path, api):
     assert replayed == 2  # the good turn, plus the failed request's open step flushed at the end
 
 
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="forward mode makes its CA with openssl")
+def test_forward_proxy_intercepts_upstream_host_and_tunnels_the_rest(tmp_path, api):
+    bus = LocalBus(tmp_path)
+    ex = Extractor(bus, session_id="s1", agent="claude")
+    proxy = start_proxy(ex, api.url)
+    ca = proxy.enable_forward(tmp_path / "certs")
+    host, port = proxy.server_address[:2]
+    api_port = api.server_address[1]
+    payload = json.dumps(body([user("why does the gateway fail?")]))
+    try:
+        # CONNECT to the upstream host: TLS from the per-run CA, then captured like a base-URL call.
+        conn = http.client.HTTPSConnection(host, port, timeout=10,
+                                           context=ssl.create_default_context(cafile=str(ca)))
+        conn.set_tunnel("127.0.0.1", api_port)
+        conn.request("POST", "/v1/messages?beta=true", payload,
+                     {"Content-Type": "application/json", "x-api-key": "sk-test"})
+        r = conn.getresponse()
+        assert r.status == 200 and r.read() == REPLY.encode()
+        conn.close()
+
+        # CONNECT to any other host is a blind tunnel: bytes pass, nothing is captured.
+        conn = http.client.HTTPConnection(host, port, timeout=10)
+        conn.set_tunnel("localhost", api_port)
+        conn.request("POST", "/v1/messages/count_tokens", payload, {"Content-Type": "application/json"})
+        r = conn.getresponse()
+        assert r.status == 200 and json.loads(r.read()) == {"input_tokens": 12}
+        conn.close()
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+
+    assert [s["path"] for s in api.seen] == ["/v1/messages?beta=true", "/v1/messages/count_tokens"]
+    assert ex.close() == 1
+    events, _ = bus.read("extract")
+    assert [e.data["path"] for e in events if e.type == "exchange.captured"] == ["/v1/messages?beta=true"]
+
+
 def test_proxy_reports_unreachable_upstream(tmp_path):
     ex = Extractor(LocalBus(tmp_path))
     proxy = start_proxy(ex, "http://127.0.0.1:9")  # discard port: nothing listens
@@ -497,6 +539,39 @@ def test_proxy_reports_unreachable_upstream(tmp_path):
         proxy.shutdown()
         proxy.server_close()
     assert status == 502 and json.loads(data)["error"]["type"] == "proxy_error"
+
+
+def test_proxy_survives_upstream_cutting_a_chunked_stream(tmp_path, caplog):
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def serve():  # one reply: headers and one chunk, then the connection drops mid-stream
+        conn, _ = srv.accept()
+        req = b""
+        while b"\r\n\r\n" not in req:
+            req += conn.recv(65536)
+        head, _, rest = req.partition(b"\r\n\r\n")
+        length = int(next(l.split(b":")[1] for l in head.split(b"\r\n") if l.lower().startswith(b"content-length")))
+        while len(rest) < length:  # read the whole body, so closing sends FIN rather than RST
+            rest += conn.recv(65536)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+                     b"5\r\nhello\r\n")
+        conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    ex = Extractor(LocalBus(tmp_path), session_id="s1")
+    proxy = start_proxy(ex, "http://127.0.0.1:%d" % srv.getsockname()[1])
+    try:
+        with pytest.raises((http.client.IncompleteRead, urllib.error.URLError, ConnectionError)):
+            post(proxy.url + "/v1/messages", body([user("x")]))
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        srv.close()
+    deadline = time.time() + 5  # the proxy logs on its handler thread, after the client already saw the cut
+    while time.time() < deadline and not any("upstream stream broke" in r.getMessage() for r in caplog.records):
+        time.sleep(0.02)
+    assert any("upstream stream broke" in r.getMessage() for r in caplog.records)
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
 
 
 def test_replay_of_logger_proxy_logs(tmp_path):

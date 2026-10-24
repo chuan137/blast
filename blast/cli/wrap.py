@@ -1,9 +1,10 @@
 """blast wrap: run an agent connected to blast, with nothing installed in its settings.
 
-    blast wrap [--bus URL] [--log | --log-file FILE] [--no-blackboard] -- claude ...
+    blast wrap [--bus URL] [--log | --log-file FILE] [--no-blackboard] [--no-forward] -- claude ...
 
-The wrapper starts a capture proxy, publishes the agent's turns on the bus, and, when
-blackboard injection is enabled for a resolved project, injects the blast-blackboard skill,
+The wrapper starts a capture proxy (for claude, its HTTPS_PROXY with a per-run CA, so the
+base URL stays api.anthropic.com and Remote Control keeps working; see --forward),
+publishes the agent's turns on the bus, and, when blackboard injection is enabled for a resolved project, injects the blast-blackboard skill,
 the session context in Claude's appended system prompt, and hooks and permissions (a per-run
 plugin dir and --settings). It also sets BLAST_BUS_URL / BLAST_SESSION_ID in the agent's
 process env; BLAST_HOME and BLAST_PROJECT are left as the caller set them.
@@ -98,8 +99,17 @@ def _wrapped_system_prompt(args, ex) -> str:
     return template.format(project=peng.project_id, project_dir=peng.project_dir, topics=topics).strip()
 
 
+def forward_by_default(cmd: List[str], args, env: Dict[str, str]) -> bool:
+    """Capture claude as its HTTPS proxy unless that cannot work: a custom --upstream or an
+    ANTHROPIC_BASE_URL already sends it elsewhere, or there is no openssl to make the CA.
+    Keeping the real base URL is what leaves Claude's Remote Control available."""
+    return (Path(cmd[0]).name == "claude" and not getattr(args, "upstream", None)
+            and not env.get("ANTHROPIC_BASE_URL") and shutil.which("openssl") is not None)
+
+
 def format_banner(ex, home: Path, asked: bool, injected: bool, log_enabled: bool,
-                  stream: Optional[TextIO] = None, color: Optional[bool] = None) -> str:
+                  stream: Optional[TextIO] = None, color: Optional[bool] = None,
+                  capture: Optional[str] = None) -> str:
     """Format a startup summary with a multi-line ASCII art icon and side-by-side info."""
     home_path = str(home.expanduser())
     user_home = str(Path.home())
@@ -179,6 +189,8 @@ def format_banner(ex, home: Path, asked: bool, injected: bool, log_enabled: bool
         ("log", "enabled" if log_enabled else "disabled", "enabled" if log_enabled else "disabled"),
         ("board", board, board_disp),
     ]
+    if capture:
+        rows.insert(3, ("capture", capture, capture))
 
     label_width = max(8, max(len(k) for k, _, _ in rows))
     raw_info = [f"{k:<{label_width}} {v}" for k, v, _ in rows]
@@ -207,9 +219,10 @@ def format_banner(ex, home: Path, asked: bool, injected: bool, log_enabled: bool
     return "\n".join(out) + "\n"
 
 
-def _banner(ex, home: Path, asked: bool, injected: bool, log_enabled: bool) -> None:
+def _banner(ex, home: Path, asked: bool, injected: bool, log_enabled: bool,
+            capture: Optional[str] = None) -> None:
     """A boxed startup summary on stderr with a multi-line ASCII art icon on the left."""
-    print(format_banner(ex, home, asked, injected, log_enabled), file=sys.stderr)
+    print(format_banner(ex, home, asked, injected, log_enabled, capture=capture), file=sys.stderr)
 
 
 def cmd_wrap(args) -> None:
@@ -223,15 +236,17 @@ def cmd_wrap(args) -> None:
     args.event_log = _wrap_session_dir(args, session_id) / "events.jsonl"
     ex = _extractor(args, session_id, agent=Path(cmd[0]).name)
     blackboard = args.blackboard and bool(ex.project)
-    _banner(ex, _home(args), args.blackboard, blackboard, ex.log_path is not None)
-
     env: Dict[str, str] = dict(os.environ)  # BLAST_HOME / BLAST_PROJECT pass through as set
     if args.bus:
         env["BLAST_BUS_URL"] = args.bus
+    forward = forward_by_default(cmd, args, env) if args.forward is None else args.forward
+    _banner(ex, _home(args), args.blackboard, blackboard, ex.log_path is not None,
+            capture="https proxy" if forward else "base url")
     with tempfile.TemporaryDirectory(prefix="blast-wrap-") as tmp:
         if blackboard and Path(cmd[0]).name == "claude":
             cmd = inject_claude(cmd, Path(tmp) / "plugin", _wrapped_system_prompt(args, ex))
-        rc = wrap(cmd, ex, upstream=args.upstream, port=args.port, env=env)
+        rc = wrap(cmd, ex, upstream=args.upstream, port=args.port, env=env,
+                  forward_dir=Path(tmp) / "certs" if forward else None)
     print(f"[blast] session {ex.session_id}: {ex.published} turn(s) published to bus channel {ex.channel}",
           file=sys.stderr)
     sys.exit(rc)
@@ -239,13 +254,19 @@ def cmd_wrap(args) -> None:
 
 def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
     sp = sub.add_parser("wrap", parents=[common], help="run an agent with blast injected and its traffic captured",
-                        description="Run AGENT through a capture proxy on a free port (ANTHROPIC_BASE_URL, or "
-                                    "OPENAI_BASE_URL for codex) and connect it to blast: for claude the "
+                        description="Run AGENT through a capture proxy on a free port (HTTPS_PROXY with a per-run CA "
+                                    "for claude, OPENAI_BASE_URL for codex, ANTHROPIC_BASE_URL otherwise) "
+                                    "and connect it to blast: for claude the "
                                     "Blast system context, skill, hooks and permissions are injected for this run only; "
                                     "--bus is passed on as BLAST_BUS_URL. --no-blackboard only captures, as does a run with no resolvable project.")
     extract_opts(sp, log_help="enable raw capture logging at this path", log_enable=True)
     sp.add_argument("--port", type=int, default=0, help="proxy port (default: any free port)")
     sp.add_argument("--upstream", help="model API base URL (default: by agent)")
+    sp.add_argument("--forward", action=argparse.BooleanOptionalAction, default=None,
+                    help="capture as the agent's HTTPS_PROXY with a per-run CA instead of rewriting its "
+                         "base URL, so the agent still talks to the real API and keeps Claude Remote Control "
+                         "(default: on for claude unless --upstream or ANTHROPIC_BASE_URL is set or openssl "
+                         "is missing; --no-forward rewrites the base URL)")
     sp.add_argument("--blackboard", action=argparse.BooleanOptionalAction, default=True,
                     help="inject Blast system context, skill, hooks and permissions (claude only; default on)")
     sp.add_argument("agent", nargs=argparse.REMAINDER, help="-- AGENT [ARGS...]")

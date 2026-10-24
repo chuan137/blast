@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from blast.cli.wrap import _banner, _wrap_log_path, _wrap_session_dir, format_banner, inject_claude
+from blast.cli.wrap import _banner, forward_by_default, _wrap_log_path, _wrap_session_dir, format_banner, inject_claude
 from fakes import FakeEmbedder, bound_engine
 
 
@@ -261,3 +261,21 @@ def test_wrapped_system_prompt_skips_topic_picker_without_open_topics(tmp_path):
     assert "AskUserQuestion" not in prompt
     assert "topic_picker" not in prompt
 
+
+
+def test_forward_capture_is_the_default_only_for_claude_on_the_real_api(monkeypatch):
+    monkeypatch.setattr("blast.cli.wrap.shutil.which", lambda name: "/usr/bin/openssl")
+    plain = SimpleNamespace(upstream=None)
+    assert forward_by_default(["claude"], plain, {})
+    assert forward_by_default(["/opt/bin/claude", "-p", "x"], plain, {})
+    assert not forward_by_default(["codex"], plain, {})
+    assert not forward_by_default(["claude"], SimpleNamespace(upstream="https://gw.example"), {})
+    assert not forward_by_default(["claude"], plain, {"ANTHROPIC_BASE_URL": "https://gw.example"})
+    monkeypatch.setattr("blast.cli.wrap.shutil.which", lambda name: None)
+    assert not forward_by_default(["claude"], plain, {})
+
+
+def test_format_banner_shows_capture_mode():
+    banner = format_banner(_fake_extractor(), Path("/tmp/home"), True, True, False, color=False,
+                           capture="https proxy")
+    assert "capture  https proxy" in banner

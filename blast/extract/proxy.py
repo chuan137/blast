@@ -4,8 +4,9 @@ unchanged (streams included), and hands each finished call to an ``Extractor``.
 The blast-lib version of proxy/logger_proxy.py + wrap_agent.sh, on the standard library
 only (no FastAPI, uvicorn or httpx), so it ships with the package:
 
-    blast wrap -- claude              # proxy on a free port, ANTHROPIC_BASE_URL -> it
-    blast wrap -- codex               # OPENAI_BASE_URL instead
+    blast wrap -- claude              # proxy on a free port as HTTPS_PROXY, api.anthropic.com intercepted
+    blast wrap --no-forward -- claude # ANTHROPIC_BASE_URL -> the proxy instead (no Remote Control)
+    blast wrap -- codex               # OPENAI_BASE_URL -> the proxy
     blast learn proxy --port 9787           # long-running, for agents you start yourself
 
 Requests leave through urllib, so HTTPS_PROXY / NO_PROXY and the system CA store apply
@@ -14,11 +15,16 @@ as for any Python client. The proxy asks the upstream for an uncompressed reply
 """
 from __future__ import annotations
 
+import http.client
+import ipaddress
 import json
 import logging
 import os
 import random
+import select
 import signal
+import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -28,6 +34,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
+from urllib.parse import urlsplit
 
 from .extractor import Extractor
 
@@ -61,8 +68,25 @@ class CaptureProxy(ThreadingHTTPServer):
         self.extractor = extractor
         self.upstream_timeout = timeout
         self.opener = urllib.request.build_opener(_NoRedirect())  # env proxies still apply
+        self.tls: Optional[ssl.SSLContext] = None  # set by enable_forward(): CONNECT to upstream is intercepted
+        self.ca_path: Optional[Path] = None
         self._stop = threading.Event()
         super().__init__(address, _ProxyHandler)
+
+    @property
+    def upstream_host(self) -> str:
+        return urlsplit(self.upstream).hostname or ""
+
+    def enable_forward(self, workdir: Path) -> Path:
+        """Also act as an HTTPS forward proxy: CONNECTs to the upstream host are answered with
+        a certificate from a per-run CA (returned, for the agent to trust) and captured; other
+        CONNECTs are tunnelled untouched."""
+        self.ca_path, cert, key = make_certs(Path(workdir), self.upstream_host)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        ctx.set_alpn_protocols(["http/1.1"])
+        self.tls = ctx
+        return self.ca_path
 
     @property
     def url(self) -> str:
@@ -102,6 +126,32 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         self._forward()
 
     do_POST = do_PUT = do_PATCH = do_DELETE = do_GET
+
+    def do_CONNECT(self) -> None:
+        srv = self.server
+        host, _, port = self.path.rpartition(":")
+        host = host.strip("[]")
+        if srv.tls is not None and host == srv.upstream_host:
+            self.send_response(200, "Connection Established")
+            self.end_headers()
+            try:
+                conn = srv.tls.wrap_socket(self.connection, server_side=True)
+            except (ssl.SSLError, OSError) as e:
+                log.warning("TLS handshake with the agent for %s failed: %s", host, e)
+                self.close_connection = True
+                return
+            _ProxyHandler(conn, self.client_address, srv)  # serves the tunnel's requests until it closes
+            self.close_connection = True
+            return
+        try:
+            upstream = socket.create_connection((host, int(port or 443)), timeout=30)
+        except (OSError, ValueError) as e:
+            self.send_error(502, f"blast proxy: cannot reach {self.path}: {e}")
+            return
+        self.send_response(200, "Connection Established")
+        self.end_headers()
+        _pipe(self.connection, upstream)
+        self.close_connection = True
 
     def _read_body(self) -> bytes:
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
@@ -172,7 +222,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             client_gone = True
-        except OSError as e:  # upstream dropped mid-stream
+        except (OSError, http.client.HTTPException) as e:  # upstream dropped mid-stream (IncompleteRead on a cut chunk)
             log.warning("upstream stream broke on %s %s: %s", self.command, self.path, e)
             client_gone = True
         finally:
@@ -183,6 +233,58 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                                       started=started, ended=time.time())
         if client_gone:
             self.close_connection = True
+
+
+def _pipe(a: socket.socket, b: socket.socket) -> None:
+    """Copy bytes both ways between two sockets until either side closes."""
+    a.settimeout(None)
+    b.settimeout(None)
+    socks = [a, b]
+    try:
+        while True:
+            readable, _, broken = select.select(socks, [], socks, 60)
+            if broken:
+                return
+            for s in readable:
+                data = s.recv(65536)
+                if not data:
+                    return
+                (b if s is a else a).sendall(data)
+    except OSError:
+        return
+    finally:
+        b.close()
+
+
+def make_certs(workdir: Path, host: str) -> "tuple[Path, Path, Path]":
+    """A throwaway CA and a leaf certificate for ``host`` signed by it, made with the
+    ``openssl`` command: (CA cert, leaf cert, leaf key)."""
+    workdir.mkdir(parents=True, exist_ok=True)
+    ca_key, ca_csr, ca = workdir / "ca.key", workdir / "ca.csr", workdir / "ca.pem"
+    key, csr, cert = workdir / "leaf.key", workdir / "leaf.csr", workdir / "leaf.pem"
+    ca_ext, leaf_ext = workdir / "ca.ext", workdir / "leaf.ext"
+    ca_ext.write_text("basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n"
+                      "subjectKeyIdentifier=hash\n")
+    try:
+        san = f"IP:{ipaddress.ip_address(host)}"
+    except ValueError:
+        san = f"DNS:{host}"
+    leaf_ext.write_text(f"basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
+                        f"extendedKeyUsage=serverAuth\nsubjectAltName={san}\n"
+                        f"authorityKeyIdentifier=keyid\n")
+
+    def run(*argv: str) -> None:
+        subprocess.run(["openssl", *argv], check=True, capture_output=True)
+
+    run("req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", str(ca_key), "-out", str(ca_csr),
+        "-subj", "/CN=blast wrap capture CA")
+    run("x509", "-req", "-in", str(ca_csr), "-signkey", str(ca_key), "-days", "7",
+        "-extfile", str(ca_ext), "-out", str(ca))
+    run("req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(csr),
+        "-subj", f"/CN={host}")
+    run("x509", "-req", "-in", str(csr), "-CA", str(ca), "-CAkey", str(ca_key), "-set_serial",
+        str(random.getrandbits(63)), "-days", "7", "-extfile", str(leaf_ext), "-out", str(cert))
+    return ca, cert, key
 
 
 def start_proxy(extractor: Extractor, upstream: str, host: str = "127.0.0.1", port: int = 0) -> CaptureProxy:
@@ -206,16 +308,28 @@ def agent_upstream(cmd: Sequence[str]) -> "tuple[str, str, str]":
 
 
 def wrap(cmd: Sequence[str], extractor: Extractor, *, upstream: Optional[str] = None, port: int = 0,
-         env: Optional[Dict[str, str]] = None) -> int:
+         env: Optional[Dict[str, str]] = None, forward_dir: Optional[Path] = None) -> int:
     """Run an agent with its model traffic going through a capture proxy; its exit code.
 
     Starts the proxy, points the agent's base-URL variable at it, runs the agent in the
     foreground (it keeps the terminal), and on exit closes open turns and stops the proxy.
+    With ``forward_dir`` the proxy is the agent's HTTPS_PROXY instead, and the agent trusts a
+    per-run CA made there (NODE_EXTRA_CA_CERTS); the base URL stays the real API's.
     """
     default_up, var, suffix = agent_upstream(cmd)
     proxy = start_proxy(extractor, upstream or default_up, port=port)
     child_env = dict(os.environ if env is None else env)
-    child_env[var] = proxy.url + suffix
+    if forward_dir is not None:
+        ca = proxy.enable_forward(forward_dir)
+        extra = child_env.get("NODE_EXTRA_CA_CERTS")
+        if extra and Path(extra).is_file():  # keep the caller's extra CAs: trust both
+            bundle = Path(forward_dir) / "ca-bundle.pem"
+            bundle.write_bytes(Path(extra).read_bytes() + b"\n" + ca.read_bytes())
+            ca = bundle
+        child_env["NODE_EXTRA_CA_CERTS"] = str(ca)
+        child_env["HTTPS_PROXY"] = child_env["https_proxy"] = proxy.url
+    else:
+        child_env[var] = proxy.url + suffix
     child_env["BLAST_SESSION_ID"] = extractor.session_id
     no_proxy = [h for h in child_env.get("NO_PROXY", child_env.get("no_proxy", "")).split(",") if h]
     for h in ("127.0.0.1", "localhost"):

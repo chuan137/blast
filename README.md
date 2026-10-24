@@ -105,6 +105,12 @@ and settings live in a temporary plugin directory;
 existing agent settings and installed skills are not changed. Other agents run
 through the traffic-capturing proxy, but do not receive this Claude Code
 injection. Use `--no-blackboard` to disable injection.
+Claude is captured as its `HTTPS_PROXY`, with a CA made for each run that it
+trusts through `NODE_EXTRA_CA_CERTS` (this needs `openssl` on PATH). Its base URL
+stays `api.anthropic.com`, so Remote Control keeps working. Only traffic to the
+API host is intercepted; other connections pass through a plain tunnel. `--no-forward`
+points `ANTHROPIC_BASE_URL` at the proxy instead, which turns Remote Control off.
+That is also what happens with `--upstream` or an `ANTHROPIC_BASE_URL` already set.
 By default, `blast wrap` writes each run's structured events to
 `$BLAST_HOME/sessions/<session-id>/events.jsonl` (`~/.blast/sessions/` by
 default) and continues publishing them to the shared bus for `blast learn run`.
