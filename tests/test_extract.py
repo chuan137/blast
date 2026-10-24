@@ -20,8 +20,8 @@ def sse(*events):
     return "".join(f"event: {e.get('type', 'message')}\ndata: {json.dumps(e)}\n\n" for e in events)
 
 
-def anthropic_reply(text=None, tool=None, stop="end_turn", model="claude-test"):
-    evs = [{"type": "message_start", "message": {"model": model, "usage": {"input_tokens": 10}}}]
+def anthropic_reply(text=None, tool=None, stop="end_turn", model="claude-test", msg_id=None):
+    evs = [{"type": "message_start", "message": {"id": msg_id, "model": model, "usage": {"input_tokens": 10}}}]
     i = 0
     if text:
         evs += [{"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}},
@@ -145,9 +145,12 @@ def test_request_messages_normalizes_tool_results():
 
 # -- turns -------------------------------------------------------------------------------------
 
-def add(asm, messages, reply, tools=True, status=200, session="s"):
-    msgs, has_tools = request_messages("anthropic", body(messages, tools))
-    return asm.add(session, "anthropic", msgs, has_tools, parse_response(reply), status=status)
+def add(asm, messages, reply, tools=True, status=200, session="s", after=None):
+    """``after``: a threaded request (``thread: continue``) following the reply with that id; it
+    sends only its new messages and no tools, as Claude Code does."""
+    msgs, has_tools = request_messages("anthropic", body(messages, tools and after is None))
+    thread = {"type": "continue", "previous_message_id": after} if after else None
+    return asm.add(session, "anthropic", msgs, has_tools, parse_response(reply), status=status, thread=thread)
 
 
 def test_steps_of_a_tool_loop_become_one_turn():
@@ -180,6 +183,32 @@ def test_requests_without_tools_are_skipped():
     asm.add("s", "anthropic", *request_messages("anthropic", body([user("t")], tools=False)),
             parse_response(anthropic_reply("x")))
     assert len(asm.flush_all()) == 1
+
+
+def test_threaded_requests_are_rebuilt_into_one_turn():
+    asm = TurnAssembler()
+    assert add(asm, [user("Fix the flaky test")],
+               anthropic_reply("Running tests", ("Bash", {"command": "pytest"}), "tool_use", msg_id="msg_1")) is None
+    assert add(asm, [tool_result("1 failed")], anthropic_reply("Retrying", ("Bash", {"command": "pytest -x"}),
+               "tool_use", msg_id="msg_2"), after="msg_1") is None
+    turn = add(asm, [tool_result("all passed")], anthropic_reply("Fixed", msg_id="msg_3"), after="msg_2")
+    assert turn is not None and turn.steps == 3 and not turn.incomplete
+    assert turn.user == "Fix the flaky test" and turn.tools == {"Bash": 2}
+    assert "TOOL_RESULT: all passed" in turn.transcript and turn.transcript.endswith("ASSISTANT: Fixed")
+
+    assert add(asm, [user("thanks")], anthropic_reply("You're welcome", msg_id="msg_4"), after="msg_3") is None
+    [turn2] = asm.flush_all()
+    assert turn2.user == "thanks" and turn2.conversation == turn.conversation
+
+
+def test_threaded_request_after_an_unknown_reply_is_flagged_not_assembled():
+    asm = TurnAssembler()
+    msgs, has_tools = request_messages("anthropic", body([tool_result("ok")], tools=False))
+    exchange = {"session_id": "s"}
+    assert asm.add("s", "anthropic", msgs, has_tools, parse_response(anthropic_reply("done", msg_id="msg_9")),
+                   exchange=exchange, thread={"type": "continue", "previous_message_id": "msg_lost"}) is None
+    assert asm.take_ready() == [("exchange", {"session_id": "s", "kind": "orphan"})]
+    assert asm.flush_all() == []
 
 
 def test_resumed_session_history_is_not_a_new_turn():

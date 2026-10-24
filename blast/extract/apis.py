@@ -53,6 +53,7 @@ class Response:
     usage: Dict[str, int] = field(default_factory=dict)
     error: Optional[str] = None    # the API's own error message, if it sent one
     bad_frames: int = 0            # stream frames that were not JSON
+    message_id: Optional[str] = None  # the reply's id (Anthropic ``msg_...``), which threaded requests name
 
     @property
     def ends_turn(self) -> bool:
@@ -199,6 +200,7 @@ def _anthropic(events: List[Dict[str, Any]]) -> Response:
         if t == "message_start":
             m = ev.get("message") or {}
             r.model = m.get("model")
+            r.message_id = m.get("id")
             _add_usage(r.usage, m.get("usage"))
         elif t == "content_block_start":
             b = dict(ev.get("content_block") or {})
@@ -220,6 +222,7 @@ def _anthropic(events: List[Dict[str, Any]]) -> Response:
             r.error = (ev.get("error") or {}).get("message") or json.dumps(ev.get("error"))
         elif t == "message":  # non-streaming reply
             r.model = ev.get("model")
+            r.message_id = ev.get("id")
             r.stop_reason = ev.get("stop_reason")
             _add_usage(r.usage, ev.get("usage"))
             for i, b in enumerate(ev.get("content") or []):

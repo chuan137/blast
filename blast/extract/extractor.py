@@ -176,7 +176,7 @@ class Extractor:
             if session_id not in self.agent_session_ids:
                 self.agent_session_ids.append(session_id)
             self.turns.add(session_id, provider, messages, has_tools, reply, status=status, at=ended,
-                           exchange=exchange)
+                           exchange=exchange, thread=body.get("thread"))
             ready = self.turns.take_ready()
         self._publish_ready(ready)
 

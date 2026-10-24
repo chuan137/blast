@@ -18,13 +18,18 @@ is closed as incomplete when the prompt arrives; ``take_interrupted`` hands such
 A conversation is (session, first message): the agent's main loop and each subagent are
 separate conversations; requests without tools (title generation, quota checks) are
 skipped unless ``require_tools=False``.
+
+A threaded request (Claude Code's ``thread: continue``) sends only its new messages and no
+tools, naming the reply it follows by ``previous_message_id``; the assembler rebuilds it from
+that reply's request, so it is judged like a request that resends the whole conversation. One
+whose reply is unknown (the proxy restarted mid-session) is flagged ``orphan``.
 """
 from __future__ import annotations
 
 import hashlib
 import re
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -104,6 +109,20 @@ class _Held:
     main_before: List[str]
     turns_before: int
     at: float
+
+
+@dataclass
+class _Thread:
+    """A reply a threaded request can follow: its request's messages (rebuilt), and the reply."""
+    messages: List[Message]
+    has_tools: bool
+    reply: Message
+
+
+def reply_message(r: Response) -> Message:
+    """The reply as the assistant message a later request would resend."""
+    parts = [Part("text", r.text)] if r.text else []
+    return Message("assistant", parts + list(r.tool_uses))
 
 
 @dataclass
@@ -289,11 +308,14 @@ class TurnAssembler:
     ``("turn", Turn)``. ``add`` and ``flush_*`` also return the turns they finish.
     """
 
-    def __init__(self, require_tools: bool = True, max_conversations: int = 256, cache_mark: bool = True):
+    def __init__(self, require_tools: bool = True, max_conversations: int = 256, cache_mark: bool = True,
+                 max_threads: int = 64):
         self.require_tools = require_tools
         self.cache_mark = cache_mark  # Claude Code: a request without a cache mark is a side call
         self.max_conversations = max_conversations
+        self.max_threads = max_threads
         self._convs: Dict[str, _Conversation] = {}
+        self._threads: "OrderedDict[str, _Thread]" = OrderedDict()  # reply id -> what it answered
         self._ready: List[tuple] = []
 
     def take_ready(self) -> List[tuple]:
@@ -310,9 +332,25 @@ class TurnAssembler:
 
     def add(self, session_id: str, provider: str, messages: List[Message], has_tools: bool,
             reply: Response, status: int = 200, at: Optional[float] = None,
-            exchange: Optional[Dict[str, Any]] = None) -> Optional[Turn]:
+            exchange: Optional[Dict[str, Any]] = None, thread: Optional[Dict[str, Any]] = None) -> Optional[Turn]:
         """Record one model call; the ``Turn`` this call finished, if any (an interrupted turn it
-        closed goes only to ``take_ready``)."""
+        closed goes only to ``take_ready``). ``thread`` is the request's ``thread`` field, if any."""
+        if isinstance(thread, dict) and thread.get("type") == "continue":
+            prev = self._threads.get(thread.get("previous_message_id") or "")
+            if prev is None:
+                self._exchange(exchange, "orphan")
+                return None
+            messages = prev.messages + [prev.reply] + messages
+            has_tools = prev.has_tools
+        if reply.message_id and messages:
+            self._threads[reply.message_id] = _Thread(messages, has_tools, reply_message(reply))
+            while len(self._threads) > self.max_threads:
+                self._threads.popitem(last=False)
+        return self._add(session_id, provider, messages, has_tools, reply, status, at, exchange)
+
+    def _add(self, session_id: str, provider: str, messages: List[Message], has_tools: bool,
+             reply: Response, status: int, at: Optional[float],
+             exchange: Optional[Dict[str, Any]]) -> Optional[Turn]:
         if not messages or (self.require_tools and not has_tools):
             self._exchange(exchange, "no_tools")
             return None
