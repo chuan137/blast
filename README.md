@@ -105,6 +105,10 @@ and settings live in a temporary plugin directory;
 existing agent settings and installed skills are not changed. Other agents run
 through the traffic-capturing proxy, but do not receive this Claude Code
 injection. Use `--no-blackboard` to disable injection.
+Standing instructions for wrapped sessions go in `instructions.md`: the one in
+`BLAST_HOME` (`~/.blast/instructions.md`) applies to every project, and the one in
+a project's dir (`~/.blast/projects/<id>/instructions.md`) to that project only.
+Both are appended after the session context, global first, when they exist.
 Claude is captured as its `HTTPS_PROXY`, with a CA made for each run that it
 trusts through `NODE_EXTRA_CA_CERTS` (this needs `openssl` on PATH). Its base URL
 stays `api.anthropic.com`, so Remote Control keeps working. Only traffic to the

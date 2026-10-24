@@ -262,6 +262,35 @@ def test_wrapped_system_prompt_skips_topic_picker_without_open_topics(tmp_path):
     assert "topic_picker" not in prompt
 
 
+def test_wrapped_system_prompt_appends_global_then_project_instructions(tmp_path):
+    from blast.cli.wrap import INSTRUCTIONS_FILE, _wrapped_system_prompt
+
+    engine = bound_engine(tmp_path, embedder=FakeEmbedder())
+    (tmp_path / INSTRUCTIONS_FILE).write_text("Implement in a worktree.\n", encoding="utf-8")
+    (Path(engine.project_dir) / INSTRUCTIONS_FILE).write_text("Run pytest first.", encoding="utf-8")
+    ex = _fake_extractor(project="test")
+    ex.cwd = str(tmp_path)
+    args = SimpleNamespace(home=str(tmp_path), project=None, project_sub=None)
+
+    prompt = _wrapped_system_prompt(args, ex)
+
+    assert prompt.startswith("This is a Blast session.")
+    assert '<instructions scope="global"' in prompt
+    assert prompt.index("Implement in a worktree.") < prompt.index("Run pytest first.")
+
+
+def test_wrapped_system_prompt_skips_missing_or_empty_instructions(tmp_path):
+    from blast.cli.wrap import INSTRUCTIONS_FILE, _wrapped_system_prompt
+
+    bound_engine(tmp_path, embedder=FakeEmbedder())
+    (tmp_path / INSTRUCTIONS_FILE).write_text("  \n", encoding="utf-8")
+    ex = _fake_extractor(project="test")
+    ex.cwd = str(tmp_path)
+    args = SimpleNamespace(home=str(tmp_path), project=None, project_sub=None)
+
+    assert "<instructions" not in _wrapped_system_prompt(args, ex)
+
+
 
 def test_forward_capture_is_the_default_only_for_claude_on_the_real_api(monkeypatch):
     monkeypatch.setattr("blast.cli.wrap.shutil.which", lambda name: "/usr/bin/openssl")

@@ -329,7 +329,7 @@ def cmd_declare(args, eng: BlastEngine) -> None:
         eid = eng.declare_topic(
             tid, title=args.title, target=_text(args.target) or "",
             constraints=args.constraint, budget_max_turns=args.budget,
-            author=_author(args), summary=args.summary, refs=_split_ids(args.ref),
+            author=_author(args), summary=_text(args.summary), refs=_split_ids(args.ref),
         )
     except TopicExistsError as e:
         raise CliError(str(e))

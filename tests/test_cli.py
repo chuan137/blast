@@ -388,3 +388,12 @@ def test_setup_claude_defaults_to_git_root_not_cwd(tmp_path, monkeypatch, capsys
     assert main(["setup", "claude"]) == 0
     assert (other / ".claude" / "settings.local.json").exists()
     assert not (other / ".claude" / "skills").exists()
+
+
+def test_declare_reads_summary_from_file(run, tmp_path):
+    note = tmp_path / "note.md"
+    note.write_text("Headline from a file\nmore detail", encoding="utf-8")
+    code, out, _ = run("bb", "declare", "File summary", "--target", "t", "--summary", f"@{note}", "--json")
+    assert code == 0
+    _, entry, _ = run("bb", "ref", json.loads(out)["entry_id"])
+    assert "Headline from a file" in entry and f"@{note}" not in entry

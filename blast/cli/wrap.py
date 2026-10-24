@@ -33,6 +33,8 @@ SESSION_START_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "wra
 TOPIC_PICKER = re.compile(r"\s*<topic_picker>.*?</topic_picker>", re.DOTALL)
 # AskUserQuestion takes at most 4 options, and one of them is "None of these".
 MAX_PICKER_TOPICS = 3
+# The user's standing instructions for wrapped sessions, read from BLAST_HOME and the project dir.
+INSTRUCTIONS_FILE = "instructions.md"
 
 
 def _wrap_session_dir(args, session_id: str) -> Path:
@@ -76,7 +78,8 @@ def inject_claude(cmd: List[str], plugin_dir: Path, system_prompt: Optional[str]
 
 def _wrapped_system_prompt(args, ex) -> str:
     """The session prompt, plus the `blast bb ls` listing (capped at MAX_PICKER_TOPICS) and a
-    topic-picker instruction when the session's project has open topics."""
+    topic-picker instruction when the session's project has open topics, then the user's
+    instructions: BLAST_HOME/instructions.md for every project, the project dir's for this one."""
     from .. import BlastEngine
     from . import _hook_project_engine, cmd_ls
 
@@ -90,13 +93,22 @@ def _wrapped_system_prompt(args, ex) -> str:
             cmd_ls(argparse.Namespace(all=False, json=False), peng)
         topics = out.getvalue().strip()
     if not topics or topics.startswith("no open topics"):
-        return TOPIC_PICKER.sub("", template).strip()
-    lines = topics.splitlines()
-    if len(lines) > MAX_PICKER_TOPICS:
-        hidden = len(lines) - MAX_PICKER_TOPICS
-        lines = [*lines[:MAX_PICKER_TOPICS], f"... {hidden} more open topic(s); `blast bb ls` lists all"]
-        topics = "\n".join(lines)
-    return template.format(project=peng.project_id, project_dir=peng.project_dir, topics=topics).strip()
+        prompt = TOPIC_PICKER.sub("", template).strip()
+    else:
+        lines = topics.splitlines()
+        if len(lines) > MAX_PICKER_TOPICS:
+            hidden = len(lines) - MAX_PICKER_TOPICS
+            lines = [*lines[:MAX_PICKER_TOPICS], f"... {hidden} more open topic(s); `blast bb ls` lists all"]
+            topics = "\n".join(lines)
+        prompt = template.format(project=peng.project_id, project_dir=peng.project_dir, topics=topics).strip()
+    sources = [("global", _home(args) / INSTRUCTIONS_FILE)]
+    if peng is not None:
+        sources.append(("project", Path(peng.project_dir) / INSTRUCTIONS_FILE))
+    for scope, path in sources:
+        text = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+        if text:
+            prompt += f'\n\n<instructions scope="{scope}" source="{path}">\n{text}\n</instructions>'
+    return prompt
 
 
 def forward_by_default(cmd: List[str], args, env: Dict[str, str]) -> bool:
