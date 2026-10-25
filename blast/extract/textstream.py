@@ -12,6 +12,7 @@ log = logging.getLogger("blast.extract.textstream")
 
 # Prefix lists live here; `drift_report` shows what slips past them. Nothing is dropped from the report.
 SIDE = ("[SUGGESTION MODE", "The user stepped away", "Describe your most recent action", "<fork-boilerplate>")
+SIDE_START = ("CRITICAL: Respond with TEXT ONLY",)  # compaction summary request; anchored, since task prompts quote it
 ROUTINE = ("Tool loaded.", "Base directory for this skill", "Stop hook", "This session is being continued",
            "Another Claude session sent a message")
 
@@ -21,9 +22,6 @@ CMD = re.compile(r"\s*(?:<command-message>.*?</command-message>\s*)?<command-nam
 QUEUED = re.compile(r"The user sent a new message while you were working:\n(.*?)\n\nThis is how Claude Code", re.S)
 INTERRUPT = re.compile(r"\[Request interrupted by user[^\]]*\]")
 SESSION_ID = re.compile(r'session_id\\?"\s*:\s*\\?"([0-9a-f-]{36})')
-# Secrets. Every pattern is bounded or single-pass so a hostile multi-MB tool output stays linear.
-_VALUE = r"(?=[\w./+=~-]{0,200}[\d./+=~-])[\w./+=~-]{8,}"  # unquoted value shape: 8+ chars holding a digit or symbol, so words stay
-_KEY = r"(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|authorization)[\w-]{0,30}"
 # Secrets. Every pattern is bounded or single-pass so a hostile multi-MB tool output stays linear.
 _VALUE = r"(?=[\w./+=~-]{0,200}[\d./+=~-])[\w./+=~-]{8,}"  # unquoted value shape: 8+ chars holding a digit or symbol, so words stay
 _KEY = r"(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|authorization)[\w-]{0,30}"
@@ -100,11 +98,13 @@ def _is_side(req: Dict[str, Any]) -> bool:
     ms = req.get("messages") or []
     last = ms[-1]["content"] if ms else ""
     flat = last if isinstance(last, str) else " ".join(b.get("text", "") for b in last)
+    lu = next((m["content"] for m in reversed(ms) if m.get("role") == "user"), "")  # a system notice may follow it
+    lu_flat = lu if isinstance(lu, str) else " ".join(str(b.get("text", "")) for b in lu)
     sysm = req.get("system")
     head = sysm if isinstance(sysm, str) else (sysm or [{}])[0].get("text", "")
     threaded = (req.get("thread") or {}).get("type") == "continue"
     return (not ms or (not req.get("tools") and not threaded) or "cc_entrypoint=sdk" in head
-            or any(p in flat for p in SIDE) or ("<session>" in flat and "Write the title" in flat))
+            or any(p in flat for p in SIDE) or lu_flat.lstrip().startswith(SIDE_START) or ("<session>" in flat and "Write the title" in flat))
 
 
 def _signature(req: Dict[str, Any]) -> str:

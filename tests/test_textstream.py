@@ -111,6 +111,27 @@ def test_side_calls_are_skipped(tmp_path):
     assert users(log) == ["go"]
 
 
+def test_compaction_summary_request_is_a_side_call(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")])
+    log.call([user("go"), asst(), user("CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nYour task is to summarize")])
+    assert users(log) == ["go"]
+
+
+def test_side_prompt_followed_by_a_system_notification_is_still_a_side_call(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")])
+    note = {"role": "system", "content": "[SYSTEM NOTIFICATION - NOT USER INPUT] a background task finished"}
+    log.call([user("go"), asst(), user("CRITICAL: Respond with TEXT ONLY. Do NOT call any tools."), note])
+    assert users(log) == ["go"]
+
+
+def test_prompt_quoting_the_compaction_phrase_is_kept(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("Add 'CRITICAL: Respond with TEXT ONLY' to the prefix list")])
+    assert users(log) == ["Add 'CRITICAL: Respond with TEXT ONLY' to the prefix list"]
+
+
 def test_subagent_conversation_is_labelled_and_task_marked(tmp_path):
     log = Log(tmp_path)
     log.call([user("main prompt")], tool=("t1", "Agent", {"prompt": "x"}), stop="tool_use")
