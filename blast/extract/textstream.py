@@ -1,0 +1,298 @@
+"""Claude Code turns from the proxy's exchange log, read as a stream of text: what the user typed
+(or queued, or accepted as a suggestion), plus the reply text with the context around failed calls."""
+import hashlib
+import json
+import logging
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+log = logging.getLogger("blast.extract.textstream")
+
+# Prefix lists live here; `drift_report` shows what slips past them. Nothing is dropped from the report.
+SIDE = ("[SUGGESTION MODE", "The user stepped away", "Describe your most recent action", "<fork-boilerplate>")
+ROUTINE = ("Tool loaded.", "Base directory for this skill", "Stop hook", "This session is being continued",
+           "Another Claude session sent a message")
+
+ELEMENT = re.compile(r"\s*<([\w-]+)[^>]*>.*?</\1>\s*", re.S)
+CMD = re.compile(r"\s*(?:<command-message>.*?</command-message>\s*)?<command-name>\s*/?(.*?)</command-name>\s*"
+                 r"(?:<command-message>.*?</command-message>\s*)?(?:<command-args>(.*?)</command-args>\s*)?", re.S)
+QUEUED = re.compile(r"The user sent a new message while you were working:\n(.*?)\n\nThis is how Claude Code", re.S)
+INTERRUPT = re.compile(r"\[Request interrupted by user[^\]]*\]")
+SESSION_ID = re.compile(r'session_id\\?"\s*:\s*\\?"([0-9a-f-]{36})')
+# Secrets. Every pattern is bounded or single-pass so a hostile multi-MB tool output stays linear.
+_VALUE = r"(?=[\w./+=~-]{0,200}[\d./+=~-])[\w./+=~-]{8,}"  # unquoted value shape: 8+ chars holding a digit or symbol, so words stay
+_KEY = r"(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|authorization)[\w-]{0,30}"
+# Secrets. Every pattern is bounded or single-pass so a hostile multi-MB tool output stays linear.
+_VALUE = r"(?=[\w./+=~-]{0,200}[\d./+=~-])[\w./+=~-]{8,}"  # unquoted value shape: 8+ chars holding a digit or symbol, so words stay
+_KEY = r"(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|authorization)[\w-]{0,30}"
+SECRET = re.compile(r"(?i)(sk-[\w-]{16,}|gh[pousr]_\w{20,}|AKIA\w{16}|xox[abp]-[\w-]{10,}|bearer\s+[\w.~+/=-]{16,}"
+                    r"|eyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*"
+                    r"|" + _KEY + r"[\"']?(?:=[\w./+=~-]{3,}|\s{0,3}[=:]\s{0,3}(?:\"[^\"\n]{1,200}\"|'[^'\n]{1,200}'|(?:(?:bearer|basic)\s+)?" + _VALUE + r")))")
+URL_CREDS = re.compile(r"(?<=://)[^\s/:@]{1,100}:[^\s/@]{1,100}@")
+PEM = re.compile(r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----.*?(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|\Z)", re.S)
+ERROR_CLIP = 1000  # chars of a failed call's output kept in the transcript
+ARG_KEYS = ("command", "file_path", "pattern", "path", "url", "query", "prompt", "description", "skill")
+
+
+def _only_elements(t: str) -> bool:
+    """True when the block is nothing but XML elements. Walks one element at a time: a repeated group backtracks exponentially."""
+    pos = 0
+    while pos < len(t):
+        if not (m := ELEMENT.match(t, pos)):
+            return False
+        pos = m.end()
+    return bool(t)
+
+
+def _strip_reminders(t: str) -> str:
+    """Remove <system-reminder>…</system-reminder> blocks in one pass (a regex rescans to the end for every unclosed opener)."""
+    out, pos = [], 0
+    while (i := t.find("<system-reminder>", pos)) >= 0 and (j := t.find("</system-reminder>", i)) >= 0:
+        out.append(t[pos:i])
+        pos = j + len("</system-reminder>")
+    return "".join(out) + t[pos:]
+
+
+def _h(s: str) -> str:
+    return hashlib.sha1(s.encode()).hexdigest()[:10]
+
+
+def _clean(text: str) -> Tuple[str, int]:
+    """(what the user wrote in one text block, '' if harness noise; chars of harness text left out)."""
+    t = _strip_reminders(text).strip()
+    if m := CMD.fullmatch(t):
+        t = f"/{m.group(1).strip()} {(m.group(2) or '').strip()}".strip()
+    elif m := QUEUED.match(t):  # a mid-turn prompt delivered beside a tool result
+        t = m.group(1)
+    t = INTERRUPT.sub("", t).strip()
+    if not t or _only_elements(t) or t.startswith(ROUTINE):
+        return "", len(text)
+    return t, max(0, len(text) - len(t))
+
+
+def _blocks(msg: Dict[str, Any]) -> Iterator[Tuple[str, str, Optional[str], int]]:
+    """(kind, text, tool_use_id, harness chars) per block: user text, errored and ok tool results."""
+    c = msg["content"]
+    local = isinstance(c, list) and any("<local-command-stdout>" in str(b.get("text")) for b in c)  # /model: no model turn
+    expanded = ""  # after a skill's command block comes its body (a local command's output is followed by typed text)
+    for b in [{"type": "text", "text": c}] if isinstance(c, str) else c:
+        if b.get("type") == "text":
+            t, dropped = _clean(b["text"])
+            if expanded and b["text"].startswith(("Base directory for this skill", expanded)):  # only the block right after the command
+                expanded = ""
+                yield "noise", "", None, len(b["text"])
+                continue
+            expanded = (not local and t.startswith("/") and bool(CMD.fullmatch(_strip_reminders(b["text"]).strip()))
+                        and "# " + t.split()[0])  # a skill body opens with "# /name" or its base directory
+            yield ("user" if t and not (local and t.startswith("/")) else "noise"), t, None, dropped
+        elif b.get("type") == "tool_result":
+            r = b.get("content")
+            t = (r if isinstance(r, str) else " ".join(x.get("text", "") for x in r or [])).strip()
+            if b.get("is_error"):  # kept in the transcript: redacted and clipped
+                t = _redact(t)
+                t = t if len(t) <= ERROR_CLIP else t[:ERROR_CLIP] + "…"
+            yield ("error" if b.get("is_error") else "ok"), t, b.get("tool_use_id"), 0
+
+
+def _is_side(req: Dict[str, Any]) -> bool:
+    ms = req.get("messages") or []
+    last = ms[-1]["content"] if ms else ""
+    flat = last if isinstance(last, str) else " ".join(b.get("text", "") for b in last)
+    sysm = req.get("system")
+    head = sysm if isinstance(sysm, str) else (sysm or [{}])[0].get("text", "")
+    threaded = (req.get("thread") or {}).get("type") == "continue"
+    return (not ms or (not req.get("tools") and not threaded) or "cc_entrypoint=sdk" in head
+            or any(p in flat for p in SIDE) or ("<session>" in flat and "Write the title" in flat))
+
+
+def _signature(req: Dict[str, Any]) -> str:
+    """Who is talking: the system prompt (minus the per-request billing header) and the tool names. A /clear or
+    compaction starts a new conversation with the same signature; a subagent has its own."""
+    sysm = req.get("system")
+    blocks = [sysm] if isinstance(sysm, str) else [b.get("text", "") for b in sysm or []]
+    return _h(json.dumps([[b for b in blocks if "billing" not in b[:40]], sorted(t.get("name", "") for t in req.get("tools") or [])]))
+
+
+def _reply(sse: str) -> Dict[str, Any]:
+    """id, model, stop_reason, text blocks and tool calls [(id, name, input json)] of one streamed reply."""
+    out: Dict[str, Any] = {"id": None, "model": None, "stop": None, "text": {}, "calls": {}}
+    for line in sse.splitlines():
+        if not line.startswith("data: "):
+            continue
+        try:
+            e = json.loads(line[6:])
+        except ValueError:
+            continue
+        kind, i = e.get("type"), e.get("index")
+        if kind == "message_start":
+            out["id"], out["model"] = e["message"].get("id"), e["message"].get("model")
+        elif kind == "message_delta":
+            out["stop"] = e["delta"].get("stop_reason") or out["stop"]
+        elif kind == "content_block_start" and e["content_block"].get("type") == "tool_use":
+            out["calls"][i] = [e["content_block"]["id"], e["content_block"]["name"], ""]
+        elif kind == "content_block_delta":
+            d = e["delta"]
+            if d.get("type") == "text_delta":
+                out["text"][i] = out["text"].get(i, "") + d["text"]
+            elif i in out["calls"]:
+                out["calls"][i][2] += d.get("partial_json", "")
+    return {**out, "text": [out["text"][i] for i in sorted(out["text"])], "calls": [tuple(out["calls"][i]) for i in sorted(out["calls"])]}
+
+
+def _redact(t: str) -> str:
+    return SECRET.sub("[REDACTED]", URL_CREDS.sub("[REDACTED]@", PEM.sub("[REDACTED]", t)))
+
+
+def _summ(name: str, raw: str, limit: int) -> str:
+    try:
+        d = json.loads(raw) if raw else {}
+    except ValueError:
+        d = {}
+    v = next((d[k] for k in ARG_KEYS if k in d), None)
+    s = f"{name}: {' '.join(str(json.dumps(d, ensure_ascii=False) if v is None and d else v or '').split())}"
+    s = _redact(s)
+    return s if len(s) <= limit else s[:limit - 1] + "…"
+
+
+def exchanges(path: Any) -> Iterator[Tuple[str, Dict[str, Any], str, int]]:
+    """(run session id, request, raw SSE, status) per model call in a capture log: `exchange` events,
+    or `agent_request` / `agent_response` pairs (older logs), paired in order per session."""
+    pending: Dict[str, List[Dict[str, Any]]] = {}  # per session: requests still waiting for their reply
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        sid, x = ev.get("session_id") or "", ev.get("data") or {}
+        if not isinstance(x, dict):
+            continue
+        if ev.get("event") == "exchange":
+            req, raw, p, status = x.get("request"), x.get("raw_sse") or "", x.get("path") or "/v1/messages", x.get("status")
+        elif ev.get("event") == "agent_request":
+            pending.setdefault(sid, []).append(x)
+            continue
+        elif ev.get("event") == "agent_response" and pending.get(sid):
+            raw, p, status = x.get("raw_sse") or "", x.get("path") or "/v1/messages", x.get("status")
+            q = pending[sid]
+            if len(q) > 1:  # a request lost its reply, or calls overlapped: pair by model, else drop them all (no permanent shift)
+                same = [r for r in q if r.get("model") == _reply(raw)["model"]]
+                q[:] = [r for r in q if r is not same[0]] if len(same) == 1 else []
+                req = same[0] if len(same) == 1 else None
+            else:
+                req = q.pop(0)
+            if req is None:
+                continue
+        else:
+            continue
+        if isinstance(req, dict) and p.startswith("/v1/messages") and "count_tokens" not in p:
+            yield sid, req, raw, int(status or 200)
+
+
+def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude",
+            stats: Optional[Dict[str, int]] = None) -> List[Dict[str, Any]]:
+    """The turns in one capture log: a typed, queued or accepted prompt starts one; the reply text,
+    tool counts and failed-call context up to the next prompt belong to it. A malformed exchange is skipped,
+    logged and counted in ``stats['skipped']``; the rest of the session is kept."""
+    seen, groups, cur, conv_of, calls, byid = set(), [], {}, {}, {}, {}
+    run_id, waiting, main_sig, skipped = "", {}, {}, 0
+    added: List[Any] = []  # seen keys added by the exchange in progress, undone if it is skipped
+    added: List[Any] = []  # seen keys added by the exchange in progress, undone if it is skipped
+    def step(req: Dict[str, Any], raw: str, status: int) -> None:
+        meta = json.dumps(req.get("metadata", {}))
+        sid = m.group(1) if (m := SESSION_ID.search(meta)) else run_id
+        if _is_side(req):
+            return
+        ms, th = req["messages"], req.get("thread") or {}
+        threaded = th.get("type") == "continue"
+        if threaded:  # follow the reply id; if unknown, the conversation that issued the tool calls being answered
+            owners = [byid[(sid, b["tool_use_id"])]["label"] for k in ms if isinstance(k["content"], list)
+                      for b in k["content"] if b.get("type") == "tool_result" and (sid, b.get("tool_use_id")) in byid]
+            label = conv_of.get(th.get("previous_message_id")) or (owners[0] if owners else "main")
+        else:
+            label = "main" if main_sig.setdefault(sid, _signature(req)) == _signature(req) else "subagent"
+        if threaded:
+            new, anchor = ms, th["previous_message_id"]  # threaded: only the new messages are sent
+        else:  # full history: the new ones are the tail after the last assistant message
+            n = max([i for i, k in enumerate(ms) if k["role"] == "assistant"], default=-1)
+            new = ms[n + 1:]
+            anchor = (req.get("diagnostics") or {}).get("previous_message_id") or f"a{sum(k['role'] == 'assistant' for k in ms)}"
+        key = (sid, label)
+        fresh = not threaded and not any(k["role"] == "assistant" for k in ms)  # a new conversation's first request
+        opened = False
+        for msg in (k for k in new if k["role"] == "user"):
+            blocks, started = list(_blocks(msg)), None
+            for bi, (kind, t, tid, dropped) in enumerate(blocks):
+                if kind in ("user", "error"):
+                    dk = (sid, anchor, tid or _h(t), bi)  # not the label: a retry may resolve it differently
+                    if dk in seen:  # a retry of the same request ("yes" after another reply is new)
+                        continue
+                    seen.add(dk)
+                    added.append(dk)
+                    added.append(dk)
+                c = byid.get((sid, tid))
+                if c is not None and kind in ("error", "ok"):
+                    c["err"] = kind == "error"
+                g = cur.get(key)
+                if kind in ("ok", "noise"):
+                    continue
+                if kind == "user" or g is None:
+                    g = cur[key] = {"session_id": sid, "conversation": label, "user": t if kind == "user" else "", "parts": [],
+                                    "tools": Counter(), "tool_errors": 0, "stop": None, "model": None, "context_chars": 0,
+                                    "source": label, "parent_task": label == "subagent" and fresh and not opened,
+                                    "turn_id": _h(f"{sid}:{label}:{len(groups)}:{t}")}
+                    groups.append(g)
+                    started, opened = g, True
+                    if kind == "user":
+                        continue
+                g["parts"].append(t)
+                g["tool_errors"] += 1
+                if c is not None:
+                    c["g"], c["ix"] = g, len(g["parts"]) - 1
+            if (started or cur.get(key)) is not None:  # harness text beside a prompt belongs to the turn it starts
+                (started or cur[key])["context_chars"] += sum(b[3] for b in blocks) + waiting.pop(key, 0)
+            else:
+                waiting[key] = waiting.get(key, 0) + sum(b[3] for b in blocks)
+        if status == 200 and raw:
+            r = _reply(raw)
+            conv_of[r["id"]] = label
+            g = cur.get(key)
+            for tid, name, args in r["calls"]:
+                c = byid[(sid, tid)] = {"id": tid, "name": name, "raw": args, "err": None, "label": label}
+                calls.setdefault((sid, label), []).append(c)
+                if g is not None:
+                    g["tools"][name] += 1
+            if g is not None:
+                g["parts"] += r["text"]
+                g["stop"], g["model"] = r["stop"], r["model"] or g["model"]
+    for run_id, req, raw, status in exchanges(path):
+        try:
+            step(req, raw, status)
+        except (KeyError, AttributeError, TypeError, ValueError, IndexError) as e:  # one bad record must not lose the session
+            skipped += 1
+            log.warning("text-stream: skipped a malformed exchange in %s (%s: %s); %d skipped so far", path, type(e).__name__, e, skipped)
+    if stats is not None:
+        stats["skipped"] = skipped
+    for cl in calls.values():
+        for k, c in enumerate(cl):
+            if c["err"] and "g" in c:  # the failing call, 2-3 calls before it, the next call that worked
+                pre = [_summ(p["name"], p["raw"], 100) for p in cl[max(0, k - 3):k]]
+                rec = next((_summ(p["name"], p["raw"], 100) for p in cl[k + 1:] if p["err"] is False), None)
+                head = "[CALL FAILED] " + _summ(c["name"], c["raw"], 200)
+                c["g"]["parts"][c["ix"]] = (head + "\n" + "".join(f"  before: {p}\n" for p in pre)
+                                            + (f"  recovered by: {rec}\n" if rec else "  recovered by: (none seen)\n")
+                                            + "[ERROR] " + c["g"]["parts"][c["ix"]])
+    return [{"turn_id": g["turn_id"], "session_id": g["session_id"], "conversation": g["conversation"], "model": g["model"],
+             "user": g["user"], "transcript": "\n\n".join(g["parts"]), "tools": dict(g["tools"]),
+             "incomplete": g["stop"] != "end_turn", "tool_errors": g["tool_errors"], "context_chars": g["context_chars"],
+             "source": g["source"], "parent_task": g["parent_task"],
+             "project": project, "cwd": cwd, "agent": agent, "run_id": run_id, "extractor": "textstream"} for g in groups]
+
+
+def drift_report(paths: List[Any], top: int = 15) -> str:
+    """Leading 40 chars shared by several prompts across logs: candidates for SIDE or ROUTINE. Report only."""
+    c = Counter(t["user"][:40] for p in paths for t in extract(p) if t["user"])
+    return "\n".join(f"{n:4d}  {s!r}" for s, n in c.most_common(top) if n > 1)

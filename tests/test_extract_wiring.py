@@ -1,0 +1,90 @@
+"""Both extractors run side by side: the old one's turns carry extractor=turns, the text-stream one's
+extractor=textstream and no `steps`; the pipeline reads either."""
+import json
+
+from blast.bus import LocalBus
+from blast.extract import Extractor
+from blast.pipeline.stages import render_turn
+from test_textstream import Log, asst, result, user
+
+
+def _turns(bus):
+    return [e.data for e in bus.read("extract")[0] if e.type == "turn.extracted"]
+
+
+def _marked(m):  # Claude Code puts a cache breakpoint on the last block of a main-loop request
+    return {**m, "content": [*m["content"][:-1], {**m["content"][-1], "cache_control": {"type": "ephemeral"}}]}
+
+
+def _log(tmp_path):
+    log = Log(tmp_path)
+    log.call([_marked(user("fix the bug"))], tool=("t1", "Bash", {"command": "ls"}), stop="tool_use")
+    log.call([user("fix the bug"), asst("ok"), _marked(result("t1"))], reply="fixed")
+    return log
+
+
+def test_replay_publishes_both_kinds_of_turn(tmp_path):
+    log = _log(tmp_path)
+    bus = LocalBus(tmp_path / "bus")
+    ex = Extractor(bus, session_id="run", project="p", cwd="/w", agent="claude", textstream=True)
+    ex.replay(log.path)
+    by = {t["extractor"]: t for t in _turns(bus)}
+    assert set(by) == {"turns", "textstream"}
+    assert "steps" in by["turns"] and "steps" not in by["textstream"]
+    assert by["textstream"]["user"] == "fix the bug" and by["textstream"]["run_id"] == "run"
+    assert (by["textstream"]["project"], by["textstream"]["cwd"], by["textstream"]["agent"]) == ("p", "/w", "claude")
+
+
+def test_textstream_is_off_by_default_and_for_other_agents(tmp_path):
+    log = _log(tmp_path)
+    for kw in ({}, {"agent": "codex", "textstream": True}):
+        bus = LocalBus(tmp_path / f"bus{len(kw)}")
+        Extractor(bus, session_id="run", **{"agent": "claude", **kw}).replay(log.path)
+        assert {t["extractor"] for t in _turns(bus)} == {"turns"}
+
+
+def test_closing_twice_does_not_publish_the_new_turns_twice(tmp_path):
+    log = _log(tmp_path)
+    bus = LocalBus(tmp_path / "bus")
+    ex = Extractor(bus, session_id="run", agent="claude", log_path=log.path, textstream=True)
+    ex.close()
+    ex.close()
+    assert [t["extractor"] for t in _turns(bus)] == ["textstream"]
+
+
+def test_render_turn_reads_new_and_old_turns_alike(tmp_path):
+    log = _log(tmp_path)
+    bus = LocalBus(tmp_path / "bus")
+    Extractor(bus, session_id="run", agent="claude", textstream=True).replay(log.path)
+    new, old = (next(t for t in _turns(bus) if t["extractor"] == k) for k in ("textstream", "turns"))
+    a, b = render_turn(new, 5000), render_turn(old, 5000)  # the transcripts differ by design (reply text vs the full step log)
+    assert a.split("TRANSCRIPT:")[0] == b.split("TRANSCRIPT:")[0] and "USER REQUEST:\nfix the bug" in a
+    assert a.endswith("fixed") and "steps" not in new
+
+
+# -- review fix 1: the gate reads one extractor only ---------------------------------------------
+
+def _gated(tmp_path, **kw):
+    from blast.pipeline import FunctionEngine, Gate, JsonlSink, Pipeline, Writer
+    log = _log(tmp_path)
+    bus = LocalBus(tmp_path / "bus")
+    Extractor(bus, session_id="run", agent="claude", textstream=True).replay(log.path)
+    seen = []
+
+    def gate(system, prompt):
+        seen.append(prompt)
+        return '{"keep": false, "reason": "test"}'
+    pipe = Pipeline(bus, Gate(FunctionEngine(gate, name="g")), Writer(FunctionEngine(lambda s, p: "{}", name="w")),
+                    JsonlSink(tmp_path / "out.jsonl"), **kw)
+    pipe.run(since=0, timeout=0.2)
+    return seen, pipe
+
+
+def test_gate_sees_each_prompt_once_when_both_extractors_replay(tmp_path):
+    seen, pipe = _gated(tmp_path)
+    assert pipe.stats["turns"] == 1 and len(seen) == 1 and "fix the bug" in seen[0] and "TOOL_CALL" in seen[0]
+
+
+def test_gate_can_be_switched_to_the_textstream_turns(tmp_path):
+    seen, pipe = _gated(tmp_path, extractors=("textstream",))
+    assert pipe.stats["turns"] == 1 and seen[0].endswith("fixed")

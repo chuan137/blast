@@ -60,9 +60,12 @@ def _git() -> Dict[str, Any]:
     return {"commit": commit or None, "dirty": dirty}
 
 
-def audit(events: List[Any], samples: int = 5, seed: int = 0) -> Dict[str, Any]:
-    """``events``: bus events of one channel (any types)."""
-    turns = [e.data for e in events if e.type == "turn.extracted"]
+def audit(events: List[Any], samples: int = 5, seed: int = 0, extractor: Optional[str] = "turns") -> Dict[str, Any]:
+    """``events``: bus events of one channel (any types). Only ``turn.extracted`` events of one ``extractor``
+    count (default ``turns``; events without the field are the old extractor's; ``textstream`` selects the other;
+    ``None`` takes all), so a bus carrying both does not count each turn twice."""
+    turns = [e.data for e in events if e.type == "turn.extracted"
+             and (extractor is None or (e.data.get("extractor") or "turns") == extractor)]
     exchanges = [e.data for e in events if e.type == "exchange.captured"]
     runs = {e.data.get("run_id") or e.data.get("session_id") for e in events if e.type == "session.started"}
     cats: Counter = Counter()

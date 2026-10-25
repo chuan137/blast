@@ -59,7 +59,7 @@ def _extractor(args, session_id: str, agent: Optional[str] = None):
     return Extractor(_bus(args), channel=args.channel, session_id=session_id, project=_project(args, home, cwd),
                      cwd=cwd, agent=agent, log_path=args.log,
                      event_log_path=getattr(args, "event_log", None),
-                     require_tools=not args.all_requests)
+                     require_tools=not args.all_requests, textstream=True)
 
 
 def _announce(ex) -> None:
@@ -122,7 +122,8 @@ def cmd_pipeline_run(args) -> None:
     _logging(logging.DEBUG if args.verbose else logging.INFO)
     home = _home(args)
     pipe = build_pipeline(home, bus=_bus(args), gate=args.gate, writer=args.writer, dry_run=args.dry_run,
-                          gate_on_error=args.gate_on_error, consumer=args.consumer)
+                          gate_on_error=args.gate_on_error, consumer=args.consumer,
+                          extractors=(args.gate_extractor,))
     since = 0 if args.from_start else args.since
     stop = threading.Event()
     print(f"[blast] pipeline: {pipe.bus} channel {pipe.source} -> gate {pipe.gate.engine.name}, writer "
@@ -245,6 +246,10 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
     sp.add_argument("--gate-on-error", choices=["drop", "keep"], default="drop",
                     help="what a failed gate call means (default drop)")
     sp.add_argument("--dry-run", metavar="FILE", help="append memories to FILE instead of long-term memory")
+    sp.add_argument("--gate-extractor", choices=["turns", "textstream"], default="turns",
+                    help="which extractor's turns the gate reads (default turns, the step-log transcript). textstream turns "
+                         "are published beside them for offline scoring; switching changes the gate's transcript to the "
+                         "reply text with [CALL FAILED] context, so expect different keep/drop decisions")
     sp.add_argument("--consumer", default="pipeline", help="cursor name (default pipeline)")
     g = sp.add_mutually_exclusive_group()
     g.add_argument("--from-start", action="store_true", help="process the channel from its first event")

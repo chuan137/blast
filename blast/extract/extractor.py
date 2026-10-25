@@ -11,7 +11,9 @@ Events it publishes on its channel (default ``extract``):
     exchange.captured {session_id, run_id, provider, model, path, status, stop_reason, tools, usage, seconds,
                        kind: main | side_call | stale | no_tools}; a possible side call's is
                        published once the next request shows what it was
-    turn.extracted    a ``Turn`` (see turns.py) + {project, cwd, agent, run_id}: the pipeline's input
+    turn.extracted    a ``Turn`` (see turns.py) + {project, cwd, agent, run_id, extractor="turns"}: the pipeline's input;
+                      with ``textstream=True`` (Claude Code) also the text-stream extractor's turns at close, same
+                      fields without ``steps``, extractor="textstream" 
     session.ended     {session_id, run_id, agent_session_ids, returncode}
 
 ``run_id`` is this extractor's session id (the wrapper's), on every event: turns and exchanges
@@ -33,6 +35,7 @@ from typing import Any, Deque, Dict, List, Optional, Union
 
 from ..bus import Bus
 from .apis import detect_provider, is_model_call, parse_response, request_messages
+from . import textstream
 from .turns import TurnAssembler
 
 log = logging.getLogger("blast.extract")
@@ -65,7 +68,7 @@ class Extractor:
                  project: Optional[str] = None, cwd: Optional[str] = None, agent: Optional[str] = None,
                  log_path: Optional[Union[str, Path]] = None,
                  event_log_path: Optional[Union[str, Path]] = None, require_tools: bool = True,
-                 idle_secs: float = IDLE_SECS, source: str = "extractor"):
+                 idle_secs: float = IDLE_SECS, source: str = "extractor", textstream: bool = False):
         self.bus = bus
         self.channel = channel
         self.session_id = session_id
@@ -80,7 +83,12 @@ class Extractor:
         # and only its Stop hooks continue a finished turn.
         claude = agent in (None, "claude")
         self.turns = TurnAssembler(require_tools=require_tools, cache_mark=claude, hold_turns=claude)
-        self.published = 0  # turn.extracted events
+        self.published = 0  # turn.extracted events from the turn assembler
+        # Claude Code only: also read the exchange log as a text stream (blast.extract.textstream) when the
+        # extractor closes, and publish its turns beside the assembler's; the two are told apart by `extractor`.
+        self.textstream = textstream and claude
+        self.published_textstream = 0
+        self._textstream_ids: set = set()
         self.agent_session_ids: List[str] = []  # the agent's session ids seen, in order
         self._lock = threading.Lock()
         self._log_lock = threading.Lock()
@@ -103,7 +111,7 @@ class Extractor:
 
     def _publish_turn(self, turn) -> None:
         data = turn.to_dict()
-        data.update(project=self.project, cwd=self.cwd, agent=self.agent, run_id=self.session_id)
+        data.update(extractor="turns", project=self.project, cwd=self.cwd, agent=self.agent, run_id=self.session_id)
         self._publish("turn.extracted", data)
         self.published += 1
         log.debug("extract %s: turn %s published: steps=%s tools=%s incomplete=%s user=%s", self.channel,
@@ -202,10 +210,30 @@ class Extractor:
         return self._publish_ready(ready)
 
     def close(self) -> int:
+        n = self._close_turns()
+        self._publish_textstream(self.log_path)
+        return n
+
+    def _close_turns(self) -> int:
         with self._lock:
             self.turns.flush_all()
             ready = self.turns.take_ready()
         return self._publish_ready(ready)
+
+    def _publish_textstream(self, path: Optional[Path]) -> None:
+        """The text-stream extractor's turns for a capture log, each published once. No `steps`."""
+        if not self.textstream or path is None or not Path(path).exists():
+            return
+        try:
+            turns = textstream.extract(path, project=self.project or "", cwd=self.cwd or "", agent=self.agent or "claude")
+        except Exception:  # noqa: BLE001 - the old extractor's turns are already out
+            log.exception("extract: text-stream extractor failed on %s", path)
+            return
+        for t in turns:
+            if t["turn_id"] not in self._textstream_ids:
+                self._textstream_ids.add(t["turn_id"])
+                self._publish("turn.extracted", {**t, "run_id": self.session_id})
+                self.published_textstream += 1
 
     # -- replay ---------------------------------------------------------------------------
 
@@ -247,7 +275,8 @@ class Extractor:
                     if "count_tokens" in req_path or not isinstance(body, dict) or _token_count(raw):
                         continue
                     self._replayed(path, n, sid, req_path, int(data.get("status") or 200), body, raw, None, None)
-        self.close()
+        self._close_turns()
+        self._publish_textstream(Path(path))
         return self.published - before
 
     def _replayed(self, path, n: int, sid: str, req_path: str, status: int, body: Dict[str, Any], raw: str,

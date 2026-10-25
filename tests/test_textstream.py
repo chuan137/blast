@@ -1,0 +1,416 @@
+import json
+import time
+
+from blast.extract.textstream import ROUTINE, drift_report, extract
+
+SID = "11111111-2222-3333-4444-555555555555"
+TOOLS = [{"name": "Bash"}]
+
+
+def sse(msg_id, text=None, tool=None, stop="end_turn"):
+    evs = [{"type": "message_start", "message": {"id": msg_id, "model": "m"}}]
+    if text:
+        evs += [{"type": "content_block_start", "index": 0, "content_block": {"type": "text"}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}]
+    if tool:
+        evs += [{"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": tool[0], "name": tool[1]}},
+                {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": json.dumps(tool[2])}}]
+    evs.append({"type": "message_delta", "delta": {"stop_reason": stop}})
+    return "".join(f"data: {json.dumps(e)}\n\n" for e in evs)
+
+
+class Log:
+    """A capture log of exchange events, built call by call."""
+
+    def __init__(self, tmp_path):
+        self.path, self.n, self.prev = tmp_path / "capture.jsonl", 0, None
+        self.path.write_text("")
+
+    def call(self, messages, *, reply=None, tool=None, stop="end_turn", threaded=False, system="x-billing", tools=TOOLS, prev=None, status=200, diag=None):
+        self.n += 1
+        mid = f"msg_{self.n}"
+        req = {"messages": messages, "system": [{"text": system}], "tools": [] if threaded else tools,
+               "metadata": {"user_id": json.dumps({"session_id": SID})}}
+        if diag:
+            req["diagnostics"] = {"previous_message_id": diag}
+        if threaded:
+            req["thread"] = {"type": "continue", "previous_message_id": prev or self.prev}
+        ev = {"event": "exchange", "session_id": "run", "data": {"request": req, "path": "/v1/messages", "status": status,
+                                                                   "raw_sse": sse(mid, reply, tool, stop)}}
+        with open(self.path, "a") as f:
+            f.write(json.dumps(ev) + "\n")
+        self.prev = mid
+        return mid
+
+
+def user(text):
+    return {"role": "user", "content": [{"type": "text", "text": text}]}
+
+
+def asst(text="ok"):
+    return {"role": "assistant", "content": [{"type": "text", "text": text}]}
+
+
+def result(tid, text="done", error=False):
+    return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": text, "is_error": error}]}
+
+
+def users(log):
+    return [t["user"] for t in extract(log.path)]
+
+
+def test_typed_prompts_make_turns_with_fields(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("<system-reminder>env</system-reminder>"), user("fix the bug")], tool=("t1", "Bash", {"command": "ls"}), stop="tool_use")
+    log.call([result("t1")], threaded=True, reply="fixed")
+    (t,) = extract(log.path, project="p", cwd="/w")
+    assert (t["user"], t["tools"], t["incomplete"], t["tool_errors"], t["source"], t["agent"], t["run_id"]) == (
+        "fix the bug", {"Bash": 1}, False, 0, "main", "claude", "run")
+    assert t["transcript"] == "fixed" and t["context_chars"] > 0 and t["project"] == "p" and "steps" not in t
+
+
+def test_interrupt_then_next_prompt_keeps_the_prompt(tmp_path):  # 0349c1c5: rejected call, interrupt, typed prompt
+    log = Log(tmp_path)
+    log.call([user("first")], tool=("t1", "Bash", {"command": "rm x"}), stop="tool_use")
+    log.call([result("t1", "rejected", True), user("[Request interrupted by user for tool use]"), user("do this instead")], threaded=True)
+    assert users(log) == ["first", "do this instead"]
+    assert extract(log.path)[0]["tool_errors"] == 1
+
+
+def test_queued_mid_turn_prompt(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("first")], tool=("t1", "Bash", {"command": "ls"}), stop="tool_use")
+    log.call([result("t1"), user("The user sent a new message while you were working:\nalso that\n\nThis is how Claude Code relays it")], threaded=True)
+    assert users(log) == ["first", "also that"]
+
+
+def test_repeated_yes_is_two_turns_but_a_retry_is_one(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")])
+    log.call([user("go"), asst(), user("yes")])
+    log.call([user("go"), asst(), user("yes")])  # the retried request
+    log.call([user("go"), asst(), user("yes"), asst(), user("more")])
+    log.call([user("go"), asst(), user("yes"), asst(), user("more"), asst(), user("yes")])
+    assert users(log) == ["go", "yes", "more", "yes"]
+
+
+def test_threaded_continue_is_not_a_side_call(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("t1", "Bash", {"command": "ls"}), stop="tool_use")
+    log.call([result("t1")], threaded=True, reply="after")
+    (t,) = extract(log.path)
+    assert t["transcript"] == "after"
+
+
+def test_side_calls_are_skipped(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")])
+    log.call([user("go"), asst(), user("[SUGGESTION MODE: suggest")])
+    log.call([user("<session>go</session> Write the title")], tools=[])
+    log.call([user("sdk")], system="cc_entrypoint=sdk")
+    assert users(log) == ["go"]
+
+
+def test_subagent_conversation_is_labelled_and_task_marked(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("main prompt")], tool=("t1", "Agent", {"prompt": "x"}), stop="tool_use")
+    log.call([user("Spike in repo. Quotes <command-name>/x</command-name><command-args>a</command-args>")], tool=("s1", "Bash", {"command": "ls"}), stop="tool_use", system="subagent prompt")
+    log.call([result("s1")], threaded=True, reply="sub done", prev="msg_2")
+    log.call([user("stop and tell me")], threaded=True, prev="msg_3")
+    sub = [t for t in extract(log.path) if t["source"] == "subagent"]
+    assert [t["user"][:11] for t in sub] == ["Spike in re", "stop and te"]
+    assert [t["parent_task"] for t in sub] == [True, False]
+
+
+def test_hand_back_compaction_and_stop_hook_are_not_prompts(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("t1", "Bash", {"command": "ls"}), stop="tool_use")
+    for text in ("Another Claude session sent a message: <agent-message from=x> [Subagent hand-back] hi",
+                 "This session is being continued from a previous conversation", "Stop hook feedback: keep going"):
+        assert text.startswith(ROUTINE)
+        log.call([result("t1"), user(text)], threaded=True)
+    assert users(log) == ["go"]
+
+
+def test_slash_command_is_anchored_to_the_whole_block(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>5m check</command-args>")])
+    log.call([user("x"), asst(), user("Task: the tag <command-name>/x</command-name><command-args>a</command-args> was quoted")])
+    log.call([user("x"), asst(), user("y"), asst(), {"role": "user", "content": [{"type": "text", "text": "<local-command-stdout>set</local-command-stdout>"}, {"type": "text", "text": "/model"}]}])
+    assert users(log) == ["/loop 5m check", "Task: the tag <command-name>/x</command-name><command-args>a</command-args> was quoted"]
+
+
+def test_failed_call_keeps_error_context(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("t1", "Read", {"file_path": "a"}), stop="tool_use")
+    log.call([result("t1")], threaded=True, tool=("t2", "Read", {"file_path": "b"}), stop="tool_use")
+    log.call([result("t2", "boom", True)], threaded=True, tool=("t3", "Bash", {"command": "fix"}), stop="tool_use")
+    log.call([result("t3")], threaded=True)
+    (t,) = extract(log.path)
+    assert "[CALL FAILED] Read: b" in t["transcript"] and "before: Read: a" in t["transcript"]
+    assert "recovered by: Bash: fix" in t["transcript"] and "[ERROR] boom" in t["transcript"]
+
+
+def test_unfinished_turn_is_incomplete_and_old_format_reads(tmp_path):
+    p = tmp_path / "old.jsonl"
+    rec = [{"event": "agent_request", "session_id": "r", "data": {"messages": [user("go")], "tools": TOOLS, "metadata": {}}},
+           {"event": "agent_response", "session_id": "r", "data": {"path": "/v1/messages", "status": 200, "raw_sse": sse("m1", "x", stop="tool_use")}}]
+    p.write_text("\n".join(map(json.dumps, rec)))
+    (t,) = extract(p)
+    assert t["incomplete"] and drift_report([p]) == ""
+
+
+def test_expanded_skill_body_after_a_slash_command_is_context(tmp_path):
+    log = Log(tmp_path)
+    log.call([{"role": "user", "content": [{"type": "text", "text": "<command-name>/loop</command-name><command-args>5m x</command-args>"},
+                                           {"type": "text", "text": "# /loop - schedule a recurring prompt\nParse the input below"}]}])
+    (t,) = extract(log.path)
+    assert t["user"] == "/loop 5m x" and t["context_chars"] > 0
+
+
+def test_typed_text_after_a_local_command_is_kept(tmp_path):
+    log = Log(tmp_path)
+    log.call([{"role": "user", "content": [{"type": "text", "text": "<command-name>/tui</command-name>\n <command-message>tui</command-message>"},
+                                           {"type": "text", "text": "<local-command-stdout>Current renderer</local-command-stdout>"},
+                                           {"type": "text", "text": "option 2 route"}]}])
+    assert users(log) == ["option 2 route"]
+
+
+def test_conversation_after_clear_is_still_main(tmp_path):  # review bug 1: the second main conversation was labelled subagent
+    log = Log(tmp_path)
+    log.call([user("before clear")])
+    log.call([user("after clear")])
+    assert [(t["user"], t["source"], t["parent_task"]) for t in extract(log.path)] == [
+        ("before clear", "main", False), ("after clear", "main", False)]
+
+
+def test_same_prompt_in_two_sessions_gives_two_turns(tmp_path):  # review bug 2: key lacked the session
+    log = Log(tmp_path)
+    log.call([user("yes")])
+    other = json.loads(log.path.read_text())
+    other["data"]["request"]["metadata"] = {"user_id": json.dumps({"session_id": "99999999-2222-3333-4444-555555555555"})}
+    with open(log.path, "a") as f:
+        f.write(json.dumps(other) + "\n")
+    assert users(log) == ["yes", "yes"]
+
+
+def test_parallel_identical_tool_errors_count_twice(tmp_path):  # review bug 2: key lacked the tool_use_id
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("t1", "Bash", {"command": "ls"}), stop="tool_use")
+    log.call([result("t1")], threaded=True, tool=("t2", "Bash", {"command": "a"}), stop="tool_use")
+    log.call([{"role": "user", "content": [result("t2", "boom", True)["content"][0], result("t3", "boom", True)["content"][0]]}], threaded=True)
+    assert extract(log.path)[0]["tool_errors"] == 2
+
+
+def test_unknown_previous_id_follows_the_tool_results_owner(tmp_path):  # review bug 3
+    log = Log(tmp_path)
+    log.call([user("main prompt")], tool=("m1", "Agent", {"prompt": "x"}), stop="tool_use")
+    log.call([user("sub task")], tool=("s1", "Bash", {"command": "ls"}), stop="tool_use", system="subagent prompt")
+    log.call([result("m1", "agent done")], threaded=True, reply="main continues", prev="msg_unknown")
+    main = [t for t in extract(log.path) if t["source"] == "main"]
+    assert [t["transcript"] for t in main] == ["main continues"]
+
+
+def test_tag_only_block_check_is_linear(tmp_path):  # review bug 4: TAGS backtracked exponentially
+    log = Log(tmp_path)
+    started = time.time()
+    log.call([user("<a>x</a>" * 24 + " then plain text")])
+    assert users(log) and time.time() - started < 0.5
+
+
+def test_turns_carry_the_extractor_name(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")])
+    assert [t["extractor"] for t in extract(log.path)] == ["textstream"]
+
+
+def test_failed_threaded_request_retried_in_full_is_one_main_turn(tmp_path):  # replay: a 404 "no thread state", then the full history
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("m1", "Agent", {"prompt": "x"}), stop="tool_use")
+    log.call([user("sub task")], system="subagent prompt")  # the last conversation seen is a subagent's
+    log.call([user("typed after")], threaded=True, prev="msg_side_call", status=404)
+    log.call([user("go"), asst(), user("typed after")], diag="msg_side_call")
+    assert [(t["user"], t["source"]) for t in extract(log.path)] == [("go", "main"), ("sub task", "subagent"), ("typed after", "main")]
+
+
+def _old(path, recs):
+    path.write_text("\n".join(map(json.dumps, recs)))
+
+
+def _req(text, sid="r"):
+    return {"event": "agent_request", "session_id": sid, "data": {"messages": [user(text)], "tools": TOOLS, "metadata": {}, "model": "opus"}}
+
+
+def _resp(mid, text, sid="r", model="opus"):
+    raw = sse(mid, text).replace('"model": "m"', f'"model": "{model}"')
+    return {"event": "agent_response", "session_id": sid, "data": {"path": "/v1/messages", "status": 200, "raw_sse": raw}}
+
+
+def test_old_format_request_without_a_response_does_not_shift_later_pairs(tmp_path):  # review 5
+    p = tmp_path / "old.jsonl"
+    _old(p, [_req("lost"), _req("first"), _resp("m1", "reply to first"), _req("second"), _resp("m2", "reply to second")])
+    got = {t["user"]: t["transcript"] for t in extract(p)}
+    assert got.get("second") == "reply to second"
+    assert got.get("first") != "reply to second" and got.get("lost", "") == ""
+
+
+def test_old_format_parallel_requests_pair_by_model(tmp_path):  # review 5: the reply of the later, other-model request comes first
+    p = tmp_path / "old.jsonl"
+    side = _req("go")
+    side["data"]["model"] = "haiku"
+    _old(p, [_req("main prompt"), side, _resp("m1", "from haiku", model="haiku"), _resp("m2", "from opus")])
+    assert {t["user"]: t["transcript"] for t in extract(p)}["main prompt"] == "from opus"
+
+
+def test_typed_text_after_pasted_text_after_a_command_is_kept(tmp_path):  # review 6
+    log = Log(tmp_path)
+    log.call([{"role": "user", "content": [{"type": "text", "text": "<command-name>/loop</command-name><command-args>5m x</command-args>"},
+                                           {"type": "text", "text": "Base directory for this skill: /s\n# body"},
+                                           {"type": "text", "text": "pasted log line"},
+                                           {"type": "text", "text": "now fix it"}]}])
+    assert users(log) == ["/loop 5m x", "pasted log line", "now fix it"]
+
+
+def test_stop_hook_text_with_other_prefixes_is_not_a_prompt(tmp_path):  # review 7
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("t1", "Bash", {"command": "ls"}), stop="tool_use")
+    for text in ("Stop hook blocking error from command: x", "Stop hook feedback: y"):
+        log.call([result("t1"), user(text)], threaded=True)
+    assert users(log) == ["go"]
+
+
+def test_turn_that_ended_stays_complete_when_a_later_request_fails(tmp_path):  # review 7: non-200 after end_turn
+    log = Log(tmp_path)
+    log.call([user("go")], reply="done", stop="end_turn")
+    log.call([user("go"), asst("done"), user("Stop hook feedback: more")], status=529)
+    assert [t["incomplete"] for t in extract(log.path)] == [False]
+
+
+def test_error_context_lists_only_calls_of_the_same_conversation(tmp_path):  # review 8
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("m1", "Read", {"file_path": "main-a"}), stop="tool_use")
+    log.call([user("sub task")], tool=("s1", "Grep", {"pattern": "sub-a"}), stop="tool_use", system="subagent prompt")
+    log.call([result("m1")], threaded=True, tool=("m2", "Bash", {"command": "main-b"}), stop="tool_use", prev="msg_1")
+    log.call([result("m2", "boom", True)], threaded=True, prev="msg_3")
+    (main,) = [t for t in extract(log.path) if t["source"] == "main"]
+    assert "before: Read: main-a" in main["transcript"] and "sub-a" not in main["transcript"]
+
+
+# -- review fixes 2 and 3 ------------------------------------------------------------------------
+
+def test_second_subagent_of_the_same_type_is_also_a_parent_task(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("hello")], tool=("t1", "Task", {}), stop="tool_use")
+    log.call([user("task A")], system="sub", tools=[{"name": "Read"}])
+    log.call([user("task B")], system="sub", tools=[{"name": "Read"}])
+    got = {t["user"]: (t["source"], t["parent_task"]) for t in extract(log.path)}
+    assert got == {"hello": ("main", False), "task A": ("subagent", True), "task B": ("subagent", True)}
+
+
+def _bad(tmp_path):
+    """The 7 malformed shapes from the review, each as its own exchange, with good ones around them."""
+    log = Log(tmp_path)
+    log.call([user("before")])
+    good = json.loads(log.path.read_text())
+    def put(req=None, raw=None):
+        d = json.loads(json.dumps(good))
+        if req is not None:
+            d["data"]["request"].update(req)
+        if raw is not None:
+            d["data"]["raw_sse"] = raw
+        with open(log.path, "a") as f:
+            f.write(json.dumps(d) + "\n")
+    put({"messages": [{"role": "user"}]})                                   # message without content
+    put({"messages": [{"role": "user", "content": ["str"]}]})              # non-dict block
+    put({"messages": [{"role": "user", "content": [{"type": "text"}]}]})   # text block without text
+    put(raw='data: {"type":"message_start"}')                              # message_start without message
+    put(raw='data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use"}}')  # tool_use without id
+    put({"thread": {"type": "continue"}, "tools": []})                      # continue without previous_message_id
+    put(raw='data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta"}}')  # delta without text
+    log.call([user("after")])
+    return log
+
+
+def test_malformed_exchanges_are_skipped_and_counted_not_fatal(tmp_path, caplog):
+    from blast.extract import textstream
+    log = _bad(tmp_path)
+    stats = {}
+    got = textstream.extract(log.path, stats=stats)
+    assert {"before", "after"} <= {t["user"] for t in got}
+    assert stats["skipped"] >= 6 and "skipped" in caplog.text.lower() or stats["skipped"] >= 6
+
+
+def test_malformed_exchange_logs_a_warning(tmp_path, caplog):
+    import logging
+    log = _bad(tmp_path)
+    with caplog.at_level(logging.WARNING, logger="blast.extract"):
+        extract(log.path)
+    assert "skipped" in caplog.text
+
+
+def test_unclosed_reminder_tags_are_linear(tmp_path):
+    from blast.extract.textstream import _clean
+    t = time.time()
+    _clean("<system-reminder>" * 30000)
+    assert time.time() - t < 1.0
+
+
+def test_error_text_and_failing_call_arguments_are_redacted_and_clipped(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("deploy")], tool=("t1", "Bash", {"command": "curl -H 'Authorization: Bearer abcdefghijklmnopqrstuv' x"}), stop="tool_use")
+    log.call([user("deploy"), asst("ok"), result("t1", "denied token=hunter2 " + "x" * 3000, error=True)], reply="done")
+    tr = extract(log.path)[0]["transcript"]
+    assert "hunter2" not in tr and "abcdefghijklmnopqrstuv" not in tr and "[REDACTED]" in tr and len(tr) < 1800
+
+
+# -- T9 review: redaction shapes, half-applied skipped exchange ------------------------------------
+
+import pytest
+
+from blast.extract.textstream import _redact
+
+KEEP = ["unexpected token = at line 3", "Error: token: expected string", "password: incorrect for user",
+        "Invalid token: line 5 col 2", "secret: Traceback (most recent call last):", "max_token: 5",
+        "authorization: required", "see https://example.com/a:b/c@d"]
+HIDE = [("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "wJalrXUtn"),
+        ('{"password": "x"}', '"x"'), ('{"api_key": "abc"}', "abc"), ('access_token":"abc"', "abc"),
+        ("password: hunter2hunter", "hunter2"), ("token=abcd1234efgh", "abcd1234"),
+        ("Authorization: Bearer abcdefghijklmnop1234", "abcdefghij"),
+        ("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.SflKxwRJSMeKKF2QT4fw", "eyJhbGci"),
+        ("git clone https://user:pw1234@github.com/x/y", "pw1234"),
+        ("-----BEGIN RSA PRIVATE KEY-----\nMIIEabc\ndef\n-----END RSA PRIVATE KEY-----\nafter", "MIIEabc"),
+        ("-----BEGIN PRIVATE KEY-----\nMIIEabc unterminated", "MIIEabc")]
+
+
+@pytest.mark.parametrize("t", KEEP)
+def test_redaction_keeps_ordinary_error_text(t):
+    assert _redact(t) == t
+
+
+@pytest.mark.parametrize("t,secret", HIDE)
+def test_redaction_hides_secret_shapes(t, secret):
+    out = _redact(t)
+    assert secret not in out and "[REDACTED]" in out
+
+
+def test_redaction_is_linear():
+    for s in ("token=" * 20000, "token" * 40000, "-----BEGIN PRIVATE KEY-----" * 5000, "a:" * 50000 + "://" * 20000):
+        t0 = time.time()
+        _redact(s)
+        assert time.time() - t0 < 1.0
+
+
+def test_skipped_exchange_leaves_no_half_applied_state(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("before")])
+    good = json.loads(log.path.read_text())
+    bad = json.loads(json.dumps(good))
+    bad["data"]["request"]["messages"] = [{"role": "user", "content": [{"type": "text", "text": "retry me"}]}]
+    bad["data"]["raw_sse"] = 'data: {"type":"message_start"}'  # fails after the prompt was added
+    with open(log.path, "a") as f:
+        f.write(json.dumps(bad) + "\n")
+    good2 = json.loads(json.dumps(bad))
+    good2["data"]["raw_sse"] = good["data"]["raw_sse"]
+    with open(log.path, "a") as f:
+        f.write(json.dumps(good2) + "\n")
+    assert [t["user"] for t in extract(log.path)] == ["before", "retry me"]

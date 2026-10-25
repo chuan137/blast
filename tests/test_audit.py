@@ -30,3 +30,10 @@ def test_audit_report_is_json_serializable():
     assert r["user_chars"]["p50"] == 5
     assert r["session_starts"] == 1 and r["turns_joinable"] == 1
     json.dumps(r)
+
+
+def test_audit_counts_each_turn_once_on_a_mixed_bus():
+    events = [_turn(1, "a", extractor="turns"), _turn(2, "a", extractor="textstream"), _turn(3, "b")]  # no field = old event
+    assert audit(events)["turns"] == 2
+    assert audit(events, extractor="textstream")["turns"] == 1
+    assert audit(events, extractor=None)["turns"] == 3

@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import threading
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Optional, Tuple, Union
 
 from ..bus import Bus, Cursor, Event
 from .engines import EngineError
@@ -40,7 +40,8 @@ TURN_TYPE = "turn.extracted"
 class Pipeline:
     def __init__(self, bus: Bus, gate: Gate, writer: Writer, sink: Any, *,
                  home: Optional[Union[str, Path]] = None, source: str = SOURCE_CHANNEL,
-                 out: str = OUT_CHANNEL, consumer: str = "pipeline", related_k: int = 5):
+                 out: str = OUT_CHANNEL, consumer: str = "pipeline", related_k: int = 5,
+                 extractors: Tuple[str, ...] = ("turns",)):
         self.bus = bus
         self.gate = gate
         self.writer = writer
@@ -48,6 +49,9 @@ class Pipeline:
         self.source = source
         self.out = out
         self.related_k = related_k
+        # Which extractor's turn.extracted events are gated; the others are published for offline scoring only.
+        # Events without an `extractor` field come from the old extractor ("turns").
+        self.extractors = tuple(extractors)
         self.cursor = Cursor(home, consumer, source) if home is not None else None
         self.stats = {"turns": 0, "kept": 0, "written": 0, "failed": 0}
 
@@ -119,6 +123,10 @@ class Pipeline:
         start = since if since is not None else (self.cursor.load() if self.cursor else None)
         n = 0
         for ev in self.bus.subscribe(self.source, since=start, types=[TURN_TYPE], stop=stop, timeout=timeout):
+            if (ev.data or {}).get("extractor", "turns") not in self.extractors:
+                if self.cursor is not None:
+                    self.cursor.save(ev.id)
+                continue
             try:
                 res = self.process(ev)
                 log.info("pipeline %s: %s%s", res.get("turn_id"), res.get("outcome"),

@@ -27,7 +27,7 @@ DEFAULT_WRITER = "claude:sonnet"
 def build_pipeline(home: Union[str, Path], *, bus: Any = None, gate: Union[str, LLMEngine] = DEFAULT_GATE,
                    writer: Union[str, LLMEngine] = DEFAULT_WRITER, embedder: Any = None,
                    dry_run: Optional[Union[str, Path]] = None, gate_on_error: str = "drop",
-                   consumer: str = "pipeline") -> Pipeline:
+                   consumer: str = "pipeline", extractors: tuple = ("turns",)) -> Pipeline:
     """A pipeline on a home's bus (or ``bus``) writing to its long-term memory, or to the
     ``dry_run`` file instead. Engines are given as specs or objects."""
     from ..bus import LocalBus
@@ -36,7 +36,7 @@ def build_pipeline(home: Union[str, Path], *, bus: Any = None, gate: Union[str, 
     w = engine_from_spec(writer) if isinstance(writer, str) else writer
     sink = JsonlSink(dry_run) if dry_run else MemorySink(home, embedder=embedder)
     return Pipeline(bus or LocalBus(home), Gate(g, on_error=gate_on_error), Writer(w), sink, home=home,
-                    consumer=consumer)
+                    consumer=consumer, extractors=extractors)
 
 
 __all__ = ["AnthropicEngine", "ClaudeCLIEngine", "DEFAULT_GATE", "DEFAULT_WRITER", "EngineError",
