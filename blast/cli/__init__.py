@@ -3,15 +3,16 @@
 Agents drive the turn loop with plain shell commands; every write goes through
 BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
 
-    blast bb ls                                  open topics
+    blast bb ls [--tag T ...]                    open topics (with every given tag)
     blast bb show [TOPIC]                        bounded context for the next turn + what to do next
-    blast bb declare TITLE --target ... --constraint ... --budget 3
+    blast bb declare TITLE --target ... --constraint ... --tag ... --budget 3
     blast bb record [TOPIC] --kind propose|spike|critique --summary ...
     blast bb check    [TOPIC]                    optional preview of mechanical stop rules
     blast bb decide   [TOPIC] continue|stop --summary ...
     blast bb resolve  [TOPIC] --summary ... --learning ... [--status RESOLVED]
     blast bb checkpoint [TOPIC] --summary ...
     blast bb extend   [TOPIC] --turns 1 --summary ...     (humans only)
+    blast bb tag      [TOPIC] --add T ... --remove T ...  change a topic's tags (no turn)
     blast bb ref      b_... | e_... | refs/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast project init ID [--root DIR] [--repo R ...]
@@ -43,7 +44,15 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from ..core import BlastEngine, TopicClosedError, TopicExistsError, TurnOrderError, entry_text, headline
+from ..core import (
+    BlastEngine,
+    TopicClosedError,
+    TopicExistsError,
+    TurnOrderError,
+    entry_text,
+    headline,
+    normalize_tags,
+)
 from ..projects import (
     NoProjectError,
     Project,
@@ -180,6 +189,8 @@ def _entry_line(e: Dict[str, Any]) -> str:
         tag = f"[{e.get('status')}] "
     elif act == "EXTEND_BUDGET":
         tag = f"[+{e.get('additional_turns', 1)}] "
+    elif act == "TAG_TOPIC":
+        tag = "[" + " ".join([f"+{t}" for t in e.get("add") or []] + [f"-{t}" for t in e.get("remove") or []]) + "] "
     links = e.get("links") or []
     if links:
         link_text = ", ".join(f"{link['relation']} {link['entry_id']}" for link in links)
@@ -208,6 +219,8 @@ def _entry_body(e: Dict[str, Any]) -> List[str]:
         out.append(f"    data: {json.dumps(e['data'], sort_keys=True)}")
     if e.get("constraints"):
         out.append(f"    constraints: {'; '.join(e['constraints'])}")
+    if e.get("action") == "DECLARE_TOPIC" and e.get("tags"):
+        out.append(f"    tags: {', '.join(e['tags'])}")
     return out
 
 
@@ -267,20 +280,35 @@ def _wrote(args, eng: BlastEngine, tid: str, eid: str, extra: Optional[List[str]
 
 # --------------------------------------------------------------------------- bb commands
 
+def _tags(values: Optional[List[str]]) -> List[str]:
+    """Repeatable, comma-separable tag options, normalized (lowercase, stripped).
+    An empty piece ("", " ", "a,,b") is an error, not silently dropped."""
+    try:
+        return normalize_tags([piece for v in values or [] for piece in v.split(",")])
+    except ValueError as e:
+        raise CliError(str(e))
+
+
 def cmd_ls(args, eng: BlastEngine) -> None:
     topics = list(eng.get_blackboard_state()["topics"].values())
     if not args.all:
         topics = [t for t in topics if _is_open(t)]
+    want = _tags(getattr(args, "tag", None))
+    if want:  # every given tag must be on the topic
+        topics = [t for t in topics if set(want) <= set(t["tags"])]
     if args.json:
         print(json.dumps([{k: t[k] for k in ("topic", "title", "status", "current_turn", "turns_used",
-                                               "budget_max_turns", "awaiting_decider", "halted_by_decider")}
+                                               "budget_max_turns", "awaiting_decider", "halted_by_decider", "tags")}
                           | {"flag": _flag(t)} for t in topics], indent=2))
         return
     if not topics:
-        print(f"no open topics in project {eng.project_id}" + ("" if args.all else " (--all shows closed ones)"))
+        what = "open topics" if not args.all else "topics"
+        print(f"no {what} in project {eng.project_id}" + (f" tagged {', '.join(want)}" if want else "")
+              + ("" if args.all else " (--all shows closed ones)"))
         return
     for t in topics:
-        print(f"{t['topic']}  {t['turns_used']}/{t['budget_max_turns']} turns  {_flag(t):<22} {t['title']}")
+        tags = f"  [{', '.join(t['tags'])}]" if t["tags"] else ""
+        print(f"{t['topic']}  {t['turns_used']}/{t['budget_max_turns']} turns  {_flag(t):<22} {t['title']}{tags}")
 
 
 def cmd_show(args, eng: BlastEngine) -> None:
@@ -297,6 +325,8 @@ def cmd_show(args, eng: BlastEngine) -> None:
         f"{ctx['turns_remaining']} remaining",
         f"target: {ctx['target'] or '-'}",
     ]
+    if ctx["tags"]:
+        out.append(f"tags: {', '.join(ctx['tags'])}")
     if ctx["constraints"]:
         out.append("constraints:")
         out += [f"  - {c}" for c in ctx["constraints"]]
@@ -330,6 +360,7 @@ def cmd_declare(args, eng: BlastEngine) -> None:
             tid, title=args.title, target=_text(args.target) or "",
             constraints=args.constraint, budget_max_turns=args.budget,
             author=_author(args), summary=_text(args.summary), refs=_split_ids(args.ref),
+            tags=_tags(args.tag),
         )
     except TopicExistsError as e:
         raise CliError(str(e))
@@ -459,6 +490,20 @@ def cmd_extend(args, eng):
     except PermissionError as e:
         raise CliError(str(e))
     _wrote(args, eng, tid, eid)
+
+
+def cmd_tag(args, eng):
+    tid = _resolve_topic(eng, args.topic)
+    add, remove = _tags(args.add), _tags(args.remove)
+    if not add and not remove:
+        raise CliError("pass --add and/or --remove")
+    eid = eng.tag_topic(tid, add=add, remove=remove, summary=_text(args.summary) or "", author=_author(args))
+    if eid is None:
+        tags = eng.get_blackboard_state(tid)["tags"]
+        _emit(args, {"entry_id": None, "topic": tid, "tags": tags},
+              [f"no change: {tid} tags are {', '.join(tags) or '(none)'}"])
+        return
+    _wrote(args, eng, tid, eid, [f"tags: {', '.join(eng.get_blackboard_state(tid)['tags']) or '(none)'}"])
 
 
 def cmd_ref(args, eng):
@@ -766,6 +811,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("ls", parents=[common], help="list topics")
     sp.add_argument("--all", action="store_true", help="include closed topics")
+    sp.add_argument("--tag", action="append", help="only topics with this tag (repeatable: all must match)")
     sp.set_defaults(fn=cmd_ls)
 
     sp = bb.add_parser("show", parents=[common], help="bounded context for the next turn")
@@ -782,6 +828,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--target", help="what counts as answered")
     sp.add_argument("--constraint", action="append", help="repeatable")
     sp.add_argument("--budget", type=int, default=3, help="max turns (default 3)")
+    sp.add_argument("--tag", action="append", help="topic tag (repeatable or comma-separated)")
     write_opts(sp, topic=False, summary_required=False)
     sp.set_defaults(fn=cmd_declare)
 
@@ -831,6 +878,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--summary", default="", help="why (text, -, or @file)")
     sp.add_argument("--author", help="'human' (default) or 'decider'")
     sp.set_defaults(fn=cmd_extend)
+
+    sp = bb.add_parser("tag", parents=[common], help="add or remove topic tags (takes no turn)")
+    sp.add_argument("topic", nargs="?")
+    sp.add_argument("--add", action="append", help="tag to add (repeatable or comma-separated)")
+    sp.add_argument("--remove", action="append", help="tag to remove (repeatable or comma-separated)")
+    sp.add_argument("--summary", default="", help="why (text, -, or @file; default lists the change)")
+    sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
+    sp.set_defaults(fn=cmd_tag)
 
     sp = bb.add_parser("ref", parents=[common], help="resolve b_/e_ ids, refs/ files, or <project>:<ref>")
     sp.add_argument("ref")

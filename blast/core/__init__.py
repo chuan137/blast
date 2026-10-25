@@ -3,8 +3,10 @@ from ..embeddings import Embedder, default_embedder
 from .blackboard import (
     SUMMARY_MAX_CHARS,
     BlackboardMixin,
+    apply_tag_change,
     entry_text,
     headline,
+    normalize_tags,
 )
 from .common import (
     append_record,
@@ -76,8 +78,10 @@ __all__ = [
     "DEFAULT_GATE_IDF_COV_THRESHOLD",
     "DEFAULT_HYBRID_IDF_WEIGHT",
     "SUMMARY_MAX_CHARS",
+    "apply_tag_change",
     "entry_text",
     "headline",
+    "normalize_tags",
     "code_dual_tokenize",
     "normalize_exact_text",
     "split_clauses",

@@ -142,6 +142,7 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin, TasksMixin):
             "title": t["title"],
             "target": t["target"],
             "constraints": t["constraints"],
+            "tags": t["tags"],
             "status": t["status"],
             "budget_max_turns": t["budget_max_turns"],
             "current_turn": t["current_turn"],

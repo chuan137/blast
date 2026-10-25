@@ -209,6 +209,36 @@ def test_extend_is_human_only(run):
     assert code == 0
 
 
+def test_tags_declare_tag_ls_and_show(run, engine):
+    code, out, _ = run("bb", "declare", "Tagged", "--tag", "Perf", "--tag", "cli,ux", "--json")
+    assert code == 0
+    tagged = json.loads(out)["topic"]
+    other = _declare(run)
+    assert engine.get_blackboard_state(tagged)["tags"] == ["perf", "cli", "ux"]
+
+    code, out, _ = run("bb", "tag", tagged, "--add", "Docs", "--remove", "ux")
+    assert code == 0 and "TAG_TOPIC" in out and "[+docs -ux]" in out and "tags: perf, cli, docs" in out
+    code, out, _ = run("bb", "tag", tagged, "--add", "docs")
+    assert code == 0 and out.startswith("no change")
+    code, _, err = run("bb", "tag", tagged, "--add", " ")
+    assert code == 2 and "non-empty" in err
+    code, _, err = run("bb", "tag", tagged)
+    assert code == 2 and "--add and/or --remove" in err
+
+    # --tag filters with AND semantics; ls shows tags
+    code, out, _ = run("bb", "ls")
+    assert code == 0 and tagged in out and other in out and "[perf, cli, docs]" in out
+    code, out, _ = run("bb", "ls", "--tag", "PERF", "--tag", "docs")
+    assert code == 0 and tagged in out and other not in out
+    code, out, _ = run("bb", "ls", "--tag", "perf", "--tag", "ux")
+    assert code == 0 and "no open topics" in out and "tagged perf, ux" in out
+    code, out, _ = run("bb", "ls", "--tag", "cli", "--json")
+    assert [t["topic"] for t in json.loads(out)] == [tagged] and json.loads(out)[0]["tags"] == ["perf", "cli", "docs"]
+
+    code, out, _ = run("bb", "show", tagged)
+    assert code == 0 and "tags: perf, cli, docs" in out
+
+
 def test_checkpoint_updates_bounded_context(run, engine):
     tid = _declare(run)
     run("bb", "record", tid, "--kind", "propose", "--summary", "A")

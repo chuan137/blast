@@ -13,7 +13,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .core import SUMMARY_MAX_CHARS, BlastEngine, _iter_records, entry_text
+from .core import SUMMARY_MAX_CHARS, BlastEngine, _iter_records, apply_tag_change, entry_text
 from .projects import PROJECT_ID_RE
 from .runs import RUN_ACTIONS, pair_runs, run_summary
 
@@ -44,6 +44,7 @@ def _new_topic(r: Dict[str, Any]) -> Dict[str, Any]:
         "title": r.get("title", r["topic"]),
         "target": r.get("target", ""),
         "constraints": r.get("constraints", []),
+        "tags": list(r.get("tags") or []),
         "status": r.get("status", "EXPLORING"),
         "budget_max_turns": r.get("budget_max_turns", DEFAULT_BUDGET),
         "current_turn": 1,
@@ -93,12 +94,15 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
                 if "budget_max_turns" in r:
                     topics[tid]["budget_max_turns"] = r["budget_max_turns"]
                 topics[tid]["status"] = "EXPLORING"
+                topics[tid]["tags"] = apply_tag_change(topics[tid]["tags"], add=r.get("tags"))
         t = topics.get(tid)
         if t is None:
             continue
         if action == "EXTEND_BUDGET":
             t["budget_max_turns"] = (t["budget_max_turns"] or DEFAULT_BUDGET) + r.get("additional_turns", 1)
             t["status"] = "EXPLORING"
+        elif action == "TAG_TOPIC":
+            t["tags"] = apply_tag_change(t["tags"], r.get("add"), r.get("remove"))
         elif action == "RESOLVE_TOPIC":
             t["status"] = r.get("status", "RESOLVED")
             t["conclusion"] = entry_text(r)

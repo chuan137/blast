@@ -336,6 +336,11 @@
     .goal.is-expandable:not(.is-open) { cursor: pointer; }
     .goal.is-expandable:not(.is-open):hover .goal-text { color: var(--text-main); }
     .goal-label { margin-bottom: 2px; font-size: 12px; color: var(--text-faint); }
+    /* Topic tags: quiet chips beside the goal; a click filters the topic list by that tag */
+    .topic-tags { display: flex; flex-shrink: 0; gap: 4px; max-width: 40%; overflow: hidden; }
+    .tag-chip { flex-shrink: 0; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border-subtle);
+      font-size: 11px; line-height: 16px; color: var(--text-sub); background: transparent; cursor: pointer; }
+    .tag-chip:hover { color: var(--text-main); }
     .goal-toggle { display: none; flex-shrink: 0; align-items: center; gap: 2px; font-size: 12px; color: var(--text-faint); white-space: nowrap; }
     .goal.is-expandable .goal-toggle { display: inline-flex; }
     .goal-toggle:hover { color: var(--text-main); }
@@ -395,12 +400,17 @@
       <div class="flex-1 overflow-y-auto px-2 pb-3">
         <div class="section-label">
           <span>Topics <span id="nav-count-topics" class="count"></span></span>
-          <select id="topic-status-filter" onchange="handleFilterChange()" class="quiet-select" title="Filter topics">
-            <option value="ALL">All</option>
-            <option value="ACTIVE">Active</option>
-            <option value="RESOLVED">Resolved</option>
-            <option value="ALERTS">Alerts</option>
-          </select>
+          <span class="flex items-center gap-2">
+            <select id="topic-tag-filter" onchange="handleFilterChange()" class="quiet-select hidden" title="Filter topics by tag">
+              <option value="">Any tag</option>
+            </select>
+            <select id="topic-status-filter" onchange="handleFilterChange()" class="quiet-select" title="Filter topics">
+              <option value="ALL">All</option>
+              <option value="ACTIVE">Active</option>
+              <option value="RESOLVED">Resolved</option>
+              <option value="ALERTS">Alerts</option>
+            </select>
+          </span>
         </div>
         <div id="nav-view-topics"></div>
 
@@ -467,6 +477,7 @@
         <div id="topic-goal" class="goal" onclick="toggleGoal(event)">
           <div class="goal-line">
             <div id="topic-target-preview" class="goal-text"></div>
+            <div id="topic-tags" class="topic-tags"></div>
             <button type="button" id="topic-goal-toggle" class="goal-toggle"><span>More</span>
               <svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
           </div>
@@ -753,9 +764,13 @@
       const container = document.getElementById('nav-view-topics');
       const search = (document.getElementById('search-input').value || '').toLowerCase();
       const filter = document.getElementById('topic-status-filter').value;
+      const tag = syncTagFilter();
 
       var filtered = TOPICS_DATA.filter(function(t) {
-        if (search && !t.title.toLowerCase().includes(search) && !t.id.toLowerCase().includes(search)) return false;
+        var tags = t.tags || [];
+        if (search && !t.title.toLowerCase().includes(search) && !t.id.toLowerCase().includes(search) &&
+            !tags.some(function(g) { return g.includes(search); })) return false;
+        if (tag && tags.indexOf(tag) === -1) return false;
         if (filter === 'ACTIVE') return t.status === 'EXPLORING';
         if (filter === 'RESOLVED') return t.status === 'RESOLVED';
         if (filter === 'ALERTS') return topicHasAlert(t);
@@ -782,7 +797,7 @@
         const turns = t.total_turns + (t.budget_max_turns ? '/' + t.budget_max_turns : '');
         const last = topicLastActivity(t);
         return (
-          '<div onclick="selectTopic(\'' + t.id + '\')" class="nav-item' + (t.id === currentTopicId ? ' is-active' : '') + '" title="' + escapeHtml(t.title) + ' · ' + t.id + (last ? '\nLast activity ' + escapeHtml(fmtFull(last)) : '') + '">' +
+          '<div onclick="selectTopic(\'' + t.id + '\')" class="nav-item' + (t.id === currentTopicId ? ' is-active' : '') + '" title="' + escapeHtml(t.title) + ' · ' + t.id + (t.tags && t.tags.length ? '\nTags: ' + escapeAttr(t.tags.join(', ')) : '') + (last ? '\nLast activity ' + escapeHtml(fmtFull(last)) : '') + '">' +
             '<span class="w-1.5 h-1.5 rounded-full flex-shrink-0 ' + statusDot(t.status) + '"></span>' +
             '<span class="label">' + escapeHtml(t.title) + '</span>' +
             (topicHasAlert(t) ? '<span class="aside" style="color: var(--accent-amber)" title="Process alert">!</span>' : '') +
@@ -794,6 +809,27 @@
       (hidden ? '<button type="button" class="nav-item w-full text-left text-[var(--text-faint)]" onclick="setTopicsShowAll(true)"><span class="label">Show all ' + (filtered.length + hidden) + '</span></button>'
        : (!search && topicsShowAll && TOPICS_DATA.length > TOPICS_LIMIT
           ? '<button type="button" class="nav-item w-full text-left text-[var(--text-faint)]" onclick="setTopicsShowAll(false)"><span class="label">Show fewer</span></button>' : ''));
+    }
+
+    // The tag filter offers every tag in use and hides itself when there are none.
+    // Returns the selected tag ('' = any); a tag no topic carries any more is dropped.
+    function syncTagFilter() {
+      const sel = document.getElementById('topic-tag-filter');
+      const all = [];
+      TOPICS_DATA.forEach(function(t) { (t.tags || []).forEach(function(g) { if (all.indexOf(g) === -1) all.push(g); }); });
+      all.sort();
+      const cur = all.indexOf(sel.value) === -1 ? '' : sel.value;
+      sel.innerHTML = '<option value="">Any tag</option>' + all.map(function(g) {
+        return '<option value="' + escapeAttr(g) + '">' + escapeHtml(g) + '</option>';
+      }).join('');
+      sel.value = cur;
+      sel.classList.toggle('hidden', all.length === 0);
+      return cur;
+    }
+
+    function filterByTag(tag) {
+      document.getElementById('topic-tag-filter').value = tag;
+      renderTopicsList();
     }
 
     const TOPICS_LIMIT = 10;
@@ -867,6 +903,7 @@
       document.getElementById('topic-status-pill').className = 'status-quiet hidden';
       document.getElementById('topic-id-text').innerText = '';
       document.getElementById('topic-target-preview').innerText = '';
+      document.getElementById('topic-tags').innerHTML = '';
       document.getElementById('topic-constraints-list').innerHTML = '';
       const pill = document.getElementById('topic-anomaly-pill');
       pill.classList.add('hidden');
@@ -895,6 +932,9 @@
       document.getElementById('topic-id-text').innerText = topic.id;
 
       document.getElementById('topic-target-preview').innerText = topic.target || 'No goal recorded.';
+      document.getElementById('topic-tags').innerHTML = (topic.tags || []).map(function(g) {
+        return '<button type="button" class="tag-chip" title="Show topics tagged ' + escapeAttr(g) + '" onclick="event.stopPropagation(); filterByTag(this.textContent)">' + escapeHtml(g) + '</button>';
+      }).join('');
       const goal = document.getElementById('topic-goal');
       goal.classList.remove('is-open');
       const declares = [];
@@ -1023,6 +1063,9 @@
             prev = null;
           } else if (entry.action === 'EXTEND_BUDGET') {
             out = renderEventRow(entry, 'extend');
+            prev = null;
+          } else if (entry.action === 'TAG_TOPIC') {
+            out = renderEventRow(entry, 'tag');
             prev = null;
           } else {
             // Consecutive entries by one author in one turn read as one speaker
@@ -1478,7 +1521,13 @@
       });
     }
 
-    // Budget extensions and reopenings: who did it, one line
+    // "+a -b" for a TAG_TOPIC entry
+    function tagChange(entry) {
+      return (entry.add || []).map(function(g) { return '+' + g; })
+        .concat((entry.remove || []).map(function(g) { return '-' + g; })).join(' ');
+    }
+
+    // Budget extensions, tag changes and reopenings: who did it, one line
     function renderEventRow(entry, kind) {
       var who = '<b>' + escapeHtml(entry.author || 'agent') + '</b>';
       var label, icon, text = (entry.summary || entry.reason || '').trim();
@@ -1487,6 +1536,10 @@
         label = who + ' extended the budget by ' + n + (n === 1 ? ' turn' : ' turns');
         icon = ICON_PLUS;
         if (/^Budget extended by \d+ turn/i.test(text)) text = '';  // the default text repeats the label
+      } else if (kind === 'tag') {
+        label = who + ' changed tags ' + escapeHtml(tagChange(entry));
+        icon = ICON_PLUS;
+        if (/^Tags [+-]/.test(text)) text = '';  // the default text repeats the label
       } else {
         label = who + ' reopened the topic' + (entry.budget_max_turns ? ' · budget ' + entry.budget_max_turns + ' turns' : '');
         icon = ICON_REOPEN;
@@ -1576,6 +1629,7 @@
             turnObj.entries.map(function(e) {
               var kind = e.action === 'DECIDER_CHECK' ? 'decider · ' + String(e.verdict || '').toLowerCase()
                 : e.action === 'DECLARE_TOPIC' ? 'declared' : e.action === 'EXTEND_BUDGET' ? 'budget +' + (e.additional_turns || 1)
+                : e.action === 'TAG_TOPIC' ? 'tags ' + tagChange(e)
                 : entryKind(e).label;
               var head = e.action === 'DECLARE_TOPIC' ? (e.title || '')
                 : splitSummary(String(e.summary || '').replace(/^(?:\[Mechanical Stop: [A-Z_]+\]\s*)+/, '')).head;

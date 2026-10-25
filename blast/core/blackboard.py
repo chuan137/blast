@@ -59,6 +59,32 @@ def _require_summary(summary: Optional[str]) -> str:
     return text
 
 
+def normalize_tags(tags: Optional[List[str]]) -> List[str]:
+    """Lowercase, strip and de-duplicate tags, keeping their order. Rejects empty
+    tags and tags containing commas (comma-separated input is split by the CLI)."""
+    out: List[str] = []
+    for raw in tags or []:
+        if not isinstance(raw, str):
+            raise ValueError(f"tag must be a string, got {raw!r}")
+        tag = raw.strip().lower()
+        if not tag:
+            raise ValueError("tag must be non-empty")
+        if "," in tag:
+            raise ValueError(f"tag {raw!r} must not contain a comma")
+        if tag not in out:
+            out.append(tag)
+    return out
+
+
+def apply_tag_change(tags: List[str], add: Optional[List[str]] = None,
+                     remove: Optional[List[str]] = None) -> List[str]:
+    """Tags after one TAG_TOPIC entry: removals first, then additions, both idempotent.
+    Replay folds DECLARE_TOPIC's tags and every TAG_TOPIC through this in board order."""
+    gone = set(remove or [])
+    out = [t for t in tags if t not in gone]
+    return out + [t for t in (add or []) if t not in out]
+
+
 def entry_text(rec: Dict[str, Any]) -> str:
     """The entry's full text. Records written before `summary` became the only text
     field also carry title/content/finding/reason/conclusion; fold those in so old
@@ -141,6 +167,7 @@ class BlackboardMixin:
                         "title": rec.get("title", tid),
                         "target": rec.get("target", ""),
                         "constraints": list(rec.get("constraints") or []),
+                        "tags": list(rec.get("tags") or []),
                         "status": rec.get("status", "EXPLORING"),
                         "budget_max_turns": budget,
                         "current_turn": 0,
@@ -161,6 +188,7 @@ class BlackboardMixin:
                         topics[tid]["budget_max_turns"] = rec["budget_max_turns"]
                     topics[tid]["status"] = "EXPLORING"
                     topics[tid]["halted_by_decider"] = False
+                    topics[tid]["tags"] = apply_tag_change(topics[tid]["tags"], add=rec.get("tags"))
 
             t = topics.get(tid)
             if t is None:
@@ -207,6 +235,8 @@ class BlackboardMixin:
                 t["conclusion"] = None
                 t["chosen_idea_id"] = None
                 t["learning_ids"] = []
+            elif action == "TAG_TOPIC":
+                t["tags"] = apply_tag_change(t["tags"], rec.get("add"), rec.get("remove"))
             elif action == "RESOLVE_TOPIC":
                 t["status"] = str(rec.get("status", "RESOLVED")).upper()
                 t["conclusion"] = entry_text(rec)
@@ -286,6 +316,7 @@ class BlackboardMixin:
         refs: Optional[List[str]] = None,
         metadata: Optional[Dict[str, Any]] = None,
         exist_ok: bool = False,
+        tags: Optional[List[str]] = None,
     ) -> str:
         """Initialize an exploration topic. Topic declaration is a bookend and does
         not consume a numbered turn. Rejects duplicates unless exist_ok=True (R4)."""
@@ -293,6 +324,7 @@ class BlackboardMixin:
             raise ValueError("topic must be a non-empty string")
         if isinstance(budget_max_turns, bool) or not isinstance(budget_max_turns, int) or budget_max_turns < 1:
             raise ValueError("budget_max_turns must be an integer >= 1")
+        tags = normalize_tags(tags)
 
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -312,6 +344,7 @@ class BlackboardMixin:
                     "title": title,
                     "target": target,
                     "constraints": list(constraints or []),
+                    "tags": tags,
                     "status": "EXPLORING",
                     "budget_max_turns": budget_max_turns,
                     "summary": summary or f"Declare topic: {title}",
@@ -605,6 +638,54 @@ class BlackboardMixin:
                     "additional_turns": additional_turns,
                     "summary": (summary or "").strip() or f"Budget extended by {additional_turns} turn(s)",
                     "refs": list(refs or []),
+                    "timestamp": time.time(),
+                }
+                write_locked(f, entry)
+                return eid
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    def tag_topic(
+        self,
+        topic: str,
+        add: Optional[List[str]] = None,
+        remove: Optional[List[str]] = None,
+        summary: str = "",
+        author: str = "agent",
+    ) -> Optional[str]:
+        """Append TAG_TOPIC adding and removing tags. Tags are metadata: the entry takes
+        no turn, works while a decision is pending and on closed topics, and never
+        reopens one. Only the effective change is recorded; returns None, writing
+        nothing, when the topic already has exactly the requested tags."""
+        add, remove = normalize_tags(add), normalize_tags(remove)
+        both = sorted(set(add) & set(remove))
+        if both:
+            raise ValueError(f"tag(s) both added and removed: {', '.join(both)}")
+        if not add and not remove:
+            raise ValueError("pass at least one tag to add or remove")
+
+        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                state = self._load_blackboard(f)
+                if topic not in state["topics"]:
+                    raise ValueError(f"unknown topic {topic!r}")
+                current = state["topics"][topic]["tags"]
+                add = [t for t in add if t not in current]
+                remove = [t for t in remove if t in current]
+                if not add and not remove:
+                    return None
+
+                change = " ".join([f"+{t}" for t in add] + [f"-{t}" for t in remove])
+                eid = self._new_entry_id(state["entries"])
+                entry = {
+                    "entry_id": eid,
+                    "topic": topic,
+                    "action": "TAG_TOPIC",
+                    "author": author,
+                    "add": add,
+                    "remove": remove,
+                    "summary": _require_summary((summary or "").strip() or f"Tags {change}"),
                     "timestamp": time.time(),
                 }
                 write_locked(f, entry)

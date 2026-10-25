@@ -26,15 +26,16 @@ project-local; cite another project's entry as `<project>:b_...`.
 ## Board commands
 
 ```bash
-blast bb ls [--all]                                   # list topics
+blast bb ls [--all] [--tag t]                         # list topics; --tag filters (repeatable)
 blast bb show <topic> [--full] [--ltm]                # read context; --ltm adds long-term memory
 blast bb ref b_...|e_...|refs/<file>                  # open cited evidence
-blast bb declare "Title" --target "..." --constraint "..." --budget 3
+blast bb declare "Title" --target "..." --constraint "..." --budget 3 [--tag t]
 blast bb record <topic> --kind propose|spike|critique --summary "..."
 blast bb check <topic>                                # preview stop rules (read-only)
 blast bb decide <topic> continue|stop --summary "..."
 blast bb checkpoint <topic> --summary "..."           # add cumulative context for future turns
 blast bb extend <topic> --turns 1                      # humans/dashboard only
+blast bb tag <topic> --add a,b --remove c             # labels only: takes no turn, works on closed topics
 blast mem query "..." [--scope all]                   # search long-term memory
 ```
 

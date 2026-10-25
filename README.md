@@ -76,7 +76,8 @@ The CLI and wrap integrations live in the `blast.cli` package.
 Both `blast` and `python -m blast.cli` run the same entry point.
 
 ```bash
-blast bb ls                                   # this project's open topics
+blast bb ls [--tag backlog]                   # this project's open topics, optionally filtered by tag
+blast bb tag t_3d98e3e4 --add backlog,ui      # tags are labels: no turn, no reopening; also set with declare --tag
 blast bb show t_3d98e3e4                      # bounded turn context + a "next:" line
 blast bb record t_3d98e3e4 --kind spike --link tests=b_16733e7a --summary "16/16 repros pass" --attach report.md
 blast bb check t_3d98e3e4                     # optional preview of mechanical stop rules

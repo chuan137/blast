@@ -92,6 +92,23 @@ def test_extend_budget(server):
     assert topic(server)["budget_max_turns"] == 5
 
 
+def test_state_exposes_tags(server, home):
+    entries = [
+        {"entry_id": "b_redecl", "topic": "t_test1", "action": "DECLARE_TOPIC", "tags": ["infra"]},
+        {"entry_id": "b_tag1", "topic": "t_test1", "action": "TAG_TOPIC", "add": ["ui", "infra"], "remove": []},
+        {"entry_id": "b_tag2", "topic": "t_test1", "action": "TAG_TOPIC", "add": [], "remove": ["infra"],
+         "summary": "Tags -infra"},
+    ]
+    with open(home / "blackboard.jsonl", "a") as f:
+        f.writelines(json.dumps(r) + "\n" for r in entries)
+    t = topic(server)
+    assert t["tags"] == ["ui"]
+    tag_entries = [e for tn in t["turns"] for e in tn["entries"] if e["action"] == "TAG_TOPIC"]
+    assert [(e["add"], e["remove"]) for e in tag_entries] == [(["ui", "infra"], []), ([], ["infra"])]
+    code, html = call(server, "GET", "/")
+    assert b"topic-tag-filter" in html and b"TAG_TOPIC" in html
+
+
 def test_resolve_topic(server):
     code, res = call(server, "POST", "/api/topics/resolve",
                      {"topic": "t_test1", "status": "resolved", "summary": "Decision verified"})

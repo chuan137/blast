@@ -200,6 +200,74 @@ def test_budget_governance_and_extension_r4(engine):
     assert eid.startswith("b_")
 
 
+def test_tags_replay_from_declare_and_tag_entries(engine):
+    tid = "t_tags"
+    engine.declare_topic(tid, title="Tags", tags=[" Perf ", "CLI", "perf"])
+    assert engine.get_blackboard_state(tid)["tags"] == ["perf", "cli"]
+
+    e1 = engine.tag_topic(tid, add=["UX", "cli"], remove=["perf"])
+    e2 = engine.tag_topic(tid, add=["perf"])
+    e3 = engine.tag_topic(tid, remove=["ux"])
+    state = engine.get_blackboard_state(tid)
+    assert state["tags"] == ["cli", "perf"]
+
+    # Append-only: the declare entry keeps its tags, each change is its own entry with
+    # only the effective change (cli was already there)
+    tag_entries = [e for e in state["entries"] if e["action"] == "TAG_TOPIC"]
+    assert [e["entry_id"] for e in tag_entries] == [e1, e2, e3]
+    assert [(e["add"], e["remove"]) for e in tag_entries] == [(["ux"], ["perf"]), (["perf"], []), ([], ["ux"])]
+    assert state["entries"][0]["tags"] == ["perf", "cli"]
+    assert tag_entries[0]["summary"] == "Tags +ux -perf"
+
+    # Tags are metadata: no turn is taken, and the dashboard replay agrees
+    assert state["current_turn"] == 0 and state["turns_used"] == 0
+    [t] = replay_blackboard(engine.blackboard_file)["topics"]
+    assert t["tags"] == ["cli", "perf"]
+
+
+def test_tag_changes_are_idempotent_and_validated(engine):
+    tid = "t_tags_idem"
+    engine.declare_topic(tid, title="Tags", tags=["a"])
+    before = len(engine.get_blackboard_state(tid)["entries"])
+    # Adding a present tag or removing an absent one writes nothing
+    assert engine.tag_topic(tid, add=["A"]) is None
+    assert engine.tag_topic(tid, remove=["zzz"]) is None
+    assert len(engine.get_blackboard_state(tid)["entries"]) == before
+
+    # Replay itself is idempotent too, for hand-written or concurrent duplicate entries
+    with open(engine.blackboard_file, "a") as f:
+        for rec in ({"action": "TAG_TOPIC", "add": ["b"], "remove": []},
+                    {"action": "TAG_TOPIC", "add": ["b"], "remove": ["nope"]}):
+            f.write(json.dumps({"entry_id": f"b_{len(rec['remove'])}x", "topic": tid, **rec}) + "\n")
+    assert engine.get_blackboard_state(tid)["tags"] == ["a", "b"]
+
+    for bad in ([""], ["  "], ["a,b"]):
+        with pytest.raises(ValueError):
+            engine.tag_topic(tid, add=bad)
+        with pytest.raises(ValueError):
+            engine.declare_topic("t_bad", title="Bad", tags=bad)
+    with pytest.raises(ValueError, match="both added and removed"):
+        engine.tag_topic(tid, add=["c"], remove=["C"])
+    with pytest.raises(ValueError, match="at least one tag"):
+        engine.tag_topic(tid)
+    with pytest.raises(ValueError, match="unknown topic"):
+        engine.tag_topic("t_none", add=["x"])
+
+
+def test_tags_change_during_pending_turn_and_on_closed_topics(engine):
+    tid = "t_tags_closed"
+    engine.declare_topic(tid, title="Tags", budget_max_turns=1)
+    engine.record_turn(tid, action="PROPOSE", summary="Idea")
+    engine.tag_topic(tid, add=["pending"])  # no TurnOrderError while awaiting the decider
+    engine.decide_turn(tid, verdict="STOP", summary="Done")
+    engine.resolve_topic(tid, summary="Resolved")
+
+    engine.tag_topic(tid, add=["archived"])
+    state = engine.get_blackboard_state(tid)
+    assert state["tags"] == ["pending", "archived"]
+    assert state["status"] == "RESOLVED"  # tagging never reopens a topic
+
+
 def test_checkpoint_and_bounded_turn_context_g4(engine):
     tid = "t_checkpoint"
     engine.declare_topic(tid, title="Checkpoint Test", budget_max_turns=4)
