@@ -229,7 +229,7 @@ def test_unknown_previous_id_follows_the_tool_results_owner(tmp_path):  # review
     log.call([user("sub task")], tool=("s1", "Bash", {"command": "ls"}), stop="tool_use", system="subagent prompt")
     log.call([result("m1", "agent done")], threaded=True, reply="main continues", prev="msg_unknown")
     main = [t for t in extract(log.path) if t["source"] == "main"]
-    assert [t["transcript"] for t in main] == ["main continues"]
+    assert [t["transcript"] for t in main] == ["agent done\n\nmain continues"]  # the Agent result is the subagent report, kept
 
 
 def test_tag_only_block_check_is_linear(tmp_path):  # review bug 4: TAGS backtracked exponentially
@@ -435,3 +435,115 @@ def test_skipped_exchange_leaves_no_half_applied_state(tmp_path):
     with open(log.path, "a") as f:
         f.write(json.dumps(good2) + "\n")
     assert [t["user"] for t in extract(log.path)] == ["before", "retry me"]
+
+
+# -- subagent reports: the SubagentHandback call and the parent's Agent tool result ---------------
+
+def _agent_run(tmp_path, report, agent_result="agent final"):
+    log = Log(tmp_path)
+    log.call([user("hello")], tool=("t1", "Agent", {"prompt": "dig"}), stop="tool_use")
+    log.call([user("dig into it")], system="sub", tools=[{"name": "Read"}],
+             tool=("h1", "SubagentHandback", {"message": report}), stop="tool_use")
+    log.call([user("dig into it"), asst("..."), result("h1", "handed back")], system="sub", tools=[{"name": "Read"}])
+    log.call([user("hello"), asst("x"), result("t1", agent_result)], reply="thanks")
+    return {t["source"]: t for t in extract(log.path)}
+
+
+def test_subagent_handback_text_is_kept_in_the_subagent_turn(tmp_path):
+    got = _agent_run(tmp_path, "FINDING: the cache is stale")
+    assert "FINDING: the cache is stale" in got["subagent"]["transcript"]
+    assert got["subagent"]["tools"] == {"SubagentHandback": 1}
+
+
+def test_parent_agent_tool_result_is_kept_in_the_parent_turn(tmp_path):
+    got = _agent_run(tmp_path, "report", agent_result="the subagent says: all good")
+    assert "the subagent says: all good" in got["main"]["transcript"]
+
+
+def test_other_ok_tool_results_stay_out_of_the_transcript(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("t1", "Bash", {"command": "ls"}), stop="tool_use")
+    log.call([result("t1", "FILE-LISTING")], threaded=True, reply="done")
+    assert "FILE-LISTING" not in extract(log.path)[0]["transcript"]
+
+
+def test_reports_are_redacted_and_clipped(tmp_path):
+    from blast.extract.textstream import REPORT_CLIP
+    secret = "token=abcd1234efgh5678"
+    got = _agent_run(tmp_path, secret + " " + "x" * (REPORT_CLIP * 2), agent_result=secret + " " + "y" * (REPORT_CLIP * 2))
+    for t in got.values():
+        assert "abcd1234efgh5678" not in t["transcript"] and "[REDACTED]" in t["transcript"]
+        assert len(t["transcript"]) < REPORT_CLIP + 400
+
+
+# -- labels: main by a stable signal, one slot per subagent (T15, review b_a1ed59a3) --------------
+
+def test_main_stays_main_when_its_tool_list_changes(tmp_path):  # session 2c838b51: a deferred tool was loaded, 14 -> 15 tools
+    log = Log(tmp_path)
+    log.call([user("first")], tools=[{"name": "Bash"}])
+    log.call([user("commit this")], tools=[{"name": "Bash"}, {"name": "Loaded"}])
+    assert [(t["user"], t["source"], t["parent_task"]) for t in extract(log.path)] == [("first", "main", False), ("commit this", "main", False)]
+
+
+def test_main_stays_main_when_deferred_tool_lines_join_the_system_prompt(tmp_path):  # session 46df3c78: a later system block grew
+    log = Log(tmp_path)
+    log.n = 0
+    for text, tail in (("first", "tail"), ("Yes", "tail + EndConversation (deferred tool)")):
+        log.call([user(text)], system="x-billing")  # placeholder, replaced below
+    lines = [json.loads(x) for x in log.path.read_text().splitlines()]
+    for ev, tail in zip(lines, ("tail", "tail + EndConversation (deferred tool)")):
+        ev["data"]["request"]["system"] = [{"text": "x-billing"}, {"text": "You are Claude Code."}, {"text": "main rules"}, {"text": tail}]
+    log.path.write_text("".join(json.dumps(e) + "\n" for e in lines))
+    assert [(t["user"], t["source"]) for t in extract(log.path)] == [("first", "main"), ("Yes", "main")]
+
+
+def test_interleaved_subagents_each_get_their_own_turn(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("t1", "Agent", {}), stop="tool_use")
+    a1 = log.call([user("task A")], system="sub A", tools=[{"name": "Read"}], tool=("a1", "Bash", {"command": "ls"}), stop="tool_use")
+    b1 = log.call([user("task B")], system="sub B", tools=[{"name": "Read"}], tool=("b1", "Bash", {"command": "pwd"}), stop="tool_use")
+    log.call([result("a1")], threaded=True, prev=a1, reply="A finished")
+    log.call([result("b1")], threaded=True, prev=b1, reply="B finished")
+    got = {t["user"]: t for t in extract(log.path)}
+    assert got["task A"]["transcript"] == "A finished" and got["task B"]["transcript"] == "B finished"
+    assert got["task A"]["tools"] == {"Bash": 1} and got["task B"]["tools"] == {"Bash": 1}
+    assert [got[k]["parent_task"] for k in ("task A", "task B")] == [True, True]
+
+
+def test_typed_prompt_after_a_subagent_ran_is_not_swallowed_by_it(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("t1", "Agent", {}), stop="tool_use")
+    log.call([user("task A")], system="sub A", tools=[{"name": "Read"}], reply="A done")
+    log.call([user("go"), asst("x"), result("t1", "A done"), asst("y"), user("Yes")], reply="ok")
+    assert [(t["user"], t["source"]) for t in extract(log.path)] == [("go", "main"), ("task A", "subagent"), ("Yes", "main")]
+
+
+# -- reports once per tool_use_id; bare-string tool results; short bearer tokens ----------------
+
+def test_a_retried_request_does_not_repeat_the_agent_result_or_the_handback(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("hello")], tool=("t1", "Agent", {"prompt": "dig"}), stop="tool_use")
+    hb = dict(tool=("h1", "SubagentHandback", {"message": "REPORT-TEXT"}), stop="tool_use", system="sub", tools=[{"name": "Read"}])
+    log.call([user("dig into it")], **hb)
+    log.call([user("dig into it")], **hb)  # the client retried the same request
+    full = [user("hello"), asst("x"), result("t1", "AGENT-RESULT")]
+    log.call(full, reply="thanks1")
+    log.call(full, reply="thanks2")
+    out = "".join(t["transcript"] for t in extract(log.path))
+    assert out.count("REPORT-TEXT") == 1 and out.count("AGENT-RESULT") == 1
+
+
+def test_list_of_bare_strings_as_tool_result_content_keeps_the_exchange(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("t1", "Bash", {"command": "ls"}), stop="tool_use")
+    log.call([{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": ["plain", {"type": "text", "text": "x"}], "is_error": True}]}],
+             threaded=True, reply="after")
+    st = {}
+    got = extract(log.path, stats=st)
+    assert st["skipped"] == 0 and "after" in got[0]["transcript"] and "plain" in got[0]["transcript"]
+
+
+def test_short_bearer_tokens_are_redacted():
+    from blast.extract.textstream import _redact
+    assert "abc.def.ghi" not in _redact("Authorization: Bearer abc.def.ghi") and "abc.def.ghi" not in _redact("curl -H 'bearer abc.def.ghi'")
+    assert _redact("the bearer of bad news") == "the bearer of bad news"

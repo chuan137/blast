@@ -22,7 +22,7 @@ CMD = re.compile(r"\s*(?:<command-message>.*?</command-message>\s*)?<command-nam
 
 
 def truth(projects, sid):
-    users, queued, subs = [], set(), []  # subs: each subagent's first message (the parent's task)
+    users, queued, subs, typed = [], set(), [], []  # subs: each subagent's first message (the parent's task); typed: main-transcript prompts
     for f in [projects + sid + ".jsonl"] + glob.glob(projects + sid + "/subagents/agent-*.jsonl"):
         sub = "/subagents/" in f
         for line in open(f):
@@ -36,11 +36,13 @@ def truth(projects, sid):
                     m = CMD.fullmatch(t.strip())
                     u = n(f"/{m.group(1).strip()} {(m.group(2) or '').strip()}") if m else n(t)
                     users.append(u)
+                    if not sub:
+                        typed.append(u)
                     if sub and not any(x[0] == f for x in subs):
                         subs.append((f, u))
             elif r.get("type") == "attachment" and r["attachment"].get("type") == "queued_command":
                 queued.add(n(r["attachment"]["prompt"]))
-    return users, queued, [u for _, u in subs]
+    return users, queued, [u for _, u in subs], typed
 
 
 def both(path):
@@ -77,7 +79,7 @@ def main():
         for sid, T in sorted(groups.items()):
             if not os.path.exists(a.projects + sid + ".jsonl"):
                 continue
-            U, Q, S = truth(a.projects, sid)
+            U, Q, S, TY = truth(a.projects, sid)
             pool, miss = [n(t["user"]) for t in T if t.get("user")], []
             for u in U:
                 pool.remove(u) if u in pool else miss.append(u)
@@ -87,15 +89,17 @@ def main():
             tasks = collections.Counter(n(t["user"]) for t in T if t.get("parent_task") and t.get("source") == "subagent")
             bad = [s_ for s_ in S if not (tasks[s_] > 0 and tasks.__setitem__(s_, tasks[s_] - 1) is None)]
             wrong = [n(t["user"]) for t in T if t.get("user") and t.get("source") == "main" and n(t["user"]) in S and S.count(n(t["user"])) and n(t["user"]) not in [u for u in U if u not in S]]
+            # a typed prompt of the main transcript that the extractor labelled subagent (and that no subagent was given as its task)
+            typed_sub = [n(t["user"]) for t in T if t.get("user") and t.get("source") == "subagent" and n(t["user"]) in TY and n(t["user"]) not in S]
             loop = [e for e in extra if e.startswith("/loop ")]  # fired by the running /loop itself: no promptSource in the transcript
             extra = [e for e in extra if e not in loop]
-            row = f"{sid[:8]} truth={len(U)} turns={len(T)} missing={len(miss)} extra={len(extra)} loop_prompts={len(loop)} parent_task_bad={len(bad)} source_bad={len(wrong)}"
+            row = f"{sid[:8]} truth={len(U)} turns={len(T)} missing={len(miss)} extra={len(extra)} loop_prompts={len(loop)} parent_task_bad={len(bad)} source_bad={len(wrong)} typed_as_subagent={len(typed_sub)}"
             if not U:  # no typed/queued/accepted prompt in the transcript: a live /loop session
                 live.append((name, row, extra))
                 continue
-            tot[name].update(sessions=1, prompts=len(U), missing=len(miss), extra=len(extra), loop_prompts=len(loop), parent_task_bad=len(bad), source_bad=len(wrong))
+            tot[name].update(sessions=1, prompts=len(U), missing=len(miss), extra=len(extra), loop_prompts=len(loop), parent_task_bad=len(bad), source_bad=len(wrong), typed_as_subagent=len(typed_sub))
             out.append(row)
-            out += [f"   MISSING: {m[:120]!r}" for m in miss] + [f"   EXTRA: {e[:120]!r}" for e in extra] + [f"   LOOP:  {e[:120]!r}" for e in loop] + [f"   PARENT_TASK NOT MARKED: {b[:100]!r}" for b in bad]
+            out += [f"   MISSING: {m[:120]!r}" for m in miss] + [f"   EXTRA: {e[:120]!r}" for e in extra] + [f"   LOOP:  {e[:120]!r}" for e in loop] + [f"   PARENT_TASK NOT MARKED: {b[:100]!r}" for b in bad] + [f"   TYPED LABELLED SUBAGENT: {b[:100]!r}" for b in typed_sub]
         out.append(f"TOTAL {name} {dict(tot[name])}")
     out.append("== left out of TOTAL (transcript has no typed, queued or accepted prompts)")
     out += [f"{name}: {row}" + "".join(f"\n   EXTRA: {e[:100]!r}" for e in extra) for name, row, extra in live]

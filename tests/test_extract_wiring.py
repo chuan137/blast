@@ -88,3 +88,21 @@ def test_gate_sees_each_prompt_once_when_both_extractors_replay(tmp_path):
 def test_gate_can_be_switched_to_the_textstream_turns(tmp_path):
     seen, pipe = _gated(tmp_path, extractors=("textstream",))
     assert pipe.stats["turns"] == 1 and seen[0].endswith("fixed")
+
+
+def test_render_turn_says_a_subagent_request_was_written_by_the_parent():
+    base = {"agent": "claude", "user": "dig into it", "transcript": "report"}
+    sub = render_turn({**base, "source": "subagent", "parent_task": True}, 5000)
+    main = render_turn({**base, "source": "main", "parent_task": False}, 5000)
+    line = "the request below was written by the parent agent, not typed by the user"
+    assert line in sub and sub.index(line) < sub.index("USER REQUEST:") and line not in main
+    assert render_turn(base, 5000) == main  # turns of the old extractor carry no source: rendered as before
+    assert sub.replace(line + "\n\n", "") == main
+
+
+def test_parent_line_needs_parent_task_not_just_the_subagent_label():
+    base = {"agent": "claude", "user": "Yes", "transcript": "t", "source": "subagent"}
+    line = "written by the parent agent"
+    assert line not in render_turn({**base, "parent_task": False}, 5000)  # a later message in a subagent conversation
+    assert line not in render_turn(base, 5000)  # label alone, no verified task
+    assert line in render_turn({**base, "parent_task": True}, 5000)

@@ -25,12 +25,16 @@ SESSION_ID = re.compile(r'session_id\\?"\s*:\s*\\?"([0-9a-f-]{36})')
 # Secrets. Every pattern is bounded or single-pass so a hostile multi-MB tool output stays linear.
 _VALUE = r"(?=[\w./+=~-]{0,200}[\d./+=~-])[\w./+=~-]{8,}"  # unquoted value shape: 8+ chars holding a digit or symbol, so words stay
 _KEY = r"(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|authorization)[\w-]{0,30}"
-SECRET = re.compile(r"(?i)(sk-[\w-]{16,}|gh[pousr]_\w{20,}|AKIA\w{16}|xox[abp]-[\w-]{10,}|bearer\s+[\w.~+/=-]{16,}"
+SECRET = re.compile(r"(?i)(sk-[\w-]{16,}|gh[pousr]_\w{20,}|AKIA\w{16}|xox[abp]-[\w-]{10,}|bearer\s+(?:[\w.~+/=-]{16,}|" + _VALUE + r")"
                     r"|eyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*"
                     r"|" + _KEY + r"[\"']?(?:=[\w./+=~-]{3,}|\s{0,3}[=:]\s{0,3}(?:\"[^\"\n]{1,200}\"|'[^'\n]{1,200}'|(?:(?:bearer|basic)\s+)?" + _VALUE + r")))")
 URL_CREDS = re.compile(r"(?<=://)[^\s/:@]{1,100}:[^\s/@]{1,100}@")
 PEM = re.compile(r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----.*?(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|\Z)", re.S)
 ERROR_CLIP = 1000  # chars of a failed call's output kept in the transcript
+REPORT_CLIP = 6000  # chars of a subagent's final report kept (its SubagentHandback call, and the parent's Agent tool result)
+HANDBACK = "SubagentHandback"
+SPAWN = ("Agent", "Task")  # the parent's tool that starts a subagent; its result is the subagent's report
+SIG_BLOCKS = 2  # system blocks that identify the speaker
 ARG_KEYS = ("command", "file_path", "pattern", "path", "url", "query", "prompt", "description", "skill")
 
 
@@ -87,7 +91,7 @@ def _blocks(msg: Dict[str, Any]) -> Iterator[Tuple[str, str, Optional[str], int]
             yield ("user" if t and not (local and t.startswith("/")) else "noise"), t, None, dropped
         elif b.get("type") == "tool_result":
             r = b.get("content")
-            t = (r if isinstance(r, str) else " ".join(x.get("text", "") for x in r or [])).strip()
+            t = (r if isinstance(r, str) else " ".join(x if isinstance(x, str) else str(x.get("text") or "") for x in r or [])).strip()
             if b.get("is_error"):  # kept in the transcript: redacted and clipped
                 t = _redact(t)
                 t = t if len(t) <= ERROR_CLIP else t[:ERROR_CLIP] + "…"
@@ -108,11 +112,21 @@ def _is_side(req: Dict[str, Any]) -> bool:
 
 
 def _signature(req: Dict[str, Any]) -> str:
-    """Who is talking: the system prompt (minus the per-request billing header) and the tool names. A /clear or
-    compaction starts a new conversation with the same signature; a subagent has its own."""
+    """Who is talking: the opening system blocks (identity and role), without the per-request billing header and
+    without the tool list. Later blocks and the tools change inside one session (deferred tools get loaded), so
+    they are not part of it. A /clear or compaction keeps the signature; a subagent has its own."""
     sysm = req.get("system")
     blocks = [sysm] if isinstance(sysm, str) else [b.get("text", "") for b in sysm or []]
-    return _h(json.dumps([[b for b in blocks if "billing" not in b[:40]], sorted(t.get("name", "") for t in req.get("tools") or [])]))
+    return _h(json.dumps([b for b in blocks if "billing" not in b[:40]][:SIG_BLOCKS]))
+
+
+def _first_user(req: Dict[str, Any]) -> str:
+    """The first user message of a request (the parent's task, for a subagent), hashed: it names the conversation."""
+    for k in req.get("messages") or []:
+        if k.get("role") == "user":
+            c = k["content"]
+            return _h(_strip_reminders(c if isinstance(c, str) else " ".join(str(b.get("text") or "") for b in c)).strip())
+    return ""
 
 
 def _reply(sse: str) -> Dict[str, Any]:
@@ -143,6 +157,20 @@ def _reply(sse: str) -> Dict[str, Any]:
 
 def _redact(t: str) -> str:
     return SECRET.sub("[REDACTED]", URL_CREDS.sub("[REDACTED]@", PEM.sub("[REDACTED]", t)))
+
+
+def _report(t: str) -> str:
+    """A subagent's report as transcript text: redacted, then clipped."""
+    t = _redact(t.strip())
+    return t if len(t) <= REPORT_CLIP else t[:REPORT_CLIP] + "…"
+
+
+def _handback_text(raw: str) -> str:
+    try:
+        d = json.loads(raw) if raw else {}
+    except ValueError:
+        return ""
+    return str(d.get("message") or "") if isinstance(d, dict) else ""
 
 
 def _summ(name: str, raw: str, limit: int) -> str:
@@ -199,8 +227,7 @@ def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude
     logged and counted in ``stats['skipped']``; the rest of the session is kept."""
     seen, groups, cur, conv_of, calls, byid = set(), [], {}, {}, {}, {}
     run_id, waiting, main_sig, skipped = "", {}, {}, 0
-    added: List[Any] = []  # seen keys added by the exchange in progress, undone if it is skipped
-    added: List[Any] = []  # seen keys added by the exchange in progress, undone if it is skipped
+    reported = set()  # (session, tool_use_id) of reports already appended: a retried request repeats them
     def step(req: Dict[str, Any], raw: str, status: int) -> None:
         meta = json.dumps(req.get("metadata", {}))
         sid = m.group(1) if (m := SESSION_ID.search(meta)) else run_id
@@ -209,18 +236,20 @@ def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude
         ms, th = req["messages"], req.get("thread") or {}
         threaded = th.get("type") == "continue"
         if threaded:  # follow the reply id; if unknown, the conversation that issued the tool calls being answered
-            owners = [byid[(sid, b["tool_use_id"])]["label"] for k in ms if isinstance(k["content"], list)
+            owners = [byid[(sid, b["tool_use_id"])]["slot"] for k in ms if isinstance(k["content"], list)
                       for b in k["content"] if b.get("type") == "tool_result" and (sid, b.get("tool_use_id")) in byid]
-            label = conv_of.get(th.get("previous_message_id")) or (owners[0] if owners else "main")
-        else:
-            label = "main" if main_sig.setdefault(sid, _signature(req)) == _signature(req) else "subagent"
+            slot = conv_of.get(th.get("previous_message_id")) or (owners[0] if owners else "main")
+        else:  # main is the session's first signature; every other speaker is a subagent with its own slot per task
+            sig = _signature(req)
+            slot = "main" if main_sig.setdefault(sid, sig) == sig else f"subagent:{sig}:{_first_user(req)}"
+        label = slot.split(":")[0]
         if threaded:
             new, anchor = ms, th["previous_message_id"]  # threaded: only the new messages are sent
         else:  # full history: the new ones are the tail after the last assistant message
             n = max([i for i, k in enumerate(ms) if k["role"] == "assistant"], default=-1)
             new = ms[n + 1:]
             anchor = (req.get("diagnostics") or {}).get("previous_message_id") or f"a{sum(k['role'] == 'assistant' for k in ms)}"
-        key = (sid, label)
+        key = (sid, slot)
         fresh = not threaded and not any(k["role"] == "assistant" for k in ms)  # a new conversation's first request
         opened = False
         for msg in (k for k in new if k["role"] == "user"):
@@ -231,12 +260,14 @@ def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude
                     if dk in seen:  # a retry of the same request ("yes" after another reply is new)
                         continue
                     seen.add(dk)
-                    added.append(dk)
-                    added.append(dk)
                 c = byid.get((sid, tid))
                 if c is not None and kind in ("error", "ok"):
                     c["err"] = kind == "error"
                 g = cur.get(key)
+                if kind == "ok" and c is not None and c["name"] in SPAWN and t:  # the subagent's report, in the parent's turn
+                    if (pg := cur.get((sid, c["slot"]))) is not None and (sid, tid) not in reported:
+                        reported.add((sid, tid))
+                        pg["parts"].append(_report(t))
                 if kind in ("ok", "noise"):
                     continue
                 if kind == "user" or g is None:
@@ -258,15 +289,19 @@ def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude
                 waiting[key] = waiting.get(key, 0) + sum(b[3] for b in blocks)
         if status == 200 and raw:
             r = _reply(raw)
-            conv_of[r["id"]] = label
+            conv_of[r["id"]] = slot
             g = cur.get(key)
             for tid, name, args in r["calls"]:
-                c = byid[(sid, tid)] = {"id": tid, "name": name, "raw": args, "err": None, "label": label}
-                calls.setdefault((sid, label), []).append(c)
+                c = byid[(sid, tid)] = {"id": tid, "name": name, "raw": args, "err": None, "slot": slot}
+                calls.setdefault((sid, slot), []).append(c)
                 if g is not None:
                     g["tools"][name] += 1
             if g is not None:
                 g["parts"] += r["text"]
+                for tid, name, args in r["calls"]:
+                    if name == HANDBACK and (sid, tid) not in reported and (m := _handback_text(args)):
+                        reported.add((sid, tid))
+                        g["parts"].append(_report(m))
                 g["stop"], g["model"] = r["stop"], r["model"] or g["model"]
     for run_id, req, raw, status in exchanges(path):
         try:

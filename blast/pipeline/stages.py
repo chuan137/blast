@@ -34,6 +34,9 @@ GATE_PROMPT = PROMPTS_DIR / "gate.md"
 WRITER_PROMPT = PROMPTS_DIR / "writer.md"
 
 
+PARENT_LINE = "the request below was written by the parent agent, not typed by the user"  # only a subagent's first message is the parent's task (parent_task), not its later ones nor a mislabelled typed prompt
+
+
 def render_turn(turn: Dict[str, Any], max_chars: int) -> str:
     """A turn as the stages read it: a few facts about it, the request, the transcript."""
     facts = []
@@ -51,7 +54,8 @@ def render_turn(turn: Dict[str, Any], max_chars: int) -> str:
     if turn.get("incomplete"):
         facts.append("the turn did not finish (interrupted or still running when captured)")
     user = (turn.get("user") or "").strip() or "(no new user message: the agent continued on its own)"
-    return (("\n".join(facts) + "\n\n" if facts else "")
+    parent = PARENT_LINE + "\n\n" if turn.get("parent_task") else ""
+    return (("\n".join(facts) + "\n\n" if facts else "") + parent
             + f"USER REQUEST:\n{clip(user, 4000)}\n\n"
             + f"TRANSCRIPT:\n{clip(turn.get('transcript') or '', max_chars)}")
 
