@@ -307,6 +307,16 @@ def agent_upstream(cmd: Sequence[str]) -> "tuple[str, str, str]":
     return ANTHROPIC_URL, "ANTHROPIC_BASE_URL", ""
 
 
+def _inherited_upstream(env: Dict[str, str], var: str, default: str, suffix: str = "") -> str:
+    """The upstream to chain through: the agent's base-URL variable when set, otherwise
+    ``default``. The agent's path ``suffix`` is dropped from it, since the agent adds that
+    to every request itself."""
+    existing = env.get(var, "").rstrip("/")
+    if not existing:
+        return default
+    return existing[:-len(suffix)] if suffix and existing.endswith(suffix) else existing
+
+
 def wrap(cmd: Sequence[str], extractor: Extractor, *, upstream: Optional[str] = None, port: int = 0,
          env: Optional[Dict[str, str]] = None, forward_dir: Optional[Path] = None) -> int:
     """Run an agent with its model traffic going through a capture proxy; its exit code.
@@ -315,10 +325,16 @@ def wrap(cmd: Sequence[str], extractor: Extractor, *, upstream: Optional[str] = 
     foreground (it keeps the terminal), and on exit closes open turns and stops the proxy.
     With ``forward_dir`` the proxy is the agent's HTTPS_PROXY instead, and the agent trusts a
     per-run CA made there (NODE_EXTRA_CA_CERTS); the base URL stays the real API's.
+
+    If ``upstream`` is not given and the agent's base-URL env var is set, that URL is used as
+    the upstream so the agent's own endpoint (gateway or local proxy) is kept (not with
+    ``forward_dir``: the agent then keeps its base URL and never talks to our upstream setting).
     """
     default_up, var, suffix = agent_upstream(cmd)
-    proxy = start_proxy(extractor, upstream or default_up, port=port)
     child_env = dict(os.environ if env is None else env)
+    resolved_upstream = upstream or (default_up if forward_dir is not None
+                                     else _inherited_upstream(child_env, var, default_up, suffix))
+    proxy = start_proxy(extractor, resolved_upstream, port=port)
     if forward_dir is not None:
         ca = proxy.enable_forward(forward_dir)
         extra = child_env.get("NODE_EXTRA_CA_CERTS")

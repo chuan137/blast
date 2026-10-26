@@ -716,3 +716,25 @@ def test_session_event_log_copies_published_events(tmp_path):
     bus_events, _ = bus.read("extract")
     sidecar_events = [json.loads(line) for line in event_log.read_text().splitlines()]
     assert sidecar_events == [event.to_dict() for event in bus_events]
+
+
+def test_inherited_upstream_uses_the_agents_base_url_when_set():
+    from blast.extract.proxy import ANTHROPIC_URL, _inherited_upstream
+    pick = lambda value, suffix="": _inherited_upstream(
+        {"X_URL": value} if value else {}, "X_URL", ANTHROPIC_URL, suffix)
+    assert pick("http://localhost:6655/") == "http://localhost:6655"
+    assert pick("http://[::1]:6655") == "http://[::1]:6655"
+    assert pick("https://gw.example/") == "https://gw.example"
+    assert pick("http://localhost:6655/v1", "/v1") == "http://localhost:6655"  # the agent re-adds /v1
+    assert pick("") == ANTHROPIC_URL
+
+
+def test_wrap_chains_through_the_base_url_but_not_in_forward_mode(tmp_path, monkeypatch):
+    from blast.extract import proxy as px
+    seen = []
+    monkeypatch.setattr(px, "start_proxy", lambda ex, up, port=0: seen.append(up) or (_ for _ in ()).throw(RuntimeError))
+    env = {"ANTHROPIC_BASE_URL": "http://localhost:6655"}
+    for kwargs in ({}, {"forward_dir": tmp_path}, {"upstream": "https://u.example"}):
+        with pytest.raises(RuntimeError):
+            px.wrap(["claude"], None, env=env, **kwargs)
+    assert seen == ["http://localhost:6655", px.ANTHROPIC_URL, "https://u.example"]

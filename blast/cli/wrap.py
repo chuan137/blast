@@ -1,9 +1,10 @@
 """blast wrap: run an agent connected to blast, with nothing installed in its settings.
 
-    blast wrap [--bus URL] [--log | --log-file FILE] [--no-blackboard] [--no-forward] -- claude ...
+    blast wrap [--bus URL] [--log | --log-file FILE] [--no-blackboard] -- claude ...
 
 The wrapper starts a capture proxy (for claude, its HTTPS_PROXY with a per-run CA, so the
-base URL stays api.anthropic.com and Remote Control keeps working; see --forward),
+base URL stays api.anthropic.com and Remote Control keeps working; with ANTHROPIC_BASE_URL set it is the base URL that is pointed at
+the proxy, which chains through the original),
 publishes the agent's turns on the bus, and, when blackboard injection is enabled for a resolved project, injects the blast-blackboard skill,
 the session context in Claude's appended system prompt, and hooks and permissions (a per-run
 plugin dir and --settings). It also sets BLAST_BUS_URL / BLAST_SESSION_ID in the agent's
@@ -114,7 +115,9 @@ def _wrapped_system_prompt(args, ex) -> str:
 def forward_by_default(cmd: List[str], args, env: Dict[str, str]) -> bool:
     """Capture claude as its HTTPS proxy unless that cannot work: a custom --upstream or an
     ANTHROPIC_BASE_URL already sends it elsewhere, or there is no openssl to make the CA.
-    Keeping the real base URL is what leaves Claude's Remote Control available."""
+    Keeping the real base URL is what leaves Claude's Remote Control available.
+
+    With a base URL set the proxy takes its place instead, and wrap() chains through it."""
     return (Path(cmd[0]).name == "claude" and not getattr(args, "upstream", None)
             and not env.get("ANTHROPIC_BASE_URL") and shutil.which("openssl") is not None)
 
@@ -251,7 +254,7 @@ def cmd_wrap(args) -> None:
     env: Dict[str, str] = dict(os.environ)  # BLAST_HOME / BLAST_PROJECT pass through as set
     if args.bus:
         env["BLAST_BUS_URL"] = args.bus
-    forward = forward_by_default(cmd, args, env) if args.forward is None else args.forward
+    forward = forward_by_default(cmd, args, env)
     _banner(ex, _home(args), args.blackboard, blackboard, ex.log_path is not None,
             capture="https proxy" if forward else "base url")
     with tempfile.TemporaryDirectory(prefix="blast-wrap-") as tmp:
@@ -273,12 +276,7 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
                                     "--bus is passed on as BLAST_BUS_URL. --no-blackboard only captures, as does a run with no resolvable project.")
     extract_opts(sp, log_help="enable raw capture logging at this path", log_enable=True)
     sp.add_argument("--port", type=int, default=0, help="proxy port (default: any free port)")
-    sp.add_argument("--upstream", help="model API base URL (default: by agent)")
-    sp.add_argument("--forward", action=argparse.BooleanOptionalAction, default=None,
-                    help="capture as the agent's HTTPS_PROXY with a per-run CA instead of rewriting its "
-                         "base URL, so the agent still talks to the real API and keeps Claude Remote Control "
-                         "(default: on for claude unless --upstream or ANTHROPIC_BASE_URL is set or openssl "
-                         "is missing; --no-forward rewrites the base URL)")
+    sp.add_argument("--upstream", help="model API base URL (default: the agent's base-URL env var, else by agent)")
     sp.add_argument("--blackboard", action=argparse.BooleanOptionalAction, default=True,
                     help="inject Blast system context, skill, hooks and permissions (claude only; default on)")
     sp.add_argument("agent", nargs=argparse.REMAINDER, help="-- AGENT [ARGS...]")
