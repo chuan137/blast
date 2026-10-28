@@ -413,7 +413,7 @@ def test_cli_wrap_then_pipeline_run_then_mem_query(tmp_path, home, models, start
     log = tmp_path / "wrap.jsonl"
     proc = subprocess.run(
         [sys.executable, "-m", "blast.cli", "--home", str(home), "--project", PROJECT, "wrap",
-         "--upstream", models.url, "--log", str(log), "--",
+         "--upstream", models.url, "--log-file", str(log), "--",
          sys.executable, str(FAKE_AGENT), FIX_REQUEST, RENAME_REQUEST],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
