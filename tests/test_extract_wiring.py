@@ -106,3 +106,15 @@ def test_parent_line_needs_parent_task_not_just_the_subagent_label():
     assert line not in render_turn({**base, "parent_task": False}, 5000)  # a later message in a subagent conversation
     assert line not in render_turn(base, 5000)  # label alone, no verified task
     assert line in render_turn({**base, "parent_task": True}, 5000)
+
+
+def test_gate_reads_textstream_turns_by_default_but_keeps_other_agents_on_the_old_extractor():
+    from blast.cli import build_parser
+    from blast.pipeline import Pipeline
+    assert build_parser().parse_args(["learn", "run"]).gate_extractor == "textstream"
+    wants = Pipeline.wants
+    pipe = type("P", (), {"extractors": ("textstream",)})()
+    assert wants(pipe, {"extractor": "textstream", "agent": "claude"})
+    assert not wants(pipe, {"agent": "claude"}) and not wants(pipe, {"extractor": "turns", "agent": None})  # claude's old turns: shadow only
+    assert wants(pipe, {"extractor": "turns", "agent": "codex"})  # no text stream for Codex: its turns still feed the gate
+    assert not wants(type("P", (), {"extractors": ("turns",)})(), {"extractor": "textstream", "agent": "claude"})

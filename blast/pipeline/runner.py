@@ -115,6 +115,13 @@ class Pipeline:
                                       "engine": self.writer.engine.name, "seconds": secs})
         return {**base, "outcome": "written", "memories": written}
 
+    def wants(self, data: Dict[str, Any]) -> bool:
+        """Whether the gate reads this turn. Claude Code is the only agent with text-stream turns, so with
+        ``textstream`` selected another agent's turns (Codex) still come from the old extractor."""
+        ext = data.get("extractor", "turns")
+        return ext in self.extractors or (ext == "turns" and "textstream" in self.extractors
+                                          and data.get("agent") not in (None, "claude"))
+
     def run(self, stop: Optional[threading.Event] = None, since: Optional[int] = None,
             timeout: Optional[float] = None) -> int:
         """Follow the source channel, from ``since``, else the saved cursor, else from now.
@@ -123,7 +130,7 @@ class Pipeline:
         start = since if since is not None else (self.cursor.load() if self.cursor else None)
         n = 0
         for ev in self.bus.subscribe(self.source, since=start, types=[TURN_TYPE], stop=stop, timeout=timeout):
-            if (ev.data or {}).get("extractor", "turns") not in self.extractors:
+            if not self.wants(ev.data or {}):
                 if self.cursor is not None:
                     self.cursor.save(ev.id)
                 continue

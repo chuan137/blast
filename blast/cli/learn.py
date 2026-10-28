@@ -246,10 +246,10 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
     sp.add_argument("--gate-on-error", choices=["drop", "keep"], default="drop",
                     help="what a failed gate call means (default drop)")
     sp.add_argument("--dry-run", metavar="FILE", help="append memories to FILE instead of long-term memory")
-    sp.add_argument("--gate-extractor", choices=["turns", "textstream"], default="turns",
-                    help="which extractor's turns the gate reads (default turns, the step-log transcript). textstream turns "
-                         "are published beside them for offline scoring; switching changes the gate's transcript to the "
-                         "reply text with [CALL FAILED] context, so expect different keep/drop decisions")
+    sp.add_argument("--gate-extractor", choices=["turns", "textstream"], default="textstream",
+                    help="which extractor's turns the gate reads for Claude Code (default textstream: reply text with "
+                         "[CALL FAILED] context; turns is the old step-log transcript, still published for scoring). "
+                         "Other agents always use turns")
     sp.add_argument("--consumer", default="pipeline", help="cursor name (default pipeline)")
     g = sp.add_mutually_exclusive_group()
     g.add_argument("--from-start", action="store_true", help="process the channel from its first event")
