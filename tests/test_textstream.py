@@ -1,7 +1,10 @@
 import json
 import time
+from pathlib import Path
 
-from blast.extract.textstream import ROUTINE, drift_report, extract
+import pytest
+
+from blast.extract.textstream import ROUTINE, _redact, drift_report, extract
 
 SID = "11111111-2222-3333-4444-555555555555"
 TOOLS = [{"name": "Bash"}]
@@ -19,6 +22,9 @@ def sse(msg_id, text=None, tool=None, stop="end_turn"):
     return "".join(f"data: {json.dumps(e)}\n\n" for e in evs)
 
 
+LEGACY = object()  # an older log: the exchange event has no agent_id key at all
+
+
 class Log:
     """A capture log of exchange events, built call by call."""
 
@@ -26,7 +32,7 @@ class Log:
         self.path, self.n, self.prev = tmp_path / "capture.jsonl", 0, None
         self.path.write_text("")
 
-    def call(self, messages, *, reply=None, tool=None, stop="end_turn", threaded=False, system="x-billing", tools=TOOLS, prev=None, status=200, diag=None):
+    def call(self, messages, *, reply=None, tool=None, stop="end_turn", threaded=False, system="x-billing", tools=TOOLS, prev=None, status=200, diag=None, agent=LEGACY):
         self.n += 1
         mid = f"msg_{self.n}"
         req = {"messages": messages, "system": [{"text": system}], "tools": [] if threaded else tools,
@@ -37,6 +43,8 @@ class Log:
             req["thread"] = {"type": "continue", "previous_message_id": prev or self.prev}
         ev = {"event": "exchange", "session_id": "run", "data": {"request": req, "path": "/v1/messages", "status": status,
                                                                    "raw_sse": sse(mid, reply, tool, stop)}}
+        if agent is not LEGACY:  # the proxy logs x-claude-code-agent-id: None for the main line, the id for a subagent
+            ev["data"]["agent_id"] = agent
         with open(self.path, "a") as f:
             f.write(json.dumps(ev) + "\n")
         self.prev = mid
@@ -134,13 +142,12 @@ def test_prompt_quoting_the_compaction_phrase_is_kept(tmp_path):
 
 def test_subagent_conversation_is_labelled_and_task_marked(tmp_path):
     log = Log(tmp_path)
-    log.call([user("main prompt")], tool=("t1", "Agent", {"prompt": "x"}), stop="tool_use")
+    log.call([user("main prompt")], tool=("t1", "Agent", {"prompt": "Spike in repo. Quotes <command-name>/x</command-name><command-args>a</command-args>"}), stop="tool_use")
     log.call([user("Spike in repo. Quotes <command-name>/x</command-name><command-args>a</command-args>")], tool=("s1", "Bash", {"command": "ls"}), stop="tool_use", system="subagent prompt")
     log.call([result("s1")], threaded=True, reply="sub done", prev="msg_2")
     log.call([user("stop and tell me")], threaded=True, prev="msg_3")
-    sub = [t for t in extract(log.path) if t["source"] == "subagent"]
-    assert [t["user"][:11] for t in sub] == ["Spike in re", "stop and te"]
-    assert [t["parent_task"] for t in sub] == [True, False]
+    got = [(t["user"][:11], t["source"], t["parent_task"]) for t in extract(log.path)]
+    assert got == [("main prompt", "main", False), ("Spike in re", "subagent", True), ("stop and te", "main", False)]  # a follow-up is typed text
 
 
 def test_hand_back_compaction_and_stop_hook_are_not_prompts(tmp_path):
@@ -225,7 +232,7 @@ def test_parallel_identical_tool_errors_count_twice(tmp_path):  # review bug 2: 
 
 def test_unknown_previous_id_follows_the_tool_results_owner(tmp_path):  # review bug 3
     log = Log(tmp_path)
-    log.call([user("main prompt")], tool=("m1", "Agent", {"prompt": "x"}), stop="tool_use")
+    log.call([user("main prompt")], tool=("m1", "Agent", {"prompt": "sub task"}), stop="tool_use")
     log.call([user("sub task")], tool=("s1", "Bash", {"command": "ls"}), stop="tool_use", system="subagent prompt")
     log.call([result("m1", "agent done")], threaded=True, reply="main continues", prev="msg_unknown")
     main = [t for t in extract(log.path) if t["source"] == "main"]
@@ -247,7 +254,7 @@ def test_turns_carry_the_extractor_name(tmp_path):
 
 def test_failed_threaded_request_retried_in_full_is_one_main_turn(tmp_path):  # replay: a 404 "no thread state", then the full history
     log = Log(tmp_path)
-    log.call([user("go")], tool=("m1", "Agent", {"prompt": "x"}), stop="tool_use")
+    log.call([user("go")], tool=("m1", "Agent", {"prompt": "sub task"}), stop="tool_use")
     log.call([user("sub task")], system="subagent prompt")  # the last conversation seen is a subagent's
     log.call([user("typed after")], threaded=True, prev="msg_side_call", status=404)
     log.call([user("go"), asst(), user("typed after")], diag="msg_side_call")
@@ -309,19 +316,20 @@ def test_turn_that_ended_stays_complete_when_a_later_request_fails(tmp_path):  #
 
 def test_error_context_lists_only_calls_of_the_same_conversation(tmp_path):  # review 8
     log = Log(tmp_path)
-    log.call([user("go")], tool=("m1", "Read", {"file_path": "main-a"}), stop="tool_use")
+    log.call([user("go")], tool=("m1", "Agent", {"prompt": "sub task"}), stop="tool_use")
     log.call([user("sub task")], tool=("s1", "Grep", {"pattern": "sub-a"}), stop="tool_use", system="subagent prompt")
     log.call([result("m1")], threaded=True, tool=("m2", "Bash", {"command": "main-b"}), stop="tool_use", prev="msg_1")
     log.call([result("m2", "boom", True)], threaded=True, prev="msg_3")
     (main,) = [t for t in extract(log.path) if t["source"] == "main"]
-    assert "before: Read: main-a" in main["transcript"] and "sub-a" not in main["transcript"]
+    assert "before: Agent: sub task" in main["transcript"] and "sub-a" not in main["transcript"]
 
 
 # -- review fixes 2 and 3 ------------------------------------------------------------------------
 
 def test_second_subagent_of_the_same_type_is_also_a_parent_task(tmp_path):
     log = Log(tmp_path)
-    log.call([user("hello")], tool=("t1", "Task", {}), stop="tool_use")
+    log.call([user("hello")], tool=("t1", "Task", {"prompt": "task A"}), stop="tool_use", reply="spawning")
+    log.call([result("t1")], threaded=True, tool=("t2", "Task", {"prompt": "task B"}), stop="tool_use")
     log.call([user("task A")], system="sub", tools=[{"name": "Read"}])
     log.call([user("task B")], system="sub", tools=[{"name": "Read"}])
     got = {t["user"]: (t["source"], t["parent_task"]) for t in extract(log.path)}
@@ -384,11 +392,7 @@ def test_error_text_and_failing_call_arguments_are_redacted_and_clipped(tmp_path
     assert "hunter2" not in tr and "abcdefghijklmnopqrstuv" not in tr and "[REDACTED]" in tr and len(tr) < 1800
 
 
-# -- T9 review: redaction shapes, half-applied skipped exchange ------------------------------------
 
-import pytest
-
-from blast.extract.textstream import _redact
 
 KEEP = ["unexpected token = at line 3", "Error: token: expected string", "password: incorrect for user",
         "Invalid token: line 5 col 2", "secret: Traceback (most recent call last):", "max_token: 5",
@@ -441,7 +445,7 @@ def test_skipped_exchange_leaves_no_half_applied_state(tmp_path):
 
 def _agent_run(tmp_path, report, agent_result="agent final"):
     log = Log(tmp_path)
-    log.call([user("hello")], tool=("t1", "Agent", {"prompt": "dig"}), stop="tool_use")
+    log.call([user("hello")], tool=("t1", "Agent", {"prompt": "dig into it"}), stop="tool_use")
     log.call([user("dig into it")], system="sub", tools=[{"name": "Read"}],
              tool=("h1", "SubagentHandback", {"message": report}), stop="tool_use")
     log.call([user("dig into it"), asst("..."), result("h1", "handed back")], system="sub", tools=[{"name": "Read"}])
@@ -499,7 +503,8 @@ def test_main_stays_main_when_deferred_tool_lines_join_the_system_prompt(tmp_pat
 
 def test_interleaved_subagents_each_get_their_own_turn(tmp_path):
     log = Log(tmp_path)
-    log.call([user("go")], tool=("t1", "Agent", {}), stop="tool_use")
+    log.call([user("go")], tool=("t1", "Agent", {"prompt": "task A"}), stop="tool_use")
+    log.call([result("t1")], threaded=True, tool=("t2", "Agent", {"prompt": "task B"}), stop="tool_use")
     a1 = log.call([user("task A")], system="sub A", tools=[{"name": "Read"}], tool=("a1", "Bash", {"command": "ls"}), stop="tool_use")
     b1 = log.call([user("task B")], system="sub B", tools=[{"name": "Read"}], tool=("b1", "Bash", {"command": "pwd"}), stop="tool_use")
     log.call([result("a1")], threaded=True, prev=a1, reply="A finished")
@@ -512,7 +517,7 @@ def test_interleaved_subagents_each_get_their_own_turn(tmp_path):
 
 def test_typed_prompt_after_a_subagent_ran_is_not_swallowed_by_it(tmp_path):
     log = Log(tmp_path)
-    log.call([user("go")], tool=("t1", "Agent", {}), stop="tool_use")
+    log.call([user("go")], tool=("t1", "Agent", {"prompt": "task A"}), stop="tool_use")
     log.call([user("task A")], system="sub A", tools=[{"name": "Read"}], reply="A done")
     log.call([user("go"), asst("x"), result("t1", "A done"), asst("y"), user("Yes")], reply="ok")
     assert [(t["user"], t["source"]) for t in extract(log.path)] == [("go", "main"), ("task A", "subagent"), ("Yes", "main")]
@@ -522,7 +527,7 @@ def test_typed_prompt_after_a_subagent_ran_is_not_swallowed_by_it(tmp_path):
 
 def test_a_retried_request_does_not_repeat_the_agent_result_or_the_handback(tmp_path):
     log = Log(tmp_path)
-    log.call([user("hello")], tool=("t1", "Agent", {"prompt": "dig"}), stop="tool_use")
+    log.call([user("hello")], tool=("t1", "Agent", {"prompt": "dig into it"}), stop="tool_use")
     hb = dict(tool=("h1", "SubagentHandback", {"message": "REPORT-TEXT"}), stop="tool_use", system="sub", tools=[{"name": "Read"}])
     log.call([user("dig into it")], **hb)
     log.call([user("dig into it")], **hb)  # the client retried the same request
@@ -547,3 +552,147 @@ def test_short_bearer_tokens_are_redacted():
     from blast.extract.textstream import _redact
     assert "abc.def.ghi" not in _redact("Authorization: Bearer abc.def.ghi") and "abc.def.ghi" not in _redact("curl -H 'bearer abc.def.ghi'")
     assert _redact("the bearer of bad news") == "the bearer of bad news"
+
+
+# -- structural identity: no conversation is "main" (T17, review b_e43cae7b) ----------------------
+
+def _score(log, subs, typed):
+    """The replay scorer's label checks on a synthetic log: (parent_task_bad, typed_as_subagent)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("replay_extractors", Path(__file__).parent.parent / "scripts" / "replay_extractors.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    bad, _, typed_sub = mod.labels(extract(log.path), subs, subs + typed, typed)
+    return bad, typed_sub
+
+
+def _flags(log):
+    return [(t["user"], t["parent_task"]) for t in extract(log.path)]
+
+
+def test_main_keeps_its_prompts_when_its_system_blocks_change_mid_session(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("first")], system="A")
+    log.call([user("first"), asst("ok"), user("second")], system="B", diag="msg_1")  # an output-style switch or a version upgrade on resume
+    log.call([user("first"), asst("ok"), user("second"), asst("ok"), user("third")], system="B", diag="msg_2")
+    assert _flags(log) == [("first", False), ("second", False), ("third", False)]
+    assert _score(log, [], ["first", "second", "third"]) == ([], [])
+
+
+def test_a_first_seen_subagent_does_not_turn_the_next_typed_prompt_into_a_subagent(tmp_path):
+    log = Log(tmp_path)  # the capture began mid-session: the parent's Agent call was never seen
+    log.call([user("orphan task")], system="sub", tools=[{"name": "Read"}])
+    log.call([user("typed later")], system="main sys")
+    assert _flags(log) == [("orphan task", False), ("typed later", False)]
+    assert _score(log, ["orphan task"], ["typed later"])[1] == []
+
+
+def test_a_fork_sharing_the_parents_system_prompt_is_marked_by_its_task_text(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("t1", "Agent", {"prompt": "explore the cache"}), stop="tool_use", system="shared")
+    log.call([user("go"), asst("spawning"), user("explore the cache")], system="shared", diag="msg_1")  # the fork: same system, same history
+    log.call([user("go"), asst("spawning"), user("explore the cache"), asst("done"), user("next prompt")], system="shared", diag="msg_2")
+    assert _flags(log) == [("go", False), ("explore the cache", True), ("next prompt", False)]
+    assert _score(log, ["explore the cache"], ["go", "next prompt"]) == ([], [])
+
+
+def test_two_subagents_with_the_same_task_are_two_turns_and_a_real_retry_still_dedupes(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("t1", "Agent", {"prompt": "same task"}), stop="tool_use")
+    log.call([result("t1")], threaded=True, tool=("t2", "Agent", {"prompt": "same task"}), stop="tool_use")
+    a = log.call([user("same task")], system="sub", tools=[{"name": "Read"}], tool=("a1", "Bash", {"command": "ls"}), stop="tool_use")
+    b = log.call([user("same task")], system="sub", tools=[{"name": "Read"}], tool=("b1", "Bash", {"command": "pwd"}), stop="tool_use")
+    log.call([user("same task")], system="sub", tools=[{"name": "Read"}])  # a retry: both task ids are claimed
+    log.call([result("a1")], threaded=True, prev=a, reply="A finished")
+    log.call([result("b1")], threaded=True, prev=b, reply="B finished")
+    got = extract(log.path)
+    assert [(t["user"], t["parent_task"]) for t in got] == [("go", False), ("same task", True), ("same task", True)]
+    assert [t["transcript"] for t in got[1:]] == ["A finished", "B finished"] and [t["tools"] for t in got[1:]] == [{"Bash": 1}] * 2
+    assert _score(log, ["same task", "same task"], ["go"]) == ([], [])
+
+
+def test_a_follow_up_to_a_resumed_subagent_is_marked_as_written_by_the_parent(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("t1", "Agent", {"prompt": "dig"}), stop="tool_use")
+    s1 = log.call([user("dig")], system="sub", tools=[{"name": "Read"}], reply="found it")
+    log.call([result("t1", "found it")], threaded=True, tool=("t2", "SendMessage", {"to": "sub", "message": "now check the tests"}), stop="tool_use", prev="msg_1")
+    log.call([user("now check the tests")], threaded=True, prev=s1, reply="tests ok")
+    assert _flags(log) == [("go", False), ("dig", True), ("now check the tests", True)]
+
+
+def test_clear_compaction_and_an_unknown_previous_id_stay_typed_prompts(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("before")], tool=("t1", "Bash", {"command": "ls"}), stop="tool_use")
+    log.call([user("brand new after clear")])
+    log.call([user("This session is being continued from a previous conversation. Summary: x"), asst("ok"), user("after compaction")], diag="msg_2")
+    log.call([user("lost thread")], threaded=True, prev="msg_gone", reply="r")  # no known reply id, no tool results: the last conversation
+    assert _flags(log) == [("before", False), ("brand new after clear", False), ("after compaction", False), ("lost thread", False)]
+    assert extract(log.path)[-1]["transcript"] == "r"
+
+
+def test_tool_result_content_with_none_and_numbers_keeps_the_exchange(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("t1", "Bash", {"command": "ls"}), stop="tool_use")
+    log.call([{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [None, 7, {"type": "text", "text": "x"}], "is_error": True}]}],
+             threaded=True, reply="after")
+    st = {}
+    got = extract(log.path, stats=st)
+    assert st["skipped"] == 0 and "after" in got[0]["transcript"] and "[ERROR] x" in got[0]["transcript"]
+
+
+@pytest.mark.parametrize("t,secret", [("Authorization: Bearer abcdefgh", "abcdefgh"), ("curl -H 'Authorization: Bearer: abc123def456'", "abc123def456"),
+                                      ("header is \"Bearer abcdefghij\"", "abcdefghij")])
+def test_short_bearer_tokens_are_hidden(t, secret):
+    assert secret not in _redact(t) and "[REDACTED]" in _redact(t)
+
+
+@pytest.mark.parametrize("t", ["the Bearer authentication scheme is used", "bearer token missing", "a bearer of news"])
+def test_bearer_prose_is_kept(t):
+    assert _redact(t) == t
+
+
+def test_bearer_redaction_is_linear():
+    for s in ("Bearer " * 700000, "bearer " + "a" * 5000000, "Bearer: " * 600000):
+        t0 = time.time()
+        _redact(s)
+        assert time.time() - t0 < 2.0
+
+
+def test_agent_id_header_labels_a_subagent_whatever_its_task_text(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("main prompt")], tool=("t1", "Agent", {"prompt": "do the spike"}), stop="tool_use", agent=None)
+    log.call([user("not the text the parent sent")], tool=("s1", "Bash", {"command": "ls"}), stop="tool_use", agent="a1")
+    log.call([result("s1")], threaded=True, reply="sub done", agent="a1")
+    log.call([user("stop and tell me")], threaded=True, prev="msg_3", agent="a1")
+    log.call([result("t1", "report")], threaded=True, prev="msg_1", reply="main done", agent=None)
+    got = [(t["user"], t["source"], t["parent_task"]) for t in extract(log.path)]
+    assert got == [("main prompt", "main", False), ("not the text the parent sent", "subagent", True),
+                   ("stop and tell me", "subagent", False)]
+
+
+def test_two_subagents_with_the_same_task_stay_two_turns_by_agent_id(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("t1", "Agent", {"prompt": "same"}), stop="tool_use", agent=None)
+    log.call([user("same")], agent="a1")
+    log.call([user("same")], agent="a2")
+    subs = [t for t in extract(log.path) if t["source"] == "subagent"]
+    assert len(subs) == 2 and all(t["parent_task"] for t in subs)
+
+
+def test_main_line_request_with_header_info_is_never_a_subagent(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("t1", "Agent", {"prompt": "do it"}), stop="tool_use", agent=None)
+    log.call([user("do it")], agent=None)  # same text as the Agent prompt, but the header says main
+    assert [(t["source"], t["parent_task"]) for t in extract(log.path)] == [("main", False), ("main", False)]
+
+
+def test_proxy_logs_the_agent_id_header_in_the_exchange_event(tmp_path):
+    from blast.bus import LocalBus
+    from blast.extract import Extractor
+    log = tmp_path / "ex.jsonl"
+    ex = Extractor(LocalBus(tmp_path / "bus"), session_id="s", log_path=log)
+    body = json.dumps({"model": "m", "messages": [user("hi")]}).encode()
+    ex.capture(method="POST", path="/v1/messages", status=200, request=body, response=b"", agent_id="a9")
+    ex.capture(method="POST", path="/v1/messages", status=200, request=body, response=b"")
+    ids = [json.loads(line)["data"]["agent_id"] for line in log.read_text().splitlines()]
+    assert ids == ["a9", None]

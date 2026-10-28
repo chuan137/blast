@@ -45,6 +45,7 @@ OPENAI_URL = "https://api.openai.com"
 DEFAULT_PORT = 9787
 UPSTREAM_TIMEOUT = 600.0
 TICK_SECS = 5.0
+AGENT_HEADER = "x-claude-code-agent-id"  # set by Claude Code on a subagent's calls only
 SESSION_HEADER = "X-Claude-Code-Session-Id"  # used as the session id when the client sends it
 
 HOP_BY_HOP = frozenset({"host", "content-length", "connection", "keep-alive", "proxy-connection",
@@ -215,7 +216,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                     break
             if not client_gone:
                 srv.extractor.capture(method=self.command, path=self.path, status=status, request=body,
-                                      response=b"".join(chunks), session_id=self.headers.get(SESSION_HEADER),
+                                      response=b"".join(chunks), session_id=self.headers.get(SESSION_HEADER), agent_id=self.headers.get(AGENT_HEADER),
                                       started=started, ended=time.time())
                 captured = True
                 self.wfile.write(b"0\r\n\r\n")
@@ -229,7 +230,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             resp.close()
             if not captured:
                 srv.extractor.capture(method=self.command, path=self.path, status=status, request=body,
-                                      response=b"".join(chunks), session_id=self.headers.get(SESSION_HEADER),
+                                      response=b"".join(chunks), session_id=self.headers.get(SESSION_HEADER), agent_id=self.headers.get(AGENT_HEADER),
                                       started=started, ended=time.time())
         if client_gone:
             self.close_connection = True

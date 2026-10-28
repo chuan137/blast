@@ -45,6 +45,16 @@ def truth(projects, sid):
     return users, queued, [u for _, u in subs], typed
 
 
+def labels(T, S, U, TY):
+    """Label checks on extracted turns T, given the subagent tasks S, all prompts U and the main-transcript typed prompts TY:
+    (subagent tasks no turn marks as parent_task, main-labelled turns that are tasks, typed prompts labelled subagent or parent_task)."""
+    tasks = collections.Counter(n(t["user"]) for t in T if t.get("parent_task"))
+    bad = [s_ for s_ in S if not (tasks[s_] > 0 and tasks.__setitem__(s_, tasks[s_] - 1) is None)]
+    wrong = [n(t["user"]) for t in T if t.get("user") and t.get("source") == "main" and n(t["user"]) in S and S.count(n(t["user"])) and n(t["user"]) not in [u for u in U if u not in S]]
+    typed_sub = [n(t["user"]) for t in T if t.get("user") and (t.get("source") == "subagent" or t.get("parent_task")) and n(t["user"]) in TY and n(t["user"]) not in S]
+    return bad, wrong, typed_sub
+
+
 def both(path):
     """One replay through the wired Extractor into a throwaway bus: turns split by their `extractor` field."""
     out = {"turns": [], "textstream": []}
@@ -84,13 +94,7 @@ def main():
             for u in U:
                 pool.remove(u) if u in pool else miss.append(u)
             extra = [e for e in pool if e not in Q]
-            # parent_task and source label: every subagent file's first message is a parent task from a subagent group,
-            # and no group claims it unless it is one
-            tasks = collections.Counter(n(t["user"]) for t in T if t.get("parent_task") and t.get("source") == "subagent")
-            bad = [s_ for s_ in S if not (tasks[s_] > 0 and tasks.__setitem__(s_, tasks[s_] - 1) is None)]
-            wrong = [n(t["user"]) for t in T if t.get("user") and t.get("source") == "main" and n(t["user"]) in S and S.count(n(t["user"])) and n(t["user"]) not in [u for u in U if u not in S]]
-            # a typed prompt of the main transcript that the extractor labelled subagent (and that no subagent was given as its task)
-            typed_sub = [n(t["user"]) for t in T if t.get("user") and t.get("source") == "subagent" and n(t["user"]) in TY and n(t["user"]) not in S]
+            bad, wrong, typed_sub = labels(T, S, U, TY)
             loop = [e for e in extra if e.startswith("/loop ")]  # fired by the running /loop itself: no promptSource in the transcript
             extra = [e for e in extra if e not in loop]
             row = f"{sid[:8]} truth={len(U)} turns={len(T)} missing={len(miss)} extra={len(extra)} loop_prompts={len(loop)} parent_task_bad={len(bad)} source_bad={len(wrong)} typed_as_subagent={len(typed_sub)}"

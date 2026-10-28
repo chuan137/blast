@@ -145,15 +145,16 @@ class Extractor:
 
     def capture(self, *, method: str, path: str, status: int, request: bytes, response: bytes,
                 session_id: Optional[str] = None, started: Optional[float] = None,
-                ended: Optional[float] = None) -> None:
+                ended: Optional[float] = None, agent_id: Optional[str] = None) -> None:
         try:
             self._capture(method, path, status, request, response, session_id or self.session_id,
-                          started, ended)
+                          started, ended, agent_id)
         except Exception:  # noqa: BLE001
             log.exception("extract: failed on %s %s", method, path)
 
     def _capture(self, method: str, path: str, status: int, request: bytes, response: bytes,
-                 session_id: str, started: Optional[float], ended: Optional[float]) -> None:
+                 session_id: str, started: Optional[float], ended: Optional[float],
+                 agent_id: Optional[str] = None) -> None:
         try:
             body = json.loads(_decode(request)) if request else None
         except ValueError:
@@ -164,7 +165,7 @@ class Extractor:
             return
         raw = _decode(response)
         self._log({"request": body, "raw_sse": raw, "path": path, "status": status,
-                   "started": started, "ended": ended}, session_id)
+                   "started": started, "ended": ended, "agent_id": agent_id}, session_id)
         self._model_call(path, status, body, raw, session_id, started, ended)
 
     def _model_call(self, path: str, status: int, body: Any, raw: str, session_id: str,

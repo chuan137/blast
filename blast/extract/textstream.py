@@ -25,7 +25,7 @@ SESSION_ID = re.compile(r'session_id\\?"\s*:\s*\\?"([0-9a-f-]{36})')
 # Secrets. Every pattern is bounded or single-pass so a hostile multi-MB tool output stays linear.
 _VALUE = r"(?=[\w./+=~-]{0,200}[\d./+=~-])[\w./+=~-]{8,}"  # unquoted value shape: 8+ chars holding a digit or symbol, so words stay
 _KEY = r"(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|authorization)[\w-]{0,30}"
-SECRET = re.compile(r"(?i)(sk-[\w-]{16,}|gh[pousr]_\w{20,}|AKIA\w{16}|xox[abp]-[\w-]{10,}|bearer\s+(?:[\w.~+/=-]{16,}|" + _VALUE + r")"
+SECRET = re.compile(r"(?im)(sk-[\w-]{16,}|gh[pousr]_\w{20,}|AKIA\w{16}|xox[abp]-[\w-]{10,}|bearer:?\s+(?:[\w.~+/=-]{16,}|" + _VALUE + r"|[a-z]{8,}(?=[\"'`]|\s*$))"
                     r"|eyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*"
                     r"|" + _KEY + r"[\"']?(?:=[\w./+=~-]{3,}|\s{0,3}[=:]\s{0,3}(?:\"[^\"\n]{1,200}\"|'[^'\n]{1,200}'|(?:(?:bearer|basic)\s+)?" + _VALUE + r")))")
 URL_CREDS = re.compile(r"(?<=://)[^\s/:@]{1,100}:[^\s/@]{1,100}@")
@@ -34,6 +34,7 @@ ERROR_CLIP = 1000  # chars of a failed call's output kept in the transcript
 REPORT_CLIP = 6000  # chars of a subagent's final report kept (its SubagentHandback call, and the parent's Agent tool result)
 HANDBACK = "SubagentHandback"
 SPAWN = ("Agent", "Task")  # the parent's tool that starts a subagent; its result is the subagent's report
+TASKING = SPAWN + ("SendMessage",)  # tools whose text arrives as a user message in another conversation (a task, a follow-up)
 SIG_BLOCKS = 2  # system blocks that identify the speaker
 ARG_KEYS = ("command", "file_path", "pattern", "path", "url", "query", "prompt", "description", "skill")
 
@@ -91,7 +92,8 @@ def _blocks(msg: Dict[str, Any]) -> Iterator[Tuple[str, str, Optional[str], int]
             yield ("user" if t and not (local and t.startswith("/")) else "noise"), t, None, dropped
         elif b.get("type") == "tool_result":
             r = b.get("content")
-            t = (r if isinstance(r, str) else " ".join(x if isinstance(x, str) else str(x.get("text") or "") for x in r or [])).strip()
+            t = (r if isinstance(r, str) else " ".join(x if isinstance(x, str) else str(x.get("text") or "") if isinstance(x, dict) else ""
+                                                      for x in r or [])).strip()
             if b.get("is_error"):  # kept in the transcript: redacted and clipped
                 t = _redact(t)
                 t = t if len(t) <= ERROR_CLIP else t[:ERROR_CLIP] + "…"
@@ -112,12 +114,24 @@ def _is_side(req: Dict[str, Any]) -> bool:
 
 
 def _signature(req: Dict[str, Any]) -> str:
-    """Who is talking: the opening system blocks (identity and role), without the per-request billing header and
-    without the tool list. Later blocks and the tools change inside one session (deferred tools get loaded), so
-    they are not part of it. A /clear or compaction keeps the signature; a subagent has its own."""
+    """The system head: the opening system blocks without the per-request billing header and without the tool list.
+    Half of a conversation's key, never a verdict on who is talking: it can change inside one session."""
     sysm = req.get("system")
     blocks = [sysm] if isinstance(sysm, str) else [b.get("text", "") for b in sysm or []]
     return _h(json.dumps([b for b in blocks if "billing" not in b[:40]][:SIG_BLOCKS]))
+
+
+def _norm(t: str) -> str:
+    return " ".join(t.split())
+
+
+def _task_text(raw: str) -> str:
+    """The text a tasking tool call sends to another conversation, normalised; '' if none."""
+    try:
+        d = json.loads(raw) if raw else {}
+    except ValueError:
+        return ""
+    return _norm(str(d.get("prompt") or d.get("message") or "")) if isinstance(d, dict) else ""
 
 
 def _first_user(req: Dict[str, Any]) -> str:
@@ -184,9 +198,10 @@ def _summ(name: str, raw: str, limit: int) -> str:
     return s if len(s) <= limit else s[:limit - 1] + "…"
 
 
-def exchanges(path: Any) -> Iterator[Tuple[str, Dict[str, Any], str, int]]:
-    """(run session id, request, raw SSE, status) per model call in a capture log: `exchange` events,
-    or `agent_request` / `agent_response` pairs (older logs), paired in order per session."""
+def exchanges(path: Any) -> Iterator[Tuple[str, Dict[str, Any], str, int, Optional[str]]]:
+    """(run session id, request, raw SSE, status, agent id) per model call in a capture log: `exchange` events,
+    or `agent_request` / `agent_response` pairs (older logs), paired in order per session. The agent id is the
+    ``x-claude-code-agent-id`` header: '' for a main-line call, the id for a subagent's, None when the log did not record it."""
     pending: Dict[str, List[Dict[str, Any]]] = {}  # per session: requests still waiting for their reply
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         try:
@@ -198,8 +213,11 @@ def exchanges(path: Any) -> Iterator[Tuple[str, Dict[str, Any], str, int]]:
         sid, x = ev.get("session_id") or "", ev.get("data") or {}
         if not isinstance(x, dict):
             continue
+        agent_id = None
         if ev.get("event") == "exchange":
             req, raw, p, status = x.get("request"), x.get("raw_sse") or "", x.get("path") or "/v1/messages", x.get("status")
+            if "agent_id" in x:
+                agent_id = x["agent_id"] or ""
         elif ev.get("event") == "agent_request":
             pending.setdefault(sid, []).append(x)
             continue
@@ -217,7 +235,7 @@ def exchanges(path: Any) -> Iterator[Tuple[str, Dict[str, Any], str, int]]:
         else:
             continue
         if isinstance(req, dict) and p.startswith("/v1/messages") and "count_tokens" not in p:
-            yield sid, req, raw, int(status or 200)
+            yield sid, req, raw, int(status or 200), agent_id
 
 
 def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude",
@@ -226,38 +244,52 @@ def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude
     tool counts and failed-call context up to the next prompt belong to it. A malformed exchange is skipped,
     logged and counted in ``stats['skipped']``; the rest of the session is kept."""
     seen, groups, cur, conv_of, calls, byid = set(), [], {}, {}, {}, {}
-    run_id, waiting, main_sig, skipped = "", {}, {}, 0
+    run_id, waiting, skipped = "", {}, 0
+    chain_of, last, tasks = {}, {}, {}  # (session, base key) -> conversation; session -> last one used; (session, task text) -> unclaimed tool_use_ids
     reported = set()  # (session, tool_use_id) of reports already appended: a retried request repeats them
-    def step(req: Dict[str, Any], raw: str, status: int) -> None:
+    def step(req: Dict[str, Any], raw: str, status: int, agent_id: Optional[str]) -> None:
         meta = json.dumps(req.get("metadata", {}))
         sid = m.group(1) if (m := SESSION_ID.search(meta)) else run_id
         if _is_side(req):
             return
         ms, th = req["messages"], req.get("thread") or {}
         threaded = th.get("type") == "continue"
-        if threaded:  # follow the reply id; if unknown, the conversation that issued the tool calls being answered
-            owners = [byid[(sid, b["tool_use_id"])]["slot"] for k in ms if isinstance(k["content"], list)
-                      for b in k["content"] if b.get("type") == "tool_result" and (sid, b.get("tool_use_id")) in byid]
-            slot = conv_of.get(th.get("previous_message_id")) or (owners[0] if owners else "main")
-        else:  # main is the session's first signature; every other speaker is a subagent with its own slot per task
-            sig = _signature(req)
-            slot = "main" if main_sig.setdefault(sid, sig) == sig else f"subagent:{sig}:{_first_user(req)}"
-        label = slot.split(":")[0]
-        if threaded:
-            new, anchor = ms, th["previous_message_id"]  # threaded: only the new messages are sent
+        if threaded:  # only the new messages are sent
+            new, anchor = ms, th["previous_message_id"]
         else:  # full history: the new ones are the tail after the last assistant message
             n = max([i for i, k in enumerate(ms) if k["role"] == "assistant"], default=-1)
             new = ms[n + 1:]
             anchor = (req.get("diagnostics") or {}).get("previous_message_id") or f"a{sum(k['role'] == 'assistant' for k in ms)}"
-        key = (sid, slot)
+        parsed = [list(_blocks(k)) for k in new if k["role"] == "user"]
         fresh = not threaded and not any(k["role"] == "assistant" for k in ms)  # a new conversation's first request
-        opened = False
-        for msg in (k for k in new if k["role"] == "user"):
-            blocks, started = list(_blocks(msg)), None
+        # No conversation is "main". One is found by the reply it continues (or the tool calls it answers), else by
+        # its first user message and system head. One that opens with the text of an earlier Agent call is that call's subagent.
+        owners = [byid[(sid, b["tool_use_id"])]["slot"] for k in ms if threaded and isinstance(k["content"], list)
+                  for b in k["content"] if b.get("type") == "tool_result" and (sid, b.get("tool_use_id")) in byid]
+        prev = anchor if threaded or "previous_message_id" in (req.get("diagnostics") or {}) else None
+        base = f"{_signature(req)}:{_first_user(req)}"
+        first = next((t for bl in parsed for kind, t, _, _ in bl if kind == "user"), "")
+        if agent_id:  # the header names the subagent outright; no matching of task texts
+            slot = f"agent:{agent_id}"
+        elif fresh and agent_id is None and (tids := tasks.get((sid, _norm(first)))):  # a task, even when a sibling carries the same text
+            slot = chain_of[(sid, base)] = f"{base}:{tids[0]}"
+        elif (prev and prev in conv_of) or owners:
+            slot = conv_of.get(prev) or owners[0]
+        elif threaded:  # unknown reply id, no known tool call: the last conversation, unless the request failed (the client resends it in full)
+            if status != 200 or sid not in last:
+                return
+            slot = last[sid]
+        else:
+            slot = chain_of.setdefault((sid, base), base)
+        key = (sid, slot)
+        for blocks in parsed:
+            started = None
             for bi, (kind, t, tid, dropped) in enumerate(blocks):
+                claim = None
                 if kind in ("user", "error"):
-                    dk = (sid, anchor, tid or _h(t), bi)  # not the label: a retry may resolve it differently
-                    if dk in seen:  # a retry of the same request ("yes" after another reply is new)
+                    dk = (sid, anchor, tid or _h(t), bi, agent_id)  # not the conversation (a retry may resolve it differently); the agent is stable
+                    claim = tasks.get((sid, _norm(t))) if kind == "user" and agent_id is None else None  # an unclaimed task text is never a retry
+                    if dk in seen and not claim:  # a retry of the same request ("yes" after another reply is new)
                         continue
                     seen.add(dk)
                 c = byid.get((sid, tid))
@@ -271,12 +303,14 @@ def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude
                 if kind in ("ok", "noise"):
                     continue
                 if kind == "user" or g is None:
-                    g = cur[key] = {"session_id": sid, "conversation": label, "user": t if kind == "user" else "", "parts": [],
+                    g = cur[key] = {"session_id": sid, "user": t if kind == "user" else "", "parts": [],
                                     "tools": Counter(), "tool_errors": 0, "stop": None, "model": None, "context_chars": 0,
-                                    "source": label, "parent_task": label == "subagent" and fresh and not opened,
-                                    "turn_id": _h(f"{sid}:{label}:{len(groups)}:{t}")}
+                                    "parent_task": bool(claim) or bool(agent_id and kind == "user" and not any(x["slot"] == slot for x in groups)),
+                                    "source": "subagent" if agent_id else None, "slot": slot, "turn_id": _h(f"{sid}:{slot}:{len(groups)}:{t}")}
+                    if claim:
+                        claim.pop(0)
                     groups.append(g)
-                    started, opened = g, True
+                    started = g
                     if kind == "user":
                         continue
                 g["parts"].append(t)
@@ -289,10 +323,12 @@ def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude
                 waiting[key] = waiting.get(key, 0) + sum(b[3] for b in blocks)
         if status == 200 and raw:
             r = _reply(raw)
-            conv_of[r["id"]] = slot
+            conv_of[r["id"]] = last[sid] = slot
             g = cur.get(key)
             for tid, name, args in r["calls"]:
                 c = byid[(sid, tid)] = {"id": tid, "name": name, "raw": args, "err": None, "slot": slot}
+                if name in TASKING and (txt := _task_text(args)):
+                    tasks.setdefault((sid, txt), []).append(tid)
                 calls.setdefault((sid, slot), []).append(c)
                 if g is not None:
                     g["tools"][name] += 1
@@ -303,9 +339,9 @@ def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude
                         reported.add((sid, tid))
                         g["parts"].append(_report(m))
                 g["stop"], g["model"] = r["stop"], r["model"] or g["model"]
-    for run_id, req, raw, status in exchanges(path):
+    for run_id, req, raw, status, agent_id in exchanges(path):
         try:
-            step(req, raw, status)
+            step(req, raw, status, agent_id)
         except (KeyError, AttributeError, TypeError, ValueError, IndexError) as e:  # one bad record must not lose the session
             skipped += 1
             log.warning("text-stream: skipped a malformed exchange in %s (%s: %s); %d skipped so far", path, type(e).__name__, e, skipped)
@@ -320,10 +356,10 @@ def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude
                 c["g"]["parts"][c["ix"]] = (head + "\n" + "".join(f"  before: {p}\n" for p in pre)
                                             + (f"  recovered by: {rec}\n" if rec else "  recovered by: (none seen)\n")
                                             + "[ERROR] " + c["g"]["parts"][c["ix"]])
-    return [{"turn_id": g["turn_id"], "session_id": g["session_id"], "conversation": g["conversation"], "model": g["model"],
+    return [{"turn_id": g["turn_id"], "session_id": g["session_id"], "model": g["model"],
              "user": g["user"], "transcript": "\n\n".join(g["parts"]), "tools": dict(g["tools"]),
              "incomplete": g["stop"] != "end_turn", "tool_errors": g["tool_errors"], "context_chars": g["context_chars"],
-             "source": g["source"], "parent_task": g["parent_task"],
+             "source": g["source"] or ("subagent" if g["parent_task"] else "main"), "parent_task": g["parent_task"],
              "project": project, "cwd": cwd, "agent": agent, "run_id": run_id, "extractor": "textstream"} for g in groups]
 
 
