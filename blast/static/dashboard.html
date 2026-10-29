@@ -406,7 +406,7 @@
             </select>
             <select id="topic-status-filter" onchange="handleFilterChange()" class="quiet-select" title="Filter topics">
               <option value="ALL">All</option>
-              <option value="ACTIVE">Active</option>
+              <option value="ACTIVE" selected>Active</option>
               <option value="RESOLVED">Resolved</option>
               <option value="ALERTS">Alerts</option>
             </select>
@@ -2073,7 +2073,16 @@
     }
 
     function handleFilterChange() {
+      try { localStorage.setItem('blast-topic-filter', document.getElementById('topic-status-filter').value); } catch (e) {}
       renderTopicsList();
+    }
+
+    // The sidebar filter starts on Active; a choice made in the dropdown is remembered.
+    function restoreTopicFilter() {
+      var sel = document.getElementById('topic-status-filter');
+      var saved = null;
+      try { saved = localStorage.getItem('blast-topic-filter'); } catch (e) {}
+      if (saved && Array.prototype.some.call(sel.options, function(o) { return o.value === saved; })) sel.value = saved;
     }
 
     // =========================================================================
@@ -2418,6 +2427,7 @@
     // Initial Load
     document.addEventListener('DOMContentLoaded', function() {
       syncThemeIcon();
+      restoreTopicFilter();
       renderTopicsList();
       renderFilesList();
       renderTopicHeader();
