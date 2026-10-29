@@ -853,6 +853,15 @@
       return t._last;
     }
 
+    // The topic shown when none is selected: one with an agent running, else the most
+    // recently active one still being explored, else the most recent of all.
+    function defaultTopicId() {
+      var t = TOPICS_DATA.find(function(x) { return x.active_run; }) ||
+              TOPICS_DATA.find(function(x) { return x.status === 'EXPLORING'; }) ||
+              TOPICS_DATA[0];
+      return t ? t.id : null;
+    }
+
     function sortTopicsByActivity(topics) {
       return topics
         .map(function(t, i) { return { t: t, i: i, last: topicLastActivity(t) }; })
@@ -2355,9 +2364,9 @@
         .then(function(r) { return r.json(); })
         .then(function(data) {
           if (req !== stateRequest || !data || !data.topics) return;  // a newer request (or project) won
-          TOPICS_DATA = sortTopicsByActivity(data.topics);  // newest activity first; [0] is the default topic
+          TOPICS_DATA = sortTopicsByActivity(data.topics);  // newest activity first
           if (!TOPICS_DATA.some(function(t) { return t.id === currentTopicId; })) {
-            currentTopicId = TOPICS_DATA.length ? TOPICS_DATA[0].id : null;
+            currentTopicId = defaultTopicId();
           }
           FILES_DATA = data.files || {};
           renderTopicsList();
