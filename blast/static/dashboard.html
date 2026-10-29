@@ -760,6 +760,24 @@
       return (t.anomalies && t.anomalies.length > 0) || t.turns.some(function(tn) { return tn.anomalies && tn.anomalies.length > 0; });
     }
 
+    // The search box finds topics the way `blast bb show` does (match_topic in
+    // blast/core/common.py): an id (t12 or an old t_...), a number (12, #12, t12, including
+    // numbers given to old topics), else every word of the query in the title. A filter
+    // shows all matches, so several title matches are simply listed.
+    function topicMatchesSearch(t, search) {
+      const q = search.trim();
+      if (!q) return true;
+      const num = q.match(/^(?:#|t)?(\d+)$/);
+      if (num) return t.number === parseInt(num[1], 10) || t.id.toLowerCase() === q;
+      if (t.id.toLowerCase().includes(q)) return true;
+      const title = (t.title || '').toLowerCase();
+      return q.split(/\s+/).every(function(w) { return title.includes(w); });
+    }
+
+    function topicLabel(t) {
+      return t.number ? 't' + t.number : t.id;
+    }
+
     function renderTopicsList() {
       const container = document.getElementById('nav-view-topics');
       const search = (document.getElementById('search-input').value || '').toLowerCase();
@@ -768,8 +786,8 @@
 
       var filtered = TOPICS_DATA.filter(function(t) {
         var tags = t.tags || [];
-        if (search && !t.title.toLowerCase().includes(search) && !t.id.toLowerCase().includes(search) &&
-            !tags.some(function(g) { return g.includes(search); })) return false;
+        if (search && !topicMatchesSearch(t, search) &&
+            !tags.some(function(g) { return g.includes(search.trim()); })) return false;
         if (tag && tags.indexOf(tag) === -1) return false;
         if (filter === 'ACTIVE') return t.status === 'EXPLORING';
         if (filter === 'RESOLVED') return t.status === 'RESOLVED';
@@ -797,8 +815,9 @@
         const turns = t.total_turns + (t.budget_max_turns ? '/' + t.budget_max_turns : '');
         const last = topicLastActivity(t);
         return (
-          '<div onclick="selectTopic(\'' + t.id + '\')" class="nav-item' + (t.id === currentTopicId ? ' is-active' : '') + '" title="' + escapeHtml(t.title) + ' · ' + t.id + (t.tags && t.tags.length ? '\nTags: ' + escapeAttr(t.tags.join(', ')) : '') + (last ? '\nLast activity ' + escapeHtml(fmtFull(last)) : '') + '">' +
+          '<div onclick="selectTopic(\'' + t.id + '\')" class="nav-item' + (t.id === currentTopicId ? ' is-active' : '') + '" title="' + escapeHtml(t.title) + ' · ' + escapeHtml(topicLabel(t)) + (t.number ? ' · ' + t.id : '') + (t.tags && t.tags.length ? '\nTags: ' + escapeAttr(t.tags.join(', ')) : '') + (last ? '\nLast activity ' + escapeHtml(fmtFull(last)) : '') + '">' +
             '<span class="w-1.5 h-1.5 rounded-full flex-shrink-0 ' + statusDot(t.status) + '"></span>' +
+            (t.number ? '<span class="aside mono">t' + t.number + '</span>' : '') +
             '<span class="label">' + escapeHtml(t.title) + '</span>' +
             (topicHasAlert(t) ? '<span class="aside" style="color: var(--accent-amber)" title="Process alert">!</span>' : '') +
             (t.active_run ? '<span class="aside" style="color: var(--accent-blue)" title="' + escapeHtml(t.active_run.role) + ' running">●</span>' : '') +
@@ -938,7 +957,11 @@
       const used = topic.total_turns || 0, max = topic.budget_max_turns || 0;
       document.getElementById('topic-turns-badge').innerText = (max ? used + '/' + max + ' turns' : used + (used === 1 ? ' turn' : ' turns')) +
         (topic.active_run ? ' · ' + topic.active_run.role + ' running' : '');
-      document.getElementById('topic-id-text').innerText = topic.id;
+      document.getElementById('topic-id-text').innerText = topicLabel(topic);
+      if (topic.number) {  // the number sits next to the title; the stored id stays in the tooltip
+        titleEl.innerText = topicLabel(topic) + '  ' + topic.title;
+        titleEl.title = topic.title + (topic.id !== topicLabel(topic) ? ' (' + topic.id + ')' : '');
+      }
 
       document.getElementById('topic-target-preview').innerText = topic.target || 'No goal recorded.';
       document.getElementById('topic-tags').innerHTML = (topic.tags || []).map(function(g) {
@@ -999,7 +1022,8 @@
     }
 
     function copyTopicId() {
-      const id = currentTopicId;
+      const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
+      const id = topic ? topicLabel(topic) : currentTopicId;  // t12 resolves everywhere the old id does
       if (id && navigator.clipboard) navigator.clipboard.writeText(id).then(function() { showToast('Copied ' + id); });
     }
 

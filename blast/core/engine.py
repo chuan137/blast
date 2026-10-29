@@ -19,6 +19,9 @@ from ..projects import (
 from ..runs import RUN_ACTIONS
 from .blackboard import BlackboardMixin
 from .common import (
+    ENTRY_SEP,
+    TOPIC_PREFIX,
+    topic_number,
     append_record,
     deterministic_learning_id,
     iter_records,
@@ -188,7 +191,7 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin, TasksMixin):
     def resolve_ref(self, ref: str, *, _allow_project_prefix: bool = True) -> Optional[Dict[str, Any]]:
         """Resolve a ref (G3):
 
-        - ``b_...``            entry on this project's board
+        - ``t12.3`` / ``b_...``  entry on this project's board (new or old id; ``#12.3`` = t12.3)
         - ``e_...``            long-term memory event (shared by every project)
         - ``refs/<file>`` etc. file under this project's directory
         - ``MEMORY.md``        the shared long-term memory view
@@ -209,12 +212,6 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin, TasksMixin):
             if res is not None and res.get("type") != "memory_event" and res.get("path") != "MEMORY.md":
                 res["project"] = pid
             return res
-        if ref.startswith("b_"):
-            state = self.get_blackboard_state()
-            entry = state["entries"].get(ref)
-            if entry:
-                return {"type": "blackboard_entry", "id": ref, "record": entry, "project": self.project_id}
-            return None
         if ref.startswith("e_"):
             with open(self.events_file, "r", encoding="utf-8", errors="replace") as f:
                 fcntl.flock(f, fcntl.LOCK_SH)
@@ -232,6 +229,25 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin, TasksMixin):
                 content = self.render_memory_view()
                 return {"type": "file", "path": "MEMORY.md", "content": content}
             except Exception:
+                return None
+
+        if "/" not in ref:
+            # Board entries by their stored id: old b_<8hex>, t12.3, t_<8hex>.3, or #12.3 for t12.3.
+            eid = TOPIC_PREFIX + ref[1:] if ref.startswith("#") else ref
+            state = self.get_blackboard_state()
+            entry = state["entries"].get(eid)
+            head, sep, tail = eid.rpartition(ENTRY_SEP)
+            if entry is None and sep and tail.isdigit():
+                # tN.k is the k-th entry of topic N, also when N is an old topic's number
+                # and that entry is stored under a b_ id.
+                tid = state["numbers"].get(topic_number(head))
+                entries = state["topics"][tid]["entries"] if tid else []
+                if int(tail) < len(entries):
+                    entry = entries[int(tail)]
+                    eid = entry.get("entry_id") or eid
+            if entry:
+                return {"type": "blackboard_entry", "id": eid, "record": entry, "project": self.project_id}
+            if ref.startswith(("b_", "#")) or (sep and head and tail.isdigit()):
                 return None
 
         base = self.project_dir

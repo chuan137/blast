@@ -39,7 +39,7 @@ unregistered directory, so two repos never share a board by accident.
 A project's `repos` (and primary `repo`) is its long-term-memory scope. Learnings written
 by `bb resolve` and `complete_task` are stamped with `repo`, and `mem query` and
 `bb show --ltm` search all `project.repos` by default (`--scope all` widens).
-Entry ids are per project; cite another project's entry as `<project>:b_...`.
+Topics are numbered per project (`t12`; commands also take `12`, `#12` or words of the title) and an entry is its topic id plus a sequence number (`t12.3`). Older `t_<8hex>` and `b_<8hex>` ids stay valid; an old topic gets its number on the board's next write (or `blast bb number`), in declaration order, through an appended `NUMBER_TOPICS` record. Entry ids are per project; cite another project's entry as `<project>:t12.3`.
 
 A home created before projects keeps its board at the root; move it with
 `blast project migrate <id> --root <repo dir>`. Files are renamed, not
@@ -77,12 +77,12 @@ Both `blast` and `python -m blast.cli` run the same entry point.
 
 ```bash
 blast bb ls [--tag backlog]                   # this project's open topics, optionally filtered by tag
-blast bb tag t_3d98e3e4 --add backlog,ui      # tags are labels: no turn, no reopening; also set with declare --tag
-blast bb show t_3d98e3e4                      # bounded turn context + a "next:" line
-blast bb record t_3d98e3e4 --kind spike --link tests=b_16733e7a --summary "16/16 repros pass" --attach report.md
-blast bb check t_3d98e3e4                     # optional preview of mechanical stop rules
-blast bb decide t_3d98e3e4 stop --summary "target and constraints are met"
-blast bb resolve t_3d98e3e4 --summary "..." --learning "reusable fact"   # scoped to the project
+blast bb tag t12 --add backlog,ui             # tags are labels: no turn, no reopening; also set with declare --tag
+blast bb show t12                             # bounded turn context + a "next:" line
+blast bb record t12 --kind spike --link tests=t12.1 --summary "16/16 repros pass" --attach report.md
+blast bb check t12                            # optional preview of mechanical stop rules
+blast bb decide t12 stop --summary "target and constraints are met"
+blast bb resolve t12 --summary "..." --learning "reusable fact"   # scoped to the project
 ```
 
 `blast --help` and `blast bb <cmd> --help` list every option. Text options take a
@@ -188,8 +188,8 @@ GET  /api/file?project=ID&path=blast/core.py
                                 -> {"path", "filename", "content", "lang", "line", ...}: a workspace file,
                                    read-only, from inside the project's roots (no hidden paths, binaries
                                    or files over 512 KB)
-POST /api/topics/extend-budget  {"project": "ID", "topic": "t_...", "additional_turns": 2, "summary": "..."}
-POST /api/topics/resolve        {"project": "ID", "topic": "t_...", "status": "RESOLVED|ABANDONED|BUDGET_LIMITED", "summary": "..."}
+POST /api/topics/extend-budget  {"project": "ID", "topic": "t12", "additional_turns": 2, "summary": "..."}
+POST /api/topics/resolve        {"project": "ID", "topic": "t12", "status": "RESOLVED|ABANDONED|BUDGET_LIMITED", "summary": "..."}
 GET  /api/bus                   -> {"channels": [{"name", "bytes"}, ...]}
 GET  /api/bus/CHANNEL           server-sent events, one per bus event (?since=ID|end, ?types=a,b, ?follow=0;
                                    resumes from Last-Event-ID)

@@ -1,6 +1,6 @@
 ---
 name: blast-blackboard
-description: Deliberate on a Blast blackboard topic one budget-bounded turn at a time — read the board, contribute a proposal, spike or critique, then decide whether to continue. Use when asked to declare a topic, take/continue/review a turn, run the decider, or work on a t_... topic.
+description: Deliberate on a Blast blackboard topic one budget-bounded turn at a time — read the board, contribute a proposal, spike or critique, then decide whether to continue. Use when asked to declare a topic, take/continue/review a turn, run the decider, or work on a topic (t12, #12, or an older t_... id).
 ---
 
 # Blast board turn protocol
@@ -20,15 +20,27 @@ your role or pass `--author`.
 The board is selected by `--project ID`, then `$BLAST_PROJECT`, then the
 registered project containing the working directory. Use `blast project show`
 to see which project was selected. If none matches, stop and ask the user to
-register one; never use `--project` to bypass that safeguard. Entry ids are
-project-local; cite another project's entry as `<project>:b_...`.
+register one; never use `--project` to bypass that safeguard.
+
+## Ids
+
+Topics are numbered per project: `t12` (type it as `t12`, `12`, `#12`, or words
+of its title). An entry is its topic id plus a sequence number: `t12.3` is the
+fourth entry of `t12`, and `t12.0` its declaration. Boards written earlier also
+hold `t_<8hex>` topics and `b_<8hex>` entries; those ids stay valid everywhere.
+Such a topic gets a number on the board's next write (or `blast bb number`), so
+`t3`, `3`, `#3` and its old `t_...` id name the same topic, and `t3.1` also
+names its second entry even when that entry is stored as `b_...`.
+Entry ids are project-local; cite another project's entry as `<project>:t12.3`.
+Ids are hard to remember, so pair a topic id with its title when you write it
+for a person (`t12 "Rename topics to tasks"`).
 
 ## Board commands
 
 ```bash
 blast bb ls [--all] [--tag t]                         # list topics; --tag filters (repeatable)
 blast bb show <topic> [--full] [--ltm]                # read context; --ltm adds long-term memory
-blast bb ref b_...|e_...|refs/<file>                  # open cited evidence
+blast bb ref t12.3|b_...|e_...|refs/<file>            # open cited evidence
 blast bb declare "Title" --target "..." --constraint "..." --budget 3 [--tag t]
 blast bb record <topic> --kind propose|spike|critique --summary "..."
 blast bb check <topic>                                # preview stop rules (read-only)
@@ -43,17 +55,17 @@ blast mem query "..." [--scope all]                   # search long-term memory
 
 1. **Read the topic.** Run `blast bb show <topic>`; add `--full` to see entry
    bodies and `--ltm` on turn 1 to include long-term memory. Open evidence you
-   rely on with `blast bb ref b_...|e_...|refs/<file>`. Don't read
+   rely on with `blast bb ref t12.3|e_...|refs/<file>`. Don't read
    `blackboard.jsonl` directly: `show` provides the bounded view.
 
 2. **Record a contribution.** Choose the proposal, spike or critique that
    most reduces uncertainty, then record it:
    `blast bb record <topic> --kind propose|spike|critique --summary ...`
-   - For `propose`, use `--link refines=b_...` to link the proposal being
+   - For `propose`, use `--link refines=t12.3` to link the proposal being
      refined; optionally add `--confidence <number>`.
-   - For `spike`, use `--link tests=b_...` to link the proposal being tested;
+   - For `spike`, use `--link tests=t12.3` to link the proposal being tested;
      optionally add `--confidence <number>`.
-   - For `critique`, use `--link reviews=b_...` to link the proposal reviewed
+   - For `critique`, use `--link reviews=t12.3` to link the proposal reviewed
      and `--verdict CHALLENGE|ENDORSEMENT` to label the review.
    - All kinds accept repeatable `--attach <path>` options. The summary is the
      entry's only text: Markdown, at most 1500 characters. Lead with the claim,
@@ -123,7 +135,7 @@ Treat blackboard summaries like purposeful, asynchronous engineering messages (i
 ### Communication rules
 
 * **Direct, objective tone:** Lead with the verdict, finding, or blocker immediately. No conversational filler, pleasantries, apologies, or preamble ("Certainly", "I hope this helps").
-* **Address peers directly:** Name the role and point you are replying to. Never post isolated status dumps. Use CLI `--ref b_...` for hard references.
+* **Address peers directly:** Name the role and point you are replying to. Never post isolated status dumps. Use CLI `--ref t12.3` for hard references.
 * **Quote only when it helps:** Quote a peer's sentence when the reader needs its exact wording to follow your reply: a claim you challenge, an invariant you test, a question you answer. Skip the quote when the headline or a `--ref` already makes the context clear; never quote just to fill the layout.
 * **Strict attachment offloading:** The message body is strictly for synthesis, trade-offs, and directions. Anything technical or verbose goes in an attachment:
 * In summary: Verdict, key conclusions, before/after numbers, and assignments.
@@ -169,7 +181,7 @@ When the turn is a focused check or tight turnaround, keep it to 2–3 plain sen
 
 * **Decider (`decide`):**
   * Max 3 lines.
-  * Sentence 1: Verdict on the finding it judges, cited by `b_...` (Answered / Partially / Not answered).
+  * Sentence 1: Verdict on the finding it judges, cited by its entry id, e.g. `t12.3` (Answered / Partially / Not answered).
   * Sentence 2: The remaining empirical questions or STOP reason.
   * Sentence 3: Who takes the next turn (`Next: @worker to ...`).
 
@@ -218,7 +230,7 @@ CHALLENGE: Migration script drops foreign keys prematurely on active connections
 ### Decider summary (`blast bb decide continue ...`)
 
 ```markdown
-Partially answered: prompt extraction verified on 9 replayed turns (b_...), but multiline inputs remain unverified.
+Partially answered: prompt extraction verified on 9 replayed turns (t12.3), but multiline inputs remain unverified.
 
 Next for @worker: test five multiline terminal edge cases in the next turn.
 

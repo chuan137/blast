@@ -25,10 +25,19 @@ from ..runs import (
     pid_alive,
 )
 from .common import (
+    NUMBER_TOPICS,
+    TOPIC_PREFIX,
+    assign_numbers,
     deterministic_learning_id,
+    fold_topic_numbers,
     iter_records,
+    match_topic,
     new_entry_id,
     new_topic_id,
+    next_entry_id,
+    number_topics_record,
+    topic_number,
+    validate_topic_id,
     write_locked,
 )
 from .errors import (
@@ -137,8 +146,69 @@ class BlackboardMixin:
         return new_entry_id(existing)
 
     @staticmethod
-    def _new_topic_id() -> str:
-        return new_topic_id()
+    def _new_topic_id(used: Any = ()) -> str:
+        return new_topic_id(used)
+
+    @staticmethod
+    def _entry_id(state: Dict[str, Any], topic: str, entry_id: Optional[str] = None) -> str:
+        """The id for a new entry of ``topic``: ``entry_id`` if the caller fixed one, else the
+        topic's next sequence number (tN.<seq>). Callers hold the board's LOCK_EX, so two
+        writers can never take the same number."""
+        if entry_id is None:
+            t = state["topics"][topic]
+            entry_id = next_entry_id(topic, t["entries"], t.get("number"))
+        if entry_id in state["entries"]:
+            raise ValueError(f"entry id {entry_id!r} already exists")
+        return entry_id
+
+    def find_topic(self, query: str) -> str:
+        """Resolve what a person or agent typed to a topic id: an exact id (t12, old
+        t_<8hex>, hand-written), a number (t12, 12 or #12, including numbers given to old
+        topics), else words of the title. Raises LookupError listing every match when the
+        title matches several topics, UnknownTopicError (a LookupError) when none."""
+        return match_topic(query, self.get_blackboard_state()["topics"])
+
+    def _load_for_write(self, f: IO[str]) -> Dict[str, Any]:
+        """Replay for a writer holding LOCK_EX, numbering every topic that has no number yet
+        (old t_ topics, or topics an older blast declared since). The numbers apply to the
+        returned state at once; _commit appends them as one NUMBER_TOPICS record just before
+        the writer's own entry, so a refused write still writes nothing.
+
+        Why lazily in every writer: numbering on load would turn reads (LOCK_SH, the
+        dashboard's GET) into writers, and a one-off migration would miss topics that older
+        installs keep declaring. Here every topic is numbered before any new number is
+        handed out, under the same lock, so aliases and new topics can never clash."""
+        state = self._load_blackboard(f)
+        pending = state["unnumbered"]
+        if pending:
+            assigned = assign_numbers({t: n for n, t in state["numbers"].items()}, pending)
+            for tid, n in assigned.items():
+                state["topics"][tid]["number"] = n
+                state["numbers"][n] = tid
+            state["unnumbered"] = []
+            state["assigned"] = assigned
+        return state
+
+    @staticmethod
+    def _commit(f: IO[str], state: Dict[str, Any], entry: Dict[str, Any]) -> None:
+        """Append ``entry``, preceded by the NUMBER_TOPICS record _load_for_write planned."""
+        assigned = state.pop("assigned", None)
+        if assigned:
+            write_locked(f, number_topics_record(assigned))
+        write_locked(f, entry)
+
+    def number_topics(self) -> Dict[str, int]:
+        """Give every unnumbered topic its number now (``blast bb number``). Idempotent:
+        returns the numbers assigned by this call, {} when all topics had one."""
+        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                assigned = self._load_for_write(f).get("assigned") or {}
+                if assigned:
+                    write_locked(f, number_topics_record(assigned))
+                return assigned
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
 
     def _load_blackboard(self, f: IO[str]) -> Dict[str, Any]:
         """Replay blackboard.jsonl into derived topic, idea, and entry states.
@@ -147,8 +217,11 @@ class BlackboardMixin:
         topics: Dict[str, Dict[str, Any]] = {}
         entries_by_id: Dict[str, Dict[str, Any]] = {}
         ideas: Dict[str, Dict[str, Any]] = {}
+        numbering: List[Dict[str, Any]] = []  # DECLARE_TOPIC and NUMBER_TOPICS records, in order
 
         for rec in iter_records(f, self.blackboard_file):
+            if rec.get("action") in ("DECLARE_TOPIC", NUMBER_TOPICS):
+                numbering.append(rec)
             eid = rec.get("entry_id")
             if eid:
                 entries_by_id[eid] = rec
@@ -255,10 +328,15 @@ class BlackboardMixin:
             t["turns_used"] = len(action_turns)
             t["budget_remaining"] = max(0, t["budget_max_turns"] - t["turns_used"])
 
+        numbers, unnumbered = fold_topic_numbers(numbering)
+        for tid, t in topics.items():
+            t["number"] = numbers.get(tid)
         return {
             "topics": topics,
             "entries": entries_by_id,
             "ideas": ideas,
+            "numbers": {n: tid for tid, n in numbers.items() if tid in topics},  # number -> topic id
+            "unnumbered": [tid for tid in unnumbered if tid in topics],
         }
 
     @staticmethod
@@ -306,7 +384,7 @@ class BlackboardMixin:
 
     def declare_topic(
         self,
-        topic: str,
+        topic: Optional[str],
         title: str,
         target: str = "",
         constraints: Optional[List[str]] = None,
@@ -319,8 +397,11 @@ class BlackboardMixin:
         tags: Optional[List[str]] = None,
     ) -> str:
         """Initialize an exploration topic. Topic declaration is a bookend and does
-        not consume a numbered turn. Rejects duplicates unless exist_ok=True (R4)."""
-        if not topic or not isinstance(topic, str):
+        not consume a numbered turn. Rejects duplicates unless exist_ok=True (R4).
+
+        ``topic=None`` takes the project's next topic number (t1, t2, ...) under the lock.
+        Returns the declaration's entry id, ``<topic>.0`` for a new topic."""
+        if topic is not None and (not isinstance(topic, str) or not topic):
             raise ValueError("topic must be a non-empty string")
         if isinstance(budget_max_turns, bool) or not isinstance(budget_max_turns, int) or budget_max_turns < 1:
             raise ValueError("budget_max_turns must be an integer >= 1")
@@ -329,13 +410,24 @@ class BlackboardMixin:
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_blackboard(f)
+                state = self._load_for_write(f)
+                if topic is None:
+                    topic = new_topic_id(state["numbers"])
                 if topic in state["topics"]:
                     if exist_ok:
                         return state["topics"][topic]["declare_entry_id"] or ""
                     raise TopicExistsError(f"topic {topic!r} is already declared")
+                validate_topic_id(topic)
+                number = topic_number(topic)
+                if number is None:  # a hand-written id: its number goes in the declaration
+                    number = int(new_topic_id(state["numbers"])[len(TOPIC_PREFIX):])
+                elif number in state["numbers"]:
+                    raise TopicExistsError(
+                        f"topic number {number} is already taken by {state['numbers'][number]!r}")
 
-                eid = self._new_entry_id(state["entries"])
+                eid = next_entry_id(topic, [], number)
+                if eid in state["entries"]:
+                    raise ValueError(f"entry id {eid!r} already exists")
                 entry = {
                     "entry_id": eid,
                     "topic": topic,
@@ -351,9 +443,11 @@ class BlackboardMixin:
                     "refs": list(refs or []),
                     "timestamp": time.time(),
                 }
+                if topic_number(topic) is None:
+                    entry["number"] = number
                 if metadata:
                     entry["metadata"] = metadata
-                write_locked(f, entry)
+                self._commit(f, state, entry)
                 return eid
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -371,9 +465,13 @@ class BlackboardMixin:
         refs: Optional[List[str]] = None,
         author: str = "agent",
         entry_id: Optional[str] = None,
+        before_write: Optional[Callable[[str], List[str]]] = None,
     ) -> str:
         """Append exactly one agent contribution for the current turn (PROPOSE,
-        SPIKE_RESULT, or CRITIQUE). Enforces 1-action per turn gating (TurnOrderError)."""
+        SPIKE_RESULT, or CRITIQUE). Enforces 1-action per turn gating (TurnOrderError).
+
+        ``before_write(entry_id)`` runs under the lock once the turn rules pass and the id
+        is assigned, and returns extra refs (the CLI copies attachments named after the id)."""
         act = action.upper()
         if act not in ("PROPOSE", "SPIKE_RESULT", "CRITIQUE"):
             raise ValueError(f"action must be one of ('PROPOSE', 'SPIKE_RESULT', 'CRITIQUE'), got {action!r}")
@@ -388,7 +486,7 @@ class BlackboardMixin:
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_blackboard(f)
+                state = self._load_for_write(f)
                 if topic not in state["topics"]:
                     raise ValueError(f"unknown topic {topic!r}")
                 t = state["topics"][topic]
@@ -410,7 +508,8 @@ class BlackboardMixin:
                 if turn is not None and turn != next_turn:
                     raise TurnOrderError(f"expected turn {next_turn}, got {turn}")
 
-                eid = entry_id or self._new_entry_id(state["entries"])
+                eid = self._entry_id(state, topic, entry_id)
+                extra_refs = before_write(eid) if before_write else []
                 entry: Dict[str, Any] = {
                     "entry_id": eid,
                     "topic": topic,
@@ -419,7 +518,7 @@ class BlackboardMixin:
                     "turn": next_turn,
                     "summary": summary,
                     "links": normalized_links,
-                    "refs": list(refs or []),
+                    "refs": list(refs or []) + list(extra_refs or []),
                     "timestamp": time.time(),
                 }
 
@@ -432,7 +531,7 @@ class BlackboardMixin:
                         entry["confidence"] = confidence
                 elif act == "CRITIQUE":
                     entry["critique_type"] = critique_type or "CRITIQUE"
-                write_locked(f, entry)
+                self._commit(f, state, entry)
                 return eid
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -552,7 +651,7 @@ class BlackboardMixin:
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_blackboard(f)
+                state = self._load_for_write(f)
                 if topic not in state["topics"]:
                     raise ValueError(f"unknown topic {topic!r}")
                 t = state["topics"][topic]
@@ -589,7 +688,7 @@ class BlackboardMixin:
                 if effective_verdict == "STOP":
                     rem = min(rem, t["budget_max_turns"] - t["turns_used"])
 
-                eid = entry_id or self._new_entry_id(state["entries"])
+                eid = self._entry_id(state, topic, entry_id)
                 entry = {
                     "entry_id": eid,
                     "topic": topic,
@@ -602,7 +701,7 @@ class BlackboardMixin:
                     "refs": list(refs or []),
                     "timestamp": time.time(),
                 }
-                write_locked(f, entry)
+                self._commit(f, state, entry)
                 return eid
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -625,11 +724,11 @@ class BlackboardMixin:
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_blackboard(f)
+                state = self._load_for_write(f)
                 if topic not in state["topics"]:
                     raise ValueError(f"unknown topic {topic!r}")
 
-                eid = self._new_entry_id(state["entries"])
+                eid = self._entry_id(state, topic)
                 entry = {
                     "entry_id": eid,
                     "topic": topic,
@@ -640,7 +739,7 @@ class BlackboardMixin:
                     "refs": list(refs or []),
                     "timestamp": time.time(),
                 }
-                write_locked(f, entry)
+                self._commit(f, state, entry)
                 return eid
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -667,17 +766,17 @@ class BlackboardMixin:
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_blackboard(f)
+                state = self._load_for_write(f)
                 if topic not in state["topics"]:
                     raise ValueError(f"unknown topic {topic!r}")
                 current = state["topics"][topic]["tags"]
                 add = [t for t in add if t not in current]
                 remove = [t for t in remove if t in current]
                 if not add and not remove:
-                    return None
+                    return None  # nothing written, the planned numbering included
 
                 change = " ".join([f"+{t}" for t in add] + [f"-{t}" for t in remove])
-                eid = self._new_entry_id(state["entries"])
+                eid = self._entry_id(state, topic)
                 entry = {
                     "entry_id": eid,
                     "topic": topic,
@@ -688,7 +787,7 @@ class BlackboardMixin:
                     "summary": _require_summary((summary or "").strip() or f"Tags {change}"),
                     "timestamp": time.time(),
                 }
-                write_locked(f, entry)
+                self._commit(f, state, entry)
                 return eid
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -705,13 +804,13 @@ class BlackboardMixin:
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_blackboard(f)
+                state = self._load_for_write(f)
                 if topic not in state["topics"]:
                     raise ValueError(f"unknown topic {topic!r}")
                 t = state["topics"][topic]
                 if t["awaiting_decider"]:
                     raise TurnOrderError("cannot checkpoint while an action is awaiting a decision")
-                eid = self._new_entry_id(state["entries"])
+                eid = self._entry_id(state, topic)
                 entry = {
                     "entry_id": eid,
                     "topic": topic,
@@ -722,7 +821,7 @@ class BlackboardMixin:
                     "refs": list(refs or []),
                     "timestamp": time.time(),
                 }
-                write_locked(f, entry)
+                self._commit(f, state, entry)
                 return eid
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -751,14 +850,14 @@ class BlackboardMixin:
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_blackboard(f)
+                state = self._load_for_write(f)
                 if topic not in state["topics"]:
                     raise ValueError(f"unknown topic {topic!r}")
                 t = state["topics"][topic]
                 if t["status"] in ("RESOLVED", "ABANDONED", "BUDGET_LIMITED"):
                     raise TopicClosedError(f"topic {topic!r} is already {t['status']}")
 
-                eid = entry_id or self._new_entry_id(state["entries"])
+                eid = self._entry_id(state, topic, entry_id)
                 plan = self._plan_learnings(f"{topic}:{eid}", learnings, author=author)
                 learning_ids = [p["id"] for p in plan]
                 all_refs = list(refs or [])
@@ -782,7 +881,7 @@ class BlackboardMixin:
                     entry["learnings"] = plan
                 if turn is not None:
                     entry["turn"] = turn
-                write_locked(f, entry)
+                self._commit(f, state, entry)
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
         self._push_planned_learnings(plan, task_id=topic)
@@ -824,7 +923,7 @@ class BlackboardMixin:
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_blackboard(f)
+                state = self._load_for_write(f)
                 t = state["topics"].get(topic)
                 if t is None:
                     raise ValueError(f"unknown topic {topic!r}")
@@ -848,7 +947,7 @@ class BlackboardMixin:
                 if fields is None:
                     return None
                 entry: Dict[str, Any] = {
-                    "entry_id": self._new_entry_id(state["entries"]),
+                    "entry_id": self._entry_id(state, topic),
                     "topic": topic,
                     "action": AGENT_STARTED,
                     "role": role,
@@ -860,7 +959,7 @@ class BlackboardMixin:
                 }
                 entry.setdefault("summary", f"{role} run started (pid {entry.get('pid')})")
                 entry["timestamp"] = now
-                write_locked(f, entry)
+                self._commit(f, state, entry)
                 return entry
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -886,7 +985,7 @@ class BlackboardMixin:
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_blackboard(f)
+                state = self._load_for_write(f)
                 t = state["topics"].get(topic)
                 if t is None:
                     raise ValueError(f"unknown topic {topic!r}")
@@ -897,7 +996,7 @@ class BlackboardMixin:
                     return run["finished"]["entry_id"]
                 s = run["started"]
                 entry: Dict[str, Any] = {
-                    "entry_id": self._new_entry_id(state["entries"]),
+                    "entry_id": self._entry_id(state, topic),
                     "topic": topic,
                     "action": AGENT_FINISHED,
                     "started_id": started_id,
@@ -912,7 +1011,7 @@ class BlackboardMixin:
                 if data:
                     entry["data"] = data
                 entry["timestamp"] = time.time()
-                write_locked(f, entry)
+                self._commit(f, state, entry)
                 return entry["entry_id"]
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)

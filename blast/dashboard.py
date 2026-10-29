@@ -8,12 +8,18 @@ from __future__ import annotations
 import fcntl
 import re
 import time
-import uuid
 from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .core import SUMMARY_MAX_CHARS, BlastEngine, _iter_records, apply_tag_change, entry_text
+from .core import SUMMARY_MAX_CHARS, _iter_records, apply_tag_change, entry_text, next_entry_id, write_locked
+from .core.common import (
+    assign_numbers,
+    fold_topic_numbers,
+    match_topic,
+    number_topics_record,
+    topic_label,
+)
 from .projects import PROJECT_ID_RE
 from .runs import RUN_ACTIONS, pair_runs, run_summary
 
@@ -82,7 +88,9 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
     topics: Dict[str, Dict[str, Any]] = {}  # insertion order = declaration order
     referenced_files: set[str] = set()
 
-    for r in _read_records(blackboard_file):
+    records = _read_records(blackboard_file)
+    numbers, _ = fold_topic_numbers(records)
+    for r in records:
         tid = r.get("topic")
         if not tid:
             continue
@@ -131,6 +139,8 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
 
     topics_list = []
     for t in topics.values():
+        t["number"] = numbers.get(t["id"])  # None until a write records one
+        t["label"] = topic_label(t["id"], t["number"])
         t.pop("current_turn", None)
         turns_map = t.pop("turns_map")
         t["turns"] = [{"turn": n, "entries": turns_map[n], "anomalies": []} for n in sorted(turns_map)]
@@ -308,17 +318,50 @@ def read_project_file(roots: List[str], path: str) -> Dict[str, Any]:
     raise ProjectFileError(404, f"{path} not found in the project's workspace")
 
 
+def find_topic(blackboard_file: Path, query: str) -> str:
+    """The dashboard's version of BlastEngine.find_topic: an id, t12 / 12 / #12, or title
+    words. Raises LookupError listing every match when several titles match, and
+    UnknownTopicError (a KeyError) when nothing matches."""
+    topics = {t["id"]: t for t in replay_blackboard(blackboard_file)["topics"]}
+    return match_topic(query, topics)
+
+
+def _topic_entries(records: List[Dict[str, Any]], topic: str) -> List[Dict[str, Any]]:
+    """The records replay counts as ``topic``'s entries: its first DECLARE_TOPIC and after."""
+    out: List[Dict[str, Any]] = []
+    for r in records:
+        if r.get("topic") == topic and (out or r.get("action") == "DECLARE_TOPIC"):
+            out.append(r)
+    return out
+
+
 def _append_action(blackboard_file: Path, action: str, topic: str, author: str, **fields: Any) -> Dict[str, Any]:
-    entry = {
-        "entry_id": f"b_{uuid.uuid4().hex[:8]}",
-        "topic": topic,
-        "action": action,
-        "author": author,
-        **fields,
-        "timestamp": time.time(),
-    }
+    """Append a human action, numbered like every other entry of the topic (tN.<seq>) under
+    the board's LOCK_EX, so it never collides with an agent writing at the same time. Like
+    every engine write, it first numbers topics that have no number yet (one NUMBER_TOPICS
+    record), so the dashboard and the CLI hand out the same numbers."""
     blackboard_file.parent.mkdir(parents=True, exist_ok=True)
-    BlastEngine._append(blackboard_file, entry)
+    with open(blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            f.seek(0)
+            records = list(_iter_records(f, blackboard_file))
+            numbers, pending = fold_topic_numbers(records)
+            if pending:
+                assigned = assign_numbers(numbers, pending)
+                write_locked(f, number_topics_record(assigned))
+                numbers.update(assigned)
+            entry = {
+                "entry_id": next_entry_id(topic, _topic_entries(records, topic), numbers.get(topic)),
+                "topic": topic,
+                "action": action,
+                "author": author,
+                **fields,
+                "timestamp": time.time(),
+            }
+            write_locked(f, entry)
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
     return entry
 
 

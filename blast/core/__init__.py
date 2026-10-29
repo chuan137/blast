@@ -16,6 +16,7 @@ from .common import (
     new_event_id,
     new_memory_id,
     new_topic_id,
+    next_entry_id,
     write_locked,
     iter_records as _iter_records,
 )
@@ -95,6 +96,7 @@ __all__ = [
     "new_memory_id",
     "new_entry_id",
     "new_topic_id",
+    "next_entry_id",
     "_iter_records",
     "_IDENT_RE",
     "_SUBSPLIT_RE",

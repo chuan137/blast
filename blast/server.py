@@ -421,10 +421,14 @@ class _Handler(BaseHTTPRequestHandler):
         if pid is not None and not isinstance(pid, str):
             raise HTTPError(400, "project must be a string")
         p = self.server.project(pid)
-        known = dashboard.replay_blackboard(p.blackboard_file)["topics"]
-        if not any(t["id"] == topic for t in known):
+        # Same rules as the CLI: an id, t12 / 12 / #12, or title words.
+        try:
+            tid = dashboard.find_topic(p.blackboard_file, topic)
+        except KeyError:
             raise HTTPError(404, f"unknown topic {topic} in project {p.id}")
-        return body, p
+        except LookupError as e:  # several titles match: the message lists each one
+            raise HTTPError(400, str(e))
+        return {**body, "topic": tid}, p
 
     def _topic_action(self, p: Project, fn: Callable[..., Dict[str, Any]], **kwargs: Any) -> None:
         try:

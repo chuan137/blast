@@ -31,7 +31,7 @@ def test_declare_topic_bookend_and_exist_ok(engine):
         constraints=["16MB RAM", "Pure Python"],
         budget_max_turns=3,
     )
-    assert eid.startswith("b_")
+    assert eid.startswith("t1.")  # readable ids: the topic is numbered 1, entries are t1.<seq>
 
     # Duplicate declaration without exist_ok raises TopicExistsError
     with pytest.raises(TopicExistsError, match="already declared"):
@@ -60,7 +60,7 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
         action="PROPOSE",
         summary="Implement OrderedDict LRU with periodic cleanup.",
     )
-    assert eid1.startswith("b_")
+    assert eid1.startswith("t1.")  # readable ids: the topic is numbered 1, entries are t1.<seq>
 
     state = engine.get_blackboard_state(tid)
     assert state["current_turn"] == 1
@@ -77,7 +77,7 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
         verdict="CONTINUE",
         summary="LRU proposed, empirical RSS spike needed in Turn 2.",
     )
-    assert dec_id1.startswith("b_")
+    assert dec_id1.startswith("t1.")  # readable ids: the topic is numbered 1, entries are t1.<seq>
 
     state = engine.get_blackboard_state(tid)
     assert state["current_turn"] == 1
@@ -91,7 +91,7 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
         links=[{"relation": "tests", "entry_id": eid1}],
         summary="Workload peaked at 11.8MB RSS (<16MB constraint).",
     )
-    assert eid2.startswith("b_")
+    assert eid2.startswith("t1.")  # readable ids: the topic is numbered 1, entries are t1.<seq>
 
     # Turn 2: Decider check -> CONTINUE
     engine.decide_turn(
@@ -108,7 +108,7 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
         critique_type="ENDORSEMENT",
         summary="Empirical verification passes all constraints.",
     )
-    assert eid3.startswith("b_")
+    assert eid3.startswith("t1.")  # readable ids: the topic is numbered 1, entries are t1.<seq>
 
     # Turn 3: Decider check -> STOP (budget exhausted 3/3)
     dec_id3 = engine.decide_turn(
@@ -197,7 +197,7 @@ def test_budget_governance_and_extension_r4(engine):
 
     # Now Turn 2 is allowed
     eid = engine.record_turn(tid, action="SPIKE_RESULT", summary="Second spike after extension")
-    assert eid.startswith("b_")
+    assert eid.startswith("t1.")  # readable ids: the topic is numbered 1, entries are t1.<seq>
 
 
 def test_tags_replay_from_declare_and_tag_entries(engine):
@@ -282,7 +282,7 @@ def test_checkpoint_and_bounded_turn_context_g4(engine):
 
     # Checkpoint turns 1-2 with a cumulative summary.
     c_id = engine.checkpoint_topic(tid, summary="Turns 1-2: Proposal 1 verified by Spike 1.")
-    assert c_id.startswith("b_")
+    assert c_id.startswith("t1.")  # readable ids: the topic is numbered 1, entries are t1.<seq>
 
     # Turn 3 occurs after the checkpoint.
     t3_id = engine.record_turn(tid, action="CRITIQUE", summary="Critique after compaction")
@@ -322,7 +322,7 @@ def test_resolve_topic_2phase_consolidation(engine):
             {"summary": "Port 9443 is default gRPC endpoint", "category": "config", "repo": "server"},
         ],
     )
-    assert res_id.startswith("b_")
+    assert res_id.startswith("t1.")  # readable ids: the topic is numbered 1, entries are t1.<seq>
 
     state = engine.get_blackboard_state(tid)
     assert state["status"] == "RESOLVED"

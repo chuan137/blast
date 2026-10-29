@@ -4,6 +4,7 @@ Agents drive the turn loop with plain shell commands; every write goes through
 BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
 
     blast bb ls [--tag T ...]                    open topics (with every given tag)
+    blast bb number                              number old t_ topics now (any write also does it)
     blast bb show [TOPIC]                        bounded context for the next turn + what to do next
     blast bb declare TITLE --target ... --constraint ... --tag ... --budget 3
     blast bb record [TOPIC] --kind propose|spike|critique --summary ...
@@ -13,7 +14,7 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb checkpoint [TOPIC] --summary ...
     blast bb extend   [TOPIC] --turns 1 --summary ...     (humans only)
     blast bb tag      [TOPIC] --add T ... --remove T ...  change a topic's tags (no turn)
-    blast bb ref      b_... | e_... | refs/<file> | <project>:<ref>
+    blast bb ref      t12.3 | b_... | e_... | refs/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast project init ID [--root DIR] [--repo R ...]
     blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...] | migrate ID [--root DIR]
@@ -27,7 +28,9 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
 Every board lives in a project ($BLAST_HOME/projects/<id>/); long-term memory is shared.
 The project is --project, else $BLAST_PROJECT, else the registered project whose root
 contains the current directory. bb commands refuse to run when none matches.
-TOPIC may be omitted when $BLAST_TOPIC is set or exactly one topic is open.
+TOPIC may be omitted when $BLAST_TOPIC is set or exactly one topic is open. It is a topic
+id (t12, or an old t_<8hex>), a number (12 or #12) or words of the title. Entry ids are
+the topic id plus a sequence number (t12.3); old b_<8hex> ids stay valid everywhere.
 --summary is an entry's only text (Markdown, max 1500 chars): the first line is the
 headline shown in bounded reads, the rest elaborates. Longer material goes in --attach.
 Text options accept a literal, "-" for stdin, or "@path" to read a file.
@@ -39,6 +42,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -53,6 +57,7 @@ from ..core import (
     headline,
     normalize_tags,
 )
+from ..core.common import topic_label
 from ..projects import (
     NoProjectError,
     Project,
@@ -122,18 +127,30 @@ def _is_open(t: Dict[str, Any]) -> bool:
 
 
 def _resolve_topic(eng: BlastEngine, given: Optional[str]) -> str:
-    topics = eng.get_blackboard_state()["topics"]
+    """TOPIC as typed: an id (t12, old t_<8hex>), a number (12, #12) or words of its title."""
     tid = given or os.environ.get("BLAST_TOPIC")
     if tid:
-        if tid not in topics:
-            raise CliError(f"unknown topic {tid!r} (blast bb ls --all)")
-        return tid
+        try:
+            return eng.find_topic(tid)
+        except LookupError as e:
+            raise CliError(f"{e} (blast bb ls --all)")
+    topics = eng.get_blackboard_state()["topics"]
     open_ids = [k for k, t in topics.items() if _is_open(t)]
     if len(open_ids) == 1:
         return open_ids[0]
     if not open_ids:
         raise CliError("no open topic; pass TOPIC or declare one (blast bb declare)")
-    raise CliError("several open topics, pass one: " + ", ".join(open_ids))
+    raise CliError("several open topics, pass one: " + "; ".join(f"{k} {topics[k]['title']!r}" for k in open_ids))
+
+
+def _label(t: Dict[str, Any]) -> str:
+    """tN once the topic has a number, else its stored id."""
+    return topic_label(t["topic"], t.get("number"))
+
+
+def _ident(t: Dict[str, Any]) -> str:
+    """The number, then the stored id when it differs: `t3  t_20094df9`."""
+    return _label(t) if _label(t) == t["topic"] else f"{_label(t)}  {t['topic']}"
 
 
 def _pending_action(t: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -160,7 +177,7 @@ def _flag(t: Dict[str, Any]) -> str:
 
 def next_step(t: Dict[str, Any]) -> str:
     """One line telling the agent what the protocol expects next."""
-    tid = t["topic"]
+    tid = _label(t)
     if not _is_open(t):
         return f"topic is {t['status']}; nothing to do (a human can reopen it with extend)."
     if t["awaiting_decider"]:
@@ -222,6 +239,12 @@ def _entry_body(e: Dict[str, Any]) -> List[str]:
     if e.get("action") == "DECLARE_TOPIC" and e.get("tags"):
         out.append(f"    tags: {', '.join(e['tags'])}")
     return out
+
+
+def _check_attachments(paths: Optional[List[str]]) -> None:
+    for p in paths or []:
+        if not Path(p).expanduser().resolve().is_file():
+            raise CliError(f"--attach: no such file {Path(p).expanduser().resolve()}")
 
 
 def _attach(eng: BlastEngine, eid: str, paths: Optional[List[str]]) -> tuple[List[str], List[str]]:
@@ -297,9 +320,9 @@ def cmd_ls(args, eng: BlastEngine) -> None:
     if want:  # every given tag must be on the topic
         topics = [t for t in topics if set(want) <= set(t["tags"])]
     if args.json:
-        print(json.dumps([{k: t[k] for k in ("topic", "title", "status", "current_turn", "turns_used",
+        print(json.dumps([{k: t[k] for k in ("topic", "number", "title", "status", "current_turn", "turns_used",
                                                "budget_max_turns", "awaiting_decider", "halted_by_decider", "tags")}
-                          | {"flag": _flag(t)} for t in topics], indent=2))
+                          | {"label": _label(t), "flag": _flag(t)} for t in topics], indent=2))
         return
     if not topics:
         what = "open topics" if not args.all else "topics"
@@ -308,7 +331,22 @@ def cmd_ls(args, eng: BlastEngine) -> None:
         return
     for t in topics:
         tags = f"  [{', '.join(t['tags'])}]" if t["tags"] else ""
-        print(f"{t['topic']}  {t['turns_used']}/{t['budget_max_turns']} turns  {_flag(t):<22} {t['title']}{tags}")
+        print(f"{_ident(t)}  {t['turns_used']}/{t['budget_max_turns']} turns  {_flag(t):<22} {t['title']}{tags}")
+
+
+def cmd_number(args, eng: BlastEngine) -> None:
+    """Number every topic that has no number yet (normally the next write does it)."""
+    assigned = eng.number_topics()
+    if args.json:
+        print(json.dumps({"assigned": assigned}, indent=2))
+        return
+    if not assigned:
+        print(f"all topics in project {eng.project_id} are already numbered")
+        return
+    titles = eng.get_blackboard_state()["topics"]
+    print(f"numbered {len(assigned)} topic(s) in project {eng.project_id}:")
+    for tid, n in assigned.items():
+        print(f"{_ident(titles[tid])}  {titles[tid]['title']}")
 
 
 def cmd_show(args, eng: BlastEngine) -> None:
@@ -320,7 +358,7 @@ def cmd_show(args, eng: BlastEngine) -> None:
         print(json.dumps(ctx | {"next": next_step(t)}, indent=2, default=str))
         return
     out = [
-        f"# {tid}: {ctx['title']}",
+        f"# {_label(t)}: {ctx['title']}" + (f" ({tid})" if _label(t) != tid else ""),
         f"status {_flag(t) if _is_open(t) else ctx['status']}, turns used {ctx['turns_used']}/{ctx['budget_max_turns']}, "
         f"{ctx['turns_remaining']} remaining",
         f"target: {ctx['target'] or '-'}",
@@ -354,27 +392,33 @@ def cmd_show(args, eng: BlastEngine) -> None:
 
 
 def cmd_declare(args, eng: BlastEngine) -> None:
-    tid = args.topic or BlastEngine._new_topic_id()
     try:
         eid = eng.declare_topic(
-            tid, title=args.title, target=_text(args.target) or "",
+            args.topic or None, title=args.title, target=_text(args.target) or "",
             constraints=args.constraint, budget_max_turns=args.budget,
             author=_author(args), summary=_text(args.summary), refs=_split_ids(args.ref),
             tags=_tags(args.tag),
         )
-    except TopicExistsError as e:
+    except (TopicExistsError, ValueError) as e:
         raise CliError(str(e))
-    _wrote(args, eng, tid, eid, [f"topic {tid}"])
+    tid = args.topic or eid.rpartition(".")[0]
+    _wrote(args, eng, tid, eid, [f"topic {tid}: {args.title}"])
 
 
 def _record(args, eng: BlastEngine, action: str, **fields) -> None:
     tid = _resolve_topic(eng, args.topic)
-    eid = BlastEngine._new_entry_id(eng.get_blackboard_state()["entries"])
-    rels, copied_rels = _attach(eng, eid, args.attach)
+    copied_rels: List[str] = []
+
+    def attach(entry_id: str) -> List[str]:  # under the board lock, once the id is assigned
+        rels, copied = _attach(eng, entry_id, args.attach)
+        copied_rels.extend(copied)
+        return rels
+
+    _check_attachments(args.attach)
     try:
-        eng.record_turn(
-            tid, action, _text(args.summary), entry_id=eid,
-            refs=_split_ids(args.ref) + rels, author=_author(args),
+        eid = eng.record_turn(
+            tid, action, _text(args.summary), before_write=attach,
+            refs=_split_ids(args.ref), author=_author(args),
             **fields,
         )
     except BaseException:
@@ -428,10 +472,9 @@ def cmd_check(args, eng):
 
 def cmd_decide(args, eng):
     tid = _resolve_topic(eng, args.topic)
-    eid = BlastEngine._new_entry_id(eng.get_blackboard_state()["entries"])
-    eng.decide_turn(
+    eid = eng.decide_turn(
         tid, args.verdict.upper(), _text(args.summary), turn=args.turn, refs=_split_ids(args.ref), author=_author(args, "decider"),
-        max_stagnant_turns=args.max_stagnant, entry_id=eid,
+        max_stagnant_turns=args.max_stagnant,
     )
     rec = eng.get_blackboard_state(tid)["last_decider_check"] or {}
     extra = []
@@ -465,11 +508,10 @@ def cmd_resolve(args, eng):
     tid = _resolve_topic(eng, args.topic)
     learnings = _learnings(args)
     t = eng.get_blackboard_state(tid)
-    eid = BlastEngine._new_entry_id(eng.get_blackboard_state()["entries"])
-    eng.resolve_topic(
+    eid = eng.resolve_topic(
         tid, _text(args.summary), chosen_idea_id=args.chosen, status=args.status.upper(),
         turn=t["current_turn"] or None, learnings=learnings or None,
-        refs=_split_ids(args.ref), author=_author(args, "decider"), entry_id=eid,
+        refs=_split_ids(args.ref), author=_author(args, "decider"),
     )
     extra = [f"learnings -> long-term memory: {len(learnings)}"] if learnings else []
     _wrote(args, eng, tid, eid, extra)
@@ -611,7 +653,7 @@ def _session_context(args, eng, data: Dict[str, Any]) -> Optional[str]:
         return
     lines = [f"blast project {peng.project_id} ({peng.project_dir}): {len(topics)} open topic(s)"]
     for t in topics:
-        lines.append(f"- {t['topic']} \"{t['title']}\" {t['turns_used']}/{t['budget_max_turns']} turns, {_flag(t)}")
+        lines.append(f"- {_ident(t)} \"{t['title']}\" {t['turns_used']}/{t['budget_max_turns']} turns, {_flag(t)}")
     lines.append("Work on a topic with the blast-blackboard skill; `blast bb show <topic>` gives the turn context.")
     _hook_debug("session context emitted", topics=[t["topic"] for t in topics])
     return "\n".join(lines)
@@ -624,7 +666,9 @@ def owed_by_transcript(eng: BlastEngine, transcript: str) -> List[str]:
     pid = eng.project_id
 
     def wrote(eid: str) -> bool:  # the line _wrote prints; a bare id also shows up in reads (show, ls refs/)
-        return bool(eid) and f"recorded {eid}" in transcript
+        # Bounded: "recorded t1.1" must not match "recorded t1.12".
+        # A full stop may end the sentence ("recorded t1.1."); a digit after it may not.
+        return bool(eid) and re.search(rf"recorded {re.escape(eid)}(?!\w|\.\d)", transcript) is not None
 
     for t in eng.get_blackboard_state()["topics"].values():
         if not _is_open(t):
@@ -796,11 +840,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     def write_opts(sp, topic=True, summary_required=True):
         if topic:
-            sp.add_argument("topic", nargs="?", help="t_... (default: $BLAST_TOPIC or the only open topic)")
+            sp.add_argument("topic", nargs="?", help="t12, 12, #12, an old t_... id, or title words (default: $BLAST_TOPIC or the only open topic)")
         sp.add_argument("--summary", required=summary_required,
                         help="the entry's text, Markdown (text, -, or @file; max 1500 chars): "
                              "headline first line, then the elaboration")
-        sp.add_argument("--ref", action="append", help="b_/e_ id or refs/ path (repeat or comma-separate)")
+        sp.add_argument("--ref", action="append", help="entry id (t12.3 or b_...), e_ id or refs/ path (repeat or comma-separate)")
         sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
 
     def record_opts(sp):
@@ -814,6 +858,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--tag", action="append", help="only topics with this tag (repeatable: all must match)")
     sp.set_defaults(fn=cmd_ls)
 
+    sp = bb.add_parser("number", parents=[common],
+                       help="number every topic that has none yet (old t_ ids); the next write does it anyway")
+    sp.set_defaults(fn=cmd_number)
+
     sp = bb.add_parser("show", parents=[common], help="bounded context for the next turn")
     sp.add_argument("topic", nargs="?")
     sp.add_argument("--full", action="store_true", help="full summaries, not just headlines")
@@ -824,7 +872,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("declare", parents=[common], help="declare a topic")
     sp.add_argument("title")
-    sp.add_argument("--topic", help="topic id (default: generated t_<8hex>)")
+    sp.add_argument("--topic", help="hand-written topic id, no '.' ':' '/' (default: the next number, t1, t2, ...)")
     sp.add_argument("--target", help="what counts as answered")
     sp.add_argument("--constraint", action="append", help="repeatable")
     sp.add_argument("--budget", type=int, default=3, help="max turns (default 3)")
@@ -837,7 +885,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="action kind")
     record_opts(sp)
     sp.add_argument("--link", action="append", metavar="RELATION=ENTRY_ID",
-                    help="typed link: refines=b_..., tests=b_..., or reviews=b_... (repeatable)")
+                    help="typed link: refines=ID, tests=ID, or reviews=ID, ID like t12.3 or b_... (repeatable)")
     sp.add_argument("--verdict", choices=["CHALLENGE", "ENDORSEMENT"],
                     type=str.upper, help="critique judgment")
     sp.add_argument("--confidence", type=float, help="proposal or spike confidence")
@@ -860,7 +908,7 @@ def build_parser() -> argparse.ArgumentParser:
     write_opts(sp)
     sp.add_argument("--status", default="RESOLVED", type=str.upper,
                     choices=["RESOLVED", "ABANDONED", "BUDGET_LIMITED"])
-    sp.add_argument("--chosen", help="winning idea b_...")
+    sp.add_argument("--chosen", help="winning idea entry id (t12.3 or b_...)")
     sp.add_argument("--learning", action="append", help="one distilled, reusable fact (repeatable)")
     sp.add_argument("--learnings", help="JSON list (text, -, or @file) of {summary, category, tags, repo}")
     sp.add_argument("--category", default="decision", help="category for --learning items (default decision)")
@@ -887,7 +935,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
     sp.set_defaults(fn=cmd_tag)
 
-    sp = bb.add_parser("ref", parents=[common], help="resolve b_/e_ ids, refs/ files, or <project>:<ref>")
+    sp = bb.add_parser("ref", parents=[common], help="resolve entry ids (t12.3, b_...), e_ ids, refs/ files, or <project>:<ref>")
     sp.add_argument("ref")
     sp.set_defaults(fn=cmd_ref, project_mode="optional")
 
