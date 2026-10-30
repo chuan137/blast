@@ -17,15 +17,6 @@ def _push_worker(root, worker, n):
         engine.push_event(f"event {i} from {worker}", author=worker)
 
 
-def _claim_worker(root, worker, out):
-    engine = bound_engine(root, embedder=FakeEmbedder())
-    claimed = []
-    while (task := engine.claim_task(worker, lease_secs=60)) is not None:
-        claimed.append(task["task_id"])
-        assert engine.complete_task(task["task_id"], worker, {"by": worker})
-    out.put(claimed)
-
-
 def _run(target, args_list):
     procs = [ctx.Process(target=target, args=args) for args in args_list]
     for p in procs:
@@ -44,17 +35,3 @@ def test_concurrent_pushes_produce_valid_lines(tmp_path):
     records = [json.loads(l) for l in lines]  # any interleaving would fail here
     assert len(records) == N_PROCS * per_proc
     assert len({r["id"] for r in records}) == len(records)
-
-
-def test_each_task_claimed_exactly_once(tmp_path):
-    root, n_tasks = str(tmp_path), 60
-    engine = bound_engine(root, embedder=FakeEmbedder())
-    for i in range(n_tasks):
-        engine.register_task(f"t{i}", "work")
-
-    out = ctx.Queue()
-    _run(_claim_worker, [(root, f"w{i}", out) for i in range(N_PROCS)])
-    claimed = [tid for _ in range(N_PROCS) for tid in out.get(timeout=10)]
-
-    assert sorted(claimed) == sorted(f"t{i}" for i in range(n_tasks))
-    assert engine.claim_task("late") is None

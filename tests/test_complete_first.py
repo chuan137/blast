@@ -22,33 +22,6 @@ def _events(e):
     return [json.loads(l) for l in open(e.events_file) if l.strip()] if Path(e.events_file).exists() else []
 
 
-def test_late_completion_after_lease_expiry_writes_nothing(engine):
-    engine.register_task("t1", "do it")
-    assert engine.claim_task("A", lease_secs=-1)["assigned_to"] == "A"
-    assert engine.claim_task("B", lease_secs=60)["assigned_to"] == "B"
-    assert engine.complete_task("t1", "B", {}, learnings=[{"summary": "learning from B"}])
-    before = _bytes(engine)
-    assert engine.complete_task("t1", "A", {}, learnings=[{"summary": "learning from A"}]) is False
-    assert _bytes(engine) == before
-    assert [r["summary"] for r in _events(engine)] == ["learning from B"]
-
-
-def test_claims_of_one_task_do_not_share_learning_ids(engine):
-    engine.register_task("t1", "do it")
-    engine.claim_task("A", lease_secs=-1)
-    engine.claim_task("B", lease_secs=60)
-    assert engine.complete_task("t1", "B", {}, learnings=[{"summary": "from B"}])
-    done = [r for r in map(json.loads, open(engine.tasks_file)) if r["status"] == "COMPLETED"][-1]
-    ev = {r["id"]: r for r in _events(engine)}
-    assert [ev[i]["summary"] for i in done["learning_ids"]] == ["from B"]
-    # a re-registered task claimed afresh must not collide with the first claim's ids
-    first_ids = set(done["learning_ids"])
-    engine.register_task("t1b", "again")
-    engine.claim_task("C")
-    assert engine.complete_task("t1b", "C", {}, learnings=[{"summary": "from C"}])
-    assert not first_ids & {r["id"] for r in _events(engine) if r["summary"] == "from C"}
-
-
 def test_concurrent_resolve_loser_leaves_no_learnings(engine):
     """A second resolver arriving after the first has committed (but before its pushes
     finish) is refused and writes nothing; the events match the committed record."""
@@ -77,16 +50,15 @@ def test_concurrent_resolve_loser_leaves_no_learnings(engine):
 
 
 def test_crash_after_commit_recovers_each_id_once(engine):
-    engine.register_task("t1", "x")
-    engine.claim_task("A")
+    engine.declare_topic("tp", title="T", budget_max_turns=3)
     real_push = engine.push_event
 
     def boom(*a, **kw):
-        raise KeyboardInterrupt("crash after COMPLETED")
+        raise KeyboardInterrupt("crash after RESOLVE_TOPIC")
 
     engine.push_event = boom
     with pytest.raises(KeyboardInterrupt):
-        engine.complete_task("t1", "A", {}, learnings=[{"summary": "one"}, {"summary": "two"}])
+        engine.resolve_topic("tp", "done", learnings=[{"summary": "one"}, {"summary": "two"}])
     engine.push_event = real_push
     assert _events(engine) == []
     engine.recover_learnings()
@@ -95,10 +67,10 @@ def test_crash_after_commit_recovers_each_id_once(engine):
 
 
 def test_append_only_logs_have_no_runtime_truncate_or_replace():
-    """tasks.jsonl, events.jsonl, events.vecs.f32 and blackboard.jsonl are only ever appended to."""
+    """events.jsonl, events.vecs.f32 and blackboard.jsonl are only ever appended to."""
     core = Path(__file__).resolve().parent.parent / "blast" / "core"
     bad = []
-    for name in ("tasks.py", "memory.py", "blackboard.py"):
+    for name in ("memory.py", "blackboard.py"):
         for n, line in enumerate((core / name).read_text().splitlines(), 1):
             if re.search(r"\.truncate\(|os\.replace\(", line) and "memory_md" not in line and "tmp_file, self.memory" not in line:
                 bad.append(f"{name}:{n}: {line.strip()}")
@@ -144,12 +116,11 @@ def _mems(e):
     return [r["summary"] for r in _events(e) if r.get("type") == "MEMORY"]
 
 
-def test_post_commit_window_second_claim_refused_and_foreign_memory_kept(tmp_path):
-    """w1 has committed COMPLETED; while its pushes run, another process writes and w2 tries to claim."""
+def test_post_commit_window_foreign_memory_kept(tmp_path):
+    """w1 has committed RESOLVE_TOPIC; while its pushes run, another process writes."""
     e = bound_engine(str(tmp_path), embedder=FakeEmbedder())
     e.push_event("pre-existing fact")
-    e.register_task("t1", "x")
-    e.claim_task("w1", lease_secs=-1)
+    e.declare_topic("tp", title="T", budget_max_turns=3)
     real_push, state = e.push_event, {}
 
     def hooked(*a, **kw):
@@ -159,15 +130,13 @@ def test_post_commit_window_second_claim_refused_and_foreign_memory_kept(tmp_pat
             p.start()
             state["p"] = p
             assert started.wait(30)
-            state["w2"] = e.claim_task("w2")
             time.sleep(0.5)
         return real_push(*a, **kw)
 
     e.push_event = hooked
-    assert e.complete_task("t1", "w1", {}, learnings=[{"summary": "w1 lesson"}]) is True
+    e.resolve_topic("tp", "done", learnings=[{"summary": "w1 lesson"}])
     e.push_event = real_push
     _join([state["p"]])
-    assert state["w2"] is None
     assert {"pre-existing fact", "w1 lesson", "foreign memory during w1 pushes"} <= set(_mems(e))
 
 
@@ -189,16 +158,15 @@ def test_spawn_concurrent_resolve_exactly_one_winner(tmp_path):
 def test_spawn_recovery_racing_recovery_and_live_pushes(tmp_path):
     root = str(tmp_path)
     e = bound_engine(root, embedder=FakeEmbedder())
-    e.register_task("t1", "x")
-    e.claim_task("A")
+    e.declare_topic("tp", title="T", budget_max_turns=3)
     real_push = e.push_event
 
     def boom(*a, **kw):
-        raise KeyboardInterrupt("crash after COMPLETED")
+        raise KeyboardInterrupt("crash after RESOLVE_TOPIC")
 
     e.push_event = boom
     with pytest.raises(KeyboardInterrupt):
-        e.complete_task("t1", "A", {}, learnings=[{"summary": "one"}, {"summary": "two"}])
+        e.resolve_topic("tp", "done", learnings=[{"summary": "one"}, {"summary": "two"}])
     e.push_event = real_push
     barrier, out = ctx.Barrier(4), ctx.Queue()
     procs = [ctx.Process(target=_recoverer, args=(root, barrier, out)) for _ in range(3)]
@@ -227,8 +195,7 @@ def test_T6_blocked_writer_survives_complete_first(tmp_path):
 
     e = bound_engine(str(tmp_path), embedder=FakeEmbedder())
     e.push_event("pre-existing fact")
-    e.register_task("t1", "x")
-    e.claim_task("w1", lease_secs=-1)
+    e.declare_topic("tp", title="T", budget_max_turns=3)
     real_push, state = e.push_event, {}
     ino = os.stat(e.events_file).st_ino
 
@@ -246,7 +213,7 @@ def test_T6_blocked_writer_survives_complete_first(tmp_path):
         return real_push(*a, **kw)
 
     e.push_event = hooked
-    assert e.complete_task("t1", "w1", {}, learnings=[{"summary": "w1 lesson"}]) is True
+    e.resolve_topic("tp", "done", learnings=[{"summary": "w1 lesson"}])
     e.push_event = real_push
     _join([state["p"]])
     assert state["q"].get(timeout=5) == "ok"

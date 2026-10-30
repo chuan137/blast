@@ -2,10 +2,6 @@
 from typing import Any, Dict, List, Optional
 
 
-class TaskExistsError(ValueError):
-    """register_task() was called with a task_id that is already registered."""
-
-
 class SupersedeError(ValueError):
     """supersede_event() was called with an invalid or already-retired memory ID."""
 

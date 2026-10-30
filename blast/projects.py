@@ -4,7 +4,7 @@
       events.jsonl  events.vecs.f32  MEMORY.md     long-term memory, shared by every project
       projects/<id>/
         project.json                               id, name, repo, repos, roots
-        blackboard.jsonl  tasks.jsonl  refs/       this project's working memory
+        blackboard.jsonl  refs/       this project's working memory
 
 A project is registered explicitly (``blast project init``) and is found, in order,
 from an explicit id, ``$BLAST_PROJECT``, or the current directory falling under one of
@@ -28,7 +28,7 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
 PROJECT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 PROJECT_FILE = "project.json"
-BOARD_FILES = ("blackboard.jsonl", "tasks.jsonl")
+BOARD_FILES = ("blackboard.jsonl",)
 
 
 class ProjectError(ValueError):
@@ -89,10 +89,6 @@ class Project:
         return self.dir / "blackboard.jsonl"
 
     @property
-    def tasks_file(self) -> Path:
-        return self.dir / "tasks.jsonl"
-
-    @property
     def refs_dir(self) -> Path:
         return self.dir / "refs"
 
@@ -102,8 +98,7 @@ class Project:
 
     def ensure_files(self) -> None:
         self.refs_dir.mkdir(parents=True, exist_ok=True)
-        for f in (self.blackboard_file, self.tasks_file):
-            f.touch(exist_ok=True)
+        self.blackboard_file.touch(exist_ok=True)
 
 
 def validate_id(pid: str) -> str:
@@ -293,11 +288,11 @@ def _legacy_items(home: Path) -> List[Path]:
 
 def migrate_legacy(home: Path, pid: str, roots: Optional[List[str]] = None, name: Optional[str] = None,
                    repo: Optional[Any] = None, repos: Optional[List[str]] = None) -> Dict[str, Any]:
-    """Move a pre-project home's blackboard.jsonl, tasks.jsonl and refs/* into projects/<pid>/.
+    """Move a pre-project home's blackboard.jsonl and refs/* into projects/<pid>/.
 
     Files are renamed, never rewritten, so every record and every `refs/...` string stays
     byte-identical and still resolves (refs/ moves with its board). The target project is
-    created if needed; an existing one is used only while its board, queue and refs are empty."""
+    created if needed; an existing one is used only while its board and refs are empty."""
     home = Path(home)
     validate_id(pid)
     norm_roots = _norm_roots(roots)
@@ -305,7 +300,7 @@ def migrate_legacy(home: Path, pid: str, roots: Optional[List[str]] = None, name
     with _registry_lock(home):
         items = _legacy_items(home)
         if not items:
-            raise ProjectError(f"nothing to migrate: {home} has no pre-project blackboard, tasks or refs")
+            raise ProjectError(f"nothing to migrate: {home} has no pre-project blackboard or refs")
         existing = list_projects(home)
         for r in norm_roots:
             owner = _root_owner(existing, r, exclude_id=pid)
@@ -315,7 +310,7 @@ def migrate_legacy(home: Path, pid: str, roots: Optional[List[str]] = None, name
         pdir = projects_dir(home) / pid
         if (pdir / PROJECT_FILE).is_file():
             p = _read_project(pdir)
-            busy = [f.name for f in (p.blackboard_file, p.tasks_file) if _nonempty(f)]
+            busy = [f.name for f in (p.blackboard_file,) if _nonempty(f)]
             if p.refs_dir.is_dir():
                 busy += [f"refs/{x.name}" for x in sorted(p.refs_dir.iterdir())]
             if busy:

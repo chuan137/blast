@@ -56,7 +56,7 @@ def _quiet_model_loading():
 
 class LocalEmbedder:
     """Runs sentence-transformers in this process. The model loads on first use,
-    so code paths that never embed (e.g. the task queue) never pay for it."""
+    so code paths that never embed (e.g. the blackboard) never pay for it."""
 
     def __init__(self, model_name: str = DEFAULT_MODEL):
         self.model_id = model_name

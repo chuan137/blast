@@ -579,33 +579,3 @@ def test_L6_idf_on_corpus_not_filtered_pool(tmp_path):
     full = {r["id"]: r for r in e.query_events(q, gate=False)}
     scoped = {r["id"]: r for r in e.query_events(q, filter_repo="k", gate=False)}
     assert abs(full[tid]["idf_cov"] - scoped[tid]["idf_cov"]) < 0.05, "same doc, same query, different lexical score by filter"
-
-
-def test_L9_complete_task_learnings_hook(tmp_path):
-    """L9: complete_task must consolidate learnings into events.jsonl with deterministic IDs."""
-    e = bound_engine(str(tmp_path), embedder=FakeEmbedder())
-    e.register_task("task_deploy", "Deploy application")
-    e.claim_task("worker_1")
-    learnings = [
-        {"summary": "Never mount NFS with async on SQLite databases", "tags": ["nfs", "sqlite"]},
-        {"summary": "Always run health check after migration", "tags": ["migration"]},
-    ]
-    ok = e.complete_task(
-        "task_deploy",
-        "worker_1",
-        output={"status": "ok"},
-        learnings=learnings,
-    )
-    assert ok is True
-    # Verify events written
-    mems = list(e.get_active_memories().values()) if hasattr(e, "get_active_memories") else e.query_events("NFS SQLite")
-    assert len(mems) >= 1
-    # Check deterministic learning IDs
-    done = [json.loads(l) for l in open(e.tasks_file) if '"COMPLETED"' in l][-1]
-    id0, id1 = done["learning_ids"]
-    res0 = e.resolve_ref(id0)
-    res1 = e.resolve_ref(id1)
-    assert res0 is not None and res0["record"]["summary"] == "Never mount NFS with async on SQLite databases"
-    assert res1 is not None and res1["record"]["summary"] == "Always run health check after migration"
-
-

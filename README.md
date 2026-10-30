@@ -1,15 +1,15 @@
 # blast
 
-File-backed shared memory and task queue for multi-agent workflows.
+File-backed shared memory and blackboard for multi-agent workflows.
 
 - **Events**: append-only JSONL log of observations with metadata
   (repo, task, author) and a sentence embedding. Queries filter on
   metadata, then rank by cosine similarity.
-- **Tasks**: append-only task log with atomic claims (`flock`), leases,
-  dependencies and completion.
+- **Blackboard**: per-project append-only log of topics, turns and decider
+  verdicts; agent runs are recorded on it as `AGENT_STARTED` / `AGENT_FINISHED`.
 
 All state lives in `$BLAST_HOME` (default `~/.blast`). Long-term memory sits at
-the home root and is shared; each project gets its own blackboard, task queue and
+the home root and is shared; each project gets its own blackboard and
 `refs/` under `projects/<id>/`:
 
 ```
@@ -17,7 +17,7 @@ $BLAST_HOME/
   events.jsonl  events.vecs.f32  MEMORY.md     long-term memory, shared
   projects/<id>/
     project.json                               id, repo, repos, roots
-    blackboard.jsonl  tasks.jsonl  refs/       this project's working memory
+    blackboard.jsonl  refs/       this project's working memory
 ```
 
 ## Projects
@@ -37,7 +37,7 @@ wins). There is no default project: `blast bb ...` refuses to run in an
 unregistered directory, so two repos never share a board by accident.
 
 A project's `repos` (and primary `repo`) is its long-term-memory scope. Learnings written
-by `bb resolve` and `complete_task` are stamped with `repo`, and `mem query` and
+by `bb resolve` are stamped with `repo`, and `mem query` and
 `bb show --ltm` search all `project.repos` by default (`--scope all` widens).
 Topics are numbered per project (`t12`; commands also take `12`, `#12` or words of the title) and an entry is its topic id plus a sequence number (`t12.3`). Older `t_<8hex>` and `b_<8hex>` ids stay valid; an old topic gets its number on the board's next write (or `blast bb number`), in declaration order, through an appended `NUMBER_TOPICS` record. Entry ids are per project; cite another project's entry as `<project>:t12.3`.
 
@@ -60,10 +60,6 @@ from blast import BlastEngine
 blast = BlastEngine(project="vision")       # default $BLAST_PROJECT; without one, LTM only
 blast.push_event("NPU needs 64-byte aligned tensors", category="constraint", repo="vision-driver")
 blast.query_events("tensor padding", filter_repo="vision-driver", top_k=3)
-
-blast.register_task("quantize", "Quantize the model", dependencies=["export"])
-task = blast.claim_task("worker-1", lease_secs=300)
-blast.complete_task(task["task_id"], "worker-1", {"artifact": "model.rknn"})
 ```
 
 ## Agents: `blast` CLI, skill and hooks

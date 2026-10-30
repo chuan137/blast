@@ -1,4 +1,4 @@
-"""Blast core: file-backed shared memory, blackboard, and task queue subsystems."""
+"""Blast core: file-backed shared memory and blackboard subsystems."""
 from ..embeddings import Embedder, default_embedder
 from .blackboard import (
     SUMMARY_MAX_CHARS,
@@ -25,7 +25,6 @@ from .errors import (
     DuplicateMemoryError,
     RunConflictError,
     SupersedeError,
-    TaskExistsError,
     TopicClosedError,
     TopicExistsError,
     TurnOrderError,
@@ -52,7 +51,6 @@ from .memory import (
     _STOPWORDS,
     _SUBSPLIT_RE,
 )
-from .tasks import TasksMixin
 
 __all__ = [
     "BlastEngine",
@@ -60,12 +58,10 @@ __all__ = [
     "MemoryMixin",
     "LTMMixin",
     "BlackboardMixin",
-    "TasksMixin",
     "Memory",
     "CATEGORIES",
     "MAX_MEMORY_SUMMARY_CHARS",
     "format_memory_bullets",
-    "TaskExistsError",
     "SupersedeError",
     "DuplicateMemoryError",
     "TopicExistsError",

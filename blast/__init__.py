@@ -1,4 +1,4 @@
-"""Blast: file-backed shared memory and task queue for multi-agent workflows."""
+"""Blast: file-backed shared memory and blackboard for multi-agent workflows."""
 from .core import (
     CATEGORIES,
     BlastEngine,
@@ -6,7 +6,6 @@ from .core import (
     Memory,
     RunConflictError,
     SupersedeError,
-    TaskExistsError,
     TopicClosedError,
     TopicExistsError,
     TurnOrderError,
@@ -26,7 +25,6 @@ __all__ = [
     "DuplicateMemoryError",
     "RunConflictError",
     "SupersedeError",
-    "TaskExistsError",
     "TopicClosedError",
     "TopicExistsError",
     "TurnOrderError",

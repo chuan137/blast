@@ -1,4 +1,4 @@
-"""Main engine class unifying LTM, Blackboard, and Task queue subsystems."""
+"""Main engine class unifying the LTM and Blackboard subsystems."""
 import fcntl
 import logging
 import os
@@ -32,7 +32,6 @@ from .common import (
     write_locked,
 )
 from .memory import MemoryMixin
-from .tasks import TasksMixin
 
 log = logging.getLogger(__name__)
 
@@ -86,12 +85,12 @@ class BaseEngine:
         return list_projects(self.root)
 
 
-class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin, TasksMixin):
+class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
     """One BLAST_HOME. Long-term memory lives at the home root and is shared; the
-    blackboard, task queue and refs/ belong to a project (``projects/<id>/``).
+    blackboard and refs/ belong to a project (``projects/<id>/``).
 
     ``project`` binds the engine to a registered project (default ``$BLAST_PROJECT``).
-    An unbound engine still serves long-term memory; blackboard and task calls raise
+    An unbound engine still serves long-term memory; blackboard calls raise
     NoProjectError. ``for_project(id)`` gives a bound engine on the same home."""
 
     # Static and class method backward compatibility

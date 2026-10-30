@@ -55,7 +55,7 @@ def test_init_validates_ids_and_root_ownership(home, tmp_path):
     with pytest.raises(ProjectExistsError, match="already belongs to project 'a'"):
         init_project(home, "b", roots=[tmp_path / "repo"])
     p = init_project(home, "b", roots=[tmp_path / "repo" / "sub"])  # nested roots are fine
-    assert (p.dir / "blackboard.jsonl").exists() and (p.dir / "tasks.jsonl").exists() and p.refs_dir.is_dir()
+    assert (p.dir / "blackboard.jsonl").exists() and not (p.dir / "tasks.jsonl").exists() and p.refs_dir.is_dir()
     assert [x.id for x in list_projects(home)] == ["a", "b"]
 
 
@@ -83,7 +83,7 @@ def test_resolution_order_flag_env_cwd(home, tmp_path):
         resolve_project(home, cwd=tmp_path, env={})
 
 
-def test_unbound_engine_serves_ltm_but_refuses_board_and_tasks(home):
+def test_unbound_engine_serves_ltm_but_refuses_board(home):
     e = eng(home)
     assert e.project is None
     eid = e.push_event("shared fact")
@@ -93,8 +93,6 @@ def test_unbound_engine_serves_ltm_but_refuses_board_and_tasks(home):
         e.resolve_ref("events.jsonl")  # relative file refs require a bound project
     with pytest.raises(NoProjectError):
         e.declare_topic("t_1", title="x")
-    with pytest.raises(NoProjectError):
-        e.register_task("k", "x")
     assert not (home / "blackboard.jsonl").exists()  # nothing at the home root any more
 
 
@@ -107,7 +105,7 @@ def test_engine_reads_blast_project_env(home, monkeypatch):
 
 # ---------------------------------------------------------------- isolation
 
-def test_boards_tasks_and_refs_are_isolated(home):
+def test_boards_and_refs_are_isolated(home):
     init_project(home, "a")
     init_project(home, "b")
     a, b = eng(home, "a"), eng(home, "b")
@@ -115,10 +113,6 @@ def test_boards_tasks_and_refs_are_isolated(home):
     b.declare_topic("t_same", title="in b")  # same id, different board: no TopicExistsError
     assert a.get_blackboard_state("t_same")["title"] == "in a"
     assert b.get_blackboard_state("t_same")["title"] == "in b"
-
-    a.register_task("k1", "work")
-    assert b.claim_task("w") is None
-    assert a.claim_task("w")["task_id"] == "k1"
 
     (a.refs_dir / "x.md").write_text("only in a")
     assert a.resolve_ref("refs/x.md")["content"] == "only in a"
@@ -167,17 +161,6 @@ def test_explicit_learning_scope_wins(home):
     assert rec["repo"] == "other"
 
 
-def test_task_learnings_scoped_too(home):
-    init_project(home, "a", repo="ra")
-    a = eng(home, "a")
-    a.register_task("k", "x")
-    a.claim_task("w")
-    assert a.complete_task("k", "w", {}, learnings=[{"summary": "task fact"}])
-    done = [json.loads(l) for l in open(a.tasks_file) if '"COMPLETED"' in l][-1]
-    lid = done["learning_ids"][0]
-    assert a.resolve_ref(lid)["record"]["repo"] == "ra"
-
-
 # ---------------------------------------------------------------- migration
 
 def _legacy_home(home):
@@ -186,8 +169,6 @@ def _legacy_home(home):
          "budget_max_turns": 3, "status": "EXPLORING", "refs": ["refs/b_aaaa0001.md"]},
     ]
     (home / "blackboard.jsonl").write_text("".join(json.dumps(r) + "\n" for r in board))
-    (home / "tasks.jsonl").write_text(json.dumps({"task_id": "k", "status": "PENDING", "dependencies": [],
-                                                  "lease_until": 0, "assigned_to": None}) + "\n")
     (home / "refs").mkdir()
     (home / "refs" / "b_aaaa0001.md").write_text("legacy note")
     (home / "events.jsonl").write_text("")
@@ -199,14 +180,13 @@ def test_migrate_moves_files_byte_for_byte(home, tmp_path):
     with pytest.raises(NoProjectError, match="blast project migrate"):
         resolve_project(home, cwd=tmp_path, env={})
     res = migrate_legacy(home, "old", roots=[tmp_path / "repo"])
-    assert sorted(res["moved"]) == ["blackboard.jsonl", "refs/b_aaaa0001.md", "tasks.jsonl"]
-    assert not (home / "blackboard.jsonl").exists() and not (home / "tasks.jsonl").exists()
+    assert sorted(res["moved"]) == ["blackboard.jsonl", "refs/b_aaaa0001.md"]
+    assert not (home / "blackboard.jsonl").exists()
     assert not (home / "refs").exists()
     e = eng(home, "old")
     assert e.blackboard_file.read_bytes() == board_bytes
     assert e.resolve_ref("refs/b_aaaa0001.md")["content"] == "legacy note"  # refs moved with the board
     assert e.get_blackboard_state("t_old")["title"] == "Old"
-    assert e.claim_task("w")["task_id"] == "k"
     assert project_for_path(home, tmp_path / "repo").id == "old"
 
 
@@ -303,7 +283,7 @@ def test_cli_migrate(cli, home, tmp_path):
     code, out, _ = cli("project", "ls", cwd=tmp_path)
     assert "pre-project board" in out
     code, out, _ = cli("project", "migrate", "old", "--root", str(tmp_path / "repo"))
-    assert code == 0 and "moved 3 item(s)" in out
+    assert code == 0 and "moved 2 item(s)" in out
     code, out, _ = cli("bb", "ls", "--all", cwd=tmp_path / "repo")
     assert code == 0 and "t_old" in out
 

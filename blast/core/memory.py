@@ -152,7 +152,7 @@ class MemoryMixin:
 
     @property
     def embedder(self) -> Embedder:
-        # Resolved lazily: task-queue-only users never load a model.
+        # Resolved lazily: board-only users never load a model.
         if self._embedder is None:
             core_mod = sys.modules.get("blast.core")
             fn = getattr(core_mod, "default_embedder", default_embedder)
@@ -466,37 +466,33 @@ class MemoryMixin:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
     def recover_learnings(self) -> int:
-        """Re-push learnings of COMPLETED / RESOLVE_TOPIC records whose pushes were lost to
-        a crash after the commit. Returns how many ids were missing. Safe to run while
-        other workers are pushing."""
+        """Re-push learnings of RESOLVE_TOPIC records whose pushes were lost to a crash
+        after the commit. Returns how many ids were missing. Safe to run while other
+        workers are pushing."""
         recovered = 0
         present = self._present_event_ids()
-        for path, kind in ((self.tasks_file, "tasks"), (self.blackboard_file, "bb")):
-            if not Path(path).exists():
-                continue
-            with open(path, "r", encoding="utf-8", errors="replace") as f:
-                fcntl.flock(f, fcntl.LOCK_SH)
-                try:
-                    recs = [r for r in iter_records(f, Path(path)) if r.get("learnings")]
-                finally:
-                    fcntl.flock(f, fcntl.LOCK_UN)
-            for r in recs:
-                if kind == "tasks" and r.get("status") != "COMPLETED":
+        path = Path(self.blackboard_file)
+        if not path.exists():
+            return 0
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_SH)
+            try:
+                recs = [r for r in iter_records(f, path)
+                        if r.get("learnings") and r.get("action") == "RESOLVE_TOPIC"]
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+        for r in recs:
+            for p in r["learnings"]:
+                if p["id"] in present:
                     continue
-                if kind == "bb" and r.get("action") != "RESOLVE_TOPIC":
-                    continue
-                owner = r.get("task_id") or r.get("topic")
-                for p in r["learnings"]:
-                    if p["id"] in present:
-                        continue
-                    self.push_event(
-                        summary=p["summary"], category=p.get("category", "observation"),
-                        author=p.get("author", "agent"), repo=p.get("repo"),
-                        project_id=self.project_id, task_id=owner, payload=p.get("payload"),
-                        event_id=p["id"], exist_ok=True, tags=p.get("tags"),
-                    )
-                    if getattr(self, "_last_event_created", False):
-                        recovered += 1
+                self.push_event(
+                    summary=p["summary"], category=p.get("category", "observation"),
+                    author=p.get("author", "agent"), repo=p.get("repo"),
+                    project_id=self.project_id, task_id=r.get("topic"), payload=p.get("payload"),
+                    event_id=p["id"], exist_ok=True, tags=p.get("tags"),
+                )
+                if getattr(self, "_last_event_created", False):
+                    recovered += 1
         return recovered
 
     def push_memory(
