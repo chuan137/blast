@@ -1,7 +1,7 @@
 """Claude Code reviewer for the blast blackboard: one short-lived ``claude -p`` per review turn.
 
 The reviewer is a role (``reviewer_spec``) run by ``blast.agents``: the dispatcher
-(``blast-server --reviewer``, or ``python -m blast.reviewer watch``) starts a round on a
+(``blast-server``, or ``python -m blast.reviewer watch``) starts a round on an ``auto``-tagged
 task whenever its last finished turn was another author's PROPOSE or SPIKE_RESULT and the
 decider said CONTINUE. The round claims the task with AGENT_STARTED, runs ``claude -p``
 in isolation (no MCP servers, user plugins, skills or user settings; the review procedure is

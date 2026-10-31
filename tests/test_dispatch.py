@@ -60,7 +60,7 @@ def test_scan_starts_open_tasks_across_projects_within_limits(home):
     _eng(home, "alpha").declare_task("t_a2", "A2")
     _eng(home, "beta").declare_task("t_b1", "B1")
     runner = FakeRunner()
-    d = Dispatcher(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=1))
+    d = Dispatcher(home, runner=runner, alive=DEAD, auto_only=False).subscribe(_spec(max_running=2, max_per_cwd=1))
     started = d.scan()
     # One per project root (cwd), two in total: t_a2 waits for alpha's slot.
     assert started == [("alpha", "t_a1"), ("beta", "t_b1")]
@@ -74,7 +74,7 @@ def test_finished_run_frees_a_slot_and_triggers_rescan(home):
     _eng(home, "alpha").declare_task("t_a1", "A1")
     _eng(home, "alpha").declare_task("t_a2", "A2")
     runner = FakeRunner()
-    d = Dispatcher(home, runner=runner, alive=DEAD, interval=0.05).subscribe(_spec())
+    d = Dispatcher(home, runner=runner, alive=DEAD, interval=0.05, auto_only=False).subscribe(_spec())
     d.start()
     assert _wait(lambda: len(runner.calls) == 1)
     runner.release.set()
@@ -90,7 +90,7 @@ def test_reviewer_and_explore_split_the_work(home):
     eng.record_turn("t_rev", "PROPOSE", "idea", author="architect")
     eng.decide_turn("t_rev", "CONTINUE", "review it", author="architect")
     runner = FakeRunner()
-    d = (Dispatcher(home, runner=runner, alive=DEAD)
+    d = (Dispatcher(home, runner=runner, alive=DEAD, auto_only=False)
          .subscribe(_spec(REVIEWER)).subscribe(_spec(EXPLORER)))
     d.scan()
     roles = {c[1]: c[2] for c in runner.calls}
@@ -103,7 +103,7 @@ def test_project_without_root_is_skipped(tmp_path):
     init_project(tmp_path, "noroot", roots=[])
     _eng(tmp_path, "noroot").declare_task("t_x", "X")
     runner = FakeRunner()
-    d = Dispatcher(tmp_path, runner=runner).subscribe(_spec())
+    d = Dispatcher(tmp_path, runner=runner, auto_only=False).subscribe(_spec())
     assert d.scan() == []
 
 
@@ -115,7 +115,7 @@ def test_stop_kills_live_runs_and_records_abandoned(home):
     eng.declare_task("t_a1", "A1")
     spec = RoleSpec(name=EXPLORER, author="claude-explorer", timeout=60,
                     command=lambda ctx: [sys.executable, "-c", HANG])
-    d = Dispatcher(home).subscribe(spec)
+    d = Dispatcher(home, auto_only=False).subscribe(spec)
     d.scan()
     assert _wait(lambda: len(d.live) == 1)
     t0 = time.time()

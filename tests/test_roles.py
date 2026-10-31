@@ -193,9 +193,9 @@ def _server_specs(*argv):
     return {s.name: s for s in agent_specs(build_parser().parse_args(list(argv)))}
 
 
-def test_server_starts_the_roles_asked_for():
-    assert _server_specs() == {}
-    specs = _server_specs("--planner", "--explorer", "--reviewer", "--explorer-max", "3", "--planner-model", "sonnet")
+def test_server_runs_every_role_unless_told_not_to():
+    assert _server_specs("--no-agents") == {}
+    specs = _server_specs("--explorer-max", "3", "--planner-model", "sonnet")
     assert set(specs) == {"planner", "explorer", "reviewer"}
     assert specs["explorer"].max_running == 3 and specs["planner"].resume is False
     cmd = specs["planner"].command(ctx())
@@ -205,10 +205,10 @@ def test_server_starts_the_roles_asked_for():
     assert specs["planner"].env(ctx())["BLAST_PLAN_ROLES"] == "explorer"
 
 
-def test_a_planner_alone_can_plan_no_steps():
-    specs = _server_specs("--planner")
-    assert specs["planner"].env(ctx())["BLAST_PLAN_ROLES"] == ""
-    assert "no worker role runs on this server" in flag(specs["planner"].command(ctx()), "--append-system-prompt")
+def test_a_planner_without_workers_is_told_it_can_plan_no_steps():
+    spec = planner_spec(step_roles=[])
+    assert spec.env(ctx())["BLAST_PLAN_ROLES"] == ""
+    assert "no worker role runs on this server" in flag(spec.command(ctx()), "--append-system-prompt")
 
 
 def test_the_cli_refuses_steps_for_roles_that_do_not_run(tmp_path, e, capsys, monkeypatch):

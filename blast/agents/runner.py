@@ -145,6 +145,7 @@ def run_round(
     live: Optional[LiveRuns] = None,
     reviewer_enabled: bool = True,
     alive: Alive = pid_alive,
+    auto_only: bool = False,
 ) -> Dict[str, Any]:
     """Run one ``spec.name`` turn on ``project``/``task`` if the task is open for it. Blocking.
 
@@ -164,7 +165,7 @@ def run_round(
 
     def launch(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         work = open_work(t, spec.name, max_attempts=spec.max_attempts,
-                         reviewer_enabled=reviewer_enabled, alive=alive, tasks=tasks)
+                         reviewer_enabled=reviewer_enabled, alive=alive, tasks=tasks, auto_only=auto_only)
         if work is None:
             return None
         sess = last_session(t["entries"], spec.name, run_cwd) if spec.resume else None

@@ -49,6 +49,7 @@ from .errors import (
     TurnOrderError,
 )
 from .plans import (
+    AUTO_TAG,
     CLOSED,
     DECISIONS,
     DEFAULT_LIMITS,
@@ -287,7 +288,6 @@ class BlackboardMixin:
                         "learning_ids": [],
                         "entries": [],
                         "resolve_count": 0,
-                        "auto": bool(rec.get("auto")),
                         "max_cost_usd": rec.get("max_cost_usd"),
                         "plan_link": rec.get("plan") if isinstance(rec.get("plan"), dict) else None,
                     }
@@ -362,6 +362,7 @@ class BlackboardMixin:
                     action_turns.add(rn)
             t["turns_used"] = len(action_turns)
             t["budget_remaining"] = max(0, t["budget_max_turns"] - t["turns_used"])
+            t["auto"] = AUTO_TAG in t["tags"]
 
         numbers, unnumbered = fold_task_numbers(numbering)
         for tid, t in tasks.items():
@@ -439,8 +440,8 @@ class BlackboardMixin:
         ``task=None`` takes the project's next task number (t1, t2, ...) under the lock.
         Returns the declaration's entry id, ``<task>.0`` for a new task.
 
-        ``auto=True`` hands the task to the planner (docs/design/planner.md): it
-        becomes a parent that only takes PLAN entries, its work done by child tasks, with
+        ``auto=True`` tags it ``auto``, which hands it to the planner (docs/design/planner.md):
+        it becomes a parent that only takes PLAN entries, its work done by child tasks, with
         ``max_cost_usd`` (default DEFAULT_MAX_COST_USD) capping what its runs may spend."""
         if max_cost_usd is not None and not auto:
             raise ValueError("max_cost_usd only applies to auto tasks")
@@ -452,6 +453,8 @@ class BlackboardMixin:
         if isinstance(budget_max_turns, bool) or not isinstance(budget_max_turns, int) or budget_max_turns < 1:
             raise ValueError("budget_max_turns must be an integer >= 1")
         tags = normalize_tags(tags)
+        if auto and AUTO_TAG not in tags:
+            tags.append(AUTO_TAG)
 
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -494,7 +497,6 @@ class BlackboardMixin:
                 if metadata:
                     entry["metadata"] = metadata
                 if auto:
-                    entry["auto"] = True
                     entry["max_cost_usd"] = float(max_cost_usd if max_cost_usd is not None else DEFAULT_MAX_COST_USD)
                 self._commit(f, state, entry)
                 return eid
@@ -1010,7 +1012,8 @@ class BlackboardMixin:
             entry = {
                 "entry_id": eid, "task": child, "action": "DECLARE_TASK",
                 "author": plan.get("author") or DEFAULT_PLANNER_AUTHOR,
-                "title": step["title"], "target": step["target"], "constraints": constraints, "tags": [],
+                "title": step["title"], "target": step["target"], "constraints": constraints,
+                "tags": [AUTO_TAG] if step.get("auto", True) else [],
                 "status": "EXPLORING", "budget_max_turns": step["budget_turns"],
                 "summary": f"Declare task: {step['title']}\n\nStep {step['id']} ({stage['id']}) of {parent}'s plan "
                            f"{plan['entry_id']}, for {step['role']}.",
@@ -1020,7 +1023,8 @@ class BlackboardMixin:
             state["numbers"][number] = child
             state["entries"][eid] = entry
             state["tasks"][child] = {"task": child, "number": number, "status": "EXPLORING", "entries": [entry],
-                                    "plan_link": link, "auto": False, "constraints": constraints}
+                                    "plan_link": link, "auto": bool(entry["tags"]), "constraints": constraints,
+                                    "tags": list(entry["tags"])}
             children[step["id"]] = child
         return out
 
@@ -1096,7 +1100,8 @@ class BlackboardMixin:
                     raise PlanRejected(f"task {task!r} is a step of {t['plan_link'].get('parent')}'s plan; "
                                        f"plans are one level deep")
                 if not t.get("auto"):
-                    raise PlanRejected(f"task {task!r} is not an auto task (declare it with --auto)")
+                    raise PlanRejected(f"task {task!r} is not an auto task (declare it with --auto, "
+                                       f"or tag it: blast bb tag {task} --add auto)")
                 if t["status"] != "EXPLORING":
                     raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
                 ps = plan_status(t, state["tasks"])

@@ -1,6 +1,8 @@
 """Planner plans on the blackboard: validating a PLAN and folding a parent's progress.
 
-A task declared with ``auto`` is a *parent*: only the planner works on it. Each PLAN
+Agents only work on tasks tagged ``auto`` (AUTO_TAG); removing the tag pauses them, adding
+it back resumes. A task a person tags ``auto`` (``declare --auto``) is a *parent*: only the
+planner works on it. Each PLAN
 record carries one decision (``plan`` | ``done`` | ``give_up`` | ``ask``). A ``plan``
 lists stages, run one after another; a stage lists steps, run in parallel, and each
 step becomes an ordinary child task (its DECLARE_TASK carries a ``plan`` link back to
@@ -22,6 +24,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 from .errors import PlanRejected
 
 PLAN = "PLAN"
+AUTO_TAG = "auto"
 HUMAN_REPLY = "HUMAN_REPLY"
 PLAN_ACTIONS = (PLAN, HUMAN_REPLY)
 
@@ -115,6 +118,9 @@ def _norm_step(raw: Any, where: str, limits: PlanLimits) -> Dict[str, Any]:
     review = raw.get("review", True)
     if not isinstance(review, bool):
         raise PlanRejected(f"{where}: 'review' must be true or false")
+    auto = raw.get("auto", True)
+    if not isinstance(auto, bool):
+        raise PlanRejected(f"{where}: 'auto' must be true or false")
     inputs = raw.get("inputs") or []
     if not isinstance(inputs, list) or not all(isinstance(i, str) and i.strip() for i in inputs):
         raise PlanRejected(f"{where}: 'inputs' must be a list of non-empty strings")
@@ -125,7 +131,7 @@ def _norm_step(raw: Any, where: str, limits: PlanLimits) -> Dict[str, Any]:
         "id": sid, "role": role, "model": model,
         "title": _req_str(raw, "title", where), "target": _req_str(raw, "target", where),
         "success": success.strip(), "budget_turns": budget, "review": review, "writes": writes,
-        "inputs": [i.strip() for i in inputs],
+        "auto": auto, "inputs": [i.strip() for i in inputs],
     }
 
 
@@ -187,8 +193,14 @@ def step_ids(plan: Dict[str, Any]) -> Dict[str, int]:
 
 # -- progress -----------------------------------------------------------------------
 
+def is_auto(t: Dict[str, Any]) -> bool:
+    """Agents may work on this task: it carries the ``auto`` tag."""
+    return bool(t.get("auto"))
+
+
 def is_parent(t: Dict[str, Any]) -> bool:
-    return bool(t.get("auto")) and not t.get("plan_link")
+    """An auto task a person declared (not a plan step): the planner's."""
+    return is_auto(t) and not t.get("plan_link")
 
 
 def run_cost(entries: List[Dict[str, Any]]) -> float:
@@ -268,8 +280,8 @@ def plan_status(parent: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Dic
 
 
 __all__ = [
-    "CLOSED", "DECISIONS", "DEFAULT_LIMITS", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR",
+    "AUTO_TAG", "CLOSED", "DECISIONS", "DEFAULT_LIMITS", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR",
     "DEFAULT_STEP_ROLES", "HUMAN_REPLY", "PLAN", "PLAN_ACTIONS", "PLAN_ROLES_ENV", "PlanLimits", "StepRole",
-    "is_parent", "limits_for_roles", "limits_from_env", "normalize_stages", "plan_status", "run_cost",
+    "is_auto", "is_parent", "limits_for_roles", "limits_from_env", "normalize_stages", "plan_status", "run_cost",
     "step_ids",
 ]

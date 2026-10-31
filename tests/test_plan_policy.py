@@ -181,7 +181,7 @@ def test_dispatcher_sends_the_planner_and_the_step_roles(tmp_path):
         d.subscribe(_spec(name))
     d.scan()
     d.stop(timeout=5)
-    assert sorted(runner.calls) == [("t1", PLANNER), ("t2", EXPLORER)]
+    assert sorted(runner.calls) == [("t1", PLANNER)]  # t2 has no auto tag: never touched
 
     eng.record_plan("t1", "plan", "Go.", refs=["refs/note.md"],
                     stages=[{"id": "s1", "steps": [step("build", role="implementer")]}])   # t3
@@ -191,4 +191,32 @@ def test_dispatcher_sends_the_planner_and_the_step_roles(tmp_path):
         d.subscribe(_spec(name))
     d.scan()
     d.stop(timeout=5)
-    assert sorted(runner.calls) == [("t2", EXPLORER), ("t3", IMPLEMENTER)]
+    assert sorted(runner.calls) == [("t3", IMPLEMENTER)]
+
+
+def test_only_tasks_tagged_auto_are_automated(e, parent):
+    plan(e, [{"id": "s1", "steps": [step("a"), step("by-hand", auto=False)]}])
+    ts = tasks(e)
+    assert ts["t2"]["tags"] == ["auto"] and ts["t3"]["tags"] == []
+    assert open_work(ts["t2"], EXPLORER, alive=DEAD, tasks=ts, auto_only=True)["kind"] == "turn"
+    assert open_work(ts["t3"], EXPLORER, alive=DEAD, tasks=ts, auto_only=True) is None
+    assert open_work(ts["t3"], EXPLORER, alive=DEAD, tasks=ts)["kind"] == "turn"  # a round by hand may
+    assert not child_stuck(ts["t3"], alive=DEAD)  # it waits for a person, it is not stuck
+
+    e.tag_task("t2", remove=["auto"], author="human")  # pause
+    ts = tasks(e)
+    assert open_work(ts["t2"], EXPLORER, alive=DEAD, tasks=ts, auto_only=True) is None
+    assert planner_due(ts[parent], ts, alive=DEAD) is None
+    e.tag_task(parent, remove=["auto"], author="human")  # the parent too: no longer the planner's
+    ts = tasks(e)
+    assert open_work(ts[parent], PLANNER, alive=DEAD, tasks=ts, auto_only=True) is None
+    e.tag_task(parent, add=["auto"], author="human")
+    e.tag_task("t2", add=["auto"], author="human")  # resume
+    ts = tasks(e)
+    assert open_work(ts["t2"], EXPLORER, alive=DEAD, tasks=ts, auto_only=True)["kind"] == "turn"
+
+
+def test_a_person_can_hand_an_existing_task_to_the_planner(e):
+    e.declare_task(None, title="Started by hand")
+    e.tag_task("t1", add=["auto"], author="human")
+    assert work(e, "t1", PLANNER, auto_only=True)["kind"] == "plan"

@@ -55,8 +55,12 @@ blast mem query "..." [--scope all]                   # search long-term memory
 
 ## Planned tasks
 
-A task declared with `--auto` belongs to the planner: it takes no turns of its
-own, and `blast bb show` on it prints its plan, its steps and what they cost.
+Agents (`blast-server`) only work on tasks tagged `auto`. A task declared with
+`--auto` (or tagged `auto` later) belongs to the planner: it takes no turns of
+its own, and `blast bb show` on it prints its plan, its steps and what they
+cost. The planner's steps are tagged `auto` too. `blast bb tag <task> --remove
+auto` pauses a task, `--add auto` resumes it; a step without the tag waits for
+a person.
 Its steps are ordinary child tasks; `show` on one names the step and its parent.
 When you work on a step:
 

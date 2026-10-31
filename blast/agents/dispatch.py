@@ -36,9 +36,10 @@ Handler = Callable[[Dict[str, Any]], None]
 
 
 class Dispatcher:
-    def __init__(self, home: Path, *, interval: float = 1.0, rescan_secs: float = 30.0,
+    def __init__(self, home: Path, *, interval: float = 1.0, rescan_secs: float = 30.0, auto_only: bool = True,
                  alive: Alive = pid_alive, runner: Callable[..., Dict[str, Any]] = run_round) -> None:
         self.home = Path(home)
+        self.auto_only = auto_only  # only tasks tagged auto; False lets it work every open task
         self.interval = interval
         self.rescan_secs = rescan_secs
         self.alive = alive
@@ -101,7 +102,8 @@ class Dispatcher:
                     if not self._has_slot(spec, cwd) or (p.id, tid) in self._running:
                         continue
                     if open_work(t, spec.name, max_attempts=spec.max_attempts,
-                                 reviewer_enabled=reviewer_enabled, alive=self.alive, tasks=tasks) is None:
+                                 reviewer_enabled=reviewer_enabled, alive=self.alive, tasks=tasks,
+                                 auto_only=self.auto_only) is None:
                         continue
                     self._spawn(p.id, tid, spec, cwd)
                     started.append((p.id, tid))
@@ -122,7 +124,8 @@ class Dispatcher:
             out: Dict[str, Any] = {"project": project, "task": task, "role": spec.name, "ran": False}
             try:
                 out = self.runner(self.home, project, task, spec, cwd=cwd, live=self.live,
-                                  reviewer_enabled=REVIEWER in self.specs, alive=self.alive)
+                                  reviewer_enabled=REVIEWER in self.specs, alive=self.alive,
+                                  auto_only=self.auto_only)
                 log_run(out)
             except Exception:  # noqa: BLE001
                 log.exception("%s %s:%s: run failed", spec.name, project, task)

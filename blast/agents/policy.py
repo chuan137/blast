@@ -15,6 +15,9 @@ A task is *open* for role R when (design: docs/design/blackboard-events.md §3):
      turn written by an interactive session is never touched;
 3. R has fewer than ``max_attempts`` runs since the task's last domain entry.
 
+Automation only touches tasks tagged ``auto``: the dispatcher calls open_work with
+``auto_only=True``; a round started by hand on a named task does not.
+
 Planned tasks (docs/design/planner.md) add two rules, and need every task on the
 board (``tasks=``) to apply them:
 
@@ -26,7 +29,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional, Tuple
 
-from ..core.plans import CLOSED, is_parent, plan_status
+from ..core.plans import CLOSED, is_auto, is_parent, plan_status
 from ..runs import (
     TURN_ACTIONS,
     Alive,
@@ -143,8 +146,8 @@ def child_stuck(t: Task, *, max_attempts: int = 2, reviewer_enabled: bool = True
     neither its worker nor (when it asked for one) the reviewer has anything to do
     within the retry limit. Typically its runs kept failing, or its turn budget ran out
     on a CONTINUE. The planner decides what happens to it."""
-    if t["status"] != "EXPLORING" or active_runs(t["entries"], now, alive):
-        return False
+    if t["status"] != "EXPLORING" or not is_auto(t) or active_runs(t["entries"], now, alive):
+        return False  # a step without the auto tag waits for a person, it is not stuck
     roles = [worker_role(t)] + ([REVIEWER] if reviewer_enabled and wants_review(t) else [])
     for role in roles:
         work = _task_work(t, role, reviewer_enabled=reviewer_enabled, now=now, alive=alive)
@@ -236,8 +239,11 @@ def next_work(t: Task, role: str, *, reviewer_enabled: bool = True, now: Optiona
 
 def open_work(t: Task, role: str, *, max_attempts: int = 2, reviewer_enabled: bool = True,
               now: Optional[float] = None, alive: Alive = pid_alive,
-              tasks: Optional[Tasks] = None) -> Optional[Work]:
-    """The work ``role`` should start now, or None when the task is not open for it."""
+              tasks: Optional[Tasks] = None, auto_only: bool = False) -> Optional[Work]:
+    """The work ``role`` should start now, or None when the task is not open for it.
+    ``auto_only``: only tasks tagged ``auto`` (what the dispatcher asks)."""
+    if auto_only and not is_auto(t):
+        return None
     if active_runs(t["entries"], now, alive):
         return None
     work = next_work(t, role, reviewer_enabled=reviewer_enabled, now=now, alive=alive, tasks=tasks,

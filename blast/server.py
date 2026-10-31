@@ -4,8 +4,12 @@ serves the dashboard, so short-lived agents don't each pay the model load.
     uv run blast-server                          # http://127.0.0.1:8765
     uv run blast-server --home ./test_blast_home
     uv run blast-server --no-embed               # dashboard only, no model
-    uv run blast-server --reviewer               # + Claude reviewer rounds on every project (blast/agents)
-    uv run blast-server --planner --explorer --reviewer   # + plan and work --auto tasks (docs/design/planner.md)
+    uv run blast-server --no-agents              # no agent runs: dashboard and embeddings only
+
+By default the server also runs the agents (blast/agents, docs/design/planner.md) on every
+project's tasks tagged `auto`: the planner on tasks declared with --auto, the explorer and
+the reviewer on their plan steps. Tasks without the tag are never touched; removing the tag
+(blast bb tag TASK --remove auto) pauses a task, adding it back resumes it.
 
 The dashboard is up as soon as the port is bound; the model loads in a
 background thread. /embed requests that arrive meanwhile wait for that load
@@ -512,29 +516,20 @@ def start_pipeline(server: BlastServer, gate: Optional[str] = None, writer: Opti
 
 
 def agent_specs(args: argparse.Namespace) -> List[Any]:
-    """The roles to run, from the --reviewer / --planner / --explorer flags.
+    """The roles the server runs: all of them (explorer, reviewer, planner), unless
+    --no-agents. The planner plans steps only for the worker roles started here."""
+    if args.no_agents:
+        return []
+    from .agents.roles import explorer_spec, planner_spec
+    from .core.plans import DEFAULT_STEP_ROLES
+    from .reviewer import reviewer_spec
 
-    The planner only plans steps for worker roles that run here, so a plan never waits
-    on a role nobody started."""
-    specs: List[Any] = []
-    if args.explorer:
-        from .agents.roles import explorer_spec
-
-        specs.append(explorer_spec(model=args.explorer_model, timeout=args.explorer_timeout,
-                                   max_running=args.explorer_max))
-    if args.reviewer:
-        from .reviewer import reviewer_spec
-
-        specs.append(reviewer_spec(model=args.reviewer_model, timeout=args.reviewer_timeout))
-    if args.planner:
-        from .agents.roles import planner_spec
-        from .core.plans import DEFAULT_STEP_ROLES
-
-        workers = [s.name for s in specs if s.name in DEFAULT_STEP_ROLES]
-        if not workers:
-            log.warning("planner: no worker role runs here (add --explorer), so its plans can only ask, "
-                        "finish or give up")
-        specs.append(planner_spec(model=args.planner_model, timeout=args.planner_timeout, step_roles=workers))
+    specs: List[Any] = [
+        explorer_spec(model=args.explorer_model, timeout=args.explorer_timeout, max_running=args.explorer_max),
+        reviewer_spec(model=args.reviewer_model, timeout=args.reviewer_timeout),
+    ]
+    workers = [s.name for s in specs if s.name in DEFAULT_STEP_ROLES]
+    specs.append(planner_spec(model=args.planner_model, timeout=args.planner_timeout, step_roles=workers))
     return specs
 
 
@@ -547,19 +542,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--no-embed", action="store_true", help="don't load a model; dashboard only")
     parser.add_argument("-v", "--verbose", action="store_true", help="log every request")
-    parser.add_argument("--reviewer", action="store_true",
-                        help="watch every project's blackboard and run a Claude reviewer round (claude -p, one "
-                             "process per round, in the project's first root) whenever a proposal or spike is due")
+    parser.add_argument("--no-agents", action="store_true",
+                        help="run no agents (planner, explorer, reviewer): dashboard and embeddings only")
     parser.add_argument("--reviewer-model", help="model for reviewer rounds (default: Claude Code's)")
     parser.add_argument("--reviewer-timeout", type=float, default=600.0, help="seconds per round (default 600)")
-    parser.add_argument("--planner", action="store_true",
-                        help="plan --auto tasks: a Claude planner run (claude -p, opus) whenever one needs a "
-                             "decision; its steps run as child tasks for the worker roles started here")
     parser.add_argument("--planner-model", default="opus", help="model for planner runs (default opus)")
     parser.add_argument("--planner-timeout", type=float, default=600.0, help="seconds per run (default 600)")
-    parser.add_argument("--explorer", action="store_true",
-                        help="run Claude explorer turns (investigate, experiment) on tasks open for the explorer: "
-                             "plan steps, and tasks declared by hand")
     parser.add_argument("--explorer-model", default="sonnet",
                         help="model for explorer turns when the step names none (default sonnet)")
     parser.add_argument("--explorer-timeout", type=float, default=900.0, help="seconds per turn (default 900)")

@@ -4,7 +4,7 @@
     python -m blast.agents round explorer t6                   # one explorer turn, if t6 is open for it
     python -m blast.agents hook-stop planner                   # Claude Code Stop hook (passed to runs)
 
-The server runs these roles continuously (blast-server --planner --explorer); ``round``
+The server runs these roles continuously on tasks tagged auto (blast-server); ``round``
 runs one by hand, through the same claim on the board, so it never collides with it.
 """
 from __future__ import annotations

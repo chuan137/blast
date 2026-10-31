@@ -19,7 +19,9 @@
 
 **父任务负责协调，子任务负责干活。**
 
-- 标记为自动的任务（`auto`）成为**父任务**。它自己不走 PROPOSE/CRITIQUE 轮次，只由 planner 处理。
+- **所有 agent 只碰带 `auto` 标签的任务**，没有这个标签的任务永远不会被自动化碰到。去掉标签（`blast bb tag <任务> --remove auto`）就暂停，加回来就恢复。
+- 人声明时带 `--auto`（或之后打上 `auto` 标签）的任务成为**父任务**。它自己不走 PROPOSE/CRITIQUE 轮次，只由 planner 处理。
+- planner 建的子任务默认也带 `auto`。步骤写 `"auto": false` 时，子任务不打标签，等人来做，所在阶段也跟着等；这种子任务不算“卡住”。
 - planner 每次运行输出一个**决策**：给出计划、完成、放弃，或向人提问。
 - 计划由一个或多个**阶段**组成，阶段之间串行；一个阶段包含一个或多个**步骤**，阶段内并行。每个步骤落成一个普通的**子任务**，带着 planner 指定的角色、模型、预算和成功标准。子任务就用现有的轮次循环、reviewer 和 decider，不需要改。所以：
   - 单 agent = 一个阶段、一个步骤
@@ -217,7 +219,7 @@ t9        排队，等 explorer 有空位
 
 ### 交互式任务不受影响
 
-planner 只处理 `auto` 任务（`blast bb declare --auto`，或 dashboard 上勾选）。没有标记的任务和现在完全一样，planner 不会去碰人正在交互推进的任务。
+自动循环（dispatcher）只处理带 `auto` 标签的任务（`blast bb declare --auto`，或 `blast bb tag <任务> --add auto`）。没有标签的任务，包括人正在交互推进的任务，planner、explorer、reviewer 都不会碰。手动跑的一轮（`python -m blast.agents round ...`、`python -m blast.reviewer round ...`）是人点名要跑的，不受这个限制。
 
 ## 5. planner 的上下文
 
@@ -257,7 +259,7 @@ planner 只处理 `auto` 任务（`blast bb declare --auto`，或 dashboard 上�
 
 改动很小，因为写入都在引擎里完成：
 
-- 订阅 `planner`、`explorer`、`implementer`（`blast-server --planner --explorer --reviewer`；模型、超时和 explorer 并发数都有对应参数）。
+- `blast-server` 默认启动全部角色（planner、explorer、reviewer），`--no-agents` 一个都不启动；模型、超时和 explorer 并发数都有对应参数。
 - planner 只能为 server 上实际启动了的执行角色排步骤：server 把这些角色通过 `$BLAST_PLAN_ROLES` 传给 planner 子进程，planner 的提示词只列出它们，`blast bb plan` 也按它校验。没有启动任何执行角色时，planner 只能 `ask`、`done` 或 `give_up`。
 - 扫描时，除了现有的逐任务、逐角色检查，再把 planner 加进去。父任务只会对 planner 开放。
 - 派发前检查父任务的累计花费（子任务的花费按 `plan.parent` 汇总）。
@@ -299,7 +301,7 @@ PLAN #3  ask  "s1b 测不出来，要不要只做 s1a 的方案？"   [回答]
 2. ~~policy：`planner_due`、子任务按 `plan.role` 派发、“卡住”的判定。配单元测试，覆盖现有任务行为不变。~~（已完成：`blast/agents/policy.py`、`tests/test_plan_policy.py`）
 3. ~~CLI：`blast bb plan`、`blast bb reply`、`blast bb declare --auto --max-cost`、`blast bb resolve --attach`。~~（已完成：`blast bb show` 在父任务上显示计划、各阶段子任务和花费，`blast bb ls` 标出父子关系；`tests/test_cli_plan.py`）
 4. ~~角色：planner 和 explorer 的 RoleSpec 与提示词；`RunContext.model`。~~（已完成：`blast/agents/roles.py`、`hooks.py`、`__main__.py`，提示词在 `blast/prompts/planner/` 和 `blast/prompts/explorer/`；`tests/test_roles.py`）
-5. ~~Dispatcher 和 server 参数，加花费检查。~~（已完成：`blast-server --planner --explorer --reviewer`；花费检查在 policy 里，超上限的父任务的子任务不再派发）
+5. ~~Dispatcher 和 server 参数，加花费检查。~~（已完成：`blast-server` 默认启动全部角色，`--no-agents` 关闭；只碰带 `auto` 标签的任务；花费检查在 policy 里，超上限的父任务的子任务不再派发）
 6. Dashboard：父任务时间线、回答按钮、父子折叠。
 7. 端到端：用假 agent（`tests/fake_agent.py`）跑完 单 agent / fan-out / 多阶段 continue / replan / 卡住后重新规划 / 超花费 这几条路径。
 8. `implementer` 角色（`writes: true`），最后做，因为风险最高。

@@ -74,7 +74,10 @@ and why, what to check when this plan's stage(s) end>" \
 
 - Ids are lowercase letters, digits, `-` or `_`, unique within the plan.
 - Step fields: `id`, `role`, `title`, `target` (required); `model`, `success`,
-  `budget_turns`, `review`, `writes`, `inputs` (optional).
+  `budget_turns`, `review`, `writes`, `inputs`, `auto` (optional).
+- Steps are tagged `auto`, so agents work them. Set `"auto": false` for a step a
+  person must do (a decision in a meeting, access you lack): it waits for them,
+  and its stage waits with it.
 - `--decision ask` takes `--question "..."` and no stages; `done` and `give_up`
   take no stages. Every PLAN needs `--summary` and `--note`.
 - Exit code 3 means a plan rule refused it, and nothing was written. Read the

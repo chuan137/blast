@@ -38,8 +38,8 @@ the task id plus a sequence number (t12.3); old b_<8hex> ids stay valid everywhe
 headline shown in bounded reads, the rest elaborates. Longer material goes in --attach.
 Text options accept a literal, "-" for stdin, or "@path" to read a file.
 Author defaults to $BLAST_AUTHOR (else "agent"); decide/resolve write as "decider".
-An --auto task is planned: the planner writes PLANs and its steps run as child tasks
-(docs/design/planner.md). A child resolves RESOLVED only with a handoff doc (--attach).
+Agents only work on tasks tagged auto. An --auto task is planned: the planner writes
+PLANs and its steps run as child tasks, tagged auto too (docs/design/planner.md). A child resolves RESOLVED only with a handoff doc (--attach).
 Exit codes: 0 ok, 2 bad input, 3 refused by the turn or plan rules (read the "next:" line).
 """
 from __future__ import annotations
