@@ -1,6 +1,6 @@
 # Planner：自动规划与派发 — 设计
 
-2026-10-31 · @Chuan Miao · 状态：设计已定，实现中（第 1、2 步已完成）
+2026-10-31 · @Chuan Miao · 状态：设计已定，实现中（第 1–3 步已完成）
 
 ## 背景
 
@@ -139,7 +139,7 @@ flowchart LR
 
 ### 校验（代码层护栏）
 
-planner 通过 `blast bb plan <task> --json - --attach <笔记>` 写 PLAN。引擎在 board 的 `LOCK_EX` 内校验，不通过就拒绝（退出码 3，和现有轮次规则一致），planner 看到错误后可以改了重写：
+planner 通过 `blast bb plan <task> --decision plan --stages @stages.json --summary ... --attach <笔记>` 写 PLAN（`--stages` 接受 JSON 文本、`-` 或 `@文件`；`--json` 在所有命令上表示机器可读输出，所以不用它传计划）。引擎在 board 的 `LOCK_EX` 内校验，不通过就拒绝（退出码 3，和现有轮次规则一致），planner 看到错误后可以改了重写：
 
 | 检查 | 默认值 |
 | --- | --- |
@@ -291,7 +291,7 @@ PLAN #3  ask  "s1b 测不出来，要不要只做 s1a 的方案？"   [回答]
 
 1. ~~引擎：`record_plan`（校验 + PLAN + 第一阶段子任务声明，在同一把锁内）、子任务 resolve 时的阶段推进和 `inputs` 解析、`HUMAN_REPLY`、replay 中的父子关系和阶段状态推导、`--auto` 声明、planner 子任务 `RESOLVED` 时必须附交接文档。配单元测试。~~（已完成：`blast/core/plans.py`、`BlastEngine.record_plan` / `reply_task` / `plan_status`、`tests/test_plans.py`）
 2. ~~policy：`planner_due`、子任务按 `plan.role` 派发、“卡住”的判定。配单元测试，覆盖现有任务行为不变。~~（已完成：`blast/agents/policy.py`、`tests/test_plan_policy.py`）
-3. CLI：`blast bb plan`、`blast bb reply`、`blast bb declare --auto --max-cost`、`blast bb resolve --attach`。
+3. ~~CLI：`blast bb plan`、`blast bb reply`、`blast bb declare --auto --max-cost`、`blast bb resolve --attach`。~~（已完成：`blast bb show` 在父任务上显示计划、各阶段子任务和花费，`blast bb ls` 标出父子关系；`tests/test_cli_plan.py`）
 4. 角色：planner 和 explore 的 RoleSpec 与提示词；`RunContext.model`。
 5. Dispatcher 和 server 参数，加花费检查。
 6. Dashboard：父任务时间线、回答按钮、父子折叠。

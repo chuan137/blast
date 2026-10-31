@@ -929,7 +929,8 @@ class BlackboardMixin:
                 if link and st == "RESOLVED" and not _has_ref_file(all_refs):
                     raise PlanRejected(
                         f"task {task!r} is a step of {link.get('parent')}'s plan: attach a handoff doc "
-                        f"(a refs/ file) to resolve it, or resolve it ABANDONED with the reason")
+                        f"(a refs/ file: blast bb resolve --attach FILE) to resolve it, or resolve it "
+                        f"ABANDONED with the reason")
                 for lid in learning_ids:
                     if lid not in all_refs:
                         all_refs.append(lid)

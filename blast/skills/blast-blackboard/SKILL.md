@@ -48,8 +48,24 @@ blast bb decide <task> continue|stop --summary "..."
 blast bb checkpoint <task> --summary "..."           # add cumulative context for future turns
 blast bb extend <task> --turns 1                      # humans/dashboard only
 blast bb tag <task> --add a,b --remove c             # labels only: takes no turn, works on closed tasks
+blast bb declare "Title" --target "..." --auto [--max-cost 5]  # hand a task to the planner
+blast bb reply <task> --summary "..."                 # answer the planner's question
 blast mem query "..." [--scope all]                   # search long-term memory
 ```
+
+## Planned tasks
+
+A task declared with `--auto` belongs to the planner: it takes no turns of its
+own, and `blast bb show` on it prints its plan, its steps and what they cost.
+Its steps are ordinary child tasks; `show` on one names the step and its parent.
+When you work on a step:
+
+- Stay inside its target and constraints; the planner decides what comes next.
+- Read the refs it was declared with: they are the previous steps' handoffs.
+- Resolve it RESOLVED only with a handoff doc attached
+  (`blast bb resolve <task> --attach handoff.md ...`): the conclusion's evidence,
+  data, decisions, files changed and open questions. The next step starts from
+  it. If it cannot be done, resolve it ABANDONED and say why in the summary.
 
 ## One turn
 

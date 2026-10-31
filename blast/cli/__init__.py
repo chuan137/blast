@@ -6,11 +6,14 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb ls [--tag T ...]                    open tasks (with every given tag)
     blast bb number                              number old t_ tasks now (any write also does it)
     blast bb show [TASK]                        bounded context for the next turn + what to do next
-    blast bb declare TITLE --target ... --constraint ... --tag ... --budget 3
+    blast bb declare TITLE --target ... --constraint ... --tag ... --budget 3 [--auto [--max-cost 5]]
     blast bb record [TASK] --kind propose|spike|critique --summary ...
     blast bb check    [TASK]                    optional preview of mechanical stop rules
     blast bb decide   [TASK] continue|stop --summary ...
-    blast bb resolve  [TASK] --summary ... --learning ... [--status RESOLVED]
+    blast bb resolve  [TASK] --summary ... --learning ... [--status RESOLVED] [--attach FILE]
+    blast bb plan     [TASK] --decision plan|done|give_up|ask --summary ... --attach NOTE
+                      [--stages JSON] [--question ...] [--outlook ...]   the planner, on --auto tasks
+    blast bb reply    [TASK] --summary ...                 answer the planner's question
     blast bb checkpoint [TASK] --summary ...
     blast bb extend   [TASK] --turns 1 --summary ...     (humans only)
     blast bb tag      [TASK] --add T ... --remove T ...  change a task's tags (no turn)
@@ -35,7 +38,9 @@ the task id plus a sequence number (t12.3); old b_<8hex> ids stay valid everywhe
 headline shown in bounded reads, the rest elaborates. Longer material goes in --attach.
 Text options accept a literal, "-" for stdin, or "@path" to read a file.
 Author defaults to $BLAST_AUTHOR (else "agent"); decide/resolve write as "decider".
-Exit codes: 0 ok, 2 bad input, 3 refused by the turn rules (read the "next:" line).
+An --auto task is planned: the planner writes PLANs and its steps run as child tasks
+(docs/design/planner.md). A child resolves RESOLVED only with a handoff doc (--attach).
+Exit codes: 0 ok, 2 bad input, 3 refused by the turn or plan rules (read the "next:" line).
 """
 from __future__ import annotations
 
@@ -50,6 +55,7 @@ from typing import Any, Dict, List, Optional
 
 from ..core import (
     BlastEngine,
+    PlanRejected,
     TaskClosedError,
     TaskExistsError,
     TurnOrderError,
@@ -58,6 +64,7 @@ from ..core import (
     normalize_tags,
 )
 from ..core.common import task_label
+from ..core.plans import CLOSED, is_parent, plan_status
 from ..projects import (
     NoProjectError,
     Project,
@@ -175,9 +182,43 @@ def _flag(t: Dict[str, Any]) -> str:
     return "OPEN"
 
 
-def next_step(t: Dict[str, Any]) -> str:
-    """One line telling the agent what the protocol expects next."""
+def _plan_next(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> str:
+    """next_step for an auto parent: what the planner (or a person) does next."""
     tid = _label(t)
+    ps = plan_status(t, tasks)
+    write = (f"blast bb plan {tid} --decision plan --stages @stages.json --summary \"...\" "
+             f"--attach planner-note.md")
+    dec = ps["decision"]
+    if dec is None:
+        return f"no plan yet. Write one: {write}"
+    if dec in ("done", "give_up"):
+        return f"the plan says {dec}. Close the task: blast bb resolve {tid} --status " + \
+               ("RESOLVED" if dec == "done" else "ABANDONED") + ' --summary "..."'
+    if dec == "ask":
+        if ps["awaiting_reply"]:
+            return f"waiting for a person to answer: blast bb reply {tid} --summary \"...\""
+        return f"a person replied. Read it and write the next PLAN: {write}"
+    if ps["over_budget"]:
+        if ps["open_children"]:
+            return (f"spent ${ps['cost_usd']:.2f} of ${ps['max_cost_usd']:.2f} with step(s) "
+                    f"{', '.join(_label(tasks[c]) for c in ps['open_children'])} still open: resolve them "
+                    f"ABANDONED, then blast bb plan {tid} --decision done|give_up ...")
+        return f"spent ${ps['cost_usd']:.2f} of ${ps['max_cost_usd']:.2f}: blast bb plan {tid} --decision done|give_up ..."
+    if ps["stage_index"] is not None and not ps["stage_closed"]:
+        running = [_label(tasks[c]) for c in ps["stage_children"] if tasks[c]["status"] not in CLOSED]
+        return f"steps {', '.join(running)} are running; nothing to do until they close or get stuck."
+    return (f"the stage closed. Read each step's resolve and handoff (blast bb show <step> --full), "
+            f"then write the next PLAN: {write}")
+
+
+def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = None) -> str:
+    """One line telling the agent what the protocol expects next. ``tasks`` (the whole
+    board) lets it answer for an auto parent and remind a plan step of its handoff."""
+    tid = _label(t)
+    if is_parent(t) and _is_open(t):
+        return _plan_next(t, tasks) if tasks is not None else f"auto task: blast bb show {tid} for its plan"
+    handoff = (" --attach handoff.md (a plan step needs a handoff doc to resolve RESOLVED)"
+               if t.get("plan_link") else "")
     if not _is_open(t):
         return f"task is {t['status']}; nothing to do (a human can reopen it with extend)."
     if t["awaiting_decider"]:
@@ -186,7 +227,7 @@ def next_step(t: Dict[str, Any]) -> str:
                 f"(optional preview: blast bb check {tid})")
     if t["halted_by_decider"]:
         return (f"decider said STOP. Close it: blast bb resolve {tid} --status RESOLVED|BUDGET_LIMITED|ABANDONED "
-                f"--summary \"...\" --learning \"...\"")
+                f"--summary \"...\" --learning \"...\"{handoff}")
     if t["turns_used"] >= t["budget_max_turns"]:
         return f"budget used up. blast bb resolve {tid} --status BUDGET_LIMITED --summary \"...\" (or ask a human to extend)"
     nt = t["current_turn"] + 1
@@ -206,6 +247,10 @@ def _entry_line(e: Dict[str, Any]) -> str:
         tag = f"[{e.get('status')}] "
     elif act == "EXTEND_BUDGET":
         tag = f"[+{e.get('additional_turns', 1)}] "
+    elif act == "PLAN":
+        tag = f"[{e.get('decision')}" + (
+            " " + ", ".join(f"{s['id']}x{len(s['steps'])}->{s.get('then')}" for s in e.get("stages") or [])
+            if e.get("stages") else "") + "] "
     elif act == "TAG_TASK":
         tag = "[" + " ".join([f"+{t}" for t in e.get("add") or []] + [f"-{t}" for t in e.get("remove") or []]) + "] "
     links = e.get("links") or []
@@ -294,11 +339,14 @@ def _emit(args: argparse.Namespace, payload: Dict[str, Any], lines: List[str]) -
         print("\n".join(lines))
 
 
-def _wrote(args, eng: BlastEngine, tid: str, eid: str, extra: Optional[List[str]] = None) -> None:
-    t = eng.get_blackboard_state(tid)
+def _wrote(args, eng: BlastEngine, tid: str, eid: str, extra: Optional[List[str]] = None,
+           payload: Optional[Dict[str, Any]] = None) -> None:
+    tasks = eng.get_blackboard_state()["tasks"]
+    t = tasks[tid]
     rec = next((e for e in reversed(t["entries"]) if e.get("entry_id") == eid), {})
-    lines = [f"recorded {_entry_line(rec)}"] + (extra or []) + [f"next: {next_step(t)}"]
-    _emit(args, {"entry_id": eid, "task": tid, "record": rec, "next": next_step(t)}, lines)
+    nxt = next_step(t, tasks)
+    lines = [f"recorded {_entry_line(rec)}"] + (extra or []) + [f"next: {nxt}"]
+    _emit(args, {"entry_id": eid, "task": tid, "record": rec, "next": nxt, **(payload or {})}, lines)
 
 
 # --------------------------------------------------------------------------- bb commands
@@ -329,9 +377,18 @@ def cmd_ls(args, eng: BlastEngine) -> None:
         print(f"no {what} in project {eng.project_id}" + (f" tagged {', '.join(want)}" if want else "")
               + ("" if args.all else " (--all shows closed ones)"))
         return
+    board = eng.get_blackboard_state()["tasks"]
     for t in tasks:
         tags = f"  [{', '.join(t['tags'])}]" if t["tags"] else ""
-        print(f"{_ident(t)}  {t['turns_used']}/{t['budget_max_turns']} turns  {_flag(t):<22} {t['title']}{tags}")
+        link = t.get("plan_link")
+        if is_parent(t):
+            ps = plan_status(t, board)
+            where = f"auto, {ps['plans']} plan(s), ${ps['cost_usd']:.2f}/${ps['max_cost_usd']:.2f}"
+            print(f"{_ident(t)}  {where:<26} {_flag(t):<22} {t['title']}{tags}")
+            continue
+        step = f"  <- {_label(board[link['parent']]) if link.get('parent') in board else link.get('parent')} " \
+               f"{link.get('step')} ({link.get('role')})" if link else ""
+        print(f"{_ident(t)}  {t['turns_used']}/{t['budget_max_turns']} turns  {_flag(t):<22} {t['title']}{tags}{step}")
 
 
 def cmd_number(args, eng: BlastEngine) -> None:
@@ -353,9 +410,12 @@ def cmd_show(args, eng: BlastEngine) -> None:
     tid = _resolve_task(eng, args.task)
     repo = _ltm_scope(eng, "project", args.repo)
     ctx = eng.get_task_turn_context(tid, repo=repo, include_ltm=args.ltm)
-    t = eng.get_blackboard_state(tid)
+    board = eng.get_blackboard_state()["tasks"]
+    t = board[tid]
+    ps = plan_status(t, board) if is_parent(t) else None
     if args.json:
-        print(json.dumps(ctx | {"next": next_step(t)}, indent=2, default=str))
+        extra = {"plan_status": ps} if ps is not None else {}
+        print(json.dumps(ctx | {"next": next_step(t, board)} | extra, indent=2, default=str))
         return
     out = [
         f"# {_label(t)}: {ctx['title']}" + (f" ({tid})" if _label(t) != tid else ""),
@@ -368,6 +428,15 @@ def cmd_show(args, eng: BlastEngine) -> None:
     if ctx["constraints"]:
         out.append("constraints:")
         out += [f"  - {c}" for c in ctx["constraints"]]
+    link = t.get("plan_link")
+    if link:
+        par = board.get(link.get("parent"))
+        out.append(f"plan step {link.get('step')} ({link.get('stage')}) of {_label(par) if par else link.get('parent')}, "
+                   f"role {link.get('role')}" + (f", model {link['model']}" if link.get("model") else "")
+                   + ("" if link.get("review", True) else ", no review")
+                   + (", may change files" if link.get("writes") else ", read-only"))
+    if ps is not None:
+        out += _plan_block(t, board, ps)
     cp = ctx["checkpoint"] or {}
     if cp.get("action") in ("CHECKPOINT", "COMPACT_SUMMARY"):
         out.append(f"checkpoint {cp.get('entry_id')} (T{cp.get('turn')}): {cp.get('summary')}")
@@ -387,8 +456,36 @@ def cmd_show(args, eng: BlastEngine) -> None:
         out.append(f"long-term memory ({ctx.get('ltm_source')}):")
         for m in ctx["ltm_memories"]:
             out.append(f"  {m.get('id')} [{m.get('category')}] {m.get('summary')}")
-    out += ["", f"next: {next_step(t)}"]
+    out += ["", f"next: {next_step(t, board)}"]
     print("\n".join(out))
+
+
+def _plan_block(t: Dict[str, Any], board: Dict[str, Dict[str, Any]], ps: Dict[str, Any]) -> List[str]:
+    """The parent's plan as `blast bb show` prints it: spend, the latest PLAN, each stage
+    with its steps' child tasks and where they stand."""
+    out = [f"auto task: {ps['plans']} plan(s), spent ${ps['cost_usd']:.2f} of ${ps['max_cost_usd']:.2f}"]
+    plan = ps["plan"]
+    if plan is None:
+        return out + ["plan: none yet"]
+    out.append(f"latest plan {plan.get('entry_id')} (#{plan.get('seq')}): {plan.get('decision')}"
+               + (f" - {plan['question']}" if plan.get("question") else ""))
+    for i, st in enumerate(plan.get("stages") or []):
+        state = "running" if i == ps["stage_index"] and not ps["stage_closed"] else (
+            "done" if ps["stage_index"] is not None and i <= ps["stage_index"] else "not started")
+        out.append(f"  stage {st['id']} ({state}, then {st.get('then')}):")
+        for s in st["steps"]:
+            child = ps["children"].get(s["id"])
+            ct = board.get(child) if child else None
+            where = f"{_label(ct)} {_flag(ct)}" if ct else "-"
+            res = next((r for r in reversed(ct["entries"]) if r.get("action") == "RESOLVE_TASK"), None) if ct else None
+            out.append(f"    {s['id']:<10} {s['role']:<9} {where:<28} {s['title']}")
+            if res is not None:
+                files = [r for r in res.get("refs") or [] if str(r).startswith("refs/")]
+                out.append(f"      {res.get('entry_id')}: {headline(entry_text(res))}"
+                           + (f"  (handoff: {', '.join(files)})" if files else ""))
+    for o in plan.get("outlook") or []:
+        out.append(f"  later: {o}")
+    return out
 
 
 def cmd_declare(args, eng: BlastEngine) -> None:
@@ -397,7 +494,7 @@ def cmd_declare(args, eng: BlastEngine) -> None:
             args.task or None, title=args.title, target=_text(args.target) or "",
             constraints=args.constraint, budget_max_turns=args.budget,
             author=_author(args), summary=_text(args.summary), refs=_split_ids(args.ref),
-            tags=_tags(args.tag),
+            tags=_tags(args.tag), auto=args.auto, max_cost_usd=args.max_cost,
         )
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
@@ -504,17 +601,72 @@ def _learnings(args) -> List[Dict[str, Any]]:
     return items
 
 
+def _attacher(eng: BlastEngine, args) -> tuple:
+    """(before_write callback, list of copied refs to remove if the write is refused)."""
+    copied_rels: List[str] = []
+
+    def attach(entry_id: str) -> List[str]:  # under the board lock, once the id is assigned
+        rels, copied = _attach(eng, entry_id, args.attach)
+        copied_rels.extend(copied)
+        return rels
+
+    _check_attachments(args.attach)
+    return attach, copied_rels
+
+
+def _new_tasks(eng: BlastEngine, before: set) -> List[Dict[str, Any]]:
+    tasks = eng.get_blackboard_state()["tasks"]
+    return [t for k, t in tasks.items() if k not in before]
+
+
 def cmd_resolve(args, eng):
     tid = _resolve_task(eng, args.task)
     learnings = _learnings(args)
-    t = eng.get_blackboard_state(tid)
-    eid = eng.resolve_task(
-        tid, _text(args.summary), chosen_idea_id=args.chosen, status=args.status.upper(),
-        turn=t["current_turn"] or None, learnings=learnings or None,
-        refs=_split_ids(args.ref), author=_author(args, "decider"),
-    )
+    board = eng.get_blackboard_state()["tasks"]
+    t = board[tid]
+    attach, copied = _attacher(eng, args)
+    try:
+        eid = eng.resolve_task(
+            tid, _text(args.summary), chosen_idea_id=args.chosen, status=args.status.upper(),
+            turn=t["current_turn"] or None, learnings=learnings or None,
+            refs=_split_ids(args.ref), author=_author(args, "decider"), before_write=attach,
+        )
+    except BaseException:
+        _unattach(eng, copied)
+        raise
     extra = [f"learnings -> long-term memory: {len(learnings)}"] if learnings else []
+    started = _new_tasks(eng, set(board))
+    if started:
+        extra.append(f"next stage started: {', '.join(f'{_label(c)} ({c['plan_link'].get('step')})' for c in started)}")
     _wrote(args, eng, tid, eid, extra)
+
+
+def cmd_plan(args, eng):
+    tid = _resolve_task(eng, args.task)
+    stages = _json_arg(args.stages, "--stages") if args.stages else None
+    if isinstance(stages, dict) and "stages" in stages:  # a whole plan document is fine too
+        stages = stages["stages"]
+    before = set(eng.get_blackboard_state()["tasks"])
+    attach, copied = _attacher(eng, args)
+    try:
+        eid = eng.record_plan(
+            tid, args.decision, _text(args.summary), stages=stages, question=_text(args.question),
+            outlook=args.outlook, refs=_split_ids(args.ref), before_write=attach,
+            author=_author(args, "claude-planner"),
+        )
+    except BaseException:
+        _unattach(eng, copied)
+        raise
+    started = _new_tasks(eng, before)
+    extra = [f"step {c['plan_link'].get('step')} -> {_label(c)} ({c['plan_link'].get('role')}): {c['title']}"
+             for c in started]
+    _wrote(args, eng, tid, eid, extra, payload={"started": [c["task"] for c in started]})
+
+
+def cmd_reply(args, eng):
+    tid = _resolve_task(eng, args.task)
+    eid = eng.reply_task(tid, _text(args.summary), author=_author(args, "human"), refs=_split_ids(args.ref))
+    _wrote(args, eng, tid, eid)
 
 
 def cmd_checkpoint(args, eng):
@@ -877,6 +1029,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--constraint", action="append", help="repeatable")
     sp.add_argument("--budget", type=int, default=3, help="max turns (default 3)")
     sp.add_argument("--tag", action="append", help="task tag (repeatable or comma-separated)")
+    sp.add_argument("--auto", action="store_true",
+                    help="hand the task to the planner: it plans, and child tasks do the work")
+    sp.add_argument("--max-cost", type=float, metavar="USD",
+                    help="with --auto: what all its agent runs may spend (default 5)")
     write_opts(sp, task=False, summary_required=False)
     sp.set_defaults(fn=cmd_declare)
 
@@ -905,7 +1061,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_decide)
 
     sp = bb.add_parser("resolve", parents=[common], help="close a task, pushing learnings to LTM")
-    write_opts(sp)
+    record_opts(sp)
     sp.add_argument("--status", default="RESOLVED", type=str.upper,
                     choices=["RESOLVED", "ABANDONED", "BUDGET_LIMITED"])
     sp.add_argument("--chosen", help="winning idea entry id (t12.3 or b_...)")
@@ -915,6 +1071,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--tag", action="append", help="tag for --learning items")
     sp.add_argument("--repo")
     sp.set_defaults(fn=cmd_resolve)
+
+    sp = bb.add_parser("plan", parents=[common], help="the planner's decision on an --auto task")
+    record_opts(sp)
+    sp.add_argument("--decision", required=True, type=str.lower, choices=["plan", "done", "give_up", "ask"])
+    sp.add_argument("--stages", help="with --decision plan: JSON list of stages (text, -, or @file); "
+                                     "see docs/design/planner.md")
+    sp.add_argument("--question", help="with --decision ask: what to ask the person (text, -, or @file)")
+    sp.add_argument("--outlook", action="append", help="a later step not planned yet (repeatable)")
+    sp.set_defaults(fn=cmd_plan)
+
+    sp = bb.add_parser("reply", parents=[common], help="answer the planner's question on an --auto task")
+    write_opts(sp)
+    sp.set_defaults(fn=cmd_reply)
 
     sp = bb.add_parser("checkpoint", parents=[common], help="replace prior turn context with a cumulative summary")
     write_opts(sp)
@@ -1065,12 +1234,13 @@ def main(argv: Optional[List[str]] = None, engine: Optional[BlastEngine] = None)
     except CliError as e:
         print(f"error: {e}", file=sys.stderr)
         return e.code
-    except (TurnOrderError, TaskClosedError) as e:
+    except (TurnOrderError, TaskClosedError, PlanRejected) as e:
         print(f"refused: {e}", file=sys.stderr)
         tid = getattr(args, "task", None) or os.environ.get("BLAST_TASK")
         try:
             tid = _resolve_task(eng, tid)
-            print(f"next: {next_step(eng.get_blackboard_state(tid))}", file=sys.stderr)
+            tasks = eng.get_blackboard_state()["tasks"]
+            print(f"next: {next_step(tasks[tid], tasks)}", file=sys.stderr)
         except Exception:  # noqa: BLE001
             pass
         return 3
