@@ -348,3 +348,8 @@ def test_state_exposes_run_models_and_usage(server, home):
         f.writelines(json.dumps(r) + "\n" for r in entries)
     run = task(server)["runs"][-1]
     assert run["model"] == "opus" and run["usage"] == {"in": 1, "out": 2} and run["models"] == {"claude-opus-5-5": 0.1}
+
+
+def test_ui_derives_the_plan_link_and_says_what_comes_next(server):
+    code, html = call(server, "GET", "/")
+    assert b"withPlanLink" in html and b"planNext" in html

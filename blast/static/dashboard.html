@@ -1239,6 +1239,19 @@
     // No turns here. One stream: the plan decisions (with the stages and each step's state), the
     // steps' own entries inline (tagged with the step), one quiet line per finished agent run, and
     // at the end who is working now.
+    // A step's link to its plan lives on its DECLARE_TASK entry (`plan`); take it from there when the
+    // server did not fold it into the task (an older server), and the cost cap likewise.
+    function withPlanLink(t) {
+      var decl = null;
+      (t.turns || []).forEach(function(tn) { tn.entries.forEach(function(e) { if (!decl && e.action === 'DECLARE_TASK') decl = e; }); });
+      if (!decl) return;
+      var pl = decl.plan && typeof decl.plan === 'object' ? decl.plan : null;
+      if (pl && t.parent === undefined) {
+        t.parent = pl.parent || null; t.step = pl.step || null; t.role = pl.role || null;
+        t.model = pl.model || null; t.stage = pl.stage || null; t.plan_entry = pl.plan_entry || null;
+      }
+      if (t.max_cost_usd === undefined) t.max_cost_usd = decl.max_cost_usd || null;
+    }
     function isAutoParent(t) { return (t.tags || []).indexOf('auto') !== -1 && !t.parent; }
     function isPlanTask(t) { return !!t.parent || isAutoParent(t); }
     function taskById(id) { return TASKS_DATA.find(function(t) { return t.id === id; }); }
@@ -1366,6 +1379,43 @@
       });
     }
 
+    // What the plan does next, in words ('' when the planner or manager is deciding right now).
+    function planNext(task) {
+      if (task.parent || task.status !== 'EXPLORING') return '';
+      var own = (task.runs || []).some(function(r) { return r.active; });
+      if (own) return '';
+      var entries = entriesOf(task);
+      var plans = entries.filter(function(e) { return e.action === 'PLAN'; });
+      var latest = plans[plans.length - 1];
+      if (!latest) return 'planner writes the plan';
+      var dec = latest.decision;
+      if (dec === 'done' || dec === 'give_up') return 'manager resolves the task';
+      if (dec === 'escalate') return 'planner reads the manager\u2019s note and decides';
+      if (dec === 'ask') {
+        var replied = entries.some(function(e) { return e.action === 'HUMAN_REPLY' && e.timestamp > latest.timestamp; });
+        return replied ? 'planner reads your reply' : 'you answer the planner\u2019s question';
+      }
+      var planEntry = dec === 'plan' ? latest : entries.find(function(e) { return e.entry_id === latest.plan_entry; });
+      if (!planEntry || !planEntry.stages) return '';
+      var stageId = dec === 'next' ? latest.stage : planEntry.stages[0].id;
+      var si = planEntry.stages.findIndex(function(st) { return st.id === stageId; });
+      var kids = stepsOf(task).filter(function(k) { return k.plan_entry === planEntry.entry_id && k.stage === stageId && k.status === 'EXPLORING'; });
+      var waiting = kids.filter(function(k) { return !hasReport(k); });
+      if (waiting.length) {
+        return 'after ' + waiting.map(function(k) { return escapeHtml(k.role || 'agent') + ' ' + escapeHtml(k.step || taskLabel(k)); }).join(' and ') +
+               ' reports: ' + (si + 1 < planEntry.stages.length ? 'the manager reviews stage ' + escapeHtml(stageId) + ' and starts ' + escapeHtml(planEntry.stages[si + 1].id)
+                                                                 : 'the manager reviews the reports and closes the plan');
+      }
+      return si + 1 < planEntry.stages.length
+        ? 'manager reviews stage ' + escapeHtml(stageId) + ' and starts ' + escapeHtml(planEntry.stages[si + 1].id)
+        : 'manager reviews the reports and closes the plan';
+    }
+    function renderNextRow(task) {
+      var next = planNext(task);
+      if (!next) return '';
+      return eventRow({ cls: 'is-live', icon: ICON_NEXT, label: '<b>Next</b> \u00b7 ' + next, expandable: false, headHtml: '' });
+    }
+
     // The end of the stream: every run in progress, else what the task waits for.
     function renderPlanTail(task) {
       var active = activePlanRuns(task);
@@ -1381,12 +1431,12 @@
           });
         }).join('');
       }
-      if (task.status !== 'EXPLORING') return '';
+      if (task.status !== 'EXPLORING' || planNext(task)) return '';  // the Next line says what it waits for
       var items = planItems(task), lastTs = items.length ? items[items.length - 1].ts : 0;
       var plans = entriesOf(task).filter(function(e) { return e.action === 'PLAN'; });
       var latest = plans[plans.length - 1];
       var label = latest && latest.decision === 'ask' && !entriesOf(task).some(function(e) { return e.action === 'HUMAN_REPLY' && e.timestamp > latest.timestamp; })
-        ? 'Waiting for your answer' : 'Waiting for the next run';
+        ? 'Waiting for your answer' : 'Idle';
       return eventRow({
         cls: 'is-live', icon: '<span class="dots"><i></i><i></i><i></i></span>', label: label, expandable: false,
         headHtml: lastTs ? '<span data-since="' + lastTs + '" data-prefix="last activity ">last activity ' + relTime(lastTs) + '</span>' : '',
@@ -1429,7 +1479,7 @@
         }
         html += out;
       });
-      html += renderPlanTail(task);
+      html += renderPlanTail(task) + renderNextRow(task);
 
       container.innerHTML = html ? '<div class="stream">' + html + '</div>'
         : '<div class="py-8 text-[var(--text-faint)]">No entries yet.</div>';
@@ -2758,6 +2808,7 @@
         .then(function(r) { return r.json(); })
         .then(function(data) {
           if (req !== stateRequest || !data || !data.tasks) return;  // a newer request (or project) won
+          data.tasks.forEach(withPlanLink);
           TASKS_DATA = sortTasksByActivity(data.tasks);  // newest activity first
           if (!TASKS_DATA.some(function(t) { return t.id === currentTaskId; })) {
             currentTaskId = defaultTaskId();
