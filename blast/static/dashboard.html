@@ -235,7 +235,7 @@
     .evt.is-forced { --evt: var(--accent-amber); }
     .rule-tag { color: var(--text-faint); }
     .is-forced .rule-tag { color: var(--accent-amber); }
-    /* The topic is still running: a quiet "typing" line at the end of the stream */
+    /* The task is still running: a quiet "typing" line at the end of the stream */
     .evt.is-live { margin-bottom: 0; }
     .dots { display: inline-flex; gap: 3px; }
     .dots i { width: 4px; height: 4px; border-radius: 999px; background: var(--text-faint); }  /* waiting: still */
@@ -277,13 +277,13 @@
     #right-inspector.is-overlay { position: absolute; top: 0; right: 0; bottom: 0; z-index: 40;
       max-width: calc(100vw - 48px); box-shadow: -16px 0 40px rgba(0, 0, 0, .28); }
 
-    /* Pinned topic header */
+    /* Pinned task header */
     .status-quiet { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: 6px; font-size: 12px; color: var(--text-faint); white-space: nowrap; }
     .status-quiet .dot { width: 6px; height: 6px; border-radius: 999px; background: var(--dot, var(--text-faint)); }
     .status-quiet.s-resolved { --dot: var(--accent-green); }
     .status-quiet.s-exploring { --dot: var(--accent-blue); }
     .status-quiet.s-budget { --dot: var(--accent-amber); }
-    @container centerbar (max-width: 460px) { #center-bar .status-quiet .sep, #topic-turns-badge { display: none; } }
+    @container centerbar (max-width: 460px) { #center-bar .status-quiet .sep, #task-turns-badge { display: none; } }
     .goal { padding: 0 12px 10px; cursor: default; }
     .pane-title { flex: 1; min-width: 0; padding-left: 6px; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .file-picker { position: relative; cursor: pointer; }
@@ -325,7 +325,7 @@
     .file-meta.is-open { height: auto; white-space: normal; cursor: default; }
     .file-meta .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--text-sub); }
     .file-meta .dot-sep { margin: 0 2px; }
-    #topic-head.sidebar-closed .goal { padding-left: 50px; }  /* line up with the title when the sidebar button shows */
+    #task-head.sidebar-closed .goal { padding-left: 50px; }  /* line up with the title when the sidebar button shows */
     .goal-line { display: flex; align-items: baseline; gap: 12px; min-height: 20px; line-height: 20px; }
     .goal:not(.is-open) .goal-line { height: 20px; align-items: center; }
     .goal-text { flex: 1; min-width: 0; color: var(--text-sub); line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -336,8 +336,8 @@
     .goal.is-expandable:not(.is-open) { cursor: pointer; }
     .goal.is-expandable:not(.is-open):hover .goal-text { color: var(--text-main); }
     .goal-label { margin-bottom: 2px; font-size: 12px; color: var(--text-faint); }
-    /* Topic tags: quiet chips beside the goal; a click filters the topic list by that tag */
-    .topic-tags { display: flex; flex-shrink: 0; gap: 4px; max-width: 40%; overflow: hidden; }
+    /* Task tags: quiet chips beside the goal; a click filters the task list by that tag */
+    .task-tags { display: flex; flex-shrink: 0; gap: 4px; max-width: 40%; overflow: hidden; }
     .tag-chip { flex-shrink: 0; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border-subtle);
       font-size: 11px; line-height: 16px; color: var(--text-sub); background: transparent; cursor: pointer; }
     .tag-chip:hover { color: var(--text-main); }
@@ -399,12 +399,12 @@
 
       <div class="flex-1 overflow-y-auto px-2 pb-3">
         <div class="section-label">
-          <span>Topics <span id="nav-count-topics" class="count"></span></span>
+          <span>Tasks <span id="nav-count-tasks" class="count"></span></span>
           <span class="flex items-center gap-2">
-            <select id="topic-tag-filter" onchange="handleFilterChange()" class="quiet-select hidden" title="Filter topics by tag">
+            <select id="task-tag-filter" onchange="handleFilterChange()" class="quiet-select hidden" title="Filter tasks by tag">
               <option value="">Any tag</option>
             </select>
-            <select id="topic-status-filter" onchange="handleFilterChange()" class="quiet-select" title="Filter topics">
+            <select id="task-status-filter" onchange="handleFilterChange()" class="quiet-select" title="Filter tasks">
               <option value="ALL">All</option>
               <option value="ACTIVE" selected>Active</option>
               <option value="RESOLVED">Resolved</option>
@@ -412,7 +412,7 @@
             </select>
           </span>
         </div>
-        <div id="nav-view-topics"></div>
+        <div id="nav-view-tasks"></div>
 
         <!-- Files list: hidden; files open from entry links and the file panel's picker -->
         <div id="nav-files-section" class="hidden">
@@ -431,19 +431,19 @@
           <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 4.5v15"/></svg>
         </button>
         <div class="flex items-center gap-2 min-w-0 flex-1 text-[14px]">
-          <span class="text-[var(--text-sub)] flex-shrink-0">Topics</span>
+          <span class="text-[var(--text-sub)] flex-shrink-0">Tasks</span>
           <span class="text-[var(--text-faint)] flex-shrink-0">/</span>
-          <span id="topic-title-text" class="bar-title truncate"></span>
-          <!-- Topic status lives inline with the title: no extra row -->
-          <span id="topic-status-pill" class="status-quiet"><span class="dot"></span><span id="topic-status-text"></span><span class="sep">·</span><span id="topic-turns-badge"></span></span>
+          <span id="task-title-text" class="bar-title truncate"></span>
+          <!-- Task status lives inline with the title: no extra row -->
+          <span id="task-status-pill" class="status-quiet"><span class="dot"></span><span id="task-status-text"></span><span class="sep">·</span><span id="task-turns-badge"></span></span>
         </div>
 
-        <div id="topic-anomaly-pill" class="hidden items-center gap-1 h-8 px-2.5 rounded-lg bg-amber-500/10 text-amber-500 text-[13px]">
-          <span id="topic-anomaly-desc">Anomaly</span>
+        <div id="task-anomaly-pill" class="hidden items-center gap-1 h-8 px-2.5 rounded-lg bg-amber-500/10 text-amber-500 text-[13px]">
+          <span id="task-anomaly-desc">Anomaly</span>
         </div>
 
         <div id="view-menu-wrap" class="menu-wrap">
-          <button id="view-menu-btn" onclick="toggleViewMenu(event)" class="icon-btn" title="View and topic actions" aria-haspopup="menu" aria-expanded="false">
+          <button id="view-menu-btn" onclick="toggleViewMenu(event)" class="icon-btn" title="View and task actions" aria-haspopup="menu" aria-expanded="false">
             <svg viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="12" cy="5.5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="18.5" r="1.6"/></g></svg>
           </button>
           <div id="view-menu" class="menu hidden" role="menu">
@@ -452,10 +452,10 @@
             <button id="mode-btn-timeline" class="menu-item" role="menuitemradio" onclick="switchViewMode('TIMELINE'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Timeline</span><span class="kbd">2</span></button>
             <button id="mode-btn-audit" class="menu-item" role="menuitemradio" onclick="switchViewMode('AUDIT'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Audit</span><span class="kbd">3</span></button>
             <div class="menu-sep"></div>
-            <div class="menu-label">Topic</div>
+            <div class="menu-label">Task</div>
             <button class="menu-item" role="menuitem" onclick="closeViewMenu(); openExtendBudgetModal()"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>Extend budget…</span></button>
-            <button class="menu-item" role="menuitem" onclick="closeViewMenu(); openResolveModal()"><svg class="icon" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4" rx="1"/><path d="M5.5 8.5v10a1 1 0 001 1h11a1 1 0 001-1v-10M10 12.5h4"/></svg><span>Close topic…</span></button>
-            <button class="menu-item" role="menuitem" onclick="closeViewMenu(); copyTopicId()"><svg class="icon" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg><span>Copy topic id</span><span id="topic-id-text" class="kbd font-mono"></span></button>
+            <button class="menu-item" role="menuitem" onclick="closeViewMenu(); openResolveModal()"><svg class="icon" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4" rx="1"/><path d="M5.5 8.5v10a1 1 0 001 1h11a1 1 0 001-1v-10M10 12.5h4"/></svg><span>Close task…</span></button>
+            <button class="menu-item" role="menuitem" onclick="closeViewMenu(); copyTaskId()"><svg class="icon" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg><span>Copy task id</span><span id="task-id-text" class="kbd font-mono"></span></button>
           </div>
         </div>
 
@@ -471,19 +471,19 @@
         </div>
       </div>
 
-      <!-- Topic goal: a one-line subtitle under the title, aligned with it.
+      <!-- Task goal: a one-line subtitle under the title, aligned with it.
            Click to read the full goal and constraints. -->
-      <section id="topic-head" class="flex-shrink-0 border-b border-[var(--border-subtle)]">
-        <div id="topic-goal" class="goal" onclick="toggleGoal(event)">
+      <section id="task-head" class="flex-shrink-0 border-b border-[var(--border-subtle)]">
+        <div id="task-goal" class="goal" onclick="toggleGoal(event)">
           <div class="goal-line">
-            <div id="topic-target-preview" class="goal-text"></div>
-            <div id="topic-tags" class="topic-tags"></div>
-            <button type="button" id="topic-goal-toggle" class="goal-toggle"><span>More</span>
+            <div id="task-target-preview" class="goal-text"></div>
+            <div id="task-tags" class="task-tags"></div>
+            <button type="button" id="task-goal-toggle" class="goal-toggle"><span>More</span>
               <svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
           </div>
-          <div id="topic-goal-more" class="goal-more">
+          <div id="task-goal-more" class="goal-more">
             <div class="goal-label">Constraints</div>
-            <div id="topic-constraints-list" class="space-y-1"></div>
+            <div id="task-constraints-list" class="space-y-1"></div>
           </div>
         </div>
       </section>
@@ -507,16 +507,16 @@
     <aside id="right-inspector" class="flex-shrink-0 bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] flex flex-col h-full z-10" style="width: 420px; min-width: 260px; max-width: 80vw;">
       <div id="inspector-bar" class="bar">
         <div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div>
-        <!-- Open another of the topic's files: an icon button with the native select laid over it -->
-        <label class="icon-btn file-picker" title="Open a file from this topic">
+        <!-- Open another of the task's files: an icon button with the native select laid over it -->
+        <label class="icon-btn file-picker" title="Open a file from this task">
           <svg viewBox="0 0 24 24"><path d="M8 9.5l4-4 4 4M8 14.5l4 4 4-4"/></svg>
-          <select id="inspector-file-selector" onchange="if (this.value) openWorkspaceFile(this.value); this.value = ''" aria-label="Open a file from this topic"></select>
+          <select id="inspector-file-selector" onchange="if (this.value) openWorkspaceFile(this.value); this.value = ''" aria-label="Open a file from this task"></select>
         </label>
         <button onclick="copyActiveFileContent()" class="icon-btn" title="Copy file content">
           <svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg>
         </button>
       </div>
-      <!-- File metadata: one line, same height as the topic goal row so both
+      <!-- File metadata: one line, same height as the task goal row so both
            dividers sit on one horizontal line across the window -->
       <div class="pane-sub border-b border-[var(--border-subtle)]">
         <div id="inspector-file-meta" class="file-meta" onclick="if (this.classList.contains('is-clipped') || this.classList.contains('is-open')) this.classList.toggle('is-open')"></div>
@@ -538,7 +538,7 @@
       </div>
 
       <div class="text-xs text-[var(--text-sub)]">
-        Topic <span id="modal-extend-tid" class="font-mono font-medium text-[var(--text-main)]">-</span>
+        Task <span id="modal-extend-tid" class="font-mono font-medium text-[var(--text-main)]">-</span>
         <div id="modal-extend-current-budget" class="text-[11px] text-[var(--text-faint)] mt-0.5">Current limit: 3 turns</div>
       </div>
 
@@ -568,16 +568,16 @@
     </div>
   </div>
 
-  <!-- MODAL: CLOSE / RESOLVE TOPIC -->
-  <div id="modal-resolve-topic" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+  <!-- MODAL: CLOSE / RESOLVE TASK -->
+  <div id="modal-resolve-task" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
     <div class="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl max-w-sm w-full p-5 space-y-4">
       <div class="flex items-center justify-between">
-        <h3 class="font-semibold text-sm text-[var(--text-main)]">Close topic</h3>
+        <h3 class="font-semibold text-sm text-[var(--text-main)]">Close task</h3>
         <button onclick="closeModals()" class="text-[var(--text-faint)] hover:text-[var(--text-main)] text-xs p-1">✕</button>
       </div>
 
       <div class="text-xs text-[var(--text-sub)]">
-        Topic <span id="modal-resolve-tid" class="font-mono font-medium text-[var(--text-main)]">-</span>
+        Task <span id="modal-resolve-tid" class="font-mono font-medium text-[var(--text-main)]">-</span>
       </div>
 
       <div class="space-y-1">
@@ -594,14 +594,14 @@
         <textarea 
           id="modal-resolve-conclusion" 
           rows="2" 
-          placeholder="Record final findings or decision on closing topic..." 
+          placeholder="Record final findings or decision on closing task..." 
           class="w-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded px-2.5 py-1.5 text-xs text-[var(--text-main)] placeholder-[var(--text-faint)] focus:outline-none focus:ring-1 focus:ring-emerald-500 resize-none"
         ></textarea>
       </div>
 
       <div class="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
         <button onclick="closeModals()" class="px-3 py-1.5 rounded text-xs text-[var(--text-faint)] hover:text-[var(--text-main)]">Cancel</button>
-        <button onclick="submitResolveTopic()" class="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium shadow-sm transition-colors">Close topic</button>
+        <button onclick="submitResolveTask()" class="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium shadow-sm transition-colors">Close task</button>
       </div>
     </div>
   </div>
@@ -613,11 +613,11 @@
   <script>
 
     // Filled from /api/state when served by blast-server.
-    let TOPICS_DATA = [];
+    let TASKS_DATA = [];
     let FILES_DATA = {};
 
     // Application State
-    let currentTopicId = TOPICS_DATA.length > 0 ? TOPICS_DATA[0].id : null;
+    let currentTaskId = TASKS_DATA.length > 0 ? TASKS_DATA[0].id : null;
     let currentFileKey = null;
     let currentViewMode = 'THREAD';
     let currentFilter = 'ALL';
@@ -744,7 +744,7 @@
       return escapeHtml(t).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 
-    // Status → dot color, used everywhere a topic status is shown
+    // Status → dot color, used everywhere a task status is shown
     function statusDot(status) {
       if (status === 'RESOLVED') return 'bg-emerald-400';
       if (status === 'EXPLORING') return 'bg-blue-400';
@@ -756,15 +756,15 @@
       return String(status || '').toLowerCase().replace(/_/g, ' ').replace(/^./, function(c) { return c.toUpperCase(); });
     }
 
-    function topicHasAlert(t) {
+    function taskHasAlert(t) {
       return (t.anomalies && t.anomalies.length > 0) || t.turns.some(function(tn) { return tn.anomalies && tn.anomalies.length > 0; });
     }
 
-    // The search box finds topics the way `blast bb show` does (match_topic in
+    // The search box finds tasks the way `blast bb show` does (match_task in
     // blast/core/common.py): an id (t12 or an old t_...), a number (12, #12, t12, including
-    // numbers given to old topics), else every word of the query in the title. A filter
+    // numbers given to old tasks), else every word of the query in the title. A filter
     // shows all matches, so several title matches are simply listed.
-    function topicMatchesSearch(t, search) {
+    function taskMatchesSearch(t, search) {
       const q = search.trim();
       if (!q) return true;
       const num = q.match(/^(?:#|t)?(\d+)$/);
@@ -774,68 +774,68 @@
       return q.split(/\s+/).every(function(w) { return title.includes(w); });
     }
 
-    function topicLabel(t) {
+    function taskLabel(t) {
       return t.number ? 't' + t.number : t.id;
     }
 
-    function renderTopicsList() {
-      const container = document.getElementById('nav-view-topics');
+    function renderTasksList() {
+      const container = document.getElementById('nav-view-tasks');
       const search = (document.getElementById('search-input').value || '').toLowerCase();
-      const filter = document.getElementById('topic-status-filter').value;
+      const filter = document.getElementById('task-status-filter').value;
       const tag = syncTagFilter();
 
-      var filtered = TOPICS_DATA.filter(function(t) {
+      var filtered = TASKS_DATA.filter(function(t) {
         var tags = t.tags || [];
-        if (search && !topicMatchesSearch(t, search) &&
+        if (search && !taskMatchesSearch(t, search) &&
             !tags.some(function(g) { return g.includes(search.trim()); })) return false;
         if (tag && tags.indexOf(tag) === -1) return false;
         if (filter === 'ACTIVE') return t.status === 'EXPLORING';
         if (filter === 'RESOLVED') return t.status === 'RESOLVED';
-        if (filter === 'ALERTS') return topicHasAlert(t);
+        if (filter === 'ALERTS') return taskHasAlert(t);
         return true;
       });
-      document.getElementById('nav-count-topics').innerText = TOPICS_DATA.length || '';
+      document.getElementById('nav-count-tasks').innerText = TASKS_DATA.length || '';
 
       if (filtered.length === 0) {
-        container.innerHTML = '<div class="px-2 py-1.5 text-[13px] text-[var(--text-faint)]">' + (TOPICS_DATA.length ? 'No matches' : 'No topics yet') + '</div>';
+        container.innerHTML = '<div class="px-2 py-1.5 text-[13px] text-[var(--text-faint)]">' + (TASKS_DATA.length ? 'No matches' : 'No tasks yet') + '</div>';
         return;
       }
 
-      // Newest activity first (TOPICS_DATA is kept sorted); a search looks through all of them
+      // Newest activity first (TASKS_DATA is kept sorted); a search looks through all of them
       var hidden = 0;
-      if (!search && !topicsShowAll && filtered.length > TOPICS_LIMIT) {
-        var shown = filtered.slice(0, TOPICS_LIMIT);
-        var cur = filtered.find(function(t) { return t.id === currentTopicId; });
-        if (cur && shown.indexOf(cur) === -1) shown.push(cur);  // the open topic stays visible
+      if (!search && !tasksShowAll && filtered.length > TASKS_LIMIT) {
+        var shown = filtered.slice(0, TASKS_LIMIT);
+        var cur = filtered.find(function(t) { return t.id === currentTaskId; });
+        if (cur && shown.indexOf(cur) === -1) shown.push(cur);  // the open task stays visible
         hidden = filtered.length - shown.length;
         filtered = shown;
       }
 
       container.innerHTML = filtered.map(function(t) {
         const turns = t.total_turns + (t.budget_max_turns ? '/' + t.budget_max_turns : '');
-        const last = topicLastActivity(t);
+        const last = taskLastActivity(t);
         return (
-          '<div onclick="selectTopic(\'' + t.id + '\')" class="nav-item' + (t.id === currentTopicId ? ' is-active' : '') + '" title="' + escapeHtml(t.title) + ' · ' + escapeHtml(topicLabel(t)) + (t.number ? ' · ' + t.id : '') + (t.tags && t.tags.length ? '\nTags: ' + escapeAttr(t.tags.join(', ')) : '') + (last ? '\nLast activity ' + escapeHtml(fmtFull(last)) : '') + '">' +
+          '<div onclick="selectTask(\'' + t.id + '\')" class="nav-item' + (t.id === currentTaskId ? ' is-active' : '') + '" title="' + escapeHtml(t.title) + ' · ' + escapeHtml(taskLabel(t)) + (t.number ? ' · ' + t.id : '') + (t.tags && t.tags.length ? '\nTags: ' + escapeAttr(t.tags.join(', ')) : '') + (last ? '\nLast activity ' + escapeHtml(fmtFull(last)) : '') + '">' +
             '<span class="w-1.5 h-1.5 rounded-full flex-shrink-0 ' + statusDot(t.status) + '"></span>' +
             (t.number ? '<span class="aside mono">t' + t.number + '</span>' : '') +
             '<span class="label">' + escapeHtml(t.title) + '</span>' +
-            (topicHasAlert(t) ? '<span class="aside" style="color: var(--accent-amber)" title="Process alert">!</span>' : '') +
+            (taskHasAlert(t) ? '<span class="aside" style="color: var(--accent-amber)" title="Process alert">!</span>' : '') +
             (t.active_run ? '<span class="aside" style="color: var(--accent-blue)" title="' + escapeHtml(t.active_run.role) + ' running">●</span>' : '') +
             '<span class="aside">' + turns + '</span>' +
           '</div>'
         );
       }).join('') +
-      (hidden ? '<button type="button" class="nav-item w-full text-left text-[var(--text-faint)]" onclick="setTopicsShowAll(true)"><span class="label">Show all ' + (filtered.length + hidden) + '</span></button>'
-       : (!search && topicsShowAll && TOPICS_DATA.length > TOPICS_LIMIT
-          ? '<button type="button" class="nav-item w-full text-left text-[var(--text-faint)]" onclick="setTopicsShowAll(false)"><span class="label">Show fewer</span></button>' : ''));
+      (hidden ? '<button type="button" class="nav-item w-full text-left text-[var(--text-faint)]" onclick="setTasksShowAll(true)"><span class="label">Show all ' + (filtered.length + hidden) + '</span></button>'
+       : (!search && tasksShowAll && TASKS_DATA.length > TASKS_LIMIT
+          ? '<button type="button" class="nav-item w-full text-left text-[var(--text-faint)]" onclick="setTasksShowAll(false)"><span class="label">Show fewer</span></button>' : ''));
     }
 
     // The tag filter offers every tag in use and hides itself when there are none.
-    // Returns the selected tag ('' = any); a tag no topic carries any more is dropped.
+    // Returns the selected tag ('' = any); a tag no task carries any more is dropped.
     function syncTagFilter() {
-      const sel = document.getElementById('topic-tag-filter');
+      const sel = document.getElementById('task-tag-filter');
       const all = [];
-      TOPICS_DATA.forEach(function(t) { (t.tags || []).forEach(function(g) { if (all.indexOf(g) === -1) all.push(g); }); });
+      TASKS_DATA.forEach(function(t) { (t.tags || []).forEach(function(g) { if (all.indexOf(g) === -1) all.push(g); }); });
       all.sort();
       const cur = all.indexOf(sel.value) === -1 ? '' : sel.value;
       sel.innerHTML = '<option value="">Any tag</option>' + all.map(function(g) {
@@ -847,22 +847,22 @@
     }
 
     function filterByTag(tag) {
-      document.getElementById('topic-tag-filter').value = tag;
-      renderTopicsList();
+      document.getElementById('task-tag-filter').value = tag;
+      renderTasksList();
     }
 
-    const TOPICS_LIMIT = 10;
-    let topicsShowAll = false;
-    try { topicsShowAll = localStorage.getItem('blast-topics-all') === '1'; } catch (e) {}
+    const TASKS_LIMIT = 10;
+    let tasksShowAll = false;
+    try { tasksShowAll = localStorage.getItem('blast-tasks-all') === '1'; } catch (e) {}
 
-    function setTopicsShowAll(on) {
-      topicsShowAll = on;
-      try { localStorage.setItem('blast-topics-all', on ? '1' : '0'); } catch (e) {}
-      renderTopicsList();
+    function setTasksShowAll(on) {
+      tasksShowAll = on;
+      try { localStorage.setItem('blast-tasks-all', on ? '1' : '0'); } catch (e) {}
+      renderTasksList();
     }
 
-    // When a topic last moved: its newest entry's timestamp
-    function topicLastActivity(t) {
+    // When a task last moved: its newest entry's timestamp
+    function taskLastActivity(t) {
       if (t._last === undefined) {
         t._last = 0;
         t.turns.forEach(function(tn) { tn.entries.forEach(function(e) {
@@ -872,18 +872,18 @@
       return t._last;
     }
 
-    // The topic shown when none is selected: one with an agent running, else the most
+    // The task shown when none is selected: one with an agent running, else the most
     // recently active one still being explored, else the most recent of all.
-    function defaultTopicId() {
-      var t = TOPICS_DATA.find(function(x) { return x.active_run; }) ||
-              TOPICS_DATA.find(function(x) { return x.status === 'EXPLORING'; }) ||
-              TOPICS_DATA[0];
+    function defaultTaskId() {
+      var t = TASKS_DATA.find(function(x) { return x.active_run; }) ||
+              TASKS_DATA.find(function(x) { return x.status === 'EXPLORING'; }) ||
+              TASKS_DATA[0];
       return t ? t.id : null;
     }
 
-    function sortTopicsByActivity(topics) {
-      return topics
-        .map(function(t, i) { return { t: t, i: i, last: topicLastActivity(t) }; })
+    function sortTasksByActivity(tasks) {
+      return tasks
+        .map(function(t, i) { return { t: t, i: i, last: taskLastActivity(t) }; })
         .sort(function(a, b) { return (b.last - a.last) || (b.i - a.i); })  // ties: later-declared first
         .map(function(x) { return x.t; });
     }
@@ -911,119 +911,119 @@
       }).join('');
     }
 
-    // Select Active Topic
-    function selectTopic(tid) {
-      currentTopicId = tid;
-      renderTopicsList();
-      renderTopicHeader();
+    // Select Active Task
+    function selectTask(tid) {
+      currentTaskId = tid;
+      renderTasksList();
+      renderTaskHeader();
       renderActiveView();
       populateInspectorFiles();
     }
 
-    // Center bar breadcrumb + topic intro
-    function clearTopicView() {
-      const titleEl = document.getElementById('topic-title-text');
-      titleEl.innerText = currentProjectId ? 'No topics in ' + currentProjectId : 'No topics';
+    // Center bar breadcrumb + task intro
+    function clearTaskView() {
+      const titleEl = document.getElementById('task-title-text');
+      titleEl.innerText = currentProjectId ? 'No tasks in ' + currentProjectId : 'No tasks';
       titleEl.title = '';
       document.title = 'BLAST';
-      document.getElementById('topic-status-text').innerText = '';
-      document.getElementById('topic-turns-badge').innerText = '';
-      document.getElementById('topic-status-pill').className = 'status-quiet hidden';
-      document.getElementById('topic-id-text').innerText = '';
-      document.getElementById('topic-target-preview').innerText = '';
-      document.getElementById('topic-tags').innerHTML = '';
-      document.getElementById('topic-constraints-list').innerHTML = '';
-      const pill = document.getElementById('topic-anomaly-pill');
+      document.getElementById('task-status-text').innerText = '';
+      document.getElementById('task-turns-badge').innerText = '';
+      document.getElementById('task-status-pill').className = 'status-quiet hidden';
+      document.getElementById('task-id-text').innerText = '';
+      document.getElementById('task-target-preview').innerText = '';
+      document.getElementById('task-tags').innerHTML = '';
+      document.getElementById('task-constraints-list').innerHTML = '';
+      const pill = document.getElementById('task-anomaly-pill');
       pill.classList.add('hidden');
       pill.classList.remove('flex');
       document.getElementById('view-thread').innerHTML =
-        '<div class="p-8 text-[var(--text-faint)]">Nothing on this board yet. Agents declare topics with ' +
+        '<div class="p-8 text-[var(--text-faint)]">Nothing on this board yet. Agents declare tasks with ' +
         '<span class="font-mono">blast bb declare</span>.</div>';
       document.getElementById('view-timeline').innerHTML = '';
       document.getElementById('view-audit').innerHTML = '';
     }
 
-    function renderTopicHeader() {
-      const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
-      if (!topic) { if (isServerMode) clearTopicView(); return; }
+    function renderTaskHeader() {
+      const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      if (!task) { if (isServerMode) clearTaskView(); return; }
 
-      const titleEl = document.getElementById('topic-title-text');
-      titleEl.innerText = topic.title;
-      titleEl.title = topic.title;
-      document.title = topic.title + ' · BLAST';
-      document.getElementById('topic-status-text').innerText = statusLabel(topic.status);
-      document.getElementById('topic-status-pill').className = 'status-quiet ' +
-        ({ RESOLVED: 's-resolved', EXPLORING: 's-exploring', BUDGET_LIMITED: 's-budget' }[topic.status] || '');
-      const used = topic.total_turns || 0, max = topic.budget_max_turns || 0;
-      document.getElementById('topic-turns-badge').innerText = (max ? used + '/' + max + ' turns' : used + (used === 1 ? ' turn' : ' turns')) +
-        (topic.active_run ? ' · ' + topic.active_run.role + ' running' : '');
-      document.getElementById('topic-id-text').innerText = topicLabel(topic);
-      if (topic.number) {  // the number sits next to the title; the stored id stays in the tooltip
-        titleEl.innerText = topicLabel(topic) + '  ' + topic.title;
-        titleEl.title = topic.title + (topic.id !== topicLabel(topic) ? ' (' + topic.id + ')' : '');
+      const titleEl = document.getElementById('task-title-text');
+      titleEl.innerText = task.title;
+      titleEl.title = task.title;
+      document.title = task.title + ' · BLAST';
+      document.getElementById('task-status-text').innerText = statusLabel(task.status);
+      document.getElementById('task-status-pill').className = 'status-quiet ' +
+        ({ RESOLVED: 's-resolved', EXPLORING: 's-exploring', BUDGET_LIMITED: 's-budget' }[task.status] || '');
+      const used = task.total_turns || 0, max = task.budget_max_turns || 0;
+      document.getElementById('task-turns-badge').innerText = (max ? used + '/' + max + ' turns' : used + (used === 1 ? ' turn' : ' turns')) +
+        (task.active_run ? ' · ' + task.active_run.role + ' running' : '');
+      document.getElementById('task-id-text').innerText = taskLabel(task);
+      if (task.number) {  // the number sits next to the title; the stored id stays in the tooltip
+        titleEl.innerText = taskLabel(task) + '  ' + task.title;
+        titleEl.title = task.title + (task.id !== taskLabel(task) ? ' (' + task.id + ')' : '');
       }
 
-      document.getElementById('topic-target-preview').innerText = topic.target || 'No goal recorded.';
-      document.getElementById('topic-tags').innerHTML = (topic.tags || []).map(function(g) {
-        return '<button type="button" class="tag-chip" title="Show topics tagged ' + escapeAttr(g) + '" onclick="event.stopPropagation(); filterByTag(this.textContent)">' + escapeHtml(g) + '</button>';
+      document.getElementById('task-target-preview').innerText = task.target || 'No goal recorded.';
+      document.getElementById('task-tags').innerHTML = (task.tags || []).map(function(g) {
+        return '<button type="button" class="tag-chip" title="Show tasks tagged ' + escapeAttr(g) + '" onclick="event.stopPropagation(); filterByTag(this.textContent)">' + escapeHtml(g) + '</button>';
       }).join('');
-      const goal = document.getElementById('topic-goal');
+      const goal = document.getElementById('task-goal');
       goal.classList.remove('is-open');
       const declares = [];
-      topic.turns.forEach(function(tn) { tn.entries.forEach(function(e) { if (e.action === 'DECLARE_TOPIC') declares.push(e); }); });
+      task.turns.forEach(function(tn) { tn.entries.forEach(function(e) { if (e.action === 'DECLARE_TASK') declares.push(e); }); });
       const fmtWhen = function(ts) {
         return ts ? new Date(ts * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
       };
-      // Who opened the topic is metadata: it lives in the status tooltip, not the goal block
-      var tip = [statusLabel(topic.status)];
+      // Who opened the task is metadata: it lives in the status tooltip, not the goal block
+      var tip = [statusLabel(task.status)];
       if (declares.length) {
         const first = declares[0], last = declares[declares.length - 1];
         tip.push('Opened by ' + (first.author || 'agent') + (first.timestamp ? ', ' + fmtWhen(first.timestamp) : ''));
         if (declares.length > 1) tip.push('Reopened ' + fmtWhen(last.timestamp));
       }
-      tip.push(topic.id);
-      document.getElementById('topic-status-pill').title = tip.join('\n');
+      tip.push(task.id);
+      document.getElementById('task-status-pill').title = tip.join('\n');
 
-      const constraintsContainer = document.getElementById('topic-constraints-list');
-      constraintsContainer.innerHTML = (topic.constraints && topic.constraints.length > 0)
-        ? topic.constraints.map(function(c) {
+      const constraintsContainer = document.getElementById('task-constraints-list');
+      constraintsContainer.innerHTML = (task.constraints && task.constraints.length > 0)
+        ? task.constraints.map(function(c) {
             return '<div class="flex items-baseline gap-2"><span class="text-[var(--text-faint)]">–</span><span>' + escapeHtml(c) + '</span></div>';
           }).join('')
         : '<div class="text-[var(--text-faint)]">No constraints recorded.</div>';
 
       requestAnimationFrame(syncGoalExpandable);
 
-      var anomaly = (topic.anomalies && topic.anomalies[0]) || null;
-      topic.turns.forEach(function(tn) { if (!anomaly && tn.anomalies && tn.anomalies.length) anomaly = tn.anomalies[0]; });
-      const pill = document.getElementById('topic-anomaly-pill');
+      var anomaly = (task.anomalies && task.anomalies[0]) || null;
+      task.turns.forEach(function(tn) { if (!anomaly && tn.anomalies && tn.anomalies.length) anomaly = tn.anomalies[0]; });
+      const pill = document.getElementById('task-anomaly-pill');
       pill.classList.toggle('hidden', !anomaly);
       pill.classList.toggle('flex', !!anomaly);
-      if (anomaly) document.getElementById('topic-anomaly-desc').innerText = anomaly.label || anomaly.type;
+      if (anomaly) document.getElementById('task-anomaly-desc').innerText = anomaly.label || anomaly.type;
     }
 
     // Offer "More" only when something is hidden: a cut-off goal or constraints
     function syncGoalExpandable() {
-      const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
-      const goal = document.getElementById('topic-goal');
-      const t = document.getElementById('topic-target-preview');
-      const n = topic && topic.constraints ? topic.constraints.length : 0;
+      const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      const goal = document.getElementById('task-goal');
+      const t = document.getElementById('task-target-preview');
+      const n = task && task.constraints ? task.constraints.length : 0;
       const open = goal.classList.contains('is-open');
       goal.classList.toggle('is-expandable', open || n > 0 || t.scrollWidth > t.clientWidth + 1);
       goal.dataset.moreLabel = n ? n + ' constraint' + (n === 1 ? '' : 's') : 'More';
-      document.querySelector('#topic-goal-toggle span').textContent = open ? 'Less' : goal.dataset.moreLabel;
+      document.querySelector('#task-goal-toggle span').textContent = open ? 'Less' : goal.dataset.moreLabel;
     }
 
     function toggleGoal(e) {
-      const goal = document.getElementById('topic-goal');
+      const goal = document.getElementById('task-goal');
       if (!goal.classList.contains('is-expandable')) return;
-      if (goal.classList.contains('is-open') && !e.target.closest('#topic-goal-toggle')) return;  // collapse via the button only
+      if (goal.classList.contains('is-open') && !e.target.closest('#task-goal-toggle')) return;  // collapse via the button only
       goal.classList.toggle('is-open');
       syncGoalExpandable();
     }
 
-    function copyTopicId() {
-      const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
-      const id = topic ? topicLabel(topic) : currentTopicId;  // t12 resolves everywhere the old id does
+    function copyTaskId() {
+      const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      const id = task ? taskLabel(task) : currentTaskId;  // t12 resolves everywhere the old id does
       if (id && navigator.clipboard) navigator.clipboard.writeText(id).then(function() { showToast('Copied ' + id); });
     }
 
@@ -1064,40 +1064,40 @@
     // VIEW 1: the deliberation as a chat stream. Agents' entries are messages;
     // decider checks, budget extensions and reopenings are one quiet line in
     // between. Live updates append without losing what the reader opened.
-    var streamState = { topicId: null, seen: {}, expand: {}, pendingNew: 0 };
+    var streamState = { taskId: null, seen: {}, expand: {}, pendingNew: 0 };
 
     function renderThread() {
-      const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
-      if (!topic) return;
+      const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      if (!task) return;
 
       const container = document.getElementById('view-thread');
       const scroller = document.getElementById('center-scroll');
-      const switched = streamState.topicId !== topic.id;
+      const switched = streamState.taskId !== task.id;
       const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
-      const seen = streamState.seen[topic.id];  // unset on a topic's first render: nothing animates in
+      const seen = streamState.seen[task.id];  // unset on a task's first render: nothing animates in
       const nextSeen = {};
 
       var html = '', prev = null, fresh = 0, declares = 0, lastDay = null;
-      topic.turns.forEach(function(turnObj) {
+      task.turns.forEach(function(turnObj) {
         turnObj.entries.forEach(function(entry, idx) {
           var out;
-          // The first declare is what the pinned header shows; a later one reopened the topic
-          if (entry.action === 'DECLARE_TOPIC' && declares++ === 0) return;
+          // The first declare is what the pinned header shows; a later one reopened the task
+          if (entry.action === 'DECLARE_TASK' && declares++ === 0) return;
           var day = entry.timestamp ? new Date(entry.timestamp * 1000).toDateString() : null;
           var newDay = !!day && day !== lastDay;
           if (newDay) { html += renderDaySep(entry.timestamp); lastDay = day; prev = null; }
-          if (entry.action === 'DECLARE_TOPIC') {
+          if (entry.action === 'DECLARE_TASK') {
             out = renderEventRow(entry, 'reopen');
             prev = null;
           } else if (entry.action === 'DECIDER_CHECK') {
             // A close right after says it all: the STOP then stays folded
-            var closedNext = turnObj.entries.slice(idx + 1).some(function(e) { return e.action === 'RESOLVE_TOPIC'; });
+            var closedNext = turnObj.entries.slice(idx + 1).some(function(e) { return e.action === 'RESOLVE_TASK'; });
             out = renderDeciderRow(entry, closedNext);
             prev = null;
           } else if (entry.action === 'EXTEND_BUDGET') {
             out = renderEventRow(entry, 'extend');
             prev = null;
-          } else if (entry.action === 'TAG_TOPIC') {
+          } else if (entry.action === 'TAG_TASK') {
             out = renderEventRow(entry, 'tag');
             prev = null;
           } else {
@@ -1113,17 +1113,17 @@
           html += out;
         });
       });
-      html += renderLiveTail(topic);
+      html += renderLiveTail(task);
 
       container.innerHTML = html ? '<div class="stream">' + html + '</div>'
         : '<div class="py-8 text-[var(--text-faint)]">No entries yet.</div>';
-      streamState.seen[topic.id] = nextSeen;
-      streamState.topicId = topic.id;
+      streamState.seen[task.id] = nextSeen;
+      streamState.taskId = task.id;
 
       syncClamps(container);
       if (switched) {
-        // A live topic opens at its newest entry, a closed one at its start
-        scroller.scrollTop = topic.status === 'EXPLORING' ? scroller.scrollHeight : 0;
+        // A live task opens at its newest entry, a closed one at its start
+        scroller.scrollTop = task.status === 'EXPLORING' ? scroller.scrollHeight : 0;
         streamState.pendingNew = 0;
       } else if (fresh && nearBottom) {
         scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
@@ -1320,7 +1320,7 @@
         if (ct === 'CHALLENGE') return { label: 'challenge', tick: 'var(--accent-amber)' };
         return { label: 'critique', tick: 'var(--accent-amber)' };
       }
-      if (a === 'RESOLVE_TOPIC') {
+      if (a === 'RESOLVE_TASK') {
         var st = entry.status || 'RESOLVED';
         return { label: 'closed · ' + statusLabel(st).toLowerCase(),
                  tick: st === 'RESOLVED' ? 'var(--accent-green)' : st === 'BUDGET_LIMITED' ? 'var(--accent-amber)' : 'var(--text-faint)' };
@@ -1343,12 +1343,12 @@
     }
 
     // Agents often open with what the header already says ("CHALLENGE …",
-    // "Turn 2 spike: …", "Topic t_… RESOLVED: …"); the stream drops that lead-in.
+    // "Turn 2 spike: …", "Task t_… RESOLVED: …"); the stream drops that lead-in.
     var LEAD_INS = [
       /^(?:CHALLENGE|ENDORSEMENT|CRITIQUE)\b[\s:\-\u2013\u2014]*/,
       /^(?:challenge|endorsement|endorse|critique)\s*:\s*/i,
       /^Turn\s+\d+\s+(?:spike|(?:counter-)?proposal|critique|(?:peer\s+)?review|fix(?:es)?)(?:\s+result)?\s*[:\-\u2013\u2014]\s*/i,
-      /^Topic\s+t_\w+\s+(?:RESOLVED|ABANDONED|BUDGET_LIMITED)\b(?:\s+at\s+\d+\/\d+)?\s*[:.\-\u2013\u2014]\s*/i,
+      /^Task\s+t_\w+\s+(?:RESOLVED|ABANDONED|BUDGET_LIMITED)\b(?:\s+at\s+\d+\/\d+)?\s*[:.\-\u2013\u2014]\s*/i,
     ];
     function cleanLead(text) {
       var t = text;
@@ -1554,7 +1554,7 @@
       });
     }
 
-    // "+a -b" for a TAG_TOPIC entry
+    // "+a -b" for a TAG_TASK entry
     function tagChange(entry) {
       return (entry.add || []).map(function(g) { return '+' + g; })
         .concat((entry.remove || []).map(function(g) { return '-' + g; })).join(' ');
@@ -1574,7 +1574,7 @@
         icon = ICON_PLUS;
         if (/^Tags [+-]/.test(text)) text = '';  // the default text repeats the label
       } else {
-        label = who + ' reopened the topic' + (entry.budget_max_turns ? ' · budget ' + entry.budget_max_turns + ' turns' : '');
+        label = who + ' reopened the task' + (entry.budget_max_turns ? ' · budget ' + entry.budget_max_turns + ' turns' : '');
         icon = ICON_REOPEN;
       }
       return eventRow({
@@ -1583,14 +1583,14 @@
       });
     }
 
-    // While a topic is open, the stream ends in a "typing" line: whose move it is.
-    // When an agent run is in progress on it (topic.active_run, from AGENT_STARTED
+    // While a task is open, the stream ends in a "typing" line: whose move it is.
+    // When an agent run is in progress on it (task.active_run, from AGENT_STARTED
     // without AGENT_FINISHED), the line names it and its dots pulse.
-    function renderLiveTail(topic) {
-      var run = topic.active_run;
+    function renderLiveTail(task) {
+      var run = task.active_run;
       if (run) {
         var who = run.role || run.author || 'agent';
-        var turnNow = topic.turns.length ? topic.turns[topic.turns.length - 1].turn : 1;
+        var turnNow = task.turns.length ? task.turns[task.turns.length - 1].turn : 1;
         return eventRow({
           cls: 'is-live is-working', icon: '<span class="dots"><i></i><i></i><i></i></span>',
           title: [run.author, run.session_id ? 'session ' + run.session_id : '', run.started_id].filter(Boolean).join(' · '),
@@ -1599,17 +1599,17 @@
           expandable: false,
         });
       }
-      if (topic.status !== 'EXPLORING') return '';
+      if (task.status !== 'EXPLORING') return '';
       var last = null, lastTs = 0;
-      topic.turns.forEach(function(tn) { tn.entries.forEach(function(e) {
+      task.turns.forEach(function(tn) { tn.entries.forEach(function(e) {
         last = e;
         if (e.timestamp > lastTs) lastTs = e.timestamp;
       }); });
-      var lastTurn = topic.turns.length ? topic.turns[topic.turns.length - 1].turn : 1;
+      var lastTurn = task.turns.length ? task.turns[task.turns.length - 1].turn : 1;
       var label;
-      if (!last || (last.action === 'DECLARE_TOPIC' && topic.total_entries <= 1)) label = 'Waiting for the first turn';
+      if (!last || (last.action === 'DECLARE_TASK' && task.total_entries <= 1)) label = 'Waiting for the first turn';
       else if (last.action === 'DECIDER_CHECK' && last.verdict !== 'STOP') label = 'Waiting for turn ' + (lastTurn + 1);
-      else if (last.action === 'DECIDER_CHECK' || last.action === 'DECLARE_TOPIC' || last.action === 'EXTEND_BUDGET') label = 'Waiting for the next turn';
+      else if (last.action === 'DECIDER_CHECK' || last.action === 'DECLARE_TASK' || last.action === 'EXTEND_BUDGET') label = 'Waiting for the next turn';
       else label = 'Turn ' + lastTurn + ' in progress';
       return eventRow({
         cls: 'is-live', icon: '<span class="dots"><i></i><i></i><i></i></span>',
@@ -1625,8 +1625,8 @@
       });
       // A run that dies without AGENT_FINISHED sends no event; while one shows as
       // working, re-ask the server so the line stops once the run has expired.
-      var topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
-      if (topic && topic.active_run) loadLiveState();
+      var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      if (task && task.active_run) loadLiveState();
     }
 
     // "N new entries" pill, while the reader is scrolled up and entries arrive
@@ -1650,21 +1650,21 @@
 
     // VIEW 2: Timeline, one compact row per entry, grouped by turn
     function renderTimeline() {
-      const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
-      if (!topic) return;
+      const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      if (!task) return;
 
       const container = document.getElementById('view-timeline');
-      container.innerHTML = topic.turns.map(function(turnObj) {
+      container.innerHTML = task.turns.map(function(turnObj) {
         var n = turnObj.entries.length;
         return (
           '<section class="tl-turn">' +
             '<div class="tl-head"><b>Turn ' + turnObj.turn + '</b><span>' + n + (n === 1 ? ' entry' : ' entries') + '</span></div>' +
             turnObj.entries.map(function(e) {
               var kind = e.action === 'DECIDER_CHECK' ? 'decider · ' + String(e.verdict || '').toLowerCase()
-                : e.action === 'DECLARE_TOPIC' ? 'declared' : e.action === 'EXTEND_BUDGET' ? 'budget +' + (e.additional_turns || 1)
-                : e.action === 'TAG_TOPIC' ? 'tags ' + tagChange(e)
+                : e.action === 'DECLARE_TASK' ? 'declared' : e.action === 'EXTEND_BUDGET' ? 'budget +' + (e.additional_turns || 1)
+                : e.action === 'TAG_TASK' ? 'tags ' + tagChange(e)
                 : entryKind(e).label;
-              var head = e.action === 'DECLARE_TOPIC' ? (e.title || '')
+              var head = e.action === 'DECLARE_TASK' ? (e.title || '')
                 : splitSummary(String(e.summary || '').replace(/^(?:\[Mechanical Stop: [A-Z_]+\]\s*)+/, '')).head;
               return (
                 '<div onclick="jumpToEntry(\'' + e.entry_id + '\')" class="nav-item">' +
@@ -1683,17 +1683,17 @@
     function renderAudit() {
       const container = document.getElementById('view-audit');
       var totalTurns = 0, alerts = [];
-      TOPICS_DATA.forEach(function(t) {
+      TASKS_DATA.forEach(function(t) {
         totalTurns += t.total_turns;
-        if (t.anomalies) t.anomalies.forEach(function(a) { alerts.push(Object.assign({ topic: t.id }, a)); });
+        if (t.anomalies) t.anomalies.forEach(function(a) { alerts.push(Object.assign({ task: t.id }, a)); });
         t.turns.forEach(function(tn) {
-          if (tn.anomalies) tn.anomalies.forEach(function(a) { alerts.push(Object.assign({ topic: t.id }, a)); });
+          if (tn.anomalies) tn.anomalies.forEach(function(a) { alerts.push(Object.assign({ task: t.id }, a)); });
         });
       });
 
       container.innerHTML = (
         '<div class="audit-stats">' +
-          '<div><div class="meta">Topics</div><div class="num">' + TOPICS_DATA.length + '</div></div>' +
+          '<div><div class="meta">Tasks</div><div class="num">' + TASKS_DATA.length + '</div></div>' +
           '<div><div class="meta">Turns replayed</div><div class="num">' + totalTurns + '</div></div>' +
           '<div><div class="meta">Governance alerts</div><div class="num"' + (alerts.length ? ' style="color: var(--accent-amber)"' : '') + '>' + alerts.length + '</div></div>' +
         '</div>' +
@@ -1702,7 +1702,7 @@
           return (
             '<div class="audit-row">' +
               '<div class="flex items-center gap-3 min-w-0">' +
-                '<button onclick="selectTopic(\'' + a.topic + '\')" class="font-mono text-[var(--accent-blue)] hover:underline">' + a.topic + '</button>' +
+                '<button onclick="selectTask(\'' + a.task + '\')" class="font-mono text-[var(--accent-blue)] hover:underline">' + a.task + '</button>' +
                 '<span class="text-[var(--text-sub)] truncate">' + escapeHtml(a.label || a.type) + '</span>' +
               '</div>' +
               '<span class="text-[var(--accent-amber)]">' + escapeHtml(a.severity || 'warning') + '</span>' +
@@ -1724,7 +1724,7 @@
     }
 
     // ---- File panel tabs ----------------------------------------------------
-    // Open files stay open across topics, like editor tabs; currentFileKey is
+    // Open files stay open across tasks, like editor tabs; currentFileKey is
     // the active one. Kept per project in localStorage.
     let openTabs = [];
     let tabsRestoredFor;  // project whose saved tabs were restored (undefined: none yet)
@@ -1737,7 +1737,7 @@
 
     function restoreTabs() {
       if (tabsRestoredFor === currentProjectId) return;
-      if (!TOPICS_DATA.length && !Object.keys(FILES_DATA).length) return;  // state not loaded yet
+      if (!TASKS_DATA.length && !Object.keys(FILES_DATA).length) return;  // state not loaded yet
       tabsRestoredFor = currentProjectId;
       let saved = null;
       try { saved = JSON.parse(localStorage.getItem(tabsStorageKey()) || 'null'); } catch (e) {}
@@ -1829,19 +1829,19 @@
 
     function showNoFile() {
       document.getElementById('inspector-file-content').innerHTML =
-        '<div class="p-4 text-center text-xs text-[var(--text-faint)]">Open a file from an entry, or pick one of this topic\'s files above.</div>';
+        '<div class="p-4 text-center text-xs text-[var(--text-faint)]">Open a file from an entry, or pick one of this task\'s files above.</div>';
       const meta = document.getElementById('inspector-file-meta');
       meta.innerHTML = '';
       meta.classList.remove('is-open', 'is-clipped');
     }
 
-    // The picker lists the current topic's files; with no tab open, the first one opens.
+    // The picker lists the current task's files; with no tab open, the first one opens.
     function populateInspectorFiles() {
       restoreTabs();
-      const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
+      const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       const select = document.getElementById('inspector-file-selector');
-      const topicFiles = topic ? (topic.files || []).concat((topic.changed_files || []).map(function(c) { return c.path; })) : [];
-      const allUnique = Array.from(new Set(topicFiles.map(function(f) { return resolveFileKey(f) || f; })));
+      const taskFiles = task ? (task.files || []).concat((task.changed_files || []).map(function(c) { return c.path; })) : [];
+      const allUnique = Array.from(new Set(taskFiles.map(function(f) { return resolveFileKey(f) || f; })));
 
       select.innerHTML = '<option value="" disabled selected hidden></option>' + allUnique.map(function(f) {
         return '<option value="' + escapeAttr(f) + '">' + escapeHtml(f) + (openTabs.indexOf(f) !== -1 ? '  (open)' : '') + '</option>';
@@ -1914,7 +1914,7 @@
       renderFilesList();
       // A document's own title (its opening H1) stays at the top of its text; the
       // tab shows the file name. Agents put a provenance line under the H1
-      // ("Topic: … · Entry: … · Turn 3"); that moves into the metadata row.
+      // ("Task: … · Entry: … · Turn 3"); that moves into the metadata row.
       var provenance = null;
       if (file.lang === 'markdown') {
         viewer.innerHTML = renderMarkdown(file.content);
@@ -1922,7 +1922,7 @@
         if (h1 && h1.textContent.trim() && viewer.textContent.trim().indexOf(h1.textContent.trim()) === 0) {
           h1.classList.add('doc-title');
           const next = h1.nextElementSibling;
-          if (next && next.tagName === 'P' && /^topic\s*:/i.test(next.textContent.trim())) {
+          if (next && next.tagName === 'P' && /^task\s*:/i.test(next.textContent.trim())) {
             provenance = next.innerHTML;
             next.remove();
           }
@@ -1934,13 +1934,13 @@
 
       const segs = [];
       if (provenance) {
-        // Keep the provenance segments that add something: drop "Topic: <current topic>"
+        // Keep the provenance segments that add something: drop "Task: <current task>"
         // and "Entry: <this file's own entry>", which the dashboard already shows.
         provenance.split(/\s+·\s+/).forEach(function(seg) {
           const tmp = document.createElement('span');
           tmp.innerHTML = seg;
           const text = tmp.textContent.trim();
-          if (/^topic\s*:\s*/i.test(text) && text.indexOf(currentTopicId) !== -1) return;
+          if (/^task\s*:\s*/i.test(text) && text.indexOf(currentTaskId) !== -1) return;
           if (/^entry\s*:\s*/i.test(text) && selfId && text.indexOf(selfId) !== -1) return;
           tmp.querySelectorAll('code').forEach(function(c) { c.className = 'mono'; });
           tmp.querySelectorAll('strong, em').forEach(function(b) { b.replaceWith(document.createTextNode(b.textContent)); });
@@ -1968,8 +1968,8 @@
       }
     }
 
-    function selectTopicAndEntry(tid, eid) {
-      if (currentTopicId !== tid) selectTopic(tid);
+    function selectTaskAndEntry(tid, eid) {
+      if (currentTaskId !== tid) selectTask(tid);
       setTimeout(function() { jumpToEntry(eid); }, 150);
     }
 
@@ -1986,7 +1986,7 @@
       leftSidebarOpen = open;
       document.getElementById('left-sidebar').classList.toggle('-ml-72', !open);
       document.getElementById('sidebar-open-btn').classList.toggle('hidden', open);
-      document.getElementById('topic-head').classList.toggle('sidebar-closed', !open);
+      document.getElementById('task-head').classList.toggle('sidebar-closed', !open);
       requestAnimationFrame(syncGoalExpandable);
     }
 
@@ -2092,20 +2092,20 @@
     }
 
     function handleSearch() {
-      renderTopicsList();
+      renderTasksList();
       renderFilesList();
     }
 
     function handleFilterChange() {
-      try { localStorage.setItem('blast-topic-filter', document.getElementById('topic-status-filter').value); } catch (e) {}
-      renderTopicsList();
+      try { localStorage.setItem('blast-task-filter', document.getElementById('task-status-filter').value); } catch (e) {}
+      renderTasksList();
     }
 
     // The sidebar filter starts on Active; a choice made in the dropdown is remembered.
-    function restoreTopicFilter() {
-      var sel = document.getElementById('topic-status-filter');
+    function restoreTaskFilter() {
+      var sel = document.getElementById('task-status-filter');
       var saved = null;
-      try { saved = localStorage.getItem('blast-topic-filter'); } catch (e) {}
+      try { saved = localStorage.getItem('blast-task-filter'); } catch (e) {}
       if (saved && Array.prototype.some.call(sel.options, function(o) { return o.value === saved; })) sel.value = saved;
     }
 
@@ -2173,15 +2173,15 @@
     }
 
     // =========================================================================
-    // MODAL OPERATIONS: EXTEND BUDGET & CLOSE TOPIC
+    // MODAL OPERATIONS: EXTEND BUDGET & CLOSE TASK
     // =========================================================================
 
     function openExtendBudgetModal() {
-      const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
-      if (!topic) return;
+      const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      if (!task) return;
 
-      document.getElementById('modal-extend-tid').innerText = topic.id;
-      document.getElementById('modal-extend-current-budget').innerText = 'Current limit: ' + (topic.budget_max_turns || topic.total_turns || 3) + ' turns';
+      document.getElementById('modal-extend-tid').innerText = task.id;
+      document.getElementById('modal-extend-current-budget').innerText = 'Current limit: ' + (task.budget_max_turns || task.total_turns || 3) + ' turns';
       document.getElementById('modal-extend-reason').value = '';
       setAdditionalTurns(1);
 
@@ -2189,19 +2189,19 @@
     }
 
     function openResolveModal() {
-      const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
-      if (!topic) return;
+      const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      if (!task) return;
 
-      document.getElementById('modal-resolve-tid').innerText = topic.id;
+      document.getElementById('modal-resolve-tid').innerText = task.id;
       document.getElementById('modal-resolve-conclusion').value = '';
       setResolveStatus('RESOLVED');
 
-      document.getElementById('modal-resolve-topic').classList.remove('hidden');
+      document.getElementById('modal-resolve-task').classList.remove('hidden');
     }
 
     function closeModals() {
       document.getElementById('modal-extend-budget').classList.add('hidden');
-      document.getElementById('modal-resolve-topic').classList.add('hidden');
+      document.getElementById('modal-resolve-task').classList.add('hidden');
     }
 
     function setAdditionalTurns(turns) {
@@ -2231,19 +2231,19 @@
     }
 
     function submitExtendBudget() {
-      const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
-      if (!topic) return;
+      const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      if (!task) return;
 
       const reason = document.getElementById('modal-extend-reason').value || ('Budget extended by ' + chosenAdditionalTurns + ' turn(s)');
       closeModals();
 
       if (isServerMode) {
-        fetch('/api/topics/extend-budget', {
+        fetch('/api/tasks/extend-budget', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             project: currentProjectId,
-            topic: topic.id,
+            task: task.id,
             additional_turns: chosenAdditionalTurns,
             summary: reason,
             author: 'human'
@@ -2259,55 +2259,55 @@
           showToast('Server error: ' + err.message);
         });
       } else {
-        const oldBudget = topic.budget_max_turns || topic.total_turns || 3;
-        topic.budget_max_turns = oldBudget + chosenAdditionalTurns;
-        topic.status = 'EXPLORING';
-        renderTopicsList();
-        renderTopicHeader();
+        const oldBudget = task.budget_max_turns || task.total_turns || 3;
+        task.budget_max_turns = oldBudget + chosenAdditionalTurns;
+        task.status = 'EXPLORING';
+        renderTasksList();
+        renderTaskHeader();
 
         const projFlag = currentProjectId ? ' --project ' + currentProjectId : '';
-        const cliCmd = 'blast' + projFlag + ' bb extend ' + topic.id + ' --turns ' + chosenAdditionalTurns;
+        const cliCmd = 'blast' + projFlag + ' bb extend ' + task.id + ' --turns ' + chosenAdditionalTurns;
         navigator.clipboard.writeText(cliCmd).catch(function() {});
         showToast('✓ Extended in memory · Copied CLI command to clipboard');
       }
     }
 
-    function submitResolveTopic() {
-      const topic = TOPICS_DATA.find(function(t) { return t.id === currentTopicId; });
-      if (!topic) return;
+    function submitResolveTask() {
+      const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      if (!task) return;
 
-      const conclusion = document.getElementById('modal-resolve-conclusion').value || ('Topic marked as ' + chosenResolveStatus);
+      const conclusion = document.getElementById('modal-resolve-conclusion').value || ('Task marked as ' + chosenResolveStatus);
       closeModals();
 
       if (isServerMode) {
-        fetch('/api/topics/resolve', {
+        fetch('/api/tasks/resolve', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             project: currentProjectId,
-            topic: topic.id,
+            task: task.id,
             status: chosenResolveStatus,
             summary: conclusion,
             author: 'human'
           })
         }).then(function(res) {
           if (res.ok) {
-            showToast('✓ Topic marked as ' + chosenResolveStatus);
+            showToast('✓ Task marked as ' + chosenResolveStatus);
             loadLiveState();
           } else {
-            showToast('Failed to resolve topic');
+            showToast('Failed to resolve task');
           }
         }).catch(function(err) {
           showToast('Server error: ' + err.message);
         });
       } else {
-        topic.status = chosenResolveStatus;
-        topic.conclusion = conclusion;
-        renderTopicsList();
-        renderTopicHeader();
+        task.status = chosenResolveStatus;
+        task.conclusion = conclusion;
+        renderTasksList();
+        renderTaskHeader();
 
         const projFlag = currentProjectId ? ' --project ' + currentProjectId : '';
-        const cliCmd = 'blast' + projFlag + ' bb resolve ' + topic.id + ' --status ' + chosenResolveStatus;
+        const cliCmd = 'blast' + projFlag + ' bb resolve ' + task.id + ' --status ' + chosenResolveStatus;
         navigator.clipboard.writeText(cliCmd).catch(function() {});
         showToast('✓ Resolved in memory · Copied CLI command to clipboard');
       }
@@ -2339,7 +2339,7 @@
       document.getElementById('project-name').innerText = currentProjectId || '';
       const select = document.getElementById('project-select');
       select.innerHTML = projects.map(function(p) {
-        const open = p.open_topics ? ' (' + p.open_topics + ' open)' : '';
+        const open = p.open_tasks ? ' (' + p.open_tasks + ' open)' : '';
         return '<option value="' + escapeHtml(p.id) + '"' + (p.id === currentProjectId ? ' selected' : '') + '>' +
           escapeHtml(p.id) + open + '</option>';
       }).join('');
@@ -2374,16 +2374,16 @@
         history.replaceState(null, '', url);
       } catch (e) {}
       document.getElementById('project-name').innerText = id;
-      TOPICS_DATA = [];
+      TASKS_DATA = [];
       FILES_DATA = {};
       PROJECT_FILES = {};
-      currentTopicId = null;
+      currentTaskId = null;
       currentFileKey = null;
       openTabs = [];
       tabsRestoredFor = undefined;
-      renderTopicsList();
+      renderTasksList();
       renderFilesList();
-      renderTopicHeader();
+      renderTaskHeader();
       populateInspectorFiles();
       loadLiveState();
       connectLive();
@@ -2396,15 +2396,15 @@
       fetch('/api/state' + projectQuery())
         .then(function(r) { return r.json(); })
         .then(function(data) {
-          if (req !== stateRequest || !data || !data.topics) return;  // a newer request (or project) won
-          TOPICS_DATA = sortTopicsByActivity(data.topics);  // newest activity first
-          if (!TOPICS_DATA.some(function(t) { return t.id === currentTopicId; })) {
-            currentTopicId = defaultTopicId();
+          if (req !== stateRequest || !data || !data.tasks) return;  // a newer request (or project) won
+          TASKS_DATA = sortTasksByActivity(data.tasks);  // newest activity first
+          if (!TASKS_DATA.some(function(t) { return t.id === currentTaskId; })) {
+            currentTaskId = defaultTaskId();
           }
           FILES_DATA = data.files || {};
-          renderTopicsList();
+          renderTasksList();
           renderFilesList();
-          renderTopicHeader();
+          renderTaskHeader();
           renderActiveView();
           populateInspectorFiles();
         })
@@ -2451,10 +2451,10 @@
     // Initial Load
     document.addEventListener('DOMContentLoaded', function() {
       syncThemeIcon();
-      restoreTopicFilter();
-      renderTopicsList();
+      restoreTaskFilter();
+      renderTasksList();
       renderFilesList();
-      renderTopicHeader();
+      renderTaskHeader();
       renderActiveView();
       populateInspectorFiles();
       initRightSplitter();

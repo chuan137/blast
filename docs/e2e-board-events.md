@@ -45,14 +45,14 @@ git init -q && git add . && git commit -qm "LRU cache"
 cd ../..
 ```
 
-**The project and two topics:**
+**The project and two tasks:**
 
 ```bash
 uv run blast project init e2e --root .e2e/repo --name "board events e2e"
 
-uv run blast bb declare "Is cache.LRUCache a correct LRU?" --topic t_e2e_review \
+uv run blast bb declare "Is cache.LRUCache a correct LRU?" --task t_e2e_review \
   --target "ship or fix LRUCache" --constraint "pure Python" --budget 6
-uv run blast bb declare "Pick a TTL policy for the cache" --topic t_e2e_fresh \
+uv run blast bb declare "Pick a TTL policy for the cache" --task t_e2e_fresh \
   --target "a TTL design" --budget 3
 ```
 
@@ -84,7 +84,7 @@ uv run blast-server --home .e2e/home --port 8766              # step 1: embeddin
 uv run blast-server --home .e2e/home --port 8766 --reviewer   # step 2 on
 ```
 
-Dashboard: <http://127.0.0.1:8766/>. While a run is active, the topic shows a blue `●` and
+Dashboard: <http://127.0.0.1:8766/>. While a run is active, the task shows a blue `●` and
 the header reads "· reviewer running". Run records never appear as cards.
 
 ## 1. Manual round
@@ -119,7 +119,7 @@ Add an author turn, wait for `status` to show `ACTIVE: reviewer pid ...`, then r
 uv run python -m blast.reviewer --home .e2e/home round t_e2e_review --project e2e
 ```
 
-Expect: `"ran": false, "skipped": "reviewer run b_... (pid N) is already active on topic ..."`.
+Expect: `"ran": false, "skipped": "reviewer run b_... (pid N) is already active on task ..."`.
 Nothing is written to the board.
 
 ## 4. Shutdown abandons live runs
@@ -148,14 +148,14 @@ running. The server retries once more (also timing out), then stops: see step 6.
 ## 6. Retry cap
 
 After two failed runs (`error`, `timeout` or `abandoned`) since the last domain entry, the
-topic is not open for the reviewer:
+task is not open for the reviewer:
 
 ```bash
 e2e status        # t_e2e_review: "open for: -"
 ```
 
 Adding an author turn writes a new domain entry, which resets the count, and the server picks the
-topic up again. A cheap way to cause `error` runs: `--reviewer-model no-such-model`.
+task up again. A cheap way to cause `error` runs: `--reviewer-model no-such-model`.
 
 ## 7. Crash recovery (dead pid)
 
@@ -173,7 +173,7 @@ Restart the server with `--reviewer`. Expect a new run straight away (it counts 
 You don't have to wait for the timeout to expire.
 
 If the agent was killed *after* writing its CRITIQUE but before `decide`, the turn is orphaned:
-`status` shows the topic open for `reviewer`, and the next run's work is `{'kind': 'finish'}`.
+`status` shows the task open for `reviewer`, and the next run's work is `{'kind': 'finish'}`.
 It finishes the decider check instead of reviewing again.
 
 ## Reset

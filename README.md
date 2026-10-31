@@ -5,7 +5,7 @@ File-backed shared memory and blackboard for multi-agent workflows.
 - **Events**: append-only JSONL log of observations with metadata
   (repo, task, author) and a sentence embedding. Queries filter on
   metadata, then rank by cosine similarity.
-- **Blackboard**: per-project append-only log of topics, turns and decider
+- **Blackboard**: per-project append-only log of tasks, turns and decider
   verdicts; agent runs are recorded on it as `AGENT_STARTED` / `AGENT_FINISHED`.
 
 All state lives in `$BLAST_HOME` (default `~/.blast`). Long-term memory sits at
@@ -25,7 +25,7 @@ $BLAST_HOME/
 ```bash
 blast project init blast                      # register; root = the git root (or cwd)
 blast project init infra --root ~/src/infra --repo infra
-blast project ls                              # * marks the current one, with open-topic counts
+blast project ls                              # * marks the current one, with open-task counts
 blast project show                            # current project and how it was found
 blast project add-root blast ~/src/blast-docs
 blast project add-repo infra gateway auth-service
@@ -39,7 +39,9 @@ unregistered directory, so two repos never share a board by accident.
 A project's `repos` (and primary `repo`) is its long-term-memory scope. Learnings written
 by `bb resolve` are stamped with `repo`, and `mem query` and
 `bb show --ltm` search all `project.repos` by default (`--scope all` widens).
-Topics are numbered per project (`t12`; commands also take `12`, `#12` or words of the title) and an entry is its topic id plus a sequence number (`t12.3`). Older `t_<8hex>` and `b_<8hex>` ids stay valid; an old topic gets its number on the board's next write (or `blast bb number`), in declaration order, through an appended `NUMBER_TOPICS` record. Entry ids are per project; cite another project's entry as `<project>:t12.3`.
+Tasks are numbered per project (`t12`; commands also take `12`, `#12` or words of the title) and an entry is its task id plus a sequence number (`t12.3`). Older `t_<8hex>` and `b_<8hex>` ids stay valid; an old task gets its number on the board's next write (or `blast bb number`), in declaration order, through an appended `NUMBER_TASKS` record. Entry ids are per project; cite another project's entry as `<project>:t12.3`.
+
+Tasks were called topics until 2026-10-31. Board records written before then say `"topic"` and `DECLARE_TOPIC` / `RESOLVE_TOPIC` / `TAG_TOPIC` / `NUMBER_TOPICS`; they are never rewritten, and every reader translates them to the task names (`blast.core.common.upgrade_board_record`).
 
 A home created before projects keeps its board at the root; move it with
 `blast project migrate <id> --root <repo dir>`. Files are renamed, not
@@ -72,7 +74,7 @@ The CLI and wrap integrations live in the `blast.cli` package.
 Both `blast` and `python -m blast.cli` run the same entry point.
 
 ```bash
-blast bb ls [--tag backlog]                   # this project's open topics, optionally filtered by tag
+blast bb ls [--tag backlog]                   # this project's open tasks, optionally filtered by tag
 blast bb tag t12 --add backlog,ui             # tags are labels: no turn, no reopening; also set with declare --tag
 blast bb show t12                             # bounded turn context + a "next:" line
 blast bb record t12 --kind spike --link tests=t12.1 --summary "16/16 repros pass" --attach report.md
@@ -157,8 +159,8 @@ their own copy. If the model fails to load, the dashboard keeps running and
 
 Open http://127.0.0.1:8765/ for the deliberation inspector: one server shows
 every project of the home, picked from the header (`?project=ID` links to one).
-Topics are replayed from that project's `blackboard.jsonl`, live-refreshed as
-agents write, with buttons to extend a topic's budget or resolve it. The page is
+Tasks are replayed from that project's `blackboard.jsonl`, live-refreshed as
+agents write, with buttons to extend a task's budget or resolve it. The page is
 `blast/static/dashboard.html`.
 
 `BlastEngine()` picks the embedding backend automatically:
@@ -177,15 +179,15 @@ HTTP API (JSON; POST bodies need `Content-Type: application/json`):
 GET  /health                    -> {"status": "ok" | "loading", "model": "all-MiniLM-L6-v2", "dim": 384, "blast_home": ...}
                                    (503 if the model failed to load or with --no-embed)
 POST /embed                     {"texts": ["..."]} -> {"model": ..., "dim": 384, "embeddings": [[...]]}
-GET  /api/projects              -> {"projects": [{"id", "repo", "repos", "roots", "open_topics"}, ...], "legacy_board": null}
-GET  /api/state?project=ID      -> {"project": "ID", "topics": [...], "files": {...}}
+GET  /api/projects              -> {"projects": [{"id", "repo", "repos", "roots", "open_tasks"}, ...], "legacy_board": null}
+GET  /api/state?project=ID      -> {"project": "ID", "tasks": [...], "files": {...}}
 GET  /api/live?project=ID       server-sent events, "refresh" whenever that project's blackboard changes
 GET  /api/file?project=ID&path=blast/core.py
                                 -> {"path", "filename", "content", "lang", "line", ...}: a workspace file,
                                    read-only, from inside the project's roots (no hidden paths, binaries
                                    or files over 512 KB)
-POST /api/topics/extend-budget  {"project": "ID", "topic": "t12", "additional_turns": 2, "summary": "..."}
-POST /api/topics/resolve        {"project": "ID", "topic": "t12", "status": "RESOLVED|ABANDONED|BUDGET_LIMITED", "summary": "..."}
+POST /api/tasks/extend-budget  {"project": "ID", "task": "t12", "additional_turns": 2, "summary": "..."}
+POST /api/tasks/resolve        {"project": "ID", "task": "t12", "status": "RESOLVED|ABANDONED|BUDGET_LIMITED", "summary": "..."}
 GET  /api/bus                   -> {"channels": [{"name", "bytes"}, ...]}
 GET  /api/bus/CHANNEL           server-sent events, one per bus event (?since=ID|end, ?types=a,b, ?follow=0;
                                    resumes from Last-Event-ID)

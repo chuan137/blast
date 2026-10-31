@@ -31,8 +31,8 @@ def engine(tmp_path):
     return bound_engine(str(tmp_path), embedder=FakeEmbedder())
 
 
-def _topic(engine, tid="t_runs", budget=4):
-    engine.declare_topic(tid, title="Runs", budget_max_turns=budget)
+def _task(engine, tid="t_runs", budget=4):
+    engine.declare_task(tid, title="Runs", budget_max_turns=budget)
     return tid
 
 
@@ -53,7 +53,7 @@ def _state(engine, tid):
 
 
 def test_start_and_finish_run_are_recorded_and_paired(engine):
-    tid = _topic(engine)
+    tid = _task(engine)
     s = _start(engine, tid, cwd="/repo", author="claude-explore")
     assert s["action"] == AGENT_STARTED and s["pid"] == 4242 and s["cwd"] == "/repo"
     assert s["role"] == EXPLORE and s["timeout"] == 60.0
@@ -69,32 +69,32 @@ def test_start_and_finish_run_are_recorded_and_paired(engine):
 
 
 def test_run_records_do_not_change_turn_state_or_context(engine):
-    tid = _topic(engine)
+    tid = _task(engine)
     before = _state(engine, tid)
     s = _start(engine, tid)
     engine.finish_run(tid, s["entry_id"], "error")
     after = _state(engine, tid)
     for k in ("current_turn", "turns_used", "awaiting_decider", "halted_by_decider", "status"):
         assert after[k] == before[k]
-    ctx = engine.get_topic_turn_context(tid)
+    ctx = engine.get_task_turn_context(tid)
     assert not any(e.get("action") in (AGENT_STARTED, AGENT_FINISHED) for e in ctx["subsequent_entries"])
 
 
 def test_start_run_refuses_while_another_run_is_active(engine):
-    tid = _topic(engine)
+    tid = _task(engine)
     _start(engine, tid, role=REVIEWER)
     with pytest.raises(RunConflictError, match="already active"):
         _start(engine, tid)
 
 
-def test_dead_pid_frees_the_topic_immediately(engine):
-    tid = _topic(engine)
+def test_dead_pid_frees_the_task_immediately(engine):
+    tid = _task(engine)
     _start(engine, tid, alive=DEAD)
     _start(engine, tid, alive=DEAD)  # the first run's pid is gone: no conflict
 
 
 def test_unfinished_run_expires_after_timeout_plus_grace(engine):
-    tid = _topic(engine)
+    tid = _task(engine)
     s = _start(engine, tid, timeout=10, now=1000.0)
     entries = _state(engine, tid)["entries"]
     assert active_runs(entries, now=1000 + 10 + EXPIRY_GRACE - 1, alive=ALIVE)
@@ -103,20 +103,20 @@ def test_unfinished_run_expires_after_timeout_plus_grace(engine):
 
 
 def test_run_on_another_host_is_bounded_by_timeout_only(engine):
-    tid = _topic(engine)
+    tid = _task(engine)
     _start(engine, tid, launch=_launch(host="elsewhere"))
     assert active_runs(_state(engine, tid)["entries"], alive=DEAD)
 
 
 def test_launch_returning_none_writes_nothing(engine):
-    tid = _topic(engine)
+    tid = _task(engine)
     n = len(_state(engine, tid)["entries"])
     assert _start(engine, tid, launch=lambda t: None) is None
     assert len(_state(engine, tid)["entries"]) == n
 
 
-def test_per_cwd_limit_counts_active_runs_of_the_role_across_topics(engine):
-    a, b = _topic(engine, "t_a"), _topic(engine, "t_b")
+def test_per_cwd_limit_counts_active_runs_of_the_role_across_tasks(engine):
+    a, b = _task(engine, "t_a"), _task(engine, "t_b")
     _start(engine, a, cwd="/repo", max_per_cwd=1)
     with pytest.raises(RunConflictError, match="/repo"):
         _start(engine, b, cwd="/repo", max_per_cwd=1)
@@ -124,7 +124,7 @@ def test_per_cwd_limit_counts_active_runs_of_the_role_across_topics(engine):
 
 
 def test_finish_run_validates(engine):
-    tid = _topic(engine)
+    tid = _task(engine)
     with pytest.raises(ValueError, match="outcome"):
         engine.finish_run(tid, "b_x", "weird")
     with pytest.raises(ValueError, match="no AGENT_STARTED"):
@@ -142,7 +142,7 @@ def test_pid_alive():
 
 
 def test_attempts_reset_when_a_domain_entry_lands(engine):
-    tid = _topic(engine)
+    tid = _task(engine)
     for _ in range(2):
         s = _start(engine, tid, alive=DEAD)
         engine.finish_run(tid, s["entry_id"], "error")
@@ -153,7 +153,7 @@ def test_attempts_reset_when_a_domain_entry_lands(engine):
 
 
 def test_last_session_resumes_only_after_ok_in_same_cwd(engine):
-    tid = _topic(engine)
+    tid = _task(engine)
     s = _start(engine, tid, cwd="/repo", launch=_launch(session_id="s-1"))
     engine.finish_run(tid, s["entry_id"], "ok")
     entries = _state(engine, tid)["entries"]
@@ -173,14 +173,14 @@ def test_last_session_resumes_only_after_ok_in_same_cwd(engine):
 # -- open for role -----------------------------------------------------------------
 
 
-def test_explore_opens_a_fresh_topic_and_reviewer_does_not(engine):
-    t = _state(engine, _topic(engine))
+def test_explore_opens_a_fresh_task_and_reviewer_does_not(engine):
+    t = _state(engine, _task(engine))
     assert open_work(t, EXPLORE, alive=DEAD) == {"kind": "turn", "entry": None}
     assert open_work(t, REVIEWER, alive=DEAD) is None
 
 
 def test_reviewer_is_due_after_another_authors_proposal(engine):
-    tid = _topic(engine)
+    tid = _task(engine)
     pid_ = engine.record_turn(tid, action="PROPOSE", summary="An idea.", author="claude-explore")
     assert open_work(_state(engine, tid), REVIEWER, alive=DEAD) is None  # awaiting decider
     engine.decide_turn(tid, verdict="CONTINUE", summary="Review it.")
@@ -199,13 +199,13 @@ def test_reviewer_is_due_after_another_authors_proposal(engine):
 
 
 def test_no_role_is_open_while_a_run_is_active(engine):
-    tid = _topic(engine)
+    tid = _task(engine)
     _start(engine, tid)
     assert open_work(_state(engine, tid), EXPLORE, alive=ALIVE) is None
 
 
-def test_retry_cap_closes_topic_for_role_until_board_moves(engine):
-    tid = _topic(engine)
+def test_retry_cap_closes_task_for_role_until_board_moves(engine):
+    tid = _task(engine)
     for _ in range(2):
         s = _start(engine, tid, alive=DEAD)
         engine.finish_run(tid, s["entry_id"], "error")
@@ -214,7 +214,7 @@ def test_retry_cap_closes_topic_for_role_until_board_moves(engine):
 
 
 def test_orphaned_turn_returns_to_the_role_that_left_it(engine):
-    tid = _topic(engine)
+    tid = _task(engine)
     s = _start(engine, tid, alive=DEAD)
     engine.record_turn(tid, action="PROPOSE", summary="An idea.", author="claude-explore")
     # Still running: not orphaned.
@@ -228,7 +228,7 @@ def test_orphaned_turn_returns_to_the_role_that_left_it(engine):
 
 
 def test_interactive_turn_is_never_taken_over(engine):
-    tid = _topic(engine)
+    tid = _task(engine)
     engine.record_turn(tid, action="PROPOSE", summary="Typed by a person.")
     t = _state(engine, tid)
     assert orphaned_turn(t, alive=DEAD) is None
@@ -241,8 +241,8 @@ AGENT = """
 import json, os, sys
 from blast import BlastEngine
 eng = BlastEngine(os.environ["BLAST_HOME"], project=os.environ["BLAST_PROJECT"])
-eng.record_turn(os.environ["BLAST_TOPIC"], action="PROPOSE", summary="From the agent.", author="claude-explore")
-eng.decide_turn(os.environ["BLAST_TOPIC"], verdict="CONTINUE", summary="Go on.")
+eng.record_turn(os.environ["BLAST_TASK"], action="PROPOSE", summary="From the agent.", author="claude-explore")
+eng.decide_turn(os.environ["BLAST_TASK"], verdict="CONTINUE", summary="Go on.")
 print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
 """
 
@@ -256,7 +256,7 @@ time.sleep(60)
 
 def _spec(script, *args, timeout=30.0, **kw):
     def env(ctx):
-        return {**os.environ, "BLAST_HOME": str(ctx.home), "BLAST_PROJECT": ctx.project, "BLAST_TOPIC": ctx.topic}
+        return {**os.environ, "BLAST_HOME": str(ctx.home), "BLAST_PROJECT": ctx.project, "BLAST_TASK": ctx.task}
     return RoleSpec(name=EXPLORE, author="claude-explore", timeout=timeout, env=env,
                     command=lambda ctx: [sys.executable, "-c", script, *(args or (ctx.session_id,))], **kw)
 
@@ -270,36 +270,36 @@ def project_root(tmp_path, engine):
 
 
 def test_run_round_ok_records_start_finish_and_resumes_session(tmp_path, engine, project_root):
-    tid = _topic(engine)
+    tid = _task(engine)
     out = run_round(tmp_path, TEST_PROJECT, tid, _spec(AGENT))
     assert out["ran"] and out["outcome"] == "ok", out
     assert out["resumed"] is False and out["cost_usd"] == 0.01
     t = _state(engine, tid)
     acts = [e["action"] for e in t["entries"]]
-    assert acts == ["DECLARE_TOPIC", AGENT_STARTED, "PROPOSE", "DECIDER_CHECK", AGENT_FINISHED]
+    assert acts == ["DECLARE_TASK", AGENT_STARTED, "PROPOSE", "DECIDER_CHECK", AGENT_FINISHED]
     assert t["entries"][1]["cwd"] == str(project_root.resolve())
 
-    # The topic is now the reviewer's; with no reviewer subscribed, explore takes it and resumes.
+    # The task is now the reviewer's; with no reviewer subscribed, explore takes it and resumes.
     out2 = run_round(tmp_path, TEST_PROJECT, tid, _spec(AGENT), reviewer_enabled=False)
     assert out2["outcome"] == "ok" and out2["resumed"] is True
     assert out2["session_id"] == out["session_id"]
 
 
 def test_run_round_skips_when_not_open(tmp_path, engine, project_root):
-    tid = _topic(engine)
+    tid = _task(engine)
     _start(engine, tid, alive=ALIVE, launch=_launch(pid=os.getpid()))
     out = run_round(tmp_path, TEST_PROJECT, tid, _spec(AGENT))
     assert not out["ran"] and "already active" in out["skipped"]
 
 
 def test_run_round_without_progress_is_an_error(tmp_path, engine, project_root):
-    tid = _topic(engine)
+    tid = _task(engine)
     out = run_round(tmp_path, TEST_PROJECT, tid, _spec("print('{}')"))
     assert out["outcome"] == "error"
 
 
 def test_run_round_timeout_kills_the_process_group(tmp_path, engine, project_root):
-    tid = _topic(engine)
+    tid = _task(engine)
     pidfile = tmp_path / "grandchild.pid"
     t0 = time.time()
     out = run_round(tmp_path, TEST_PROJECT, tid, _spec(HANG, str(pidfile), timeout=1.5))
@@ -314,17 +314,17 @@ def test_run_round_timeout_kills_the_process_group(tmp_path, engine, project_roo
 
 
 def test_run_round_spawn_failure_writes_nothing(tmp_path, engine, project_root):
-    tid = _topic(engine)
+    tid = _task(engine)
     spec = RoleSpec(name=EXPLORE, author="x", command=lambda ctx: ["/nonexistent/claude"])
     out = run_round(tmp_path, TEST_PROJECT, tid, spec)
     assert out["subtype"] == "spawn_failed"
-    assert [e["action"] for e in _state(engine, tid)["entries"]] == ["DECLARE_TOPIC"]
+    assert [e["action"] for e in _state(engine, tid)["entries"]] == ["DECLARE_TASK"]
 
 
 def test_run_round_abandoned_on_shutdown(tmp_path, engine, project_root):
     import threading
 
-    tid = _topic(engine)
+    tid = _task(engine)
     live = LiveRuns()
     res = {}
     th = threading.Thread(target=lambda: res.update(
@@ -341,6 +341,6 @@ def test_run_round_abandoned_on_shutdown(tmp_path, engine, project_root):
 
 
 def test_run_round_needs_a_project_root(tmp_path, engine):
-    tid = _topic(engine)
+    tid = _task(engine)
     out = run_round(tmp_path, TEST_PROJECT, tid, _spec(AGENT))
     assert "no root" in out["skipped"]

@@ -1,4 +1,4 @@
-"""One agent run: claim the topic on the board, spawn the process, wait, record the outcome.
+"""One agent run: claim the task on the board, spawn the process, wait, record the outcome.
 
     claim   BlastEngine.start_run: under the board's LOCK_EX, check no run is active,
             re-check the role is due, Popen (new process group), append AGENT_STARTED
@@ -34,7 +34,7 @@ class RunContext:
     """Everything a role needs to build its command and environment for one run."""
     home: Path
     project: str
-    topic: str
+    task: str
     role: str
     author: str
     cwd: str
@@ -125,9 +125,9 @@ def _wait(proc: subprocess.Popen, timeout: float) -> Tuple[Dict[str, Any], bool]
             "result": (stderr or stdout or "")[-2000:]}, False
 
 
-def _progressed(eng: BlastEngine, topic: str, started_id: str) -> bool:
-    """Did any domain entry land on the topic after the run's AGENT_STARTED?"""
-    entries = eng.get_blackboard_state(topic)["entries"]
+def _progressed(eng: BlastEngine, task: str, started_id: str) -> bool:
+    """Did any domain entry land on the task after the run's AGENT_STARTED?"""
+    entries = eng.get_blackboard_state(task)["entries"]
     idx = next((i for i, e in enumerate(entries) if e.get("entry_id") == started_id), None)
     return idx is not None and any(e.get("action") in DOMAIN_ACTIONS for e in entries[idx + 1:])
 
@@ -135,7 +135,7 @@ def _progressed(eng: BlastEngine, topic: str, started_id: str) -> bool:
 def run_round(
     home: Path,
     project: str,
-    topic: str,
+    task: str,
     spec: RoleSpec,
     *,
     cwd: Optional[str] = None,
@@ -144,14 +144,14 @@ def run_round(
     reviewer_enabled: bool = True,
     alive: Alive = pid_alive,
 ) -> Dict[str, Any]:
-    """Run one ``spec.name`` turn on ``project``/``topic`` if the topic is open for it. Blocking.
+    """Run one ``spec.name`` turn on ``project``/``task`` if the task is open for it. Blocking.
 
     ``cwd`` defaults to the project's first root. Returns
-    ``{"project", "topic", "role", "ran", "skipped"?, "outcome"?, "ok"?, ...}``; never
+    ``{"project", "task", "role", "ran", "skipped"?, "outcome"?, "ok"?, ...}``; never
     raises for an agent failure (spawn failure, timeout, bad output).
     """
     home = Path(home)
-    out: Dict[str, Any] = {"project": project, "topic": topic, "role": spec.name, "ran": False}
+    out: Dict[str, Any] = {"project": project, "task": task, "role": spec.name, "ran": False}
     eng = BlastEngine(str(home), project=project)
     root = cwd or (eng.project.roots[0] if eng.project and eng.project.roots else None)
     if not root:
@@ -168,7 +168,7 @@ def run_round(
         sess = last_session(t["entries"], spec.name, run_cwd)
         resume = sess is not None and sess[1] < spec.max_rounds_per_session
         sid = sess[0] if resume else str(uuid.uuid4())
-        ctx = RunContext(home=home, project=project, topic=topic, role=spec.name, author=spec.author,
+        ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=spec.author,
                          cwd=run_cwd, work=work, session_id=sid, resume=resume)
         try:
             proc = popen(spec.command(ctx), cwd=run_cwd, env=spec.env(ctx), stdin=subprocess.DEVNULL,
@@ -184,7 +184,7 @@ def run_round(
         return fields
 
     try:
-        started = eng.start_run(topic, spec.name, launch, timeout=spec.timeout, author=spec.author,
+        started = eng.start_run(task, spec.name, launch, timeout=spec.timeout, author=spec.author,
                                 cwd=run_cwd, max_per_cwd=spec.max_per_cwd, alive=alive)
     except RunConflictError as e:
         return {**out, "skipped": str(e)}
@@ -199,7 +199,7 @@ def run_round(
         return {**out, "skipped": "nothing to do"}
 
     proc, ctx = box["proc"], box["ctx"]
-    key = (project, topic, spec.name)
+    key = (project, task, spec.name)
     if live is not None:
         live.add(key, proc)
         if live.abandoning.is_set():  # shutdown began between Popen and add: kill_all missed it
@@ -215,14 +215,14 @@ def run_round(
         outcome = "timeout"
     elif live is not None and live.abandoning.is_set() and proc.returncode != 0:
         outcome = "abandoned"
-    elif not res.get("is_error") and _progressed(eng, topic, started["entry_id"]):
+    elif not res.get("is_error") and _progressed(eng, task, started["entry_id"]):
         outcome = "ok"
     else:
         outcome = "error"
     sid = res.get("session_id") or ctx.session_id
     cost = res.get("total_cost_usd")
     seconds = round(time.time() - t0, 1)
-    finished = eng.finish_run(topic, started["entry_id"], outcome, session_id=sid, cost_usd=cost,
+    finished = eng.finish_run(task, started["entry_id"], outcome, session_id=sid, cost_usd=cost,
                               data={"subtype": res.get("subtype"), "seconds": seconds,
                                     "returncode": proc.returncode})
     return {**out, "ran": True, "ok": outcome == "ok", "outcome": outcome, "work": started.get("work"),
@@ -232,7 +232,7 @@ def run_round(
 
 
 def log_run(out: Dict[str, Any]) -> None:
-    where = f"{out.get('project')}:{out.get('topic')}"
+    where = f"{out.get('project')}:{out.get('task')}"
     if not out.get("ran"):
         if out.get("subtype") == "spawn_failed":
             log.error("%s %s: could not start: %s", out.get("role"), where, out.get("result"))

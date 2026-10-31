@@ -31,8 +31,8 @@ def main(argv=None) -> int:
         sp.add_argument("--model")
         sp.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
 
-    sp = sub.add_parser("round", help="run one reviewer round on a topic, if it is open for the reviewer")
-    sp.add_argument("topic")
+    sp = sub.add_parser("round", help="run one reviewer round on a task, if it is open for the reviewer")
+    sp.add_argument("task")
     sp.add_argument("--project", help="project id (default $BLAST_PROJECT, else the project whose root holds cwd)")
     sp.add_argument("--cwd", help="code the reviewer may read (default: the project's first root)")
     round_opts(sp)
@@ -53,7 +53,7 @@ def main(argv=None) -> int:
     spec = reviewer_spec(model=a.model, timeout=a.timeout)
     if a.cmd == "round":
         proj, _ = resolve_project(home, a.project, cwd=Path.cwd())
-        print(json.dumps(run_round(home, proj.id, a.topic, spec, cwd=a.cwd), indent=2))
+        print(json.dumps(run_round(home, proj.id, a.task, spec, cwd=a.cwd), indent=2))
         return 0
     d = Dispatcher(home, interval=a.interval).subscribe(spec)
     log.info("watching %s for reviews", home / "projects")

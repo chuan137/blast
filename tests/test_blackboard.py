@@ -7,8 +7,8 @@ import pytest
 from blast.core import (
     SUMMARY_MAX_CHARS,
     BlastEngine,
-    TopicClosedError,
-    TopicExistsError,
+    TaskClosedError,
+    TaskExistsError,
     TurnOrderError,
     entry_text,
     headline,
@@ -22,28 +22,28 @@ def engine(tmp_path):
     return bound_engine(str(tmp_path), embedder=FakeEmbedder())
 
 
-def test_declare_topic_bookend_and_exist_ok(engine):
+def test_declare_task_bookend_and_exist_ok(engine):
     tid = "t_alpha1"
-    eid = engine.declare_topic(
+    eid = engine.declare_task(
         tid,
         title="Cache Eviction Policy",
         target="Choose an optimal eviction policy under 16MB RAM",
         constraints=["16MB RAM", "Pure Python"],
         budget_max_turns=3,
     )
-    assert eid.startswith("t1.")  # readable ids: the topic is numbered 1, entries are t1.<seq>
+    assert eid.startswith("t1.")  # readable ids: the task is numbered 1, entries are t1.<seq>
 
-    # Duplicate declaration without exist_ok raises TopicExistsError
-    with pytest.raises(TopicExistsError, match="already declared"):
-        engine.declare_topic(tid, title="Duplicate")
+    # Duplicate declaration without exist_ok raises TaskExistsError
+    with pytest.raises(TaskExistsError, match="already declared"):
+        engine.declare_task(tid, title="Duplicate")
 
     # Duplicate with exist_ok=True returns existing eid without error
-    same_eid = engine.declare_topic(tid, title="Duplicate", exist_ok=True)
+    same_eid = engine.declare_task(tid, title="Duplicate", exist_ok=True)
     assert same_eid == eid
 
     # Verify bookend on disk: no 'turn' key by default
     state = engine.get_blackboard_state(tid)
-    assert state["topic"] == tid
+    assert state["task"] == tid
     assert state["budget_max_turns"] == 3
     assert state["current_turn"] == 0
     assert state["turns_used"] == 0
@@ -52,7 +52,7 @@ def test_declare_topic_bookend_and_exist_ok(engine):
 
 def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
     tid = "t_turn_loop"
-    engine.declare_topic(tid, title="Turn Loop Test", budget_max_turns=3)
+    engine.declare_task(tid, title="Turn Loop Test", budget_max_turns=3)
 
     # Turn 1: PROPOSE
     eid1 = engine.record_turn(
@@ -60,7 +60,7 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
         action="PROPOSE",
         summary="Implement OrderedDict LRU with periodic cleanup.",
     )
-    assert eid1.startswith("t1.")  # readable ids: the topic is numbered 1, entries are t1.<seq>
+    assert eid1.startswith("t1.")  # readable ids: the task is numbered 1, entries are t1.<seq>
 
     state = engine.get_blackboard_state(tid)
     assert state["current_turn"] == 1
@@ -77,7 +77,7 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
         verdict="CONTINUE",
         summary="LRU proposed, empirical RSS spike needed in Turn 2.",
     )
-    assert dec_id1.startswith("t1.")  # readable ids: the topic is numbered 1, entries are t1.<seq>
+    assert dec_id1.startswith("t1.")  # readable ids: the task is numbered 1, entries are t1.<seq>
 
     state = engine.get_blackboard_state(tid)
     assert state["current_turn"] == 1
@@ -91,7 +91,7 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
         links=[{"relation": "tests", "entry_id": eid1}],
         summary="Workload peaked at 11.8MB RSS (<16MB constraint).",
     )
-    assert eid2.startswith("t1.")  # readable ids: the topic is numbered 1, entries are t1.<seq>
+    assert eid2.startswith("t1.")  # readable ids: the task is numbered 1, entries are t1.<seq>
 
     # Turn 2: Decider check -> CONTINUE
     engine.decide_turn(
@@ -108,7 +108,7 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
         critique_type="ENDORSEMENT",
         summary="Empirical verification passes all constraints.",
     )
-    assert eid3.startswith("t1.")  # readable ids: the topic is numbered 1, entries are t1.<seq>
+    assert eid3.startswith("t1.")  # readable ids: the task is numbered 1, entries are t1.<seq>
 
     # Turn 3: Decider check -> STOP (budget exhausted 3/3)
     dec_id3 = engine.decide_turn(
@@ -124,7 +124,7 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
 
 def test_mechanical_hard_stops_evaluation(engine):
     tid = "t_stops"
-    engine.declare_topic(tid, title="Hard Stops Test", budget_max_turns=2)
+    engine.declare_task(tid, title="Hard Stops Test", budget_max_turns=2)
 
     # 1. Target answered rule
     engine.record_turn(tid, action="PROPOSE", summary="Direct solution")
@@ -146,7 +146,7 @@ def test_mechanical_hard_stops_evaluation(engine):
 
 def test_stagnation_guard(engine):
     tid = "t_stag"
-    engine.declare_topic(tid, title="Stagnation Test", budget_max_turns=5)
+    engine.declare_task(tid, title="Stagnation Test", budget_max_turns=5)
 
     # Turn 1: Productive proposal
     engine.record_turn(tid, action="PROPOSE", summary="Initial idea")
@@ -175,21 +175,21 @@ def test_stagnation_guard(engine):
 
 def test_budget_governance_and_extension_r4(engine):
     tid = "t_gov"
-    engine.declare_topic(tid, title="Governance Test", budget_max_turns=1)
+    engine.declare_task(tid, title="Governance Test", budget_max_turns=1)
 
     engine.record_turn(tid, action="PROPOSE", summary="Idea")
     engine.decide_turn(tid, verdict="STOP", summary="Budget reached")
 
-    # Topic is halted: further turns are rejected
-    with pytest.raises(TopicClosedError, match="is closed"):
+    # Task is halted: further turns are rejected
+    with pytest.raises(TaskClosedError, match="is closed"):
         engine.record_turn(tid, action="PROPOSE", summary="Rogue proposal")
 
     # Regular agent cannot extend its own budget (R4)
     with pytest.raises(PermissionError, match="only 'decider' or 'human'"):
-        engine.extend_topic_budget(tid, additional_turns=1, author="worker-agent")
+        engine.extend_task_budget(tid, additional_turns=1, author="worker-agent")
 
     # Authorized decider/human can extend budget
-    engine.extend_topic_budget(tid, additional_turns=2, summary="Approval by decider", author="decider")
+    engine.extend_task_budget(tid, additional_turns=2, summary="Approval by decider", author="decider")
     state = engine.get_blackboard_state(tid)
     assert state["budget_max_turns"] == 3
     assert state["status"] == "EXPLORING"
@@ -197,23 +197,23 @@ def test_budget_governance_and_extension_r4(engine):
 
     # Now Turn 2 is allowed
     eid = engine.record_turn(tid, action="SPIKE_RESULT", summary="Second spike after extension")
-    assert eid.startswith("t1.")  # readable ids: the topic is numbered 1, entries are t1.<seq>
+    assert eid.startswith("t1.")  # readable ids: the task is numbered 1, entries are t1.<seq>
 
 
 def test_tags_replay_from_declare_and_tag_entries(engine):
     tid = "t_tags"
-    engine.declare_topic(tid, title="Tags", tags=[" Perf ", "CLI", "perf"])
+    engine.declare_task(tid, title="Tags", tags=[" Perf ", "CLI", "perf"])
     assert engine.get_blackboard_state(tid)["tags"] == ["perf", "cli"]
 
-    e1 = engine.tag_topic(tid, add=["UX", "cli"], remove=["perf"])
-    e2 = engine.tag_topic(tid, add=["perf"])
-    e3 = engine.tag_topic(tid, remove=["ux"])
+    e1 = engine.tag_task(tid, add=["UX", "cli"], remove=["perf"])
+    e2 = engine.tag_task(tid, add=["perf"])
+    e3 = engine.tag_task(tid, remove=["ux"])
     state = engine.get_blackboard_state(tid)
     assert state["tags"] == ["cli", "perf"]
 
     # Append-only: the declare entry keeps its tags, each change is its own entry with
     # only the effective change (cli was already there)
-    tag_entries = [e for e in state["entries"] if e["action"] == "TAG_TOPIC"]
+    tag_entries = [e for e in state["entries"] if e["action"] == "TAG_TASK"]
     assert [e["entry_id"] for e in tag_entries] == [e1, e2, e3]
     assert [(e["add"], e["remove"]) for e in tag_entries] == [(["ux"], ["perf"]), (["perf"], []), ([], ["ux"])]
     assert state["entries"][0]["tags"] == ["perf", "cli"]
@@ -221,73 +221,73 @@ def test_tags_replay_from_declare_and_tag_entries(engine):
 
     # Tags are metadata: no turn is taken, and the dashboard replay agrees
     assert state["current_turn"] == 0 and state["turns_used"] == 0
-    [t] = replay_blackboard(engine.blackboard_file)["topics"]
+    [t] = replay_blackboard(engine.blackboard_file)["tasks"]
     assert t["tags"] == ["cli", "perf"]
 
 
 def test_tag_changes_are_idempotent_and_validated(engine):
     tid = "t_tags_idem"
-    engine.declare_topic(tid, title="Tags", tags=["a"])
+    engine.declare_task(tid, title="Tags", tags=["a"])
     before = len(engine.get_blackboard_state(tid)["entries"])
     # Adding a present tag or removing an absent one writes nothing
-    assert engine.tag_topic(tid, add=["A"]) is None
-    assert engine.tag_topic(tid, remove=["zzz"]) is None
+    assert engine.tag_task(tid, add=["A"]) is None
+    assert engine.tag_task(tid, remove=["zzz"]) is None
     assert len(engine.get_blackboard_state(tid)["entries"]) == before
 
     # Replay itself is idempotent too, for hand-written or concurrent duplicate entries
     with open(engine.blackboard_file, "a") as f:
-        for rec in ({"action": "TAG_TOPIC", "add": ["b"], "remove": []},
-                    {"action": "TAG_TOPIC", "add": ["b"], "remove": ["nope"]}):
-            f.write(json.dumps({"entry_id": f"b_{len(rec['remove'])}x", "topic": tid, **rec}) + "\n")
+        for rec in ({"action": "TAG_TASK", "add": ["b"], "remove": []},
+                    {"action": "TAG_TASK", "add": ["b"], "remove": ["nope"]}):
+            f.write(json.dumps({"entry_id": f"b_{len(rec['remove'])}x", "task": tid, **rec}) + "\n")
     assert engine.get_blackboard_state(tid)["tags"] == ["a", "b"]
 
     for bad in ([""], ["  "], ["a,b"]):
         with pytest.raises(ValueError):
-            engine.tag_topic(tid, add=bad)
+            engine.tag_task(tid, add=bad)
         with pytest.raises(ValueError):
-            engine.declare_topic("t_bad", title="Bad", tags=bad)
+            engine.declare_task("t_bad", title="Bad", tags=bad)
     with pytest.raises(ValueError, match="both added and removed"):
-        engine.tag_topic(tid, add=["c"], remove=["C"])
+        engine.tag_task(tid, add=["c"], remove=["C"])
     with pytest.raises(ValueError, match="at least one tag"):
-        engine.tag_topic(tid)
-    with pytest.raises(ValueError, match="unknown topic"):
-        engine.tag_topic("t_none", add=["x"])
+        engine.tag_task(tid)
+    with pytest.raises(ValueError, match="unknown task"):
+        engine.tag_task("t_none", add=["x"])
 
 
-def test_tags_change_during_pending_turn_and_on_closed_topics(engine):
+def test_tags_change_during_pending_turn_and_on_closed_tasks(engine):
     tid = "t_tags_closed"
-    engine.declare_topic(tid, title="Tags", budget_max_turns=1)
+    engine.declare_task(tid, title="Tags", budget_max_turns=1)
     engine.record_turn(tid, action="PROPOSE", summary="Idea")
-    engine.tag_topic(tid, add=["pending"])  # no TurnOrderError while awaiting the decider
+    engine.tag_task(tid, add=["pending"])  # no TurnOrderError while awaiting the decider
     engine.decide_turn(tid, verdict="STOP", summary="Done")
-    engine.resolve_topic(tid, summary="Resolved")
+    engine.resolve_task(tid, summary="Resolved")
 
-    engine.tag_topic(tid, add=["archived"])
+    engine.tag_task(tid, add=["archived"])
     state = engine.get_blackboard_state(tid)
     assert state["tags"] == ["pending", "archived"]
-    assert state["status"] == "RESOLVED"  # tagging never reopens a topic
+    assert state["status"] == "RESOLVED"  # tagging never reopens a task
 
 
 def test_checkpoint_and_bounded_turn_context_g4(engine):
     tid = "t_checkpoint"
-    engine.declare_topic(tid, title="Checkpoint Test", budget_max_turns=4)
+    engine.declare_task(tid, title="Checkpoint Test", budget_max_turns=4)
 
     t1_id = engine.record_turn(tid, action="PROPOSE", summary="Proposal 1")
     with pytest.raises(TurnOrderError, match="awaiting a decision"):
-        engine.checkpoint_topic(tid, summary="Incomplete checkpoint")
+        engine.checkpoint_task(tid, summary="Incomplete checkpoint")
     engine.decide_turn(tid, verdict="CONTINUE", summary="Ok")
 
     t2_id = engine.record_turn(tid, action="SPIKE_RESULT", summary="Spike 1")
     engine.decide_turn(tid, verdict="CONTINUE", summary="Ok")
 
     # Checkpoint turns 1-2 with a cumulative summary.
-    c_id = engine.checkpoint_topic(tid, summary="Turns 1-2: Proposal 1 verified by Spike 1.")
-    assert c_id.startswith("t1.")  # readable ids: the topic is numbered 1, entries are t1.<seq>
+    c_id = engine.checkpoint_task(tid, summary="Turns 1-2: Proposal 1 verified by Spike 1.")
+    assert c_id.startswith("t1.")  # readable ids: the task is numbered 1, entries are t1.<seq>
 
     # Turn 3 occurs after the checkpoint.
     t3_id = engine.record_turn(tid, action="CRITIQUE", summary="Critique after compaction")
 
-    ctx = engine.get_topic_turn_context(tid)
+    ctx = engine.get_task_turn_context(tid)
     assert ctx["latest_summary"] == "Turns 1-2: Proposal 1 verified by Spike 1."
     # Earlier entries are represented by the checkpoint; the raw log remains intact.
     subsequent_ids = [e["entry_id"] for e in ctx["subsequent_entries"]]
@@ -300,19 +300,19 @@ def test_checkpoint_and_bounded_turn_context_g4(engine):
 
 def test_checkpoint_requires_nonempty_summary(engine):
     tid = "t_checkpoint_summary"
-    engine.declare_topic(tid, title="Checkpoint Summary")
+    engine.declare_task(tid, title="Checkpoint Summary")
     with pytest.raises(ValueError, match="summary is required"):
-        engine.checkpoint_topic(tid, summary="  ")
+        engine.checkpoint_task(tid, summary="  ")
 
 
-def test_resolve_topic_2phase_consolidation(engine):
+def test_resolve_task_2phase_consolidation(engine):
     tid = "t_resolve"
-    engine.declare_topic(tid, title="Consolidation Test", budget_max_turns=2)
+    engine.declare_task(tid, title="Consolidation Test", budget_max_turns=2)
     p_id = engine.record_turn(tid, action="PROPOSE", summary="Final candidate")
     engine.decide_turn(tid, verdict="STOP", summary="Target resolved")
 
-    # Phase 1 + 2: resolve_topic consolidates learnings into events.jsonl
-    res_id = engine.resolve_topic(
+    # Phase 1 + 2: resolve_task consolidates learnings into events.jsonl
+    res_id = engine.resolve_task(
         tid,
         summary="Adopt final candidate.",
         chosen_idea_id=p_id,
@@ -322,7 +322,7 @@ def test_resolve_topic_2phase_consolidation(engine):
             {"summary": "Port 9443 is default gRPC endpoint", "category": "config", "repo": "server"},
         ],
     )
-    assert res_id.startswith("t1.")  # readable ids: the topic is numbered 1, entries are t1.<seq>
+    assert res_id.startswith("t1.")  # readable ids: the task is numbered 1, entries are t1.<seq>
 
     state = engine.get_blackboard_state(tid)
     assert state["status"] == "RESOLVED"
@@ -337,7 +337,7 @@ def test_resolve_topic_2phase_consolidation(engine):
 def test_resolve_ref_dual_target_g3(engine, tmp_path):
     # 1. Blackboard entry reference
     tid = "t_ref_test"
-    engine.declare_topic(tid, title="Ref Test")
+    engine.declare_task(tid, title="Ref Test")
     eid = engine.record_turn(tid, action="PROPOSE", summary="Idea to reference")
     ref_b = engine.resolve_ref(eid)
     assert ref_b["type"] == "blackboard_entry"
@@ -365,12 +365,12 @@ def test_resolve_ref_dual_target_g3(engine, tmp_path):
 
 def test_torn_line_recovery_on_blackboard(engine):
     tid = "t_torn"
-    engine.declare_topic(tid, title="Torn Line Test")
+    engine.declare_task(tid, title="Torn Line Test")
     engine.record_turn(tid, action="PROPOSE", summary="Clean idea")
 
     # Simulate process crash mid-write without trailing newline
     with open(engine.blackboard_file, "a") as f:
-        f.write('{"topic": "t_torn", "action": "SPIKE_')
+        f.write('{"task": "t_torn", "action": "SPIKE_')
 
     # M4: subsequent append must repair the newline so the new record is not lost
     engine.decide_turn(tid, verdict="CONTINUE", summary="Decider after crash")
@@ -380,40 +380,40 @@ def test_torn_line_recovery_on_blackboard(engine):
 
 def test_dashboard_replay_compatibility(engine):
     tid = "t_dash_compat"
-    engine.declare_topic(tid, title="Dashboard Compatibility", budget_max_turns=3)
+    engine.declare_task(tid, title="Dashboard Compatibility", budget_max_turns=3)
     p_id = engine.record_turn(tid, action="PROPOSE", summary="Prop", refs=["refs/b_spec.md"])
     engine.decide_turn(tid, verdict="CONTINUE", summary="Next")
     engine.record_turn(tid, action="SPIKE_RESULT", links=[{"relation": "tests", "entry_id": p_id}], summary="Spike")
     engine.decide_turn(tid, verdict="STOP", summary="Done")
-    engine.resolve_topic(tid, summary="All good")
+    engine.resolve_task(tid, summary="All good")
 
     # Verify blast.dashboard.replay_blackboard parses the file without errors
     dash_state = replay_blackboard(engine.blackboard_file)
-    assert len(dash_state["topics"]) >= 1
-    t = next(x for x in dash_state["topics"] if x["id"] == tid)
+    assert len(dash_state["tasks"]) >= 1
+    t = next(x for x in dash_state["tasks"] if x["id"] == tid)
     assert t["status"] == "RESOLVED"
     assert t["total_turns"] == 2
     assert "refs/b_spec.md" in t["files"]
 
 
-def test_bb1_resolve_topic_pre_validation_prevents_orphan_learnings(engine):
-    """BB1: resolve_topic must pre-validate under LOCK_SH before Phase 1 writes to events.jsonl."""
-    # 1. Resolving nonexistent topic raises ValueError without pushing any events
-    with pytest.raises(ValueError, match="unknown topic"):
-        engine.resolve_topic(
+def test_bb1_resolve_task_pre_validation_prevents_orphan_learnings(engine):
+    """BB1: resolve_task must pre-validate under LOCK_SH before Phase 1 writes to events.jsonl."""
+    # 1. Resolving nonexistent task raises ValueError without pushing any events
+    with pytest.raises(ValueError, match="unknown task"):
+        engine.resolve_task(
             "t_nonexistent",
             summary="Invalid",
-            learnings=[{"summary": "Orphan memory on unknown topic"}],
+            learnings=[{"summary": "Orphan memory on unknown task"}],
         )
     with open(engine.events_file, "r", encoding="utf-8") as f:
         assert f.read().strip() == ""
 
-    # 2. Resolving already closed topic raises TopicClosedError without pushing duplicate events
+    # 2. Resolving already closed task raises TaskClosedError without pushing duplicate events
     tid = "t_closed_guard"
-    engine.declare_topic(tid, title="Closed Guard")
+    engine.declare_task(tid, title="Closed Guard")
     engine.record_turn(tid, action="PROPOSE", summary="Solution")
     engine.decide_turn(tid, verdict="STOP", summary="Done")
-    engine.resolve_topic(
+    engine.resolve_task(
         tid,
         summary="Initial resolution",
         learnings=[{"summary": "Legitimate learning"}],
@@ -423,11 +423,11 @@ def test_bb1_resolve_topic_pre_validation_prevents_orphan_learnings(engine):
         events_before = [json.loads(line) for line in f if line.strip()]
     assert len(events_before) == 1
 
-    with pytest.raises(TopicClosedError, match="already RESOLVED"):
-        engine.resolve_topic(
+    with pytest.raises(TaskClosedError, match="already RESOLVED"):
+        engine.resolve_task(
             tid,
             summary="Second illegal resolution",
-            learnings=[{"summary": "Orphan memory on already-resolved topic"}],
+            learnings=[{"summary": "Orphan memory on already-resolved task"}],
         )
 
     with open(engine.events_file, "r", encoding="utf-8") as f:
@@ -438,12 +438,12 @@ def test_bb1_resolve_topic_pre_validation_prevents_orphan_learnings(engine):
 def test_bb2_reopen_and_re_resolve_learning_ids_and_cleared_fields(engine):
     """BB2: Reopen + re-resolve must clear stale fields and produce distinct learning IDs."""
     tid = "t_reopen"
-    engine.declare_topic(tid, title="Reopen Test", budget_max_turns=1)
+    engine.declare_task(tid, title="Reopen Test", budget_max_turns=1)
     p_id = engine.record_turn(tid, action="PROPOSE", summary="Candidate 1")
     engine.decide_turn(tid, verdict="STOP", summary="Close turn 1")
 
     # Resolution 1
-    engine.resolve_topic(
+    engine.resolve_task(
         tid,
         summary="Resolution 1 conclusion",
         chosen_idea_id=p_id,
@@ -456,8 +456,8 @@ def test_bb2_reopen_and_re_resolve_learning_ids_and_cleared_fields(engine):
     assert len(state1["learning_ids"]) == 1
     lid1 = state1["learning_ids"][0]
 
-    # Reopen topic via EXTEND_BUDGET
-    engine.extend_topic_budget(tid, additional_turns=1, author="decider", summary="Need round 2")
+    # Reopen task via EXTEND_BUDGET
+    engine.extend_task_budget(tid, additional_turns=1, author="decider", summary="Need round 2")
     state_reopened = engine.get_blackboard_state(tid)
     assert state_reopened["status"] == "EXPLORING"
     assert state_reopened["halted_by_decider"] is False
@@ -470,7 +470,7 @@ def test_bb2_reopen_and_re_resolve_learning_ids_and_cleared_fields(engine):
     engine.decide_turn(tid, verdict="STOP", summary="Close turn 2")
 
     # Resolution 2
-    engine.resolve_topic(
+    engine.resolve_task(
         tid,
         summary="Resolution 2 conclusion",
         chosen_idea_id=s_id,
@@ -499,7 +499,7 @@ def test_bb2_reopen_and_re_resolve_learning_ids_and_cleared_fields(engine):
 def test_bb3_decide_turn_stagnation_guard_default_and_rem_clamping(engine):
     """BB3: decide_turn defaults to max_stagnant_turns=2 and clamps budget_remaining."""
     tid = "t_stag_default"
-    engine.declare_topic(tid, title="Stagnation Default", budget_max_turns=5)
+    engine.declare_task(tid, title="Stagnation Default", budget_max_turns=5)
 
     # Turn 1: Productive proposal
     engine.record_turn(tid, action="PROPOSE", summary="Original idea")
@@ -519,7 +519,7 @@ def test_bb3_decide_turn_stagnation_guard_default_and_rem_clamping(engine):
 
     # Budget remaining clamping test
     tid_clamp = "t_rem_clamp"
-    engine.declare_topic(tid_clamp, title="Clamping Test", budget_max_turns=3)
+    engine.declare_task(tid_clamp, title="Clamping Test", budget_max_turns=3)
     engine.record_turn(tid_clamp, action="PROPOSE", summary="Clamp idea")
     engine.decide_turn(tid_clamp, verdict="CONTINUE", summary="Ok", budget_remaining=99)
     state_clamp = engine.get_blackboard_state(tid_clamp)
@@ -530,14 +530,14 @@ def test_bb3_decide_turn_stagnation_guard_default_and_rem_clamping(engine):
 
 def test_summary_is_the_only_text_field(engine):
     tid = "t_summary"
-    engine.declare_topic(tid, title="Summary", budget_max_turns=3)
+    engine.declare_task(tid, title="Summary", budget_max_turns=3)
     with pytest.raises(ValueError, match="summary is required"):
         engine.record_turn(tid, "PROPOSE", "   ")
     with pytest.raises(ValueError, match="attached refs/ file"):
         engine.record_turn(tid, "PROPOSE", "x" * (SUMMARY_MAX_CHARS + 1))
     engine.record_turn(tid, "PROPOSE", "Use an LRU.\n\n- bounded\n- pure Python")
     engine.decide_turn(tid, "STOP", "Done.", target_answered=True)
-    engine.resolve_topic(tid, "Adopt the LRU.")
+    engine.resolve_task(tid, "Adopt the LRU.")
     entries = engine.get_blackboard_state(tid)["entries"]
     for rec in entries[1:]:
         assert not {"title", "content", "finding", "reason", "conclusion"} & rec.keys()
@@ -558,4 +558,4 @@ def test_entry_text_folds_legacy_fields():
     assert entry_text({"action": "SPIKE_RESULT", "summary": "Gist", "finding": "11.8MB", "content": "11.8MB"}) \
         == "Gist\n\n11.8MB"
     assert entry_text({"action": "DECIDER_CHECK", "summary": "Turn 1 Decider: STOP. why", "reason": "why"}) == "why"
-    assert entry_text({"action": "RESOLVE_TOPIC", "summary": "Topic t_x RESOLVED: c", "conclusion": "c"}) == "c"
+    assert entry_text({"action": "RESOLVE_TASK", "summary": "Task t_x RESOLVED: c", "conclusion": "c"}) == "c"

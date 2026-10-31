@@ -1,9 +1,9 @@
-"""Which role should take the next turn on a topic, derived from the board alone.
+"""Which role should take the next turn on a task, derived from the board alone.
 
-A topic is *open* for role R when (design: docs/design/blackboard-events.md §3):
+A task is *open* for role R when (design: docs/design/blackboard-events.md §3):
 
 1. it is EXPLORING and no agent run of any role is active on it (turns within a
-   topic are sequential);
+   task are sequential);
 2. R is eligible for the next piece of work:
    - at an open turn boundary (no action awaiting its decider check, not halted,
      budget left), the reviewer is due when the latest finished turn was someone
@@ -11,7 +11,7 @@ A topic is *open* for role R when (design: docs/design/blackboard-events.md §3)
    - mid-turn, only if a run wrote the turn's action (or a STOP) and then ended
      without closing the turn: the role of that run comes back to finish it. A
      turn written by an interactive session is never touched;
-3. R has fewer than ``max_attempts`` runs since the topic's last domain entry.
+3. R has fewer than ``max_attempts`` runs since the task's last domain entry.
 """
 from __future__ import annotations
 
@@ -32,17 +32,17 @@ EXPLORE = "explore"
 REVIEWER_AUTHOR = "claude-reviewer"
 REVIEWABLE = ("PROPOSE", "SPIKE_RESULT")
 
-Topic = Dict[str, Any]   # one topic's state from BlastEngine.get_blackboard_state()
+Task = Dict[str, Any]   # one task's state from BlastEngine.get_blackboard_state()
 Work = Dict[str, Any]    # {"kind": "review" | "turn" | "finish", "entry": record or None}
 
 
-def at_turn_boundary(t: Topic) -> bool:
+def at_turn_boundary(t: Task) -> bool:
     """A new turn may start: nothing awaits a decider check, not halted, budget left."""
     return (t["status"] == "EXPLORING" and not t["awaiting_decider"] and not t["halted_by_decider"]
             and t["turns_used"] < t["budget_max_turns"])
 
 
-def last_turn_action(t: Topic) -> Optional[Dict[str, Any]]:
+def last_turn_action(t: Task) -> Optional[Dict[str, Any]]:
     """The action of the latest turn closed by a decider check (None before the first)."""
     dc = t.get("last_decider_check")
     if not dc:
@@ -51,7 +51,7 @@ def last_turn_action(t: Topic) -> Optional[Dict[str, Any]]:
     return acts[-1] if acts else None
 
 
-def reviewer_due(t: Topic, author: str = REVIEWER_AUTHOR) -> Optional[Dict[str, Any]]:
+def reviewer_due(t: Task, author: str = REVIEWER_AUTHOR) -> Optional[Dict[str, Any]]:
     """The PROPOSE or SPIKE_RESULT the reviewer should take its turn on, or None.
 
     Due at an open turn boundary whose latest finished turn was another author's
@@ -67,12 +67,12 @@ def reviewer_due(t: Topic, author: str = REVIEWER_AUTHOR) -> Optional[Dict[str, 
     return rec
 
 
-def explore_due(t: Topic, reviewer_enabled: bool = True) -> bool:
+def explore_due(t: Task, reviewer_enabled: bool = True) -> bool:
     """At an open turn boundary that is not the reviewer's (or with no reviewer subscribed)."""
     return at_turn_boundary(t) and not (reviewer_enabled and reviewer_due(t))
 
 
-def pending_entry(t: Topic) -> Optional[Dict[str, Any]]:
+def pending_entry(t: Task) -> Optional[Dict[str, Any]]:
     """The record that leaves the current turn open: an action awaiting its decider
     check, or a decider STOP awaiting its resolve. None at a turn boundary."""
     if t["status"] != "EXPLORING":
@@ -85,7 +85,7 @@ def pending_entry(t: Topic) -> Optional[Dict[str, Any]]:
     return None
 
 
-def orphaned_turn(t: Topic, now: Optional[float] = None,
+def orphaned_turn(t: Task, now: Optional[float] = None,
                   alive: Alive = pid_alive) -> Optional[Tuple[str, Dict[str, Any]]]:
     """(role, pending entry) when an agent run wrote the open turn's pending entry and
     ended without closing the turn. None when there is no open turn, when the run that
@@ -105,9 +105,9 @@ def orphaned_turn(t: Topic, now: Optional[float] = None,
     return None
 
 
-def next_work(t: Topic, role: str, *, reviewer_enabled: bool = True, now: Optional[float] = None,
+def next_work(t: Task, role: str, *, reviewer_enabled: bool = True, now: Optional[float] = None,
               alive: Alive = pid_alive) -> Optional[Work]:
-    """What ``role`` would do on this topic now, ignoring active runs and retry limits."""
+    """What ``role`` would do on this task now, ignoring active runs and retry limits."""
     if t["status"] != "EXPLORING":
         return None
     orphan = orphaned_turn(t, now, alive)
@@ -121,9 +121,9 @@ def next_work(t: Topic, role: str, *, reviewer_enabled: bool = True, now: Option
     return None
 
 
-def open_work(t: Topic, role: str, *, max_attempts: int = 2, reviewer_enabled: bool = True,
+def open_work(t: Task, role: str, *, max_attempts: int = 2, reviewer_enabled: bool = True,
               now: Optional[float] = None, alive: Alive = pid_alive) -> Optional[Work]:
-    """The work ``role`` should start now, or None when the topic is not open for it."""
+    """The work ``role`` should start now, or None when the task is not open for it."""
     if active_runs(t["entries"], now, alive):
         return None
     work = next_work(t, role, reviewer_enabled=reviewer_enabled, now=now, alive=alive)
@@ -132,5 +132,5 @@ def open_work(t: Topic, role: str, *, max_attempts: int = 2, reviewer_enabled: b
     return work
 
 
-def is_open_for_role(t: Topic, role: str, **kw: Any) -> bool:
+def is_open_for_role(t: Task, role: str, **kw: Any) -> bool:
     return open_work(t, role, **kw) is not None

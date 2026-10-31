@@ -1,9 +1,9 @@
 """Agent runs recorded on the blackboard: ``AGENT_STARTED`` and ``AGENT_FINISHED``.
 
-A run is one short-lived agent process taking one turn on one topic. Whoever
+A run is one short-lived agent process taking one turn on one task. Whoever
 spawns it (blast-server or a manual ``python -m blast.reviewer round``) appends
 AGENT_STARTED under the board's LOCK_EX, and only while no other run is active
-on the topic (``BlastEngine.start_run``). When the process exits or is killed,
+on the task (``BlastEngine.start_run``). When the process exits or is killed,
 the runner appends AGENT_FINISHED (``BlastEngine.finish_run``). Every reader
 derives run state from these two records, so all runners coordinate through the
 board alone: no lockfile, lease or heartbeat.
@@ -12,7 +12,7 @@ A run is *active* while it has no AGENT_FINISHED, is younger than its recorded
 timeout (plus a grace period for the runner's own kill and cleanup), and its pid
 is alive. The pid is only checked on the host that recorded it; on another host
 the timeout alone bounds the run. A runner killed with SIGKILL therefore frees
-its topic as soon as the kernel reaps its child, not when a lease expires.
+its task as soon as the kernel reaps its child, not when a lease expires.
 
 This module only reads records; it never imports ``blast.core``.
 """
@@ -28,8 +28,8 @@ AGENT_FINISHED = "AGENT_FINISHED"
 RUN_ACTIONS = (AGENT_STARTED, AGENT_FINISHED)
 
 TURN_ACTIONS = ("PROPOSE", "SPIKE_RESULT", "CRITIQUE")
-# Entries that change what a topic needs next. Retries are counted since the last one.
-DOMAIN_ACTIONS = ("DECLARE_TOPIC", *TURN_ACTIONS, "DECIDER_CHECK", "EXTEND_BUDGET", "RESOLVE_TOPIC")
+# Entries that change what a task needs next. Retries are counted since the last one.
+DOMAIN_ACTIONS = ("DECLARE_TASK", *TURN_ACTIONS, "DECIDER_CHECK", "EXTEND_BUDGET", "RESOLVE_TASK")
 
 OUTCOMES = ("ok", "error", "timeout", "abandoned")
 DEFAULT_TIMEOUT = 900.0
@@ -113,7 +113,7 @@ def active_runs(entries: Sequence[Dict[str, Any]], now: Optional[float] = None,
 
 
 def attempts_since_progress(entries: Sequence[Dict[str, Any]], role: str) -> int:
-    """Runs of ``role`` started since the topic's last domain entry: failed or still running tries
+    """Runs of ``role`` started since the task's last domain entry: failed or still running tries
     at the same piece of work. A successful run writes a domain entry, which resets the count."""
     last = -1
     for i, rec in enumerate(entries):

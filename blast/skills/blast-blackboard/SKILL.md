@@ -1,6 +1,6 @@
 ---
 name: blast-blackboard
-description: Deliberate on a Blast blackboard topic one budget-bounded turn at a time — read the board, contribute a proposal, spike or critique, then decide whether to continue. Use when asked to declare a topic, take/continue/review a turn, run the decider, or work on a topic (t12, #12, or an older t_... id).
+description: Deliberate on a Blast blackboard task one budget-bounded turn at a time — read the board, contribute a proposal, spike or critique, then decide whether to continue. Use when asked to declare a task, take/continue/review a turn, run the decider, or work on a task (t12, #12, or an older t_... id).
 ---
 
 # Blast board turn protocol
@@ -24,43 +24,43 @@ register one; never use `--project` to bypass that safeguard.
 
 ## Ids
 
-Topics are numbered per project: `t12` (type it as `t12`, `12`, `#12`, or words
-of its title). An entry is its topic id plus a sequence number: `t12.3` is the
+Tasks are numbered per project: `t12` (type it as `t12`, `12`, `#12`, or words
+of its title). An entry is its task id plus a sequence number: `t12.3` is the
 fourth entry of `t12`, and `t12.0` its declaration. Boards written earlier also
-hold `t_<8hex>` topics and `b_<8hex>` entries; those ids stay valid everywhere.
-Such a topic gets a number on the board's next write (or `blast bb number`), so
-`t3`, `3`, `#3` and its old `t_...` id name the same topic, and `t3.1` also
+hold `t_<8hex>` tasks and `b_<8hex>` entries; those ids stay valid everywhere.
+Such a task gets a number on the board's next write (or `blast bb number`), so
+`t3`, `3`, `#3` and its old `t_...` id name the same task, and `t3.1` also
 names its second entry even when that entry is stored as `b_...`.
 Entry ids are project-local; cite another project's entry as `<project>:t12.3`.
-Ids are hard to remember, so pair a topic id with its title when you write it
+Ids are hard to remember, so pair a task id with its title when you write it
 for a person (`t12 "Rename topics to tasks"`).
 
 ## Board commands
 
 ```bash
-blast bb ls [--all] [--tag t]                         # list topics; --tag filters (repeatable)
-blast bb show <topic> [--full] [--ltm]                # read context; --ltm adds long-term memory
+blast bb ls [--all] [--tag t]                         # list tasks; --tag filters (repeatable)
+blast bb show <task> [--full] [--ltm]                # read context; --ltm adds long-term memory
 blast bb ref t12.3|b_...|e_...|refs/<file>            # open cited evidence
 blast bb declare "Title" --target "..." --constraint "..." --budget 3 [--tag t]
-blast bb record <topic> --kind propose|spike|critique --summary "..."
-blast bb check <topic>                                # preview stop rules (read-only)
-blast bb decide <topic> continue|stop --summary "..."
-blast bb checkpoint <topic> --summary "..."           # add cumulative context for future turns
-blast bb extend <topic> --turns 1                      # humans/dashboard only
-blast bb tag <topic> --add a,b --remove c             # labels only: takes no turn, works on closed topics
+blast bb record <task> --kind propose|spike|critique --summary "..."
+blast bb check <task>                                # preview stop rules (read-only)
+blast bb decide <task> continue|stop --summary "..."
+blast bb checkpoint <task> --summary "..."           # add cumulative context for future turns
+blast bb extend <task> --turns 1                      # humans/dashboard only
+blast bb tag <task> --add a,b --remove c             # labels only: takes no turn, works on closed tasks
 blast mem query "..." [--scope all]                   # search long-term memory
 ```
 
 ## One turn
 
-1. **Read the topic.** Run `blast bb show <topic>`; add `--full` to see entry
+1. **Read the task.** Run `blast bb show <task>`; add `--full` to see entry
    bodies and `--ltm` on turn 1 to include long-term memory. Open evidence you
    rely on with `blast bb ref t12.3|e_...|refs/<file>`. Don't read
    `blackboard.jsonl` directly: `show` provides the bounded view.
 
 2. **Record a contribution.** Choose the proposal, spike or critique that
    most reduces uncertainty, then record it:
-   `blast bb record <topic> --kind propose|spike|critique --summary ...`
+   `blast bb record <task> --kind propose|spike|critique --summary ...`
    - For `propose`, use `--link refines=t12.3` to link the proposal being
      refined; optionally add `--confidence <number>`.
    - For `spike`, use `--link tests=t12.3` to link the proposal being tested;
@@ -83,28 +83,28 @@ blast mem query "..." [--scope all]                   # search long-term memory
      their exact `refs/<path>`; for a new attachment, get its generated path
      from the entry before citing it.
 
-3. **Decide.** Run `blast bb decide <topic> continue|stop --summary "..."` to
+3. **Decide.** Run `blast bb decide <task> continue|stop --summary "..."` to
    end the turn and apply the mechanical rules for budget, stagnation and
-   whether the target is answered. Use `blast bb check <topic>` only as a
+   whether the target is answered. Use `blast bb check <task>` only as a
    read-only preview.
    - Default to CONTINUE. Choose STOP only when every required critique is
      clearly met and the target and constraints are satisfied; cite the
      evidence in the summary.
    - If no budget remains, finish the current turn's decision and ask a human
      to extend the budget. If a mechanical rule forces STOP while work remains,
-     state that the topic is incomplete and wait for the human extension; do
-     not treat the topic as resolved.
-   - Follow topic-specific decider constraints. Mechanical stops may override
+     state that the task is incomplete and wait for the human extension; do
+     not treat the task as resolved.
+   - Follow task-specific decider constraints. Mechanical stops may override
      the verdict.
 
 4. **Checkpoint when useful.** After a turn is decided, use
-   `blast bb checkpoint <topic> --summary "..."` when a settled decision,
+   `blast bb checkpoint <task> --summary "..."` when a settled decision,
    completed implementation, or important learning should be carried forward
-   in the topic context. This is optional: judge from the conversation and
+   in the task context. This is optional: judge from the conversation and
    board whether a checkpoint will help future turns. Include the current
    conclusion, evidence, unresolved critiques and remaining work. A checkpoint
    appends a cumulative summary for future `show` output; it does not close the
-   topic or remove prior entries. Do not checkpoint while an action is waiting
+   task or remove prior entries. Do not checkpoint while an action is waiting
    for its decider. Write it for a reader returning cold; see **Checkpoint**
    under Role-specific requirements.
 
@@ -116,7 +116,7 @@ fact directly to long-term memory.
 If you decide CONTINUE, the next turn starts with a fresh read–record–decide
 cycle. A Stop hook blocks session end if your action lacks a decider check or
 this session's STOP remains unresolved. If a mechanical STOP leaves work
-incomplete, request a human budget extension; it reopens the topic without
+incomplete, request a human budget extension; it reopens the task without
 resolving it.
 
 ---
@@ -187,7 +187,7 @@ When the turn is a focused check or tight turnaround, keep it to 2–3 plain sen
 
 
 * **Checkpoint (`checkpoint`):** the one entry humans and fresh sessions read first, so write it for a reader returning cold, not for a peer mid-thread.
-  * Headline: where the topic stands, in plain words.
+  * Headline: where the task stands, in plain words.
   * One scope line with counts (window, sample size), so every percentage has a denominator.
   * Key numbers as a small `Measured | Target` table; everything else in prose.
   * Findings ordered by severity, each with a bold label, its effect, its likely cause, and an explicit `Measured` or `Hypothesis` tag on every finding.
@@ -200,7 +200,7 @@ When the turn is a focused check or tight turnaround, keep it to 2–3 plain sen
 
 ## Summary examples
 
-### Standard spike summary (`blast bb record ... --kind spike --attach /path/to/<topic>-trace.log`)
+### Standard spike summary (`blast bb record ... --kind spike --attach /path/to/<task>-trace.log`)
 
 ```markdown
 Prompts reach the gate clean: all 9 replayed turns hold only what the user typed
@@ -214,7 +214,7 @@ Prompts reach the gate clean: all 9 replayed turns hold only what the user typed
 
 ```
 
-### Micro critique summary (`blast bb record ... --kind critique --verdict CHALLENGE --attach /path/to/<topic>-patch_review.diff`)
+### Micro critique summary (`blast bb record ... --kind critique --verdict CHALLENGE --attach /path/to/<task>-patch_review.diff`)
 
 ```markdown
 CHALLENGE: Migration script drops foreign keys prematurely on active connections

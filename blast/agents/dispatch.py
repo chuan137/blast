@@ -5,10 +5,10 @@
     d.start()          # background thread; d.stop() kills live runs and records them abandoned
 
 A scan replays each ``projects/<id>/blackboard.jsonl`` and, per subscribed role with a free
-slot, starts ``run_round`` in a thread for each topic open for that role (TopicOpen). Scans run
+slot, starts ``run_round`` in a thread for each task open for that role (TaskOpen). Scans run
 when a board's ``(st_mtime_ns, st_size)`` changes (agents write through the ``blast`` CLI), when
 ``poke()`` is called (the server's own writes), when one of our runs finishes (a slot frees up),
-and every ``rescan_secs`` (a manual run whose process died, or timed out, frees its topic
+and every ``rescan_secs`` (a manual run whose process died, or timed out, frees its task
 without writing to the board).
 
 Limits: ``spec.max_running`` across all projects is enforced here; ``spec.max_per_cwd`` here
@@ -31,7 +31,7 @@ from .runner import LiveRuns, RoleSpec, log_run, run_round
 
 log = logging.getLogger("blast.agents")
 
-Key = Tuple[str, str]  # (project_id, topic_id)
+Key = Tuple[str, str]  # (project_id, task_id)
 Handler = Callable[[Dict[str, Any]], None]
 
 
@@ -47,14 +47,14 @@ class Dispatcher:
         self.specs: Dict[str, RoleSpec] = {}
         self.handlers: Dict[str, Optional[Handler]] = {}
         self._lock = threading.Lock()
-        self._running: Dict[Key, Tuple[str, str]] = {}  # (project, topic) -> (role, cwd)
+        self._running: Dict[Key, Tuple[str, str]] = {}  # (project, task) -> (role, cwd)
         self._threads: Set[threading.Thread] = set()
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
     def subscribe(self, spec: RoleSpec, handler: Optional[Handler] = None) -> "Dispatcher":
-        """Run ``spec`` on topics open for it; ``handler`` gets each run_round result."""
+        """Run ``spec`` on tasks open for it; ``handler`` gets each run_round result."""
         self.specs[spec.name] = spec
         self.handlers[spec.name] = handler
         return self
@@ -80,7 +80,7 @@ class Dispatcher:
         return str(Path(p.roots[0]).expanduser().resolve()) if p.roots else None
 
     def scan(self) -> List[Key]:
-        """Start runs for every (role, topic) open now, within limits. Returns what was started."""
+        """Start runs for every (role, task) open now, within limits. Returns what was started."""
         started: List[Key] = []
         if not self.specs:
             return started
@@ -90,11 +90,11 @@ class Dispatcher:
             if cwd is None:
                 continue
             try:
-                topics = BlastEngine(str(self.home), project=p.id).get_blackboard_state()["topics"]
+                tasks = BlastEngine(str(self.home), project=p.id).get_blackboard_state()["tasks"]
             except Exception as e:  # noqa: BLE001 - one broken board must not stop the others
                 log.warning("project %s: cannot read board: %s", p.id, e)
                 continue
-            for tid, t in topics.items():  # board order: oldest declared first
+            for tid, t in tasks.items():  # board order: oldest declared first
                 for spec in self.specs.values():
                     if self._stop.is_set():
                         return started
@@ -105,7 +105,7 @@ class Dispatcher:
                         continue
                     self._spawn(p.id, tid, spec, cwd)
                     started.append((p.id, tid))
-                    break  # one run per topic
+                    break  # one run per task
         return started
 
     def _has_slot(self, spec: RoleSpec, cwd: str) -> bool:
@@ -113,19 +113,19 @@ class Dispatcher:
             mine = [c for r, c in self._running.values() if r == spec.name]
         return len(mine) < spec.max_running and mine.count(cwd) < spec.max_per_cwd
 
-    def _spawn(self, project: str, topic: str, spec: RoleSpec, cwd: str) -> None:
-        key = (project, topic)
+    def _spawn(self, project: str, task: str, spec: RoleSpec, cwd: str) -> None:
+        key = (project, task)
         with self._lock:
             self._running[key] = (spec.name, cwd)
 
         def go() -> None:
-            out: Dict[str, Any] = {"project": project, "topic": topic, "role": spec.name, "ran": False}
+            out: Dict[str, Any] = {"project": project, "task": task, "role": spec.name, "ran": False}
             try:
-                out = self.runner(self.home, project, topic, spec, cwd=cwd, live=self.live,
+                out = self.runner(self.home, project, task, spec, cwd=cwd, live=self.live,
                                   reviewer_enabled=REVIEWER in self.specs, alive=self.alive)
                 log_run(out)
             except Exception:  # noqa: BLE001
-                log.exception("%s %s:%s: run failed", spec.name, project, topic)
+                log.exception("%s %s:%s: run failed", spec.name, project, task)
             finally:
                 with self._lock:
                     self._running.pop(key, None)
@@ -138,7 +138,7 @@ class Dispatcher:
                 except Exception:  # noqa: BLE001
                     log.exception("%s handler failed", spec.name)
 
-        th = threading.Thread(target=go, name=f"blast-{spec.name}-{topic}", daemon=True)
+        th = threading.Thread(target=go, name=f"blast-{spec.name}-{task}", daemon=True)
         with self._lock:
             self._threads.add(th)
         th.start()

@@ -1,7 +1,7 @@
 """Agents that take turns on the blackboard: one short-lived process per turn.
 
 Modules:
-    policy      which role is due on a topic (``open_work``), derived from the board alone
+    policy      which role is due on a task (``open_work``), derived from the board alone
     runner      one run: claim with AGENT_STARTED, spawn, wait or kill, AGENT_FINISHED
     dispatch    ``Dispatcher``: watches every project's board and starts runs for subscribed roles
 

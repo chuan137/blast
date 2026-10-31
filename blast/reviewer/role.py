@@ -45,7 +45,7 @@ def reviewer_env(ctx: RunContext) -> Dict[str, str]:
     env.update(
         BLAST_HOME=str(Path(ctx.home).resolve()),
         BLAST_PROJECT=ctx.project,
-        BLAST_TOPIC=ctx.topic,
+        BLAST_TASK=ctx.task,
         BLAST_AUTHOR=ctx.author,
     )
     bindir = _blast_bin_dir()
@@ -61,7 +61,7 @@ def hook_settings() -> Dict[str, Any]:
 
 
 def system_prompt(ctx: RunContext) -> str:
-    return (f"You are {ctx.author}, the reviewer for blast topic {ctx.topic}. You run headless: "
+    return (f"You are {ctx.author}, the reviewer for blast task {ctx.task}. You run headless: "
             f"nobody will answer questions. Never modify files.\n\n{INSTRUCTIONS.read_text(encoding='utf-8')}")
 
 
@@ -72,7 +72,7 @@ def reviewer_prompt(ctx: RunContext) -> str:
     else:
         template = REVIEW_PROMPT
     return template.read_text(encoding="utf-8").rstrip("\n").format(
-        topic=ctx.topic,
+        task=ctx.task,
         action=entry.get("action"),
         entry_id=entry.get("entry_id"),
         turn=entry.get("turn"),

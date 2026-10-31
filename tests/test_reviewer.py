@@ -17,8 +17,8 @@ def engine(tmp_path):
     return bound_engine(str(tmp_path), embedder=FakeEmbedder())
 
 
-def _topic(engine, budget=4):
-    engine.declare_topic("t_1", "Cache policy", target="pick one", budget_max_turns=budget)
+def _task(engine, budget=4):
+    engine.declare_task("t_1", "Cache policy", target="pick one", budget_max_turns=budget)
     return "t_1"
 
 
@@ -37,13 +37,13 @@ def state(engine, tid):
 
 
 def test_spike_is_reviewable(engine):
-    tid = _topic(engine)
+    tid = _task(engine)
     eid = _author_turn(engine, tid, action="SPIKE_RESULT")
     assert reviewer_due(state(engine, tid))["entry_id"] == eid
 
 
 def test_not_due_while_awaiting_decider_or_after_stop(engine):
-    tid = _topic(engine)
+    tid = _task(engine)
     engine.record_turn(tid, "PROPOSE", "idea", author="architect")
     assert reviewer_due(state(engine, tid)) is None  # turn not finished
     engine.decide_turn(tid, "STOP", "done", author="architect")
@@ -51,13 +51,13 @@ def test_not_due_while_awaiting_decider_or_after_stop(engine):
 
 
 def test_not_due_after_own_critique_or_without_budget(engine):
-    tid = _topic(engine, budget=2)
+    tid = _task(engine, budget=2)
     eid = _author_turn(engine, tid)
     engine.record_turn(tid, "CRITIQUE", "LRU holds", links=[{"relation": "reviews", "entry_id": eid}],
                        critique_type="ENDORSEMENT", author=REVIEWER_AUTHOR)
     engine.decide_turn(tid, "CONTINUE", "author next", author=REVIEWER_AUTHOR)
     assert reviewer_due(state(engine, tid)) is None  # reviewer's own turn
-    engine.declare_topic("t_2", "x", budget_max_turns=1)
+    engine.declare_task("t_2", "x", budget_max_turns=1)
     engine.record_turn("t_2", "PROPOSE", "idea", author="architect")
     engine.decide_turn("t_2", "CONTINUE", "more", author="architect")
     assert reviewer_due(state(engine, "t_2")) is None  # budget used up
@@ -65,7 +65,7 @@ def test_not_due_after_own_critique_or_without_budget(engine):
 
 def _ctx(tmp_path, kind="review", resume=False):
     entry = {"action": "PROPOSE", "entry_id": "b_1", "turn": 1}
-    return RunContext(home=tmp_path, project=TEST_PROJECT, topic="t_1", role=REVIEWER, author=REVIEWER_AUTHOR,
+    return RunContext(home=tmp_path, project=TEST_PROJECT, task="t_1", role=REVIEWER, author=REVIEWER_AUTHOR,
                       cwd=str(tmp_path), work={"kind": kind, "entry": entry}, session_id="sid-1", resume=resume)
 
 
@@ -74,7 +74,7 @@ def test_command_is_isolated_and_carries_instructions_and_hook(tmp_path, monkeyp
     ctx = _ctx(tmp_path)
     cmd = build_command(ctx, model="sonnet")
     assert cmd[:2] == ["claude", "-p"]
-    assert cmd[2] == "Take one reviewer turn on blast topic t_1: review PROPOSE b_1 (turn 1)."
+    assert cmd[2] == "Take one reviewer turn on blast task t_1: review PROPOSE b_1 (turn 1)."
     assert cmd[cmd.index("--session-id") + 1] == "sid-1" and "--resume" not in cmd
     assert cmd[cmd.index("--model") + 1] == "sonnet"
     for flag in ("--strict-mcp-config", "--disable-slash-commands"):
@@ -89,13 +89,13 @@ def test_command_is_isolated_and_carries_instructions_and_hook(tmp_path, monkeyp
     resumed = build_command(_ctx(tmp_path, resume=True))
     assert resumed[resumed.index("--resume") + 1] == "sid-1"
     assert build_command(_ctx(tmp_path, kind="finish"))[2] == (
-        "Finish your open reviewer turn on blast topic t_1: PROPOSE b_1 is on the board "
+        "Finish your open reviewer turn on blast task t_1: PROPOSE b_1 is on the board "
         "but the turn is not closed. Run the decider (steps 4-5 of the reviewer turn), "
         "and resolve on STOP."
     )
 
     env = reviewer_env(ctx)
-    assert env["BLAST_PROJECT"] == TEST_PROJECT and env["BLAST_TOPIC"] == "t_1"
+    assert env["BLAST_PROJECT"] == TEST_PROJECT and env["BLAST_TASK"] == "t_1"
     assert env["BLAST_AUTHOR"] == REVIEWER_AUTHOR and "CLAUDECODE" not in env
 
     spec = reviewer_spec()
@@ -103,13 +103,13 @@ def test_command_is_isolated_and_carries_instructions_and_hook(tmp_path, monkeyp
 
 
 def _hook(tmp_path, tid, **data):
-    env = {"BLAST_TOPIC": tid, "BLAST_HOME": str(tmp_path), "BLAST_PROJECT": TEST_PROJECT,
+    env = {"BLAST_TASK": tid, "BLAST_HOME": str(tmp_path), "BLAST_PROJECT": TEST_PROJECT,
            "BLAST_AUTHOR": REVIEWER_AUTHOR}
     return hook_stop(io.StringIO(json.dumps(data)), env)
 
 
 def test_hook_blocks_until_reviewed(engine, tmp_path):
-    tid = _topic(engine)
+    tid = _task(engine)
     eid = _author_turn(engine, tid)
     out = json.loads(_hook(tmp_path, tid))
     assert out["decision"] == "block" and eid in out["reason"]
@@ -129,7 +129,7 @@ def test_hook_blocks_until_reviewed(engine, tmp_path):
 
 def test_hook_is_silent_outside_reviewer_sessions(tmp_path):
     assert hook_stop(io.StringIO("{}"), {}) is None
-    assert hook_stop(io.StringIO("not json"), {"BLAST_TOPIC": "t_x", "BLAST_HOME": str(tmp_path)}) is None
+    assert hook_stop(io.StringIO("not json"), {"BLAST_TASK": "t_x", "BLAST_HOME": str(tmp_path)}) is None
 
 
 def test_instructions_ship_in_the_package():

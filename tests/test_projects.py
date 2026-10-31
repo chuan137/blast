@@ -22,7 +22,7 @@ from fakes import FakeEmbedder
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
-    for k in ("BLAST_PROJECT", "BLAST_HOME", "BLAST_TOPIC", "BLAST_AUTHOR", "CLAUDE_PROJECT_DIR"):
+    for k in ("BLAST_PROJECT", "BLAST_HOME", "BLAST_TASK", "BLAST_AUTHOR", "CLAUDE_PROJECT_DIR"):
         monkeypatch.delenv(k, raising=False)
 
 
@@ -38,7 +38,7 @@ def eng(home, pid=None):
 
 
 def _turn(e, tid, title="T"):
-    e.declare_topic(tid, title=title)
+    e.declare_task(tid, title=title)
     e.record_turn(tid, "PROPOSE", "idea")
     e.decide_turn(tid, "STOP", "done")
 
@@ -92,7 +92,7 @@ def test_unbound_engine_serves_ltm_but_refuses_board(home):
     with pytest.raises(NoProjectError):
         e.resolve_ref("events.jsonl")  # relative file refs require a bound project
     with pytest.raises(NoProjectError):
-        e.declare_topic("t_1", title="x")
+        e.declare_task("t_1", title="x")
     assert not (home / "blackboard.jsonl").exists()  # nothing at the home root any more
 
 
@@ -109,8 +109,8 @@ def test_boards_and_refs_are_isolated(home):
     init_project(home, "a")
     init_project(home, "b")
     a, b = eng(home, "a"), eng(home, "b")
-    a.declare_topic("t_same", title="in a")
-    b.declare_topic("t_same", title="in b")  # same id, different board: no TopicExistsError
+    a.declare_task("t_same", title="in a")
+    b.declare_task("t_same", title="in b")  # same id, different board: no TaskExistsError
     assert a.get_blackboard_state("t_same")["title"] == "in a"
     assert b.get_blackboard_state("t_same")["title"] == "in b"
 
@@ -125,7 +125,7 @@ def test_cross_project_refs(home):
     init_project(home, "a")
     init_project(home, "b")
     a, b = eng(home, "a"), eng(home, "b")
-    eid = a.declare_topic("t_1", title="x")
+    eid = a.declare_task("t_1", title="x")
     (a.refs_dir / "n.md").write_text("note")
     assert b.resolve_ref(eid) is None
     res = b.resolve_ref(f"a:{eid}")
@@ -142,8 +142,8 @@ def test_learnings_are_scoped_to_the_project_and_do_not_collide(home):
     init_project(home, "b", repo="rb")
     a, b = eng(home, "a"), eng(home, "b")
     for e, text in ((a, "a learned this"), (b, "b learned that")):
-        _turn(e, "t_same")  # same topic id in both projects
-        e.resolve_topic("t_same", "done", learnings=[{"summary": text}])
+        _turn(e, "t_same")  # same task id in both projects
+        e.resolve_task("t_same", "done", learnings=[{"summary": text}])
     la = a.get_blackboard_state("t_same")["learning_ids"]
     lb = b.get_blackboard_state("t_same")["learning_ids"]
     assert la != lb  # before projects were seeded in, b's learning id equalled a's and was dropped
@@ -156,7 +156,7 @@ def test_explicit_learning_scope_wins(home):
     init_project(home, "a", repo="ra")
     a = eng(home, "a")
     _turn(a, "t_1")
-    a.resolve_topic("t_1", "done", learnings=[{"summary": "elsewhere", "repo": "other"}])
+    a.resolve_task("t_1", "done", learnings=[{"summary": "elsewhere", "repo": "other"}])
     rec = a.resolve_ref(a.get_blackboard_state("t_1")["learning_ids"][0])["record"]
     assert rec["repo"] == "other"
 
@@ -165,7 +165,7 @@ def test_explicit_learning_scope_wins(home):
 
 def _legacy_home(home):
     board = [
-        {"entry_id": "b_aaaa0001", "topic": "t_old", "action": "DECLARE_TOPIC", "title": "Old",
+        {"entry_id": "b_aaaa0001", "task": "t_old", "action": "DECLARE_TASK", "title": "Old",
          "budget_max_turns": 3, "status": "EXPLORING", "refs": ["refs/b_aaaa0001.md"]},
     ]
     (home / "blackboard.jsonl").write_text("".join(json.dumps(r) + "\n" for r in board))
@@ -193,7 +193,7 @@ def test_migrate_moves_files_byte_for_byte(home, tmp_path):
 def test_migrate_refuses_to_merge_into_a_busy_project(home, tmp_path):
     _legacy_home(home)
     init_project(home, "busy")
-    eng(home, "busy").declare_topic("t_x", title="x")
+    eng(home, "busy").declare_task("t_x", title="x")
     with pytest.raises(ProjectExistsError, match="already has data"):
         migrate_legacy(home, "busy", roots=[tmp_path / "repo"])
     assert (home / "blackboard.jsonl").exists()  # nothing moved
@@ -248,8 +248,8 @@ def test_cli_project_lifecycle(cli, home, tmp_path):
     assert shown["project"]["repo"] == "repo"  # defaults to the root's dir name
 
     code, out, _ = cli("bb", "declare", "Cache policy", "--json", cwd=repo / "pkg")
-    tid = json.loads(out)["topic"]
-    assert code == 0 and tid in eng(home, "demo").get_blackboard_state()["topics"]
+    tid = json.loads(out)["task"]
+    assert code == 0 and tid in eng(home, "demo").get_blackboard_state()["tasks"]
 
     code, out, _ = cli("project", "ls", cwd=repo)
     assert code == 0 and out.startswith("* demo") and "1 open" in out
@@ -296,11 +296,11 @@ def test_cli_project_init_resolves_dot_root(cli, home, tmp_path):
     assert project_for_path(home, repo).repo == "my-repo"
 
 
-def test_session_start_lists_only_this_projects_topics(cli, home, tmp_path, monkeypatch):
+def test_session_start_lists_only_this_projects_tasks(cli, home, tmp_path, monkeypatch):
     for pid in ("a", "b"):
         init_project(home, pid, roots=[tmp_path / pid])
         (tmp_path / pid).mkdir()
-        eng(home, pid).declare_topic(f"t_{pid}", title=f"topic {pid}")
+        eng(home, pid).declare_task(f"t_{pid}", title=f"task {pid}")
     _, out, _ = cli("hook", "session-start", stdin=json.dumps({"cwd": str(tmp_path / "a")}))
     assert "blast project a" in out and "t_a" in out and "t_b" not in out
     monkeypatch.setenv("BLAST_PROJECT", "stale-deleted-project")
@@ -321,7 +321,7 @@ def test_copilot_session_start_uses_session_cwd_and_json(cli, home, tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     init_project(home, "copilot", roots=[repo])
-    eng(home, "copilot").declare_topic("t_copilot", title="Copilot topic")
+    eng(home, "copilot").declare_task("t_copilot", title="Copilot task")
     _, out, err = cli("hook", "copilot-session-start", stdin=json.dumps({"cwd": str(repo)}), cwd=tmp_path)
     assert not err
     assert "t_copilot" in json.loads(out)["additionalContext"]
@@ -333,7 +333,7 @@ def test_stop_hook_checks_every_project(cli, home, tmp_path):
     init_project(home, "a", roots=[tmp_path / "a"])
     init_project(home, "b")
     b = eng(home, "b")
-    b.declare_topic("t_b", title="x")
+    b.declare_task("t_b", title="x")
     pending = b.record_turn("t_b", "PROPOSE", "idea")
     transcript = tmp_path / "t.jsonl"
     transcript.write_text(f"recorded {pending}  T1 PROPOSE\n")
@@ -367,7 +367,7 @@ def test_multi_repo_workdir_ltm_scope(cli, home, tmp_path):
     _, out, _ = cli("mem", "query", "auth token policy", "--repo", "user-svc", cwd=workdir)
     assert "user-svc" in out and "api-gateway" not in out
 
-    eng(home, "auth-v2").declare_topic("t_auth", title="Auth", target="auth token policy")
+    eng(home, "auth-v2").declare_task("t_auth", title="Auth", target="auth token policy")
     _, out, _ = cli("bb", "show", "t_auth", "--ltm", cwd=workdir)
     assert "in api-gateway" in out and "in user-svc" in out and "in billing-svc" in out
     assert "in frontend-web" not in out

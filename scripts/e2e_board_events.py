@@ -1,6 +1,6 @@
 """Read-only views for the board-events e2e test (setup steps: docs/e2e-board-events.md).
 
-    uv run python scripts/e2e_board_events.py status    # topics: who is due, active run, recent runs
+    uv run python scripts/e2e_board_events.py status    # tasks: who is due, active run, recent runs
     uv run python scripts/e2e_board_events.py runs      # every AGENT_STARTED/AGENT_FINISHED, paired
 
 Reads $BLAST_HOME (default: .e2e/home) and $BLAST_PROJECT (default: e2e).
@@ -31,7 +31,7 @@ def _ago(ts) -> str:
 
 def status(_a) -> None:
     state = eng().get_blackboard_state()
-    for tid, t in state["topics"].items():
+    for tid, t in state["tasks"].items():
         due = [r for r in (REVIEWER, EXPLORE) if open_work(t, r)]
         runs = [run_summary(r) for r in pair_runs(t["entries"])]
         active = next((r for r in runs if r["active"]), None)
@@ -49,7 +49,7 @@ def status(_a) -> None:
 
 
 def runs(_a) -> None:
-    for tid, t in eng().get_blackboard_state()["topics"].items():
+    for tid, t in eng().get_blackboard_state()["tasks"].items():
         for r in pair_runs(t["entries"]):
             s, f = r["started"], r["finished"] or {}
             print(f"{tid} {s['entry_id']} {s.get('role')} pid={s.get('pid')} work={s.get('work')} "

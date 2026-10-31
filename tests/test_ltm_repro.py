@@ -140,7 +140,7 @@ def test_R1_cold_cache_seeded_by_single_push(tmp_path):
     assert old in ids(b, "redis cache eviction"), "pre-existing memory invisible after restart"
 
 
-# R1b: same via deterministic event_id path (resolve_topic learnings)
+# R1b: same via deterministic event_id path (resolve_task learnings)
 def test_R1b_cold_cache_via_learning_id(tmp_path):
     a = eng(tmp_path)
     old = a.push_event("redis cache eviction policy is lru")

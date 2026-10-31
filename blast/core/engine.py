@@ -20,15 +20,15 @@ from ..runs import RUN_ACTIONS
 from .blackboard import BlackboardMixin
 from .common import (
     ENTRY_SEP,
-    TOPIC_PREFIX,
-    topic_number,
+    TASK_PREFIX,
+    task_number,
     append_record,
     deterministic_learning_id,
     iter_records,
     new_entry_id,
     new_event_id,
     new_memory_id,
-    new_topic_id,
+    new_task_id,
     write_locked,
 )
 from .memory import MemoryMixin
@@ -99,12 +99,12 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
     _new_memory_id = staticmethod(new_memory_id)
     _new_event_id = staticmethod(new_event_id)
     _new_entry_id = staticmethod(new_entry_id)
-    _new_topic_id = staticmethod(new_topic_id)
+    _new_task_id = staticmethod(new_task_id)
     deterministic_learning_id = staticmethod(deterministic_learning_id)
 
-    def get_topic_turn_context(
+    def get_task_turn_context(
         self,
-        topic: str,
+        task: str,
         repo: Any = None,
         include_ltm: bool = False,
     ) -> Dict[str, Any]:
@@ -113,10 +113,10 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
         If include_ltm is True and next_turn == 1:
         - If active memories in repo scope < 50: injects the scope memories
           from MEMORY.md / events into 'ltm_memories' with 'ltm_source': 'memory_md_scope'.
-        - If active memories in repo scope >= 50: runs query_events on topic title
+        - If active memories in repo scope >= 50: runs query_events on task title
           and target, returning results in 'ltm_memories' with 'ltm_source': 'hybrid_query'.
         """
-        t = self.get_blackboard_state(topic)
+        t = self.get_blackboard_state(task)
         entries = t["entries"]
 
         latest_checkpoint = None
@@ -130,7 +130,7 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
             checkpoint = latest_checkpoint
             subsequent = entries[checkpoint_idx + 1:]
         else:
-            declare_rec = next((e for e in entries if e.get("action") == "DECLARE_TOPIC"), None)
+            declare_rec = next((e for e in entries if e.get("action") == "DECLARE_TASK"), None)
             checkpoint = declare_rec or {}
             d_idx = entries.index(declare_rec) if declare_rec else -1
             subsequent = entries[d_idx + 1:] if d_idx >= 0 else entries
@@ -140,7 +140,7 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
         next_t = t["current_turn"] if t["awaiting_decider"] else (t["current_turn"] + 1)
 
         ctx = {
-            "topic": topic,
+            "task": task,
             "title": t["title"],
             "target": t["target"],
             "constraints": t["constraints"],
@@ -232,15 +232,15 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
 
         if "/" not in ref:
             # Board entries by their stored id: old b_<8hex>, t12.3, t_<8hex>.3, or #12.3 for t12.3.
-            eid = TOPIC_PREFIX + ref[1:] if ref.startswith("#") else ref
+            eid = TASK_PREFIX + ref[1:] if ref.startswith("#") else ref
             state = self.get_blackboard_state()
             entry = state["entries"].get(eid)
             head, sep, tail = eid.rpartition(ENTRY_SEP)
             if entry is None and sep and tail.isdigit():
-                # tN.k is the k-th entry of topic N, also when N is an old topic's number
+                # tN.k is the k-th entry of task N, also when N is an old task's number
                 # and that entry is stored under a b_ id.
-                tid = state["numbers"].get(topic_number(head))
-                entries = state["topics"][tid]["entries"] if tid else []
+                tid = state["numbers"].get(task_number(head))
+                entries = state["tasks"][tid]["entries"] if tid else []
                 if int(tail) < len(entries):
                     entry = entries[int(tail)]
                     eid = entry.get("entry_id") or eid

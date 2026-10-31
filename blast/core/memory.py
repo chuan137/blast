@@ -22,6 +22,7 @@ import numpy as np
 from ..embeddings import Embedder, default_embedder
 from .common import (
     deterministic_learning_id,
+    iter_board_records,
     iter_records,
     new_memory_id,
     write_locked,
@@ -139,9 +140,9 @@ class MemoryMixin:
         return self.project.id if self.project else None
 
     def _learning_source(self, source_id: str) -> str:
-        """Topic and task ids are only unique within a project, so the deterministic
+        """Task ids are only unique within a project, so the deterministic
         learning id is seeded with the project too. Otherwise two projects resolving a
-        topic of the same name would derive the same ids, and the second project's
+        task of the same name would derive the same ids, and the second project's
         learnings would be skipped as already written."""
         return f"{self.project_id}/{source_id}" if self.project_id else source_id
 
@@ -404,7 +405,7 @@ class MemoryMixin:
         self, key: str, items: Any, *, author: str, resolve_seq: Optional[int] = None
     ) -> List[Dict[str, Any]]:
         """Normalise learnings into self-contained records with ids derived from ``key``
-        (a claim or a RESOLVE_TOPIC entry). The plan is stored in the committing record, so
+        (a claim or a RESOLVE_TASK entry). The plan is stored in the committing record, so
         recovery needs nothing but that record."""
         plan: List[Dict[str, Any]] = []
         if not isinstance(items, list):
@@ -466,7 +467,7 @@ class MemoryMixin:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
     def recover_learnings(self) -> int:
-        """Re-push learnings of RESOLVE_TOPIC records whose pushes were lost to a crash
+        """Re-push learnings of RESOLVE_TASK records whose pushes were lost to a crash
         after the commit. Returns how many ids were missing. Safe to run while other
         workers are pushing."""
         recovered = 0
@@ -477,8 +478,8 @@ class MemoryMixin:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_SH)
             try:
-                recs = [r for r in iter_records(f, path)
-                        if r.get("learnings") and r.get("action") == "RESOLVE_TOPIC"]
+                recs = [r for r in iter_board_records(f, path)
+                        if r.get("learnings") and r.get("action") == "RESOLVE_TASK"]
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
         for r in recs:
@@ -488,7 +489,7 @@ class MemoryMixin:
                 self.push_event(
                     summary=p["summary"], category=p.get("category", "observation"),
                     author=p.get("author", "agent"), repo=p.get("repo"),
-                    project_id=self.project_id, task_id=r.get("topic"), payload=p.get("payload"),
+                    project_id=self.project_id, task_id=r.get("task"), payload=p.get("payload"),
                     event_id=p["id"], exist_ok=True, tags=p.get("tags"),
                 )
                 if getattr(self, "_last_event_created", False):

@@ -1,6 +1,6 @@
 """Blackboard subsystem for blast.
 
-Handles working memory: topics, turns, proposals, empirical spikes, critiques,
+Handles working memory: tasks, turns, proposals, empirical spikes, critiques,
 mechanical stop rules, decider checks, checkpoints, and agent runs.
 """
 import fcntl
@@ -25,25 +25,26 @@ from ..runs import (
     pid_alive,
 )
 from .common import (
-    NUMBER_TOPICS,
-    TOPIC_PREFIX,
+    NUMBER_TASKS,
+    TASK_PREFIX,
     assign_numbers,
     deterministic_learning_id,
-    fold_topic_numbers,
+    fold_task_numbers,
+    iter_board_records,
     iter_records,
-    match_topic,
+    match_task,
     new_entry_id,
-    new_topic_id,
+    new_task_id,
     next_entry_id,
-    number_topics_record,
-    topic_number,
-    validate_topic_id,
+    number_tasks_record,
+    task_number,
+    validate_task_id,
     write_locked,
 )
 from .errors import (
     RunConflictError,
-    TopicClosedError,
-    TopicExistsError,
+    TaskClosedError,
+    TaskExistsError,
     TurnOrderError,
 )
 
@@ -87,8 +88,8 @@ def normalize_tags(tags: Optional[List[str]]) -> List[str]:
 
 def apply_tag_change(tags: List[str], add: Optional[List[str]] = None,
                      remove: Optional[List[str]] = None) -> List[str]:
-    """Tags after one TAG_TOPIC entry: removals first, then additions, both idempotent.
-    Replay folds DECLARE_TOPIC's tags and every TAG_TOPIC through this in board order."""
+    """Tags after one TAG_TASK entry: removals first, then additions, both idempotent.
+    Replay folds DECLARE_TASK's tags and every TAG_TASK through this in board order."""
     gone = set(remove or [])
     out = [t for t in tags if t not in gone]
     return out + [t for t in (add or []) if t not in out]
@@ -102,7 +103,7 @@ def entry_text(rec: Dict[str, Any]) -> str:
     act = rec.get("action")
     if act == "DECIDER_CHECK":  # legacy summary was "Turn N Decider: X. <reason>"
         return (rec.get("reason") or summary).strip()
-    if act == "RESOLVE_TOPIC":  # legacy summary was "Topic t_ STATUS: <conclusion>"
+    if act == "RESOLVE_TASK":  # legacy summary was "Task t_ STATUS: <conclusion>"
         return (rec.get("conclusion") or summary).strip()
     if act == "EXTEND_BUDGET":
         return (rec.get("reason") or summary).strip()
@@ -146,44 +147,44 @@ class BlackboardMixin:
         return new_entry_id(existing)
 
     @staticmethod
-    def _new_topic_id(used: Any = ()) -> str:
-        return new_topic_id(used)
+    def _new_task_id(used: Any = ()) -> str:
+        return new_task_id(used)
 
     @staticmethod
-    def _entry_id(state: Dict[str, Any], topic: str, entry_id: Optional[str] = None) -> str:
-        """The id for a new entry of ``topic``: ``entry_id`` if the caller fixed one, else the
-        topic's next sequence number (tN.<seq>). Callers hold the board's LOCK_EX, so two
+    def _entry_id(state: Dict[str, Any], task: str, entry_id: Optional[str] = None) -> str:
+        """The id for a new entry of ``task``: ``entry_id`` if the caller fixed one, else the
+        task's next sequence number (tN.<seq>). Callers hold the board's LOCK_EX, so two
         writers can never take the same number."""
         if entry_id is None:
-            t = state["topics"][topic]
-            entry_id = next_entry_id(topic, t["entries"], t.get("number"))
+            t = state["tasks"][task]
+            entry_id = next_entry_id(task, t["entries"], t.get("number"))
         if entry_id in state["entries"]:
             raise ValueError(f"entry id {entry_id!r} already exists")
         return entry_id
 
-    def find_topic(self, query: str) -> str:
-        """Resolve what a person or agent typed to a topic id: an exact id (t12, old
+    def find_task(self, query: str) -> str:
+        """Resolve what a person or agent typed to a task id: an exact id (t12, old
         t_<8hex>, hand-written), a number (t12, 12 or #12, including numbers given to old
-        topics), else words of the title. Raises LookupError listing every match when the
-        title matches several topics, UnknownTopicError (a LookupError) when none."""
-        return match_topic(query, self.get_blackboard_state()["topics"])
+        tasks), else words of the title. Raises LookupError listing every match when the
+        title matches several tasks, UnknownTaskError (a LookupError) when none."""
+        return match_task(query, self.get_blackboard_state()["tasks"])
 
     def _load_for_write(self, f: IO[str]) -> Dict[str, Any]:
-        """Replay for a writer holding LOCK_EX, numbering every topic that has no number yet
-        (old t_ topics, or topics an older blast declared since). The numbers apply to the
-        returned state at once; _commit appends them as one NUMBER_TOPICS record just before
+        """Replay for a writer holding LOCK_EX, numbering every task that has no number yet
+        (old t_ tasks, or tasks an older blast declared since). The numbers apply to the
+        returned state at once; _commit appends them as one NUMBER_TASKS record just before
         the writer's own entry, so a refused write still writes nothing.
 
         Why lazily in every writer: numbering on load would turn reads (LOCK_SH, the
-        dashboard's GET) into writers, and a one-off migration would miss topics that older
-        installs keep declaring. Here every topic is numbered before any new number is
-        handed out, under the same lock, so aliases and new topics can never clash."""
+        dashboard's GET) into writers, and a one-off migration would miss tasks that older
+        installs keep declaring. Here every task is numbered before any new number is
+        handed out, under the same lock, so aliases and new tasks can never clash."""
         state = self._load_blackboard(f)
         pending = state["unnumbered"]
         if pending:
             assigned = assign_numbers({t: n for n, t in state["numbers"].items()}, pending)
             for tid, n in assigned.items():
-                state["topics"][tid]["number"] = n
+                state["tasks"][tid]["number"] = n
                 state["numbers"][n] = tid
             state["unnumbered"] = []
             state["assigned"] = assigned
@@ -191,51 +192,51 @@ class BlackboardMixin:
 
     @staticmethod
     def _commit(f: IO[str], state: Dict[str, Any], entry: Dict[str, Any]) -> None:
-        """Append ``entry``, preceded by the NUMBER_TOPICS record _load_for_write planned."""
+        """Append ``entry``, preceded by the NUMBER_TASKS record _load_for_write planned."""
         assigned = state.pop("assigned", None)
         if assigned:
-            write_locked(f, number_topics_record(assigned))
+            write_locked(f, number_tasks_record(assigned))
         write_locked(f, entry)
 
-    def number_topics(self) -> Dict[str, int]:
-        """Give every unnumbered topic its number now (``blast bb number``). Idempotent:
-        returns the numbers assigned by this call, {} when all topics had one."""
+    def number_tasks(self) -> Dict[str, int]:
+        """Give every unnumbered task its number now (``blast bb number``). Idempotent:
+        returns the numbers assigned by this call, {} when all tasks had one."""
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
                 assigned = self._load_for_write(f).get("assigned") or {}
                 if assigned:
-                    write_locked(f, number_topics_record(assigned))
+                    write_locked(f, number_tasks_record(assigned))
                 return assigned
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
     def _load_blackboard(self, f: IO[str]) -> Dict[str, Any]:
-        """Replay blackboard.jsonl into derived topic, idea, and entry states.
+        """Replay blackboard.jsonl into derived task, idea, and entry states.
         Caller holds the lock on f."""
         f.seek(0)
-        topics: Dict[str, Dict[str, Any]] = {}
+        tasks: Dict[str, Dict[str, Any]] = {}
         entries_by_id: Dict[str, Dict[str, Any]] = {}
         ideas: Dict[str, Dict[str, Any]] = {}
-        numbering: List[Dict[str, Any]] = []  # DECLARE_TOPIC and NUMBER_TOPICS records, in order
+        numbering: List[Dict[str, Any]] = []  # DECLARE_TASK and NUMBER_TASKS records, in order
 
-        for rec in iter_records(f, self.blackboard_file):
-            if rec.get("action") in ("DECLARE_TOPIC", NUMBER_TOPICS):
+        for rec in iter_board_records(f, self.blackboard_file):
+            if rec.get("action") in ("DECLARE_TASK", NUMBER_TASKS):
                 numbering.append(rec)
             eid = rec.get("entry_id")
             if eid:
                 entries_by_id[eid] = rec
 
-            tid = rec.get("topic")
+            tid = rec.get("task")
             if not tid:
                 continue
 
             action = rec.get("action")
-            if action == "DECLARE_TOPIC":
-                if tid not in topics:
+            if action == "DECLARE_TASK":
+                if tid not in tasks:
                     budget = rec.get("budget_max_turns", 3)
-                    topics[tid] = {
-                        "topic": tid,
+                    tasks[tid] = {
+                        "task": tid,
                         "declare_entry_id": eid,
                         "title": rec.get("title", tid),
                         "target": rec.get("target", ""),
@@ -258,12 +259,12 @@ class BlackboardMixin:
                     }
                 else:
                     if "budget_max_turns" in rec:
-                        topics[tid]["budget_max_turns"] = rec["budget_max_turns"]
-                    topics[tid]["status"] = "EXPLORING"
-                    topics[tid]["halted_by_decider"] = False
-                    topics[tid]["tags"] = apply_tag_change(topics[tid]["tags"], add=rec.get("tags"))
+                        tasks[tid]["budget_max_turns"] = rec["budget_max_turns"]
+                    tasks[tid]["status"] = "EXPLORING"
+                    tasks[tid]["halted_by_decider"] = False
+                    tasks[tid]["tags"] = apply_tag_change(tasks[tid]["tags"], add=rec.get("tags"))
 
-            t = topics.get(tid)
+            t = tasks.get(tid)
             if t is None:
                 continue
 
@@ -280,7 +281,7 @@ class BlackboardMixin:
                     ideas[eid] = {
                         **rec,
                         "status": rec.get("status", "PROPOSED"),
-                        "topic": tid,
+                        "task": tid,
                     }
             elif action == "SPIKE_RESULT":
                 act_turn = raw_turn if isinstance(raw_turn, int) and raw_turn > 0 else (t["current_turn"] + 1)
@@ -308,9 +309,9 @@ class BlackboardMixin:
                 t["conclusion"] = None
                 t["chosen_idea_id"] = None
                 t["learning_ids"] = []
-            elif action == "TAG_TOPIC":
+            elif action == "TAG_TASK":
                 t["tags"] = apply_tag_change(t["tags"], rec.get("add"), rec.get("remove"))
-            elif action == "RESOLVE_TOPIC":
+            elif action == "RESOLVE_TASK":
                 t["status"] = str(rec.get("status", "RESOLVED")).upper()
                 t["conclusion"] = entry_text(rec)
                 t["chosen_idea_id"] = rec.get("chosen_idea_id")
@@ -319,7 +320,7 @@ class BlackboardMixin:
                 t["halted_by_decider"] = True
                 t["resolve_count"] = t.get("resolve_count", 0) + 1
 
-        for t in topics.values():
+        for t in tasks.values():
             action_turns = set()
             for rec in t["entries"]:
                 rn = rec.get("turn")
@@ -328,15 +329,15 @@ class BlackboardMixin:
             t["turns_used"] = len(action_turns)
             t["budget_remaining"] = max(0, t["budget_max_turns"] - t["turns_used"])
 
-        numbers, unnumbered = fold_topic_numbers(numbering)
-        for tid, t in topics.items():
+        numbers, unnumbered = fold_task_numbers(numbering)
+        for tid, t in tasks.items():
             t["number"] = numbers.get(tid)
         return {
-            "topics": topics,
+            "tasks": tasks,
             "entries": entries_by_id,
             "ideas": ideas,
-            "numbers": {n: tid for tid, n in numbers.items() if tid in topics},  # number -> topic id
-            "unnumbered": [tid for tid in unnumbered if tid in topics],
+            "numbers": {n: tid for tid, n in numbers.items() if tid in tasks},  # number -> task id
+            "unnumbered": [tid for tid in unnumbered if tid in tasks],
         }
 
     @staticmethod
@@ -382,9 +383,9 @@ class BlackboardMixin:
                 break
         return stagnant_count
 
-    def declare_topic(
+    def declare_task(
         self,
-        topic: Optional[str],
+        task: Optional[str],
         title: str,
         target: str = "",
         constraints: Optional[List[str]] = None,
@@ -396,13 +397,13 @@ class BlackboardMixin:
         exist_ok: bool = False,
         tags: Optional[List[str]] = None,
     ) -> str:
-        """Initialize an exploration topic. Topic declaration is a bookend and does
+        """Initialize an exploration task. Task declaration is a bookend and does
         not consume a numbered turn. Rejects duplicates unless exist_ok=True (R4).
 
-        ``topic=None`` takes the project's next topic number (t1, t2, ...) under the lock.
-        Returns the declaration's entry id, ``<topic>.0`` for a new topic."""
-        if topic is not None and (not isinstance(topic, str) or not topic):
-            raise ValueError("topic must be a non-empty string")
+        ``task=None`` takes the project's next task number (t1, t2, ...) under the lock.
+        Returns the declaration's entry id, ``<task>.0`` for a new task."""
+        if task is not None and (not isinstance(task, str) or not task):
+            raise ValueError("task must be a non-empty string")
         if isinstance(budget_max_turns, bool) or not isinstance(budget_max_turns, int) or budget_max_turns < 1:
             raise ValueError("budget_max_turns must be an integer >= 1")
         tags = normalize_tags(tags)
@@ -411,27 +412,27 @@ class BlackboardMixin:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
                 state = self._load_for_write(f)
-                if topic is None:
-                    topic = new_topic_id(state["numbers"])
-                if topic in state["topics"]:
+                if task is None:
+                    task = new_task_id(state["numbers"])
+                if task in state["tasks"]:
                     if exist_ok:
-                        return state["topics"][topic]["declare_entry_id"] or ""
-                    raise TopicExistsError(f"topic {topic!r} is already declared")
-                validate_topic_id(topic)
-                number = topic_number(topic)
+                        return state["tasks"][task]["declare_entry_id"] or ""
+                    raise TaskExistsError(f"task {task!r} is already declared")
+                validate_task_id(task)
+                number = task_number(task)
                 if number is None:  # a hand-written id: its number goes in the declaration
-                    number = int(new_topic_id(state["numbers"])[len(TOPIC_PREFIX):])
+                    number = int(new_task_id(state["numbers"])[len(TASK_PREFIX):])
                 elif number in state["numbers"]:
-                    raise TopicExistsError(
-                        f"topic number {number} is already taken by {state['numbers'][number]!r}")
+                    raise TaskExistsError(
+                        f"task number {number} is already taken by {state['numbers'][number]!r}")
 
-                eid = next_entry_id(topic, [], number)
+                eid = next_entry_id(task, [], number)
                 if eid in state["entries"]:
                     raise ValueError(f"entry id {eid!r} already exists")
                 entry = {
                     "entry_id": eid,
-                    "topic": topic,
-                    "action": "DECLARE_TOPIC",
+                    "task": task,
+                    "action": "DECLARE_TASK",
                     "author": author,
                     "title": title,
                     "target": target,
@@ -439,11 +440,11 @@ class BlackboardMixin:
                     "tags": tags,
                     "status": "EXPLORING",
                     "budget_max_turns": budget_max_turns,
-                    "summary": summary or f"Declare topic: {title}",
+                    "summary": summary or f"Declare task: {title}",
                     "refs": list(refs or []),
                     "timestamp": time.time(),
                 }
-                if topic_number(topic) is None:
+                if task_number(task) is None:
                     entry["number"] = number
                 if metadata:
                     entry["metadata"] = metadata
@@ -454,7 +455,7 @@ class BlackboardMixin:
 
     def record_turn(
         self,
-        topic: str,
+        task: str,
         action: str,  # 'PROPOSE' | 'SPIKE_RESULT' | 'CRITIQUE'
         summary: str = "",
         *,
@@ -487,32 +488,32 @@ class BlackboardMixin:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
                 state = self._load_for_write(f)
-                if topic not in state["topics"]:
-                    raise ValueError(f"unknown topic {topic!r}")
-                t = state["topics"][topic]
+                if task not in state["tasks"]:
+                    raise ValueError(f"unknown task {task!r}")
+                t = state["tasks"][task]
 
                 if t["status"] != "EXPLORING" or t["halted_by_decider"]:
-                    raise TopicClosedError(f"topic {topic!r} is closed ({t['status']})")
+                    raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
 
                 if t["awaiting_decider"]:
                     raise TurnOrderError(
-                        f"turn {t['current_turn']} on topic {topic!r} has already recorded an action "
+                        f"turn {t['current_turn']} on task {task!r} has already recorded an action "
                         f"and is awaiting decide_turn()"
                     )
 
                 next_turn = t["current_turn"] + 1
                 if next_turn > t["budget_max_turns"]:
-                    raise TopicClosedError(
-                        f"turn budget exhausted for topic {topic!r} ({t['turns_used']}/{t['budget_max_turns']} turns used)"
+                    raise TaskClosedError(
+                        f"turn budget exhausted for task {task!r} ({t['turns_used']}/{t['budget_max_turns']} turns used)"
                     )
                 if turn is not None and turn != next_turn:
                     raise TurnOrderError(f"expected turn {next_turn}, got {turn}")
 
-                eid = self._entry_id(state, topic, entry_id)
+                eid = self._entry_id(state, task, entry_id)
                 extra_refs = before_write(eid) if before_write else []
                 entry: Dict[str, Any] = {
                     "entry_id": eid,
-                    "topic": topic,
+                    "task": task,
                     "action": act,
                     "author": author,
                     "turn": next_turn,
@@ -539,15 +540,15 @@ class BlackboardMixin:
     @classmethod
     def _evaluate_stop_rules(
         cls,
-        topic_state: Dict[str, Any],
+        task_state: Dict[str, Any],
         max_stagnant_turns: Optional[int] = 2,
         target_answered: bool = False,
     ) -> Dict[str, Any]:
         """Evaluate the mechanical hard stops shared by preview and decision paths."""
-        current_turn = topic_state["current_turn"]
-        turns_used = topic_state["turns_used"]
-        budget_max = topic_state["budget_max_turns"]
-        rem = topic_state["budget_remaining"]
+        current_turn = task_state["current_turn"]
+        turns_used = task_state["turns_used"]
+        budget_max = task_state["budget_max_turns"]
+        rem = task_state["budget_remaining"]
         if target_answered:
             return {
                 "should_stop": True,
@@ -570,7 +571,7 @@ class BlackboardMixin:
                 "turns_used": turns_used,
                 "budget_remaining": 0,
             }
-        stagnant_turns = cls._compute_stagnant_turns(topic_state["entries"])
+        stagnant_turns = cls._compute_stagnant_turns(task_state["entries"])
         if (
             max_stagnant_turns is not None
             and max_stagnant_turns > 0
@@ -606,7 +607,7 @@ class BlackboardMixin:
 
     def check_turn_stop_rules(
         self,
-        topic: str,
+        task: str,
         max_stagnant_turns: int = 2,
         target_answered: bool = False,
     ) -> Dict[str, Any]:
@@ -618,17 +619,17 @@ class BlackboardMixin:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
-        if topic not in state["topics"]:
-            raise ValueError(f"unknown topic {topic!r}")
+        if task not in state["tasks"]:
+            raise ValueError(f"unknown task {task!r}")
         return self._evaluate_stop_rules(
-            state["topics"][topic],
+            state["tasks"][task],
             max_stagnant_turns=max_stagnant_turns,
             target_answered=target_answered,
         )
 
     def decide_turn(
         self,
-        topic: str,
+        task: str,
         verdict: str,  # 'CONTINUE' | 'STOP'
         summary: str,
         turn: Optional[int] = None,
@@ -652,16 +653,16 @@ class BlackboardMixin:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
                 state = self._load_for_write(f)
-                if topic not in state["topics"]:
-                    raise ValueError(f"unknown topic {topic!r}")
-                t = state["topics"][topic]
+                if task not in state["tasks"]:
+                    raise ValueError(f"unknown task {task!r}")
+                t = state["tasks"][task]
 
                 if t["status"] != "EXPLORING" or t["halted_by_decider"]:
-                    raise TopicClosedError(f"topic {topic!r} is closed ({t['status']})")
+                    raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
 
                 if not t["awaiting_decider"]:
                     raise TurnOrderError(
-                        f"no pending action awaiting decision on turn {t['current_turn']} for topic {topic!r}"
+                        f"no pending action awaiting decision on turn {t['current_turn']} for task {task!r}"
                     )
                 if turn is not None and turn != t["current_turn"]:
                     raise TurnOrderError(f"expected decision for turn {t['current_turn']}, got {turn}")
@@ -688,10 +689,10 @@ class BlackboardMixin:
                 if effective_verdict == "STOP":
                     rem = min(rem, t["budget_max_turns"] - t["turns_used"])
 
-                eid = self._entry_id(state, topic, entry_id)
+                eid = self._entry_id(state, task, entry_id)
                 entry = {
                     "entry_id": eid,
-                    "topic": topic,
+                    "task": task,
                     "action": "DECIDER_CHECK",
                     "author": author,
                     "verdict": effective_verdict,
@@ -706,9 +707,9 @@ class BlackboardMixin:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
-    def extend_topic_budget(
+    def extend_task_budget(
         self,
-        topic: str,
+        task: str,
         additional_turns: int = 1,
         summary: str = "",
         author: str = "decider",
@@ -717,7 +718,7 @@ class BlackboardMixin:
         """Append EXTEND_BUDGET record reopening deliberation or adding turns (R4 governance).
         Only 'decider' or 'human' can extend budget."""
         if author not in ("decider", "human"):
-            raise PermissionError(f"only 'decider' or 'human' may extend topic budget, got {author!r}")
+            raise PermissionError(f"only 'decider' or 'human' may extend task budget, got {author!r}")
         if isinstance(additional_turns, bool) or not isinstance(additional_turns, int) or additional_turns < 1:
             raise ValueError("additional_turns must be an integer >= 1")
 
@@ -725,13 +726,13 @@ class BlackboardMixin:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
                 state = self._load_for_write(f)
-                if topic not in state["topics"]:
-                    raise ValueError(f"unknown topic {topic!r}")
+                if task not in state["tasks"]:
+                    raise ValueError(f"unknown task {task!r}")
 
-                eid = self._entry_id(state, topic)
+                eid = self._entry_id(state, task)
                 entry = {
                     "entry_id": eid,
-                    "topic": topic,
+                    "task": task,
                     "action": "EXTEND_BUDGET",
                     "author": author,
                     "additional_turns": additional_turns,
@@ -744,18 +745,18 @@ class BlackboardMixin:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
-    def tag_topic(
+    def tag_task(
         self,
-        topic: str,
+        task: str,
         add: Optional[List[str]] = None,
         remove: Optional[List[str]] = None,
         summary: str = "",
         author: str = "agent",
     ) -> Optional[str]:
-        """Append TAG_TOPIC adding and removing tags. Tags are metadata: the entry takes
-        no turn, works while a decision is pending and on closed topics, and never
+        """Append TAG_TASK adding and removing tags. Tags are metadata: the entry takes
+        no turn, works while a decision is pending and on closed tasks, and never
         reopens one. Only the effective change is recorded; returns None, writing
-        nothing, when the topic already has exactly the requested tags."""
+        nothing, when the task already has exactly the requested tags."""
         add, remove = normalize_tags(add), normalize_tags(remove)
         both = sorted(set(add) & set(remove))
         if both:
@@ -767,20 +768,20 @@ class BlackboardMixin:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
                 state = self._load_for_write(f)
-                if topic not in state["topics"]:
-                    raise ValueError(f"unknown topic {topic!r}")
-                current = state["topics"][topic]["tags"]
+                if task not in state["tasks"]:
+                    raise ValueError(f"unknown task {task!r}")
+                current = state["tasks"][task]["tags"]
                 add = [t for t in add if t not in current]
                 remove = [t for t in remove if t in current]
                 if not add and not remove:
                     return None  # nothing written, the planned numbering included
 
                 change = " ".join([f"+{t}" for t in add] + [f"-{t}" for t in remove])
-                eid = self._entry_id(state, topic)
+                eid = self._entry_id(state, task)
                 entry = {
                     "entry_id": eid,
-                    "topic": topic,
-                    "action": "TAG_TOPIC",
+                    "task": task,
+                    "action": "TAG_TASK",
                     "author": author,
                     "add": add,
                     "remove": remove,
@@ -792,9 +793,9 @@ class BlackboardMixin:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
-    def checkpoint_topic(
+    def checkpoint_task(
         self,
-        topic: str,
+        task: str,
         summary: str,
         author: str = "agent",
         refs: Optional[List[str]] = None,
@@ -805,15 +806,15 @@ class BlackboardMixin:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
                 state = self._load_for_write(f)
-                if topic not in state["topics"]:
-                    raise ValueError(f"unknown topic {topic!r}")
-                t = state["topics"][topic]
+                if task not in state["tasks"]:
+                    raise ValueError(f"unknown task {task!r}")
+                t = state["tasks"][task]
                 if t["awaiting_decider"]:
                     raise TurnOrderError("cannot checkpoint while an action is awaiting a decision")
-                eid = self._entry_id(state, topic)
+                eid = self._entry_id(state, task)
                 entry = {
                     "entry_id": eid,
-                    "topic": topic,
+                    "task": task,
                     "action": "CHECKPOINT",
                     "author": author,
                     "summary": summary,
@@ -826,9 +827,9 @@ class BlackboardMixin:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
-    def resolve_topic(
+    def resolve_task(
         self,
-        topic: str,
+        task: str,
         summary: str,
         chosen_idea_id: Optional[str] = None,
         status: str = "RESOLVED",  # 'RESOLVED' | 'ABANDONED' | 'BUDGET_LIMITED'
@@ -838,9 +839,9 @@ class BlackboardMixin:
         author: str = "decider",
         entry_id: Optional[str] = None,
     ) -> str:
-        """Resolve a topic, complete-first: RESOLVE_TOPIC is committed under the board's
+        """Resolve a task, complete-first: RESOLVE_TASK is committed under the board's
         LOCK_EX with the learnings embedded and their ids keyed on its entry_id, then the
-        learnings are pushed idempotently. A losing resolver raises TopicClosedError having
+        learnings are pushed idempotently. A losing resolver raises TaskClosedError having
         written nothing; a crash after the commit is repaired by recover_learnings()."""
         st = status.upper()
         if st not in ("RESOLVED", "ABANDONED", "BUDGET_LIMITED"):
@@ -851,14 +852,14 @@ class BlackboardMixin:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
                 state = self._load_for_write(f)
-                if topic not in state["topics"]:
-                    raise ValueError(f"unknown topic {topic!r}")
-                t = state["topics"][topic]
+                if task not in state["tasks"]:
+                    raise ValueError(f"unknown task {task!r}")
+                t = state["tasks"][task]
                 if t["status"] in ("RESOLVED", "ABANDONED", "BUDGET_LIMITED"):
-                    raise TopicClosedError(f"topic {topic!r} is already {t['status']}")
+                    raise TaskClosedError(f"task {task!r} is already {t['status']}")
 
-                eid = self._entry_id(state, topic, entry_id)
-                plan = self._plan_learnings(f"{topic}:{eid}", learnings, author=author)
+                eid = self._entry_id(state, task, entry_id)
+                plan = self._plan_learnings(f"{task}:{eid}", learnings, author=author)
                 learning_ids = [p["id"] for p in plan]
                 all_refs = list(refs or [])
                 for lid in learning_ids:
@@ -867,8 +868,8 @@ class BlackboardMixin:
 
                 entry = {
                     "entry_id": eid,
-                    "topic": topic,
-                    "action": "RESOLVE_TOPIC",
+                    "task": task,
+                    "action": "RESOLVE_TASK",
                     "author": author,
                     "status": st,
                     "chosen_idea_id": chosen_idea_id,
@@ -884,14 +885,14 @@ class BlackboardMixin:
                 self._commit(f, state, entry)
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
-        self._push_planned_learnings(plan, task_id=topic)
+        self._push_planned_learnings(plan, task_id=task)
         return eid
 
     # -- agent runs (AGENT_STARTED / AGENT_FINISHED, see blast/runs.py) ----------
 
     def start_run(
         self,
-        topic: str,
+        task: str,
         role: str,
         launch: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]],
         *,
@@ -902,14 +903,14 @@ class BlackboardMixin:
         now: Optional[float] = None,
         alive: Alive = pid_alive,
     ) -> Optional[Dict[str, Any]]:
-        """Claim ``topic`` for one agent run and record it as AGENT_STARTED.
+        """Claim ``task`` for one agent run and record it as AGENT_STARTED.
 
         Everything happens under the board's LOCK_EX, which is what makes check-and-start
         atomic across runners (blast-server, a manual round, another server on the home):
 
-        1. Refuse with RunConflictError while any run is active on the topic, or while
+        1. Refuse with RunConflictError while any run is active on the task, or while
            ``max_per_cwd`` runs of ``role`` are active in ``cwd`` on this board.
-        2. Call ``launch(topic_state)``. It re-checks that the role is due, spawns the
+        2. Call ``launch(task_state)``. It re-checks that the role is due, spawns the
            process (``Popen`` returns in about a millisecond) and returns the fields to
            record, at least ``{"pid": ..., "session_id": ...}``; or None to skip, in
            which case nothing is written.
@@ -924,9 +925,9 @@ class BlackboardMixin:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
                 state = self._load_for_write(f)
-                t = state["topics"].get(topic)
+                t = state["tasks"].get(task)
                 if t is None:
-                    raise ValueError(f"unknown topic {topic!r}")
+                    raise ValueError(f"unknown task {task!r}")
                 now = time.time() if now is None else now
 
                 busy = active_runs(t["entries"], now, alive)
@@ -934,10 +935,10 @@ class BlackboardMixin:
                     s = busy[-1]["started"]
                     raise RunConflictError(
                         f"{s.get('role')} run {s.get('entry_id')} (pid {s.get('pid')}) is already "
-                        f"active on topic {topic!r}")
+                        f"active on task {task!r}")
                 if max_per_cwd is not None and cwd is not None:
                     in_cwd = sum(
-                        1 for other in state["topics"].values()
+                        1 for other in state["tasks"].values()
                         for r in active_runs(other["entries"], now, alive)
                         if r["started"].get("role") == role and r["started"].get("cwd") == cwd)
                     if in_cwd >= max_per_cwd:
@@ -947,8 +948,8 @@ class BlackboardMixin:
                 if fields is None:
                     return None
                 entry: Dict[str, Any] = {
-                    "entry_id": self._entry_id(state, topic),
-                    "topic": topic,
+                    "entry_id": self._entry_id(state, task),
+                    "task": task,
                     "action": AGENT_STARTED,
                     "role": role,
                     "author": author,
@@ -966,7 +967,7 @@ class BlackboardMixin:
 
     def finish_run(
         self,
-        topic: str,
+        task: str,
         started_id: str,
         outcome: str,
         *,
@@ -978,7 +979,7 @@ class BlackboardMixin:
         """Append AGENT_FINISHED for the run started by entry ``started_id``.
 
         Idempotent: if the run already has a finish, its entry id is returned and nothing
-        is written. Works on closed topics too, since a run may resolve its own topic.
+        is written. Works on closed tasks too, since a run may resolve its own task.
         """
         if outcome not in OUTCOMES:
             raise ValueError(f"outcome must be one of {OUTCOMES}, got {outcome!r}")
@@ -986,18 +987,18 @@ class BlackboardMixin:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
                 state = self._load_for_write(f)
-                t = state["topics"].get(topic)
+                t = state["tasks"].get(task)
                 if t is None:
-                    raise ValueError(f"unknown topic {topic!r}")
+                    raise ValueError(f"unknown task {task!r}")
                 run = next((r for r in pair_runs(t["entries"]) if r["started"].get("entry_id") == started_id), None)
                 if run is None:
-                    raise ValueError(f"no {AGENT_STARTED} {started_id!r} on topic {topic!r}")
+                    raise ValueError(f"no {AGENT_STARTED} {started_id!r} on task {task!r}")
                 if run["finished"] is not None:
                     return run["finished"]["entry_id"]
                 s = run["started"]
                 entry: Dict[str, Any] = {
-                    "entry_id": self._entry_id(state, topic),
-                    "topic": topic,
+                    "entry_id": self._entry_id(state, task),
+                    "task": task,
                     "action": AGENT_FINISHED,
                     "started_id": started_id,
                     "role": s.get("role"),
@@ -1016,8 +1017,8 @@ class BlackboardMixin:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
-    def get_blackboard_state(self, topic: Optional[str] = None) -> Dict[str, Any]:
-        """Replay blackboard.jsonl and return full state or a specific topic's state."""
+    def get_blackboard_state(self, task: Optional[str] = None) -> Dict[str, Any]:
+        """Replay blackboard.jsonl and return full state or a specific task's state."""
         with open(self.blackboard_file, "r", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_SH)
             try:
@@ -1025,8 +1026,8 @@ class BlackboardMixin:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
-        if topic is not None:
-            if topic not in state["topics"]:
-                raise KeyError(f"unknown topic {topic!r}")
-            return state["topics"][topic]
+        if task is not None:
+            if task not in state["tasks"]:
+                raise KeyError(f"unknown task {task!r}")
+            return state["tasks"][task]
         return state

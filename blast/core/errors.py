@@ -14,12 +14,12 @@ class DuplicateMemoryError(ValueError):
         self.candidates = candidates or []
 
 
-class TopicExistsError(ValueError):
-    """declare_topic() was called with a topic ID that is already declared."""
+class TaskExistsError(ValueError):
+    """declare_task() was called with a task ID that is already declared."""
 
 
-class TopicClosedError(ValueError):
-    """An operation was attempted on a topic that is resolved, abandoned, budget-limited, or halted."""
+class TaskClosedError(ValueError):
+    """An operation was attempted on a task that is resolved, abandoned, budget-limited, or halted."""
 
 
 class TurnOrderError(ValueError):
@@ -27,4 +27,4 @@ class TurnOrderError(ValueError):
 
 
 class RunConflictError(ValueError):
-    """start_run() refused: another agent run is active on the topic, or the role's per-directory limit is reached."""
+    """start_run() refused: another agent run is active on the task, or the role's per-directory limit is reached."""

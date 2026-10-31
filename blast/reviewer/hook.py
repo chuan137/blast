@@ -15,7 +15,7 @@ def hook_stop(stdin=None, env=None) -> Optional[str]:
     """Returns the block JSON (or None) and never raises.
 
     Blocks once while (a) this session owes a decider check or a resolve
-    (same rule as `blast hook stop`), or (b) the topic is still due for review.
+    (same rule as `blast hook stop`), or (b) the task is still due for review.
     """
     env = env if env is not None else os.environ
     try:
@@ -24,8 +24,8 @@ def hook_stop(stdin=None, env=None) -> Optional[str]:
         data = {}
     if not isinstance(data, dict) or data.get("stop_hook_active"):
         return None
-    topic = env.get("BLAST_TOPIC")
-    if not topic:
+    task = env.get("BLAST_TASK")
+    if not task:
         return None
     try:
         from ..cli import owed_by_transcript
@@ -39,13 +39,13 @@ def hook_stop(stdin=None, env=None) -> Optional[str]:
                 reasons += owed_by_transcript(eng, transcript)
             except OSError:
                 pass
-        pending = reviewer_due(eng.get_blackboard_state(topic), env.get("BLAST_AUTHOR", REVIEWER_AUTHOR))
+        pending = reviewer_due(eng.get_blackboard_state(task), env.get("BLAST_AUTHOR", REVIEWER_AUTHOR))
         if pending:
             reasons.append(
-                f"{topic}: {pending['action']} {pending['entry_id']} (turn {pending.get('turn')}) still has no "
-                f"review. Record exactly one `blast bb record {topic} --kind critique --verdict ENDORSEMENT|CHALLENGE ...`, "
-                f"then `blast bb decide {topic} continue|stop --summary ...` "
-                f"(optional preview: `blast bb check {topic}`).")
+                f"{task}: {pending['action']} {pending['entry_id']} (turn {pending.get('turn')}) still has no "
+                f"review. Record exactly one `blast bb record {task} --kind critique --verdict ENDORSEMENT|CHALLENGE ...`, "
+                f"then `blast bb decide {task} continue|stop --summary ...` "
+                f"(optional preview: `blast bb check {task}`).")
         if not reasons:
             return None
         return json.dumps({"decision": "block",

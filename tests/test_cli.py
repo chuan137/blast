@@ -30,7 +30,7 @@ def engine(tmp_path):
 
 @pytest.fixture
 def run(engine, capsys, monkeypatch):
-    monkeypatch.delenv("BLAST_TOPIC", raising=False)
+    monkeypatch.delenv("BLAST_TASK", raising=False)
     monkeypatch.delenv("BLAST_AUTHOR", raising=False)
 
     def _run(*argv, stdin=None):
@@ -47,13 +47,13 @@ def _declare(run, budget=3):
     code, out, _ = run("bb", "declare", "Cache policy", "--target", "pick one",
                        "--constraint", "16MB", "--budget", str(budget), "--json")
     assert code == 0
-    return json.loads(out)["topic"]
+    return json.loads(out)["task"]
 
 
 def test_full_turn_loop(run, engine, tmp_path):
     tid = _declare(run)
 
-    code, out, _ = run("bb", "show")  # only open topic is picked implicitly
+    code, out, _ = run("bb", "show")  # only open task is picked implicitly
     assert code == 0 and tid in out and "turn 1/3 is open" in out
 
     code, out, _ = run("bb", "record", "--kind", "propose", "--summary", "OrderedDict LRU", "--author", "perf")
@@ -90,7 +90,7 @@ def test_full_turn_loop(run, engine, tmp_path):
     assert t["status"] == "RESOLVED" and len(t["learning_ids"]) == 1
 
     code, out, _ = run("bb", "ls")
-    assert "no open topics" in out
+    assert "no open tasks" in out
     code, out, _ = run("bb", "ref", rel)
     assert "11.8MB" in out
 
@@ -108,11 +108,11 @@ def test_stdin_and_file_text(run, engine, tmp_path):
     assert code == 0 and rec["summary"] == "from file" and rec["critique_type"] == "ENDORSEMENT"
 
 
-def test_topic_required_when_ambiguous(run):
+def test_task_required_when_ambiguous(run):
     _declare(run)
     _declare(run)
     code, _, err = run("bb", "show")
-    assert code == 2 and "several open topics" in err
+    assert code == 2 and "several open tasks" in err
 
 
 def test_record_dispatches_by_kind(run, engine):
@@ -212,12 +212,12 @@ def test_extend_is_human_only(run):
 def test_tags_declare_tag_ls_and_show(run, engine):
     code, out, _ = run("bb", "declare", "Tagged", "--tag", "Perf", "--tag", "cli,ux", "--json")
     assert code == 0
-    tagged = json.loads(out)["topic"]
+    tagged = json.loads(out)["task"]
     other = _declare(run)
     assert engine.get_blackboard_state(tagged)["tags"] == ["perf", "cli", "ux"]
 
     code, out, _ = run("bb", "tag", tagged, "--add", "Docs", "--remove", "ux")
-    assert code == 0 and "TAG_TOPIC" in out and "[+docs -ux]" in out and "tags: perf, cli, docs" in out
+    assert code == 0 and "TAG_TASK" in out and "[+docs -ux]" in out and "tags: perf, cli, docs" in out
     code, out, _ = run("bb", "tag", tagged, "--add", "docs")
     assert code == 0 and out.startswith("no change")
     code, _, err = run("bb", "tag", tagged, "--add", " ")
@@ -231,9 +231,9 @@ def test_tags_declare_tag_ls_and_show(run, engine):
     code, out, _ = run("bb", "ls", "--tag", "PERF", "--tag", "docs")
     assert code == 0 and tagged in out and other not in out
     code, out, _ = run("bb", "ls", "--tag", "perf", "--tag", "ux")
-    assert code == 0 and "no open topics" in out and "tagged perf, ux" in out
+    assert code == 0 and "no open tasks" in out and "tagged perf, ux" in out
     code, out, _ = run("bb", "ls", "--tag", "cli", "--json")
-    assert [t["topic"] for t in json.loads(out)] == [tagged] and json.loads(out)[0]["tags"] == ["perf", "cli", "docs"]
+    assert [t["task"] for t in json.loads(out)] == [tagged] and json.loads(out)[0]["tags"] == ["perf", "cli", "docs"]
 
     code, out, _ = run("bb", "show", tagged)
     assert code == 0 and "tags: perf, cli, docs" in out
@@ -255,7 +255,7 @@ def _hook(run, name, payload):
     return run("hook", name, stdin=json.dumps(payload))
 
 
-def test_session_start_lists_open_topics_or_stays_silent(run):
+def test_session_start_lists_open_tasks_or_stays_silent(run):
     code, out, _ = _hook(run, "session-start", {"hook_event_name": "SessionStart"})
     assert code == 0 and out == ""
     tid = _declare(run)
@@ -273,7 +273,7 @@ def test_session_start_debug_logs_only_to_stderr(run, monkeypatch):
     assert code == 0 and out == ""
     assert "waiting for JSON on stdin" in err
     assert '"cwd": "/example"' in err
-    assert "no open topics; no context emitted" in err
+    assert "no open tasks; no context emitted" in err
     assert "not logged" not in err
 
     tid = _declare(run)

@@ -447,19 +447,19 @@ def test_turn_1_ltm_injection_and_dashboard_memory_md(engine):
         tags=["io", "alignment"],
     )
 
-    # 2. Declare a topic
-    engine.declare_topic(
-        topic="t_storage_fix",
+    # 2. Declare a task
+    engine.declare_task(
+        task="t_storage_fix",
         title="Fix Direct I/O",
         target="Ensure disk write speed reaches target throughput",
     )
 
-    # 3. get_topic_turn_context without include_ltm
-    ctx_plain = engine.get_topic_turn_context("t_storage_fix")
+    # 3. get_task_turn_context without include_ltm
+    ctx_plain = engine.get_task_turn_context("t_storage_fix")
     assert "ltm_source" not in ctx_plain
 
-    # 4. get_topic_turn_context with include_ltm=True for Turn 1
-    ctx_ltm = engine.get_topic_turn_context(
+    # 4. get_task_turn_context with include_ltm=True for Turn 1
+    ctx_ltm = engine.get_task_turn_context(
         "t_storage_fix",
         repo="storage-engine",
         include_ltm=True,

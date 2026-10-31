@@ -9,7 +9,7 @@ Before this change one `$BLAST_HOME` held exactly one blackboard, one task queue
 | Option | What breaks |
 |---|---|
 | One home per project (pin `BLAST_HOME` per repo) | LTM is split, so a learning from one repo is invisible to the next. The server and dashboard serve one home, so you need one server per project. Hooks see one home. |
-| One shared home | Every project's topics land on one board. Startup context can list unrelated projects' topics. Every write replays the whole file under one lock. `bb ls` and the "only open topic" shortcut stop working once two projects each have a topic open. |
+| One shared home | Every project's tasks land on one board. Startup context can list unrelated projects' tasks. Every write replays the whole file under one lock. `bb ls` and the "only open task" shortcut stop working once two projects each have a task open. |
 
 LTM already has a `repo` scope; the blackboard had none. `ARCHITECTURE.md` listed a `project_id` parameter on `push_event` that nothing populated.
 
@@ -67,7 +67,7 @@ A project carries `repos` (and `repo`, its primary/first entry), which is its de
 Each project has its own `blackboard.jsonl` and `tasks.jsonl`.
 
 *Why:*
-- **Isolation by construction.** A record can't land on the wrong board because of a missing or wrong field, and a filter bug can't leak another project's topics into a turn's context.
+- **Isolation by construction.** A record can't land on the wrong board because of a missing or wrong field, and a filter bug can't leak another project's tasks into a turn's context.
 - **Locks and replays scale with the project, not the home.** Every board write replays its file under `LOCK_EX`; with one shared file, every project would pay for every other project's history.
 - **Unchanged schemas.** No record type gains a field, legacy-record fallbacks stay as they are, and the replay code didn't change.
 - **Operational simplicity.** Archiving a project is a directory move; inspecting one is `cat` on one file.
@@ -100,13 +100,13 @@ Roots are resolved absolute paths. A root belongs to one project, but nested roo
 
 `tasks.jsonl` lives in the project, next to the board.
 
-*Why:* tasks are spawned from topics (spikes) and carry project-local ids. A shared queue would need a project filter on every claim, which is the same problem as §4.2.
+*Why:* tasks are spawned from tasks (spikes) and carry project-local ids. A shared queue would need a project filter on every claim, which is the same problem as §4.2.
 
 *Consequence:* a worker claims from one project. A pool of workers serving several projects runs one claim loop per project (or one engine per project via `for_project`).
 
 ### 4.6 LTM stays shared; the project supplies the default scope (single or multi-repo)
 
-Learnings written by `resolve_topic` and `complete_task` are stamped with the project's primary `repo` unless the learning names its own (`--repo`), plus `project_id` (the record field already existed). A project also carries `repos` (populated via repeatable `--repo` on `blast project init` or `blast project add-repo <id> <repo ...>`), supporting a dedicated **work directory** (`~/work/auth-v2`) that touches several git repositories without symlinks or repo ownership conflicts. On the read side, the CLI defaults to the project's scope:
+Learnings written by `resolve_task` and `complete_task` are stamped with the project's primary `repo` unless the learning names its own (`--repo`), plus `project_id` (the record field already existed). A project also carries `repos` (populated via repeatable `--repo` on `blast project init` or `blast project add-repo <id> <repo ...>`), supporting a dedicated **work directory** (`~/work/auth-v2`) that touches several git repositories without symlinks or repo ownership conflicts. On the read side, the CLI defaults to the project's scope:
 
 | `--scope` | Filter |
 |---|---|
@@ -121,9 +121,9 @@ LTM keeps its existing scope semantics: dedup (`skip_exact`, `find_similar_memor
 
 ### 4.7 Ids are per project, so learning ids include the project
 
-Topic, entry and task ids are unique only within a project. Entry ids are random (`b_<8hex>`), so collisions across projects are harmless: refs are resolved within the project, and cross-project refs are qualified (§4.8). Topic ids, however, can be chosen by the caller (`bb declare --topic design`), and task ids always are.
+Task, entry and task ids are unique only within a project. Entry ids are random (`b_<8hex>`), so collisions across projects are harmless: refs are resolved within the project, and cross-project refs are qualified (§4.8). Task ids, however, can be chosen by the caller (`bb declare --task design`), and task ids always are.
 
-**This is a correctness issue, not cosmetic.** `deterministic_learning_id(source_id, idx, resolve_seq)` makes Phase-1 learning pushes idempotent across a crash. It used to be keyed on the topic or task id alone. If two projects resolve a topic named `design`, they derive the same ids, and the second project's `push_event(..., exist_ok=True)` returns the first project's memory id. Its learnings are skipped silently and its `RESOLVE_TOPIC` cites another project's memories. The seed is now `"<project>/<topic or task id>"` (`BlastEngine._learning_source`). `test_learnings_are_scoped_to_the_project_and_do_not_collide` covers this.
+**This is a correctness issue, not cosmetic.** `deterministic_learning_id(source_id, idx, resolve_seq)` makes Phase-1 learning pushes idempotent across a crash. It used to be keyed on the task or task id alone. If two projects resolve a task named `design`, they derive the same ids, and the second project's `push_event(..., exist_ok=True)` returns the first project's memory id. Its learnings are skipped silently and its `RESOLVE_TASK` cites another project's memories. The seed is now `"<project>/<task or task id>"` (`BlastEngine._learning_source`). `test_learnings_are_scoped_to_the_project_and_do_not_collide` covers this.
 
 ### 4.8 Refs
 
@@ -141,7 +141,7 @@ Because `refs/` moved with its board, every existing `refs/...` string in old re
 
 ### 4.9 Startup context and hooks
 
-- **Wrapped Claude sessions** resolve the project from the wrapper's cwd and append only that project's open topics to Claude's system prompt. The wrapper preserves Claude's default system prompt and any caller-provided appended prompt.
+- **Wrapped Claude sessions** resolve the project from the wrapper's cwd and append only that project's open tasks to Claude's system prompt. The wrapper preserves Claude's default system prompt and any caller-provided appended prompt.
 - **SessionStart** remains available to other integrations and resolves the project from the hook input's `cwd` (else `$CLAUDE_PROJECT_DIR`, else the process cwd), honouring `$BLAST_PROJECT`; it stays silent when no project matches, except for a one-line migration hint when the home still has a pre-project board.
 - **Stop / SubagentStop** checks **every** project. It matches entry ids from the transcript, which is cheap. A session can write to another project with `--project`, so checking only the cwd project would let it walk away from an unfinished turn. The block reason names the project (`b:t_x`) and includes `--project` in the suggested commands.
 
@@ -152,16 +152,16 @@ Both still fail open, and the stop hook still blocks at most once per stop.
 One `blast-server` serves all projects of its home:
 
 ```
-GET  /api/projects              [{id, name, repo, repos, roots, open_topics}], legacy_board
-GET  /api/state?project=ID      that project's topics + its refs/*.md + the shared MEMORY.md
+GET  /api/projects              [{id, name, repo, repos, roots, open_tasks}], legacy_board
+GET  /api/state?project=ID      that project's tasks + its refs/*.md + the shared MEMORY.md
 GET  /api/live?project=ID       SSE refresh on that project's blackboard.jsonl
-POST /api/topics/extend-budget  {"project", "topic", ...}
-POST /api/topics/resolve        {"project", "topic", ...}
+POST /api/tasks/extend-budget  {"project", "task", ...}
+POST /api/tasks/resolve        {"project", "task", ...}
 ```
 
 `project` may be omitted while the home has exactly one project; with several it is a 400, never a guess. An empty home returns an empty state, not an error, so the dashboard renders.
 
-The dashboard has a project picker next to the wordmark (open-topic counts per project). The choice is kept in `?project=` (linkable) and in localStorage. Switching resets topic and file state and reconnects the SSE stream. Responses from an earlier project are discarded (request counter), so a slow fetch can't paint the wrong board. Files are replaced, not merged, so one project's refs never show in another.
+The dashboard has a project picker next to the wordmark (open-task counts per project). The choice is kept in `?project=` (linkable) and in localStorage. Switching resets task and file state and reconnects the SSE stream. Responses from an earlier project are discarded (request counter), so a slow fetch can't paint the wrong board. Files are replaced, not merged, so one project's refs never show in another.
 
 ### 4.11 Migration
 
@@ -174,7 +174,7 @@ The dashboard has a project picker next to the wordmark (open-topic counts per p
 
 Until a home is migrated, `bb` commands refuse with a migrate hint, the session-start hook prints the hint, and `blast-server` logs it.
 
-`test_blast_home` was migrated to project `blast` (root `/Users/D067954/Claude/blast`) after a rehearsal on a copy: the board sha256 was unchanged and all 12 topics and their refs resolved.
+`test_blast_home` was migrated to project `blast` (root `/Users/D067954/Claude/blast`) after a rehearsal on a copy: the board sha256 was unchanged and all 12 tasks and their refs resolved.
 
 ## 5. API
 
@@ -185,7 +185,7 @@ from blast.projects import init_project, resolve_project, list_projects, migrate
 init_project(home, "infra", roots=["~/src/infra"], repo="infra")
 
 eng = BlastEngine(project="infra")        # or $BLAST_PROJECT; project="" = LTM only
-eng.declare_topic(...)                    # writes projects/infra/blackboard.jsonl
+eng.declare_task(...)                    # writes projects/infra/blackboard.jsonl
 other = eng.for_project("blast")          # sibling engine, same home and embedder
 eng.resolve_ref("blast:b_16733e7a")       # cross-project read
 eng.blackboard_file, eng.tasks_file, eng.refs_dir, eng.project_dir   # raise NoProjectError when unbound
@@ -216,21 +216,21 @@ CLI additions: `blast project init | ls | show | add-root | migrate`, a global `
 183 passed, 4 skipped (157 before). Existing board and task tests run against a registered `test` project via `fakes.bound_engine`. New coverage:
 
 - **Registry:** id validation, root ownership, nested roots, deepest-root-wins, component-wise parent matching, resolution order flag > env > cwd, unbound engine semantics (including rejection of relative file refs), `project=""`.
-- **Isolation:** same topic id on two boards, tasks not claimable across projects, refs and path traversal confined to the project.
+- **Isolation:** same task id on two boards, tasks not claimable across projects, refs and path traversal confined to the project.
 - **Cross-project refs,** rejection of chained `<p1>:<p2>:<ref>` prefixes, and `MEMORY.md` from any project.
 - **LTM scope:** stamping, explicit override, task learnings, and the learning-id collision regression.
 - **Migration:** byte-identical move, refs still resolve, refusal into a busy project without mutating its roots, empty legacy placeholder cleanup, `nothing to migrate`.
 - **CLI:** refusal outside a project, the init → show → declare → ls lifecycle, `--root .` repo name derivation, `--project` before and after the subcommand, unknown project, `mem query` scopes, migrate.
 - **Hooks:** session-start scoped to the cwd project (including fallback when `$BLAST_PROJECT` is stale), silent elsewhere, migrate hint; stop hook finds an unfinished turn in another project.
 - **Setup:** pin validation and the unregistered-root warning.
-- **Server & Dashboard:** `/api/projects`, ambiguity → 400, unknown → 404, per-project state and refs, cross-project markdown ref loading in `replay_blackboard`, unturned `EXTEND_BUDGET` / `RESOLVE_TOPIC` turn bucketing, writes land only in the named project, empty home.
+- **Server & Dashboard:** `/api/projects`, ambiguity → 400, unknown → 404, per-project state and refs, cross-project markdown ref loading in `replay_blackboard`, unturned `EXTEND_BUDGET` / `RESOLVE_TASK` turn bucketing, writes land only in the named project, empty home.
 - **Dashboard (manual, headless Chromium):** switching, `?project=` persistence across reload, empty-project rendering.
 
 ## 9. Changes from the initial proposal
 
 | Proposed | Built | Why |
 |---|---|---|
-| A separate `Blackboard` class via `engine.board(id)` | `BlastEngine` bound to a project; `for_project(id)` | `resolve_topic` and `complete_task` write LTM, so a board object needs the engine anyway; binding kept the API and every existing method intact. |
+| A separate `Blackboard` class via `engine.board(id)` | `BlastEngine` bound to a project; `for_project(id)` | `resolve_task` and `complete_task` write LTM, so a board object needs the engine anyway; binding kept the API and every existing method intact. |
 | Cross-project refs as `<project>/b_...` | `<project>:b_...` | `/` is ambiguous with relative paths. |
 | `blast migrate` | `blast project migrate` | Groups with the other project commands. |
 | Switch the dashboard to the engine's replay | Not done | Out of scope here (§11). |

@@ -19,14 +19,14 @@ Embeddings (used by RemoteEmbedder):
 
 Dashboard (one server serves every project of the home):
     GET  /                          inspector UI
-    GET  /api/projects              [{"id", "name", "repo", "repos", "roots", "open_topics"}, ...]
-    GET  /api/state?project=ID      that project's topics, replayed from its blackboard.jsonl
+    GET  /api/projects              [{"id", "name", "repo", "repos", "roots", "open_tasks"}, ...]
+    GET  /api/state?project=ID      that project's tasks, replayed from its blackboard.jsonl
     GET  /api/live?project=ID       server-sent events: "refresh" on that blackboard's change
-    GET  /api/file?project=ID&path=P  a workspace file a topic cites, read-only: P is relative to
+    GET  /api/file?project=ID&path=P  a workspace file a task cites, read-only: P is relative to
                                     one of the project's roots (or absolute inside one); hidden
                                     paths, binaries and files over 512 KB are refused
-    POST /api/topics/extend-budget  {"project", "topic", "additional_turns"?, "summary"?, "author"?}
-    POST /api/topics/resolve        {"project", "topic", "status"?, "summary"?, "author"?}
+    POST /api/tasks/extend-budget  {"project", "task", "additional_turns"?, "summary"?, "author"?}
+    POST /api/tasks/resolve        {"project", "task", "status"?, "summary"?, "author"?}
 project may be omitted while the home has exactly one project.
 
 Event bus (blast/bus.py; the extractor and the pipeline talk through it):
@@ -222,8 +222,8 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._dispatch({
             "/embed": self._embed,
-            "/api/topics/extend-budget": self._extend_budget,
-            "/api/topics/resolve": self._resolve,
+            "/api/tasks/extend-budget": self._extend_budget,
+            "/api/tasks/resolve": self._resolve,
             "/api/bus/*": self._bus_publish,
         })
 
@@ -285,8 +285,8 @@ class _Handler(BaseHTTPRequestHandler):
     def _projects(self) -> None:
         out = []
         for p in list_projects(self.server.home):
-            topics = dashboard.replay_blackboard(p.blackboard_file)["topics"]
-            out.append(p.to_dict() | {"open_topics": sum(1 for t in topics if t["status"] == "EXPLORING")})
+            tasks = dashboard.replay_blackboard(p.blackboard_file)["tasks"]
+            out.append(p.to_dict() | {"open_tasks": sum(1 for t in tasks if t["status"] == "EXPLORING")})
         legacy = legacy_board(self.server.home)
         self._json(200, {"projects": out, "legacy_board": str(legacy) if legacy else None})
 
@@ -294,13 +294,13 @@ class _Handler(BaseHTTPRequestHandler):
         srv = self.server
         pid = self._query("project")
         if not pid and not list_projects(srv.home):
-            return self._json(200, {"project": None, "topics": [], "files": {}})
+            return self._json(200, {"project": None, "tasks": [], "files": {}})
         p = srv.project(pid)
         state = dashboard.replay_blackboard(p.blackboard_file, p.refs_dir, memory_md=srv.home / "MEMORY.md")
         self._json(200, {"project": p.id, **state})
 
     def _file(self) -> None:
-        """One workspace file a topic cites, read-only, from inside the project's roots."""
+        """One workspace file a task cites, read-only, from inside the project's roots."""
         p = self.server.project(self._query("project"))
         try:
             self._json(200, dashboard.read_project_file(p.roots, self._query("path") or ""))
@@ -410,48 +410,48 @@ class _Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _topic_body(self) -> "tuple[Dict[str, Any], Project]":
+    def _task_body(self) -> "tuple[Dict[str, Any], Project]":
         body = self._body()
         if not isinstance(body, dict):
             raise HTTPError(400, "expected a JSON object")
-        topic = body.get("topic")
-        if not isinstance(topic, str) or not topic:
-            raise HTTPError(400, "missing topic")
+        task = body.get("task")
+        if not isinstance(task, str) or not task:
+            raise HTTPError(400, "missing task")
         pid = body.get("project") or self._query("project")
         if pid is not None and not isinstance(pid, str):
             raise HTTPError(400, "project must be a string")
         p = self.server.project(pid)
         # Same rules as the CLI: an id, t12 / 12 / #12, or title words.
         try:
-            tid = dashboard.find_topic(p.blackboard_file, topic)
+            tid = dashboard.find_task(p.blackboard_file, task)
         except KeyError:
-            raise HTTPError(404, f"unknown topic {topic} in project {p.id}")
+            raise HTTPError(404, f"unknown task {task} in project {p.id}")
         except LookupError as e:  # several titles match: the message lists each one
             raise HTTPError(400, str(e))
-        return {**body, "topic": tid}, p
+        return {**body, "task": tid}, p
 
-    def _topic_action(self, p: Project, fn: Callable[..., Dict[str, Any]], **kwargs: Any) -> None:
+    def _task_action(self, p: Project, fn: Callable[..., Dict[str, Any]], **kwargs: Any) -> None:
         try:
             entry = fn(p.blackboard_file, **kwargs)
         except ValueError as e:
             raise HTTPError(400, str(e))
-        log.info("%s %s:%s (entry %s)", entry["action"], p.id, entry["topic"], entry["entry_id"])
+        log.info("%s %s:%s (entry %s)", entry["action"], p.id, entry["task"], entry["entry_id"])
         if self.server.dispatcher is not None:
             self.server.dispatcher.poke()
         self._json(200, {"status": "ok", "project": p.id, "entry": entry})
 
     def _extend_budget(self) -> None:
-        b, p = self._topic_body()
-        self._topic_action(
-            p, dashboard.extend_budget, topic=b["topic"],
+        b, p = self._task_body()
+        self._task_action(
+            p, dashboard.extend_budget, task=b["task"],
             additional_turns=b.get("additional_turns", 1),
             summary=b.get("summary"), author=str(b.get("author", "human")),
         )
 
     def _resolve(self) -> None:
-        b, p = self._topic_body()
-        self._topic_action(
-            p, dashboard.resolve_topic, topic=b["topic"],
+        b, p = self._task_body()
+        self._task_action(
+            p, dashboard.resolve_task, task=b["task"],
             status=b.get("status", "RESOLVED"),
             summary=b.get("summary"), author=str(b.get("author", "human")),
         )

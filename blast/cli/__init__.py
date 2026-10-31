@@ -3,17 +3,17 @@
 Agents drive the turn loop with plain shell commands; every write goes through
 BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
 
-    blast bb ls [--tag T ...]                    open topics (with every given tag)
-    blast bb number                              number old t_ topics now (any write also does it)
-    blast bb show [TOPIC]                        bounded context for the next turn + what to do next
+    blast bb ls [--tag T ...]                    open tasks (with every given tag)
+    blast bb number                              number old t_ tasks now (any write also does it)
+    blast bb show [TASK]                        bounded context for the next turn + what to do next
     blast bb declare TITLE --target ... --constraint ... --tag ... --budget 3
-    blast bb record [TOPIC] --kind propose|spike|critique --summary ...
-    blast bb check    [TOPIC]                    optional preview of mechanical stop rules
-    blast bb decide   [TOPIC] continue|stop --summary ...
-    blast bb resolve  [TOPIC] --summary ... --learning ... [--status RESOLVED]
-    blast bb checkpoint [TOPIC] --summary ...
-    blast bb extend   [TOPIC] --turns 1 --summary ...     (humans only)
-    blast bb tag      [TOPIC] --add T ... --remove T ...  change a topic's tags (no turn)
+    blast bb record [TASK] --kind propose|spike|critique --summary ...
+    blast bb check    [TASK]                    optional preview of mechanical stop rules
+    blast bb decide   [TASK] continue|stop --summary ...
+    blast bb resolve  [TASK] --summary ... --learning ... [--status RESOLVED]
+    blast bb checkpoint [TASK] --summary ...
+    blast bb extend   [TASK] --turns 1 --summary ...     (humans only)
+    blast bb tag      [TASK] --add T ... --remove T ...  change a task's tags (no turn)
     blast bb ref      t12.3 | b_... | e_... | refs/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast project init ID [--root DIR] [--repo R ...]
@@ -28,9 +28,9 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
 Every board lives in a project ($BLAST_HOME/projects/<id>/); long-term memory is shared.
 The project is --project, else $BLAST_PROJECT, else the registered project whose root
 contains the current directory. bb commands refuse to run when none matches.
-TOPIC may be omitted when $BLAST_TOPIC is set or exactly one topic is open. It is a topic
+TASK may be omitted when $BLAST_TASK is set or exactly one task is open. It is a task
 id (t12, or an old t_<8hex>), a number (12 or #12) or words of the title. Entry ids are
-the topic id plus a sequence number (t12.3); old b_<8hex> ids stay valid everywhere.
+the task id plus a sequence number (t12.3); old b_<8hex> ids stay valid everywhere.
 --summary is an entry's only text (Markdown, max 1500 chars): the first line is the
 headline shown in bounded reads, the rest elaborates. Longer material goes in --attach.
 Text options accept a literal, "-" for stdin, or "@path" to read a file.
@@ -50,14 +50,14 @@ from typing import Any, Dict, List, Optional
 
 from ..core import (
     BlastEngine,
-    TopicClosedError,
-    TopicExistsError,
+    TaskClosedError,
+    TaskExistsError,
     TurnOrderError,
     entry_text,
     headline,
     normalize_tags,
 )
-from ..core.common import topic_label
+from ..core.common import task_label
 from ..projects import (
     NoProjectError,
     Project,
@@ -126,31 +126,31 @@ def _is_open(t: Dict[str, Any]) -> bool:
     return t["status"] == "EXPLORING"
 
 
-def _resolve_topic(eng: BlastEngine, given: Optional[str]) -> str:
-    """TOPIC as typed: an id (t12, old t_<8hex>), a number (12, #12) or words of its title."""
-    tid = given or os.environ.get("BLAST_TOPIC")
+def _resolve_task(eng: BlastEngine, given: Optional[str]) -> str:
+    """TASK as typed: an id (t12, old t_<8hex>), a number (12, #12) or words of its title."""
+    tid = given or os.environ.get("BLAST_TASK")
     if tid:
         try:
-            return eng.find_topic(tid)
+            return eng.find_task(tid)
         except LookupError as e:
             raise CliError(f"{e} (blast bb ls --all)")
-    topics = eng.get_blackboard_state()["topics"]
-    open_ids = [k for k, t in topics.items() if _is_open(t)]
+    tasks = eng.get_blackboard_state()["tasks"]
+    open_ids = [k for k, t in tasks.items() if _is_open(t)]
     if len(open_ids) == 1:
         return open_ids[0]
     if not open_ids:
-        raise CliError("no open topic; pass TOPIC or declare one (blast bb declare)")
-    raise CliError("several open topics, pass one: " + "; ".join(f"{k} {topics[k]['title']!r}" for k in open_ids))
+        raise CliError("no open task; pass TASK or declare one (blast bb declare)")
+    raise CliError("several open tasks, pass one: " + "; ".join(f"{k} {tasks[k]['title']!r}" for k in open_ids))
 
 
 def _label(t: Dict[str, Any]) -> str:
-    """tN once the topic has a number, else its stored id."""
-    return topic_label(t["topic"], t.get("number"))
+    """tN once the task has a number, else its stored id."""
+    return task_label(t["task"], t.get("number"))
 
 
 def _ident(t: Dict[str, Any]) -> str:
     """The number, then the stored id when it differs: `t3  t_20094df9`."""
-    return _label(t) if _label(t) == t["topic"] else f"{_label(t)}  {t['topic']}"
+    return _label(t) if _label(t) == t["task"] else f"{_label(t)}  {t['task']}"
 
 
 def _pending_action(t: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -179,7 +179,7 @@ def next_step(t: Dict[str, Any]) -> str:
     """One line telling the agent what the protocol expects next."""
     tid = _label(t)
     if not _is_open(t):
-        return f"topic is {t['status']}; nothing to do (a human can reopen it with extend)."
+        return f"task is {t['status']}; nothing to do (a human can reopen it with extend)."
     if t["awaiting_decider"]:
         return (f"turn {t['current_turn']} has its action. End the turn with "
                 f"blast bb decide {tid} continue|stop --summary \"...\" "
@@ -202,11 +202,11 @@ def _entry_line(e: Dict[str, Any]) -> str:
         tag = f"[{e.get('verdict')}] "
     elif act == "CRITIQUE":
         tag = f"[{e.get('critique_type', 'CRITIQUE')}] "
-    elif act == "RESOLVE_TOPIC":
+    elif act == "RESOLVE_TASK":
         tag = f"[{e.get('status')}] "
     elif act == "EXTEND_BUDGET":
         tag = f"[+{e.get('additional_turns', 1)}] "
-    elif act == "TAG_TOPIC":
+    elif act == "TAG_TASK":
         tag = "[" + " ".join([f"+{t}" for t in e.get("add") or []] + [f"-{t}" for t in e.get("remove") or []]) + "] "
     links = e.get("links") or []
     if links:
@@ -236,7 +236,7 @@ def _entry_body(e: Dict[str, Any]) -> List[str]:
         out.append(f"    data: {json.dumps(e['data'], sort_keys=True)}")
     if e.get("constraints"):
         out.append(f"    constraints: {'; '.join(e['constraints'])}")
-    if e.get("action") == "DECLARE_TOPIC" and e.get("tags"):
+    if e.get("action") == "DECLARE_TASK" and e.get("tags"):
         out.append(f"    tags: {', '.join(e['tags'])}")
     return out
 
@@ -298,7 +298,7 @@ def _wrote(args, eng: BlastEngine, tid: str, eid: str, extra: Optional[List[str]
     t = eng.get_blackboard_state(tid)
     rec = next((e for e in reversed(t["entries"]) if e.get("entry_id") == eid), {})
     lines = [f"recorded {_entry_line(rec)}"] + (extra or []) + [f"next: {next_step(t)}"]
-    _emit(args, {"entry_id": eid, "topic": tid, "record": rec, "next": next_step(t)}, lines)
+    _emit(args, {"entry_id": eid, "task": tid, "record": rec, "next": next_step(t)}, lines)
 
 
 # --------------------------------------------------------------------------- bb commands
@@ -313,46 +313,46 @@ def _tags(values: Optional[List[str]]) -> List[str]:
 
 
 def cmd_ls(args, eng: BlastEngine) -> None:
-    topics = list(eng.get_blackboard_state()["topics"].values())
+    tasks = list(eng.get_blackboard_state()["tasks"].values())
     if not args.all:
-        topics = [t for t in topics if _is_open(t)]
+        tasks = [t for t in tasks if _is_open(t)]
     want = _tags(getattr(args, "tag", None))
-    if want:  # every given tag must be on the topic
-        topics = [t for t in topics if set(want) <= set(t["tags"])]
+    if want:  # every given tag must be on the task
+        tasks = [t for t in tasks if set(want) <= set(t["tags"])]
     if args.json:
-        print(json.dumps([{k: t[k] for k in ("topic", "number", "title", "status", "current_turn", "turns_used",
+        print(json.dumps([{k: t[k] for k in ("task", "number", "title", "status", "current_turn", "turns_used",
                                                "budget_max_turns", "awaiting_decider", "halted_by_decider", "tags")}
-                          | {"label": _label(t), "flag": _flag(t)} for t in topics], indent=2))
+                          | {"label": _label(t), "flag": _flag(t)} for t in tasks], indent=2))
         return
-    if not topics:
-        what = "open topics" if not args.all else "topics"
+    if not tasks:
+        what = "open tasks" if not args.all else "tasks"
         print(f"no {what} in project {eng.project_id}" + (f" tagged {', '.join(want)}" if want else "")
               + ("" if args.all else " (--all shows closed ones)"))
         return
-    for t in topics:
+    for t in tasks:
         tags = f"  [{', '.join(t['tags'])}]" if t["tags"] else ""
         print(f"{_ident(t)}  {t['turns_used']}/{t['budget_max_turns']} turns  {_flag(t):<22} {t['title']}{tags}")
 
 
 def cmd_number(args, eng: BlastEngine) -> None:
-    """Number every topic that has no number yet (normally the next write does it)."""
-    assigned = eng.number_topics()
+    """Number every task that has no number yet (normally the next write does it)."""
+    assigned = eng.number_tasks()
     if args.json:
         print(json.dumps({"assigned": assigned}, indent=2))
         return
     if not assigned:
-        print(f"all topics in project {eng.project_id} are already numbered")
+        print(f"all tasks in project {eng.project_id} are already numbered")
         return
-    titles = eng.get_blackboard_state()["topics"]
-    print(f"numbered {len(assigned)} topic(s) in project {eng.project_id}:")
+    titles = eng.get_blackboard_state()["tasks"]
+    print(f"numbered {len(assigned)} task(s) in project {eng.project_id}:")
     for tid, n in assigned.items():
         print(f"{_ident(titles[tid])}  {titles[tid]['title']}")
 
 
 def cmd_show(args, eng: BlastEngine) -> None:
-    tid = _resolve_topic(eng, args.topic)
+    tid = _resolve_task(eng, args.task)
     repo = _ltm_scope(eng, "project", args.repo)
-    ctx = eng.get_topic_turn_context(tid, repo=repo, include_ltm=args.ltm)
+    ctx = eng.get_task_turn_context(tid, repo=repo, include_ltm=args.ltm)
     t = eng.get_blackboard_state(tid)
     if args.json:
         print(json.dumps(ctx | {"next": next_step(t)}, indent=2, default=str))
@@ -393,20 +393,20 @@ def cmd_show(args, eng: BlastEngine) -> None:
 
 def cmd_declare(args, eng: BlastEngine) -> None:
     try:
-        eid = eng.declare_topic(
-            args.topic or None, title=args.title, target=_text(args.target) or "",
+        eid = eng.declare_task(
+            args.task or None, title=args.title, target=_text(args.target) or "",
             constraints=args.constraint, budget_max_turns=args.budget,
             author=_author(args), summary=_text(args.summary), refs=_split_ids(args.ref),
             tags=_tags(args.tag),
         )
-    except (TopicExistsError, ValueError) as e:
+    except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
-    tid = args.topic or eid.rpartition(".")[0]
-    _wrote(args, eng, tid, eid, [f"topic {tid}: {args.title}"])
+    tid = args.task or eid.rpartition(".")[0]
+    _wrote(args, eng, tid, eid, [f"task {tid}: {args.title}"])
 
 
 def _record(args, eng: BlastEngine, action: str, **fields) -> None:
-    tid = _resolve_topic(eng, args.topic)
+    tid = _resolve_task(eng, args.task)
     copied_rels: List[str] = []
 
     def attach(entry_id: str) -> List[str]:  # under the board lock, once the id is assigned
@@ -454,7 +454,7 @@ def cmd_record(args, eng):
 
 
 def cmd_check(args, eng):
-    tid = _resolve_topic(eng, args.topic)
+    tid = _resolve_task(eng, args.task)
     res = eng.check_turn_stop_rules(tid, max_stagnant_turns=args.max_stagnant)
     if args.json:
         print(json.dumps(res, indent=2))
@@ -471,7 +471,7 @@ def cmd_check(args, eng):
 
 
 def cmd_decide(args, eng):
-    tid = _resolve_topic(eng, args.topic)
+    tid = _resolve_task(eng, args.task)
     eid = eng.decide_turn(
         tid, args.verdict.upper(), _text(args.summary), turn=args.turn, refs=_split_ids(args.ref), author=_author(args, "decider"),
         max_stagnant_turns=args.max_stagnant,
@@ -505,10 +505,10 @@ def _learnings(args) -> List[Dict[str, Any]]:
 
 
 def cmd_resolve(args, eng):
-    tid = _resolve_topic(eng, args.topic)
+    tid = _resolve_task(eng, args.task)
     learnings = _learnings(args)
     t = eng.get_blackboard_state(tid)
-    eid = eng.resolve_topic(
+    eid = eng.resolve_task(
         tid, _text(args.summary), chosen_idea_id=args.chosen, status=args.status.upper(),
         turn=t["current_turn"] or None, learnings=learnings or None,
         refs=_split_ids(args.ref), author=_author(args, "decider"),
@@ -518,16 +518,16 @@ def cmd_resolve(args, eng):
 
 
 def cmd_checkpoint(args, eng):
-    tid = _resolve_topic(eng, args.topic)
-    eid = eng.checkpoint_topic(tid, summary=_text(args.summary) or "",
+    tid = _resolve_task(eng, args.task)
+    eid = eng.checkpoint_task(tid, summary=_text(args.summary) or "",
                                author=_author(args), refs=_split_ids(args.ref))
     _wrote(args, eng, tid, eid)
 
 
 def cmd_extend(args, eng):
-    tid = _resolve_topic(eng, args.topic)
+    tid = _resolve_task(eng, args.task)
     try:
-        eid = eng.extend_topic_budget(tid, additional_turns=args.turns, summary=_text(args.summary) or "",
+        eid = eng.extend_task_budget(tid, additional_turns=args.turns, summary=_text(args.summary) or "",
                                       author=args.author or "human")
     except PermissionError as e:
         raise CliError(str(e))
@@ -535,14 +535,14 @@ def cmd_extend(args, eng):
 
 
 def cmd_tag(args, eng):
-    tid = _resolve_topic(eng, args.topic)
+    tid = _resolve_task(eng, args.task)
     add, remove = _tags(args.add), _tags(args.remove)
     if not add and not remove:
         raise CliError("pass --add and/or --remove")
-    eid = eng.tag_topic(tid, add=add, remove=remove, summary=_text(args.summary) or "", author=_author(args))
+    eid = eng.tag_task(tid, add=add, remove=remove, summary=_text(args.summary) or "", author=_author(args))
     if eid is None:
         tags = eng.get_blackboard_state(tid)["tags"]
-        _emit(args, {"entry_id": None, "topic": tid, "tags": tags},
+        _emit(args, {"entry_id": None, "task": tid, "tags": tags},
               [f"no change: {tid} tags are {', '.join(tags) or '(none)'}"])
         return
     _wrote(args, eng, tid, eid, [f"tags: {', '.join(eng.get_blackboard_state(tid)['tags']) or '(none)'}"])
@@ -619,7 +619,7 @@ def _hook_project_engine(args, eng: BlastEngine, data: Dict[str, Any]) -> Option
 
 
 def hook_session_start(args, eng) -> None:
-    """Claude Code SessionStart: stdout becomes context. Lists the open topics of this
+    """Claude Code SessionStart: stdout becomes context. Lists the open tasks of this
     session's project only; silent when there are none or no project matches."""
     data = _read_hook_input()
     context = _session_context(args, eng, data)
@@ -646,21 +646,21 @@ def _session_context(args, eng, data: Dict[str, Any]) -> Optional[str]:
             return (f"blast: {legacy} is a pre-project board, and blast bb commands refuse to run until it is "
                     f"moved into a project: blast project migrate <id> --root <repo dir>")
         return
-    topics = [t for t in peng.get_blackboard_state()["topics"].values() if _is_open(t)]
-    _hook_debug("project resolved", project=peng.project_id, open_topics=len(topics))
-    if not topics:
-        _hook_debug("no open topics; no context emitted")
+    tasks = [t for t in peng.get_blackboard_state()["tasks"].values() if _is_open(t)]
+    _hook_debug("project resolved", project=peng.project_id, open_tasks=len(tasks))
+    if not tasks:
+        _hook_debug("no open tasks; no context emitted")
         return
-    lines = [f"blast project {peng.project_id} ({peng.project_dir}): {len(topics)} open topic(s)"]
-    for t in topics:
+    lines = [f"blast project {peng.project_id} ({peng.project_dir}): {len(tasks)} open task(s)"]
+    for t in tasks:
         lines.append(f"- {_ident(t)} \"{t['title']}\" {t['turns_used']}/{t['budget_max_turns']} turns, {_flag(t)}")
-    lines.append("Work on a topic with the blast-blackboard skill; `blast bb show <topic>` gives the turn context.")
-    _hook_debug("session context emitted", topics=[t["topic"] for t in topics])
+    lines.append("Work on a task with the blast-blackboard skill; `blast bb show <task>` gives the turn context.")
+    _hook_debug("session context emitted", tasks=[t["task"] for t in tasks])
     return "\n".join(lines)
 
 
 def owed_by_transcript(eng: BlastEngine, transcript: str) -> List[str]:
-    """Topics of eng's project where this session wrote the pending record but has not
+    """Tasks of eng's project where this session wrote the pending record but has not
     finished the turn."""
     owed = []
     pid = eng.project_id
@@ -670,10 +670,10 @@ def owed_by_transcript(eng: BlastEngine, transcript: str) -> List[str]:
         # A full stop may end the sentence ("recorded t1.1."); a digit after it may not.
         return bool(eid) and re.search(rf"recorded {re.escape(eid)}(?!\w|\.\d)", transcript) is not None
 
-    for t in eng.get_blackboard_state()["topics"].values():
+    for t in eng.get_blackboard_state()["tasks"].values():
         if not _is_open(t):
             continue
-        tid = t["topic"]
+        tid = t["task"]
         pend = _pending_action(t)
         if pend and wrote(pend.get("entry_id", "")):
             owed.append(f"{pid}:{tid}: turn {t['current_turn']} action {pend['entry_id']} has no decider check. "
@@ -682,7 +682,7 @@ def owed_by_transcript(eng: BlastEngine, transcript: str) -> List[str]:
             continue
         dc = t.get("last_decider_check") or {}
         if t["halted_by_decider"] and dc.get("verdict") == "STOP" and wrote(dc.get("entry_id", "")):
-            owed.append(f"{pid}:{tid}: decider {dc['entry_id']} said STOP but the topic is not resolved. "
+            owed.append(f"{pid}:{tid}: decider {dc['entry_id']} said STOP but the task is not resolved. "
                         f"Run `blast bb resolve {tid} --summary ... --learning ... --project {pid}`.")
     return owed
 
@@ -742,7 +742,7 @@ def _project_line(p: Project, open_count: Optional[int] = None, current: bool = 
 
 def _open_count(home: Path, p: Project) -> int:
     eng = BlastEngine(str(home), project=p.id)
-    return sum(1 for t in eng.get_blackboard_state()["topics"].values() if _is_open(t))
+    return sum(1 for t in eng.get_blackboard_state()["tasks"].values() if _is_open(t))
 
 
 def _legacy_note(home: Path) -> List[str]:
@@ -791,7 +791,7 @@ def cmd_project_ls(args) -> None:
         current = None
     projects = list_projects(home)
     if args.json:
-        print(json.dumps([p.to_dict() | {"dir": str(p.dir), "open_topics": _open_count(home, p),
+        print(json.dumps([p.to_dict() | {"dir": str(p.dir), "open_tasks": _open_count(home, p),
                                          "current": p.id == current} for p in projects], indent=2))
         return
     lines = [_project_line(p, _open_count(home, p), p.id == current) for p in projects]
@@ -838,9 +838,9 @@ def build_parser() -> argparse.ArgumentParser:
     # Also accepted after the subcommand; a separate dest so it can't clobber the global one.
     common.add_argument("--project", dest="project_sub", metavar="ID", help=argparse.SUPPRESS)
 
-    def write_opts(sp, topic=True, summary_required=True):
-        if topic:
-            sp.add_argument("topic", nargs="?", help="t12, 12, #12, an old t_... id, or title words (default: $BLAST_TOPIC or the only open topic)")
+    def write_opts(sp, task=True, summary_required=True):
+        if task:
+            sp.add_argument("task", nargs="?", help="t12, 12, #12, an old t_... id, or title words (default: $BLAST_TASK or the only open task)")
         sp.add_argument("--summary", required=summary_required,
                         help="the entry's text, Markdown (text, -, or @file; max 1500 chars): "
                              "headline first line, then the elaboration")
@@ -853,31 +853,31 @@ def build_parser() -> argparse.ArgumentParser:
 
     bb = sub.add_parser("bb", help="blackboard").add_subparsers(dest="cmd", required=True)
 
-    sp = bb.add_parser("ls", parents=[common], help="list topics")
-    sp.add_argument("--all", action="store_true", help="include closed topics")
-    sp.add_argument("--tag", action="append", help="only topics with this tag (repeatable: all must match)")
+    sp = bb.add_parser("ls", parents=[common], help="list tasks")
+    sp.add_argument("--all", action="store_true", help="include closed tasks")
+    sp.add_argument("--tag", action="append", help="only tasks with this tag (repeatable: all must match)")
     sp.set_defaults(fn=cmd_ls)
 
     sp = bb.add_parser("number", parents=[common],
-                       help="number every topic that has none yet (old t_ ids); the next write does it anyway")
+                       help="number every task that has none yet (old t_ ids); the next write does it anyway")
     sp.set_defaults(fn=cmd_number)
 
     sp = bb.add_parser("show", parents=[common], help="bounded context for the next turn")
-    sp.add_argument("topic", nargs="?")
+    sp.add_argument("task", nargs="?")
     sp.add_argument("--full", action="store_true", help="full summaries, not just headlines")
     sp.add_argument("--last", type=int, default=0, help="only the last N entries since the checkpoint")
     sp.add_argument("--ltm", action="store_true", help="inject long-term memory (turn 1 only)")
     sp.add_argument("--repo")
     sp.set_defaults(fn=cmd_show)
 
-    sp = bb.add_parser("declare", parents=[common], help="declare a topic")
+    sp = bb.add_parser("declare", parents=[common], help="declare a task")
     sp.add_argument("title")
-    sp.add_argument("--topic", help="hand-written topic id, no '.' ':' '/' (default: the next number, t1, t2, ...)")
+    sp.add_argument("--task", help="hand-written task id, no '.' ':' '/' (default: the next number, t1, t2, ...)")
     sp.add_argument("--target", help="what counts as answered")
     sp.add_argument("--constraint", action="append", help="repeatable")
     sp.add_argument("--budget", type=int, default=3, help="max turns (default 3)")
-    sp.add_argument("--tag", action="append", help="topic tag (repeatable or comma-separated)")
-    write_opts(sp, topic=False, summary_required=False)
+    sp.add_argument("--tag", action="append", help="task tag (repeatable or comma-separated)")
+    write_opts(sp, task=False, summary_required=False)
     sp.set_defaults(fn=cmd_declare)
 
     sp = bb.add_parser("record", parents=[common], help="record a turn contribution")
@@ -892,19 +892,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_record)
 
     sp = bb.add_parser("check", parents=[common], help="optional read-only preview of mechanical stop rules")
-    sp.add_argument("topic", nargs="?")
+    sp.add_argument("task", nargs="?")
     sp.add_argument("--max-stagnant", type=int, default=2)
     sp.set_defaults(fn=cmd_check)
 
     sp = bb.add_parser("decide", parents=[common], help="end the turn with a decider verdict")
-    sp.add_argument("topic", nargs="?")
+    sp.add_argument("task", nargs="?")
     sp.add_argument("verdict", type=str.lower, choices=["continue", "stop"])
     sp.add_argument("--max-stagnant", type=int, default=2)
     sp.add_argument("--turn", type=int)
-    write_opts(sp, topic=False)
+    write_opts(sp, task=False)
     sp.set_defaults(fn=cmd_decide)
 
-    sp = bb.add_parser("resolve", parents=[common], help="close a topic, pushing learnings to LTM")
+    sp = bb.add_parser("resolve", parents=[common], help="close a task, pushing learnings to LTM")
     write_opts(sp)
     sp.add_argument("--status", default="RESOLVED", type=str.upper,
                     choices=["RESOLVED", "ABANDONED", "BUDGET_LIMITED"])
@@ -921,14 +921,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_checkpoint)
 
     sp = bb.add_parser("extend", parents=[common], help="add turns / reopen (humans only)")
-    sp.add_argument("topic", nargs="?")
+    sp.add_argument("task", nargs="?")
     sp.add_argument("--turns", type=int, default=1)
     sp.add_argument("--summary", default="", help="why (text, -, or @file)")
     sp.add_argument("--author", help="'human' (default) or 'decider'")
     sp.set_defaults(fn=cmd_extend)
 
-    sp = bb.add_parser("tag", parents=[common], help="add or remove topic tags (takes no turn)")
-    sp.add_argument("topic", nargs="?")
+    sp = bb.add_parser("tag", parents=[common], help="add or remove task tags (takes no turn)")
+    sp.add_argument("task", nargs="?")
     sp.add_argument("--add", action="append", help="tag to add (repeatable or comma-separated)")
     sp.add_argument("--remove", action="append", help="tag to remove (repeatable or comma-separated)")
     sp.add_argument("--summary", default="", help="why (text, -, or @file; default lists the change)")
@@ -974,7 +974,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("repos", nargs="+", help="repo name(s) to include in this project's LTM scope")
     sp.set_defaults(fn=cmd_project_add_repo, no_engine=True)
     sp = proj.add_parser("migrate", parents=[common],
-                         help="move a pre-project home's blackboard, tasks and refs/ into a project")
+                         help="move a pre-project home's blackboard and refs/ into a project")
     sp.add_argument("id")
     sp.add_argument("--root", action="append", help="as for init")
     sp.add_argument("--no-root", action="store_true")
@@ -1065,11 +1065,11 @@ def main(argv: Optional[List[str]] = None, engine: Optional[BlastEngine] = None)
     except CliError as e:
         print(f"error: {e}", file=sys.stderr)
         return e.code
-    except (TurnOrderError, TopicClosedError) as e:
+    except (TurnOrderError, TaskClosedError) as e:
         print(f"refused: {e}", file=sys.stderr)
-        tid = getattr(args, "topic", None) or os.environ.get("BLAST_TOPIC")
+        tid = getattr(args, "task", None) or os.environ.get("BLAST_TASK")
         try:
-            tid = _resolve_topic(eng, tid)
+            tid = _resolve_task(eng, tid)
             print(f"next: {next_step(eng.get_blackboard_state(tid))}", file=sys.stderr)
         except Exception:  # noqa: BLE001
             pass

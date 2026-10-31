@@ -2,10 +2,10 @@
 
 The reviewer is a role (``reviewer_spec``) run by ``blast.agents``: the dispatcher
 (``blast-server --reviewer``, or ``python -m blast.reviewer watch``) starts a round on a
-topic whenever its last finished turn was another author's PROPOSE or SPIKE_RESULT and the
-decider said CONTINUE. The round claims the topic with AGENT_STARTED, runs ``claude -p``
+task whenever its last finished turn was another author's PROPOSE or SPIKE_RESULT and the
+decider said CONTINUE. The round claims the task with AGENT_STARTED, runs ``claude -p``
 in isolation (no MCP servers, user plugins, skills or user settings; the review procedure is
-in its system prompt), resuming the reviewer's session on that topic, found on the board, and
+in its system prompt), resuming the reviewer's session on that task, found on the board, and
 records AGENT_FINISHED when it exits. The reviewer writes its CRITIQUE and DECIDER_CHECK
 itself through the ``blast bb`` CLI; a Stop hook keeps the turn open until both are on the
 board.

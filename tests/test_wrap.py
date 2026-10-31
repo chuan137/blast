@@ -174,7 +174,7 @@ def test_log_flag_uses_default_path_from_cli(tmp_path):
 def test_inject_claude_adds_skill_hooks_and_permissions(tmp_path, monkeypatch):
     monkeypatch.setattr("blast.cli.wrap.blast_executable", lambda: "blast")
     plugin_dir = tmp_path / "plugin"
-    prompt = "blast project blast: 1 open topic"
+    prompt = "blast project blast: 1 open task"
     cmd = inject_claude(["claude", "--resume"], plugin_dir, prompt)
 
     assert cmd[:3] == ["claude", "--plugin-dir", str(plugin_dir)]
@@ -213,11 +213,11 @@ def test_inject_claude_appends_to_existing_system_prompt(tmp_path, monkeypatch):
     assert cmd[index + 1] == "user context\n\nBlast context"
 
 
-def test_wrapped_system_prompt_includes_project_topics(tmp_path):
+def test_wrapped_system_prompt_includes_project_tasks(tmp_path):
     from blast.cli.wrap import _wrapped_system_prompt
 
     engine = bound_engine(tmp_path, embedder=FakeEmbedder())
-    engine.declare_topic("t_startup", "Startup context", target="show topic", budget_max_turns=3)
+    engine.declare_task("t_startup", "Startup context", target="show task", budget_max_turns=3)
     ex = _fake_extractor(project="test")
     ex.cwd = str(tmp_path)
     args = SimpleNamespace(home=str(tmp_path), project=None, project_sub=None)
@@ -225,29 +225,29 @@ def test_wrapped_system_prompt_includes_project_topics(tmp_path):
     prompt = _wrapped_system_prompt(args, ex)
 
     assert "This is a Blast session." in prompt
-    assert '<open_topics project="test"' in prompt
+    assert '<open_tasks project="test"' in prompt
     listing = prompt.index("t_startup  0/3 turns")
     assert "Startup context" in prompt
     assert prompt.index("AskUserQuestion") > listing
 
 
-def test_wrapped_system_prompt_caps_listed_topics(tmp_path):
-    from blast.cli.wrap import MAX_PICKER_TOPICS, _wrapped_system_prompt
+def test_wrapped_system_prompt_caps_listed_tasks(tmp_path):
+    from blast.cli.wrap import MAX_PICKER_TASKS, _wrapped_system_prompt
 
     engine = bound_engine(tmp_path, embedder=FakeEmbedder())
-    for i in range(MAX_PICKER_TOPICS + 2):
-        engine.declare_topic(f"t_cap{i}", f"Topic {i}", target="t", budget_max_turns=3)
+    for i in range(MAX_PICKER_TASKS + 2):
+        engine.declare_task(f"t_cap{i}", f"Task {i}", target="t", budget_max_turns=3)
     ex = _fake_extractor(project="test")
     ex.cwd = str(tmp_path)
     args = SimpleNamespace(home=str(tmp_path), project=None, project_sub=None)
 
     prompt = _wrapped_system_prompt(args, ex)
 
-    assert prompt.count("0/3 turns") == MAX_PICKER_TOPICS
-    assert "... 2 more open topic(s); `blast bb ls` lists all" in prompt
+    assert prompt.count("0/3 turns") == MAX_PICKER_TASKS
+    assert "... 2 more open task(s); `blast bb ls` lists all" in prompt
 
 
-def test_wrapped_system_prompt_skips_topic_picker_without_open_topics(tmp_path):
+def test_wrapped_system_prompt_skips_task_picker_without_open_tasks(tmp_path):
     from blast.cli.wrap import _wrapped_system_prompt
 
     bound_engine(tmp_path, embedder=FakeEmbedder())
@@ -259,7 +259,7 @@ def test_wrapped_system_prompt_skips_topic_picker_without_open_topics(tmp_path):
 
     assert prompt.startswith("This is a Blast session.")
     assert "AskUserQuestion" not in prompt
-    assert "topic_picker" not in prompt
+    assert "task_picker" not in prompt
 
 
 def test_wrapped_system_prompt_appends_global_then_project_instructions(tmp_path):

@@ -182,7 +182,7 @@ def test_embedder_is_resolved_lazily(tmp_path, monkeypatch):
     created = []
     monkeypatch.setattr(blast.core, "default_embedder", lambda: created.append(1) or FakeEmbedder())
     engine = bound_engine(str(tmp_path))
-    engine.declare_topic("t_1", title="d")
+    engine.declare_task("t_1", title="d")
     engine.get_blackboard_state("t_1")
     assert created == []
 

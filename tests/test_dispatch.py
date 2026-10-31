@@ -1,4 +1,4 @@
-"""Dispatcher: TopicOpen across projects, per-role and per-cwd limits, rescan on finish, shutdown."""
+"""Dispatcher: TaskOpen across projects, per-role and per-cwd limits, rescan on finish, shutdown."""
 import sys
 import threading
 import time
@@ -39,11 +39,11 @@ class FakeRunner:
         self.calls, self.release = [], threading.Event()
         self.lock = threading.Lock()
 
-    def __call__(self, home, project, topic, spec, **kw):
+    def __call__(self, home, project, task, spec, **kw):
         with self.lock:
-            self.calls.append((project, topic, spec.name, kw["cwd"]))
+            self.calls.append((project, task, spec.name, kw["cwd"]))
         self.release.wait(5)
-        return {"project": project, "topic": topic, "role": spec.name, "ran": True, "outcome": "ok"}
+        return {"project": project, "task": task, "role": spec.name, "ran": True, "outcome": "ok"}
 
 
 def _wait(cond, timeout=5.0):
@@ -55,10 +55,10 @@ def _wait(cond, timeout=5.0):
     return False
 
 
-def test_scan_starts_open_topics_across_projects_within_limits(home):
-    _eng(home, "alpha").declare_topic("t_a1", "A1")
-    _eng(home, "alpha").declare_topic("t_a2", "A2")
-    _eng(home, "beta").declare_topic("t_b1", "B1")
+def test_scan_starts_open_tasks_across_projects_within_limits(home):
+    _eng(home, "alpha").declare_task("t_a1", "A1")
+    _eng(home, "alpha").declare_task("t_a2", "A2")
+    _eng(home, "beta").declare_task("t_b1", "B1")
     runner = FakeRunner()
     d = Dispatcher(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=1))
     started = d.scan()
@@ -71,8 +71,8 @@ def test_scan_starts_open_topics_across_projects_within_limits(home):
 
 
 def test_finished_run_frees_a_slot_and_triggers_rescan(home):
-    _eng(home, "alpha").declare_topic("t_a1", "A1")
-    _eng(home, "alpha").declare_topic("t_a2", "A2")
+    _eng(home, "alpha").declare_task("t_a1", "A1")
+    _eng(home, "alpha").declare_task("t_a2", "A2")
     runner = FakeRunner()
     d = Dispatcher(home, runner=runner, alive=DEAD, interval=0.05).subscribe(_spec())
     d.start()
@@ -85,8 +85,8 @@ def test_finished_run_frees_a_slot_and_triggers_rescan(home):
 
 def test_reviewer_and_explore_split_the_work(home):
     eng = _eng(home, "alpha")
-    eng.declare_topic("t_new", "fresh")
-    eng.declare_topic("t_rev", "needs review")
+    eng.declare_task("t_new", "fresh")
+    eng.declare_task("t_rev", "needs review")
     eng.record_turn("t_rev", "PROPOSE", "idea", author="architect")
     eng.decide_turn("t_rev", "CONTINUE", "review it", author="architect")
     runner = FakeRunner()
@@ -101,7 +101,7 @@ def test_reviewer_and_explore_split_the_work(home):
 
 def test_project_without_root_is_skipped(tmp_path):
     init_project(tmp_path, "noroot", roots=[])
-    _eng(tmp_path, "noroot").declare_topic("t_x", "X")
+    _eng(tmp_path, "noroot").declare_task("t_x", "X")
     runner = FakeRunner()
     d = Dispatcher(tmp_path, runner=runner).subscribe(_spec())
     assert d.scan() == []
@@ -112,7 +112,7 @@ HANG = "import time; time.sleep(60)"
 
 def test_stop_kills_live_runs_and_records_abandoned(home):
     eng = _eng(home, "alpha")
-    eng.declare_topic("t_a1", "A1")
+    eng.declare_task("t_a1", "A1")
     spec = RoleSpec(name=EXPLORE, author="claude-explore", timeout=60,
                     command=lambda ctx: [sys.executable, "-c", HANG])
     d = Dispatcher(home).subscribe(spec)
@@ -121,17 +121,17 @@ def test_stop_kills_live_runs_and_records_abandoned(home):
     t0 = time.time()
     d.stop()
     assert time.time() - t0 < 10
-    t = replay_blackboard(load_project(home, "alpha").blackboard_file)["topics"][0]
+    t = replay_blackboard(load_project(home, "alpha").blackboard_file)["tasks"][0]
     assert [r["outcome"] for r in t["runs"]] == ["abandoned"] and t["active_run"] is None
-    assert all(e["action"] == "DECLARE_TOPIC" for tn in t["turns"] for e in tn["entries"])
+    assert all(e["action"] == "DECLARE_TASK" for tn in t["turns"] for e in tn["entries"])
 
 
 def test_dashboard_shows_active_run(home):
     eng = _eng(home, "alpha")
-    eng.declare_topic("t_a1", "A1")
+    eng.declare_task("t_a1", "A1")
     import os
     eng.start_run("t_a1", REVIEWER, lambda t: {"pid": os.getpid(), "session_id": "s"}, timeout=60,
                   author=REVIEWER_AUTHOR)
-    t = replay_blackboard(load_project(home, "alpha").blackboard_file)["topics"][0]
+    t = replay_blackboard(load_project(home, "alpha").blackboard_file)["tasks"][0]
     assert t["active_run"]["role"] == REVIEWER and t["active_run"]["pid"] == os.getpid()
     assert t["total_entries"] == 1  # the run record is not a card
