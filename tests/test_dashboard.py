@@ -317,3 +317,19 @@ def test_replay_lists_cited_and_modified_workspace_files(home):
 def test_workspace_hidden_path_refused_even_when_missing(workspace):
     srv, _ = workspace
     assert call(srv, "GET", "/api/file?path=.secrets")[0] == 403  # no existence probe
+
+
+def test_state_links_plan_steps_to_their_parent(server, home):
+    entries = [
+        {"entry_id": "t1.0", "task": "t1", "action": "DECLARE_TASK", "title": "Auto", "tags": ["auto"]},
+        {"entry_id": "t2.0", "task": "t2", "action": "DECLARE_TASK", "title": "Diagnose",
+         "plan": {"parent": "t1", "step": "diag", "role": "explorer", "stage": "s1"}},
+    ]
+    with open(home / "blackboard.jsonl", "a") as f:
+        f.writelines(json.dumps(r) + "\n" for r in entries)
+    code, body = call(server, "GET", "/api/state")
+    tasks = {t["id"]: t for t in body["tasks"]}
+    assert tasks["t2"]["parent"] == "t1" and tasks["t2"]["step"] == "diag" and tasks["t2"]["role"] == "explorer"
+    assert tasks["t1"]["parent"] is None
+    code, html = call(server, "GET", "/")
+    assert b"toggleParent" in html

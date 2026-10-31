@@ -778,13 +778,52 @@
       return t.number ? 't' + t.number : t.id;
     }
 
+    // Plan steps (tasks with a `parent`) are folded under the auto task whose plan declared them.
+    const expandedParents = new Set();
+
+    function toggleParent(pid, ev) {
+      if (ev) ev.stopPropagation();
+      if (expandedParents.has(pid)) expandedParents.delete(pid); else expandedParents.add(pid);
+      renderTasksList();
+    }
+
+    function taskRow(t, opts) {
+      const step = !!opts.step;
+      const turns = step ? '' : t.total_turns + (t.budget_max_turns ? '/' + t.budget_max_turns : '');
+      const last = taskLastActivity(t);
+      const kids = opts.kids || [];
+      const running = t.active_run || kids.some(function(k) { return k.active_run; });
+      const alert = taskHasAlert(t) || kids.some(taskHasAlert);
+      const runningRole = t.active_run ? t.active_run.role : (kids.find(function(k) { return k.active_run; }) || { active_run: { role: '' } }).active_run.role;
+      const chevron = kids.length
+        ? '<span class="aside" role="button" aria-label="' + (opts.open ? 'Fold' : 'Unfold') + ' steps" title="' + kids.length + ' step' + (kids.length > 1 ? 's' : '') + '" ' +
+          'style="width: 14px; cursor: pointer;" onclick="toggleParent(\'' + t.id + '\', event)">' + (opts.open ? '▾' : '▸') + '</span>'
+        : '';
+      const name = step ? (t.step ? '<span class="aside mono">' + escapeHtml(t.step) + '</span>' : '') :
+        (t.number ? '<span class="aside mono">t' + t.number + '</span>' : '');
+      return (
+        '<div onclick="selectTask(\'' + t.id + '\')" class="nav-item' + (t.id === currentTaskId ? ' is-active' : '') + '"' +
+          (step ? ' style="padding-left: 30px; height: 28px;"' : '') +
+          ' title="' + escapeHtml(t.title) + ' · ' + escapeHtml(taskLabel(t)) + (t.number ? ' · ' + t.id : '') + (t.role ? ' · ' + escapeAttr(t.role) : '') + (t.tags && t.tags.length ? '\nTags: ' + escapeAttr(t.tags.join(', ')) : '') + (last ? '\nLast activity ' + escapeHtml(fmtFull(last)) : '') + '">' +
+          chevron +
+          '<span class="w-1.5 h-1.5 rounded-full flex-shrink-0 ' + statusDot(t.status) + '"></span>' +
+          name +
+          '<span class="label">' + escapeHtml(t.title) + '</span>' +
+          (step && t.role ? '<span class="aside">' + escapeHtml(t.role) + '</span>' : '') +
+          (alert ? '<span class="aside" style="color: var(--accent-amber)" title="Process alert">!</span>' : '') +
+          (running ? '<span class="aside" style="color: var(--accent-blue)" title="' + escapeHtml(runningRole) + ' running">●</span>' : '') +
+          (turns ? '<span class="aside">' + turns + '</span>' : '') +
+        '</div>'
+      );
+    }
+
     function renderTasksList() {
       const container = document.getElementById('nav-view-tasks');
       const search = (document.getElementById('search-input').value || '').toLowerCase();
       const filter = document.getElementById('task-status-filter').value;
       const tag = syncTagFilter();
 
-      var filtered = TASKS_DATA.filter(function(t) {
+      function matches(t) {
         var tags = t.tags || [];
         if (search && !taskMatchesSearch(t, search) &&
             !tags.some(function(g) { return g.includes(search.trim()); })) return false;
@@ -793,40 +832,59 @@
         if (filter === 'RESOLVED') return t.status === 'RESOLVED';
         if (filter === 'ALERTS') return taskHasAlert(t);
         return true;
+      }
+
+      // Steps by parent (in declaration order); a step whose parent is not on the board stays top-level.
+      var byId = {};
+      TASKS_DATA.forEach(function(t) { byId[t.id] = t; });
+      var kidsOf = {};
+      TASKS_DATA.forEach(function(t) {
+        if (t.parent && byId[t.parent]) (kidsOf[t.parent] = kidsOf[t.parent] || []).push(t);
       });
-      document.getElementById('nav-count-tasks').innerText = TASKS_DATA.length || '';
+      Object.keys(kidsOf).forEach(function(pid) {
+        kidsOf[pid].sort(function(a, b) { return (a.number || 0) - (b.number || 0); });
+      });
+      var tops = TASKS_DATA.filter(function(t) { return !(t.parent && byId[t.parent]); });
+
+      // A parent is listed when it matches or one of its steps does; it shows all its steps when it
+      // matches, else only the matching ones.
+      var filtered = [];
+      var shownKids = {};
+      tops.forEach(function(t) {
+        var kids = kidsOf[t.id] || [];
+        var own = matches(t);
+        var ks = own ? kids : kids.filter(matches);
+        if (own || ks.length) { filtered.push(t); shownKids[t.id] = ks; }
+      });
+      document.getElementById('nav-count-tasks').innerText = tops.length || '';
 
       if (filtered.length === 0) {
-        container.innerHTML = '<div class="px-2 py-1.5 text-[13px] text-[var(--text-faint)]">' + (TASKS_DATA.length ? 'No matches' : 'No tasks yet') + '</div>';
+        container.innerHTML = '<div class="px-2 py-1.5 text-[13px] text-[var(--text-faint)]">' + (tops.length ? 'No matches' : 'No tasks yet') + '</div>';
         return;
       }
 
       // Newest activity first (TASKS_DATA is kept sorted); a search looks through all of them
       var hidden = 0;
+      var currentTop = currentTaskId && byId[currentTaskId] && byId[currentTaskId].parent && byId[byId[currentTaskId].parent]
+        ? byId[currentTaskId].parent : currentTaskId;
       if (!search && !tasksShowAll && filtered.length > TASKS_LIMIT) {
         var shown = filtered.slice(0, TASKS_LIMIT);
-        var cur = filtered.find(function(t) { return t.id === currentTaskId; });
+        var cur = filtered.find(function(t) { return t.id === currentTop; });
         if (cur && shown.indexOf(cur) === -1) shown.push(cur);  // the open task stays visible
         hidden = filtered.length - shown.length;
         filtered = shown;
       }
 
       container.innerHTML = filtered.map(function(t) {
-        const turns = t.total_turns + (t.budget_max_turns ? '/' + t.budget_max_turns : '');
-        const last = taskLastActivity(t);
-        return (
-          '<div onclick="selectTask(\'' + t.id + '\')" class="nav-item' + (t.id === currentTaskId ? ' is-active' : '') + '" title="' + escapeHtml(t.title) + ' · ' + escapeHtml(taskLabel(t)) + (t.number ? ' · ' + t.id : '') + (t.tags && t.tags.length ? '\nTags: ' + escapeAttr(t.tags.join(', ')) : '') + (last ? '\nLast activity ' + escapeHtml(fmtFull(last)) : '') + '">' +
-            '<span class="w-1.5 h-1.5 rounded-full flex-shrink-0 ' + statusDot(t.status) + '"></span>' +
-            (t.number ? '<span class="aside mono">t' + t.number + '</span>' : '') +
-            '<span class="label">' + escapeHtml(t.title) + '</span>' +
-            (taskHasAlert(t) ? '<span class="aside" style="color: var(--accent-amber)" title="Process alert">!</span>' : '') +
-            (t.active_run ? '<span class="aside" style="color: var(--accent-blue)" title="' + escapeHtml(t.active_run.role) + ' running">●</span>' : '') +
-            '<span class="aside">' + turns + '</span>' +
-          '</div>'
-        );
+        var ks = shownKids[t.id] || [];
+        // Folded unless opened by hand, the open task is one of its steps, or a search found a step.
+        var open = ks.length > 0 && (expandedParents.has(t.id) || currentTop === t.id && currentTaskId !== t.id ||
+                                     (search && !matches(t)));
+        return taskRow(t, { kids: ks, open: open }) +
+          (open ? ks.map(function(k) { return taskRow(k, { step: true }); }).join('') : '');
       }).join('') +
       (hidden ? '<button type="button" class="nav-item w-full text-left text-[var(--text-faint)]" onclick="setTasksShowAll(true)"><span class="label">Show all ' + (filtered.length + hidden) + '</span></button>'
-       : (!search && tasksShowAll && TASKS_DATA.length > TASKS_LIMIT
+       : (!search && tasksShowAll && tops.length > TASKS_LIMIT
           ? '<button type="button" class="nav-item w-full text-left text-[var(--text-faint)]" onclick="setTasksShowAll(false)"><span class="label">Show fewer</span></button>' : ''));
     }
 
@@ -878,6 +936,7 @@
       var t = TASKS_DATA.find(function(x) { return x.active_run; }) ||
               TASKS_DATA.find(function(x) { return x.status === 'EXPLORING'; }) ||
               TASKS_DATA[0];
+      if (t && t.parent && TASKS_DATA.some(function(x) { return x.id === t.parent; })) return t.parent;  // steps are folded
       return t ? t.id : null;
     }
 

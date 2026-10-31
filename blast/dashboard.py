@@ -45,8 +45,12 @@ def _read_records(blackboard_file: Path) -> List[Dict[str, Any]]:
 
 
 def _new_task(r: Dict[str, Any]) -> Dict[str, Any]:
+    plan = r.get("plan") if isinstance(r.get("plan"), dict) else {}
     return {
         "id": r["task"],
+        "parent": plan.get("parent"),  # a plan step: the auto task whose plan declared it
+        "step": plan.get("step"),
+        "role": plan.get("role"),
         "title": r.get("title", r["task"]),
         "target": r.get("target", ""),
         "constraints": r.get("constraints", []),
