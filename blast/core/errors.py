@@ -28,3 +28,7 @@ class TurnOrderError(ValueError):
 
 class RunConflictError(ValueError):
     """start_run() refused: another agent run is active on the task, or the role's per-directory limit is reached."""
+
+
+class PlanRejected(ValueError):
+    """record_plan(), reply_task() or a planned child's resolve broke a plan rule (schema, limits, handoff)."""

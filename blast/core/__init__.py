@@ -28,6 +28,7 @@ from .errors import (
     RunConflictError,
     SupersedeError,
     TaskClosedError,
+    PlanRejected,
     TaskExistsError,
     TurnOrderError,
 )
@@ -69,6 +70,7 @@ __all__ = [
     "TaskExistsError",
     "TaskClosedError",
     "TurnOrderError",
+    "PlanRejected",
     "RunConflictError",
     "DEFAULT_DEDUP_COS_THRESHOLD",
     "DEFAULT_DEDUP_LOW_COS_THRESHOLD",
