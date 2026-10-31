@@ -689,7 +689,7 @@ class BlackboardMixin:
         turn: Optional[int] = None,
         budget_remaining: Optional[int] = None,
         refs: Optional[List[str]] = None,
-        author: str = "decider",
+        author: str = "agent",
         target_answered: bool = False,
         max_stagnant_turns: int = 2,
         entry_id: Optional[str] = None,
@@ -770,13 +770,13 @@ class BlackboardMixin:
         task: str,
         additional_turns: int = 1,
         summary: str = "",
-        author: str = "decider",
+        author: str = "human",
         refs: Optional[List[str]] = None,
     ) -> str:
         """Append EXTEND_BUDGET record reopening deliberation or adding turns (R4 governance).
-        Only 'decider' or 'human' can extend budget."""
-        if author not in ("decider", "human"):
-            raise PermissionError(f"only 'decider' or 'human' may extend task budget, got {author!r}")
+        Only a person ('human') can extend a budget: agents ask for one instead."""
+        if author != "human":
+            raise PermissionError(f"only a person ('human') may extend a task budget, got {author!r}")
         if isinstance(additional_turns, bool) or not isinstance(additional_turns, int) or additional_turns < 1:
             raise ValueError("additional_turns must be an integer >= 1")
 
@@ -894,7 +894,7 @@ class BlackboardMixin:
         turn: Optional[int] = None,
         learnings: Optional[List[Dict[str, Any]]] = None,
         refs: Optional[List[str]] = None,
-        author: str = "decider",
+        author: str = "agent",
         entry_id: Optional[str] = None,
         before_write: Optional[Callable[[str], List[str]]] = None,
     ) -> str:

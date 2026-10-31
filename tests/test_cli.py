@@ -204,7 +204,7 @@ def test_mechanical_stop_is_reported(run, engine):
 def test_extend_is_human_only(run):
     tid = _declare(run)
     code, _, err = run("bb", "extend", tid, "--author", "architect-agent")
-    assert code == 2 and "only 'decider' or 'human'" in err
+    assert code == 2 and "only a person ('human')" in err
     code, _, _ = run("bb", "extend", tid, "--turns", "2")
     assert code == 0
 
@@ -427,3 +427,16 @@ def test_declare_reads_summary_from_file(run, tmp_path):
     assert code == 0
     _, entry, _ = run("bb", "ref", json.loads(out)["entry_id"])
     assert "Headline from a file" in entry and f"@{note}" not in entry
+
+
+def test_decide_and_resolve_are_signed_by_the_agent(run, engine, monkeypatch):
+    tid = _declare(run)
+    monkeypatch.setenv("BLAST_AUTHOR", "claude-explorer")
+    run("bb", "record", tid, "--kind", "spike", "--summary", "Measured.")
+    assert run("bb", "decide", tid, "stop", "--summary", "Answered.")[0] == 0
+    assert run("bb", "resolve", tid, "--summary", "Done.")[0] == 0
+    authors = [(r["action"], r["author"]) for r in engine.get_blackboard_state(tid)["entries"][1:]]
+    assert authors == [("SPIKE_RESULT", "claude-explorer"), ("DECIDER_CHECK", "claude-explorer"),
+                       ("RESOLVE_TASK", "claude-explorer")]
+    code, _, err = run("bb", "extend", tid, "--author", "decider")
+    assert code == 2 and "only a person" in err

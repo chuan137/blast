@@ -185,11 +185,11 @@ def test_budget_governance_and_extension_r4(engine):
         engine.record_turn(tid, action="PROPOSE", summary="Rogue proposal")
 
     # Regular agent cannot extend its own budget (R4)
-    with pytest.raises(PermissionError, match="only 'decider' or 'human'"):
+    with pytest.raises(PermissionError, match=r"only a person \('human'\)"):
         engine.extend_task_budget(tid, additional_turns=1, author="worker-agent")
 
     # Authorized decider/human can extend budget
-    engine.extend_task_budget(tid, additional_turns=2, summary="Approval by decider", author="decider")
+    engine.extend_task_budget(tid, additional_turns=2, summary="Approval by a person", author="human")
     state = engine.get_blackboard_state(tid)
     assert state["budget_max_turns"] == 3
     assert state["status"] == "EXPLORING"
@@ -457,7 +457,7 @@ def test_bb2_reopen_and_re_resolve_learning_ids_and_cleared_fields(engine):
     lid1 = state1["learning_ids"][0]
 
     # Reopen task via EXTEND_BUDGET
-    engine.extend_task_budget(tid, additional_turns=1, author="decider", summary="Need round 2")
+    engine.extend_task_budget(tid, additional_turns=1, author="human", summary="Need round 2")
     state_reopened = engine.get_blackboard_state(tid)
     assert state_reopened["status"] == "EXPLORING"
     assert state_reopened["halted_by_decider"] is False

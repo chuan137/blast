@@ -218,7 +218,7 @@ Logs the deterministic or judged decision at the conclusion of each turn.
   "entry_id": "b_89a071c4",
   "task": "t_31d07c24",
   "action": "DECIDER_CHECK",
-  "author": "decider",
+  "author": "claude-explorer",
   "verdict": "CONTINUE",
   "turn": 1,
   "budget_remaining": 2,
@@ -251,7 +251,7 @@ Terminates task deliberation and establishes the canonical solution.
   "entry_id": "b_c7f0391b",
   "task": "t_31d07c24",
   "action": "RESOLVE_TASK",
-  "author": "decider",
+  "author": "claude-explorer",
   "status": "RESOLVED",
   "chosen_idea_id": "b_2e11c105",
   "turn": 2,
@@ -400,7 +400,7 @@ class BlastEngine:
         turn: int,
         budget_remaining: int,
         refs: Optional[List[str]] = None,
-        author: str = "decider",
+        author: str = "agent",  # the agent that took the turn decides it
     ) -> str:
         """Append DECIDER_CHECK entry recording end-of-turn judgment."""
 
@@ -420,7 +420,7 @@ class BlastEngine:
         status: str = "RESOLVED",  # 'RESOLVED' | 'ABANDONED' | 'BUDGET_LIMITED'
         turn: Optional[int] = None,
         learnings: Optional[List[Dict[str, Any]]] = None,
-        author: str = "decider",
+        author: str = "agent",
     ) -> str:
         """Phase 1: consolidate learnings via deterministic_learning_id + push_event(exist_ok=True).
         Phase 2: append RESOLVE_TASK referencing learning_ids."""
@@ -545,3 +545,4 @@ When LTM folds `events.jsonl` (`BlastEngine._load_events`):
 | **3.5** | 2026-10-18 | BLAST Team | Projects (§2.1, `blast/projects.py`): blackboard, task queue and `refs/` partitioned under `projects/<id>/` with explicit registration and flag → `$BLAST_PROJECT` → cwd resolution; LTM shared, with the project's `repo` / `repos` as default scope; project-seeded deterministic learning ids; `<project>:<ref>` cross-project refs; project-aware hooks, multi-project `blast-server`/dashboard; byte-preserving `blast project migrate`. |
 | **3.6** | 2026-10-30 | BLAST Team | Removed the unused task queue (`tasks.jsonl`, `register_task` / `claim_task` / `complete_task`): agent runs already coordinate through `AGENT_STARTED` / `AGENT_FINISHED` on the board. `recover_learnings()` now replays the board only; `blast project migrate` no longer moves `tasks.jsonl`. |
 | **3.7** | 2026-10-31 | BLAST Team | Renamed topics to tasks throughout: record key `task`, actions `DECLARE_TASK` / `RESOLVE_TASK` / `TAG_TASK` / `NUMBER_TASKS`, `declare_task` / `resolve_task` and friends, `TaskExistsError` / `TaskClosedError`, CLI `<task>` arguments, `$BLAST_TASK`, `/api/tasks/*`. Ids keep the `t` prefix. Old records are translated on read, never rewritten (§4). |
+| **3.8** | 2026-10-31 | BLAST Team | No `decider` author: a DECIDER_CHECK and a RESOLVE_TASK are signed by the agent or person who wrote them (`--author`, else `$BLAST_AUTHOR`, else `agent`). Only `human` may extend a budget. |

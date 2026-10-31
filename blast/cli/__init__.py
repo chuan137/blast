@@ -37,7 +37,7 @@ the task id plus a sequence number (t12.3); old b_<8hex> ids stay valid everywhe
 --summary is an entry's only text (Markdown, max 1500 chars): the first line is the
 headline shown in bounded reads, the rest elaborates. Longer material goes in --attach.
 Text options accept a literal, "-" for stdin, or "@path" to read a file.
-Author defaults to $BLAST_AUTHOR (else "agent"); decide/resolve write as "decider".
+Author defaults to $BLAST_AUTHOR (else "agent"): the agent that decides or resolves signs it.
 Agents only work on tasks tagged auto. An --auto task is planned: the planner writes
 PLANs and its steps run as child tasks, tagged auto too (docs/design/planner.md). A child resolves RESOLVED only with a handoff doc (--attach).
 Exit codes: 0 ok, 2 bad input, 3 refused by the turn or plan rules (read the "next:" line).
@@ -126,7 +126,8 @@ def _split_ids(values: Optional[List[str]]) -> List[str]:
 
 
 def _author(args: argparse.Namespace, default: Optional[str] = None) -> str:
-    return args.author or default or os.environ.get("BLAST_AUTHOR") or "agent"
+    """Who writes: --author, else $BLAST_AUTHOR (set for every agent run), else ``default``."""
+    return args.author or os.environ.get("BLAST_AUTHOR") or default or "agent"
 
 
 def _is_open(t: Dict[str, Any]) -> bool:
@@ -570,7 +571,7 @@ def cmd_check(args, eng):
 def cmd_decide(args, eng):
     tid = _resolve_task(eng, args.task)
     eid = eng.decide_turn(
-        tid, args.verdict.upper(), _text(args.summary), turn=args.turn, refs=_split_ids(args.ref), author=_author(args, "decider"),
+        tid, args.verdict.upper(), _text(args.summary), turn=args.turn, refs=_split_ids(args.ref), author=_author(args),
         max_stagnant_turns=args.max_stagnant,
     )
     rec = eng.get_blackboard_state(tid)["last_decider_check"] or {}
@@ -638,7 +639,7 @@ def cmd_resolve(args, eng):
         eid = eng.resolve_task(
             tid, _text(args.summary), chosen_idea_id=args.chosen, status=args.status.upper(),
             turn=t["current_turn"] or None, learnings=learnings or None,
-            refs=_split_ids(args.ref), author=_author(args, "decider"), before_write=attach,
+            refs=_split_ids(args.ref), author=_author(args), before_write=attach,
         )
     except BaseException:
         _unattach(eng, copied)
@@ -1106,7 +1107,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("task", nargs="?")
     sp.add_argument("--turns", type=int, default=1)
     sp.add_argument("--summary", default="", help="why (text, -, or @file)")
-    sp.add_argument("--author", help="'human' (default) or 'decider'")
+    sp.add_argument("--author", help="must be 'human' (the default): only people extend a budget")
     sp.set_defaults(fn=cmd_extend)
 
     sp = bb.add_parser("tag", parents=[common], help="add or remove task tags (takes no turn)")
