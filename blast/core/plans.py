@@ -45,7 +45,7 @@ DEFAULT_MANAGER_AUTHOR = "claude-manager"
 # Who may write which decision, and close a plan step.
 DECISIONS_BY_AUTHOR = {
     DEFAULT_PLANNER_AUTHOR: ("plan", "next", "done", "give_up", "ask"),
-    DEFAULT_MANAGER_AUTHOR: ("next", "escalate"),
+    DEFAULT_MANAGER_AUTHOR: ("next", "escalate", "done", "give_up"),
     "human": ("plan", "next", "done", "give_up", "ask"),
 }
 STEP_CLOSERS = (DEFAULT_PLANNER_AUTHOR, DEFAULT_MANAGER_AUTHOR, "human")

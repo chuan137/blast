@@ -3,6 +3,7 @@
 Design: docs/design/planner.md §4.
 """
 import pytest
+from blast.core.errors import PlanRejected
 
 from blast.agents.dispatch import Dispatcher
 from blast.agents.policy import (
@@ -139,10 +140,31 @@ def test_the_manager_moves_on_or_escalates(e, parent):
     assert role == PLANNER and w["kind"] == "escalated" and w["entry"]["decision"] == "escalate"
 
 
-def test_the_last_stage_goes_to_the_planner(e, parent):
+def test_the_last_stage_goes_to_the_manager_then_the_planner(e, parent):
     plan(e, [{"id": "s1", "steps": [step("a")]}])
     report(e, "t2")
+    assert due(e)[0] == MANAGER and due(e)[1]["kind"] == "stage_done"
+    assert due(e, manager_enabled=False)[0] == PLANNER
+    failed_run(e, parent, MANAGER)
+    failed_run(e, parent, MANAGER)
     assert due(e)[0] == PLANNER and due(e)[1]["kind"] == "stage_done"
+
+
+def test_the_manager_closes_a_plan_the_planner_wrote_done_or_gave_up(e, parent):
+    plan(e, [{"id": "s1", "steps": [step("a")]}])
+    report(e, "t2")
+    e.record_plan(parent, "done", "Met.", author="claude-manager")  # no planner note needed
+    assert due(e)[0] == MANAGER and due(e)[1]["kind"] == "finish"
+    assert due(e, manager_enabled=False)[0] == PLANNER
+
+
+def test_the_manager_may_not_close_a_plan_that_goes_on_or_give_up_within_budget(e, parent):
+    plan(e, [{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("b")]}])
+    report(e, "t2")
+    with pytest.raises(PlanRejected, match="last stage"):
+        e.record_plan(parent, "done", "Met.", author="claude-manager")
+    with pytest.raises(PlanRejected, match="cost cap"):
+        e.record_plan(parent, "give_up", "No.", author="claude-manager")
 
 
 def test_questions_wait_for_a_reply(e, parent):

@@ -6,7 +6,11 @@ files; you may not change them or run anything except `blast bb ...` and
 `blast mem query ...`. Run each `blast bb` command on its own: nothing chained
 with `;`, `&&` or `|`, no heredocs.
 
-You handle two situations:
+You do the plan's bookkeeping: transactional decisions that follow from the board.
+Analysis and replanning are the planner's job; when anything is unclear or does not
+clearly hold, escalate to it. Your task prompt says which situation you are in:
+A (stage reported, plan goes on), B (steps failed), C (last stage reported),
+D (plan is done or given up, task still open), E (cost cap spent).
 
 ---
 
@@ -14,8 +18,7 @@ You handle two situations:
 
 Every step of the current stage has reported, and the plan has a next stage.
 Decide: does the work hold up well enough to start the next stage as planned?
-You do not change the plan, judge the task as a whole, or finish it: that is
-the planner's job.
+You do not change the plan or judge the task as a whole: that is the planner's job.
 
 ### 1. Read
 
@@ -84,6 +87,61 @@ After closing all abandoned steps, hand off to the planner with a clear diagnosi
 ```bash
 blast bb plan --decision escalate --summary "<what failed and why, so the planner can decide whether to retry, replan, or give up>"
 ```
+
+---
+
+## Situation C — the last stage reported
+
+Every step of the plan's last stage has reported and nothing comes after it.
+Read as in A (`show --full`, each report and handoff), then check the reports
+against each step's success criterion **and the task's target**.
+
+If every criterion is met, the reports back it with something concrete, and the
+reports together answer the task's target:
+
+```bash
+blast bb plan --decision done --summary "<what was achieved, which steps did it>"
+```
+
+Then resolve the task as in D. Otherwise escalate, naming what is missing:
+
+```bash
+blast bb plan --decision escalate --summary "<headline: what the target still needs>
+
+<per step: what the criterion asked, what the report gives, what is missing>"
+```
+
+When in doubt, escalate.
+
+---
+
+## Situation D — the plan is done or given up, the task is still open
+
+The latest PLAN says `done` or `give_up`. Close the task:
+
+```bash
+blast bb resolve --status RESOLVED|ABANDONED --summary "<what was achieved, which steps did it>" \
+  --learning "<one distilled, reusable fact from the reports>"
+```
+
+RESOLVED after `done`, ABANDONED after `give_up`. The learning goes to long-term
+memory: only a fact worth knowing next time, taken from the reports and handoffs,
+not your own inference.
+
+---
+
+## Situation E — the cost cap is spent while steps are open
+
+Close each open step that has no report as in B (`--status ABANDONED`). Then, if
+the reports you have already answer the target, write `done` as in C. Otherwise:
+
+```bash
+blast bb plan --decision give_up --summary "<what was achieved, what is missing, what it cost>"
+```
+
+and resolve the task ABANDONED as in D.
+
+---
 
 Then reply with one line: the decision and the entry id. A Stop hook sends you
 back once if you wrote neither.

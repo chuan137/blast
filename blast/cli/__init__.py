@@ -203,9 +203,10 @@ def _plan_next(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> str:
             else "nothing to decide right now."
     role, work = due
     kind = work["kind"]
-    if role == MANAGER:
-        return (f"every step of the stage reported: the manager checks them, then "
-                f"blast bb plan {tid} --decision next|escalate --summary \"...\"")
+    if role == MANAGER and kind in ("check", "stage_done"):
+        what = "every step of the stage reported" if kind == "check" else "the last stage reported"
+        return (f"{what}: the manager checks them, then "
+                f"blast bb plan {tid} --decision next|escalate|done --summary \"...\"")
     if kind == "finish":
         dec = ps["decision"]
         return f"the plan says {dec}. Close the task: blast bb resolve {tid} --status " + \

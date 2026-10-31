@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from blast.agents.hooks import hook_stop
-from blast.agents.policy import EXPLORER, PLANNER
+from blast.agents.policy import EXPLORER, MANAGER, PLANNER
 from blast.agents.roles import (
     EXPLORER_ALLOWED,
     PLANNER_ALLOWED,
@@ -159,7 +159,8 @@ def test_steps_run_on_their_model_and_the_planner_never_resumes(tmp_path, e):
     # The parent's planner runs again later: still a new session, not --resume.
     e.report_step("t2", "Done.", refs=["refs/note.md"], author="claude-explorer")
     out = run_round(tmp_path, TEST_PROJECT, "t1", planner_spec(), popen=lambda cmd, **kw: seen.append(cmd) or
-                    FakeProc(cmd, lambda: e.record_plan("t1", "done", "Done.", refs=["refs/note.md"])), alive=DEAD)
+                    FakeProc(cmd, lambda: e.record_plan("t1", "done", "Done.", refs=["refs/note.md"])), alive=DEAD,
+                    manager_enabled=False)
     assert out["ran"] and "--resume" not in seen[-1] and flag(seen[-1], "--session-id") != "from-claude"
     started = [r for r in e.get_blackboard_state("t1")["entries"] if r["action"] == "AGENT_STARTED"][-1]
     assert started["work"]["kind"] == "stage_done"
@@ -177,10 +178,11 @@ def test_planner_hook_blocks_until_the_task_needs_nothing_from_it(tmp_path, e):
     assert out["decision"] == "block" and "no plan running" in out["reason"]
     assert hook_stop(PLANNER, io.StringIO('{"stop_hook_active": true}'), _env(tmp_path, "t1")) is None
     e.record_plan("t1", "done", "Nothing to do.", refs=["refs/note.md"])
-    out = json.loads(hook_stop(PLANNER, io.StringIO("{}"), _env(tmp_path, "t1")))
+    assert hook_stop(PLANNER, io.StringIO("{}"), _env(tmp_path, "t1")) is None  # the manager closes it
+    out = json.loads(hook_stop(MANAGER, io.StringIO("{}"), _env(tmp_path, "t1")))
     assert "Close the task" in out["reason"]
-    e.resolve_task("t1", "Nothing to do.", author="claude-planner")
-    assert hook_stop(PLANNER, io.StringIO("{}"), _env(tmp_path, "t1")) is None
+    e.resolve_task("t1", "Nothing to do.", author="claude-manager")
+    assert hook_stop(MANAGER, io.StringIO("{}"), _env(tmp_path, "t1")) is None
 
 
 def test_step_hooks_block_until_the_step_reports(tmp_path, e, capsys):

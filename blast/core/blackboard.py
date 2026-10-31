@@ -54,6 +54,7 @@ from .plans import (
     DECISIONS,
     DECISIONS_BY_AUTHOR,
     DEFAULT_LIMITS,
+    DEFAULT_MANAGER_AUTHOR,
     DEFAULT_MAX_COST_USD,
     DEFAULT_PLANNER_AUTHOR,
     HUMAN_REPLY,
@@ -1152,6 +1153,13 @@ class BlackboardMixin:
                 if ps["over_budget"] and dec not in ("done", "give_up", "escalate"):
                     raise PlanRejected(f"task {task!r} has spent ${ps['cost_usd']:.2f} of ${ps['max_cost_usd']:.2f}: "
                                        f"only done or give_up are allowed")
+                if author == DEFAULT_MANAGER_AUTHOR:
+                    if dec == "done" and ps["has_next_stage"]:
+                        raise PlanRejected("the manager writes done only on the plan's last stage: write next, "
+                                           "or escalate to the planner")
+                    if dec == "give_up" and not ps["over_budget"]:
+                        raise PlanRejected("the manager gives up only when the cost cap is spent: escalate to "
+                                           "the planner instead")
                 if dec == "next":
                     if ps["plan"] is None or ps["stage_index"] is None:
                         raise PlanRejected(f"task {task!r} has no plan running: write one with --decision plan")
@@ -1161,7 +1169,7 @@ class BlackboardMixin:
                 eid = self._entry_id(state, task)
                 extra = before_write(eid) if before_write else []
                 all_refs = list(refs or []) + [r for r in (extra or []) if r not in (refs or [])]
-                if dec not in ("next", "escalate") and not _has_ref_file(all_refs):
+                if dec not in ("next", "escalate") and author != DEFAULT_MANAGER_AUTHOR and not _has_ref_file(all_refs):
                     raise PlanRejected("attach a planner note (blast bb plan --note TEXT): the reasoning, options "
                                        "dropped and what to watch next, for the next planner run")
                 entry: Dict[str, Any] = {

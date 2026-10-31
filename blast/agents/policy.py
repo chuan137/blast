@@ -22,8 +22,8 @@ Planned tasks (docs/design/planner.md) follow their own rules, and need every ta
 on the board (``tasks=``) to apply them:
 
 - an *auto* parent is open only for the planner or the manager, when its plan needs a
-  decision (coordinator_due): the manager when a stage reported in full and the plan
-  goes on, the planner for everything else;
+  decision (coordinator_due): the manager for the bookkeeping (a stage reported, a step failed,
+  the plan is done or over budget), the planner for plans, escalations and replies;
 - a plan step is one run of its role (``plan.role``): due until it has written its
   REPORT, failed once its runs used up the retries without one;
 - a step gets no new runs once its parent has spent its cost cap.
@@ -158,34 +158,44 @@ def coordinator_due(t: Task, tasks: Tasks, *, max_attempts: int = DEFAULT_MAX_AT
     runs on the parent and its retry limit (open_work applies those), or None while its
     steps work or it waits for a person.
 
-    The manager (``check``) when every step of the stage reported, the plan has a next
-    stage and the cost cap is not reached. The manager (``failed``) when steps exhausted
-    their retries without a report — it closes them and escalates. If the manager is not
-    running or its own runs failed, the planner takes over.  The planner otherwise:
+    The manager does the bookkeeping:
+
+      check        every step of the stage reported, the plan has a next stage, cost cap not reached
+      stage_done   every step of the last stage reported: done, or escalate when the target is not met
+      failed       a step used up its retries without a report: close it, escalate
+      finish       the latest decision is done or give_up but the task is still open: resolve it
+      over_budget  the cost cap is spent while steps are still open: close them, give_up (or done)
+
+    If the manager is not running or its own runs failed, the planner takes these over.
+    The planner does the analysis:
 
       plan         no plan yet
-      stage_done   every step of the stage reported, and it is the plan's last stage
-      failed       a step used up its retries and the manager is not available
       escalated    the manager handed the stage over (its PLAN is ``entry``)
       reply        a person answered the planner's question
-      finish       the latest decision is done or give_up but the task is still open
-      over_budget  the cost cap is spent while steps are still open: wind them down
     """
     if not is_parent(t) or t["status"] != "EXPLORING":
         return None
     ps = plan_status(t, tasks)
     base = {"entry": ps["latest"], "status": ps}
     dec = ps["decision"]
+
+    def transact(kind: str) -> Tuple[str, Work]:
+        """Bookkeeping decisions are the manager's; the planner takes them when it is not running
+        or its own runs failed."""
+        if manager_enabled and attempts_since_progress(t["entries"], MANAGER) < max_attempts:
+            return MANAGER, {**base, "kind": kind}
+        return PLANNER, {**base, "kind": kind}
+
     if dec is None:
         return PLANNER, {**base, "kind": "plan"}
     if dec in ("done", "give_up"):
-        return PLANNER, {**base, "kind": "finish"}
+        return transact("finish")
     if dec == "ask":
         return (PLANNER, {**base, "kind": "reply"}) if ps["replied"] else None
     if dec == "escalate":
         return PLANNER, {**base, "kind": "escalated"}
     if ps["over_budget"] and ps["open_children"]:
-        return PLANNER, {**base, "kind": "over_budget"}
+        return transact("over_budget")
     if ps["plan"] is None or ps["stage_index"] is None:
         return PLANNER, {**base, "kind": "plan"}
     failed = [c for c in ps["waiting"] if step_failed(tasks[c], max_attempts=max_attempts, now=now, alive=alive)]
@@ -201,7 +211,7 @@ def coordinator_due(t: Task, tasks: Tasks, *, max_attempts: int = DEFAULT_MAX_AT
     if (ps["has_next_stage"] and not ps["over_budget"] and manager_enabled
             and attempts_since_progress(t["entries"], MANAGER) < max_attempts):
         return MANAGER, {**base, "kind": "check"}
-    return PLANNER, {**base, "kind": "stage_done"}
+    return transact("stage_done")
 
 
 def planner_due(t: Task, tasks: Tasks, **kw: Any) -> Optional[Work]:

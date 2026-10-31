@@ -82,7 +82,7 @@ def test_a_step_reports_and_cannot_decide_or_close(run, engine):
     code, _, err = run("bb", "decide", "t2", "stop", "--summary", "Done.", author="claude-explorer")
     assert code == 3 and "takes no decider checks" in err
     code, _, err = run("bb", "resolve", "t2", "--summary", "Done.", author="claude-explorer")
-    assert code == 3 and "only the planner closes it" in err
+    assert code == 3 and "only the planner or manager closes it" in err
     code, _, err = run("bb", "report", "t2", "--summary", "Found it.", author="claude-explorer")
     assert code == 3 and "needs a handoff doc" in err
     code, out, err = run("bb", "report", "t2", "--summary", "Found it.", "--handoff", "the finding",

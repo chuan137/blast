@@ -69,9 +69,10 @@ PLANNER_REASONS = {
               "what comes next: a new plan, or give up.",
     "escalated": "the manager handed the stage to you: {why}. Read the reports and decide.",
     "reply": "a person answered your question. Read the HUMAN_REPLY and decide what comes next.",
-    "finish": "the latest PLAN says {decision} but the task is still open. Resolve it.",
-    "over_budget": "it has spent its cost cap while steps are still open. Close the open steps ABANDONED, then "
-                   "write done or give_up and resolve the task.",
+    "finish": "the latest PLAN says {decision} but the task is still open (the manager is not available). "
+              "Resolve it.",
+    "over_budget": "it has spent its cost cap while steps are still open (the manager is not available). Close "
+                   "the open steps ABANDONED, then write done or give_up and resolve the task.",
 }
 
 ROLE_NOTES = {
@@ -188,6 +189,13 @@ def manager_prompt(ctx: RunContext) -> str:
     if kind == "failed":
         failed = ", ".join(work.get("failed") or []) or "?"
         return read_prompt("manager", "failed_task.md").format(task=ctx.task, failed=failed)
+    if kind == "stage_done":
+        return read_prompt("manager", "stage_done_task.md").format(task=ctx.task)
+    if kind == "finish":
+        return read_prompt("manager", "finish_task.md").format(
+            task=ctx.task, decision=(work.get("entry") or {}).get("decision"))
+    if kind == "over_budget":
+        return read_prompt("manager", "over_budget_task.md").format(task=ctx.task)
     return read_prompt("manager", "check_task.md").format(task=ctx.task)
 
 

@@ -72,11 +72,8 @@ def hook_stop(role: str, stdin=None, env=None) -> Optional[str]:
             from ..cli import _plan_next
 
             due = coordinator_due(t, tasks)
-            if role == PLANNER and planner_due(t, tasks) is not None:
+            if due and due[0] == role:
                 reasons.append(f"{task} still needs your decision. next: {_plan_next(t, tasks)}")
-            elif role == MANAGER and due and due[0] == MANAGER:
-                reasons.append(f"{task}: the stage still waits for your decision: blast bb plan --decision "
-                               f"next|escalate --summary \"...\"")
         elif t.get("plan_link"):
             owed = step_owed(t, task)
             if owed:
