@@ -1036,7 +1036,12 @@ class BlackboardMixin:
         ps = plan_status(parent, state["tasks"])
         if ps["next_stage"] is None or ps["plan"].get("entry_id") != t["plan_link"].get("plan_entry"):
             return []
-        return self._declare_stage(state, parent["task"], ps["plan"], ps["next_stage"], dict(ps["children"]))
+        try:
+            return self._declare_stage(state, parent["task"], ps["plan"], ps["next_stage"], dict(ps["children"]))
+        except PlanRejected as e:  # an input went away (a task reopened): hand back to the planner
+            log.warning("task %s: not starting stage %s of %s: %s", task, ps["next_stage"] + 1,
+                        parent["task"], e)
+            return []
 
     def plan_status(self, task: str) -> Dict[str, Any]:
         """Where parent ``task`` stands: see blast.core.plans.plan_status."""
@@ -1167,7 +1172,7 @@ class BlackboardMixin:
         self,
         task: str,
         role: str,
-        launch: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]],
+        launch: Callable[[Dict[str, Any], Dict[str, Dict[str, Any]]], Optional[Dict[str, Any]]],
         *,
         timeout: float,
         author: str = "agent",
@@ -1183,7 +1188,8 @@ class BlackboardMixin:
 
         1. Refuse with RunConflictError while any run is active on the task, or while
            ``max_per_cwd`` runs of ``role`` are active in ``cwd`` on this board.
-        2. Call ``launch(task_state)``. It re-checks that the role is due, spawns the
+        2. Call ``launch(task_state, all_task_states)``. It re-checks that the role is due
+           (a parent's planner and a planned child need the other tasks), spawns the
            process (``Popen`` returns in about a millisecond) and returns the fields to
            record, at least ``{"pid": ..., "session_id": ...}``; or None to skip, in
            which case nothing is written.
@@ -1217,7 +1223,7 @@ class BlackboardMixin:
                     if in_cwd >= max_per_cwd:
                         raise RunConflictError(f"{in_cwd} {role} run(s) already active in {cwd}")
 
-                fields = launch(t)
+                fields = launch(t, state["tasks"])
                 if fields is None:
                     return None
                 entry: Dict[str, Any] = {

@@ -7,16 +7,26 @@ A task is *open* for role R when (design: docs/design/blackboard-events.md §3):
 2. R is eligible for the next piece of work:
    - at an open turn boundary (no action awaiting its decider check, not halted,
      budget left), the reviewer is due when the latest finished turn was someone
-     else's PROPOSE or SPIKE_RESULT; explore is due otherwise;
+     else's PROPOSE or SPIKE_RESULT; the worker is due otherwise. The worker is
+     ``explore`` for a task a person declared, and the step's role for a child task
+     of a plan (``plan.role``), whose reviewer only comes when the step asked for one;
    - mid-turn, only if a run wrote the turn's action (or a STOP) and then ended
      without closing the turn: the role of that run comes back to finish it. A
      turn written by an interactive session is never touched;
 3. R has fewer than ``max_attempts`` runs since the task's last domain entry.
+
+Planned tasks (docs/design/planner.md) add two rules, and need every task on the
+board (``tasks=``) to apply them:
+
+- an *auto* parent is open only for the planner, when its plan needs a decision
+  (planner_due);
+- a child gets no new runs once its parent has spent its cost cap.
 """
 from __future__ import annotations
 
 from typing import Any, Dict, Optional, Tuple
 
+from ..core.plans import CLOSED, is_parent, plan_status
 from ..runs import (
     TURN_ACTIONS,
     Alive,
@@ -29,11 +39,14 @@ from ..runs import (
 
 REVIEWER = "reviewer"
 EXPLORE = "explore"
+IMPLEMENT = "implement"
+PLANNER = "planner"
 REVIEWER_AUTHOR = "claude-reviewer"
 REVIEWABLE = ("PROPOSE", "SPIKE_RESULT")
 
 Task = Dict[str, Any]   # one task's state from BlastEngine.get_blackboard_state()
-Work = Dict[str, Any]    # {"kind": "review" | "turn" | "finish", "entry": record or None}
+Tasks = Dict[str, Task]  # every task on the board, by id
+Work = Dict[str, Any]    # {"kind": ..., "entry": record or None, ...}
 
 
 def at_turn_boundary(t: Task) -> bool:
@@ -72,6 +85,18 @@ def explore_due(t: Task, reviewer_enabled: bool = True) -> bool:
     return at_turn_boundary(t) and not (reviewer_enabled and reviewer_due(t))
 
 
+def worker_role(t: Task) -> str:
+    """The role that takes a task's turns: the plan step's role, else explore."""
+    return (t.get("plan_link") or {}).get("role") or EXPLORE
+
+
+def wants_review(t: Task) -> bool:
+    """Does this task alternate its worker with the reviewer? Always for a task a
+    person declared; for a plan step, only when the step asked for it."""
+    link = t.get("plan_link")
+    return True if not link else bool(link.get("review", True))
+
+
 def pending_entry(t: Task) -> Optional[Dict[str, Any]]:
     """The record that leaves the current turn open: an action awaiting its decider
     check, or a decider STOP awaiting its resolve. None at a turn boundary."""
@@ -105,28 +130,118 @@ def orphaned_turn(t: Task, now: Optional[float] = None,
     return None
 
 
-def next_work(t: Task, role: str, *, reviewer_enabled: bool = True, now: Optional[float] = None,
-              alive: Alive = pid_alive) -> Optional[Work]:
-    """What ``role`` would do on this task now, ignoring active runs and retry limits."""
+# -- planned tasks ----------------------------------------------------------------------
+
+def _parent_of(t: Task, tasks: Optional[Tasks]) -> Optional[Task]:
+    link = t.get("plan_link")
+    return tasks.get(link.get("parent")) if link and tasks else None
+
+
+def child_stuck(t: Task, *, max_attempts: int = 2, reviewer_enabled: bool = True,
+                now: Optional[float] = None, alive: Alive = pid_alive) -> bool:
+    """A plan step that cannot move by itself: still EXPLORING, no run active on it, and
+    neither its worker nor (when it asked for one) the reviewer has anything to do
+    within the retry limit. Typically its runs kept failing, or its turn budget ran out
+    on a CONTINUE. The planner decides what happens to it."""
+    if t["status"] != "EXPLORING" or active_runs(t["entries"], now, alive):
+        return False
+    roles = [worker_role(t)] + ([REVIEWER] if reviewer_enabled and wants_review(t) else [])
+    for role in roles:
+        work = _task_work(t, role, reviewer_enabled=reviewer_enabled, now=now, alive=alive)
+        if work is not None and attempts_since_progress(t["entries"], role) < max_attempts:
+            return False
+    return True
+
+
+def planner_due(t: Task, tasks: Tasks, *, max_attempts: int = 2, reviewer_enabled: bool = True,
+                now: Optional[float] = None, alive: Alive = pid_alive) -> Optional[Work]:
+    """What the planner should do on auto parent ``t`` now, ignoring active runs on the
+    parent and retry limits (open_work applies those), or None while its children work
+    or it waits for a person. ``kind`` is one of:
+
+      plan        no plan yet
+      replan      the current stage closed without handing over by itself
+                  (then: replan, the last stage, a step not RESOLVED, or the cost cap)
+      stuck       a step of the current stage cannot move (``stuck``: those child ids)
+      reply       a person answered the planner's question
+      finish      the plan says done or give_up but the parent is still open
+      over_budget the cost cap is spent while steps are still open: wind them down
+    """
+    if not is_parent(t) or t["status"] != "EXPLORING":
+        return None
+    ps = plan_status(t, tasks)
+    base = {"entry": ps["plan"], "status": ps}
+    dec = ps["decision"]
+    if dec is None:
+        return {**base, "kind": "plan"}
+    if dec in ("done", "give_up"):
+        return {**base, "kind": "finish"}
+    if dec == "ask":
+        return {**base, "kind": "reply"} if ps["replied"] else None
+    if ps["over_budget"] and ps["open_children"]:
+        return {**base, "kind": "over_budget"}
+    if ps["stage_index"] is None or ps["stage_closed"]:
+        return {**base, "kind": "replan"}
+    stuck = [c for c in ps["stage_children"]
+             if tasks[c]["status"] not in CLOSED and child_stuck(
+                 tasks[c], max_attempts=max_attempts, reviewer_enabled=reviewer_enabled, now=now, alive=alive)]
+    if stuck:
+        return {**base, "kind": "stuck", "stuck": stuck}
+    return None
+
+
+# -- what a role does next -------------------------------------------------------------
+
+def _task_work(t: Task, role: str, *, reviewer_enabled: bool = True, now: Optional[float] = None,
+               alive: Alive = pid_alive) -> Optional[Work]:
+    """The turn-loop work ``role`` would do on a non-parent task, ignoring active runs and
+    retry limits."""
     if t["status"] != "EXPLORING":
         return None
     orphan = orphaned_turn(t, now, alive)
     if orphan is not None:
         return {"kind": "finish", "entry": orphan[1]} if orphan[0] == role else None
+    review = reviewer_enabled and wants_review(t)
     if role == REVIEWER:
+        if not review:
+            return None
         rec = reviewer_due(t)
         return {"kind": "review", "entry": rec} if rec else None
-    if role == EXPLORE:
-        return {"kind": "turn", "entry": None} if explore_due(t, reviewer_enabled) else None
+    if role == worker_role(t):
+        return {"kind": "turn", "entry": None} if explore_due(t, review) else None
     return None
 
 
+def next_work(t: Task, role: str, *, reviewer_enabled: bool = True, now: Optional[float] = None,
+              alive: Alive = pid_alive, tasks: Optional[Tasks] = None,
+              max_attempts: int = 2) -> Optional[Work]:
+    """What ``role`` would do on this task now, ignoring active runs and retry limits.
+
+    An auto parent is only ever the planner's, and only with ``tasks`` given. A plan
+    step whose parent has spent its cost cap gets no new work."""
+    if t["status"] != "EXPLORING":
+        return None
+    if is_parent(t):
+        if role != PLANNER or tasks is None:
+            return None
+        return planner_due(t, tasks, max_attempts=max_attempts, reviewer_enabled=reviewer_enabled,
+                           now=now, alive=alive)
+    if role == PLANNER:
+        return None
+    parent = _parent_of(t, tasks)
+    if parent is not None and plan_status(parent, tasks)["over_budget"]:
+        return None
+    return _task_work(t, role, reviewer_enabled=reviewer_enabled, now=now, alive=alive)
+
+
 def open_work(t: Task, role: str, *, max_attempts: int = 2, reviewer_enabled: bool = True,
-              now: Optional[float] = None, alive: Alive = pid_alive) -> Optional[Work]:
+              now: Optional[float] = None, alive: Alive = pid_alive,
+              tasks: Optional[Tasks] = None) -> Optional[Work]:
     """The work ``role`` should start now, or None when the task is not open for it."""
     if active_runs(t["entries"], now, alive):
         return None
-    work = next_work(t, role, reviewer_enabled=reviewer_enabled, now=now, alive=alive)
+    work = next_work(t, role, reviewer_enabled=reviewer_enabled, now=now, alive=alive, tasks=tasks,
+                     max_attempts=max_attempts)
     if work is None or attempts_since_progress(t["entries"], role) >= max_attempts:
         return None
     return work

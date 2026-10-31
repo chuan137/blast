@@ -130,7 +130,7 @@ def test_dashboard_shows_active_run(home):
     eng = _eng(home, "alpha")
     eng.declare_task("t_a1", "A1")
     import os
-    eng.start_run("t_a1", REVIEWER, lambda t: {"pid": os.getpid(), "session_id": "s"}, timeout=60,
+    eng.start_run("t_a1", REVIEWER, lambda t, tasks: {"pid": os.getpid(), "session_id": "s"}, timeout=60,
                   author=REVIEWER_AUTHOR)
     t = replay_blackboard(load_project(home, "alpha").blackboard_file)["tasks"][0]
     assert t["active_run"]["role"] == REVIEWER and t["active_run"]["pid"] == os.getpid()

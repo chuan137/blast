@@ -37,7 +37,7 @@ def _task(engine, tid="t_runs", budget=4):
 
 
 def _launch(pid=4242, session_id="s-1", **extra):
-    return lambda t: {"pid": pid, "session_id": session_id, **extra}
+    return lambda t, tasks: {"pid": pid, "session_id": session_id, **extra}
 
 
 def _start(engine, tid, role=EXPLORE, alive=ALIVE, **kw):
@@ -111,7 +111,7 @@ def test_run_on_another_host_is_bounded_by_timeout_only(engine):
 def test_launch_returning_none_writes_nothing(engine):
     tid = _task(engine)
     n = len(_state(engine, tid)["entries"])
-    assert _start(engine, tid, launch=lambda t: None) is None
+    assert _start(engine, tid, launch=lambda t, tasks: None) is None
     assert len(_state(engine, tid)["entries"]) == n
 
 

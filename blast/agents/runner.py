@@ -160,9 +160,9 @@ def run_round(
 
     box: Dict[str, Any] = {}
 
-    def launch(t: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def launch(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         work = open_work(t, spec.name, max_attempts=spec.max_attempts,
-                         reviewer_enabled=reviewer_enabled, alive=alive)
+                         reviewer_enabled=reviewer_enabled, alive=alive, tasks=tasks)
         if work is None:
             return None
         sess = last_session(t["entries"], spec.name, run_cwd)

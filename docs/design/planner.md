@@ -1,6 +1,6 @@
 # Planner：自动规划与派发 — 设计
 
-2026-10-31 · @Chuan Miao · 状态：设计已定，实现中（第 1 步引擎部分已完成）
+2026-10-31 · @Chuan Miao · 状态：设计已定，实现中（第 1、2 步已完成）
 
 ## 背景
 
@@ -185,6 +185,8 @@ planner 通过 `blast bb plan <task> --json - --attach <笔记>` 写 PLAN。引�
 3. planner 在这块工作上的尝试次数少于 `max_attempts`（沿用现有的 `attempts_since_progress`）；
 4. 累计花费没有超过上限。超过上限时 planner 还会被叫一次，但只能写 `done` 或 `give_up` 做总结。
 
+planner 被叫起来时会知道原因（`kind`）：`plan`（还没有计划）、`replan`（阶段结束且没有自动推进）、`stuck`（有子任务卡住，附上是哪几个）、`reply`（人回复了）、`finish`（写了 done / give_up 但还没关闭父任务）、`over_budget`（超了花费上限但还有子任务没关）。
+
 **卡住**的定义：子任务还是 EXPLORING，没有活跃 run，并且没有任何角色能接手（重试次数用完，或预算用完在等人加预算）。这时由 planner 决定是重试、换方案，还是放弃。planner 可以用现有的 `resolve_task` 把卡住的子任务标成 `ABANDONED`，然后写新 PLAN。
 
 ### 子任务由谁跑
@@ -288,7 +290,7 @@ PLAN #3  ask  "s1b 测不出来，要不要只做 s1a 的方案？"   [回答]
 ## 实现步骤
 
 1. ~~引擎：`record_plan`（校验 + PLAN + 第一阶段子任务声明，在同一把锁内）、子任务 resolve 时的阶段推进和 `inputs` 解析、`HUMAN_REPLY`、replay 中的父子关系和阶段状态推导、`--auto` 声明、planner 子任务 `RESOLVED` 时必须附交接文档。配单元测试。~~（已完成：`blast/core/plans.py`、`BlastEngine.record_plan` / `reply_task` / `plan_status`、`tests/test_plans.py`）
-2. policy：`planner_due`、子任务按 `plan.role` 派发、“卡住”的判定。配单元测试，覆盖现有任务行为不变。
+2. ~~policy：`planner_due`、子任务按 `plan.role` 派发、“卡住”的判定。配单元测试，覆盖现有任务行为不变。~~（已完成：`blast/agents/policy.py`、`tests/test_plan_policy.py`）
 3. CLI：`blast bb plan`、`blast bb reply`、`blast bb declare --auto --max-cost`、`blast bb resolve --attach`。
 4. 角色：planner 和 explore 的 RoleSpec 与提示词；`RunContext.model`。
 5. Dispatcher 和 server 参数，加花费检查。

@@ -101,7 +101,7 @@ class Dispatcher:
                     if not self._has_slot(spec, cwd) or (p.id, tid) in self._running:
                         continue
                     if open_work(t, spec.name, max_attempts=spec.max_attempts,
-                                 reviewer_enabled=reviewer_enabled, alive=self.alive) is None:
+                                 reviewer_enabled=reviewer_enabled, alive=self.alive, tasks=tasks) is None:
                         continue
                     self._spawn(p.id, tid, spec, cwd)
                     started.append((p.id, tid))
