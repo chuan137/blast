@@ -939,7 +939,7 @@ class BlackboardMixin:
                 link = t.get("plan_link")
                 if link and author not in STEP_CLOSERS:
                     raise PlanRejected(
-                        f"task {task!r} is a step of {link.get('parent')}'s plan: only the planner closes it. "
+                        f"task {task!r} is a step of {link.get('parent')}'s plan: only the planner or manager closes it. "
                         f"End your step with blast bb report --summary ... --handoff ...")
                 eid = self._entry_id(state, task, entry_id)
                 extra_refs = before_write(eid) if before_write else []

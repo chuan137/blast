@@ -115,13 +115,27 @@ def active_runs(entries: Sequence[Dict[str, Any]], now: Optional[float] = None,
 
 def attempts_since_progress(entries: Sequence[Dict[str, Any]], role: str) -> int:
     """Runs of ``role`` started since the task's last domain entry: failed or still running tries
-    at the same piece of work. A successful run writes a domain entry, which resets the count."""
+    at the same piece of work. A successful run writes a domain entry, which resets the count.
+
+    Billing error runs (``data.billing_error``) are excluded: they are retriable once the account
+    is topped up and should not burn the attempt budget."""
     last = -1
     for i, rec in enumerate(entries):
         if rec.get("action") in DOMAIN_ACTIONS:
             last = i
-    return sum(1 for rec in entries[last + 1:]
-               if rec.get("action") == AGENT_STARTED and rec.get("role") == role)
+    # Build a map from AGENT_STARTED entry_id -> its AGENT_FINISHED data, for billing exclusion.
+    finished_data: Dict[str, Dict] = {}
+    for rec in entries:
+        if rec.get("action") == AGENT_FINISHED:
+            sid = rec.get("started_id")
+            if sid:
+                finished_data[sid] = rec.get("data") or {}
+    return sum(
+        1 for rec in entries[last + 1:]
+        if rec.get("action") == AGENT_STARTED
+        and rec.get("role") == role
+        and not finished_data.get(rec.get("entry_id") or "", {}).get("billing_error")
+    )
 
 
 def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str]) -> Optional[Tuple[str, int]]:

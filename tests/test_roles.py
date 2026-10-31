@@ -291,10 +291,14 @@ def test_the_server_log_says_what_a_run_wrote(tmp_path, e, caplog):
     assert out["wrote"] == ["PLAN t1.2 plan", "started t2 (look, explorer)"]
     with caplog.at_level(logging.INFO, logger="blast.agents"):
         out = run_round(tmp_path, TEST_PROJECT, "t2", explorer_spec(), popen=popen, alive=DEAD)
-    assert "explorer[sonnet] test:t2 run t2.1: started pid=4000000" in caplog.text  # the role's default
+    started = next(r for r in caplog.records if "started" in r.message)
+    assert started.role == "explorer[sonnet]" and started.topic == "test:t2"  # type: ignore[attr-defined]
+    assert "run t2.1: started pid=4000000" in started.message
     caplog.clear()
     assert out["wrote"] == ["SPIKE_RESULT t2.2", "REPORT t2.3"]
     with caplog.at_level(logging.INFO, logger="blast.agents"):
         log_run(out)
-    assert ("explorer[sonnet] test:t2 run t2.1..t2.4: ok $0.0200 0s, wrote SPIKE_RESULT t2.2, REPORT t2.3 "
-            "(step, session from-cla new)") in caplog.text
+    finished = next(r for r in caplog.records if "run t2.1" in r.message)
+    assert "run t2.1..t2.4: ok, wrote SPIKE_RESULT t2.2, REPORT t2.3 (step, session from-cla new)" in finished.message
+    assert finished.role == "explorer[sonnet]" and finished.topic == "test:t2"  # type: ignore[attr-defined]
+    assert finished.cost_usd == "$0.0200" and finished.elapsed == "0s"  # type: ignore[attr-defined]

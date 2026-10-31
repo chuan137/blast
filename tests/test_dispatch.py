@@ -5,7 +5,13 @@ import time
 
 import pytest
 
-from blast.agents.dispatch import Dispatcher
+from blast.agents.dispatch import (
+    BILLING_BACKOFF_INITIAL,
+    Dispatcher,
+    _BILLING_PHRASES,
+    _is_billing_error,
+    _parse_reset_seconds,
+)
 from blast.agents.policy import EXPLORER, REVIEWER, REVIEWER_AUTHOR
 from blast.agents.runner import RoleSpec
 from blast.dashboard import replay_blackboard
@@ -135,3 +141,79 @@ def test_dashboard_shows_active_run(home):
     t = replay_blackboard(load_project(home, "alpha").blackboard_file)["tasks"][0]
     assert t["active_run"]["role"] == REVIEWER and t["active_run"]["pid"] == os.getpid()
     assert t["total_entries"] == 1  # the run record is not a card
+
+
+def test_billing_error_detection():
+    assert _is_billing_error({"outcome": "error", "result": "Your account has run out of credits."})
+    assert _is_billing_error({"outcome": "error", "result": "Insufficient credits to complete request."})
+    assert not _is_billing_error({"outcome": "error", "result": "exit code 1"})
+    assert not _is_billing_error({"outcome": "ok", "result": "Your account has run out of credits."})
+def test_parse_reset_seconds():
+    from datetime import datetime, timedelta
+    # Build a time string 30 minutes from now in 12-hour format.
+    future = datetime.now() + timedelta(minutes=30)
+    hour12 = future.hour % 12 or 12
+    ampm = "pm" if future.hour >= 12 else "am"
+    text = f"You've hit your 5-hour limit · resets {hour12}:{future.minute:02d}{ampm} (Europe/Berlin)"
+    secs = _parse_reset_seconds(text)
+    assert secs is not None
+    assert 25 * 60 < secs < 35 * 60  # roughly 30 minutes
+
+    assert _parse_reset_seconds("no time here") is None
+    assert _parse_reset_seconds("") is None
+
+
+def test_billing_backoff_pauses_scan(home):
+    eng = _eng(home, "alpha")
+    eng.declare_task("t_a1", "A1")
+
+    calls = []
+
+    def runner(home, project, task, spec, **kw):
+        calls.append((project, task))
+        return {"project": project, "task": task, "role": spec.name, "ran": True,
+                "outcome": "error", "result": "Your account has run out of credits.",
+                "cost_usd": 0.01, "seconds": 1.0, "wrote": [], "work": {}}
+
+    d = Dispatcher(home, interval=0.05, runner=runner, alive=DEAD, auto_only=False)
+    d.subscribe(_spec())
+    d.start()
+    assert _wait(lambda: len(calls) >= 1)
+    d.stop()
+
+    # After a billing error the backoff is set; a second scan must not start another run.
+    assert d._billing_backoff_until > time.monotonic()
+    assert len(calls) == 1  # only one attempt, not retried immediately
+    assert d._billing_backoff == BILLING_BACKOFF_INITIAL * 2  # doubled for next time
+
+
+def test_billing_backoff_retries_after_expiry(home):
+    eng = _eng(home, "alpha")
+    eng.declare_task("t_a1", "A1")
+
+    attempt = 0
+    first_done = threading.Event()
+
+    def runner(home, project, task, spec, **kw):
+        nonlocal attempt
+        attempt += 1
+        if attempt == 1:
+            out = {"project": project, "task": task, "role": spec.name, "ran": True,
+                   "outcome": "error", "result": "Your account has run out of credits.",
+                   "cost_usd": 0.01, "seconds": 1.0, "wrote": [], "work": {}}
+            first_done.set()
+            return out
+        return {"project": project, "task": task, "role": spec.name, "ran": True,
+                "outcome": "ok", "cost_usd": 0.01, "seconds": 1.0, "wrote": [], "work": {}}
+
+    d = Dispatcher(home, interval=0.05, runner=runner, alive=DEAD, auto_only=False)
+    d.subscribe(_spec())
+    d.start()
+    # Wait for the first billing error, then expire the backoff so the next scan retries.
+    assert first_done.wait(5)
+    assert _wait(lambda: d._billing_backoff_until > 0)
+    d._billing_backoff_until = time.monotonic() - 1  # expire it now
+    d.poke()  # wake the dispatcher so it rescans immediately
+    assert _wait(lambda: attempt >= 2)
+    d.stop()
+    assert d._billing_backoff == BILLING_BACKOFF_INITIAL  # reset after ok run

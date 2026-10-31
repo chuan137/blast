@@ -17,9 +17,11 @@ for our own runs and again atomically by ``BlastEngine.start_run`` against every
 from __future__ import annotations
 
 import logging
+import re
 import signal
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -27,12 +29,42 @@ from ..core import BlastEngine
 from ..projects import Project, list_projects
 from ..runs import Alive, pid_alive
 from .policy import MANAGER, REVIEWER, open_work
-from .runner import LiveRuns, RoleSpec, log_run, run_round
+from .runner import LiveRuns, RoleSpec, _BILLING_PHRASES, log_run, run_round
 
 log = logging.getLogger("blast.agents")
 
 Key = Tuple[str, str]  # (project_id, task_id)
 Handler = Callable[[Dict[str, Any]], None]
+
+# Phrases in the Claude Code result text that indicate a billing/credits problem.
+# Re-exported here for the backoff check; the canonical definition is in runner.py.
+BILLING_BACKOFF_INITIAL = 300.0    # 5 min first pause
+BILLING_BACKOFF_MAX = 3600.0       # 1 hr ceiling
+
+
+def _is_billing_error(out: Dict[str, Any]) -> bool:
+    result = str(out.get("result") or "").lower()
+    return out.get("outcome") == "error" and any(p in result for p in _BILLING_PHRASES)
+
+
+def _parse_reset_seconds(result: str) -> Optional[float]:
+    """Parse 'resets H:MMam/pm (Timezone)' from the error text and return seconds until then.
+
+    Returns None if the pattern isn't found or the time is in the past."""
+    m = re.search(r'resets\s+(\d{1,2}):(\d{2})\s*(am|pm)', result, re.IGNORECASE)
+    if not m:
+        return None
+    hour, minute, ampm = int(m.group(1)), int(m.group(2)), m.group(3).lower()
+    if ampm == "pm" and hour != 12:
+        hour += 12
+    elif ampm == "am" and hour == 12:
+        hour = 0
+    now = datetime.now()
+    reset = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    delta = (reset - now).total_seconds()
+    if delta < 0:
+        delta += 86400  # wraps past midnight
+    return delta if delta > 0 else None
 
 
 class Dispatcher:
@@ -53,6 +85,8 @@ class Dispatcher:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._billing_backoff: float = BILLING_BACKOFF_INITIAL  # current backoff interval, doubles on repeat
+        self._billing_backoff_until: float = 0.0               # monotonic; 0 = not backing off
 
     def subscribe(self, spec: RoleSpec, handler: Optional[Handler] = None) -> "Dispatcher":
         """Run ``spec`` on tasks open for it; ``handler`` gets each run_round result."""
@@ -85,6 +119,9 @@ class Dispatcher:
         started: List[Key] = []
         if not self.specs:
             return started
+        remaining = self._billing_backoff_until - time.monotonic()
+        if remaining > 0:
+            return started
         reviewer_enabled = REVIEWER in self.specs
         for p in list_projects(self.home):
             cwd = self._cwd(p)
@@ -98,6 +135,8 @@ class Dispatcher:
             for tid, t in tasks.items():  # board order: oldest declared first
                 for spec in self.specs.values():
                     if self._stop.is_set():
+                        return started
+                    if self._billing_backoff_until > time.monotonic():
                         return started
                     if not self._has_slot(spec, cwd) or (p.id, tid) in self._running:
                         continue
@@ -127,6 +166,25 @@ class Dispatcher:
                                   reviewer_enabled=REVIEWER in self.specs, alive=self.alive,
                                   auto_only=self.auto_only, manager_enabled=MANAGER in self.specs)
                 log_run(out)
+                if _is_billing_error(out):
+                    result_text = str(out.get("result") or "")
+                    parsed = _parse_reset_seconds(result_text)
+                    delay = parsed if parsed is not None else self._billing_backoff
+                    # Set backoff BEFORE finally wakes the dispatcher, so scan sees it immediately.
+                    self._billing_backoff_until = time.monotonic() + delay
+                    role_label = out.get("model") and f"{spec.name}[{out['model']}]" or spec.name
+                    reset_at = time.strftime("%H:%M:%S", time.localtime(time.time() + delay))
+                    if parsed is not None:
+                        log.warning("billing error — retrying at %s (%.0fs, from error text)",
+                                    reset_at, delay,
+                                    extra={"role": role_label, "topic": f"{project}:{task}"})
+                    else:
+                        log.warning("billing error — pausing all dispatch for %.0fs (retry at ~%s)",
+                                    delay, reset_at,
+                                    extra={"role": role_label, "topic": f"{project}:{task}"})
+                        self._billing_backoff = min(self._billing_backoff * 2, BILLING_BACKOFF_MAX)
+                elif out.get("outcome") == "ok":
+                    self._billing_backoff = BILLING_BACKOFF_INITIAL  # reset on success
             except Exception:  # noqa: BLE001
                 log.exception("%s %s:%s: run failed", spec.name, project, task)
             finally:

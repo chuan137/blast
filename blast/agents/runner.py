@@ -24,9 +24,28 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..core import BlastEngine, RunConflictError
 from ..runs import DEFAULT_TIMEOUT, DOMAIN_ACTIONS, RUN_ACTIONS, Alive, last_session, pid_alive
-from .policy import REVIEWER, open_work
+from .policy import DEFAULT_MAX_ATTEMPTS, REVIEWER, open_work
 
 log = logging.getLogger("blast.agents")
+
+# Phrases in the Claude Code result text that indicate a retriable capacity problem
+# (billing/credits exhausted, rate limits). Stored in AGENT_FINISHED data so attempt
+# counting can skip them.
+_BILLING_PHRASES = ("out of credits", "credit balance", "billing", "payment", "usage limit",
+                    "quota exceeded", "insufficient credits", "account has run out",
+                    "5-hour limit", "hour limit", "rate limit", "resets ", "too many requests")
+
+
+class _CostFilter(logging.Filter):
+    """Inject run metadata onto every blast.agents LogRecord so the format string can reference it."""
+    def filter(self, record: logging.LogRecord) -> bool:
+        for attr, default in (("cost_usd", "-"), ("elapsed", "-"), ("role", "-"), ("topic", "-")):
+            if not hasattr(record, attr):
+                setattr(record, attr, default)
+        return True
+
+
+log.addFilter(_CostFilter())
 
 
 @dataclass
@@ -54,7 +73,7 @@ class RoleSpec:
     timeout: float = DEFAULT_TIMEOUT
     max_running: int = 1           # across all projects, enforced by the dispatcher
     max_per_cwd: int = 1           # per working directory, enforced atomically by start_run
-    max_attempts: int = 2          # runs per piece of work before giving up until the board moves
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS          # runs per piece of work before giving up until the board moves
     max_rounds_per_session: int = 50
     resume: bool = True            # resume the role's last good session on the task; the planner starts fresh
     model: Optional[str] = None    # the role's default model (None: Claude Code's own); a plan step may name another
@@ -121,6 +140,9 @@ def _wait(proc: subprocess.Popen, timeout: float) -> Tuple[Dict[str, Any], bool]
     try:
         res = json.loads(stdout or "")
         if isinstance(res, dict):
+            # Preserve stderr alongside the parsed JSON so callers can log it when result is empty.
+            if stderr and not res.get("result"):
+                res = {**res, "result": stderr[-2000:]}
             return res, False
     except (TypeError, ValueError):
         pass
@@ -240,8 +262,8 @@ def run_round(
         return {**out, "skipped": "nothing to do"}
 
     proc, ctx = box["proc"], box["ctx"]
-    log.info("%s %s:%s run %s: started pid=%s", _who(spec.name, started.get("model")), project, task,
-             started["entry_id"], started.get("pid"))
+    log.info("run %s: started pid=%s", started["entry_id"], started.get("pid"),
+             extra={"role": _who(spec.name, started.get("model")), "topic": f"{project}:{task}"})
     key = (project, task, spec.name)
     if live is not None:
         live.add(key, proc)
@@ -265,9 +287,12 @@ def run_round(
     sid = res.get("session_id") or ctx.session_id
     cost = res.get("total_cost_usd")
     seconds = round(time.time() - t0, 1)
+    result_text = res.get("result") or ""
+    billing = outcome == "error" and any(p in result_text.lower() for p in _BILLING_PHRASES)
     finished = eng.finish_run(task, started["entry_id"], outcome, session_id=sid, cost_usd=cost,
                               data={"subtype": res.get("subtype"), "seconds": seconds,
-                                    "returncode": proc.returncode})
+                                    "returncode": proc.returncode,
+                                    **({"billing_error": True} if billing else {})})
     try:
         wrote = [_brief(e) for e in _written(eng, task, started["entry_id"])]
     except Exception:  # noqa: BLE001 - only for the log
@@ -284,24 +309,55 @@ def _who(role: Any, model: Optional[str]) -> str:
     return f"{role}[{model}]" if model else f"{role}"
 
 
+def _error_detail(result: str) -> str:
+    """Best single-line summary of a Claude Code error result string."""
+    text = result.strip()
+    # Try each line: if it parses as JSON and has a message field, use that.
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                msg = (obj.get("error") or {}).get("message") or obj.get("message") or obj.get("result")
+                if msg:
+                    return str(msg)
+        except ValueError:
+            pass
+        return line  # last non-empty line as fallback
+    return text[:200]
+
+
 def log_run(out: Dict[str, Any]) -> None:
-    where = f"{out.get('project')}:{out.get('task')}"
+    role = _who(out.get("role"), out.get("model"))
+    topic = f"{out.get('project')}:{out.get('task')}"
     if not out.get("ran"):
         if out.get("subtype") == "spawn_failed":
-            log.error("%s %s: could not start: %s", out.get("role"), where, out.get("result"))
+            log.error("could not start: %s", out.get("result"),
+                      extra={"role": role, "topic": topic})
         elif out.get("skipped") and out["skipped"] != "nothing to do":
-            log.info("%s %s: skipped (%s)", out.get("role"), where, out["skipped"])
+            log.info("skipped (%s)", out["skipped"],
+                     extra={"role": role, "topic": topic})
         return
     # The run as the board and the dashboard show it: AGENT_STARTED..AGENT_FINISHED, and every
     # entry it wrote in between. Why it was started comes last.
     work = out.get("work") or {}
     why = work.get("kind", "?") + (f" {work['entry_id']}" if work.get("entry_id") else "")
     wrote = ", ".join(out.get("wrote") or []) or "nothing"
-    log.info("%s %s run %s..%s: %s $%.4f %.0fs, wrote %s (%s, session %s %s)",
-             _who(out.get("role"), out.get("model")), where,
-             out.get("started"), out.get("finished"), out.get("outcome"), out.get("cost_usd") or 0,
-             out.get("seconds") or 0, wrote, why, (out.get("session_id") or "")[:8],
-             "resumed" if out.get("resumed") else "new")
+    outcome = out.get("outcome")
+    cost = out.get("cost_usd") or 0.0
+    fields = {"role": role, "topic": topic,
+              "cost_usd": f"${cost:.4f}", "elapsed": f"{out.get('seconds') or 0:.0f}s"}
+    _log = log.error if outcome not in ("ok", "skipped", None) else log.info
+    _log("run %s..%s: %s, wrote %s (%s, session %s %s)",
+         out.get("started"), out.get("finished"), outcome,
+         wrote, why, (out.get("session_id") or "")[:8],
+         "resumed" if out.get("resumed") else "new",
+         extra=fields)
+    if outcome not in ("ok", "skipped", None) and out.get("result"):
+        log.error("error detail: %s", _error_detail(str(out["result"])),
+                  extra={"role": role, "topic": topic})
 
 
 __all__ = ["LiveRuns", "RoleSpec", "RunContext", "SpawnFailed", "kill_group", "log_run", "run_round",

@@ -183,6 +183,11 @@ def manager_system(ctx: RunContext) -> str:
 
 
 def manager_prompt(ctx: RunContext) -> str:
+    work = ctx.work or {}
+    kind = work.get("kind", "check")
+    if kind == "failed":
+        failed = ", ".join(work.get("failed") or []) or "?"
+        return read_prompt("manager", "failed_task.md").format(task=ctx.task, failed=failed)
     return read_prompt("manager", "check_task.md").format(task=ctx.task)
 
 

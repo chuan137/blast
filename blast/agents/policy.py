@@ -48,6 +48,10 @@ EXPLORER = "explorer"
 IMPLEMENTER = "implementer"
 PLANNER = "planner"
 MANAGER = "manager"
+
+# Runs of one role per piece of work (since the task's last domain entry) before it waits for the
+# board to move. Capacity errors (billing, 5-hour/rate limit) do not count: see runs.attempts_since_progress.
+DEFAULT_MAX_ATTEMPTS = 2
 REVIEWER_AUTHOR = "claude-reviewer"
 REVIEWABLE = ("PROPOSE", "SPIKE_RESULT")
 
@@ -137,7 +141,7 @@ def _parent_of(t: Task, tasks: Optional[Tasks]) -> Optional[Task]:
     return tasks.get(link.get("parent")) if link and tasks else None
 
 
-def step_failed(t: Task, *, max_attempts: int = 2, now: Optional[float] = None,
+def step_failed(t: Task, *, max_attempts: int = DEFAULT_MAX_ATTEMPTS, now: Optional[float] = None,
                 alive: Alive = pid_alive) -> bool:
     """A plan step whose runs used up their retries without a REPORT. A step without
     the auto tag waits for a person instead, so it never fails."""
@@ -148,19 +152,20 @@ def step_failed(t: Task, *, max_attempts: int = 2, now: Optional[float] = None,
     return attempts_since_progress(t["entries"], worker_role(t)) >= max_attempts
 
 
-def coordinator_due(t: Task, tasks: Tasks, *, max_attempts: int = 2, manager_enabled: bool = True,
+def coordinator_due(t: Task, tasks: Tasks, *, max_attempts: int = DEFAULT_MAX_ATTEMPTS, manager_enabled: bool = True,
                     now: Optional[float] = None, alive: Alive = pid_alive) -> Optional[Tuple[str, Work]]:
     """(role, work) for whoever should decide on auto parent ``t`` now, ignoring active
     runs on the parent and its retry limit (open_work applies those), or None while its
     steps work or it waits for a person.
 
     The manager (``check``) when every step of the stage reported, the plan has a next
-    stage and the cost cap is not reached. If the manager is not running, or its own
-    runs failed, the planner takes it (``stage_done``). The planner otherwise:
+    stage and the cost cap is not reached. The manager (``failed``) when steps exhausted
+    their retries without a report — it closes them and escalates. If the manager is not
+    running or its own runs failed, the planner takes over.  The planner otherwise:
 
       plan         no plan yet
       stage_done   every step of the stage reported, and it is the plan's last stage
-      failed       a step used up its retries without a report (``failed``: their ids)
+      failed       a step used up its retries and the manager is not available
       escalated    the manager handed the stage over (its PLAN is ``entry``)
       reply        a person answered the planner's question
       finish       the latest decision is done or give_up but the task is still open
@@ -187,6 +192,9 @@ def coordinator_due(t: Task, tasks: Tasks, *, max_attempts: int = 2, manager_ena
     if len(failed) < len(ps["waiting"]):
         return None  # steps still running or due
     if failed:
+        if (manager_enabled
+                and attempts_since_progress(t["entries"], MANAGER) < max_attempts):
+            return MANAGER, {**base, "kind": "failed", "failed": failed}
         return PLANNER, {**base, "kind": "failed", "failed": failed}
     if not ps["reported"]:
         return PLANNER, {**base, "kind": "plan"}  # the stage's steps were all closed by hand
@@ -229,7 +237,7 @@ def _task_work(t: Task, role: str, *, reviewer_enabled: bool = True, now: Option
 
 def next_work(t: Task, role: str, *, reviewer_enabled: bool = True, now: Optional[float] = None,
               alive: Alive = pid_alive, tasks: Optional[Tasks] = None,
-              max_attempts: int = 2, manager_enabled: bool = True) -> Optional[Work]:
+              max_attempts: int = DEFAULT_MAX_ATTEMPTS, manager_enabled: bool = True) -> Optional[Work]:
     """What ``role`` would do on this task now, ignoring active runs and retry limits.
 
     An auto parent is only ever the planner's or the manager's, and only with ``tasks``
@@ -250,7 +258,7 @@ def next_work(t: Task, role: str, *, reviewer_enabled: bool = True, now: Optiona
     return _task_work(t, role, reviewer_enabled=reviewer_enabled, now=now, alive=alive)
 
 
-def open_work(t: Task, role: str, *, max_attempts: int = 2, reviewer_enabled: bool = True,
+def open_work(t: Task, role: str, *, max_attempts: int = DEFAULT_MAX_ATTEMPTS, reviewer_enabled: bool = True,
               now: Optional[float] = None, alive: Alive = pid_alive,
               tasks: Optional[Tasks] = None, auto_only: bool = False,
               manager_enabled: bool = True) -> Optional[Work]:

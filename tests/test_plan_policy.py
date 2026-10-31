@@ -89,7 +89,7 @@ def test_each_step_is_one_run_of_its_role(e, parent):
     assert work(e, "t2", EXPLORER) is None and work(e, "t2", REVIEWER) is None  # nothing automatic after
 
 
-def test_a_step_whose_runs_fail_without_a_report_goes_to_the_planner(e, parent):
+def test_a_step_whose_runs_fail_without_a_report_goes_to_the_manager(e, parent):
     plan(e, [{"id": "s1", "steps": [step("a"), step("b")]}])
     failed_run(e, "t2", EXPLORER)
     assert due(e) is None  # one retry left
@@ -99,6 +99,15 @@ def test_a_step_whose_runs_fail_without_a_report_goes_to_the_planner(e, parent):
     assert due(e) is None  # t3 still working: wait for the stage to settle
     report(e, "t3")
     role, w = due(e)
+    assert role == MANAGER and w["kind"] == "failed" and w["failed"] == ["t2"]
+
+
+def test_a_failed_stage_falls_back_to_planner_when_manager_unavailable(e, parent):
+    plan(e, [{"id": "s1", "steps": [step("a"), step("b")]}])
+    failed_run(e, "t2", EXPLORER)
+    failed_run(e, "t2", EXPLORER)
+    report(e, "t3")
+    role, w = due(e, manager_enabled=False)
     assert role == PLANNER and w["kind"] == "failed" and w["failed"] == ["t2"]
 
 

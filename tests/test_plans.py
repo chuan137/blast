@@ -109,7 +109,7 @@ def test_a_step_writes_freely_takes_no_decides_and_does_not_close_itself(e):
     e.record_turn("t2", "SPIKE_RESULT", "Measured again.", author="claude-explorer")  # no turn gating
     with pytest.raises(TurnOrderError, match="takes no decider checks"):
         e.decide_turn("t2", "STOP", "Done.", author="claude-explorer")
-    with pytest.raises(PlanRejected, match="only the planner closes it"):
+    with pytest.raises(PlanRejected, match="only the planner or manager closes it"):
         e.resolve_task("t2", "Done.", author="claude-explorer")
     before = e.blackboard_file.read_bytes()
     with pytest.raises(PlanRejected, match="handoff doc"):

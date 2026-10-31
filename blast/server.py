@@ -573,6 +573,15 @@ def main(argv=None) -> None:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    # blast.agents lines carry cost_usd as a structured field; give them their own handler
+    # so the format can render it.  propagate=False avoids a duplicate from the root handler.
+    agents_handler = logging.StreamHandler()
+    agents_handler.setFormatter(logging.Formatter(
+        "%(asctime)s %(levelname)s %(name)s %(role)s %(topic)s %(message)s  cost=%(cost_usd)s elapsed=%(elapsed)s"
+    ))
+    agents_log = logging.getLogger("blast.agents")
+    agents_log.addHandler(agents_handler)
+    agents_log.propagate = False
     embedder = None if args.no_embed else LocalEmbedder(args.model)
     try:
         server = make_server(embedder, args.host, args.port, blast_home(args.home))
