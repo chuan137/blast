@@ -56,19 +56,19 @@ flowchart LR
   "summary": "两个方向都有依据：先并行测两个方案，再实现胜出的那个并评审。测完要看数据再定实现哪个，所以 s1 之后复盘。",
   "stages": [
     {"id": "s1", "then": "replan", "steps": [
-      {"id": "s1a", "role": "explore", "model": "sonnet",
+      {"id": "s1a", "role": "explorer", "model": "sonnet",
        "title": "测 LRU 方案的内存占用",
        "target": "在 bench/ 下给出 10k 条目的 RSS 数据",
        "success": "附带日志，RSS 有具体数字",
        "budget_turns": 3, "review": true, "writes": false,
        "inputs": ["t6.5", "refs/t6-handoff.md"]},
-      {"id": "s1b", "role": "explore", "model": "sonnet",
+      {"id": "s1b", "role": "explorer", "model": "sonnet",
        "title": "测定期压缩方案的停顿时间",
        "target": "p99 停顿时间", "success": "附带日志",
        "budget_turns": 3, "review": true, "writes": false}
     ]},
     {"id": "s2", "then": "continue", "steps": [
-      {"id": "s2a", "role": "implement", "model": "sonnet", "title": "实现胜出的方案",
+      {"id": "s2a", "role": "implementer", "model": "sonnet", "title": "实现胜出的方案",
        "target": "...", "success": "测试通过", "budget_turns": 4, "review": true, "writes": true,
        "inputs": ["s1a", "s1b"]}
     ]}
@@ -97,12 +97,12 @@ flowchart LR
 
 ```json
 "plan": {"parent": "t5", "plan_entry": "t5.4", "stage": "s1", "stage_index": 0, "step": "s1a",
-         "role": "explore", "model": "sonnet", "review": true, "writes": false}
+         "role": "explorer", "model": "sonnet", "review": true, "writes": false}
 ```
 
 `title` / `target` / `budget_max_turns` 直接取自步骤。`constraints` 是父任务的约束加上 `Success: <success>`，`inputs` 解析后写进 `refs`。
 
-步骤的默认值：`model` 为空（用角色的默认模型），`budget_turns` 3，`review` true，`writes` 取角色的默认值（`implement` 为 true，`explore` 为 false，`explore` 不能设为 true），阶段的 `then` 默认 `replan`。
+步骤的默认值：`model` 为空（用角色的默认模型），`budget_turns` 3，`review` true，`writes` 取角色的默认值（`implementer` 为 true，`explorer` 为 false，`explorer` 不能设为 true），阶段的 `then` 默认 `replan`。
 
 子任务不是一次全建好的：写 PLAN 时只建第一阶段的，后面的阶段在进入时才建（第 3 节“阶段推进”）。
 
@@ -143,7 +143,7 @@ planner 通过 `blast bb plan <task> --decision plan --stages @stages.json --sum
 
 | 检查 | 默认值 |
 | --- | --- |
-| 步骤的角色必须在角色表里 | `explore`、`implement`（评审不是单独的步骤，用步骤的 `review` 开关） |
+| 步骤的角色必须在角色表里 | `explorer`、`implementer`（评审不是单独的步骤，用步骤的 `review` 开关） |
 | 模型必须在该角色的允许列表里 | 按角色配置 |
 | 单个 PLAN 的阶段数上限 | 4 |
 | 单个阶段的步骤数上限 | 4 |
@@ -191,7 +191,7 @@ planner 被叫起来时会知道原因（`kind`）：`plan`（还没有计划）
 
 ### 子任务由谁跑
 
-现在 policy 里写死了：轮次边界上不是 reviewer 就是 explore。改成：
+现在 policy 里写死了：轮次边界上不是 reviewer 就是 explorer。改成：
 
 - 子任务在轮次边界上，由 `plan.role` 指定的角色接手；
 - `review: true` 时，和现在一样，执行者和 reviewer 交替；
@@ -209,9 +209,9 @@ planner 被叫起来时会知道原因（`kind`）：`plan`（还没有计划）
 
 ```
 t5 (父)   PLAN #2 → 建 t7、t8、t9，之后父任务上没有 run
-t7        explore 第 1 轮 ─→ reviewer 评审 ─→ explore 第 2 轮 …
-t8        explore 第 1 轮 ─→ 等 reviewer 空出来 ─→ 评审 …
-t9        排队，等 explore 有空位
+t7        explorer 第 1 轮 ─→ reviewer 评审 ─→ explorer 第 2 轮 …
+t8        explorer 第 1 轮 ─→ 等 reviewer 空出来 ─→ 评审 …
+t9        排队，等 explorer 有空位
           三个都关闭后 → 按 then 推进，或叫 planner 复盘
 ```
 
@@ -242,17 +242,17 @@ planner 只处理 `auto` 任务（`blast bb declare --auto`，或 dashboard 上�
 | 角色 | 作用 | 工具 | 默认模型 | 超时 | 并发 |
 | --- | --- | --- | --- | --- | --- |
 | `planner` | 规划和复盘 | 只读（Read/Grep/Glob）、`blast bb show/ls/plan/resolve`、`blast mem query` | opus | 600s | 全局 1 |
-| `explore` | 调查、跑实验（spike） | 只读加 Bash（不改仓库文件） | sonnet | 900s | 全局 2，每个工作目录 2 |
-| `implement` | 改代码 | 读写 | sonnet | 1200s | 每个工作目录 1 |
+| `explorer` | 调查、跑实验（spike） | 只读加 Bash（不改仓库文件） | sonnet | 900s | 全局 2，每个工作目录 2 |
+| `implementer` | 改代码 | 读写 | sonnet | 1200s | 每个工作目录 1 |
 | `reviewer` | 评审 | 已有 | 已有 | 600s | 全局 1 |
 
-`planner`、`explore` 和 `implement` 的 RoleSpec 需要新写，结构照 reviewer：隔离的 `claude -p`、显式工具白名单、Stop hook 确保这一轮结束前写了该写的记录（执行者是 decide，planner 是 PLAN）。
+`planner`、`explorer` 和 `implementer` 的 RoleSpec 需要新写，结构照 reviewer：隔离的 `claude -p`、显式工具白名单、Stop hook 确保这一轮结束前写了该写的记录（执行者是 decide，planner 是 PLAN）。
 
 ## 7. Dispatcher 的改动
 
 改动很小，因为写入都在引擎里完成：
 
-- 订阅 `planner`、`explore`、`implement`（`blast-server --planner --explore ...`）。
+- 订阅 `planner`、`explorer`、`implementer`（`blast-server --planner --explorer ...`）。
 - 扫描时，除了现有的逐任务、逐角色检查，再把 planner 加进去。父任务只会对 planner 开放。
 - 派发前检查父任务的累计花费（子任务的花费按 `plan.parent` 汇总）。
 - 多个任务都可派发时，按现在的 board 顺序（先声明的先跑）。优先级暂不做。
@@ -263,10 +263,10 @@ planner 只处理 `auto` 任务（`blast bb declare --auto`，或 dashboard 上�
 
 ```
 PLAN #1  plan  s1 → replan  "先调查现状"                         笔记: t5-plan-1.md
-  └ s1a  t6  explore/sonnet  RESOLVED   3 轮  $0.42  交接: t6-handoff.md
+  └ s1a  t6  explorer/sonnet  RESOLVED   3 轮  $0.42  交接: t6-handoff.md
 PLAN #2  plan  s1 → replan, s2 → continue  "并行测两个方案，再实现"  笔记: t5-plan-2.md
-  s1├ s1a  t7  explore/sonnet  RESOLVED   2 轮  $0.31  交接: t7-handoff.md  ← 输入 t6
-    └ s1b  t8  explore/sonnet  ABANDONED  卡住  $0.55               ← 输入 t6
+  s1├ s1a  t7  explorer/sonnet  RESOLVED   2 轮  $0.31  交接: t7-handoff.md  ← 输入 t6
+    └ s1b  t8  explorer/sonnet  ABANDONED  卡住  $0.55               ← 输入 t6
   s2  （未开始，被 PLAN #3 取代）
 PLAN #3  ask  "s1b 测不出来，要不要只做 s1a 的方案？"   [回答]
 ```
@@ -292,11 +292,11 @@ PLAN #3  ask  "s1b 测不出来，要不要只做 s1a 的方案？"   [回答]
 1. ~~引擎：`record_plan`（校验 + PLAN + 第一阶段子任务声明，在同一把锁内）、子任务 resolve 时的阶段推进和 `inputs` 解析、`HUMAN_REPLY`、replay 中的父子关系和阶段状态推导、`--auto` 声明、planner 子任务 `RESOLVED` 时必须附交接文档。配单元测试。~~（已完成：`blast/core/plans.py`、`BlastEngine.record_plan` / `reply_task` / `plan_status`、`tests/test_plans.py`）
 2. ~~policy：`planner_due`、子任务按 `plan.role` 派发、“卡住”的判定。配单元测试，覆盖现有任务行为不变。~~（已完成：`blast/agents/policy.py`、`tests/test_plan_policy.py`）
 3. ~~CLI：`blast bb plan`、`blast bb reply`、`blast bb declare --auto --max-cost`、`blast bb resolve --attach`。~~（已完成：`blast bb show` 在父任务上显示计划、各阶段子任务和花费，`blast bb ls` 标出父子关系；`tests/test_cli_plan.py`）
-4. 角色：planner 和 explore 的 RoleSpec 与提示词；`RunContext.model`。
+4. 角色：planner 和 explorer 的 RoleSpec 与提示词；`RunContext.model`。
 5. Dispatcher 和 server 参数，加花费检查。
 6. Dashboard：父任务时间线、回答按钮、父子折叠。
 7. 端到端：用假 agent（`tests/fake_agent.py`）跑完 单 agent / fan-out / 多阶段 continue / replan / 卡住后重新规划 / 超花费 这几条路径。
-8. `implement` 角色（`writes: true`），最后做，因为风险最高。
+8. `implementer` 角色（`writes: true`），最后做，因为风险最高。
 
 ## 已定
 

@@ -6,7 +6,7 @@ import time
 import pytest
 
 from blast.agents.dispatch import Dispatcher
-from blast.agents.policy import EXPLORE, REVIEWER, REVIEWER_AUTHOR
+from blast.agents.policy import EXPLORER, REVIEWER, REVIEWER_AUTHOR
 from blast.agents.runner import RoleSpec
 from blast.dashboard import replay_blackboard
 from blast.projects import add_root, init_project, load_project
@@ -15,7 +15,7 @@ from fakes import FakeEmbedder, bound_engine
 DEAD = lambda pid: False  # noqa: E731
 
 
-def _spec(name=EXPLORE, **kw):
+def _spec(name=EXPLORER, **kw):
     return RoleSpec(name=name, author=f"claude-{name}", command=lambda ctx: ["true"], **kw)
 
 
@@ -91,10 +91,10 @@ def test_reviewer_and_explore_split_the_work(home):
     eng.decide_turn("t_rev", "CONTINUE", "review it", author="architect")
     runner = FakeRunner()
     d = (Dispatcher(home, runner=runner, alive=DEAD)
-         .subscribe(_spec(REVIEWER)).subscribe(_spec(EXPLORE)))
+         .subscribe(_spec(REVIEWER)).subscribe(_spec(EXPLORER)))
     d.scan()
     roles = {c[1]: c[2] for c in runner.calls}
-    assert roles == {"t_new": EXPLORE, "t_rev": REVIEWER}
+    assert roles == {"t_new": EXPLORER, "t_rev": REVIEWER}
     runner.release.set()
     d.stop()
 
@@ -113,7 +113,7 @@ HANG = "import time; time.sleep(60)"
 def test_stop_kills_live_runs_and_records_abandoned(home):
     eng = _eng(home, "alpha")
     eng.declare_task("t_a1", "A1")
-    spec = RoleSpec(name=EXPLORE, author="claude-explore", timeout=60,
+    spec = RoleSpec(name=EXPLORER, author="claude-explorer", timeout=60,
                     command=lambda ctx: [sys.executable, "-c", HANG])
     d = Dispatcher(home).subscribe(spec)
     d.scan()

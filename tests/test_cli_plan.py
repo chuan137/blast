@@ -44,7 +44,7 @@ def stages_file(files, stages):
 
 
 def step(sid, **kw):
-    return {"id": sid, "role": "explore", "title": f"Step {sid}", "target": f"Answer {sid}", **kw}
+    return {"id": sid, "role": "explorer", "title": f"Step {sid}", "target": f"Answer {sid}", **kw}
 
 
 def declare_auto(run, *extra):
@@ -71,17 +71,17 @@ def test_plan_starts_steps_and_ls_shows_them(run, engine, files):
     code, out, err = run("bb", "plan", tid, "--decision", "plan", "--stages", stages,
                          "--summary", "Measure both.", "--attach", str(files / "note.md"))
     assert code == 0, err
-    assert "step lru -> t2 (explore): Step lru" in out and "step compact -> t3" in out
+    assert "step lru -> t2 (explorer): Step lru" in out and "step compact -> t3" in out
     assert "steps t2, t3 are running" in out
     plan_rec = engine.get_blackboard_state(tid)["entries"][-1]
     assert plan_rec["action"] == "PLAN" and plan_rec["refs"] == [f"refs/{plan_rec['entry_id']}.md"]
     assert (engine.refs_dir / f"{plan_rec['entry_id']}.md").read_text() == "why this plan"
 
     code, out, _ = run("bb", "ls")
-    assert "auto, 1 plan(s), $0.00/$5.00" in out and "<- t1 lru (explore)" in out
+    assert "auto, 1 plan(s), $0.00/$5.00" in out and "<- t1 lru (explorer)" in out
 
     code, out, _ = run("bb", "show", "t2")
-    assert "plan step lru (s1) of t1, role explore, model sonnet, read-only" in out
+    assert "plan step lru (s1) of t1, role explorer, model sonnet, read-only" in out
 
 
 def test_plan_json_reports_started_children(run, files):
@@ -111,12 +111,12 @@ def test_steps_resolve_with_a_handoff_and_hand_over(run, engine, files):
     run("bb", "plan", tid, "--decision", "plan", "--summary", "Measure, then build.",
         "--attach", str(files / "note.md"), "--stages", stages_file(files, [
             {"id": "s1", "then": "continue", "steps": [step("lru")]},
-            {"id": "s2", "steps": [step("build", role="implement", inputs=["lru"])]}]))
+            {"id": "s2", "steps": [step("build", role="implementer", inputs=["lru"])]}]))
     code, out, _ = run("bb", "show", "t2")
     assert "plan step lru" in out
-    code, _, err = run("bb", "resolve", "t2", "--summary", "LRU fits.", "--author", "claude-explore")
+    code, _, err = run("bb", "resolve", "t2", "--summary", "LRU fits.", "--author", "claude-explorer")
     assert code == 3 and "handoff doc" in err and "blast bb resolve --attach FILE" in err
-    code, out, err = run("bb", "resolve", "t2", "--summary", "LRU fits.", "--author", "claude-explore",
+    code, out, err = run("bb", "resolve", "t2", "--summary", "LRU fits.", "--author", "claude-explorer",
                          "--attach", str(files / "handoff.md"))
     assert code == 0, err
     assert "next stage started: t3 (build)" in out

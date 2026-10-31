@@ -8,7 +8,7 @@ A task is *open* for role R when (design: docs/design/blackboard-events.md §3):
    - at an open turn boundary (no action awaiting its decider check, not halted,
      budget left), the reviewer is due when the latest finished turn was someone
      else's PROPOSE or SPIKE_RESULT; the worker is due otherwise. The worker is
-     ``explore`` for a task a person declared, and the step's role for a child task
+     ``explorer`` for a task a person declared, and the step's role for a child task
      of a plan (``plan.role``), whose reviewer only comes when the step asked for one;
    - mid-turn, only if a run wrote the turn's action (or a STOP) and then ended
      without closing the turn: the role of that run comes back to finish it. A
@@ -38,8 +38,8 @@ from ..runs import (
 )
 
 REVIEWER = "reviewer"
-EXPLORE = "explore"
-IMPLEMENT = "implement"
+EXPLORER = "explorer"
+IMPLEMENTER = "implementer"
 PLANNER = "planner"
 REVIEWER_AUTHOR = "claude-reviewer"
 REVIEWABLE = ("PROPOSE", "SPIKE_RESULT")
@@ -80,14 +80,14 @@ def reviewer_due(t: Task, author: str = REVIEWER_AUTHOR) -> Optional[Dict[str, A
     return rec
 
 
-def explore_due(t: Task, reviewer_enabled: bool = True) -> bool:
+def worker_due(t: Task, reviewer_enabled: bool = True) -> bool:
     """At an open turn boundary that is not the reviewer's (or with no reviewer subscribed)."""
     return at_turn_boundary(t) and not (reviewer_enabled and reviewer_due(t))
 
 
 def worker_role(t: Task) -> str:
-    """The role that takes a task's turns: the plan step's role, else explore."""
-    return (t.get("plan_link") or {}).get("role") or EXPLORE
+    """The role that takes a task's turns: the plan step's role, else explorer."""
+    return (t.get("plan_link") or {}).get("role") or EXPLORER
 
 
 def wants_review(t: Task) -> bool:
@@ -208,7 +208,7 @@ def _task_work(t: Task, role: str, *, reviewer_enabled: bool = True, now: Option
         rec = reviewer_due(t)
         return {"kind": "review", "entry": rec} if rec else None
     if role == worker_role(t):
-        return {"kind": "turn", "entry": None} if explore_due(t, review) else None
+        return {"kind": "turn", "entry": None} if worker_due(t, review) else None
     return None
 
 

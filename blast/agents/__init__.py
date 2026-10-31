@@ -8,11 +8,11 @@ Modules:
 Run records themselves are read in ``blast.runs`` and written by ``BlastEngine.start_run`` /
 ``finish_run``. Design: docs/design/blackboard-events.md.
 """
-from .policy import EXPLORE, REVIEWER, REVIEWER_AUTHOR, is_open_for_role, open_work
+from .policy import EXPLORER, REVIEWER, REVIEWER_AUTHOR, is_open_for_role, open_work
 from .runner import LiveRuns, RoleSpec, RunContext, log_run, run_round
 
 __all__ = [
-    "EXPLORE",
+    "EXPLORER",
     "REVIEWER",
     "REVIEWER_AUTHOR",
     "LiveRuns",

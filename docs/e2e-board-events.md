@@ -66,8 +66,8 @@ uv run blast bb decide t_e2e_review continue --summary "Needs an independent rev
 e2e status
 ```
 
-Expect `t_e2e_review: open for: reviewer` and `t_e2e_fresh: open for: explore`. Nothing
-subscribes to explore, so `t_e2e_fresh` must stay idle in every step.
+Expect `t_e2e_review: open for: reviewer` and `t_e2e_fresh: open for: explorer`. Nothing
+subscribes to explorer, so `t_e2e_fresh` must stay idle in every step.
 
 Later steps say **"add an author turn"**. That means the same two commands, with new wording
 each time (the decider's stagnation guard forces STOP on repeated text):

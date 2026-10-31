@@ -8,7 +8,7 @@ The blackboard is the central coordination point: it emits events for open tasks
 
 - The blackboard is append-only, partitioned per project (`$BLAST_HOME/projects/<id>/blackboard.jsonl`), and synchronized via POSIX `fcntl.flock`.
 - Agents (both `blast-server` subscribers and manual CLI runs) coordinate solely through `blackboard.jsonl`.
-- Agents may run in parallel across tasks: the reviewer is usually single, explore tasks may have several workers.
+- Agents may run in parallel across tasks: the reviewer is usually single, explorer tasks may have several workers.
 - Each agent turn runs as a short-lived process (`claude -p`) that exits when its turn ends.
 - Scope is kept minimal: no new table, queue, lockfile or `sessions.json`. Run state, active-run locking, retry counts and session mapping all live on the board as entries.
 
@@ -56,7 +56,7 @@ A task `(project_id, task_id)` is **open for role R** when all three hold:
 2. **Role turn eligibility:**
    - **Open turn boundary** (`not awaiting_decider`, `not halted_by_decider`, and `turns_used < budget_max_turns`):
      - **`reviewer`:** the last turn-opening entry (`DECLARE_TASK`, `DECIDER_CHECK`, or `EXTEND_BUDGET`) is a `DECIDER_CHECK` with `verdict == "CONTINUE"` whose turn action was `PROPOSE` or `SPIKE_RESULT` by `author != reviewer`.
-     - **`explore`:** any open turn boundary where `reviewer` is not due (or when no `reviewer` subscriber is enabled).
+     - **`explorer`:** any open turn boundary where `reviewer` is not due (or when no `reviewer` subscriber is enabled).
    - **Orphaned mid-turn recovery:** If `awaiting_decider` or `halted_by_decider` is true and the pending entry is followed in the log by a finished or dead run (`AGENT_FINISHED` or dead `AGENT_STARTED`), that run's `role` is eligible to resume and finish its owed `decide` or `resolve`. (A live interactive CLI turn has no `AGENT_FINISHED` after its action, so the server never interrupts it.)
 3. **Bounded retries (`attempts < max_attempts`, default 2):** Count `AGENT_STARTED` entries for `role` after the task's last domain entry (`DECLARE_TASK`, `PROPOSE`, `SPIKE_RESULT`, `CRITIQUE`, `DECIDER_CHECK`, `EXTEND_BUDGET`). Once `attempts >= max_attempts`, the task is no longer open for `role` until a new domain entry is appended.
 
@@ -65,7 +65,7 @@ A task `(project_id, task_id)` is **open for role R** when all three hold:
 | Role | Max running (global) | Max per project root (`cwd`) |
 | --- | --- | --- |
 | `reviewer` | 1 | 1 |
-| `explore` | N (default 2) | 1 (unless isolated git worktrees are used) |
+| `explorer` | N (default 2) | 1 (unless isolated git worktrees are used) |
 
 Active runs across projects are derived from the active `AGENT_STARTED` records on the boards (plus tracked in-memory by `blast-server` for its own child processes so it can signal them on shutdown). The working directory (`cwd`) for a server-spawned run comes from `project.roots[0]` in `project.json`, with `BLAST_PROJECT=project.id` set in the child environment.
 
@@ -79,7 +79,7 @@ On server shutdown (`SIGTERM`/`SIGINT`), the server kills all active child proce
 
 ### Deferred
 
-A queue or jobs table, priorities, fencing tokens, several explore workers on one task, git worktree provisioning for same-repo parallel explore workers, and Postgres. A jobs table can be built from the board entries later if queries get slow.
+A queue or jobs table, priorities, fencing tokens, several explorer workers on one task, git worktree provisioning for same-repo parallel explorer workers, and Postgres. A jobs table can be built from the board entries later if queries get slow.
 
 ## Implementation plan
 
@@ -88,12 +88,12 @@ A queue or jobs table, priorities, fencing tokens, several explore workers on on
 3. ~~Add `AGENT_STARTED` and `AGENT_FINISHED` handling in `BlastEngine._load_blackboard`, filtering them from `get_task_turn_context()` / `blast bb show` and folding them in `dashboard.replay_blackboard()`.~~ *(Done)*
 4. ~~Implement `active_run(task_state, timeout)`, `is_open_for_role(task_state, role, max_attempts=2)` and `session_for_role(task_state, role, cwd)` from board entries, with unit tests covering `pid` liveness, turn boundaries, orphan recovery, and retry caps.~~ *(Done: `blast/runs.py`, `blast/agents/policy.py`, `tests/test_runs.py`)*
 5. ~~Update `run_round` to atomically check-and-append `AGENT_STARTED` (with `pid`) under `blackboard.jsonl`'s `flock`, run `claude -p` in a process group (`start_new_session=True`), `os.killpg` on timeout, and append `AGENT_FINISHED` on exit.~~ *(Done: `BlastEngine.start_run`/`finish_run`, `blast/agents/runner.py`)*
-6. ~~Add the multi-project board watcher and `subscribe(role, handler)` dispatcher in `blast/server.py`, enforcing per-role and per-`cwd` limits and re-scanning all projects on `AGENT_FINISHED`.~~ *(Done: `blast/agents/dispatch.py`, `blast-server --reviewer`; no `explore` RoleSpec yet)*
+6. ~~Add the multi-project board watcher and `subscribe(role, handler)` dispatcher in `blast/server.py`, enforcing per-role and per-`cwd` limits and re-scanning all projects on `AGENT_FINISHED`.~~ *(Done: `blast/agents/dispatch.py`, `blast-server --reviewer`; no `explorer` RoleSpec yet)*
 7. Test end to end: manual vs. server concurrency exclusion via `AGENT_STARTED`, event dispatch, session resume per role, timeout `killpg`, retry cap, and dead-`pid` crash recovery.
 
 ## Open questions (with proposed defaults)
 
-- [ ] **Timeout per role:** Default **600s (10 min)** for `reviewer` (read-only + critique + decide) and **900s (15 min)** for `explore` (benchmarks/test spikes), configurable via CLI flags.
-- [ ] **Explore limit N:** Default **N = 2** globally, capped at **1 per project root (`cwd`)** so concurrent workers never clobber the same git working tree or skew benchmark numbers.
-- [ ] **When explore work is split, who creates the tasks:** **The person or an explicit top-level planner session** via `blast bb declare`, not explore workers autonomously, to prevent recursive task fan-out.
+- [ ] **Timeout per role:** Default **600s (10 min)** for `reviewer` (read-only + critique + decide) and **900s (15 min)** for `explorer` (benchmarks/test spikes), configurable via CLI flags.
+- [ ] **Explorer limit N:** Default **N = 2** globally, capped at **1 per project root (`cwd`)** so concurrent workers never clobber the same git working tree or skew benchmark numbers.
+- [ ] **When explorer work is split, who creates the tasks:** **The person or an explicit top-level planner session** via `blast bb declare`, not explorer workers autonomously, to prevent recursive task fan-out.
 

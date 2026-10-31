@@ -24,7 +24,7 @@ def note(e, name="note.md", text="why"):
 
 
 def step(sid, **kw):
-    return {"id": sid, "role": "explore", "title": f"Step {sid}", "target": f"Answer {sid}", **kw}
+    return {"id": sid, "role": "explorer", "title": f"Step {sid}", "target": f"Answer {sid}", **kw}
 
 
 def parent(e, **kw):
@@ -83,7 +83,7 @@ def test_fan_out_declares_one_child_per_step_in_the_same_write(e):
     assert [k["task"] for k in kids] == ["t2", "t3"]
     lru = kids[0]
     assert lru["plan"] == {"parent": p, "plan_entry": pid, "stage": "s1", "stage_index": 0, "step": "lru",
-                           "role": "explore", "model": "sonnet", "review": True, "writes": False}
+                           "role": "explorer", "model": "sonnet", "review": True, "writes": False}
     assert lru["budget_max_turns"] == 2
     assert lru["constraints"] == ["No new deps", "Success: RSS numbers with a log"]
     assert kids[1]["plan"]["review"] is False and kids[1]["budget_max_turns"] == 3
@@ -109,7 +109,7 @@ def test_children_run_the_normal_turn_loop(e):
     ([{"id": "s1", "steps": [step("a", role="wizard")]}], "unknown role"),
     ([{"id": "s1", "steps": [step("a", model="gpt")]}], "cannot run on model"),
     ([{"id": "s1", "steps": [step("a", writes=True)]}], "does not write"),
-    ([{"id": "s1", "steps": [step("a", role="implement"), step("b", role="implement")]}], "writing step"),
+    ([{"id": "s1", "steps": [step("a", role="implementer"), step("b", role="implementer")]}], "writing step"),
     ([{"id": "s1", "steps": [step(c) for c in "abcde"]}], "at most 4 steps"),
     ([{"id": "s1", "steps": [step("a", budget_turns=7)]}], "budget_turns"),
     ([{"id": "s1", "steps": [step("a"), step("b", inputs=["a"])]}], "not in an earlier stage"),
@@ -122,8 +122,8 @@ def test_schema_rejects(stages, match):
         normalize_stages(stages)
 
 
-def test_implement_writes_by_default_and_defaults_fill_in():
-    (st,) = normalize_stages([{"id": "s1", "steps": [step("a", role="implement")]}])
+def test_implementer_writes_by_default_and_defaults_fill_in():
+    (st,) = normalize_stages([{"id": "s1", "steps": [step("a", role="implementer")]}])
     assert st["then"] == "replan"
     s = st["steps"][0]
     assert (s["writes"], s["review"], s["budget_turns"], s["model"], s["inputs"], s["success"]) == (
@@ -188,7 +188,7 @@ def test_continue_hands_over_with_the_previous_steps_handoff(e):
     p = parent(e)
     e.record_plan(p, "plan", "Measure, then build.", refs=[note(e)], stages=[
         {"id": "s1", "then": "continue", "steps": [step("lru"), step("compact")]},
-        {"id": "s2", "steps": [step("build", role="implement", inputs=["lru", "compact"])]}])
+        {"id": "s2", "steps": [step("build", role="implementer", inputs=["lru", "compact"])]}])
     r2 = finish(e, "t2")
     assert e.plan_status(p)["stage_index"] == 0 and "t4" not in e.get_blackboard_state()["tasks"]
     r3 = finish(e, "t3")  # closes the stage: the same write declares s2
@@ -231,7 +231,7 @@ def test_cost_cap_stops_advance_and_new_work(e):
     e.record_plan(p, "plan", "Two stages.", refs=[note(e)], stages=[
         {"id": "s1", "then": "continue", "steps": [step("a")]}, {"id": "s2", "steps": [step("b")]}])
     with open(e.blackboard_file, "a") as f:  # a finished run that spent the budget
-        f.write(json.dumps({"entry_id": "t2.1", "task": "t2", "action": "AGENT_FINISHED", "role": "explore",
+        f.write(json.dumps({"entry_id": "t2.1", "task": "t2", "action": "AGENT_FINISHED", "role": "explorer",
                             "started_id": "t2.9", "outcome": "ok", "cost_usd": 1.25, "timestamp": 1.0}) + "\n")
     finish(e, "t2")
     ps = e.plan_status(p)

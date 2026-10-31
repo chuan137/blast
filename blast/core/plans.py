@@ -37,12 +37,12 @@ _ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 class StepRole:
     """A role a plan step may name: which models it may run on, and whether it writes."""
     models: Tuple[str, ...]
-    writes: bool  # implement writes the working tree; explore must not
+    writes: bool  # implementer writes the working tree; explorer must not
 
 
 DEFAULT_STEP_ROLES: Dict[str, StepRole] = {
-    "explore": StepRole(models=("haiku", "sonnet", "opus"), writes=False),
-    "implement": StepRole(models=("sonnet", "opus"), writes=True),
+    "explorer": StepRole(models=("haiku", "sonnet", "opus"), writes=False),
+    "implementer": StepRole(models=("sonnet", "opus"), writes=True),
 }
 
 
@@ -87,7 +87,7 @@ def _norm_step(raw: Any, where: str, limits: PlanLimits) -> Dict[str, Any]:
     if not isinstance(writes, bool):
         raise PlanRejected(f"{where}: 'writes' must be true or false")
     if writes and not spec.writes:
-        raise PlanRejected(f"{where}: role {role} does not write files; use a writing role such as implement")
+        raise PlanRejected(f"{where}: role {role} does not write files; use a writing role such as implementer")
     budget = raw.get("budget_turns", limits.default_budget_turns)
     if isinstance(budget, bool) or not isinstance(budget, int) or not 1 <= budget <= limits.max_budget_turns:
         raise PlanRejected(f"{where}: 'budget_turns' must be an integer from 1 to {limits.max_budget_turns}")
