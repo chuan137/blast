@@ -252,6 +252,7 @@
     .msg-step { flex-shrink: 0; border: 0; height: 18px; line-height: 18px; padding: 0 7px; border-radius: 6px; align-self: center; font-size: 11px;
       background: var(--bg-elevated); color: var(--text-sub); white-space: nowrap; }
     button.msg-step:hover { color: var(--text-main); }
+    .msg-model { flex-shrink: 0; font-size: 11.5px; color: var(--text-faint); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
     .plan-stages { margin-top: 10px; display: grid; gap: 10px; }
     .plan-stage-h { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); padding: 0 8px 3px; }
     .plan-step { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 6px 8px; border-radius: 8px;
@@ -812,6 +813,12 @@
       renderTasksList();
     }
 
+    // A step's model: what its last run actually used, else what the plan asked for
+    function stepModel(t) {
+      var runs = t.runs || [];
+      return runs.length ? runModelName(runs[runs.length - 1]) : (t.model || '');
+    }
+
     function taskRow(t, opts) {
       const step = !!opts.step;
       const nSteps = stepsOf(t).length;
@@ -835,7 +842,7 @@
           '<span class="w-1.5 h-1.5 rounded-full flex-shrink-0 ' + statusDot(t.status) + '"></span>' +
           name +
           '<span class="label">' + escapeHtml(t.title) + '</span>' +
-          (step && t.role ? '<span class="aside">' + escapeHtml(t.role) + '</span>' : '') +
+          (step && t.role ? '<span class="aside">' + escapeHtml(t.role) + (stepModel(t) ? ' \u00b7 ' + escapeHtml(stepModel(t)) : '') + '</span>' : '') +
           (alert ? '<span class="aside" style="color: var(--accent-amber)" title="Process alert">!</span>' : '') +
           (running ? '<span class="aside" style="color: var(--accent-blue)" title="' + escapeHtml(runningRole) + ' running">●</span>' : '') +
           (turns ? '<span class="aside">' + turns + '</span>' : '') +
@@ -1255,10 +1262,23 @@
     function planCost(task) {
       return planRuns(task).reduce(function(sum, x) { return sum + (typeof x.run.cost_usd === 'number' ? x.run.cost_usd : 0); }, 0);
     }
+    // The model a run actually used (what Claude Code reports), else the one it was asked for
+    function runModelName(run) {
+      var m = (run.models && Object.keys(run.models)[0]) || run.model || '';
+      return String(m).replace(/^claude-/, '');
+    }
+    // The model of the run that wrote ``entry`` on ``owner``: the run whose span holds its timestamp
+    function entryModel(owner, entry) {
+      var ts = entry.timestamp, hit = null;
+      if (typeof ts !== 'number') return '';
+      (owner.runs || []).forEach(function(r) {
+        if (typeof r.started_at === 'number' && r.started_at <= ts + 0.5 && (!r.finished_at || ts <= r.finished_at + 0.5)) hit = r;
+      });
+      return hit ? runModelName(hit) : '';
+    }
     // `explorer[sonnet-5-5]`: the role and the model Claude Code actually ran
     function runWho(run) {
-      var m = (run.models && Object.keys(run.models)[0]) || run.model || '';
-      m = String(m).replace(/^claude-/, '');
+      var m = runModelName(run);
       return escapeHtml(run.role || run.author || 'agent') + (m ? '<span style="color: var(--text-faint)">[' + escapeHtml(m) + ']</span>' : '');
     }
     function stepState(kid) {
@@ -1399,7 +1419,7 @@
           else {
             var author = e.author || 'agent', srcId = st ? st.id : '';
             var cont = !!prev && prev.author === author && prev.src === srcId && e.action !== 'PLAN';
-            out = renderMessage(e, cont, null, { step: st, extra: e.action === 'PLAN' ? renderPlanStages(e, task) : '' });
+            out = renderMessage(e, cont, null, { step: st, model: entryModel(st || task, e), extra: e.action === 'PLAN' ? renderPlanStages(e, task) : '' });
             prev = { author: author, src: srcId };
           }
         }
@@ -1434,7 +1454,7 @@
       if (task.parent) {
         var par = taskById(task.parent);
         parts.push('step ' + escapeHtml(task.step || '') + (task.role ? ' · ' + escapeHtml(task.role) : '') +
-                   (task.model ? '[' + escapeHtml(task.model) + ']' : ''));
+                   (stepModel(task) ? '[' + escapeHtml(stepModel(task)) + ']' : ''));
         parts.push('of <a href="#" style="text-decoration: underline" onclick="event.preventDefault(); event.stopPropagation(); selectTask(\'' + task.parent + '\')">' +
                    escapeHtml(par ? taskLabel(par) : task.parent) + '</a>');
       } else {
@@ -1448,7 +1468,7 @@
       var act = activePlanRuns(task);
       if (act.length) {
         parts.push(act.map(function(x) {
-          return escapeHtml(x.run.role || 'agent') + (x.task.id !== task.id ? ' ' + escapeHtml(x.task.step || '') : '');
+          return runWho(x.run) + (x.task.id !== task.id ? ' ' + escapeHtml(x.task.step || '') : '');
         }).join(', ') + ' running');
       }
       return parts.join(' · ');
@@ -1735,6 +1755,7 @@
               '<span class="msg-kind"' + (kind.tick ? ' style="--tick: ' + kind.tick + '"' : '') + '><span class="tick"></span>' + escapeHtml(kind.label) + '</span>' +
               (opts.step ? '<button type="button" class="msg-step" title="Open this step" onclick="selectTask(\'' + opts.step.id + '\')">' +
                 escapeHtml(opts.step.step || taskLabel(opts.step)) + (opts.step.role ? ' \u00b7 ' + escapeHtml(opts.step.role) : '') + '</button>' : '') +
+              (opts.model ? '<span class="msg-model" title="Model that wrote this">' + escapeHtml(opts.model) + '</span>' : '') +
               '<span class="msg-time" title="' + escapeHtml(fmtFull(entry.timestamp)) + '">' +
                 (turnNum ? 'Turn ' + turnNum + (entry.timestamp ? ' \u00b7 ' : '') : '') + escapeHtml(fmtClock(entry.timestamp)) + '</span>' +
               (eid ? '<button type="button" class="msg-id" onclick="copyText(\'' + eid + '\')" title="Copy entry id">' + eid + '</button>' : '') +
