@@ -28,9 +28,14 @@ def hook_stop(stdin=None, env=None) -> Optional[str]:
     if not task:
         return None
     try:
+        from ..agents.hooks import step_owed
         from ..cli import owed_by_transcript
 
         eng = BlastEngine(root_dir=env.get("BLAST_HOME"), project=env.get("BLAST_PROJECT"))
+        state = eng.get_blackboard_state(task)
+        if state.get("plan_link"):  # a plan step: it owes its report, nothing else
+            reason = step_owed(state, task)
+            return json.dumps({"decision": "block", "reason": f"blast reviewer: {reason}"}) if reason else None
         reasons = []
         path = data.get("transcript_path")
         if path:

@@ -176,6 +176,7 @@ def run_round(
     reviewer_enabled: bool = True,
     alive: Alive = pid_alive,
     auto_only: bool = False,
+    manager_enabled: bool = True,
 ) -> Dict[str, Any]:
     """Run one ``spec.name`` turn on ``project``/``task`` if the task is open for it. Blocking.
 
@@ -195,7 +196,8 @@ def run_round(
 
     def launch(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         work = open_work(t, spec.name, max_attempts=spec.max_attempts,
-                         reviewer_enabled=reviewer_enabled, alive=alive, tasks=tasks, auto_only=auto_only)
+                         reviewer_enabled=reviewer_enabled, alive=alive, tasks=tasks, auto_only=auto_only,
+                         manager_enabled=manager_enabled)
         if work is None:
             return None
         sess = last_session(t["entries"], spec.name, run_cwd) if spec.resume else None
@@ -215,8 +217,8 @@ def run_round(
             fields["work"] = {"kind": work["kind"], "entry_id": work["entry"].get("entry_id")}
         else:
             fields["work"] = {"kind": work["kind"]}
-        if work.get("stuck"):
-            fields["work"]["stuck"] = list(work["stuck"])
+        if work.get("failed"):
+            fields["work"]["failed"] = list(work["failed"])
         model = ctx.model or spec.model
         if model:
             fields["model"] = model

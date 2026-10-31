@@ -1,18 +1,26 @@
 """Planner plans on the blackboard: validating a PLAN and folding a parent's progress.
 
 Agents only work on tasks tagged ``auto`` (AUTO_TAG); removing the tag pauses them, adding
-it back resumes. A task a person tags ``auto`` (``declare --auto``) is a *parent*: only the
-planner works on it. Each PLAN
-record carries one decision (``plan`` | ``done`` | ``give_up`` | ``ask``). A ``plan``
-lists stages, run one after another; a stage lists steps, run in parallel, and each
-step becomes an ordinary child task (its DECLARE_TASK carries a ``plan`` link back to
-the parent). A stage marked ``then: continue`` hands over to the next stage as soon as
-all its children are RESOLVED; ``then: replan`` (and the last stage) hands back to the
-planner. Design: docs/design/planner.md.
+it back resumes. A task a person tags ``auto`` (``declare --auto``) is a *parent*. The
+planner is the only role that moves it forward; every other role does work and writes
+it down. Design: docs/design/planner.md.
+
+- A PLAN record carries one decision. The planner writes ``plan`` (stages of steps),
+  ``done``, ``give_up`` or ``ask``; at the end of a stage the manager (a small model) writes
+  ``next`` (start the plan's next stage) or ``escalate`` (hand the stage to the planner),
+  and the planner may write ``next`` too.
+- Stages run one after another; the steps of a stage run in parallel, each as a child
+  task (its DECLARE_TASK carries a ``plan`` link back to the parent).
+- A step is one run of its role (``explorer``, ``implementer``, ``reviewer``). The run
+  writes what it finds and ends with a REPORT that carries a handoff doc. A step takes
+  no decider checks and does not close itself.
+- A decision that moves on (``plan``, ``next``, ``done``, ``give_up``) accepts every
+  reported step of the stage: they are closed RESOLVED in the same write. A step the
+  planner rejects, or one that failed without a report, it closes ABANDONED first.
 
 This module holds the pure parts: the schema, the limits, and plan_status(), which
-everything that decides what happens next (the engine's stage advance, the policy,
-the dashboard) reads. It never touches files.
+everything that decides what happens next (the engine, the policy, the CLI, the
+dashboard) reads. It never touches files.
 """
 from __future__ import annotations
 
@@ -24,14 +32,23 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 from .errors import PlanRejected
 
 PLAN = "PLAN"
+REPORT = "REPORT"
 AUTO_TAG = "auto"
 HUMAN_REPLY = "HUMAN_REPLY"
-PLAN_ACTIONS = (PLAN, HUMAN_REPLY)
+PLAN_ACTIONS = (PLAN, REPORT, HUMAN_REPLY)
 
-DECISIONS = ("plan", "done", "give_up", "ask")
-THEN = ("continue", "replan")
+DECISIONS = ("plan", "next", "escalate", "done", "give_up", "ask")
+MOVES_ON = ("plan", "next", "done", "give_up")  # decisions that accept the stage's reports
 CLOSED = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
 DEFAULT_PLANNER_AUTHOR = "claude-planner"
+DEFAULT_MANAGER_AUTHOR = "claude-manager"
+# Who may write which decision, and close a plan step.
+DECISIONS_BY_AUTHOR = {
+    DEFAULT_PLANNER_AUTHOR: ("plan", "next", "done", "give_up", "ask"),
+    DEFAULT_MANAGER_AUTHOR: ("next", "escalate"),
+    "human": ("plan", "next", "done", "give_up", "ask"),
+}
+STEP_CLOSERS = (DEFAULT_PLANNER_AUTHOR, DEFAULT_MANAGER_AUTHOR, "human")
 DEFAULT_MAX_COST_USD = 5.0
 
 _ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -41,12 +58,13 @@ _ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 class StepRole:
     """A role a plan step may name: which models it may run on, and whether it writes."""
     models: Tuple[str, ...]
-    writes: bool  # implementer writes the working tree; explorer must not
+    writes: bool  # implementer writes the working tree; explorer and reviewer must not
 
 
 DEFAULT_STEP_ROLES: Dict[str, StepRole] = {
     "explorer": StepRole(models=("haiku", "sonnet", "opus"), writes=False),
     "implementer": StepRole(models=("sonnet", "opus"), writes=True),
+    "reviewer": StepRole(models=("haiku", "sonnet", "opus"), writes=False),
 }
 
 
@@ -54,10 +72,8 @@ DEFAULT_STEP_ROLES: Dict[str, StepRole] = {
 class PlanLimits:
     max_stages: int = 4
     max_steps_per_stage: int = 4
-    max_budget_turns: int = 6
-    default_budget_turns: int = 3
     max_writes_per_stage: int = 1  # no worktree isolation yet: two writers would clobber one tree
-    max_plans: int = 8
+    max_plans: int = 8             # `plan` decisions per task; next/escalate/ask don't count
     roles: Dict[str, StepRole] = field(default_factory=lambda: dict(DEFAULT_STEP_ROLES))
 
 
@@ -99,6 +115,9 @@ def _norm_step(raw: Any, where: str, limits: PlanLimits) -> Dict[str, Any]:
     if not _ID.match(sid):
         raise PlanRejected(f"{where}: step id {sid!r} must be lowercase letters, digits, '-' or '_'")
     where = f"step {sid}"
+    unknown = set(raw) - {"id", "role", "model", "title", "target", "success", "writes", "auto", "inputs"}
+    if unknown:
+        raise PlanRejected(f"{where}: unknown field(s) {', '.join(sorted(unknown))}")
     role = _req_str(raw, "role", where)
     spec = limits.roles.get(role)
     if spec is None:
@@ -112,12 +131,6 @@ def _norm_step(raw: Any, where: str, limits: PlanLimits) -> Dict[str, Any]:
         raise PlanRejected(f"{where}: 'writes' must be true or false")
     if writes and not spec.writes:
         raise PlanRejected(f"{where}: role {role} does not write files; use a writing role such as implementer")
-    budget = raw.get("budget_turns", limits.default_budget_turns)
-    if isinstance(budget, bool) or not isinstance(budget, int) or not 1 <= budget <= limits.max_budget_turns:
-        raise PlanRejected(f"{where}: 'budget_turns' must be an integer from 1 to {limits.max_budget_turns}")
-    review = raw.get("review", True)
-    if not isinstance(review, bool):
-        raise PlanRejected(f"{where}: 'review' must be true or false")
     auto = raw.get("auto", True)
     if not isinstance(auto, bool):
         raise PlanRejected(f"{where}: 'auto' must be true or false")
@@ -130,8 +143,8 @@ def _norm_step(raw: Any, where: str, limits: PlanLimits) -> Dict[str, Any]:
     return {
         "id": sid, "role": role, "model": model,
         "title": _req_str(raw, "title", where), "target": _req_str(raw, "target", where),
-        "success": success.strip(), "budget_turns": budget, "review": review, "writes": writes,
-        "auto": auto, "inputs": [i.strip() for i in inputs],
+        "success": success.strip(), "writes": writes, "auto": auto,
+        "inputs": [i.strip() for i in inputs],
     }
 
 
@@ -140,13 +153,13 @@ def normalize_stages(raw: Any, limits: PlanLimits = DEFAULT_LIMITS) -> List[Dict
     first problem, so the planner can fix it and write again.
 
     An input that names a step must name a step of an *earlier* stage of the same plan;
-    any other input is checked against the board by the engine (resolve_input)."""
+    any other input is checked against the board by the engine."""
     if not isinstance(raw, list) or not raw:
         raise PlanRejected("a plan needs at least one stage")
     if len(raw) > limits.max_stages:
         raise PlanRejected(f"a plan has at most {limits.max_stages} stages, got {len(raw)}")
     stages: List[Dict[str, Any]] = []
-    stage_ids, step_ids = set(), set()
+    stage_ids, step_ids_ = set(), set()
     for i, rs in enumerate(raw):
         where = f"stage {i + 1}"
         if not isinstance(rs, dict):
@@ -154,27 +167,27 @@ def normalize_stages(raw: Any, limits: PlanLimits = DEFAULT_LIMITS) -> List[Dict
         stid = _req_str(rs, "id", where)
         if not _ID.match(stid):
             raise PlanRejected(f"{where}: stage id {stid!r} must be lowercase letters, digits, '-' or '_'")
-        if stid in stage_ids or stid in step_ids:
+        if stid in stage_ids or stid in step_ids_:
             raise PlanRejected(f"{where}: id {stid!r} is used twice")
-        then = rs.get("then", "replan")
-        if then not in THEN:
-            raise PlanRejected(f"stage {stid}: 'then' must be 'continue' or 'replan'")
+        unknown = set(rs) - {"id", "steps"}
+        if unknown:
+            raise PlanRejected(f"stage {stid}: unknown field(s) {', '.join(sorted(unknown))}")
         steps_raw = rs.get("steps")
         if not isinstance(steps_raw, list) or not steps_raw:
             raise PlanRejected(f"stage {stid}: needs at least one step")
         if len(steps_raw) > limits.max_steps_per_stage:
             raise PlanRejected(f"stage {stid}: at most {limits.max_steps_per_stage} steps, got {len(steps_raw)}")
-        earlier = set(step_ids)
+        earlier = set(step_ids_)
         steps = []
         for j, s in enumerate(steps_raw):
             step = _norm_step(s, f"stage {stid} step {j + 1}", limits)
-            if step["id"] in step_ids or step["id"] in stage_ids or step["id"] == stid:
+            if step["id"] in step_ids_ or step["id"] in stage_ids or step["id"] == stid:
                 raise PlanRejected(f"step {step['id']}: id is used twice")
-            step_ids.add(step["id"])
+            step_ids_.add(step["id"])
             steps.append(step)
         for step in steps:
             for inp in step["inputs"]:
-                if inp in step_ids and inp not in earlier:
+                if inp in step_ids_ and inp not in earlier:
                     raise PlanRejected(f"step {step['id']}: input {inp!r} is not in an earlier stage")
         writers = sum(1 for s in steps if s["writes"])
         if writers > limits.max_writes_per_stage:
@@ -182,7 +195,7 @@ def normalize_stages(raw: Any, limits: PlanLimits = DEFAULT_LIMITS) -> List[Dict
                 f"stage {stid}: at most {limits.max_writes_per_stage} writing step(s) per stage "
                 f"(they share one working tree), got {writers}")
         stage_ids.add(stid)
-        stages.append({"id": stid, "then": then, "steps": steps})
+        stages.append({"id": stid, "steps": steps})
     return stages
 
 
@@ -203,6 +216,15 @@ def is_parent(t: Dict[str, Any]) -> bool:
     return is_auto(t) and not t.get("plan_link")
 
 
+def is_step(t: Dict[str, Any]) -> bool:
+    return bool(t.get("plan_link"))
+
+
+def step_report(t: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The REPORT that ended a step, or None."""
+    return next((r for r in reversed(t.get("entries") or []) if r.get("action") == REPORT), None)
+
+
 def run_cost(entries: List[Dict[str, Any]]) -> float:
     total = 0.0
     for r in entries:
@@ -217,71 +239,69 @@ def plan_status(parent: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Dic
     """Where a parent task stands, from its board state and its children's.
 
     Returns:
-      plan            the latest PLAN record, or None
+      latest          the latest PLAN record (any decision), or None
       decision        its decision, or None
-      stage_index     the stage of that plan now running (or last run), or None
-      children        {step id: child task id} for the latest plan's materialized steps
-      stage_children  [child task id] of the current stage
+      plan            the plan being run: the latest PLAN with decision ``plan``, or None
+      stage_index     the stage of that plan started last, or None
+      children        {step id: child task id} for that plan's started steps
+      stage_children  [child task id] of that stage
       open_children   [child task id] of the parent (any plan) still EXPLORING
-      stage_closed    every child of the current stage is closed
-      stage_resolved  ... and every one is RESOLVED
-      next_stage      index of the stage to start next if the current one hands over
-                      by itself (then: continue, all RESOLVED, a later stage exists,
-                      under the cost cap), else None
+      reported        [child task id] of the stage with a REPORT, still open
+      waiting         [child task id] of the stage still open without a report
+                      (running, due, or failed: the policy tells those apart)
+      stage_reported  every step of the stage has reported or is closed
+      has_next_stage  the plan has a stage after the current one
       cost_usd        runs on the parent and all its children
       max_cost_usd    the parent's cap
       over_budget     cost_usd >= max_cost_usd
       awaiting_reply  the latest PLAN asks and no HUMAN_REPLY came after it
       replied         the latest PLAN asks and a HUMAN_REPLY came after it
-      plans           number of PLAN records
+      plans           number of ``plan`` decisions (what max_plans counts)
     """
     pid = parent["task"]
     kids = [t for t in tasks.values() if (t.get("plan_link") or {}).get("parent") == pid]
-    plans = [r for r in parent["entries"] if r.get("action") == PLAN]
+    records = [r for r in parent["entries"] if r.get("action") == PLAN]
+    latest = records[-1] if records else None
+    plans = [r for r in records if r.get("decision") == "plan"]
     plan = plans[-1] if plans else None
     cost = run_cost(parent["entries"]) + sum(run_cost(k["entries"]) for k in kids)
     cap = parent.get("max_cost_usd")
     cap = float(cap) if isinstance(cap, (int, float)) and not isinstance(cap, bool) else DEFAULT_MAX_COST_USD
     out: Dict[str, Any] = {
-        "plan": plan, "decision": plan.get("decision") if plan else None,
+        "latest": latest, "decision": latest.get("decision") if latest else None, "plan": plan,
         "stage_index": None, "children": {}, "stage_children": [],
         "open_children": [k["task"] for k in kids if k["status"] not in CLOSED],
-        "stage_closed": False, "stage_resolved": False, "next_stage": None,
+        "reported": [], "waiting": [], "stage_reported": False, "has_next_stage": False,
         "cost_usd": round(cost, 6), "max_cost_usd": cap, "over_budget": cost >= cap,
         "awaiting_reply": False, "replied": False, "plans": len(plans),
     }
-    if plan is None:
-        return out
-    if plan.get("decision") == "ask":
-        idx = next(i for i, r in enumerate(parent["entries"]) if r is plan)
+    if latest is not None and latest.get("decision") == "ask":
+        idx = next(i for i, r in enumerate(parent["entries"]) if r is latest)
         replied = any(r.get("action") == HUMAN_REPLY for r in parent["entries"][idx + 1:])
         out["replied"], out["awaiting_reply"] = replied, not replied
+    if plan is None:
         return out
-    if plan.get("decision") != "plan":
-        return out
-
     pe = plan.get("entry_id")
     mine = [k for k in kids if k["plan_link"].get("plan_entry") == pe]
     out["children"] = {k["plan_link"].get("step"): k["task"] for k in mine}
-    started = [k["plan_link"].get("stage_index", 0) for k in mine]
-    if not started:
+    if not mine:
         return out
-    si = max(started)
+    si = max(k["plan_link"].get("stage_index", 0) for k in mine)
     stage_kids = [k for k in mine if k["plan_link"].get("stage_index", 0) == si]
     out["stage_index"] = si
     out["stage_children"] = [k["task"] for k in stage_kids]
-    out["stage_closed"] = all(k["status"] in CLOSED for k in stage_kids)
-    out["stage_resolved"] = out["stage_closed"] and all(k["status"] == "RESOLVED" for k in stage_kids)
-    stages = plan.get("stages") or []
-    if (out["stage_resolved"] and si + 1 < len(stages) and stages[si].get("then") == "continue"
-            and not out["over_budget"]):
-        out["next_stage"] = si + 1
+    open_kids = [k for k in stage_kids if k["status"] not in CLOSED]
+    out["reported"] = [k["task"] for k in open_kids if step_report(k)]
+    out["waiting"] = [k["task"] for k in open_kids if not step_report(k)]
+    out["stage_reported"] = not out["waiting"]
+    out["has_next_stage"] = si + 1 < len(plan.get("stages") or [])
     return out
 
 
 __all__ = [
-    "AUTO_TAG", "CLOSED", "DECISIONS", "DEFAULT_LIMITS", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR",
-    "DEFAULT_STEP_ROLES", "HUMAN_REPLY", "PLAN", "PLAN_ACTIONS", "PLAN_ROLES_ENV", "PlanLimits", "StepRole",
-    "is_auto", "is_parent", "limits_for_roles", "limits_from_env", "normalize_stages", "plan_status", "run_cost",
-    "step_ids",
+    "AUTO_TAG", "CLOSED", "DECISIONS", "DECISIONS_BY_AUTHOR", "DEFAULT_LIMITS", "DEFAULT_MANAGER_AUTHOR",
+    "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR", "DEFAULT_STEP_ROLES", "HUMAN_REPLY", "MOVES_ON", "PLAN",
+    "PLAN_ACTIONS", "PLAN_ROLES_ENV", "PlanLimits", "REPORT", "STEP_CLOSERS", "StepRole", "is_auto", "is_parent",
+    "is_step", "limits_for_roles", "limits_from_env", "normalize_stages", "plan_status", "run_cost", "step_ids",
+    "step_report",
 ]

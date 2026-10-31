@@ -30,7 +30,7 @@ RUN_ACTIONS = (AGENT_STARTED, AGENT_FINISHED)
 TURN_ACTIONS = ("PROPOSE", "SPIKE_RESULT", "CRITIQUE")
 # Entries that change what a task needs next. Retries are counted since the last one.
 DOMAIN_ACTIONS = ("DECLARE_TASK", *TURN_ACTIONS, "DECIDER_CHECK", "EXTEND_BUDGET", "RESOLVE_TASK",
-                  "PLAN", "HUMAN_REPLY")
+                  "PLAN", "REPORT", "HUMAN_REPLY")
 
 OUTCOMES = ("ok", "error", "timeout", "abandoned")
 DEFAULT_TIMEOUT = 900.0

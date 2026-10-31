@@ -21,6 +21,8 @@ from ..agents.policy import REVIEWER, REVIEWER_AUTHOR
 from ..agents.runner import RoleSpec, RunContext
 
 INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "review_turn.md"
+STEP_INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "review_step.md"
+STEP_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "step_task.md"
 REVIEW_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "review_task.md"
 FINISH_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "finish_task.md"
 TOOLS = "Bash,Read,Grep,Glob"
@@ -61,11 +63,16 @@ def hook_settings() -> Dict[str, Any]:
 
 
 def system_prompt(ctx: RunContext) -> str:
+    """The review procedure: a plan step's (review the steps it was given, then report), or
+    the turn loop's (review one entry, then decide)."""
+    procedure = STEP_INSTRUCTIONS if (ctx.work or {}).get("kind") == "step" else INSTRUCTIONS
     return (f"You are {ctx.author}, the reviewer for blast task {ctx.task}. You run headless: "
-            f"nobody will answer questions. Never modify files.\n\n{INSTRUCTIONS.read_text(encoding='utf-8')}")
+            f"nobody will answer questions. Never modify files.\n\n{procedure.read_text(encoding='utf-8')}")
 
 
 def reviewer_prompt(ctx: RunContext) -> str:
+    if ctx.work.get("kind") == "step":
+        return STEP_PROMPT.read_text(encoding="utf-8").rstrip("\n").format(task=ctx.task, role=ctx.role)
     entry = ctx.work.get("entry") or {}
     if ctx.work.get("kind") == "finish":
         template = FINISH_PROMPT
@@ -91,6 +98,7 @@ def build_command(ctx: RunContext, model: Optional[str] = None, claude_bin: str 
         "--append-system-prompt", system_prompt(ctx),
     ]
     cmd += ["--resume", ctx.session_id] if ctx.resume else ["--session-id", ctx.session_id]
+    model = ctx.model or model  # a plan step may name the reviewer's model
     if model:
         cmd += ["--model", model]
     return cmd

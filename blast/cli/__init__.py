@@ -11,8 +11,9 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb check    [TASK]                    optional preview of mechanical stop rules
     blast bb decide   [TASK] continue|stop --summary ...
     blast bb resolve  [TASK] --summary ... --learning ... [--status RESOLVED] [--attach FILE] [--handoff TEXT]
-    blast bb plan     [TASK] --decision plan|done|give_up|ask --summary ... --note TEXT|--attach FILE
+    blast bb plan     [TASK] --decision plan|next|escalate|done|give_up|ask --summary ... --note TEXT
                       [--stages JSON] [--question ...] [--outlook ...]   the planner, on --auto tasks
+    blast bb report   [TASK] --summary ... --handoff TEXT   end a plan step (the step's own run)
     blast bb reply    [TASK] --summary ...                 answer the planner's question
     blast bb checkpoint [TASK] --summary ...
     blast bb extend   [TASK] --turns 1 --summary ...     (humans only)
@@ -39,7 +40,8 @@ headline shown in bounded reads, the rest elaborates. Longer material goes in --
 Text options accept a literal, "-" for stdin, or "@path" to read a file.
 Author defaults to $BLAST_AUTHOR (else "agent"): the agent that decides or resolves signs it.
 Agents only work on tasks tagged auto. An --auto task is planned: the planner writes
-PLANs and its steps run as child tasks, tagged auto too (docs/design/planner.md). A child resolves RESOLVED only with a handoff doc (--attach).
+PLANs and its steps run as child tasks, tagged auto too (docs/design/planner.md). A step
+is one run that ends with blast bb report; only the planner (or manager) closes it.
 Exit codes: 0 ok, 2 bad input, 3 refused by the turn or plan rules (read the "next:" line).
 """
 from __future__ import annotations
@@ -64,7 +66,7 @@ from ..core import (
     normalize_tags,
 )
 from ..core.common import task_label
-from ..core.plans import CLOSED, is_parent, limits_from_env, plan_status
+from ..core.plans import is_parent, limits_from_env, plan_status, step_report
 from ..projects import (
     NoProjectError,
     Project,
@@ -174,6 +176,8 @@ def _pending_action(t: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def _flag(t: Dict[str, Any]) -> str:
     if not _is_open(t):
         return t["status"]
+    if t.get("plan_link"):
+        return "REPORTED" if step_report(t) else "WORKING"
     if t["awaiting_decider"]:
         return "AWAITING DECIDER"
     if t["halted_by_decider"]:
@@ -184,32 +188,44 @@ def _flag(t: Dict[str, Any]) -> str:
 
 
 def _plan_next(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> str:
-    """next_step for an auto parent: what the planner (or a person) does next."""
+    """next_step for an auto parent: who decides next, and how."""
+    from ..agents.policy import MANAGER, coordinator_due
+
     tid = _label(t)
     ps = plan_status(t, tasks)
-    write = (f"blast bb plan {tid} --decision plan --stages @stages.json --summary \"...\" "
-             f"--attach planner-note.md")
-    dec = ps["decision"]
-    if dec is None:
-        return f"no plan yet. Write one: {write}"
-    if dec in ("done", "give_up"):
+    write = f"blast bb plan {tid} --decision plan --stages '[...]' --summary \"...\" --note \"...\""
+    due = coordinator_due(t, tasks)
+    if ps["decision"] == "ask" and ps["awaiting_reply"]:
+        return f"waiting for a person to answer: blast bb reply {tid} --summary \"...\""
+    if due is None:
+        running = [_label(tasks[c]) for c in ps["waiting"]]
+        return f"steps {', '.join(running)} are working; nothing to decide until they report." if running \
+            else "nothing to decide right now."
+    role, work = due
+    kind = work["kind"]
+    if role == MANAGER:
+        return (f"every step of the stage reported: the manager checks them, then "
+                f"blast bb plan {tid} --decision next|escalate --summary \"...\"")
+    if kind == "finish":
+        dec = ps["decision"]
         return f"the plan says {dec}. Close the task: blast bb resolve {tid} --status " + \
                ("RESOLVED" if dec == "done" else "ABANDONED") + ' --summary "..."'
-    if dec == "ask":
-        if ps["awaiting_reply"]:
-            return f"waiting for a person to answer: blast bb reply {tid} --summary \"...\""
-        return f"a person replied. Read it and write the next PLAN: {write}"
-    if ps["over_budget"]:
-        if ps["open_children"]:
-            return (f"spent ${ps['cost_usd']:.2f} of ${ps['max_cost_usd']:.2f} with step(s) "
-                    f"{', '.join(_label(tasks[c]) for c in ps['open_children'])} still open: resolve them "
-                    f"ABANDONED, then blast bb plan {tid} --decision done|give_up ...")
-        return f"spent ${ps['cost_usd']:.2f} of ${ps['max_cost_usd']:.2f}: blast bb plan {tid} --decision done|give_up ..."
-    if ps["stage_index"] is not None and not ps["stage_closed"]:
-        running = [_label(tasks[c]) for c in ps["stage_children"] if tasks[c]["status"] not in CLOSED]
-        return f"steps {', '.join(running)} are running; nothing to do until they close or get stuck."
-    return (f"the stage closed. Read each step's resolve and handoff (blast bb show <step> --full), "
-            f"then write the next PLAN: {write}")
+    if kind == "over_budget":
+        return (f"spent ${ps['cost_usd']:.2f} of ${ps['max_cost_usd']:.2f} with step(s) "
+                f"{', '.join(_label(tasks[c]) for c in ps['open_children'])} still open: close them "
+                f"ABANDONED, then blast bb plan {tid} --decision done|give_up ...")
+    if kind == "failed":
+        return (f"step(s) {', '.join(_label(tasks[c]) for c in work['failed'])} failed without a report: close "
+                f"them (blast bb resolve <step> --status ABANDONED --summary ...), then decide: {write}")
+    if kind == "plan":
+        return f"no plan running. Write one: {write}"
+    if kind == "reply":
+        return f"a person replied. Read it and decide: {write}"
+    if kind == "escalated":
+        return (f"the manager escalated: {headline(entry_text(ps['latest']))} Read the reports, then decide "
+                f"(blast bb plan {tid} --decision plan|next|done|give_up ...)")
+    return (f"every step of the stage reported. Read the reports (blast bb show <step> --full), then decide: "
+            f"blast bb plan {tid} --decision done|next|plan|give_up --summary \"...\" --note \"...\"")
 
 
 def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = None) -> str:
@@ -218,8 +234,12 @@ def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = No
     tid = _label(t)
     if is_parent(t) and _is_open(t):
         return _plan_next(t, tasks) if tasks is not None else f"auto task: blast bb show {tid} for its plan"
-    handoff = (" --attach handoff.md (a plan step needs a handoff doc to resolve RESOLVED)"
-               if t.get("plan_link") else "")
+    if t.get("plan_link") and _is_open(t):
+        rep_ = step_report(t)
+        if rep_:
+            return f"the step reported ({rep_['entry_id']}); the planner decides what follows."
+        return (f"do the step: record what you find (blast bb record {tid} --kind spike|propose|critique ...), "
+                f"then end it with blast bb report {tid} --summary \"...\" --handoff \"...\"")
     if not _is_open(t):
         return f"task is {t['status']}; nothing to do (a human can reopen it with extend)."
     if t["awaiting_decider"]:
@@ -228,7 +248,7 @@ def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = No
                 f"(optional preview: blast bb check {tid})")
     if t["halted_by_decider"]:
         return (f"decider said STOP. Close it: blast bb resolve {tid} --status RESOLVED|BUDGET_LIMITED|ABANDONED "
-                f"--summary \"...\" --learning \"...\"{handoff}")
+                f"--summary \"...\" --learning \"...\"")
     if t["turns_used"] >= t["budget_max_turns"]:
         return f"budget used up. blast bb resolve {tid} --status BUDGET_LIMITED --summary \"...\" (or ask a human to extend)"
     nt = t["current_turn"] + 1
@@ -250,7 +270,7 @@ def _entry_line(e: Dict[str, Any]) -> str:
         tag = f"[+{e.get('additional_turns', 1)}] "
     elif act == "PLAN":
         tag = f"[{e.get('decision')}" + (
-            " " + ", ".join(f"{s['id']}x{len(s['steps'])}->{s.get('then')}" for s in e.get("stages") or [])
+            " " + ", ".join(f"{s['id']}x{len(s['steps'])}" for s in e.get("stages") or [])
             if e.get("stages") else "") + "] "
     elif act == "TAG_TASK":
         tag = "[" + " ".join([f"+{t}" for t in e.get("add") or []] + [f"-{t}" for t in e.get("remove") or []]) + "] "
@@ -389,7 +409,8 @@ def cmd_ls(args, eng: BlastEngine) -> None:
             continue
         step = f"  <- {_label(board[link['parent']]) if link.get('parent') in board else link.get('parent')} " \
                f"{link.get('step')} ({link.get('role')})" if link else ""
-        print(f"{_ident(t)}  {t['turns_used']}/{t['budget_max_turns']} turns  {_flag(t):<22} {t['title']}{tags}{step}")
+        turns = "plan step" if link else f"{t['turns_used']}/{t['budget_max_turns']} turns"
+        print(f"{_ident(t)}  {turns:<10} {_flag(t):<22} {t['title']}{tags}{step}")
 
 
 def cmd_number(args, eng: BlastEngine) -> None:
@@ -434,7 +455,6 @@ def cmd_show(args, eng: BlastEngine) -> None:
         par = board.get(link.get("parent"))
         out.append(f"plan step {link.get('step')} ({link.get('stage')}) of {_label(par) if par else link.get('parent')}, "
                    f"role {link.get('role')}" + (f", model {link['model']}" if link.get("model") else "")
-                   + ("" if link.get("review", True) else ", no review")
                    + (", may change files" if link.get("writes") else ", read-only"))
     if ps is not None:
         out += _plan_block(t, board, ps)
@@ -462,28 +482,42 @@ def cmd_show(args, eng: BlastEngine) -> None:
 
 
 def _plan_block(t: Dict[str, Any], board: Dict[str, Dict[str, Any]], ps: Dict[str, Any]) -> List[str]:
-    """The parent's plan as `blast bb show` prints it: spend, the latest PLAN, each stage
-    with its steps' child tasks and where they stand."""
+    """The parent's plan as `blast bb show` prints it: spend, the latest decision, each
+    stage of the running plan with its steps' tasks, their reports and how they closed."""
     out = [f"auto task: {ps['plans']} plan(s), spent ${ps['cost_usd']:.2f} of ${ps['max_cost_usd']:.2f}"]
-    plan = ps["plan"]
-    if plan is None:
+    latest, plan = ps["latest"], ps["plan"]
+    if latest is None:
         return out + ["plan: none yet"]
-    out.append(f"latest plan {plan.get('entry_id')} (#{plan.get('seq')}): {plan.get('decision')}"
-               + (f" - {plan['question']}" if plan.get("question") else ""))
+    out.append(f"latest decision {latest.get('entry_id')}: {latest.get('decision')} by {latest.get('author')}"
+               + (f" - {latest['question']}" if latest.get("question") else ""))
+    if plan is None:
+        return out
+    out.append(f"plan {plan.get('entry_id')}:")
     for i, st in enumerate(plan.get("stages") or []):
-        state = "running" if i == ps["stage_index"] and not ps["stage_closed"] else (
-            "done" if ps["stage_index"] is not None and i <= ps["stage_index"] else "not started")
-        out.append(f"  stage {st['id']} ({state}, then {st.get('then')}):")
+        kids = [board[ps["children"][s["id"]]] for s in st["steps"] if s["id"] in ps["children"]]
+        if ps["stage_index"] is None or i > ps["stage_index"]:
+            state = "not started"
+        elif i < ps["stage_index"] or (kids and all(k["status"] != "EXPLORING" for k in kids)):
+            state = "done"
+        else:
+            state = "reported" if ps["stage_reported"] else "working"
+        out.append(f"  stage {st['id']} ({state}):")
         for s in st["steps"]:
             child = ps["children"].get(s["id"])
             ct = board.get(child) if child else None
             where = f"{_label(ct)} {_flag(ct)}" if ct else "-"
-            res = next((r for r in reversed(ct["entries"]) if r.get("action") == "RESOLVE_TASK"), None) if ct else None
-            out.append(f"    {s['id']:<10} {s['role']:<9} {where:<28} {s['title']}")
-            if res is not None:
-                files = [r for r in res.get("refs") or [] if str(r).startswith("refs/")]
-                out.append(f"      {res.get('entry_id')}: {headline(entry_text(res))}"
+            out.append(f"    {s['id']:<10} {s['role']:<11} {where:<22} {s['title']}")
+            if ct is None:
+                continue
+            rep_ = step_report(ct)
+            if rep_ is not None:
+                files = [r for r in rep_.get("refs") or [] if str(r).startswith("refs/")]
+                out.append(f"      report {rep_.get('entry_id')}: {headline(entry_text(rep_))}"
                            + (f"  (handoff: {', '.join(files)})" if files else ""))
+            res = next((r for r in reversed(ct["entries"]) if r.get("action") == "RESOLVE_TASK"), None)
+            if res is not None:
+                out.append(f"      {res.get('status').lower()} {res.get('entry_id')} by {res.get('author')}: "
+                           f"{headline(entry_text(res))}")
     for o in plan.get("outlook") or []:
         out.append(f"  later: {o}")
     return out
@@ -671,6 +705,18 @@ def cmd_plan(args, eng):
     extra = [f"step {c['plan_link'].get('step')} -> {_label(c)} ({c['plan_link'].get('role')}): {c['title']}"
              for c in started]
     _wrote(args, eng, tid, eid, extra, payload={"started": [c["task"] for c in started]})
+
+
+def cmd_report(args, eng):
+    tid = _resolve_task(eng, args.task)
+    attach, copied = _attacher(eng, args, _text(args.handoff), "handoff")
+    try:
+        eid = eng.report_step(tid, _text(args.summary), refs=_split_ids(args.ref), author=_author(args),
+                              before_write=attach)
+    except BaseException:
+        _unattach(eng, copied)
+        raise
+    _wrote(args, eng, tid, eid)
 
 
 def cmd_reply(args, eng):
@@ -1087,13 +1133,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("plan", parents=[common], help="the planner's decision on an --auto task")
     record_opts(sp)
-    sp.add_argument("--decision", required=True, type=str.lower, choices=["plan", "done", "give_up", "ask"])
+    sp.add_argument("--decision", required=True, type=str.lower,
+                    choices=["plan", "next", "escalate", "done", "give_up", "ask"])
     sp.add_argument("--stages", help="with --decision plan: JSON list of stages (text, -, or @file); "
                                      "see docs/design/planner.md")
     sp.add_argument("--question", help="with --decision ask: what to ask the person (text, -, or @file)")
     sp.add_argument("--outlook", action="append", help="a later step not planned yet (repeatable)")
     sp.add_argument("--note", help="planner note text (text, -, or @file), saved as refs/<entry>-note.md")
     sp.set_defaults(fn=cmd_plan)
+
+    sp = bb.add_parser("report", parents=[common], help="end a plan step: what you found, and a handoff")
+    record_opts(sp)
+    sp.add_argument("--handoff", help="handoff doc text (text, -, or @file), saved as refs/<entry>-handoff.md")
+    sp.set_defaults(fn=cmd_report)
 
     sp = bb.add_parser("reply", parents=[common], help="answer the planner's question on an --auto task")
     write_opts(sp)

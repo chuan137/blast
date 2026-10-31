@@ -50,11 +50,38 @@ def test_planner_command_is_isolated_read_only_and_fresh():
 
 
 def test_planner_prompt_says_why_it_was_started():
-    assert "has no plan yet" in planner_prompt(ctx())
-    p = planner_prompt(ctx(work={"kind": "stuck", "stuck": ["t3", "t4"], "entry": None}))
-    assert "(stuck)" in p and "t3, t4 cannot move" in p
+    assert "has no plan running" in planner_prompt(ctx())
+    p = planner_prompt(ctx(work={"kind": "failed", "failed": ["t3", "t4"], "entry": None}))
+    assert "(failed)" in p and "t3, t4 used up their retries" in p
+    p = planner_prompt(ctx(work={"kind": "escalated", "entry": {"decision": "escalate",
+                                                                 "summary": "c gives no numbers.\n\nDetails."}}))
+    assert "the manager handed the stage to you: c gives no numbers." in p
     p = planner_prompt(ctx(work={"kind": "finish", "entry": {"decision": "give_up"}}))
     assert "says give_up" in p
+
+
+def test_manager_is_a_fresh_read_only_haiku_run():
+    from blast.agents.roles import MANAGER_ALLOWED, manager_spec
+
+    spec = manager_spec()
+    assert spec.name == "manager" and spec.resume is False and spec.model == "haiku"
+    cmd = spec.command(ctx("manager", work={"kind": "check", "entry": None}))
+    assert flag(cmd, "--model") == "haiku" and flag(cmd, "--session-id") == "sid"
+    assert cmd[cmd.index("--allowed-tools") + 1: cmd.index("--permission-mode")] == MANAGER_ALLOWED
+    system = flag(cmd, "--append-system-prompt")
+    assert "--decision next" in system and "--decision escalate" in system and "When in doubt, escalate" in system
+
+
+def test_step_runs_get_the_step_procedure():
+    from blast.reviewer import reviewer_spec
+
+    cmd = explorer_spec().command(ctx(EXPLORER, "t3", {"kind": "step", "entry": None}))
+    assert cmd[2].startswith("Do plan step t3 as the explorer") and "Explorer step" in flag(cmd, "--append-system-prompt")
+    cmd = reviewer_spec().command(ctx("reviewer", "t4", {"kind": "step", "entry": None}, model="haiku"))
+    assert cmd[2].startswith("Do plan step t4 as the reviewer") and "Reviewer step" in flag(cmd, "--append-system-prompt")
+    assert flag(cmd, "--model") == "haiku"
+    cmd = explorer_spec().command(ctx(EXPLORER, "t3", {"kind": "turn", "entry": None}))
+    assert "Explorer turn" in flag(cmd, "--append-system-prompt")  # a task driven by hand
 
 
 def test_planner_system_prompt_states_the_enforced_limits():
@@ -120,7 +147,7 @@ def test_steps_run_on_their_model_and_the_planner_never_resumes(tmp_path, e):
                               stages=[{"id": "s1", "steps": [{"id": "a", "role": "explorer", "model": "haiku",
                                                               "title": "A", "target": "a"}]}])
             return FakeProc(cmd, plan)
-        return FakeProc(cmd, lambda: e.record_turn("t2", "PROPOSE", "Idea.", author="claude-explorer"))
+        return FakeProc(cmd, lambda: e.record_turn("t2", "SPIKE_RESULT", "Measured.", author="claude-explorer"))
 
     out = run_round(tmp_path, TEST_PROJECT, "t1", planner_spec(), popen=popen, alive=DEAD)
     assert out["outcome"] == "ok" and "--session-id" in seen[-1]
@@ -130,12 +157,12 @@ def test_steps_run_on_their_model_and_the_planner_never_resumes(tmp_path, e):
     assert started["model"] == "haiku" and started["role"] == EXPLORER
 
     # The parent's planner runs again later: still a new session, not --resume.
-    e.resolve_task("t2", "Done.", refs=["refs/note.md"], author="claude-explorer")
+    e.report_step("t2", "Done.", refs=["refs/note.md"], author="claude-explorer")
     out = run_round(tmp_path, TEST_PROJECT, "t1", planner_spec(), popen=lambda cmd, **kw: seen.append(cmd) or
                     FakeProc(cmd, lambda: e.record_plan("t1", "done", "Done.", refs=["refs/note.md"])), alive=DEAD)
     assert out["ran"] and "--resume" not in seen[-1] and flag(seen[-1], "--session-id") != "from-claude"
     started = [r for r in e.get_blackboard_state("t1")["entries"] if r["action"] == "AGENT_STARTED"][-1]
-    assert started["work"]["kind"] == "replan"
+    assert started["work"]["kind"] == "stage_done"
 
 
 # -- stop hooks -----------------------------------------------------------------------------
@@ -147,7 +174,7 @@ def _env(tmp_path, task):
 def test_planner_hook_blocks_until_the_task_needs_nothing_from_it(tmp_path, e):
     e.declare_task(None, title="Auto", auto=True)
     out = json.loads(hook_stop(PLANNER, io.StringIO("{}"), _env(tmp_path, "t1")))
-    assert out["decision"] == "block" and "no plan yet" in out["reason"]
+    assert out["decision"] == "block" and "no plan running" in out["reason"]
     assert hook_stop(PLANNER, io.StringIO('{"stop_hook_active": true}'), _env(tmp_path, "t1")) is None
     e.record_plan("t1", "done", "Nothing to do.", refs=["refs/note.md"])
     out = json.loads(hook_stop(PLANNER, io.StringIO("{}"), _env(tmp_path, "t1")))
@@ -156,25 +183,43 @@ def test_planner_hook_blocks_until_the_task_needs_nothing_from_it(tmp_path, e):
     assert hook_stop(PLANNER, io.StringIO("{}"), _env(tmp_path, "t1")) is None
 
 
-def test_explorer_hook_blocks_an_unclosed_turn_and_names_the_handoff(tmp_path, e, capsys):
+def test_step_hooks_block_until_the_step_reports(tmp_path, e, capsys):
+    from blast.reviewer import hook_stop as reviewer_hook
+
     e.declare_task(None, title="Auto", auto=True)
-    e.record_plan("t1", "plan", "Go.", refs=["refs/note.md"],
-                  stages=[{"id": "s1", "steps": [{"id": "a", "role": "explorer", "title": "A", "target": "a"}]}])
-    transcript = tmp_path / "t.jsonl"
-    env = _env(tmp_path, "t2")
+    e.record_plan("t1", "plan", "Go.", refs=["refs/note.md"], stages=[{"id": "s1", "steps": [
+        {"id": "a", "role": "explorer", "title": "A", "target": "a"},
+        {"id": "r", "role": "reviewer", "title": "R", "target": "r"}]}])
     assert main(["bb", "record", "t2", "--kind", "spike", "--summary", "Found it."], engine=e) == 0
-    transcript.write_text(capsys.readouterr().out)
-    out = json.loads(hook_stop(EXPLORER, io.StringIO(json.dumps({"transcript_path": str(transcript)})), env))
-    assert "has no decider check" in out["reason"]
-    assert main(["bb", "decide", "t2", "stop", "--summary", "Answered."], engine=e) == 0
-    transcript.write_text(transcript.read_text() + capsys.readouterr().out)
-    out = json.loads(hook_stop(EXPLORER, io.StringIO(json.dumps({"transcript_path": str(transcript)})), env))
-    assert "said STOP" in out["reason"] and "--handoff" in out["reason"]
-    assert main(["bb", "resolve", "t2", "--summary", "Answered.", "--handoff", "the finding"], engine=e) == 0
+    out = json.loads(hook_stop(EXPLORER, io.StringIO("{}"), _env(tmp_path, "t2")))
+    assert "has no report" in out["reason"] and "blast bb report" in out["reason"]
+    out = json.loads(reviewer_hook(io.StringIO("{}"), _env(tmp_path, "t3")))
+    assert "has no report" in out["reason"]
+    assert main(["bb", "report", "t2", "--summary", "Answered.", "--handoff", "the finding"], engine=e) == 0
     capsys.readouterr()
-    assert hook_stop(EXPLORER, io.StringIO(json.dumps({"transcript_path": str(transcript)})), env) is None
-    res = e.get_blackboard_state("t2")["entries"][-1]
-    assert (e.project_dir / f"refs/{res['entry_id']}-handoff.md").read_text() == "the finding\n"
+    assert hook_stop(EXPLORER, io.StringIO("{}"), _env(tmp_path, "t2")) is None
+
+
+def test_explorer_hook_on_a_hand_driven_task_keeps_the_turn_rule(tmp_path, e, capsys):
+    e.declare_task(None, title="By hand")
+    transcript = tmp_path / "t.jsonl"
+    assert main(["bb", "record", "t1", "--kind", "spike", "--summary", "Found it."], engine=e) == 0
+    transcript.write_text(capsys.readouterr().out)
+    out = json.loads(hook_stop(EXPLORER, io.StringIO(json.dumps({"transcript_path": str(transcript)})),
+                               _env(tmp_path, "t1")))
+    assert "has no decider check" in out["reason"]
+
+
+def test_manager_hook_blocks_until_it_decides(tmp_path, e):
+    e.declare_task(None, title="Auto", auto=True)
+    e.record_plan("t1", "plan", "Go.", refs=["refs/note.md"], stages=[
+        {"id": "s1", "steps": [{"id": "a", "role": "explorer", "title": "A", "target": "a"}]},
+        {"id": "s2", "steps": [{"id": "b", "role": "explorer", "title": "B", "target": "b"}]}])
+    e.report_step("t2", "Done.", refs=["refs/note.md"], author="claude-explorer")
+    out = json.loads(hook_stop("manager", io.StringIO("{}"), _env(tmp_path, "t1")))
+    assert "next|escalate" in out["reason"]
+    e.record_plan("t1", "next", "a holds.", author="claude-manager")
+    assert hook_stop("manager", io.StringIO("{}"), _env(tmp_path, "t1")) is None
 
 
 def test_plan_note_text_becomes_a_ref(tmp_path, e, capsys):
@@ -196,13 +241,14 @@ def _server_specs(*argv):
 def test_server_runs_every_role_unless_told_not_to():
     assert _server_specs("--no-agents") == {}
     specs = _server_specs("--explorer-max", "3", "--planner-model", "sonnet")
-    assert set(specs) == {"planner", "explorer", "reviewer"}
+    assert set(specs) == {"planner", "manager", "explorer", "reviewer"}
+    assert specs["manager"].model == "haiku" and specs["planner"].model == "sonnet"
     assert specs["explorer"].max_running == 3 and specs["planner"].resume is False
     cmd = specs["planner"].command(ctx())
     assert flag(cmd, "--model") == "sonnet"
     assert "`explorer`" in flag(cmd, "--append-system-prompt")
     assert "`implementer`" not in flag(cmd, "--append-system-prompt")  # no implementer runs here
-    assert specs["planner"].env(ctx())["BLAST_PLAN_ROLES"] == "explorer"
+    assert specs["planner"].env(ctx())["BLAST_PLAN_ROLES"] == "explorer,reviewer"
 
 
 def test_a_planner_without_workers_is_told_it_can_plan_no_steps():
@@ -236,11 +282,10 @@ def test_the_server_log_says_what_a_run_wrote(tmp_path, e, caplog):
                 "t1", "plan", "Go.", refs=["refs/note.md"], author="claude-planner",
                 stages=[{"id": "a", "steps": [{"id": "look", "role": "explorer", "title": "A", "target": "a"}]}]))
 
-        def turn():
+        def work():
             e.record_turn("t2", "SPIKE_RESULT", "Found it.", author="claude-explorer")
-            e.decide_turn("t2", "STOP", "Answered.", author="claude-explorer")
-            e.resolve_task("t2", "Done.", refs=["refs/note.md"], author="claude-explorer")
-        return FakeProc(cmd, turn)
+            e.report_step("t2", "Done.", refs=["refs/note.md"], author="claude-explorer")
+        return FakeProc(cmd, work)
 
     out = run_round(tmp_path, TEST_PROJECT, "t1", planner_spec(), popen=popen, alive=DEAD)
     assert out["wrote"] == ["PLAN t1.2 plan", "started t2 (look, explorer)"]
@@ -248,8 +293,8 @@ def test_the_server_log_says_what_a_run_wrote(tmp_path, e, caplog):
         out = run_round(tmp_path, TEST_PROJECT, "t2", explorer_spec(), popen=popen, alive=DEAD)
     assert "explorer[sonnet] test:t2 run t2.1: started pid=4000000" in caplog.text  # the role's default
     caplog.clear()
-    assert out["wrote"] == ["SPIKE_RESULT t2.2", "DECIDER_CHECK t2.3 STOP", "RESOLVE_TASK t2.4 RESOLVED"]
+    assert out["wrote"] == ["SPIKE_RESULT t2.2", "REPORT t2.3"]
     with caplog.at_level(logging.INFO, logger="blast.agents"):
         log_run(out)
-    assert ("explorer[sonnet] test:t2 run t2.1..t2.5: ok $0.0200 0s, wrote SPIKE_RESULT t2.2, DECIDER_CHECK t2.3 STOP, "
-            "RESOLVE_TASK t2.4 RESOLVED (turn, session from-cla new)") in caplog.text
+    assert ("explorer[sonnet] test:t2 run t2.1..t2.4: ok $0.0200 0s, wrote SPIKE_RESULT t2.2, REPORT t2.3 "
+            "(step, session from-cla new)") in caplog.text

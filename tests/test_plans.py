@@ -1,14 +1,17 @@
-"""Planner plans on the board: PLAN, child tasks, stage advance, handoffs, limits.
+"""Plans on the board: PLAN decisions, steps that report, acceptance, limits.
 
-Design: docs/design/planner.md.
+Design: docs/design/planner.md. The planner is the only role that moves an auto task
+forward; a step is one run that ends with a REPORT; the manager starts the next stage.
 """
 import json
 
 import pytest
 
-from blast.core import PlanRejected, TurnOrderError
+from blast.core import PlanRejected, TaskClosedError, TurnOrderError
 from blast.core.plans import PlanLimits, normalize_stages
 from fakes import FakeEmbedder, bound_engine
+
+MANAGER = "claude-manager"
 
 
 @pytest.fixture
@@ -37,12 +40,16 @@ def lines(e):
     return [json.loads(l) for l in e.blackboard_file.read_text().splitlines()]
 
 
-def finish(e, child, status="RESOLVED", handoff=True):
-    refs = [note(e, f"{child}-handoff.md", f"handoff from {child}")] if handoff else []
-    return e.resolve_task(child, f"{child} done.", status=status, refs=refs, author="agent")
+def plan(e, stages, **kw):
+    return e.record_plan("t1", "plan", "Go.", stages=stages, refs=[note(e)], **kw)
 
 
-# -- declaring ------------------------------------------------------------------------
+def report(e, step_task, text="Found it."):
+    return e.report_step(step_task, text, refs=[note(e, f"{step_task}-handoff.md", f"handoff from {step_task}")],
+                         author="claude-explorer")
+
+
+# -- declaring --------------------------------------------------------------------------
 
 def test_auto_task_records_cap_and_refuses_turns(e):
     p = parent(e)
@@ -54,67 +61,88 @@ def test_auto_task_records_cap_and_refuses_turns(e):
         e.declare_task(None, title="x", max_cost_usd=2)
 
 
-def test_only_auto_parents_take_plans(e):
+def test_only_auto_parents_take_plans_and_only_from_known_writers(e):
     e.declare_task(None, title="Interactive")
     with pytest.raises(PlanRejected, match="not an auto task"):
-        e.record_plan("t1", "plan", "Go.", stages=[{"id": "s1", "steps": [step("a")]}], refs=[note(e)])
+        plan(e, [{"id": "s1", "steps": [step("a")]}])
+    e.declare_task(None, title="Auto", auto=True)
+    with pytest.raises(PlanRejected, match="cannot write a PLAN"):
+        e.record_plan("t2", "plan", "Go.", stages=[{"id": "s1", "steps": [step("a")]}], refs=[note(e)],
+                      author="claude-explorer")
+    with pytest.raises(PlanRejected, match="cannot decide 'plan'"):
+        e.record_plan("t2", "plan", "Go.", stages=[{"id": "s1", "steps": [step("a")]}], refs=[note(e)],
+                      author=MANAGER)
+    with pytest.raises(PlanRejected, match="cannot decide 'escalate'"):
+        e.record_plan("t2", "escalate", "Hmm.")
 
 
-def test_a_plan_needs_a_planner_note_and_writes_nothing_without_it(e):
-    p = parent(e)
+def test_a_planner_decision_needs_a_note_and_writes_nothing_without_it(e):
+    parent(e)
     before = e.blackboard_file.read_bytes()
     with pytest.raises(PlanRejected, match="planner note"):
-        e.record_plan(p, "plan", "Go.", stages=[{"id": "s1", "steps": [step("a")]}])
+        e.record_plan("t1", "plan", "Go.", stages=[{"id": "s1", "steps": [step("a")]}])
     assert e.blackboard_file.read_bytes() == before
 
 
-# -- fan-out ----------------------------------------------------------------------------
+# -- steps ----------------------------------------------------------------------------------
 
-def test_fan_out_declares_one_child_per_step_in_the_same_write(e):
-    p = parent(e)
-    pid = e.record_plan(p, "plan", "Measure both in parallel.", refs=[note(e)], stages=[
-        {"id": "s1", "then": "replan", "steps": [
-            step("lru", model="sonnet", budget_turns=2, success="RSS numbers with a log"),
-            step("compact", review=False)]}])
+def test_a_plan_declares_its_first_stage_in_the_same_write(e):
+    parent(e)
+    pid = plan(e, [{"id": "s1", "steps": [step("lru", model="sonnet", success="RSS numbers"), step("compact")]},
+                   {"id": "s2", "steps": [step("check", role="reviewer", inputs=["lru", "compact"])]}])
     recs = lines(e)
     plan_rec = next(r for r in recs if r.get("entry_id") == pid)
     kids = [r for r in recs if r.get("action") == "DECLARE_TASK" and r.get("plan")]
-    assert recs.index(plan_rec) == len(recs) - 3  # PLAN, then its two children
-    assert [k["task"] for k in kids] == ["t2", "t3"]
-    lru = kids[0]
-    assert lru["plan"] == {"parent": p, "plan_entry": pid, "stage": "s1", "stage_index": 0, "step": "lru",
-                           "role": "explorer", "model": "sonnet", "review": True, "writes": False}
-    assert lru["budget_max_turns"] == 2
-    assert lru["constraints"] == ["No new deps", "Success: RSS numbers with a log"]
-    assert kids[1]["plan"]["review"] is False and kids[1]["budget_max_turns"] == 3
-
-    ps = e.plan_status(p)
-    assert ps["children"] == {"lru": "t2", "compact": "t3"} and ps["stage_children"] == ["t2", "t3"]
-    assert ps["open_children"] == ["t2", "t3"] and not ps["stage_closed"]
-    assert plan_rec["seq"] == 1 and plan_rec["decision"] == "plan"
+    assert recs.index(plan_rec) == len(recs) - 3 and [k["task"] for k in kids] == ["t2", "t3"]
+    assert kids[0]["plan"] == {"parent": "t1", "plan_entry": pid, "stage": "s1", "stage_index": 0, "step": "lru",
+                               "role": "explorer", "model": "sonnet", "writes": False}
+    assert kids[0]["constraints"] == ["No new deps", "Success: RSS numbers"] and kids[0]["tags"] == ["auto"]
+    ps = e.plan_status("t1")
+    assert ps["children"] == {"lru": "t2", "compact": "t3"} and ps["waiting"] == ["t2", "t3"]
+    assert ps["has_next_stage"] and not ps["stage_reported"] and ps["plans"] == 1
 
 
-def test_children_run_the_normal_turn_loop(e):
-    p = parent(e)
-    e.record_plan(p, "plan", "One step.", refs=[note(e)], stages=[{"id": "s1", "steps": [step("a")]}])
-    e.record_turn("t2", "SPIKE_RESULT", "Measured it.")
-    e.decide_turn("t2", "STOP", "Answered.")
-    finish(e, "t2")
-    assert e.get_blackboard_state("t2")["status"] == "RESOLVED"
+def test_a_step_writes_freely_takes_no_decides_and_does_not_close_itself(e):
+    parent(e)
+    plan(e, [{"id": "s1", "steps": [step("a")]}])
+    e.record_turn("t2", "SPIKE_RESULT", "Measured.", author="claude-explorer")
+    e.record_turn("t2", "SPIKE_RESULT", "Measured again.", author="claude-explorer")  # no turn gating
+    with pytest.raises(TurnOrderError, match="takes no decider checks"):
+        e.decide_turn("t2", "STOP", "Done.", author="claude-explorer")
+    with pytest.raises(PlanRejected, match="only the planner closes it"):
+        e.resolve_task("t2", "Done.", author="claude-explorer")
+    before = e.blackboard_file.read_bytes()
+    with pytest.raises(PlanRejected, match="handoff doc"):
+        e.report_step("t2", "Found it.", author="claude-explorer")
+    assert e.blackboard_file.read_bytes() == before
+    report(e, "t2")
+    with pytest.raises(PlanRejected, match="already reported"):
+        report(e, "t2")
+    with pytest.raises(TaskClosedError, match="has reported"):
+        e.record_turn("t2", "SPIKE_RESULT", "One more.", author="claude-explorer")
+    ps = e.plan_status("t1")
+    assert ps["reported"] == ["t2"] and ps["stage_reported"]
 
 
-# -- validation ---------------------------------------------------------------------------
+def test_only_plan_steps_report(e):
+    e.declare_task(None, title="By hand")
+    with pytest.raises(PlanRejected, match="not a plan step"):
+        e.report_step("t1", "x", refs=[note(e)])
+
+
+# -- schema ---------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("stages,match", [
     ([{"id": "s1", "steps": [step("a", role="wizard")]}], "is not available"),
     ([{"id": "s1", "steps": [step("a", model="gpt")]}], "cannot run on model"),
     ([{"id": "s1", "steps": [step("a", writes=True)]}], "does not write"),
+    ([{"id": "s1", "steps": [step("a", role="reviewer", writes=True)]}], "does not write"),
     ([{"id": "s1", "steps": [step("a", role="implementer"), step("b", role="implementer")]}], "writing step"),
     ([{"id": "s1", "steps": [step(c) for c in "abcde"]}], "at most 4 steps"),
-    ([{"id": "s1", "steps": [step("a", budget_turns=7)]}], "budget_turns"),
     ([{"id": "s1", "steps": [step("a"), step("b", inputs=["a"])]}], "not in an earlier stage"),
     ([{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("a")]}], "used twice"),
-    ([{"id": "s1", "then": "maybe", "steps": [step("a")]}], "'then'"),
+    ([{"id": "s1", "then": "continue", "steps": [step("a")]}], "unknown field"),
+    ([{"id": "s1", "steps": [step("a", budget_turns=2)]}], "unknown field"),
     ([], "at least one stage"),
 ])
 def test_schema_rejects(stages, match):
@@ -122,135 +150,128 @@ def test_schema_rejects(stages, match):
         normalize_stages(stages)
 
 
-def test_implementer_writes_by_default_and_defaults_fill_in():
+def test_step_defaults():
     (st,) = normalize_stages([{"id": "s1", "steps": [step("a", role="implementer")]}])
-    assert st["then"] == "replan"
     s = st["steps"][0]
-    assert (s["writes"], s["review"], s["budget_turns"], s["model"], s["inputs"], s["success"]) == (
-        True, True, 3, None, [], "")
+    assert (s["writes"], s["auto"], s["model"], s["inputs"], s["success"]) == (True, True, None, [], "")
 
 
 def test_inputs_must_exist_on_the_board(e):
-    p = parent(e)
+    parent(e)
     with pytest.raises(PlanRejected, match="refs/missing.md"):
-        e.record_plan(p, "plan", "Go.", refs=[note(e)],
-                      stages=[{"id": "s1", "steps": [step("a", inputs=["refs/missing.md"])]}])
+        plan(e, [{"id": "s1", "steps": [step("a", inputs=["refs/missing.md"])]}])
     with pytest.raises(PlanRejected, match="not a step of this plan"):
-        e.record_plan(p, "plan", "Go.", refs=[note(e)], stages=[{"id": "s1", "steps": [step("a", inputs=["t9.9"])]}])
+        plan(e, [{"id": "s1", "steps": [step("a", inputs=["t9.9"])]}])
 
 
-def test_open_children_block_a_new_plan_but_not_a_question(e):
-    p = parent(e)
-    e.record_plan(p, "plan", "Go.", refs=[note(e)], stages=[{"id": "s1", "steps": [step("a")]}])
-    with pytest.raises(PlanRejected, match="still open"):
-        e.record_plan(p, "plan", "Again.", refs=[note(e)], stages=[{"id": "s1", "steps": [step("b")]}])
-    with pytest.raises(PlanRejected, match="still open"):
-        e.record_plan(p, "done", "Done.", refs=[note(e)])
-    e.record_plan(p, "ask", "Stuck on a choice.", question="LRU or compaction?", refs=[note(e)])
+# -- moving on --------------------------------------------------------------------------------
+
+def test_next_accepts_the_reports_and_starts_the_stage_with_their_handoffs(e):
+    parent(e)
+    plan(e, [{"id": "s1", "steps": [step("lru"), step("compact")]},
+             {"id": "s2", "steps": [step("check", role="reviewer", inputs=["lru", "compact"])]}])
+    r2 = report(e, "t2")
+    with pytest.raises(PlanRejected, match="t3 have no report yet"):
+        e.record_plan("t1", "next", "On.", author=MANAGER)
+    r3 = report(e, "t3")
+    nid = e.record_plan("t1", "next", "Both measured.", author=MANAGER)  # no note needed for next
+    recs = lines(e)
+    acc = [r for r in recs if r.get("action") == "RESOLVE_TASK"]
+    assert [(a["task"], a["status"], a["author"]) for a in acc] == [("t2", "RESOLVED", MANAGER),
+                                                                    ("t3", "RESOLVED", MANAGER)]
+    assert acc[0]["refs"] == [r2, "refs/t2-handoff.md"] and acc[0]["summary"].startswith(f"Accepted ({nid})")
+    check = recs[-1]
+    assert check["task"] == "t4" and check["plan"]["stage"] == "s2" and check["plan"]["role"] == "reviewer"
+    assert check["refs"] == [r2, "refs/t2-handoff.md", r3, "refs/t3-handoff.md"]  # the reports and handoffs
+    nrec = next(r for r in recs if r.get("entry_id") == nid)
+    assert nrec["plan_entry"] == e.plan_status("t1")["plan"]["entry_id"] and nrec["stage"] == "s2"
+    ps = e.plan_status("t1")
+    assert ps["stage_index"] == 1 and ps["waiting"] == ["t4"] and not ps["has_next_stage"]
+    assert ps["plans"] == 1  # next does not count as a plan
+
+
+def test_next_needs_a_next_stage(e):
+    parent(e)
+    plan(e, [{"id": "s1", "steps": [step("a")]}])
+    report(e, "t2")
+    with pytest.raises(PlanRejected, match="has no stage after s1"):
+        e.record_plan("t1", "next", "On.", author=MANAGER)
+
+
+def test_escalate_hands_over_without_closing_anything(e):
+    parent(e)
+    plan(e, [{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("b")]}])
+    report(e, "t2")
+    e.record_plan("t1", "escalate", "The RSS numbers are missing.", author=MANAGER)
+    assert e.get_blackboard_state("t2")["status"] == "EXPLORING"
+    assert e.plan_status("t1")["decision"] == "escalate"
+
+
+def test_the_planner_rejects_a_report_by_closing_it_first(e):
+    parent(e)
+    plan(e, [{"id": "s1", "steps": [step("a"), step("b")]}])
+    report(e, "t2")
+    report(e, "t3")
+    e.resolve_task("t3", "Rejected: no numbers.", status="ABANDONED", author="claude-planner")
+    e.record_plan("t1", "plan", "Redo b differently.", refs=[note(e)],
+                  stages=[{"id": "s1", "steps": [step("b2", inputs=["t2"])]}])
+    st = e.get_blackboard_state()["tasks"]
+    assert st["t2"]["status"] == "RESOLVED" and st["t3"]["status"] == "ABANDONED"
+    assert e.plan_status("t1")["children"] == {"b2": "t4"} and e.plan_status("t1")["plans"] == 2
+
+
+def test_done_accepts_the_last_reports_then_the_planner_resolves(e):
+    parent(e)
+    plan(e, [{"id": "s1", "steps": [step("a")]}])
+    report(e, "t2")
+    e.record_plan("t1", "done", "Settled.", refs=[note(e)])
+    assert e.get_blackboard_state("t2")["status"] == "RESOLVED"
+    e.resolve_task("t1", "LRU chosen.", author="claude-planner")
+    assert e.get_blackboard_state("t1")["status"] == "RESOLVED"
+
+
+def test_open_steps_without_reports_block_moving_on_but_not_a_question(e):
+    parent(e)
+    plan(e, [{"id": "s1", "steps": [step("a")]}])
+    with pytest.raises(PlanRejected, match="have no report yet"):
+        e.record_plan("t1", "done", "Done.", refs=[note(e)])
+    e.record_plan("t1", "ask", "Need a call.", question="LRU or compaction?", refs=[note(e)])
 
 
 def test_plans_are_one_level_deep_and_capped(e):
-    p = parent(e)
-    e.record_plan(p, "plan", "Go.", refs=[note(e)], stages=[{"id": "s1", "steps": [step("a")]}])
+    parent(e)
+    plan(e, [{"id": "s1", "steps": [step("a")]}])
     with pytest.raises(PlanRejected, match="one level deep"):
         e.record_plan("t2", "plan", "Nested.", refs=[note(e)], stages=[{"id": "s1", "steps": [step("b")]}])
-    finish(e, "t2")
+    report(e, "t2")
     with pytest.raises(PlanRejected, match="already has 1 plans"):
-        e.record_plan(p, "plan", "More.", refs=[note(e)], stages=[{"id": "s1", "steps": [step("b")]}],
-                      limits=PlanLimits(max_plans=1))
+        plan(e, [{"id": "s1", "steps": [step("b")]}], limits=PlanLimits(max_plans=1))
 
 
-# -- handoff and stage advance ----------------------------------------------------------------
-
-def test_a_planned_child_needs_a_handoff_doc_to_resolve(e):
-    p = parent(e)
-    e.record_plan(p, "plan", "Go.", refs=[note(e)], stages=[{"id": "s1", "steps": [step("a")]}])
-    before = e.blackboard_file.read_bytes()
-    with pytest.raises(PlanRejected, match="handoff doc"):
-        finish(e, "t2", handoff=False)
-    assert e.blackboard_file.read_bytes() == before
-    finish(e, "t2", status="ABANDONED", handoff=False)  # giving up needs only the reason
-
-
-def test_attachments_count_as_the_handoff(e):
-    p = parent(e)
-    e.record_plan(p, "plan", "Go.", refs=[note(e)], stages=[{"id": "s1", "steps": [step("a")]}])
-
-    def attach(eid):
-        (e.refs_dir / f"{eid}.md").write_text("findings")
-        return [f"refs/{eid}.md"]
-
-    eid = e.resolve_task("t2", "Done.", before_write=attach, author="agent")
-    assert f"refs/{eid}.md" in e.get_blackboard_state("t2")["entries"][-1]["refs"]
-
-
-def test_continue_hands_over_with_the_previous_steps_handoff(e):
-    p = parent(e)
-    e.record_plan(p, "plan", "Measure, then build.", refs=[note(e)], stages=[
-        {"id": "s1", "then": "continue", "steps": [step("lru"), step("compact")]},
-        {"id": "s2", "steps": [step("build", role="implementer", inputs=["lru", "compact"])]}])
-    r2 = finish(e, "t2")
-    assert e.plan_status(p)["stage_index"] == 0 and "t4" not in e.get_blackboard_state()["tasks"]
-    r3 = finish(e, "t3")  # closes the stage: the same write declares s2
-    recs = lines(e)
-    assert recs[-1]["action"] == "DECLARE_TASK" and recs[-2]["entry_id"] == r3
-    build = recs[-1]
-    assert build["task"] == "t4" and build["plan"]["stage"] == "s2" and build["plan"]["writes"] is True
-    assert build["refs"] == [r2, "refs/t2-handoff.md", r3, "refs/t3-handoff.md"]
-    ps = e.plan_status(p)
-    assert ps["stage_index"] == 1 and ps["children"]["build"] == "t4" and ps["open_children"] == ["t4"]
-
-
-def test_replan_and_failures_hand_back_to_the_planner(e):
-    p = parent(e)
-    e.record_plan(p, "plan", "Two stages.", refs=[note(e)], stages=[
-        {"id": "s1", "then": "continue", "steps": [step("a"), step("b")]},
-        {"id": "s2", "steps": [step("c", inputs=["a"])]}])
-    finish(e, "t2")
-    finish(e, "t3", status="ABANDONED", handoff=False)
-    ps = e.plan_status(p)
-    assert ps["stage_closed"] and not ps["stage_resolved"] and ps["next_stage"] is None
-    assert "t4" not in e.get_blackboard_state()["tasks"]
-
-    # The planner replans: the new plan replaces the unstarted s2.
-    e.record_plan(p, "plan", "Retry b differently.", refs=[note(e)], stages=[
-        {"id": "s1", "then": "replan", "steps": [step("b2", inputs=["t2"])]}])
-    ps = e.plan_status(p)
-    assert ps["plans"] == 2 and ps["children"] == {"b2": "t4"}
-    assert e.get_blackboard_state("t4")["entries"][0]["refs"][0].startswith("t2.")
-    finish(e, "t4")
-    ps = e.plan_status(p)
-    assert ps["stage_resolved"] and ps["next_stage"] is None  # then: replan
-    e.record_plan(p, "done", "Settled on LRU.", refs=[note(e)])
-    e.resolve_task(p, "LRU chosen and landed.", author="claude-planner")
-    assert e.get_blackboard_state(p)["status"] == "RESOLVED"
-
-
-def test_cost_cap_stops_advance_and_new_work(e):
-    p = parent(e, max_cost_usd=1.0)
-    e.record_plan(p, "plan", "Two stages.", refs=[note(e)], stages=[
-        {"id": "s1", "then": "continue", "steps": [step("a")]}, {"id": "s2", "steps": [step("b")]}])
+def test_cost_cap_allows_only_finishing(e):
+    parent(e, max_cost_usd=1.0)
+    plan(e, [{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("b")]}])
     with open(e.blackboard_file, "a") as f:  # a finished run that spent the budget
         f.write(json.dumps({"entry_id": "t2.1", "task": "t2", "action": "AGENT_FINISHED", "role": "explorer",
                             "started_id": "t2.9", "outcome": "ok", "cost_usd": 1.25, "timestamp": 1.0}) + "\n")
-    finish(e, "t2")
-    ps = e.plan_status(p)
-    assert ps["over_budget"] and ps["cost_usd"] == 1.25 and ps["next_stage"] is None
+    report(e, "t2")
+    ps = e.plan_status("t1")
+    assert ps["over_budget"] and ps["cost_usd"] == 1.25
     with pytest.raises(PlanRejected, match="only done or give_up"):
-        e.record_plan(p, "ask", "More money?", question="Raise the cap?", refs=[note(e)])
-    e.record_plan(p, "give_up", "Out of budget.", refs=[note(e)])
+        e.record_plan("t1", "next", "On.", author=MANAGER)
+    e.record_plan("t1", "give_up", "Out of budget.", refs=[note(e)])
 
 
 def test_ask_and_reply(e):
-    p = parent(e)
+    parent(e)
     with pytest.raises(PlanRejected, match="no open question"):
-        e.reply_task(p, "Unprompted.")
-    ask = e.record_plan(p, "ask", "Need a call.", question="Is a new dependency acceptable?", refs=[note(e)])
-    assert e.plan_status(p)["awaiting_reply"]
-    rid = e.reply_task(p, "No new dependencies.")
-    rec = e.get_blackboard_state(p)["entries"][-1]
+        e.reply_task("t1", "Unprompted.")
+    ask = e.record_plan("t1", "ask", "Need a call.", question="Is a new dependency acceptable?", refs=[note(e)])
+    assert e.plan_status("t1")["awaiting_reply"]
+    rid = e.reply_task("t1", "No new dependencies.")
+    rec = e.get_blackboard_state("t1")["entries"][-1]
     assert rec["entry_id"] == rid and rec["action"] == "HUMAN_REPLY" and rec["reply_to"] == ask
-    ps = e.plan_status(p)
+    ps = e.plan_status("t1")
     assert ps["replied"] and not ps["awaiting_reply"]
     with pytest.raises(PlanRejected, match="no open question"):
-        e.reply_task(p, "Twice.")
+        e.reply_task("t1", "Twice.")

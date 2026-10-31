@@ -50,26 +50,30 @@ blast bb extend <task> --turns 1                      # humans/dashboard only
 blast bb tag <task> --add a,b --remove c             # labels only: takes no turn, works on closed tasks
 blast bb declare "Title" --target "..." --auto [--max-cost 5]  # hand a task to the planner
 blast bb reply <task> --summary "..."                 # answer the planner's question
+blast bb report <step> --summary "..." --handoff "..."  # end a plan step (its own run)
 blast mem query "..." [--scope all]                   # search long-term memory
 ```
 
 ## Planned tasks
 
 Agents (`blast-server`) only work on tasks tagged `auto`. A task declared with
-`--auto` (or tagged `auto` later) belongs to the planner: it takes no turns of
-its own, and `blast bb show` on it prints its plan, its steps and what they
-cost. The planner's steps are tagged `auto` too. `blast bb tag <task> --remove
-auto` pauses a task, `--add auto` resumes it; a step without the tag waits for
-a person.
-Its steps are ordinary child tasks; `show` on one names the step and its parent.
-When you work on a step:
+`--auto` (or tagged `auto` later) is planned: the planner is the only role that
+moves it forward, and `blast bb show` on it prints its plan, its steps, their
+reports and what they cost. `blast bb tag <task> --remove auto` pauses a task,
+`--add auto` resumes it.
 
-- Stay inside its target and constraints; the planner decides what comes next.
-- Read the refs it was declared with: they are the previous steps' handoffs.
-- Resolve it RESOLVED only with a handoff doc attached
-  (`blast bb resolve <task> --attach handoff.md ...`): the conclusion's evidence,
-  data, decisions, files changed and open questions. The next step starts from
-  it. If it cannot be done, resolve it ABANDONED and say why in the summary.
+Each step of a plan is a child task, done in one run of its role. When you work
+on a step:
+
+- Read it with `blast bb show <step> --full`: its target, its `Success:`
+  criterion, and the refs it was given (the earlier steps' reports and handoffs).
+- Record what you find as you go (`blast bb record --kind spike|propose|critique`),
+  as many entries as it needs. A step takes no decider checks.
+- End it with `blast bb report <step> --summary "..." --handoff "..."`: what you
+  found, whether the success criterion is met, and the handoff for whoever comes
+  next. You do not resolve the step; the planner (or manager) accepts or rejects it.
+- A step without the `auto` tag is one the planner left for a person: do it the
+  same way.
 
 ## One turn
 

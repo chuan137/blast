@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from ..core import BlastEngine
 from ..projects import Project, list_projects
 from ..runs import Alive, pid_alive
-from .policy import REVIEWER, open_work
+from .policy import MANAGER, REVIEWER, open_work
 from .runner import LiveRuns, RoleSpec, log_run, run_round
 
 log = logging.getLogger("blast.agents")
@@ -103,7 +103,7 @@ class Dispatcher:
                         continue
                     if open_work(t, spec.name, max_attempts=spec.max_attempts,
                                  reviewer_enabled=reviewer_enabled, alive=self.alive, tasks=tasks,
-                                 auto_only=self.auto_only) is None:
+                                 auto_only=self.auto_only, manager_enabled=MANAGER in self.specs) is None:
                         continue
                     self._spawn(p.id, tid, spec, cwd)
                     started.append((p.id, tid))
@@ -125,7 +125,7 @@ class Dispatcher:
             try:
                 out = self.runner(self.home, project, task, spec, cwd=cwd, live=self.live,
                                   reviewer_enabled=REVIEWER in self.specs, alive=self.alive,
-                                  auto_only=self.auto_only)
+                                  auto_only=self.auto_only, manager_enabled=MANAGER in self.specs)
                 log_run(out)
             except Exception:  # noqa: BLE001
                 log.exception("%s %s:%s: run failed", spec.name, project, task)
