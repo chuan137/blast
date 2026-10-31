@@ -146,7 +146,8 @@ def planner_spec(*, model: Optional[str] = PLANNER_MODEL, timeout: float = PLANN
         return {**role_env(ctx), PLAN_ROLES_ENV: ",".join(limits.roles)}
 
     kw.setdefault("resume", False)
-    return RoleSpec(name=PLANNER, author=PLANNER_AUTHOR, command=command, env=env, timeout=timeout, **kw)
+    return RoleSpec(name=PLANNER, author=PLANNER_AUTHOR, command=command, env=env, timeout=timeout,
+                    model=model, **kw)
 
 
 # -- explorer ---------------------------------------------------------------------------
@@ -173,7 +174,8 @@ def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXP
                               claude_bin=claude_bin)
     kw.setdefault("max_running", 2)
     kw.setdefault("max_per_cwd", 2)
-    return RoleSpec(name=EXPLORER, author=EXPLORER_AUTHOR, command=command, env=role_env, timeout=timeout, **kw)
+    return RoleSpec(name=EXPLORER, author=EXPLORER_AUTHOR, command=command, env=role_env, timeout=timeout,
+                    model=model, **kw)
 
 
 SPECS: Dict[str, Callable[..., RoleSpec]] = {PLANNER: planner_spec, EXPLORER: explorer_spec}

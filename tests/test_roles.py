@@ -221,3 +221,35 @@ def test_the_cli_refuses_steps_for_roles_that_do_not_run(tmp_path, e, capsys, mo
     stages = stages.replace("implementer", "explorer")
     assert main(["bb", "plan", "t1", "--decision", "plan", "--summary", "Go.", "--note", "n", "--stages", stages],
                 engine=e) == 0
+
+
+def test_the_server_log_says_what_a_run_wrote(tmp_path, e, caplog):
+    import logging
+
+    from blast.agents.runner import log_run
+
+    e.declare_task(None, title="Auto", auto=True)
+
+    def popen(cmd, **kw):
+        if "planner" in flag(cmd, "--settings"):
+            return FakeProc(cmd, lambda: e.record_plan(
+                "t1", "plan", "Go.", refs=["refs/note.md"], author="claude-planner",
+                stages=[{"id": "a", "steps": [{"id": "look", "role": "explorer", "title": "A", "target": "a"}]}]))
+
+        def turn():
+            e.record_turn("t2", "SPIKE_RESULT", "Found it.", author="claude-explorer")
+            e.decide_turn("t2", "STOP", "Answered.", author="claude-explorer")
+            e.resolve_task("t2", "Done.", refs=["refs/note.md"], author="claude-explorer")
+        return FakeProc(cmd, turn)
+
+    out = run_round(tmp_path, TEST_PROJECT, "t1", planner_spec(), popen=popen, alive=DEAD)
+    assert out["wrote"] == ["PLAN t1.2 plan", "started t2 (look, explorer)"]
+    with caplog.at_level(logging.INFO, logger="blast.agents"):
+        out = run_round(tmp_path, TEST_PROJECT, "t2", explorer_spec(), popen=popen, alive=DEAD)
+    assert "explorer[sonnet] test:t2 run t2.1: started pid=4000000" in caplog.text  # the role's default
+    caplog.clear()
+    assert out["wrote"] == ["SPIKE_RESULT t2.2", "DECIDER_CHECK t2.3 STOP", "RESOLVE_TASK t2.4 RESOLVED"]
+    with caplog.at_level(logging.INFO, logger="blast.agents"):
+        log_run(out)
+    assert ("explorer[sonnet] test:t2 run t2.1..t2.5: ok $0.0200 0s, wrote SPIKE_RESULT t2.2, DECIDER_CHECK t2.3 STOP, "
+            "RESOLVE_TASK t2.4 RESOLVED (turn, session from-cla new)") in caplog.text

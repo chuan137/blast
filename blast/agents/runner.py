@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..core import BlastEngine, RunConflictError
-from ..runs import DEFAULT_TIMEOUT, DOMAIN_ACTIONS, Alive, last_session, pid_alive
+from ..runs import DEFAULT_TIMEOUT, DOMAIN_ACTIONS, RUN_ACTIONS, Alive, last_session, pid_alive
 from .policy import REVIEWER, open_work
 
 log = logging.getLogger("blast.agents")
@@ -57,6 +57,7 @@ class RoleSpec:
     max_attempts: int = 2          # runs per piece of work before giving up until the board moves
     max_rounds_per_session: int = 50
     resume: bool = True            # resume the role's last good session on the task; the planner starts fresh
+    model: Optional[str] = None    # the role's default model (None: Claude Code's own); a plan step may name another
 
 
 class LiveRuns:
@@ -134,6 +135,35 @@ def _progressed(eng: BlastEngine, task: str, started_id: str) -> bool:
     return idx is not None and any(e.get("action") in DOMAIN_ACTIONS for e in entries[idx + 1:])
 
 
+def _written(eng: BlastEngine, task: str, started_id: str) -> List[Dict[str, Any]]:
+    """What the run started by ``started_id`` wrote: the entries after its AGENT_STARTED on
+    ``task``, and on the task's plan steps (a planner's resolves of stuck steps, the steps
+    its PLAN declared). Run records are left out."""
+    tasks = eng.get_blackboard_state()["tasks"]
+    entries = tasks[task]["entries"]
+    idx = next((i for i, e in enumerate(entries) if e.get("entry_id") == started_id), None)
+    if idx is None:
+        return []
+    since = entries[idx].get("timestamp") or 0
+    out = [e for e in entries[idx + 1:] if e.get("action") not in RUN_ACTIONS]
+    for k, kid in tasks.items():
+        if k != task and (kid.get("plan_link") or {}).get("parent") == task:
+            out += [e for e in kid["entries"] if e.get("action") not in RUN_ACTIONS
+                    and (e.get("timestamp") or 0) >= since]
+    return sorted(out, key=lambda e: e.get("timestamp") or 0)
+
+
+def _brief(e: Dict[str, Any]) -> str:
+    """One written entry, as the server log shows it: `RESOLVE_TASK t2.4 RESOLVED`."""
+    act, eid = e.get("action"), e.get("entry_id")
+    if act == "DECLARE_TASK":
+        link = e.get("plan") or {}
+        return f"started {e.get('task')}" + (f" ({link.get('step')}, {link.get('role')})" if link else "")
+    tag = {"DECIDER_CHECK": e.get("verdict"), "RESOLVE_TASK": e.get("status"), "PLAN": e.get("decision"),
+           "CRITIQUE": e.get("critique_type")}.get(act)
+    return f"{act} {eid}" + (f" {tag}" if tag else "")
+
+
 def run_round(
     home: Path,
     project: str,
@@ -187,8 +217,9 @@ def run_round(
             fields["work"] = {"kind": work["kind"]}
         if work.get("stuck"):
             fields["work"]["stuck"] = list(work["stuck"])
-        if ctx.model:
-            fields["model"] = ctx.model
+        model = ctx.model or spec.model
+        if model:
+            fields["model"] = model
         return fields
 
     try:
@@ -207,6 +238,8 @@ def run_round(
         return {**out, "skipped": "nothing to do"}
 
     proc, ctx = box["proc"], box["ctx"]
+    log.info("%s %s:%s run %s: started pid=%s", _who(spec.name, started.get("model")), project, task,
+             started["entry_id"], started.get("pid"))
     key = (project, task, spec.name)
     if live is not None:
         live.add(key, proc)
@@ -233,10 +266,20 @@ def run_round(
     finished = eng.finish_run(task, started["entry_id"], outcome, session_id=sid, cost_usd=cost,
                               data={"subtype": res.get("subtype"), "seconds": seconds,
                                     "returncode": proc.returncode})
+    try:
+        wrote = [_brief(e) for e in _written(eng, task, started["entry_id"])]
+    except Exception:  # noqa: BLE001 - only for the log
+        wrote = []
     return {**out, "ran": True, "ok": outcome == "ok", "outcome": outcome, "work": started.get("work"),
+            "model": started.get("model"),
             "started": started["entry_id"], "finished": finished, "session_id": sid, "resumed": ctx.resume,
             "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
-            "result": res.get("result")}
+            "result": res.get("result"), "wrote": wrote}
+
+
+def _who(role: Any, model: Optional[str]) -> str:
+    """`planner[opus]`: the role and the model it ran on (none when Claude Code picks)."""
+    return f"{role}[{model}]" if model else f"{role}"
 
 
 def log_run(out: Dict[str, Any]) -> None:
@@ -247,10 +290,16 @@ def log_run(out: Dict[str, Any]) -> None:
         elif out.get("skipped") and out["skipped"] != "nothing to do":
             log.info("%s %s: skipped (%s)", out.get("role"), where, out["skipped"])
         return
-    log.info("%s %s: %s %s session=%s %s $%.4f %.0fs", out.get("role"), where, out.get("outcome"),
-             (out.get("work") or {}).get("entry_id") or (out.get("work") or {}).get("kind"),
-             (out.get("session_id") or "")[:8], "resumed" if out.get("resumed") else "new",
-             out.get("cost_usd") or 0, out.get("seconds") or 0)
+    # The run as the board and the dashboard show it: AGENT_STARTED..AGENT_FINISHED, and every
+    # entry it wrote in between. Why it was started comes last.
+    work = out.get("work") or {}
+    why = work.get("kind", "?") + (f" {work['entry_id']}" if work.get("entry_id") else "")
+    wrote = ", ".join(out.get("wrote") or []) or "nothing"
+    log.info("%s %s run %s..%s: %s $%.4f %.0fs, wrote %s (%s, session %s %s)",
+             _who(out.get("role"), out.get("model")), where,
+             out.get("started"), out.get("finished"), out.get("outcome"), out.get("cost_usd") or 0,
+             out.get("seconds") or 0, wrote, why, (out.get("session_id") or "")[:8],
+             "resumed" if out.get("resumed") else "new")
 
 
 __all__ = ["LiveRuns", "RoleSpec", "RunContext", "SpawnFailed", "kill_group", "log_run", "run_round",
