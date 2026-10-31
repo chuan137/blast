@@ -14,9 +14,10 @@ the dashboard) reads. It never touches files.
 """
 from __future__ import annotations
 
+import os
 import re
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from dataclasses import dataclass, field, replace
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from .errors import PlanRejected
 
@@ -59,6 +60,25 @@ class PlanLimits:
 
 DEFAULT_LIMITS = PlanLimits()
 
+# Set by the server for its planner runs: the step roles it actually runs (comma-separated),
+# so the CLI refuses a step no worker would ever pick up, exactly as the prompt says.
+PLAN_ROLES_ENV = "BLAST_PLAN_ROLES"
+
+
+def limits_for_roles(names: Optional[Iterable[str]], base: PlanLimits = DEFAULT_LIMITS) -> PlanLimits:
+    """``base`` with only the step roles in ``names`` (unknown names are ignored).
+    None keeps every role."""
+    if names is None:
+        return base
+    wanted = [n.strip() for n in names if n and n.strip()]
+    return replace(base, roles={k: v for k, v in base.roles.items() if k in wanted})
+
+
+def limits_from_env(env: Optional[Mapping[str, str]] = None, base: PlanLimits = DEFAULT_LIMITS) -> PlanLimits:
+    env = os.environ if env is None else env
+    raw = env.get(PLAN_ROLES_ENV)
+    return base if raw is None else limits_for_roles(raw.split(","), base)
+
 
 # -- schema -------------------------------------------------------------------------
 
@@ -79,7 +99,8 @@ def _norm_step(raw: Any, where: str, limits: PlanLimits) -> Dict[str, Any]:
     role = _req_str(raw, "role", where)
     spec = limits.roles.get(role)
     if spec is None:
-        raise PlanRejected(f"{where}: unknown role {role!r} (roles: {', '.join(sorted(limits.roles))})")
+        raise PlanRejected(f"{where}: role {role!r} is not available "
+                           f"(roles: {', '.join(sorted(limits.roles)) or 'none'})")
     model = raw.get("model")
     if model is not None and model not in spec.models:
         raise PlanRejected(f"{where}: role {role} cannot run on model {model!r} (allowed: {', '.join(spec.models)})")
@@ -248,6 +269,7 @@ def plan_status(parent: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Dic
 
 __all__ = [
     "CLOSED", "DECISIONS", "DEFAULT_LIMITS", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR",
-    "DEFAULT_STEP_ROLES", "HUMAN_REPLY", "PLAN", "PLAN_ACTIONS", "PlanLimits", "StepRole",
-    "is_parent", "normalize_stages", "plan_status", "run_cost", "step_ids",
+    "DEFAULT_STEP_ROLES", "HUMAN_REPLY", "PLAN", "PLAN_ACTIONS", "PLAN_ROLES_ENV", "PlanLimits", "StepRole",
+    "is_parent", "limits_for_roles", "limits_from_env", "normalize_stages", "plan_status", "run_cost",
+    "step_ids",
 ]

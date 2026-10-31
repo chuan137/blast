@@ -22,9 +22,9 @@ import json
 import shlex
 import sys
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional
 
-from ..core.plans import DEFAULT_LIMITS, DEFAULT_PLANNER_AUTHOR, PlanLimits
+from ..core.plans import DEFAULT_LIMITS, DEFAULT_PLANNER_AUTHOR, PLAN_ROLES_ENV, PlanLimits, limits_for_roles
 from ..reviewer.role import ISOLATION, reviewer_env
 from .policy import EXPLORER, PLANNER
 from .runner import RoleSpec, RunContext
@@ -106,6 +106,9 @@ def plan_rules(limits: PlanLimits = DEFAULT_LIMITS) -> str:
         f"- `{name}` (models: {', '.join(spec.models)}; {'writes files' if spec.writes else 'read-only'}): "
         f"{ROLE_NOTES.get(name, '')}".rstrip()
         for name, spec in limits.roles.items())
+    if not roles:
+        roles = ("- none: no worker role runs on this server, so a plan step would never start. "
+                 "You can only ask, write done or give_up.")
     return (f"Step roles:\n{roles}\n\n"
             f"Limits: at most {limits.max_stages} stages per plan, {limits.max_steps_per_stage} steps per stage, "
             f"{limits.max_budget_turns} turns per step (default {limits.default_budget_turns}), "
@@ -128,12 +131,22 @@ def planner_prompt(ctx: RunContext) -> str:
 
 
 def planner_spec(*, model: Optional[str] = PLANNER_MODEL, timeout: float = PLANNER_TIMEOUT,
-                 claude_bin: str = "claude", limits: PlanLimits = DEFAULT_LIMITS, **kw) -> RoleSpec:
+                 claude_bin: str = "claude", limits: PlanLimits = DEFAULT_LIMITS,
+                 step_roles: Optional[Iterable[str]] = None, **kw) -> RoleSpec:
+    """``step_roles``: the worker roles that will actually run (the server passes the ones
+    it subscribed). The planner is told only about those, and its ``blast bb plan`` refuses
+    any other (``$BLAST_PLAN_ROLES``), so it never plans a step nobody picks up."""
+    limits = limits_for_roles(step_roles, limits)
+
     def command(ctx: RunContext) -> List[str]:
         return claude_command(ctx, role=PLANNER, prompt=planner_prompt(ctx), system=planner_system(ctx, limits),
                               tools=PLANNER_TOOLS, allowed=PLANNER_ALLOWED, model=model, claude_bin=claude_bin)
+
+    def env(ctx: RunContext) -> Dict[str, str]:
+        return {**role_env(ctx), PLAN_ROLES_ENV: ",".join(limits.roles)}
+
     kw.setdefault("resume", False)
-    return RoleSpec(name=PLANNER, author=PLANNER_AUTHOR, command=command, env=role_env, timeout=timeout, **kw)
+    return RoleSpec(name=PLANNER, author=PLANNER_AUTHOR, command=command, env=env, timeout=timeout, **kw)
 
 
 # -- explorer ---------------------------------------------------------------------------

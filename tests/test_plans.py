@@ -106,7 +106,7 @@ def test_children_run_the_normal_turn_loop(e):
 # -- validation ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("stages,match", [
-    ([{"id": "s1", "steps": [step("a", role="wizard")]}], "unknown role"),
+    ([{"id": "s1", "steps": [step("a", role="wizard")]}], "is not available"),
     ([{"id": "s1", "steps": [step("a", model="gpt")]}], "cannot run on model"),
     ([{"id": "s1", "steps": [step("a", writes=True)]}], "does not write"),
     ([{"id": "s1", "steps": [step("a", role="implementer"), step("b", role="implementer")]}], "writing step"),

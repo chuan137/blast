@@ -1,6 +1,6 @@
 # Planner：自动规划与派发 — 设计
 
-2026-10-31 · @Chuan Miao · 状态：设计已定，实现中（第 1–4 步已完成）
+2026-10-31 · @Chuan Miao · 状态：设计已定，实现中（第 1–5 步已完成）
 
 ## 背景
 
@@ -257,7 +257,8 @@ planner 只处理 `auto` 任务（`blast bb declare --auto`，或 dashboard 上�
 
 改动很小，因为写入都在引擎里完成：
 
-- 订阅 `planner`、`explorer`、`implementer`（`blast-server --planner --explorer ...`）。
+- 订阅 `planner`、`explorer`、`implementer`（`blast-server --planner --explorer --reviewer`；模型、超时和 explorer 并发数都有对应参数）。
+- planner 只能为 server 上实际启动了的执行角色排步骤：server 把这些角色通过 `$BLAST_PLAN_ROLES` 传给 planner 子进程，planner 的提示词只列出它们，`blast bb plan` 也按它校验。没有启动任何执行角色时，planner 只能 `ask`、`done` 或 `give_up`。
 - 扫描时，除了现有的逐任务、逐角色检查，再把 planner 加进去。父任务只会对 planner 开放。
 - 派发前检查父任务的累计花费（子任务的花费按 `plan.parent` 汇总）。
 - 多个任务都可派发时，按现在的 board 顺序（先声明的先跑）。优先级暂不做。
@@ -298,7 +299,7 @@ PLAN #3  ask  "s1b 测不出来，要不要只做 s1a 的方案？"   [回答]
 2. ~~policy：`planner_due`、子任务按 `plan.role` 派发、“卡住”的判定。配单元测试，覆盖现有任务行为不变。~~（已完成：`blast/agents/policy.py`、`tests/test_plan_policy.py`）
 3. ~~CLI：`blast bb plan`、`blast bb reply`、`blast bb declare --auto --max-cost`、`blast bb resolve --attach`。~~（已完成：`blast bb show` 在父任务上显示计划、各阶段子任务和花费，`blast bb ls` 标出父子关系；`tests/test_cli_plan.py`）
 4. ~~角色：planner 和 explorer 的 RoleSpec 与提示词；`RunContext.model`。~~（已完成：`blast/agents/roles.py`、`hooks.py`、`__main__.py`，提示词在 `blast/prompts/planner/` 和 `blast/prompts/explorer/`；`tests/test_roles.py`）
-5. Dispatcher 和 server 参数，加花费检查。
+5. ~~Dispatcher 和 server 参数，加花费检查。~~（已完成：`blast-server --planner --explorer --reviewer`；花费检查在 policy 里，超上限的父任务的子任务不再派发）
 6. Dashboard：父任务时间线、回答按钮、父子折叠。
 7. 端到端：用假 agent（`tests/fake_agent.py`）跑完 单 agent / fan-out / 多阶段 continue / replan / 卡住后重新规划 / 超花费 这几条路径。
 8. `implementer` 角色（`writes: true`），最后做，因为风险最高。

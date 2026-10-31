@@ -64,7 +64,7 @@ from ..core import (
     normalize_tags,
 )
 from ..core.common import task_label
-from ..core.plans import CLOSED, is_parent, plan_status
+from ..core.plans import CLOSED, is_parent, limits_from_env, plan_status
 from ..projects import (
     NoProjectError,
     Project,
@@ -661,7 +661,7 @@ def cmd_plan(args, eng):
         eid = eng.record_plan(
             tid, args.decision, _text(args.summary), stages=stages, question=_text(args.question),
             outlook=args.outlook, refs=_split_ids(args.ref), before_write=attach,
-            author=_author(args, "claude-planner"),
+            author=_author(args, "claude-planner"), limits=limits_from_env(),
         )
     except BaseException:
         _unattach(eng, copied)

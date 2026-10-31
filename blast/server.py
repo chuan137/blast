@@ -5,6 +5,7 @@ serves the dashboard, so short-lived agents don't each pay the model load.
     uv run blast-server --home ./test_blast_home
     uv run blast-server --no-embed               # dashboard only, no model
     uv run blast-server --reviewer               # + Claude reviewer rounds on every project (blast/agents)
+    uv run blast-server --planner --explorer --reviewer   # + plan and work --auto tasks (docs/design/planner.md)
 
 The dashboard is up as soon as the port is bound; the model loads in a
 background thread. /embed requests that arrive meanwhile wait for that load
@@ -54,7 +55,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from . import dashboard
@@ -510,7 +511,34 @@ def start_pipeline(server: BlastServer, gate: Optional[str] = None, writer: Opti
     return server.pipeline
 
 
-def main(argv=None) -> None:
+def agent_specs(args: argparse.Namespace) -> List[Any]:
+    """The roles to run, from the --reviewer / --planner / --explorer flags.
+
+    The planner only plans steps for worker roles that run here, so a plan never waits
+    on a role nobody started."""
+    specs: List[Any] = []
+    if args.explorer:
+        from .agents.roles import explorer_spec
+
+        specs.append(explorer_spec(model=args.explorer_model, timeout=args.explorer_timeout,
+                                   max_running=args.explorer_max))
+    if args.reviewer:
+        from .reviewer import reviewer_spec
+
+        specs.append(reviewer_spec(model=args.reviewer_model, timeout=args.reviewer_timeout))
+    if args.planner:
+        from .agents.roles import planner_spec
+        from .core.plans import DEFAULT_STEP_ROLES
+
+        workers = [s.name for s in specs if s.name in DEFAULT_STEP_ROLES]
+        if not workers:
+            log.warning("planner: no worker role runs here (add --explorer), so its plans can only ask, "
+                        "finish or give up")
+        specs.append(planner_spec(model=args.planner_model, timeout=args.planner_timeout, step_roles=workers))
+    return specs
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--host", default="127.0.0.1",
                         help="bind address (default: localhost only; 0.0.0.0 = reachable on your local network)")
@@ -524,6 +552,18 @@ def main(argv=None) -> None:
                              "process per round, in the project's first root) whenever a proposal or spike is due")
     parser.add_argument("--reviewer-model", help="model for reviewer rounds (default: Claude Code's)")
     parser.add_argument("--reviewer-timeout", type=float, default=600.0, help="seconds per round (default 600)")
+    parser.add_argument("--planner", action="store_true",
+                        help="plan --auto tasks: a Claude planner run (claude -p, opus) whenever one needs a "
+                             "decision; its steps run as child tasks for the worker roles started here")
+    parser.add_argument("--planner-model", default="opus", help="model for planner runs (default opus)")
+    parser.add_argument("--planner-timeout", type=float, default=600.0, help="seconds per run (default 600)")
+    parser.add_argument("--explorer", action="store_true",
+                        help="run Claude explorer turns (investigate, experiment) on tasks open for the explorer: "
+                             "plan steps, and tasks declared by hand")
+    parser.add_argument("--explorer-model", default="sonnet",
+                        help="model for explorer turns when the step names none (default sonnet)")
+    parser.add_argument("--explorer-timeout", type=float, default=900.0, help="seconds per turn (default 900)")
+    parser.add_argument("--explorer-max", type=int, default=2, help="explorer turns at a time (default 2)")
     parser.add_argument("--learn", action="store_true",
                         help="follow the bus's extract channel: gate each agent turn with a light model, "
                              "write long-term memories for the kept ones (blast/pipeline)")
@@ -531,7 +571,11 @@ def main(argv=None) -> None:
     parser.add_argument("--learn-writer", default=None, help="writer engine (default claude:sonnet)")
     parser.add_argument("--learn-dry-run", metavar="FILE",
                         help="append the pipeline's memories to FILE instead of long-term memory")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None) -> None:
+    args = build_parser().parse_args(argv)
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -555,13 +599,15 @@ def main(argv=None) -> None:
                     "use the dashboard and write to the blackboard",
                     f" at http://{ip}:{server.server_address[1]}/" if ip else "")
 
-    if args.reviewer:
+    specs = agent_specs(args)
+    if specs:
         from .agents.dispatch import Dispatcher
-        from .reviewer import reviewer_spec
 
-        spec = reviewer_spec(model=args.reviewer_model, timeout=args.reviewer_timeout)
-        server.dispatcher = Dispatcher(server.home).subscribe(spec).start()
-        log.info("reviewer: watching every project's board for proposals and spikes to review")
+        server.dispatcher = Dispatcher(server.home)
+        for spec in specs:
+            server.dispatcher.subscribe(spec)
+        server.dispatcher.start()
+        log.info("agents: %s, watching every project's board", ", ".join(s.name for s in specs))
 
     if args.learn:
         start_pipeline(server, gate=args.learn_gate, writer=args.learn_writer, dry_run=args.learn_dry_run)

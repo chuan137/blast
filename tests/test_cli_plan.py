@@ -101,7 +101,7 @@ def test_refused_plans_exit_3_and_leave_the_board_alone(run, engine, files):
     code, _, err = run("bb", "plan", tid, "--decision", "plan", "--summary", "Bad role.",
                        "--attach", str(files / "note.md"),
                        "--stages", stages_file(files, [{"id": "s1", "steps": [step("a", role="wizard")]}]))
-    assert code == 3 and "unknown role" in err
+    assert code == 3 and "is not available" in err
     assert engine.blackboard_file.read_bytes() == before
     assert not any(engine.refs_dir.glob("*")) if engine.refs_dir.exists() else True
 

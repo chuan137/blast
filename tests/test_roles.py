@@ -184,3 +184,40 @@ def test_plan_note_text_becomes_a_ref(tmp_path, e, capsys):
     rec = e.get_blackboard_state("t1")["entries"][-1]
     assert rec["refs"] == [f"refs/{rec['entry_id']}-note.md"]
     assert (e.project_dir / rec["refs"][0]).read_text() == "Considered vendoring; too big.\n"
+
+
+# -- blast-server flags -----------------------------------------------------------------------
+
+def _server_specs(*argv):
+    from blast.server import agent_specs, build_parser
+    return {s.name: s for s in agent_specs(build_parser().parse_args(list(argv)))}
+
+
+def test_server_starts_the_roles_asked_for():
+    assert _server_specs() == {}
+    specs = _server_specs("--planner", "--explorer", "--reviewer", "--explorer-max", "3", "--planner-model", "sonnet")
+    assert set(specs) == {"planner", "explorer", "reviewer"}
+    assert specs["explorer"].max_running == 3 and specs["planner"].resume is False
+    cmd = specs["planner"].command(ctx())
+    assert flag(cmd, "--model") == "sonnet"
+    assert "`explorer`" in flag(cmd, "--append-system-prompt")
+    assert "`implementer`" not in flag(cmd, "--append-system-prompt")  # no implementer runs here
+    assert specs["planner"].env(ctx())["BLAST_PLAN_ROLES"] == "explorer"
+
+
+def test_a_planner_alone_can_plan_no_steps():
+    specs = _server_specs("--planner")
+    assert specs["planner"].env(ctx())["BLAST_PLAN_ROLES"] == ""
+    assert "no worker role runs on this server" in flag(specs["planner"].command(ctx()), "--append-system-prompt")
+
+
+def test_the_cli_refuses_steps_for_roles_that_do_not_run(tmp_path, e, capsys, monkeypatch):
+    e.declare_task(None, title="Auto", auto=True)
+    monkeypatch.setenv("BLAST_PLAN_ROLES", "explorer")
+    stages = json.dumps([{"id": "s1", "steps": [{"id": "a", "role": "implementer", "title": "A", "target": "a"}]}])
+    code = main(["bb", "plan", "t1", "--decision", "plan", "--summary", "Go.", "--note", "n", "--stages", stages],
+                engine=e)
+    assert code == 3 and "role 'implementer' is not available (roles: explorer)" in capsys.readouterr().err
+    stages = stages.replace("implementer", "explorer")
+    assert main(["bb", "plan", "t1", "--decision", "plan", "--summary", "Go.", "--note", "n", "--stages", stages],
+                engine=e) == 0
