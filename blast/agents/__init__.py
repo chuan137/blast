@@ -4,9 +4,12 @@ Modules:
     policy      which role is due on a task (``open_work``), derived from the board alone
     runner      one run: claim with AGENT_STARTED, spawn, wait or kill, AGENT_FINISHED
     dispatch    ``Dispatcher``: watches every project's board and starts runs for subscribed roles
+    roles       the planner and explorer: their ``claude -p`` commands and prompts (``planner_spec``,
+                ``explorer_spec``); the reviewer lives in ``blast.reviewer``
+    hooks       the planner's and explorer's Stop hooks (``python -m blast.agents hook-stop ROLE``)
 
 Run records themselves are read in ``blast.runs`` and written by ``BlastEngine.start_run`` /
-``finish_run``. Design: docs/design/blackboard-events.md.
+``finish_run``. Design: docs/design/blackboard-events.md, docs/design/planner.md.
 """
 from .policy import EXPLORER, REVIEWER, REVIEWER_AUTHOR, is_open_for_role, open_work
 from .runner import LiveRuns, RoleSpec, RunContext, log_run, run_round

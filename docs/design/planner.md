@@ -1,6 +1,6 @@
 # Planner：自动规划与派发 — 设计
 
-2026-10-31 · @Chuan Miao · 状态：设计已定，实现中（第 1–3 步已完成）
+2026-10-31 · @Chuan Miao · 状态：设计已定，实现中（第 1–4 步已完成）
 
 ## 背景
 
@@ -246,7 +246,12 @@ planner 只处理 `auto` 任务（`blast bb declare --auto`，或 dashboard 上�
 | `implementer` | 改代码 | 读写 | sonnet | 1200s | 每个工作目录 1 |
 | `reviewer` | 评审 | 已有 | 已有 | 600s | 全局 1 |
 
-`planner`、`explorer` 和 `implementer` 的 RoleSpec 需要新写，结构照 reviewer：隔离的 `claude -p`、显式工具白名单、Stop hook 确保这一轮结束前写了该写的记录（执行者是 decide，planner 是 PLAN）。
+`planner`、`explorer` 和 `implementer` 的 RoleSpec 结构照 reviewer：隔离的 `claude -p`、显式工具白名单、`--permission-mode dontAsk`、Stop hook 确保这一轮结束前写了该写的记录（执行者是 decide 和 resolve，planner 是还需要它做的决定）。
+
+- 这些角色都没有写文件的工具。planner 笔记和交接文档用 `blast bb plan --note 文本` 和 `blast bb resolve --handoff 文本` 写：CLI 在同一把锁里把文本存成 `refs/<entry>-note.md` / `refs/<entry>-handoff.md` 并挂到记录上。
+- explorer 允许任意 Bash，因为它要跑实验；“不改仓库文件”靠提示词约束，权限层面不强制。改代码交给 implementer。
+- planner 的系统提示词里的角色表和上限，是从引擎实际执行的 `PlanLimits` 生成的，两边不会不一致。
+- 手动跑一轮：`python -m blast.agents round planner t5` / `round explorer t6`，和 server 走同一个 board 认领，不会冲突。
 
 ## 7. Dispatcher 的改动
 
@@ -292,7 +297,7 @@ PLAN #3  ask  "s1b 测不出来，要不要只做 s1a 的方案？"   [回答]
 1. ~~引擎：`record_plan`（校验 + PLAN + 第一阶段子任务声明，在同一把锁内）、子任务 resolve 时的阶段推进和 `inputs` 解析、`HUMAN_REPLY`、replay 中的父子关系和阶段状态推导、`--auto` 声明、planner 子任务 `RESOLVED` 时必须附交接文档。配单元测试。~~（已完成：`blast/core/plans.py`、`BlastEngine.record_plan` / `reply_task` / `plan_status`、`tests/test_plans.py`）
 2. ~~policy：`planner_due`、子任务按 `plan.role` 派发、“卡住”的判定。配单元测试，覆盖现有任务行为不变。~~（已完成：`blast/agents/policy.py`、`tests/test_plan_policy.py`）
 3. ~~CLI：`blast bb plan`、`blast bb reply`、`blast bb declare --auto --max-cost`、`blast bb resolve --attach`。~~（已完成：`blast bb show` 在父任务上显示计划、各阶段子任务和花费，`blast bb ls` 标出父子关系；`tests/test_cli_plan.py`）
-4. 角色：planner 和 explorer 的 RoleSpec 与提示词；`RunContext.model`。
+4. ~~角色：planner 和 explorer 的 RoleSpec 与提示词；`RunContext.model`。~~（已完成：`blast/agents/roles.py`、`hooks.py`、`__main__.py`，提示词在 `blast/prompts/planner/` 和 `blast/prompts/explorer/`；`tests/test_roles.py`）
 5. Dispatcher 和 server 参数，加花费检查。
 6. Dashboard：父任务时间线、回答按钮、父子折叠。
 7. 端到端：用假 agent（`tests/fake_agent.py`）跑完 单 agent / fan-out / 多阶段 continue / replan / 卡住后重新规划 / 超花费 这几条路径。

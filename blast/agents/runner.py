@@ -41,6 +41,7 @@ class RunContext:
     work: Dict[str, Any]
     session_id: str
     resume: bool
+    model: Optional[str] = None  # the plan step's model, if the task is a step that names one
 
 
 @dataclass
@@ -55,6 +56,7 @@ class RoleSpec:
     max_per_cwd: int = 1           # per working directory, enforced atomically by start_run
     max_attempts: int = 2          # runs per piece of work before giving up until the board moves
     max_rounds_per_session: int = 50
+    resume: bool = True            # resume the role's last good session on the task; the planner starts fresh
 
 
 class LiveRuns:
@@ -165,11 +167,12 @@ def run_round(
                          reviewer_enabled=reviewer_enabled, alive=alive, tasks=tasks)
         if work is None:
             return None
-        sess = last_session(t["entries"], spec.name, run_cwd)
+        sess = last_session(t["entries"], spec.name, run_cwd) if spec.resume else None
         resume = sess is not None and sess[1] < spec.max_rounds_per_session
         sid = sess[0] if resume else str(uuid.uuid4())
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=spec.author,
-                         cwd=run_cwd, work=work, session_id=sid, resume=resume)
+                         cwd=run_cwd, work=work, session_id=sid, resume=resume,
+                         model=(t.get("plan_link") or {}).get("model"))
         try:
             proc = popen(spec.command(ctx), cwd=run_cwd, env=spec.env(ctx), stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -181,6 +184,10 @@ def run_round(
             fields["work"] = {"kind": work["kind"], "entry_id": work["entry"].get("entry_id")}
         else:
             fields["work"] = {"kind": work["kind"]}
+        if work.get("stuck"):
+            fields["work"]["stuck"] = list(work["stuck"])
+        if ctx.model:
+            fields["model"] = ctx.model
         return fields
 
     try:

@@ -1,0 +1,168 @@
+"""The planner and explorer roles: one isolated ``claude -p`` per run, like the reviewer.
+
+Both children load none of the caller's Claude Code setup (``ISOLATION``: no MCP
+servers, user settings, plugins, hooks or skills), get an explicit tool list, run
+with ``--permission-mode dontAsk`` (anything not allowed is denied, never prompted),
+and carry a Stop hook (``python -m blast.agents hook-stop ROLE``) that sends them
+back once if they owe the board a write.
+
+    planner   decides on an auto parent (docs/design/planner.md). Read-only tools plus
+              ``blast bb`` and ``blast mem query``. Always a fresh session: what it
+              knows comes from the board and its own planner notes.
+    explorer  takes one turn on a task: investigates, runs experiments, records a
+              PROPOSE or SPIKE_RESULT, decides, and resolves with a handoff on STOP.
+              Bash is allowed so it can run things; it is told, not prevented, not to
+              change tracked files (the implementer is the role that writes code).
+
+Prompts: blast/prompts/planner/, blast/prompts/explorer/.
+"""
+from __future__ import annotations
+
+import json
+import shlex
+import sys
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
+
+from ..core.plans import DEFAULT_LIMITS, DEFAULT_PLANNER_AUTHOR, PlanLimits
+from ..reviewer.role import ISOLATION, reviewer_env
+from .policy import EXPLORER, PLANNER
+from .runner import RoleSpec, RunContext
+
+PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
+EXPLORER_AUTHOR = "claude-explorer"
+PLANNER_AUTHOR = DEFAULT_PLANNER_AUTHOR
+
+PLANNER_TOOLS = "Bash,Read,Grep,Glob"
+PLANNER_ALLOWED = ["Bash(blast bb:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
+EXPLORER_TOOLS = "Bash,Read,Grep,Glob"
+EXPLORER_ALLOWED = ["Bash", "Read", "Grep", "Glob"]
+
+PLANNER_TIMEOUT = 600.0
+EXPLORER_TIMEOUT = 900.0
+PLANNER_MODEL = "opus"
+EXPLORER_MODEL = "sonnet"
+
+# Why the planner was started (policy.planner_due kinds), as the first line of its task prompt.
+PLANNER_REASONS = {
+    "plan": "it has no plan yet. Read the task and write the first PLAN.",
+    "replan": "the current stage closed without handing over by itself (it was marked replan, it was the "
+              "last stage, a step did not resolve RESOLVED, or the cost cap was reached). Read what the "
+              "steps found and decide what comes next.",
+    "stuck": "step task(s) {stuck} cannot move by themselves (their runs kept failing, or they ran out of "
+             "turns). Decide what happens to them: resolve them ABANDONED and replan, or give up.",
+    "reply": "a person answered your question. Read the HUMAN_REPLY and decide what comes next.",
+    "finish": "the latest PLAN says {decision} but the task is still open. Resolve it.",
+    "over_budget": "it has spent its cost cap while steps are still open. Resolve the open steps ABANDONED, "
+                   "then write done or give_up and resolve the task.",
+}
+
+ROLE_NOTES = {
+    "explorer": "investigates and runs experiments (reads code, runs commands, benchmarks); never changes "
+                "tracked files. Records proposals and spikes with evidence.",
+    "implementer": "changes code in the working tree. At most one per stage until worktrees exist.",
+}
+
+
+def role_env(ctx: RunContext) -> Dict[str, str]:
+    """The child's environment: the caller's minus Claude Code's own session variables,
+    plus BLAST_HOME / BLAST_PROJECT / BLAST_TASK / BLAST_AUTHOR and the blast bin dir."""
+    return reviewer_env(ctx)
+
+
+def hook_settings(role: str) -> Dict[str, object]:
+    cmd = f"{shlex.quote(sys.executable)} -m blast.agents hook-stop {role}"
+    return {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": cmd, "timeout": 30}]}]}}
+
+
+def claude_command(ctx: RunContext, *, role: str, prompt: str, system: str, tools: str,
+                   allowed: List[str], model: Optional[str], claude_bin: str = "claude") -> List[str]:
+    cmd = [
+        claude_bin, "-p", prompt,
+        "--output-format", "json",
+        *ISOLATION,
+        "--settings", json.dumps(hook_settings(role)),
+        "--tools", tools,
+        "--allowed-tools", *allowed,
+        "--permission-mode", "dontAsk",
+        "--append-system-prompt", system,
+    ]
+    cmd += ["--resume", ctx.session_id] if ctx.resume else ["--session-id", ctx.session_id]
+    if model:
+        cmd += ["--model", model]
+    return cmd
+
+
+def _read(*parts: str) -> str:
+    return (PROMPTS.joinpath(*parts)).read_text(encoding="utf-8").rstrip("\n")
+
+
+# -- planner ----------------------------------------------------------------------------
+
+def plan_rules(limits: PlanLimits = DEFAULT_LIMITS) -> str:
+    """The plan rules as the planner's system prompt states them, from the same limits
+    the engine enforces, so it never proposes a plan that is bound to be refused."""
+    roles = "\n".join(
+        f"- `{name}` (models: {', '.join(spec.models)}; {'writes files' if spec.writes else 'read-only'}): "
+        f"{ROLE_NOTES.get(name, '')}".rstrip()
+        for name, spec in limits.roles.items())
+    return (f"Step roles:\n{roles}\n\n"
+            f"Limits: at most {limits.max_stages} stages per plan, {limits.max_steps_per_stage} steps per stage, "
+            f"{limits.max_budget_turns} turns per step (default {limits.default_budget_turns}), "
+            f"{limits.max_writes_per_stage} writing step per stage, {limits.max_plans} plans per task.")
+
+
+def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_LIMITS) -> str:
+    return (f"You are {ctx.author}, the planner for blast task {ctx.task}. You run headless: nobody will "
+            f"answer questions except through a PLAN with --decision ask. Never modify files.\n\n"
+            f"{_read('planner', 'plan_turn.md')}\n\n## Rules the board enforces\n\n{plan_rules(limits)}")
+
+
+def planner_prompt(ctx: RunContext) -> str:
+    work = ctx.work or {}
+    kind = work.get("kind", "plan")
+    plan = work.get("entry") or {}
+    reason = PLANNER_REASONS.get(kind, PLANNER_REASONS["plan"]).format(
+        stuck=", ".join(work.get("stuck") or []) or "?", decision=plan.get("decision"))
+    return _read("planner", "plan_task.md").format(task=ctx.task, kind=kind, reason=reason)
+
+
+def planner_spec(*, model: Optional[str] = PLANNER_MODEL, timeout: float = PLANNER_TIMEOUT,
+                 claude_bin: str = "claude", limits: PlanLimits = DEFAULT_LIMITS, **kw) -> RoleSpec:
+    def command(ctx: RunContext) -> List[str]:
+        return claude_command(ctx, role=PLANNER, prompt=planner_prompt(ctx), system=planner_system(ctx, limits),
+                              tools=PLANNER_TOOLS, allowed=PLANNER_ALLOWED, model=model, claude_bin=claude_bin)
+    kw.setdefault("resume", False)
+    return RoleSpec(name=PLANNER, author=PLANNER_AUTHOR, command=command, env=role_env, timeout=timeout, **kw)
+
+
+# -- explorer ---------------------------------------------------------------------------
+
+def explorer_system(ctx: RunContext) -> str:
+    return (f"You are {ctx.author}, the explorer for blast task {ctx.task}. You run headless: nobody will "
+            f"answer questions.\n\n{_read('explorer', 'explore_turn.md')}")
+
+
+def explorer_prompt(ctx: RunContext) -> str:
+    work = ctx.work or {}
+    entry = work.get("entry") or {}
+    name = "finish_task.md" if work.get("kind") == "finish" else "work_task.md"
+    return _read("explorer", name).format(task=ctx.task, action=entry.get("action"),
+                                          entry_id=entry.get("entry_id"), turn=entry.get("turn"))
+
+
+def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXPLORER_TIMEOUT,
+                  claude_bin: str = "claude", **kw) -> RoleSpec:
+    """``model`` is the default; a plan step that names a model runs on that one."""
+    def command(ctx: RunContext) -> List[str]:
+        return claude_command(ctx, role=EXPLORER, prompt=explorer_prompt(ctx), system=explorer_system(ctx),
+                              tools=EXPLORER_TOOLS, allowed=EXPLORER_ALLOWED, model=ctx.model or model,
+                              claude_bin=claude_bin)
+    kw.setdefault("max_running", 2)
+    kw.setdefault("max_per_cwd", 2)
+    return RoleSpec(name=EXPLORER, author=EXPLORER_AUTHOR, command=command, env=role_env, timeout=timeout, **kw)
+
+
+SPECS: Dict[str, Callable[..., RoleSpec]] = {PLANNER: planner_spec, EXPLORER: explorer_spec}
+
+__all__ = ["EXPLORER_AUTHOR", "PLANNER_AUTHOR", "SPECS", "explorer_spec", "plan_rules", "planner_spec", "role_env"]

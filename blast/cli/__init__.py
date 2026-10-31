@@ -10,8 +10,8 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb record [TASK] --kind propose|spike|critique --summary ...
     blast bb check    [TASK]                    optional preview of mechanical stop rules
     blast bb decide   [TASK] continue|stop --summary ...
-    blast bb resolve  [TASK] --summary ... --learning ... [--status RESOLVED] [--attach FILE]
-    blast bb plan     [TASK] --decision plan|done|give_up|ask --summary ... --attach NOTE
+    blast bb resolve  [TASK] --summary ... --learning ... [--status RESOLVED] [--attach FILE] [--handoff TEXT]
+    blast bb plan     [TASK] --decision plan|done|give_up|ask --summary ... --note TEXT|--attach FILE
                       [--stages JSON] [--question ...] [--outlook ...]   the planner, on --auto tasks
     blast bb reply    [TASK] --summary ...                 answer the planner's question
     blast bb checkpoint [TASK] --summary ...
@@ -601,13 +601,22 @@ def _learnings(args) -> List[Dict[str, Any]]:
     return items
 
 
-def _attacher(eng: BlastEngine, args) -> tuple:
-    """(before_write callback, list of copied refs to remove if the write is refused)."""
+def _attacher(eng: BlastEngine, args, text: Optional[str] = None, suffix: str = "note") -> tuple:
+    """(before_write callback, list of copied refs to remove if the write is refused).
+
+    ``text`` (from --note / --handoff) is written as refs/<entry id>-<suffix>.md, so an
+    agent without a file-writing tool can still attach one."""
     copied_rels: List[str] = []
 
     def attach(entry_id: str) -> List[str]:  # under the board lock, once the id is assigned
         rels, copied = _attach(eng, entry_id, args.attach)
         copied_rels.extend(copied)
+        if text and text.strip():
+            rel = f"refs/{entry_id}-{suffix}.md"
+            eng.refs_dir.mkdir(parents=True, exist_ok=True)
+            (eng.project_dir / rel).write_text(text.rstrip("\n") + "\n", encoding="utf-8")
+            copied_rels.append(rel)
+            rels = rels + [rel]
         return rels
 
     _check_attachments(args.attach)
@@ -624,7 +633,7 @@ def cmd_resolve(args, eng):
     learnings = _learnings(args)
     board = eng.get_blackboard_state()["tasks"]
     t = board[tid]
-    attach, copied = _attacher(eng, args)
+    attach, copied = _attacher(eng, args, _text(args.handoff), "handoff")
     try:
         eid = eng.resolve_task(
             tid, _text(args.summary), chosen_idea_id=args.chosen, status=args.status.upper(),
@@ -647,7 +656,7 @@ def cmd_plan(args, eng):
     if isinstance(stages, dict) and "stages" in stages:  # a whole plan document is fine too
         stages = stages["stages"]
     before = set(eng.get_blackboard_state()["tasks"])
-    attach, copied = _attacher(eng, args)
+    attach, copied = _attacher(eng, args, _text(args.note), "note")
     try:
         eid = eng.record_plan(
             tid, args.decision, _text(args.summary), stages=stages, question=_text(args.question),
@@ -834,8 +843,10 @@ def owed_by_transcript(eng: BlastEngine, transcript: str) -> List[str]:
             continue
         dc = t.get("last_decider_check") or {}
         if t["halted_by_decider"] and dc.get("verdict") == "STOP" and wrote(dc.get("entry_id", "")):
+            handoff = " --handoff ..." if t.get("plan_link") else ""
             owed.append(f"{pid}:{tid}: decider {dc['entry_id']} said STOP but the task is not resolved. "
-                        f"Run `blast bb resolve {tid} --summary ... --learning ... --project {pid}`.")
+                        f"Run `blast bb resolve {tid} --summary ... --learning ...{handoff} --project {pid}`"
+                        + (" (a plan step needs its handoff doc)." if handoff else "."))
     return owed
 
 
@@ -1070,6 +1081,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--category", default="decision", help="category for --learning items (default decision)")
     sp.add_argument("--tag", action="append", help="tag for --learning items")
     sp.add_argument("--repo")
+    sp.add_argument("--handoff", help="handoff doc text (text, -, or @file), saved as refs/<entry>-handoff.md")
     sp.set_defaults(fn=cmd_resolve)
 
     sp = bb.add_parser("plan", parents=[common], help="the planner's decision on an --auto task")
@@ -1079,6 +1091,7 @@ def build_parser() -> argparse.ArgumentParser:
                                      "see docs/design/planner.md")
     sp.add_argument("--question", help="with --decision ask: what to ask the person (text, -, or @file)")
     sp.add_argument("--outlook", action="append", help="a later step not planned yet (repeatable)")
+    sp.add_argument("--note", help="planner note text (text, -, or @file), saved as refs/<entry>-note.md")
     sp.set_defaults(fn=cmd_plan)
 
     sp = bb.add_parser("reply", parents=[common], help="answer the planner's question on an --auto task")
