@@ -177,5 +177,8 @@ def run_summary(run: Run, now: Optional[float] = None, alive: Alive = pid_alive)
         "finished_at": f.get("timestamp"),
         "outcome": f.get("outcome"),
         "cost_usd": f.get("cost_usd"),
+        "model": s.get("model"),
+        "usage": (f.get("data") or {}).get("usage"),
+        "models": (f.get("data") or {}).get("models"),
         "active": run_is_active(run, now, alive),
     }

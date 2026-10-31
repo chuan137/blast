@@ -51,6 +51,10 @@ def _new_task(r: Dict[str, Any]) -> Dict[str, Any]:
         "parent": plan.get("parent"),  # a plan step: the auto task whose plan declared it
         "step": plan.get("step"),
         "role": plan.get("role"),
+        "model": plan.get("model"),
+        "stage": plan.get("stage"),
+        "plan_entry": plan.get("plan_entry"),
+        "max_cost_usd": r.get("max_cost_usd"),  # an auto task's cap on what its runs may spend
         "title": r.get("title", r["task"]),
         "target": r.get("target", ""),
         "constraints": r.get("constraints", []),

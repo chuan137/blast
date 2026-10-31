@@ -246,6 +246,31 @@
     @keyframes dot-pulse { 0%, 80%, 100% { opacity: .2; } 40% { opacity: 1; } }
     @media (prefers-reduced-motion: reduce) { .evt.is-working .dots i { animation: none; } }
 
+    /* Plan tasks: an auto task's stream also carries its steps' own entries (tagged with the step),
+       the plan's stages with each step's state, and one quiet line per finished agent run. */
+    .msg.is-step { margin-left: 20px; padding-left: 14px; box-shadow: inset 2px 0 0 var(--border-subtle); border-radius: 0 10px 10px 0; }
+    .msg-step { flex-shrink: 0; border: 0; height: 18px; line-height: 18px; padding: 0 7px; border-radius: 6px; align-self: center; font-size: 11px;
+      background: var(--bg-elevated); color: var(--text-sub); white-space: nowrap; }
+    button.msg-step:hover { color: var(--text-main); }
+    .plan-stages { margin-top: 10px; display: grid; gap: 10px; }
+    .plan-stage-h { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); padding: 0 8px 3px; }
+    .plan-step { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 6px 8px; border-radius: 8px;
+      background: var(--bg-elevated); font-size: 13px; color: var(--text-sub); }
+    .plan-step + .plan-step { margin-top: 4px; }
+    .plan-step.is-link { cursor: pointer; }
+    .plan-step.is-link:hover { color: var(--text-main); }
+    .plan-step b { font-weight: 600; color: var(--text-main); }
+    .plan-role { font-size: 12px; color: var(--text-faint); }
+    .plan-title { flex: 1; min-width: 160px; }
+    .plan-sub { flex-basis: 100%; font-size: 12px; line-height: 1.5; color: var(--text-faint); }
+    .plan-sub span { display: block; }
+    .plan-state { order: -1; min-width: 74px; font-size: 11px; color: var(--text-faint); }
+    .plan-state[data-s="running"] { color: var(--accent-blue); }
+    .plan-state[data-s="reported"] { color: var(--accent-purple); }
+    .plan-state[data-s="accepted"] { color: var(--accent-green); }
+    .plan-state[data-s="abandoned"] { color: var(--accent-amber); }
+    .evt.is-run { margin-top: 8px; margin-bottom: 8px; }
+
     /* Live arrivals slide in; a jumped-to entry flashes */
     .is-new { animation: stream-in .32s ease-out both; }
     @keyframes stream-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
@@ -453,7 +478,7 @@
             <button id="mode-btn-audit" class="menu-item" role="menuitemradio" onclick="switchViewMode('AUDIT'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Audit</span><span class="kbd">3</span></button>
             <div class="menu-sep"></div>
             <div class="menu-label">Task</div>
-            <button class="menu-item" role="menuitem" onclick="closeViewMenu(); openExtendBudgetModal()"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>Extend budget…</span></button>
+            <button id="menu-extend-budget" class="menu-item" role="menuitem" onclick="closeViewMenu(); openExtendBudgetModal()"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>Extend budget…</span></button>
             <button class="menu-item" role="menuitem" onclick="closeViewMenu(); openResolveModal()"><svg class="icon" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4" rx="1"/><path d="M5.5 8.5v10a1 1 0 001 1h11a1 1 0 001-1v-10M10 12.5h4"/></svg><span>Close task…</span></button>
             <button class="menu-item" role="menuitem" onclick="closeViewMenu(); copyTaskId()"><svg class="icon" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg><span>Copy task id</span><span id="task-id-text" class="kbd font-mono"></span></button>
           </div>
@@ -789,7 +814,8 @@
 
     function taskRow(t, opts) {
       const step = !!opts.step;
-      const turns = step ? '' : t.total_turns + (t.budget_max_turns ? '/' + t.budget_max_turns : '');
+      const nSteps = stepsOf(t).length;
+      const turns = step ? '' : isPlanTask(t) ? (nSteps ? nSteps + (nSteps === 1 ? ' step' : ' steps') : '') : t.total_turns + (t.budget_max_turns ? '/' + t.budget_max_turns : '');
       const last = taskLastActivity(t);
       const kids = opts.kids || [];
       const running = t.active_run || kids.some(function(k) { return k.active_run; });
@@ -941,6 +967,12 @@
     }
 
     function sortTasksByActivity(tasks) {
+      var byId = {};
+      tasks.forEach(function(t) { byId[t.id] = t; });
+      tasks.forEach(function(t) {  // a plan's task moves when one of its steps does
+        var par = t.parent && byId[t.parent];
+        if (par) par._last = Math.max(taskLastActivity(par), taskLastActivity(t));
+      });
       return tasks
         .map(function(t, i) { return { t: t, i: i, last: taskLastActivity(t) }; })
         .sort(function(a, b) { return (b.last - a.last) || (b.i - a.i); })  // ties: later-declared first
@@ -1014,8 +1046,11 @@
       document.getElementById('task-status-pill').className = 'status-quiet ' +
         ({ RESOLVED: 's-resolved', EXPLORING: 's-exploring', BUDGET_LIMITED: 's-budget' }[task.status] || '');
       const used = task.total_turns || 0, max = task.budget_max_turns || 0;
-      document.getElementById('task-turns-badge').innerText = (max ? used + '/' + max + ' turns' : used + (used === 1 ? ' turn' : ' turns')) +
+      const badge = document.getElementById('task-turns-badge');
+      if (isPlanTask(task)) badge.innerHTML = planBadge(task);
+      else badge.innerText = (max ? used + '/' + max + ' turns' : used + (used === 1 ? ' turn' : ' turns')) +
         (task.active_run ? ' · ' + task.active_run.role + ' running' : '');
+      document.getElementById('menu-extend-budget').classList.toggle('hidden', isPlanTask(task));  // plans have a cost cap, not turns
       document.getElementById('task-id-text').innerText = taskLabel(task);
       if (task.number) {  // the number sits next to the title; the stored id stays in the tooltip
         titleEl.innerText = taskLabel(task) + '  ' + task.title;
@@ -1128,6 +1163,7 @@
     function renderThread() {
       const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
+      if (isPlanTask(task)) return renderPlanThread(task);
 
       const container = document.getElementById('view-thread');
       const scroller = document.getElementById('center-scroll');
@@ -1190,6 +1226,232 @@
         streamState.pendingNew += fresh;
       }
       syncJumpLatest();
+    }
+
+    // ---- Plan tasks: an auto task and the steps its plan declared --------------------------------
+    // No turns here. One stream: the plan decisions (with the stages and each step's state), the
+    // steps' own entries inline (tagged with the step), one quiet line per finished agent run, and
+    // at the end who is working now.
+    function isAutoParent(t) { return (t.tags || []).indexOf('auto') !== -1 && !t.parent; }
+    function isPlanTask(t) { return !!t.parent || isAutoParent(t); }
+    function taskById(id) { return TASKS_DATA.find(function(t) { return t.id === id; }); }
+    function stepsOf(t) {
+      return TASKS_DATA.filter(function(x) { return x.parent === t.id; })
+        .sort(function(a, b) { return (a.number || 0) - (b.number || 0); });
+    }
+    function planGroup(task) { return task.parent ? [task] : [task].concat(stepsOf(task)); }
+    function entriesOf(t) {
+      var out = [];
+      t.turns.forEach(function(tn) { tn.entries.forEach(function(e) { out.push(e); }); });
+      return out;
+    }
+    function hasReport(t) { return entriesOf(t).some(function(e) { return e.action === 'REPORT'; }); }
+    function planRuns(task) {
+      var out = [];
+      planGroup(task).forEach(function(t) { (t.runs || []).forEach(function(r) { out.push({ run: r, task: t }); }); });
+      return out;
+    }
+    function activePlanRuns(task) { return planRuns(task).filter(function(x) { return x.run.active; }); }
+    function planCost(task) {
+      return planRuns(task).reduce(function(sum, x) { return sum + (typeof x.run.cost_usd === 'number' ? x.run.cost_usd : 0); }, 0);
+    }
+    // `explorer[sonnet-5-5]`: the role and the model Claude Code actually ran
+    function runWho(run) {
+      var m = (run.models && Object.keys(run.models)[0]) || run.model || '';
+      m = String(m).replace(/^claude-/, '');
+      return escapeHtml(run.role || run.author || 'agent') + (m ? '<span style="color: var(--text-faint)">[' + escapeHtml(m) + ']</span>' : '');
+    }
+    function stepState(kid) {
+      if (!kid) return { key: 'pending', label: 'not started' };
+      if (kid.active_run) return { key: 'running', label: 'running' };
+      if (kid.status === 'RESOLVED') return { key: 'accepted', label: 'accepted' };
+      if (kid.status === 'ABANDONED' || kid.status === 'BUDGET_LIMITED') return { key: 'abandoned', label: statusLabel(kid.status).toLowerCase() };
+      if (hasReport(kid)) return { key: 'reported', label: 'reported' };
+      return { key: 'queued', label: 'queued' };
+    }
+
+    function planItems(task) {
+      var items = [], n = 0;
+      planGroup(task).forEach(function(t) {
+        var src = t.id !== task.id ? t : null;  // a step's entries carry the step, unless it is the open task
+        var declares = 0;
+        entriesOf(t).forEach(function(e) {
+          if (e.action === 'DECLARE_TASK' && declares++ === 0) return;  // the header shows what was declared
+          items.push({ ts: e.timestamp || 0, n: n++, kind: 'entry', e: e, src: src });
+        });
+        (t.runs || []).forEach(function(r) {
+          if (r.active || !r.finished_at) return;
+          items.push({ ts: r.finished_at, n: n++, kind: 'run', run: r, src: src });
+        });
+      });
+      items.sort(function(a, b) { return (a.ts - b.ts) || (a.n - b.n); });
+      return items;
+    }
+
+    // The stages of a plan with each step's state; a `next` decision shows the stage it starts.
+    function renderPlanStages(entry, parent) {
+      var planEntry = entry;
+      if (entry.decision === 'next') {
+        planEntry = entriesOf(parent).find(function(x) { return x.entry_id === entry.plan_entry; }) || null;
+      }
+      if (!planEntry || !planEntry.stages) return '';
+      var stages = planEntry.stages.filter(function(st) { return entry.decision !== 'next' || st.id === entry.stage; });
+      var kids = stepsOf(parent);
+      return '<div class="plan-stages">' + stages.map(function(st) {
+        return '<div class="plan-stage"><div class="plan-stage-h">Stage ' + escapeHtml(st.id) + '</div>' +
+          (st.steps || []).map(function(sp) {
+            var kid = kids.find(function(k) { return k.plan_entry === planEntry.entry_id && k.step === sp.id; });
+            var state = stepState(kid);
+            return '<div class="plan-step' + (kid ? ' is-link' : '') + '"' + (kid ? ' onclick="selectTask(\'' + kid.id + '\')"' : '') + '>' +
+              '<span class="plan-state" data-s="' + state.key + '">' + state.label + '</span>' +
+              '<b>' + escapeHtml(sp.id) + '</b>' +
+              '<span class="plan-role">' + escapeHtml(sp.role || '') + (sp.model ? ' · ' + escapeHtml(sp.model) : '') + '</span>' +
+              '<span class="plan-title">' + escapeHtml(sp.title || '') + '</span>' +
+              (sp.target || sp.success ? '<div class="plan-sub">' + escapeHtml(sp.target || '') +
+                (sp.success ? '<span>Success: ' + escapeHtml(sp.success) + '</span>' : '') + '</div>' : '') +
+            '</div>';
+          }).join('') + '</div>';
+      }).join('') + '</div>';
+    }
+
+    function renderRunRow(item) {
+      var r = item.run;
+      var secs = r.finished_at && r.started_at ? Math.round(r.finished_at - r.started_at) : null;
+      var bad = r.outcome && r.outcome !== 'ok';
+      var parts = [];
+      if (r.work && r.work.kind) parts.push(escapeHtml(String(r.work.kind).replace(/_/g, ' ')));
+      if (secs !== null) parts.push(secs + 's');
+      if (typeof r.cost_usd === 'number') parts.push('$' + r.cost_usd.toFixed(3));
+      var u = r.usage;
+      var tip = [r.started_id, r.session_id ? 'session ' + r.session_id : '',
+        u ? 'tokens in ' + (u.in || 0) + ' · cache write ' + (u.cache_write || 0) + ' · cache read ' + (u.cache_read || 0) + ' · out ' + (u.out || 0) : ''
+      ].filter(Boolean).join('\n');
+      return eventRow({
+        cls: 'is-run' + (bad ? ' is-forced' : ''), icon: bad ? ICON_HALT : ICON_CHECK, title: tip, expandable: false,
+        label: '<b>' + runWho(r) + '</b>' + (item.src ? ' · ' + escapeHtml(item.src.step || taskLabel(item.src)) : '') +
+               ' ' + (bad ? escapeHtml(r.outcome) : 'finished'),
+        headHtml: parts.join(' · '),
+      });
+    }
+
+    function renderStepClosed(e, step) {
+      var st = e.status || 'RESOLVED';
+      var text = String(e.summary || '').replace(/^Accepted \([^)]*\):\s*/, '');
+      return eventRow({
+        eid: e.entry_id, cls: st === 'RESOLVED' ? '' : 'is-forced', icon: ICON_CHECK,
+        title: (e.entry_id || '') + (e.timestamp ? ' · ' + fmtFull(e.timestamp) : ''),
+        label: '<b>' + escapeHtml(e.author || 'agent') + '</b> ' + (st === 'RESOLVED' ? 'accepted' : 'closed (' + escapeHtml(statusLabel(st).toLowerCase()) + ')') +
+               ' step <b>' + escapeHtml(step.step || taskLabel(step)) + '</b>' + (text ? ' ·' : ''),
+        text: text,
+      });
+    }
+
+    // The end of the stream: every run in progress, else what the task waits for.
+    function renderPlanTail(task) {
+      var active = activePlanRuns(task);
+      if (active.length) {
+        return active.map(function(x) {
+          var r = x.run, own = x.task.id === task.id;
+          return eventRow({
+            cls: 'is-live is-working', icon: '<span class="dots"><i></i><i></i><i></i></span>', expandable: false,
+            title: [r.author, r.session_id ? 'session ' + r.session_id : '', r.started_id].filter(Boolean).join(' · '),
+            label: '<b>' + runWho(r) + '</b> working' + (!own ? ' on <b>' + escapeHtml(x.task.step || taskLabel(x.task)) + '</b>' : '') +
+                   (r.work && r.work.kind ? ' · ' + escapeHtml(String(r.work.kind).replace(/_/g, ' ')) : ''),
+            headHtml: r.started_at ? '<span data-since="' + r.started_at + '" data-prefix="started ">started ' + relTime(r.started_at) + '</span>' : '',
+          });
+        }).join('');
+      }
+      if (task.status !== 'EXPLORING') return '';
+      var items = planItems(task), lastTs = items.length ? items[items.length - 1].ts : 0;
+      var plans = entriesOf(task).filter(function(e) { return e.action === 'PLAN'; });
+      var latest = plans[plans.length - 1];
+      var label = latest && latest.decision === 'ask' && !entriesOf(task).some(function(e) { return e.action === 'HUMAN_REPLY' && e.timestamp > latest.timestamp; })
+        ? 'Waiting for your answer' : 'Waiting for the next run';
+      return eventRow({
+        cls: 'is-live', icon: '<span class="dots"><i></i><i></i><i></i></span>', label: label, expandable: false,
+        headHtml: lastTs ? '<span data-since="' + lastTs + '" data-prefix="last activity ">last activity ' + relTime(lastTs) + '</span>' : '',
+      });
+    }
+
+    function renderPlanThread(task) {
+      const container = document.getElementById('view-thread');
+      const scroller = document.getElementById('center-scroll');
+      const switched = streamState.taskId !== task.id;
+      const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
+      const seen = streamState.seen[task.id];
+      const nextSeen = {};
+
+      var html = '', prev = null, fresh = 0, lastDay = null;
+      planItems(task).forEach(function(it) {
+        var out, key;
+        var day = it.ts ? new Date(it.ts * 1000).toDateString() : null;
+        if (day && day !== lastDay) { html += renderDaySep(it.ts); lastDay = day; prev = null; }
+        if (it.kind === 'run') {
+          out = renderRunRow(it); key = it.run.started_id; prev = null;
+        } else {
+          var e = it.e, st = it.src;
+          key = e.entry_id;
+          if (e.action === 'DECLARE_TASK') { out = renderEventRow(e, 'reopen'); prev = null; }
+          else if (e.action === 'RESOLVE_TASK' && st) { out = renderStepClosed(e, st); prev = null; }
+          else if (e.action === 'DECIDER_CHECK') { out = renderDeciderRow(e, false); prev = null; }
+          else if (e.action === 'EXTEND_BUDGET') { out = renderEventRow(e, 'extend'); prev = null; }
+          else if (e.action === 'TAG_TASK') { out = renderEventRow(e, 'tag'); prev = null; }
+          else {
+            var author = e.author || 'agent', srcId = st ? st.id : '';
+            var cont = !!prev && prev.author === author && prev.src === srcId && e.action !== 'PLAN';
+            out = renderMessage(e, cont, null, { step: st, extra: e.action === 'PLAN' ? renderPlanStages(e, task) : '' });
+            prev = { author: author, src: srcId };
+          }
+        }
+        if (key) {
+          if (seen && !seen[key]) { fresh++; out = out.replace(/^<(\w+) class="/, '<$1 class="is-new '); }
+          nextSeen[key] = 1;
+        }
+        html += out;
+      });
+      html += renderPlanTail(task);
+
+      container.innerHTML = html ? '<div class="stream">' + html + '</div>'
+        : '<div class="py-8 text-[var(--text-faint)]">No entries yet.</div>';
+      streamState.seen[task.id] = nextSeen;
+      streamState.taskId = task.id;
+
+      syncClamps(container);
+      if (switched) {
+        scroller.scrollTop = task.status === 'EXPLORING' ? scroller.scrollHeight : 0;
+        streamState.pendingNew = 0;
+      } else if (fresh && nearBottom) {
+        scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
+      } else if (fresh) {
+        streamState.pendingNew += fresh;
+      }
+      syncJumpLatest();
+    }
+
+    // The header line of a plan task: its steps and spend, or which step it is; and who is running.
+    function planBadge(task) {
+      var parts = [];
+      if (task.parent) {
+        var par = taskById(task.parent);
+        parts.push('step ' + escapeHtml(task.step || '') + (task.role ? ' · ' + escapeHtml(task.role) : '') +
+                   (task.model ? '[' + escapeHtml(task.model) + ']' : ''));
+        parts.push('of <a href="#" style="text-decoration: underline" onclick="event.preventDefault(); event.stopPropagation(); selectTask(\'' + task.parent + '\')">' +
+                   escapeHtml(par ? taskLabel(par) : task.parent) + '</a>');
+      } else {
+        var kids = stepsOf(task);
+        if (kids.length) {
+          var reported = kids.filter(function(k) { return k.status !== 'EXPLORING' || hasReport(k); }).length;
+          parts.push(kids.length + (kids.length === 1 ? ' step' : ' steps') + ', ' + reported + ' reported');
+        }
+        parts.push('$' + planCost(task).toFixed(2) + (task.max_cost_usd ? ' of $' + Number(task.max_cost_usd).toFixed(2) : ''));
+      }
+      var act = activePlanRuns(task);
+      if (act.length) {
+        parts.push(act.map(function(x) {
+          return escapeHtml(x.run.role || 'agent') + (x.task.id !== task.id ? ' ' + escapeHtml(x.task.step || '') : '');
+        }).join(', ') + ' running');
+      }
+      return parts.join(' · ');
     }
 
     // Files an entry touches: refs it cites, plus files it says it modified.
@@ -1379,6 +1641,13 @@
         if (ct === 'CHALLENGE') return { label: 'challenge', tick: 'var(--accent-amber)' };
         return { label: 'critique', tick: 'var(--accent-amber)' };
       }
+      if (a === 'PLAN') {
+        var dec = entry.decision || 'plan';
+        var plan = { plan: 'plan', next: 'next stage', escalate: 'escalated', done: 'done', give_up: 'gave up', ask: 'question' }[dec] || dec;
+        return { label: plan, tick: dec === 'done' ? 'var(--accent-green)' : dec === 'escalate' || dec === 'give_up' ? 'var(--accent-amber)' : 'var(--accent-blue)' };
+      }
+      if (a === 'REPORT') return { label: 'report', tick: 'var(--accent-green)' };
+      if (a === 'HUMAN_REPLY') return { label: 'reply', tick: 'var(--accent-blue)' };
       if (a === 'RESOLVE_TASK') {
         var st = entry.status || 'RESOLVED';
         return { label: 'closed · ' + statusLabel(st).toLowerCase(),
@@ -1429,7 +1698,8 @@
       return Math.round(s / 86400) + ' d ago';
     }
 
-    function renderMessage(entry, cont, turnNum) {
+    function renderMessage(entry, cont, turnNum, opts) {
+      opts = opts || {};
       var author = entry.author || 'agent';
       var eid = entry.entry_id || '';
       var kind = entryKind(entry);
@@ -1457,19 +1727,21 @@
 
       var text = cleanLead((entry.summary || '').trim());
       return (
-        '<article class="msg' + (cont ? ' is-cont' : '') + (foldMeta ? ' has-meta' : '') + (open ? ' is-open' : '') + '" id="entry-' + eid + '" data-eid="' + eid + '">' +
+        '<article class="msg' + (cont ? ' is-cont' : '') + (opts.step ? ' is-step' : '') + (foldMeta ? ' has-meta' : '') + (open ? ' is-open' : '') + '" id="entry-' + eid + '" data-eid="' + eid + '">' +
           '<div class="msg-gutter">' + (cont ? '' : renderAvatar(author)) + '</div>' +
           '<div class="msg-main">' +
             '<header class="msg-head">' +
               (cont ? '' : '<span class="msg-author">' + escapeHtml(author) + '</span>') +
               '<span class="msg-kind"' + (kind.tick ? ' style="--tick: ' + kind.tick + '"' : '') + '><span class="tick"></span>' + escapeHtml(kind.label) + '</span>' +
+              (opts.step ? '<button type="button" class="msg-step" title="Open this step" onclick="selectTask(\'' + opts.step.id + '\')">' +
+                escapeHtml(opts.step.step || taskLabel(opts.step)) + (opts.step.role ? ' \u00b7 ' + escapeHtml(opts.step.role) : '') + '</button>' : '') +
               '<span class="msg-time" title="' + escapeHtml(fmtFull(entry.timestamp)) + '">' +
                 (turnNum ? 'Turn ' + turnNum + (entry.timestamp ? ' \u00b7 ' : '') : '') + escapeHtml(fmtClock(entry.timestamp)) + '</span>' +
               (eid ? '<button type="button" class="msg-id" onclick="copyText(\'' + eid + '\')" title="Copy entry id">' + eid + '</button>' : '') +
             '</header>' +
             '<div class="msg-text" onclick="expandMsgText(this, event)">' +
               (text ? renderLead(text) : '<div class="rich-empty">No summary.</div>') +
-            '</div>' +
+            '</div>' + (opts.extra || '') +
             '<button type="button" class="msg-more" onclick="toggleMsg(this)"><span class="more">Show more</span><span class="less">Show less</span>' +
               (counts.length ? '<span class="cnt">' + counts.join(' \u00b7 ') + '</span>' : '') +
               '<svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>' +
@@ -1685,7 +1957,7 @@
       // A run that dies without AGENT_FINISHED sends no event; while one shows as
       // working, re-ask the server so the line stops once the run has expired.
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
-      if (task && task.active_run) loadLiveState();
+      if (task && (task.active_run || (isPlanTask(task) && activePlanRuns(task).length))) loadLiveState();
     }
 
     // "N new entries" pill, while the reader is scrolled up and entries arrive
@@ -1713,11 +1985,20 @@
       if (!task) return;
 
       const container = document.getElementById('view-timeline');
-      container.innerHTML = task.turns.map(function(turnObj) {
+      var groups;
+      if (isPlanTask(task)) {  // no turns: the task's own entries, then each step's
+        groups = planGroup(task).map(function(t) {
+          return { title: t.id === task.id ? (t.parent ? 'This step' : 'Plan') : (t.step || taskLabel(t)) + (t.role ? ' \u00b7 ' + t.role : ''),
+                   entries: entriesOf(t).filter(function(e) { return e.action !== 'DECLARE_TASK' || t.id === task.id; }) };
+        }).filter(function(g) { return g.entries.length; });
+      } else {
+        groups = task.turns.map(function(tn) { return { title: 'Turn ' + tn.turn, entries: tn.entries }; });
+      }
+      container.innerHTML = groups.map(function(turnObj) {
         var n = turnObj.entries.length;
         return (
           '<section class="tl-turn">' +
-            '<div class="tl-head"><b>Turn ' + turnObj.turn + '</b><span>' + n + (n === 1 ? ' entry' : ' entries') + '</span></div>' +
+            '<div class="tl-head"><b>' + escapeHtml(turnObj.title) + '</b><span>' + n + (n === 1 ? ' entry' : ' entries') + '</span></div>' +
             turnObj.entries.map(function(e) {
               var kind = e.action === 'DECIDER_CHECK' ? 'decider · ' + String(e.verdict || '').toLowerCase()
                 : e.action === 'DECLARE_TASK' ? 'declared' : e.action === 'EXTEND_BUDGET' ? 'budget +' + (e.additional_turns || 1)
@@ -1741,9 +2022,9 @@
     // VIEW 3: Audit overview
     function renderAudit() {
       const container = document.getElementById('view-audit');
-      var totalTurns = 0, alerts = [];
+      var totalEntries = 0, alerts = [];
       TASKS_DATA.forEach(function(t) {
-        totalTurns += t.total_turns;
+        totalEntries += t.total_entries || 0;
         if (t.anomalies) t.anomalies.forEach(function(a) { alerts.push(Object.assign({ task: t.id }, a)); });
         t.turns.forEach(function(tn) {
           if (tn.anomalies) tn.anomalies.forEach(function(a) { alerts.push(Object.assign({ task: t.id }, a)); });
@@ -1753,7 +2034,7 @@
       container.innerHTML = (
         '<div class="audit-stats">' +
           '<div><div class="meta">Tasks</div><div class="num">' + TASKS_DATA.length + '</div></div>' +
-          '<div><div class="meta">Turns replayed</div><div class="num">' + totalTurns + '</div></div>' +
+          '<div><div class="meta">Entries</div><div class="num">' + totalEntries + '</div></div>' +
           '<div><div class="meta">Governance alerts</div><div class="num"' + (alerts.length ? ' style="color: var(--accent-amber)"' : '') + '>' + alerts.length + '</div></div>' +
         '</div>' +
         '<div class="section-label" style="padding-left: 8px; padding-right: 8px">Process alerts</div>' +

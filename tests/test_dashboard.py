@@ -333,3 +333,18 @@ def test_state_links_plan_steps_to_their_parent(server, home):
     assert tasks["t1"]["parent"] is None
     code, html = call(server, "GET", "/")
     assert b"toggleParent" in html
+    assert b"renderPlanThread" in html and b"planBadge" in html
+
+
+def test_state_exposes_run_models_and_usage(server, home):
+    entries = [
+        {"entry_id": "t_test1.9", "task": "t_test1", "action": "AGENT_STARTED", "role": "planner", "pid": 1,
+         "session_id": "s", "model": "opus", "timestamp": 1.0},
+        {"entry_id": "t_test1.10", "task": "t_test1", "action": "AGENT_FINISHED", "started_id": "t_test1.9",
+         "outcome": "ok", "cost_usd": 0.1, "timestamp": 2.0,
+         "data": {"usage": {"in": 1, "out": 2}, "models": {"claude-opus-5-5": 0.1}}},
+    ]
+    with open(home / "blackboard.jsonl", "a") as f:
+        f.writelines(json.dumps(r) + "\n" for r in entries)
+    run = task(server)["runs"][-1]
+    assert run["model"] == "opus" and run["usage"] == {"in": 1, "out": 2} and run["models"] == {"claude-opus-5-5": 0.1}
