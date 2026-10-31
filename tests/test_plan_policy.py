@@ -150,6 +150,18 @@ def test_the_last_stage_goes_to_the_manager_then_the_planner(e, parent):
     assert due(e)[0] == PLANNER and due(e)[1]["kind"] == "stage_done"
 
 
+def test_the_stage_waits_for_a_reported_steps_run_to_end(e, parent):
+    plan(e, [{"id": "s1", "steps": [step("a")]}])
+    alive = lambda pid: True  # noqa: E731
+    e.start_run("t2", EXPLORER, lambda t, ts: {"pid": 4242, "session_id": "s"}, timeout=600, alive=DEAD)
+    report(e, "t2")  # REPORT is on the board, the run has not finished
+    ts = tasks(e)
+    assert coordinator_due(ts[parent], ts, alive=alive) is None
+    started = [r for r in ts["t2"]["entries"] if r["action"] == "AGENT_STARTED"][-1]
+    e.finish_run("t2", started["entry_id"], "ok", cost_usd=0.1)
+    assert due(e)[0] == MANAGER and due(e)[1]["kind"] == "stage_done"
+
+
 def test_the_manager_closes_a_plan_the_planner_wrote_done_or_gave_up(e, parent):
     plan(e, [{"id": "s1", "steps": [step("a")]}])
     report(e, "t2")

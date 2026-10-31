@@ -344,3 +344,17 @@ def test_run_round_needs_a_project_root(tmp_path, engine):
     tid = _task(engine)
     out = run_round(tmp_path, TEST_PROJECT, tid, _spec(AGENT))
     assert "no root" in out["skipped"]
+
+
+def test_usage_keeps_the_token_counts_of_a_result():
+    from blast.agents.runner import _usage
+
+    res = {"usage": {"input_tokens": 5, "cache_creation_input_tokens": 1200, "cache_read_input_tokens": 0,
+                     "output_tokens": 300, "service_tier": "standard"}}
+    assert _usage(res) == {"in": 5, "cache_write": 1200, "cache_read": 0, "out": 300}
+    from blast.agents.runner import _models
+
+    assert _models({"modelUsage": {"claude-haiku-5-5": {"costUSD": 0.0123456, "inputTokens": 9}}}) == {
+        "claude-haiku-5-5": 0.0123}
+    assert _models({}) == {}
+    assert _usage({}) == {} and _usage({"usage": "n/a"}) == {}

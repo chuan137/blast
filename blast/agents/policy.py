@@ -178,6 +178,11 @@ def coordinator_due(t: Task, tasks: Tasks, *, max_attempts: int = DEFAULT_MAX_AT
     ps = plan_status(t, tasks)
     base = {"entry": ps["latest"], "status": ps}
     dec = ps["decision"]
+    # A step's REPORT lands before its run ends (final reply, Stop hook, AGENT_FINISHED with the
+    # cost): decide only once the stage's runs are over, so the cost cap sees every run.
+    if any(tasks[c]["status"] not in CLOSED and active_runs(tasks[c]["entries"], now, alive)
+           for c in ps["stage_children"]):
+        return None
 
     def transact(kind: str) -> Tuple[str, Work]:
         """Bookkeeping decisions are the manager's; the planner takes them when it is not running

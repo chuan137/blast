@@ -289,9 +289,12 @@ def run_round(
     seconds = round(time.time() - t0, 1)
     result_text = res.get("result") or ""
     billing = outcome == "error" and any(p in result_text.lower() for p in _BILLING_PHRASES)
+    usage, models = _usage(res), _models(res)
     finished = eng.finish_run(task, started["entry_id"], outcome, session_id=sid, cost_usd=cost,
                               data={"subtype": res.get("subtype"), "seconds": seconds,
                                     "returncode": proc.returncode,
+                                    **({"usage": usage} if usage else {}),
+                                    **({"models": models} if models else {}),
                                     **({"billing_error": True} if billing else {})})
     try:
         wrote = [_brief(e) for e in _written(eng, task, started["entry_id"])]
@@ -301,7 +304,27 @@ def run_round(
             "model": started.get("model"),
             "started": started["entry_id"], "finished": finished, "session_id": sid, "resumed": ctx.resume,
             "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
-            "result": res.get("result"), "wrote": wrote}
+            "usage": usage, "models": models, "result": res.get("result"), "wrote": wrote}
+
+
+def _usage(res: Dict[str, Any]) -> Dict[str, int]:
+    """Token counts of a run from Claude Code's JSON result: ``in`` (uncached input), ``cache_write``,
+    ``cache_read`` and ``out``. Empty when the result carries none."""
+    u = res.get("usage")
+    if not isinstance(u, dict):
+        return {}
+    keys = (("in", "input_tokens"), ("cache_write", "cache_creation_input_tokens"),
+            ("cache_read", "cache_read_input_tokens"), ("out", "output_tokens"))
+    return {k: int(u[src]) for k, src in keys if isinstance(u.get(src), (int, float)) and not isinstance(u.get(src), bool)}
+
+
+def _models(res: Dict[str, Any]) -> Dict[str, float]:
+    """The models Claude Code actually used and what each cost (``modelUsage`` of its JSON result):
+    the configured ``--model`` may not be the one that ran."""
+    mu = res.get("modelUsage")
+    if not isinstance(mu, dict):
+        return {}
+    return {str(m): round(float(v.get("costUSD") or 0), 4) for m, v in mu.items() if isinstance(v, dict)}
 
 
 def _who(role: Any, model: Optional[str]) -> str:
@@ -350,10 +373,14 @@ def log_run(out: Dict[str, Any]) -> None:
     fields = {"role": role, "topic": topic,
               "cost_usd": f"${cost:.4f}", "elapsed": f"{out.get('seconds') or 0:.0f}s"}
     _log = log.error if outcome not in ("ok", "skipped", None) else log.info
-    _log("run %s..%s: %s, wrote %s (%s, session %s %s)",
+    u = out.get("usage") or {}
+    tokens = (f" tokens in={u.get('in', 0)} cache_write={u.get('cache_write', 0)} "
+              f"cache_read={u.get('cache_read', 0)} out={u.get('out', 0)}") if u else ""
+    _log("run %s..%s: %s, wrote %s (%s, session %s %s)%s",
          out.get("started"), out.get("finished"), outcome,
          wrote, why, (out.get("session_id") or "")[:8],
          "resumed" if out.get("resumed") else "new",
+         tokens + (f" models={','.join(out['models'])}" if out.get("models") else ""),
          extra=fields)
     if outcome not in ("ok", "skipped", None) and out.get("result"):
         log.error("error detail: %s", _error_detail(str(out["result"])),
