@@ -26,7 +26,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, TypedDict, cast
 
 from .errors import PlanRejected
 
@@ -210,6 +210,75 @@ def step_ids(plan: Dict[str, Any]) -> Dict[str, int]:
     return {s["id"]: i for i, st in enumerate(plan.get("stages") or []) for s in st["steps"]}
 
 
+# -- data ---------------------------------------------------------------------------
+#
+# A plan is stored in the task's own record stream. Its content is a PLAN entry with
+# decision ``plan``; its progress is the STEP_START, REPORT and BLOCKED entries that
+# name one of its steps, and the ``next`` decisions that name it in ``plan_entry``.
+
+class Step(TypedDict):
+    """One step of a stage, as normalize_stages() writes it into a PLAN entry."""
+    id: str  # unique within its plan
+    role: str
+    model: Optional[str]
+    title: str
+    target: str
+    success: str
+    writes: bool
+    inputs: List[str]
+
+
+class Stage(TypedDict):
+    """Steps that run side by side; the next stage starts when they have all ended."""
+    id: str
+    steps: List[Step]
+
+
+class Plan(TypedDict):
+    """A PLAN entry with decision ``plan``. Its entry_id is the plan's id."""
+    entry_id: str
+    decision: str
+    stages: List[Stage]
+
+
+@dataclass
+class StepState:
+    step: Step
+    status: str  # unstarted | running | reported | blocked
+    start: Optional[Dict[str, Any]] = None  # its latest STEP_START entry
+    end: Optional[Dict[str, Any]] = None    # its REPORT or BLOCKED entry
+
+
+@dataclass
+class PlanState:
+    """The plan a task is running, derived from the task's entries by plan_state()."""
+    plan: Plan
+    stage_index: int
+    steps: Dict[str, StepState]  # every step of the plan, by id
+
+    @property
+    def stage(self) -> List[StepState]:
+        """The steps of the current stage, in plan order."""
+        return [self.steps[s["id"]] for s in current_stage_steps(self.plan, self.stage_index)]
+
+    def stage_ids(self, status: str) -> List[str]:
+        return [s.step["id"] for s in self.stage if s.status == status]
+
+    @property
+    def stage_done(self) -> bool:
+        """Every step of the current stage has a REPORT or a BLOCKED entry."""
+        return all(s.status in ("reported", "blocked") for s in self.stage)
+
+    @property
+    def has_next_stage(self) -> bool:
+        return self.stage_index + 1 < len(self.plan.get("stages") or [])
+
+    @property
+    def status(self) -> str:
+        """``finished`` once the last stage is done, else ``running``."""
+        return "finished" if self.stage_done and not self.has_next_stage else "running"
+
+
 # -- step state on the parent task ---------------------------------------------------
 
 def step_report_entry(entries: List[Dict[str, Any]], step_id: str) -> Optional[Dict[str, Any]]:
@@ -227,12 +296,54 @@ def step_started_entry(entries: List[Dict[str, Any]], step_id: str) -> Optional[
     return next((e for e in reversed(entries) if e.get("action") == STEP_START and e.get("step") == step_id), None)
 
 
-def current_stage_steps(plan: Dict[str, Any], stage_index: int) -> List[Dict[str, Any]]:
+def current_stage_steps(plan: Mapping[str, Any], stage_index: int) -> List[Dict[str, Any]]:
     """The steps of ``stage_index`` in ``plan``."""
     stages = plan.get("stages") or []
     if stage_index < 0 or stage_index >= len(stages):
         return []
     return stages[stage_index].get("steps") or []
+
+
+def plan_state(entries: List[Dict[str, Any]]) -> Optional[PlanState]:
+    """The plan being run on a task with these ``entries`` (its latest ``plan``
+    decision), or None when it has none.
+
+    The current stage is the highest stage_index of the plan's STEP_START entries;
+    before any step of a stage has started, the stage named by the plan's latest
+    ``next`` decision; else the first. Only entries of this plan count: STEP_START
+    and ``next`` carry ``plan_entry``; a REPORT or BLOCKED without one counts for
+    whichever plan has that step id."""
+    plans = [r for r in entries if r.get("action") == PLAN and r.get("decision") == "plan"]
+    if not plans:
+        return None
+    plan = plans[-1]
+    eid = plan.get("entry_id")
+    mine = [e for e in entries if e.get("plan_entry") in (None, eid)]
+
+    starts = [e for e in mine if e.get("action") == STEP_START and e.get("plan_entry") == eid]
+    if starts:
+        si = max(e.get("stage_index", 0) for e in starts)
+    else:
+        nexts = [r for r in mine if r.get("action") == PLAN and r.get("decision") == "next"
+                 and r.get("plan_entry") == eid]
+        stage_id = nexts[-1].get("stage") if nexts else None
+        si = next((i for i, s in enumerate(plan.get("stages") or []) if s.get("id") == stage_id), 0)
+
+    steps: Dict[str, StepState] = {}
+    for stage in plan.get("stages") or []:
+        for raw in stage.get("steps") or []:
+            step, sid = cast(Step, raw), raw["id"]
+            start = step_started_entry(starts, sid)
+            report, blocked = step_report_entry(mine, sid), step_blocked_entry(mine, sid)
+            if report:
+                steps[sid] = StepState(step, "reported", start, report)
+            elif blocked:
+                steps[sid] = StepState(step, "blocked", start, blocked)
+            elif start:
+                steps[sid] = StepState(step, "running", start)
+            else:
+                steps[sid] = StepState(step, "unstarted")
+    return PlanState(plan=cast(Plan, plan), stage_index=si, steps=steps)
 
 
 # -- progress -----------------------------------------------------------------------
@@ -257,7 +368,7 @@ def run_cost(entries: List[Dict[str, Any]]) -> float:
     return total
 
 
-def plan_status(parent: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+def plan_status(parent: Dict[str, Any]) -> Dict[str, Any]:
     """Where a parent task stands, derived purely from its own entries.
 
     Returns:
@@ -299,52 +410,16 @@ def plan_status(parent: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Dic
         idx = next(i for i, r in enumerate(entries) if r is latest)
         replied = any(r.get("action") == HUMAN_REPLY for r in entries[idx + 1:])
         out["replied"], out["awaiting_reply"] = replied, not replied
-    if plan is None:
+    ps = plan_state(entries)
+    if ps is None:
         return out
-
-    # Determine which stage is active.
-    # Priority: highest stage_index from STEP_START entries (concrete evidence of a started step).
-    # Fallback: stage from the latest "next" PLAN decision (which records the stage it advanced to).
-    plan_eid = plan.get("entry_id")
-    starts = [e for e in entries if e.get("action") == STEP_START and e.get("plan_entry") == plan_eid]
-    if starts:
-        si = max(e.get("stage_index", 0) for e in starts)
-    else:
-        # Check if a "next" decision advanced to a stage
-        next_decisions = [r for r in reversed(records) if r.get("decision") == "next"
-                          and r.get("plan_entry") == plan_eid]
-        if next_decisions:
-            last_next = next_decisions[0]
-            stage_id = last_next.get("stage")
-            stages = plan.get("stages") or []
-            si = next((i for i, s in enumerate(stages) if s.get("id") == stage_id), 0)
-        else:
-            si = 0
-    out["stage_index"] = si
-    stage_steps = current_stage_steps(plan, si)
-    out["has_next_stage"] = si + 1 < len(plan.get("stages") or [])
-
-    reported, waiting, blocked, unstarted = [], [], [], []
-    current_step = None
-    for step in stage_steps:
-        sid = step["id"]
-        if step_report_entry(entries, sid):
-            reported.append(sid)
-        elif step_blocked_entry(entries, sid):
-            blocked.append(sid)
-        elif step_started_entry(entries, sid):
-            # Started but not yet reported or blocked: actively running or due for retry
-            waiting.append(sid)
-            current_step = step
-        else:
-            unstarted.append(sid)  # not yet started: dispatcher will start it
-
-    out["reported"] = reported
-    out["waiting"] = waiting
-    out["blocked"] = blocked
-    out["unstarted"] = unstarted
-    out["stage_done"] = not waiting and not unstarted  # all steps finished (REPORT or BLOCKED)
-    out["current_step"] = current_step
+    running = [s for s in ps.stage if s.status == "running"]
+    out.update({
+        "stage_index": ps.stage_index, "has_next_stage": ps.has_next_stage, "stage_done": ps.stage_done,
+        "reported": ps.stage_ids("reported"), "waiting": ps.stage_ids("running"),
+        "blocked": ps.stage_ids("blocked"), "unstarted": ps.stage_ids("unstarted"),
+        "current_step": running[-1].step if running else None,
+    })
     return out
 
 
@@ -360,32 +435,13 @@ def next_step(parent: Dict[str, Any], available_roles: Optional[Iterable[str]] =
     ``available_roles``: when given, only steps whose role is in this set are returned.
     Steps whose role has no running agent are skipped (the coordinator handles them).
     """
-    entries = parent.get("entries") or []
-    records = [r for r in entries if r.get("action") == PLAN]
-    plans = [r for r in records if r.get("decision") == "plan"]
-    plan = plans[-1] if plans else None
-    if plan is None:
+    ps = plan_state(parent.get("entries") or [])
+    if ps is None:
         return None
-    plan_eid = plan.get("entry_id")
-    starts = [e for e in entries if e.get("action") == STEP_START and e.get("plan_entry") == plan_eid]
-    if starts:
-        si = max(e.get("stage_index", 0) for e in starts)
-    else:
-        next_decisions = [r for r in reversed(records) if r.get("decision") == "next"
-                          and r.get("plan_entry") == plan_eid]
-        if next_decisions:
-            stage_id = next_decisions[0].get("stage")
-            stages = plan.get("stages") or []
-            si = next((i for i, s in enumerate(stages) if s.get("id") == stage_id), 0)
-        else:
-            si = 0
-    stage_steps = current_stage_steps(plan, si)
-    started_ids = {e.get("step") for e in starts if e.get("stage_index", 0) == si}
     roles = set(available_roles) if available_roles is not None else None
-    for step in stage_steps:
-        if step["id"] not in started_ids:
-            if roles is None or step.get("role") in roles:
-                return step
+    for s in ps.stage:
+        if s.status == "unstarted" and (roles is None or s.step.get("role") in roles):
+            return dict(s.step)
     return None
 
 
@@ -393,8 +449,8 @@ __all__ = [
     "AUTO_TAG", "BLOCKED", "CLOSED", "DECISIONS", "DECISIONS_BY_AUTHOR", "DEFAULT_LIMITS",
     "DEFAULT_HARNESS_AUTHOR", "DEFAULT_MANAGER_AUTHOR", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR",
     "DEFAULT_STEP_ROLES", "HUMAN_REPLY", "MOVES_ON", "PLAN", "PLAN_ACTIONS", "PLAN_ROLES_ENV",
-    "PlanLimits", "REPORT", "STEP_START", "StepRole",
+    "Plan", "PlanLimits", "PlanState", "REPORT", "STEP_START", "Stage", "Step", "StepRole", "StepState",
     "current_stage_steps", "is_auto", "is_parent", "limits_for_roles", "limits_from_env",
-    "next_step", "normalize_stages", "plan_status", "run_cost", "step_ids",
+    "next_step", "normalize_stages", "plan_state", "plan_status", "run_cost", "step_ids",
     "step_blocked_entry", "step_report_entry", "step_started_entry",
 ]

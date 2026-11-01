@@ -185,7 +185,7 @@ def coordinator_due(t: Task, tasks: Tasks, *, max_attempts: int = DEFAULT_MAX_AT
     """
     if not is_parent(t) or t["status"] != "EXPLORING":
         return None
-    ps = plan_status(t, tasks)
+    ps = plan_status(t)
     base = {"entry": ps["latest"], "status": ps}
     dec = ps["decision"]
 
@@ -276,7 +276,7 @@ def step_work_due(t: Task, role: str, *, available_roles: Optional[Any] = None,
     from ..core.plans import (
         STEP_START, step_report_entry, step_blocked_entry, current_stage_steps, plan_status
     )
-    ps = plan_status(t, {})
+    ps = plan_status(t)
     if ps["plan"] and ps["stage_index"] is not None:
         for sid in ps["waiting"]:  # started but unreported
             stage_steps = current_stage_steps(ps["plan"], ps["stage_index"])

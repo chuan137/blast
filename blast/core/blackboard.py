@@ -10,7 +10,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import IO, Any, Callable, Dict, List, Optional, Set
+from typing import IO, Any, Callable, Dict, List, Optional, Set, TypedDict
 
 from ..projects import Project
 from ..runs import (
@@ -156,6 +156,38 @@ def _is_ref_file(ref: Any) -> bool:
 
 def _has_ref_file(refs: Optional[List[str]]) -> bool:
     return any(_is_ref_file(r) for r in refs or [])
+
+
+class Task(TypedDict):
+    """A task as _load_blackboard derives it from blackboard.jsonl.
+
+    ``entries`` is the task's record stream: agents append to it, and every other
+    field is derived from it. An auto task's plan lives there too (see plans.plan_state)."""
+    task: str  # the task id
+    number: Optional[int]
+    declare_entry_id: Optional[str]
+    title: str
+    target: str
+    constraints: List[str]
+    tags: List[str]
+    auto: bool  # AUTO_TAG is in tags: the planner runs it
+    status: str  # EXPLORING, or one of CLOSED
+    max_cost_usd: Optional[float]  # auto tasks only
+    conclusion: Optional[str]  # from the latest RESOLVE_TASK
+    learning_ids: List[str]
+    resolve_count: int
+    entries: List[Dict[str, Any]]
+    # Turn-based discussion (PROPOSE / SPIKE_RESULT / CRITIQUE, judged by the decider).
+    budget_max_turns: int
+    budget_remaining: int
+    current_turn: int
+    turns_used: int
+    turns_map: Dict[int, List[Dict[str, Any]]]
+    awaiting_decider: bool
+    halted_by_decider: bool
+    last_decider_check: Optional[Dict[str, Any]]
+    latest_checkpoint: Optional[Dict[str, Any]]
+    chosen_idea_id: Optional[str]
 
 
 class BlackboardMixin:
@@ -1014,7 +1046,7 @@ class BlackboardMixin:
         state = self.get_blackboard_state()
         if task not in state["tasks"]:
             raise KeyError(f"unknown task {task!r}")
-        return plan_status(state["tasks"][task], state["tasks"])
+        return plan_status(state["tasks"][task])
 
     def start_step(self, task: str, step_id: str, *, plan_entry_id: str, stage_id: str,
                    stage_index: int, role: str, model: Optional[str], author: str = "agent") -> str:
@@ -1165,7 +1197,7 @@ class BlackboardMixin:
                                        f"or tag it: blast bb tag {task} --add auto)")
                 if t["status"] != "EXPLORING":
                     raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
-                ps = plan_status(t, state["tasks"])
+                ps = plan_status(t)
                 if dec == "plan" and ps["plans"] >= limits.max_plans:
                     raise PlanRejected(f"task {task!r} already has {ps['plans']} plans (max {limits.max_plans}); "
                                        f"write done or give_up and resolve it")
@@ -1252,7 +1284,7 @@ class BlackboardMixin:
                 if task not in state["tasks"]:
                     raise ValueError(f"unknown task {task!r}")
                 t = state["tasks"][task]
-                ps = plan_status(t, state["tasks"]) if is_parent(t) else {"awaiting_reply": False}
+                ps = plan_status(t) if is_parent(t) else {"awaiting_reply": False}
                 if t["status"] != "EXPLORING" or not ps["awaiting_reply"]:
                     raise PlanRejected(f"task {task!r} has no open question from the planner")
                 eid = self._entry_id(state, task)

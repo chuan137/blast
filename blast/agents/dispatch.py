@@ -165,7 +165,7 @@ class Dispatcher:
         that has no running agent. Called once per scan per task — idempotent because the
         resulting 'ask' decision will make coordinator_due return None next scan."""
         from ..runs import active_runs
-        ps = plan_status(t, {})
+        ps = plan_status(t)
         if not ps["unstarted"] or ps["decision"] == "ask":
             return
         if active_runs(t.get("entries") or [], None, self.alive):

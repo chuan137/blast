@@ -192,7 +192,7 @@ def _plan_next(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> str:
     from ..agents.policy import MANAGER, coordinator_due
 
     tid = _label(t)
-    ps = plan_status(t, tasks)
+    ps = plan_status(t)
     write = f"blast bb plan {tid} --decision plan --stages '[...]' --summary \"...\""
     due = coordinator_due(t, tasks)
     if ps["decision"] == "ask" and ps["awaiting_reply"]:
@@ -399,7 +399,7 @@ def cmd_ls(args, eng: BlastEngine) -> None:
     for t in tasks:
         tags = f"  [{', '.join(t['tags'])}]" if t["tags"] else ""
         if is_parent(t):
-            ps = plan_status(t, board)
+            ps = plan_status(t)
             where = f"auto, {ps['plans']} plan(s), ${ps['cost_usd']:.2f}/${ps['max_cost_usd']:.2f}"
             print(f"{_ident(t)}  {where:<26} {_flag(t):<22} {t['title']}{tags}")
             continue
@@ -428,7 +428,7 @@ def cmd_show(args, eng: BlastEngine) -> None:
     ctx = eng.get_task_turn_context(tid, repo=repo, include_ltm=args.ltm)
     board = eng.get_blackboard_state()["tasks"]
     t = board[tid]
-    ps = plan_status(t, board) if is_parent(t) else None
+    ps = plan_status(t) if is_parent(t) else None
     if args.json:
         extra = {"plan_status": ps} if ps is not None else {}
         print(json.dumps(ctx | {"next": next_step(t, board)} | extra, indent=2, default=str))
