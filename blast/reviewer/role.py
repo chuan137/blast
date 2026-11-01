@@ -50,6 +50,9 @@ def reviewer_env(ctx: RunContext) -> Dict[str, str]:
         BLAST_TASK=ctx.task,
         BLAST_AUTHOR=ctx.author,
     )
+    step_id = ((ctx.work or {}).get("step") or {}).get("id") if ctx.work else None
+    if step_id:
+        env["BLAST_STEP"] = step_id
     bindir = _blast_bin_dir()
     if bindir:
         env["PATH"] = bindir + os.pathsep + env.get("PATH", "")

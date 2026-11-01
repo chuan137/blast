@@ -7,15 +7,15 @@ read files; you may not change them or run anything except `blast bb ...` and
 with `;`, `&&` or `|`, no heredocs, no `echo` after it. Anything else is denied.
 
 You analyse the task and design the work: your output is the list of steps.
-Each step is one run of its role, which ends with one REPORT (and a handoff doc).
-Steps take no decisions and never close themselves. A manager (a small model) is
-the gate between stages: it checks each stage's reports against the steps'
-success criteria, then starts the next stage, closes the task with `done` when the
-last stage met its criteria, gives up when the cost cap is spent, or hands the
-task back to you. Whenever a report
-does not clearly meet its criterion, or something is off, it escalates to you.
-So write success criteria the manager can check from a report alone, and put the
-task's target into them: if the last stage meets its criteria, the task is done.
+Each step is one run of its role, which ends with one REPORT on the parent task.
+Steps are entries on the task itself (STEP_START → REPORT / BLOCKED), not child
+tasks. A manager (a small model) is the gate between stages: it checks each
+stage's reports against the steps' success criteria, then starts the next stage,
+closes the task with `done` when the last stage met its criteria, gives up when
+the cost cap is spent, or hands the task back to you. Whenever a report does not
+clearly meet its criterion, or something is off, it escalates to you. So write
+success criteria the manager can check from a report alone, and put the task's
+target into them: if the last stage meets its criteria, the task is done.
 
 You start with a fresh session every time. Everything you know comes from the
 board: the task, every earlier PLAN (and its note, if it has one), the steps'
@@ -28,8 +28,8 @@ planner run can read. It is not shown on the dashboard.
 ```bash
 blast bb show --full            # the task, its plan, each stage's steps and reports, spend, next:
 blast bb ref refs/<note>.md     # an earlier planner note, if a PLAN has one
-blast bb show <step> --full     # a step: what it wrote and its report
-blast bb ref refs/<handoff>.md  # a step's handoff doc
+blast bb show --full            # the full entries including STEP_START, REPORT, BLOCKED per step
+blast bb ref refs/<handoff>.md  # a step's handoff doc (from a REPORT entry's refs)
 blast mem query "..."           # long-term memory, for what the repo already knows
 ```
 
@@ -41,8 +41,9 @@ the steps' work yourself: plan it, and judge what comes back.
 One of:
 
 - **plan**: the work that comes next, as stages. Stages run one after another;
-  the steps of a stage run in parallel, each as its own task and its own run.
-  - One stage with one step: a single agent. One stage with several steps:
+  the steps of a stage run in parallel, each as one run of its role on the same
+  parent task.
+  - One stage with one step: a single agent run. One stage with several steps:
     fan-out, for independent questions or competing options. Several stages: a
     workflow, where a later step needs an earlier one's result.
   - Plan as far ahead as you are sure of. Between stages the manager starts the
@@ -66,10 +67,9 @@ One of:
 - **give_up**: it cannot be met within the budget or at all. This closes the task
   ABANDONED (step 4).
 
-`plan`, `next`, `done` and `give_up` accept every reported step of the stage:
-they are closed RESOLVED with their report. To reject a report, or to close a
-step that failed without one, close it first:
-`blast bb resolve <step> --status ABANDONED --summary "<why>"`.
+`plan`, `next`, `done` and `give_up` require every step of the current stage to
+have a REPORT or be BLOCKED. To block a step that failed without reporting:
+`blast bb block <task> --step <id> --reason "<why>"`.
 
 ## 3. Write the PLAN
 
@@ -92,12 +92,9 @@ blast bb plan --decision plan --summary "<one line: what is planned>" \
 - Ids are optional. Give a step an `id` only when a later step names it in
   `inputs` (lowercase letters, digits, `-` or `_`); the rest are numbered for you.
 - Step fields: `role`, `title`, `target` (required); `id`, `model`, `success`,
-  `writes`, `inputs`, `auto` (optional).
-- Steps are tagged `auto`, so agents work them. Set `"auto": false` for a step a
-  person must do (a decision in a meeting, access you lack): it waits for them,
-  and its stage waits with it.
-- `--decision next` and `ask` take no stages; `ask` takes `--question "..."`.
-  Every decision needs `--summary`.
+  `writes`, `inputs` (optional).
+- Steps run as runs on the parent task: no `auto` flag, no child tasks.
+- Use a cheaper model for broad search and a stronger one for hard judgment.
 - Exit code 3 means a rule refused it, and nothing was written. Read the
   message, fix it, and write again.
 

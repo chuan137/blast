@@ -1,4 +1,7 @@
-"""blast bb plan / report / reply / declare --auto (docs/design/planner.md)."""
+"""blast bb plan / report / block / reply / declare --auto (docs/design/planner.md §0).
+
+Steps are entries on the parent task, not child tasks.
+"""
 import io
 import json
 
@@ -10,7 +13,9 @@ from fakes import FakeEmbedder, bound_engine
 
 @pytest.fixture
 def engine(tmp_path):
-    return bound_engine(str(tmp_path), embedder=FakeEmbedder())
+    e = bound_engine(str(tmp_path), embedder=FakeEmbedder())
+    e.refs_dir.mkdir(parents=True, exist_ok=True)
+    return e
 
 
 @pytest.fixture
@@ -18,11 +23,15 @@ def run(engine, capsys, monkeypatch):
     monkeypatch.delenv("BLAST_TASK", raising=False)
     monkeypatch.delenv("BLAST_AUTHOR", raising=False)
 
-    def _run(*argv, author=None, stdin=None):
+    def _run(*argv, author=None, step=None, stdin=None):
         if author:
             monkeypatch.setenv("BLAST_AUTHOR", author)
         else:
             monkeypatch.delenv("BLAST_AUTHOR", raising=False)
+        if step is not None:
+            monkeypatch.setenv("BLAST_STEP", step)
+        else:
+            monkeypatch.delenv("BLAST_STEP", raising=False)
         if stdin is not None:
             monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
         code = main(list(argv), engine=engine)
@@ -54,54 +63,67 @@ def test_declare_auto_and_show_says_plan(run, engine):
     assert code == 0 and "auto task: 0 plan(s), spent $0.00 of $2.00" in out and "plan: none yet" in out
     assert "no plan running. Write one: blast bb plan t1" in out
     code, _, err = run("bb", "record", tid, "--kind", "propose", "--summary", "idea")
-    assert code == 3 and "only the planner" in err
+    assert code == 3 and "planner" in err
 
 
-def test_plan_starts_steps_and_ls_and_show_follow_them(run, engine):
+def test_plan_writes_no_child_tasks_and_show_follows(run, engine):
     tid = declare_auto(run)
     code, out, err = plan(run, tid, [{"id": "s1", "steps": [step("lru", model="sonnet"), step("compact")]},
                                      {"id": "s2", "steps": [step("check", role="reviewer", inputs=["lru"])]}])
     assert code == 0, err
-    assert "step lru -> t2 (explorer): Step lru" in out and "steps t2, t3 are working" in out
     rec = engine.get_blackboard_state(tid)["entries"][-1]
     assert rec["action"] == "PLAN" and rec["refs"] == [f"refs/{rec['entry_id']}-note.md"]
+    # No child tasks created
+    all_tasks = engine.get_blackboard_state()["tasks"]
+    assert list(all_tasks.keys()) == [tid]
 
     code, out, _ = run("bb", "ls")
-    assert "auto, 1 plan(s), $0.00/$5.00" in out and "plan step" in out and "<- t1 lru (explorer)" in out
-    code, out, _ = run("bb", "show", "t2")
-    assert "plan step lru (s1) of t1, role explorer, model sonnet, read-only" in out
-    assert "next: do the step" in out and "blast bb report t2" in out
+    assert "auto, 1 plan(s), $0.00/$5.00" in out and "plan step" not in out
+
     code, out, _ = run("bb", "show", tid)
-    assert "stage s1 (working):" in out and "stage s2 (not started):" in out
+    assert "stage s1" in out and "stage s2" in out
+    assert "lru" in out and "compact" in out
 
 
-def test_a_step_reports_and_cannot_decide_or_close(run, engine):
+def test_a_step_reports_on_the_parent(run, engine):
     tid = declare_auto(run)
     plan(run, tid, [{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("b", inputs=["a"])]}])
-    assert run("bb", "record", "t2", "--kind", "spike", "--summary", "Found it.", author="claude-explorer")[0] == 0
-    code, _, err = run("bb", "decide", "t2", "stop", "--summary", "Done.", author="claude-explorer")
-    assert code == 3 and "takes no decider checks" in err
-    code, _, err = run("bb", "resolve", "t2", "--summary", "Done.", author="claude-explorer")
-    assert code == 3 and "only the planner or manager closes it" in err
-    code, _, err = run("bb", "report", "t2", "--summary", "Found it.", author="claude-explorer")
+    # report requires --step
+    code, _, err = run("bb", "report", tid, "--summary", "Found it.", "--handoff", "the finding",
+                       author="claude-explorer")
+    assert code == 2 and "requires --step" in err
+    # report with no handoff doc
+    code, _, err = run("bb", "report", tid, "--step", "a", "--summary", "Found it.", author="claude-explorer")
     assert code == 3 and "needs a handoff doc" in err
-    code, out, err = run("bb", "report", "t2", "--summary", "Found it.", "--handoff", "the finding",
+    # successful report
+    code, out, err = run("bb", "report", tid, "--step", "a", "--summary", "Found it.", "--handoff", "the finding",
                          author="claude-explorer")
     assert code == 0, err
-    assert "the step reported" in out
-    rep = engine.get_blackboard_state("t2")["entries"][-1]
-    assert rep["action"] == "REPORT" and rep["author"] == "claude-explorer"
+    rep = engine.get_blackboard_state(tid)["entries"][-1]
+    assert rep["action"] == "REPORT" and rep["step"] == "a" and rep["author"] == "claude-explorer"
     assert (engine.project_dir / f"refs/{rep['entry_id']}-handoff.md").read_text() == "the finding\n"
 
+    # show reflects the report
     code, out, _ = run("bb", "show", tid)
-    assert "stage s1 (reported):" in out and f"report {rep['entry_id']}: Found it." in out
-    assert "the manager checks them" in out
+    assert "stage s1" in out and f"report {rep['entry_id']}: Found it." in out
 
-    code, out, err = run("bb", "plan", tid, "--decision", "next", "--summary", "a holds.", author="claude-manager")
+    # report via BLAST_STEP env var
+    plan2 = engine.record_plan(tid, "plan", "Retry.", stages=[{"id": "s1", "steps": [step("x")]}],
+                                author="claude-planner")
+    code, out, err = run("bb", "report", tid, "--summary", "Done x.", "--handoff", "x result",
+                         author="claude-explorer", step="x")
     assert code == 0, err
-    code, out, _ = run("bb", "show", tid)
-    assert "stage s1 (done):" in out and "resolved" in out and "by claude-manager: Accepted" in out
-    assert "stage s2 (working):" in out
+    rep2 = engine.get_blackboard_state(tid)["entries"][-1]
+    assert rep2["action"] == "REPORT" and rep2["step"] == "x"
+
+
+def test_block_step(run, engine):
+    tid = declare_auto(run)
+    plan(run, tid, [{"id": "s1", "steps": [step("a")]}])
+    code, out, err = run("bb", "block", tid, "--step", "a", "--reason", "Failed twice.")
+    assert code == 0, err
+    blk = engine.get_blackboard_state(tid)["entries"][-1]
+    assert blk["action"] == "BLOCKED" and blk["step"] == "a"
 
 
 def test_refused_plans_exit_3_and_leave_the_board_alone(run, engine):
@@ -113,23 +135,29 @@ def test_refused_plans_exit_3_and_leave_the_board_alone(run, engine):
                        "--stages", json.dumps([{"id": "s1", "steps": [step("a")]}]), author="claude-explorer")
     assert code == 3 and "cannot write a PLAN" in err
     assert engine.blackboard_file.read_bytes() == before
-    assert not list(engine.refs_dir.glob("*")) if engine.refs_dir.exists() else True
+
+
+def test_next_advances_the_stage(run, engine):
+    tid = declare_auto(run)
+    plan(run, tid, [{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("b")]}])
+    run("bb", "report", tid, "--step", "a", "--summary", "Done.", "--handoff", "done", author="claude-explorer")
+    code, out, err = run("bb", "plan", tid, "--decision", "next", "--summary", "a holds.", author="claude-manager")
+    assert code == 0, err
+    code, out, _ = run("bb", "show", tid)
+    assert "stage s1" in out and "stage s2" in out
 
 
 def test_escalate_and_the_planner_takes_over(run, engine):
     tid = declare_auto(run)
     plan(run, tid, [{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("b")]}])
-    run("bb", "report", "t2", "--summary", "Partly.", "--handoff", "only half", author="claude-explorer")
+    run("bb", "report", tid, "--step", "a", "--summary", "Partly.", "--handoff", "only half",
+        author="claude-explorer")
     code, out, err = run("bb", "plan", tid, "--decision", "escalate", "--summary", "a has no numbers.",
                          author="claude-manager")
     assert code == 0, err
     assert "the manager escalated: a has no numbers." in out
-    code, _, err = run("bb", "resolve", "t2", "--status", "ABANDONED", "--summary", "No numbers.",
-                       author="claude-planner")
-    assert code == 0, err
     code, out, err = plan(run, tid, [{"id": "s1", "steps": [step("a2")]}])
     assert code == 0, err
-    assert "step a2 -> t3" in out
 
 
 def test_ask_and_reply(run, engine):

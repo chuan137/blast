@@ -4,9 +4,9 @@ Each blocks a run's stop once (Claude Code sets ``stop_hook_active`` on the retr
 the run still owes the board something, and never raises: a hook that fails lets the
 run stop, and the board's own rules (policy, retries) pick it up from there.
 
-    explorer  on a plan step: the step has no REPORT yet. On a task driven by hand: this
-              session wrote a turn action without its decider check, or a STOP without
-              the resolve (the same rule as ``blast hook stop``)
+    explorer  on a plan step: the parent task has no REPORT for this step yet.
+              On a task driven by hand: this session wrote a turn action without its
+              decider check, or a STOP without the resolve (the same rule as ``blast hook stop``)
     planner   the auto task still needs a decision from the planner (policy.planner_due)
     manager   the stage it was called for still waits for its next or escalate
 """
@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..core import BlastEngine
-from ..core.plans import step_report
+from ..core.plans import next_step as _next_plan_step, step_report_entry
 from .policy import EXPLORER, MANAGER, PLANNER, coordinator_due, planner_due
 
 
@@ -44,11 +44,30 @@ def _owed(eng: BlastEngine, data: Dict[str, Any]) -> List[str]:
     return owed_by_transcript(eng, transcript)
 
 
-def step_owed(t: Dict[str, Any], task: str) -> Optional[str]:
-    """Why a plan step's run may not stop yet, or None."""
-    if not t.get("plan_link") or t["status"] != "EXPLORING" or step_report(t):
+def step_owed(t: Dict[str, Any], task: str, step_id: Optional[str] = None) -> Optional[str]:
+    """Why a plan step's run on ``task`` may not stop yet, or None.
+
+    ``step_id`` is the step currently running (from BLAST_STEP env var).
+    """
+    if t["status"] != "EXPLORING":
         return None
-    return (f"{task} is a plan step and has no report. End it with blast bb report --summary \"...\" "
+    # Check if there's an active step (via BLAST_STEP or the latest STEP_START)
+    entries = t.get("entries") or []
+    if step_id is None:
+        # Find the latest STEP_START that has no REPORT or BLOCKED
+        from ..core.plans import step_blocked_entry, step_started_entry, STEP_START, REPORT, BLOCKED
+        for e in reversed(entries):
+            if e.get("action") == STEP_START:
+                sid = e.get("step")
+                if sid and not step_report_entry(entries, sid) and not step_blocked_entry(entries, sid):
+                    step_id = sid
+                    break
+    if step_id is None:
+        return None
+    if step_report_entry(entries, step_id):
+        return None
+    return (f"{task} step {step_id!r} has no report. End it with "
+            f"blast bb report {task} --step {step_id} --summary \"...\" "
             f"--handoff \"...\": what you found, and whether its success criterion is met.")
 
 
@@ -74,8 +93,10 @@ def hook_stop(role: str, stdin=None, env=None) -> Optional[str]:
             due = coordinator_due(t, tasks)
             if due and due[0] == role:
                 reasons.append(f"{task} still needs your decision. next: {_plan_next(t, tasks)}")
-        elif t.get("plan_link"):
-            owed = step_owed(t, task)
+        elif t.get("auto"):
+            # Worker role on an auto task: check if the current step is unreported
+            step_id = env.get("BLAST_STEP")
+            owed = step_owed(t, task, step_id)
             if owed:
                 reasons.append(owed)
         else:

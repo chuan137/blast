@@ -159,30 +159,23 @@ def _progressed(eng: BlastEngine, task: str, started_id: str) -> bool:
 
 def _written(eng: BlastEngine, task: str, started_id: str) -> List[Dict[str, Any]]:
     """What the run started by ``started_id`` wrote: the entries after its AGENT_STARTED on
-    ``task``, and on the task's plan steps (a planner's resolves of stuck steps, the steps
-    its PLAN declared). Run records are left out."""
+    ``task``. Steps are now entries on the task itself, so no child-task lookup is needed.
+    Run records are left out."""
     tasks = eng.get_blackboard_state()["tasks"]
     entries = tasks[task]["entries"]
     idx = next((i for i, e in enumerate(entries) if e.get("entry_id") == started_id), None)
     if idx is None:
         return []
-    since = entries[idx].get("timestamp") or 0
-    out = [e for e in entries[idx + 1:] if e.get("action") not in RUN_ACTIONS]
-    for k, kid in tasks.items():
-        if k != task and (kid.get("plan_link") or {}).get("parent") == task:
-            out += [e for e in kid["entries"] if e.get("action") not in RUN_ACTIONS
-                    and (e.get("timestamp") or 0) >= since]
-    return sorted(out, key=lambda e: e.get("timestamp") or 0)
+    return [e for e in entries[idx + 1:] if e.get("action") not in RUN_ACTIONS]
 
 
 def _brief(e: Dict[str, Any]) -> str:
     """One written entry, as the server log shows it: `RESOLVE_TASK t2.4 RESOLVED`."""
     act, eid = e.get("action"), e.get("entry_id")
-    if act == "DECLARE_TASK":
-        link = e.get("plan") or {}
-        return f"started {e.get('task')}" + (f" ({link.get('step')}, {link.get('role')})" if link else "")
+    if act == "STEP_START":
+        return f"STEP_START {e.get('step')} ({e.get('role')})"
     tag = {"DECIDER_CHECK": e.get("verdict"), "RESOLVE_TASK": e.get("status"), "PLAN": e.get("decision"),
-           "CRITIQUE": e.get("critique_type")}.get(act)
+           "CRITIQUE": e.get("critique_type"), "REPORT": e.get("step"), "BLOCKED": e.get("step")}.get(act)
     return f"{act} {eid}" + (f" {tag}" if tag else "")
 
 
@@ -227,7 +220,7 @@ def run_round(
         sid = sess[0] if resume else str(uuid.uuid4())
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=spec.author,
                          cwd=run_cwd, work=work, session_id=sid, resume=resume,
-                         model=(t.get("plan_link") or {}).get("model"))
+                         model=(work.get("step") or {}).get("model"))
         try:
             proc = popen(spec.command(ctx), cwd=run_cwd, env=spec.env(ctx), stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -261,7 +254,28 @@ def run_round(
     if started is None:
         return {**out, "skipped": "nothing to do"}
 
-    proc, ctx = box["proc"], box["ctx"]
+    # For step runs, write STEP_START now (right after AGENT_STARTED, before the process does any work)
+    ctx = box["ctx"]
+    step_spec = (ctx.work or {}).get("step") if ctx.work else None
+    if step_spec is not None:
+        plan_entries = [e for e in eng.get_blackboard_state(task)["entries"]
+                        if e.get("action") == "PLAN" and e.get("decision") == "plan"]
+        if plan_entries:
+            plan_e = plan_entries[-1]
+            stages = plan_e.get("stages") or []
+            stage_index = next((i for i, s in enumerate(stages)
+                                for st in s.get("steps", []) if st.get("id") == step_spec["id"]), 0)
+            stage = stages[stage_index] if stage_index < len(stages) else {}
+            try:
+                eng.start_step(task, step_spec["id"], plan_entry_id=plan_e["entry_id"],
+                                stage_id=stage.get("id", "s1"), stage_index=stage_index,
+                                role=step_spec.get("role", spec.name), model=step_spec.get("model"),
+                                author=spec.author)
+            except Exception:  # noqa: BLE001 - if STEP_START fails, don't abort the run
+                log.warning("run %s: could not write STEP_START for step %s", started["entry_id"],
+                            step_spec.get("id"), exc_info=True)
+
+    proc = box["proc"]
     log.info("run %s: started pid=%s", started["entry_id"], started.get("pid"),
              extra={"role": _who(spec.name, started.get("model")), "topic": f"{project}:{task}"})
     key = (project, task, spec.name)

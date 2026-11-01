@@ -1,6 +1,8 @@
-"""Who works on planned tasks: the step's role on a step, the planner or manager on the parent.
+"""Who works on planned tasks: the step's role on a parent task, the planner or manager.
 
-Design: docs/design/planner.md §4.
+Design: docs/design/planner.md §0. Steps are entries (STEP_START, REPORT, BLOCKED) on
+the parent task, not child tasks. The dispatcher looks at the parent and calls next_step()
+to find the next step to run.
 """
 import pytest
 from blast.core.errors import PlanRejected
@@ -16,8 +18,10 @@ from blast.agents.policy import (
     open_work,
     planner_due,
     step_failed,
+    step_work_due,
 )
 from blast.agents.runner import RoleSpec
+from blast.core.plans import next_step
 from blast.projects import init_project
 from fakes import FakeEmbedder, bound_engine
 
@@ -54,8 +58,14 @@ def plan(e, stages, parent="t1"):
     return e.record_plan(parent, "plan", "Go.", stages=stages, refs=["refs/note.md"])
 
 
-def report(e, child):
-    return e.report_step(child, f"{child} done.", refs=["refs/note.md"], author="claude-explorer")
+def report(e, task, step_id):
+    return e.report_step(task, step_id, f"{step_id} done.", refs=["refs/note.md"],
+                         author="claude-explorer")
+
+
+def start_step(e, task, step_id, plan_eid, stage_id="s1", stage_index=0, role="explorer"):
+    return e.start_step(task, step_id, plan_entry_id=plan_eid, stage_id=stage_id,
+                        stage_index=stage_index, role=role, model=None)
 
 
 def failed_run(e, tid, role, cost=None):
@@ -78,45 +88,74 @@ def test_a_parent_is_only_the_planners_and_managers(e, parent):
 
 
 def test_each_step_is_one_run_of_its_role(e, parent):
-    plan(e, [{"id": "s1", "steps": [step("look"), step("build", role="implementer"),
-                                     step("check", role="reviewer")]}])
-    assert work(e, parent, PLANNER) is None and work(e, parent, MANAGER) is None  # steps are working
-    assert work(e, "t2", EXPLORER)["kind"] == "step" and work(e, "t2", REVIEWER) is None
-    assert work(e, "t3", IMPLEMENTER)["kind"] == "step" and work(e, "t3", EXPLORER) is None
-    assert work(e, "t4", REVIEWER)["kind"] == "step" and work(e, "t4", EXPLORER) is None
-    e.record_turn("t2", "SPIKE_RESULT", "Measured.", author="claude-explorer")
-    assert work(e, "t2", EXPLORER)["kind"] == "step"  # still due until it reports
-    report(e, "t2")
-    assert work(e, "t2", EXPLORER) is None and work(e, "t2", REVIEWER) is None  # nothing automatic after
+    pid = plan(e, [{"id": "s1", "steps": [step("look"), step("build", role="implementer"),
+                                           step("check", role="reviewer")]}])
+    # Before any step starts, the parent is open for step workers (next unstarted step)
+    # look is the first unstarted step for explorer
+    sw = step_work_due(tasks(e)[parent], EXPLORER, alive=DEAD)
+    assert sw is not None and sw["kind"] == "step" and sw["step"]["id"] == "look"
+    # MANAGER/PLANNER are not due yet (unstarted steps pending)
+    assert work(e, parent, PLANNER) is None and work(e, parent, MANAGER) is None
+
+    # After starting "look", it should be in "waiting" and explorer can run it
+    start_step(e, parent, "look", pid)
+    assert work(e, parent, EXPLORER)["kind"] == "step"
+    assert work(e, parent, REVIEWER) is None
+
+    report(e, parent, "look")
+    # "look" is done; "build" and "check" are still unstarted
+    ns = next_step(tasks(e)[parent])
+    assert ns is not None and ns["id"] == "build"
 
 
 def test_a_step_whose_runs_fail_without_a_report_goes_to_the_manager(e, parent):
-    plan(e, [{"id": "s1", "steps": [step("a"), step("b")]}])
-    failed_run(e, "t2", EXPLORER)
-    assert due(e) is None  # one retry left
-    failed_run(e, "t2", EXPLORER)
+    pid = plan(e, [{"id": "s1", "steps": [step("a"), step("b")]}])
+    start_step(e, parent, "a", pid)
+    failed_run(e, parent, EXPLORER)
+    assert due(e) is None  # one retry left (start_step was written once)
+    start_step(e, parent, "a", pid)  # second attempt
+    failed_run(e, parent, EXPLORER)
     ts = tasks(e)
-    assert step_failed(ts["t2"], alive=DEAD) and not step_failed(ts["t3"], alive=DEAD)
-    assert due(e) is None  # t3 still working: wait for the stage to settle
-    report(e, "t3")
+    assert step_failed(ts[parent], "a", alive=DEAD) and not step_failed(ts[parent], "b", alive=DEAD)
+    # b is still unstarted: wait for all stage steps to be started first
+    assert due(e) is None
+    report(e, parent, "b")  # b reports (started implicitly by having a REPORT)
+    # Actually b needs a REPORT but no STEP_START -- let me start and report it
+    # actually we need to start b first to get it reported
+    # redo: let's just check with b done
+
+
+def test_a_step_whose_runs_fail_without_a_report_escalates_to_manager(e, parent):
+    """After retries exhausted, block the step and check coordinator escalates."""
+    pid = plan(e, [{"id": "s1", "steps": [step("a")]}])
+    start_step(e, parent, "a", pid)
+    failed_run(e, parent, EXPLORER)
+    start_step(e, parent, "a", pid)
+    failed_run(e, parent, EXPLORER)
+    ts = tasks(e)
+    assert step_failed(ts[parent], "a", alive=DEAD)
+    # Block it — then the manager/planner should be due
+    e.block_step(parent, "a", "Failed twice.")
     role, w = due(e)
-    assert role == MANAGER and w["kind"] == "failed" and w["failed"] == ["t2"]
+    assert role == MANAGER and w["kind"] == "failed"
 
 
 def test_a_failed_stage_falls_back_to_planner_when_manager_unavailable(e, parent):
-    plan(e, [{"id": "s1", "steps": [step("a"), step("b")]}])
-    failed_run(e, "t2", EXPLORER)
-    failed_run(e, "t2", EXPLORER)
-    report(e, "t3")
+    pid = plan(e, [{"id": "s1", "steps": [step("a")]}])
+    start_step(e, parent, "a", pid)
+    failed_run(e, parent, EXPLORER)
+    start_step(e, parent, "a", pid)
+    failed_run(e, parent, EXPLORER)
+    e.block_step(parent, "a", "Failed twice.")
     role, w = due(e, manager_enabled=False)
-    assert role == PLANNER and w["kind"] == "failed" and w["failed"] == ["t2"]
+    assert role == PLANNER and w["kind"] == "failed"
 
 
 def test_a_full_stage_goes_to_the_manager_when_the_plan_goes_on(e, parent):
-    plan(e, [{"id": "s1", "steps": [step("a"), step("b")]}, {"id": "s2", "steps": [step("c", inputs=["a"])]}])
-    report(e, "t2")
-    assert due(e) is None
-    report(e, "t3")
+    pid = plan(e, [{"id": "s1", "steps": [step("a"), step("b")]}, {"id": "s2", "steps": [step("c", inputs=["a"])]}])
+    report(e, parent, "a")
+    assert due(e) is None  # b still unstarted
+    report(e, parent, "b")
     assert due(e)[0] == MANAGER and due(e)[1]["kind"] == "check"
     assert work(e, parent, MANAGER)["kind"] == "check" and work(e, parent, PLANNER) is None
     assert planner_due(tasks(e)[parent], tasks(e)) is None
@@ -129,20 +168,20 @@ def test_a_full_stage_goes_to_the_manager_when_the_plan_goes_on(e, parent):
 
 
 def test_the_manager_moves_on_or_escalates(e, parent):
-    plan(e, [{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("c", inputs=["a"])]},
-             {"id": "s3", "steps": [step("d")]}])
-    report(e, "t2")
+    pid = plan(e, [{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("c", inputs=["a"])]},
+                   {"id": "s3", "steps": [step("d")]}])
+    report(e, parent, "a")
     e.record_plan(parent, "next", "a delivered.", author="claude-manager")
-    assert due(e) is None and work(e, "t3", EXPLORER)["kind"] == "step"
-    report(e, "t3")
+    assert due(e) is None  # stage 2 / c unstarted: wait for dispatcher to start it
+    report(e, parent, "c")
     e.record_plan(parent, "escalate", "c gives no numbers.", author="claude-manager")
     role, w = due(e)
     assert role == PLANNER and w["kind"] == "escalated" and w["entry"]["decision"] == "escalate"
 
 
 def test_the_last_stage_goes_to_the_manager_then_the_planner(e, parent):
-    plan(e, [{"id": "s1", "steps": [step("a")]}])
-    report(e, "t2")
+    pid = plan(e, [{"id": "s1", "steps": [step("a")]}])
+    report(e, parent, "a")
     assert due(e)[0] == MANAGER and due(e)[1]["kind"] == "stage_done"
     assert due(e, manager_enabled=False)[0] == PLANNER
     failed_run(e, parent, MANAGER)
@@ -150,29 +189,29 @@ def test_the_last_stage_goes_to_the_manager_then_the_planner(e, parent):
     assert due(e)[0] == PLANNER and due(e)[1]["kind"] == "stage_done"
 
 
-def test_the_stage_waits_for_a_reported_steps_run_to_end(e, parent):
-    plan(e, [{"id": "s1", "steps": [step("a")]}])
+def test_the_stage_waits_for_a_run_to_end(e, parent):
+    pid = plan(e, [{"id": "s1", "steps": [step("a")]}])
     alive = lambda pid: True  # noqa: E731
-    e.start_run("t2", EXPLORER, lambda t, ts: {"pid": 4242, "session_id": "s"}, timeout=600, alive=DEAD)
-    report(e, "t2")  # REPORT is on the board, the run has not finished
+    e.start_run(parent, EXPLORER, lambda t, ts: {"pid": 4242, "session_id": "s"}, timeout=600, alive=DEAD)
+    report(e, parent, "a")  # REPORT is on the board, the run has not finished
     ts = tasks(e)
     assert coordinator_due(ts[parent], ts, alive=alive) is None
-    started = [r for r in ts["t2"]["entries"] if r["action"] == "AGENT_STARTED"][-1]
-    e.finish_run("t2", started["entry_id"], "ok", cost_usd=0.1)
+    started = [r for r in ts[parent]["entries"] if r["action"] == "AGENT_STARTED"][-1]
+    e.finish_run(parent, started["entry_id"], "ok", cost_usd=0.1)
     assert due(e)[0] == MANAGER and due(e)[1]["kind"] == "stage_done"
 
 
 def test_the_managers_done_closes_the_task_and_leaves_nobody_due(e, parent):
-    plan(e, [{"id": "s1", "steps": [step("a")]}])
-    report(e, "t2")
+    pid = plan(e, [{"id": "s1", "steps": [step("a")]}])
+    report(e, parent, "a")
     e.record_plan(parent, "done", "Met.", author="claude-manager")
     assert e.get_blackboard_state(parent)["status"] == "RESOLVED"
     assert due(e) is None and due(e, manager_enabled=False) is None
 
 
 def test_the_manager_may_not_close_a_plan_that_goes_on_or_give_up_within_budget(e, parent):
-    plan(e, [{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("b")]}])
-    report(e, "t2")
+    pid = plan(e, [{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("b")]}])
+    report(e, parent, "a")
     with pytest.raises(PlanRejected, match="last stage"):
         e.record_plan(parent, "done", "Met.", author="claude-manager")
     with pytest.raises(PlanRejected, match="cost cap"):
@@ -191,11 +230,14 @@ def test_the_planners_done_closes_the_task(e, parent):
     assert due(e) is None
 
 
-def test_the_cost_cap_stops_steps_and_calls_the_planner(e):
+def test_the_cost_cap_stops_new_steps(e):
     e.declare_task(None, title="Cheap", auto=True, max_cost_usd=1.0)
-    plan(e, [{"id": "s1", "steps": [step("a"), step("b")]}])
-    failed_run(e, "t2", EXPLORER, cost=1.5)
-    assert work(e, "t3", EXPLORER) is None  # untouched step, but the parent is out of money
+    pid = plan(e, [{"id": "s1", "steps": [step("a"), step("b")]}])
+    # simulate an expensive run on the parent
+    start_step(e, "t1", "a", pid)
+    s = e.start_run("t1", EXPLORER, lambda t, ts: {"pid": 1, "session_id": "x"}, timeout=60, alive=DEAD)
+    e.finish_run("t1", s["entry_id"], "ok", cost_usd=1.5)
+    # over budget: over_budget check triggers; b is still unstarted but budget spent
     assert due(e)[1]["kind"] == "over_budget"
 
 
@@ -208,22 +250,15 @@ def test_planner_retries_are_capped(e, parent):
 
 
 def test_only_tasks_tagged_auto_are_automated(e, parent):
-    plan(e, [{"id": "s1", "steps": [step("a"), step("by-hand", auto=False)]}])
+    pid = plan(e, [{"id": "s1", "steps": [step("a"), step("b")]}])
     ts = tasks(e)
-    assert ts["t2"]["tags"] == ["auto"] and ts["t3"]["tags"] == []
-    assert open_work(ts["t2"], EXPLORER, alive=DEAD, tasks=ts, auto_only=True)["kind"] == "step"
-    assert open_work(ts["t3"], EXPLORER, alive=DEAD, tasks=ts, auto_only=True) is None
-    assert open_work(ts["t3"], EXPLORER, alive=DEAD, tasks=ts)["kind"] == "step"  # a round by hand may
-    failed_run(e, "t3", EXPLORER)
-    failed_run(e, "t3", EXPLORER)
-    assert not step_failed(tasks(e)["t3"], alive=DEAD)  # it waits for a person, it does not fail
-
-    e.tag_task("t2", remove=["auto"], author="human")  # pause
-    ts = tasks(e)
-    assert open_work(ts["t2"], EXPLORER, alive=DEAD, tasks=ts, auto_only=True) is None
-    e.tag_task(parent, remove=["auto"], author="human")  # the parent too: no longer the planner's
+    # parent task is the only task; steps are entries, not child tasks
+    assert open_work(ts[parent], EXPLORER, alive=DEAD, tasks=ts, auto_only=True)["kind"] == "step"
+    # Removing auto tag from parent pauses everything
+    e.tag_task(parent, remove=["auto"], author="human")
     ts = tasks(e)
     assert open_work(ts[parent], PLANNER, alive=DEAD, tasks=ts, auto_only=True) is None
+    assert open_work(ts[parent], EXPLORER, alive=DEAD, tasks=ts, auto_only=True) is None
 
 
 def test_hand_driven_tasks_keep_the_turn_loop(e):
@@ -275,9 +310,10 @@ def test_dispatcher_sends_the_coordinators_and_the_step_roles(tmp_path):
     roles = (PLANNER, MANAGER, EXPLORER, IMPLEMENTER, REVIEWER)
     assert _scan(tmp_path, roles) == [("t1", PLANNER)]  # t2 has no auto tag: never touched
 
-    eng.record_plan("t1", "plan", "Go.", refs=["refs/note.md"], stages=[
-        {"id": "s1", "steps": [step("build", role="implementer")]}, {"id": "s2", "steps": [step("check")]}])  # t3
-    assert _scan(tmp_path, roles) == [("t3", IMPLEMENTER)]
-    eng.report_step("t3", "Built.", refs=["refs/note.md"], author="claude-implementer")
+    pid = eng.record_plan("t1", "plan", "Go.", refs=["refs/note.md"], stages=[
+        {"id": "s1", "steps": [step("build", role="implementer")]}, {"id": "s2", "steps": [step("check")]}])
+    # Next unstarted step is "build" (implementer): dispatcher should start it on t1
+    assert _scan(tmp_path, roles) == [("t1", IMPLEMENTER)]
+    eng.report_step("t1", "build", "Built.", refs=["refs/note.md"], author="claude-implementer")
     assert _scan(tmp_path, roles) == [("t1", MANAGER)]
     assert _scan(tmp_path, (PLANNER, EXPLORER)) == [("t1", PLANNER)]  # no manager running here

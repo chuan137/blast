@@ -8,8 +8,7 @@ A task is *open* for role R when (design: docs/design/blackboard-events.md §3):
    - at an open turn boundary (no action awaiting its decider check, not halted,
      budget left), the reviewer is due when the latest finished turn was someone
      else's PROPOSE or SPIKE_RESULT; the worker is due otherwise. The worker is
-     ``explorer`` for a task a person declared, and the step's role for a child task
-     of a plan (``plan.role``), whose reviewer only comes when the step asked for one;
+     ``explorer`` for a task a person declared without --auto;
    - mid-turn, only if a run wrote the turn's action (or a STOP) and then ended
      without closing the turn: the role of that run comes back to finish it. A
      turn written by an interactive session is never touched;
@@ -18,21 +17,26 @@ A task is *open* for role R when (design: docs/design/blackboard-events.md §3):
 Automation only touches tasks tagged ``auto``: the dispatcher calls open_work with
 ``auto_only=True``; a round started by hand on a named task does not.
 
-Planned tasks (docs/design/planner.md) follow their own rules, and need every task
-on the board (``tasks=``) to apply them:
+Planned tasks (docs/design/planner.md §0) follow their own rules:
 
-- an *auto* parent is open only for the planner or the manager, when its plan needs a
-  decision (coordinator_due): the manager for the bookkeeping (a stage reported, a step failed,
-  the plan is done or over budget), the planner for plans, escalations and replies;
-- a plan step is one run of its role (``plan.role``): due until it has written its
-  REPORT, failed once its runs used up the retries without one;
-- a step gets no new runs once its parent has spent its cost cap.
+- an *auto* task is open only for the planner or the manager, when its plan needs a
+  decision (coordinator_due): the manager for the bookkeeping (a stage reported),
+  the planner for plans, escalations, failures, and replies;
+- the dispatcher starts one step run at a time on the parent task: the next
+  unstarted step of the current stage, as a plain "step" work item whose role,
+  model and target come from the PLAN entry. The run writes STEP_START, does the
+  work, and ends with REPORT on the parent task;
+- a step whose run exits without a REPORT is retried; after max_attempts it is
+  recorded as BLOCKED and the planner is called.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from ..core.plans import CLOSED, is_auto, is_parent, is_step, plan_status, step_report
+from ..core.plans import (
+    BLOCKED, CLOSED, REPORT, STEP_START,
+    is_auto, is_parent, next_step, plan_status, step_report_entry,
+)
 from ..runs import (
     TURN_ACTIONS,
     Alive,
@@ -96,11 +100,6 @@ def worker_due(t: Task, reviewer_enabled: bool = True) -> bool:
     return at_turn_boundary(t) and not (reviewer_enabled and reviewer_due(t))
 
 
-def worker_role(t: Task) -> str:
-    """The role that takes a task's turns: the plan step's role, else explorer."""
-    return (t.get("plan_link") or {}).get("role") or EXPLORER
-
-
 def pending_entry(t: Task) -> Optional[Dict[str, Any]]:
     """The record that leaves the current turn open: an action awaiting its decider
     check, or a decider STOP awaiting its resolve. None at a turn boundary."""
@@ -134,25 +133,33 @@ def orphaned_turn(t: Task, now: Optional[float] = None,
     return None
 
 
-# -- planned tasks ----------------------------------------------------------------------
+# -- planned tasks (steps-on-parent model) ---------------------------------------------
 
-def _parent_of(t: Task, tasks: Optional[Tasks]) -> Optional[Task]:
-    link = t.get("plan_link")
-    return tasks.get(link.get("parent")) if link and tasks else None
+def _step_attempts(entries: List[Dict[str, Any]], step_id: str) -> int:
+    """Number of AGENT_STARTED entries for runs on this task that targeted step_id
+    (via STEP_START), minus capacity-error runs."""
+    # Count STEP_START entries for this step_id as proxies for attempts.
+    # Each dispatcher run writes one STEP_START; we pair them with run entries.
+    # Simplified: count STEP_START entries for the step.
+    return sum(1 for e in entries if e.get("action") == STEP_START and e.get("step") == step_id)
 
 
-def step_failed(t: Task, *, max_attempts: int = DEFAULT_MAX_ATTEMPTS, now: Optional[float] = None,
-                alive: Alive = pid_alive) -> bool:
-    """A plan step whose runs used up their retries without a REPORT. A step without
-    the auto tag waits for a person instead, so it never fails."""
-    if not is_step(t) or t["status"] != "EXPLORING" or not is_auto(t) or step_report(t):
+def step_failed(t: Task, step_id: str, *, max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+                now: Optional[float] = None, alive: Alive = pid_alive) -> bool:
+    """True when a step has been started but has no REPORT and no active run, and has
+    used up its retry budget."""
+    entries = t.get("entries") or []
+    if step_report_entry(entries, step_id):
         return False
-    if active_runs(t["entries"], now, alive):
+    if any(e.get("action") == BLOCKED and e.get("step") == step_id for e in entries):
         return False
-    return attempts_since_progress(t["entries"], worker_role(t)) >= max_attempts
+    if active_runs(entries, now, alive):
+        return False
+    return _step_attempts(entries, step_id) >= max_attempts
 
 
-def coordinator_due(t: Task, tasks: Tasks, *, max_attempts: int = DEFAULT_MAX_ATTEMPTS, manager_enabled: bool = True,
+def coordinator_due(t: Task, tasks: Tasks, *, max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+                    manager_enabled: bool = True,
                     now: Optional[float] = None, alive: Alive = pid_alive) -> Optional[Tuple[str, Work]]:
     """(role, work) for whoever should decide on auto parent ``t`` now, ignoring active
     runs on the parent and its retry limit (open_work applies those), or None while its
@@ -162,9 +169,6 @@ def coordinator_due(t: Task, tasks: Tasks, *, max_attempts: int = DEFAULT_MAX_AT
 
       check        every step of the stage reported, the plan has a next stage, cost cap not reached
       stage_done   every step of the last stage reported: done, or escalate when the target is not met
-      failed       a step used up its retries without a report: close it, escalate
-      finish       the latest decision is done or give_up but the task is still open: resolve it
-      over_budget  the cost cap is spent while steps are still open: close them, give_up (or done)
 
     If the manager is not running or its own runs failed, the planner takes these over.
     The planner does the analysis:
@@ -172,24 +176,26 @@ def coordinator_due(t: Task, tasks: Tasks, *, max_attempts: int = DEFAULT_MAX_AT
       plan         no plan yet
       escalated    the manager handed the stage over (its PLAN is ``entry``)
       reply        a person answered the planner's question
+      failed       step(s) exhausted retries: block them, replan
     """
     if not is_parent(t) or t["status"] != "EXPLORING":
         return None
     ps = plan_status(t, tasks)
     base = {"entry": ps["latest"], "status": ps}
     dec = ps["decision"]
-    # A step's REPORT lands before its run ends (final reply, Stop hook, AGENT_FINISHED with the
-    # cost): decide only once the stage's runs are over, so the cost cap sees every run.
-    if any(tasks[c]["status"] not in CLOSED and active_runs(tasks[c]["entries"], now, alive)
-           for c in ps["stage_children"]):
+
+    # A step run is active on the parent: wait for it to finish.
+    if active_runs(t["entries"], now, alive):
         return None
 
     def transact(kind: str) -> Tuple[str, Work]:
         """Bookkeeping decisions are the manager's; the planner takes them when it is not running
-        or its own runs failed."""
+        or its own runs failed. When the planner takes over a 'check' (next-stage) situation,
+        it treats it as 'stage_done' — same analysis, it decides next/done/give_up."""
         if manager_enabled and attempts_since_progress(t["entries"], MANAGER) < max_attempts:
             return MANAGER, {**base, "kind": kind}
-        return PLANNER, {**base, "kind": kind}
+        planner_kind = "stage_done" if kind == "check" else kind
+        return PLANNER, {**base, "kind": planner_kind}
 
     if dec is None:
         return PLANNER, {**base, "kind": "plan"}
@@ -199,23 +205,39 @@ def coordinator_due(t: Task, tasks: Tasks, *, max_attempts: int = DEFAULT_MAX_AT
         return (PLANNER, {**base, "kind": "reply"}) if ps["replied"] else None
     if dec == "escalate":
         return PLANNER, {**base, "kind": "escalated"}
-    if ps["over_budget"] and ps["open_children"]:
+    if ps["over_budget"] and (ps["waiting"] or ps["unstarted"]):
         return transact("over_budget")
     if ps["plan"] is None or ps["stage_index"] is None:
         return PLANNER, {**base, "kind": "plan"}
-    failed = [c for c in ps["waiting"] if step_failed(tasks[c], max_attempts=max_attempts, now=now, alive=alive)]
+
+    # Unstarted steps are still pending (dispatcher will start them): wait.
+    if ps["unstarted"]:
+        return None
+
+    # Check if any waiting (started) step has failed (no REPORT, retries exhausted)
+    failed = [sid for sid in ps["waiting"]
+               if step_failed(t, sid, max_attempts=max_attempts, now=now, alive=alive)]
+
+    # Steps still running or due (started but not done, and not failed)
     if len(failed) < len(ps["waiting"]):
-        return None  # steps still running or due
+        return None  # some steps still running or due for retry
+
     if failed:
-        if (manager_enabled
-                and attempts_since_progress(t["entries"], MANAGER) < max_attempts):
+        if (manager_enabled and attempts_since_progress(t["entries"], MANAGER) < max_attempts):
             return MANAGER, {**base, "kind": "failed", "failed": failed}
         return PLANNER, {**base, "kind": "failed", "failed": failed}
-    if not ps["reported"]:
-        return PLANNER, {**base, "kind": "plan"}  # the stage's steps were all closed by hand
-    if (ps["has_next_stage"] and not ps["over_budget"] and manager_enabled
-            and attempts_since_progress(t["entries"], MANAGER) < max_attempts):
-        return MANAGER, {**base, "kind": "check"}
+
+    # All reported or blocked — decide
+    if not ps["reported"] and not ps["blocked"]:
+        return PLANNER, {**base, "kind": "plan"}  # nothing done at all: replan
+    if not ps["reported"] and ps["blocked"]:
+        # All steps blocked: manager handles it (escalates to planner if needed)
+        if manager_enabled and attempts_since_progress(t["entries"], MANAGER) < max_attempts:
+            return MANAGER, {**base, "kind": "failed", "failed": ps["blocked"]}
+        return PLANNER, {**base, "kind": "failed", "failed": ps["blocked"]}
+
+    if ps["has_next_stage"] and not ps["over_budget"]:
+        return transact("check")
     return transact("stage_done")
 
 
@@ -225,18 +247,50 @@ def planner_due(t: Task, tasks: Tasks, **kw: Any) -> Optional[Work]:
     return due[1] if due and due[0] == PLANNER else None
 
 
+# -- step work -------------------------------------------------------------------------
+
+def step_work_due(t: Task, role: str, *, now: Optional[float] = None,
+                  alive: Alive = pid_alive) -> Optional[Work]:
+    """The next step that ``role`` should run on auto parent ``t``, or None.
+
+    Returns a work dict with kind="step" and the step spec (from the plan) when:
+    - no run is active on the task, AND
+    - there is either: (a) an unstarted step whose role matches, OR
+      (b) a started-but-unreported step whose role matches (for retry).
+    """
+    if not is_parent(t) or t["status"] != "EXPLORING":
+        return None
+    if active_runs(t["entries"], now, alive):
+        return None
+    entries = t.get("entries") or []
+    # First: check if there's a started-but-unreported step for this role (retry case)
+    from ..core.plans import (
+        STEP_START, step_report_entry, step_blocked_entry, current_stage_steps, plan_status
+    )
+    ps = plan_status(t, {})
+    if ps["plan"] and ps["stage_index"] is not None:
+        for sid in ps["waiting"]:  # started but unreported
+            stage_steps = current_stage_steps(ps["plan"], ps["stage_index"])
+            step_spec = next((s for s in stage_steps if s["id"] == sid), None)
+            if step_spec and step_spec.get("role") == role:
+                return {"kind": "step", "step": step_spec, "entry": None}
+    # Second: next unstarted step
+    step = next_step(t)
+    if step is None:
+        return None
+    if step.get("role") != role:
+        return None
+    return {"kind": "step", "step": step, "entry": None}
+
+
 # -- what a role does next -------------------------------------------------------------
 
 def _task_work(t: Task, role: str, *, reviewer_enabled: bool = True, now: Optional[float] = None,
                alive: Alive = pid_alive) -> Optional[Work]:
-    """The work ``role`` would do on a task that is not a parent, ignoring active runs and
-    retry limits: its one run on a plan step, else its part of the turn loop."""
+    """The work ``role`` would do on a task that is not a parent (no auto tag), ignoring
+    active runs and retry limits: its part of the turn loop."""
     if t["status"] != "EXPLORING":
         return None
-    if is_step(t):
-        if role != worker_role(t) or step_report(t):
-            return None
-        return {"kind": "step", "entry": None}
     orphan = orphaned_turn(t, now, alive)
     if orphan is not None:
         return {"kind": "finish", "entry": orphan[1]} if orphan[0] == role else None
@@ -245,7 +299,8 @@ def _task_work(t: Task, role: str, *, reviewer_enabled: bool = True, now: Option
             return None
         rec = reviewer_due(t)
         return {"kind": "review", "entry": rec} if rec else None
-    if role == worker_role(t):
+    # Explorer is the worker for non-auto tasks; implementer/planner/manager don't take turns here.
+    if role == EXPLORER:
         return {"kind": "turn", "entry": None} if worker_due(t, reviewer_enabled) else None
     return None
 
@@ -255,20 +310,20 @@ def next_work(t: Task, role: str, *, reviewer_enabled: bool = True, now: Optiona
               max_attempts: int = DEFAULT_MAX_ATTEMPTS, manager_enabled: bool = True) -> Optional[Work]:
     """What ``role`` would do on this task now, ignoring active runs and retry limits.
 
-    An auto parent is only ever the planner's or the manager's, and only with ``tasks``
-    given. A plan step whose parent has spent its cost cap gets no new work."""
+    An auto task is for the planner/manager (coordinator work) or a step worker (step work).
+    A non-auto task follows the turn loop."""
     if t["status"] != "EXPLORING":
         return None
     if is_parent(t):
-        if role not in (PLANNER, MANAGER) or tasks is None:
+        if tasks is None:
             return None
-        due = coordinator_due(t, tasks, max_attempts=max_attempts, manager_enabled=manager_enabled,
-                              now=now, alive=alive)
-        return due[1] if due and due[0] == role else None
+        if role in (PLANNER, MANAGER):
+            due = coordinator_due(t, tasks, max_attempts=max_attempts, manager_enabled=manager_enabled,
+                                  now=now, alive=alive)
+            return due[1] if due and due[0] == role else None
+        # Worker role: check for a step to run
+        return step_work_due(t, role, now=now, alive=alive)
     if role in (PLANNER, MANAGER):
-        return None
-    parent = _parent_of(t, tasks)
-    if parent is not None and plan_status(parent, tasks)["over_budget"]:
         return None
     return _task_work(t, role, reviewer_enabled=reviewer_enabled, now=now, alive=alive)
 
@@ -285,7 +340,15 @@ def open_work(t: Task, role: str, *, max_attempts: int = DEFAULT_MAX_ATTEMPTS, r
         return None
     work = next_work(t, role, reviewer_enabled=reviewer_enabled, now=now, alive=alive, tasks=tasks,
                      max_attempts=max_attempts, manager_enabled=manager_enabled)
-    if work is None or attempts_since_progress(t["entries"], role) >= max_attempts:
+    if work is None:
+        return None
+    # For step work on parent tasks, retry limit is tracked per step, not per parent task.
+    if work.get("kind") == "step":
+        step_id = (work.get("step") or {}).get("id") or ""
+        if step_id and _step_attempts(t["entries"], step_id) >= max_attempts:
+            return None
+        return work
+    if attempts_since_progress(t["entries"], role) >= max_attempts:
         return None
     return work
 

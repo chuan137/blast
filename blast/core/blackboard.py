@@ -50,6 +50,7 @@ from .errors import (
 )
 from .plans import (
     AUTO_TAG,
+    BLOCKED,
     CLOSED,
     DECISIONS,
     DECISIONS_BY_AUTHOR,
@@ -61,12 +62,12 @@ from .plans import (
     MOVES_ON,
     PLAN,
     REPORT,
-    STEP_CLOSERS,
+    STEP_START,
     PlanLimits,
     is_parent,
     normalize_stages,
     plan_status,
-    step_report,
+    step_report_entry,
 )
 
 log = logging.getLogger(__name__)
@@ -295,7 +296,6 @@ class BlackboardMixin:
                         "entries": [],
                         "resolve_count": 0,
                         "max_cost_usd": rec.get("max_cost_usd"),
-                        "plan_link": rec.get("plan") if isinstance(rec.get("plan"), dict) else None,
                     }
                 else:
                     if "budget_max_turns" in rec:
@@ -447,8 +447,8 @@ class BlackboardMixin:
         Returns the declaration's entry id, ``<task>.0`` for a new task.
 
         ``auto=True`` tags it ``auto``, which hands it to the planner (docs/design/planner.md):
-        it becomes a parent that only takes PLAN entries, its work done by child tasks, with
-        ``max_cost_usd`` (default DEFAULT_MAX_COST_USD) capping what its runs may spend."""
+        its work is done by the planner via plan steps (entries on this task),
+        with ``max_cost_usd`` (default DEFAULT_MAX_COST_USD) capping total spend."""
         if max_cost_usd is not None and not auto:
             raise ValueError("max_cost_usd only applies to auto tasks")
         if max_cost_usd is not None and (isinstance(max_cost_usd, bool) or not isinstance(max_cost_usd, (int, float))
@@ -550,25 +550,19 @@ class BlackboardMixin:
 
                 if is_parent(t):
                     raise TurnOrderError(
-                        f"task {task!r} is planned automatically: its work happens in child tasks "
-                        f"and only the planner writes to it (blast bb plan)")
-                step = bool(t.get("plan_link"))
-                if step:  # a plan step: one run writes what it finds, then reports; no turns
-                    if t["status"] != "EXPLORING":
-                        raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
-                    if step_report(t):
-                        raise TaskClosedError(f"step {task!r} has reported; the planner decides what follows")
-                elif t["status"] != "EXPLORING" or t["halted_by_decider"]:
+                        f"task {task!r} is an auto task managed by the planner: "
+                        f"only blast bb plan / start_step / report writes to it")
+                if t["status"] != "EXPLORING" or t["halted_by_decider"]:
                     raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
 
-                if t["awaiting_decider"] and not step:
+                if t["awaiting_decider"]:
                     raise TurnOrderError(
                         f"turn {t['current_turn']} on task {task!r} has already recorded an action "
                         f"and is awaiting decide_turn()"
                     )
 
                 next_turn = t["current_turn"] + 1
-                if next_turn > t["budget_max_turns"] and not step:
+                if next_turn > t["budget_max_turns"]:
                     raise TaskClosedError(
                         f"turn budget exhausted for task {task!r} ({t['turns_used']}/{t['budget_max_turns']} turns used)"
                     )
@@ -723,14 +717,10 @@ class BlackboardMixin:
                     raise ValueError(f"unknown task {task!r}")
                 t = state["tasks"][task]
 
-                if t.get("plan_link"):
-                    raise TurnOrderError(
-                        f"task {task!r} is a plan step: it takes no decider checks. End the step with "
-                        f"blast bb report --summary ... --handoff ...; the planner decides what follows")
                 if is_parent(t):
                     raise TurnOrderError(
-                        f"task {task!r} is planned automatically: its work happens in child tasks "
-                        f"and only the planner writes to it (blast bb plan)")
+                        f"task {task!r} is an auto task managed by the planner: "
+                        f"only blast bb plan writes to it")
                 if t["status"] != "EXPLORING" or t["halted_by_decider"]:
                     raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
 
@@ -937,11 +927,7 @@ class BlackboardMixin:
                 if t["status"] in ("RESOLVED", "ABANDONED", "BUDGET_LIMITED"):
                     raise TaskClosedError(f"task {task!r} is already {t['status']}")
 
-                link = t.get("plan_link")
-                if link and author not in STEP_CLOSERS:
-                    raise PlanRejected(
-                        f"task {task!r} is a step of {link.get('parent')}'s plan: only the planner or manager closes it. "
-                        f"End your step with blast bb report --summary ... --handoff ...")
+                link = None  # no plan_link in new design; steps are entries on the parent
                 eid = self._entry_id(state, task, entry_id)
                 extra_refs = before_write(eid) if before_write else []
                 plan = self._plan_learnings(f"{task}:{eid}", learnings, author=author)
@@ -975,14 +961,26 @@ class BlackboardMixin:
 
     # -- planner (PLAN / REPORT / HUMAN_REPLY, see blast/core/plans.py) ----------
 
-    def _resolve_input(self, state: Dict[str, Any], inp: str, children: Dict[str, str]) -> List[str]:
-        """The refs an input of a plan step stands for. A step id of the same plan or a
-        task id stands for that (closed) task's REPORT if it is a step that reported, else
-        its last RESOLVE_TASK, and the refs/ files on it; an entry id or a refs/ path stands
-        for itself. Raises PlanRejected otherwise."""
-        tid = children.get(inp)
-        if tid is None and inp in state["tasks"]:
-            tid = inp
+    def _resolve_input(self, state: Dict[str, Any], inp: str, parent_task: str, plan_eid: str) -> List[str]:
+        """The refs an input of a plan step stands for.
+
+        - A step id of the same plan: the REPORT entry on the parent with that step id.
+        - A task id: that task's last RESOLVE_TASK (or REPORT entry if it is a step), plus
+          its refs/ files.
+        - An entry id or refs/ path: itself.
+        Raises PlanRejected when nothing matches.
+        """
+        # Same-plan step id: look for a REPORT with step == inp on the parent
+        p = state["tasks"].get(parent_task)
+        if p is not None:
+            rep = step_report_entry(p["entries"], inp)
+            if rep is not None:
+                return [rep["entry_id"]] + [r for r in rep.get("refs") or [] if _is_ref_file(r)]
+            # The step exists in the plan but hasn't reported yet — allowed at plan-write time
+            # for earlier-stage steps; the engine validates ordering.
+
+        # Task id (resolved to task object)
+        tid = inp if inp in state["tasks"] else None
         if tid is None and re.fullmatch(rf"{TASK_PREFIX}\d+", inp):
             tid = state["numbers"].get(int(inp[len(TASK_PREFIX):]))
         if tid is not None:
@@ -990,15 +988,15 @@ class BlackboardMixin:
             res = next((r for r in reversed(t["entries"]) if r.get("action") == "RESOLVE_TASK"), None)
             if t["status"] not in CLOSED or res is None:
                 raise PlanRejected(f"input {inp!r}: task {tid} is still open, so it has nothing to hand over yet")
-            src = step_report(t) or res
-            return [src["entry_id"]] + [r for r in src.get("refs") or [] if _is_ref_file(r)]
+            return [res["entry_id"]] + [r for r in res.get("refs") or [] if _is_ref_file(r)]
+
         if inp in state["entries"]:
             return [inp]
         if _is_ref_file(inp):
             if (self._bound().dir / inp).is_file():
                 return [inp]
             raise PlanRejected(f"input {inp!r}: no such file in this project")
-        raise PlanRejected(f"input {inp!r} is not a step of this plan, a task, an entry id or a refs/ file")
+        raise PlanRejected(f"input {inp!r} is not a step id of this plan, a task id, an entry id or a refs/ file")
 
     @staticmethod
     def _apply(state: Dict[str, Any], entry: Dict[str, Any]) -> None:
@@ -1011,45 +1009,6 @@ class BlackboardMixin:
                 t["status"] = entry["status"]
         state["entries"][entry["entry_id"]] = entry
 
-    def _declare_stage(self, state: Dict[str, Any], parent: str, plan: Dict[str, Any], si: int,
-                       children: Dict[str, str], author: str) -> List[Dict[str, Any]]:
-        """DECLARE_TASK entries for stage ``si`` of ``plan``, one child task per step,
-        numbered under the caller's lock. Registers them in ``state`` as it goes."""
-        p = state["tasks"][parent]
-        stage = plan["stages"][si]
-        out: List[Dict[str, Any]] = []
-        for step in stage["steps"]:
-            refs: List[str] = []
-            for inp in step["inputs"]:
-                for r in self._resolve_input(state, inp, children):
-                    if r not in refs:
-                        refs.append(r)
-            child = new_task_id(state["numbers"])
-            number = task_number(child)
-            eid = next_entry_id(child, [], number)
-            link = {"parent": parent, "plan_entry": plan["entry_id"], "stage": stage["id"], "stage_index": si,
-                    "step": step["id"], "role": step["role"], "model": step["model"], "writes": step["writes"]}
-            constraints = list(p.get("constraints") or [])
-            if step["success"]:
-                constraints.append(f"Success: {step['success']}")
-            entry = {
-                "entry_id": eid, "task": child, "action": "DECLARE_TASK", "author": author,
-                "title": step["title"], "target": step["target"], "constraints": constraints,
-                "tags": [AUTO_TAG] if step.get("auto", True) else [],
-                "status": "EXPLORING", "budget_max_turns": 1,
-                "summary": f"Declare task: {step['title']}\n\nStep {step['id']} ({stage['id']}) of {parent}'s plan "
-                           f"{plan['entry_id']}, for {step['role']}.",
-                "refs": refs, "plan": link, "timestamp": time.time(),
-            }
-            out.append(entry)
-            state["numbers"][number] = child
-            state["entries"][eid] = entry
-            state["tasks"][child] = {"task": child, "number": number, "status": "EXPLORING", "entries": [entry],
-                                    "plan_link": link, "auto": bool(entry["tags"]), "constraints": constraints,
-                                    "tags": list(entry["tags"])}
-            children[step["id"]] = child
-        return out
-
     def plan_status(self, task: str) -> Dict[str, Any]:
         """Where parent ``task`` stands: see blast.core.plans.plan_status."""
         state = self.get_blackboard_state()
@@ -1057,11 +1016,47 @@ class BlackboardMixin:
             raise KeyError(f"unknown task {task!r}")
         return plan_status(state["tasks"][task], state["tasks"])
 
-    def report_step(self, task: str, summary: str, *, refs: Optional[List[str]] = None,
+    def start_step(self, task: str, step_id: str, *, plan_entry_id: str, stage_id: str,
+                   stage_index: int, role: str, model: Optional[str], author: str = "agent") -> str:
+        """Record STEP_START on ``task`` for ``step_id``.
+
+        Written by the dispatcher just before it launches the step's run, so the board
+        shows the step as active. Returns the STEP_START entry id."""
+        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                state = self._load_for_write(f)
+                if task not in state["tasks"]:
+                    raise ValueError(f"unknown task {task!r}")
+                t = state["tasks"][task]
+                if not is_parent(t):
+                    raise PlanRejected(f"task {task!r} is not an auto task")
+                if t["status"] != "EXPLORING":
+                    raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
+                # Guard: don't start the same step twice in the same run
+                entries = t["entries"]
+                from .plans import step_report_entry as _srep, step_blocked_entry as _sblk
+                if _srep(entries, step_id) or _sblk(entries, step_id):
+                    raise PlanRejected(f"step {step_id!r} on task {task!r} is already done or blocked")
+                eid = self._entry_id(state, task)
+                entry = {
+                    "entry_id": eid, "task": task, "action": STEP_START, "author": author,
+                    "step": step_id, "plan_entry": plan_entry_id, "stage": stage_id,
+                    "stage_index": stage_index, "role": role,
+                    "timestamp": time.time(),
+                }
+                if model:
+                    entry["model"] = model
+                self._commit(f, state, entry)
+                return eid
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    def report_step(self, task: str, step_id: str, summary: str, *, refs: Optional[List[str]] = None,
                     author: str = "agent", before_write: Optional[Callable[[str], List[str]]] = None) -> str:
-        """End plan step ``task``: what was done and found (``summary``) and a handoff doc
-        (a refs/ file in ``refs`` or attached by ``before_write``) for whoever comes next.
-        A step reports once; the planner (or manager) then accepts or rejects it."""
+        """End plan step ``step_id`` on ``task``: what was done and found (``summary``) and
+        a handoff doc (a refs/ file in ``refs`` or attached by ``before_write``).
+        A step reports once; the planner (or manager) then decides what follows."""
         summary = _require_summary(summary)
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -1070,12 +1065,12 @@ class BlackboardMixin:
                 if task not in state["tasks"]:
                     raise ValueError(f"unknown task {task!r}")
                 t = state["tasks"][task]
-                if not t.get("plan_link"):
-                    raise PlanRejected(f"task {task!r} is not a plan step; only plan steps report")
+                if not is_parent(t):
+                    raise PlanRejected(f"task {task!r} is not an auto task; use blast bb report on a parent task")
                 if t["status"] != "EXPLORING":
                     raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
-                if step_report(t):
-                    raise PlanRejected(f"step {task!r} has already reported")
+                if step_report_entry(t["entries"], step_id):
+                    raise PlanRejected(f"step {step_id!r} on {task!r} has already reported")
                 eid = self._entry_id(state, task)
                 extra = before_write(eid) if before_write else []
                 all_refs = list(refs or []) + [r for r in (extra or []) if r not in (refs or [])]
@@ -1083,7 +1078,32 @@ class BlackboardMixin:
                     raise PlanRejected("a report needs a handoff doc (blast bb report --handoff TEXT or --attach "
                                        "FILE): what you found, the evidence, decisions, files involved, what is open")
                 entry = {"entry_id": eid, "task": task, "action": REPORT, "author": author,
-                         "summary": summary, "refs": all_refs, "timestamp": time.time()}
+                         "step": step_id, "summary": summary, "refs": all_refs, "timestamp": time.time()}
+                self._commit(f, state, entry)
+                return eid
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    def block_step(self, task: str, step_id: str, reason: str, *, author: str = "agent") -> str:
+        """Record BLOCKED on ``task`` for ``step_id`` after retries are exhausted.
+
+        Written by the dispatcher when a step's run exits without a REPORT and retries
+        are used up. Returns the BLOCKED entry id."""
+        reason = _require_summary(reason)
+        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                state = self._load_for_write(f)
+                if task not in state["tasks"]:
+                    raise ValueError(f"unknown task {task!r}")
+                t = state["tasks"][task]
+                if not is_parent(t):
+                    raise PlanRejected(f"task {task!r} is not an auto task")
+                if t["status"] != "EXPLORING":
+                    raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
+                eid = self._entry_id(state, task)
+                entry = {"entry_id": eid, "task": task, "action": BLOCKED, "author": author,
+                         "step": step_id, "summary": reason, "timestamp": time.time()}
                 self._commit(f, state, entry)
                 return eid
             finally:
@@ -1108,13 +1128,9 @@ class BlackboardMixin:
 
         The planner writes ``plan`` (with ``stages``), ``next``, ``done``, ``give_up`` or
         ``ask`` (with ``question``); the manager writes ``next`` or ``escalate``
-        (DECISIONS_BY_AUTHOR). A decision that moves on (plan, next, done, give_up) accepts
-        every reported step of the parent in the same locked write: each is closed
-        RESOLVED, citing its report. Steps still open without a report must be closed
-        ABANDONED first. ``plan`` declares its first stage's steps, ``next`` the plan's next
-        stage. ``done`` and ``give_up`` also close the task in the same write (a
-        RESOLVE_TASK carrying the same summary and ``learnings``): the decision is the one
-        record, there is no separate resolve. A planner note (a refs/ file) is optional.
+        (DECISIONS_BY_AUTHOR). Steps are tracked as STEP_START/REPORT/BLOCKED entries on
+        this task; no child tasks are created.  ``done`` and ``give_up`` close the task in
+        the same write (a RESOLVE_TASK with the same summary and ``learnings``).
         Refused with PlanRejected (nothing written) when it breaks a rule in ``limits`` or
         docs/design/planner.md."""
         dec = (decision or "").lower()
@@ -1144,9 +1160,6 @@ class BlackboardMixin:
                 if task not in state["tasks"]:
                     raise ValueError(f"unknown task {task!r}")
                 t = state["tasks"][task]
-                if t.get("plan_link"):
-                    raise PlanRejected(f"task {task!r} is a step of {t['plan_link'].get('parent')}'s plan; "
-                                       f"plans are one level deep")
                 if not t.get("auto"):
                     raise PlanRejected(f"task {task!r} is not an auto task (declare it with --auto, "
                                        f"or tag it: blast bb tag {task} --add auto)")
@@ -1192,24 +1205,15 @@ class BlackboardMixin:
                 writes = [entry]
                 self._apply(state, entry)
 
-                if dec in MOVES_ON:  # accept the reports, then nothing may be left open
-                    for kid in ps["open_children"]:
-                        k = state["tasks"][kid]
-                        rep_ = step_report(k)
-                        if rep_ is None:
-                            continue
-                        acc = {"entry_id": self._entry_id(state, kid), "task": kid, "action": "RESOLVE_TASK",
-                               "author": author, "status": "RESOLVED", "chosen_idea_id": None,
-                               "summary": f"Accepted ({eid}): {headline(entry_text(rep_))}",
-                               "refs": [rep_["entry_id"]] + [r for r in rep_.get("refs") or [] if _is_ref_file(r)],
-                               "learning_ids": [], "timestamp": time.time()}
-                        writes.append(acc)
-                        self._apply(state, acc)
-                    left = [k for k in ps["open_children"] if state["tasks"][k]["status"] not in CLOSED]
-                    if left:
+                if dec in MOVES_ON:
+                    # Check that every step of the current stage has finished (REPORT or BLOCKED).
+                    # Unstarted steps and started-but-incomplete steps both block moving on.
+                    incomplete = (ps.get("waiting") or []) + (ps.get("unstarted") or [])
+                    if incomplete:
                         raise PlanRejected(
-                            f"step(s) {', '.join(left)} have no report yet: wait for them, or close them first "
-                            f"(blast bb resolve <step> --status ABANDONED --summary <why>)")
+                            f"step(s) {', '.join(incomplete)} have no report yet: wait for them, or "
+                            f"block them first (blast bb block <task> --step <id> --reason <why>)")
+
                 if dec in ("done", "give_up"):  # the decision closes the task: no separate resolve
                     rid = self._entry_id(state, task)
                     planned = self._plan_learnings(f"{task}:{rid}", learnings, author=author)
@@ -1221,17 +1225,16 @@ class BlackboardMixin:
                         res["learnings"] = planned
                     writes.append(res)
                     self._apply(state, res)
-                if norm:  # fail now on inputs that will never resolve (after accepting: they may be inputs)
-                    for st in norm:
-                        for step in st["steps"]:
+
+                if norm:  # validate inputs that reference closed tasks or refs/ (step ids validated at start_step time)
+                    for st_stage in norm:
+                        for step in st_stage["steps"]:
                             for inp in step["inputs"]:
-                                if not any(inp == s["id"] for s2 in norm for s in s2["steps"]):
-                                    self._resolve_input(state, inp, {})
-                if dec == "plan":
-                    writes += self._declare_stage(state, task, entry, 0, {}, author)
-                elif dec == "next":
-                    writes += self._declare_stage(state, task, ps["plan"], ps["stage_index"] + 1,
-                                                  dict(ps["children"]), author)
+                                # Step ids of this plan are resolved at run time; other inputs check now
+                                is_plan_step = any(inp == s["id"] for s2 in norm for s in s2["steps"])
+                                if not is_plan_step:
+                                    self._resolve_input(state, inp, task, eid)
+
                 self._commit_many(f, state, writes)
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
