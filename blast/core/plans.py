@@ -43,10 +43,12 @@ MOVES_ON = ("plan", "next", "done", "give_up")  # decisions that accept the stag
 CLOSED = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
 DEFAULT_PLANNER_AUTHOR = "claude-planner"
 DEFAULT_MANAGER_AUTHOR = "claude-manager"
+DEFAULT_HARNESS_AUTHOR = "blast"
 # Who may write which decision.
 DECISIONS_BY_AUTHOR = {
     DEFAULT_PLANNER_AUTHOR: ("plan", "next", "done", "give_up", "ask"),
     DEFAULT_MANAGER_AUTHOR: ("next", "escalate", "done", "give_up"),
+    DEFAULT_HARNESS_AUTHOR: ("ask",),
     "human": ("plan", "next", "done", "give_up", "ask"),
 }
 DEFAULT_MAX_COST_USD = 5.0
@@ -348,12 +350,15 @@ def plan_status(parent: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Dic
 
 # -- next step to run ---------------------------------------------------------------
 
-def next_step(parent: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def next_step(parent: Dict[str, Any], available_roles: Optional[Iterable[str]] = None) -> Optional[Dict[str, Any]]:
     """The next step of the current plan that has not been started yet, or None.
 
     This is a pure function of the parent's entries — the dispatcher calls it to
     decide what run to start next. Returns the step dict from the PLAN stages, or
     None when nothing is pending (all started, or no plan, or stage not yet active).
+
+    ``available_roles``: when given, only steps whose role is in this set are returned.
+    Steps whose role has no running agent are skipped (the coordinator handles them).
     """
     entries = parent.get("entries") or []
     records = [r for r in entries if r.get("action") == PLAN]
@@ -376,15 +381,17 @@ def next_step(parent: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             si = 0
     stage_steps = current_stage_steps(plan, si)
     started_ids = {e.get("step") for e in starts if e.get("stage_index", 0) == si}
+    roles = set(available_roles) if available_roles is not None else None
     for step in stage_steps:
         if step["id"] not in started_ids:
-            return step
+            if roles is None or step.get("role") in roles:
+                return step
     return None
 
 
 __all__ = [
     "AUTO_TAG", "BLOCKED", "CLOSED", "DECISIONS", "DECISIONS_BY_AUTHOR", "DEFAULT_LIMITS",
-    "DEFAULT_MANAGER_AUTHOR", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR",
+    "DEFAULT_HARNESS_AUTHOR", "DEFAULT_MANAGER_AUTHOR", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR",
     "DEFAULT_STEP_ROLES", "HUMAN_REPLY", "MOVES_ON", "PLAN", "PLAN_ACTIONS", "PLAN_ROLES_ENV",
     "PlanLimits", "REPORT", "STEP_START", "StepRole",
     "current_stage_steps", "is_auto", "is_parent", "limits_for_roles", "limits_from_env",

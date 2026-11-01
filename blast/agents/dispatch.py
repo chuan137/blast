@@ -26,6 +26,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from ..core import BlastEngine
+from ..core.plans import (
+    DEFAULT_HARNESS_AUTHOR, current_stage_steps, is_parent, next_step, plan_status,
+)
 from ..projects import Project, list_projects
 from ..runs import Alive, pid_alive
 from .policy import MANAGER, REVIEWER, open_work
@@ -128,11 +131,17 @@ class Dispatcher:
             if cwd is None:
                 continue
             try:
-                tasks = BlastEngine(str(self.home), project=p.id).get_blackboard_state()["tasks"]
+                eng = BlastEngine(str(self.home), project=p.id)
+                tasks = eng.get_blackboard_state()["tasks"]
             except Exception as e:  # noqa: BLE001 - one broken board must not stop the others
                 log.warning("project %s: cannot read board: %s", p.id, e)
                 continue
+            available = set(self.specs)
             for tid, t in tasks.items():  # board order: oldest declared first
+                # Before dispatching: detect steps whose role has no running agent and
+                # write a PLAN ask directly — no planner run needed.
+                if self.auto_only and is_parent(t) and t.get("status") == "EXPLORING":
+                    self._ask_if_unstartable(eng, tid, t, available)
                 for spec in self.specs.values():
                     if self._stop.is_set():
                         return started
@@ -142,12 +151,48 @@ class Dispatcher:
                         continue
                     if open_work(t, spec.name, max_attempts=spec.max_attempts,
                                  reviewer_enabled=reviewer_enabled, alive=self.alive, tasks=tasks,
+                                 available_roles=set(self.specs),
                                  auto_only=self.auto_only, manager_enabled=MANAGER in self.specs) is None:
                         continue
                     self._spawn(p.id, tid, spec, cwd)
                     started.append((p.id, tid))
                     break  # one run per task
         return started
+
+    def _ask_if_unstartable(self, eng: BlastEngine, tid: str, t: Dict[str, Any],
+                             available: Set[str]) -> None:
+        """Write a PLAN ask when every unstarted step in the current stage needs a role
+        that has no running agent. Called once per scan per task — idempotent because the
+        resulting 'ask' decision will make coordinator_due return None next scan."""
+        from ..runs import active_runs
+        ps = plan_status(t, {})
+        if not ps["unstarted"] or ps["decision"] == "ask":
+            return
+        if active_runs(t.get("entries") or [], None, self.alive):
+            return
+        stage_steps = current_stage_steps(ps["plan"], ps["stage_index"]) if ps["plan"] and ps["stage_index"] is not None else []
+        unstartable = [sid for sid in ps["unstarted"]
+                       if next((s["role"] for s in stage_steps if s["id"] == sid), None) not in available]
+        if not unstartable or len(unstartable) < len(ps["unstarted"]):
+            return  # at least one step can be dispatched: wait
+        missing_roles = sorted({
+            s["role"] for s in stage_steps if s["id"] in unstartable
+        })
+        step_titles = {s["id"]: s.get("title", s["id"]) for s in stage_steps}
+        lines = [f'- {sid} ({step_titles.get(sid, sid)})' for sid in unstartable]
+        question = (
+            f"The plan needs the following step(s) to run, but no agent for "
+            f"{', '.join(missing_roles)} is running on this server:\n"
+            + "\n".join(lines)
+            + "\nPlease start the required agent(s), or do the work yourself and reply when done."
+        )
+        try:
+            eng.record_plan(tid, "ask",
+                            summary=f"Waiting for {', '.join(missing_roles)}: no agent running",
+                            question=question, author=DEFAULT_HARNESS_AUTHOR)
+            log.info("task %s: no agent for %s — wrote ask", tid, ", ".join(missing_roles))
+        except Exception as e:  # noqa: BLE001
+            log.warning("task %s: could not write ask for unstartable steps: %s", tid, e)
 
     def _has_slot(self, spec: RoleSpec, cwd: str) -> bool:
         with self._lock:

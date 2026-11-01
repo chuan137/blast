@@ -160,6 +160,7 @@ def step_failed(t: Task, step_id: str, *, max_attempts: int = DEFAULT_MAX_ATTEMP
 
 def coordinator_due(t: Task, tasks: Tasks, *, max_attempts: int = DEFAULT_MAX_ATTEMPTS,
                     manager_enabled: bool = True,
+                    available_roles: Optional[Any] = None,
                     now: Optional[float] = None, alive: Alive = pid_alive) -> Optional[Tuple[str, Work]]:
     """(role, work) for whoever should decide on auto parent ``t`` now, ignoring active
     runs on the parent and its retry limit (open_work applies those), or None while its
@@ -177,6 +178,10 @@ def coordinator_due(t: Task, tasks: Tasks, *, max_attempts: int = DEFAULT_MAX_AT
       escalated    the manager handed the stage over (its PLAN is ``entry``)
       reply        a person answered the planner's question
       failed       step(s) exhausted retries: block them, replan
+
+    ``available_roles``: the set of roles that have a running agent. Unstarted steps
+    whose role is not in this set are treated as unstartable — if *all* unstarted steps
+    in the current stage are unstartable, the planner is called to ask a person.
     """
     if not is_parent(t) or t["status"] != "EXPLORING":
         return None
@@ -211,6 +216,7 @@ def coordinator_due(t: Task, tasks: Tasks, *, max_attempts: int = DEFAULT_MAX_AT
         return PLANNER, {**base, "kind": "plan"}
 
     # Unstarted steps are still pending (dispatcher will start them): wait.
+    # Steps whose role has no available agent are handled by the dispatcher directly.
     if ps["unstarted"]:
         return None
 
@@ -249,14 +255,17 @@ def planner_due(t: Task, tasks: Tasks, **kw: Any) -> Optional[Work]:
 
 # -- step work -------------------------------------------------------------------------
 
-def step_work_due(t: Task, role: str, *, now: Optional[float] = None,
-                  alive: Alive = pid_alive) -> Optional[Work]:
+def step_work_due(t: Task, role: str, *, available_roles: Optional[Any] = None,
+                  now: Optional[float] = None, alive: Alive = pid_alive) -> Optional[Work]:
     """The next step that ``role`` should run on auto parent ``t``, or None.
 
     Returns a work dict with kind="step" and the step spec (from the plan) when:
     - no run is active on the task, AND
     - there is either: (a) an unstarted step whose role matches, OR
       (b) a started-but-unreported step whose role matches (for retry).
+
+    ``available_roles``: passed to next_step so steps whose role has no running
+    agent are invisible to the dispatcher.
     """
     if not is_parent(t) or t["status"] != "EXPLORING":
         return None
@@ -274,8 +283,8 @@ def step_work_due(t: Task, role: str, *, now: Optional[float] = None,
             step_spec = next((s for s in stage_steps if s["id"] == sid), None)
             if step_spec and step_spec.get("role") == role:
                 return {"kind": "step", "step": step_spec, "entry": None}
-    # Second: next unstarted step
-    step = next_step(t)
+    # Second: next unstarted step visible to this role
+    step = next_step(t, available_roles=available_roles)
     if step is None:
         return None
     if step.get("role") != role:
@@ -307,6 +316,7 @@ def _task_work(t: Task, role: str, *, reviewer_enabled: bool = True, now: Option
 
 def next_work(t: Task, role: str, *, reviewer_enabled: bool = True, now: Optional[float] = None,
               alive: Alive = pid_alive, tasks: Optional[Tasks] = None,
+              available_roles: Optional[Any] = None,
               max_attempts: int = DEFAULT_MAX_ATTEMPTS, manager_enabled: bool = True) -> Optional[Work]:
     """What ``role`` would do on this task now, ignoring active runs and retry limits.
 
@@ -319,10 +329,10 @@ def next_work(t: Task, role: str, *, reviewer_enabled: bool = True, now: Optiona
             return None
         if role in (PLANNER, MANAGER):
             due = coordinator_due(t, tasks, max_attempts=max_attempts, manager_enabled=manager_enabled,
-                                  now=now, alive=alive)
+                                  available_roles=available_roles, now=now, alive=alive)
             return due[1] if due and due[0] == role else None
         # Worker role: check for a step to run
-        return step_work_due(t, role, now=now, alive=alive)
+        return step_work_due(t, role, available_roles=available_roles, now=now, alive=alive)
     if role in (PLANNER, MANAGER):
         return None
     return _task_work(t, role, reviewer_enabled=reviewer_enabled, now=now, alive=alive)
@@ -331,6 +341,7 @@ def next_work(t: Task, role: str, *, reviewer_enabled: bool = True, now: Optiona
 def open_work(t: Task, role: str, *, max_attempts: int = DEFAULT_MAX_ATTEMPTS, reviewer_enabled: bool = True,
               now: Optional[float] = None, alive: Alive = pid_alive,
               tasks: Optional[Tasks] = None, auto_only: bool = False,
+              available_roles: Optional[Any] = None,
               manager_enabled: bool = True) -> Optional[Work]:
     """The work ``role`` should start now, or None when the task is not open for it.
     ``auto_only``: only tasks tagged ``auto`` (what the dispatcher asks)."""
@@ -339,7 +350,8 @@ def open_work(t: Task, role: str, *, max_attempts: int = DEFAULT_MAX_ATTEMPTS, r
     if active_runs(t["entries"], now, alive):
         return None
     work = next_work(t, role, reviewer_enabled=reviewer_enabled, now=now, alive=alive, tasks=tasks,
-                     max_attempts=max_attempts, manager_enabled=manager_enabled)
+                     available_roles=available_roles, max_attempts=max_attempts,
+                     manager_enabled=manager_enabled)
     if work is None:
         return None
     # For step work on parent tasks, retry limit is tracked per step, not per parent task.

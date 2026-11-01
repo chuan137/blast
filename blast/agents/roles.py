@@ -68,8 +68,7 @@ PLANNER_REASONS = {
     "failed": "step task(s) {failed} used up their retries without a report. Close them ABANDONED, then decide "
               "what comes next: a new plan, or give up.",
     "escalated": "the manager handed the stage to you: {why}. Read the reports and decide.",
-    "reply": "a person answered your question. Read the HUMAN_REPLY and decide what comes next.",
-    "finish": "the latest PLAN says {decision} but the task is still open (the manager is not available). "
+    "finish":"the latest PLAN says {decision} but the task is still open (the manager is not available). "
               "Resolve it.",
     "over_budget": "it has spent its cost cap while steps are still open (the manager is not available). Close "
                    "the open steps ABANDONED, then write done or give_up and resolve the task.",
@@ -151,7 +150,8 @@ def planner_prompt(ctx: RunContext) -> str:
     kind = work.get("kind", "plan")
     latest = work.get("entry") or {}
     reason = PLANNER_REASONS.get(kind, PLANNER_REASONS["plan"]).format(
-        failed=", ".join(work.get("failed") or []) or "?", decision=latest.get("decision"),
+        failed=", ".join(work.get("failed") or []) or "?",
+        decision=latest.get("decision"),
         why=headline(latest.get("summary") or "") or "see its PLAN")
     return read_prompt("planner", "plan_task.md").format(task=ctx.task, kind=kind, reason=reason)
 

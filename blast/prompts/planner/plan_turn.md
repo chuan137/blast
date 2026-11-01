@@ -60,8 +60,11 @@ One of:
   - Use a cheaper model for broad search and a stronger one for hard judgment.
 - **next**: start the next stage of the current plan as written, when you were
   called at a stage end and the plan still holds.
-- **ask**: you cannot decide without a person (a trade-off only they can make,
-  missing access). Ask one precise question; the task waits for the reply.
+- **ask**: a person must act before work can continue — a trade-off only they can
+  make, missing access, or a step that requires a human to execute (apply a patch,
+  run a deploy, make a decision). Ask one precise question or give one clear
+  instruction; the task waits for the reply. After the reply, write a new `plan`
+  for the remaining agent steps.
 - **done**: the target is met. This closes the task (step 4). (The manager normally
   does this when the last stage meets its criteria; you write it when you judge so.)
 - **give_up**: it cannot be met within the budget or at all. This closes the task
@@ -93,7 +96,9 @@ blast bb plan --decision plan --summary "<one line: what is planned>" \
   `inputs` (lowercase letters, digits, `-` or `_`); the rest are numbered for you.
 - Step fields: `role`, `title`, `target` (required); `id`, `model`, `success`,
   `writes`, `inputs` (optional).
-- Steps run as runs on the parent task: no `auto` flag, no child tasks.
+- Every step is executed by an agent. If a step requires a person (apply a patch,
+  run a command, make a call), do not put it in stages — write `ask` instead, then
+  plan the remaining agent steps after the reply.
 - Use a cheaper model for broad search and a stronger one for hard judgment.
 - Exit code 3 means a rule refused it, and nothing was written. Read the
   message, fix it, and write again.
