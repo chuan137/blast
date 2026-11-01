@@ -1,6 +1,6 @@
 # Planner：自动规划与派发 — 设计
 
-2026-10-31 · @Chuan Miao · 状态：设计已定，实现中（第 1–5 步已完成；2026-10-31 按第一次真实运行改成“planner 唯一推进”）
+2026-10-31 · @Chuan Miao · 状态：设计已定，实现中（第 1–5 步已完成；2026-10-31 按第一次真实运行改成“planner 唯一推进”；2026-11-01 按第二次真实运行改成单任务 + harness Gate，见第 0 节）
 
 ## 背景
 
@@ -47,6 +47,40 @@ flowchart LR
   H --> P
 ```
 
+## 0. 第二次真实运行后的修正（2026-11-01，取代下文中与之冲突的部分）
+
+第二次 demo 里，计划里的“人来打补丁”步骤（`auto:false`）没有标签，dispatcher 跳过它，既没有 run、也没有日志和面板提示，任务静默停住。原因是每个步骤都是独立子任务，有自己的状态、标签和重试计数，状态之间的缝隙没人负责。改成下面这样；turn / window 计数是旧机制，不在这份设计里，不用管。
+
+**1. 一个 auto 任务就是一条线，不再为步骤生成子任务。**
+- 板上只有这个任务，步骤是计划里的一行；任务下面的记录只有 `PLAN`、`STEP_START`、`REPORT`、`GATE`、`DECISION`、`BLOCKED`，每条带 `step` 字段。
+- 下一步做什么是纯函数：当前 PLAN 里第一个还没通过 Gate 的步骤。不需要 `auto` 标签、`plan_link`、`stage_done`。
+- 阶段内并行、阶段之间串行不变。
+
+**2. 用进程退出判断“跑完了”。**
+- dispatcher 对每个 auto 任务只做一件事：没有 run 在跑，就算出下一步并启动。
+- run 退出时没有 REPORT 算一次失败，重试 2 次后写 `BLOCKED: <原因>`，不再静默等待。
+
+**3. 不允许静默状态。** 一个 auto 任务只能处于：`running <role> <step>`、`waiting for you: <问题>`、`done`、`blocked: <原因>`。dashboard 和 server 日志只显示这四种。
+
+**4. 去掉 `auto:false` 的人工步骤。** planner 需要人就用 `ask`，走同一条 `waiting for you` 路径。
+
+**5. Gate 是 harness 里的一次判断，不是 manager 角色。**
+- 每个步骤写完 REPORT 后，harness 先用代码检查：REPORT 存在且必填字段齐全；步骤带了可执行的 `check`（如 `pytest test_slug.py`）就由 harness 运行，退出码 0 算通过；有 reviewer 时它的结论是结构化的 `pass` 并带证据。全部满足就直接继续，只记一个 ✓，**不调用任何模型**。
+- 机械检查失败就直接算 fail，原因用命令输出，不需要模型：把原因喂回给该步重试一次，再失败就写 `BLOCKED` 交给 planner。
+- 只有三种情况才调用小模型（haiku，一次调用，无工具、无 session、无 turn）：成功标准只是文字、没有可执行检查；检查之间有冲突（reviewer 说 pass 但测试失败）；reviewer 说不确定。输入是该步的 `success` 加 REPORT（加 reviewer 结论），输出一行 `pass | fail | escalate` 加原因，记成一条紧凑的 `GATE`。
+- 同阶段内的步骤靠机械检查推进；可以只在阶段结束时做一次判断，需要单独检查的步骤由 planner 在计划里标出。
+- 因此 planner 提示词要求：每个步骤尽量写一个可执行的 `check`。
+
+**6. 交给 reviewer 由 harness 保证。** 步骤 `writes` 为真或 planner 标了 `verify` 时，harness 在 REPORT 之后自动跑一次 reviewer，再进 Gate。planner 和 Gate 都不用记得安排。reviewer 只写一条带证据（如测试输出）的结论；只读的探索步骤不跑它。
+
+**7. manager 的其他职责变成代码。** 开始下一步、`done`（最后一步通过 Gate）、超预算（计数器，超了写 `BLOCKED`）、步骤失败（重试一次，再升级给 planner）都不需要模型。manager 不再是角色，没有自己的 session 和记录。planner 只在 `BLOCKED`、`escalate`、人回复、最后阶段结束时被叫起来，做 replan / ask / done / give_up。
+
+**8. dashboard。** Gate 只显示为步骤旁的小标记（✓ / ✗），通过时不展开；fail 和 escalate 才显示原因。面板上不再出现 manager 的 run 或消息。
+
+**9. 给执行角色写权限。** 目前所有角色只读，任何要改代码的目标都做不完。执行步骤的角色（`implementer`）在 repo 的分支或 worktree 里可写；它不再是“最后才做”，因为没有它，“改代码”类目标无法完成。
+
+下文第 1、3、4、6、8 节里关于子任务、`auto:false`、manager 角色、阶段之间的 manager 检查的描述，以本节为准，实现时一并改掉。
+
 ## 1. board 记录
 
 全部是 append-only 的新动作，旧记录不变。
@@ -85,10 +119,11 @@ flowchart LR
   - manager：`next`、`escalate`。
   - 谁能写哪种由引擎检查（`DECISIONS_BY_AUTHOR`）。人也可以写（`--author human`），权限和 planner 一样。
 - `next` 的记录带 `plan_entry` 和 `stage`：继续的是哪个计划、开始哪个阶段。
-- `done` / `give_up` 之后，planner 用 `resolve_task` 关闭父任务，学习内容在这时写入。
+- `done` / `give_up` 在同一次写入里关闭父任务（附带一条同摘要的 RESOLVE_TASK，学习内容用 `--learning` 跟着写入），不再单独 resolve。每个 agent 一个输入、一个输出：planner 输出步骤，step 输出一个 REPORT，manager 输出一个决定。
 - 新的 `plan` 取代旧计划里还没开始的阶段。
 - `outlook`（可选）：计划之外的后续，只给人看。
-- planner 的每个决定都要附 **planner 笔记**（`--note`），manager 的不用。
+- **planner 笔记**（`--note`）可选：分析过程值得留下时才写，存成 ref 文档，不在 dashboard 上显示。
+- 阶段和步骤的 `id` 可选：只有被后面步骤的 `inputs` 引用时才需要写，其余由引擎编号（`s1`、`step1`）。
 - 没有 `mode` 字段：单 agent / fan-out / workflow 由结构决定。
 
 ### 步骤的 DECLARE_TASK（由引擎在写 PLAN 或 next 时生成）
@@ -153,7 +188,6 @@ planner 用 `blast bb plan <任务> --decision plan --stages '<JSON>' --summary 
 | `next` 要求计划里还有下一阶段 | |
 | 往前推进时不能留下没报告的步骤 | `plan` / `next` / `done` / `give_up` 前，没报告的步骤要先关成 ABANDONED；`ask` / `escalate` 不受限 |
 | `inputs` 必须能解析 | 写 PLAN 时就检查 |
-| planner 的决定要附笔记 | `--note` |
 | 步骤不接受 decider check，worker 不能关闭步骤 | 只有 planner、manager 或 human 能 resolve 步骤 |
 | REPORT 要附交接文档，每个步骤只报告一次 | |
 
@@ -168,7 +202,7 @@ PLAN、对报告的验收、新阶段的步骤声明，都在**同一把锁、�
 `coordinator_due` 按顺序判断：
 
 1. 还没有任何决定 → planner（`plan`）
-2. 最新决定是 `done` / `give_up` 但父任务还开着 → planner（`finish`）
+2. 最新决定是 `done` / `give_up` 但父任务还开着（只出现在旧 board 上，现在这两个决定会直接关闭任务）→ planner（`finish`）
 3. 最新决定是 `ask`：人回复了 → planner（`reply`）；没回复 → 等
 4. 最新决定是 `escalate` → planner（`escalated`）
 5. 超了花费、还有步骤开着 → planner（`over_budget`）
