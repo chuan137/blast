@@ -107,9 +107,6 @@ def test_a_step_reports_and_cannot_decide_or_close(run, engine):
 def test_refused_plans_exit_3_and_leave_the_board_alone(run, engine):
     tid = declare_auto(run)
     before = engine.blackboard_file.read_bytes()
-    code, _, err = run("bb", "plan", tid, "--decision", "plan", "--summary", "No note.",
-                       "--stages", json.dumps([{"id": "s1", "steps": [step("a")]}]), author="claude-planner")
-    assert code == 3 and "planner note" in err and "next: no plan running" in err
     code, _, err = plan(run, tid, [{"id": "s1", "steps": [step("a", role="wizard")]}])
     assert code == 3 and "is not available" in err
     code, _, err = run("bb", "plan", tid, "--decision", "plan", "--summary", "x", "--note", "n",
@@ -152,11 +149,9 @@ def test_ask_and_reply(run, engine):
     assert code == 3 and "no open question" in err
 
 
-def test_done_then_resolve(run, engine):
+def test_done_closes_the_task(run, engine):
     tid = declare_auto(run)
-    code, out, _ = run("bb", "plan", tid, "--decision", "done", "--summary", "Nothing to do.", "--note", "n",
-                       author="claude-planner")
-    assert code == 0 and f"Close the task: blast bb resolve {tid} --status RESOLVED" in out
-    code, _, err = run("bb", "resolve", tid, "--summary", "Nothing to do.", author="claude-planner")
-    assert code == 0, err
+    code, out, err = run("bb", "plan", tid, "--decision", "done", "--summary", "Nothing to do.",
+                         author="claude-planner")
+    assert code == 0 and "task closed (RESOLVED)" in out, err
     assert engine.get_blackboard_state(tid)["status"] == "RESOLVED"

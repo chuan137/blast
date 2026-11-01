@@ -162,12 +162,12 @@ def test_the_stage_waits_for_a_reported_steps_run_to_end(e, parent):
     assert due(e)[0] == MANAGER and due(e)[1]["kind"] == "stage_done"
 
 
-def test_the_manager_closes_a_plan_the_planner_wrote_done_or_gave_up(e, parent):
+def test_the_managers_done_closes_the_task_and_leaves_nobody_due(e, parent):
     plan(e, [{"id": "s1", "steps": [step("a")]}])
     report(e, "t2")
-    e.record_plan(parent, "done", "Met.", author="claude-manager")  # no planner note needed
-    assert due(e)[0] == MANAGER and due(e)[1]["kind"] == "finish"
-    assert due(e, manager_enabled=False)[0] == PLANNER
+    e.record_plan(parent, "done", "Met.", author="claude-manager")
+    assert e.get_blackboard_state(parent)["status"] == "RESOLVED"
+    assert due(e) is None and due(e, manager_enabled=False) is None
 
 
 def test_the_manager_may_not_close_a_plan_that_goes_on_or_give_up_within_budget(e, parent):
@@ -186,10 +186,8 @@ def test_questions_wait_for_a_reply(e, parent):
     assert due(e)[1]["kind"] == "reply"
 
 
-def test_done_without_a_resolve_brings_the_planner_back(e, parent):
-    e.record_plan(parent, "done", "Nothing to do.", refs=["refs/note.md"])
-    assert due(e)[1]["kind"] == "finish"
-    e.resolve_task(parent, "Nothing to do.", author="claude-planner")
+def test_the_planners_done_closes_the_task(e, parent):
+    e.record_plan(parent, "done", "Nothing to do.")
     assert due(e) is None
 
 

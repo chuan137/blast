@@ -67,8 +67,8 @@ on a step:
 
 - Read it with `blast bb show <step> --full`: its target, its `Success:`
   criterion, and the refs it was given (the earlier steps' reports and handoffs).
-- Record what you find as you go (`blast bb record --kind spike|propose|critique`),
-  as many entries as it needs. A step takes no decider checks.
+- Do the work without writing progress entries: a step writes exactly one
+  thing, its report. A step takes no decider checks.
 - End it with `blast bb report <step> --summary "..." --handoff "..."`: what you
   found, whether the success criterion is met, and the handoff for whoever comes
   next. You do not resolve the step; the planner (or manager) accepts or rejects it.

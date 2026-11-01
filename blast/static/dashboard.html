@@ -260,6 +260,53 @@
     .plan-step + .plan-step { margin-top: 4px; }
     .plan-step.is-link { cursor: pointer; }
     .plan-step.is-link:hover { color: var(--text-main); }
+
+    /* Plan tasks, agent cards: one card per agent run -- what it did, what it reported. */
+    .ac { margin: 14px 0; padding: 12px 14px 12px; border-radius: 12px; background: var(--bg-elevated); box-shadow: inset 3px 0 0 var(--ac-hue, var(--border-subtle)); }
+    .ac-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; }
+    .ac-role { color: var(--text-main); font-size: 14px; }
+    .ac-model { color: var(--text-faint); font-size: 11.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .ac-step { border: 0; height: 18px; line-height: 18px; padding: 0 7px; border-radius: 6px; font-size: 11px; background: var(--bg-main, transparent); color: var(--text-sub); cursor: pointer; }
+    .ac-step:hover { color: var(--text-main); }
+    .ac-bad { color: var(--accent-amber); font-size: 11.5px; }
+    .ac-meta { margin-left: auto; color: var(--text-faint); font-size: 11.5px; white-space: nowrap; }
+    .ac-did { margin-top: 6px; color: var(--text-sub); font-size: 13px; }
+    .ac-sec { margin-top: 10px; }
+    .ac-label { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 2px; }
+    .ac-steps { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 3px; font-size: 13px; color: var(--text-sub); }
+    .ac-steps li { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
+    .ac-steps b { color: var(--text-main); font-weight: 600; }
+    .ac-steps span { color: var(--text-faint); font-size: 12px; }
+    .ac-line { margin-top: 8px; font-size: 13px; color: var(--text-sub); }
+    .ac-line b { color: var(--text-main); }
+    .ac-more { margin-top: 10px; font-size: 13px; }
+    .ac-more > summary { cursor: pointer; color: var(--text-faint); list-style: none; }
+    .ac-more > summary:hover { color: var(--text-sub); }
+    .ac-more[open] > summary { margin-bottom: 6px; }
+    .ac-det { padding: 6px 0; border-top: 1px solid var(--border-subtle); }
+    .ac-kind { display: inline-block; margin-bottom: 2px; font-size: 11px; letter-spacing: .03em; text-transform: uppercase; color: var(--text-faint); }
+    .ac-files { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+    .ac-anchor { display: block; height: 0; overflow: hidden; }
+    .ac-out { margin-top: 6px; font-size: 13.5px; color: var(--text-main); }
+    .ac-out .rich p, .ac-out p { margin: 0; }
+    .ac-line1 { color: var(--text-sub); }
+    .ac-steps li { cursor: default; }
+    .ac-steps li[onclick] { cursor: pointer; }
+    .ac-steps li[onclick]:hover { color: var(--text-main); }
+    .ac-steps i { font-style: normal; width: 14px; display: inline-block; text-align: center; color: var(--text-faint); }
+    .ac-steps .st-running i { color: var(--accent-blue); }
+    .ac-steps .st-accepted i, .ac-steps .st-reported i { color: #2fa36b; }
+    .ac-steps .st-abandoned i { color: var(--accent-amber); }
+    .ac-who { color: var(--text-faint); font-size: 12px; }
+    .ac-dec { font-size: 11px; padding: 0 7px; height: 18px; line-height: 18px; border-radius: 6px; background: var(--bg-main, transparent); color: var(--text-sub); }
+    .ac-dec-done { color: #2fa36b; }
+    .ac-dec-escalate, .ac-dec-give_up { color: var(--accent-amber); }
+    .ac-io { display: grid; grid-template-columns: 38px 1fr; gap: 8px; margin-top: 8px; font-size: 13.5px; color: var(--text-sub); }
+    .ac-io .ac-k { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); padding-top: 2px; }
+    .ac-io .rich p, .ac-io p { margin: 0; }
+    .ac.is-working .dots i { background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
+    .ac.is-working .dots i:nth-child(2) { animation-delay: .16s; }
+    .ac.is-working .dots i:nth-child(3) { animation-delay: .32s; }
     .plan-step b { font-weight: 600; color: var(--text-main); }
     .plan-role { font-size: 12px; color: var(--text-faint); }
     .plan-title { flex: 1; min-width: 160px; }
@@ -1418,19 +1465,7 @@
 
     // The end of the stream: every run in progress, else what the task waits for.
     function renderPlanTail(task) {
-      var active = activePlanRuns(task);
-      if (active.length) {
-        return active.map(function(x) {
-          var r = x.run, own = x.task.id === task.id;
-          return eventRow({
-            cls: 'is-live is-working', icon: '<span class="dots"><i></i><i></i><i></i></span>', expandable: false,
-            title: [r.author, r.session_id ? 'session ' + r.session_id : '', r.started_id].filter(Boolean).join(' · '),
-            label: '<b>' + runWho(r) + '</b> working' + (!own ? ' on <b>' + escapeHtml(x.task.step || taskLabel(x.task)) + '</b>' : '') +
-                   (r.work && r.work.kind ? ' · ' + escapeHtml(String(r.work.kind).replace(/_/g, ' ')) : ''),
-            headHtml: r.started_at ? '<span data-since="' + r.started_at + '" data-prefix="started ">started ' + relTime(r.started_at) + '</span>' : '',
-          });
-        }).join('');
-      }
+      if (activePlanRuns(task).length) return '';  // a running agent shows as its own card
       if (task.status !== 'EXPLORING' || planNext(task)) return '';  // the Next line says what it waits for
       var items = planItems(task), lastTs = items.length ? items[items.length - 1].ts : 0;
       var plans = entriesOf(task).filter(function(e) { return e.action === 'PLAN'; });
@@ -1443,6 +1478,94 @@
       });
     }
 
+    // ---- One card per agent run: what the agent did and what it reported --------------------------
+    var ROLE_HUE = { planner: '#4f7cf5', explorer: '#8b5cf6', manager: '#d99a1e', implementer: '#2fa36b', reviewer: '#d9528b' };
+
+    // The entries a run wrote: same author, written while it ran (on the plan's task or any of its steps).
+    function agentItems(task) {
+      var used = {}, items = [];
+      var runs = planRuns(task).sort(function(a, b) { return (a.run.started_at || 0) - (b.run.started_at || 0); });
+      runs.forEach(function(x) {
+        var run = x.run, lo = (run.started_at || 0) - 1, hi = run.finished_at ? run.finished_at + 1 : Infinity, rows = [];
+        planGroup(task).forEach(function(t) {
+          entriesOf(t).forEach(function(e) {
+            if (used[e.entry_id] || e.action === 'DECLARE_TASK' || e.author !== run.author) return;
+            var ts = e.timestamp || 0;
+            if (ts >= lo && ts <= hi) { used[e.entry_id] = 1; rows.push({ e: e, t: t }); }
+          });
+        });
+        rows.sort(function(a, b) { return (a.e.timestamp || 0) - (b.e.timestamp || 0); });
+        items.push({ kind: 'card', ts: run.started_at || 0, run: run, owner: x.task, rows: rows });
+      });
+      var n = 0;
+      planGroup(task).forEach(function(t) {  // what no run wrote (a person's reply, a manual close): a plain message
+        entriesOf(t).forEach(function(e) {
+          if (used[e.entry_id] || e.action === 'DECLARE_TASK') return;
+          items.push({ kind: 'entry', ts: e.timestamp || 0, e: e, src: t.id !== task.id ? t : null });
+        });
+      });
+      items.forEach(function(it, i) { it.n = i; });
+      return items.sort(function(a, b) { return (a.ts - b.ts) || (a.n - b.n); });
+    }
+
+    // One agent run = one card = its one output. The input is the previous card's output.
+    //   planner -> the steps (a checklist with each step's state)
+    //   a step  -> its report
+    //   manager -> its decision: next / done / handed back / gave up
+    var DECISION_LABEL = { plan: 'Plan', next: 'Next stage', done: 'Done', escalate: 'Handed back', give_up: 'Gave up', ask: 'Question' };
+    var STEP_MARK = { pending: '○', queued: '○', running: '◐', reported: '●', accepted: '✓', abandoned: '✕' };
+    function renderAgentCard(task, it) {
+      var run = it.run, rows = it.rows;
+      var role = run.role || run.author || 'agent';
+      var lastOf = function(f) { var m = rows.filter(function(x) { return f(x.e); }); return m.length ? m[m.length - 1].e : null; };
+      var rep = lastOf(function(e) { return e.action === 'REPORT'; });
+      var plan = lastOf(function(e) { return e.action === 'PLAN'; });
+      var text = function(e) { return renderLead(cleanLead(((e && e.summary) || '').trim())); };
+
+      var out = '', label = '', files = [];
+      if (rep) {
+        out = text(rep);
+        files = entryFiles(rep);
+      } else if (plan && plan.decision === 'plan' && plan.stages) {
+        var kids = stepsOf(task.parent ? taskById(task.parent) || task : task);
+        out = '<p class="ac-line1">' + escapeHtml(splitSummary(cleanLead((plan.summary || '').trim())).head) + '</p><ul class="ac-steps">' +
+          plan.stages.map(function(st) { return (st.steps || []).map(function(sp) {
+            var kid = kids.find(function(k) { return k.plan_entry === plan.entry_id && k.step === sp.id; });
+            var state = stepState(kid);
+            return '<li class="st-' + state.key + '"' + (kid ? ' onclick="selectTask(\'' + kid.id + '\')" title="' + escapeHtml(state.label) + ' · open this step"' : ' title="' + escapeHtml(state.label) + '"') + '>' +
+              '<i>' + STEP_MARK[state.key] + '</i><span class="ac-who">' + escapeHtml(sp.role || 'agent') + (sp.model ? ' · ' + escapeHtml(sp.model) : '') + '</span>' +
+              escapeHtml(sp.title || sp.target || '') + '</li>';
+          }).join(''); }).join('') + '</ul>';
+        files = entryFiles(plan);
+      } else if (plan) {
+        label = DECISION_LABEL[plan.decision] || plan.decision;
+        out = text(plan);
+      } else if (rows.length) {
+        out = text(rows[rows.length - 1].e);
+      }
+
+      var secs = run.finished_at && run.started_at ? Math.round(run.finished_at - run.started_at) : null;
+      var meta = [fmtClock(run.started_at)];
+      if (secs !== null) meta.push(secs + 's');
+      if (typeof run.cost_usd === 'number') meta.push('$' + run.cost_usd.toFixed(3));
+      var bad = run.outcome && run.outcome !== 'ok';
+      var m = runModelName(run);
+
+      return (
+        '<article class="ac' + (run.active ? ' is-working' : '') + '" style="--ac-hue: ' + (ROLE_HUE[role] || 'var(--border-subtle)') + '"' +
+          ' data-eid="' + escapeHtml(run.started_id || '') + '" title="' + escapeHtml([run.author, run.session_id ? 'session ' + run.session_id : '', run.started_id].filter(Boolean).join(' · ')) + '">' +
+          rows.map(function(x) { return '<a class="ac-anchor" id="entry-' + escapeHtml(x.e.entry_id || '') + '"></a>'; }).join('') +
+          '<header class="ac-head"><b class="ac-role">' + escapeHtml(role) + '</b>' + (m ? '<span class="ac-model">' + escapeHtml(m) + '</span>' : '') +
+            (label ? '<span class="ac-dec ac-dec-' + escapeHtml(plan.decision) + '">' + escapeHtml(label) + '</span>' : '') +
+            (run.active ? '<span class="dots"><i></i><i></i><i></i></span><span class="ac-model">working</span>' : '') +
+            (bad ? '<span class="ac-bad">' + escapeHtml(run.outcome) + '</span>' : '') +
+            '<span class="ac-meta">' + meta.join(' · ') + '</span></header>' +
+          (out ? '<div class="ac-out msg-text">' + out + '</div>' : '') +
+          (files.length ? '<div class="ac-files">' + files.map(renderFileLink).join('') + '</div>' : '') +
+        '</article>'
+      );
+    }
+
     function renderPlanThread(task) {
       const container = document.getElementById('view-thread');
       const scroller = document.getElementById('center-scroll');
@@ -1451,27 +1574,21 @@
       const seen = streamState.seen[task.id];
       const nextSeen = {};
 
-      var html = '', prev = null, fresh = 0, lastDay = null;
-      planItems(task).forEach(function(it) {
+      var html = '', fresh = 0, lastDay = null;
+      agentItems(task).forEach(function(it) {
         var out, key;
         var day = it.ts ? new Date(it.ts * 1000).toDateString() : null;
-        if (day && day !== lastDay) { html += renderDaySep(it.ts); lastDay = day; prev = null; }
-        if (it.kind === 'run') {
-          out = renderRunRow(it); key = it.run.started_id; prev = null;
+        if (day && day !== lastDay) { html += renderDaySep(it.ts); lastDay = day; }
+        if (it.kind === 'card') {
+          out = renderAgentCard(task, it); key = it.run.started_id;
         } else {
           var e = it.e, st = it.src;
           key = e.entry_id;
-          if (e.action === 'DECLARE_TASK') { out = renderEventRow(e, 'reopen'); prev = null; }
-          else if (e.action === 'RESOLVE_TASK' && st) { out = renderStepClosed(e, st); prev = null; }
-          else if (e.action === 'DECIDER_CHECK') { out = renderDeciderRow(e, false); prev = null; }
-          else if (e.action === 'EXTEND_BUDGET') { out = renderEventRow(e, 'extend'); prev = null; }
-          else if (e.action === 'TAG_TASK') { out = renderEventRow(e, 'tag'); prev = null; }
-          else {
-            var author = e.author || 'agent', srcId = st ? st.id : '';
-            var cont = !!prev && prev.author === author && prev.src === srcId && e.action !== 'PLAN';
-            out = renderMessage(e, cont, null, { step: st, model: entryModel(st || task, e), extra: e.action === 'PLAN' ? renderPlanStages(e, task) : '' });
-            prev = { author: author, src: srcId };
-          }
+          if (e.action === 'RESOLVE_TASK' && st) out = renderStepClosed(e, st);
+          else if (e.action === 'DECIDER_CHECK') out = renderDeciderRow(e, false);
+          else if (e.action === 'EXTEND_BUDGET') out = renderEventRow(e, 'extend');
+          else if (e.action === 'TAG_TASK') out = renderEventRow(e, 'tag');
+          else out = renderMessage(e, false, null, { step: st, model: entryModel(st || task, e) });
         }
         if (key) {
           if (seen && !seen[key]) { fresh++; out = out.replace(/^<(\w+) class="/, '<$1 class="is-new '); }

@@ -193,7 +193,7 @@ def _plan_next(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> str:
 
     tid = _label(t)
     ps = plan_status(t, tasks)
-    write = f"blast bb plan {tid} --decision plan --stages '[...]' --summary \"...\" --note \"...\""
+    write = f"blast bb plan {tid} --decision plan --stages '[...]' --summary \"...\""
     due = coordinator_due(t, tasks)
     if ps["decision"] == "ask" and ps["awaiting_reply"]:
         return f"waiting for a person to answer: blast bb reply {tid} --summary \"...\""
@@ -226,7 +226,7 @@ def _plan_next(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> str:
         return (f"the manager escalated: {headline(entry_text(ps['latest']))} Read the reports, then decide "
                 f"(blast bb plan {tid} --decision plan|next|done|give_up ...)")
     return (f"every step of the stage reported. Read the reports (blast bb show <step> --full), then decide: "
-            f"blast bb plan {tid} --decision done|next|plan|give_up --summary \"...\" --note \"...\"")
+            f"blast bb plan {tid} --decision done|next|plan|give_up --summary \"...\"")
 
 
 def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = None) -> str:
@@ -239,8 +239,7 @@ def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = No
         rep_ = step_report(t)
         if rep_:
             return f"the step reported ({rep_['entry_id']}); the planner decides what follows."
-        return (f"do the step: record what you find (blast bb record {tid} --kind spike|propose|critique ...), "
-                f"then end it with blast bb report {tid} --summary \"...\" --handoff \"...\"")
+        return f"do the step, then end it with blast bb report {tid} --summary \"...\" --handoff \"...\""
     if not _is_open(t):
         return f"task is {t['status']}; nothing to do (a human can reopen it with extend)."
     if t["awaiting_decider"]:
@@ -697,6 +696,7 @@ def cmd_plan(args, eng):
         eid = eng.record_plan(
             tid, args.decision, _text(args.summary), stages=stages, question=_text(args.question),
             outlook=args.outlook, refs=_split_ids(args.ref), before_write=attach,
+            learnings=_learnings(args) or None,
             author=_author(args, "claude-planner"), limits=limits_from_env(),
         )
     except BaseException:
@@ -705,6 +705,9 @@ def cmd_plan(args, eng):
     started = _new_tasks(eng, before)
     extra = [f"step {c['plan_link'].get('step')} -> {_label(c)} ({c['plan_link'].get('role')}): {c['title']}"
              for c in started]
+    closed = eng.get_blackboard_state()["tasks"][tid]["status"]
+    if closed != "EXPLORING":
+        extra.append(f"task closed ({closed})")
     _wrote(args, eng, tid, eid, extra, payload={"started": [c["task"] for c in started]})
 
 
@@ -1140,7 +1143,12 @@ def build_parser() -> argparse.ArgumentParser:
                                      "see docs/design/planner.md")
     sp.add_argument("--question", help="with --decision ask: what to ask the person (text, -, or @file)")
     sp.add_argument("--outlook", action="append", help="a later step not planned yet (repeatable)")
-    sp.add_argument("--note", help="planner note text (text, -, or @file), saved as refs/<entry>-note.md")
+    sp.add_argument("--note", help="optional planner note: analysis worth keeping (text, -, or @file), "
+                                   "saved as refs/<entry>-note.md")
+    sp.add_argument("--learning", action="append", help="with done/give_up: one reusable fact for LTM (repeatable)")
+    sp.add_argument("--learnings", help="with done/give_up: JSON list (text, -, or @file) of {summary, category, tags, repo}")
+    sp.add_argument("--category", default="decision", help="category for --learning items (default decision)")
+    sp.add_argument("--tag", action="append", help="tag for --learning items")
     sp.set_defaults(fn=cmd_plan)
 
     sp = bb.add_parser("report", parents=[common], help="end a plan step: what you found, and a handoff")

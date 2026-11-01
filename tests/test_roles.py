@@ -177,11 +177,8 @@ def test_planner_hook_blocks_until_the_task_needs_nothing_from_it(tmp_path, e):
     out = json.loads(hook_stop(PLANNER, io.StringIO("{}"), _env(tmp_path, "t1")))
     assert out["decision"] == "block" and "no plan running" in out["reason"]
     assert hook_stop(PLANNER, io.StringIO('{"stop_hook_active": true}'), _env(tmp_path, "t1")) is None
-    e.record_plan("t1", "done", "Nothing to do.", refs=["refs/note.md"])
-    assert hook_stop(PLANNER, io.StringIO("{}"), _env(tmp_path, "t1")) is None  # the manager closes it
-    out = json.loads(hook_stop(MANAGER, io.StringIO("{}"), _env(tmp_path, "t1")))
-    assert "Close the task" in out["reason"]
-    e.resolve_task("t1", "Nothing to do.", author="claude-manager")
+    e.record_plan("t1", "done", "Nothing to do.")  # closes the task: nobody owes anything
+    assert hook_stop(PLANNER, io.StringIO("{}"), _env(tmp_path, "t1")) is None
     assert hook_stop(MANAGER, io.StringIO("{}"), _env(tmp_path, "t1")) is None
 
 

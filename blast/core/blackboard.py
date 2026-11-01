@@ -1099,6 +1099,7 @@ class BlackboardMixin:
         question: Optional[str] = None,
         outlook: Optional[List[str]] = None,
         refs: Optional[List[str]] = None,
+        learnings: Optional[List[Dict[str, Any]]] = None,
         author: str = DEFAULT_PLANNER_AUTHOR,
         limits: PlanLimits = DEFAULT_LIMITS,
         before_write: Optional[Callable[[str], List[str]]] = None,
@@ -1111,9 +1112,11 @@ class BlackboardMixin:
         every reported step of the parent in the same locked write: each is closed
         RESOLVED, citing its report. Steps still open without a report must be closed
         ABANDONED first. ``plan`` declares its first stage's steps, ``next`` the plan's next
-        stage. Every planner decision carries a planner note (a refs/ file in ``refs`` or
-        attached by ``before_write``). Refused with PlanRejected (nothing written) when it
-        breaks a rule in ``limits`` or docs/design/planner.md."""
+        stage. ``done`` and ``give_up`` also close the task in the same write (a
+        RESOLVE_TASK carrying the same summary and ``learnings``): the decision is the one
+        record, there is no separate resolve. A planner note (a refs/ file) is optional.
+        Refused with PlanRejected (nothing written) when it breaks a rule in ``limits`` or
+        docs/design/planner.md."""
         dec = (decision or "").lower()
         if dec not in DECISIONS:
             raise PlanRejected(f"decision must be one of {DECISIONS}, got {decision!r}")
@@ -1130,6 +1133,9 @@ class BlackboardMixin:
             raise PlanRejected("an 'ask' decision needs a question")
         if outlook is not None and (not isinstance(outlook, list) or not all(isinstance(o, str) for o in outlook)):
             raise PlanRejected("outlook must be a list of strings")
+        if learnings and dec not in ("done", "give_up"):
+            raise PlanRejected("learnings go with done or give_up, which close the task")
+        planned: List[Dict[str, Any]] = []
 
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -1169,9 +1175,6 @@ class BlackboardMixin:
                 eid = self._entry_id(state, task)
                 extra = before_write(eid) if before_write else []
                 all_refs = list(refs or []) + [r for r in (extra or []) if r not in (refs or [])]
-                if dec not in ("next", "escalate") and author != DEFAULT_MANAGER_AUTHOR and not _has_ref_file(all_refs):
-                    raise PlanRejected("attach a planner note (blast bb plan --note TEXT): the reasoning, options "
-                                       "dropped and what to watch next, for the next planner run")
                 entry: Dict[str, Any] = {
                     "entry_id": eid, "task": task, "action": PLAN, "author": author,
                     "seq": sum(1 for r in t["entries"] if r.get("action") == PLAN) + 1,
@@ -1207,6 +1210,17 @@ class BlackboardMixin:
                         raise PlanRejected(
                             f"step(s) {', '.join(left)} have no report yet: wait for them, or close them first "
                             f"(blast bb resolve <step> --status ABANDONED --summary <why>)")
+                if dec in ("done", "give_up"):  # the decision closes the task: no separate resolve
+                    rid = self._entry_id(state, task)
+                    planned = self._plan_learnings(f"{task}:{rid}", learnings, author=author)
+                    st = "RESOLVED" if dec == "done" else ("BUDGET_LIMITED" if ps["over_budget"] else "ABANDONED")
+                    res = {"entry_id": rid, "task": task, "action": "RESOLVE_TASK", "author": author,
+                           "status": st, "chosen_idea_id": None, "summary": summary, "refs": [eid],
+                           "learning_ids": [p["id"] for p in planned], "timestamp": time.time()}
+                    if planned:
+                        res["learnings"] = planned
+                    writes.append(res)
+                    self._apply(state, res)
                 if norm:  # fail now on inputs that will never resolve (after accepting: they may be inputs)
                     for st in norm:
                         for step in st["steps"]:
@@ -1219,9 +1233,10 @@ class BlackboardMixin:
                     writes += self._declare_stage(state, task, ps["plan"], ps["stage_index"] + 1,
                                                   dict(ps["children"]), author)
                 self._commit_many(f, state, writes)
-                return eid
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
+        self._push_planned_learnings(planned, task_id=task)
+        return eid
 
     def reply_task(self, task: str, summary: str, *, author: str = "human",
                    refs: Optional[List[str]] = None) -> str:

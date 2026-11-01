@@ -164,6 +164,8 @@ def normalize_stages(raw: Any, limits: PlanLimits = DEFAULT_LIMITS) -> List[Dict
         where = f"stage {i + 1}"
         if not isinstance(rs, dict):
             raise PlanRejected(f"{where}: a stage must be an object")
+        if not rs.get("id"):  # ids are bookkeeping: number them when the planner leaves them out
+            rs = {**rs, "id": f"s{i + 1}"}
         stid = _req_str(rs, "id", where)
         if not _ID.match(stid):
             raise PlanRejected(f"{where}: stage id {stid!r} must be lowercase letters, digits, '-' or '_'")
@@ -180,6 +182,11 @@ def normalize_stages(raw: Any, limits: PlanLimits = DEFAULT_LIMITS) -> List[Dict
         earlier = set(step_ids_)
         steps = []
         for j, s in enumerate(steps_raw):
+            if isinstance(s, dict) and not s.get("id"):
+                n = len(step_ids_) + 1
+                while f"step{n}" in step_ids_ or f"step{n}" in stage_ids:
+                    n += 1
+                s = {**s, "id": f"step{n}"}
             step = _norm_step(s, f"stage {stid} step {j + 1}", limits)
             if step["id"] in step_ids_ or step["id"] in stage_ids or step["id"] == stid:
                 raise PlanRejected(f"step {step['id']}: id is used twice")

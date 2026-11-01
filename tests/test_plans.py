@@ -76,12 +76,27 @@ def test_only_auto_parents_take_plans_and_only_from_known_writers(e):
         e.record_plan("t2", "escalate", "Hmm.")
 
 
-def test_a_planner_decision_needs_a_note_and_writes_nothing_without_it(e):
+def test_a_planner_note_is_optional(e):
     parent(e)
-    before = e.blackboard_file.read_bytes()
-    with pytest.raises(PlanRejected, match="planner note"):
-        e.record_plan("t1", "plan", "Go.", stages=[{"id": "s1", "steps": [step("a")]}])
-    assert e.blackboard_file.read_bytes() == before
+    e.record_plan("t1", "plan", "Go.", stages=[{"id": "s1", "steps": [step("a")]}])
+    assert e.get_blackboard_state("t2")["status"] == "EXPLORING"
+
+
+def test_stage_and_step_ids_are_numbered_when_left_out(e):
+    parent(e)
+    a, b = step("a"), step("b")
+    a.pop("id"), b.pop("id")
+    e.record_plan("t1", "plan", "Go.", stages=[{"steps": [a, b]}])
+    t2 = e.get_blackboard_state("t2")
+    assert t2["plan_link"]["stage"] == "s1" and t2["plan_link"]["step"] == "step1"
+    assert e.get_blackboard_state("t3")["plan_link"]["step"] == "step2"
+
+
+def test_learnings_go_only_with_a_closing_decision(e):
+    parent(e)
+    with pytest.raises(PlanRejected, match="learnings go with done or give_up"):
+        e.record_plan("t1", "plan", "Go.", stages=[{"id": "s1", "steps": [step("a")]}],
+                      learnings=[{"summary": "x"}])
 
 
 # -- steps ----------------------------------------------------------------------------------
@@ -220,14 +235,22 @@ def test_the_planner_rejects_a_report_by_closing_it_first(e):
     assert e.plan_status("t1")["children"] == {"b2": "t4"} and e.plan_status("t1")["plans"] == 2
 
 
-def test_done_accepts_the_last_reports_then_the_planner_resolves(e):
+def test_done_accepts_the_last_reports_and_closes_the_task_in_one_write(e):
     parent(e)
     plan(e, [{"id": "s1", "steps": [step("a")]}])
     report(e, "t2")
-    e.record_plan("t1", "done", "Settled.", refs=[note(e)])
+    e.record_plan("t1", "done", "LRU chosen.")
     assert e.get_blackboard_state("t2")["status"] == "RESOLVED"
-    e.resolve_task("t1", "LRU chosen.", author="claude-planner")
-    assert e.get_blackboard_state("t1")["status"] == "RESOLVED"
+    t1 = e.get_blackboard_state("t1")
+    assert t1["status"] == "RESOLVED" and t1["conclusion"] == "LRU chosen."
+    with pytest.raises(TaskClosedError):
+        e.resolve_task("t1", "Again.", author="claude-planner")
+
+
+def test_give_up_closes_the_task_abandoned(e):
+    parent(e)
+    e.record_plan("t1", "give_up", "Cannot be done here.")
+    assert e.get_blackboard_state("t1")["status"] == "ABANDONED"
 
 
 def test_open_steps_without_reports_block_moving_on_but_not_a_question(e):
