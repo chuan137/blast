@@ -106,12 +106,22 @@ def test_each_step_is_one_run_of_its_role(e, parent):
     # After starting "look", it should be in "waiting" and explorer can run it
     start_step(e, parent, "look", pid)
     assert work(e, parent, EXPLORER)["kind"] == "step"
-    assert work(e, parent, REVIEWER) is None
+    reviewer_work = work(e, parent, REVIEWER)
+    assert reviewer_work is not None and reviewer_work["step"]["id"] == "check"
 
     report(e, parent, "look")
     # "look" is done; "build" and "check" are still unstarted
     ns = next_step(tasks(e)[parent])
     assert ns is not None and ns["id"] == "build"
+
+
+def test_step_policy_allows_other_steps_while_one_step_run_is_active(e, parent):
+    pid = plan(e, [{"id": "s1", "steps": [step("a"), step("b")]}])
+    e.start_run(parent, EXPLORER, lambda t, ts: {"pid": 4242, "session_id": "s"},
+                timeout=60, alive=lambda pid: True, plan_entry_id=pid, step_id="a")
+    ts = tasks(e)
+    assert step_work_due(ts[parent], EXPLORER, alive=lambda pid: True)["step"]["id"] == "b"
+    assert coordinator_due(ts[parent], ts, alive=lambda pid: True) is None
 
 
 def test_a_step_whose_runs_fail_without_a_report_goes_to_the_manager(e, parent):

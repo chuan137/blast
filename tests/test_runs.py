@@ -87,6 +87,22 @@ def test_start_run_refuses_while_another_run_is_active(engine):
         _start(engine, tid)
 
 
+def test_distinct_plan_steps_can_run_together_but_same_step_and_planner_cannot(engine):
+    engine.declare_task(None, title="Auto", auto=True)
+    tid = "t1"
+    plan_entry = engine.record_plan(tid, "plan", "Go.", author="claude-planner",
+                                    stages=[{"id": "s1", "steps": [
+                                        {"id": sid, "role": EXPLORER, "title": sid, "target": sid}
+                                        for sid in ("a", "b")]}])
+    a = _start(engine, tid, role=EXPLORER, plan_entry_id=plan_entry, step_id="a")
+    b = _start(engine, tid, role=EXPLORER, plan_entry_id=plan_entry, step_id="b")
+    assert (a["step"], b["step"]) == ("a", "b")
+    with pytest.raises(RunConflictError, match="already active"):
+        _start(engine, tid, role=EXPLORER, plan_entry_id=plan_entry, step_id="a")
+    with pytest.raises(RunConflictError, match="already active"):
+        _start(engine, tid, role="planner")
+
+
 def test_dead_pid_frees_the_task_immediately(engine):
     tid = _task(engine)
     _start(engine, tid, alive=DEAD)

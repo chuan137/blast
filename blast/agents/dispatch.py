@@ -37,6 +37,7 @@ from .runner import RUN_RESULT_MAX_CHARS, LiveRuns, RoleSpec, _BILLING_PHRASES, 
 log = logging.getLogger("blast.agents")
 
 Key = Tuple[str, str]  # (project_id, task_id)
+RunKey = Tuple[str, str, Optional[str]]  # (project_id, task_id, step_id); None for coordinator runs
 Handler = Callable[[Dict[str, Any]], None]
 
 # Phrases in the Claude Code result text that indicate a billing/credits problem.
@@ -83,7 +84,7 @@ class Dispatcher:
         self.specs: Dict[str, RoleSpec] = {}
         self.handlers: Dict[str, Optional[Handler]] = {}
         self._lock = threading.Lock()
-        self._running: Dict[Key, Tuple[str, str]] = {}  # (project, task) -> (role, cwd)
+        self._running: Dict[RunKey, Tuple[str, str]] = {}
         self._threads: Set[threading.Thread] = set()
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -126,6 +127,7 @@ class Dispatcher:
         if remaining > 0:
             return started
         reviewer_enabled = REVIEWER in self.specs
+        reserved_this_scan: Dict[Key, Set[str]] = {}
         for p in list_projects(self.home):
             cwd = self._cwd(p)
             if cwd is None:
@@ -144,30 +146,50 @@ class Dispatcher:
                     self._block_failed_steps(eng, tid, t)
                     self._block_unstartable(eng, tid, t, available)
                 for spec in self.specs.values():
-                    if self._stop.is_set():
-                        return started
-                    if self._billing_backoff_until > time.monotonic():
-                        return started
-                    if not self._has_slot(spec, cwd) or (p.id, tid) in self._running:
-                        continue
-                    if open_work(t, spec.name, max_attempts=spec.max_attempts,
-                                 reviewer_enabled=reviewer_enabled, alive=self.alive, tasks=tasks,
-                                 available_roles=set(self.specs),
-                                 auto_only=self.auto_only, manager_enabled=MANAGER in self.specs) is None:
-                        continue
-                    self._spawn(p.id, tid, spec, cwd)
-                    started.append((p.id, tid))
-                    break  # one run per task
+                    while True:
+                        if self._stop.is_set():
+                            return started
+                        if self._billing_backoff_until > time.monotonic():
+                            return started
+                        if not self._has_slot(spec, cwd):
+                            break
+                        with self._lock:
+                            task_runs = {key[2] for key in self._running if key[:2] == (p.id, tid)}
+                        if any(step is None for step in task_runs):
+                            break
+                        reserved_steps = ({step for step in task_runs if step is not None}
+                                          | reserved_this_scan.get((p.id, tid), set()))
+                        work = open_work(t, spec.name, max_attempts=spec.max_attempts,
+                                         reviewer_enabled=reviewer_enabled, alive=self.alive, tasks=tasks,
+                                         available_roles=set(self.specs), auto_only=self.auto_only,
+                                         manager_enabled=MANAGER in self.specs,
+                                         reserved_steps=reserved_steps)
+                        if work is None:
+                            break
+                        step_id = (work.get("step") or {}).get("id")
+                        if step_id is None and task_runs:
+                            break
+                        run_key = (p.id, tid, step_id)
+                        with self._lock:
+                            if run_key in self._running:
+                                break
+                            self._running[run_key] = (spec.name, cwd)
+                        self._spawn(p.id, tid, spec, cwd, step_id=step_id,
+                                    reserved_steps=reserved_steps)
+                        started.append((p.id, tid))
+                        if step_id is None:
+                            break
+                        reserved_this_scan.setdefault((p.id, tid), set()).add(step_id)
         return started
 
     def _block_failed_steps(self, eng: BlastEngine, tid: str, t: Dict[str, Any]) -> None:
         """Block current-stage steps whose role has exhausted its retry budget."""
         ps = plan_status(t)
-        if not ps["waiting"] or not ps["plan"] or ps["stage_index"] is None:
+        if not (ps["waiting"] or ps["unstarted"]) or not ps["plan"] or ps["stage_index"] is None:
             return
         entries = t.get("entries") or []
         stage_steps = current_stage_steps(ps["plan"], ps["stage_index"])
-        for sid in ps["waiting"]:
+        for sid in ps["waiting"] + ps["unstarted"]:
             step = next((s for s in stage_steps if s["id"] == sid), None)
             if step is None:
                 continue
@@ -199,6 +221,14 @@ class Dispatcher:
                     if isinstance(result, str) and result.strip():
                         return f"Retries exhausted; last run output:\n{result[:RUN_RESULT_MAX_CHARS]}"
                     return f"Retries exhausted; {finished.get('summary') or 'last run had no recorded output'}"
+        for run in reversed(pair_runs(entries, step_id=step_id, plan_entry=plan_entry)):
+            if run["started"].get("step") != step_id or run["finish_idx"] is None:
+                continue
+            finished = run["finished"] or {}
+            result = (finished.get("data") or {}).get("result")
+            if isinstance(result, str) and result.strip():
+                return f"Retries exhausted; last run output:\n{result[:RUN_RESULT_MAX_CHARS]}"
+            return f"Retries exhausted; {finished.get('summary') or 'last run had no recorded output'}"
         return "Retries exhausted; no AGENT_FINISHED output was recorded."
 
     def _block_unstartable(self, eng: BlastEngine, tid: str, t: Dict[str, Any],
@@ -224,17 +254,17 @@ class Dispatcher:
             mine = [c for r, c in self._running.values() if r == spec.name]
         return len(mine) < spec.max_running and mine.count(cwd) < spec.max_per_cwd
 
-    def _spawn(self, project: str, task: str, spec: RoleSpec, cwd: str) -> None:
-        key = (project, task)
-        with self._lock:
-            self._running[key] = (spec.name, cwd)
+    def _spawn(self, project: str, task: str, spec: RoleSpec, cwd: str, *,
+               step_id: Optional[str] = None, reserved_steps: Optional[Set[str]] = None) -> None:
+        key = (project, task, step_id)
 
         def go() -> None:
             out: Dict[str, Any] = {"project": project, "task": task, "role": spec.name, "ran": False}
             try:
                 out = self.runner(self.home, project, task, spec, cwd=cwd, live=self.live,
                                   reviewer_enabled=REVIEWER in self.specs, alive=self.alive,
-                                  auto_only=self.auto_only, manager_enabled=MANAGER in self.specs)
+                                  auto_only=self.auto_only, manager_enabled=MANAGER in self.specs,
+                                  expected_step=step_id, reserved_steps=reserved_steps)
                 log_run(out)
                 if _is_billing_error(out):
                     result_text = str(out.get("result") or "")
@@ -297,7 +327,7 @@ class Dispatcher:
         self._thread.start()
         return self
 
-    def running(self) -> Dict[Key, Tuple[str, str]]:
+    def running(self) -> Dict[RunKey, Tuple[str, str]]:
         with self._lock:
             return dict(self._running)
 

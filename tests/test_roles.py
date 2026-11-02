@@ -157,6 +157,7 @@ def test_steps_run_on_their_model_and_the_planner_never_resumes(tmp_path, e):
     assert out["ran"] and flag(seen[-1], "--model") == "haiku"
     started = [r for r in e.get_blackboard_state("t1")["entries"] if r["action"] == "AGENT_STARTED"][-1]
     assert started["model"] == "haiku" and started["role"] == EXPLORER
+    assert started["plan_entry"] == e.plan_status("t1")["plan"]["entry_id"] and started["step"] == "a"
 
     # The parent's planner runs again later: still a new session, not --resume.
     e.report_step("t1", "a", "Done.", refs=["refs/note.md"], author="claude-explorer")

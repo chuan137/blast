@@ -77,6 +77,46 @@ def test_scan_starts_open_tasks_across_projects_within_limits(home):
     d.stop()
 
 
+def test_scan_starts_distinct_same_stage_steps_in_parallel(home):
+    eng = _eng(home, "alpha")
+    eng.refs_dir.mkdir(parents=True, exist_ok=True)
+    (eng.refs_dir / "note.md").write_text("plan")
+    eng.declare_task(None, title="Auto", auto=True)
+    eng.record_plan("t1", "plan", "Go.", author="claude-planner", refs=["refs/note.md"],
+                    stages=[{"id": "s1", "steps": [
+                        {"id": sid, "role": EXPLORER, "title": sid, "target": sid}
+                        for sid in ("a", "b")]}])
+    runner = FakeRunner()
+    d = Dispatcher(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=2))
+
+    assert d.scan() == [("alpha", "t1"), ("alpha", "t1")]
+    assert set(d.running()) == {("alpha", "t1", "a"), ("alpha", "t1", "b")}
+    assert {key[2] for key in d.running()} == {"a", "b"}
+    runner.release.set()
+    assert _wait(lambda: not d.running())
+    d.stop()
+
+
+def test_scan_queues_parallel_steps_when_role_has_one_slot(home):
+    eng = _eng(home, "alpha")
+    eng.refs_dir.mkdir(parents=True, exist_ok=True)
+    (eng.refs_dir / "note.md").write_text("plan")
+    eng.declare_task(None, title="Auto", auto=True)
+    eng.record_plan("t1", "plan", "Go.", author="claude-planner", refs=["refs/note.md"],
+                    stages=[{"id": "s1", "steps": [
+                        {"id": sid, "role": EXPLORER, "title": sid, "target": sid}
+                        for sid in ("a", "b")]}])
+    runner = FakeRunner()
+    d = Dispatcher(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=1, max_per_cwd=1))
+
+    assert d.scan() == [("alpha", "t1")]
+    assert len(d.running()) == 1
+    assert d.scan() == []
+    runner.release.set()
+    assert _wait(lambda: not d.running())
+    d.stop()
+
+
 def test_finished_run_frees_a_slot_and_triggers_rescan(home):
     _eng(home, "alpha").declare_task("t_a1", "A1")
     _eng(home, "alpha").declare_task("t_a2", "A2")
@@ -146,6 +186,35 @@ def test_exhausted_step_retries_write_blocked_once_with_last_output(home):
     assert len(blocked) == 1
     assert blocked[0]["author"] == "blast" and blocked[0]["plan_entry"] == plan_id
     assert blocked[0]["step"] == "a" and "failure output 1" in blocked[0]["summary"]
+    d.stop()
+
+
+def test_exhausted_run_is_blocked_if_step_start_was_not_written(home):
+    eng = _eng(home, "alpha")
+    eng.refs_dir.mkdir(parents=True, exist_ok=True)
+    (eng.refs_dir / "note.md").write_text("plan")
+    eng.declare_task(None, title="Auto", auto=True)
+    plan_id = eng.record_plan("t1", "plan", "Go.", refs=["refs/note.md"], author="claude-planner",
+                              stages=[{"id": "s1", "steps": [
+                                  {"id": "a", "role": EXPLORER, "title": "A", "target": "A"}]}])
+    with open(eng.blackboard_file, "a", encoding="utf-8") as board:
+        for attempt in range(2):
+            run_id = f"t1.{2 + attempt * 2}"
+            board.write(json.dumps({"entry_id": run_id, "task": "t1", "action": "AGENT_STARTED",
+                                    "role": EXPLORER, "author": "claude-explorer", "step": "a",
+                                    "plan_entry": plan_id, "pid": 999999, "timestamp": time.time()}) + "\n")
+            board.write(json.dumps({"entry_id": f"t1.{3 + attempt * 2}", "task": "t1",
+                                    "action": "AGENT_FINISHED", "started_id": run_id, "role": EXPLORER,
+                                    "outcome": "error", "data": {"result": f"failure output {attempt}"},
+                                    "timestamp": time.time()}) + "\n")
+
+    d = Dispatcher(home, runner=FakeRunner(), alive=DEAD).subscribe(_spec())
+    assert d.scan() == []
+
+    blocked = [entry for entry in eng.get_blackboard_state("t1")["entries"]
+               if entry.get("action") == "BLOCKED"]
+    assert len(blocked) == 1 and blocked[0]["step"] == "a"
+    assert blocked[0]["plan_entry"] == plan_id and "failure output 1" in blocked[0]["summary"]
     d.stop()
 
 

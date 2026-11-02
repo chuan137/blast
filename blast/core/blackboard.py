@@ -1331,6 +1331,8 @@ class BlackboardMixin:
         author: str = "agent",
         cwd: Optional[str] = None,
         max_per_cwd: Optional[int] = None,
+        plan_entry_id: Optional[str] = None,
+        step_id: Optional[str] = None,
         now: Optional[float] = None,
         alive: Alive = pid_alive,
     ) -> Optional[Dict[str, Any]]:
@@ -1339,8 +1341,9 @@ class BlackboardMixin:
         Everything happens under the board's LOCK_EX, which is what makes check-and-start
         atomic across runners (blast-server, a manual round, another server on the home):
 
-        1. Refuse with RunConflictError while any run is active on the task, or while
-           ``max_per_cwd`` runs of ``role`` are active in ``cwd`` on this board.
+        1. Refuse conflicting runs on the task, or while ``max_per_cwd`` runs of ``role``
+           are active in ``cwd`` on this board. Distinct steps in the same plan may run
+           together; coordinator runs and unscoped legacy runs remain exclusive.
         2. Call ``launch(task_state, all_task_states)``. It re-checks that the role is due
            (a parent's planner and a planned child need the other tasks), spawns the
            process (``Popen`` returns in about a millisecond) and returns the fields to
@@ -1363,8 +1366,14 @@ class BlackboardMixin:
                 now = time.time() if now is None else now
 
                 busy = active_runs(t["entries"], now, alive)
-                if busy:
-                    s = busy[-1]["started"]
+                conflicts = [r for r in busy if not (
+                    step_id is not None
+                    and r["started"].get("step") is not None
+                    and r["started"].get("step") != step_id
+                    and r["started"].get("plan_entry") == plan_entry_id
+                )]
+                if conflicts:
+                    s = conflicts[-1]["started"]
                     raise RunConflictError(
                         f"{s.get('role')} run {s.get('entry_id')} (pid {s.get('pid')}) is already "
                         f"active on task {task!r}")
@@ -1390,6 +1399,10 @@ class BlackboardMixin:
                     "host": HOST,
                     **fields,
                 }
+                if step_id is not None:
+                    entry["step"] = step_id
+                    if plan_entry_id is not None:
+                        entry["plan_entry"] = plan_entry_id
                 entry.setdefault("summary", f"{role} run started (pid {entry.get('pid')})")
                 entry["timestamp"] = now
                 self._commit(f, state, entry)

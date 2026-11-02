@@ -193,6 +193,8 @@ def run_round(
     alive: Alive = pid_alive,
     auto_only: bool = False,
     manager_enabled: bool = True,
+    expected_step: Optional[str] = None,
+    reserved_steps: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Run one ``spec.name`` turn on ``project``/``task`` if the task is open for it. Blocking.
 
@@ -208,13 +210,34 @@ def run_round(
         return {**out, "skipped": f"project {project} has no root directory (blast project add-root)"}
     run_cwd = str(Path(root).expanduser().resolve())
 
+    tasks = eng.get_blackboard_state()["tasks"]
+    task_state = tasks.get(task)
+    if task_state is None:
+        return {**out, "skipped": f"unknown task {task!r}"}
+    candidate = None
+    if task_state.get("auto"):
+        candidate = open_work(task_state, spec.name, max_attempts=spec.max_attempts,
+                              reviewer_enabled=reviewer_enabled, alive=alive, tasks=tasks,
+                              auto_only=auto_only, manager_enabled=manager_enabled,
+                              reserved_steps=reserved_steps)
+        if candidate is None:
+            return {**out, "skipped": "nothing to do"}
+    candidate_step = (candidate.get("step") or {}).get("id") if candidate else None
+    if expected_step is not None and candidate_step != expected_step:
+        return {**out, "skipped": "step is no longer due"}
+    step_spec = (candidate or {}).get("step")
+    plan_entry_id = (candidate or {}).get("plan_entry")
+
     box: Dict[str, Any] = {}
 
     def launch(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         work = open_work(t, spec.name, max_attempts=spec.max_attempts,
                          reviewer_enabled=reviewer_enabled, alive=alive, tasks=tasks, auto_only=auto_only,
-                         manager_enabled=manager_enabled)
+                         manager_enabled=manager_enabled, reserved_steps=reserved_steps)
         if work is None:
+            return None
+        current_step = (work.get("step") or {}).get("id")
+        if candidate is not None and (current_step != candidate_step or work.get("plan_entry") != plan_entry_id):
             return None
         sess = last_session(t["entries"], spec.name, run_cwd) if spec.resume else None
         resume = sess is not None and sess[1] < spec.max_rounds_per_session
@@ -242,7 +265,8 @@ def run_round(
 
     try:
         started = eng.start_run(task, spec.name, launch, timeout=spec.timeout, author=spec.author,
-                                cwd=run_cwd, max_per_cwd=spec.max_per_cwd, alive=alive)
+                                cwd=run_cwd, max_per_cwd=spec.max_per_cwd,
+                                plan_entry_id=plan_entry_id, step_id=candidate_step, alive=alive)
     except RunConflictError as e:
         return {**out, "skipped": str(e)}
     except SpawnFailed as e:
@@ -257,7 +281,6 @@ def run_round(
 
     # For step runs, write STEP_START now (right after AGENT_STARTED, before the process does any work)
     ctx = box["ctx"]
-    step_spec = (ctx.work or {}).get("step") if ctx.work else None
     if step_spec is not None:
         plan_entries = [e for e in eng.get_blackboard_state(task)["entries"]
                         if e.get("action") == "PLAN" and e.get("decision") == "plan"]

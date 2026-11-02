@@ -63,11 +63,13 @@ def is_run_record(rec: Dict[str, Any]) -> bool:
     return rec.get("action") in RUN_ACTIONS
 
 
-def pair_runs(entries: Sequence[Dict[str, Any]]) -> List[Run]:
+def pair_runs(entries: Sequence[Dict[str, Any]], *, step_id: Optional[str] = None,
+              plan_entry: Optional[str] = None) -> List[Run]:
     """One dict per AGENT_STARTED, in board order, with its AGENT_FINISHED (or None).
 
     ``start_idx`` / ``finish_idx`` are positions in ``entries``, so callers can tell
-    which other entries a run wrote (those between the two).
+    which other entries a run wrote (those between the two). When filtering by a step,
+    untagged legacy runs are included conservatively because their step cannot be known.
     """
     runs: List[Run] = []
     by_id: Dict[str, Run] = {}
@@ -82,6 +84,15 @@ def pair_runs(entries: Sequence[Dict[str, Any]]) -> List[Run]:
             run = by_id.get(rec.get("started_id"))
             if run is not None and run["finished"] is None:
                 run["finished"], run["finish_idx"] = rec, i
+    if step_id is not None or plan_entry is not None:
+        def matches(run: Run) -> bool:
+            started = run["started"]
+            if started.get("step") is None:
+                return True
+            return ((step_id is None or started.get("step") == step_id)
+                    and (plan_entry is None or started.get("plan_entry") in (None, plan_entry)))
+
+        runs = [run for run in runs if matches(run)]
     return runs
 
 
@@ -109,8 +120,10 @@ def run_is_active(run: Run, now: Optional[float] = None, alive: Alive = pid_aliv
 
 
 def active_runs(entries: Sequence[Dict[str, Any]], now: Optional[float] = None,
-                alive: Alive = pid_alive) -> List[Run]:
-    return [r for r in pair_runs(entries) if run_is_active(r, now, alive)]
+                alive: Alive = pid_alive, *, step_id: Optional[str] = None,
+                plan_entry: Optional[str] = None) -> List[Run]:
+    return [r for r in pair_runs(entries, step_id=step_id, plan_entry=plan_entry)
+            if run_is_active(r, now, alive)]
 
 
 def attempts_since_progress(entries: Sequence[Dict[str, Any]], role: str) -> int:
