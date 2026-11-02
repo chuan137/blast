@@ -168,6 +168,25 @@ def test_steps_run_on_their_model_and_the_planner_never_resumes(tmp_path, e):
     assert started["work"]["kind"] in ("stage_done", "step")  # planner or step run
 
 
+def test_step_run_result_is_stored_with_a_size_limit(tmp_path, e):
+    e.declare_task(None, title="Auto", auto=True)
+    e.record_plan("t1", "plan", "Go.", author="claude-planner", refs=["refs/note.md"],
+                  stages=[{"id": "s1", "steps": [
+                      {"id": "a", "role": EXPLORER, "title": "A", "target": "A"}]}])
+    output = "x" * 1500
+
+    class ResultProc(FakeProc):
+        def communicate(self, timeout=None):
+            return json.dumps({"session_id": "from-claude", "total_cost_usd": 0.02, "result": output}), ""
+
+    out = run_round(tmp_path, TEST_PROJECT, "t1", explorer_spec(),
+                    popen=lambda cmd, **kw: ResultProc(cmd, lambda: None), alive=DEAD, auto_only=True)
+    assert out["ran"]
+    finished = next(e for e in e.get_blackboard_state("t1")["entries"] if e["action"] == "AGENT_FINISHED")
+    stored = finished["data"]["result"]
+    assert len(stored) == 1200 and stored.endswith("\n[truncated]")
+
+
 # -- stop hooks -----------------------------------------------------------------------------
 
 def _env(tmp_path, task):

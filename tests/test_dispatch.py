@@ -1,4 +1,5 @@
 """Dispatcher: TaskOpen across projects, per-role and per-cwd limits, rescan on finish, shutdown."""
+import json
 import sys
 import threading
 import time
@@ -111,6 +112,62 @@ def test_project_without_root_is_skipped(tmp_path):
     runner = FakeRunner()
     d = Dispatcher(tmp_path, runner=runner, auto_only=False).subscribe(_spec())
     assert d.scan() == []
+
+
+def test_exhausted_step_retries_write_blocked_once_with_last_output(home):
+    eng = _eng(home, "alpha")
+    eng.refs_dir.mkdir(parents=True, exist_ok=True)
+    (eng.refs_dir / "note.md").write_text("plan")
+    eng.declare_task(None, title="Auto", auto=True)
+    plan_id = eng.record_plan("t1", "plan", "Go.", refs=["refs/note.md"], author="claude-planner",
+                              stages=[{"id": "s1", "steps": [
+                                  {"id": "a", "role": EXPLORER, "title": "A", "target": "A"}]}])
+    with open(eng.blackboard_file, "a", encoding="utf-8") as board:
+        for attempt in range(2):
+            run_id = f"t1.{3 + attempt * 3}"
+            board.write(json.dumps({"entry_id": run_id, "task": "t1", "action": "AGENT_STARTED",
+                                    "role": EXPLORER, "author": "claude-explorer", "pid": 999999,
+                                    "timestamp": time.time()}) + "\n")
+            board.write(json.dumps({"entry_id": f"t1.{4 + attempt * 3}", "task": "t1", "action": "STEP_START",
+                                    "author": "claude-explorer", "plan_entry": plan_id, "step": "a",
+                                    "stage": "s1", "stage_index": 0, "role": EXPLORER,
+                                    "timestamp": time.time()}) + "\n")
+            board.write(json.dumps({"entry_id": f"t1.{5 + attempt * 3}", "task": "t1",
+                                    "action": "AGENT_FINISHED", "started_id": run_id, "role": EXPLORER,
+                                    "outcome": "error", "data": {"result": f"failure output {attempt}"},
+                                    "timestamp": time.time()}) + "\n")
+
+    d = Dispatcher(home, runner=FakeRunner(), alive=DEAD).subscribe(_spec())
+    assert d.scan() == []
+    assert d.scan() == []
+
+    entries = eng.get_blackboard_state("t1")["entries"]
+    blocked = [entry for entry in entries if entry.get("action") == "BLOCKED"]
+    assert len(blocked) == 1
+    assert blocked[0]["author"] == "blast" and blocked[0]["plan_entry"] == plan_id
+    assert blocked[0]["step"] == "a" and "failure output 1" in blocked[0]["summary"]
+    d.stop()
+
+
+def test_missing_step_role_writes_blocked_instead_of_ask(home):
+    eng = _eng(home, "alpha")
+    eng.refs_dir.mkdir(parents=True, exist_ok=True)
+    (eng.refs_dir / "note.md").write_text("plan")
+    eng.declare_task(None, title="Auto", auto=True)
+    plan_id = eng.record_plan("t1", "plan", "Go.", refs=["refs/note.md"], author="claude-planner",
+                              stages=[{"id": "s1", "steps": [
+                                  {"id": "a", "role": "implementer", "title": "A", "target": "A"}]}])
+
+    d = Dispatcher(home, runner=FakeRunner(), alive=DEAD).subscribe(_spec())
+    assert d.scan() == []
+
+    entries = eng.get_blackboard_state("t1")["entries"]
+    blocked = [entry for entry in entries if entry.get("action") == "BLOCKED"]
+    assert len(blocked) == 1
+    assert blocked[0]["author"] == "blast" and blocked[0]["plan_entry"] == plan_id
+    assert blocked[0]["step"] == "a" and blocked[0]["summary"] == "no agent for implementer"
+    assert not any(entry.get("action") == "PLAN" and entry.get("decision") == "ask" for entry in entries)
+    d.stop()
 
 
 HANG = "import time; time.sleep(60)"

@@ -34,6 +34,7 @@ log = logging.getLogger("blast.agents")
 _BILLING_PHRASES = ("out of credits", "credit balance", "billing", "payment", "usage limit",
                     "quota exceeded", "insufficient credits", "account has run out",
                     "5-hour limit", "hour limit", "rate limit", "resets ", "too many requests")
+RUN_RESULT_MAX_CHARS = 1200
 
 
 class _CostFilter(logging.Filter):
@@ -301,12 +302,17 @@ def run_round(
     sid = res.get("session_id") or ctx.session_id
     cost = res.get("total_cost_usd")
     seconds = round(time.time() - t0, 1)
-    result_text = res.get("result") or ""
+    result_text = str(res.get("result") or "")
     billing = outcome == "error" and any(p in result_text.lower() for p in _BILLING_PHRASES)
     usage, models = _usage(res), _models(res)
     finished = eng.finish_run(task, started["entry_id"], outcome, session_id=sid, cost_usd=cost,
                               data={"subtype": res.get("subtype"), "seconds": seconds,
                                     "returncode": proc.returncode,
+                                    **({"result": (
+                                        result_text[:RUN_RESULT_MAX_CHARS - len("\n[truncated]")] + "\n[truncated]"
+                                        if len(result_text) > RUN_RESULT_MAX_CHARS
+                                        else result_text
+                                    )} if result_text else {}),
                                     **({"usage": usage} if usage else {}),
                                     **({"models": models} if models else {}),
                                     **({"billing_error": True} if billing else {})})

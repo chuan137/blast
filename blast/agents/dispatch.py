@@ -27,12 +27,12 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from ..core import BlastEngine
 from ..core.plans import (
-    DEFAULT_HARNESS_AUTHOR, current_stage_steps, is_parent, next_step, plan_status,
+    BLOCKED, DEFAULT_HARNESS_AUTHOR, current_stage_steps, is_parent, next_step, plan_status,
 )
 from ..projects import Project, list_projects
-from ..runs import Alive, pid_alive
-from .policy import MANAGER, REVIEWER, open_work
-from .runner import LiveRuns, RoleSpec, _BILLING_PHRASES, log_run, run_round
+from ..runs import Alive, pair_runs, pid_alive
+from .policy import DEFAULT_MAX_ATTEMPTS, MANAGER, REVIEWER, open_work, step_failed
+from .runner import RUN_RESULT_MAX_CHARS, LiveRuns, RoleSpec, _BILLING_PHRASES, log_run, run_round
 
 log = logging.getLogger("blast.agents")
 
@@ -139,9 +139,10 @@ class Dispatcher:
             available = set(self.specs)
             for tid, t in tasks.items():  # board order: oldest declared first
                 # Before dispatching: detect steps whose role has no running agent and
-                # write a PLAN ask directly — no planner run needed.
+                # detect steps that exhausted their retries.
                 if self.auto_only and is_parent(t) and t.get("status") == "EXPLORING":
-                    self._ask_if_unstartable(eng, tid, t, available)
+                    self._block_failed_steps(eng, tid, t)
+                    self._block_unstartable(eng, tid, t, available)
                 for spec in self.specs.values():
                     if self._stop.is_set():
                         return started
@@ -159,40 +160,64 @@ class Dispatcher:
                     break  # one run per task
         return started
 
-    def _ask_if_unstartable(self, eng: BlastEngine, tid: str, t: Dict[str, Any],
-                             available: Set[str]) -> None:
-        """Write a PLAN ask when every unstarted step in the current stage needs a role
-        that has no running agent. Called once per scan per task — idempotent because the
-        resulting 'ask' decision will make coordinator_due return None next scan."""
-        from ..runs import active_runs
+    def _block_failed_steps(self, eng: BlastEngine, tid: str, t: Dict[str, Any]) -> None:
+        """Block current-stage steps whose role has exhausted its retry budget."""
         ps = plan_status(t)
-        if not ps["unstarted"] or ps["decision"] == "ask":
+        if not ps["waiting"] or not ps["plan"] or ps["stage_index"] is None:
             return
-        if active_runs(t.get("entries") or [], None, self.alive):
+        entries = t.get("entries") or []
+        stage_steps = current_stage_steps(ps["plan"], ps["stage_index"])
+        for sid in ps["waiting"]:
+            step = next((s for s in stage_steps if s["id"] == sid), None)
+            if step is None:
+                continue
+            role_spec = self.specs.get(step["role"])
+            max_attempts = role_spec.max_attempts if role_spec else DEFAULT_MAX_ATTEMPTS
+            if not step_failed(t, sid, max_attempts=max_attempts, alive=self.alive):
+                continue
+            reason = self._failed_step_reason(entries, sid, ps["plan"]["entry_id"])
+            try:
+                eid = eng.block_step(tid, sid, reason, author=DEFAULT_HARNESS_AUTHOR)
+                log.info("task %s: step %s exhausted retries — wrote BLOCKED %s", tid, sid, eid)
+            except Exception as e:  # noqa: BLE001
+                log.warning("task %s: could not block failed step %s: %s", tid, sid, e)
+
+    @staticmethod
+    def _failed_step_reason(entries: List[Dict[str, Any]], step_id: str, plan_entry: str) -> str:
+        """The last result text for this step, or a clear fallback for legacy run records."""
+        starts = [(i, e) for i, e in enumerate(entries)
+                  if e.get("action") == "STEP_START" and e.get("step") == step_id
+                  and e.get("plan_entry") in (None, plan_entry)]
+        if starts:
+            step_start_idx = starts[-1][0]
+            for run in reversed(pair_runs(entries)):
+                if (run["start_idx"] < step_start_idx
+                        and run["finish_idx"] is not None
+                        and run["finish_idx"] > step_start_idx):
+                    finished = run["finished"] or {}
+                    result = (finished.get("data") or {}).get("result")
+                    if isinstance(result, str) and result.strip():
+                        return f"Retries exhausted; last run output:\n{result[:RUN_RESULT_MAX_CHARS]}"
+                    return f"Retries exhausted; {finished.get('summary') or 'last run had no recorded output'}"
+        return "Retries exhausted; no AGENT_FINISHED output was recorded."
+
+    def _block_unstartable(self, eng: BlastEngine, tid: str, t: Dict[str, Any],
+                           available: Set[str]) -> None:
+        """Write BLOCKED for each unstarted current-stage step with no running role."""
+        ps = plan_status(t)
+        if not ps["unstarted"] or not ps["plan"] or ps["stage_index"] is None:
             return
-        stage_steps = current_stage_steps(ps["plan"], ps["stage_index"]) if ps["plan"] and ps["stage_index"] is not None else []
-        unstartable = [sid for sid in ps["unstarted"]
-                       if next((s["role"] for s in stage_steps if s["id"] == sid), None) not in available]
-        if not unstartable or len(unstartable) < len(ps["unstarted"]):
-            return  # at least one step can be dispatched: wait
-        missing_roles = sorted({
-            s["role"] for s in stage_steps if s["id"] in unstartable
-        })
-        step_titles = {s["id"]: s.get("title", s["id"]) for s in stage_steps}
-        lines = [f'- {sid} ({step_titles.get(sid, sid)})' for sid in unstartable]
-        question = (
-            f"The plan needs the following step(s) to run, but no agent for "
-            f"{', '.join(missing_roles)} is running on this server:\n"
-            + "\n".join(lines)
-            + "\nPlease start the required agent(s), or do the work yourself and reply when done."
-        )
-        try:
-            eng.record_plan(tid, "ask",
-                            summary=f"Waiting for {', '.join(missing_roles)}: no agent running",
-                            question=question, author=DEFAULT_HARNESS_AUTHOR)
-            log.info("task %s: no agent for %s — wrote ask", tid, ", ".join(missing_roles))
-        except Exception as e:  # noqa: BLE001
-            log.warning("task %s: could not write ask for unstartable steps: %s", tid, e)
+        stage_steps = current_stage_steps(ps["plan"], ps["stage_index"])
+        for sid in ps["unstarted"]:
+            step = next((s for s in stage_steps if s["id"] == sid), None)
+            if step is None or step["role"] in available:
+                continue
+            try:
+                eid = eng.block_step(tid, sid, f"no agent for {step['role']}",
+                                     author=DEFAULT_HARNESS_AUTHOR)
+                log.info("task %s: no agent for %s — wrote BLOCKED %s", tid, step["role"], eid)
+            except Exception as e:  # noqa: BLE001
+                log.warning("task %s: could not block unstartable step %s: %s", tid, sid, e)
 
     def _has_slot(self, spec: RoleSpec, cwd: str) -> bool:
         with self._lock:
