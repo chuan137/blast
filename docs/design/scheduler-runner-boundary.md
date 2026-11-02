@@ -49,8 +49,8 @@ The assignment API may ask the engine for session-resumption data, but does not 
 Process success requires a zero exit status and a structured result without an error;
 whether the assigned work met its goal is a scheduler/domain decision.
 The assignment API does not return a `wrote` field or attribute entries in its run
-window to the child. The temporary `run_round` adapter retains legacy progress checks
-and interval readback until it is removed. An interval is not attribution.
+window to the child. Process success is independent of task progress; an interval is
+not attribution.
 
 ## Run status: board first, notification second
 
@@ -100,13 +100,12 @@ and lets fan-out assign distinct planned steps concurrently.
   supervises the process, records `AGENT_STARTED` / `AGENT_FINISHED`, and bases its
   outcome on exit status and structured output, independently of board progress.
   It does not choose work, write `STEP_START`, or read back task contributions.
-  Process spawning, waiting, group cleanup and outcome recording are shared with
-  the legacy adapter rather than duplicated. Live tracking uses the unique start
-  entry ID, including concurrent assignments on the same task and role.
-- **Board API:** `BlastEngine.last_run_session()` and `run_entries()` provide the
-  session-resume and legacy interval reads without making the agent runner parse run
-  records. `run_entries()` and `run_made_progress()` are used only by the legacy
-  adapter, not the assignment API.
+  Process spawning, waiting, group cleanup and outcome recording are implemented in
+  the assignment API. Live tracking uses the unique start entry ID, including
+  concurrent assignments on the same task and role.
+- **Board API:** `BlastEngine.last_run_session()` provides session-resume data without
+  making the agent runner parse run records. Legacy interval reads and progress checks
+  have been removed.
 - **Automatic scheduler migration completed:** `Dispatcher` now owns work selection,
   capacity, fresh-board revalidation, in-memory reservations and `STEP_START` for planned
   assignments, then calls `agent_runner.run()` with a frozen `RunAssignment`. It holds a
@@ -114,10 +113,12 @@ and lets fan-out assign distinct planned steps concurrently.
   kernel releases that lock if the owning process exits unexpectedly. Completion wakes
   the dispatcher, and periodic durable-board rescans recover missed notifications and
   make retry/continuation decisions from current state.
-- **Compatibility remains:** `run_round()` still selects work and serves direct agent
-  and reviewer CLI calls. Those direct-run entry points are intentionally not migrated
-  in this phase; the service's automatic dispatcher (including reviewer watch mode)
-  uses the scheduler assignment path.
+- **Direct round migration completed:** `blast agents round` and `blast reviewer round`
+  submit one task/role request through `Dispatcher.run_once()`. The scheduler owns
+  policy selection, freshness validation, reservation and launch; it rejects the
+  request when another scheduler already holds the `BLAST_HOME` lock. The legacy
+  runner-side `run_round()` work-selection path has been deleted. Reviewer watch mode
+  continues to use the automatic scheduler.
 - **Validation:** direct assignment tests cover exit status/structured output, absence
   of policy and contribution reads, session reuse/rotation, usage/model collection,
   spawn and start-commit failures, waiting exceptions, start-before-child-write
@@ -126,12 +127,11 @@ and lets fan-out assign distinct planned steps concurrently.
   `.venv/bin/pytest tests/test_runs.py tests/test_roles.py tests/test_dispatch.py tests/test_plan_policy.py tests/test_projects.py`.
   Scheduler tests cover single-owner coordination, immutable assignment delivery,
   STEP_START-before-launch ordering, stale selection rejection, launch-failure
-  reservation release, role capacity, parallel plan steps, and periodic rescanning.
-  The focused command passed 128 tests. The full suite passed 609 tests and retained
-  the four known dashboard assertion failures below.
-  Dashboard has four separately known stale UI assertions concerning missing
-  `toggleParent` / `withPlanLink` / `planNext` names; passing the focused command does
-  not mean the entire suite is green.
+  reservation release, role capacity, parallel plan steps, periodic rescanning, and
+  direct one-shot dispatch/lock rejection. The focused command passed 127 tests after
+  direct-round migration. The full suite passed 608 tests; four known dashboard
+  assertions remain failing on missing `toggleParent` / `withPlanLink` / `planNext`
+  names.
 
 ### Remaining migration
 
@@ -139,38 +139,20 @@ and lets fan-out assign distinct planned steps concurrently.
    the assignment API as `agent_runner.run(...)`; no file rename is needed.
    Keep process-group management, timeout, subprocess result parsing, usage/cost
    collection, and `AGENT_STARTED` / `AGENT_FINISHED` writes here. Keep session reads
-   behind `BlastEngine`, and preserve launch/start-record ordering under the board
-   lock. The legacy adapter remains a compatibility entry point, not a second
-   target execution API.
+   behind `BlastEngine`, and preserve launch/start-record ordering under the board lock.
 2. **Unique automatic scheduler completed:** `Dispatcher` is the sole automatic
    work-selection path and enforces one owner per canonical `BLAST_HOME`. It validates
    planned assignments against a fresh replay, reserves them, writes `STEP_START`
    before launch, and calls `agent_runner.run()`. Board notifications are optimizations;
    periodic replays recover missed wake-ups.
-3. **Remaining direct-run callers:** direct `blast.agents` and `blast.reviewer` CLI
-   commands still use `run_round()` as a compatibility path. They are outside this
-   phase and must be reconciled before removing the adapter. User-started interactive
-   sessions remain ordinary board-context operations and are not scheduler-owned. Any
-   future board-driven manual dispatch must use the same unique scheduler.
-4. **Remove transitional behavior and dependencies:** after no callers remain:
-   - delete `run_round()` and remove its export from `blast/agents/__init__.py`;
-   - remove `open_work`, `REVIEWER`, and `DEFAULT_MAX_ATTEMPTS` imports from
-     `blast/agents/runner.py`;
-   - remove `Alive` / `pid_alive` from agent runner imports and remove the legacy `alive`,
-     `auto_only`, `reviewer_enabled`, `manager_enabled`, `expected_step`, and
-     `reserved_steps` agent runner parameters;
-   - remove agent-runner-side plan selection, candidate revalidation, and `STEP_START`
-     writing; those belong to the scheduler;
-   - remove `BlastEngine.run_made_progress()` if no consumer remains; process success
-     must not be inferred from task progress;
-   - remove the shared lifecycle helper's `legacy_progress` switch, legacy `wrote`
-     result/log formatting, and `_brief()` interval summary helper; the assignment
-     API already omits this readback;
-   - move scheduling-only fields/policy (`max_attempts`, role concurrency limits and
-     work eligibility) out of agent runner configuration if they are no longer needed to
-     construct the process;
-   - update role/reviewer entry points, tests, docs and exports to use scheduler
-     assignments rather than `run_round()`.
+3. **Remaining cleanup:** the two direct `round` commands and automatic Dispatcher now
+   use scheduler assignments. `run_round()`, its policy selection and progress-readback
+   path, `BlastEngine.run_entries()` / `run_made_progress()`, the `legacy_progress`
+   switch, and legacy `wrote` formatting have been removed. Remaining follow-up is to
+   decide whether scheduling-only fields (`max_attempts`, `max_running`, `max_per_cwd`)
+   should move out of `RoleSpec` into scheduler-specific configuration. User-started
+   interactive sessions remain ordinary board-context operations and are not scheduler-
+   owned. Any future board-driven manual dispatch must use the same unique scheduler.
 
-The temporary `run_round()` compatibility adapter is a second work-selection path,
-not part of the target design; remove it rather than retaining it as a hidden fallback.
+The scheduler does not move into Blackboard: it owns work selection and dispatch,
+while Blackboard remains the durable event log accessed through `BlastEngine`.

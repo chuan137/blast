@@ -26,8 +26,8 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from ..core import BlastEngine
-from ..core.runs import DEFAULT_TIMEOUT, Alive, pid_alive
-from .policy import DEFAULT_MAX_ATTEMPTS, REVIEWER, open_work
+from ..core.runs import DEFAULT_TIMEOUT
+from .limits import DEFAULT_MAX_ATTEMPTS
 
 log = logging.getLogger("blast.agents")
 
@@ -199,16 +199,6 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
         raise SpawnFailed(str(e)) from e
 
 
-def _brief(e: Dict[str, Any]) -> str:
-    """One written entry, as the server log shows it: `RESOLVE_TASK t2.4 RESOLVED`."""
-    act, eid = e.get("action"), e.get("entry_id")
-    if act == "STEP_START":
-        return f"STEP_START {e.get('step')} ({e.get('role')})"
-    tag = {"DECIDER_CHECK": e.get("verdict"), "RESOLVE_TASK": e.get("status"), "PLAN": e.get("decision"),
-           "CRITIQUE": e.get("critique_type"), "REPORT": e.get("step"), "BLOCKED": e.get("step")}.get(act)
-    return f"{act} {eid}" + (f" {tag}" if tag else "")
-
-
 def run(
     home: Path,
     project: str,
@@ -274,7 +264,6 @@ def _execute(
     spec: RoleSpec,
     *,
     live: Optional[LiveRuns],
-    legacy_progress: bool = False,
 ) -> Dict[str, Any]:
     project, task = ctx.project, ctx.task
     t0 = time.monotonic()
@@ -307,8 +296,6 @@ def _execute(
         outcome = "ok"
     else:
         outcome = "error"
-    if outcome == "ok" and legacy_progress and not eng.run_made_progress(task, started["entry_id"]):
-        outcome = "error"
     sid = res.get("session_id") or ctx.session_id
     cost = res.get("total_cost_usd")
     seconds = round(time.monotonic() - t0, 1)
@@ -326,130 +313,12 @@ def _execute(
                                     **({"usage": usage} if usage else {}),
                                     **({"models": models} if models else {}),
                                     **({"billing_error": True} if billing else {})})
-    legacy_fields: Dict[str, Any] = {}
-    if legacy_progress:
-        legacy_fields["wrote"] = [_brief(e) for e in eng.run_entries(task, started["entry_id"])]
     return {"project": project, "task": task, "role": spec.name,
             "ran": True, "ok": outcome == "ok", "outcome": outcome, "work": started.get("work"),
             "model": started.get("model"),
             "started": started["entry_id"], "finished": finished, "session_id": sid, "resumed": ctx.resume,
             "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
-            "usage": usage, "models": models, "result": res.get("result"), **legacy_fields}
-
-
-def run_round(
-    home: Path,
-    project: str,
-    task: str,
-    spec: RoleSpec,
-    *,
-    cwd: Optional[str] = None,
-    popen: Callable[..., subprocess.Popen] = subprocess.Popen,
-    live: Optional[LiveRuns] = None,
-    reviewer_enabled: bool = True,
-    alive: Alive = pid_alive,
-    auto_only: bool = False,
-    manager_enabled: bool = True,
-    expected_step: Optional[str] = None,
-    reserved_steps: Optional[Any] = None,
-) -> Dict[str, Any]:
-    """Transitional adapter: choose work using the legacy policy, then run it.
-
-    The scheduler migration will replace this entry point with ``run``.
-    ``cwd`` defaults to the project's first root. Returns
-    ``{"project", "task", "role", "ran", "skipped"?, "outcome"?, "ok"?, ...}``; never
-    raises for an agent failure (spawn failure, timeout, bad output).
-    """
-    home = Path(home)
-    out: Dict[str, Any] = {"project": project, "task": task, "role": spec.name, "ran": False}
-    eng = BlastEngine(str(home), project=project)
-    root = cwd or (eng.project.roots[0] if eng.project and eng.project.roots else None)
-    if not root:
-        return {**out, "skipped": f"project {project} has no root directory (blast project add-root)"}
-    run_cwd = str(Path(root).expanduser().resolve())
-
-    tasks = eng.get_blackboard_state()["tasks"]
-    task_state = tasks.get(task)
-    if task_state is None:
-        return {**out, "skipped": f"unknown task {task!r}"}
-    candidate = None
-    if task_state.get("auto"):
-        candidate = open_work(task_state, spec.name, max_attempts=spec.max_attempts,
-                              reviewer_enabled=reviewer_enabled, alive=alive, tasks=tasks,
-                              auto_only=auto_only, manager_enabled=manager_enabled,
-                              reserved_steps=reserved_steps)
-        if candidate is None:
-            return {**out, "skipped": "nothing to do"}
-    candidate_step = (candidate.get("step") or {}).get("id") if candidate else None
-    if expected_step is not None and candidate_step != expected_step:
-        return {**out, "skipped": "step is no longer due"}
-    step_spec = (candidate or {}).get("step")
-    plan_entry_id = (candidate or {}).get("plan_entry")
-
-    box: Dict[str, Any] = {}
-
-    def launch(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-        work = open_work(t, spec.name, max_attempts=spec.max_attempts,
-                         reviewer_enabled=reviewer_enabled, alive=alive, tasks=tasks, auto_only=auto_only,
-                         manager_enabled=manager_enabled, reserved_steps=reserved_steps)
-        if work is None:
-            return None
-        current_step = (work.get("step") or {}).get("id")
-        if candidate is not None and (current_step != candidate_step or work.get("plan_entry") != plan_entry_id):
-            return None
-        sess = eng.last_run_session(task, spec.name, run_cwd, entries=t["entries"]) if spec.resume else None
-        resume = sess is not None and sess[1] < spec.max_rounds_per_session
-        sid = sess[0] if resume else str(uuid.uuid4())
-        ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=spec.author,
-                         cwd=run_cwd, work=work, session_id=sid, resume=resume,
-                         model=(work.get("step") or {}).get("model"))
-        proc = _spawn(ctx, spec, popen)
-        box.update(proc=proc, ctx=ctx)
-        fields: Dict[str, Any] = {"pid": proc.pid, "session_id": sid, "resumed": resume}
-        if work.get("entry"):
-            fields["work"] = {"kind": work["kind"], "entry_id": work["entry"].get("entry_id")}
-        else:
-            fields["work"] = {"kind": work["kind"]}
-        if work.get("failed"):
-            fields["work"]["failed"] = list(work["failed"])
-        model = ctx.model or spec.model
-        if model:
-            fields["model"] = model
-        return fields
-
-    try:
-        started = eng.start_run(task, spec.name, launch, timeout=spec.timeout, author=spec.author,
-                                cwd=run_cwd, plan_entry_id=plan_entry_id, step_id=candidate_step)
-    except SpawnFailed as e:
-        return {**out, "ok": False, "outcome": "error", "subtype": "spawn_failed", "result": str(e)}
-    except BaseException:
-        if "proc" in box:  # spawned, but AGENT_STARTED was not written: don't leave it running
-            _reap(box["proc"])
-        raise
-    if started is None:
-        return {**out, "skipped": "nothing to do"}
-
-    # Legacy assignment recording remains here until scheduler migration.
-    ctx = box["ctx"]
-    if step_spec is not None:
-        try:
-            plan_entries = [e for e in eng.get_blackboard_state(task)["entries"]
-                            if e.get("action") == "PLAN" and e.get("decision") == "plan"]
-            if plan_entries:
-                plan_e = plan_entries[-1]
-                stages = plan_e.get("stages") or []
-                stage_index = next((i for i, s in enumerate(stages)
-                                    for st in s.get("steps", []) if st.get("id") == step_spec["id"]), 0)
-                stage = stages[stage_index] if stage_index < len(stages) else {}
-                eng.start_step(task, step_spec["id"], plan_entry_id=plan_e["entry_id"],
-                                stage_id=stage.get("id", "s1"), stage_index=stage_index,
-                                role=step_spec.get("role", spec.name), model=step_spec.get("model"),
-                                author=spec.author)
-        except Exception:  # noqa: BLE001 - legacy STEP_START failure must not strand the process
-            log.warning("run %s: could not write STEP_START for step %s", started["entry_id"],
-                        step_spec.get("id"), exc_info=True)
-
-    return _execute(eng, ctx, box["proc"], started, spec, live=live, legacy_progress=True)
+            "usage": usage, "models": models, "result": res.get("result")}
 
 
 def _usage(res: Dict[str, Any]) -> Dict[str, int]:
@@ -510,7 +379,6 @@ def log_run(out: Dict[str, Any]) -> None:
         return
     work = out.get("work") or {}
     why = work.get("kind", "?") + (f" {work['entry_id']}" if work.get("entry_id") else "")
-    interval = ", wrote " + (", ".join(out["wrote"]) or "nothing") if "wrote" in out else ""
     outcome = out.get("outcome")
     cost = out.get("cost_usd") or 0.0
     fields = {"role": role, "topic": topic,
@@ -519,9 +387,8 @@ def log_run(out: Dict[str, Any]) -> None:
     u = out.get("usage") or {}
     tokens = (f" tokens in={u.get('in', 0)} cache_write={u.get('cache_write', 0)} "
               f"cache_read={u.get('cache_read', 0)} out={u.get('out', 0)}") if u else ""
-    _log("run %s..%s: %s%s (%s, session %s %s)%s",
-         out.get("started"), out.get("finished"), outcome,
-         interval, why, (out.get("session_id") or "")[:8],
+    _log("run %s..%s: %s (%s, session %s %s)%s",
+         out.get("started"), out.get("finished"), outcome, why, (out.get("session_id") or "")[:8],
          "resumed" if out.get("resumed") else "new",
          tokens + (f" models={','.join(out['models'])}" if out.get("models") else ""),
          extra=fields)
@@ -531,4 +398,4 @@ def log_run(out: Dict[str, Any]) -> None:
 
 
 __all__ = ["LiveRuns", "RoleSpec", "RunAssignment", "RunContext", "SpawnFailed", "kill_group", "log_run",
-           "run", "run_round", "REVIEWER"]
+           "run"]

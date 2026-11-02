@@ -109,6 +109,6 @@ def build_command(ctx: RunContext, model: Optional[str] = None, claude_bin: str 
 
 def reviewer_spec(*, model: Optional[str] = None, timeout: float = DEFAULT_TIMEOUT,
                   claude_bin: str = "claude", **limits) -> RoleSpec:
-    """The reviewer as a RoleSpec for ``blast.agents.run_round`` and the dispatcher."""
+    """The reviewer as a RoleSpec for the scheduler and agent runner."""
     return RoleSpec(name=REVIEWER, author=REVIEWER_AUTHOR, timeout=timeout, env=reviewer_env, model=model,
                     command=lambda ctx: build_command(ctx, model, claude_bin), **limits)

@@ -9,7 +9,7 @@
 现有基础：
 
 - board 是按项目分区的 append-only 日志，所有协调都通过它完成（`docs/design/blackboard-events.md`）。
-- `Dispatcher`（`blast/agents/dispatch.py`）扫描所有项目的 board，按 `policy.open_work` 找到某个角色该接手的任务，用 `run_round` 拉起一次性的 `claude -p` 进程，用 `AGENT_STARTED` / `AGENT_FINISHED` 记录每次运行（含模型和 `cost_usd`）。
+- `Dispatcher`（`blast/agents/dispatch.py`）扫描所有项目的 board，按 `policy.open_work` 找到某个角色该接手的任务，并通过 `agent_runner.run()` 拉起一次性的 `claude -p` 进程，用 `AGENT_STARTED` / `AGENT_FINISHED` 记录每次运行（含模型和 `cost_usd`）。手动 `round` 请求也由该 dispatcher 选工作并遵守唯一 scheduler 锁。
 
 ## 核心思路
 

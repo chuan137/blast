@@ -1,4 +1,4 @@
-"""Agent runs on the board: AGENT_STARTED / AGENT_FINISHED, open-for-role policy, run_round."""
+"""Agent runs on the board: AGENT_STARTED / AGENT_FINISHED and assignment execution."""
 import json
 import os
 import subprocess
@@ -11,7 +11,8 @@ import pytest
 
 from blast.agents.policy import EXPLORER, REVIEWER, REVIEWER_AUTHOR, open_work, orphaned_turn
 from blast.agents import runner as agent_runner
-from blast.agents.runner import LiveRuns, RoleSpec, RunAssignment, run_round
+from blast.agents.dispatch import Dispatcher
+from blast.agents.runner import LiveRuns, RoleSpec, RunAssignment
 from blast.core.projects import add_root
 from blast.core.runs import (
     AGENT_FINISHED,
@@ -88,9 +89,9 @@ def test_engine_run_queries_keep_run_record_logic_behind_board_api(engine):
     engine.record_turn(tid, action="PROPOSE", summary="Board progress.")
     engine.finish_run(tid, started["entry_id"], "ok")
 
-    assert engine.run_made_progress(tid, started["entry_id"])
-    assert [entry["action"] for entry in engine.run_entries(tid, started["entry_id"])] == ["PROPOSE"]
     assert engine.last_run_session(tid, EXPLORER, "/repo") == ("s-1", 1)
+    assert not hasattr(engine, "run_entries")
+    assert not hasattr(engine, "run_made_progress")
 
 
 def test_start_run_records_multiple_runs_on_the_same_task(engine):
@@ -259,7 +260,7 @@ def test_interactive_turn_is_never_taken_over(engine):
     assert open_work(t, EXPLORER, alive=DEAD) is None
 
 
-# -- run_round with real processes -------------------------------------------------
+# -- scheduler and assignment API with real processes -------------------------------
 
 AGENT = """
 import json, os, sys
@@ -293,9 +294,9 @@ def project_root(tmp_path, engine):
     return root
 
 
-def test_run_round_ok_records_start_finish_and_resumes_session(tmp_path, engine, project_root):
+def test_scheduler_round_records_start_finish_and_resumes_session(tmp_path, engine, project_root):
     tid = _task(engine)
-    out = run_round(tmp_path, TEST_PROJECT, tid, _spec(AGENT))
+    out = Dispatcher(tmp_path).run_once(TEST_PROJECT, tid, _spec(AGENT))
     assert out["ran"] and out["outcome"] == "ok", out
     assert out["resumed"] is False and out["cost_usd"] == 0.01
     t = _state(engine, tid)
@@ -304,31 +305,26 @@ def test_run_round_ok_records_start_finish_and_resumes_session(tmp_path, engine,
     assert t["entries"][1]["cwd"] == str(project_root.resolve())
 
     # The task is now the reviewer's; with no reviewer subscribed, explorer takes it and resumes.
-    out2 = run_round(tmp_path, TEST_PROJECT, tid, _spec(AGENT), reviewer_enabled=False)
+    out2 = Dispatcher(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, _spec(AGENT))
     assert out2["outcome"] == "ok" and out2["resumed"] is True
     assert out2["session_id"] == out["session_id"]
 
 
-def test_run_round_skips_when_not_open(tmp_path, engine, project_root):
+def test_scheduler_round_skips_when_not_open(tmp_path, engine, project_root):
     tid = _task(engine)
     _start(engine, tid, launch=_launch(pid=os.getpid()))
-    out = run_round(tmp_path, TEST_PROJECT, tid, _spec(AGENT))
+    out = Dispatcher(tmp_path).run_once(TEST_PROJECT, tid, _spec(AGENT))
     assert not out["ran"] and out["skipped"] == "nothing to do"
 
 
-def test_run_round_without_progress_is_an_error(tmp_path, engine, project_root):
+def test_process_success_does_not_require_board_progress(tmp_path, engine, project_root):
     tid = _task(engine)
-    out = run_round(tmp_path, TEST_PROJECT, tid, _spec("print('{}')"))
-    assert out["outcome"] == "error"
+    out = Dispatcher(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, _spec("print('{}')"))
+    assert out["outcome"] == "ok"
 
 
-def test_run_executes_given_work_without_writing_scheduler_state(tmp_path, engine, project_root, monkeypatch, caplog):
+def test_run_executes_given_work_without_writing_scheduler_state(tmp_path, engine, project_root, caplog):
     tid = _task(engine)
-    def forbidden(*args, **kwargs):
-        pytest.fail("the assignment API must not select work or inspect contributions")
-    monkeypatch.setattr(agent_runner, "open_work", forbidden)
-    monkeypatch.setattr(type(engine), "run_entries", forbidden)
-    monkeypatch.setattr(type(engine), "run_made_progress", forbidden)
     assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "scheduler-selected"},
                                step_id="chosen-by-scheduler")
     out = agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec("print('{}')"))
@@ -474,17 +470,12 @@ print(json.dumps({"result": str(child.pid)}))
     assert not pid_alive(grandchild)
 
 
-@pytest.mark.parametrize("assigned", [False, True], ids=["legacy", "assignment"])
-def test_run_timeout_kills_the_process_group(tmp_path, engine, project_root, assigned):
+def test_run_timeout_kills_the_process_group(tmp_path, engine, project_root):
     tid = _task(engine)
     pidfile = tmp_path / "grandchild.pid"
     spec = _spec(HANG, str(pidfile), timeout=1.5)
     t0 = time.time()
-    if assigned:
-        assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})
-        out = agent_runner.run(tmp_path, TEST_PROJECT, assignment, spec)
-    else:
-        out = run_round(tmp_path, TEST_PROJECT, tid, spec)
+    out = Dispatcher(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
     assert out["outcome"] == "timeout" and time.time() - t0 < 20
     grandchild = int(pidfile.read_text())
     for _ in range(50):
@@ -495,31 +486,22 @@ def test_run_timeout_kills_the_process_group(tmp_path, engine, project_root, ass
     assert _state(engine, tid)["entries"][-1]["outcome"] == "timeout"
 
 
-@pytest.mark.parametrize("assigned", [False, True], ids=["legacy", "assignment"])
-def test_run_spawn_failure_writes_nothing(tmp_path, engine, project_root, assigned):
+def test_run_spawn_failure_writes_nothing(tmp_path, engine, project_root):
     tid = _task(engine)
     spec = RoleSpec(name=EXPLORER, author="x", command=lambda ctx: ["/nonexistent/claude"])
-    if assigned:
-        assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})
-        out = agent_runner.run(tmp_path, TEST_PROJECT, assignment, spec)
-    else:
-        out = run_round(tmp_path, TEST_PROJECT, tid, spec)
+    out = Dispatcher(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
     assert out["subtype"] == "spawn_failed"
     assert [e["action"] for e in _state(engine, tid)["entries"]] == ["DECLARE_TASK"]
 
 
-@pytest.mark.parametrize("assigned", [False, True], ids=["legacy", "assignment"])
-def test_run_abandoned_on_shutdown(tmp_path, engine, project_root, assigned):
+def test_run_abandoned_on_shutdown(tmp_path, engine, project_root):
     tid = _task(engine)
     live = LiveRuns()
     res = {}
     def execute():
         spec = _spec(HANG, str(tmp_path / "p"), timeout=30)
-        if assigned:
-            assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})
-            res.update(agent_runner.run(tmp_path, TEST_PROJECT, assignment, spec, live=live))
-        else:
-            res.update(run_round(tmp_path, TEST_PROJECT, tid, spec, live=live))
+        assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})
+        res.update(agent_runner.run(tmp_path, TEST_PROJECT, assignment, spec, live=live))
     th = threading.Thread(target=execute)
     th.start()
     for _ in range(100):
@@ -573,9 +555,9 @@ def test_concurrent_assignments_have_distinct_live_keys(tmp_path, engine, projec
     assert len({result["started"] for result in results}) == 2
 
 
-def test_run_round_needs_a_project_root(tmp_path, engine):
+def test_scheduler_round_needs_a_project_root(tmp_path, engine):
     tid = _task(engine)
-    out = run_round(tmp_path, TEST_PROJECT, tid, _spec(AGENT))
+    out = Dispatcher(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, _spec(AGENT))
     assert "no root" in out["skipped"]
 
 

@@ -174,18 +174,59 @@ class Dispatcher:
         with self._scan_lock:
             return self._scan()
 
-    def _scan(self) -> List[Key]:
+    def run_once(self, project: str, task: str, spec: RoleSpec, *, cwd: Optional[str] = None) -> Dict[str, Any]:
+        """Run one explicitly requested assignment through the scheduler policy."""
+        self.subscribe(spec)
+        self._ensure_scheduler_lock()
+        completed = threading.Event()
+        result: Dict[str, Any] = {}
+
+        def capture(out: Dict[str, Any]) -> None:
+            result.update(out)
+            completed.set()
+
+        self.handlers[spec.name] = capture
+        try:
+            project_record = next((p for p in list_projects(self.home) if p.id == project), None)
+            if project_record is None:
+                return {"project": project, "task": task, "role": spec.name, "ran": False,
+                        "skipped": f"unknown project {project!r}"}
+            if cwd is None and not project_record.roots:
+                return {"project": project, "task": task, "role": spec.name, "ran": False,
+                        "skipped": f"project {project} has no root directory (blast project add-root)"}
+            with self._scan_lock:
+                started = self._scan(project_id=project, task_id=task, cwd_override=cwd, auto_only=False,
+                                     max_assignments=1)
+            if not started:
+                return {"project": project, "task": task, "role": spec.name, "ran": False,
+                        "skipped": "nothing to do"}
+            completed.wait()
+            return result
+        except BaseException:
+            self.stop()
+            raise
+        finally:
+            self._stop.set()
+            self._release_scheduler_lock_if_idle()
+
+    def _scan(self, *, project_id: Optional[str] = None, task_id: Optional[str] = None,
+              cwd_override: Optional[str] = None, auto_only: Optional[bool] = None,
+              max_assignments: Optional[int] = None) -> List[Key]:
         started: List[Key] = []
         if not self.specs:
             return started
+        require_auto = self.auto_only if auto_only is None else auto_only
         remaining = self._billing_backoff_until - time.monotonic()
         if remaining > 0:
             return started
         reviewer_enabled = REVIEWER in self.specs
         reserved_this_scan: Dict[Key, Set[str]] = {}
         for p in list_projects(self.home):
-            cwd = self._cwd(p)
-            if cwd is None:
+            if project_id is not None and p.id != project_id:
+                continue
+            project_cwd = (str(Path(cwd_override).expanduser().resolve())
+                           if cwd_override is not None else self._cwd(p))
+            if project_cwd is None:
                 continue
             try:
                 eng = BlastEngine(str(self.home), project=p.id)
@@ -195,9 +236,11 @@ class Dispatcher:
                 continue
             available = set(self.specs)
             for tid, t in tasks.items():  # board order: oldest declared first
+                if task_id is not None and tid != task_id:
+                    continue
                 # Before dispatching: detect steps whose role has no running agent and
                 # detect steps that exhausted their retries.
-                if self.auto_only and is_parent(t) and t.get("status") == "EXPLORING":
+                if require_auto and is_parent(t) and t.get("status") == "EXPLORING":
                     self._block_failed_steps(eng, tid, t)
                     self._block_unstartable(eng, tid, t, available)
                 for spec in self.specs.values():
@@ -206,7 +249,7 @@ class Dispatcher:
                             return started
                         if self._billing_backoff_until > time.monotonic():
                             return started
-                        if not self._has_slot(spec, cwd):
+                        if not self._has_slot(spec, project_cwd):
                             break
                         with self._lock:
                             task_runs = {key[2] for key in self._running if key[:2] == (p.id, tid)}
@@ -216,7 +259,7 @@ class Dispatcher:
                                           | reserved_this_scan.get((p.id, tid), set()))
                         work = open_work(t, spec.name, max_attempts=spec.max_attempts,
                                          reviewer_enabled=reviewer_enabled, alive=self.alive, tasks=tasks,
-                                         available_roles=set(self.specs), auto_only=self.auto_only,
+                                         available_roles=set(self.specs), auto_only=require_auto,
                                          manager_enabled=MANAGER in self.specs,
                                          reserved_steps=reserved_steps)
                         if work is None:
@@ -228,7 +271,7 @@ class Dispatcher:
                         with self._lock:
                             if run_key in self._running:
                                 break
-                            self._running[run_key] = (spec.name, cwd)
+                            self._running[run_key] = (spec.name, project_cwd)
 
                         # The scan snapshot selected the candidate; accept only if a fresh
                         # board replay still presents that exact item as due.
@@ -238,7 +281,7 @@ class Dispatcher:
                             current_work = (open_work(
                                 current_task, spec.name, max_attempts=spec.max_attempts,
                                 reviewer_enabled=reviewer_enabled, alive=self.alive, tasks=current_tasks,
-                                available_roles=set(self.specs), auto_only=self.auto_only,
+                                available_roles=set(self.specs), auto_only=require_auto,
                                 manager_enabled=MANAGER in self.specs, reserved_steps=reserved_steps,
                             ) if current_task is not None else None)
                         except Exception as e:  # noqa: BLE001 - a bad board must not launch stale work
@@ -255,7 +298,7 @@ class Dispatcher:
                         step = work.get("step") or {}
                         plan_entry_id = work.get("plan_entry")
                         assignment = RunAssignment(
-                            task=tid, cwd=cwd, work=deepcopy(work), plan_entry_id=plan_entry_id,
+                            task=tid, cwd=project_cwd, work=deepcopy(work), plan_entry_id=plan_entry_id,
                             step_id=step_id, model=step.get("model"),
                         )
                         if step_id is not None:
@@ -289,6 +332,8 @@ class Dispatcher:
                             log.exception("%s %s:%s: could not launch assignment", spec.name, p.id, tid)
                             break
                         started.append((p.id, tid))
+                        if max_assignments is not None and len(started) >= max_assignments:
+                            return started
                         if step_id is None:
                             break
                         reserved_this_scan.setdefault((p.id, tid), set()).add(step_id)
@@ -398,8 +443,9 @@ class Dispatcher:
                         self._billing_backoff = min(self._billing_backoff * 2, BILLING_BACKOFF_MAX)
                 elif out.get("outcome") == "ok":
                     self._billing_backoff = BILLING_BACKOFF_INITIAL  # reset on success
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 log.exception("%s %s:%s: run failed", spec.name, project, task)
+                out = {**out, "ok": False, "outcome": "error", "error": str(exc)}
             finally:
                 with self._lock:
                     self._running.pop(key, None)

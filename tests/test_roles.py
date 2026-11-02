@@ -6,7 +6,9 @@ from pathlib import Path
 import pytest
 
 from blast.agents.hooks import hook_stop
+from blast.agents.dispatch import Dispatcher
 from blast.agents.policy import EXPLORER, MANAGER, PLANNER
+from blast.agents import runner as agent_runner
 from blast.agents.roles import (
     EXPLORER_ALLOWED,
     PLANNER_ALLOWED,
@@ -16,7 +18,7 @@ from blast.agents.roles import (
     planner_prompt,
     planner_spec,
 )
-from blast.agents.runner import RunContext, run_round
+from blast.agents.runner import RunContext
 from blast.cli import main
 from blast.core.plans import PlanLimits, StepRole
 from blast.core.projects import add_root
@@ -109,7 +111,7 @@ def test_explorer_prompts():
     assert "SPIKE_RESULT t3.2" in p and "resolve on STOP" in p
 
 
-# -- run_round ------------------------------------------------------------------------------
+# -- scheduler-dispatched role runs ---------------------------------------------------------
 
 class FakeProc:
     pid = 4_000_000  # no such process: killpg finds nothing
@@ -155,10 +157,17 @@ def test_steps_run_on_their_model_and_the_planner_never_resumes(tmp_path, e):
         # Step runs on t1 (parent task); step workers don't use turns
         return FakeProc(cmd, lambda: None)  # explorer run ends without reporting
 
-    out = run_round(tmp_path, TEST_PROJECT, "t1", planner_spec(), popen=popen, alive=DEAD)
+    popen_impl = {"call": popen}
+
+    def run_with_popen(home, project, assignment, spec, *, live=None):
+        return agent_runner.run(home, project, assignment, spec, popen=popen_impl["call"], live=live)
+
+    out = Dispatcher(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
+        TEST_PROJECT, "t1", planner_spec())
     assert out["outcome"] == "ok" and "--session-id" in seen[-1]
     # Now the explorer step "a" should be due on t1
-    out = run_round(tmp_path, TEST_PROJECT, "t1", explorer_spec(), popen=popen, alive=DEAD)
+    out = Dispatcher(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
+        TEST_PROJECT, "t1", explorer_spec())
     assert out["ran"] and flag(seen[-1], "--model") == "haiku"
     started = [r for r in e.get_blackboard_state("t1")["entries"] if r["action"] == "AGENT_STARTED"][-1]
     assert started["model"] == "haiku" and started["role"] == EXPLORER
@@ -166,9 +175,10 @@ def test_steps_run_on_their_model_and_the_planner_never_resumes(tmp_path, e):
 
     # The parent's planner runs again later: still a new session, not --resume.
     e.report_step("t1", "a", "Done.", refs=["refs/note.md"], author="claude-explorer")
-    out = run_round(tmp_path, TEST_PROJECT, "t1", planner_spec(), popen=lambda cmd, **kw: seen.append(cmd) or
-                    FakeProc(cmd, lambda: e.record_plan("t1", "done", "Done.", refs=["refs/note.md"])), alive=DEAD,
-                    manager_enabled=False)
+    popen_impl["call"] = lambda cmd, **kw: seen.append(cmd) or FakeProc(
+        cmd, lambda: e.record_plan("t1", "done", "Done.", refs=["refs/note.md"]))
+    out = Dispatcher(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
+        TEST_PROJECT, "t1", planner_spec())
     assert out["ran"] and "--resume" not in seen[-1] and flag(seen[-1], "--session-id") != "from-claude"
     started = [r for r in e.get_blackboard_state("t1")["entries"] if r["action"] == "AGENT_STARTED"][-1]
     assert started["work"]["kind"] in ("stage_done", "step")  # planner or step run
@@ -185,8 +195,12 @@ def test_step_run_result_is_stored_with_a_size_limit(tmp_path, e):
         def communicate(self, timeout=None):
             return json.dumps({"session_id": "from-claude", "total_cost_usd": 0.02, "result": output}), ""
 
-    out = run_round(tmp_path, TEST_PROJECT, "t1", explorer_spec(),
-                    popen=lambda cmd, **kw: ResultProc(cmd, lambda: None), alive=DEAD, auto_only=True)
+    def run_with_result(home, project, assignment, spec, *, live=None):
+        return agent_runner.run(home, project, assignment, spec,
+                                popen=lambda cmd, **kw: ResultProc(cmd, lambda: None), live=live)
+
+    out = Dispatcher(tmp_path, runner=run_with_result, alive=DEAD).run_once(
+        TEST_PROJECT, "t1", explorer_spec())
     assert out["ran"]
     finished = next(e for e in e.get_blackboard_state("t1")["entries"] if e["action"] == "AGENT_FINISHED")
     stored = finished["data"]["result"]
@@ -301,7 +315,7 @@ def test_the_cli_refuses_steps_for_roles_that_do_not_run(tmp_path, e, capsys, mo
                 engine=e) == 0
 
 
-def test_the_server_log_says_what_a_run_wrote(tmp_path, e, caplog):
+def test_scheduler_logs_run_lifecycle_without_board_readback(tmp_path, e, caplog):
     import logging
 
     from blast.agents.runner import log_run
@@ -317,23 +331,25 @@ def test_the_server_log_says_what_a_run_wrote(tmp_path, e, caplog):
         pid_ref = []  # capture plan entry id written by planner
 
         def work():
-            # Step worker: writes STEP_START then REPORT (no turns on auto parent)
-            entries = e.get_blackboard_state("t1")["entries"]
-            plan_recs = [r for r in entries if r.get("action") == "PLAN" and r.get("decision") == "plan"]
-            plan_eid = plan_recs[-1]["entry_id"] if plan_recs else "?"
-            e.start_step("t1", "look", plan_entry_id=plan_eid, stage_id="a", stage_index=0, role="explorer", model=None)
             e.report_step("t1", "look", "Done.", refs=["refs/note.md"], author="claude-explorer")
         return FakeProc(cmd, work)
 
-    out = run_round(tmp_path, TEST_PROJECT, "t1", planner_spec(), popen=popen, alive=DEAD)
-    assert out["wrote"] == ["PLAN t1.2 plan"]
+    def run_with_popen(home, project, assignment, spec, *, live=None):
+        return agent_runner.run(home, project, assignment, spec, popen=popen, live=live)
+
+    out = Dispatcher(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
+        TEST_PROJECT, "t1", planner_spec())
+    assert "wrote" not in out
     with caplog.at_level(logging.INFO, logger="blast.agents"):
-        out = run_round(tmp_path, TEST_PROJECT, "t1", explorer_spec(), popen=popen, alive=DEAD)
+        out = Dispatcher(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
+            TEST_PROJECT, "t1", explorer_spec())
     started = next(r for r in caplog.records if "started" in r.message)
     assert started.role == "explorer[sonnet]" and started.topic == "test:t1"  # type: ignore[attr-defined]
     assert "run t1." in started.message and "started pid=4000000" in started.message
     caplog.clear()
-    assert "STEP_START" in " ".join(out["wrote"]) and "REPORT" in " ".join(out["wrote"])
+    assert "wrote" not in out
+    assert {entry["action"] for entry in e.get_blackboard_state("t1")["entries"]} >= {
+        "STEP_START", "REPORT"}
     with caplog.at_level(logging.INFO, logger="blast.agents"):
         log_run(out)
     finished = next((r for r in caplog.records if "ok" in r.message), None)

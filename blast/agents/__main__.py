@@ -5,7 +5,8 @@
     python -m blast.agents hook-stop planner                   # Claude Code Stop hook (passed to runs)
 
 The server runs these roles continuously on tasks tagged auto (blast-server); ``round``
-runs one by hand, through the same claim on the board, so it never collides with it.
+runs one scheduler-validated assignment. It rejects the request while another scheduler
+owns BLAST_HOME.
 """
 from __future__ import annotations
 
@@ -17,10 +18,10 @@ import sys
 from pathlib import Path
 
 from ..core import BlastEngine
+from .dispatch import Dispatcher, SchedulerAlreadyRunning
 from ..core.projects import resolve_project
 from .hooks import hook_stop
 from .roles import SPECS
-from .runner import run_round
 
 
 def main(argv=None) -> int:
@@ -50,7 +51,12 @@ def main(argv=None) -> int:
     spec = SPECS[a.role](**kw)
     proj, _ = resolve_project(home, a.project, cwd=Path.cwd())
     task = BlastEngine(str(home), project=proj.id).find_task(a.task)  # t12, 12, #12 or title words
-    print(json.dumps(run_round(home, proj.id, task, spec, cwd=a.cwd), indent=2, default=str))
+    try:
+        result = Dispatcher(home).run_once(proj.id, task, spec, cwd=a.cwd)
+    except SchedulerAlreadyRunning as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2, default=str))
     return 0
 
 

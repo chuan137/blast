@@ -133,6 +133,35 @@ def test_second_dispatcher_cannot_manage_same_home(home):
     second.stop()
 
 
+def test_run_once_uses_scheduler_for_only_the_requested_task(home):
+    _eng(home, "alpha").declare_task("t_a1", "A1")
+    _eng(home, "alpha").declare_task("t_a2", "A2")
+    calls = []
+
+    def run(home, project, assignment, spec, **kwargs):
+        calls.append((project, assignment.task, spec.name, assignment.cwd))
+        return {"project": project, "task": assignment.task, "role": spec.name,
+                "ran": True, "outcome": "ok"}
+
+    result = Dispatcher(home, runner=run, alive=DEAD).run_once("alpha", "t_a2", _spec())
+    assert result["ran"] and result["outcome"] == "ok"
+    assert calls == [("alpha", "t_a2", EXPLORER, str((home / "repo-alpha").resolve()))]
+
+
+def test_run_once_rejects_an_existing_scheduler(home):
+    _eng(home, "alpha").declare_task("t_a1", "A1")
+    runner = FakeRunner()
+    scheduler = Dispatcher(home, runner=runner, auto_only=False).subscribe(_spec())
+    scheduler.scan()
+    try:
+        with pytest.raises(SchedulerAlreadyRunning):
+            Dispatcher(home, runner=lambda *args, **kwargs: {}).run_once("alpha", "t_a1", _spec())
+    finally:
+        runner.release.set()
+        assert _wait(lambda: not scheduler.running())
+        scheduler.stop()
+
+
 def test_stale_assignment_is_rejected_before_step_start(home, monkeypatch):
     import blast.agents.dispatch as dispatch_module
 

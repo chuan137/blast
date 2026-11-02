@@ -12,7 +12,7 @@ Run records themselves are read in ``blast.core.runs`` and written by ``BlastEng
 ``finish_run``. Design: docs/design/blackboard-events.md, docs/design/planner.md.
 """
 from .policy import EXPLORER, REVIEWER, REVIEWER_AUTHOR, is_open_for_role, open_work
-from .runner import LiveRuns, RoleSpec, RunContext, log_run, run_round
+from .runner import LiveRuns, RoleSpec, RunContext, log_run
 
 __all__ = [
     "EXPLORER",
@@ -24,5 +24,4 @@ __all__ = [
     "is_open_for_role",
     "log_run",
     "open_work",
-    "run_round",
 ]

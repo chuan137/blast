@@ -46,6 +46,7 @@ from ..core.runs import (
     pid_alive,
     run_is_active,
 )
+from .limits import DEFAULT_MAX_ATTEMPTS
 
 REVIEWER = "reviewer"
 EXPLORER = "explorer"
@@ -55,7 +56,6 @@ MANAGER = "manager"
 
 # Runs of one role per piece of work (since the task's last domain entry) before it waits for the
 # board to move. Capacity errors (billing, 5-hour/rate limit) do not count: see runs.attempts_since_progress.
-DEFAULT_MAX_ATTEMPTS = 2
 REVIEWER_AUTHOR = "claude-reviewer"
 REVIEWABLE = ("PROPOSE", "SPIKE_RESULT")
 

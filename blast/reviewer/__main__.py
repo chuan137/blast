@@ -12,8 +12,7 @@ import os
 import sys
 from pathlib import Path
 
-from ..agents.dispatch import Dispatcher
-from ..agents.runner import run_round
+from ..agents.dispatch import Dispatcher, SchedulerAlreadyRunning
 from ..core.projects import resolve_project
 from .hook import hook_stop
 from .role import DEFAULT_TIMEOUT, reviewer_spec
@@ -53,7 +52,12 @@ def main(argv=None) -> int:
     spec = reviewer_spec(model=a.model, timeout=a.timeout)
     if a.cmd == "round":
         proj, _ = resolve_project(home, a.project, cwd=Path.cwd())
-        print(json.dumps(run_round(home, proj.id, a.task, spec, cwd=a.cwd), indent=2))
+        try:
+            result = Dispatcher(home).run_once(proj.id, a.task, spec, cwd=a.cwd)
+        except SchedulerAlreadyRunning as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2))
         return 0
     d = Dispatcher(home, interval=a.interval).subscribe(spec)
     log.info("watching %s for reviews", home / "projects")

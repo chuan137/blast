@@ -14,12 +14,10 @@ from typing import IO, Any, Callable, Dict, List, Optional, Set, Tuple, TypedDic
 
 from .projects import Project
 from .runs import (
-    DOMAIN_ACTIONS,
     AGENT_FINISHED,
     AGENT_STARTED,
     HOST,
     OUTCOMES,
-    RUN_ACTIONS,
     last_session,
     pair_runs,
 )
@@ -1332,28 +1330,6 @@ class BlackboardMixin:
         """Return the last successful session for ``role`` and ``cwd`` on ``task``."""
         task_entries = entries if entries is not None else self.get_blackboard_state(task)["entries"]
         return last_session(task_entries, role, cwd)
-
-    def run_entries(self, task: str, started_id: str) -> List[Dict[str, Any]]:
-        """Return non-run entries between a run's start and finish records.
-
-        The board is shared and entries are not yet tagged with a causal run id, so
-        concurrent agents' entries in this interval cannot be attributed reliably.
-        """
-        state = self.get_blackboard_state(task)
-        entries = state["entries"]
-        run = next((r for r in pair_runs(entries) if r["started"].get("entry_id") == started_id), None)
-        if run is None:
-            raise ValueError(f"no {AGENT_STARTED} {started_id!r} on task {task!r}")
-        end = run["finish_idx"] if run["finish_idx"] is not None else len(entries)
-        return [e for e in entries[run["start_idx"] + 1:end] if e.get("action") not in RUN_ACTIONS]
-
-    def run_made_progress(self, task: str, started_id: str) -> bool:
-        """Whether a domain entry followed this run's start before its finish.
-
-        This indicates board progress in the interval, not which concurrent agent
-        caused it. It is intended only for the legacy run-round adapter.
-        """
-        return any(e.get("action") in DOMAIN_ACTIONS for e in self.run_entries(task, started_id))
 
     def start_run(
         self,
