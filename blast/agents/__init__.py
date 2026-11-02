@@ -2,7 +2,7 @@
 
 Modules:
     policy      which role is due on a task (``open_work``), derived from the board alone
-    runner      one run: claim with AGENT_STARTED, spawn, wait or kill, AGENT_FINISHED
+    runner      execute assigned work: launch, AGENT_STARTED, wait or kill, AGENT_FINISHED
     dispatch    ``Dispatcher``: watches every project's board and starts runs for subscribed roles
     roles       the planner and explorer: their ``claude -p`` commands and prompts (``planner_spec``,
                 ``explorer_spec``); the reviewer lives in ``blast.reviewer``

@@ -33,8 +33,7 @@ The agent runner (`agent_runner`) owns only process lifecycle for an accepted as
 Keep the module filename `blast/agents/runner.py`. When importing the module, use the
 alias `agent_runner` to distinguish process execution from scheduling, for example
 `from blast.agents import runner as agent_runner`, followed by
-`agent_runner.run(...)`. The target execution API is `run()`; the current implementation
-is still named `run_assignment()` until the code migration.
+`agent_runner.run(...)`. The assignment-based execution API is `run()`.
 
 1. Build the child process context from the assignment and role configuration.
 2. Start the process in its own process group and enforce its timeout.
@@ -45,11 +44,13 @@ The agent runner does not select tasks or steps, validate scheduling policy, res
 write `STEP_START`, or decide what work should be retried.
 
 Run-record interpretation and task-board reads belong behind `BlastEngine`'s board API.
-The agent runner may ask the engine for session-resumption data and run-window entries, but
-does not parse `AGENT_STARTED` / `AGENT_FINISHED` records itself. In the assignment API,
-process success is based on the process result; whether the assigned work met its goal
-is a scheduler/domain decision. The temporary `run_round` adapter retains legacy
-progress checks until it is removed.
+The assignment API may ask the engine for session-resumption data, but does not parse
+`AGENT_STARTED` / `AGENT_FINISHED` records itself or inspect task contributions.
+Process success requires a zero exit status and a structured result without an error;
+whether the assigned work met its goal is a scheduler/domain decision.
+The assignment API does not return a `wrote` field or attribute entries in its run
+window to the child. The temporary `run_round` adapter retains legacy progress checks
+and interval readback until it is removed. An interval is not attribution.
 
 ## Run status: board first, notification second
 
@@ -72,8 +73,16 @@ and lets fan-out assign distinct planned steps concurrently.
 
 - If process creation fails before `AGENT_STARTED` is committed, no run started and
   there is no run pair to record.
+- Launch and the start-record commit remain under the board write lock, so child
+  board writes cannot precede `AGENT_STARTED`. Session lookup uses the already locked
+  snapshot rather than taking another board lock. If the commit fails after launch,
+  the runner terminates the process group, reaps the leader, closes pipes, and
+  propagates the error.
 - Once `AGENT_STARTED` is committed, the agent runner must write `AGENT_FINISHED` after
   normal exit, timeout, or managed shutdown.
+- Waiting exceptions also terminate/reap the process group and record an error
+  `AGENT_FINISHED` with subtype `wait_failed` before propagating the exception.
+  Failures to persist a lifecycle record remain explicit errors, not successful runs.
 - If the agent runner itself is killed before writing `AGENT_FINISHED`, readers may infer
   that the process is no longer active from PID/timeout data. The unmatched start
   remains an honest record of incomplete cleanup; a separate recovery/reconciliation
@@ -86,31 +95,42 @@ and lets fan-out assign distinct planned steps concurrently.
 
 ### Progress
 
-- **Agent runner API (in progress):** `RunAssignment` and `run_assignment()` exist in
+- **Assignment API completed for this phase:** `RunAssignment` and `run()` exist in
   `blast/agents/runner.py`. The assignment API accepts selected work, starts and
   supervises the process, records `AGENT_STARTED` / `AGENT_FINISHED`, and bases its
-  outcome on the process result. It does not choose work or write `STEP_START`.
+  outcome on exit status and structured output, independently of board progress.
+  It does not choose work, write `STEP_START`, or read back task contributions.
+  Process spawning, waiting, group cleanup and outcome recording are shared with
+  the legacy adapter rather than duplicated. Live tracking uses the unique start
+  entry ID, including concurrent assignments on the same task and role.
 - **Board API:** `BlastEngine.last_run_session()` and `run_entries()` provide the
-  agent runner's session-resume and log-summary reads without making the agent runner parse run
-  records. `run_made_progress()` exists only for the legacy adapter.
+  session-resume and legacy interval reads without making the agent runner parse run
+  records. `run_entries()` and `run_made_progress()` are used only by the legacy
+  adapter, not the assignment API.
 - **Compatibility remains:** `run_round()` still selects work via `open_work()`, uses
   legacy policy checks, writes `STEP_START` after spawning, and uses board progress to
-  determine success. Existing dispatcher, agents CLI, reviewer CLI and tests still call
+  determine success. Existing dispatcher, agents CLI, reviewer CLI and legacy tests still call
   this path. The system has not yet been switched to the single-scheduler contract.
-- **Validation:** agent runner/dispatch/policy tests passed after adding `run_assignment()`
-  and Board API methods. Re-run the focused and broader suites after each migration
-  step; dashboard has four separately known stale UI assertions concerning missing
-  `toggleParent` / `withPlanLink` / `planNext` names.
+- **Validation:** direct assignment tests cover exit status/structured output, absence
+  of policy and contribution reads, session reuse/rotation, usage/model collection,
+  spawn and start-commit failures, waiting exceptions, start-before-child-write
+  ordering, normal-exit stragglers, timeout, shutdown (including before live
+  registration), and concurrent tracking. The focused command is
+  `.venv/bin/pytest tests/test_runs.py tests/test_roles.py tests/test_dispatch.py tests/test_plan_policy.py tests/test_projects.py`.
+  This phase passed all 123 tests and `git diff --check`. Re-run validation after
+  each migration step. Dashboard has four separately known stale UI
+  assertions concerning missing `toggleParent` / `withPlanLink` / `planNext` names;
+  passing the focused command does not mean the entire suite is green.
 
 ### Remaining migration
 
-1. **Finish agent runner boundary:** keep `blast/agents/runner.py` and use the module
-   import alias `agent_runner` where appropriate; no file rename is needed. Rename
-   `run_assignment()` to `run()` and expose it as the only process-execution API,
-   called as `agent_runner.run(...)`. Keep process-group management,
-   timeout, subprocess result parsing, usage/cost
-   collection, and `AGENT_STARTED` / `AGENT_FINISHED` writes here. Keep board reads
-   behind `BlastEngine`.
+1. **Preserve the completed runner boundary:** keep `blast/agents/runner.py` and call
+   the assignment API as `agent_runner.run(...)`; no file rename is needed.
+   Keep process-group management, timeout, subprocess result parsing, usage/cost
+   collection, and `AGENT_STARTED` / `AGENT_FINISHED` writes here. Keep session reads
+   behind `BlastEngine`, and preserve launch/start-record ordering under the board
+   lock. The legacy adapter remains a compatibility entry point, not a second
+   target execution API.
 2. **Build the unique scheduler:** route automatic dispatch through one scheduler per
    `BLAST_HOME`. It selects the board-defined step IDs, validates/reserves assignments,
    enforces capacity, writes `STEP_START` before launch, then passes an immutable
@@ -134,6 +154,9 @@ and lets fan-out assign distinct planned steps concurrently.
      writing; those belong to the scheduler;
    - remove `BlastEngine.run_made_progress()` if no consumer remains; process success
      must not be inferred from task progress;
+   - remove the shared lifecycle helper's `legacy_progress` switch, legacy `wrote`
+     result/log formatting, and `_brief()` interval summary helper; the assignment
+     API already omits this readback;
    - move scheduling-only fields/policy (`max_attempts`, role concurrency limits and
      work eligibility) out of agent runner configuration if they are no longer needed to
      construct the process;

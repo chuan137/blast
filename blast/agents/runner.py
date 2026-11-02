@@ -139,22 +139,24 @@ def kill_group(proc: subprocess.Popen, sig: int = signal.SIGKILL) -> None:
 
 
 def _wait(proc: subprocess.Popen, timeout: float) -> Tuple[Dict[str, Any], bool]:
-    """(the CLI's JSON result or an is_error stand-in, timed_out). Never raises for the child's
-    sake, and leaves no member of the process group running."""
+    """Return (structured result, timed_out), always terminating and reaping the group."""
     timed_out = False
     try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        kill_group(proc, signal.SIGKILL)
-        stdout, stderr = proc.communicate()
-    kill_group(proc, signal.SIGKILL)  # stragglers the leader left behind
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            kill_group(proc, signal.SIGKILL)
+            stdout, stderr = proc.communicate()
+    finally:
+        _reap(proc)
     if timed_out:
         return {"is_error": True, "subtype": "timeout", "result": ""}, True
     try:
         res = json.loads(stdout or "")
         if isinstance(res, dict):
-            # Preserve stderr alongside the parsed JSON so callers can log it when result is empty.
+            if proc.returncode != 0:
+                res = {**res, "is_error": True, "subtype": res.get("subtype") or f"exit_{proc.returncode}"}
             if stderr and not res.get("result"):
                 res = {**res, "result": stderr[-2000:]}
             return res, False
@@ -162,6 +164,25 @@ def _wait(proc: subprocess.Popen, timeout: float) -> Tuple[Dict[str, Any], bool]
         pass
     return {"is_error": True, "subtype": f"exit_{proc.returncode}",
             "result": (stderr or stdout or "")[-2000:]}, False
+
+
+def _reap(proc: subprocess.Popen) -> None:
+    """Stop stragglers, reap the leader, and close pipes even after a wait error."""
+    try:
+        kill_group(proc, signal.SIGKILL)
+        proc.wait()
+    finally:
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
+
+
+def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Popen]) -> subprocess.Popen:
+    try:
+        return popen(spec.command(ctx), cwd=ctx.cwd, env=spec.env(ctx), stdin=subprocess.DEVNULL,
+                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    except OSError as e:
+        raise SpawnFailed(str(e)) from e
 
 
 def _brief(e: Dict[str, Any]) -> str:
@@ -174,7 +195,7 @@ def _brief(e: Dict[str, Any]) -> str:
     return f"{act} {eid}" + (f" {tag}" if tag else "")
 
 
-def run_assignment(
+def run(
     home: Path,
     project: str,
     assignment: RunAssignment,
@@ -203,11 +224,7 @@ def run_assignment(
         sid = sess[0] if resume else str(uuid.uuid4())
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=spec.author,
                          cwd=cwd, work=work, session_id=sid, resume=resume, model=assignment.model)
-        try:
-            proc = popen(spec.command(ctx), cwd=cwd, env=spec.env(ctx), stdin=subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-        except OSError as e:
-            raise SpawnFailed(str(e)) from e
+        proc = _spawn(ctx, spec, popen)
         box.update(proc=proc, ctx=ctx)
         fields: Dict[str, Any] = {"pid": proc.pid, "session_id": sid, "resumed": resume,
                                   "work": {"kind": work.get("kind")}}
@@ -223,26 +240,47 @@ def run_assignment(
     try:
         started = eng.start_run(task, spec.name, launch, timeout=spec.timeout, author=spec.author,
                                 cwd=cwd, plan_entry_id=assignment.plan_entry_id, step_id=assignment.step_id)
+        if started is None:
+            raise RuntimeError("assigned process has no AGENT_STARTED record")
     except SpawnFailed as e:
         return {**out, "ok": False, "outcome": "error", "subtype": "spawn_failed", "result": str(e)}
     except BaseException:
         if "proc" in box:
-            kill_group(box["proc"], signal.SIGKILL)
-            box["proc"].wait()
+            _reap(box["proc"])
         raise
 
-    ctx = box["ctx"]
-    proc = box["proc"]
+    return _execute(eng, box["ctx"], box["proc"], started, spec, live=live)
+
+
+def _execute(
+    eng: BlastEngine,
+    ctx: RunContext,
+    proc: subprocess.Popen,
+    started: Dict[str, Any],
+    spec: RoleSpec,
+    *,
+    live: Optional[LiveRuns],
+    legacy_progress: bool = False,
+) -> Dict[str, Any]:
+    project, task = ctx.project, ctx.task
+    t0 = time.monotonic()
+    key = (project, task, started["entry_id"])
     log.info("run %s: started pid=%s", started["entry_id"], started.get("pid"),
              extra={"role": _who(spec.name, started.get("model")), "topic": f"{project}:{task}"})
-    key = (project, task, assignment.step_id, started["entry_id"])
-    if live is not None:
-        live.add(key, proc)
-        if live.abandoning.is_set():
-            kill_group(proc, signal.SIGKILL)
-    t0 = time.time()
     try:
-        res, timed_out = _wait(proc, spec.timeout)
+        if live is not None:
+            live.add(key, proc)
+            if live.abandoning.is_set():
+                kill_group(proc, signal.SIGKILL)
+        try:
+            res, timed_out = _wait(proc, spec.timeout)
+        except BaseException as e:
+            log.exception("run %s: waiting failed", started["entry_id"])
+            eng.finish_run(task, started["entry_id"], "error", session_id=ctx.session_id,
+                           data={"subtype": "wait_failed", "result": str(e),
+                                 "returncode": proc.returncode,
+                                 "seconds": round(time.monotonic() - t0, 1)})
+            raise
     finally:
         if live is not None:
             live.discard(key)
@@ -251,13 +289,15 @@ def run_assignment(
         outcome = "timeout"
     elif live is not None and live.abandoning.is_set() and proc.returncode != 0:
         outcome = "abandoned"
-    elif not res.get("is_error"):
+    elif proc.returncode == 0 and not res.get("is_error"):
         outcome = "ok"
     else:
         outcome = "error"
+    if outcome == "ok" and legacy_progress and not eng.run_made_progress(task, started["entry_id"]):
+        outcome = "error"
     sid = res.get("session_id") or ctx.session_id
     cost = res.get("total_cost_usd")
-    seconds = round(time.time() - t0, 1)
+    seconds = round(time.monotonic() - t0, 1)
     result_text = str(res.get("result") or "")
     billing = outcome == "error" and any(p in result_text.lower() for p in _BILLING_PHRASES)
     usage, models = _usage(res), _models(res)
@@ -272,15 +312,15 @@ def run_assignment(
                                     **({"usage": usage} if usage else {}),
                                     **({"models": models} if models else {}),
                                     **({"billing_error": True} if billing else {})})
-    try:
-        wrote = [_brief(e) for e in eng.run_entries(task, started["entry_id"])]
-    except Exception:  # noqa: BLE001 - only for the log
-        wrote = []
-    return {**out, "ran": True, "ok": outcome == "ok", "outcome": outcome, "work": started.get("work"),
+    legacy_fields: Dict[str, Any] = {}
+    if legacy_progress:
+        legacy_fields["wrote"] = [_brief(e) for e in eng.run_entries(task, started["entry_id"])]
+    return {"project": project, "task": task, "role": spec.name,
+            "ran": True, "ok": outcome == "ok", "outcome": outcome, "work": started.get("work"),
             "model": started.get("model"),
             "started": started["entry_id"], "finished": finished, "session_id": sid, "resumed": ctx.resume,
             "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
-            "usage": usage, "models": models, "result": res.get("result"), "wrote": wrote}
+            "usage": usage, "models": models, "result": res.get("result"), **legacy_fields}
 
 
 def run_round(
@@ -301,7 +341,7 @@ def run_round(
 ) -> Dict[str, Any]:
     """Transitional adapter: choose work using the legacy policy, then run it.
 
-    The scheduler migration will replace this entry point with ``run_assignment``.
+    The scheduler migration will replace this entry point with ``run``.
     ``cwd`` defaults to the project's first root. Returns
     ``{"project", "task", "role", "ran", "skipped"?, "outcome"?, "ok"?, ...}``; never
     raises for an agent failure (spawn failure, timeout, bad output).
@@ -349,11 +389,7 @@ def run_round(
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=spec.author,
                          cwd=run_cwd, work=work, session_id=sid, resume=resume,
                          model=(work.get("step") or {}).get("model"))
-        try:
-            proc = popen(spec.command(ctx), cwd=run_cwd, env=spec.env(ctx), stdin=subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-        except OSError as e:
-            raise SpawnFailed(str(e)) from e
+        proc = _spawn(ctx, spec, popen)
         box.update(proc=proc, ctx=ctx)
         fields: Dict[str, Any] = {"pid": proc.pid, "session_id": sid, "resumed": resume}
         if work.get("entry"):
@@ -374,81 +410,32 @@ def run_round(
         return {**out, "ok": False, "outcome": "error", "subtype": "spawn_failed", "result": str(e)}
     except BaseException:
         if "proc" in box:  # spawned, but AGENT_STARTED was not written: don't leave it running
-            kill_group(box["proc"], signal.SIGKILL)
-            box["proc"].wait()
+            _reap(box["proc"])
         raise
     if started is None:
         return {**out, "skipped": "nothing to do"}
 
-    # For step runs, write STEP_START now (right after AGENT_STARTED, before the process does any work)
+    # Legacy assignment recording remains here until scheduler migration.
     ctx = box["ctx"]
     if step_spec is not None:
-        plan_entries = [e for e in eng.get_blackboard_state(task)["entries"]
-                        if e.get("action") == "PLAN" and e.get("decision") == "plan"]
-        if plan_entries:
-            plan_e = plan_entries[-1]
-            stages = plan_e.get("stages") or []
-            stage_index = next((i for i, s in enumerate(stages)
-                                for st in s.get("steps", []) if st.get("id") == step_spec["id"]), 0)
-            stage = stages[stage_index] if stage_index < len(stages) else {}
-            try:
+        try:
+            plan_entries = [e for e in eng.get_blackboard_state(task)["entries"]
+                            if e.get("action") == "PLAN" and e.get("decision") == "plan"]
+            if plan_entries:
+                plan_e = plan_entries[-1]
+                stages = plan_e.get("stages") or []
+                stage_index = next((i for i, s in enumerate(stages)
+                                    for st in s.get("steps", []) if st.get("id") == step_spec["id"]), 0)
+                stage = stages[stage_index] if stage_index < len(stages) else {}
                 eng.start_step(task, step_spec["id"], plan_entry_id=plan_e["entry_id"],
                                 stage_id=stage.get("id", "s1"), stage_index=stage_index,
                                 role=step_spec.get("role", spec.name), model=step_spec.get("model"),
                                 author=spec.author)
-            except Exception:  # noqa: BLE001 - if STEP_START fails, don't abort the run
-                log.warning("run %s: could not write STEP_START for step %s", started["entry_id"],
-                            step_spec.get("id"), exc_info=True)
+        except Exception:  # noqa: BLE001 - legacy STEP_START failure must not strand the process
+            log.warning("run %s: could not write STEP_START for step %s", started["entry_id"],
+                        step_spec.get("id"), exc_info=True)
 
-    proc = box["proc"]
-    log.info("run %s: started pid=%s", started["entry_id"], started.get("pid"),
-             extra={"role": _who(spec.name, started.get("model")), "topic": f"{project}:{task}"})
-    key = (project, task, spec.name)
-    if live is not None:
-        live.add(key, proc)
-        if live.abandoning.is_set():  # shutdown began between Popen and add: kill_all missed it
-            kill_group(proc, signal.SIGKILL)
-    t0 = time.time()
-    try:
-        res, timed_out = _wait(proc, spec.timeout)
-    finally:
-        if live is not None:
-            live.discard(key)
-
-    if timed_out:
-        outcome = "timeout"
-    elif live is not None and live.abandoning.is_set() and proc.returncode != 0:
-        outcome = "abandoned"
-    elif not res.get("is_error") and eng.run_made_progress(task, started["entry_id"]):
-        outcome = "ok"
-    else:
-        outcome = "error"
-    sid = res.get("session_id") or ctx.session_id
-    cost = res.get("total_cost_usd")
-    seconds = round(time.time() - t0, 1)
-    result_text = str(res.get("result") or "")
-    billing = outcome == "error" and any(p in result_text.lower() for p in _BILLING_PHRASES)
-    usage, models = _usage(res), _models(res)
-    finished = eng.finish_run(task, started["entry_id"], outcome, session_id=sid, cost_usd=cost,
-                              data={"subtype": res.get("subtype"), "seconds": seconds,
-                                    "returncode": proc.returncode,
-                                    **({"result": (
-                                        result_text[:RUN_RESULT_MAX_CHARS - len("\n[truncated]")] + "\n[truncated]"
-                                        if len(result_text) > RUN_RESULT_MAX_CHARS
-                                        else result_text
-                                    )} if result_text else {}),
-                                    **({"usage": usage} if usage else {}),
-                                    **({"models": models} if models else {}),
-                                    **({"billing_error": True} if billing else {})})
-    try:
-        wrote = [_brief(e) for e in eng.run_entries(task, started["entry_id"])]
-    except Exception:  # noqa: BLE001 - only for the log
-        wrote = []
-    return {**out, "ran": True, "ok": outcome == "ok", "outcome": outcome, "work": started.get("work"),
-            "model": started.get("model"),
-            "started": started["entry_id"], "finished": finished, "session_id": sid, "resumed": ctx.resume,
-            "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
-            "usage": usage, "models": models, "result": res.get("result"), "wrote": wrote}
+    return _execute(eng, ctx, box["proc"], started, spec, live=live, legacy_progress=True)
 
 
 def _usage(res: Dict[str, Any]) -> Dict[str, int]:
@@ -507,11 +494,9 @@ def log_run(out: Dict[str, Any]) -> None:
             log.info("skipped (%s)", out["skipped"],
                      extra={"role": role, "topic": topic})
         return
-    # The run as the board and the dashboard show it: AGENT_STARTED..AGENT_FINISHED, and every
-    # entry it wrote in between. Why it was started comes last.
     work = out.get("work") or {}
     why = work.get("kind", "?") + (f" {work['entry_id']}" if work.get("entry_id") else "")
-    wrote = ", ".join(out.get("wrote") or []) or "nothing"
+    interval = ", wrote " + (", ".join(out["wrote"]) or "nothing") if "wrote" in out else ""
     outcome = out.get("outcome")
     cost = out.get("cost_usd") or 0.0
     fields = {"role": role, "topic": topic,
@@ -520,9 +505,9 @@ def log_run(out: Dict[str, Any]) -> None:
     u = out.get("usage") or {}
     tokens = (f" tokens in={u.get('in', 0)} cache_write={u.get('cache_write', 0)} "
               f"cache_read={u.get('cache_read', 0)} out={u.get('out', 0)}") if u else ""
-    _log("run %s..%s: %s, wrote %s (%s, session %s %s)%s",
+    _log("run %s..%s: %s%s (%s, session %s %s)%s",
          out.get("started"), out.get("finished"), outcome,
-         wrote, why, (out.get("session_id") or "")[:8],
+         interval, why, (out.get("session_id") or "")[:8],
          "resumed" if out.get("resumed") else "new",
          tokens + (f" models={','.join(out['models'])}" if out.get("models") else ""),
          extra=fields)
@@ -532,4 +517,4 @@ def log_run(out: Dict[str, Any]) -> None:
 
 
 __all__ = ["LiveRuns", "RoleSpec", "RunAssignment", "RunContext", "SpawnFailed", "kill_group", "log_run",
-           "run_assignment", "run_round", "REVIEWER"]
+           "run", "run_round", "REVIEWER"]

@@ -1,14 +1,17 @@
 """Agent runs on the board: AGENT_STARTED / AGENT_FINISHED, open-for-role policy, run_round."""
 import json
 import os
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
 from blast.agents.policy import EXPLORER, REVIEWER, REVIEWER_AUTHOR, open_work, orphaned_turn
-from blast.agents.runner import LiveRuns, RoleSpec, RunAssignment, run_assignment, run_round
+from blast.agents import runner as agent_runner
+from blast.agents.runner import LiveRuns, RoleSpec, RunAssignment, run_round
 from blast.core.projects import add_root
 from blast.core.runs import (
     AGENT_FINISHED,
@@ -319,23 +322,169 @@ def test_run_round_without_progress_is_an_error(tmp_path, engine, project_root):
     assert out["outcome"] == "error"
 
 
-def test_run_assignment_executes_given_work_without_writing_scheduler_state(tmp_path, engine, project_root):
+def test_run_executes_given_work_without_writing_scheduler_state(tmp_path, engine, project_root, monkeypatch, caplog):
     tid = _task(engine)
+    def forbidden(*args, **kwargs):
+        pytest.fail("the assignment API must not select work or inspect contributions")
+    monkeypatch.setattr(agent_runner, "open_work", forbidden)
+    monkeypatch.setattr(type(engine), "run_entries", forbidden)
+    monkeypatch.setattr(type(engine), "run_made_progress", forbidden)
     assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "scheduler-selected"},
                                step_id="chosen-by-scheduler")
-    out = run_assignment(tmp_path, TEST_PROJECT, assignment, _spec("print('{}')"))
+    out = agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec("print('{}')"))
     assert out["ran"] and out["outcome"] == "ok"
+    assert "wrote" not in out
+    with caplog.at_level("INFO", logger="blast.agents"):
+        agent_runner.log_run(out)
+    assert "wrote" not in caplog.text
     entries = _state(engine, tid)["entries"]
     assert [e["action"] for e in entries] == ["DECLARE_TASK", AGENT_STARTED, AGENT_FINISHED]
     assert entries[1]["step"] == "chosen-by-scheduler"
     assert entries[1]["work"]["kind"] == "scheduler-selected"
 
 
-def test_run_round_timeout_kills_the_process_group(tmp_path, engine, project_root):
+@pytest.mark.parametrize(("script", "outcome"), [
+    ("print('{}')", "ok"),
+    ("import sys; print('{}'); sys.exit(7)", "error"),
+    ('print(\'{"is_error": true, "result": "failed"}\')', "error"),
+    ("print('not JSON')", "error"),
+    ("print('[]')", "error"),
+    ("pass", "error"),
+])
+def test_run_uses_exit_status_and_structured_result(tmp_path, engine, project_root, script, outcome):
+    tid = _task(engine)
+    assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})
+    out = agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec(script))
+    assert out["outcome"] == outcome
+    finished = _state(engine, tid)["entries"][-1]
+    assert finished["outcome"] == outcome
+    assert finished["data"]["returncode"] == (7 if "sys.exit" in script else 0)
+
+
+@pytest.mark.parametrize(("resume", "max_rounds", "expected_resume"), [
+    (True, 50, True), (False, 50, False), (True, 1, False),
+])
+def test_run_session_resumption_and_usage(tmp_path, engine, project_root, resume, max_rounds, expected_resume):
+    tid = _task(engine)
+    assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"}, model="assigned-model")
+    contexts = []
+    spec = _spec("""import json, sys
+print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.02,
+                  "usage": {"input_tokens": 5, "output_tokens": 3},
+                  "modelUsage": {"actual-model": {"costUSD": 0.02}}}))
+""", resume=resume, max_rounds_per_session=max_rounds)
+    command = spec.command
+    def capture(ctx):
+        contexts.append(ctx)
+        return command(ctx)
+    spec.command = capture
+    first = agent_runner.run(tmp_path, TEST_PROJECT, assignment, spec)
+    second = agent_runner.run(tmp_path, TEST_PROJECT, assignment, spec)
+    assert second["resumed"] is expected_resume
+    assert (first["session_id"] == second["session_id"]) is expected_resume
+    assert second["cost_usd"] == 0.02
+    assert second["usage"] == {"in": 5, "out": 3}
+    assert second["models"] == {"actual-model": 0.02}
+    assert contexts[-1].model == second["model"] == "assigned-model"
+    finished = _state(engine, tid)["entries"][-1]
+    assert finished["cost_usd"] == 0.02 and finished["data"]["usage"] == second["usage"]
+
+
+def test_run_start_commit_failure_reaps_spawned_process(tmp_path, engine, project_root, monkeypatch):
+    tid = _task(engine)
+    assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})
+    procs = []
+    def spawn(*args, **kwargs):
+        proc = subprocess.Popen(*args, **kwargs)
+        procs.append(proc)
+        return proc
+    def fail_commit(*args, **kwargs):
+        raise OSError("start commit failed")
+    monkeypatch.setattr(type(engine), "_commit", fail_commit)
+    live = LiveRuns()
+    with pytest.raises(OSError, match="start commit failed"):
+        agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec("import time; time.sleep(60)"),
+                         popen=spawn, live=live)
+    assert len(procs) == 1 and procs[0].returncode is not None
+    assert procs[0].stdout.closed and procs[0].stderr.closed
+    assert len(live) == 0
+    assert [e["action"] for e in _state(engine, tid)["entries"]] == ["DECLARE_TASK"]
+
+
+@pytest.mark.parametrize("error", [OSError("wait failed"), KeyboardInterrupt()])
+def test_run_wait_exception_reaps_and_records_finish(tmp_path, engine, project_root, monkeypatch, error):
+    tid = _task(engine)
+    assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})
+    procs = []
+    def spawn(*args, **kwargs):
+        proc = subprocess.Popen(*args, **kwargs)
+        procs.append(proc)
+        def fail_wait(*args, **kwargs):
+            raise error
+        monkeypatch.setattr(proc, "communicate", fail_wait)
+        return proc
+    live = LiveRuns()
+    with pytest.raises(type(error)):
+        agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec("import time; time.sleep(60)"),
+                         popen=spawn, live=live)
+    assert procs[0].returncode is not None and not pid_alive(procs[0].pid)
+    assert procs[0].stdout.closed and procs[0].stderr.closed
+    assert len(live) == 0
+    entries = _state(engine, tid)["entries"]
+    assert [e["action"] for e in entries] == ["DECLARE_TASK", AGENT_STARTED, AGENT_FINISHED]
+    assert entries[-1]["outcome"] == "error" and entries[-1]["data"]["subtype"] == "wait_failed"
+
+
+def test_run_start_is_committed_before_child_board_writes(tmp_path, engine, project_root, monkeypatch):
+    tid = _task(engine)
+    ready = tmp_path / "ready"
+    commit = type(engine)._commit
+    def wait_for_child(f, state, entry):
+        if entry["action"] == AGENT_STARTED:
+            deadline = time.monotonic() + 5
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert ready.exists(), "child did not reach its board write"
+        return commit(f, state, entry)
+    monkeypatch.setattr(type(engine), "_commit", staticmethod(wait_for_child))
+    script = f"from pathlib import Path; Path({str(ready)!r}).touch()\n" + AGENT
+    assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})
+    out = agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec(script))
+    assert out["outcome"] == "ok"
+    assert [e["action"] for e in _state(engine, tid)["entries"]] == [
+        "DECLARE_TASK", AGENT_STARTED, "PROPOSE", "DECIDER_CHECK", AGENT_FINISHED,
+    ]
+
+
+def test_run_normal_exit_kills_stragglers(tmp_path, engine, project_root):
+    tid = _task(engine)
+    script = """import json, subprocess, sys
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+print(json.dumps({"result": str(child.pid)}))
+"""
+    assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})
+    out = agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec(script))
+    assert out["outcome"] == "ok"
+    grandchild = int(out["result"])
+    for _ in range(50):
+        if not pid_alive(grandchild):
+            break
+        time.sleep(0.05)
+    assert not pid_alive(grandchild)
+
+
+@pytest.mark.parametrize("assigned", [False, True], ids=["legacy", "assignment"])
+def test_run_timeout_kills_the_process_group(tmp_path, engine, project_root, assigned):
     tid = _task(engine)
     pidfile = tmp_path / "grandchild.pid"
+    spec = _spec(HANG, str(pidfile), timeout=1.5)
     t0 = time.time()
-    out = run_round(tmp_path, TEST_PROJECT, tid, _spec(HANG, str(pidfile), timeout=1.5))
+    if assigned:
+        assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})
+        out = agent_runner.run(tmp_path, TEST_PROJECT, assignment, spec)
+    else:
+        out = run_round(tmp_path, TEST_PROJECT, tid, spec)
     assert out["outcome"] == "timeout" and time.time() - t0 < 20
     grandchild = int(pidfile.read_text())
     for _ in range(50):
@@ -346,31 +495,82 @@ def test_run_round_timeout_kills_the_process_group(tmp_path, engine, project_roo
     assert _state(engine, tid)["entries"][-1]["outcome"] == "timeout"
 
 
-def test_run_round_spawn_failure_writes_nothing(tmp_path, engine, project_root):
+@pytest.mark.parametrize("assigned", [False, True], ids=["legacy", "assignment"])
+def test_run_spawn_failure_writes_nothing(tmp_path, engine, project_root, assigned):
     tid = _task(engine)
     spec = RoleSpec(name=EXPLORER, author="x", command=lambda ctx: ["/nonexistent/claude"])
-    out = run_round(tmp_path, TEST_PROJECT, tid, spec)
+    if assigned:
+        assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})
+        out = agent_runner.run(tmp_path, TEST_PROJECT, assignment, spec)
+    else:
+        out = run_round(tmp_path, TEST_PROJECT, tid, spec)
     assert out["subtype"] == "spawn_failed"
     assert [e["action"] for e in _state(engine, tid)["entries"]] == ["DECLARE_TASK"]
 
 
-def test_run_round_abandoned_on_shutdown(tmp_path, engine, project_root):
-    import threading
-
+@pytest.mark.parametrize("assigned", [False, True], ids=["legacy", "assignment"])
+def test_run_abandoned_on_shutdown(tmp_path, engine, project_root, assigned):
     tid = _task(engine)
     live = LiveRuns()
     res = {}
-    th = threading.Thread(target=lambda: res.update(
-        run_round(tmp_path, TEST_PROJECT, tid, _spec(HANG, str(tmp_path / "p"), timeout=30), live=live)))
+    def execute():
+        spec = _spec(HANG, str(tmp_path / "p"), timeout=30)
+        if assigned:
+            assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})
+            res.update(agent_runner.run(tmp_path, TEST_PROJECT, assignment, spec, live=live))
+        else:
+            res.update(run_round(tmp_path, TEST_PROJECT, tid, spec, live=live))
+    th = threading.Thread(target=execute)
     th.start()
     for _ in range(100):
         if len(live):
             break
         time.sleep(0.05)
-    live.abandoning.set()
-    live.kill_all()
-    th.join(20)
+    try:
+        assert len(live) == 1
+    finally:
+        live.abandoning.set()
+        live.kill_all()
+        th.join(20)
+    assert not th.is_alive() and len(live) == 0
     assert res["outcome"] == "abandoned"
+    assert _state(engine, tid)["entries"][-1]["outcome"] == "abandoned"
+
+
+def test_run_shutdown_before_registration(tmp_path, engine, project_root):
+    tid = _task(engine)
+    live = LiveRuns()
+    live.abandoning.set()
+    assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})
+    out = agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec("import time; time.sleep(60)"), live=live)
+    assert out["outcome"] == "abandoned" and len(live) == 0
+
+
+def test_concurrent_assignments_have_distinct_live_keys(tmp_path, engine, project_root):
+    tid = _task(engine)
+    assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})
+    live = LiveRuns()
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(
+        agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec("import time; time.sleep(60)"),
+                         live=live))) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    try:
+        for _ in range(100):
+            if len(live) == 2:
+                break
+            time.sleep(0.05)
+        assert len(live) == 2
+    finally:
+        live.abandoning.set()
+        live.kill_all()
+        for thread in threads:
+            thread.join(20)
+    assert all(not thread.is_alive() for thread in threads)
+    assert len(live) == 0 and len(results) == 2
+    assert all(result["outcome"] == "abandoned" for result in results)
+    assert len({result["started"] for result in results}) == 2
 
 
 def test_run_round_needs_a_project_root(tmp_path, engine):

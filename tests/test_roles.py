@@ -114,6 +114,8 @@ def test_explorer_prompts():
 class FakeProc:
     pid = 4_000_000  # no such process: killpg finds nothing
     returncode = 0
+    stdout = None
+    stderr = None
 
     def __init__(self, cmd, on_run):
         self.cmd = cmd
@@ -122,6 +124,9 @@ class FakeProc:
     def communicate(self, timeout=None):
         self.on_run()
         return json.dumps({"session_id": "from-claude", "total_cost_usd": 0.02}), ""
+
+    def wait(self):
+        return self.returncode
 
 
 @pytest.fixture
