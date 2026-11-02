@@ -7,11 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from blast import RunConflictError
 from blast.agents.policy import EXPLORER, REVIEWER, REVIEWER_AUTHOR, open_work, orphaned_turn
-from blast.agents.runner import LiveRuns, RoleSpec, run_round
-from blast.projects import add_root
-from blast.runs import (
+from blast.agents.runner import LiveRuns, RoleSpec, RunAssignment, run_assignment, run_round
+from blast.core.projects import add_root
+from blast.core.runs import (
     AGENT_FINISHED,
     AGENT_STARTED,
     EXPIRY_GRACE,
@@ -40,9 +39,9 @@ def _launch(pid=4242, session_id="s-1", **extra):
     return lambda t, tasks: {"pid": pid, "session_id": session_id, **extra}
 
 
-def _start(engine, tid, role=EXPLORER, alive=ALIVE, **kw):
+def _start(engine, tid, role=EXPLORER, **kw):
     kw.setdefault("timeout", 60)
-    return engine.start_run(tid, role, kw.pop("launch", _launch()), alive=alive, **kw)
+    return engine.start_run(tid, role, kw.pop("launch", _launch()), **kw)
 
 
 def _state(engine, tid):
@@ -80,14 +79,27 @@ def test_run_records_do_not_change_turn_state_or_context(engine):
     assert not any(e.get("action") in (AGENT_STARTED, AGENT_FINISHED) for e in ctx["subsequent_entries"])
 
 
-def test_start_run_refuses_while_another_run_is_active(engine):
+def test_engine_run_queries_keep_run_record_logic_behind_board_api(engine):
     tid = _task(engine)
-    _start(engine, tid, role=REVIEWER)
-    with pytest.raises(RunConflictError, match="already active"):
-        _start(engine, tid)
+    started = _start(engine, tid, cwd="/repo")
+    engine.record_turn(tid, action="PROPOSE", summary="Board progress.")
+    engine.finish_run(tid, started["entry_id"], "ok")
+
+    assert engine.run_made_progress(tid, started["entry_id"])
+    assert [entry["action"] for entry in engine.run_entries(tid, started["entry_id"])] == ["PROPOSE"]
+    assert engine.last_run_session(tid, EXPLORER, "/repo") == ("s-1", 1)
 
 
-def test_distinct_plan_steps_can_run_together_but_same_step_and_planner_cannot(engine):
+def test_start_run_records_multiple_runs_on_the_same_task(engine):
+    tid = _task(engine)
+    first = _start(engine, tid, role=REVIEWER)
+    second = _start(engine, tid)
+    assert first["entry_id"] != second["entry_id"]
+    runs = [r for r in _state(engine, tid)["entries"] if r["action"] == AGENT_STARTED]
+    assert [r["entry_id"] for r in runs] == [first["entry_id"], second["entry_id"]]
+
+
+def test_start_run_records_distinct_plan_steps_and_unvalidated_assignments(engine):
     engine.declare_task(None, title="Auto", auto=True)
     tid = "t1"
     plan_entry = engine.record_plan(tid, "plan", "Go.", author="claude-planner",
@@ -97,16 +109,9 @@ def test_distinct_plan_steps_can_run_together_but_same_step_and_planner_cannot(e
     a = _start(engine, tid, role=EXPLORER, plan_entry_id=plan_entry, step_id="a")
     b = _start(engine, tid, role=EXPLORER, plan_entry_id=plan_entry, step_id="b")
     assert (a["step"], b["step"]) == ("a", "b")
-    with pytest.raises(RunConflictError, match="already active"):
-        _start(engine, tid, role=EXPLORER, plan_entry_id=plan_entry, step_id="a")
-    with pytest.raises(RunConflictError, match="already active"):
-        _start(engine, tid, role="planner")
-
-
-def test_dead_pid_frees_the_task_immediately(engine):
-    tid = _task(engine)
-    _start(engine, tid, alive=DEAD)
-    _start(engine, tid, alive=DEAD)  # the first run's pid is gone: no conflict
+    duplicate = _start(engine, tid, role=EXPLORER, plan_entry_id=plan_entry, step_id="a")
+    unvalidated = _start(engine, tid, role="planner")
+    assert duplicate["step"] == "a" and unvalidated["role"] == "planner"
 
 
 def test_unfinished_run_expires_after_timeout_plus_grace(engine):
@@ -131,12 +136,12 @@ def test_launch_returning_none_writes_nothing(engine):
     assert len(_state(engine, tid)["entries"]) == n
 
 
-def test_per_cwd_limit_counts_active_runs_of_the_role_across_tasks(engine):
+def test_active_run_status_is_recorded_per_task(engine):
     a, b = _task(engine, "t_a"), _task(engine, "t_b")
-    _start(engine, a, cwd="/repo", max_per_cwd=1)
-    with pytest.raises(RunConflictError, match="/repo"):
-        _start(engine, b, cwd="/repo", max_per_cwd=1)
-    _start(engine, b, cwd="/other", max_per_cwd=1)
+    _start(engine, a, cwd="/repo")
+    _start(engine, b, cwd="/repo")
+    assert len(active_runs(_state(engine, a)["entries"], alive=ALIVE)) == 1
+    assert len(active_runs(_state(engine, b)["entries"], alive=ALIVE)) == 1
 
 
 def test_finish_run_validates(engine):
@@ -160,7 +165,7 @@ def test_pid_alive():
 def test_attempts_reset_when_a_domain_entry_lands(engine):
     tid = _task(engine)
     for _ in range(2):
-        s = _start(engine, tid, alive=DEAD)
+        s = _start(engine, tid)
         engine.finish_run(tid, s["entry_id"], "error")
     assert attempts_since_progress(_state(engine, tid)["entries"], EXPLORER) == 2
     assert attempts_since_progress(_state(engine, tid)["entries"], REVIEWER) == 0
@@ -223,7 +228,7 @@ def test_no_role_is_open_while_a_run_is_active(engine):
 def test_retry_cap_closes_task_for_role_until_board_moves(engine):
     tid = _task(engine)
     for _ in range(2):
-        s = _start(engine, tid, alive=DEAD)
+        s = _start(engine, tid)
         engine.finish_run(tid, s["entry_id"], "error")
     assert open_work(_state(engine, tid), EXPLORER, alive=DEAD) is None
     assert open_work(_state(engine, tid), EXPLORER, max_attempts=3, alive=DEAD) is not None
@@ -231,7 +236,7 @@ def test_retry_cap_closes_task_for_role_until_board_moves(engine):
 
 def test_orphaned_turn_returns_to_the_role_that_left_it(engine):
     tid = _task(engine)
-    s = _start(engine, tid, alive=DEAD)
+    s = _start(engine, tid)
     engine.record_turn(tid, action="PROPOSE", summary="An idea.", author="claude-explorer")
     # Still running: not orphaned.
     assert orphaned_turn(_state(engine, tid), alive=ALIVE) is None
@@ -303,15 +308,27 @@ def test_run_round_ok_records_start_finish_and_resumes_session(tmp_path, engine,
 
 def test_run_round_skips_when_not_open(tmp_path, engine, project_root):
     tid = _task(engine)
-    _start(engine, tid, alive=ALIVE, launch=_launch(pid=os.getpid()))
+    _start(engine, tid, launch=_launch(pid=os.getpid()))
     out = run_round(tmp_path, TEST_PROJECT, tid, _spec(AGENT))
-    assert not out["ran"] and "already active" in out["skipped"]
+    assert not out["ran"] and out["skipped"] == "nothing to do"
 
 
 def test_run_round_without_progress_is_an_error(tmp_path, engine, project_root):
     tid = _task(engine)
     out = run_round(tmp_path, TEST_PROJECT, tid, _spec("print('{}')"))
     assert out["outcome"] == "error"
+
+
+def test_run_assignment_executes_given_work_without_writing_scheduler_state(tmp_path, engine, project_root):
+    tid = _task(engine)
+    assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "scheduler-selected"},
+                               step_id="chosen-by-scheduler")
+    out = run_assignment(tmp_path, TEST_PROJECT, assignment, _spec("print('{}')"))
+    assert out["ran"] and out["outcome"] == "ok"
+    entries = _state(engine, tid)["entries"]
+    assert [e["action"] for e in entries] == ["DECLARE_TASK", AGENT_STARTED, AGENT_FINISHED]
+    assert entries[1]["step"] == "chosen-by-scheduler"
+    assert entries[1]["work"]["kind"] == "scheduler-selected"
 
 
 def test_run_round_timeout_kills_the_process_group(tmp_path, engine, project_root):

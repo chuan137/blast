@@ -69,7 +69,7 @@ from ..core import (
 )
 from ..core.common import task_label
 from ..core.plans import is_parent, limits_from_env, plan_status, step_report_entry
-from ..projects import (
+from ..core.projects import (
     NoProjectError,
     Project,
     ProjectError,

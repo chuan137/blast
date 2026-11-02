@@ -15,7 +15,7 @@ from pathlib import Path
 
 from blast import BlastEngine
 from blast.agents.policy import EXPLORER, REVIEWER, open_work
-from blast.runs import pair_runs, run_summary
+from blast.core.runs import pair_runs, run_summary
 
 HOME = Path(os.environ.get("BLAST_HOME", ".e2e/home")).resolve()
 PROJECT = os.environ.get("BLAST_PROJECT", "e2e")

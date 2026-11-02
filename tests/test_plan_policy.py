@@ -22,7 +22,7 @@ from blast.agents.policy import (
 )
 from blast.agents.runner import RoleSpec
 from blast.core.plans import next_step
-from blast.projects import init_project
+from blast.core.projects import init_project
 from fakes import FakeEmbedder, bound_engine
 
 DEAD = lambda pid: False  # noqa: E731
@@ -75,7 +75,7 @@ def start_step(e, task, step_id, plan_eid, stage_id="s1", stage_index=0, role="e
 
 
 def failed_run(e, tid, role, cost=None):
-    s = e.start_run(tid, role, lambda t, ts: {"pid": 99999, "session_id": "s"}, timeout=60, alive=DEAD)
+    s = e.start_run(tid, role, lambda t, ts: {"pid": 99999, "session_id": "s"}, timeout=60)
     e.finish_run(tid, s["entry_id"], "error", cost_usd=cost)
 
 
@@ -118,7 +118,7 @@ def test_each_step_is_one_run_of_its_role(e, parent):
 def test_step_policy_allows_other_steps_while_one_step_run_is_active(e, parent):
     pid = plan(e, [{"id": "s1", "steps": [step("a"), step("b")]}])
     e.start_run(parent, EXPLORER, lambda t, ts: {"pid": 4242, "session_id": "s"},
-                timeout=60, alive=lambda pid: True, plan_entry_id=pid, step_id="a")
+                timeout=60, plan_entry_id=pid, step_id="a")
     ts = tasks(e)
     assert step_work_due(ts[parent], EXPLORER, alive=lambda pid: True)["step"]["id"] == "b"
     assert coordinator_due(ts[parent], ts, alive=lambda pid: True) is None
@@ -208,7 +208,7 @@ def test_the_last_stage_goes_to_the_manager_then_the_planner(e, parent):
 def test_the_stage_waits_for_a_run_to_end(e, parent):
     pid = plan(e, [{"id": "s1", "steps": [step("a")]}])
     alive = lambda pid: True  # noqa: E731
-    e.start_run(parent, EXPLORER, lambda t, ts: {"pid": 4242, "session_id": "s"}, timeout=600, alive=DEAD)
+    e.start_run(parent, EXPLORER, lambda t, ts: {"pid": 4242, "session_id": "s"}, timeout=600)
     report(e, parent, "a")  # REPORT is on the board, the run has not finished
     ts = tasks(e)
     assert coordinator_due(ts[parent], ts, alive=alive) is None
@@ -251,7 +251,7 @@ def test_the_cost_cap_stops_new_steps(e):
     pid = plan(e, [{"id": "s1", "steps": [step("a"), step("b")]}])
     # simulate an expensive run on the parent
     start_step(e, "t1", "a", pid)
-    s = e.start_run("t1", EXPLORER, lambda t, ts: {"pid": 1, "session_id": "x"}, timeout=60, alive=DEAD)
+    s = e.start_run("t1", EXPLORER, lambda t, ts: {"pid": 1, "session_id": "x"}, timeout=60)
     e.finish_run("t1", s["entry_id"], "ok", cost_usd=1.5)
     # over budget: over_budget check triggers; b is still unstarted but budget spent
     assert due(e)[1]["kind"] == "over_budget"

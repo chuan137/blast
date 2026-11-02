@@ -1,10 +1,12 @@
-"""One agent run: claim the task on the board, spawn the process, wait, record the outcome.
+"""Run one externally assigned agent process, record it, wait, and record its outcome.
 
-    claim   BlastEngine.start_run: under the board's LOCK_EX, check no run is active,
-            re-check the role is due, Popen (new process group), append AGENT_STARTED
+    start   BlastEngine.start_run: under the board's LOCK_EX, launch the assigned
+            process (new process group) and append AGENT_STARTED
     wait    until the process exits, or kill its whole process group at the timeout
     finish  BlastEngine.finish_run: append AGENT_FINISHED with the outcome
 
+The scheduler selects work and enforces its concurrency limits before calling this
+runner. The board lock orders writes; it does not assign or reserve tasks.
 The process group is always killed before AGENT_FINISHED is written, so nothing the
 agent started (``bash``, ``blast bb``) can write to the board after its run is closed.
 """
@@ -22,8 +24,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from ..core import BlastEngine, RunConflictError
-from ..runs import DEFAULT_TIMEOUT, DOMAIN_ACTIONS, RUN_ACTIONS, Alive, last_session, pid_alive
+from ..core import BlastEngine
+from ..core.runs import DEFAULT_TIMEOUT, Alive, pid_alive
 from .policy import DEFAULT_MAX_ATTEMPTS, REVIEWER, open_work
 
 log = logging.getLogger("blast.agents")
@@ -64,6 +66,17 @@ class RunContext:
     model: Optional[str] = None  # the plan step's model, if the task is a step that names one
 
 
+@dataclass(frozen=True)
+class RunAssignment:
+    """Work already selected and approved by the scheduler."""
+    task: str
+    cwd: str
+    work: Dict[str, Any]
+    plan_entry_id: Optional[str] = None
+    step_id: Optional[str] = None
+    model: Optional[str] = None
+
+
 @dataclass
 class RoleSpec:
     """How to run one role: its identity, how to start its process, and its limits."""
@@ -73,7 +86,7 @@ class RoleSpec:
     env: Callable[[RunContext], Dict[str, str]] = field(default=lambda ctx: dict(os.environ))
     timeout: float = DEFAULT_TIMEOUT
     max_running: int = 1           # across all projects, enforced by the dispatcher
-    max_per_cwd: int = 1           # per working directory, enforced atomically by start_run
+    max_per_cwd: int = 1           # per working directory, enforced by the dispatcher
     max_attempts: int = DEFAULT_MAX_ATTEMPTS          # runs per piece of work before giving up until the board moves
     max_rounds_per_session: int = 50
     resume: bool = True            # resume the role's last good session on the task; the planner starts fresh
@@ -151,25 +164,6 @@ def _wait(proc: subprocess.Popen, timeout: float) -> Tuple[Dict[str, Any], bool]
             "result": (stderr or stdout or "")[-2000:]}, False
 
 
-def _progressed(eng: BlastEngine, task: str, started_id: str) -> bool:
-    """Did any domain entry land on the task after the run's AGENT_STARTED?"""
-    entries = eng.get_blackboard_state(task)["entries"]
-    idx = next((i for i, e in enumerate(entries) if e.get("entry_id") == started_id), None)
-    return idx is not None and any(e.get("action") in DOMAIN_ACTIONS for e in entries[idx + 1:])
-
-
-def _written(eng: BlastEngine, task: str, started_id: str) -> List[Dict[str, Any]]:
-    """What the run started by ``started_id`` wrote: the entries after its AGENT_STARTED on
-    ``task``. Steps are now entries on the task itself, so no child-task lookup is needed.
-    Run records are left out."""
-    tasks = eng.get_blackboard_state()["tasks"]
-    entries = tasks[task]["entries"]
-    idx = next((i for i, e in enumerate(entries) if e.get("entry_id") == started_id), None)
-    if idx is None:
-        return []
-    return [e for e in entries[idx + 1:] if e.get("action") not in RUN_ACTIONS]
-
-
 def _brief(e: Dict[str, Any]) -> str:
     """One written entry, as the server log shows it: `RESOLVE_TASK t2.4 RESOLVED`."""
     act, eid = e.get("action"), e.get("entry_id")
@@ -178,6 +172,115 @@ def _brief(e: Dict[str, Any]) -> str:
     tag = {"DECIDER_CHECK": e.get("verdict"), "RESOLVE_TASK": e.get("status"), "PLAN": e.get("decision"),
            "CRITIQUE": e.get("critique_type"), "REPORT": e.get("step"), "BLOCKED": e.get("step")}.get(act)
     return f"{act} {eid}" + (f" {tag}" if tag else "")
+
+
+def run_assignment(
+    home: Path,
+    project: str,
+    assignment: RunAssignment,
+    spec: RoleSpec,
+    *,
+    popen: Callable[..., subprocess.Popen] = subprocess.Popen,
+    live: Optional[LiveRuns] = None,
+) -> Dict[str, Any]:
+    """Execute scheduler-approved work and record the process lifecycle.
+
+    This function does not choose or validate the assignment and does not write
+    scheduler state such as STEP_START. AGENT_STARTED and AGENT_FINISHED are durable
+    board records; callers may use the returned result as a prompt to rescan.
+    """
+    home = Path(home)
+    task = assignment.task
+    cwd = str(Path(assignment.cwd).expanduser().resolve())
+    work = assignment.work
+    out: Dict[str, Any] = {"project": project, "task": task, "role": spec.name, "ran": False}
+    eng = BlastEngine(str(home), project=project)
+    box: Dict[str, Any] = {}
+
+    def launch(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+        sess = eng.last_run_session(task, spec.name, cwd, entries=t["entries"]) if spec.resume else None
+        resume = sess is not None and sess[1] < spec.max_rounds_per_session
+        sid = sess[0] if resume else str(uuid.uuid4())
+        ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=spec.author,
+                         cwd=cwd, work=work, session_id=sid, resume=resume, model=assignment.model)
+        try:
+            proc = popen(spec.command(ctx), cwd=cwd, env=spec.env(ctx), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        except OSError as e:
+            raise SpawnFailed(str(e)) from e
+        box.update(proc=proc, ctx=ctx)
+        fields: Dict[str, Any] = {"pid": proc.pid, "session_id": sid, "resumed": resume,
+                                  "work": {"kind": work.get("kind")}}
+        if work.get("entry"):
+            fields["work"]["entry_id"] = work["entry"].get("entry_id")
+        if work.get("failed"):
+            fields["work"]["failed"] = list(work["failed"])
+        model = assignment.model or spec.model
+        if model:
+            fields["model"] = model
+        return fields
+
+    try:
+        started = eng.start_run(task, spec.name, launch, timeout=spec.timeout, author=spec.author,
+                                cwd=cwd, plan_entry_id=assignment.plan_entry_id, step_id=assignment.step_id)
+    except SpawnFailed as e:
+        return {**out, "ok": False, "outcome": "error", "subtype": "spawn_failed", "result": str(e)}
+    except BaseException:
+        if "proc" in box:
+            kill_group(box["proc"], signal.SIGKILL)
+            box["proc"].wait()
+        raise
+
+    ctx = box["ctx"]
+    proc = box["proc"]
+    log.info("run %s: started pid=%s", started["entry_id"], started.get("pid"),
+             extra={"role": _who(spec.name, started.get("model")), "topic": f"{project}:{task}"})
+    key = (project, task, assignment.step_id, started["entry_id"])
+    if live is not None:
+        live.add(key, proc)
+        if live.abandoning.is_set():
+            kill_group(proc, signal.SIGKILL)
+    t0 = time.time()
+    try:
+        res, timed_out = _wait(proc, spec.timeout)
+    finally:
+        if live is not None:
+            live.discard(key)
+
+    if timed_out:
+        outcome = "timeout"
+    elif live is not None and live.abandoning.is_set() and proc.returncode != 0:
+        outcome = "abandoned"
+    elif not res.get("is_error"):
+        outcome = "ok"
+    else:
+        outcome = "error"
+    sid = res.get("session_id") or ctx.session_id
+    cost = res.get("total_cost_usd")
+    seconds = round(time.time() - t0, 1)
+    result_text = str(res.get("result") or "")
+    billing = outcome == "error" and any(p in result_text.lower() for p in _BILLING_PHRASES)
+    usage, models = _usage(res), _models(res)
+    finished = eng.finish_run(task, started["entry_id"], outcome, session_id=sid, cost_usd=cost,
+                              data={"subtype": res.get("subtype"), "seconds": seconds,
+                                    "returncode": proc.returncode,
+                                    **({"result": (
+                                        result_text[:RUN_RESULT_MAX_CHARS - len("\n[truncated]")] + "\n[truncated]"
+                                        if len(result_text) > RUN_RESULT_MAX_CHARS
+                                        else result_text
+                                    )} if result_text else {}),
+                                    **({"usage": usage} if usage else {}),
+                                    **({"models": models} if models else {}),
+                                    **({"billing_error": True} if billing else {})})
+    try:
+        wrote = [_brief(e) for e in eng.run_entries(task, started["entry_id"])]
+    except Exception:  # noqa: BLE001 - only for the log
+        wrote = []
+    return {**out, "ran": True, "ok": outcome == "ok", "outcome": outcome, "work": started.get("work"),
+            "model": started.get("model"),
+            "started": started["entry_id"], "finished": finished, "session_id": sid, "resumed": ctx.resume,
+            "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
+            "usage": usage, "models": models, "result": res.get("result"), "wrote": wrote}
 
 
 def run_round(
@@ -196,8 +299,9 @@ def run_round(
     expected_step: Optional[str] = None,
     reserved_steps: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    """Run one ``spec.name`` turn on ``project``/``task`` if the task is open for it. Blocking.
+    """Transitional adapter: choose work using the legacy policy, then run it.
 
+    The scheduler migration will replace this entry point with ``run_assignment``.
     ``cwd`` defaults to the project's first root. Returns
     ``{"project", "task", "role", "ran", "skipped"?, "outcome"?, "ok"?, ...}``; never
     raises for an agent failure (spawn failure, timeout, bad output).
@@ -239,7 +343,7 @@ def run_round(
         current_step = (work.get("step") or {}).get("id")
         if candidate is not None and (current_step != candidate_step or work.get("plan_entry") != plan_entry_id):
             return None
-        sess = last_session(t["entries"], spec.name, run_cwd) if spec.resume else None
+        sess = eng.last_run_session(task, spec.name, run_cwd, entries=t["entries"]) if spec.resume else None
         resume = sess is not None and sess[1] < spec.max_rounds_per_session
         sid = sess[0] if resume else str(uuid.uuid4())
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=spec.author,
@@ -265,10 +369,7 @@ def run_round(
 
     try:
         started = eng.start_run(task, spec.name, launch, timeout=spec.timeout, author=spec.author,
-                                cwd=run_cwd, max_per_cwd=spec.max_per_cwd,
-                                plan_entry_id=plan_entry_id, step_id=candidate_step, alive=alive)
-    except RunConflictError as e:
-        return {**out, "skipped": str(e)}
+                                cwd=run_cwd, plan_entry_id=plan_entry_id, step_id=candidate_step)
     except SpawnFailed as e:
         return {**out, "ok": False, "outcome": "error", "subtype": "spawn_failed", "result": str(e)}
     except BaseException:
@@ -318,7 +419,7 @@ def run_round(
         outcome = "timeout"
     elif live is not None and live.abandoning.is_set() and proc.returncode != 0:
         outcome = "abandoned"
-    elif not res.get("is_error") and _progressed(eng, task, started["entry_id"]):
+    elif not res.get("is_error") and eng.run_made_progress(task, started["entry_id"]):
         outcome = "ok"
     else:
         outcome = "error"
@@ -340,7 +441,7 @@ def run_round(
                                     **({"models": models} if models else {}),
                                     **({"billing_error": True} if billing else {})})
     try:
-        wrote = [_brief(e) for e in _written(eng, task, started["entry_id"])]
+        wrote = [_brief(e) for e in eng.run_entries(task, started["entry_id"])]
     except Exception:  # noqa: BLE001 - only for the log
         wrote = []
     return {**out, "ran": True, "ok": outcome == "ok", "outcome": outcome, "work": started.get("work"),
@@ -430,5 +531,5 @@ def log_run(out: Dict[str, Any]) -> None:
                   extra={"role": role, "topic": topic})
 
 
-__all__ = ["LiveRuns", "RoleSpec", "RunContext", "SpawnFailed", "kill_group", "log_run", "run_round",
-           "REVIEWER"]
+__all__ = ["LiveRuns", "RoleSpec", "RunAssignment", "RunContext", "SpawnFailed", "kill_group", "log_run",
+           "run_assignment", "run_round", "REVIEWER"]

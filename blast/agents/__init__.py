@@ -8,7 +8,7 @@ Modules:
                 ``explorer_spec``); the reviewer lives in ``blast.reviewer``
     hooks       the planner's and explorer's Stop hooks (``python -m blast.agents hook-stop ROLE``)
 
-Run records themselves are read in ``blast.runs`` and written by ``BlastEngine.start_run`` /
+Run records themselves are read in ``blast.core.runs`` and written by ``BlastEngine.start_run`` /
 ``finish_run``. Design: docs/design/blackboard-events.md, docs/design/planner.md.
 """
 from .policy import EXPLORER, REVIEWER, REVIEWER_AUTHOR, is_open_for_role, open_work

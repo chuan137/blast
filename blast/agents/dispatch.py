@@ -11,8 +11,8 @@ when a board's ``(st_mtime_ns, st_size)`` changes (agents write through the ``bl
 and every ``rescan_secs`` (a manual run whose process died, or timed out, frees its task
 without writing to the board).
 
-Limits: ``spec.max_running`` across all projects is enforced here; ``spec.max_per_cwd`` here
-for our own runs and again atomically by ``BlastEngine.start_run`` against every runner's.
+Limits: ``spec.max_running`` across all projects and ``spec.max_per_cwd`` per working directory
+are enforced here. The board records runs and serializes writes; it does not enforce scheduling.
 """
 from __future__ import annotations
 
@@ -29,8 +29,8 @@ from ..core import BlastEngine
 from ..core.plans import (
     BLOCKED, DEFAULT_HARNESS_AUTHOR, current_stage_steps, is_parent, next_step, plan_status,
 )
-from ..projects import Project, list_projects
-from ..runs import Alive, pair_runs, pid_alive
+from ..core.projects import Project, list_projects
+from ..core.runs import Alive, pair_runs, pid_alive
 from .policy import DEFAULT_MAX_ATTEMPTS, MANAGER, REVIEWER, open_work, step_failed
 from .runner import RUN_RESULT_MAX_CHARS, LiveRuns, RoleSpec, _BILLING_PHRASES, log_run, run_round
 

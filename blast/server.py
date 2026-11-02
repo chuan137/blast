@@ -65,7 +65,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import dashboard
 from .bus import BusError, LocalBus, check_channel
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder
-from .projects import Project, ProjectError, UnknownProjectError, legacy_board, list_projects, load_project
+from .core.projects import Project, ProjectError, UnknownProjectError, legacy_board, list_projects, load_project
 
 log = logging.getLogger("blast.server")
 

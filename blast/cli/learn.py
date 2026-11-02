@@ -22,7 +22,7 @@ import threading
 from pathlib import Path
 from typing import Any, Optional
 
-from ..projects import default_home, project_for_path
+from ..core.projects import default_home, project_for_path
 
 
 def _home(args) -> Path:

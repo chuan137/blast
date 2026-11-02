@@ -8,7 +8,7 @@ import pytest
 
 from blast import embeddings
 from blast.dashboard import replay_blackboard
-from blast.projects import init_project
+from blast.core.projects import init_project
 from fakes import FakeEmbedder
 
 DECLARE = {

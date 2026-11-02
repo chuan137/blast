@@ -71,7 +71,7 @@ def bound_engine(root, embedder=None, project=TEST_PROJECT):
     from pathlib import Path
 
     from blast import BlastEngine
-    from blast.projects import ProjectExistsError, UnknownProjectError, init_project, load_project
+    from blast.core.projects import ProjectExistsError, UnknownProjectError, init_project, load_project
 
     try:
         load_project(Path(root), project)

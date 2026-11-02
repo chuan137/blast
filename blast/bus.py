@@ -370,7 +370,7 @@ def open_bus(home: Optional[Union[str, Path]] = None, url: Optional[str] = None)
     url = url or os.environ.get(BUS_URL_ENV, "").strip() or None
     if url and url.lower() != "local":
         return RemoteBus(url)
-    from .projects import default_home
+    from .core.projects import default_home
     return LocalBus(default_home(str(home) if home else None))
 
 

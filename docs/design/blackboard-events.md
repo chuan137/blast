@@ -4,25 +4,25 @@ Oct 18, 2026 · @Chuan Miao
 
 ## Context
 
-The blackboard is the central coordination point: it emits events for open tasks so subscribed agents pick them up, and every agent run records when it started and finished on the board itself. This builds on decisions already made:
+The blackboard is shared task context and an append-only event log. An external dispatcher decides which agents to assign; each run records when its process started and finished on the board. This builds on decisions already made:
 
 - The blackboard is append-only, partitioned per project (`$BLAST_HOME/projects/<id>/blackboard.jsonl`), and synchronized via POSIX `fcntl.flock`.
-- Agents (both `blast-server` subscribers and manual CLI runs) coordinate solely through `blackboard.jsonl`.
+- The board's `flock` serializes writes to `blackboard.jsonl`; it does not assign agents or reserve tasks.
 - Agents may run in parallel across tasks: the reviewer is usually single, explorer tasks may have several workers.
-- Each agent turn runs as a short-lived process (`claude -p`) that exits when its turn ends.
-- Scope is kept minimal: no new table, queue, lockfile or `sessions.json`. Run state, active-run locking, retry counts and session mapping all live on the board as entries.
+- Each assigned agent process is short-lived (`claude -p`); its run record describes process lifetime, not a task turn.
+- Scope is kept minimal: no new table, queue, lockfile or `sessions.json`. Run state, retry counts and session mapping are recorded on the board; scheduling limits belong to the dispatcher.
 
 Checked against [`blast/core.py`](../../blast/core.py), [`blast/projects.py`](../../blast/projects.py), [`blast/server.py`](../../blast/server.py), [`blast/dashboard.py`](../../blast/dashboard.py), and the `reviewer-agent` branch.
 
 ## Design
 
-Every write to `blackboard.jsonl` advances the board, `blast-server` emits `TaskOpen` for affected tasks, and any runner (server subscriber or manual CLI) claims a turn by appending `AGENT_STARTED` under the board's existing `flock` before spawning `claude -p`.
+Every write to `blackboard.jsonl` advances the board, `blast-server` emits `TaskOpen` for affected tasks, and the external dispatcher assigns work. The runner starts the assigned process and appends `AGENT_STARTED` under the board's existing `flock`.
 
 ```mermaid
 flowchart LR
   A[Entry appended<br/>blackboard.jsonl] --> B[TaskOpen event<br/>project_id, task_id]
-  B --> C[Claim under flock<br/>check open & limit, append AGENT_STARTED]
-  C -->|per-role & per-cwd limit| D[Run one agent round<br/>spawned Claude process group]
+  B --> C[External scheduler<br/>select and assign work]
+  C --> D[Start process and append AGENT_STARTED under flock]
   D --> E[Exit or killpg on timeout<br/>append AGENT_FINISHED]
   E -->|re-scan open tasks across projects| B
 ```
@@ -38,9 +38,9 @@ Matching the record schema in [`BlastEngine._load_blackboard`](../../blast/core.
 
 `outcome` is `"ok"`, `"error"`, `"timeout"`, or `"abandoned"`. `started_id` is the `entry_id` of the matching `AGENT_STARTED` (since a resumed session reuses the same `session_id` across multiple runs).
 
-Recording `pid` (the spawned `claude -p` process ID and process-group leader from `Popen(..., start_new_session=True)`) on `AGENT_STARTED` makes the board self-coordinating across both `blast-server` and manual CLI runs:
-- **Atomic check-and-start under `flock`:** Before starting a round, the runner opens `blackboard.jsonl` with `LOCK_EX`, verifies no run is active on the task (and the role is under its limit), calls `Popen(..., start_new_session=True)` to get `proc.pid`, and appends `AGENT_STARTED` before releasing the lock.
-- **Liveness via `pid`:** A run is **active** if its `AGENT_STARTED` has no matching `AGENT_FINISHED` (`started_id == entry_id`), `now - timestamp < timeout`, and `os.kill(pid, 0)` succeeds. If the process or runner crashes (`SIGKILL`), `os.kill(pid, 0)` raises `ProcessLookupError`, so the next reader immediately sees the run is dead without waiting for a server restart.
+Recording `pid` (the spawned `claude -p` process ID and process-group leader from `Popen(..., start_new_session=True)`) on `AGENT_STARTED` lets schedulers observe run state across projects:
+- **Ordered start record under `flock`:** The scheduler selects and assigns work. The runner opens `blackboard.jsonl` with `LOCK_EX`, starts the assigned process, and appends `AGENT_STARTED` before releasing the lock. The new process's writes block until the start record is visible. This serializes writes; it does not assign or reserve tasks, and append order is not a guarantee of causal or assignment order.
+- **Liveness via `pid`:** A run is **active** if its `AGENT_STARTED` has no matching `AGENT_FINISHED` (`started_id == entry_id`), `now - timestamp < timeout`, and `os.kill(pid, 0)` succeeds. This is observable state for the scheduler, not a board-level task lock. If the process or runner crashes (`SIGKILL`), `os.kill(pid, 0)` raises `ProcessLookupError`, so the next reader immediately sees the run is dead without waiting for a server restart.
 - **Session resumption per `(task, role, cwd)`:** The runner looks up the latest `session_id` on that task for the same `role` and `cwd`. If found (and under `max_rounds_per_session`), it passes `--resume <session_id>`; otherwise it generates a new UUID and passes `--session-id <session_id>`.
 - **Clean prompt context and UI:** `get_task_turn_context()` (and `blast bb show` by default) filters out `AGENT_STARTED` and `AGENT_FINISHED` from `subsequent_entries` so agents do not spend prompt tokens on run bookkeeping. `dashboard.replay_blackboard()` folds them into turn/task run metadata rather than rendering two extra cards per turn.
 
@@ -60,14 +60,16 @@ A task `(project_id, task_id)` is **open for role R** when all three hold:
    - **Orphaned mid-turn recovery:** If `awaiting_decider` or `halted_by_decider` is true and the pending entry is followed in the log by a finished or dead run (`AGENT_FINISHED` or dead `AGENT_STARTED`), that run's `role` is eligible to resume and finish its owed `decide` or `resolve`. (A live interactive CLI turn has no `AGENT_FINISHED` after its action, so the server never interrupts it.)
 3. **Bounded retries (`attempts < max_attempts`, default 2):** Count `AGENT_STARTED` entries for `role` after the task's last domain entry (`DECLARE_TASK`, `PROPOSE`, `SPIKE_RESULT`, `CRITIQUE`, `DECIDER_CHECK`, `EXTEND_BUDGET`). Once `attempts >= max_attempts`, the task is no longer open for `role` until a new domain entry is appended.
 
-### 4. Per-role and per-directory limits
+### 4. Per-role and per-directory scheduler limits
+
+These are enforced by the dispatcher, not by `BlastEngine.start_run`.
 
 | Role | Max running (global) | Max per project root (`cwd`) |
 | --- | --- | --- |
 | `reviewer` | 1 | 1 |
 | `explorer` | N (default 2) | 1 (unless isolated git worktrees are used) |
 
-Active runs across projects are derived from the active `AGENT_STARTED` records on the boards (plus tracked in-memory by `blast-server` for its own child processes so it can signal them on shutdown). The working directory (`cwd`) for a server-spawned run comes from `project.roots[0]` in `project.json`, with `BLAST_PROJECT=project.id` set in the child environment.
+Active runs across projects are derived from the active `AGENT_STARTED` records on the boards (plus tracked in-memory by `blast-server` for its own child processes so it can signal them on shutdown). The dispatcher uses those records to inform scheduling. The working directory (`cwd`) for a server-spawned run comes from `project.roots[0]` in `project.json`, with `BLAST_PROJECT=project.id` set in the child environment.
 
 When a run exits and `AGENT_FINISHED` is appended, a role slot frees up. The server re-scans **all open tasks across projects** for that role, picking up any task that arrived while the role was at capacity.
 
@@ -96,4 +98,3 @@ A queue or jobs table, priorities, fencing tokens, several explorer workers on o
 - [ ] **Timeout per role:** Default **600s (10 min)** for `reviewer` (read-only + critique + decide) and **900s (15 min)** for `explorer` (benchmarks/test spikes), configurable via CLI flags.
 - [ ] **Explorer limit N:** Default **N = 2** globally, capped at **1 per project root (`cwd`)** so concurrent workers never clobber the same git working tree or skew benchmark numbers.
 - [ ] **When explorer work is split, who creates the tasks:** **The person or an explicit top-level planner session** via `blast bb declare`, not explorer workers autonomously, to prevent recursive task fan-out.
-

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from ..agents.dispatch import Dispatcher
 from ..agents.runner import run_round
-from ..projects import resolve_project
+from ..core.projects import resolve_project
 from .hook import hook_stop
 from .role import DEFAULT_TIMEOUT, reviewer_spec
 

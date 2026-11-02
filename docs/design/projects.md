@@ -180,7 +180,7 @@ Until a home is migrated, `bb` commands refuse with a migrate hint, the session-
 
 ```python
 from blast import BlastEngine
-from blast.projects import init_project, resolve_project, list_projects, migrate_legacy
+from blast.core.projects import init_project, resolve_project, list_projects, migrate_legacy
 
 init_project(home, "infra", roots=["~/src/infra"], repo="infra")
 

@@ -1,20 +1,19 @@
-"""Agent runs recorded on the blackboard: ``AGENT_STARTED`` and ``AGENT_FINISHED``.
+"""Agent process runs recorded on the blackboard: ``AGENT_STARTED`` and ``AGENT_FINISHED``.
 
-A run is one short-lived agent process taking one turn on one task. Whoever
-spawns it (blast-server or a manual ``python -m blast.reviewer round``) appends
-AGENT_STARTED under the board's LOCK_EX, and only while no other run is active
-on the task (``BlastEngine.start_run``). When the process exits or is killed,
-the runner appends AGENT_FINISHED (``BlastEngine.finish_run``). Every reader
-derives run state from these two records, so all runners coordinate through the
-board alone: no lockfile, lease or heartbeat.
+A run tracks one short-lived agent process working with a task's board context; it
+does not represent a board turn or claim the task. An external scheduler decides
+which agent to assign. The board records the process lifecycle, and its write lock
+serializes entries so concurrent writers receive a single append order. When the
+process exits or is killed, the runner appends ``AGENT_FINISHED``. Readers derive
+run state from these records; there is no separate lockfile, lease or heartbeat.
 
-A run is *active* while it has no AGENT_FINISHED, is younger than its recorded
+A run is *active* while it has no ``AGENT_FINISHED``, is younger than its recorded
 timeout (plus a grace period for the runner's own kill and cleanup), and its pid
 is alive. The pid is only checked on the host that recorded it; on another host
-the timeout alone bounds the run. A runner killed with SIGKILL therefore frees
-its task as soon as the kernel reaps its child, not when a lease expires.
+the timeout alone bounds the run. This is run-status information for schedulers,
+not an assignment or exclusion rule.
 
-This module only reads records; it never imports ``blast.core``.
+This module only reads records; it never imports ``BlastEngine``.
 """
 from __future__ import annotations
 

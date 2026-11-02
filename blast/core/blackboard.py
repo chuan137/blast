@@ -10,19 +10,18 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import IO, Any, Callable, Dict, List, Optional, Set, TypedDict
+from typing import IO, Any, Callable, Dict, List, Optional, Set, Tuple, TypedDict
 
-from ..projects import Project
-from ..runs import (
+from .projects import Project
+from .runs import (
+    DOMAIN_ACTIONS,
     AGENT_FINISHED,
     AGENT_STARTED,
     HOST,
     OUTCOMES,
     RUN_ACTIONS,
-    Alive,
-    active_runs,
+    last_session,
     pair_runs,
-    pid_alive,
 )
 from .common import (
     NUMBER_TASKS,
@@ -43,7 +42,6 @@ from .common import (
 )
 from .errors import (
     PlanRejected,
-    RunConflictError,
     TaskClosedError,
     TaskExistsError,
     TurnOrderError,
@@ -1319,7 +1317,35 @@ class BlackboardMixin:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
-    # -- agent runs (AGENT_STARTED / AGENT_FINISHED, see blast/runs.py) ----------
+    # -- agent runs (AGENT_STARTED / AGENT_FINISHED, see blast/core/runs.py) ------
+
+    def last_run_session(self, task: str, role: str, cwd: Optional[str], *,
+                         entries: Optional[List[Dict[str, Any]]] = None) -> Optional[Tuple[str, int]]:
+        """Return the last successful session for ``role`` and ``cwd`` on ``task``."""
+        task_entries = entries if entries is not None else self.get_blackboard_state(task)["entries"]
+        return last_session(task_entries, role, cwd)
+
+    def run_entries(self, task: str, started_id: str) -> List[Dict[str, Any]]:
+        """Return non-run entries between a run's start and finish records.
+
+        The board is shared and entries are not yet tagged with a causal run id, so
+        concurrent agents' entries in this interval cannot be attributed reliably.
+        """
+        state = self.get_blackboard_state(task)
+        entries = state["entries"]
+        run = next((r for r in pair_runs(entries) if r["started"].get("entry_id") == started_id), None)
+        if run is None:
+            raise ValueError(f"no {AGENT_STARTED} {started_id!r} on task {task!r}")
+        end = run["finish_idx"] if run["finish_idx"] is not None else len(entries)
+        return [e for e in entries[run["start_idx"] + 1:end] if e.get("action") not in RUN_ACTIONS]
+
+    def run_made_progress(self, task: str, started_id: str) -> bool:
+        """Whether a domain entry followed this run's start before its finish.
+
+        This indicates board progress in the interval, not which concurrent agent
+        caused it. It is intended only for the legacy run-round adapter.
+        """
+        return any(e.get("action") in DOMAIN_ACTIONS for e in self.run_entries(task, started_id))
 
     def start_run(
         self,
@@ -1330,29 +1356,19 @@ class BlackboardMixin:
         timeout: float,
         author: str = "agent",
         cwd: Optional[str] = None,
-        max_per_cwd: Optional[int] = None,
         plan_entry_id: Optional[str] = None,
         step_id: Optional[str] = None,
         now: Optional[float] = None,
-        alive: Alive = pid_alive,
     ) -> Optional[Dict[str, Any]]:
-        """Claim ``task`` for one agent run and record it as AGENT_STARTED.
+        """Start the externally assigned process and record its AGENT_STARTED entry.
 
-        Everything happens under the board's LOCK_EX, which is what makes check-and-start
-        atomic across runners (blast-server, a manual round, another server on the home):
-
-        1. Refuse conflicting runs on the task, or while ``max_per_cwd`` runs of ``role``
-           are active in ``cwd`` on this board. Distinct steps in the same plan may run
-           together; coordinator runs and unscoped legacy runs remain exclusive.
-        2. Call ``launch(task_state, all_task_states)``. It re-checks that the role is due
-           (a parent's planner and a planned child need the other tasks), spawns the
-           process (``Popen`` returns in about a millisecond) and returns the fields to
-           record, at least ``{"pid": ..., "session_id": ...}``; or None to skip, in
-           which case nothing is written.
-        3. Append AGENT_STARTED and return it.
-
-        The spawned agent's own ``blast bb`` writes block on the same lock until step 3
-        is on disk, so they always land after AGENT_STARTED.
+        Scheduling and concurrency limits belong to the caller, not the board. The
+        caller may inspect ``task_state`` and ``all_task_states`` in ``launch`` to
+        revalidate its assignment. Under the board's LOCK_EX this method invokes the
+        launcher, then appends AGENT_STARTED. The lock serializes the start record with
+        all other board writes; writes from the new process wait until that record is
+        on disk. A None result from the launcher means no process was started and no
+        entry is written.
         """
         if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
             raise ValueError("timeout must be a positive number of seconds")
@@ -1364,26 +1380,6 @@ class BlackboardMixin:
                 if t is None:
                     raise ValueError(f"unknown task {task!r}")
                 now = time.time() if now is None else now
-
-                busy = active_runs(t["entries"], now, alive)
-                conflicts = [r for r in busy if not (
-                    step_id is not None
-                    and r["started"].get("step") is not None
-                    and r["started"].get("step") != step_id
-                    and r["started"].get("plan_entry") == plan_entry_id
-                )]
-                if conflicts:
-                    s = conflicts[-1]["started"]
-                    raise RunConflictError(
-                        f"{s.get('role')} run {s.get('entry_id')} (pid {s.get('pid')}) is already "
-                        f"active on task {task!r}")
-                if max_per_cwd is not None and cwd is not None:
-                    in_cwd = sum(
-                        1 for other in state["tasks"].values()
-                        for r in active_runs(other["entries"], now, alive)
-                        if r["started"].get("role") == role and r["started"].get("cwd") == cwd)
-                    if in_cwd >= max_per_cwd:
-                        raise RunConflictError(f"{in_cwd} {role} run(s) already active in {cwd}")
 
                 fields = launch(t, state["tasks"])
                 if fields is None:

@@ -19,7 +19,7 @@ from blast.agents.roles import (
 from blast.agents.runner import RunContext, run_round
 from blast.cli import main
 from blast.core.plans import PlanLimits, StepRole
-from blast.projects import add_root
+from blast.core.projects import add_root
 from blast.reviewer.role import ISOLATION
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 

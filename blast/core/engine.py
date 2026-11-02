@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..embeddings import Embedder, default_embedder
-from ..projects import (
+from .projects import (
     PROJECT_ID_RE,
     NoProjectError,
     Project,
@@ -16,7 +16,7 @@ from ..projects import (
     load_project,
     no_project_hint,
 )
-from ..runs import RUN_ACTIONS
+from .runs import RUN_ACTIONS
 from .blackboard import BlackboardMixin
 from .common import (
     ENTRY_SEP,

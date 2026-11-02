@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 from ..core import BlastEngine
-from ..projects import resolve_project
+from ..core.projects import resolve_project
 from .hooks import hook_stop
 from .roles import SPECS
 from .runner import run_round

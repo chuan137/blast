@@ -37,7 +37,7 @@ from ..core.plans import (
     BLOCKED, CLOSED, REPORT, STEP_START,
     is_auto, is_parent, plan_state, plan_status,
 )
-from ..runs import (
+from ..core.runs import (
     TURN_ACTIONS,
     Alive,
     active_runs,

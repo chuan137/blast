@@ -27,7 +27,7 @@ class TurnOrderError(ValueError):
 
 
 class RunConflictError(ValueError):
-    """start_run() refused: another agent run is active on the task, or the role's per-directory limit is reached."""
+    """Legacy scheduler-conflict error; run assignment is now external to the board."""
 
 
 class PlanRejected(ValueError):

@@ -16,7 +16,7 @@ from blast.agents.dispatch import (
 from blast.agents.policy import EXPLORER, REVIEWER, REVIEWER_AUTHOR
 from blast.agents.runner import RoleSpec
 from blast.dashboard import replay_blackboard
-from blast.projects import add_root, init_project, load_project
+from blast.core.projects import add_root, init_project, load_project
 from fakes import FakeEmbedder, bound_engine
 
 DEAD = lambda pid: False  # noqa: E731
