@@ -66,6 +66,7 @@ from .plans import (
     PlanLimits,
     is_parent,
     normalize_stages,
+    plan_state,
     plan_status,
     step_report_entry,
 )
@@ -1065,10 +1066,14 @@ class BlackboardMixin:
                     raise PlanRejected(f"task {task!r} is not an auto task")
                 if t["status"] != "EXPLORING":
                     raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
-                # Guard: don't start the same step twice in the same run
                 entries = t["entries"]
-                from .plans import step_report_entry as _srep, step_blocked_entry as _sblk
-                if _srep(entries, step_id) or _sblk(entries, step_id):
+                ps = plan_state(entries)
+                if ps is None or ps.plan["entry_id"] != plan_entry_id:
+                    raise PlanRejected(f"plan {plan_entry_id!r} is not the current plan on task {task!r}")
+                step_state = ps.steps.get(step_id)
+                if step_state is None:
+                    raise PlanRejected(f"step {step_id!r} is not in the current plan")
+                if step_state.status in ("reported", "blocked"):
                     raise PlanRejected(f"step {step_id!r} on task {task!r} is already done or blocked")
                 eid = self._entry_id(state, task)
                 entry = {
@@ -1101,8 +1106,16 @@ class BlackboardMixin:
                     raise PlanRejected(f"task {task!r} is not an auto task; use blast bb report on a parent task")
                 if t["status"] != "EXPLORING":
                     raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
-                if step_report_entry(t["entries"], step_id):
+                ps = plan_state(t["entries"])
+                if ps is None:
+                    raise PlanRejected(f"task {task!r} has no plan")
+                step_state = ps.steps.get(step_id)
+                if step_state is None:
+                    raise PlanRejected(f"step {step_id!r} is not in the current plan")
+                if step_state.status == "reported":
                     raise PlanRejected(f"step {step_id!r} on {task!r} has already reported")
+                if step_state.status != "running":
+                    raise PlanRejected(f"step {step_id!r} on {task!r} is not running")
                 eid = self._entry_id(state, task)
                 extra = before_write(eid) if before_write else []
                 all_refs = list(refs or []) + [r for r in (extra or []) if r not in (refs or [])]
@@ -1110,7 +1123,8 @@ class BlackboardMixin:
                     raise PlanRejected("a report needs a handoff doc (blast bb report --handoff TEXT or --attach "
                                        "FILE): what you found, the evidence, decisions, files involved, what is open")
                 entry = {"entry_id": eid, "task": task, "action": REPORT, "author": author,
-                         "step": step_id, "summary": summary, "refs": all_refs, "timestamp": time.time()}
+                         "plan_entry": ps.plan["entry_id"], "step": step_id,
+                         "summary": summary, "refs": all_refs, "timestamp": time.time()}
                 self._commit(f, state, entry)
                 return eid
             finally:
@@ -1133,9 +1147,18 @@ class BlackboardMixin:
                     raise PlanRejected(f"task {task!r} is not an auto task")
                 if t["status"] != "EXPLORING":
                     raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
+                ps = plan_state(t["entries"])
+                if ps is None:
+                    raise PlanRejected(f"task {task!r} has no plan")
+                step_state = ps.steps.get(step_id)
+                if step_state is None:
+                    raise PlanRejected(f"step {step_id!r} is not in the current plan")
+                if step_state.status == "reported":
+                    raise PlanRejected(f"step {step_id!r} on {task!r} has already reported")
                 eid = self._entry_id(state, task)
                 entry = {"entry_id": eid, "task": task, "action": BLOCKED, "author": author,
-                         "step": step_id, "summary": reason, "timestamp": time.time()}
+                         "plan_entry": ps.plan["entry_id"], "step": step_id,
+                         "summary": reason, "timestamp": time.time()}
                 self._commit(f, state, entry)
                 return eid
             finally:

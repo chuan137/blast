@@ -59,6 +59,12 @@ def plan(e, stages, parent="t1"):
 
 
 def report(e, task, step_id):
+    ps = e.plan_status(task)
+    if step_id in ps["unstarted"]:
+        stage_index = ps["stage_index"]
+        stage = ps["plan"]["stages"][stage_index]
+        spec = next(s for s in stage["steps"] if s["id"] == step_id)
+        start_step(e, task, step_id, ps["plan"]["entry_id"], stage["id"], stage_index, spec["role"])
     return e.report_step(task, step_id, f"{step_id} done.", refs=["refs/note.md"],
                          author="claude-explorer")
 
@@ -314,6 +320,8 @@ def test_dispatcher_sends_the_coordinators_and_the_step_roles(tmp_path):
         {"id": "s1", "steps": [step("build", role="implementer")]}, {"id": "s2", "steps": [step("check")]}])
     # Next unstarted step is "build" (implementer): dispatcher should start it on t1
     assert _scan(tmp_path, roles) == [("t1", IMPLEMENTER)]
+    eng.start_step("t1", "build", plan_entry_id=pid, stage_id="s1", stage_index=0,
+                   role="implementer", model=None)
     eng.report_step("t1", "build", "Built.", refs=["refs/note.md"], author="claude-implementer")
     assert _scan(tmp_path, roles) == [("t1", MANAGER)]
     assert _scan(tmp_path, (PLANNER, EXPLORER)) == [("t1", PLANNER)]  # no manager running here

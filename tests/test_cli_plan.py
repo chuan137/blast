@@ -87,11 +87,16 @@ def test_plan_writes_no_child_tasks_and_show_follows(run, engine):
 
 def test_a_step_reports_on_the_parent(run, engine):
     tid = declare_auto(run)
-    plan(run, tid, [{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("b", inputs=["a"])]}])
+    code, _, err = plan(run, tid, [{"id": "s1", "steps": [step("a")]},
+                                  {"id": "s2", "steps": [step("b", inputs=["a"])]}])
+    assert code == 0, err
+    pid = engine.get_blackboard_state(tid)["entries"][-1]["entry_id"]
     # report requires --step
     code, _, err = run("bb", "report", tid, "--summary", "Found it.", "--handoff", "the finding",
                        author="claude-explorer")
     assert code == 2 and "requires --step" in err
+    engine.start_step(tid, "a", plan_entry_id=pid, stage_id="s1", stage_index=0,
+                      role="explorer", model=None)
     # report with no handoff doc
     code, _, err = run("bb", "report", tid, "--step", "a", "--summary", "Found it.", author="claude-explorer")
     assert code == 3 and "needs a handoff doc" in err
@@ -101,6 +106,7 @@ def test_a_step_reports_on_the_parent(run, engine):
     assert code == 0, err
     rep = engine.get_blackboard_state(tid)["entries"][-1]
     assert rep["action"] == "REPORT" and rep["step"] == "a" and rep["author"] == "claude-explorer"
+    assert rep["plan_entry"] == pid
     assert (engine.project_dir / f"refs/{rep['entry_id']}-handoff.md").read_text() == "the finding\n"
 
     # show reflects the report
@@ -110,6 +116,8 @@ def test_a_step_reports_on_the_parent(run, engine):
     # report via BLAST_STEP env var
     plan2 = engine.record_plan(tid, "plan", "Retry.", stages=[{"id": "s1", "steps": [step("x")]}],
                                 author="claude-planner")
+    engine.start_step(tid, "x", plan_entry_id=plan2, stage_id="s1", stage_index=0,
+                      role="explorer", model=None)
     code, out, err = run("bb", "report", tid, "--summary", "Done x.", "--handoff", "x result",
                          author="claude-explorer", step="x")
     assert code == 0, err
@@ -140,6 +148,9 @@ def test_refused_plans_exit_3_and_leave_the_board_alone(run, engine):
 def test_next_advances_the_stage(run, engine):
     tid = declare_auto(run)
     plan(run, tid, [{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("b")]}])
+    pid = engine.get_blackboard_state(tid)["entries"][-1]["entry_id"]
+    engine.start_step(tid, "a", plan_entry_id=pid, stage_id="s1", stage_index=0,
+                      role="explorer", model=None)
     run("bb", "report", tid, "--step", "a", "--summary", "Done.", "--handoff", "done", author="claude-explorer")
     code, out, err = run("bb", "plan", tid, "--decision", "next", "--summary", "a holds.", author="claude-manager")
     assert code == 0, err
@@ -150,6 +161,9 @@ def test_next_advances_the_stage(run, engine):
 def test_escalate_and_the_planner_takes_over(run, engine):
     tid = declare_auto(run)
     plan(run, tid, [{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("b")]}])
+    pid = engine.get_blackboard_state(tid)["entries"][-1]["entry_id"]
+    engine.start_step(tid, "a", plan_entry_id=pid, stage_id="s1", stage_index=0,
+                      role="explorer", model=None)
     run("bb", "report", tid, "--step", "a", "--summary", "Partly.", "--handoff", "only half",
         author="claude-explorer")
     code, out, err = run("bb", "plan", tid, "--decision", "escalate", "--summary", "a has no numbers.",

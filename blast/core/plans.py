@@ -308,9 +308,8 @@ def plan_state(entries: List[Dict[str, Any]]) -> Optional[PlanState]:
     """The plan being run on a task with these ``entries`` (its latest ``plan``
     decision), or None when it has none.
 
-    The current stage is the highest stage_index of the plan's STEP_START entries;
-    before any step of a stage has started, the stage named by the plan's latest
-    ``next`` decision; else the first. Only entries of this plan count: STEP_START
+    The current stage is the highest stage_index of the plan's STEP_START entries or
+    the stage named by its latest ``next`` decision. Only entries of this plan count: STEP_START
     and ``next`` carry ``plan_entry``; a REPORT or BLOCKED without one counts for
     whichever plan has that step id."""
     plans = [r for r in entries if r.get("action") == PLAN and r.get("decision") == "plan"]
@@ -321,13 +320,13 @@ def plan_state(entries: List[Dict[str, Any]]) -> Optional[PlanState]:
     mine = [e for e in entries if e.get("plan_entry") in (None, eid)]
 
     starts = [e for e in mine if e.get("action") == STEP_START and e.get("plan_entry") == eid]
-    if starts:
-        si = max(e.get("stage_index", 0) for e in starts)
-    else:
-        nexts = [r for r in mine if r.get("action") == PLAN and r.get("decision") == "next"
-                 and r.get("plan_entry") == eid]
-        stage_id = nexts[-1].get("stage") if nexts else None
-        si = next((i for i, s in enumerate(plan.get("stages") or []) if s.get("id") == stage_id), 0)
+    nexts = [r for r in mine if r.get("action") == PLAN and r.get("decision") == "next"
+             and r.get("plan_entry") == eid]
+    stage_id = nexts[-1].get("stage") if nexts else None
+    next_stage_index = next((i for i, s in enumerate(plan.get("stages") or [])
+                             if s.get("id") == stage_id), 0)
+    stage_indices = [e.get("stage_index", 0) for e in starts] + [next_stage_index]
+    si = max(stage_indices)
 
     steps: Dict[str, StepState] = {}
     for stage in plan.get("stages") or []:

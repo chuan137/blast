@@ -46,6 +46,12 @@ def plan(e, stages, **kw):
 
 
 def report(e, task, step_id, text="Found it."):
+    ps = e.plan_status(task)
+    if step_id in ps["unstarted"]:
+        stage_index = ps["stage_index"]
+        stage = ps["plan"]["stages"][stage_index]
+        spec = next(s for s in stage["steps"] if s["id"] == step_id)
+        start(e, task, step_id, ps["plan"]["entry_id"], stage["id"], stage_index, spec["role"])
     return e.report_step(task, step_id, text,
                          refs=[note(e, f"{task}-{step_id}-handoff.md", f"handoff from {step_id}")],
                          author="claude-explorer")
@@ -148,6 +154,7 @@ def test_start_step_and_report_on_parent(e):
     reports = [r for r in recs if r.get("action") == "REPORT"]
     assert len(step_starts) == 1 and step_starts[0]["step"] == "a"
     assert len(reports) == 1 and reports[0]["step"] == "a" and reports[0]["task"] == "t1"
+    assert reports[0]["plan_entry"] == pid
 
 
 def test_a_step_reports_once(e):
@@ -158,9 +165,62 @@ def test_a_step_reports_once(e):
         report(e, "t1", "a")
 
 
-def test_report_needs_a_handoff_doc(e):
+def test_report_requires_a_running_step_in_the_current_plan(e):
     parent(e)
     plan(e, [{"id": "s1", "steps": [step("a")]}])
+    before = e.blackboard_file.read_bytes()
+    with pytest.raises(PlanRejected, match="is not running"):
+        e.report_step("t1", "a", "Found it.", refs=[note(e)])
+    assert e.blackboard_file.read_bytes() == before
+
+    with pytest.raises(PlanRejected, match="not in the current plan"):
+        e.report_step("t1", "missing", "Found it.", refs=[note(e)])
+
+
+def test_blocked_step_must_belong_to_current_plan_and_have_no_report(e):
+    parent(e)
+    plan(e, [{"id": "s1", "steps": [step("a")]}])
+    with pytest.raises(PlanRejected, match="not in the current plan"):
+        e.block_step("t1", "missing", "No such step.")
+
+    report(e, "t1", "a")
+    with pytest.raises(PlanRejected, match="already reported"):
+        e.block_step("t1", "a", "Already reported.")
+
+
+def test_new_plan_ignores_report_from_previous_plan_with_same_step_id(e):
+    parent(e)
+    old_plan = plan(e, [{"id": "s1", "steps": [step("a")]}])
+    start(e, "t1", "a", old_plan)
+    report(e, "t1", "a")
+
+    new_plan = plan(e, [{"id": "s1", "steps": [step("a")]}])
+    ps = e.plan_status("t1")
+    assert ps["plan"]["entry_id"] == new_plan
+    assert ps["unstarted"] == ["a"]
+    assert ps["reported"] == []
+
+    start(e, "t1", "a", new_plan)
+    report(e, "t1", "a")
+    current_report = next(r for r in reversed(lines(e)) if r.get("action") == "REPORT")
+    assert current_report["plan_entry"] == new_plan
+
+
+def test_legacy_report_without_plan_entry_still_counts(e):
+    parent(e)
+    plan(e, [{"id": "s1", "steps": [step("a")]}])
+    legacy_report = {"entry_id": "t1.3", "task": "t1", "action": "REPORT",
+                     "author": "claude-explorer", "step": "a", "summary": "Found it.",
+                     "refs": ["refs/legacy-handoff.md"], "timestamp": 1.0}
+    with open(e.blackboard_file, "a", encoding="utf-8") as f:
+        f.write(json.dumps(legacy_report) + "\n")
+    assert e.plan_status("t1")["reported"] == ["a"]
+
+
+def test_report_needs_a_handoff_doc(e):
+    parent(e)
+    pid = plan(e, [{"id": "s1", "steps": [step("a")]}])
+    start(e, "t1", "a", pid)
     before = e.blackboard_file.read_bytes()
     with pytest.raises(PlanRejected, match="handoff doc"):
         e.report_step("t1", "a", "Found it.", author="claude-explorer")
@@ -303,10 +363,11 @@ def test_ask_and_reply(e):
 
 def test_block_step_records_blocked(e):
     parent(e)
-    plan(e, [{"id": "s1", "steps": [step("a")]}])
+    pid = plan(e, [{"id": "s1", "steps": [step("a")]}])
     eid = e.block_step("t1", "a", "Run failed twice without a REPORT.")
     ps = e.plan_status("t1")
     assert "a" in ps["blocked"] and ps["stage_done"]
     recs = lines(e)
     blk = [r for r in recs if r.get("action") == "BLOCKED"]
     assert len(blk) == 1 and blk[0]["step"] == "a" and blk[0]["task"] == "t1"
+    assert blk[0]["plan_entry"] == pid

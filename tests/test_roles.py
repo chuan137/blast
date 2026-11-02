@@ -217,9 +217,11 @@ def test_explorer_hook_on_a_hand_driven_task_keeps_the_turn_rule(tmp_path, e, ca
 
 def test_manager_hook_blocks_until_it_decides(tmp_path, e):
     e.declare_task(None, title="Auto", auto=True)
-    e.record_plan("t1", "plan", "Go.", refs=["refs/note.md"], stages=[
+    pid = e.record_plan("t1", "plan", "Go.", refs=["refs/note.md"], stages=[
         {"id": "s1", "steps": [{"id": "a", "role": "explorer", "title": "A", "target": "a"}]},
         {"id": "s2", "steps": [{"id": "b", "role": "explorer", "title": "B", "target": "b"}]}])
+    e.start_step("t1", "a", plan_entry_id=pid, stage_id="s1", stage_index=0,
+                 role="explorer", model=None)
     e.report_step("t1", "a", "Done.", refs=["refs/note.md"], author="claude-explorer")
     out = json.loads(hook_stop("manager", io.StringIO("{}"), _env(tmp_path, "t1")))
     assert "next|escalate" in out["reason"]
