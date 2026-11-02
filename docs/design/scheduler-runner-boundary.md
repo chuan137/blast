@@ -107,20 +107,31 @@ and lets fan-out assign distinct planned steps concurrently.
   session-resume and legacy interval reads without making the agent runner parse run
   records. `run_entries()` and `run_made_progress()` are used only by the legacy
   adapter, not the assignment API.
-- **Compatibility remains:** `run_round()` still selects work via `open_work()`, uses
-  legacy policy checks, writes `STEP_START` after spawning, and uses board progress to
-  determine success. Existing dispatcher, agents CLI, reviewer CLI and legacy tests still call
-  this path. The system has not yet been switched to the single-scheduler contract.
+- **Automatic scheduler migration completed:** `Dispatcher` now owns work selection,
+  capacity, fresh-board revalidation, in-memory reservations and `STEP_START` for planned
+  assignments, then calls `agent_runner.run()` with a frozen `RunAssignment`. It holds a
+  non-blocking OS advisory lock on a canonicalized `BLAST_HOME` for its lifetime; the
+  kernel releases that lock if the owning process exits unexpectedly. Completion wakes
+  the dispatcher, and periodic durable-board rescans recover missed notifications and
+  make retry/continuation decisions from current state.
+- **Compatibility remains:** `run_round()` still selects work and serves direct agent
+  and reviewer CLI calls. Those direct-run entry points are intentionally not migrated
+  in this phase; the service's automatic dispatcher (including reviewer watch mode)
+  uses the scheduler assignment path.
 - **Validation:** direct assignment tests cover exit status/structured output, absence
   of policy and contribution reads, session reuse/rotation, usage/model collection,
   spawn and start-commit failures, waiting exceptions, start-before-child-write
   ordering, normal-exit stragglers, timeout, shutdown (including before live
   registration), and concurrent tracking. The focused command is
   `.venv/bin/pytest tests/test_runs.py tests/test_roles.py tests/test_dispatch.py tests/test_plan_policy.py tests/test_projects.py`.
-  This phase passed all 123 tests and `git diff --check`. Re-run validation after
-  each migration step. Dashboard has four separately known stale UI
-  assertions concerning missing `toggleParent` / `withPlanLink` / `planNext` names;
-  passing the focused command does not mean the entire suite is green.
+  Scheduler tests cover single-owner coordination, immutable assignment delivery,
+  STEP_START-before-launch ordering, stale selection rejection, launch-failure
+  reservation release, role capacity, parallel plan steps, and periodic rescanning.
+  The focused command passed 128 tests. The full suite passed 609 tests and retained
+  the four known dashboard assertion failures below.
+  Dashboard has four separately known stale UI assertions concerning missing
+  `toggleParent` / `withPlanLink` / `planNext` names; passing the focused command does
+  not mean the entire suite is green.
 
 ### Remaining migration
 
@@ -131,18 +142,16 @@ and lets fan-out assign distinct planned steps concurrently.
    behind `BlastEngine`, and preserve launch/start-record ordering under the board
    lock. The legacy adapter remains a compatibility entry point, not a second
    target execution API.
-2. **Build the unique scheduler:** route automatic dispatch through one scheduler per
-   `BLAST_HOME`. It selects the board-defined step IDs, validates/reserves assignments,
-   enforces capacity, writes `STEP_START` before launch, then passes an immutable
-   assignment to `agent_runner.run()`. Board events may wake it; board replay remains
-   authoritative. A general manual-dispatch UI/CLI is future scope, not a prerequisite.
-3. **Switch managed-run callers:** migrate `Dispatcher` and reconcile the existing
-   `blast.agents` and `blast.reviewer` CLI/watch entry points with that scheduler,
-   rather than retaining independent work-selection paths. This does not route
-   user-started interactive sessions through the scheduler: their board reads/writes
-   remain ordinary context operations. Any future board-driven manual dispatch must
-   use the same scheduler instead of starting another one or invoking the agent runner
-   directly.
+2. **Unique automatic scheduler completed:** `Dispatcher` is the sole automatic
+   work-selection path and enforces one owner per canonical `BLAST_HOME`. It validates
+   planned assignments against a fresh replay, reserves them, writes `STEP_START`
+   before launch, and calls `agent_runner.run()`. Board notifications are optimizations;
+   periodic replays recover missed wake-ups.
+3. **Remaining direct-run callers:** direct `blast.agents` and `blast.reviewer` CLI
+   commands still use `run_round()` as a compatibility path. They are outside this
+   phase and must be reconciled before removing the adapter. User-started interactive
+   sessions remain ordinary board-context operations and are not scheduler-owned. Any
+   future board-driven manual dispatch must use the same unique scheduler.
 4. **Remove transitional behavior and dependencies:** after no callers remain:
    - delete `run_round()` and remove its export from `blast/agents/__init__.py`;
    - remove `open_work`, `REVIEWER`, and `DEFAULT_MAX_ATTEMPTS` imports from

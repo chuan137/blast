@@ -22,7 +22,8 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from types import MappingProxyType
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from ..core import BlastEngine
 from ..core.runs import DEFAULT_TIMEOUT, Alive, pid_alive
@@ -60,7 +61,7 @@ class RunContext:
     role: str
     author: str
     cwd: str
-    work: Dict[str, Any]
+    work: Mapping[str, Any]
     session_id: str
     resume: bool
     model: Optional[str] = None  # the plan step's model, if the task is a step that names one
@@ -71,10 +72,23 @@ class RunAssignment:
     """Work already selected and approved by the scheduler."""
     task: str
     cwd: str
-    work: Dict[str, Any]
+    work: Mapping[str, Any]
     plan_entry_id: Optional[str] = None
     step_id: Optional[str] = None
     model: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "work", _freeze(self.work))
+
+
+def _freeze(value: Any) -> Any:
+    if isinstance(value, dict):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(_freeze(item) for item in value)
+    if isinstance(value, tuple):
+        return tuple(_freeze(item) for item in value)
+    return value
 
 
 @dataclass

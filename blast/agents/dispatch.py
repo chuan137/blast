@@ -1,38 +1,40 @@
-"""Watch every project's blackboard and start agent runs for the roles subscribed to it.
+"""Schedule assignments from every project's durable blackboard and run them.
 
     d = Dispatcher(home)
     d.subscribe(reviewer_spec())
     d.start()          # background thread; d.stop() kills live runs and records them abandoned
 
-A scan replays each ``projects/<id>/blackboard.jsonl`` and, per subscribed role with a free
-slot, starts ``run_round`` in a thread for each task open for that role (TaskOpen). Scans run
-when a board's ``(st_mtime_ns, st_size)`` changes (agents write through the ``blast`` CLI), when
-``poke()`` is called (the server's own writes), when one of our runs finishes (a slot frees up),
-and every ``rescan_secs`` (a manual run whose process died, or timed out, frees its task
-without writing to the board).
+A scan replays each ``projects/<id>/blackboard.jsonl`` and selects eligible work through
+the domain policy. A single advisory lock per BLAST_HOME prevents multiple dispatchers from
+managing automatic runs at once. Planned-step assignments are revalidated and reserved by
+writing STEP_START before the assignment-based agent runner is called.
 
-Limits: ``spec.max_running`` across all projects and ``spec.max_per_cwd`` per working directory
-are enforced here. The board records runs and serializes writes; it does not enforce scheduling.
+Board changes, ``poke()``, run completion, and periodic rescans all trigger scans; durable
+board replay, not notifications, is authoritative. Role capacity limits are enforced here.
 """
 from __future__ import annotations
 
+import errno
+import fcntl
 import logging
 import re
 import signal
 import threading
 import time
+from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from ..core import BlastEngine
 from ..core.plans import (
-    BLOCKED, DEFAULT_HARNESS_AUTHOR, current_stage_steps, is_parent, next_step, plan_status,
+    BLOCKED, DEFAULT_HARNESS_AUTHOR, current_stage_steps, is_parent, plan_status,
 )
 from ..core.projects import Project, list_projects
 from ..core.runs import Alive, pair_runs, pid_alive
 from .policy import DEFAULT_MAX_ATTEMPTS, MANAGER, REVIEWER, open_work, step_failed
-from .runner import RUN_RESULT_MAX_CHARS, LiveRuns, RoleSpec, _BILLING_PHRASES, log_run, run_round
+from . import runner as agent_runner
+from .runner import RUN_RESULT_MAX_CHARS, LiveRuns, RoleSpec, RunAssignment, _BILLING_PHRASES, log_run
 
 log = logging.getLogger("blast.agents")
 
@@ -44,6 +46,14 @@ Handler = Callable[[Dict[str, Any]], None]
 # Re-exported here for the backoff check; the canonical definition is in runner.py.
 BILLING_BACKOFF_INITIAL = 300.0    # 5 min first pause
 BILLING_BACKOFF_MAX = 3600.0       # 1 hr ceiling
+
+
+class SchedulerAlreadyRunning(RuntimeError):
+    """A different process already owns automatic scheduling for this BLAST_HOME."""
+
+
+def _same_work(left: Dict[str, Any], right: Dict[str, Any]) -> bool:
+    return left == right
 
 
 def _is_billing_error(out: Dict[str, Any]) -> bool:
@@ -73,8 +83,8 @@ def _parse_reset_seconds(result: str) -> Optional[float]:
 
 class Dispatcher:
     def __init__(self, home: Path, *, interval: float = 1.0, rescan_secs: float = 30.0, auto_only: bool = True,
-                 alive: Alive = pid_alive, runner: Callable[..., Dict[str, Any]] = run_round) -> None:
-        self.home = Path(home)
+                 alive: Alive = pid_alive, runner: Callable[..., Dict[str, Any]] = agent_runner.run) -> None:
+        self.home = Path(home).expanduser().resolve()
         self.auto_only = auto_only  # only tasks tagged auto; False lets it work every open task
         self.interval = interval
         self.rescan_secs = rescan_secs
@@ -84,6 +94,9 @@ class Dispatcher:
         self.specs: Dict[str, RoleSpec] = {}
         self.handlers: Dict[str, Optional[Handler]] = {}
         self._lock = threading.Lock()
+        self._scan_lock = threading.Lock()
+        self._scheduler_lock_guard = threading.Lock()
+        self._scheduler_lock_file: Optional[Any] = None
         self._running: Dict[RunKey, Tuple[str, str]] = {}
         self._threads: Set[threading.Thread] = set()
         self._wake = threading.Event()
@@ -93,7 +106,7 @@ class Dispatcher:
         self._billing_backoff_until: float = 0.0               # monotonic; 0 = not backing off
 
     def subscribe(self, spec: RoleSpec, handler: Optional[Handler] = None) -> "Dispatcher":
-        """Run ``spec`` on tasks open for it; ``handler`` gets each run_round result."""
+        """Schedule work for ``spec``; ``handler`` receives its assignment-run result."""
         self.specs[spec.name] = spec
         self.handlers[spec.name] = handler
         return self
@@ -118,8 +131,50 @@ class Dispatcher:
     def _cwd(p: Project) -> Optional[str]:
         return str(Path(p.roots[0]).expanduser().resolve()) if p.roots else None
 
+    def _ensure_scheduler_lock(self) -> None:
+        """Hold an OS lock for this dispatcher's lifetime; the kernel releases it on crash."""
+        with self._scheduler_lock_guard:
+            if self._scheduler_lock_file is not None:
+                return
+            self.home.mkdir(parents=True, exist_ok=True)
+            lock_file = open(self.home / ".scheduler.lock", "a+", encoding="utf-8")
+            try:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                lock_file.close()
+                if exc.errno in (errno.EACCES, errno.EAGAIN):
+                    raise SchedulerAlreadyRunning(
+                        f"another scheduler already manages BLAST_HOME {self.home}"
+                    ) from exc
+                raise
+            self._scheduler_lock_file = lock_file
+
+    def _release_scheduler_lock(self) -> None:
+        with self._scheduler_lock_guard:
+            lock_file = self._scheduler_lock_file
+            if lock_file is None:
+                return
+            self._scheduler_lock_file = None
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            lock_file.close()
+
+    def _release_scheduler_lock_if_idle(self) -> None:
+        if not self._stop.is_set():
+            return
+        current = threading.current_thread()
+        with self._lock:
+            workers_active = any(thread.is_alive() and thread is not current for thread in self._threads)
+            dispatcher_active = self._thread is not None and self._thread.is_alive() and self._thread is not current
+        if not workers_active and not dispatcher_active:
+            self._release_scheduler_lock()
+
     def scan(self) -> List[Key]:
-        """Start runs for every (role, task) open now, within limits. Returns what was started."""
+        """Select, validate, reserve, and launch eligible assignments from a durable scan."""
+        self._ensure_scheduler_lock()
+        with self._scan_lock:
+            return self._scan()
+
+    def _scan(self) -> List[Key]:
         started: List[Key] = []
         if not self.specs:
             return started
@@ -174,8 +229,65 @@ class Dispatcher:
                             if run_key in self._running:
                                 break
                             self._running[run_key] = (spec.name, cwd)
-                        self._spawn(p.id, tid, spec, cwd, step_id=step_id,
-                                    reserved_steps=reserved_steps)
+
+                        # The scan snapshot selected the candidate; accept only if a fresh
+                        # board replay still presents that exact item as due.
+                        try:
+                            current_tasks = eng.get_blackboard_state()["tasks"]
+                            current_task = current_tasks.get(tid)
+                            current_work = (open_work(
+                                current_task, spec.name, max_attempts=spec.max_attempts,
+                                reviewer_enabled=reviewer_enabled, alive=self.alive, tasks=current_tasks,
+                                available_roles=set(self.specs), auto_only=self.auto_only,
+                                manager_enabled=MANAGER in self.specs, reserved_steps=reserved_steps,
+                            ) if current_task is not None else None)
+                        except Exception as e:  # noqa: BLE001 - a bad board must not launch stale work
+                            self._release_reservation(run_key)
+                            log.warning("project %s task %s: assignment revalidation failed: %s", p.id, tid, e)
+                            break
+                        if current_work is None or not _same_work(work, current_work):
+                            self._release_reservation(run_key)
+                            log.info("project %s task %s: selected assignment became stale", p.id, tid)
+                            break
+
+                        work = current_work
+                        step_id = (work.get("step") or {}).get("id")
+                        step = work.get("step") or {}
+                        plan_entry_id = work.get("plan_entry")
+                        assignment = RunAssignment(
+                            task=tid, cwd=cwd, work=deepcopy(work), plan_entry_id=plan_entry_id,
+                            step_id=step_id, model=step.get("model"),
+                        )
+                        if step_id is not None:
+                            status = plan_status(current_task)
+                            stage_index = status["stage_index"]
+                            plan = status["plan"]
+                            stages = (plan or {}).get("stages") or []
+                            stage_record = (stages[stage_index] if stage_index is not None
+                                            and 0 <= stage_index < len(stages) else None)
+                            stage = (stage_record or {}).get("steps") or []
+                            if not stage_record or not any(s.get("id") == step_id for s in stage):
+                                self._release_reservation(run_key)
+                                log.warning("project %s task %s: selected step %s is outside the current stage",
+                                            p.id, tid, step_id)
+                                break
+                            try:
+                                eng.start_step(
+                                    tid, step_id, plan_entry_id=plan_entry_id,
+                                    stage_id=stage_record["id"], stage_index=stage_index,
+                                    role=spec.name, model=assignment.model, author=spec.author,
+                                )
+                            except Exception as e:  # noqa: BLE001 - rejected assignments must not launch
+                                self._release_reservation(run_key)
+                                log.warning("project %s task %s: could not reserve step %s: %s",
+                                            p.id, tid, step_id, e)
+                                break
+                        try:
+                            self._spawn(p.id, spec, assignment, run_key)
+                        except Exception:
+                            self._release_reservation(run_key)
+                            log.exception("%s %s:%s: could not launch assignment", spec.name, p.id, tid)
+                            break
                         started.append((p.id, tid))
                         if step_id is None:
                             break
@@ -254,17 +366,18 @@ class Dispatcher:
             mine = [c for r, c in self._running.values() if r == spec.name]
         return len(mine) < spec.max_running and mine.count(cwd) < spec.max_per_cwd
 
-    def _spawn(self, project: str, task: str, spec: RoleSpec, cwd: str, *,
-               step_id: Optional[str] = None, reserved_steps: Optional[Set[str]] = None) -> None:
-        key = (project, task, step_id)
+    def _release_reservation(self, key: RunKey) -> None:
+        with self._lock:
+            self._running.pop(key, None)
+        self._wake.set()
+
+    def _spawn(self, project: str, spec: RoleSpec, assignment: RunAssignment, key: RunKey) -> None:
+        task = assignment.task
 
         def go() -> None:
             out: Dict[str, Any] = {"project": project, "task": task, "role": spec.name, "ran": False}
             try:
-                out = self.runner(self.home, project, task, spec, cwd=cwd, live=self.live,
-                                  reviewer_enabled=REVIEWER in self.specs, alive=self.alive,
-                                  auto_only=self.auto_only, manager_enabled=MANAGER in self.specs,
-                                  expected_step=step_id, reserved_steps=reserved_steps)
+                out = self.runner(self.home, project, assignment, spec, live=self.live)
                 log_run(out)
                 if _is_billing_error(out):
                     result_text = str(out.get("result") or "")
@@ -292,6 +405,7 @@ class Dispatcher:
                     self._running.pop(key, None)
                     self._threads.discard(threading.current_thread())
                 self._wake.set()  # a slot freed up: rescan everything
+                self._release_scheduler_lock_if_idle()
             handler = self.handlers.get(spec.name)
             if handler is not None:
                 try:
@@ -302,29 +416,48 @@ class Dispatcher:
         th = threading.Thread(target=go, name=f"blast-{spec.name}-{task}", daemon=True)
         with self._lock:
             self._threads.add(th)
-        th.start()
+        try:
+            th.start()
+        except BaseException:
+            with self._lock:
+                self._threads.discard(th)
+                self._running.pop(key, None)
+            self._wake.set()
+            raise
 
     # -- lifecycle -----------------------------------------------------------------
 
     def run(self) -> None:
         """Watch until stop(). Blocking."""
-        last: Optional[Dict[str, Tuple[int, int]]] = None
-        last_scan = 0.0
-        while not self._stop.is_set():
-            poked = self._wake.is_set()
-            self._wake.clear()
-            cur = self._stamps()
-            if poked or cur != last or time.monotonic() - last_scan >= self.rescan_secs:
-                last, last_scan = cur, time.monotonic()
-                try:
-                    self.scan()
-                except Exception:  # noqa: BLE001
-                    log.exception("scan failed")
-            self._wake.wait(self.interval)
+        self._ensure_scheduler_lock()
+        try:
+            last: Optional[Dict[str, Tuple[int, int]]] = None
+            last_scan = 0.0
+            while not self._stop.is_set():
+                poked = self._wake.is_set()
+                self._wake.clear()
+                cur = self._stamps()
+                if poked or cur != last or time.monotonic() - last_scan >= self.rescan_secs:
+                    last, last_scan = cur, time.monotonic()
+                    try:
+                        self.scan()
+                    except Exception:  # noqa: BLE001
+                        log.exception("scan failed")
+                self._wake.wait(self.interval)
+        finally:
+            self._release_scheduler_lock_if_idle()
 
     def start(self) -> "Dispatcher":
+        self._ensure_scheduler_lock()
+        if self._thread is not None and self._thread.is_alive():
+            return self
         self._thread = threading.Thread(target=self.run, name="blast-dispatch", daemon=True)
-        self._thread.start()
+        try:
+            self._thread.start()
+        except BaseException:
+            self._thread = None
+            self._release_scheduler_lock()
+            raise
         return self
 
     def running(self) -> Dict[RunKey, Tuple[str, str]]:
@@ -350,3 +483,4 @@ class Dispatcher:
                 pass
         if self._thread is not None:
             self._thread.join(max(0.0, deadline - time.monotonic()))
+        self._release_scheduler_lock_if_idle()

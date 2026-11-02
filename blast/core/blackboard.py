@@ -1071,6 +1071,14 @@ class BlackboardMixin:
                 step_state = ps.steps.get(step_id)
                 if step_state is None:
                     raise PlanRejected(f"step {step_id!r} is not in the current plan")
+                stages = ps.plan.get("stages") or []
+                if (stage_index != ps.stage_index or stage_index < 0 or stage_index >= len(stages)
+                        or stages[stage_index].get("id") != stage_id
+                        or not any(step.get("id") == step_id
+                                   for step in (stages[stage_index].get("steps") or []))):
+                    raise PlanRejected(f"step {step_id!r} is not in the current stage of plan {plan_entry_id!r}")
+                if step_state.step.get("role") != role or step_state.step.get("model") != model:
+                    raise PlanRejected(f"assignment for step {step_id!r} does not match the current plan")
                 if step_state.status in ("reported", "blocked"):
                     raise PlanRejected(f"step {step_id!r} on task {task!r} is already done or blocked")
                 eid = self._entry_id(state, task)

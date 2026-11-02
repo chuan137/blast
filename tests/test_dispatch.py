@@ -9,6 +9,7 @@ import pytest
 from blast.agents.dispatch import (
     BILLING_BACKOFF_INITIAL,
     Dispatcher,
+    SchedulerAlreadyRunning,
     _BILLING_PHRASES,
     _is_billing_error,
     _parse_reset_seconds,
@@ -16,6 +17,7 @@ from blast.agents.dispatch import (
 from blast.agents.policy import EXPLORER, REVIEWER, REVIEWER_AUTHOR
 from blast.agents.runner import RoleSpec
 from blast.dashboard import replay_blackboard
+from blast.core import BlastEngine
 from blast.core.projects import add_root, init_project, load_project
 from fakes import FakeEmbedder, bound_engine
 
@@ -40,17 +42,21 @@ def _eng(home, pid):
 
 
 class FakeRunner:
-    """Stands in for run_round: records calls, blocks until released."""
+    """Stands in for the assignment runner: records calls, blocks until released."""
 
-    def __init__(self):
+    def __init__(self, before_run=None):
         self.calls, self.release = [], threading.Event()
         self.lock = threading.Lock()
+        self.before_run = before_run
 
-    def __call__(self, home, project, task, spec, **kw):
+    def __call__(self, home, project, assignment, spec, **kw):
+        if self.before_run:
+            self.before_run(home, project, assignment, spec)
         with self.lock:
-            self.calls.append((project, task, spec.name, kw["cwd"]))
+            self.calls.append((project, assignment.task, spec.name, assignment.cwd, assignment))
         self.release.wait(5)
-        return {"project": project, "task": task, "role": spec.name, "ran": True, "outcome": "ok"}
+        return {"project": project, "task": assignment.task, "role": spec.name,
+                "ran": True, "outcome": "ok"}
 
 
 def _wait(cond, timeout=5.0):
@@ -86,14 +92,148 @@ def test_scan_starts_distinct_same_stage_steps_in_parallel(home):
                     stages=[{"id": "s1", "steps": [
                         {"id": sid, "role": EXPLORER, "title": sid, "target": sid}
                         for sid in ("a", "b")]}])
-    runner = FakeRunner()
+    def assert_reserved_before_launch(home, project, assignment, spec):
+        if assignment.step_id is None:
+            return
+        entries = _eng(home, project).get_blackboard_state(assignment.task)["entries"]
+        assert any(entry.get("action") == "STEP_START"
+                   and entry.get("step") == assignment.step_id
+                   and entry.get("plan_entry") == assignment.plan_entry_id for entry in entries)
+
+    runner = FakeRunner(before_run=assert_reserved_before_launch)
     d = Dispatcher(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=2))
 
     assert d.scan() == [("alpha", "t1"), ("alpha", "t1")]
     assert set(d.running()) == {("alpha", "t1", "a"), ("alpha", "t1", "b")}
     assert {key[2] for key in d.running()} == {"a", "b"}
+    assert _wait(lambda: len(runner.calls) == 2)
+    assignments = [call[4] for call in runner.calls]
+    assert {assignment.step_id for assignment in assignments} == {"a", "b"}
+    assert all(assignment.plan_entry_id for assignment in assignments)
+    with pytest.raises(TypeError):
+        assignments[0].work["kind"] = "mutated"
     runner.release.set()
     assert _wait(lambda: not d.running())
+    d.stop()
+
+
+def test_second_dispatcher_cannot_manage_same_home(home):
+    _eng(home, "alpha").declare_task("t_a1", "A1")
+    runner = FakeRunner()
+    first = Dispatcher(home, runner=runner, auto_only=False).subscribe(_spec())
+    second = Dispatcher(home, runner=FakeRunner(), auto_only=False).subscribe(_spec())
+
+    assert first.scan() == [("alpha", "t_a1")]
+    with pytest.raises(SchedulerAlreadyRunning):
+        second.scan()
+
+    runner.release.set()
+    assert _wait(lambda: not first.running())
+    first.stop()
+    second.stop()
+
+
+def test_stale_assignment_is_rejected_before_step_start(home, monkeypatch):
+    import blast.agents.dispatch as dispatch_module
+
+    eng = _eng(home, "alpha")
+    eng.refs_dir.mkdir(parents=True, exist_ok=True)
+    (eng.refs_dir / "note.md").write_text("plan")
+    eng.declare_task(None, title="Auto", auto=True)
+    eng.record_plan("t1", "plan", "Go.", author="claude-planner", refs=["refs/note.md"],
+                    stages=[{"id": "s1", "steps": [
+                        {"id": "a", "role": EXPLORER, "title": "A", "target": "A"}]}])
+    real_open_work = dispatch_module.open_work
+    calls = 0
+
+    def stale_after_selection(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_open_work(*args, **kwargs) if calls == 1 else None
+
+    monkeypatch.setattr(dispatch_module, "open_work", stale_after_selection)
+    runner = FakeRunner()
+    d = Dispatcher(home, runner=runner, alive=DEAD).subscribe(_spec())
+
+    assert d.scan() == []
+    assert runner.calls == []
+    entries = eng.get_blackboard_state("t1")["entries"]
+    assert not any(entry.get("action") == "STEP_START" for entry in entries)
+    d.stop()
+
+
+def test_launch_failure_releases_reservation_and_allows_retry(home):
+    eng = _eng(home, "alpha")
+    eng.refs_dir.mkdir(parents=True, exist_ok=True)
+    (eng.refs_dir / "note.md").write_text("plan")
+    eng.declare_task(None, title="Auto", auto=True)
+    eng.record_plan("t1", "plan", "Go.", author="claude-planner", refs=["refs/note.md"],
+                    stages=[{"id": "s1", "steps": [
+                        {"id": "a", "role": EXPLORER, "title": "A", "target": "A"}]}])
+    attempts = []
+
+    def fail_then_run(home, project, assignment, spec, **kwargs):
+        attempts.append(assignment)
+        if len(attempts) == 1:
+            return {"project": project, "task": assignment.task, "role": spec.name,
+                    "ran": False, "outcome": "error", "subtype": "spawn_failed",
+                    "result": "could not spawn"}
+        return {"project": project, "task": assignment.task, "role": spec.name,
+                "ran": True, "outcome": "ok"}
+
+    d = Dispatcher(home, runner=fail_then_run, alive=DEAD).subscribe(_spec())
+    assert d.scan() == [("alpha", "t1")]
+    assert _wait(lambda: not d.running())
+    assert d.scan() == [("alpha", "t1")]
+    assert _wait(lambda: len(attempts) == 2 and not d.running())
+    starts = [entry for entry in eng.get_blackboard_state("t1")["entries"]
+              if entry.get("action") == "STEP_START"]
+    assert len(starts) == 2
+    d.stop()
+
+
+def test_step_start_failure_releases_reservation(home, monkeypatch):
+    eng = _eng(home, "alpha")
+    eng.refs_dir.mkdir(parents=True, exist_ok=True)
+    (eng.refs_dir / "note.md").write_text("plan")
+    eng.declare_task(None, title="Auto", auto=True)
+    eng.record_plan("t1", "plan", "Go.", author="claude-planner", refs=["refs/note.md"],
+                    stages=[{"id": "s1", "steps": [
+                        {"id": "a", "role": EXPLORER, "title": "A", "target": "A"}]}])
+    real_start_step = BlastEngine.start_step
+
+    def reject_start(*args, **kwargs):
+        raise ValueError("the plan changed during reservation")
+
+    monkeypatch.setattr(BlastEngine, "start_step", reject_start)
+    runner = FakeRunner()
+    d = Dispatcher(home, runner=runner, alive=DEAD).subscribe(_spec())
+
+    assert d.scan() == []
+    assert d.running() == {}
+    assert runner.calls == []
+    assert not any(entry.get("action") == "STEP_START"
+                   for entry in eng.get_blackboard_state("t1")["entries"])
+
+    monkeypatch.setattr(BlastEngine, "start_step", real_start_step)
+    assert d.scan() == [("alpha", "t1")]
+    assert _wait(lambda: len(runner.calls) == 1)
+    runner.release.set()
+    assert _wait(lambda: not d.running())
+    d.stop()
+
+
+def test_periodic_rescan_recovers_without_notification(home, monkeypatch):
+    runner = FakeRunner()
+    d = Dispatcher(home, runner=runner, auto_only=False, interval=0.01, rescan_secs=0.05)
+    monkeypatch.setattr(d, "_stamps", lambda: {})
+    d.subscribe(_spec())
+    d.start()
+    time.sleep(0.08)
+    _eng(home, "alpha").declare_task("t_late", "created without a scheduler notification")
+
+    assert _wait(lambda: any(call[1] == "t_late" for call in runner.calls))
+    runner.release.set()
     d.stop()
 
 
@@ -295,9 +435,9 @@ def test_billing_backoff_pauses_scan(home):
 
     calls = []
 
-    def runner(home, project, task, spec, **kw):
-        calls.append((project, task))
-        return {"project": project, "task": task, "role": spec.name, "ran": True,
+    def runner(home, project, assignment, spec, **kw):
+        calls.append((project, assignment.task))
+        return {"project": project, "task": assignment.task, "role": spec.name, "ran": True,
                 "outcome": "error", "result": "Your account has run out of credits.",
                 "cost_usd": 0.01, "seconds": 1.0, "wrote": [], "work": {}}
 
@@ -320,16 +460,16 @@ def test_billing_backoff_retries_after_expiry(home):
     attempt = 0
     first_done = threading.Event()
 
-    def runner(home, project, task, spec, **kw):
+    def runner(home, project, assignment, spec, **kw):
         nonlocal attempt
         attempt += 1
         if attempt == 1:
-            out = {"project": project, "task": task, "role": spec.name, "ran": True,
+            out = {"project": project, "task": assignment.task, "role": spec.name, "ran": True,
                    "outcome": "error", "result": "Your account has run out of credits.",
                    "cost_usd": 0.01, "seconds": 1.0, "wrote": [], "work": {}}
             first_done.set()
             return out
-        return {"project": project, "task": task, "role": spec.name, "ran": True,
+        return {"project": project, "task": assignment.task, "role": spec.name, "ran": True,
                 "outcome": "ok", "cost_usd": 0.01, "seconds": 1.0, "wrote": [], "work": {}}
 
     d = Dispatcher(home, interval=0.05, runner=runner, alive=DEAD, auto_only=False)

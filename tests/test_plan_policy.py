@@ -295,9 +295,9 @@ class _Runner:
     def __init__(self):
         self.calls = []
 
-    def __call__(self, home, project, task, spec, **kw):
-        self.calls.append((task, spec.name))
-        return {"project": project, "task": task, "role": spec.name, "ran": False}
+    def __call__(self, home, project, assignment, spec, **kw):
+        self.calls.append((assignment.task, spec.name))
+        return {"project": project, "task": assignment.task, "role": spec.name, "ran": False}
 
 
 def _spec(name):
@@ -326,12 +326,10 @@ def test_dispatcher_sends_the_coordinators_and_the_step_roles(tmp_path):
     roles = (PLANNER, MANAGER, EXPLORER, IMPLEMENTER, REVIEWER)
     assert _scan(tmp_path, roles) == [("t1", PLANNER)]  # t2 has no auto tag: never touched
 
-    pid = eng.record_plan("t1", "plan", "Go.", refs=["refs/note.md"], stages=[
+    eng.record_plan("t1", "plan", "Go.", refs=["refs/note.md"], stages=[
         {"id": "s1", "steps": [step("build", role="implementer")]}, {"id": "s2", "steps": [step("check")]}])
     # Next unstarted step is "build" (implementer): dispatcher should start it on t1
     assert _scan(tmp_path, roles) == [("t1", IMPLEMENTER)]
-    eng.start_step("t1", "build", plan_entry_id=pid, stage_id="s1", stage_index=0,
-                   role="implementer", model=None)
     eng.report_step("t1", "build", "Built.", refs=["refs/note.md"], author="claude-implementer")
     assert _scan(tmp_path, roles) == [("t1", MANAGER)]
     assert _scan(tmp_path, (PLANNER, EXPLORER)) == [("t1", PLANNER)]  # no manager running here
