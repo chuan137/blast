@@ -1,4 +1,4 @@
-"""The planner, manager and explorer roles: one isolated ``claude -p`` per run, like the reviewer.
+"""The planner and explorer roles: one isolated ``claude -p`` per run, like the reviewer.
 
 Every child loads none of the caller's Claude Code setup (``ISOLATION``: no MCP servers,
 user settings, plugins, hooks or skills), gets an explicit tool list, runs with
@@ -10,9 +10,6 @@ if it owes the board a write.
               judges results, finishes or gives up. Read-only tools plus ``blast bb`` and
               ``blast mem query``. Always a fresh session: what it knows comes from the
               board and its own planner notes. opus.
-    manager   called when every step of a stage reported and the plan goes on: checks
-              each report against its step's success criterion, then writes ``next`` or
-              ``escalate`` (to the planner). Cannot change the plan. Fresh session, haiku.
     explorer  does one plan step (investigates, runs experiments) and ends it with a
               REPORT and a handoff; on a task driven by hand, takes one turn of the turn
               loop. Bash is allowed so it can run things; it is told, not prevented, not to
@@ -31,46 +28,41 @@ from typing import Callable, Dict, Iterable, List, Optional
 from ..core import headline
 from ..core.plans import (
     DEFAULT_LIMITS,
-    DEFAULT_MANAGER_AUTHOR,
     DEFAULT_PLANNER_AUTHOR,
     PLAN_ROLES_ENV,
     PlanLimits,
     limits_for_roles,
 )
 from ..reviewer.role import ISOLATION, reviewer_env
-from .policy import EXPLORER, MANAGER, PLANNER
+from .policy import EXPLORER, PLANNER
 from .runner import RoleSpec, RunContext
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 EXPLORER_AUTHOR = "claude-explorer"
 PLANNER_AUTHOR = DEFAULT_PLANNER_AUTHOR
-MANAGER_AUTHOR = DEFAULT_MANAGER_AUTHOR
 
 READ_ONLY_TOOLS = "Bash,Read,Grep,Glob"
 BOARD_ALLOWED = ["Bash(blast bb:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
-PLANNER_TOOLS = MANAGER_TOOLS = EXPLORER_TOOLS = READ_ONLY_TOOLS
-PLANNER_ALLOWED = MANAGER_ALLOWED = BOARD_ALLOWED
+PLANNER_TOOLS = EXPLORER_TOOLS = READ_ONLY_TOOLS
+PLANNER_ALLOWED = BOARD_ALLOWED
 EXPLORER_ALLOWED = ["Bash", "Read", "Grep", "Glob"]
 
 PLANNER_TIMEOUT = 600.0
-MANAGER_TIMEOUT = 300.0
 EXPLORER_TIMEOUT = 900.0
 PLANNER_MODEL = "opus"
-MANAGER_MODEL = "haiku"
 EXPLORER_MODEL = "sonnet"
 
-# Why the planner was started (policy.coordinator_due kinds), as the first line of its task prompt.
+# Why the planner was started, as the first line of its task prompt.
 PLANNER_REASONS = {
     "plan": "it has no plan running. Read the task and write a PLAN.",
-    "stage_done": "every step of the plan's current stage reported, and nothing in the plan comes after it "
-                  "(or the manager is not available). Judge the reports against the task's target: write done, "
+    "stage_done": "every step of the plan's current stage reported. Judge the reports against the task's target: "
+                  "write done, "
                   "a new plan, or next if the plan goes on.",
     "failed": "step task(s) {failed} used up their retries without a report. Close them ABANDONED, then decide "
               "what comes next: a new plan, or give up.",
-    "escalated": "the manager handed the stage to you: {why}. Read the reports and decide.",
-    "finish":"the latest PLAN says {decision} but the task is still open (the manager is not available). "
-              "Resolve it.",
-    "over_budget": "it has spent its cost cap while steps are still open (the manager is not available). Close "
+    "escalated": "the plan was escalated: {why}. Read the reports and decide.",
+    "finish": "the latest PLAN says {decision} but the task is still open. Resolve it.",
+    "over_budget": "it has spent its cost cap while steps are still open. Close "
                    "the open steps ABANDONED, then write done or give_up and resolve the task.",
 }
 
@@ -176,39 +168,6 @@ def planner_spec(*, model: Optional[str] = PLANNER_MODEL, timeout: float = PLANN
                     model=model, **kw)
 
 
-# -- manager ----------------------------------------------------------------------------
-
-def manager_system(ctx: RunContext) -> str:
-    return (f"You are {ctx.author}, the project manager for blast task {ctx.task}. You run headless: nobody "
-            f"will answer questions. Never modify files.\n\n{read_prompt('manager', 'check_stage.md')}")
-
-
-def manager_prompt(ctx: RunContext) -> str:
-    work = ctx.work or {}
-    kind = work.get("kind", "check")
-    if kind == "failed":
-        failed = ", ".join(work.get("failed") or []) or "?"
-        return read_prompt("manager", "failed_task.md").format(task=ctx.task, failed=failed)
-    if kind == "stage_done":
-        return read_prompt("manager", "stage_done_task.md").format(task=ctx.task)
-    if kind == "finish":
-        return read_prompt("manager", "finish_task.md").format(
-            task=ctx.task, decision=(work.get("entry") or {}).get("decision"))
-    if kind == "over_budget":
-        return read_prompt("manager", "over_budget_task.md").format(task=ctx.task)
-    return read_prompt("manager", "check_task.md").format(task=ctx.task)
-
-
-def manager_spec(*, model: Optional[str] = MANAGER_MODEL, timeout: float = MANAGER_TIMEOUT,
-                 claude_bin: str = "claude", **kw) -> RoleSpec:
-    def command(ctx: RunContext) -> List[str]:
-        return claude_command(ctx, role=MANAGER, prompt=manager_prompt(ctx), system=manager_system(ctx),
-                              tools=MANAGER_TOOLS, allowed=MANAGER_ALLOWED, model=model, claude_bin=claude_bin)
-    kw.setdefault("resume", False)
-    return RoleSpec(name=MANAGER, author=MANAGER_AUTHOR, command=command, env=role_env, timeout=timeout,
-                    model=model, **kw)
-
-
 # -- explorer ---------------------------------------------------------------------------
 
 def explorer_system(ctx: RunContext) -> str:
@@ -241,7 +200,7 @@ def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXP
                     model=model, **kw)
 
 
-SPECS: Dict[str, Callable[..., RoleSpec]] = {PLANNER: planner_spec, MANAGER: manager_spec, EXPLORER: explorer_spec}
+SPECS: Dict[str, Callable[..., RoleSpec]] = {PLANNER: planner_spec, EXPLORER: explorer_spec}
 
-__all__ = ["EXPLORER_AUTHOR", "MANAGER_AUTHOR", "PLANNER_AUTHOR", "SPECS", "explorer_spec", "manager_spec",
+__all__ = ["EXPLORER_AUTHOR", "PLANNER_AUTHOR", "SPECS", "explorer_spec",
            "plan_rules", "planner_spec", "role_env", "step_prompt"]

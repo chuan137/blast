@@ -5,10 +5,26 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional
 
-from ..agents.policy import REVIEWER_AUTHOR, reviewer_due
+from ..agents.policy import REVIEWER_AUTHOR
 from ..core import BlastEngine
+from ..core.runs import TURN_ACTIONS
+
+
+def reviewer_due(t: Dict[str, Any], author: str = REVIEWER_AUTHOR) -> Optional[Dict[str, Any]]:
+    """Legacy interactive review obligation; not a managed scheduling rule."""
+    if (t["status"] != "EXPLORING" or t["awaiting_decider"] or t["halted_by_decider"]
+            or t["turns_used"] >= t["budget_max_turns"]):
+        return None
+    dc = t.get("last_decider_check")
+    if not dc:
+        return None
+    action = next((r for r in reversed(t["turns_map"].get(dc.get("turn"), []))
+                   if r.get("action") in TURN_ACTIONS), None)
+    if action and action.get("action") in ("PROPOSE", "SPIKE_RESULT") and action.get("author") != author:
+        return action
+    return None
 
 
 def hook_stop(stdin=None, env=None) -> Optional[str]:

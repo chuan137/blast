@@ -1,6 +1,6 @@
 # Planner：自动规划与派发 — 设计
 
-2026-10-31 · @Chuan Miao · 状态：设计已定，实现中（2026-10-31 按第一次真实运行改成“planner 唯一推进”；2026-11-01 按第二次真实运行改成单任务，步骤是任务上的记录；2026-11-01 再次简化：机械的事全部交给 harness，只有 planner 一个模型做判断，manager 降为可选优化。实现计划见 `planner-simplify-implementation.draft.md`）
+2026-10-31 · @Chuan Miao · 状态：基础实现已落地（单一 planner 决策；步骤是任务上的记录；机械调度由 harness 完成。）
 
 ## 背景
 
@@ -9,7 +9,7 @@
 现有基础：
 
 - board 是按项目分区的 append-only 日志，所有协调都通过它完成（`docs/design/blackboard-events.md`）。
-- `Dispatcher`（`blast/agents/dispatch.py`）扫描所有项目的 board，按 `policy.open_work` 找到某个角色该接手的任务，并通过 `agent_runner.run()` 拉起一次性的 `claude -p` 进程，用 `AGENT_STARTED` / `AGENT_FINISHED` 记录每次运行（含模型和 `cost_usd`）。手动 `round` 请求也由该 dispatcher 选工作并遵守唯一 scheduler 锁。
+- `scheduler.Scheduler`（`blast/agents/scheduler.py`）扫描所有项目的 board，`policy.decide(task, config)` 返回类型化的 block/run 意图，scheduler 按容量、公平顺序和 active-run 状态选择候选。`BlastEngine.claim_run()` 在 board 锁内重验并同时提交 `STEP_START` / `AGENT_STARTED`，再由 `agent_runner.run()` 执行。`AGENT_STARTED` / `AGENT_FINISHED` 记录每次运行（含模型和 `cost_usd`）；启动失败也形成完整的失败 run。`policy` 不读取 PID、时钟、turn 或 decider 状态；Stop hook 与 CLI 提示通过独立的 `planner_due()` 查询 planner 业务责任。非 auto 任务不参与调度。policy 的可用角色配置独立于当前进程订阅：one-shot `round` 使用内置角色集合加上请求角色，因此不会把另一种可用角色步骤误写为 `BLOCKED`；连续服务可以显式提供 `policy_roles`，缺少实现的角色会成为阻塞候选。所有 `round` 请求也遵守唯一 scheduler 锁。
 
 ## 核心思路
 
@@ -23,8 +23,8 @@
   - fan-out = 一个阶段、多个步骤
   - workflow = 多个阶段依次执行
 - **一个步骤就是它的角色的一次运行**，以一条 `REPORT` 收尾，附交接文档。没写 REPORT 就退出算一次失败，由 harness 重试；重试用完，harness 写 `BLOCKED`。
-- **阶段推进不需要任何人决定。** 当前阶段的步骤都有 `REPORT`，下一阶段的步骤就可以派发。最后一个阶段都有 `REPORT`，计划就完成了。
-- **planner 只在需要判断时被叫起来**：没有计划、计划完成、有步骤被卡住、超了花费、人回复了。它只能写三种东西：新的 `PLAN`、`ASK`、关闭任务（`RESOLVE_TASK`）。
+- **阶段完成后由 planner 判断下一步。** 当前阶段的步骤都有 `REPORT` 后，planner 根据结果写 `next`、重规划或结束；阶段内的步骤由 Scheduler 自动并行派发。
+- **planner 只在需要判断时被叫起来**：没有计划、阶段完成、计划完成、有步骤被卡住、超了花费、人回复了。它写 `PLAN` 决策（`plan`、`next`、`ask`、`done`、`give_up`），结束时由 board 同步写入 `RESOLVE_TASK`。
 - **评审也是一个步骤。** planner 想评审时，在后一个阶段排一个 `reviewer` 步骤，`inputs` 指向要评审的步骤。
 - **auto 任务不需要人审批**，包括改代码的步骤。planner 只在需要时向人提问（`ask`）。
 - **planner 每次都是新 session**，上下文只来自 board（第 5 节）。
@@ -34,8 +34,9 @@
 flowchart LR
   A[auto 任务] --> P[planner<br/>opus，新 session]
   P -->|PLAN| W[每个步骤一次运行<br/>explorer / implementer / reviewer<br/>以 REPORT 收尾]
-  W -->|阶段都 REPORT，还有下一阶段<br/>harness 自动推进| W
-  W -->|最后阶段都 REPORT| P
+  W -->|当前阶段都 REPORT| P
+  P -->|next / 新 PLAN| W
+  P -->|done / give_up| R[任务关闭]
   W -->|重试用完 / 没有可用角色<br/>harness 写 BLOCKED| P
   P -->|RESOLVE_TASK| R[任务关闭]
   P -->|ASK| H[等人回复<br/>HUMAN_REPLY]
@@ -49,7 +50,7 @@ auto 任务上和计划有关的记录只有六种，加上已有的 `RESOLVE_TA
 | 记录 | 谁写 | 含义 |
 | --- | --- | --- |
 | `PLAN` | planner、人 | 一个新计划，取代旧计划 |
-| `STEP_START` | harness（dispatcher） | 一个步骤开始运行 |
+| `STEP_START` | harness（scheduler） | 一个步骤开始运行 |
 | `REPORT` | 步骤的 worker | 步骤完成，附交接文档 |
 | `BLOCKED` | harness；planner、人也可以 | 步骤做不下去，附原因 |
 | `ASK` | planner；harness | 向人提问 |
@@ -208,22 +209,11 @@ worker 每次也是新的一次运行；同一个步骤失败重试时，上一�
 - planner 的系统提示词里的角色表和上限，从引擎实际执行的 `PlanLimits` 生成。
 - 步骤指定了模型就用步骤的，否则用角色默认的；实际用的模型记在 `AGENT_STARTED` 里。
 
-## 7. 优化（不影响行为）
+## 7. 暂缓优化
 
-下面两项都是**优化**：关掉它们，系统行为不变，只是 planner 被叫起来的次数多一些，或者坏的结果晚一个阶段才被发现。实现和测试都要保证关掉时走的是第 4 节的基本路径。
+### Gate：REPORT 之后的检查（未实现）
 
-### manager：BLOCKED 的分流
-
-第 4 节第 6 条交给 planner 之前，先让 manager（haiku，一次调用）看一眼 `BLOCKED` 的原因：
-
-- 能确定是要人处理的（缺权限、缺凭据、缺外部输入）→ 直接写 `ASK`；
-- 其他情况 → 不写任何东西，交给 planner。
-
-manager 没在跑，或它自己连续失败，就直接交给 planner。
-
-### Gate：REPORT 之后的检查
-
-REPORT 写完之后、算 `reported` 之前，harness 先做机械检查：
+未来可以在 REPORT 算作 `reported` 之前增加机械检查：
 
 - REPORT 必填字段齐全；
 - 步骤带了可执行的 `check`（如 `pytest test_slug.py`）就由 harness 运行，退出码 0 算通过；
@@ -231,9 +221,11 @@ REPORT 写完之后、算 `reported` 之前，harness 先做机械检查：
 
 机械检查失败就把输出喂回给这个步骤重试一次，再失败写 `BLOCKED`。只有成功标准只是文字、检查之间有冲突、reviewer 说不确定时，才调用小模型判断。
 
-## 8. Dispatcher、server 和 dashboard
+## 8. Scheduler、server 和 dashboard
 
-- `blast-server` 默认启动 planner 和全部 worker 角色，`--no-agents` 一个都不启动；每个角色的模型、超时都有参数。manager 用 `--manager` 打开。
+- Scheduler 只为 `auto` 计划任务派发工作；普通任务仍走交互式 turn 流程。`round` / `watch` 也只执行计划中的 assignment。
+- 多项目扫描以 round-robin 方式交错候选，避免候选较多的项目长期占据扫描前部。
+- `blast-server` 默认启动 planner 和全部 worker 角色，`--no-agents` 一个都不启动；planner 和 worker 的模型、超时可配置。
 - planner 只能为 server 上实际在跑的 worker 角色排步骤（`$BLAST_PLAN_ROLES`）。
 - server 日志每次运行两行：开始和结束。结束那行写出这次运行在 board 上写下的记录，以及被叫起来的原因。
 - dashboard 的改动见 `handoff-dashboard-steps-on-parent.md`；记录类型按第 1 节，不再有 manager 的 run 和消息。
@@ -242,18 +234,17 @@ REPORT 写完之后、算 `reported` 之前，harness 先做机械检查：
 
 - 同一工作目录里并行写代码（需要 git worktree）
 - `writes` 为真的步骤之后自动跑 reviewer
-- 优先级和多个 auto 任务之间的公平调度
 - 多层规划
 - 交接文档和 planner 笔记的过期清理
 
 ## 已定
 
-- **机械的事交给 harness，判断只交给 planner。** planner 只写 `PLAN`、`ASK`、`RESOLVE_TASK`。
+- **机械的事交给 harness，判断只交给 planner。** planner 写 `PLAN` 决策；完成/放弃时 board 同步写 `RESOLVE_TASK`。
 - **一个 auto 任务是一条记录流**，计划和步骤都是上面的记录，状态全部推算。
-- **plan → stage → step 三层**，阶段之间串行，阶段内并行：一个步骤一个 run，同一阶段的步骤同时派发。
-- **阶段自动推进**：阶段都 `REPORT` 了就继续，不需要谁来决定。
+- **plan → stage → step 三层**，阶段之间由 planner 决定是否继续，阶段内并行：一个步骤一个 run，同一阶段的步骤同时派发。
+- **planner 单一决策者**：当前阶段完成后由 planner 判断继续、重规划或结束；不再启动 manager。
 - **卡住由 harness 发现**：重试用完、没有可用角色，都由 harness 写 `BLOCKED`。
-- **manager 和 Gate 是优化**，关掉它们行为不变。
+- **Gate 尚未实现**，不属于当前调度闭环。
 - **一个步骤就是一次运行**，以 REPORT 和交接文档收尾。
 - **评审是计划里的一个步骤**，由 planner 决定要不要。
 - **审批**：auto 任务不需要人审批；planner 需要时用 `ASK`。

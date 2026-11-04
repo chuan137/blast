@@ -9,7 +9,7 @@ import json
 import pytest
 
 from blast.core import PlanRejected, TaskClosedError, TurnOrderError
-from blast.core.plans import PlanLimits, normalize_stages, step_report_entry
+from blast.core.plans import PlanLimits, normalize_stages, plan_state, plan_status, step_report_entry
 from fakes import FakeEmbedder, bound_engine
 
 MANAGER = "claude-manager"
@@ -257,6 +257,96 @@ def test_step_defaults():
     (st,) = normalize_stages([{"id": "s1", "steps": [step("a", role="implementer")]}])
     s = st["steps"][0]
     assert (s["writes"], s["model"], s["inputs"], s["success"]) == (True, None, [], "")
+
+
+@pytest.mark.parametrize("actions,status,end_action", [
+    ([], "unstarted", None),
+    (["STEP_START", "STEP_START"], "running", None),
+    (["STEP_START", "BLOCKED"], "blocked", "BLOCKED"),
+    (["STEP_START", "REPORT"], "reported", "REPORT"),
+    (["REPORT", "BLOCKED"], "reported", "REPORT"),
+    (["BLOCKED", "REPORT", "REPORT"], "reported", "REPORT"),
+])
+def test_plan_state_uses_latest_events_and_preserves_report_precedence(actions, status, end_action):
+    p = {"entry_id": "t1.2", "action": "PLAN", "decision": "plan",
+         "stages": normalize_stages([{"steps": [step("a")]}])}
+    events = [{"action": action, "step": "a", "plan_entry": p["entry_id"], "stage_index": 0}
+              for action in actions]
+    ps = plan_state([p, *events])
+    assert ps is not None
+    state = ps.steps["a"]
+    assert state.status == status
+    starts = [event for event in events if event["action"] == "STEP_START"]
+    assert state.start is (starts[-1] if starts else None)
+    ends = [event for event in events if event["action"] == end_action]
+    assert state.end is (ends[-1] if ends else None)
+
+
+def test_plan_state_scopes_starts_and_next_to_current_plan_but_accepts_legacy_reports():
+    p = {"entry_id": "t1.2", "action": "PLAN", "decision": "plan",
+         "stages": normalize_stages([{"steps": [step("a")]}, {"steps": [step("b")]}])}
+    events = [
+        {"action": "STEP_START", "step": "a", "stage_index": 1},
+        {"action": "STEP_START", "step": "a", "stage_index": 1, "plan_entry": "old"},
+        {"action": "PLAN", "decision": "next", "stage": "s2", "plan_entry": "old"},
+        {"action": "REPORT", "step": "a", "plan_entry": "old"},
+        {"action": "BLOCKED", "step": "b"},
+    ]
+    ps = plan_state([p, *events])
+    assert ps is not None and ps.stage_index == 0
+    assert ps.steps["a"].status == "unstarted"
+    assert ps.steps["b"].status == "blocked"
+    legacy_report = {"action": "REPORT", "step": "a"}
+    ps = plan_state([p, *events, legacy_report])
+    assert ps is not None and ps.steps["a"].end is legacy_report
+
+
+@pytest.mark.parametrize("started_index,next_stage,expected", [
+    (None, None, 0), (None, "s2", 1), (2, "s2", 2), (0, "s3", 2),
+])
+def test_plan_state_stage_comes_from_starts_and_latest_next(started_index, next_stage, expected):
+    p = {"entry_id": "t1.2", "action": "PLAN", "decision": "plan",
+         "stages": normalize_stages([{"steps": [step(sid)]} for sid in ("a", "b", "c")])}
+    entries = [p]
+    if started_index is not None:
+        entries.append({"action": "STEP_START", "plan_entry": p["entry_id"],
+                        "step": "a", "stage_index": started_index})
+    if next_stage is not None:
+        entries.extend([
+            {"action": "PLAN", "decision": "next", "stage": "s3", "plan_entry": p["entry_id"]},
+            {"action": "PLAN", "decision": "next", "stage": next_stage, "plan_entry": p["entry_id"]},
+        ])
+    ps = plan_state(entries)
+    assert ps is not None and ps.stage_index == expected
+
+
+def test_plan_status_without_plan_keeps_view_shape_and_filters_cost_values():
+    assert plan_state([]) is None
+    entries = [{"action": "AGENT_FINISHED", "cost_usd": cost}
+               for cost in (True, None, "1.5", 0.25, 0.5)]
+    assert plan_status({"entries": entries, "max_cost_usd": True}) == {
+        "latest": None, "decision": None, "plan": None, "stage_index": None,
+        "reported": [], "waiting": [], "blocked": [], "unstarted": [],
+        "stage_done": False, "has_next_stage": False,
+        "cost_usd": 0.75, "max_cost_usd": 5.0, "over_budget": False,
+        "awaiting_reply": False, "replied": False, "plans": 0, "current_step": None,
+    }
+
+
+def test_plan_status_preserves_stage_order_and_singular_current_step():
+    p = {"entry_id": "t1.2", "action": "PLAN", "decision": "plan",
+         "stages": normalize_stages([{"steps": [step(sid) for sid in ("a", "b", "c", "d")]}])}
+    entries = [p, *[
+        {"action": "STEP_START", "step": sid, "plan_entry": p["entry_id"], "stage_index": 0}
+        for sid in ("d", "c", "b", "a")
+    ], {"action": "REPORT", "step": "b", "plan_entry": p["entry_id"]},
+        {"action": "BLOCKED", "step": "c", "plan_entry": p["entry_id"]}]
+    status = plan_status({"entries": entries})
+    assert status["plan"] is p and status["latest"] is p and status["plans"] == 1
+    assert status["waiting"] == ["a", "d"]
+    assert status["reported"] == ["b"] and status["blocked"] == ["c"]
+    assert status["current_step"]["id"] == "d"
+    assert not status["stage_done"] and not status["has_next_stage"]
 
 
 def test_inputs_must_exist_on_the_board(e):

@@ -43,7 +43,7 @@ Author defaults to $BLAST_AUTHOR (else "agent"): the agent that decides or resol
 Agents only work on tasks tagged auto. An --auto task is planned: the planner writes
 PLANs with stages of steps; steps run as entries on the parent task (STEP_START, REPORT,
 BLOCKED), not as child tasks (docs/design/planner.md §0). Each step is one agent run
-that ends with blast bb report --step STEP_ID; only the planner (or manager) moves on.
+that ends with blast bb report --step STEP_ID; only the planner moves on.
 Exit codes: 0 ok, 2 bad input, 3 refused by the turn or plan rules (read the "next:" line).
 """
 from __future__ import annotations
@@ -68,7 +68,7 @@ from ..core import (
     normalize_tags,
 )
 from ..core.common import task_label
-from ..core.plans import is_parent, limits_from_env, plan_status, step_report_entry
+from ..core.plans import is_auto_task, limits_from_env, plan_status, step_report_entry
 from ..core.projects import (
     NoProjectError,
     Project,
@@ -188,25 +188,20 @@ def _flag(t: Dict[str, Any]) -> str:
 
 
 def _plan_next(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> str:
-    """next_step for an auto parent: who decides next, and how."""
-    from ..agents.policy import MANAGER, coordinator_due
+    """next step for an auto parent: what the planner needs to decide."""
+    from ..agents.policy import planner_due
 
     tid = _label(t)
     ps = plan_status(t)
     write = f"blast bb plan {tid} --decision plan --stages '[...]' --summary \"...\""
-    due = coordinator_due(t, tasks)
+    due = planner_due(t)
     if ps["decision"] == "ask" and ps["awaiting_reply"]:
         return f"waiting for a person to answer: blast bb reply {tid} --summary \"...\""
     if due is None:
         running = ps["waiting"]
         return f"step(s) {', '.join(running)} are working; nothing to decide until they report." if running \
             else "nothing to decide right now."
-    role, work = due
-    kind = work["kind"]
-    if role == MANAGER and kind in ("check", "stage_done"):
-        what = "every step of the stage reported" if kind == "check" else "the last stage reported"
-        return (f"{what}: the manager checks them, then "
-                f"blast bb plan {tid} --decision next|escalate|done --summary \"...\"")
+    kind = due.kind
     if kind == "finish":
         dec = ps["decision"]
         return f"the plan says {dec}. Close the task: blast bb resolve {tid} --status " + \
@@ -217,7 +212,7 @@ def _plan_next(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> str:
                 f"{', '.join(waiting_ids)} still open: block them, then "
                 f"blast bb plan {tid} --decision done|give_up ...")
     if kind == "failed":
-        failed_ids = work["failed"]
+        failed_ids = due.failed
         return (f"step(s) {', '.join(failed_ids)} failed without a report: "
                 f"blast bb block {tid} --step <id> --reason <why>, then decide: {write}")
     if kind == "plan":
@@ -225,7 +220,7 @@ def _plan_next(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> str:
     if kind == "reply":
         return f"a person replied. Read it and decide: {write}"
     if kind == "escalated":
-        return (f"the manager escalated: {headline(entry_text(ps['latest']))} Read the reports, then decide "
+        return (f"the plan was escalated: {headline(entry_text(ps['latest']))} Read the reports, then decide "
                 f"(blast bb plan {tid} --decision plan|next|done|give_up ...)")
     return (f"every step of the stage reported. Read the reports (blast bb show {tid} --full), then decide: "
             f"blast bb plan {tid} --decision done|next|plan|give_up --summary \"...\"")
@@ -235,7 +230,7 @@ def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = No
     """One line telling the agent what the protocol expects next. ``tasks`` (the whole
     board) lets it answer for an auto parent."""
     tid = _label(t)
-    if is_parent(t) and _is_open(t):
+    if is_auto_task(t) and _is_open(t):
         return _plan_next(t, tasks) if tasks is not None else f"auto task: blast bb show {tid} for its plan"
     if not _is_open(t):
         return f"task is {t['status']}; nothing to do (a human can reopen it with extend)."
@@ -398,7 +393,7 @@ def cmd_ls(args, eng: BlastEngine) -> None:
     board = eng.get_blackboard_state()["tasks"]
     for t in tasks:
         tags = f"  [{', '.join(t['tags'])}]" if t["tags"] else ""
-        if is_parent(t):
+        if is_auto_task(t):
             ps = plan_status(t)
             where = f"auto, {ps['plans']} plan(s), ${ps['cost_usd']:.2f}/${ps['max_cost_usd']:.2f}"
             print(f"{_ident(t)}  {where:<26} {_flag(t):<22} {t['title']}{tags}")
@@ -428,7 +423,7 @@ def cmd_show(args, eng: BlastEngine) -> None:
     ctx = eng.get_task_turn_context(tid, repo=repo, include_ltm=args.ltm)
     board = eng.get_blackboard_state()["tasks"]
     t = board[tid]
-    ps = plan_status(t) if is_parent(t) else None
+    ps = plan_status(t) if is_auto_task(t) else None
     if args.json:
         extra = {"plan_status": ps} if ps is not None else {}
         print(json.dumps(ctx | {"next": next_step(t, board)} | extra, indent=2, default=str))

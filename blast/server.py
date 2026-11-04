@@ -7,8 +7,8 @@ serves the dashboard, so short-lived agents don't each pay the model load.
     uv run blast-server --no-agents              # no agent runs: dashboard and embeddings only
 
 By default the server also runs the agents (blast/agents, docs/design/planner.md) on every
-project's tasks tagged `auto`: the planner (and, between stages, the manager) on tasks
-declared with --auto, the explorer and the reviewer on their plan steps. Tasks without the tag are never touched; removing the tag
+project's tasks tagged `auto`: the planner on tasks declared with --auto, and the explorer
+and reviewer on their plan steps. Tasks without the tag are never touched; removing the tag
 (blast bb tag TASK --remove auto) pauses a task, adding it back resumes it.
 
 The dashboard is up as soon as the port is bound; the model loads in a
@@ -104,7 +104,7 @@ class BlastServer(ThreadingHTTPServer):
             self.model_settled.set()
         self.home = home
         self.stopping = threading.Event()  # ends /api/live streams on shutdown
-        self.dispatcher: Optional[Any] = None  # blast.agents.dispatch.Dispatcher, poked after our writes
+        self.scheduler: Optional[Any] = None  # blast.agents.scheduler.Scheduler, poked after our writes
         self.bus = LocalBus(home)
         self.pipeline: Optional[Any] = None  # blast.pipeline.PipelineThread when run with --learn
         self._load_started = False
@@ -441,8 +441,8 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             raise HTTPError(400, str(e))
         log.info("%s %s:%s (entry %s)", entry["action"], p.id, entry["task"], entry["entry_id"])
-        if self.server.dispatcher is not None:
-            self.server.dispatcher.poke()
+        if self.server.scheduler is not None:
+            self.server.scheduler.poke()
         self._json(200, {"status": "ok", "project": p.id, "entry": entry})
 
     def _extend_budget(self) -> None:
@@ -516,11 +516,10 @@ def start_pipeline(server: BlastServer, gate: Optional[str] = None, writer: Opti
 
 
 def agent_specs(args: argparse.Namespace) -> List[Any]:
-    """The roles the server runs: all of them (explorer, reviewer, manager, planner), unless
-    --no-agents. The planner plans steps only for the worker roles started here."""
+    """The roles the server runs (explorer, reviewer, planner), unless --no-agents."""
     if args.no_agents:
         return []
-    from .agents.roles import explorer_spec, manager_spec, planner_spec
+    from .agents.roles import explorer_spec, planner_spec
     from .core.plans import DEFAULT_STEP_ROLES
     from .reviewer import reviewer_spec
 
@@ -529,7 +528,6 @@ def agent_specs(args: argparse.Namespace) -> List[Any]:
         reviewer_spec(model=args.reviewer_model, timeout=args.reviewer_timeout),
     ]
     workers = [s.name for s in specs if s.name in DEFAULT_STEP_ROLES]
-    specs.append(manager_spec(model=args.manager_model, timeout=args.manager_timeout))
     specs.append(planner_spec(model=args.planner_model, timeout=args.planner_timeout, step_roles=workers))
     return specs
 
@@ -544,14 +542,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-embed", action="store_true", help="don't load a model; dashboard only")
     parser.add_argument("-v", "--verbose", action="store_true", help="log every request")
     parser.add_argument("--no-agents", action="store_true",
-                        help="run no agents (planner, manager, explorer, reviewer): dashboard and embeddings only")
+                        help="run no agents (planner, explorer, reviewer): dashboard and embeddings only")
     parser.add_argument("--reviewer-model", help="model for reviewer rounds (default: Claude Code's)")
     parser.add_argument("--reviewer-timeout", type=float, default=600.0, help="seconds per round (default 600)")
     parser.add_argument("--planner-model", default="opus", help="model for planner runs (default opus)")
     parser.add_argument("--planner-timeout", type=float, default=600.0, help="seconds per run (default 600)")
-    parser.add_argument("--manager-model", default="haiku",
-                        help="model for the manager's checks between stages (default haiku)")
-    parser.add_argument("--manager-timeout", type=float, default=300.0, help="seconds per check (default 300)")
     parser.add_argument("--explorer-model", default="sonnet",
                         help="model for explorer turns when the step names none (default sonnet)")
     parser.add_argument("--explorer-timeout", type=float, default=900.0, help="seconds per turn (default 900)")
@@ -602,12 +597,12 @@ def main(argv=None) -> None:
 
     specs = agent_specs(args)
     if specs:
-        from .agents.dispatch import Dispatcher
+        from .agents.scheduler import Scheduler
 
-        server.dispatcher = Dispatcher(server.home)
+        server.scheduler = Scheduler(server.home)
         for spec in specs:
-            server.dispatcher.subscribe(spec)
-        server.dispatcher.start()
+            server.scheduler.subscribe(spec)
+        server.scheduler.start()
         log.info("agents: %s, watching every project's board", ", ".join(s.name for s in specs))
 
     if args.learn:
@@ -621,8 +616,8 @@ def main(argv=None) -> None:
     finally:
         if server.pipeline is not None:
             server.pipeline.stop()
-        if server.dispatcher is not None:
-            server.dispatcher.stop()  # kills live rounds, records them abandoned
+        if server.scheduler is not None:
+            server.scheduler.stop()  # kills live rounds, records them abandoned
         server.server_close()
         log.info("stopped")
 

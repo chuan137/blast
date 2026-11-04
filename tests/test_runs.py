@@ -9,9 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from blast.agents.policy import EXPLORER, REVIEWER, REVIEWER_AUTHOR, open_work, orphaned_turn
+from blast.agents.policy import EXPLORER, REVIEWER, PolicyConfig, decide
 from blast.agents import runner as agent_runner
-from blast.agents.dispatch import Dispatcher
+from blast.agents.scheduler import Scheduler
+from blast.agents.scheduler import _intent_is_active
 from blast.agents.runner import LiveRuns, RoleSpec, RunAssignment
 from blast.core.projects import add_root
 from blast.core.runs import (
@@ -19,6 +20,7 @@ from blast.core.runs import (
     AGENT_STARTED,
     EXPIRY_GRACE,
     active_runs,
+    attempts_for_step,
     attempts_since_progress,
     last_session,
     pid_alive,
@@ -39,6 +41,16 @@ def _task(engine, tid="t_runs", budget=4):
     return tid
 
 
+def _planned_task(engine, tid="t_runs"):
+    engine.refs_dir.mkdir(parents=True, exist_ok=True)
+    (engine.refs_dir / "note.md").write_text("plan")
+    engine.declare_task(tid, title="Runs", auto=True)
+    engine.record_plan(tid, "plan", "Go.", refs=["refs/note.md"], author="claude-planner",
+                       stages=[{"id": "s1", "steps": [
+                           {"id": "work", "role": EXPLORER, "title": "Work", "target": "Work"}]}])
+    return tid
+
+
 def _launch(pid=4242, session_id="s-1", **extra):
     return lambda t, tasks: {"pid": pid, "session_id": session_id, **extra}
 
@@ -50,6 +62,16 @@ def _start(engine, tid, role=EXPLORER, **kw):
 
 def _state(engine, tid):
     return engine.get_blackboard_state(tid)
+
+
+def open_works(task, *, max_attempts=2, now=None, alive=pid_alive):
+    decision = decide(task, PolicyConfig(max_attempts=max_attempts))
+    blocks = [intent.to_work() for intent in decision.blocks
+              if not _intent_is_active(task, intent, now=now, alive=alive)]
+    if blocks:
+        return blocks
+    return [intent.to_work() for intent in decision.runs
+            if not _intent_is_active(task, intent, now=now, alive=alive)]
 
 
 # -- start_run / finish_run --------------------------------------------------------
@@ -148,6 +170,30 @@ def test_active_run_status_is_recorded_per_task(engine):
     assert len(active_runs(_state(engine, b)["entries"], alive=ALIVE)) == 1
 
 
+def test_claim_run_revalidates_and_records_step_and_run_together(engine):
+    tid = _planned_task(engine)
+    plan_id = engine.plan_status(tid)["plan"]["entry_id"]
+    started = engine.claim_run(
+        tid, EXPLORER, _launch(), timeout=60, author="claude-explorer", cwd="/repo",
+        validate=lambda task_state: True, plan_entry_id=plan_id, step_id="work",
+        stage_id="s1", stage_index=0, step_author="claude-explorer",
+    )
+    assert started is not None and started["action"] == AGENT_STARTED
+    entries = _state(engine, tid)["entries"]
+    assert [entry["action"] for entry in entries[-2:]] == ["STEP_START", AGENT_STARTED]
+    assert entries[-2]["step"] == started["step"] == "work"
+    assert entries[-2]["plan_entry"] == started["plan_entry"] == plan_id
+
+    before = engine.blackboard_file.read_bytes()
+    launched = []
+    rejected = engine.claim_run(
+        tid, EXPLORER, lambda task_state, tasks: launched.append(True), timeout=60,
+        validate=lambda task_state: False,
+    )
+    assert rejected is None and launched == []
+    assert engine.blackboard_file.read_bytes() == before
+
+
 def test_finish_run_validates(engine):
     tid = _task(engine)
     with pytest.raises(ValueError, match="outcome"):
@@ -177,6 +223,34 @@ def test_attempts_reset_when_a_domain_entry_lands(engine):
     assert attempts_since_progress(_state(engine, tid)["entries"], EXPLORER) == 0
 
 
+def test_billing_failures_do_not_consume_step_or_planner_retry_budget():
+    entries = [
+        {"action": "DECLARE_TASK"},
+        {"action": AGENT_STARTED, "entry_id": "run-1", "role": EXPLORER,
+         "step": "s1", "plan_entry": "plan-1"},
+        {"action": AGENT_FINISHED, "started_id": "run-1", "data": {"billing_error": True}},
+        {"action": AGENT_STARTED, "entry_id": "run-2", "role": EXPLORER,
+         "step": "s1", "plan_entry": "plan-1"},
+        {"action": AGENT_FINISHED, "started_id": "run-2", "data": {}},
+    ]
+    assert attempts_for_step(entries, EXPLORER, "s1", "plan-1") == 1
+    assert attempts_since_progress(entries, EXPLORER) == 1
+
+
+def test_reconcile_finishes_orphaned_runs_once(engine):
+    tid = _planned_task(engine)
+    plan_id = engine.plan_status(tid)["plan"]["entry_id"]
+    started = engine.start_run(
+        tid, EXPLORER, _launch(pid=999999), timeout=60, plan_entry_id=plan_id, step_id="work")
+    assert engine.reconcile_runs(tid, alive=DEAD) == 1
+    entries = _state(engine, tid)["entries"]
+    finished = next(entry for entry in entries if entry.get("started_id") == started["entry_id"])
+    assert finished["action"] == AGENT_FINISHED
+    assert finished["outcome"] == "abandoned"
+    assert finished["data"]["subtype"] == "orphaned_run"
+    assert engine.reconcile_runs(tid, alive=DEAD) == 0
+
+
 def test_last_session_resumes_only_after_ok_in_same_cwd(engine):
     tid = _task(engine)
     s = _start(engine, tid, cwd="/repo", launch=_launch(session_id="s-1"))
@@ -195,69 +269,42 @@ def test_last_session_resumes_only_after_ok_in_same_cwd(engine):
     assert last_session(_state(engine, tid)["entries"], EXPLORER, "/repo") is None
 
 
-# -- open for role -----------------------------------------------------------------
-
-
-def test_explore_opens_a_fresh_task_and_reviewer_does_not(engine):
-    t = _state(engine, _task(engine))
-    assert open_work(t, EXPLORER, alive=DEAD) == {"kind": "turn", "entry": None}
-    assert open_work(t, REVIEWER, alive=DEAD) is None
-
-
-def test_reviewer_is_due_after_another_authors_proposal(engine):
-    tid = _task(engine)
-    pid_ = engine.record_turn(tid, action="PROPOSE", summary="An idea.", author="claude-explorer")
-    assert open_work(_state(engine, tid), REVIEWER, alive=DEAD) is None  # awaiting decider
-    engine.decide_turn(tid, verdict="CONTINUE", summary="Review it.")
-    t = _state(engine, tid)
-    work = open_work(t, REVIEWER, alive=DEAD)
-    assert work["kind"] == "review" and work["entry"]["entry_id"] == pid_
-    assert open_work(t, EXPLORER, alive=DEAD) is None
-    assert open_work(t, EXPLORER, reviewer_enabled=False, alive=DEAD)["kind"] == "turn"
-
-    engine.record_turn(tid, action="CRITIQUE", links=[{"relation": "reviews", "entry_id": pid_}], critique_type="CHALLENGE",
-                       summary="Needs numbers.", author=REVIEWER_AUTHOR)
-    engine.decide_turn(tid, verdict="CONTINUE", summary="Measure it.")
-    t = _state(engine, tid)
-    assert open_work(t, REVIEWER, alive=DEAD) is None
-    assert open_work(t, EXPLORER, alive=DEAD)["kind"] == "turn"
+# -- managed work ------------------------------------------------------------------
 
 
 def test_no_role_is_open_while_a_run_is_active(engine):
-    tid = _task(engine)
-    _start(engine, tid)
-    assert open_work(_state(engine, tid), EXPLORER, alive=ALIVE) is None
+    tid = _planned_task(engine)
+    pid = engine.plan_status(tid)["plan"]["entry_id"]
+    _start(engine, tid, plan_entry_id=pid, step_id="work")
+    assert open_works(_state(engine, tid), alive=ALIVE) == []
 
 
 def test_retry_cap_closes_task_for_role_until_board_moves(engine):
-    tid = _task(engine)
+    tid = _planned_task(engine)
+    pid = engine.plan_status(tid)["plan"]["entry_id"]
     for _ in range(2):
-        s = _start(engine, tid)
+        s = _start(engine, tid, plan_entry_id=pid, step_id="work")
         engine.finish_run(tid, s["entry_id"], "error")
-    assert open_work(_state(engine, tid), EXPLORER, alive=DEAD) is None
-    assert open_work(_state(engine, tid), EXPLORER, max_attempts=3, alive=DEAD) is not None
+    assert open_works(_state(engine, tid), alive=DEAD)[0]["kind"] == "block"
+    assert open_works(_state(engine, tid), max_attempts=3, alive=DEAD)[0]["kind"] == "step"
 
 
-def test_orphaned_turn_returns_to_the_role_that_left_it(engine):
-    tid = _task(engine)
-    s = _start(engine, tid)
-    engine.record_turn(tid, action="PROPOSE", summary="An idea.", author="claude-explorer")
-    # Still running: not orphaned.
-    assert orphaned_turn(_state(engine, tid), alive=ALIVE) is None
+def test_unreported_step_is_retried_after_its_run_ends(engine):
+    tid = _planned_task(engine)
+    pid = engine.plan_status(tid)["plan"]["entry_id"]
+    s = _start(engine, tid, plan_entry_id=pid, step_id="work")
+    assert open_works(_state(engine, tid), alive=ALIVE) == []
     engine.finish_run(tid, s["entry_id"], "error")
     t = _state(engine, tid)
-    role, pend = orphaned_turn(t, alive=DEAD)
-    assert role == EXPLORER and pend["action"] == "PROPOSE"
-    assert open_work(t, EXPLORER, alive=DEAD)["kind"] == "finish"
-    assert open_work(t, REVIEWER, alive=DEAD) is None
+    works = open_works(t, alive=DEAD)
+    assert len(works) == 1 and works[0]["step"]["id"] == "work"
 
 
 def test_interactive_turn_is_never_taken_over(engine):
     tid = _task(engine)
     engine.record_turn(tid, action="PROPOSE", summary="Typed by a person.")
     t = _state(engine, tid)
-    assert orphaned_turn(t, alive=DEAD) is None
-    assert open_work(t, EXPLORER, alive=DEAD) is None
+    assert open_works(t, alive=DEAD) == []
 
 
 # -- scheduler and assignment API with real processes -------------------------------
@@ -268,6 +315,11 @@ from blast import BlastEngine
 eng = BlastEngine(os.environ["BLAST_HOME"], project=os.environ["BLAST_PROJECT"])
 eng.record_turn(os.environ["BLAST_TASK"], action="PROPOSE", summary="From the agent.", author="claude-explorer")
 eng.decide_turn(os.environ["BLAST_TASK"], verdict="CONTINUE", summary="Go on.")
+print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
+"""
+
+NO_PROGRESS_AGENT = """
+import json, sys
 print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
 """
 
@@ -295,31 +347,31 @@ def project_root(tmp_path, engine):
 
 
 def test_scheduler_round_records_start_finish_and_resumes_session(tmp_path, engine, project_root):
-    tid = _task(engine)
-    out = Dispatcher(tmp_path).run_once(TEST_PROJECT, tid, _spec(AGENT))
+    tid = _planned_task(engine)
+    out = Scheduler(tmp_path).run_once(TEST_PROJECT, tid, _spec(NO_PROGRESS_AGENT))
     assert out["ran"] and out["outcome"] == "ok", out
     assert out["resumed"] is False and out["cost_usd"] == 0.01
     t = _state(engine, tid)
     acts = [e["action"] for e in t["entries"]]
-    assert acts == ["DECLARE_TASK", AGENT_STARTED, "PROPOSE", "DECIDER_CHECK", AGENT_FINISHED]
-    assert t["entries"][1]["cwd"] == str(project_root.resolve())
+    assert acts == ["DECLARE_TASK", "PLAN", "STEP_START", AGENT_STARTED, AGENT_FINISHED]
+    assert t["entries"][3]["cwd"] == str(project_root.resolve())
 
-    # The task is now the reviewer's; with no reviewer subscribed, explorer takes it and resumes.
-    out2 = Dispatcher(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, _spec(AGENT))
+    # A missing REPORT leaves the planned step retryable; the next run resumes its session.
+    out2 = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, _spec(NO_PROGRESS_AGENT))
     assert out2["outcome"] == "ok" and out2["resumed"] is True
     assert out2["session_id"] == out["session_id"]
 
 
 def test_scheduler_round_skips_when_not_open(tmp_path, engine, project_root):
-    tid = _task(engine)
+    tid = _planned_task(engine)
     _start(engine, tid, launch=_launch(pid=os.getpid()))
-    out = Dispatcher(tmp_path).run_once(TEST_PROJECT, tid, _spec(AGENT))
+    out = Scheduler(tmp_path).run_once(TEST_PROJECT, tid, _spec(AGENT))
     assert not out["ran"] and out["skipped"] == "nothing to do"
 
 
 def test_process_success_does_not_require_board_progress(tmp_path, engine, project_root):
-    tid = _task(engine)
-    out = Dispatcher(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, _spec("print('{}')"))
+    tid = _planned_task(engine)
+    out = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, _spec("print('{}')"))
     assert out["outcome"] == "ok"
 
 
@@ -471,11 +523,11 @@ print(json.dumps({"result": str(child.pid)}))
 
 
 def test_run_timeout_kills_the_process_group(tmp_path, engine, project_root):
-    tid = _task(engine)
+    tid = _planned_task(engine)
     pidfile = tmp_path / "grandchild.pid"
     spec = _spec(HANG, str(pidfile), timeout=1.5)
     t0 = time.time()
-    out = Dispatcher(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
+    out = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
     assert out["outcome"] == "timeout" and time.time() - t0 < 20
     grandchild = int(pidfile.read_text())
     for _ in range(50):
@@ -486,12 +538,13 @@ def test_run_timeout_kills_the_process_group(tmp_path, engine, project_root):
     assert _state(engine, tid)["entries"][-1]["outcome"] == "timeout"
 
 
-def test_run_spawn_failure_writes_nothing(tmp_path, engine, project_root):
-    tid = _task(engine)
+def test_run_spawn_failure_keeps_the_scheduler_step_start(tmp_path, engine, project_root):
+    tid = _planned_task(engine)
     spec = RoleSpec(name=EXPLORER, author="x", command=lambda ctx: ["/nonexistent/claude"])
-    out = Dispatcher(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
+    out = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
     assert out["subtype"] == "spawn_failed"
-    assert [e["action"] for e in _state(engine, tid)["entries"]] == ["DECLARE_TASK"]
+    assert [e["action"] for e in _state(engine, tid)["entries"]] == [
+        "DECLARE_TASK", "PLAN", "STEP_START", AGENT_STARTED, AGENT_FINISHED]
 
 
 def test_run_abandoned_on_shutdown(tmp_path, engine, project_root):
@@ -557,7 +610,7 @@ def test_concurrent_assignments_have_distinct_live_keys(tmp_path, engine, projec
 
 def test_scheduler_round_needs_a_project_root(tmp_path, engine):
     tid = _task(engine)
-    out = Dispatcher(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, _spec(AGENT))
+    out = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, _spec(AGENT))
     assert "no root" in out["skipped"]
 
 

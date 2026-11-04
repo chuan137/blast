@@ -135,19 +135,45 @@ def attempts_since_progress(entries: Sequence[Dict[str, Any]], role: str) -> int
     for i, rec in enumerate(entries):
         if rec.get("action") in DOMAIN_ACTIONS:
             last = i
-    # Build a map from AGENT_STARTED entry_id -> its AGENT_FINISHED data, for billing exclusion.
-    finished_data: Dict[str, Dict] = {}
-    for rec in entries:
-        if rec.get("action") == AGENT_FINISHED:
-            sid = rec.get("started_id")
-            if sid:
-                finished_data[sid] = rec.get("data") or {}
-    return sum(
-        1 for rec in entries[last + 1:]
-        if rec.get("action") == AGENT_STARTED
-        and rec.get("role") == role
-        and not finished_data.get(rec.get("entry_id") or "", {}).get("billing_error")
-    )
+    window = entries[last + 1:]
+    starts = [rec for rec in window
+              if rec.get("action") == AGENT_STARTED and rec.get("role") == role]
+    return _count_non_billing_starts(window, starts, role)
+
+
+def attempts_for_step(entries: Sequence[Dict[str, Any]], role: str, step_id: str,
+                      plan_entry: Optional[str] = None) -> int:
+    """Runs for one plan step, excluding billing failures from its retry budget.
+
+    Legacy boards that recorded STEP_START without a tagged AGENT_STARTED remain
+    countable until their next successful run writes the current run shape.
+    """
+    starts = [rec for rec in entries
+              if rec.get("action") == AGENT_STARTED and rec.get("role") == role
+              and rec.get("step") == step_id
+              and (plan_entry is None or rec.get("plan_entry") in (None, plan_entry))]
+    if starts:
+        return _count_non_billing_starts(entries, starts, role)
+    return sum(1 for rec in entries if rec.get("action") == "STEP_START"
+               and rec.get("step") == step_id
+               and (plan_entry is None or rec.get("plan_entry") in (None, plan_entry)))
+
+
+def _count_non_billing_starts(entries: Sequence[Dict[str, Any]],
+                              starts: Sequence[Dict[str, Any]], role: str) -> int:
+    finished_data = {
+        rec.get("started_id"): rec.get("data") or {}
+        for rec in entries if rec.get("action") == AGENT_FINISHED and rec.get("started_id")
+    }
+    billing_ids = {
+        rec.get("entry_id") for rec in starts
+        if finished_data.get(rec.get("entry_id") or "", {}).get("billing_error")
+    }
+    if not billing_ids:
+        return sum(1 for rec in starts
+                   if rec.get("action") == AGENT_STARTED and rec.get("role") == role)
+    return sum(1 for rec in starts if rec.get("action") == AGENT_STARTED
+               and rec.get("role") == role and rec.get("entry_id") not in billing_ids)
 
 
 def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str]) -> Optional[Tuple[str, int]]:

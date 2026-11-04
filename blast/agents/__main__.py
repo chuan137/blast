@@ -1,12 +1,12 @@
 """python -m blast.agents round ROLE TASK | hook-stop ROLE
 
     python -m blast.agents round planner t5 --project blast    # one planner run now, if t5 needs one
-    python -m blast.agents round explorer t6                   # one explorer turn, if t6 is open for it
+    python -m blast.agents round explorer t6                   # one planned step, if t6 needs it
     python -m blast.agents hook-stop planner                   # Claude Code Stop hook (passed to runs)
 
-The server runs these roles continuously on tasks tagged auto (blast-server); ``round``
-runs one scheduler-validated assignment. It rejects the request while another scheduler
-owns BLAST_HOME.
+The server runs these roles continuously on auto plan tasks (blast-server); ``round``
+runs one scheduler-validated assignment on an auto plan task. Non-auto tasks stay on the
+interactive turn path. A request is rejected while another scheduler owns BLAST_HOME.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 from ..core import BlastEngine
-from .dispatch import Dispatcher, SchedulerAlreadyRunning
+from .scheduler import Scheduler, SchedulerAlreadyRunning
 from ..core.projects import resolve_project
 from .hooks import hook_stop
 from .roles import SPECS
@@ -28,7 +28,7 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="python -m blast.agents", description="planner and explorer runs")
     p.add_argument("--home", help="blast home (default $BLAST_HOME, else ~/.blast)")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sp = sub.add_parser("round", help="run one round of ROLE on TASK, if the task is open for it")
+    sp = sub.add_parser("round", help="run one planned assignment on an auto task")
     sp.add_argument("role", choices=sorted(SPECS))
     sp.add_argument("task")
     sp.add_argument("--project", help="project id (default $BLAST_PROJECT, else the project whose root holds cwd)")
@@ -52,7 +52,7 @@ def main(argv=None) -> int:
     proj, _ = resolve_project(home, a.project, cwd=Path.cwd())
     task = BlastEngine(str(home), project=proj.id).find_task(a.task)  # t12, 12, #12 or title words
     try:
-        result = Dispatcher(home).run_once(proj.id, task, spec, cwd=a.cwd)
+        result = Scheduler(home).run_once(proj.id, task, spec, cwd=a.cwd)
     except SchedulerAlreadyRunning as exc:
         print(str(exc), file=sys.stderr)
         return 2

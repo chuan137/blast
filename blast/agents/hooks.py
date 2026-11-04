@@ -7,8 +7,7 @@ run stop, and the board's own rules (policy, retries) pick it up from there.
     explorer  on a plan step: the parent task has no REPORT for this step yet.
               On a task driven by hand: this session wrote a turn action without its
               decider check, or a STOP without the resolve (the same rule as ``blast hook stop``)
-    planner   the auto task still needs a decision from the planner (policy.planner_due)
-    manager   the stage it was called for still waits for its next or escalate
+    planner   policy still returns planner work for the auto task
 """
 from __future__ import annotations
 
@@ -19,8 +18,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..core import BlastEngine
-from ..core.plans import next_step as _next_plan_step, step_report_entry
-from .policy import EXPLORER, MANAGER, PLANNER, coordinator_due, planner_due
+from ..core.plans import step_report_entry
+from .policy import EXPLORER, PLANNER, planner_due
 
 
 def _input(stdin) -> Dict[str, Any]:
@@ -55,7 +54,7 @@ def step_owed(t: Dict[str, Any], task: str, step_id: Optional[str] = None) -> Op
     entries = t.get("entries") or []
     if step_id is None:
         # Find the latest STEP_START that has no REPORT or BLOCKED
-        from ..core.plans import step_blocked_entry, step_started_entry, STEP_START, REPORT, BLOCKED
+        from ..core.plans import step_blocked_entry, STEP_START
         for e in reversed(entries):
             if e.get("action") == STEP_START:
                 sid = e.get("step")
@@ -87,11 +86,10 @@ def hook_stop(role: str, stdin=None, env=None) -> Optional[str]:
         if t is None:
             return None
         reasons: List[str] = []
-        if role in (PLANNER, MANAGER):
+        if role == PLANNER:
             from ..cli import _plan_next
 
-            due = coordinator_due(t, tasks)
-            if due and due[0] == role:
+            if planner_due(t) is not None:
                 reasons.append(f"{task} still needs your decision. next: {_plan_next(t, tasks)}")
         elif t.get("auto"):
             # Worker role on an auto task: check if the current step is unreported
@@ -103,7 +101,7 @@ def hook_stop(role: str, stdin=None, env=None) -> Optional[str]:
             reasons += _owed(eng, data)
         if not reasons:
             return None
-        what = {PLANNER: "finish the planner run", MANAGER: "finish the check"}.get(role, "finish the step")
+        what = "finish the planner run" if role == PLANNER else "finish the step"
         return json.dumps({"decision": "block", "reason": f"blast {role}: {what} before stopping.\n"
                                                            + "\n".join(reasons)})
     except Exception as e:  # noqa: BLE001 - hooks fail open
@@ -111,4 +109,4 @@ def hook_stop(role: str, stdin=None, env=None) -> Optional[str]:
         return None
 
 
-__all__ = ["hook_stop", "step_owed", "EXPLORER", "MANAGER", "PLANNER"]
+__all__ = ["hook_stop", "step_owed", "EXPLORER", "PLANNER"]

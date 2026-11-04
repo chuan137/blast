@@ -2,34 +2,57 @@
 
 ## Contract
 
-The target architecture has one scheduler per `BLAST_HOME` for managed agent runs.
-This is a migration target, not a description of all current entry points.
+There is one scheduler per `BLAST_HOME` for managed agent runs. The scheduler owns
+selection and capacity; the policy derives business decisions from board state, and
+the runner owns child-process lifecycle.
 
 ### Current workflows and scope
 
-- **Automatic dispatch:** the existing dispatcher scans eligible `auto` tasks and
-  starts agent processes. Non-auto tasks are not picked up by default background
-  scanning.
+- **Automatic dispatch:** the service scans only `auto` plan tasks. `policy.decide(task,
+  config)` returns immutable typed `RunIntent` and `BlockIntent` candidates; it does not
+  inspect PIDs, reserve capacity, write board records, or launch agents. `planner_due()`
+  is the business-only query used by planner Stop hooks and CLI hints, so an active
+  planner run cannot mask work owed by that planner.
+  Policy role configuration and process subscriptions are distinct. Continuous service
+  defaults policy roles to its configured subscriptions; callers can pass `policy_roles`
+  explicitly. A one-shot `round` evaluates against built-in roles plus the requested
+  role, so it skips another available role instead of persisting a misleading `BLOCKED`.
+  A role absent from policy configuration produces a `BlockIntent`; a configured role
+  without a local subscription is simply not runnable by this process.
+  `reconcile` marks unmatched runs abandoned when the process is gone or its timeout
+  expires. The service then applies active-run exclusion, `Slots`, and round-robin
+  project ordering. `Throttle` pauses after billing failures with exponential backoff
+  (5 minutes to 1 hour), reset by a successful run.
+- **Claiming:** `BlastEngine.claim_run()` revalidates the intent under the board's
+  exclusive lock, starts the process through the runner's launch callback, and commits
+  `STEP_START` plus `AGENT_STARTED` together. The launched process cannot write to the
+  board before those records are durable. A rejected/stale intent launches nothing.
+  Launch failures are still paired `AGENT_STARTED` / `AGENT_FINISHED` records, so retry
+  budgets are bounded. Billing failures are explicitly marked and excluded from retry
+  counts for both planner and steps.
+- **Service lifecycle:** `scheduler.Scheduler` coordinates discovery, capacity, policy
+  revalidation, scans and shutdown, including worker threads, runner completion callbacks
+  and slot release. `scheduling.py` contains slots, throttle, fair ordering and the
+  canonical-home ownership lock. The board API reconciles stale run records.
+  `poke()` and run completion wake scans early; periodic scans recover missed events.
+  One-shot and continuous requests share the same selection and claim path.
+- **Other workflows:** CLI hints and Stop hooks use `planner_due`, not scheduling
+  eligibility. Legacy interactive reviewer obligations live in the reviewer hook,
+  outside auto-task policy. `core.plans` owns schema validation and event-derived plan
+  state, not work selection.
 - **Interactive work:** a user starts an agent session from the CLI and works with it
-  interactively. The agent may read or write board context on command. This is not a
-  dispatch request from the board and does not require the scheduler to launch or own
-  the interactive session.
-- **Legacy direct-run entry points:** reviewer commands are an existing exception;
-  role-specific `round` commands also exist in code. These are compatibility entry
-  points, not a general board-driven manual-dispatch workflow.
+  interactively. The agent may read or write board context on command. This does not
+  require the scheduler to launch or own the interactive session.
+- **One-shot dispatch:** `blast agents round` and `blast reviewer round` request one
+  scheduler-validated assignment. They share the unique scheduler, policy, capacity,
+  freshness validation and atomic claim path with continuous auto scheduling. There is
+  no equivalent manual-dispatch action in the UI.
 
-There is currently no manual-dispatch action in the UI. A future feature could let a
-user explicitly request an agent from the board through the UI or CLI. That would be
-**manual dispatch** and should use the same unique scheduler as automatic dispatch,
-but adding that feature is not required for this refactoring.
+For managed runs, policy describes what work is due; the scheduler chooses which due
+intent can run now. Candidate intents are not written as a second queue. A step ID names
+a planned unit of work; the scheduler chooses only IDs already declared in the plan.
 
-For managed runs, the scheduler owns policy and assignment:
-it reads the current plan and board state, chooses one or more eligible steps (including
-fan-out), enforces capacity, validates that an assignment is still current, and rejects
-stale or duplicate requests. A step ID names a planned unit of work; the scheduler
-chooses from the IDs already declared in the plan.
-
-The agent runner (`agent_runner`) owns only process lifecycle for an accepted assignment.
+The agent runner (`agent_runner`) owns process lifecycle for an accepted assignment.
 Keep the module filename `blast/agents/runner.py`. When importing the module, use the
 alias `agent_runner` to distinguish process execution from scheduling, for example
 `from blast.agents import runner as agent_runner`, followed by
@@ -37,11 +60,13 @@ alias `agent_runner` to distinguish process execution from scheduling, for examp
 
 1. Build the child process context from the assignment and role configuration.
 2. Start the process in its own process group and enforce its timeout.
-3. Record process lifecycle events (`AGENT_STARTED` and `AGENT_FINISHED`).
+3. Use `BlastEngine.claim_run()` to atomically validate the intent, launch the child,
+   and record the process lifecycle events.
 4. Return process outcome and usage to the scheduler.
 
-The agent runner does not select tasks or steps, validate scheduling policy, reserve capacity,
-write `STEP_START`, or decide what work should be retried.
+The agent runner does not select tasks or steps, reserve capacity, or decide what work
+should be retried. It receives a validation callback from the service, which the board
+claim invokes while holding the board lock.
 
 Run-record interpretation and task-board reads belong behind `BlastEngine`'s board API.
 The assignment API may ask the engine for session-resumption data, but does not parse
@@ -54,105 +79,52 @@ not attribution.
 
 ## Run status: board first, notification second
 
-`AGENT_STARTED` and `AGENT_FINISHED` are durable lifecycle facts and belong on the
-project board. The agent runner writes them through the board API. The board's exclusive lock
-serializes these writes with every other board write; the resulting log order is the
-order in which writes committed, not a guarantee of assignment order or causal order.
+`AGENT_STARTED` and `AGENT_FINISHED` are durable lifecycle facts. `BlastEngine.claim_run()`
+holds the board's exclusive lock while it validates the intent, launches the child, and
+commits the optional `STEP_START` together with `AGENT_STARTED`. A child blocked on the
+board lock cannot publish work before its start record exists. Run completion is appended
+by the runner through the board API.
 
 The scheduler derives observable run status by pairing these records and checking the
-recorded process/timeout state. A future callback, event, or wake-up hook may notify the
-scheduler promptly after a write, but it is only a latency optimization: the board is
-the source of truth, and periodic rescans must recover missed notifications.
+recorded process/timeout state. `BlastEngine.reconcile_runs()` writes an
+`AGENT_FINISHED` with outcome `abandoned` for an unmatched run whose process exited or
+whose timeout expired. This turns process recovery into an explicit, idempotent board
+transition; periodic scans remain the source of recovery if notifications are missed.
 
-`STEP_START` is different: it is an assignment/state-transition record, not a process
-lifecycle record. The scheduler writes it when it accepts a planned-step assignment,
-before asking the agent runner to launch the process. This makes duplicate claims visible
-and lets fan-out assign distinct planned steps concurrently.
+`STEP_START` is an assignment/state-transition record, not a process lifecycle record.
+For planned work it is committed in the same transaction as `AGENT_STARTED`; the board
+log ordering therefore makes step claims visible without a separate queue or lease record.
 
 ## Failure boundaries
 
-- If process creation fails before `AGENT_STARTED` is committed, no run started and
-  there is no run pair to record.
-- Launch and the start-record commit remain under the board write lock, so child
-  board writes cannot precede `AGENT_STARTED`. Session lookup uses the already locked
-  snapshot rather than taking another board lock. If the commit fails after launch,
-  the runner terminates the process group, reaps the leader, closes pipes, and
-  propagates the error.
-- Once `AGENT_STARTED` is committed, the agent runner must write `AGENT_FINISHED` after
-  normal exit, timeout, or managed shutdown.
-- Waiting exceptions also terminate/reap the process group and record an error
-  `AGENT_FINISHED` with subtype `wait_failed` before propagating the exception.
-  Failures to persist a lifecycle record remain explicit errors, not successful runs.
-- If the agent runner itself is killed before writing `AGENT_FINISHED`, readers may infer
-  that the process is no longer active from PID/timeout data. The unmatched start
-  remains an honest record of incomplete cleanup; a separate recovery/reconciliation
-  policy can be added later if the scheduler needs explicit terminal records.
-- Concurrent agents can write the same board. The board lock orders writes but does
-  not make conflicting domain actions compatible; domain write validation remains
-  responsible for rejecting invalid transitions.
+- A stale intent is rejected under the board lock before a process is started or any
+  claim event is committed.
+- A spawn failure still commits `STEP_START` (when applicable) and `AGENT_STARTED`,
+  followed by `AGENT_FINISHED(error, spawn_failed)`. This consumes a normal retry and
+  prevents an immediate hot loop. Billing failures carry an explicit marker and do not
+  consume the retry budget.
+- If the board commit fails after process creation, the runner terminates the process
+  group, reaps the leader, closes pipes, and propagates the error.
+- Once `AGENT_STARTED` is committed, the runner writes `AGENT_FINISHED` after normal
+  exit, timeout, or managed shutdown. Waiting exceptions also terminate/reap and record
+  an error finish with subtype `wait_failed` before propagating.
+- If the runner is killed before writing a finish, the next reconciliation uses PID and
+  timeout information to mark the run abandoned. Board writes remain ordered but do not
+  make conflicting domain actions compatible; domain write validation rejects those.
 
-## Migration order
+## Module boundaries
 
-### Progress
+- `policy.py`: pure `decide(task, config) -> Decision` and `planner_due(task)` queries.
+- `scheduling.py`: thread-safe in-memory `Slots`, billing `Throttle`, project-fair
+  candidate ordering, and `SchedulerLock` for canonicalized `BLAST_HOME` ownership.
+- `scheduler.py`: `Scheduler` scans projects, obtains candidates, reserves capacity,
+  atomically claims, manages worker threads and completion handlers, releases slots,
+  wakes/rescans, and coordinates shutdown. Callers import `Scheduler` directly.
+- `runner.py`: context and process lifecycle for one claimed assignment; no policy or
+  capacity selection.
+- `core/blackboard.py`: durable board transitions, including `claim_run`, and
+  `reconcile_runs()` for completing abandoned run records.
 
-- **Assignment API completed for this phase:** `RunAssignment` and `run()` exist in
-  `blast/agents/runner.py`. The assignment API accepts selected work, starts and
-  supervises the process, records `AGENT_STARTED` / `AGENT_FINISHED`, and bases its
-  outcome on exit status and structured output, independently of board progress.
-  It does not choose work, write `STEP_START`, or read back task contributions.
-  Process spawning, waiting, group cleanup and outcome recording are implemented in
-  the assignment API. Live tracking uses the unique start entry ID, including
-  concurrent assignments on the same task and role.
-- **Board API:** `BlastEngine.last_run_session()` provides session-resume data without
-  making the agent runner parse run records. Legacy interval reads and progress checks
-  have been removed.
-- **Automatic scheduler migration completed:** `Dispatcher` now owns work selection,
-  capacity, fresh-board revalidation, in-memory reservations and `STEP_START` for planned
-  assignments, then calls `agent_runner.run()` with a frozen `RunAssignment`. It holds a
-  non-blocking OS advisory lock on a canonicalized `BLAST_HOME` for its lifetime; the
-  kernel releases that lock if the owning process exits unexpectedly. Completion wakes
-  the dispatcher, and periodic durable-board rescans recover missed notifications and
-  make retry/continuation decisions from current state.
-- **Direct round migration completed:** `blast agents round` and `blast reviewer round`
-  submit one task/role request through `Dispatcher.run_once()`. The scheduler owns
-  policy selection, freshness validation, reservation and launch; it rejects the
-  request when another scheduler already holds the `BLAST_HOME` lock. The legacy
-  runner-side `run_round()` work-selection path has been deleted. Reviewer watch mode
-  continues to use the automatic scheduler.
-- **Validation:** direct assignment tests cover exit status/structured output, absence
-  of policy and contribution reads, session reuse/rotation, usage/model collection,
-  spawn and start-commit failures, waiting exceptions, start-before-child-write
-  ordering, normal-exit stragglers, timeout, shutdown (including before live
-  registration), and concurrent tracking. The focused command is
-  `.venv/bin/pytest tests/test_runs.py tests/test_roles.py tests/test_dispatch.py tests/test_plan_policy.py tests/test_projects.py`.
-  Scheduler tests cover single-owner coordination, immutable assignment delivery,
-  STEP_START-before-launch ordering, stale selection rejection, launch-failure
-  reservation release, role capacity, parallel plan steps, periodic rescanning, and
-  direct one-shot dispatch/lock rejection. The focused command passed 127 tests after
-  direct-round migration. The full suite passed 608 tests; four known dashboard
-  assertions remain failing on missing `toggleParent` / `withPlanLink` / `planNext`
-  names.
-
-### Remaining migration
-
-1. **Preserve the completed runner boundary:** keep `blast/agents/runner.py` and call
-   the assignment API as `agent_runner.run(...)`; no file rename is needed.
-   Keep process-group management, timeout, subprocess result parsing, usage/cost
-   collection, and `AGENT_STARTED` / `AGENT_FINISHED` writes here. Keep session reads
-   behind `BlastEngine`, and preserve launch/start-record ordering under the board lock.
-2. **Unique automatic scheduler completed:** `Dispatcher` is the sole automatic
-   work-selection path and enforces one owner per canonical `BLAST_HOME`. It validates
-   planned assignments against a fresh replay, reserves them, writes `STEP_START`
-   before launch, and calls `agent_runner.run()`. Board notifications are optimizations;
-   periodic replays recover missed wake-ups.
-3. **Remaining cleanup:** the two direct `round` commands and automatic Dispatcher now
-   use scheduler assignments. `run_round()`, its policy selection and progress-readback
-   path, `BlastEngine.run_entries()` / `run_made_progress()`, the `legacy_progress`
-   switch, and legacy `wrote` formatting have been removed. Remaining follow-up is to
-   decide whether scheduling-only fields (`max_attempts`, `max_running`, `max_per_cwd`)
-   should move out of `RoleSpec` into scheduler-specific configuration. User-started
-   interactive sessions remain ordinary board-context operations and are not scheduler-
-   owned. Any future board-driven manual dispatch must use the same unique scheduler.
-
-The scheduler does not move into Blackboard: it owns work selection and dispatch,
-while Blackboard remains the durable event log accessed through `BlastEngine`.
+The `blast agents round` and reviewer round entry points submit a one-shot request through
+the same scheduler, policy and claim path as continuous scheduling. Non-auto turns remain
+interactive. Any future board-driven manual dispatch must use this same unique scheduler.

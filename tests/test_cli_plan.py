@@ -169,7 +169,7 @@ def test_escalate_and_the_planner_takes_over(run, engine):
     code, out, err = run("bb", "plan", tid, "--decision", "escalate", "--summary", "a has no numbers.",
                          author="claude-manager")
     assert code == 0, err
-    assert "the manager escalated: a has no numbers." in out
+    assert "the plan was escalated: a has no numbers." in out
     code, out, err = plan(run, tid, [{"id": "s1", "steps": [step("a2")]}])
     assert code == 0, err
 

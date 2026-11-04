@@ -1,13 +1,14 @@
 """The planner and explorer roles: commands, prompts, model choice, fresh sessions, stop hooks."""
 import io
 import json
+import os
 from pathlib import Path
 
 import pytest
 
 from blast.agents.hooks import hook_stop
-from blast.agents.dispatch import Dispatcher
-from blast.agents.policy import EXPLORER, MANAGER, PLANNER
+from blast.agents.scheduler import Scheduler
+from blast.agents.policy import EXPLORER, PLANNER
 from blast.agents import runner as agent_runner
 from blast.agents.roles import (
     EXPLORER_ALLOWED,
@@ -19,7 +20,7 @@ from blast.agents.roles import (
     planner_spec,
 )
 from blast.agents.runner import RunContext
-from blast.cli import main
+from blast.cli import _plan_next, main
 from blast.core.plans import PlanLimits, StepRole
 from blast.core.projects import add_root
 from blast.reviewer.role import ISOLATION
@@ -57,21 +58,15 @@ def test_planner_prompt_says_why_it_was_started():
     assert "(failed)" in p and "t3, t4 used up their retries" in p
     p = planner_prompt(ctx(work={"kind": "escalated", "entry": {"decision": "escalate",
                                                                  "summary": "c gives no numbers.\n\nDetails."}}))
-    assert "the manager handed the stage to you: c gives no numbers." in p
+    assert "the plan was escalated: c gives no numbers." in p
     p = planner_prompt(ctx(work={"kind": "finish", "entry": {"decision": "give_up"}}))
     assert "says give_up" in p
 
 
-def test_manager_is_a_fresh_read_only_haiku_run():
-    from blast.agents.roles import MANAGER_ALLOWED, manager_spec
-
-    spec = manager_spec()
-    assert spec.name == "manager" and spec.resume is False and spec.model == "haiku"
-    cmd = spec.command(ctx("manager", work={"kind": "check", "entry": None}))
-    assert flag(cmd, "--model") == "haiku" and flag(cmd, "--session-id") == "sid"
-    assert cmd[cmd.index("--allowed-tools") + 1: cmd.index("--permission-mode")] == MANAGER_ALLOWED
-    system = flag(cmd, "--append-system-prompt")
-    assert "--decision next" in system and "--decision escalate" in system and "When in doubt, escalate" in system
+def test_planner_is_the_only_plan_decision_maker():
+    system = flag(planner_spec().command(ctx()), "--append-system-prompt")
+    assert "You are the only decision maker" in system
+    assert "The scheduler starts" in system and "it does not judge their results" in system
 
 
 def test_step_runs_get_the_step_procedure():
@@ -159,14 +154,15 @@ def test_steps_run_on_their_model_and_the_planner_never_resumes(tmp_path, e):
 
     popen_impl = {"call": popen}
 
-    def run_with_popen(home, project, assignment, spec, *, live=None):
-        return agent_runner.run(home, project, assignment, spec, popen=popen_impl["call"], live=live)
+    def run_with_popen(home, project, assignment, spec, *, live=None, validate=None):
+        return agent_runner.run(home, project, assignment, spec, popen=popen_impl["call"],
+                                live=live, validate=validate)
 
-    out = Dispatcher(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
+    out = Scheduler(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
         TEST_PROJECT, "t1", planner_spec())
     assert out["outcome"] == "ok" and "--session-id" in seen[-1]
     # Now the explorer step "a" should be due on t1
-    out = Dispatcher(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
+    out = Scheduler(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
         TEST_PROJECT, "t1", explorer_spec())
     assert out["ran"] and flag(seen[-1], "--model") == "haiku"
     started = [r for r in e.get_blackboard_state("t1")["entries"] if r["action"] == "AGENT_STARTED"][-1]
@@ -177,7 +173,7 @@ def test_steps_run_on_their_model_and_the_planner_never_resumes(tmp_path, e):
     e.report_step("t1", "a", "Done.", refs=["refs/note.md"], author="claude-explorer")
     popen_impl["call"] = lambda cmd, **kw: seen.append(cmd) or FakeProc(
         cmd, lambda: e.record_plan("t1", "done", "Done.", refs=["refs/note.md"]))
-    out = Dispatcher(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
+    out = Scheduler(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
         TEST_PROJECT, "t1", planner_spec())
     assert out["ran"] and "--resume" not in seen[-1] and flag(seen[-1], "--session-id") != "from-claude"
     started = [r for r in e.get_blackboard_state("t1")["entries"] if r["action"] == "AGENT_STARTED"][-1]
@@ -195,11 +191,12 @@ def test_step_run_result_is_stored_with_a_size_limit(tmp_path, e):
         def communicate(self, timeout=None):
             return json.dumps({"session_id": "from-claude", "total_cost_usd": 0.02, "result": output}), ""
 
-    def run_with_result(home, project, assignment, spec, *, live=None):
+    def run_with_result(home, project, assignment, spec, *, live=None, validate=None):
         return agent_runner.run(home, project, assignment, spec,
-                                popen=lambda cmd, **kw: ResultProc(cmd, lambda: None), live=live)
+                                popen=lambda cmd, **kw: ResultProc(cmd, lambda: None), live=live,
+                                validate=validate)
 
-    out = Dispatcher(tmp_path, runner=run_with_result, alive=DEAD).run_once(
+    out = Scheduler(tmp_path, runner=run_with_result, alive=DEAD).run_once(
         TEST_PROJECT, "t1", explorer_spec())
     assert out["ran"]
     finished = next(e for e in e.get_blackboard_state("t1")["entries"] if e["action"] == "AGENT_FINISHED")
@@ -220,7 +217,18 @@ def test_planner_hook_blocks_until_the_task_needs_nothing_from_it(tmp_path, e):
     assert hook_stop(PLANNER, io.StringIO('{"stop_hook_active": true}'), _env(tmp_path, "t1")) is None
     e.record_plan("t1", "done", "Nothing to do.")  # closes the task: nobody owes anything
     assert hook_stop(PLANNER, io.StringIO("{}"), _env(tmp_path, "t1")) is None
-    assert hook_stop(MANAGER, io.StringIO("{}"), _env(tmp_path, "t1")) is None
+
+
+def test_planner_due_ignores_its_own_active_run(tmp_path, e):
+    e.declare_task(None, title="Auto", auto=True)
+    e.start_run("t1", PLANNER, lambda task, tasks: {"pid": os.getpid(), "session_id": "s"},
+                timeout=600)
+
+    out = json.loads(hook_stop(PLANNER, io.StringIO("{}"), _env(tmp_path, "t1")))
+    assert out["decision"] == "block"
+    assert "no plan running" in out["reason"]
+    tasks = e.get_blackboard_state()["tasks"]
+    assert "no plan running" in _plan_next(tasks["t1"], tasks)
 
 
 def test_step_hooks_block_until_the_step_reports(tmp_path, e, capsys):
@@ -254,20 +262,6 @@ def test_explorer_hook_on_a_hand_driven_task_keeps_the_turn_rule(tmp_path, e, ca
     assert "has no decider check" in out["reason"]
 
 
-def test_manager_hook_blocks_until_it_decides(tmp_path, e):
-    e.declare_task(None, title="Auto", auto=True)
-    pid = e.record_plan("t1", "plan", "Go.", refs=["refs/note.md"], stages=[
-        {"id": "s1", "steps": [{"id": "a", "role": "explorer", "title": "A", "target": "a"}]},
-        {"id": "s2", "steps": [{"id": "b", "role": "explorer", "title": "B", "target": "b"}]}])
-    e.start_step("t1", "a", plan_entry_id=pid, stage_id="s1", stage_index=0,
-                 role="explorer", model=None)
-    e.report_step("t1", "a", "Done.", refs=["refs/note.md"], author="claude-explorer")
-    out = json.loads(hook_stop("manager", io.StringIO("{}"), _env(tmp_path, "t1")))
-    assert "next|escalate" in out["reason"]
-    e.record_plan("t1", "next", "a holds.", author="claude-manager")
-    assert hook_stop("manager", io.StringIO("{}"), _env(tmp_path, "t1")) is None
-
-
 def test_plan_note_text_becomes_a_ref(tmp_path, e, capsys):
     e.declare_task(None, title="Auto", auto=True)
     assert main(["bb", "plan", "t1", "--decision", "ask", "--summary", "Need a call.",
@@ -287,8 +281,8 @@ def _server_specs(*argv):
 def test_server_runs_every_role_unless_told_not_to():
     assert _server_specs("--no-agents") == {}
     specs = _server_specs("--explorer-max", "3", "--planner-model", "sonnet")
-    assert set(specs) == {"planner", "manager", "explorer", "reviewer"}
-    assert specs["manager"].model == "haiku" and specs["planner"].model == "sonnet"
+    assert set(specs) == {"planner", "explorer", "reviewer"}
+    assert specs["planner"].model == "sonnet"
     assert specs["explorer"].max_running == 3 and specs["planner"].resume is False
     cmd = specs["planner"].command(ctx())
     assert flag(cmd, "--model") == "sonnet"
@@ -334,14 +328,15 @@ def test_scheduler_logs_run_lifecycle_without_board_readback(tmp_path, e, caplog
             e.report_step("t1", "look", "Done.", refs=["refs/note.md"], author="claude-explorer")
         return FakeProc(cmd, work)
 
-    def run_with_popen(home, project, assignment, spec, *, live=None):
-        return agent_runner.run(home, project, assignment, spec, popen=popen, live=live)
+    def run_with_popen(home, project, assignment, spec, *, live=None, validate=None):
+        return agent_runner.run(home, project, assignment, spec, popen=popen, live=live,
+                                validate=validate)
 
-    out = Dispatcher(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
+    out = Scheduler(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
         TEST_PROJECT, "t1", planner_spec())
     assert "wrote" not in out
     with caplog.at_level(logging.INFO, logger="blast.agents"):
-        out = Dispatcher(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
+        out = Scheduler(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
             TEST_PROJECT, "t1", explorer_spec())
     started = next(r for r in caplog.records if "started" in r.message)
     assert started.role == "explorer[sonnet]" and started.topic == "test:t1"  # type: ignore[attr-defined]

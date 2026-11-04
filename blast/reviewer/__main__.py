@@ -1,7 +1,7 @@
 """python -m blast.reviewer round|watch|hook-stop
 
-    python -m blast.reviewer round t_3d98e3e4 --project blast   # one round now, in the project's root
-    python -m blast.reviewer watch                              # watch every project's board
+    python -m blast.reviewer round t_3d98e3e4 --project blast   # one planned step, in the project's root
+    python -m blast.reviewer watch                              # watch every project's auto plans
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import os
 import sys
 from pathlib import Path
 
-from ..agents.dispatch import Dispatcher, SchedulerAlreadyRunning
+from ..agents.scheduler import Scheduler, SchedulerAlreadyRunning
 from ..core.projects import resolve_project
 from .hook import hook_stop
 from .role import DEFAULT_TIMEOUT, reviewer_spec
@@ -30,12 +30,12 @@ def main(argv=None) -> int:
         sp.add_argument("--model")
         sp.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
 
-    sp = sub.add_parser("round", help="run one reviewer round on a task, if it is open for the reviewer")
+    sp = sub.add_parser("round", help="run one reviewer plan step on an auto task")
     sp.add_argument("task")
     sp.add_argument("--project", help="project id (default $BLAST_PROJECT, else the project whose root holds cwd)")
     sp.add_argument("--cwd", help="code the reviewer may read (default: the project's first root)")
     round_opts(sp)
-    sp = sub.add_parser("watch", help="watch every project's board and run rounds as reviews come due")
+    sp = sub.add_parser("watch", help="watch auto plans and run assigned reviewer steps")
     round_opts(sp)
     sp.add_argument("--interval", type=float, default=1.0)
     sub.add_parser("hook-stop", help="Claude Code Stop hook (passed to reviewer runs)")
@@ -53,13 +53,13 @@ def main(argv=None) -> int:
     if a.cmd == "round":
         proj, _ = resolve_project(home, a.project, cwd=Path.cwd())
         try:
-            result = Dispatcher(home).run_once(proj.id, a.task, spec, cwd=a.cwd)
+            result = Scheduler(home).run_once(proj.id, a.task, spec, cwd=a.cwd)
         except SchedulerAlreadyRunning as exc:
             print(str(exc), file=sys.stderr)
             return 2
         print(json.dumps(result, indent=2))
         return 0
-    d = Dispatcher(home, interval=a.interval).subscribe(spec)
+    d = Scheduler(home, interval=a.interval).subscribe(spec)
     log.info("watching %s for reviews", home / "projects")
     try:
         d.run()

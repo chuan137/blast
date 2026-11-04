@@ -99,8 +99,8 @@ class RoleSpec:
     command: Callable[[RunContext], List[str]]
     env: Callable[[RunContext], Dict[str, str]] = field(default=lambda ctx: dict(os.environ))
     timeout: float = DEFAULT_TIMEOUT
-    max_running: int = 1           # across all projects, enforced by the dispatcher
-    max_per_cwd: int = 1           # per working directory, enforced by the dispatcher
+    max_running: int = 1           # across all projects, enforced by the scheduler
+    max_per_cwd: int = 1           # per working directory, enforced by the scheduler
     max_attempts: int = DEFAULT_MAX_ATTEMPTS          # runs per piece of work before giving up until the board moves
     max_rounds_per_session: int = 50
     resume: bool = True            # resume the role's last good session on the task; the planner starts fresh
@@ -195,7 +195,7 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
     try:
         return popen(spec.command(ctx), cwd=ctx.cwd, env=spec.env(ctx), stdin=subprocess.DEVNULL,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-    except OSError as e:
+    except Exception as e:
         raise SpawnFailed(str(e)) from e
 
 
@@ -207,6 +207,7 @@ def run(
     *,
     popen: Callable[..., subprocess.Popen] = subprocess.Popen,
     live: Optional[LiveRuns] = None,
+    validate: Optional[Callable[[Dict[str, Any]], bool]] = None,
 ) -> Dict[str, Any]:
     """Execute scheduler-approved work and record the process lifecycle.
 
@@ -228,9 +229,7 @@ def run(
         sid = sess[0] if resume else str(uuid.uuid4())
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=spec.author,
                          cwd=cwd, work=work, session_id=sid, resume=resume, model=assignment.model)
-        proc = _spawn(ctx, spec, popen)
-        box.update(proc=proc, ctx=ctx)
-        fields: Dict[str, Any] = {"pid": proc.pid, "session_id": sid, "resumed": resume,
+        fields: Dict[str, Any] = {"pid": None, "session_id": sid, "resumed": resume,
                                   "work": {"kind": work.get("kind")}}
         if work.get("entry"):
             fields["work"]["entry_id"] = work["entry"].get("entry_id")
@@ -239,19 +238,48 @@ def run(
         model = assignment.model or spec.model
         if model:
             fields["model"] = model
+        try:
+            proc = _spawn(ctx, spec, popen)
+        except SpawnFailed as exc:
+            fields["pid"] = None
+            box.update(ctx=ctx, spawn_error=exc)
+            return fields
+        box.update(proc=proc, ctx=ctx)
+        fields["pid"] = proc.pid
         return fields
 
     try:
-        started = eng.start_run(task, spec.name, launch, timeout=spec.timeout, author=spec.author,
-                                cwd=cwd, plan_entry_id=assignment.plan_entry_id, step_id=assignment.step_id)
-        if started is None:
-            raise RuntimeError("assigned process has no AGENT_STARTED record")
-    except SpawnFailed as e:
-        return {**out, "ok": False, "outcome": "error", "subtype": "spawn_failed", "result": str(e)}
+        if validate is not None or assignment.plan_entry_id is not None:
+            started = eng.claim_run(
+                task, spec.name, launch, timeout=spec.timeout, author=spec.author, cwd=cwd,
+                validate=validate or (lambda task_state: True),
+                plan_entry_id=assignment.plan_entry_id, step_id=assignment.step_id,
+                stage_id=work.get("stage") if assignment.step_id is not None else None,
+                stage_index=work.get("stage_index") if assignment.step_id is not None else None,
+                model=assignment.model, step_author=spec.author,
+            )
+        else:
+            started = eng.start_run(
+                task, spec.name, launch, timeout=spec.timeout, author=spec.author, cwd=cwd,
+                plan_entry_id=assignment.plan_entry_id, step_id=assignment.step_id,
+            )
     except BaseException:
         if "proc" in box:
             _reap(box["proc"])
         raise
+
+    if started is None:
+        return {**out, "skipped": "stale assignment"}
+
+    if "spawn_error" in box:
+        error = box["spawn_error"]
+        finished = eng.finish_run(
+            task, started["entry_id"], "error",
+            data={"subtype": "spawn_failed", "result": str(error)},
+        )
+        return {**out, "ok": False, "outcome": "error", "subtype": "spawn_failed",
+                "result": str(error), "started": started["entry_id"], "finished": finished,
+                "session_id": box["ctx"].session_id, "resumed": box["ctx"].resume}
 
     return _execute(eng, box["ctx"], box["proc"], started, spec, live=live)
 
@@ -318,7 +346,8 @@ def _execute(
             "model": started.get("model"),
             "started": started["entry_id"], "finished": finished, "session_id": sid, "resumed": ctx.resume,
             "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
-            "usage": usage, "models": models, "result": res.get("result")}
+            "usage": usage, "models": models, "result": res.get("result"),
+            "billing_error": billing}
 
 
 def _usage(res: Dict[str, Any]) -> Dict[str, int]:

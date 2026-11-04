@@ -1,0 +1,429 @@
+"""Coordinate policy scans, capacity reservations, and agent lifecycle.
+
+One OS lock owns scheduling per BLAST_HOME. Periodic scans recover board changes;
+poke() and run completion wake the scan early. stop() terminates and reaps runs.
+
+The server creates a Scheduler, subscribes role specs, and calls start(); CLI rounds
+use run_once(). Flow: scan -> policy candidates -> reserve -> worker -> runner.
+Candidates are snapshots, not a queue; the board is revalidated before execution.
+"""
+from __future__ import annotations
+
+import logging
+import signal
+import threading
+import time
+from concurrent.futures import Future
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
+
+from ..core import BlastEngine
+from ..core.plans import DEFAULT_HARNESS_AUTHOR
+from ..core.projects import list_projects
+from ..core.runs import Alive, active_runs, pid_alive
+from .policy import (
+    DEFAULT_AGENT_ROLES,
+    BlockIntent,
+    PolicyConfig,
+    RunIntent,
+    decide,
+)
+from .scheduling import (
+    BILLING_BACKOFF_INITIAL,
+    BILLING_BACKOFF_MAX,
+    Lease,
+    SchedulerAlreadyRunning,
+    SchedulerLock,
+    Slots,
+    Throttle,
+    fair_order,
+)
+from . import runner as agent_runner
+from .runner import LiveRuns, RoleSpec, RunAssignment, log_run
+
+log = logging.getLogger("blast.agents")
+
+Key = Tuple[str, str]  # (project_id, task_id)
+RunKey = Tuple[str, str, Optional[str]]  # (project_id, task_id, step_id); None for coordinator runs
+Handler = Callable[[Dict[str, Any]], None]
+AssignmentRunner = Callable[..., Dict[str, Any]]
+
+
+def _intent_is_active(task_state: Dict[str, Any], intent: RunIntent | BlockIntent, *,
+                      now: Optional[float] = None, alive: Alive = pid_alive) -> bool:
+    entries = task_state.get("entries") or []
+    if intent.step is not None:
+        step = intent.step
+        return bool(active_runs(entries, now, alive, step_id=step.step_id,
+                                plan_entry=step.plan_entry))
+    return bool(active_runs(entries, now, alive))
+
+
+@dataclass(frozen=True)
+class CandidateAssignment:
+    """Ephemeral work derived from a board snapshot; only accepted work is recorded."""
+    project: str
+    task: str
+    cwd: str
+    spec: Optional[RoleSpec]
+    intent: Union[RunIntent, BlockIntent]
+
+    @property
+    def key(self) -> RunKey:
+        step = self.intent.step
+        return self.project, self.task, step.step_id if step is not None else None
+
+    @property
+    def work(self) -> Dict[str, Any]:
+        return self.intent.to_work()
+
+
+def _is_billing_error(out: Dict[str, Any]) -> bool:
+    return out.get("billing_error") is True
+
+
+class Scheduler:
+    def __init__(self, home: Path, *, interval: float = 1.0,
+                 alive: Alive = pid_alive,
+                 runner: AssignmentRunner = agent_runner.run,
+                 throttle: Optional[Throttle] = None,
+                 policy_roles: Optional[Iterable[str]] = None) -> None:
+        if not callable(alive):
+            raise TypeError("alive must be callable and accept a process ID")
+        if not callable(runner):
+            raise TypeError("runner must be callable and execute a run assignment")
+        self.home = Path(home).expanduser().resolve()
+        self.interval = interval
+        self.alive = alive
+        self.live = LiveRuns()
+        self.specs: Dict[str, RoleSpec] = {}
+        self.handlers: Dict[str, Optional[Handler]] = {}
+        self.slots = Slots()
+        self.throttle = throttle or Throttle()
+        self._policy_roles = frozenset(policy_roles) if policy_roles is not None else None
+        # All roles share one execution engine; RoleSpec supplies each role's command.
+        self._runner = runner
+        self._workers: Set[threading.Thread] = set()
+        self._lock = threading.Lock()
+        self._scan_lock = threading.Lock()
+        self._scheduler_lock = SchedulerLock(self.home)
+        self._leases: Dict[RunKey, Lease] = {}
+        self._project_cursor: Optional[str] = None
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def subscribe(self, spec: RoleSpec, handler: Optional[Handler] = None) -> "Scheduler":
+        """Schedule work for ``spec``; ``handler`` receives its assignment-run result."""
+        self.specs[spec.name] = spec
+        self.handlers[spec.name] = handler
+        return self
+
+    def poke(self) -> None:
+        """Scan now (call after writing to a board yourself)."""
+        self._wake.set()
+
+    def _ensure_scheduler_lock(self) -> None:
+        """Hold an OS lock for this scheduler's lifetime; the kernel releases it on crash."""
+        self._scheduler_lock.acquire()
+
+    def _release_scheduler_lock(self) -> None:
+        self._scheduler_lock.release()
+
+    def _release_scheduler_lock_if_idle(self) -> None:
+        if not self._stop.is_set():
+            return
+        current = threading.current_thread()
+        with self._lock:
+            scheduler_active = self._thread is not None and self._thread.is_alive() and self._thread is not current
+            workers_active = any(worker.is_alive() and worker is not current for worker in self._workers)
+        if not workers_active and not scheduler_active:
+            self._release_scheduler_lock()
+
+    def run_once(self, project: str, task: str, spec: RoleSpec, *, cwd: Optional[str] = None) -> Dict[str, Any]:
+        """Run one explicitly requested assignment through the scheduler policy."""
+        result: Future[Dict[str, Any]] = Future()
+        self.subscribe(spec, result.set_result)
+        if self._policy_roles is None:
+            # Requesting one role must not mark other available roles as missing.
+            self._policy_roles = DEFAULT_AGENT_ROLES | frozenset(self.specs)
+        self._ensure_scheduler_lock()
+        try:
+            project_record = next((p for p in list_projects(self.home) if p.id == project), None)
+            if project_record is None:
+                return {"project": project, "task": task, "role": spec.name, "ran": False,
+                        "skipped": f"unknown project {project!r}"}
+            if cwd is None and not project_record.roots:
+                return {"project": project, "task": task, "role": spec.name, "ran": False,
+                        "skipped": f"project {project} has no root directory (blast project add-root)"}
+            started = self.scan(project_id=project, task_id=task, cwd_override=cwd, once=True)
+            if not started:
+                return {"project": project, "task": task, "role": spec.name, "ran": False,
+                        "skipped": "nothing to do"}
+            return result.result()
+        finally:
+            self.stop()
+
+    def scan(self, *, project_id: Optional[str] = None, task_id: Optional[str] = None,
+             cwd_override: Optional[str] = None, once: bool = False) -> List[Key]:
+        """Discover, reserve, revalidate and dispatch policy candidates."""
+        self._ensure_scheduler_lock()
+        with self._scan_lock:
+            started: List[Key] = []
+            if not self.specs or self._stop.is_set() or not self.throttle.is_open():
+                return started
+            candidates = self._candidates(project_id=project_id, task_id=task_id,
+                                          cwd_override=cwd_override)
+            for candidate in fair_order(candidates, lambda item: item.project, self._project_cursor):
+                if self._stop.is_set() or not self.throttle.is_open():
+                    break
+                if self._try_launch(candidate):
+                    started.append((candidate.project, candidate.task))
+                    self._project_cursor = candidate.project
+                    if once:
+                        break
+            return started
+
+    def _candidates(self, *, project_id: Optional[str], task_id: Optional[str],
+                    cwd_override: Optional[str]) -> List[CandidateAssignment]:
+        candidates: List[CandidateAssignment] = []
+        for project in list_projects(self.home):
+            if (project_id is not None and project.id != project_id) or self._stop.is_set():
+                continue
+            root = cwd_override if cwd_override is not None else next(iter(project.roots), None)
+            if root is None:
+                continue
+            cwd = str(Path(root).expanduser().resolve())
+            try:
+                board = BlastEngine(str(self.home), project=project.id)
+                tasks = board.get_blackboard_state()["tasks"]
+            except Exception as exc:  # noqa: BLE001 - one broken board must not stop the others
+                log.warning("project %s: cannot read board: %s", project.id, exc)
+                continue
+
+            for task, state in tasks.items():
+                if task_id is not None and task != task_id:
+                    continue
+                try:
+                    if board.reconcile_runs(task, alive=self.alive):
+                        state = board.get_blackboard_state()["tasks"].get(task)
+                        if state is None:
+                            continue
+                except Exception as exc:  # noqa: BLE001 - a broken task must not stop other projects
+                    log.warning("project %s task %s: cannot reconcile runs: %s", project.id, task, exc)
+                    continue
+                decision = self._decision(state, task)
+                for intent in (*decision.blocks, *decision.runs):
+                    if self._is_active(state, intent):
+                        continue
+                    role = None if isinstance(intent, BlockIntent) else intent.role
+                    spec = self.specs.get(role) if role is not None else None
+                    if isinstance(intent, RunIntent) and spec is None:
+                        continue
+                    candidates.append(CandidateAssignment(
+                        project=project.id, task=task, cwd=cwd, spec=spec,
+                        intent=intent,
+                    ))
+        return candidates
+
+    def _decision(self, state: Dict[str, Any], task: Optional[str] = None):
+        roles = self._policy_roles if self._policy_roles is not None else frozenset(self.specs)
+        return decide(
+            state,
+            PolicyConfig(roles=roles,
+                         retry_limits={name: spec.max_attempts for name, spec in self.specs.items()}),
+            task_id=task,
+        )
+
+    def _is_active(self, state: Dict[str, Any], intent: Union[RunIntent, BlockIntent]) -> bool:
+        return _intent_is_active(state, intent, alive=self.alive)
+
+    def _reserve(self, candidate: CandidateAssignment) -> bool:
+        spec = candidate.spec
+        if spec is None:
+            return False
+        lease = self.slots.try_acquire(candidate.key, spec.name, candidate.cwd,
+                                       spec.max_running, spec.max_per_cwd)
+        if lease is None:
+            return False
+        with self._lock:
+            self._leases[candidate.key] = lease
+        return True
+
+    def _try_launch(self, candidate: CandidateAssignment) -> bool:
+        """Apply a candidate; return whether an agent execution was submitted."""
+        try:
+            intent = candidate.intent
+            if isinstance(intent, BlockIntent):
+                self._apply_block(candidate.project, candidate.task, intent)
+                # The return value counts agent submissions, not successful board writes.
+                return False
+            return self._launch_run(candidate, intent)
+        except Exception as exc:
+            log.warning("project %s task %s: could not apply candidate: %s",
+                        candidate.project, candidate.task, exc)
+            self._wake.set()
+            return False
+
+    def _apply_block(self, project_id: str, task_id: str, intent: BlockIntent) -> None:
+        # block_step supplies the latest task state while holding the board lock.
+        def validate_block(task_state: Dict[str, Any]) -> bool:
+            current_decision = self._decision(task_state, task_id)
+            if intent not in current_decision.blocks:
+                return False
+            return not self._is_active(task_state, intent)
+
+        eng = BlastEngine(str(self.home), project=project_id)
+        entry_id = eng.block_step(
+            task_id, intent.step.step_id, intent.reason,
+            author=DEFAULT_HARNESS_AUTHOR, validate=validate_block,
+        )
+        if entry_id is not None:
+            log.info("task %s: wrote BLOCKED %s", task_id, entry_id)
+            self._wake.set()
+
+    def _launch_run(self, candidate: CandidateAssignment, intent: RunIntent) -> bool:
+        project_id, task_id, spec = candidate.project, candidate.task, candidate.spec
+        if spec is None:
+            raise RuntimeError("run intent has no subscribed role specification")
+        if not self._reserve(candidate):
+            return False
+
+        submitted = False
+        try:
+            # Check now to avoid a stale worker; runner repeats this under the board
+            # lock when claiming the run, before it creates the child process.
+            def validate_run(task_state: Dict[str, Any]) -> bool:
+                current_decision = self._decision(task_state, task_id)
+                if intent not in current_decision.runs:
+                    return False
+                return not self._is_active(task_state, intent)
+
+            eng = BlastEngine(str(self.home), project=project_id)
+            task_state = eng.get_blackboard_state()["tasks"].get(task_id)
+            if task_state is None:
+                return False
+            if not validate_run(task_state):
+                log.info("project %s task %s: selected assignment became stale", project_id, task_id)
+                return False
+
+            step = intent.step
+            assignment = RunAssignment(task=task_id, cwd=candidate.cwd, work=intent.to_work(),
+                                       plan_entry_id=step.plan_entry if step else None,
+                                       step_id=step.step_id if step else None,
+                                       model=intent.model)
+            # Capacity is already reserved: start a dedicated worker, not a queued job.
+            worker = threading.Thread(
+                target=self._run_assignment,
+                args=(project_id, spec, assignment, candidate.key, validate_run,
+                      self.handlers.get(spec.name)),
+                name=f"blast-{spec.name}-{task_id}",
+                daemon=True,
+            )
+            with self._lock:
+                self._workers.add(worker)
+            try:
+                worker.start()
+            except BaseException:
+                with self._lock:
+                    self._workers.discard(worker)
+                raise
+            submitted = True
+            return True
+        finally:
+            # After submission the worker owns cleanup; otherwise release here.
+            if not submitted:
+                self._release_reservation(candidate.key)
+
+    def _run_assignment(
+        self, project_id: str, spec: RoleSpec, assignment: RunAssignment, key: RunKey,
+        validate: Callable[[Dict[str, Any]], bool], handler: Optional[Handler],
+    ) -> None:
+        task_id = assignment.task
+        out: Dict[str, Any] = {
+            "project": project_id, "task": task_id, "role": spec.name, "ran": False,
+        }
+        try:
+            out = self._runner(
+                self.home, project_id, assignment, spec, live=self.live, validate=validate,
+            )
+            log_run(out)
+            delay = self.throttle.observe(
+                billing_error=out.get("billing_error") is True, outcome=out.get("outcome"),
+            )
+            if delay is not None:
+                log.warning("billing error: pausing dispatch for %.0fs", delay,
+                            extra={"role": spec.name, "topic": f"{project_id}:{task_id}"})
+        except Exception as exc:  # noqa: BLE001
+            log.exception("%s %s:%s: run failed", spec.name, project_id, task_id)
+            out = {**out, "ok": False, "outcome": "error", "error": str(exc)}
+        finally:
+            # Keep the worker tracked through notification so shutdown waits for it.
+            if handler is not None:
+                try:
+                    handler(out)
+                except Exception:  # noqa: BLE001
+                    log.exception("%s handler failed", spec.name)
+            with self._lock:
+                self._workers.discard(threading.current_thread())
+            self._release_reservation(key)
+            self._release_scheduler_lock_if_idle()
+
+    def _release_reservation(self, key: RunKey) -> None:
+        with self._lock:
+            lease = self._leases.pop(key, None)
+        if lease is not None:
+            self.slots.release(lease)
+        self._wake.set()
+
+    def run(self) -> None:
+        """Watch until stop(). Blocking."""
+        self._ensure_scheduler_lock()
+        try:
+            while not self._stop.is_set():
+                self._wake.clear()
+                try:
+                    self.scan()
+                except Exception:  # noqa: BLE001
+                    log.exception("scan failed")
+                self._wake.wait(self.interval)
+        finally:
+            self._release_scheduler_lock_if_idle()
+
+    def start(self) -> "Scheduler":
+        self._ensure_scheduler_lock()
+        if self._thread is not None and self._thread.is_alive():
+            return self
+        self._thread = threading.Thread(target=self.run, name="blast-scheduler", daemon=True)
+        try:
+            self._thread.start()
+        except BaseException:
+            self._thread = None
+            self._release_scheduler_lock()
+            raise
+        return self
+
+    def running(self) -> Dict[RunKey, Tuple[str, str]]:
+        return self.slots.snapshot()
+
+    def stop(self, timeout: float = 30.0) -> None:
+        """Stop scanning, kill live runs' process groups, and wait for them to record
+        AGENT_FINISHED (outcome ``abandoned``)."""
+        self._stop.set()
+        self._wake.set()
+        self.live.abandoning.set()
+        n = self.live.kill_all(signal.SIGKILL)
+        if n:
+            log.info("stopping: killed %d agent run(s)", n)
+        with self._lock:
+            threads = set(self._workers)
+        deadline = time.monotonic() + timeout
+        for th in threads:
+            try:
+                th.join(max(0.0, deadline - time.monotonic()))
+            except RuntimeError:
+                pass
+        if self._thread is not None:
+            self._thread.join(max(0.0, deadline - time.monotonic()))
+        self._release_scheduler_lock_if_idle()
