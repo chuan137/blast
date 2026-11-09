@@ -63,7 +63,7 @@ def hook_stop(stdin=None, env=None) -> Optional[str]:
         pending = reviewer_due(eng.get_blackboard_state(task), env.get("BLAST_AUTHOR", REVIEWER_AUTHOR))
         if pending:
             reasons.append(
-                f"{task}: {pending['action']} {pending['entry_id']} (turn {pending.get('turn')}) still has no "
+                f"{task}: {pending['action']} {pending['id']} (turn {pending.get('turn')}) still has no "
                 f"review. Record exactly one `blast bb record {task} --kind critique --verdict ENDORSEMENT|CHALLENGE ...`, "
                 f"then `blast bb decide {task} continue|stop --summary ...` "
                 f"(optional preview: `blast bb check {task}`).")

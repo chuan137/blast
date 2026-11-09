@@ -22,7 +22,6 @@ import numpy as np
 from ..embeddings import Embedder, default_embedder
 from .common import (
     deterministic_learning_id,
-    iter_board_records,
     iter_records,
     new_memory_id,
     write_locked,
@@ -478,7 +477,7 @@ class MemoryMixin:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_SH)
             try:
-                recs = [r for r in iter_board_records(f, path)
+                recs = [r for r in iter_records(f, path)
                         if r.get("learnings") and r.get("action") == "RESOLVE_TASK"]
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)

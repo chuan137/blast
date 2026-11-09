@@ -22,14 +22,9 @@ import socket
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-AGENT_STARTED = "AGENT_STARTED"
-AGENT_FINISHED = "AGENT_FINISHED"
-RUN_ACTIONS = (AGENT_STARTED, AGENT_FINISHED)
+from .common import AGENT_FINISHED, AGENT_STARTED, MSG, TASK_CREATED, TASK_UPDATED
 
 TURN_ACTIONS = ("PROPOSE", "SPIKE_RESULT", "CRITIQUE")
-# Entries that change what a task needs next. Retries are counted since the last one.
-DOMAIN_ACTIONS = ("DECLARE_TASK", *TURN_ACTIONS, "DECIDER_CHECK", "EXTEND_BUDGET", "RESOLVE_TASK",
-                  "PLAN", "REPORT", "HUMAN_REPLY")
 
 OUTCOMES = ("ok", "error", "timeout", "abandoned")
 DEFAULT_TIMEOUT = 900.0
@@ -58,17 +53,20 @@ def pid_alive(pid: Any) -> bool:
     return True
 
 
-def is_run_record(rec: Dict[str, Any]) -> bool:
-    return rec.get("action") in RUN_ACTIONS
+def is_progress(rec: Dict[str, Any]) -> bool:
+    """A record that changes what a task needs next: any message, or a task metadata event
+    (TASK_CREATED / TASK_UPDATED). Run bookkeeping and STEP_START are not progress."""
+    return rec.get("kind") == MSG or rec.get("action") in (TASK_CREATED, TASK_UPDATED)
 
 
 def pair_runs(entries: Sequence[Dict[str, Any]], *, step_id: Optional[str] = None,
-              plan_entry: Optional[str] = None) -> List[Run]:
+              plan: Optional[str] = None) -> List[Run]:
     """One dict per AGENT_STARTED, in board order, with its AGENT_FINISHED (or None).
 
     ``start_idx`` / ``finish_idx`` are positions in ``entries``, so callers can tell
-    which other entries a run wrote (those between the two). When filtering by a step,
-    untagged legacy runs are included conservatively because their step cannot be known.
+    which other records a run wrote (those between the two). ``step_id`` and ``plan``
+    keep only the runs of that step / of that plan (by the AGENT_STARTED's ``step`` and
+    ``plan`` fields).
     """
     runs: List[Run] = []
     by_id: Dict[str, Run] = {}
@@ -77,21 +75,17 @@ def pair_runs(entries: Sequence[Dict[str, Any]], *, step_id: Optional[str] = Non
         if action == AGENT_STARTED:
             run: Run = {"started": rec, "finished": None, "start_idx": i, "finish_idx": None}
             runs.append(run)
-            if rec.get("entry_id"):
-                by_id[rec["entry_id"]] = run
+            if isinstance(rec.get("id"), str):
+                by_id[rec["id"]] = run
         elif action == AGENT_FINISHED:
-            run = by_id.get(rec.get("started_id"))
-            if run is not None and run["finished"] is None:
-                run["finished"], run["finish_idx"] = rec, i
-    if step_id is not None or plan_entry is not None:
-        def matches(run: Run) -> bool:
-            started = run["started"]
-            if started.get("step") is None:
-                return True
-            return ((step_id is None or started.get("step") == step_id)
-                    and (plan_entry is None or started.get("plan_entry") in (None, plan_entry)))
-
-        runs = [run for run in runs if matches(run)]
+            started = rec.get("started")
+            matched_run = by_id.get(started) if isinstance(started, str) else None
+            if matched_run is not None and matched_run["finished"] is None:
+                matched_run["finished"], matched_run["finish_idx"] = rec, i
+    if step_id is not None:
+        runs = [run for run in runs if run["started"].get("step") == step_id]
+    if plan is not None:
+        runs = [run for run in runs if run["started"].get("plan") == plan]
     return runs
 
 
@@ -120,20 +114,21 @@ def run_is_active(run: Run, now: Optional[float] = None, alive: Alive = pid_aliv
 
 def active_runs(entries: Sequence[Dict[str, Any]], now: Optional[float] = None,
                 alive: Alive = pid_alive, *, step_id: Optional[str] = None,
-                plan_entry: Optional[str] = None) -> List[Run]:
-    return [r for r in pair_runs(entries, step_id=step_id, plan_entry=plan_entry)
+                plan: Optional[str] = None) -> List[Run]:
+    return [r for r in pair_runs(entries, step_id=step_id, plan=plan)
             if run_is_active(r, now, alive)]
 
 
 def attempts_since_progress(entries: Sequence[Dict[str, Any]], role: str) -> int:
-    """Runs of ``role`` started since the task's last domain entry: failed or still running tries
-    at the same piece of work. A successful run writes a domain entry, which resets the count.
+    """Runs of ``role`` started since the task's last progress record (see is_progress): failed
+    or still running tries at the same piece of work. A successful run writes a message, which
+    resets the count.
 
     Billing error runs (``data.billing_error``) are excluded: they are retriable once the account
     is topped up and should not burn the attempt budget."""
     last = -1
     for i, rec in enumerate(entries):
-        if rec.get("action") in DOMAIN_ACTIONS:
+        if is_progress(rec):
             last = i
     window = entries[last + 1:]
     starts = [rec for rec in window
@@ -142,38 +137,28 @@ def attempts_since_progress(entries: Sequence[Dict[str, Any]], role: str) -> int
 
 
 def attempts_for_step(entries: Sequence[Dict[str, Any]], role: str, step_id: str,
-                      plan_entry: Optional[str] = None) -> int:
-    """Runs for one plan step, excluding billing failures from its retry budget.
-
-    Legacy boards that recorded STEP_START without a tagged AGENT_STARTED remain
-    countable until their next successful run writes the current run shape.
-    """
+                      plan: Optional[str] = None) -> int:
+    """Runs for one plan step (of plan ``plan``, if given), excluding billing failures
+    from its retry budget."""
     starts = [rec for rec in entries
               if rec.get("action") == AGENT_STARTED and rec.get("role") == role
               and rec.get("step") == step_id
-              and (plan_entry is None or rec.get("plan_entry") in (None, plan_entry))]
-    if starts:
-        return _count_non_billing_starts(entries, starts, role)
-    return sum(1 for rec in entries if rec.get("action") == "STEP_START"
-               and rec.get("step") == step_id
-               and (plan_entry is None or rec.get("plan_entry") in (None, plan_entry)))
+              and (plan is None or rec.get("plan") == plan)]
+    return _count_non_billing_starts(entries, starts, role)
 
 
 def _count_non_billing_starts(entries: Sequence[Dict[str, Any]],
                               starts: Sequence[Dict[str, Any]], role: str) -> int:
     finished_data = {
-        rec.get("started_id"): rec.get("data") or {}
-        for rec in entries if rec.get("action") == AGENT_FINISHED and rec.get("started_id")
+        rec.get("started"): rec.get("data") or {}
+        for rec in entries if rec.get("action") == AGENT_FINISHED and rec.get("started")
     }
     billing_ids = {
-        rec.get("entry_id") for rec in starts
-        if finished_data.get(rec.get("entry_id") or "", {}).get("billing_error")
+        rec.get("id") for rec in starts
+        if finished_data.get(rec.get("id") or "", {}).get("billing_error")
     }
-    if not billing_ids:
-        return sum(1 for rec in starts
-                   if rec.get("action") == AGENT_STARTED and rec.get("role") == role)
     return sum(1 for rec in starts if rec.get("action") == AGENT_STARTED
-               and rec.get("role") == role and rec.get("entry_id") not in billing_ids)
+               and rec.get("role") == role and rec.get("id") not in billing_ids)
 
 
 def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str]) -> Optional[Tuple[str, int]]:
@@ -203,7 +188,7 @@ def run_summary(run: Run, now: Optional[float] = None, alive: Alive = pid_alive)
     """A flat view of one run for listings and the dashboard."""
     s, f = run["started"], run["finished"] or {}
     return {
-        "started_id": s.get("entry_id"),
+        "started": s.get("id"),
         "role": s.get("role"),
         "author": s.get("author"),
         "pid": s.get("pid"),

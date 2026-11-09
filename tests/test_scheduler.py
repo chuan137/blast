@@ -79,7 +79,7 @@ class FakeRunner:
             assignment.task, spec.name,
             lambda task_state, tasks: {"pid": os.getpid(), "session_id": f"fake-{assignment.task}"},
             timeout=spec.timeout, author=spec.author, cwd=assignment.cwd,
-            validate=kw["validate"], plan_entry_id=assignment.plan_entry_id,
+            validate=kw["validate"], plan_id=assignment.plan_id,
             step_id=assignment.step_id,
             stage_id=work.get("stage") if assignment.step_id else None,
             stage_index=work.get("stage_index") if assignment.step_id else None,
@@ -93,7 +93,7 @@ class FakeRunner:
         with self.lock:
             self.calls.append((project, assignment.task, spec.name, assignment.cwd, assignment))
         self.release.wait(5)
-        eng.finish_run(assignment.task, started["entry_id"], "ok", session_id=started["session_id"])
+        eng.finish_run(assignment.task, started["id"], "ok", session_id=started["session_id"])
         return {"project": project, "task": assignment.task, "role": spec.name,
                 "ran": True, "outcome": "ok"}
 
@@ -159,7 +159,7 @@ def test_scan_starts_distinct_same_stage_steps_in_parallel(home):
     assert _wait(lambda: len(runner.calls) == 2)
     assignments = [call[4] for call in runner.calls]
     assert {assignment.step_id for assignment in assignments} == {"a", "b"}
-    assert all(assignment.plan_entry_id for assignment in assignments)
+    assert all(assignment.plan_id for assignment in assignments)
     with pytest.raises(TypeError):
         assignments[0].work["kind"] = "mutated"
     runner.release.set()
@@ -490,17 +490,17 @@ def test_exhausted_step_retries_write_blocked_once_with_last_output(home):
                                   {"id": "a", "role": EXPLORER, "title": "A", "target": "A"}]}])
     with open(eng.blackboard_file, "a", encoding="utf-8") as board:
         for attempt in range(2):
-            run_id = f"t1.{3 + attempt * 3}"
-            board.write(json.dumps({"entry_id": run_id, "task": "t1", "action": "AGENT_STARTED",
+            run_id = f"t1#{3 + attempt * 3}"
+            board.write(json.dumps({"id": run_id, "task": "t1", "kind": "event", "action": "AGENT_STARTED",
                                     "role": EXPLORER, "author": "claude-explorer", "pid": 999999,
-                                    "step": "a", "plan_entry": plan_id,
+                                    "step": "a", "plan": plan_id,
                                     "timestamp": time.time()}) + "\n")
-            board.write(json.dumps({"entry_id": f"t1.{4 + attempt * 3}", "task": "t1", "action": "STEP_START",
-                                    "author": "claude-explorer", "plan_entry": plan_id, "step": "a",
+            board.write(json.dumps({"id": f"t1#{4 + attempt * 3}", "task": "t1", "kind": "event", "action": "STEP_START",
+                                    "author": "claude-explorer", "plan": plan_id, "step": "a",
                                     "stage": "s1", "stage_index": 0, "role": EXPLORER,
                                     "timestamp": time.time()}) + "\n")
-            board.write(json.dumps({"entry_id": f"t1.{5 + attempt * 3}", "task": "t1",
-                                    "action": "AGENT_FINISHED", "started_id": run_id, "role": EXPLORER,
+            board.write(json.dumps({"id": f"t1#{5 + attempt * 3}", "task": "t1",
+                                    "kind": "event", "action": "AGENT_FINISHED", "started": run_id, "role": EXPLORER,
                                     "outcome": "error", "data": {"result": f"failure output {attempt}"},
                                     "timestamp": time.time()}) + "\n")
 
@@ -511,7 +511,7 @@ def test_exhausted_step_retries_write_blocked_once_with_last_output(home):
     entries = eng.get_blackboard_state("t1")["entries"]
     blocked = [entry for entry in entries if entry.get("action") == "BLOCKED"]
     assert len(blocked) == 1
-    assert blocked[0]["author"] == "blast" and blocked[0]["plan_entry"] == plan_id
+    assert blocked[0]["author"] == "blast" and blocked[0]["plan"] == plan_id
     assert blocked[0]["step"] == "a" and "failure output 1" in blocked[0]["summary"]
     d.stop()
 
@@ -526,12 +526,12 @@ def test_exhausted_run_is_blocked_if_step_start_was_not_written(home):
                                   {"id": "a", "role": EXPLORER, "title": "A", "target": "A"}]}])
     with open(eng.blackboard_file, "a", encoding="utf-8") as board:
         for attempt in range(2):
-            run_id = f"t1.{2 + attempt * 2}"
-            board.write(json.dumps({"entry_id": run_id, "task": "t1", "action": "AGENT_STARTED",
+            run_id = f"t1#{2 + attempt * 2}"
+            board.write(json.dumps({"id": run_id, "task": "t1", "kind": "event", "action": "AGENT_STARTED",
                                     "role": EXPLORER, "author": "claude-explorer", "step": "a",
-                                    "plan_entry": plan_id, "pid": 999999, "timestamp": time.time()}) + "\n")
-            board.write(json.dumps({"entry_id": f"t1.{3 + attempt * 2}", "task": "t1",
-                                    "action": "AGENT_FINISHED", "started_id": run_id, "role": EXPLORER,
+                                    "plan": plan_id, "pid": 999999, "timestamp": time.time()}) + "\n")
+            board.write(json.dumps({"id": f"t1#{3 + attempt * 2}", "task": "t1",
+                                    "kind": "event", "action": "AGENT_FINISHED", "started": run_id, "role": EXPLORER,
                                     "outcome": "error", "data": {"result": f"failure output {attempt}"},
                                     "timestamp": time.time()}) + "\n")
 
@@ -541,7 +541,7 @@ def test_exhausted_run_is_blocked_if_step_start_was_not_written(home):
     blocked = [entry for entry in eng.get_blackboard_state("t1")["entries"]
                if entry.get("action") == "BLOCKED"]
     assert len(blocked) == 1 and blocked[0]["step"] == "a"
-    assert blocked[0]["plan_entry"] == plan_id and "failure output 1" in blocked[0]["summary"]
+    assert blocked[0]["plan"] == plan_id and "failure output 1" in blocked[0]["summary"]
     d.stop()
 
 
@@ -611,8 +611,7 @@ def test_stop_kills_live_runs_and_records_abandoned(home):
     assert time.time() - t0 < 10
     t = replay_blackboard(load_project(home, "alpha").blackboard_file)["tasks"][0]
     assert [r["outcome"] for r in t["runs"]] == ["abandoned"] and t["active_run"] is None
-    entries = [entry for turn in t["turns"] for entry in turn["entries"]]
-    assert any(entry["action"] == "STEP_START" for entry in entries)
+    assert any(event["action"] == "STEP_START" for event in t["events"])
 
 
 def test_dashboard_shows_active_run(home):
@@ -623,7 +622,8 @@ def test_dashboard_shows_active_run(home):
                   author=REVIEWER_AUTHOR)
     t = replay_blackboard(load_project(home, "alpha").blackboard_file)["tasks"][0]
     assert t["active_run"]["role"] == REVIEWER and t["active_run"]["pid"] == os.getpid()
-    assert t["total_entries"] == 1  # the run record is not a card
+    assert t["total_entries"] == 0  # events (the creation, the run) are not cards
+    assert [e["action"] for e in t["events"]] == ["TASK_CREATED", "AGENT_STARTED"]
 
 
 def test_billing_error_detection():

@@ -184,7 +184,7 @@ def explorer_prompt(ctx: RunContext) -> str:
     entry = work.get("entry") or {}
     name = "finish_task.md" if work.get("kind") == "finish" else "work_task.md"
     return read_prompt("explorer", name).format(task=ctx.task, action=entry.get("action"),
-                                                entry_id=entry.get("entry_id"), turn=entry.get("turn"))
+                                                id=entry.get("id"), turn=entry.get("turn"))
 
 
 def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXPLORER_TIMEOUT,

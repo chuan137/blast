@@ -18,7 +18,7 @@ permission check and is denied. Exit code 3 means a rule refused the write.
 ```bash
 blast bb show --full          # what to review (target), the criterion, and the refs: the
                               # reports and handoffs of the steps under review
-blast bb ref <entry_id>       # each report, and the entries it rests on
+blast bb ref <id>       # each report, and the entries it rests on
 blast bb ref refs/<file>      # their attachments and handoff docs
 blast bb show <step> --full   # a reviewed step's own entries
 ```

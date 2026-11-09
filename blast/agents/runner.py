@@ -73,7 +73,7 @@ class RunAssignment:
     task: str
     cwd: str
     work: Mapping[str, Any]
-    plan_entry_id: Optional[str] = None
+    plan_id: Optional[str] = None
     step_id: Optional[str] = None
     model: Optional[str] = None
 
@@ -232,7 +232,7 @@ def run(
         fields: Dict[str, Any] = {"pid": None, "session_id": sid, "resumed": resume,
                                   "work": {"kind": work.get("kind")}}
         if work.get("entry"):
-            fields["work"]["entry_id"] = work["entry"].get("entry_id")
+            fields["work"]["id"] = work["entry"].get("id")
         if work.get("failed"):
             fields["work"]["failed"] = list(work["failed"])
         model = assignment.model or spec.model
@@ -249,11 +249,11 @@ def run(
         return fields
 
     try:
-        if validate is not None or assignment.plan_entry_id is not None:
+        if validate is not None or assignment.plan_id is not None:
             started = eng.claim_run(
                 task, spec.name, launch, timeout=spec.timeout, author=spec.author, cwd=cwd,
                 validate=validate or (lambda task_state: True),
-                plan_entry_id=assignment.plan_entry_id, step_id=assignment.step_id,
+                plan_id=assignment.plan_id, step_id=assignment.step_id,
                 stage_id=work.get("stage") if assignment.step_id is not None else None,
                 stage_index=work.get("stage_index") if assignment.step_id is not None else None,
                 model=assignment.model, step_author=spec.author,
@@ -261,7 +261,7 @@ def run(
         else:
             started = eng.start_run(
                 task, spec.name, launch, timeout=spec.timeout, author=spec.author, cwd=cwd,
-                plan_entry_id=assignment.plan_entry_id, step_id=assignment.step_id,
+                plan_id=assignment.plan_id, step_id=assignment.step_id,
             )
     except BaseException:
         if "proc" in box:
@@ -274,11 +274,11 @@ def run(
     if "spawn_error" in box:
         error = box["spawn_error"]
         finished = eng.finish_run(
-            task, started["entry_id"], "error",
+            task, started["id"], "error",
             data={"subtype": "spawn_failed", "result": str(error)},
         )
         return {**out, "ok": False, "outcome": "error", "subtype": "spawn_failed",
-                "result": str(error), "started": started["entry_id"], "finished": finished,
+                "result": str(error), "started": started["id"], "finished": finished,
                 "session_id": box["ctx"].session_id, "resumed": box["ctx"].resume}
 
     return _execute(eng, box["ctx"], box["proc"], started, spec, live=live)
@@ -295,8 +295,8 @@ def _execute(
 ) -> Dict[str, Any]:
     project, task = ctx.project, ctx.task
     t0 = time.monotonic()
-    key = (project, task, started["entry_id"])
-    log.info("run %s: started pid=%s", started["entry_id"], started.get("pid"),
+    key = (project, task, started["id"])
+    log.info("run %s: started pid=%s", started["id"], started.get("pid"),
              extra={"role": _who(spec.name, started.get("model")), "topic": f"{project}:{task}"})
     try:
         if live is not None:
@@ -306,8 +306,8 @@ def _execute(
         try:
             res, timed_out = _wait(proc, spec.timeout)
         except BaseException as e:
-            log.exception("run %s: waiting failed", started["entry_id"])
-            eng.finish_run(task, started["entry_id"], "error", session_id=ctx.session_id,
+            log.exception("run %s: waiting failed", started["id"])
+            eng.finish_run(task, started["id"], "error", session_id=ctx.session_id,
                            data={"subtype": "wait_failed", "result": str(e),
                                  "returncode": proc.returncode,
                                  "seconds": round(time.monotonic() - t0, 1)})
@@ -330,7 +330,7 @@ def _execute(
     result_text = str(res.get("result") or "")
     billing = outcome == "error" and any(p in result_text.lower() for p in _BILLING_PHRASES)
     usage, models = _usage(res), _models(res)
-    finished = eng.finish_run(task, started["entry_id"], outcome, session_id=sid, cost_usd=cost,
+    finished = eng.finish_run(task, started["id"], outcome, session_id=sid, cost_usd=cost,
                               data={"subtype": res.get("subtype"), "seconds": seconds,
                                     "returncode": proc.returncode,
                                     **({"result": (
@@ -344,7 +344,7 @@ def _execute(
     return {"project": project, "task": task, "role": spec.name,
             "ran": True, "ok": outcome == "ok", "outcome": outcome, "work": started.get("work"),
             "model": started.get("model"),
-            "started": started["entry_id"], "finished": finished, "session_id": sid, "resumed": ctx.resume,
+            "started": started["id"], "finished": finished, "session_id": sid, "resumed": ctx.resume,
             "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
             "usage": usage, "models": models, "result": res.get("result"),
             "billing_error": billing}
@@ -407,7 +407,7 @@ def log_run(out: Dict[str, Any]) -> None:
                      extra={"role": role, "topic": topic})
         return
     work = out.get("work") or {}
-    why = work.get("kind", "?") + (f" {work['entry_id']}" if work.get("entry_id") else "")
+    why = work.get("kind", "?") + (f" {work['id']}" if work.get("id") else "")
     outcome = out.get("outcome")
     cost = out.get("cost_usd") or 0.0
     fields = {"role": role, "topic": topic,

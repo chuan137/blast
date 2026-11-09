@@ -22,7 +22,7 @@ code 3 means a rule refused the write; read the message.
 
 ```bash
 blast bb show --full          # target, success criterion, constraints, the refs it was given
-blast bb ref <entry_id>       # an entry it cites, e.g. an earlier step's report
+blast bb ref <id>       # an entry it cites, e.g. an earlier step's report
 blast bb ref refs/<file>      # attachments and handoff docs
 blast mem query "..."         # long-term memory
 ```

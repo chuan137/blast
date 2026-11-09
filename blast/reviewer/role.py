@@ -84,7 +84,7 @@ def reviewer_prompt(ctx: RunContext) -> str:
     return template.read_text(encoding="utf-8").rstrip("\n").format(
         task=ctx.task,
         action=entry.get("action"),
-        entry_id=entry.get("entry_id"),
+        id=entry.get("id"),
         turn=entry.get("turn"),
     )
 

@@ -83,13 +83,13 @@ def test_start_and_finish_run_are_recorded_and_paired(engine):
     assert s["action"] == AGENT_STARTED and s["pid"] == 4242 and s["cwd"] == "/repo"
     assert s["role"] == EXPLORER and s["timeout"] == 60.0
 
-    fid = engine.finish_run(tid, s["entry_id"], "ok", session_id="s-2", cost_usd=0.12)
+    fid = engine.finish_run(tid, s["id"], "ok", session_id="s-2", cost_usd=0.12)
     t = _state(engine, tid)
     f = t["entries"][-1]
-    assert f["entry_id"] == fid and f["action"] == AGENT_FINISHED
-    assert f["started_id"] == s["entry_id"] and f["session_id"] == "s-2" and f["cost_usd"] == 0.12
+    assert f["id"] == fid and f["action"] == AGENT_FINISHED
+    assert f["started"] == s["id"] and f["session_id"] == "s-2" and f["cost_usd"] == 0.12
     # Idempotent: a second finish returns the first and writes nothing.
-    assert engine.finish_run(tid, s["entry_id"], "error") == fid
+    assert engine.finish_run(tid, s["id"], "error") == fid
     assert len(_state(engine, tid)["entries"]) == len(t["entries"])
 
 
@@ -97,7 +97,7 @@ def test_run_records_do_not_change_turn_state_or_context(engine):
     tid = _task(engine)
     before = _state(engine, tid)
     s = _start(engine, tid)
-    engine.finish_run(tid, s["entry_id"], "error")
+    engine.finish_run(tid, s["id"], "error")
     after = _state(engine, tid)
     for k in ("current_turn", "turns_used", "awaiting_decider", "halted_by_decider", "status"):
         assert after[k] == before[k]
@@ -109,7 +109,7 @@ def test_engine_run_queries_keep_run_record_logic_behind_board_api(engine):
     tid = _task(engine)
     started = _start(engine, tid, cwd="/repo")
     engine.record_turn(tid, action="PROPOSE", summary="Board progress.")
-    engine.finish_run(tid, started["entry_id"], "ok")
+    engine.finish_run(tid, started["id"], "ok")
 
     assert engine.last_run_session(tid, EXPLORER, "/repo") == ("s-1", 1)
     assert not hasattr(engine, "run_entries")
@@ -120,9 +120,9 @@ def test_start_run_records_multiple_runs_on_the_same_task(engine):
     tid = _task(engine)
     first = _start(engine, tid, role=REVIEWER)
     second = _start(engine, tid)
-    assert first["entry_id"] != second["entry_id"]
+    assert first["id"] != second["id"]
     runs = [r for r in _state(engine, tid)["entries"] if r["action"] == AGENT_STARTED]
-    assert [r["entry_id"] for r in runs] == [first["entry_id"], second["entry_id"]]
+    assert [r["id"] for r in runs] == [first["id"], second["id"]]
 
 
 def test_start_run_records_distinct_plan_steps_and_unvalidated_assignments(engine):
@@ -132,10 +132,10 @@ def test_start_run_records_distinct_plan_steps_and_unvalidated_assignments(engin
                                     stages=[{"id": "s1", "steps": [
                                         {"id": sid, "role": EXPLORER, "title": sid, "target": sid}
                                         for sid in ("a", "b")]}])
-    a = _start(engine, tid, role=EXPLORER, plan_entry_id=plan_entry, step_id="a")
-    b = _start(engine, tid, role=EXPLORER, plan_entry_id=plan_entry, step_id="b")
+    a = _start(engine, tid, role=EXPLORER, plan_id=plan_entry, step_id="a")
+    b = _start(engine, tid, role=EXPLORER, plan_id=plan_entry, step_id="b")
     assert (a["step"], b["step"]) == ("a", "b")
-    duplicate = _start(engine, tid, role=EXPLORER, plan_entry_id=plan_entry, step_id="a")
+    duplicate = _start(engine, tid, role=EXPLORER, plan_id=plan_entry, step_id="a")
     unvalidated = _start(engine, tid, role="planner")
     assert duplicate["step"] == "a" and unvalidated["role"] == "planner"
 
@@ -172,17 +172,17 @@ def test_active_run_status_is_recorded_per_task(engine):
 
 def test_claim_run_revalidates_and_records_step_and_run_together(engine):
     tid = _planned_task(engine)
-    plan_id = engine.plan_status(tid)["plan"]["entry_id"]
+    plan_id = engine.plan_status(tid)["plan"]["id"]
     started = engine.claim_run(
         tid, EXPLORER, _launch(), timeout=60, author="claude-explorer", cwd="/repo",
-        validate=lambda task_state: True, plan_entry_id=plan_id, step_id="work",
+        validate=lambda task_state: True, plan_id=plan_id, step_id="work",
         stage_id="s1", stage_index=0, step_author="claude-explorer",
     )
     assert started is not None and started["action"] == AGENT_STARTED
     entries = _state(engine, tid)["entries"]
     assert [entry["action"] for entry in entries[-2:]] == ["STEP_START", AGENT_STARTED]
     assert entries[-2]["step"] == started["step"] == "work"
-    assert entries[-2]["plan_entry"] == started["plan_entry"] == plan_id
+    assert entries[-2]["plan"] == started["plan"] == plan_id
 
     before = engine.blackboard_file.read_bytes()
     launched = []
@@ -216,7 +216,7 @@ def test_attempts_reset_when_a_domain_entry_lands(engine):
     tid = _task(engine)
     for _ in range(2):
         s = _start(engine, tid)
-        engine.finish_run(tid, s["entry_id"], "error")
+        engine.finish_run(tid, s["id"], "error")
     assert attempts_since_progress(_state(engine, tid)["entries"], EXPLORER) == 2
     assert attempts_since_progress(_state(engine, tid)["entries"], REVIEWER) == 0
     engine.record_turn(tid, action="PROPOSE", summary="An idea.")
@@ -225,13 +225,13 @@ def test_attempts_reset_when_a_domain_entry_lands(engine):
 
 def test_billing_failures_do_not_consume_step_or_planner_retry_budget():
     entries = [
-        {"action": "DECLARE_TASK"},
-        {"action": AGENT_STARTED, "entry_id": "run-1", "role": EXPLORER,
-         "step": "s1", "plan_entry": "plan-1"},
-        {"action": AGENT_FINISHED, "started_id": "run-1", "data": {"billing_error": True}},
-        {"action": AGENT_STARTED, "entry_id": "run-2", "role": EXPLORER,
-         "step": "s1", "plan_entry": "plan-1"},
-        {"action": AGENT_FINISHED, "started_id": "run-2", "data": {}},
+        {"kind": "event", "action": "TASK_CREATED"},
+        {"action": AGENT_STARTED, "id": "run-1", "role": EXPLORER,
+         "step": "s1", "plan": "plan-1"},
+        {"action": AGENT_FINISHED, "started": "run-1", "data": {"billing_error": True}},
+        {"action": AGENT_STARTED, "id": "run-2", "role": EXPLORER,
+         "step": "s1", "plan": "plan-1"},
+        {"action": AGENT_FINISHED, "started": "run-2", "data": {}},
     ]
     assert attempts_for_step(entries, EXPLORER, "s1", "plan-1") == 1
     assert attempts_since_progress(entries, EXPLORER) == 1
@@ -239,12 +239,12 @@ def test_billing_failures_do_not_consume_step_or_planner_retry_budget():
 
 def test_reconcile_finishes_orphaned_runs_once(engine):
     tid = _planned_task(engine)
-    plan_id = engine.plan_status(tid)["plan"]["entry_id"]
+    plan_id = engine.plan_status(tid)["plan"]["id"]
     started = engine.start_run(
-        tid, EXPLORER, _launch(pid=999999), timeout=60, plan_entry_id=plan_id, step_id="work")
+        tid, EXPLORER, _launch(pid=999999), timeout=60, plan_id=plan_id, step_id="work")
     assert engine.reconcile_runs(tid, alive=DEAD) == 1
     entries = _state(engine, tid)["entries"]
-    finished = next(entry for entry in entries if entry.get("started_id") == started["entry_id"])
+    finished = next(entry for entry in entries if entry.get("started") == started["id"])
     assert finished["action"] == AGENT_FINISHED
     assert finished["outcome"] == "abandoned"
     assert finished["data"]["subtype"] == "orphaned_run"
@@ -254,18 +254,18 @@ def test_reconcile_finishes_orphaned_runs_once(engine):
 def test_last_session_resumes_only_after_ok_in_same_cwd(engine):
     tid = _task(engine)
     s = _start(engine, tid, cwd="/repo", launch=_launch(session_id="s-1"))
-    engine.finish_run(tid, s["entry_id"], "ok")
+    engine.finish_run(tid, s["id"], "ok")
     entries = _state(engine, tid)["entries"]
     assert last_session(entries, EXPLORER, "/repo") == ("s-1", 1)
     assert last_session(entries, EXPLORER, "/elsewhere") is None
     assert last_session(entries, REVIEWER, "/repo") is None
 
     s = _start(engine, tid, cwd="/repo", launch=_launch(session_id="s-1"))
-    engine.finish_run(tid, s["entry_id"], "ok")
+    engine.finish_run(tid, s["id"], "ok")
     assert last_session(_state(engine, tid)["entries"], EXPLORER, "/repo") == ("s-1", 2)
 
     s = _start(engine, tid, cwd="/repo", launch=_launch(session_id="s-1"))
-    engine.finish_run(tid, s["entry_id"], "timeout")
+    engine.finish_run(tid, s["id"], "timeout")
     assert last_session(_state(engine, tid)["entries"], EXPLORER, "/repo") is None
 
 
@@ -274,27 +274,27 @@ def test_last_session_resumes_only_after_ok_in_same_cwd(engine):
 
 def test_no_role_is_open_while_a_run_is_active(engine):
     tid = _planned_task(engine)
-    pid = engine.plan_status(tid)["plan"]["entry_id"]
-    _start(engine, tid, plan_entry_id=pid, step_id="work")
+    pid = engine.plan_status(tid)["plan"]["id"]
+    _start(engine, tid, plan_id=pid, step_id="work")
     assert open_works(_state(engine, tid), alive=ALIVE) == []
 
 
 def test_retry_cap_closes_task_for_role_until_board_moves(engine):
     tid = _planned_task(engine)
-    pid = engine.plan_status(tid)["plan"]["entry_id"]
+    pid = engine.plan_status(tid)["plan"]["id"]
     for _ in range(2):
-        s = _start(engine, tid, plan_entry_id=pid, step_id="work")
-        engine.finish_run(tid, s["entry_id"], "error")
+        s = _start(engine, tid, plan_id=pid, step_id="work")
+        engine.finish_run(tid, s["id"], "error")
     assert open_works(_state(engine, tid), alive=DEAD)[0]["kind"] == "block"
     assert open_works(_state(engine, tid), max_attempts=3, alive=DEAD)[0]["kind"] == "step"
 
 
 def test_unreported_step_is_retried_after_its_run_ends(engine):
     tid = _planned_task(engine)
-    pid = engine.plan_status(tid)["plan"]["entry_id"]
-    s = _start(engine, tid, plan_entry_id=pid, step_id="work")
+    pid = engine.plan_status(tid)["plan"]["id"]
+    s = _start(engine, tid, plan_id=pid, step_id="work")
     assert open_works(_state(engine, tid), alive=ALIVE) == []
-    engine.finish_run(tid, s["entry_id"], "error")
+    engine.finish_run(tid, s["id"], "error")
     t = _state(engine, tid)
     works = open_works(t, alive=DEAD)
     assert len(works) == 1 and works[0]["step"]["id"] == "work"
@@ -353,7 +353,7 @@ def test_scheduler_round_records_start_finish_and_resumes_session(tmp_path, engi
     assert out["resumed"] is False and out["cost_usd"] == 0.01
     t = _state(engine, tid)
     acts = [e["action"] for e in t["entries"]]
-    assert acts == ["DECLARE_TASK", "PLAN", "STEP_START", AGENT_STARTED, AGENT_FINISHED]
+    assert acts == ["TASK_CREATED", "PLAN", "STEP_START", AGENT_STARTED, AGENT_FINISHED]
     assert t["entries"][3]["cwd"] == str(project_root.resolve())
 
     # A missing REPORT leaves the planned step retryable; the next run resumes its session.
@@ -364,7 +364,8 @@ def test_scheduler_round_records_start_finish_and_resumes_session(tmp_path, engi
 
 def test_scheduler_round_skips_when_not_open(tmp_path, engine, project_root):
     tid = _planned_task(engine)
-    _start(engine, tid, launch=_launch(pid=os.getpid()))
+    _start(engine, tid, launch=_launch(pid=os.getpid()), step_id="work",
+           plan_id=engine.plan_status(tid)["plan"]["id"])
     out = Scheduler(tmp_path).run_once(TEST_PROJECT, tid, _spec(AGENT))
     assert not out["ran"] and out["skipped"] == "nothing to do"
 
@@ -386,7 +387,7 @@ def test_run_executes_given_work_without_writing_scheduler_state(tmp_path, engin
         agent_runner.log_run(out)
     assert "wrote" not in caplog.text
     entries = _state(engine, tid)["entries"]
-    assert [e["action"] for e in entries] == ["DECLARE_TASK", AGENT_STARTED, AGENT_FINISHED]
+    assert [e["action"] for e in entries] == ["TASK_CREATED", AGENT_STARTED, AGENT_FINISHED]
     assert entries[1]["step"] == "chosen-by-scheduler"
     assert entries[1]["work"]["kind"] == "scheduler-selected"
 
@@ -456,7 +457,7 @@ def test_run_start_commit_failure_reaps_spawned_process(tmp_path, engine, projec
     assert len(procs) == 1 and procs[0].returncode is not None
     assert procs[0].stdout.closed and procs[0].stderr.closed
     assert len(live) == 0
-    assert [e["action"] for e in _state(engine, tid)["entries"]] == ["DECLARE_TASK"]
+    assert [e["action"] for e in _state(engine, tid)["entries"]] == ["TASK_CREATED"]
 
 
 @pytest.mark.parametrize("error", [OSError("wait failed"), KeyboardInterrupt()])
@@ -479,7 +480,7 @@ def test_run_wait_exception_reaps_and_records_finish(tmp_path, engine, project_r
     assert procs[0].stdout.closed and procs[0].stderr.closed
     assert len(live) == 0
     entries = _state(engine, tid)["entries"]
-    assert [e["action"] for e in entries] == ["DECLARE_TASK", AGENT_STARTED, AGENT_FINISHED]
+    assert [e["action"] for e in entries] == ["TASK_CREATED", AGENT_STARTED, AGENT_FINISHED]
     assert entries[-1]["outcome"] == "error" and entries[-1]["data"]["subtype"] == "wait_failed"
 
 
@@ -500,7 +501,7 @@ def test_run_start_is_committed_before_child_board_writes(tmp_path, engine, proj
     out = agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec(script))
     assert out["outcome"] == "ok"
     assert [e["action"] for e in _state(engine, tid)["entries"]] == [
-        "DECLARE_TASK", AGENT_STARTED, "PROPOSE", "DECIDER_CHECK", AGENT_FINISHED,
+        "TASK_CREATED", AGENT_STARTED, "PROPOSE", "DECIDER_CHECK", AGENT_FINISHED,
     ]
 
 
@@ -544,7 +545,7 @@ def test_run_spawn_failure_keeps_the_scheduler_step_start(tmp_path, engine, proj
     out = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
     assert out["subtype"] == "spawn_failed"
     assert [e["action"] for e in _state(engine, tid)["entries"]] == [
-        "DECLARE_TASK", "PLAN", "STEP_START", AGENT_STARTED, AGENT_FINISHED]
+        "TASK_CREATED", "PLAN", "STEP_START", AGENT_STARTED, AGENT_FINISHED]
 
 
 def test_run_abandoned_on_shutdown(tmp_path, engine, project_root):

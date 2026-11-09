@@ -102,7 +102,7 @@ def test_explorer_runs_on_the_steps_model_and_resumes_its_session():
 
 def test_explorer_prompts():
     assert explorer_prompt(ctx(EXPLORER, "t3", {"kind": "turn", "entry": None})) == "Take one explorer turn on blast task t3."
-    p = explorer_prompt(ctx(EXPLORER, "t3", {"kind": "finish", "entry": {"action": "SPIKE_RESULT", "entry_id": "t3.2"}}))
+    p = explorer_prompt(ctx(EXPLORER, "t3", {"kind": "finish", "entry": {"action": "SPIKE_RESULT", "id": "t3.2"}}))
     assert "SPIKE_RESULT t3.2" in p and "resolve on STOP" in p
 
 
@@ -167,7 +167,7 @@ def test_steps_run_on_their_model_and_the_planner_never_resumes(tmp_path, e):
     assert out["ran"] and flag(seen[-1], "--model") == "haiku"
     started = [r for r in e.get_blackboard_state("t1")["entries"] if r["action"] == "AGENT_STARTED"][-1]
     assert started["model"] == "haiku" and started["role"] == EXPLORER
-    assert started["plan_entry"] == e.plan_status("t1")["plan"]["entry_id"] and started["step"] == "a"
+    assert started["plan"] == e.plan_status("t1")["plan"]["id"] and started["step"] == "a"
 
     # The parent's planner runs again later: still a new session, not --resume.
     e.report_step("t1", "a", "Done.", refs=["refs/note.md"], author="claude-explorer")
@@ -239,7 +239,7 @@ def test_step_hooks_block_until_the_step_reports(tmp_path, e, capsys):
         {"id": "a", "role": "explorer", "title": "A", "target": "a"},
         {"id": "r", "role": "reviewer", "title": "R", "target": "r"}]}])
     # Write a STEP_START so the hook sees an active step
-    e.start_step("t1", "a", plan_entry_id=pid, stage_id="s1", stage_index=0, role="explorer", model=None)
+    e.start_step("t1", "a", plan_id=pid, stage_id="s1", stage_index=0, role="explorer", model=None)
     env_with_step = {**_env(tmp_path, "t1"), "BLAST_STEP": "a"}
     out = json.loads(hook_stop(EXPLORER, io.StringIO("{}"), env_with_step))
     assert "has no report" in out["reason"] and "blast bb report" in out["reason"]
@@ -267,7 +267,7 @@ def test_plan_note_text_becomes_a_ref(tmp_path, e, capsys):
     assert main(["bb", "plan", "t1", "--decision", "ask", "--summary", "Need a call.",
                  "--question", "Dependency ok?", "--note", "Considered vendoring; too big."], engine=e) == 0
     rec = e.get_blackboard_state("t1")["entries"][-1]
-    assert rec["refs"] == [f"refs/{rec['entry_id']}-note.md"]
+    assert rec["refs"] == [f"refs/{rec['id']}-note.md"]
     assert (e.project_dir / rec["refs"][0]).read_text() == "Considered vendoring; too big.\n"
 
 
@@ -340,7 +340,7 @@ def test_scheduler_logs_run_lifecycle_without_board_readback(tmp_path, e, caplog
             TEST_PROJECT, "t1", explorer_spec())
     started = next(r for r in caplog.records if "started" in r.message)
     assert started.role == "explorer[sonnet]" and started.topic == "test:t1"  # type: ignore[attr-defined]
-    assert "run t1." in started.message and "started pid=4000000" in started.message
+    assert "run t1#" in started.message and "started pid=4000000" in started.message
     caplog.clear()
     assert "wrote" not in out
     assert {entry["action"] for entry in e.get_blackboard_state("t1")["entries"]} >= {

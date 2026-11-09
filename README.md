@@ -39,9 +39,7 @@ unregistered directory, so two repos never share a board by accident.
 A project's `repos` (and primary `repo`) is its long-term-memory scope. Learnings written
 by `bb resolve` are stamped with `repo`, and `mem query` and
 `bb show --ltm` search all `project.repos` by default (`--scope all` widens).
-Tasks are numbered per project (`t12`; commands also take `12`, `#12` or words of the title) and an entry is its task id plus a sequence number (`t12.3`). Older `t_<8hex>` and `b_<8hex>` ids stay valid; an old task gets its number on the board's next write (or `blast bb number`), in declaration order, through an appended `NUMBER_TASKS` record. Entry ids are per project; cite another project's entry as `<project>:t12.3`.
-
-Tasks were called topics until 2026-10-31. Board records written before then say `"topic"` and `DECLARE_TOPIC` / `RESOLVE_TOPIC` / `TAG_TOPIC` / `NUMBER_TOPICS`; they are never rewritten, and every reader translates them to the task names (`blast.core.common.upgrade_board_record`).
+Tasks are numbered per project (`t12`; commands also take `12`, `#12` or words of the title). The board holds messages (what agents and people say: `t12.3` is the third message of `t12`) and events (task metadata, step starts, agent runs: `t12#2`), numbered in two separate series; `blast bb show` prints the messages and `blast bb show --all` interleaves the events. Ids are per project; cite another project's message as `<project>:t12.3`.
 
 A home created before projects keeps its board at the root; move it with
 `blast project migrate <id> --root <repo dir>`. Files are renamed, not

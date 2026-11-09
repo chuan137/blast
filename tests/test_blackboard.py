@@ -31,7 +31,7 @@ def test_declare_task_bookend_and_exist_ok(engine):
         constraints=["16MB RAM", "Pure Python"],
         budget_max_turns=3,
     )
-    assert eid.startswith("t1.")  # readable ids: the task is numbered 1, entries are t1.<seq>
+    assert eid == "t1#1"  # the task is numbered 1; its TASK_CREATED is its first event
 
     # Duplicate declaration without exist_ok raises TaskExistsError
     with pytest.raises(TaskExistsError, match="already declared"):
@@ -88,7 +88,7 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
     eid2 = engine.record_turn(
         tid,
         action="SPIKE_RESULT",
-        links=[{"relation": "tests", "entry_id": eid1}],
+        links=[{"relation": "tests", "id": eid1}],
         summary="Workload peaked at 11.8MB RSS (<16MB constraint).",
     )
     assert eid2.startswith("t1.")  # readable ids: the task is numbered 1, entries are t1.<seq>
@@ -104,7 +104,7 @@ def test_single_agent_turn_lifecycle_and_order_enforcement(engine):
     eid3 = engine.record_turn(
         tid,
         action="CRITIQUE",
-        links=[{"relation": "reviews", "entry_id": eid1}],
+        links=[{"relation": "reviews", "id": eid1}],
         critique_type="ENDORSEMENT",
         summary="Empirical verification passes all constraints.",
     )
@@ -211,13 +211,15 @@ def test_tags_replay_from_declare_and_tag_entries(engine):
     state = engine.get_blackboard_state(tid)
     assert state["tags"] == ["cli", "perf"]
 
-    # Append-only: the declare entry keeps its tags, each change is its own entry with
-    # only the effective change (cli was already there)
-    tag_entries = [e for e in state["entries"] if e["action"] == "TAG_TASK"]
-    assert [e["entry_id"] for e in tag_entries] == [e1, e2, e3]
-    assert [(e["add"], e["remove"]) for e in tag_entries] == [(["ux"], ["perf"]), (["perf"], []), ([], ["ux"])]
-    assert state["entries"][0]["tags"] == ["perf", "cli"]
-    assert tag_entries[0]["summary"] == "Tags +ux -perf"
+    # Append-only: TASK_CREATED keeps its tags, each change is a TASK_UPDATED event
+    # carrying the new tags; no message is written
+    updates = [e for e in state["events"] if e["action"] == "TASK_UPDATED"]
+    assert [e["id"] for e in updates] == [e1, e2, e3] == ["t1#2", "t1#3", "t1#4"]
+    assert all(e["kind"] == "event" for e in updates)
+    assert [e["changes"] for e in updates] == [{"tags": ["cli", "ux"]}, {"tags": ["cli", "ux", "perf"]},
+                                               {"tags": ["cli", "perf"]}]
+    assert state["entries"][0]["action"] == "TASK_CREATED" and state["entries"][0]["tags"] == ["perf", "cli"]
+    assert state["messages"] == []
 
     # Tags are metadata: no turn is taken, and the dashboard replay agrees
     assert state["current_turn"] == 0 and state["turns_used"] == 0
@@ -234,11 +236,11 @@ def test_tag_changes_are_idempotent_and_validated(engine):
     assert engine.tag_task(tid, remove=["zzz"]) is None
     assert len(engine.get_blackboard_state(tid)["entries"]) == before
 
-    # Replay itself is idempotent too, for hand-written or concurrent duplicate entries
+    # Replay applies TASK_UPDATED's new values: a repeated update changes nothing
     with open(engine.blackboard_file, "a") as f:
-        for rec in ({"action": "TAG_TASK", "add": ["b"], "remove": []},
-                    {"action": "TAG_TASK", "add": ["b"], "remove": ["nope"]}):
-            f.write(json.dumps({"entry_id": f"b_{len(rec['remove'])}x", "task": tid, **rec}) + "\n")
+        for n in (2, 3):
+            f.write(json.dumps({"id": f"t1#{n}", "task": tid, "kind": "event", "action": "TASK_UPDATED",
+                                "changes": {"tags": ["a", "b"]}, "timestamp": 1.0}) + "\n")
     assert engine.get_blackboard_state(tid)["tags"] == ["a", "b"]
 
     for bad in ([""], ["  "], ["a,b"]):
@@ -290,11 +292,11 @@ def test_checkpoint_and_bounded_turn_context_g4(engine):
     ctx = engine.get_task_turn_context(tid)
     assert ctx["latest_summary"] == "Turns 1-2: Proposal 1 verified by Spike 1."
     # Earlier entries are represented by the checkpoint; the raw log remains intact.
-    subsequent_ids = [e["entry_id"] for e in ctx["subsequent_entries"]]
+    subsequent_ids = [e["id"] for e in ctx["subsequent_entries"]]
     assert t1_id not in subsequent_ids
     assert t2_id not in subsequent_ids
     assert t3_id in subsequent_ids
-    raw_ids = {entry["entry_id"] for entry in engine.get_blackboard_state(tid)["entries"]}
+    raw_ids = {entry["id"] for entry in engine.get_blackboard_state(tid)["entries"]}
     assert {t1_id, t2_id}.issubset(raw_ids)
 
 
@@ -341,7 +343,7 @@ def test_resolve_ref_dual_target_g3(engine, tmp_path):
     eid = engine.record_turn(tid, action="PROPOSE", summary="Idea to reference")
     ref_b = engine.resolve_ref(eid)
     assert ref_b["type"] == "blackboard_entry"
-    assert ref_b["record"]["entry_id"] == eid
+    assert ref_b["record"]["id"] == eid
 
     # 2. Memory event reference
     mid = engine.push_event("Important invariant fact", category="invariant")
@@ -383,7 +385,7 @@ def test_dashboard_replay_compatibility(engine):
     engine.declare_task(tid, title="Dashboard Compatibility", budget_max_turns=3)
     p_id = engine.record_turn(tid, action="PROPOSE", summary="Prop", refs=["refs/b_spec.md"])
     engine.decide_turn(tid, verdict="CONTINUE", summary="Next")
-    engine.record_turn(tid, action="SPIKE_RESULT", links=[{"relation": "tests", "entry_id": p_id}], summary="Spike")
+    engine.record_turn(tid, action="SPIKE_RESULT", links=[{"relation": "tests", "id": p_id}], summary="Spike")
     engine.decide_turn(tid, verdict="STOP", summary="Done")
     engine.resolve_task(tid, summary="All good")
 
@@ -456,7 +458,7 @@ def test_bb2_reopen_and_re_resolve_learning_ids_and_cleared_fields(engine):
     assert len(state1["learning_ids"]) == 1
     lid1 = state1["learning_ids"][0]
 
-    # Reopen task via EXTEND_BUDGET
+    # Reopen the task: a TASK_UPDATED event with status EXPLORING
     engine.extend_task_budget(tid, additional_turns=1, author="human", summary="Need round 2")
     state_reopened = engine.get_blackboard_state(tid)
     assert state_reopened["status"] == "EXPLORING"
@@ -552,10 +554,10 @@ def test_headline_is_first_line_or_first_sentence():
     assert headline("No full stop here") == "No full stop here"
 
 
-def test_entry_text_folds_legacy_fields():
-    assert entry_text({"action": "PROPOSE", "title": "T", "summary": "Gist.", "content": "Gist. Then details."}) \
-        == "Gist.\n\nThen details."
-    assert entry_text({"action": "SPIKE_RESULT", "summary": "Gist", "finding": "11.8MB", "content": "11.8MB"}) \
-        == "Gist\n\n11.8MB"
-    assert entry_text({"action": "DECIDER_CHECK", "summary": "Turn 1 Decider: STOP. why", "reason": "why"}) == "why"
-    assert entry_text({"action": "RESOLVE_TASK", "summary": "Task t_x RESOLVED: c", "conclusion": "c"}) == "c"
+def test_entry_text_is_the_summary_or_an_event_description():
+    assert entry_text({"kind": "msg", "action": "PROPOSE", "summary": " Gist.\n\nMore. "}) == "Gist.\n\nMore."
+    step = {"kind": "event", "action": "STEP_START", "step": "a", "stage": "s1", "role": "explorer",
+            "model": "haiku", "plan": "t1.2"}
+    assert entry_text(step) == "step a started (stage s1, explorer on haiku, plan t1.2)"
+    assert entry_text({"kind": "event", "action": "TASK_UPDATED", "changes": {"tags": ["a", "b"]},
+                       "reason": "triage"}) == "updated: tags=[a, b] (triage)"

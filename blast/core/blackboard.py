@@ -14,8 +14,6 @@ from typing import IO, Any, Callable, Dict, List, Optional, Set, Tuple, TypedDic
 
 from .projects import Project
 from .runs import (
-    AGENT_FINISHED,
-    AGENT_STARTED,
     HOST,
     OUTCOMES,
     last_session,
@@ -24,21 +22,27 @@ from .runs import (
     run_is_active,
 )
 from .common import (
-    NUMBER_TASKS,
+    AGENT_FINISHED,
+    AGENT_STARTED,
+    EVENT,
+    MSG,
+    STEP_START,
+    TASK_CREATED,
     TASK_PREFIX,
-    assign_numbers,
+    TASK_UPDATED,
+    apply_task_changes,
     deterministic_learning_id,
     fold_task_numbers,
-    iter_board_records,
     iter_records,
     match_task,
-    new_entry_id,
+    new_record,
     new_task_id,
-    next_entry_id,
-    number_tasks_record,
+    next_record_id,
+    task_label,
     task_number,
     validate_task_id,
     write_locked,
+    write_locked_many,
 )
 from .errors import (
     PlanRejected,
@@ -60,7 +64,6 @@ from .plans import (
     MOVES_ON,
     PLAN,
     REPORT,
-    STEP_START,
     PlanLimits,
     is_auto_task,
     normalize_stages,
@@ -109,36 +112,50 @@ def normalize_tags(tags: Optional[List[str]]) -> List[str]:
 
 def apply_tag_change(tags: List[str], add: Optional[List[str]] = None,
                      remove: Optional[List[str]] = None) -> List[str]:
-    """Tags after one TAG_TASK entry: removals first, then additions, both idempotent.
-    Replay folds DECLARE_TASK's tags and every TAG_TASK through this in board order."""
+    """Tags after adding and removing some: removals first, then additions, both idempotent.
+    ``blast bb tag`` records the result as a TASK_UPDATED event's new ``tags``."""
     gone = set(remove or [])
     out = [t for t in tags if t not in gone]
     return out + [t for t in (add or []) if t not in out]
 
 
-def entry_text(rec: Dict[str, Any]) -> str:
-    """The entry's full text. Records written before `summary` became the only text
-    field also carry title/content/finding/reason/conclusion; fold those in so old
-    and new records read the same."""
-    summary = (rec.get("summary") or "").strip()
+def _fmt_change(field: str, value: Any) -> str:
+    if isinstance(value, list):
+        return f"{field}=[{', '.join(str(v) for v in value)}]"
+    return f"{field}={value}"
+
+
+def event_text(rec: Dict[str, Any]) -> str:
+    """One line describing an event (events carry fields, not a summary)."""
     act = rec.get("action")
-    if act == "DECIDER_CHECK":  # legacy summary was "Turn N Decider: X. <reason>"
-        return (rec.get("reason") or summary).strip()
-    if act == "RESOLVE_TASK":  # legacy summary was "Task t_ STATUS: <conclusion>"
-        return (rec.get("conclusion") or summary).strip()
-    if act == "EXTEND_BUDGET":
-        return (rec.get("reason") or summary).strip()
-    head = summary or (rec.get("title") or "").strip()
-    parts = [head] if head else []
-    for key in ("finding", "content"):
-        body = (rec.get(key) or "").strip()
-        if not body or any(body in p for p in parts):
-            continue
-        if head and body.startswith(head):
-            body = body[len(head):].strip()
-        if body:
-            parts.append(body)
-    return "\n\n".join(parts)
+    if act == TASK_CREATED:
+        text = f"created: {rec.get('title') or rec.get('task')}"
+        if rec.get("tags"):
+            text += f" [{', '.join(rec['tags'])}]"
+        return text + f" (budget {rec.get('budget_max_turns')} turns)"
+    if act == TASK_UPDATED:
+        changes = rec.get("changes") or {}
+        text = "updated: " + ", ".join(_fmt_change(k, v) for k, v in changes.items())
+        return text + (f" ({rec['reason']})" if rec.get("reason") else "")
+    if act == STEP_START:
+        text = f"step {rec.get('step')} started (stage {rec.get('stage')}, {rec.get('role')}"
+        return text + (f" on {rec['model']}" if rec.get("model") else "") + f", plan {rec.get('plan')})"
+    if act == AGENT_STARTED:
+        text = f"{rec.get('role')} run started (pid {rec.get('pid')}"
+        text += f", step {rec['step']}" if rec.get("step") else ""
+        return text + (f", {rec['model']}" if rec.get("model") else "") + ")"
+    if act == AGENT_FINISHED:
+        text = f"{rec.get('role')} run {rec.get('started')} finished: {rec.get('outcome')}"
+        cost = rec.get("cost_usd")
+        return text + (f" (${cost:.4f})" if isinstance(cost, (int, float)) and not isinstance(cost, bool) else "")
+    return str(rec.get("summary") or act or "")
+
+
+def entry_text(rec: Dict[str, Any]) -> str:
+    """The record's full text: a message's ``summary``, or an event's one-line description."""
+    if rec.get("kind") == EVENT:
+        return event_text(rec)
+    return (rec.get("summary") or "").strip()
 
 
 def headline(text: str) -> str:
@@ -160,11 +177,15 @@ def _has_ref_file(refs: Optional[List[str]]) -> bool:
 class Task(TypedDict):
     """A task as _load_blackboard derives it from blackboard.jsonl.
 
-    ``entries`` is the task's record stream: agents append to it, and every other
-    field is derived from it. An auto task's plan lives there too (see plans.plan_state)."""
+    ``entries`` is the task's record stream in board order, messages and events alike:
+    every other field is derived from it. ``messages`` and ``events`` split it by kind.
+    Turn accounting and agent prompts read ``messages`` only; run and step bookkeeping
+    read ``entries`` (see plans.plan_state, runs.pair_runs). Metadata (title, target,
+    constraints, tags, budget, max_cost_usd, status) is replayed from TASK_CREATED and
+    TASK_UPDATED events, plus the status changes messages imply (RESOLVE_TASK)."""
     task: str  # the task id
     number: Optional[int]
-    declare_entry_id: Optional[str]
+    created_id: Optional[str]  # its TASK_CREATED event
     title: str
     target: str
     constraints: List[str]
@@ -176,6 +197,8 @@ class Task(TypedDict):
     learning_ids: List[str]
     resolve_count: int
     entries: List[Dict[str, Any]]
+    messages: List[Dict[str, Any]]
+    events: List[Dict[str, Any]]
     # Turn-based discussion (PROPOSE / SPIKE_RESULT / CRITIQUE, judged by the decider).
     budget_max_turns: int
     budget_remaining: int
@@ -204,213 +227,182 @@ class BlackboardMixin:
         return self._bound().refs_dir
 
     @staticmethod
-    def _new_entry_id(existing: Optional[Dict[str, Any]] = None) -> str:
-        return new_entry_id(existing)
-
-    @staticmethod
     def _new_task_id(used: Any = ()) -> str:
         return new_task_id(used)
 
     @staticmethod
-    def _entry_id(state: Dict[str, Any], task: str, entry_id: Optional[str] = None) -> str:
-        """The id for a new entry of ``task``: ``entry_id`` if the caller fixed one, else the
-        task's next sequence number (tN.<seq>). Callers hold the board's LOCK_EX, so two
-        writers can never take the same number."""
-        if entry_id is None:
-            t = state["tasks"][task]
-            entry_id = next_entry_id(task, t["entries"], t.get("number"))
-        if entry_id in state["entries"]:
-            raise ValueError(f"entry id {entry_id!r} already exists")
-        return entry_id
+    def _next_id(state: Dict[str, Any], task: str, kind: str) -> str:
+        """The id for the next ``kind`` record of ``task``: tN.<k> for a message, tN#<k> for
+        an event. Callers hold the board's LOCK_EX, so two writers never take the same id."""
+        t = state["tasks"][task]
+        rid = next_record_id(task_label(task, t.get("number")), t["entries"], kind)
+        if rid in state["entries"]:
+            raise ValueError(f"record id {rid!r} already exists")
+        return rid
+
+    @classmethod
+    def _msg(cls, state: Dict[str, Any], task: str, action: str, **fields: Any) -> Dict[str, Any]:
+        """A new message record of ``task`` with its id assigned (not yet written)."""
+        return new_record(MSG, action, cls._next_id(state, task, MSG), task, **fields)
+
+    @classmethod
+    def _event(cls, state: Dict[str, Any], task: str, action: str, **fields: Any) -> Dict[str, Any]:
+        """A new event record of ``task`` with its id assigned (not yet written)."""
+        return new_record(EVENT, action, cls._next_id(state, task, EVENT), task, **fields)
 
     def find_task(self, query: str) -> str:
-        """Resolve what a person or agent typed to a task id: an exact id (t12, old
-        t_<8hex>, hand-written), a number (t12, 12 or #12, including numbers given to old
-        tasks), else words of the title. Raises LookupError listing every match when the
+        """Resolve what a person or agent typed to a task id: an exact id (t12 or
+        hand-written), a number (t12, 12 or #12), else words of the title. Raises LookupError listing every match when the
         title matches several tasks, UnknownTaskError (a LookupError) when none."""
         return match_task(query, self.get_blackboard_state()["tasks"])
 
     def _load_for_write(self, f: IO[str]) -> Dict[str, Any]:
-        """Replay for a writer holding LOCK_EX, numbering every task that has no number yet
-        (old t_ tasks, or tasks an older blast declared since). The numbers apply to the
-        returned state at once; _commit appends them as one NUMBER_TASKS record just before
-        the writer's own entry, so a refused write still writes nothing.
-
-        Why lazily in every writer: numbering on load would turn reads (LOCK_SH, the
-        dashboard's GET) into writers, and a one-off migration would miss tasks that older
-        installs keep declaring. Here every task is numbered before any new number is
-        handed out, under the same lock, so aliases and new tasks can never clash."""
-        state = self._load_blackboard(f)
-        pending = state["unnumbered"]
-        if pending:
-            assigned = assign_numbers({t: n for n, t in state["numbers"].items()}, pending)
-            for tid, n in assigned.items():
-                state["tasks"][tid]["number"] = n
-                state["numbers"][n] = tid
-            state["unnumbered"] = []
-            state["assigned"] = assigned
-        return state
+        """Replay for a writer holding LOCK_EX."""
+        return self._load_blackboard(f)
 
     @staticmethod
     def _commit(f: IO[str], state: Dict[str, Any], entry: Dict[str, Any]) -> None:
-        """Append ``entry``, preceded by the NUMBER_TASKS record _load_for_write planned."""
-        assigned = state.pop("assigned", None)
-        if assigned:
-            write_locked(f, number_tasks_record(assigned))
+        """Append ``entry`` (the caller holds LOCK_EX)."""
         write_locked(f, entry)
 
     @staticmethod
     def _commit_many(f: IO[str], state: Dict[str, Any], entries: List[Dict[str, Any]]) -> None:
-        """Append several entries in one locked write, preceded by planned NUMBER_TASKS."""
-        assigned = state.pop("assigned", None)
-        if assigned:
-            write_locked(f, number_tasks_record(assigned))
-        for entry in entries:
-            write_locked(f, entry)
+        """Append several records in one locked write."""
+        write_locked_many(f, entries)
 
     def number_tasks(self) -> Dict[str, int]:
-        """Give every unnumbered task its number now (``blast bb number``). Idempotent:
-        returns the numbers assigned by this call, {} when all tasks had one."""
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            try:
-                assigned = self._load_for_write(f).get("assigned") or {}
-                if assigned:
-                    write_locked(f, number_tasks_record(assigned))
-                return assigned
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
+        """Every task is numbered when it is created, so there is nothing to number: always {}.
+        Kept for ``blast bb number``."""
+        return {}
+
+    @staticmethod
+    def _new_task_state(rec: Dict[str, Any]) -> Dict[str, Any]:
+        tid = rec["task"]
+        return {
+            "task": tid,
+            "created_id": rec.get("id"),
+            "title": rec.get("title", tid),
+            "target": rec.get("target", ""),
+            "constraints": list(rec.get("constraints") or []),
+            "description": (rec.get("summary") or "").strip(),
+            "tags": list(rec.get("tags") or []),
+            "status": "EXPLORING",
+            "budget_max_turns": rec.get("budget_max_turns", 3),
+            "max_cost_usd": rec.get("max_cost_usd"),
+            "current_turn": 0,
+            "turns_used": 0,
+            "turns_map": {},
+            "awaiting_decider": False,
+            "halted_by_decider": False,
+            "last_decider_check": None,
+            "latest_checkpoint": None,
+            "chosen_idea_id": None,
+            "conclusion": None,
+            "learning_ids": [],
+            "entries": [],
+            "messages": [],
+            "events": [],
+            "resolve_count": 0,
+        }
+
+    @staticmethod
+    def _fold_event(t: Dict[str, Any], rec: Dict[str, Any]) -> None:
+        """Apply an event to task state ``t``. Only TASK_UPDATED changes it: its new field
+        values replace the old ones, and ``status: EXPLORING`` reopens the task (clearing a
+        decider's STOP and the last resolution)."""
+        if rec.get("action") != TASK_UPDATED:
+            return
+        changes = rec.get("changes") or {}
+        apply_task_changes(t, changes)
+        if changes.get("status") == "EXPLORING":
+            t["halted_by_decider"] = False
+            t["conclusion"] = None
+            t["chosen_idea_id"] = None
+            t["learning_ids"] = []
+
+    @staticmethod
+    def _fold_message(t: Dict[str, Any], rec: Dict[str, Any], ideas: Dict[str, Dict[str, Any]]) -> None:
+        """Apply a message to task state ``t``: turns, decider state, resolution."""
+        action, rid = rec.get("action"), rec.get("id")
+        raw_turn = rec.get("turn")
+        if isinstance(raw_turn, int) and raw_turn > 0:
+            t["turns_map"].setdefault(raw_turn, []).append(rec)
+        if action in ("PROPOSE", "SPIKE_RESULT", "CRITIQUE"):
+            act_turn = raw_turn if isinstance(raw_turn, int) and raw_turn > 0 else (t["current_turn"] + 1)
+            t["current_turn"] = max(t["current_turn"], act_turn)
+            t["awaiting_decider"] = True
+            if action == "PROPOSE" and rid:
+                ideas[rid] = {**rec, "status": rec.get("status", "PROPOSED"), "task": t["task"]}
+        elif action == "DECIDER_CHECK":
+            t["last_decider_check"] = rec
+            t["awaiting_decider"] = False
+            t["halted_by_decider"] = str(rec.get("verdict", "CONTINUE")).upper() == "STOP"
+        elif action in ("CHECKPOINT", "COMPACT_SUMMARY"):
+            t["latest_checkpoint"] = rec
+        elif action == "RESOLVE_TASK":
+            t["status"] = str(rec.get("status", "RESOLVED")).upper()
+            t["conclusion"] = entry_text(rec)
+            t["chosen_idea_id"] = rec.get("chosen_idea_id")
+            t["learning_ids"] = list(rec.get("learning_ids") or [])
+            t["awaiting_decider"] = False
+            t["halted_by_decider"] = True
+            t["resolve_count"] = t.get("resolve_count", 0) + 1
 
     def _load_blackboard(self, f: IO[str]) -> Dict[str, Any]:
-        """Replay blackboard.jsonl into derived task, idea, and entry states.
-        Caller holds the lock on f."""
+        """Replay blackboard.jsonl into derived task, idea, and record states.
+        Caller holds the lock on f.
+
+        A task starts at its TASK_CREATED event; records of a task before it, records
+        without a task and records of an unknown kind are ignored."""
         f.seek(0)
         tasks: Dict[str, Dict[str, Any]] = {}
-        entries_by_id: Dict[str, Dict[str, Any]] = {}
+        by_id: Dict[str, Dict[str, Any]] = {}
         ideas: Dict[str, Dict[str, Any]] = {}
-        numbering: List[Dict[str, Any]] = []  # DECLARE_TASK and NUMBER_TASKS records, in order
+        created: List[Dict[str, Any]] = []
 
-        for rec in iter_board_records(f, self.blackboard_file):
-            if rec.get("action") in ("DECLARE_TASK", NUMBER_TASKS):
-                numbering.append(rec)
-            eid = rec.get("entry_id")
-            if eid:
-                entries_by_id[eid] = rec
-
-            tid = rec.get("task")
-            if not tid:
+        for rec in iter_records(f, self.blackboard_file):
+            if not isinstance(rec, dict):
                 continue
-
-            action = rec.get("action")
-            if action == "DECLARE_TASK":
-                if tid not in tasks:
-                    budget = rec.get("budget_max_turns", 3)
-                    tasks[tid] = {
-                        "task": tid,
-                        "declare_entry_id": eid,
-                        "title": rec.get("title", tid),
-                        "target": rec.get("target", ""),
-                        "constraints": list(rec.get("constraints") or []),
-                        "tags": list(rec.get("tags") or []),
-                        "status": rec.get("status", "EXPLORING"),
-                        "budget_max_turns": budget,
-                        "current_turn": 0,
-                        "turns_used": 0,
-                        "turns_map": {},
-                        "awaiting_decider": False,
-                        "halted_by_decider": False,
-                        "last_decider_check": None,
-                        "latest_checkpoint": None,
-                        "chosen_idea_id": None,
-                        "conclusion": None,
-                        "learning_ids": [],
-                        "entries": [],
-                        "resolve_count": 0,
-                        "max_cost_usd": rec.get("max_cost_usd"),
-                    }
-                else:
-                    if "budget_max_turns" in rec:
-                        tasks[tid]["budget_max_turns"] = rec["budget_max_turns"]
-                    tasks[tid]["status"] = "EXPLORING"
-                    tasks[tid]["halted_by_decider"] = False
-                    tasks[tid]["tags"] = apply_tag_change(tasks[tid]["tags"], add=rec.get("tags"))
-
+            kind, tid = rec.get("kind"), rec.get("task")
+            if kind not in (MSG, EVENT) or not tid:
+                continue
+            if rec.get("action") == TASK_CREATED and tid not in tasks:
+                tasks[tid] = self._new_task_state(rec)
+                created.append(rec)
             t = tasks.get(tid)
             if t is None:
                 continue
-
+            if isinstance(rec.get("id"), str):
+                by_id[rec["id"]] = rec
             t["entries"].append(rec)
-            raw_turn = rec.get("turn")
-            if isinstance(raw_turn, int) and raw_turn > 0:
-                t["turns_map"].setdefault(raw_turn, []).append(rec)
+            if kind == EVENT:
+                t["events"].append(rec)
+                self._fold_event(t, rec)
+            else:
+                t["messages"].append(rec)
+                self._fold_message(t, rec, ideas)
 
-            if action == "PROPOSE":
-                act_turn = raw_turn if isinstance(raw_turn, int) and raw_turn > 0 else (t["current_turn"] + 1)
-                t["current_turn"] = max(t["current_turn"], act_turn)
-                t["awaiting_decider"] = True
-                if eid:
-                    ideas[eid] = {
-                        **rec,
-                        "status": rec.get("status", "PROPOSED"),
-                        "task": tid,
-                    }
-            elif action == "SPIKE_RESULT":
-                act_turn = raw_turn if isinstance(raw_turn, int) and raw_turn > 0 else (t["current_turn"] + 1)
-                t["current_turn"] = max(t["current_turn"], act_turn)
-                t["awaiting_decider"] = True
-            elif action == "CRITIQUE":
-                act_turn = raw_turn if isinstance(raw_turn, int) and raw_turn > 0 else (t["current_turn"] + 1)
-                t["current_turn"] = max(t["current_turn"], act_turn)
-                t["awaiting_decider"] = True
-            elif action == "DECIDER_CHECK":
-                t["last_decider_check"] = rec
-                t["awaiting_decider"] = False
-                verdict = str(rec.get("verdict", "CONTINUE")).upper()
-                if verdict == "STOP":
-                    t["halted_by_decider"] = True
-                else:
-                    t["halted_by_decider"] = False
-            elif action in ("CHECKPOINT", "COMPACT_SUMMARY"):
-                t["latest_checkpoint"] = rec
-            elif action == "EXTEND_BUDGET":
-                add = rec.get("additional_turns", 1)
-                t["budget_max_turns"] += add
-                t["status"] = "EXPLORING"
-                t["halted_by_decider"] = False
-                t["conclusion"] = None
-                t["chosen_idea_id"] = None
-                t["learning_ids"] = []
-            elif action == "TAG_TASK":
-                t["tags"] = apply_tag_change(t["tags"], rec.get("add"), rec.get("remove"))
-            elif action == "RESOLVE_TASK":
-                t["status"] = str(rec.get("status", "RESOLVED")).upper()
-                t["conclusion"] = entry_text(rec)
-                t["chosen_idea_id"] = rec.get("chosen_idea_id")
-                t["learning_ids"] = list(rec.get("learning_ids") or [])
-                t["awaiting_decider"] = False
-                t["halted_by_decider"] = True
-                t["resolve_count"] = t.get("resolve_count", 0) + 1
-
-        for t in tasks.values():
-            action_turns = set()
-            for rec in t["entries"]:
-                rn = rec.get("turn")
-                if isinstance(rn, int) and rn > 0 and rec.get("action") in ("PROPOSE", "SPIKE_RESULT", "CRITIQUE"):
-                    action_turns.add(rn)
-            t["turns_used"] = len(action_turns)
-            t["budget_remaining"] = max(0, t["budget_max_turns"] - t["turns_used"])
-            t["auto"] = AUTO_TAG in t["tags"]
-
-        numbers, unnumbered = fold_task_numbers(numbering)
+        numbers = fold_task_numbers(created)
         for tid, t in tasks.items():
+            self._derive_turns(t)
             t["number"] = numbers.get(tid)
         return {
             "tasks": tasks,
-            "entries": entries_by_id,
+            "entries": by_id,  # record id -> record, messages and events
             "ideas": ideas,
-            "numbers": {n: tid for tid, n in numbers.items() if tid in tasks},  # number -> task id
-            "unnumbered": [tid for tid in unnumbered if tid in tasks],
+            "numbers": {n: tid for tid, n in numbers.items()},  # number -> task id
         }
+
+    @staticmethod
+    def _derive_turns(t: Dict[str, Any]) -> None:
+        action_turns = set()
+        for rec in t["messages"]:
+            rn = rec.get("turn")
+            if isinstance(rn, int) and rn > 0 and rec.get("action") in ("PROPOSE", "SPIKE_RESULT", "CRITIQUE"):
+                action_turns.add(rn)
+        t["turns_used"] = len(action_turns)
+        t["budget_remaining"] = max(0, t["budget_max_turns"] - t["turns_used"])
+        t["auto"] = AUTO_TAG in t["tags"]
 
     @staticmethod
     def _compute_stagnant_turns(entries: List[Dict[str, Any]]) -> int:
@@ -475,7 +467,7 @@ class BlackboardMixin:
         not consume a numbered turn. Rejects duplicates unless exist_ok=True (R4).
 
         ``task=None`` takes the project's next task number (t1, t2, ...) under the lock.
-        Returns the declaration's entry id, ``<task>.0`` for a new task.
+        Writes a TASK_CREATED event and returns its id (``tN#1`` for a new task).
 
         ``auto=True`` tags it ``auto``, which hands it to the planner (docs/design/planner.md):
         its work is done by the planner via plan steps (entries on this task),
@@ -501,7 +493,7 @@ class BlackboardMixin:
                     task = new_task_id(state["numbers"])
                 if task in state["tasks"]:
                     if exist_ok:
-                        return state["tasks"][task]["declare_entry_id"] or ""
+                        return state["tasks"][task]["created_id"] or ""
                     raise TaskExistsError(f"task {task!r} is already declared")
                 validate_task_id(task)
                 number = task_number(task)
@@ -511,30 +503,28 @@ class BlackboardMixin:
                     raise TaskExistsError(
                         f"task number {number} is already taken by {state['numbers'][number]!r}")
 
-                eid = next_entry_id(task, [], number)
+                eid = next_record_id(task_label(task, number), [], EVENT)
                 if eid in state["entries"]:
-                    raise ValueError(f"entry id {eid!r} already exists")
-                entry = {
-                    "entry_id": eid,
-                    "task": task,
-                    "action": "DECLARE_TASK",
+                    raise ValueError(f"record id {eid!r} already exists")
+                fields: Dict[str, Any] = {
                     "author": author,
                     "title": title,
                     "target": target,
                     "constraints": list(constraints or []),
                     "tags": tags,
-                    "status": "EXPLORING",
                     "budget_max_turns": budget_max_turns,
-                    "summary": summary or f"Declare task: {title}",
-                    "refs": list(refs or []),
-                    "timestamp": time.time(),
                 }
+                if summary:
+                    fields["summary"] = summary
+                if refs:
+                    fields["refs"] = list(refs)
                 if task_number(task) is None:
-                    entry["number"] = number
+                    fields["number"] = number
                 if metadata:
-                    entry["metadata"] = metadata
+                    fields["metadata"] = metadata
                 if auto:
-                    entry["max_cost_usd"] = float(max_cost_usd if max_cost_usd is not None else DEFAULT_MAX_COST_USD)
+                    fields["max_cost_usd"] = float(max_cost_usd if max_cost_usd is not None else DEFAULT_MAX_COST_USD)
+                entry = new_record(EVENT, TASK_CREATED, eid, task, **fields)
                 self._commit(f, state, entry)
                 return eid
             finally:
@@ -552,13 +542,12 @@ class BlackboardMixin:
         turn: Optional[int] = None,
         refs: Optional[List[str]] = None,
         author: str = "agent",
-        entry_id: Optional[str] = None,
         before_write: Optional[Callable[[str], List[str]]] = None,
     ) -> str:
         """Append exactly one agent contribution for the current turn (PROPOSE,
         SPIKE_RESULT, or CRITIQUE). Enforces 1-action per turn gating (TurnOrderError).
 
-        ``before_write(entry_id)`` runs under the lock once the turn rules pass and the id
+        ``before_write(id)`` runs under the lock once the turn rules pass and the message id
         is assigned, and returns extra refs (the CLI copies attachments named after the id)."""
         act = action.upper()
         if act not in ("PROPOSE", "SPIKE_RESULT", "CRITIQUE"):
@@ -568,8 +557,8 @@ class BlackboardMixin:
         normalized_links = list(links or [])
         for link in normalized_links:
             if (not isinstance(link, dict) or link.get("relation") != expected_relation
-                    or not isinstance(link.get("entry_id"), str) or not link["entry_id"]):
-                raise ValueError(f"{act} links must use relation {expected_relation!r} and a non-empty entry_id")
+                    or not isinstance(link.get("id"), str) or not link["id"]):
+                raise ValueError(f"{act} links must use relation {expected_relation!r} and a non-empty message id")
 
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -600,18 +589,14 @@ class BlackboardMixin:
                 if turn is not None and turn != next_turn:
                     raise TurnOrderError(f"expected turn {next_turn}, got {turn}")
 
-                eid = self._entry_id(state, task, entry_id)
+                eid = self._next_id(state, task, MSG)
                 extra_refs = before_write(eid) if before_write else []
                 entry: Dict[str, Any] = {
-                    "entry_id": eid,
-                    "task": task,
-                    "action": act,
                     "author": author,
                     "turn": next_turn,
                     "summary": summary,
                     "links": normalized_links,
                     "refs": list(refs or []) + list(extra_refs or []),
-                    "timestamp": time.time(),
                 }
 
                 if act == "PROPOSE":
@@ -623,7 +608,7 @@ class BlackboardMixin:
                         entry["confidence"] = confidence
                 elif act == "CRITIQUE":
                     entry["critique_type"] = critique_type or "CRITIQUE"
-                self._commit(f, state, entry)
+                self._commit(f, state, new_record(MSG, act, eid, task, **entry))
                 return eid
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -662,7 +647,7 @@ class BlackboardMixin:
                 "turns_used": turns_used,
                 "budget_remaining": 0,
             }
-        stagnant_turns = cls._compute_stagnant_turns(task_state["entries"])
+        stagnant_turns = cls._compute_stagnant_turns(task_state["messages"])
         if (
             max_stagnant_turns is not None
             and max_stagnant_turns > 0
@@ -729,7 +714,6 @@ class BlackboardMixin:
         author: str = "agent",
         target_answered: bool = False,
         max_stagnant_turns: int = 2,
-        entry_id: Optional[str] = None,
     ) -> str:
         """Append DECIDER_CHECK entry concluding turn t. Mechanical hard stops run
         before judgment; forces STOP if budget is exhausted, stagnation triggered, or
@@ -784,21 +768,11 @@ class BlackboardMixin:
                 if effective_verdict == "STOP":
                     rem = min(rem, t["budget_max_turns"] - t["turns_used"])
 
-                eid = self._entry_id(state, task, entry_id)
-                entry = {
-                    "entry_id": eid,
-                    "task": task,
-                    "action": "DECIDER_CHECK",
-                    "author": author,
-                    "verdict": effective_verdict,
-                    "turn": cur_turn,
-                    "budget_remaining": rem,
-                    "summary": effective_summary,
-                    "refs": list(refs or []),
-                    "timestamp": time.time(),
-                }
+                entry = self._msg(state, task, "DECIDER_CHECK", author=author, verdict=effective_verdict,
+                                  turn=cur_turn, budget_remaining=rem, summary=effective_summary,
+                                  refs=list(refs or []))
                 self._commit(f, state, entry)
-                return eid
+                return entry["id"]
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
@@ -810,7 +784,8 @@ class BlackboardMixin:
         author: str = "human",
         refs: Optional[List[str]] = None,
     ) -> str:
-        """Append EXTEND_BUDGET record reopening deliberation or adding turns (R4 governance).
+        """Add turns and reopen deliberation (R4 governance): a TASK_UPDATED event with the new
+        ``budget_max_turns`` and ``status: EXPLORING``; ``summary`` is kept as its ``reason``.
         Only a person ('human') can extend a budget: agents ask for one instead."""
         if author != "human":
             raise PermissionError(f"only a person ('human') may extend a task budget, got {author!r}")
@@ -824,19 +799,16 @@ class BlackboardMixin:
                 if task not in state["tasks"]:
                     raise ValueError(f"unknown task {task!r}")
 
-                eid = self._entry_id(state, task)
-                entry = {
-                    "entry_id": eid,
-                    "task": task,
-                    "action": "EXTEND_BUDGET",
-                    "author": author,
-                    "additional_turns": additional_turns,
-                    "summary": (summary or "").strip() or f"Budget extended by {additional_turns} turn(s)",
-                    "refs": list(refs or []),
-                    "timestamp": time.time(),
-                }
+                t = state["tasks"][task]
+                changes = {"budget_max_turns": t["budget_max_turns"] + additional_turns, "status": "EXPLORING"}
+                fields: Dict[str, Any] = {"author": author, "changes": changes,
+                                          "reason": (summary or "").strip()
+                                          or f"Budget extended by {additional_turns} turn(s)"}
+                if refs:
+                    fields["refs"] = list(refs)
+                entry = self._event(state, task, TASK_UPDATED, **fields)
                 self._commit(f, state, entry)
-                return eid
+                return entry["id"]
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
@@ -848,10 +820,10 @@ class BlackboardMixin:
         summary: str = "",
         author: str = "agent",
     ) -> Optional[str]:
-        """Append TAG_TASK adding and removing tags. Tags are metadata: the entry takes
-        no turn, works while a decision is pending and on closed tasks, and never
-        reopens one. Only the effective change is recorded; returns None, writing
-        nothing, when the task already has exactly the requested tags."""
+        """Add and remove tags: a TASK_UPDATED event with the new ``tags``. Tags are metadata:
+        the event takes no turn, works while a decision is pending and on closed tasks, and
+        never reopens one. Returns None, writing nothing, when the task already has exactly
+        the requested tags; ``summary`` is kept as the event's ``reason``."""
         add, remove = normalize_tags(add), normalize_tags(remove)
         both = sorted(set(add) & set(remove))
         if both:
@@ -869,22 +841,15 @@ class BlackboardMixin:
                 add = [t for t in add if t not in current]
                 remove = [t for t in remove if t in current]
                 if not add and not remove:
-                    return None  # nothing written, the planned numbering included
+                    return None  # nothing written
 
-                change = " ".join([f"+{t}" for t in add] + [f"-{t}" for t in remove])
-                eid = self._entry_id(state, task)
-                entry = {
-                    "entry_id": eid,
-                    "task": task,
-                    "action": "TAG_TASK",
-                    "author": author,
-                    "add": add,
-                    "remove": remove,
-                    "summary": _require_summary((summary or "").strip() or f"Tags {change}"),
-                    "timestamp": time.time(),
-                }
+                fields: Dict[str, Any] = {"author": author,
+                                          "changes": {"tags": apply_tag_change(current, add, remove)}}
+                if (summary or "").strip():
+                    fields["reason"] = _require_summary(summary)
+                entry = self._event(state, task, TASK_UPDATED, **fields)
                 self._commit(f, state, entry)
-                return eid
+                return entry["id"]
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
@@ -906,19 +871,10 @@ class BlackboardMixin:
                 t = state["tasks"][task]
                 if t["awaiting_decider"]:
                     raise TurnOrderError("cannot checkpoint while an action is awaiting a decision")
-                eid = self._entry_id(state, task)
-                entry = {
-                    "entry_id": eid,
-                    "task": task,
-                    "action": "CHECKPOINT",
-                    "author": author,
-                    "summary": summary,
-                    "turn": t["current_turn"],
-                    "refs": list(refs or []),
-                    "timestamp": time.time(),
-                }
+                entry = self._msg(state, task, "CHECKPOINT", author=author, summary=summary,
+                                  turn=t["current_turn"], refs=list(refs or []))
                 self._commit(f, state, entry)
-                return eid
+                return entry["id"]
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
@@ -932,16 +888,15 @@ class BlackboardMixin:
         learnings: Optional[List[Dict[str, Any]]] = None,
         refs: Optional[List[str]] = None,
         author: str = "agent",
-        entry_id: Optional[str] = None,
         before_write: Optional[Callable[[str], List[str]]] = None,
     ) -> str:
         """Resolve a task, complete-first: RESOLVE_TASK is committed under the board's
-        LOCK_EX with the learnings embedded and their ids keyed on its entry_id, then the
+        LOCK_EX with the learnings embedded and their ids keyed on its message id, then the
         learnings are pushed idempotently. A losing resolver raises TaskClosedError having
         written nothing; a crash after the commit is repaired by recover_learnings().
 
         Only the planner, a legacy manager author or a person closes a plan step (STEP_CLOSERS); the
-        step's own worker ends it with a REPORT instead. ``before_write(entry_id)`` works
+        step's own worker ends it with a REPORT instead. ``before_write(id)`` works
         as in record_turn (attachments)."""
         st = status.upper()
         if st not in ("RESOLVED", "ABANDONED", "BUDGET_LIMITED"):
@@ -958,8 +913,7 @@ class BlackboardMixin:
                 if t["status"] in ("RESOLVED", "ABANDONED", "BUDGET_LIMITED"):
                     raise TaskClosedError(f"task {task!r} is already {t['status']}")
 
-                link = None  # no plan_link in new design; steps are entries on the parent
-                eid = self._entry_id(state, task, entry_id)
+                eid = self._next_id(state, task, MSG)
                 extra_refs = before_write(eid) if before_write else []
                 plan = self._plan_learnings(f"{task}:{eid}", learnings, author=author)
                 learning_ids = [p["id"] for p in plan]
@@ -968,23 +922,19 @@ class BlackboardMixin:
                     if lid not in all_refs:
                         all_refs.append(lid)
 
-                entry = {
-                    "entry_id": eid,
-                    "task": task,
-                    "action": "RESOLVE_TASK",
+                fields: Dict[str, Any] = {
                     "author": author,
                     "status": st,
                     "chosen_idea_id": chosen_idea_id,
                     "summary": summary,
                     "refs": all_refs,
                     "learning_ids": learning_ids,
-                    "timestamp": time.time(),
                 }
                 if plan:
-                    entry["learnings"] = plan
+                    fields["learnings"] = plan
                 if turn is not None:
-                    entry["turn"] = turn
-                self._commit(f, state, entry)
+                    fields["turn"] = turn
+                self._commit(f, state, new_record(MSG, "RESOLVE_TASK", eid, task, **fields))
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
         self._push_planned_learnings(plan, task_id=task)
@@ -998,7 +948,7 @@ class BlackboardMixin:
         - A step id of the same plan: the REPORT entry on the parent with that step id.
         - A task id: that task's last RESOLVE_TASK (or REPORT entry if it is a step), plus
           its refs/ files.
-        - An entry id or refs/ path: itself.
+        - A message id or refs/ path: itself.
         Raises PlanRejected when nothing matches.
         """
         # Same-plan step id: look for a REPORT with step == inp on the parent
@@ -1006,7 +956,7 @@ class BlackboardMixin:
         if p is not None:
             rep = step_report_entry(p["entries"], inp)
             if rep is not None:
-                return [rep["entry_id"]] + [r for r in rep.get("refs") or [] if _is_ref_file(r)]
+                return [rep["id"]] + [r for r in rep.get("refs") or [] if _is_ref_file(r)]
             # The step exists in the plan but hasn't reported yet — allowed at plan-write time
             # for earlier-stage steps; the engine validates ordering.
 
@@ -1016,29 +966,33 @@ class BlackboardMixin:
             tid = state["numbers"].get(int(inp[len(TASK_PREFIX):]))
         if tid is not None:
             t = state["tasks"][tid]
-            res = next((r for r in reversed(t["entries"]) if r.get("action") == "RESOLVE_TASK"), None)
+            res = next((r for r in reversed(t["messages"]) if r.get("action") == "RESOLVE_TASK"), None)
             if t["status"] not in CLOSED or res is None:
                 raise PlanRejected(f"input {inp!r}: task {tid} is still open, so it has nothing to hand over yet")
-            return [res["entry_id"]] + [r for r in res.get("refs") or [] if _is_ref_file(r)]
+            return [res["id"]] + [r for r in res.get("refs") or [] if _is_ref_file(r)]
 
-        if inp in state["entries"]:
+        if inp in state["entries"] and state["entries"][inp].get("kind") == MSG:
             return [inp]
         if _is_ref_file(inp):
             if (self._bound().dir / inp).is_file():
                 return [inp]
             raise PlanRejected(f"input {inp!r}: no such file in this project")
-        raise PlanRejected(f"input {inp!r} is not a step id of this plan, a task id, an entry id or a refs/ file")
+        raise PlanRejected(f"input {inp!r} is not a step id of this plan, a task id, a message id or a refs/ file")
 
     @staticmethod
     def _apply(state: Dict[str, Any], entry: Dict[str, Any]) -> None:
-        """Fold an entry about to be written into ``state``, so later checks in the same
-        locked write see it."""
+        """Fold a record about to be written into ``state``, so later checks (and ids) in
+        the same locked write see it."""
         t = state["tasks"].get(entry.get("task"))
         if t is not None:
             t["entries"].append(entry)
-            if entry.get("action") == "RESOLVE_TASK":
-                t["status"] = entry["status"]
-        state["entries"][entry["entry_id"]] = entry
+            if entry.get("kind") == EVENT:
+                t["events"].append(entry)
+            else:
+                t["messages"].append(entry)
+                if entry.get("action") == "RESOLVE_TASK":
+                    t["status"] = entry["status"]
+        state["entries"][entry["id"]] = entry
 
     def plan_status(self, task: str) -> Dict[str, Any]:
         """Where parent ``task`` stands: see blast.core.plans.plan_status."""
@@ -1047,12 +1001,12 @@ class BlackboardMixin:
             raise KeyError(f"unknown task {task!r}")
         return plan_status(state["tasks"][task])
 
-    def start_step(self, task: str, step_id: str, *, plan_entry_id: str, stage_id: str,
+    def start_step(self, task: str, step_id: str, *, plan_id: str, stage_id: str,
                    stage_index: int, role: str, model: Optional[str], author: str = "agent") -> str:
-        """Record STEP_START on ``task`` for ``step_id``.
+        """Record a STEP_START event on ``task`` for ``step_id`` of plan message ``plan_id``.
 
         Written by the dispatcher just before it launches the step's run, so the board
-        shows the step as active. Returns the STEP_START entry id."""
+        shows the step as active. Returns the STEP_START event id."""
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
@@ -1066,8 +1020,8 @@ class BlackboardMixin:
                     raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
                 entries = t["entries"]
                 ps = plan_state(entries)
-                if ps is None or ps.plan["entry_id"] != plan_entry_id:
-                    raise PlanRejected(f"plan {plan_entry_id!r} is not the current plan on task {task!r}")
+                if ps is None or ps.plan["id"] != plan_id:
+                    raise PlanRejected(f"plan {plan_id!r} is not the current plan on task {task!r}")
                 step_state = ps.steps.get(step_id)
                 if step_state is None:
                     raise PlanRejected(f"step {step_id!r} is not in the current plan")
@@ -1076,22 +1030,16 @@ class BlackboardMixin:
                         or stages[stage_index].get("id") != stage_id
                         or not any(step.get("id") == step_id
                                    for step in (stages[stage_index].get("steps") or []))):
-                    raise PlanRejected(f"step {step_id!r} is not in the current stage of plan {plan_entry_id!r}")
+                    raise PlanRejected(f"step {step_id!r} is not in the current stage of plan {plan_id!r}")
                 if step_state.step.get("role") != role or step_state.step.get("model") != model:
                     raise PlanRejected(f"assignment for step {step_id!r} does not match the current plan")
                 if step_state.status in ("reported", "blocked"):
                     raise PlanRejected(f"step {step_id!r} on task {task!r} is already done or blocked")
-                eid = self._entry_id(state, task)
-                entry = {
-                    "entry_id": eid, "task": task, "action": STEP_START, "author": author,
-                    "step": step_id, "plan_entry": plan_entry_id, "stage": stage_id,
-                    "stage_index": stage_index, "role": role,
-                    "timestamp": time.time(),
-                }
-                if model:
-                    entry["model"] = model
+                entry = self._event(state, task, STEP_START, author=author, step=step_id, plan=plan_id,
+                                    stage=stage_id, stage_index=stage_index, role=role,
+                                    **({"model": model} if model else {}))
                 self._commit(f, state, entry)
-                return eid
+                return entry["id"]
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
@@ -1122,15 +1070,14 @@ class BlackboardMixin:
                     raise PlanRejected(f"step {step_id!r} on {task!r} has already reported")
                 if step_state.status != "running":
                     raise PlanRejected(f"step {step_id!r} on {task!r} is not running")
-                eid = self._entry_id(state, task)
+                eid = self._next_id(state, task, MSG)
                 extra = before_write(eid) if before_write else []
                 all_refs = list(refs or []) + [r for r in (extra or []) if r not in (refs or [])]
                 if not _has_ref_file(all_refs):
                     raise PlanRejected("a report needs a handoff doc (blast bb report --handoff TEXT or --attach "
                                        "FILE): what you found, the evidence, decisions, files involved, what is open")
-                entry = {"entry_id": eid, "task": task, "action": REPORT, "author": author,
-                         "plan_entry": ps.plan["entry_id"], "step": step_id,
-                         "summary": summary, "refs": all_refs, "timestamp": time.time()}
+                entry = new_record(MSG, REPORT, eid, task, author=author, plan=ps.plan["id"], step=step_id,
+                                   summary=summary, refs=all_refs)
                 self._commit(f, state, entry)
                 return eid
             finally:
@@ -1148,7 +1095,7 @@ class BlackboardMixin:
         """Record BLOCKED on ``task`` for ``step_id`` after retries are exhausted.
 
         Written by the dispatcher when a step's run exits without a REPORT and retries
-        are used up. Returns the BLOCKED entry id."""
+        are used up. Returns the BLOCKED message id."""
         reason = _require_summary(reason)
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -1171,12 +1118,10 @@ class BlackboardMixin:
                     raise PlanRejected(f"step {step_id!r} is not in the current plan")
                 if step_state.status == "reported":
                     raise PlanRejected(f"step {step_id!r} on {task!r} has already reported")
-                eid = self._entry_id(state, task)
-                entry = {"entry_id": eid, "task": task, "action": BLOCKED, "author": author,
-                         "plan_entry": ps.plan["entry_id"], "step": step_id,
-                         "summary": reason, "timestamp": time.time()}
+                entry = self._msg(state, task, BLOCKED, author=author, plan=ps.plan["id"], step=step_id,
+                                  summary=reason)
                 self._commit(f, state, entry)
-                return eid
+                return entry["id"]
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
@@ -1199,8 +1144,8 @@ class BlackboardMixin:
 
         The planner writes ``plan`` (with ``stages``), ``next``, ``done``, ``give_up`` or
         ``ask`` (with ``question``). Legacy manager-authored decisions remain readable
-        for existing boards. Steps are tracked as STEP_START/REPORT/BLOCKED entries on
-        this task; no child tasks are created.  ``done`` and ``give_up`` close the task in
+        for existing boards. Steps are tracked as STEP_START events and REPORT/BLOCKED
+        messages on this task; no child tasks are created.  ``done`` and ``give_up`` close the task in
         the same write (a RESOLVE_TASK with the same summary and ``learnings``).
         Refused with PlanRejected (nothing written) when it breaks a rule in ``limits`` or
         docs/design/planner.md."""
@@ -1254,25 +1199,26 @@ class BlackboardMixin:
                     if ps["plan"] is None or ps["stage_index"] is None:
                         raise PlanRejected(f"task {task!r} has no plan running: write one with --decision plan")
                     if not ps["has_next_stage"]:
-                        raise PlanRejected(f"plan {ps['plan']['entry_id']} has no stage after "
+                        raise PlanRejected(f"plan {ps['plan']['id']} has no stage after "
                                            f"{ps['plan']['stages'][ps['stage_index']]['id']}: write done, or a new plan")
-                eid = self._entry_id(state, task)
+                eid = self._next_id(state, task, MSG)
                 extra = before_write(eid) if before_write else []
                 all_refs = list(refs or []) + [r for r in (extra or []) if r not in (refs or [])]
-                entry: Dict[str, Any] = {
-                    "entry_id": eid, "task": task, "action": PLAN, "author": author,
-                    "seq": sum(1 for r in t["entries"] if r.get("action") == PLAN) + 1,
-                    "decision": dec, "summary": summary, "refs": all_refs, "timestamp": time.time(),
+                fields: Dict[str, Any] = {
+                    "author": author,
+                    "seq": sum(1 for r in t["messages"] if r.get("action") == PLAN) + 1,
+                    "decision": dec, "summary": summary, "refs": all_refs,
                 }
                 if norm:
-                    entry["stages"] = norm
+                    fields["stages"] = norm
                 if dec == "ask":
-                    entry["question"] = question.strip()
+                    fields["question"] = question.strip()
                 if outlook:
-                    entry["outlook"] = [o.strip() for o in outlook if o.strip()]
+                    fields["outlook"] = [o.strip() for o in outlook if o.strip()]
                 if dec == "next":
-                    entry["plan_entry"] = ps["plan"]["entry_id"]
-                    entry["stage"] = ps["plan"]["stages"][ps["stage_index"] + 1]["id"]
+                    fields["plan"] = ps["plan"]["id"]
+                    fields["stage"] = ps["plan"]["stages"][ps["stage_index"] + 1]["id"]
+                entry = new_record(MSG, PLAN, eid, task, **fields)
                 writes = [entry]
                 self._apply(state, entry)
 
@@ -1286,14 +1232,13 @@ class BlackboardMixin:
                             f"block them first (blast bb block <task> --step <id> --reason <why>)")
 
                 if dec in ("done", "give_up"):  # the decision closes the task: no separate resolve
-                    rid = self._entry_id(state, task)
+                    rid = self._next_id(state, task, MSG)
                     planned = self._plan_learnings(f"{task}:{rid}", learnings, author=author)
                     st = "RESOLVED" if dec == "done" else ("BUDGET_LIMITED" if ps["over_budget"] else "ABANDONED")
-                    res = {"entry_id": rid, "task": task, "action": "RESOLVE_TASK", "author": author,
-                           "status": st, "chosen_idea_id": None, "summary": summary, "refs": [eid],
-                           "learning_ids": [p["id"] for p in planned], "timestamp": time.time()}
-                    if planned:
-                        res["learnings"] = planned
+                    res = new_record(MSG, "RESOLVE_TASK", rid, task, author=author, status=st,
+                                     chosen_idea_id=None, summary=summary, refs=[eid],
+                                     learning_ids=[p["id"] for p in planned],
+                                     **({"learnings": planned} if planned else {}))
                     writes.append(res)
                     self._apply(state, res)
 
@@ -1314,7 +1259,7 @@ class BlackboardMixin:
 
     def reply_task(self, task: str, summary: str, *, author: str = "human",
                    refs: Optional[List[str]] = None) -> str:
-        """Answer the planner's open question on auto task ``task`` (a HUMAN_REPLY entry)."""
+        """Answer the planner's open question on auto task ``task`` (a HUMAN_REPLY message)."""
         summary = _require_summary(summary)
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -1326,16 +1271,14 @@ class BlackboardMixin:
                 ps = plan_status(t) if is_auto_task(t) else {"awaiting_reply": False}
                 if t["status"] != "EXPLORING" or not ps["awaiting_reply"]:
                     raise PlanRejected(f"task {task!r} has no open question from the planner")
-                eid = self._entry_id(state, task)
-                entry = {"entry_id": eid, "task": task, "action": HUMAN_REPLY, "author": author,
-                         "reply_to": ps["latest"]["entry_id"], "summary": summary,
-                         "refs": list(refs or []), "timestamp": time.time()}
+                entry = self._msg(state, task, HUMAN_REPLY, author=author, reply_to=ps["latest"]["id"],
+                                  summary=summary, refs=list(refs or []))
                 self._commit(f, state, entry)
-                return eid
+                return entry["id"]
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
-    # -- agent runs (AGENT_STARTED / AGENT_FINISHED, see blast/core/runs.py) ------
+    # -- agent runs (AGENT_STARTED / AGENT_FINISHED events, see blast/core/runs.py) ------
 
     def last_run_session(self, task: str, role: str, cwd: Optional[str], *,
                          entries: Optional[List[Dict[str, Any]]] = None) -> Optional[Tuple[str, int]]:
@@ -1353,7 +1296,7 @@ class BlackboardMixin:
         author: str = "agent",
         cwd: Optional[str] = None,
         validate: Callable[[Dict[str, Any]], bool],
-        plan_entry_id: Optional[str] = None,
+        plan_id: Optional[str] = None,
         step_id: Optional[str] = None,
         stage_id: Optional[str] = None,
         stage_index: Optional[int] = None,
@@ -1368,8 +1311,8 @@ class BlackboardMixin:
         """
         if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
             raise ValueError("timeout must be a positive number of seconds")
-        if step_id is not None and (plan_entry_id is None or stage_id is None or stage_index is None):
-            raise ValueError("a step claim requires plan entry, stage id, and stage index")
+        if step_id is not None and (plan_id is None or stage_id is None or stage_index is None):
+            raise ValueError("a step claim requires plan id, stage id, and stage index")
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
@@ -1387,8 +1330,8 @@ class BlackboardMixin:
                     if t["status"] != "EXPLORING":
                         raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
                     ps = plan_state(t["entries"])
-                    if ps is None or ps.plan["entry_id"] != plan_entry_id:
-                        raise PlanRejected(f"plan {plan_entry_id!r} is not current on task {task!r}")
+                    if ps is None or ps.plan["id"] != plan_id:
+                        raise PlanRejected(f"plan {plan_id!r} is not current on task {task!r}")
                     if (stage_index != ps.stage_index or stage_index < 0
                             or stage_index >= len(ps.plan["stages"])
                             or ps.plan["stages"][stage_index].get("id") != stage_id):
@@ -1400,39 +1343,25 @@ class BlackboardMixin:
                     step_state = ps.steps.get(step_id)
                     if step_state is None or step_state.status in ("reported", "blocked"):
                         raise PlanRejected(f"step {step_id!r} is already done or blocked")
-                    step_entry_id = self._entry_id(state, task)
-                    step_entry = {
-                        "entry_id": step_entry_id, "task": task, "action": STEP_START,
-                        "author": step_author or author, "step": step_id,
-                        "plan_entry": plan_entry_id, "stage": stage_id,
-                        "stage_index": stage_index, "role": role, "timestamp": time.time(),
-                    }
-                    if model:
-                        step_entry["model"] = model
+                    step_entry = self._event(
+                        state, task, STEP_START, author=step_author or author, step=step_id,
+                        plan=plan_id, stage=stage_id, stage_index=stage_index, role=role,
+                        **({"model": model} if model else {}))
                     pending.append(step_entry)
-                    t["entries"].append(step_entry)
-                    state["entries"][step_entry_id] = step_entry
+                    self._apply(state, step_entry)
 
                 fields = launch(t, state["tasks"])
                 if fields is None:
                     return None
-                entry: Dict[str, Any] = {
-                    "entry_id": self._entry_id(state, task),
-                    "task": task,
-                    "action": AGENT_STARTED,
-                    "role": role,
-                    "author": author,
-                    "cwd": cwd,
-                    "timeout": float(timeout),
-                    "host": HOST,
-                    **fields,
-                }
+                run_fields: Dict[str, Any] = {"role": role, "author": author, "cwd": cwd,
+                                              "timeout": float(timeout), "host": HOST, **fields}
                 if step_id is not None:
-                    entry["step"] = step_id
-                    entry["plan_entry"] = plan_entry_id
-                entry.setdefault("summary", f"{role} run started (pid {entry.get('pid')})")
-                entry["timestamp"] = time.time()
+                    run_fields["step"] = step_id
+                    run_fields["plan"] = plan_id
+                run_fields["timestamp"] = time.time()
+                entry = self._event(state, task, AGENT_STARTED, **run_fields)
                 pending.append(entry)
+                # STEP_START and AGENT_STARTED go out in this one locked append.
                 self._commit_many(f, state, pending)
                 return entry
             finally:
@@ -1447,11 +1376,11 @@ class BlackboardMixin:
         timeout: float,
         author: str = "agent",
         cwd: Optional[str] = None,
-        plan_entry_id: Optional[str] = None,
+        plan_id: Optional[str] = None,
         step_id: Optional[str] = None,
         now: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Start the externally assigned process and record its AGENT_STARTED entry.
+        """Start the externally assigned process and record its AGENT_STARTED event.
 
         Scheduling and concurrency limits belong to the caller, not the board. The
         caller may inspect ``task_state`` and ``all_task_states`` in ``launch`` to
@@ -1475,23 +1404,14 @@ class BlackboardMixin:
                 fields = launch(t, state["tasks"])
                 if fields is None:
                     return None
-                entry: Dict[str, Any] = {
-                    "entry_id": self._entry_id(state, task),
-                    "task": task,
-                    "action": AGENT_STARTED,
-                    "role": role,
-                    "author": author,
-                    "cwd": cwd,
-                    "timeout": float(timeout),
-                    "host": HOST,
-                    **fields,
-                }
+                run_fields: Dict[str, Any] = {"role": role, "author": author, "cwd": cwd,
+                                              "timeout": float(timeout), "host": HOST, **fields}
                 if step_id is not None:
-                    entry["step"] = step_id
-                    if plan_entry_id is not None:
-                        entry["plan_entry"] = plan_entry_id
-                entry.setdefault("summary", f"{role} run started (pid {entry.get('pid')})")
-                entry["timestamp"] = now
+                    run_fields["step"] = step_id
+                    if plan_id is not None:
+                        run_fields["plan"] = plan_id
+                run_fields["timestamp"] = now
+                entry = self._event(state, task, AGENT_STARTED, **run_fields)
                 self._commit(f, state, entry)
                 return entry
             finally:
@@ -1500,7 +1420,7 @@ class BlackboardMixin:
     def finish_run(
         self,
         task: str,
-        started_id: str,
+        started: str,
         outcome: str,
         *,
         session_id: Optional[str] = None,
@@ -1508,9 +1428,9 @@ class BlackboardMixin:
         data: Optional[Dict[str, Any]] = None,
         author: Optional[str] = None,
     ) -> str:
-        """Append AGENT_FINISHED for the run started by entry ``started_id``.
+        """Append AGENT_FINISHED for the run whose AGENT_STARTED event id is ``started``.
 
-        Idempotent: if the run already has a finish, its entry id is returned and nothing
+        Idempotent: if the run already has a finish, its event id is returned and nothing
         is written. Works on closed tasks too, since a run may resolve its own task.
         """
         if outcome not in OUTCOMES:
@@ -1522,30 +1442,26 @@ class BlackboardMixin:
                 t = state["tasks"].get(task)
                 if t is None:
                     raise ValueError(f"unknown task {task!r}")
-                run = next((r for r in pair_runs(t["entries"]) if r["started"].get("entry_id") == started_id), None)
+                run = next((r for r in pair_runs(t["entries"]) if r["started"].get("id") == started), None)
                 if run is None:
-                    raise ValueError(f"no {AGENT_STARTED} {started_id!r} on task {task!r}")
+                    raise ValueError(f"no {AGENT_STARTED} {started!r} on task {task!r}")
                 if run["finished"] is not None:
-                    return run["finished"]["entry_id"]
+                    return run["finished"]["id"]
                 s = run["started"]
-                entry: Dict[str, Any] = {
-                    "entry_id": self._entry_id(state, task),
-                    "task": task,
-                    "action": AGENT_FINISHED,
-                    "started_id": started_id,
+                fields: Dict[str, Any] = {
+                    "started": started,
                     "role": s.get("role"),
                     "author": author or s.get("author"),
                     "session_id": session_id or s.get("session_id"),
                     "outcome": outcome,
-                    "summary": f"{s.get('role')} run finished: {outcome}",
                 }
                 if cost_usd is not None:
-                    entry["cost_usd"] = cost_usd
+                    fields["cost_usd"] = cost_usd
                 if data:
-                    entry["data"] = data
-                entry["timestamp"] = time.time()
+                    fields["data"] = data
+                entry = self._event(state, task, AGENT_FINISHED, **fields)
                 self._commit(f, state, entry)
-                return entry["entry_id"]
+                return entry["id"]
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
@@ -1560,7 +1476,7 @@ class BlackboardMixin:
         ]
         for started in stale_runs:
             self.finish_run(
-                task, started["entry_id"], "abandoned",
+                task, started["id"], "abandoned",
                 data={"subtype": "orphaned_run",
                       "result": "Reconciled after the process exited or its timeout expired."},
             )

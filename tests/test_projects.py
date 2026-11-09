@@ -129,7 +129,7 @@ def test_cross_project_refs(home):
     (a.refs_dir / "n.md").write_text("note")
     assert b.resolve_ref(eid) is None
     res = b.resolve_ref(f"a:{eid}")
-    assert res["type"] == "blackboard_entry" and res["project"] == "a" and res["record"]["entry_id"] == eid
+    assert res["type"] == "blackboard_entry" and res["project"] == "a" and res["record"]["id"] == eid
     assert b.resolve_ref("a:refs/n.md")["content"] == "note"
     assert b.resolve_ref(f"b:a:{eid}") is None  # chained project prefixes are rejected
     assert b.resolve_ref("nope:b_123") is None
@@ -165,8 +165,9 @@ def test_explicit_learning_scope_wins(home):
 
 def _legacy_home(home):
     board = [
-        {"entry_id": "b_aaaa0001", "task": "t_old", "action": "DECLARE_TASK", "title": "Old",
-         "budget_max_turns": 3, "status": "EXPLORING", "refs": ["refs/b_aaaa0001.md"]},
+        {"id": "t1#1", "task": "t_old", "kind": "event", "action": "TASK_CREATED", "title": "Old",
+         "author": "human", "number": 1, "budget_max_turns": 3, "refs": ["refs/b_aaaa0001.md"],
+         "timestamp": 1.0},
     ]
     (home / "blackboard.jsonl").write_text("".join(json.dumps(r) + "\n" for r in board))
     (home / "refs").mkdir()

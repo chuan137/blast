@@ -59,7 +59,7 @@ def test_full_turn_loop(run, engine, tmp_path):
     code, out, _ = run("bb", "record", "--kind", "propose", "--summary", "OrderedDict LRU", "--author", "perf")
     assert code == 0 and "PROPOSE" in out and "End the turn" in out
     assert "optional preview" in out
-    idea = engine.get_blackboard_state(tid)["entries"][-1]["entry_id"]
+    idea = engine.get_blackboard_state(tid)["entries"][-1]["id"]
 
     # A second action in the same turn is refused with exit 3 and a next: hint
     code, _, err = run("bb", "record", "--kind", "spike", "--summary", "x")
@@ -76,8 +76,8 @@ def test_full_turn_loop(run, engine, tmp_path):
                        "--summary", "11.8MB RSS", "--attach", str(report))
     assert code == 0
     spike = engine.get_blackboard_state(tid)["entries"][-1]
-    assert spike["links"] == [{"relation": "tests", "entry_id": idea}]
-    rel = f"refs/{spike['entry_id']}.md"
+    assert spike["links"] == [{"relation": "tests", "id": idea}]
+    rel = f"refs/{spike['id']}.md"
     assert rel in spike["refs"] and (engine.project_dir / rel).read_text() == "# bench\n11.8MB\n"
 
     code, out, _ = run("bb", "decide", "stop", "--summary", "target and constraints are met")
@@ -122,24 +122,24 @@ def test_record_dispatches_by_kind(run, engine):
     assert code == 0
     proposal = engine.get_blackboard_state(tid)["entries"][-1]
     assert proposal["action"] == "PROPOSE" and proposal["confidence"] == 0.7
-    assert proposal["links"] == [{"relation": "refines", "entry_id": "b_parent"}]
+    assert proposal["links"] == [{"relation": "refines", "id": "b_parent"}]
 
     run("bb", "decide", tid, "continue", "--summary", "test spike")
     code, _, _ = run("bb", "record", tid, "--kind", "spike", "--summary", "Measured", "--link",
-                     f"tests={proposal['entry_id']}")
+                     f"tests={proposal['id']}")
     assert code == 0
     spike = engine.get_blackboard_state(tid)["entries"][-1]
     assert spike["action"] == "SPIKE_RESULT"
-    assert spike["links"] == [{"relation": "tests", "entry_id": proposal["entry_id"]}]
+    assert spike["links"] == [{"relation": "tests", "id": proposal["id"]}]
     assert "changed_files" not in spike
 
     run("bb", "decide", tid, "continue", "--summary", "review result")
     code, _, _ = run("bb", "record", tid, "--kind", "critique", "--summary", "Accepted", "--link",
-                     f"reviews={proposal['entry_id']}", "--verdict", "endorsement")
+                     f"reviews={proposal['id']}", "--verdict", "endorsement")
     assert code == 0
     critique = engine.get_blackboard_state(tid)["entries"][-1]
     assert critique["action"] == "CRITIQUE" and critique["critique_type"] == "ENDORSEMENT"
-    assert critique["links"] == [{"relation": "reviews", "entry_id": proposal["entry_id"]}]
+    assert critique["links"] == [{"relation": "reviews", "id": proposal["id"]}]
 
 
 def test_old_action_commands_are_removed():
@@ -217,7 +217,7 @@ def test_tags_declare_tag_ls_and_show(run, engine):
     assert engine.get_blackboard_state(tagged)["tags"] == ["perf", "cli", "ux"]
 
     code, out, _ = run("bb", "tag", tagged, "--add", "Docs", "--remove", "ux")
-    assert code == 0 and "TAG_TASK" in out and "[+docs -ux]" in out and "tags: perf, cli, docs" in out
+    assert code == 0 and "TASK_UPDATED" in out and "tags=[perf, cli, docs]" in out and "tags: perf, cli, docs" in out
     code, out, _ = run("bb", "tag", tagged, "--add", "docs")
     assert code == 0 and out.startswith("no change")
     code, _, err = run("bb", "tag", tagged, "--add", " ")
@@ -425,7 +425,7 @@ def test_declare_reads_summary_from_file(run, tmp_path):
     note.write_text("Headline from a file\nmore detail", encoding="utf-8")
     code, out, _ = run("bb", "declare", "File summary", "--target", "t", "--summary", f"@{note}", "--json")
     assert code == 0
-    _, entry, _ = run("bb", "ref", json.loads(out)["entry_id"])
+    _, entry, _ = run("bb", "ref", json.loads(out)["id"])
     assert "Headline from a file" in entry and f"@{note}" not in entry
 
 

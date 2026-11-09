@@ -39,7 +39,7 @@ def state(engine, tid):
 def test_spike_is_reviewable(engine):
     tid = _task(engine)
     eid = _author_turn(engine, tid, action="SPIKE_RESULT")
-    assert reviewer_due(state(engine, tid))["entry_id"] == eid
+    assert reviewer_due(state(engine, tid))["id"] == eid
 
 
 def test_not_due_while_awaiting_decider_or_after_stop(engine):
@@ -53,7 +53,7 @@ def test_not_due_while_awaiting_decider_or_after_stop(engine):
 def test_not_due_after_own_critique_or_without_budget(engine):
     tid = _task(engine, budget=2)
     eid = _author_turn(engine, tid)
-    engine.record_turn(tid, "CRITIQUE", "LRU holds", links=[{"relation": "reviews", "entry_id": eid}],
+    engine.record_turn(tid, "CRITIQUE", "LRU holds", links=[{"relation": "reviews", "id": eid}],
                        critique_type="ENDORSEMENT", author=REVIEWER_AUTHOR)
     engine.decide_turn(tid, "CONTINUE", "author next", author=REVIEWER_AUTHOR)
     assert reviewer_due(state(engine, tid)) is None  # reviewer's own turn
@@ -64,7 +64,7 @@ def test_not_due_after_own_critique_or_without_budget(engine):
 
 
 def _ctx(tmp_path, kind="review", resume=False):
-    entry = {"action": "PROPOSE", "entry_id": "b_1", "turn": 1}
+    entry = {"action": "PROPOSE", "id": "b_1", "turn": 1}
     return RunContext(home=tmp_path, project=TEST_PROJECT, task="t_1", role=REVIEWER, author=REVIEWER_AUTHOR,
                       cwd=str(tmp_path), work={"kind": kind, "entry": entry}, session_id="sid-1", resume=resume)
 
@@ -116,10 +116,10 @@ def test_hook_blocks_until_reviewed(engine, tmp_path):
     assert f"blast bb record {tid} --kind critique" in out["reason"]
     assert _hook(tmp_path, tid, stop_hook_active=True) is None  # blocks once, never loops
 
-    engine.record_turn(tid, "CRITIQUE", "holds", links=[{"relation": "reviews", "entry_id": eid}],
+    engine.record_turn(tid, "CRITIQUE", "holds", links=[{"relation": "reviews", "id": eid}],
                        critique_type="ENDORSEMENT", author=REVIEWER_AUTHOR)
     transcript = tmp_path / "t.jsonl"
-    transcript.write_text(json.dumps({"tool_result": f"recorded {state(engine, tid)['entries'][-1]['entry_id']}"}))
+    transcript.write_text(json.dumps({"tool_result": f"recorded {state(engine, tid)['entries'][-1]['id']}"}))
     out = json.loads(_hook(tmp_path, tid, transcript_path=str(transcript)))
     assert "no decider check" in out["reason"]  # critique recorded, decider owed
 

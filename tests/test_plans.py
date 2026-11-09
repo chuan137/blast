@@ -51,14 +51,14 @@ def report(e, task, step_id, text="Found it."):
         stage_index = ps["stage_index"]
         stage = ps["plan"]["stages"][stage_index]
         spec = next(s for s in stage["steps"] if s["id"] == step_id)
-        start(e, task, step_id, ps["plan"]["entry_id"], stage["id"], stage_index, spec["role"])
+        start(e, task, step_id, ps["plan"]["id"], stage["id"], stage_index, spec["role"])
     return e.report_step(task, step_id, text,
                          refs=[note(e, f"{task}-{step_id}-handoff.md", f"handoff from {step_id}")],
                          author="claude-explorer")
 
 
 def start(e, task, step_id, plan_eid, stage_id="s1", stage_index=0, role="explorer"):
-    return e.start_step(task, step_id, plan_entry_id=plan_eid, stage_id=stage_id,
+    return e.start_step(task, step_id, plan_id=plan_eid, stage_id=stage_id,
                         stage_index=stage_index, role=role, model=None)
 
 
@@ -126,7 +126,7 @@ def test_a_plan_writes_no_child_tasks(e):
     pid = plan(e, [{"id": "s1", "steps": [step("lru", model="sonnet", success="RSS numbers"), step("compact")]},
                    {"id": "s2", "steps": [step("check", role="reviewer", inputs=["lru", "compact"])]}])
     recs = lines(e)
-    child_decls = [r for r in recs if r.get("action") == "DECLARE_TASK" and r.get("task") != "t1"]
+    child_decls = [r for r in recs if r.get("action") == "TASK_CREATED" and r.get("task") != "t1"]
     assert child_decls == [], "no child tasks should be created"
     ps = e.plan_status("t1")
     # Stage 0 is active (stage_index=0), both steps unstarted
@@ -154,7 +154,7 @@ def test_start_step_and_report_on_parent(e):
     reports = [r for r in recs if r.get("action") == "REPORT"]
     assert len(step_starts) == 1 and step_starts[0]["step"] == "a"
     assert len(reports) == 1 and reports[0]["step"] == "a" and reports[0]["task"] == "t1"
-    assert reports[0]["plan_entry"] == pid
+    assert reports[0]["plan"] == pid
 
 
 def test_a_step_reports_once(e):
@@ -196,25 +196,14 @@ def test_new_plan_ignores_report_from_previous_plan_with_same_step_id(e):
 
     new_plan = plan(e, [{"id": "s1", "steps": [step("a")]}])
     ps = e.plan_status("t1")
-    assert ps["plan"]["entry_id"] == new_plan
+    assert ps["plan"]["id"] == new_plan
     assert ps["unstarted"] == ["a"]
     assert ps["reported"] == []
 
     start(e, "t1", "a", new_plan)
     report(e, "t1", "a")
     current_report = next(r for r in reversed(lines(e)) if r.get("action") == "REPORT")
-    assert current_report["plan_entry"] == new_plan
-
-
-def test_legacy_report_without_plan_entry_still_counts(e):
-    parent(e)
-    plan(e, [{"id": "s1", "steps": [step("a")]}])
-    legacy_report = {"entry_id": "t1.3", "task": "t1", "action": "REPORT",
-                     "author": "claude-explorer", "step": "a", "summary": "Found it.",
-                     "refs": ["refs/legacy-handoff.md"], "timestamp": 1.0}
-    with open(e.blackboard_file, "a", encoding="utf-8") as f:
-        f.write(json.dumps(legacy_report) + "\n")
-    assert e.plan_status("t1")["reported"] == ["a"]
+    assert current_report["plan"] == new_plan
 
 
 def test_report_needs_a_handoff_doc(e):
@@ -268,9 +257,9 @@ def test_step_defaults():
     (["BLOCKED", "REPORT", "REPORT"], "reported", "REPORT"),
 ])
 def test_plan_state_uses_latest_events_and_preserves_report_precedence(actions, status, end_action):
-    p = {"entry_id": "t1.2", "action": "PLAN", "decision": "plan",
+    p = {"id": "t1.2", "action": "PLAN", "decision": "plan",
          "stages": normalize_stages([{"steps": [step("a")]}])}
-    events = [{"action": action, "step": "a", "plan_entry": p["entry_id"], "stage_index": 0}
+    events = [{"action": action, "step": "a", "plan": p["id"], "stage_index": 0}
               for action in actions]
     ps = plan_state([p, *events])
     assert ps is not None
@@ -282,39 +271,38 @@ def test_plan_state_uses_latest_events_and_preserves_report_precedence(actions, 
     assert state.end is (ends[-1] if ends else None)
 
 
-def test_plan_state_scopes_starts_and_next_to_current_plan_but_accepts_legacy_reports():
-    p = {"entry_id": "t1.2", "action": "PLAN", "decision": "plan",
+def test_plan_state_counts_only_records_of_the_current_plan():
+    p = {"id": "t1.2", "action": "PLAN", "decision": "plan",
          "stages": normalize_stages([{"steps": [step("a")]}, {"steps": [step("b")]}])}
-    events = [
-        {"action": "STEP_START", "step": "a", "stage_index": 1},
-        {"action": "STEP_START", "step": "a", "stage_index": 1, "plan_entry": "old"},
-        {"action": "PLAN", "decision": "next", "stage": "s2", "plan_entry": "old"},
-        {"action": "REPORT", "step": "a", "plan_entry": "old"},
+    others = [
+        {"action": "STEP_START", "step": "a", "stage_index": 1},  # no plan: not this plan's
+        {"action": "STEP_START", "step": "a", "stage_index": 1, "plan": "old"},
+        {"action": "PLAN", "decision": "next", "stage": "s2", "plan": "old"},
+        {"action": "REPORT", "step": "a", "plan": "old"},
         {"action": "BLOCKED", "step": "b"},
     ]
-    ps = plan_state([p, *events])
+    ps = plan_state([p, *others])
     assert ps is not None and ps.stage_index == 0
-    assert ps.steps["a"].status == "unstarted"
-    assert ps.steps["b"].status == "blocked"
-    legacy_report = {"action": "REPORT", "step": "a"}
-    ps = plan_state([p, *events, legacy_report])
-    assert ps is not None and ps.steps["a"].end is legacy_report
+    assert ps.steps["a"].status == "unstarted" and ps.steps["b"].status == "unstarted"
+    report = {"action": "REPORT", "step": "a", "plan": "t1.2"}
+    ps = plan_state([p, *others, report])
+    assert ps is not None and ps.steps["a"].end is report
 
 
 @pytest.mark.parametrize("started_index,next_stage,expected", [
     (None, None, 0), (None, "s2", 1), (2, "s2", 2), (0, "s3", 2),
 ])
 def test_plan_state_stage_comes_from_starts_and_latest_next(started_index, next_stage, expected):
-    p = {"entry_id": "t1.2", "action": "PLAN", "decision": "plan",
+    p = {"id": "t1.2", "action": "PLAN", "decision": "plan",
          "stages": normalize_stages([{"steps": [step(sid)]} for sid in ("a", "b", "c")])}
     entries = [p]
     if started_index is not None:
-        entries.append({"action": "STEP_START", "plan_entry": p["entry_id"],
+        entries.append({"action": "STEP_START", "plan": p["id"],
                         "step": "a", "stage_index": started_index})
     if next_stage is not None:
         entries.extend([
-            {"action": "PLAN", "decision": "next", "stage": "s3", "plan_entry": p["entry_id"]},
-            {"action": "PLAN", "decision": "next", "stage": next_stage, "plan_entry": p["entry_id"]},
+            {"action": "PLAN", "decision": "next", "stage": "s3", "plan": p["id"]},
+            {"action": "PLAN", "decision": "next", "stage": next_stage, "plan": p["id"]},
         ])
     ps = plan_state(entries)
     assert ps is not None and ps.stage_index == expected
@@ -334,13 +322,13 @@ def test_plan_status_without_plan_keeps_view_shape_and_filters_cost_values():
 
 
 def test_plan_status_preserves_stage_order_and_singular_current_step():
-    p = {"entry_id": "t1.2", "action": "PLAN", "decision": "plan",
+    p = {"id": "t1.2", "action": "PLAN", "decision": "plan",
          "stages": normalize_stages([{"steps": [step(sid) for sid in ("a", "b", "c", "d")]}])}
     entries = [p, *[
-        {"action": "STEP_START", "step": sid, "plan_entry": p["entry_id"], "stage_index": 0}
+        {"action": "STEP_START", "step": sid, "plan": p["id"], "stage_index": 0}
         for sid in ("d", "c", "b", "a")
-    ], {"action": "REPORT", "step": "b", "plan_entry": p["entry_id"]},
-        {"action": "BLOCKED", "step": "c", "plan_entry": p["entry_id"]}]
+    ], {"action": "REPORT", "step": "b", "plan": p["id"]},
+        {"action": "BLOCKED", "step": "c", "plan": p["id"]}]
     status = plan_status({"entries": entries})
     assert status["plan"] is p and status["latest"] is p and status["plans"] == 1
     assert status["waiting"] == ["a", "d"]
@@ -426,8 +414,9 @@ def test_cost_cap_allows_only_finishing(e):
     parent(e, max_cost_usd=1.0)
     pid = plan(e, [{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("b")]}])
     with open(e.blackboard_file, "a") as f:  # a finished run that spent the budget
-        f.write(json.dumps({"entry_id": "t1.99", "task": "t1", "action": "AGENT_FINISHED", "role": "explorer",
-                            "started_id": "t1.9", "outcome": "ok", "cost_usd": 1.25, "timestamp": 1.0}) + "\n")
+        f.write(json.dumps({"id": "t1#99", "task": "t1", "kind": "event", "action": "AGENT_FINISHED",
+                            "role": "explorer", "started": "t1#9", "outcome": "ok", "cost_usd": 1.25,
+                            "timestamp": 1.0}) + "\n")
     report(e, "t1", "a")
     ps = e.plan_status("t1")
     assert ps["over_budget"] and ps["cost_usd"] == 1.25
@@ -444,7 +433,7 @@ def test_ask_and_reply(e):
     assert e.plan_status("t1")["awaiting_reply"]
     rid = e.reply_task("t1", "No new dependencies.")
     rec = e.get_blackboard_state("t1")["entries"][-1]
-    assert rec["entry_id"] == rid and rec["action"] == "HUMAN_REPLY" and rec["reply_to"] == ask
+    assert rec["id"] == rid and rec["action"] == "HUMAN_REPLY" and rec["reply_to"] == ask
     ps = e.plan_status("t1")
     assert ps["replied"] and not ps["awaiting_reply"]
     with pytest.raises(PlanRejected, match="no open question"):
@@ -460,4 +449,4 @@ def test_block_step_records_blocked(e):
     recs = lines(e)
     blk = [r for r in recs if r.get("action") == "BLOCKED"]
     assert len(blk) == 1 and blk[0]["step"] == "a" and blk[0]["task"] == "t1"
-    assert blk[0]["plan_entry"] == pid
+    assert blk[0]["plan"] == pid

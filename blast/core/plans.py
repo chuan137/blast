@@ -11,11 +11,11 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Literal, Mapping, Optional, Tuple, TypedDict, cast
 
+from .common import AGENT_FINISHED, STEP_START
 from .errors import PlanRejected
 
 PLAN = "PLAN"
 REPORT = "REPORT"
-STEP_START = "STEP_START"
 BLOCKED = "BLOCKED"
 AUTO_TAG = "auto"
 HUMAN_REPLY = "HUMAN_REPLY"
@@ -208,8 +208,8 @@ class Stage(TypedDict):
 
 
 class Plan(TypedDict):
-    """A PLAN entry with decision ``plan``. Its entry_id is the plan's id."""
-    entry_id: str
+    """A PLAN message with decision ``plan``. Its id is the plan's id."""
+    id: str
     decision: str
     stages: List[Stage]
 
@@ -270,31 +270,29 @@ def plan_state(entries: List[Dict[str, Any]]) -> Optional[PlanState]:
     """The plan being run on a task with these ``entries`` (its latest ``plan``
     decision), or None when it has none.
 
-    The current stage is the highest stage_index of the plan's STEP_START entries or
-    the stage named by its latest ``next`` decision. Only entries of this plan count: STEP_START
-    and ``next`` carry ``plan_entry``; a REPORT or BLOCKED without one counts for
-    whichever plan has that step id."""
+    The current stage is the highest stage_index of the plan's STEP_START events or
+    the stage named by its latest ``next`` decision. Only records of this plan count:
+    STEP_START, REPORT, BLOCKED and ``next`` carry ``plan`` (the plan message's id)."""
     plan = next((r for r in reversed(entries)
                  if r.get("action") == PLAN and r.get("decision") == "plan"), None)
     if plan is None:
         return None
-    eid = plan.get("entry_id")
+    pid = plan.get("id")
     events: Dict[str, Dict[str, Dict[str, Any]]] = {STEP_START: {}, REPORT: {}, BLOCKED: {}}
     stage_id = None
     started_stage_index = 0
     for entry in entries:
-        if entry.get("plan_entry") not in (None, eid):
+        if entry.get("plan") != pid:
             continue
         action, sid = entry.get("action"), entry.get("step")
         if action in (REPORT, BLOCKED) and sid:
             events[action][sid] = entry
-        elif entry.get("plan_entry") == eid:
-            if action == STEP_START:
-                started_stage_index = max(started_stage_index, entry.get("stage_index", 0))
-                if sid:
-                    events[STEP_START][sid] = entry
-            elif action == PLAN and entry.get("decision") == "next":
-                stage_id = entry.get("stage")
+        elif action == STEP_START:
+            started_stage_index = max(started_stage_index, entry.get("stage_index", 0))
+            if sid:
+                events[STEP_START][sid] = entry
+        elif action == PLAN and entry.get("decision") == "next":
+            stage_id = entry.get("stage")
     next_stage_index = next((i for i, s in enumerate(plan.get("stages") or [])
                              if s.get("id") == stage_id), 0)
 
@@ -326,7 +324,7 @@ def is_auto_task(t: Dict[str, Any]) -> bool:
 def run_cost(entries: List[Dict[str, Any]]) -> float:
     total = 0.0
     for r in entries:
-        if r.get("action") == "AGENT_FINISHED":
+        if r.get("action") == AGENT_FINISHED:
             c = r.get("cost_usd")
             if isinstance(c, (int, float)) and not isinstance(c, bool):
                 total += float(c)
@@ -334,7 +332,7 @@ def run_cost(entries: List[Dict[str, Any]]) -> float:
 
 
 def plan_status(parent: Dict[str, Any]) -> Dict[str, Any]:
-    """Where a parent task stands, derived purely from its own entries.
+    """Where a parent task stands, derived purely from its own records (messages and events).
 
     Returns:
       latest          the latest PLAN record (any decision), or None

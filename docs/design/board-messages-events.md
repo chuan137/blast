@@ -1,0 +1,97 @@
+# Board: messages and events in one log
+
+Status: accepted 2026-11-07. Alpha: no backward compatibility, old boards are not migrated.
+
+## Problem
+
+`blackboard.jsonl` mixes what agents and people *say* (PLAN, REPORT, ...) with runtime
+bookkeeping (AGENT_STARTED/FINISHED, STEP_START) and task metadata changes (TAG_TASK,
+EXTEND_BUDGET). All share one id counter, so `bb show` (which hides bookkeeping) shows
+gaps (t1.2, t1.4, t1.6 ...), STEP_START prints as an empty message, and readers filter
+by hard-coded action lists (`RUN_ACTIONS` in engine.py and dashboard.py).
+
+## Design
+
+One file per project, `blackboard.jsonl`, append-only, one lock, file order = global order.
+Every record has a `kind`:
+
+| kind    | what                                       | id series      |
+|---------|--------------------------------------------|----------------|
+| `msg`   | something an agent or person said/decided  | `t1.1, t1.2 …` (no gaps) |
+| `event` | runtime bookkeeping and task metadata      | `t1#1, t1#2 …` |
+
+Both series are per task and independent. The id field is `id` (replaces `entry_id`).
+
+### Messages (`kind: "msg"`)
+
+PROPOSE, SPIKE_RESULT, CRITIQUE, DECIDER_CHECK, PLAN, REPORT, BLOCKED, HUMAN_REPLY, CHECKPOINT
+(and COMPACT_SUMMARY, still read), RESOLVE_TASK (carries the conclusion text).
+Required: `id`, `task`, `kind`, `action`, `author`, `summary`, `timestamp`. Other fields
+per action as before. REPORT, BLOCKED and PLAN/`next` carry `plan` (the plan message id,
+formerly `plan_entry`); links are `{"relation", "id"}`.
+
+### Events (`kind: "event"`)
+
+| action          | meaning |
+|-----------------|---------|
+| `TASK_CREATED`  | replaces DECLARE_TASK: title, target, constraints, tags, budget_max_turns, max_cost_usd, author; `number` for a hand-written task id; optional summary, refs, metadata |
+| `TASK_UPDATED`  | metadata change: `changes` = {field: new value} over title, target, constraints, tags, budget_max_turns, max_cost_usd, status. Replaces TAG_TASK (`changes.tags` = the new full list) and EXTEND_BUDGET (`changes` = new `budget_max_turns` + `status: EXPLORING`); the person's text is kept as optional `reason` |
+| `STEP_START`    | a plan step started (`step`, `stage`, `stage_index`, `plan` = msg id, `role`, `model`) |
+| `AGENT_STARTED` | runner started a process (`role`, `pid`, `cwd`, `session_id`, ...; `step` and `plan` for a plan step) |
+| `AGENT_FINISHED`| runner process ended (`started` = event id of its AGENT_STARTED, `outcome`) |
+
+Required: `id`, `task`, `kind`, `action`, `timestamp`; per-action fields validated on write
+(`blast.core.common.new_record`, which also refuses a message written as an event and the
+other way round). Events have no `summary`: readers render them from their fields
+(`blast.core.event_text`).
+
+### Rules
+
+- Events may reference messages (e.g. STEP_START.plan, AGENT_STARTED.plan); messages never
+  reference events.
+- Task metadata (title, target, constraints, tags, budgets, status) is derived by replaying
+  TASK_CREATED/TASK_UPDATED (and status transitions implied by messages, as today). There is
+  no separate metadata file.
+- Turn accounting, agent prompts, `bb show`, and anything "the board says" read only
+  `kind == "msg"`. Filters key on `kind`, never on action lists.
+- `bb show` prints messages only; `bb show --all` interleaves events. A STEP_START event line
+  renders its step/stage/role/model, never an empty text.
+- Dashboard: message cards from msgs; runs/steps panels from events.
+- Ref files are named after message ids (`refs/t1.3-handoff.md`).
+
+## Implementation decisions
+
+Choices made while implementing, beyond the design above:
+
+- **Task state.** A replayed task keeps `entries` (all its records, messages and events,
+  in board order: run pairing and plan state need the order), plus `messages` and `events`
+  split by kind. Turn accounting, the stagnation rule and `get_task_turn_context` read
+  `messages`. The board-wide `state["entries"]` maps every record id to its record.
+- **Reopening.** `TASK_UPDATED` with `changes.status == "EXPLORING"` reopens the task: it also
+  clears a decider's STOP, the conclusion, the chosen idea and the learning ids (what
+  EXTEND_BUDGET did). `blast bb extend` always writes it with the new budget.
+- **Numbers.** Every task is numbered when it is created (tN, or `number` in TASK_CREATED for
+  a hand-written id), so the NUMBER_TASKS alias record, `b_<8hex>` ids and the positional
+  `tN.k` fallback are gone; `blast bb number` stays as a command with nothing to do.
+  Hand-written ids may not contain `#`. `declare_task` returns the TASK_CREATED id (`tN#1`);
+  a task's first message is `tN.1`.
+- **Legacy reading removed.** The topic-era alias map (`upgrade_board_record`), the folding of
+  pre-`summary` text fields in `entry_text`, REPORT/BLOCKED without `plan`, and step runs
+  without a `step` tag are no longer read. `pair_runs(step_id=, plan=)` and
+  `attempts_for_step` keep only runs tagged with that step and plan.
+- **Retry counting.** Attempts are counted since the last progress record: any message, or a
+  TASK_CREATED / TASK_UPDATED event (`blast.core.runs.is_progress`).
+- **Renames in the API.** `plan_entry_id` parameters are `plan_id`; `finish_run(task, started,
+  ...)`; run summaries say `started`; an AGENT_STARTED's `work` names its message as `work.id`.
+  `record_turn`, `decide_turn` and `resolve_task` no longer take a caller-fixed id.
+- **`bb show --all`** interleaves events with the messages after the latest checkpoint
+  (`--last N` then counts both); with `--json` the events appear in `subsequent_entries`.
+- **Dashboard.** `replay_blackboard` gives each task `turns` (messages, the cards) and `events`;
+  every record carries `seq`, its line in the file, and the page merges both by `seq`
+  (`timelineOf`) to draw task updates and step starts as one-line rows. Runs still come from
+  the AGENT_* events. The dashboard's own writes (extend, resolve) go through `new_record`.
+
+## Out of scope
+
+Migration of existing boards (alpha: delete old `~/.blast` project boards), a metadata
+cache file, renaming the file.

@@ -834,8 +834,7 @@
     }
 
     // The search box finds tasks the way `blast bb show` does (match_task in
-    // blast/core/common.py): an id (t12 or an old t_...), a number (12, #12, t12, including
-    // numbers given to old tasks), else every word of the query in the title. A filter
+    // blast/core/common.py): an id (t12 or hand-written), a number (12, #12, t12), else every word of the query in the title. A filter
     // shows all matches, so several title matches are simply listed.
     function taskMatchesSearch(t, search) {
       const q = search.trim();
@@ -950,9 +949,9 @@
     function taskLastActivity(t) {
       if (t._last === undefined) {
         t._last = 0;
-        t.turns.forEach(function(tn) { tn.entries.forEach(function(e) {
+        timelineOf(t).forEach(function(e) {
           if (typeof e.timestamp === 'number' && e.timestamp > t._last) t._last = e.timestamp;
-        }); });
+        });
       }
       return t._last;
     }
@@ -1058,7 +1057,7 @@
       const goal = document.getElementById('task-goal');
       goal.classList.remove('is-open');
       const declares = [];
-      task.turns.forEach(function(tn) { tn.entries.forEach(function(e) { if (e.action === 'DECLARE_TASK') declares.push(e); }); });
+      eventsOf(task).forEach(function(e) { if (e.action === 'TASK_CREATED' || (e.action === 'TASK_UPDATED' && (e.changes || {}).status === 'EXPLORING')) declares.push(e); });
       const fmtWhen = function(ts) {
         return ts ? new Date(ts * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
       };
@@ -1166,41 +1165,36 @@
       const seen = streamState.seen[task.id];  // unset on a task's first render: nothing animates in
       const nextSeen = {};
 
-      var html = '', prev = null, fresh = 0, declares = 0, lastDay = null;
-      task.turns.forEach(function(turnObj) {
-        turnObj.entries.forEach(function(entry, idx) {
+      var html = '', prev = null, fresh = 0, lastDay = null;
+      var timeline = timelineOf(task), turnNow = 1;
+      timeline.forEach(function(entry, idx) {
           var out;
-          // The first declare is what the pinned header shows; a later one reopened the task
-          if (entry.action === 'DECLARE_TASK' && declares++ === 0) return;
+          if (typeof entry.turn === 'number' && entry.turn > 0) turnNow = entry.turn;
+          // The pinned header shows the task's creation
+          if (entry.action === 'TASK_CREATED') return;
           var day = entry.timestamp ? new Date(entry.timestamp * 1000).toDateString() : null;
           var newDay = !!day && day !== lastDay;
           if (newDay) { html += renderDaySep(entry.timestamp); lastDay = day; prev = null; }
-          if (entry.action === 'DECLARE_TASK') {
-            out = renderEventRow(entry, 'reopen');
+          if (entry.kind === 'event') {
+            out = renderEventRow(entry);
             prev = null;
           } else if (entry.action === 'DECIDER_CHECK') {
             // A close right after says it all: the STOP then stays folded
-            var closedNext = turnObj.entries.slice(idx + 1).some(function(e) { return e.action === 'RESOLVE_TASK'; });
+            var turnHere = turnNow;
+            var closedNext = timeline.slice(idx + 1).some(function(e) { return e.action === 'RESOLVE_TASK' && (e.turn || turnHere) === turnHere; });
             out = renderDeciderRow(entry, closedNext);
             prev = null;
-          } else if (entry.action === 'EXTEND_BUDGET') {
-            out = renderEventRow(entry, 'extend');
-            prev = null;
-          } else if (entry.action === 'TAG_TASK') {
-            out = renderEventRow(entry, 'tag');
-            prev = null;
           } else {
-            // Consecutive entries by one author in one turn read as one speaker
-            var cont = !!prev && prev.author === (entry.author || 'agent') && prev.turn === turnObj.turn;
-            out = renderMessage(entry, cont, turnObj.turn);
-            prev = { author: entry.author || 'agent', turn: turnObj.turn };
+            // Consecutive messages by one author in one turn read as one speaker
+            var cont = !!prev && prev.author === (entry.author || 'agent') && prev.turn === turnNow;
+            out = renderMessage(entry, cont, turnNow);
+            prev = { author: entry.author || 'agent', turn: turnNow };
           }
-          if (entry.entry_id) {
-            if (seen && !seen[entry.entry_id]) { fresh++; out = out.replace(/^<(\w+) class="/, '<$1 class="is-new '); }
-            nextSeen[entry.entry_id] = 1;
+          if (entry.id) {
+            if (seen && !seen[entry.id]) { fresh++; out = out.replace(/^<(\w+) class="/, '<$1 class="is-new '); }
+            nextSeen[entry.id] = 1;
           }
           html += out;
-        });
       });
       html += renderLiveTail(task);
 
@@ -1230,20 +1224,29 @@
     function isPlanTask(t) { return isAutoParent(t); }
     function taskById(id) { return TASKS_DATA.find(function(t) { return t.id === id; }); }
     function planGroup(task) { return [task]; }
+    // A task's messages (what agents and people said), in board order
     function entriesOf(t) {
       var out = [];
       t.turns.forEach(function(tn) { tn.entries.forEach(function(e) { out.push(e); }); });
-      return out;
+      return out.sort(function(a, b) { return (a.seq || 0) - (b.seq || 0); });
+    }
+    // A task's events (task created/updated, step starts, agent runs), in board order
+    function eventsOf(t) { return t.events || []; }
+    function isRunEvent(e) { return e.action === 'AGENT_STARTED' || e.action === 'AGENT_FINISHED'; }
+    // Messages and the events worth a line (runs show as their own cards), in board order
+    function timelineOf(t) {
+      return entriesOf(t).concat(eventsOf(t).filter(function(e) { return !isRunEvent(e); }))
+        .sort(function(a, b) { return (a.seq || 0) - (b.seq || 0); });
     }
     // The latest PLAN entry with decision='plan' (the one that carries stages[])
     function latestPlanDecision(task) {
       var plans = entriesOf(task).filter(function(e) { return e.action === 'PLAN' && e.decision === 'plan'; });
       return plans.length ? plans[plans.length - 1] : null;
     }
-    // Current stage index: highest stage_index seen in STEP_START entries, or 0
+    // Current stage index: highest stage_index seen in STEP_START events, or 0
     function currentStageIndex(task) {
       var si = 0;
-      entriesOf(task).forEach(function(e) {
+      eventsOf(task).forEach(function(e) {
         if (e.action === 'STEP_START' && typeof e.stage_index === 'number' && e.stage_index > si) si = e.stage_index;
       });
       return si;
@@ -1260,7 +1263,7 @@
       var entries = entriesOf(task);
       if (entries.find(function(e) { return e.action === 'REPORT' && e.step === stepId; }))    return { key: 'reported', label: 'reported' };
       if (entries.find(function(e) { return e.action === 'BLOCKED' && e.step === stepId; }))   return { key: 'blocked',  label: 'blocked' };
-      if (entries.find(function(e) { return e.action === 'STEP_START' && e.step === stepId; })) return { key: 'running',  label: 'running' };
+      if (eventsOf(task).find(function(e) { return e.action === 'STEP_START' && e.step === stepId; })) return { key: 'running',  label: 'running' };
       return { key: 'pending', label: 'not started' };
     }
     function hasReport(t) { return entriesOf(t).some(function(e) { return e.action === 'REPORT'; }); }
@@ -1297,7 +1300,6 @@
       var items = [], n = 0;
       var src = null;  // entries all live on the task itself
       entriesOf(task).forEach(function(e) {
-        if (e.action === 'DECLARE_TASK') return;
         items.push({ ts: e.timestamp || 0, n: n++, kind: 'entry', e: e, src: src });
       });
       (task.runs || []).forEach(function(r) {
@@ -1312,7 +1314,7 @@
     function renderPlanStages(entry, parent) {
       var planEntry = entry;
       if (entry.decision === 'next') {
-        planEntry = entriesOf(parent).find(function(x) { return x.entry_id === entry.plan_entry; }) || null;
+        planEntry = entriesOf(parent).find(function(x) { return x.id === entry.plan; }) || null;
       }
       if (!planEntry || !planEntry.stages) return '';
       var stages = planEntry.stages.filter(function(st) { return entry.decision !== 'next' || st.id === entry.stage; });
@@ -1341,7 +1343,7 @@
       if (secs !== null) parts.push(secs + 's');
       if (typeof r.cost_usd === 'number') parts.push('$' + r.cost_usd.toFixed(3));
       var u = r.usage;
-      var tip = [r.started_id, r.session_id ? 'session ' + r.session_id : '',
+      var tip = [r.started, r.session_id ? 'session ' + r.session_id : '',
         u ? 'tokens in ' + (u.in || 0) + ' · cache write ' + (u.cache_write || 0) + ' · cache read ' + (u.cache_read || 0) + ' · out ' + (u.out || 0) : ''
       ].filter(Boolean).join('\n');
       return eventRow({
@@ -1356,8 +1358,8 @@
       var st = e.status || 'RESOLVED';
       var text = String(e.summary || '').replace(/^Accepted \([^)]*\):\s*/, '');
       return eventRow({
-        eid: e.entry_id, cls: st === 'RESOLVED' ? '' : 'is-forced', icon: ICON_CHECK,
-        title: (e.entry_id || '') + (e.timestamp ? ' · ' + fmtFull(e.timestamp) : ''),
+        eid: e.id, cls: st === 'RESOLVED' ? '' : 'is-forced', icon: ICON_CHECK,
+        title: (e.id || '') + (e.timestamp ? ' · ' + fmtFull(e.timestamp) : ''),
         label: '<b>' + escapeHtml(e.author || 'agent') + '</b> ' + (st === 'RESOLVED' ? 'accepted' : 'closed (' + escapeHtml(statusLabel(st).toLowerCase()) + ')') +
                ' step <b>' + escapeHtml(step.step || taskLabel(step)) + '</b>' + (text ? ' ·' : ''),
         text: text,
@@ -1380,7 +1382,7 @@
         var replied = entries.some(function(e) { return e.action === 'HUMAN_REPLY' && e.timestamp > latest.timestamp; });
         return replied ? 'planner reads your reply' : 'you answer the planner\u2019s question';
       }
-      var planEntry = dec === 'plan' ? latest : entries.find(function(e) { return e.entry_id === latest.plan_entry; });
+      var planEntry = dec === 'plan' ? latest : entries.find(function(e) { return e.id === latest.plan; });
       if (!planEntry || !planEntry.stages) return '';
       var stageId = dec === 'next' ? latest.stage : planEntry.stages[0].id;
       var si = planEntry.stages.findIndex(function(st) { return st.id === stageId; });
@@ -1391,7 +1393,7 @@
       });
       if (waiting.length) {
         return 'after ' + waiting.map(function(sid) {
-          var e = entries.find(function(x) { return x.action === 'STEP_START' && x.step === sid; });
+          var e = eventsOf(task).find(function(x) { return x.action === 'STEP_START' && x.step === sid; });
           return escapeHtml((e && e.role) || 'agent') + ' ' + escapeHtml(sid);
         }).join(' and ') +
                ' reports: ' + (si + 1 < planEntry.stages.length ? 'the manager reviews stage ' + escapeHtml(stageId) + ' and starts ' + escapeHtml(planEntry.stages[si + 1].id)
@@ -1432,16 +1434,16 @@
       runs.forEach(function(x) {
         var run = x.run, lo = (run.started_at || 0) - 1, hi = run.finished_at ? run.finished_at + 1 : Infinity, rows = [];
         entriesOf(task).forEach(function(e) {
-          if (used[e.entry_id] || e.action === 'DECLARE_TASK' || e.author !== run.author) return;
+          if (used[e.id] || e.author !== run.author) return;
           var ts = e.timestamp || 0;
-          if (ts >= lo && ts <= hi) { used[e.entry_id] = 1; rows.push({ e: e, t: task }); }
+          if (ts >= lo && ts <= hi) { used[e.id] = 1; rows.push({ e: e, t: task }); }
         });
         rows.sort(function(a, b) { return (a.e.timestamp || 0) - (b.e.timestamp || 0); });
         items.push({ kind: 'card', ts: run.started_at || 0, run: run, owner: task, rows: rows });
       });
       var n = 0;
-      entriesOf(task).forEach(function(e) {  // what no run wrote (a person's reply, a manual close): a plain message
-        if (used[e.entry_id] || e.action === 'DECLARE_TASK') return;
+      timelineOf(task).forEach(function(e) {  // what no run wrote (a person's reply, a manual close, task updates)
+        if (used[e.id] || e.action === 'TASK_CREATED' || e.action === 'STEP_START') return;
         items.push({ kind: 'entry', ts: e.timestamp || 0, e: e, src: null });
       });
       items.forEach(function(it, i) { it.n = i; });
@@ -1491,8 +1493,8 @@
 
       return (
         '<article class="ac' + (run.active ? ' is-working' : '') + '" style="--ac-hue: ' + (ROLE_HUE[role] || 'var(--border-subtle)') + '"' +
-          ' data-eid="' + escapeHtml(run.started_id || '') + '" title="' + escapeHtml([run.author, run.session_id ? 'session ' + run.session_id : '', run.started_id].filter(Boolean).join(' · ')) + '">' +
-          rows.map(function(x) { return '<a class="ac-anchor" id="entry-' + escapeHtml(x.e.entry_id || '') + '"></a>'; }).join('') +
+          ' data-eid="' + escapeHtml(run.started || '') + '" title="' + escapeHtml([run.author, run.session_id ? 'session ' + run.session_id : '', run.started].filter(Boolean).join(' · ')) + '">' +
+          rows.map(function(x) { return '<a class="ac-anchor" id="entry-' + escapeHtml(x.e.id || '') + '"></a>'; }).join('') +
           '<header class="ac-head"><b class="ac-role">' + escapeHtml(role) + '</b>' + (m ? '<span class="ac-model">' + escapeHtml(m) + '</span>' : '') +
             (label ? '<span class="ac-dec ac-dec-' + escapeHtml(plan.decision) + '">' + escapeHtml(label) + '</span>' : '') +
             (run.active ? '<span class="dots"><i></i><i></i><i></i></span><span class="ac-model">working</span>' : '') +
@@ -1518,13 +1520,12 @@
         var day = it.ts ? new Date(it.ts * 1000).toDateString() : null;
         if (day && day !== lastDay) { html += renderDaySep(it.ts); lastDay = day; }
         if (it.kind === 'card') {
-          out = renderAgentCard(task, it); key = it.run.started_id;
+          out = renderAgentCard(task, it); key = it.run.started;
         } else {
           var e = it.e;
-          key = e.entry_id;
-          if (e.action === 'DECIDER_CHECK') out = renderDeciderRow(e, false);
-          else if (e.action === 'EXTEND_BUDGET') out = renderEventRow(e, 'extend');
-          else if (e.action === 'TAG_TASK') out = renderEventRow(e, 'tag');
+          key = e.id;
+          if (e.kind === 'event') out = renderEventRow(e);
+          else if (e.action === 'DECIDER_CHECK') out = renderDeciderRow(e, false);
           else out = renderMessage(e, false, null, { model: entryModel(task, e) });
         }
         if (key) {
@@ -1820,7 +1821,7 @@
     function renderMessage(entry, cont, turnNum, opts) {
       opts = opts || {};
       var author = entry.author || 'agent';
-      var eid = entry.entry_id || '';
+      var eid = entry.id || '';
       var kind = entryKind(entry);
       var open = streamState.expand[eid] === true;
 
@@ -1831,10 +1832,8 @@
         if (k !== 'file' && v !== null && typeof v !== 'object') facts.push('<span>' + escapeHtml(k) + ' <b>' + escapeHtml(String(v)) + '</b></span>');
       });
       var links = entry.links || [];
-      if (!links.length && entry.parent_id) links = [{ relation: 'refines', entry_id: entry.parent_id }];
-      if (!links.length && entry.idea_id) links = [{ relation: entry.action === 'CRITIQUE' ? 'reviews' : 'tests', entry_id: entry.idea_id }];
       links.forEach(function(link) {
-        facts.push('<span>' + escapeHtml(link.relation) + ' <b>' + escapeHtml(link.entry_id) + '</b></span>');
+        facts.push('<span>' + escapeHtml(link.relation) + ' <b>' + escapeHtml(link.id) + '</b></span>');
       });
       if (entry.confidence !== undefined) facts.push('<span>confidence <b>' + escapeHtml(String(entry.confidence)) + '</b></span>');
       var files = entryFiles(entry);
@@ -1997,37 +1996,41 @@
       return eventRow({
         headHtml: renderInline(splitSummary(head || text).head),
         cls: 'is-decider' + (isStop ? ' is-stop' : '') + (forced ? ' is-forced' : ''),
-        eid: entry.entry_id, title: (entry.entry_id || '') + (entry.timestamp ? ' · ' + fmtFull(entry.timestamp) : ''),
+        eid: entry.id, title: (entry.id || '') + (entry.timestamp ? ' · ' + fmtFull(entry.timestamp) : ''),
         icon: isStop ? (forced ? ICON_HALT : ICON_CHECK) : ICON_NEXT,
         label: label, text: text, expandable: true, open: isStop && !closedNext,
       });
     }
 
-    // "+a -b" for a TAG_TASK entry
-    function tagChange(entry) {
-      return (entry.add || []).map(function(g) { return '+' + g; })
-        .concat((entry.remove || []).map(function(g) { return '-' + g; })).join(' ');
+    // "tags a, b · budget 5 turns" for a TASK_UPDATED event
+    function changeText(entry) {
+      var c = entry.changes || {};
+      return Object.keys(c).filter(function(k) { return k !== 'status'; }).map(function(k) {
+        var v = c[k];
+        if (k === 'budget_max_turns') return 'budget ' + v + (v === 1 ? ' turn' : ' turns');
+        return k.replace(/_/g, ' ') + ' ' + (Array.isArray(v) ? (v.join(', ') || 'none') : String(v));
+      }).join(' · ');
     }
 
-    // Budget extensions, tag changes and reopenings: who did it, one line
-    function renderEventRow(entry, kind) {
-      var who = '<b>' + escapeHtml(entry.author || 'agent') + '</b>';
-      var label, icon, text = (entry.summary || entry.reason || '').trim();
-      if (kind === 'extend') {
-        var n = entry.additional_turns || 1;
-        label = who + ' extended the budget by ' + n + (n === 1 ? ' turn' : ' turns');
-        icon = ICON_PLUS;
+    // Task updates (budget, tags, reopening) and step starts: one line each
+    function renderEventRow(entry) {
+      var who = '<b>' + escapeHtml(entry.author || 'blast') + '</b>';
+      var label, icon = ICON_PLUS, text = (entry.reason || '').trim();
+      if (entry.action === 'STEP_START') {
+        label = who + ' started step <b>' + escapeHtml(entry.step || '') + '</b> · ' + escapeHtml(entry.role || '') +
+          (entry.model ? ' · ' + escapeHtml(entry.model) : '') + ' · stage ' + escapeHtml(entry.stage || '');
+        icon = ICON_NEXT;
+      } else if (entry.action === 'TASK_UPDATED') {
+        var reopened = (entry.changes || {}).status === 'EXPLORING';
+        var what = changeText(entry);
+        label = who + (reopened ? ' reopened the task' + (what ? ' · ' + escapeHtml(what) : '') : ' set ' + escapeHtml(what));
+        if (reopened) icon = ICON_REOPEN;
         if (/^Budget extended by \d+ turn/i.test(text)) text = '';  // the default text repeats the label
-      } else if (kind === 'tag') {
-        label = who + ' changed tags ' + escapeHtml(tagChange(entry));
-        icon = ICON_PLUS;
-        if (/^Tags [+-]/.test(text)) text = '';  // the default text repeats the label
       } else {
-        label = who + ' reopened the task' + (entry.budget_max_turns ? ' · budget ' + entry.budget_max_turns + ' turns' : '');
-        icon = ICON_REOPEN;
+        label = who + ' ' + escapeHtml(String(entry.action || '').toLowerCase().replace(/_/g, ' '));
       }
       return eventRow({
-        eid: entry.entry_id, title: (entry.entry_id || '') + (entry.timestamp ? ' · ' + fmtFull(entry.timestamp) : ''),
+        eid: entry.id, title: (entry.id || '') + (entry.timestamp ? ' · ' + fmtFull(entry.timestamp) : ''),
         icon: icon, label: label + (text ? ' ·' : ''), text: text,
       });
     }
@@ -2042,7 +2045,7 @@
         var turnNow = task.turns.length ? task.turns[task.turns.length - 1].turn : 1;
         return eventRow({
           cls: 'is-live is-working', icon: '<span class="dots"><i></i><i></i><i></i></span>',
-          title: [run.author, run.session_id ? 'session ' + run.session_id : '', run.started_id].filter(Boolean).join(' · '),
+          title: [run.author, run.session_id ? 'session ' + run.session_id : '', run.started].filter(Boolean).join(' · '),
           label: '<b>' + escapeHtml(who) + '</b> working on turn ' + turnNow,
           headHtml: run.started_at ? '<span data-since="' + run.started_at + '" data-prefix="started ">started ' + relTime(run.started_at) + '</span>' : '',
           expandable: false,
@@ -2050,15 +2053,15 @@
       }
       if (task.status !== 'EXPLORING') return '';
       var last = null, lastTs = 0;
-      task.turns.forEach(function(tn) { tn.entries.forEach(function(e) {
+      timelineOf(task).forEach(function(e) {
         last = e;
         if (e.timestamp > lastTs) lastTs = e.timestamp;
-      }); });
+      });
       var lastTurn = task.turns.length ? task.turns[task.turns.length - 1].turn : 1;
       var label;
-      if (!last || (last.action === 'DECLARE_TASK' && task.total_entries <= 1)) label = 'Waiting for the first turn';
+      if (!last || (last.action === 'TASK_CREATED' && task.total_entries === 0)) label = 'Waiting for the first turn';
       else if (last.action === 'DECIDER_CHECK' && last.verdict !== 'STOP') label = 'Waiting for turn ' + (lastTurn + 1);
-      else if (last.action === 'DECIDER_CHECK' || last.action === 'DECLARE_TASK' || last.action === 'EXTEND_BUDGET') label = 'Waiting for the next turn';
+      else if (last.action === 'DECIDER_CHECK' || last.kind === 'event') label = 'Waiting for the next turn';
       else label = 'Turn ' + lastTurn + ' in progress';
       return eventRow({
         cls: 'is-live', icon: '<span class="dots"><i></i><i></i><i></i></span>',
@@ -2105,7 +2108,7 @@
       const container = document.getElementById('view-timeline');
       var groups;
       if (isPlanTask(task)) {  // no turns: the task's entries in one group
-        groups = [{ title: 'Plan', entries: entriesOf(task).filter(function(e) { return e.action !== 'DECLARE_TASK'; }) }]
+        groups = [{ title: 'Plan', entries: entriesOf(task) }]
           .filter(function(g) { return g.entries.length; });
       } else {
         groups = task.turns.map(function(tn) { return { title: 'Turn ' + tn.turn, entries: tn.entries }; });
@@ -2117,13 +2120,10 @@
             '<div class="tl-head"><b>' + escapeHtml(turnObj.title) + '</b><span>' + n + (n === 1 ? ' entry' : ' entries') + '</span></div>' +
             turnObj.entries.map(function(e) {
               var kind = e.action === 'DECIDER_CHECK' ? 'decider · ' + String(e.verdict || '').toLowerCase()
-                : e.action === 'DECLARE_TASK' ? 'declared' : e.action === 'EXTEND_BUDGET' ? 'budget +' + (e.additional_turns || 1)
-                : e.action === 'TAG_TASK' ? 'tags ' + tagChange(e)
                 : entryKind(e).label;
-              var head = e.action === 'DECLARE_TASK' ? (e.title || '')
-                : splitSummary(String(e.summary || '').replace(/^(?:\[Mechanical Stop: [A-Z_]+\]\s*)+/, '')).head;
+              var head = splitSummary(String(e.summary || '').replace(/^(?:\[Mechanical Stop: [A-Z_]+\]\s*)+/, '')).head;
               return (
-                '<div onclick="jumpToEntry(\'' + e.entry_id + '\')" class="nav-item">' +
+                '<div onclick="jumpToEntry(\'' + e.id + '\')" class="nav-item">' +
                   '<span class="tl-kind">' + escapeHtml(kind) + '</span>' +
                   '<span class="label text-[var(--text-main)]">' + renderInline(head || '') + '</span>' +
                   '<span class="aside">' + escapeHtml(e.author || '') + '</span>' +

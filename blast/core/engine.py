@@ -2,6 +2,7 @@
 import fcntl
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -16,16 +17,11 @@ from .projects import (
     load_project,
     no_project_hint,
 )
-from .runs import RUN_ACTIONS
 from .blackboard import BlackboardMixin
 from .common import (
-    ENTRY_SEP,
     TASK_PREFIX,
-    task_number,
     append_record,
     deterministic_learning_id,
-    iter_records,
-    new_entry_id,
     new_event_id,
     new_memory_id,
     new_task_id,
@@ -98,7 +94,6 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
     _append = classmethod(lambda cls, path, entry: append_record(path, entry))
     _new_memory_id = staticmethod(new_memory_id)
     _new_event_id = staticmethod(new_event_id)
-    _new_entry_id = staticmethod(new_entry_id)
     _new_task_id = staticmethod(new_task_id)
     deterministic_learning_id = staticmethod(deterministic_learning_id)
 
@@ -108,7 +103,8 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
         repo: Any = None,
         include_ltm: bool = False,
     ) -> Dict[str, Any]:
-        """Return bounded context for the next turn: latest summary checkpoint + subsequent entries (G4).
+        """Return bounded context for the next turn: latest checkpoint + the messages after it (G4).
+        Only messages count: events (task metadata, step and run bookkeeping) never reach a prompt.
 
         If include_ltm is True and next_turn == 1:
         - If active memories in repo scope < 50: injects the scope memories
@@ -117,25 +113,13 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
           and target, returning results in 'ltm_memories' with 'ltm_source': 'hybrid_query'.
         """
         t = self.get_blackboard_state(task)
-        entries = t["entries"]
+        messages = t["messages"]
 
-        latest_checkpoint = None
-        checkpoint_idx = -1
-        for i, e in enumerate(entries):
+        checkpoint: Dict[str, Any] = {}
+        subsequent = messages
+        for i, e in enumerate(messages):
             if e.get("action") in ("CHECKPOINT", "COMPACT_SUMMARY"):
-                latest_checkpoint = e
-                checkpoint_idx = i
-
-        if latest_checkpoint is not None:
-            checkpoint = latest_checkpoint
-            subsequent = entries[checkpoint_idx + 1:]
-        else:
-            declare_rec = next((e for e in entries if e.get("action") == "DECLARE_TASK"), None)
-            checkpoint = declare_rec or {}
-            d_idx = entries.index(declare_rec) if declare_rec else -1
-            subsequent = entries[d_idx + 1:] if d_idx >= 0 else entries
-        # Run bookkeeping (AGENT_STARTED/FINISHED) is for runners, not for the next turn's prompt.
-        subsequent = [e for e in subsequent if e.get("action") not in RUN_ACTIONS]
+                checkpoint, subsequent = e, messages[i + 1:]
 
         next_t = t["current_turn"] if t["awaiting_decider"] else (t["current_turn"] + 1)
 
@@ -144,6 +128,7 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
             "title": t["title"],
             "target": t["target"],
             "constraints": t["constraints"],
+            "description": t.get("description", ""),
             "tags": t["tags"],
             "status": t["status"],
             "budget_max_turns": t["budget_max_turns"],
@@ -153,7 +138,7 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
             "turns_remaining": t["budget_remaining"],
             "awaiting_decider": t["awaiting_decider"],
             "checkpoint": checkpoint,
-            "latest_summary": checkpoint.get("summary") or t["target"],
+            "latest_summary": checkpoint.get("summary") or t.get("description") or t["target"],
             "subsequent_entries": subsequent,
             "last_decider_check": t["last_decider_check"],
         }
@@ -190,7 +175,7 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
     def resolve_ref(self, ref: str, *, _allow_project_prefix: bool = True) -> Optional[Dict[str, Any]]:
         """Resolve a ref (G3):
 
-        - ``t12.3`` / ``b_...``  entry on this project's board (new or old id; ``#12.3`` = t12.3)
+        - ``t12.3`` / ``t12#3``  message / event on this project's board (``#12.3`` = t12.3)
         - ``e_...``            long-term memory event (shared by every project)
         - ``refs/<file>`` etc. file under this project's directory
         - ``MEMORY.md``        the shared long-term memory view
@@ -231,22 +216,12 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
                 return None
 
         if "/" not in ref:
-            # Board entries by their stored id: old b_<8hex>, t12.3, t_<8hex>.3, or #12.3 for t12.3.
+            # Board records by id: t12.3 (message), t12#3 (event), or #12.3 for t12.3.
             eid = TASK_PREFIX + ref[1:] if ref.startswith("#") else ref
-            state = self.get_blackboard_state()
-            entry = state["entries"].get(eid)
-            head, sep, tail = eid.rpartition(ENTRY_SEP)
-            if entry is None and sep and tail.isdigit():
-                # tN.k is the k-th entry of task N, also when N is an old task's number
-                # and that entry is stored under a b_ id.
-                tid = state["numbers"].get(task_number(head))
-                entries = state["tasks"][tid]["entries"] if tid else []
-                if int(tail) < len(entries):
-                    entry = entries[int(tail)]
-                    eid = entry.get("entry_id") or eid
+            entry = self.get_blackboard_state()["entries"].get(eid)
             if entry:
                 return {"type": "blackboard_entry", "id": eid, "record": entry, "project": self.project_id}
-            if ref.startswith(("b_", "#")) or (sep and head and tail.isdigit()):
+            if ref.startswith("#") or re.fullmatch(rf"{TASK_PREFIX}\d+[.#]\d+", eid):
                 return None
 
         base = self.project_dir

@@ -80,19 +80,27 @@ def report(e, task, step_id):
         stage_index = ps["stage_index"]
         stage = ps["plan"]["stages"][stage_index]
         spec = next(s for s in stage["steps"] if s["id"] == step_id)
-        start_step(e, task, step_id, ps["plan"]["entry_id"], stage["id"], stage_index, spec["role"])
+        start_step(e, task, step_id, ps["plan"]["id"], stage["id"], stage_index, spec["role"])
     return e.report_step(task, step_id, f"{step_id} done.", refs=["refs/note.md"],
                          author="claude-explorer")
 
 
 def start_step(e, task, step_id, plan_eid, stage_id="s1", stage_index=0, role="explorer"):
-    return e.start_step(task, step_id, plan_entry_id=plan_eid, stage_id=stage_id,
+    return e.start_step(task, step_id, plan_id=plan_eid, stage_id=stage_id,
                         stage_index=stage_index, role=role, model=None)
 
 
-def failed_run(e, tid, role, cost=None):
-    s = e.start_run(tid, role, lambda t, ts: {"pid": 99999, "session_id": "s"}, timeout=60)
-    e.finish_run(tid, s["entry_id"], "error", cost_usd=cost)
+def failed_run(e, tid, role, cost=None, *, step_id=None, plan_id=None):
+    s = e.start_run(tid, role, lambda t, ts: {"pid": 99999, "session_id": "s"}, timeout=60,
+                    step_id=step_id, plan_id=plan_id)
+    e.finish_run(tid, s["id"], "error", cost_usd=cost)
+
+
+def attempt(e, tid, step_id, plan_id, role="explorer"):
+    """One try at a step, as the scheduler makes it: STEP_START, then a run of the step that
+    fails without a report."""
+    start_step(e, tid, step_id, plan_id, role=role)
+    failed_run(e, tid, role, step_id=step_id, plan_id=plan_id)
 
 
 @pytest.fixture
@@ -133,7 +141,7 @@ def test_each_step_is_one_run_of_its_role(e, parent):
 def test_step_policy_allows_other_steps_while_one_step_run_is_active(e, parent):
     pid = plan(e, [{"id": "s1", "steps": [step("a"), step("b")]}])
     e.start_run(parent, EXPLORER, lambda t, ts: {"pid": 4242, "session_id": "s"},
-                timeout=60, plan_entry_id=pid, step_id="a")
+                timeout=60, plan_id=pid, step_id="a")
     ts = tasks(e)
     assert open_works(ts[parent], alive=lambda pid: True)[0]["step"]["id"] == "b"
     assert work_all(e, parent, PLANNER, alive=lambda pid: True) == []
@@ -144,7 +152,7 @@ def test_open_works_returns_all_runnable_steps_for_a_role(e, parent):
     assert [work["step"]["id"] for work in work_all(e, parent, EXPLORER)] == ["a", "b"]
 
     e.start_run(parent, EXPLORER, lambda t, ts: {"pid": 4242, "session_id": "s"},
-                timeout=60, plan_entry_id=pid, step_id="a")
+                timeout=60, plan_id=pid, step_id="a")
     assert [work["step"]["id"] for work in work_all(
         e, parent, EXPLORER, alive=lambda pid: True,
     )] == ["b"]
@@ -152,11 +160,9 @@ def test_open_works_returns_all_runnable_steps_for_a_role(e, parent):
 
 def test_a_step_whose_runs_fail_without_a_report_waits_for_other_steps(e, parent):
     pid = plan(e, [{"id": "s1", "steps": [step("a"), step("b")]}])
-    start_step(e, parent, "a", pid)
-    failed_run(e, parent, EXPLORER)
-    assert due(e) is None  # one retry left (start_step was written once)
-    start_step(e, parent, "a", pid)  # second attempt
-    failed_run(e, parent, EXPLORER)
+    attempt(e, parent, "a", pid)
+    assert due(e) is None  # one retry left (one attempt so far)
+    attempt(e, parent, "a", pid)  # second attempt
     ts = tasks(e)
     blocks = open_works(ts[parent], alive=DEAD)
     assert [(w["kind"], w["step"]["id"]) for w in blocks] == [("block", "a")]
@@ -171,10 +177,8 @@ def test_a_step_whose_runs_fail_without_a_report_waits_for_other_steps(e, parent
 def test_a_step_whose_runs_fail_without_a_report_goes_to_the_planner(e, parent):
     """After retries are exhausted, the planner decides what to do next."""
     pid = plan(e, [{"id": "s1", "steps": [step("a")]}])
-    start_step(e, parent, "a", pid)
-    failed_run(e, parent, EXPLORER)
-    start_step(e, parent, "a", pid)
-    failed_run(e, parent, EXPLORER)
+    attempt(e, parent, "a", pid)
+    attempt(e, parent, "a", pid)
     ts = tasks(e)
     assert open_works(ts[parent], alive=DEAD)[0]["kind"] == "block"
     # Block it — then the planner should be due
@@ -184,10 +188,8 @@ def test_a_step_whose_runs_fail_without_a_report_goes_to_the_planner(e, parent):
 
 def test_a_failed_stage_is_handled_by_the_planner(e, parent):
     pid = plan(e, [{"id": "s1", "steps": [step("a")]}])
-    start_step(e, parent, "a", pid)
-    failed_run(e, parent, EXPLORER)
-    start_step(e, parent, "a", pid)
-    failed_run(e, parent, EXPLORER)
+    attempt(e, parent, "a", pid)
+    attempt(e, parent, "a", pid)
     e.block_step(parent, "a", "Failed twice.")
     assert due(e)["kind"] == "failed"
 
@@ -227,7 +229,7 @@ def test_the_stage_waits_for_a_run_to_end(e, parent):
     ts = tasks(e)
     assert open_works(ts[parent], alive=alive) == []
     started = [r for r in ts[parent]["entries"] if r["action"] == "AGENT_STARTED"][-1]
-    e.finish_run(parent, started["entry_id"], "ok", cost_usd=0.1)
+    e.finish_run(parent, started["id"], "ok", cost_usd=0.1)
     assert due(e)["kind"] == "stage_done"
 
 
@@ -266,7 +268,7 @@ def test_the_cost_cap_stops_new_steps(e):
     # simulate an expensive run on the parent
     start_step(e, "t1", "a", pid)
     s = e.start_run("t1", EXPLORER, lambda t, ts: {"pid": 1, "session_id": "x"}, timeout=60)
-    e.finish_run("t1", s["entry_id"], "ok", cost_usd=1.5)
+    e.finish_run("t1", s["id"], "ok", cost_usd=1.5)
     # over budget: over_budget check triggers; b is still unstarted but budget spent
     assert due(e)["kind"] == "over_budget"
 
@@ -325,9 +327,9 @@ def test_only_available_roles_receive_work(e, parent):
 
 def test_retries_precede_unstarted_steps_and_stop_at_the_limit(e, parent):
     pid = plan(e, [{"steps": [step("a"), step("b")]}])
-    start_step(e, parent, "b", pid)
+    attempt(e, parent, "b", pid)
     assert [w["step"]["id"] for w in work_all(e, parent, EXPLORER)] == ["b", "a"]
-    start_step(e, parent, "b", pid)
+    attempt(e, parent, "b", pid)
     assert work_all(e, parent, EXPLORER) == []
     assert open_works(tasks(e)[parent], alive=DEAD)[0]["kind"] == "block"
     assert [w["step"]["id"] for w in work_all(e, parent, EXPLORER, max_attempts=3)] == ["b", "a"]
@@ -354,7 +356,7 @@ def test_policy_returns_typed_intents_without_runtime_checks(e, parent):
     start_step(e, parent, "a", plan_id)
     e.start_run(parent, EXPLORER,
                 lambda task, all_tasks: {"pid": 999999, "session_id": "running"},
-                timeout=60, plan_entry_id=plan_id, step_id="a")
+                timeout=60, plan_id=plan_id, step_id="a")
     decision = decide(tasks(e)[parent], PolicyConfig())
     assert not decision.blocks
     assert len(decision.runs) == 1
@@ -365,12 +367,12 @@ def test_policy_returns_typed_intents_without_runtime_checks(e, parent):
 
 def test_block_candidates_use_each_roles_retry_limit(e, parent):
     pid = plan(e, [{"steps": [step("a")]}])
-    start_step(e, parent, "a", pid)
-    start_step(e, parent, "a", pid)
+    attempt(e, parent, "a", pid)
+    attempt(e, parent, "a", pid)
     t = tasks(e)[parent]
     assert open_works(t, alive=DEAD, retry_limits={EXPLORER: 3})[0]["kind"] == "step"
     block = open_works(t, alive=DEAD, retry_limits={EXPLORER: 2})[0]
-    assert block["kind"] == "block" and block["plan_entry"] == pid
+    assert block["kind"] == "block" and block["plan"] == pid
     assert block["step"]["id"] == "a" and "Retries exhausted" in block["reason"]
 
 
@@ -384,10 +386,10 @@ def test_active_step_is_not_blocked_at_retry_limit(e, parent):
     pid = plan(e, [{"steps": [step("a")]}])
     for _ in range(2):
         started = e.start_run(parent, EXPLORER, lambda t, ts: {"pid": 4242, "session_id": "s"},
-                              timeout=60, plan_entry_id=pid, step_id="a")
-        e.finish_run(parent, started["entry_id"], "error")
+                              timeout=60, plan_id=pid, step_id="a")
+        e.finish_run(parent, started["id"], "error")
     e.start_run(parent, EXPLORER, lambda t, ts: {"pid": 4242, "session_id": "s"},
-                timeout=60, plan_entry_id=pid, step_id="a")
+                timeout=60, plan_id=pid, step_id="a")
     assert open_works(tasks(e)[parent], alive=lambda pid: True) == []
 
 
@@ -458,7 +460,7 @@ def test_dispatcher_sends_the_coordinators_and_the_step_roles(tmp_path):
         {"id": "s1", "steps": [step("build", role="implementer")]}, {"id": "s2", "steps": [step("check")]}])
     # Next unstarted step is "build" (implementer): dispatcher should start it on t1
     assert _scan(tmp_path, roles) == [("t1", IMPLEMENTER)]
-    eng.start_step("t1", "build", plan_entry_id=eng.plan_status("t1")["plan"]["entry_id"],
+    eng.start_step("t1", "build", plan_id=eng.plan_status("t1")["plan"]["id"],
                    stage_id="s1", stage_index=0, role=IMPLEMENTER, model=None)
     eng.report_step("t1", "build", "Built.", refs=["refs/note.md"], author="claude-implementer")
     assert _scan(tmp_path, roles) == [("t1", PLANNER)]

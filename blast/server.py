@@ -440,7 +440,7 @@ class _Handler(BaseHTTPRequestHandler):
             entry = fn(p.blackboard_file, **kwargs)
         except ValueError as e:
             raise HTTPError(400, str(e))
-        log.info("%s %s:%s (entry %s)", entry["action"], p.id, entry["task"], entry["entry_id"])
+        log.info("%s %s:%s (record %s)", entry["action"], p.id, entry["task"], entry["id"])
         if self.server.scheduler is not None:
             self.server.scheduler.poke()
         self._json(200, {"status": "ok", "project": p.id, "entry": entry})

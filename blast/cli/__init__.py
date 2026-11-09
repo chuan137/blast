@@ -4,7 +4,7 @@ Agents drive the turn loop with plain shell commands; every write goes through
 BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
 
     blast bb ls [--tag T ...]                    open tasks (with every given tag)
-    blast bb number                              number old t_ tasks now (any write also does it)
+    blast bb number                              no-op: every task is numbered when created
     blast bb show [TASK]                        bounded context for the next turn + what to do next
     blast bb declare TITLE --target ... --constraint ... --tag ... --budget 3 [--auto [--max-cost 5]]
     blast bb record [TASK] --kind propose|spike|critique --summary ...
@@ -19,7 +19,7 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb checkpoint [TASK] --summary ...
     blast bb extend   [TASK] --turns 1 --summary ...     (humans only)
     blast bb tag      [TASK] --add T ... --remove T ...  change a task's tags (no turn)
-    blast bb ref      t12.3 | b_... | e_... | refs/<file> | <project>:<ref>
+    blast bb ref      t12.3 | t12#2 | e_... | refs/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast project init ID [--root DIR] [--repo R ...]
     blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...] | migrate ID [--root DIR]
@@ -34,14 +34,14 @@ Every board lives in a project ($BLAST_HOME/projects/<id>/); long-term memory is
 The project is --project, else $BLAST_PROJECT, else the registered project whose root
 contains the current directory. bb commands refuse to run when none matches.
 TASK may be omitted when $BLAST_TASK is set or exactly one task is open. It is a task
-id (t12, or an old t_<8hex>), a number (12 or #12) or words of the title. Entry ids are
-the task id plus a sequence number (t12.3); old b_<8hex> ids stay valid everywhere.
---summary is an entry's only text (Markdown, max 1500 chars): the first line is the
+id (t12, or a hand-written id), a number (12 or #12) or words of the title. Messages are
+numbered per task (t12.3); events (task updates, step starts, runs) separately (t12#2).
+--summary is a message's only text (Markdown, max 1500 chars): the first line is the
 headline shown in bounded reads, the rest elaborates. Longer material goes in --attach.
 Text options accept a literal, "-" for stdin, or "@path" to read a file.
 Author defaults to $BLAST_AUTHOR (else "agent"): the agent that decides or resolves signs it.
 Agents only work on tasks tagged auto. An --auto task is planned: the planner writes
-PLANs with stages of steps; steps run as entries on the parent task (STEP_START, REPORT,
+PLANs with stages of steps; steps run as records on the parent task (STEP_START, REPORT,
 BLOCKED), not as child tasks (docs/design/planner.md §0). Each step is one agent run
 that ends with blast bb report --step STEP_ID; only the planner moves on.
 Exit codes: 0 ok, 2 bad input, 3 refused by the turn or plan rules (read the "next:" line).
@@ -139,7 +139,7 @@ def _is_open(t: Dict[str, Any]) -> bool:
 
 
 def _resolve_task(eng: BlastEngine, given: Optional[str]) -> str:
-    """TASK as typed: an id (t12, old t_<8hex>), a number (12, #12) or words of its title."""
+    """TASK as typed: an id (t12, hand-written), a number (12, #12) or words of its title."""
     tid = given or os.environ.get("BLAST_TASK")
     if tid:
         try:
@@ -169,7 +169,7 @@ def _pending_action(t: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The action record of the current turn that still awaits a DECIDER_CHECK."""
     if not t.get("awaiting_decider"):
         return None
-    for rec in reversed(t["entries"]):
+    for rec in reversed(t["messages"]):
         if rec.get("action") in ACTIONS and rec.get("turn") == t["current_turn"]:
             return rec
     return None
@@ -258,24 +258,20 @@ def _entry_line(e: Dict[str, Any]) -> str:
         tag = f"[{e.get('critique_type', 'CRITIQUE')}] "
     elif act == "RESOLVE_TASK":
         tag = f"[{e.get('status')}] "
-    elif act == "EXTEND_BUDGET":
-        tag = f"[+{e.get('additional_turns', 1)}] "
     elif act == "PLAN":
         tag = f"[{e.get('decision')}" + (
             " " + ", ".join(f"{s['id']}x{len(s['steps'])}" for s in e.get("stages") or [])
             if e.get("stages") else "") + "] "
-    elif act == "TAG_TASK":
-        tag = "[" + " ".join([f"+{t}" for t in e.get("add") or []] + [f"-{t}" for t in e.get("remove") or []]) + "] "
     links = e.get("links") or []
     if links:
-        link_text = ", ".join(f"{link['relation']} {link['entry_id']}" for link in links)
-        targets = {link["entry_id"] for link in links}
+        link_text = ", ".join(f"{link['relation']} {link['id']}" for link in links)
+        targets = {link["id"] for link in links}
     else:
         target = e.get("idea_id") or e.get("parent_id")
         link_text = target or ""
         targets = {target} if target else set()
     on = f" -> {link_text}" if link_text else ""
-    line = f"{e.get('entry_id', '?')} {turn:>3} {act:<15} {e.get('author', '?')}{on}: {tag}{headline(entry_text(e))}"
+    line = f"{e.get('id', '?')} {turn:>3} {act:<15} {e.get('author') or '-'}{on}: {tag}{headline(entry_text(e))}"
     refs = [r for r in (e.get("refs") or []) if r not in targets]
     if refs:
         line += f"  (refs: {', '.join(refs)})"
@@ -294,7 +290,7 @@ def _entry_body(e: Dict[str, Any]) -> List[str]:
         out.append(f"    data: {json.dumps(e['data'], sort_keys=True)}")
     if e.get("constraints"):
         out.append(f"    constraints: {'; '.join(e['constraints'])}")
-    if e.get("action") == "DECLARE_TASK" and e.get("tags"):
+    if e.get("action") == "TASK_CREATED" and e.get("tags"):
         out.append(f"    tags: {', '.join(e['tags'])}")
     return out
 
@@ -356,10 +352,10 @@ def _wrote(args, eng: BlastEngine, tid: str, eid: str, extra: Optional[List[str]
            payload: Optional[Dict[str, Any]] = None) -> None:
     tasks = eng.get_blackboard_state()["tasks"]
     t = tasks[tid]
-    rec = next((e for e in reversed(t["entries"]) if e.get("entry_id") == eid), {})
+    rec = next((e for e in reversed(t["entries"]) if e.get("id") == eid), {})
     nxt = next_step(t, tasks)
     lines = [f"recorded {_entry_line(rec)}"] + (extra or []) + [f"next: {nxt}"]
-    _emit(args, {"entry_id": eid, "task": tid, "record": rec, "next": nxt, **(payload or {})}, lines)
+    _emit(args, {"id": eid, "task": tid, "record": rec, "next": nxt, **(payload or {})}, lines)
 
 
 # --------------------------------------------------------------------------- bb commands
@@ -403,7 +399,7 @@ def cmd_ls(args, eng: BlastEngine) -> None:
 
 
 def cmd_number(args, eng: BlastEngine) -> None:
-    """Number every task that has no number yet (normally the next write does it)."""
+    """Every task is numbered when it is created; kept so scripts calling it still work."""
     assigned = eng.number_tasks()
     if args.json:
         print(json.dumps({"assigned": assigned}, indent=2))
@@ -424,6 +420,12 @@ def cmd_show(args, eng: BlastEngine) -> None:
     board = eng.get_blackboard_state()["tasks"]
     t = board[tid]
     ps = plan_status(t) if is_auto_task(t) else None
+    if getattr(args, "all", False):  # interleave events with the messages since the checkpoint
+        records = t["entries"]
+        cp_id = (ctx["checkpoint"] or {}).get("id")
+        if cp_id:
+            records = records[next(i for i, r in enumerate(records) if r.get("id") == cp_id) + 1:]
+        ctx["subsequent_entries"] = records
     if args.json:
         extra = {"plan_status": ps} if ps is not None else {}
         print(json.dumps(ctx | {"next": next_step(t, board)} | extra, indent=2, default=str))
@@ -443,7 +445,7 @@ def cmd_show(args, eng: BlastEngine) -> None:
         out += _plan_block(t, board, ps)
     cp = ctx["checkpoint"] or {}
     if cp.get("action") in ("CHECKPOINT", "COMPACT_SUMMARY"):
-        out.append(f"checkpoint {cp.get('entry_id')} (T{cp.get('turn')}): {cp.get('summary')}")
+        out.append(f"checkpoint {cp.get('id')} (T{cp.get('turn')}): {cp.get('summary')}")
     out.append("")
     entries = ctx["subsequent_entries"]
     if args.last and len(entries) > args.last:
@@ -471,12 +473,12 @@ def _plan_block(t: Dict[str, Any], board: Dict[str, Dict[str, Any]], ps: Dict[st
     latest, plan = ps["latest"], ps["plan"]
     if latest is None:
         return out + ["plan: none yet"]
-    out.append(f"latest decision {latest.get('entry_id')}: {latest.get('decision')} by {latest.get('author')}"
+    out.append(f"latest decision {latest.get('id')}: {latest.get('decision')} by {latest.get('author')}"
                + (f" - {latest['question']}" if latest.get("question") else ""))
     if plan is None:
         return out
-    out.append(f"plan {plan.get('entry_id')}:")
-    entries = t.get("entries") or []
+    out.append(f"plan {plan.get('id')}:")
+    entries = t.get("messages") or []
     for i, st in enumerate(plan.get("stages") or []):
         if ps["stage_index"] is None or i > ps["stage_index"]:
             state = "not started"
@@ -500,10 +502,10 @@ def _plan_block(t: Dict[str, Any], board: Dict[str, Dict[str, Any]], ps: Dict[st
             out.append(f"    {sid:<10} {s['role']:<11} {where:<22} {s['title']}")
             if rep_ is not None:
                 files = [r for r in rep_.get("refs") or [] if str(r).startswith("refs/")]
-                out.append(f"      report {rep_.get('entry_id')}: {headline(entry_text(rep_))}"
+                out.append(f"      report {rep_.get('id')}: {headline(entry_text(rep_))}"
                            + (f"  (handoff: {', '.join(files)})" if files else ""))
             elif blk is not None:
-                out.append(f"      blocked {blk.get('entry_id')}: {headline(entry_text(blk))}")
+                out.append(f"      blocked {blk.get('id')}: {headline(entry_text(blk))}")
     for o in plan.get("outlook") or []:
         out.append(f"  later: {o}")
     return out
@@ -519,7 +521,7 @@ def cmd_declare(args, eng: BlastEngine) -> None:
         )
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
-    tid = args.task or eid.rpartition(".")[0]
+    tid = eng.get_blackboard_state()["entries"][eid]["task"]
     _wrote(args, eng, tid, eid, [f"task {tid}: {args.title}"])
 
 
@@ -527,8 +529,8 @@ def _record(args, eng: BlastEngine, action: str, **fields) -> None:
     tid = _resolve_task(eng, args.task)
     copied_rels: List[str] = []
 
-    def attach(entry_id: str) -> List[str]:  # under the board lock, once the id is assigned
-        rels, copied = _attach(eng, entry_id, args.attach)
+    def attach(msg_id: str) -> List[str]:  # under the board lock, once the id is assigned
+        rels, copied = _attach(eng, msg_id, args.attach)
         copied_rels.extend(copied)
         return rels
 
@@ -549,12 +551,12 @@ def cmd_record(args, eng):
     relation = {"propose": "refines", "spike": "tests", "critique": "reviews"}[args.kind]
     links = []
     for value in args.link or []:
-        link_relation, separator, entry_id = value.partition("=")
-        if not separator or not entry_id:
-            raise CliError("--link must be RELATION=ENTRY_ID")
+        link_relation, separator, msg_id = value.partition("=")
+        if not separator or not msg_id:
+            raise CliError("--link must be RELATION=MESSAGE_ID")
         if link_relation != relation:
-            raise CliError(f"--kind {args.kind} accepts --link {relation}=ENTRY_ID")
-        links.append({"relation": link_relation, "entry_id": entry_id})
+            raise CliError(f"--kind {args.kind} accepts --link {relation}=MESSAGE_ID")
+        links.append({"relation": link_relation, "id": msg_id})
 
     if args.kind == "critique":
         if args.confidence is not None:
@@ -629,11 +631,11 @@ def _attacher(eng: BlastEngine, args, text: Optional[str] = None, suffix: str = 
     agent without a file-writing tool can still attach one."""
     copied_rels: List[str] = []
 
-    def attach(entry_id: str) -> List[str]:  # under the board lock, once the id is assigned
-        rels, copied = _attach(eng, entry_id, args.attach)
+    def attach(msg_id: str) -> List[str]:  # under the board lock, once the id is assigned
+        rels, copied = _attach(eng, msg_id, args.attach)
         copied_rels.extend(copied)
         if text and text.strip():
-            rel = f"refs/{entry_id}-{suffix}.md"
+            rel = f"refs/{msg_id}-{suffix}.md"
             eng.refs_dir.mkdir(parents=True, exist_ok=True)
             (eng.project_dir / rel).write_text(text.rstrip("\n") + "\n", encoding="utf-8")
             copied_rels.append(rel)
@@ -750,7 +752,7 @@ def cmd_tag(args, eng):
     eid = eng.tag_task(tid, add=add, remove=remove, summary=_text(args.summary) or "", author=_author(args))
     if eid is None:
         tags = eng.get_blackboard_state(tid)["tags"]
-        _emit(args, {"entry_id": None, "task": tid, "tags": tags},
+        _emit(args, {"id": None, "task": tid, "tags": tags},
               [f"no change: {tid} tags are {', '.join(tags) or '(none)'}"])
         return
     _wrote(args, eng, tid, eid, [f"tags: {', '.join(eng.get_blackboard_state(tid)['tags']) or '(none)'}"])
@@ -883,15 +885,15 @@ def owed_by_transcript(eng: BlastEngine, transcript: str) -> List[str]:
             continue
         tid = t["task"]
         pend = _pending_action(t)
-        if pend and wrote(pend.get("entry_id", "")):
-            owed.append(f"{pid}:{tid}: turn {t['current_turn']} action {pend['entry_id']} has no decider check. "
+        if pend and wrote(pend.get("id", "")):
+            owed.append(f"{pid}:{tid}: turn {t['current_turn']} action {pend['id']} has no decider check. "
                         f"Run `blast bb decide {tid} continue|stop --summary ... --project {pid}` "
                         f"(optional preview: `blast bb check {tid} --project {pid}`).")
             continue
         dc = t.get("last_decider_check") or {}
-        if t["halted_by_decider"] and dc.get("verdict") == "STOP" and wrote(dc.get("entry_id", "")):
+        if t["halted_by_decider"] and dc.get("verdict") == "STOP" and wrote(dc.get("id", "")):
             handoff = " --handoff ..." if t.get("plan_link") else ""
-            owed.append(f"{pid}:{tid}: decider {dc['entry_id']} said STOP but the task is not resolved. "
+            owed.append(f"{pid}:{tid}: decider {dc['id']} said STOP but the task is not resolved. "
                         f"Run `blast bb resolve {tid} --summary ... --learning ...{handoff} --project {pid}`"
                         + (" (a plan step needs its handoff doc)." if handoff else "."))
     return owed
@@ -1050,11 +1052,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     def write_opts(sp, task=True, summary_required=True):
         if task:
-            sp.add_argument("task", nargs="?", help="t12, 12, #12, an old t_... id, or title words (default: $BLAST_TASK or the only open task)")
+            sp.add_argument("task", nargs="?", help="t12, 12, #12, a hand-written id, or title words (default: $BLAST_TASK or the only open task)")
         sp.add_argument("--summary", required=summary_required,
                         help="the entry's text, Markdown (text, -, or @file; max 1500 chars): "
                              "headline first line, then the elaboration")
-        sp.add_argument("--ref", action="append", help="entry id (t12.3 or b_...), e_ id or refs/ path (repeat or comma-separate)")
+        sp.add_argument("--ref", action="append", help="message id (t12.3), e_ id or refs/ path (repeat or comma-separate)")
         sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
 
     def record_opts(sp):
@@ -1069,20 +1071,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_ls)
 
     sp = bb.add_parser("number", parents=[common],
-                       help="number every task that has none yet (old t_ ids); the next write does it anyway")
+                       help="no-op kept for scripts: every task is numbered when it is created")
     sp.set_defaults(fn=cmd_number)
 
     sp = bb.add_parser("show", parents=[common], help="bounded context for the next turn")
     sp.add_argument("task", nargs="?")
     sp.add_argument("--full", action="store_true", help="full summaries, not just headlines")
-    sp.add_argument("--last", type=int, default=0, help="only the last N entries since the checkpoint")
+    sp.add_argument("--last", type=int, default=0, help="only the last N records since the checkpoint")
+    sp.add_argument("--all", action="store_true",
+                    help="also show events (task updates, step starts, agent runs) between the messages")
     sp.add_argument("--ltm", action="store_true", help="inject long-term memory (turn 1 only)")
     sp.add_argument("--repo")
     sp.set_defaults(fn=cmd_show)
 
     sp = bb.add_parser("declare", parents=[common], help="declare a task")
     sp.add_argument("title")
-    sp.add_argument("--task", help="hand-written task id, no '.' ':' '/' (default: the next number, t1, t2, ...)")
+    sp.add_argument("--task", help="hand-written task id, no '.' '#' ':' '/' (default: the next number, t1, t2, ...)")
     sp.add_argument("--target", help="what counts as answered")
     sp.add_argument("--constraint", action="append", help="repeatable")
     sp.add_argument("--budget", type=int, default=3, help="max turns (default 3)")
@@ -1099,7 +1103,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="action kind")
     record_opts(sp)
     sp.add_argument("--link", action="append", metavar="RELATION=ENTRY_ID",
-                    help="typed link: refines=ID, tests=ID, or reviews=ID, ID like t12.3 or b_... (repeatable)")
+                    help="typed link: refines=ID, tests=ID, or reviews=ID, ID a message id like t12.3 (repeatable)")
     sp.add_argument("--verdict", choices=["CHALLENGE", "ENDORSEMENT"],
                     type=str.upper, help="critique judgment")
     sp.add_argument("--confidence", type=float, help="proposal or spike confidence")
@@ -1122,7 +1126,7 @@ def build_parser() -> argparse.ArgumentParser:
     record_opts(sp)
     sp.add_argument("--status", default="RESOLVED", type=str.upper,
                     choices=["RESOLVED", "ABANDONED", "BUDGET_LIMITED"])
-    sp.add_argument("--chosen", help="winning idea entry id (t12.3 or b_...)")
+    sp.add_argument("--chosen", help="winning idea message id (t12.3)")
     sp.add_argument("--learning", action="append", help="one distilled, reusable fact (repeatable)")
     sp.add_argument("--learnings", help="JSON list (text, -, or @file) of {summary, category, tags, repo}")
     sp.add_argument("--category", default="decision", help="category for --learning items (default decision)")
@@ -1183,7 +1187,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
     sp.set_defaults(fn=cmd_tag)
 
-    sp = bb.add_parser("ref", parents=[common], help="resolve entry ids (t12.3, b_...), e_ ids, refs/ files, or <project>:<ref>")
+    sp = bb.add_parser("ref", parents=[common], help="resolve board ids (t12.3, t12#2), e_ ids, refs/ files, or <project>:<ref>")
     sp.add_argument("ref")
     sp.set_defaults(fn=cmd_ref, project_mode="optional")
 

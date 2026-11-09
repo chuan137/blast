@@ -8,7 +8,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import IO, Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import IO, Any, Dict, Iterable, Iterator, List, Optional, Set
 
 log = logging.getLogger(__name__)
 
@@ -17,12 +17,17 @@ def write_locked(f: IO[str], entry: Dict[str, Any]) -> None:
     """Append one JSONL record while repairing any missing trailing newline left
     by a prior process crash mid-line (M4), so the new record is never concatenated
     onto a torn line."""
+    write_locked_many(f, [entry])
+
+
+def write_locked_many(f: IO[str], entries: List[Dict[str, Any]]) -> None:
+    """Append several JSONL records as one write and one flush, so a crash cannot
+    leave only some of them on disk (short of a torn final line, which replay skips)."""
     fd = f.fileno()
     size = os.fstat(fd).st_size
     f.seek(0, os.SEEK_END)
-    if size > 0 and os.pread(fd, 1, size - 1) != b"\n":
-        f.write("\n")
-    f.write(json.dumps(entry) + "\n")
+    prefix = "\n" if size > 0 and os.pread(fd, 1, size - 1) != b"\n" else ""
+    f.write(prefix + "".join(json.dumps(e) + "\n" for e in entries))
     f.flush()
 
 
@@ -48,36 +53,6 @@ def iter_records(f: IO[str], path: Path) -> Iterator[Dict[str, Any]]:
             log.warning("skipping malformed line %d in %s", lineno, path)
 
 
-# Board records written before topics were renamed to tasks (2026-10-31) say "topic" and
-# DECLARE_TOPIC. Board files are never rewritten, so readers translate them instead:
-# every read of a blackboard goes through iter_board_records.
-LEGACY_BOARD_ACTIONS = {
-    "DECLARE_TOPIC": "DECLARE_TASK",
-    "RESOLVE_TOPIC": "RESOLVE_TASK",
-    "TAG_TOPIC": "TAG_TASK",
-    "NUMBER_TOPICS": "NUMBER_TASKS",
-}
-
-
-def upgrade_board_record(rec: Dict[str, Any]) -> Dict[str, Any]:
-    """A board record in current names. Records already in current names come back as is."""
-    if "topic" in rec and "task" not in rec:
-        rec["task"] = rec.pop("topic")
-    action = rec.get("action")
-    if action in LEGACY_BOARD_ACTIONS:
-        rec["action"] = LEGACY_BOARD_ACTIONS[action]
-    return rec
-
-
-def iter_board_records(f: IO[str], path: Path) -> Iterator[Dict[str, Any]]:
-    """iter_records for a blackboard file, with pre-rename records translated."""
-    for rec in iter_records(f, path):
-        if isinstance(rec, dict):
-            yield upgrade_board_record(rec)
-        else:
-            yield rec
-
-
 def new_memory_id(existing: Optional[Dict[str, Any]] = None) -> str:
     """Generate a 48-bit random memory ID (collision p ~ 1.8e-7 at 10k events)."""
     while True:
@@ -86,30 +61,70 @@ def new_memory_id(existing: Optional[Dict[str, Any]] = None) -> str:
             return eid
 
 
-# Readable ids (t_20094df9).
+# Board records and ids.
 #
-# Every task has a per-project number N and is shown as tN. A task declared without an id
-# is named tN outright. A task declared under a hand-written id carries "number" in its
-# DECLARE_TASK record. A task declared under an old t_<8hex> id (or by an older blast)
-# gets its number from an append-only NUMBER_TASKS record {"numbers": {task: N}}, which
-# the first write that finds it unnumbered appends under the board's LOCK_EX (see
-# BlackboardMixin._load_for_write). Unnumbered tasks are numbered in the order of their
-# first DECLARE_TASK line in the file: the file is appended under the lock, so line order
-# is the true declaration order, while timestamps can repeat or come from skewed clocks.
-# A recorded number is never changed: the first claim of a number wins.
+# blackboard.jsonl holds two kinds of record (docs/design/board-messages-events.md):
 #
-# An entry of task tN is tN.<seq>: t12.0 is the declaration, t12.3 the fourth entry. The
-# sequence number is the entry's position in its task, so tN.k also names the k-th entry
-# of an old task whose entries are stored as b_<8hex>. Old ids stay valid as plain strings
-# and no record is ever rewritten. "t" stands for task.
+# - messages (kind "msg"): what agents and people say or decide. Message k of task tN is tN.k
+#   (t3.1, t3.2, ... with no gaps).
+# - events (kind "event"): runtime bookkeeping and task metadata. Event k of task tN is tN#k.
+#
+# Both series are per task and independent. Every task has a per-project number N: a task
+# created without an id is named tN outright; a task created under a hand-written id carries
+# "number" in its TASK_CREATED event. Ids use the number (tN.k), never the hand-written id.
 TASK_PREFIX = "t"
-ENTRY_SEP = "."
+MSG = "msg"
+EVENT = "event"
+KINDS = (MSG, EVENT)
+ID_SEP = {MSG: ".", EVENT: "#"}
+ENTRY_SEP = ID_SEP[MSG]
+EVENT_SEP = ID_SEP[EVENT]
+
+TASK_CREATED = "TASK_CREATED"
+TASK_UPDATED = "TASK_UPDATED"
+STEP_START = "STEP_START"
+AGENT_STARTED = "AGENT_STARTED"
+AGENT_FINISHED = "AGENT_FINISHED"
+EVENT_ACTIONS = frozenset({TASK_CREATED, TASK_UPDATED, STEP_START, AGENT_STARTED, AGENT_FINISHED})
+MESSAGE_ACTIONS = frozenset({
+    "PROPOSE", "SPIKE_RESULT", "CRITIQUE", "DECIDER_CHECK", "CHECKPOINT", "COMPACT_SUMMARY",
+    "PLAN", "REPORT", "BLOCKED", "HUMAN_REPLY", "RESOLVE_TASK",
+})
+ACTIONS_BY_KIND = {MSG: MESSAGE_ACTIONS, EVENT: EVENT_ACTIONS}
+# Required fields per kind, beyond what new_record always sets (id, task, kind, action, timestamp).
+REQUIRED_FIELDS = {MSG: ("author", "summary"), EVENT: ()}
+# Per-action required fields of events, checked on write.
+EVENT_FIELDS = {
+    TASK_CREATED: ("title", "author", "budget_max_turns"),
+    TASK_UPDATED: ("changes",),
+    STEP_START: ("step", "stage", "stage_index", "plan", "role"),
+    AGENT_STARTED: ("role",),
+    AGENT_FINISHED: ("started", "outcome"),
+}
+# Task metadata a TASK_UPDATED event may change ({field: new value}).
+TASK_FIELDS = ("title", "target", "constraints", "tags", "budget_max_turns", "max_cost_usd", "status")
+
 _NUMBERED_TASK_RE = re.compile(rf"^{TASK_PREFIX}(\d+)$")
 _NUMBER_QUERY_RE = re.compile(rf"^(?:#|{TASK_PREFIX})?(\d+)$")
-# Hand-written --task ids: no "." (entry separator), ":" (project prefix), "/" (paths) or spaces,
-# and not all digits (12 and #12 are shorthand for t12).
+# Hand-written --task ids: no "." (message separator), "#" (event separator), ":" (project
+# prefix), "/" (paths) or spaces, and not all digits (12 and #12 are shorthand for t12).
 TASK_ID_RE = re.compile(r"^(?!\d+$)[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
-NUMBER_TASKS = "NUMBER_TASKS"
+
+
+def is_message(rec: Dict[str, Any]) -> bool:
+    return rec.get("kind") == MSG
+
+
+def is_event(rec: Dict[str, Any]) -> bool:
+    return rec.get("kind") == EVENT
+
+
+def kind_of(action: str) -> str:
+    """The kind an action is written as: MSG or EVENT. ValueError for an unknown action."""
+    for kind, actions in ACTIONS_BY_KIND.items():
+        if action in actions:
+            return kind
+    raise ValueError(f"unknown board action {action!r}")
 
 
 class UnknownTaskError(KeyError):
@@ -119,17 +134,8 @@ class UnknownTaskError(KeyError):
         return str(self.args[0]) if self.args else ""
 
 
-def new_entry_id(existing: Optional[Dict[str, Any]] = None) -> str:
-    """Generate a 32-bit random entry ID (b_<8hex>). Only for records outside a task;
-    blackboard entries use next_entry_id."""
-    while True:
-        eid = f"b_{uuid.uuid4().hex[:8]}"
-        if existing is None or eid not in existing:
-            return eid
-
-
 def task_number(task: str) -> Optional[int]:
-    """12 for t12; None for old t_<8hex> and hand-written ids."""
+    """12 for t12; None for hand-written ids."""
     m = _NUMBERED_TASK_RE.match(task or "")
     return int(m.group(1)) if m else None
 
@@ -140,64 +146,34 @@ def task_label(task: str, number: Optional[int]) -> str:
 
 
 def new_task_id(used: Iterable[int] = ()) -> str:
-    """The next task number past every number in use (ids, declarations and aliases).
-    Call under the board lock, after numbering pending tasks."""
+    """The next task number past every number in use. Call under the board lock."""
     return f"{TASK_PREFIX}{max(used, default=0) + 1}"
 
 
-def fold_task_numbers(records: Iterable[Dict[str, Any]]) -> Tuple[Dict[str, int], List[str]]:
-    """Replay the recorded task numbers. Returns ({task: number}, [declared tasks that
-    have no number yet, in declaration order])."""
+def fold_task_numbers(records: Iterable[Dict[str, Any]]) -> Dict[str, int]:
+    """{task: number} from the TASK_CREATED events: tN is numbered N, a hand-written id
+    carries its number. The first creation of a task (and the first claim of a number) wins."""
     numbers: Dict[str, int] = {}
     used: Set[int] = set()
-    order: List[str] = []
-    seen: Set[str] = set()
-
-    def claim(tid: Any, n: Any) -> None:
-        if (isinstance(tid, str) and tid not in numbers and isinstance(n, int)
-                and not isinstance(n, bool) and n > 0 and n not in used):
+    for r in records:
+        if r.get("action") != TASK_CREATED:
+            continue
+        tid = r.get("task")
+        if not isinstance(tid, str) or not tid or tid in numbers:
+            continue
+        n = task_number(tid)
+        n = n if n is not None else r.get("number")
+        if isinstance(n, int) and not isinstance(n, bool) and n > 0 and n not in used:
             numbers[tid] = n
             used.add(n)
-
-    for r in records:
-        act = r.get("action")
-        if act == "DECLARE_TASK":
-            tid = r.get("task")
-            if not isinstance(tid, str) or not tid or tid in seen:
-                continue
-            seen.add(tid)
-            order.append(tid)
-            n = task_number(tid)
-            claim(tid, n if n is not None else r.get("number"))
-        elif act == NUMBER_TASKS:
-            for tid, n in (r.get("numbers") or {}).items():
-                claim(tid, n)
-    return numbers, [t for t in order if t not in numbers]
-
-
-def assign_numbers(numbers: Dict[str, int], pending: List[str]) -> Dict[str, int]:
-    """Numbers for ``pending`` tasks, after every number in use, in their order."""
-    start = max(numbers.values(), default=0)
-    return {tid: start + i for i, tid in enumerate(pending, 1)}
-
-
-def number_tasks_record(assigned: Dict[str, int]) -> Dict[str, Any]:
-    """The board-level alias record. It has no task and no entry_id, so it is not an
-    entry of any task, and older blast versions skip it on replay."""
-    return {
-        "action": NUMBER_TASKS,
-        "numbers": assigned,
-        "author": "blast",
-        "summary": "Number tasks: " + ", ".join(f"{tid} = {task_label(tid, n)}" for tid, n in assigned.items()),
-        "timestamp": time.time(),
-    }
+    return numbers
 
 
 def match_task(query: str, tasks: Dict[str, Dict[str, Any]]) -> str:
     """Resolve what a person typed to a task id. ``tasks`` maps id -> {"title", "number"}.
 
-    1. an exact stored id (t12, an old t_<8hex>, a hand-written id);
-    2. a number: t12, 12 or #12 (the task numbered 12, alias or not);
+    1. an exact stored id (t12 or a hand-written id);
+    2. a number: t12, 12 or #12 (the task numbered 12);
     3. else words of the title, case-insensitive: one match wins, several raise
        LookupError listing every match as `tN 'title'`.
     UnknownTaskError (a KeyError) when nothing matches."""
@@ -223,26 +199,70 @@ def match_task(query: str, tasks: Dict[str, Dict[str, Any]]) -> str:
     raise UnknownTaskError(f"unknown task {query!r}")
 
 
-def entry_seq(task: str, entry_id: str) -> Optional[int]:
-    """The sequence number of ``entry_id`` within ``task`` (3 for t12.3), else None."""
-    head, sep, tail = (entry_id or "").rpartition(ENTRY_SEP)
-    return int(tail) if sep and head == task and tail.isdigit() else None
+def record_seq(label: str, rid: Any, kind: str) -> Optional[int]:
+    """The sequence number of record id ``rid`` of kind ``kind`` in the task shown as
+    ``label`` (3 for t12.3 as a message, 3 for t12#3 as an event), else None."""
+    if not isinstance(rid, str):
+        return None
+    head, sep, tail = rid.rpartition(ID_SEP[kind])
+    return int(tail) if sep and head == label and tail.isdigit() else None
 
 
-def next_entry_id(task: str, entries: List[Dict[str, Any]], number: Optional[int] = None) -> str:
-    """The id for the next entry of ``task`` given its replayed ``entries``: tN.<seq> once
-    the task has number N, else <task>.<seq>. The sequence number is the entry's position
-    in the task (old b_ entries count) and never reuses a number already taken."""
-    prefixes = {task, task_label(task, number)}
-    taken = [s for e in entries for p in prefixes
-             if (s := entry_seq(p, e.get("entry_id", ""))) is not None]
-    return f"{task_label(task, number)}{ENTRY_SEP}{max([len(entries)] + [s + 1 for s in taken])}"
+def next_record_id(label: str, records: Iterable[Dict[str, Any]], kind: str) -> str:
+    """The id of the next ``kind`` record of the task shown as ``label`` (tN), given the
+    task's records so far: tN.<k> for a message, tN#<k> for an event, k counting from 1."""
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of {KINDS}, got {kind!r}")
+    taken = [s for r in records if r.get("kind") == kind
+             and (s := record_seq(label, r.get("id"), kind)) is not None]
+    return f"{label}{ID_SEP[kind]}{max(taken, default=0) + 1}"
+
+
+def new_record(kind: str, action: str, rid: str, task: str, **fields: Any) -> Dict[str, Any]:
+    """A board record, validated: ``action`` must be an action of ``kind`` (a message cannot
+    be written as an event or the other way round), and the kind's and action's required
+    fields must be present. ``timestamp`` defaults to now."""
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of {KINDS}, got {kind!r}")
+    if action not in ACTIONS_BY_KIND[kind]:
+        other = next((k for k in KINDS if action in ACTIONS_BY_KIND[k]), None)
+        raise ValueError(f"{action} is {'an unknown action' if other is None else f'a {other}'}, "
+                         f"not a {kind}")
+    sep = ID_SEP[kind]
+    if not isinstance(rid, str) or sep not in rid or ID_SEP[MSG if kind == EVENT else EVENT] in rid:
+        raise ValueError(f"{kind} id {rid!r} must have the form tN{sep}k")
+    rec: Dict[str, Any] = {"id": rid, "task": task, "kind": kind, "action": action}
+    clash = sorted(set(fields) & set(rec))
+    if clash:
+        raise ValueError(f"fields {', '.join(clash)} are set by the board, not the caller")
+    rec.update(fields)
+    rec.setdefault("timestamp", time.time())
+    required = REQUIRED_FIELDS[kind] + (EVENT_FIELDS.get(action, ()) if kind == EVENT else ())
+    missing = [k for k in required if rec.get(k) in (None, "")]
+    if missing:
+        raise ValueError(f"{action} needs {', '.join(missing)}")
+    if action == TASK_UPDATED:
+        changes = rec["changes"]
+        if not isinstance(changes, dict) or not changes:
+            raise ValueError("TASK_UPDATED needs a non-empty changes object")
+        unknown = sorted(set(changes) - set(TASK_FIELDS))
+        if unknown:
+            raise ValueError(f"TASK_UPDATED cannot change {', '.join(unknown)} (fields: {', '.join(TASK_FIELDS)})")
+    return rec
+
+
+def apply_task_changes(meta: Dict[str, Any], changes: Dict[str, Any]) -> Dict[str, Any]:
+    """Fold a TASK_UPDATED ``changes`` object into task metadata ``meta`` (in place)."""
+    for k, v in changes.items():
+        if k in TASK_FIELDS:
+            meta[k] = list(v) if isinstance(v, list) else v
+    return meta
 
 
 def validate_task_id(task: Any) -> str:
     if not isinstance(task, str) or not TASK_ID_RE.match(task):
         raise ValueError(
-            f"invalid task id {task!r}: use 1-64 chars of A-Z a-z 0-9 _ - (no '.', ':' or '/'), "
+            f"invalid task id {task!r}: use 1-64 chars of A-Z a-z 0-9 _ - (no '.', '#', ':' or '/'), "
             f"not all digits; omit it to get the next number ({TASK_PREFIX}1, {TASK_PREFIX}2, ...)")
     return task
 
@@ -264,5 +284,4 @@ _append = append_record
 _iter_records = iter_records
 _new_memory_id = new_memory_id
 _new_event_id = new_memory_id
-_new_entry_id = new_entry_id
 _new_task_id = new_task_id

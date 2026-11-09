@@ -56,7 +56,7 @@ def _intent_is_active(task_state: Dict[str, Any], intent: RunIntent | BlockInten
     if intent.step is not None:
         step = intent.step
         return bool(active_runs(entries, now, alive, step_id=step.step_id,
-                                plan_entry=step.plan_entry))
+                                plan=step.plan))
     return bool(active_runs(entries, now, alive))
 
 
@@ -275,12 +275,12 @@ class Scheduler:
             return not self._is_active(task_state, intent)
 
         eng = BlastEngine(str(self.home), project=project_id)
-        entry_id = eng.block_step(
+        blocked_id = eng.block_step(
             task_id, intent.step.step_id, intent.reason,
             author=DEFAULT_HARNESS_AUTHOR, validate=validate_block,
         )
-        if entry_id is not None:
-            log.info("task %s: wrote BLOCKED %s", task_id, entry_id)
+        if blocked_id is not None:
+            log.info("task %s: wrote BLOCKED %s", task_id, blocked_id)
             self._wake.set()
 
     def _launch_run(self, candidate: CandidateAssignment, intent: RunIntent) -> bool:
@@ -310,7 +310,7 @@ class Scheduler:
 
             step = intent.step
             assignment = RunAssignment(task=task_id, cwd=candidate.cwd, work=intent.to_work(),
-                                       plan_entry_id=step.plan_entry if step else None,
+                                       plan_id=step.plan if step else None,
                                        step_id=step.step_id if step else None,
                                        model=intent.model)
             # Capacity is already reserved: start a dedicated worker, not a queued job.

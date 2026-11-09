@@ -72,7 +72,7 @@ def test_plan_writes_no_child_tasks_and_show_follows(run, engine):
                                      {"id": "s2", "steps": [step("check", role="reviewer", inputs=["lru"])]}])
     assert code == 0, err
     rec = engine.get_blackboard_state(tid)["entries"][-1]
-    assert rec["action"] == "PLAN" and rec["refs"] == [f"refs/{rec['entry_id']}-note.md"]
+    assert rec["action"] == "PLAN" and rec["refs"] == [f"refs/{rec['id']}-note.md"]
     # No child tasks created
     all_tasks = engine.get_blackboard_state()["tasks"]
     assert list(all_tasks.keys()) == [tid]
@@ -90,12 +90,12 @@ def test_a_step_reports_on_the_parent(run, engine):
     code, _, err = plan(run, tid, [{"id": "s1", "steps": [step("a")]},
                                   {"id": "s2", "steps": [step("b", inputs=["a"])]}])
     assert code == 0, err
-    pid = engine.get_blackboard_state(tid)["entries"][-1]["entry_id"]
+    pid = engine.get_blackboard_state(tid)["entries"][-1]["id"]
     # report requires --step
     code, _, err = run("bb", "report", tid, "--summary", "Found it.", "--handoff", "the finding",
                        author="claude-explorer")
     assert code == 2 and "requires --step" in err
-    engine.start_step(tid, "a", plan_entry_id=pid, stage_id="s1", stage_index=0,
+    engine.start_step(tid, "a", plan_id=pid, stage_id="s1", stage_index=0,
                       role="explorer", model=None)
     # report with no handoff doc
     code, _, err = run("bb", "report", tid, "--step", "a", "--summary", "Found it.", author="claude-explorer")
@@ -106,17 +106,17 @@ def test_a_step_reports_on_the_parent(run, engine):
     assert code == 0, err
     rep = engine.get_blackboard_state(tid)["entries"][-1]
     assert rep["action"] == "REPORT" and rep["step"] == "a" and rep["author"] == "claude-explorer"
-    assert rep["plan_entry"] == pid
-    assert (engine.project_dir / f"refs/{rep['entry_id']}-handoff.md").read_text() == "the finding\n"
+    assert rep["plan"] == pid
+    assert (engine.project_dir / f"refs/{rep['id']}-handoff.md").read_text() == "the finding\n"
 
     # show reflects the report
     code, out, _ = run("bb", "show", tid)
-    assert "stage s1" in out and f"report {rep['entry_id']}: Found it." in out
+    assert "stage s1" in out and f"report {rep['id']}: Found it." in out
 
     # report via BLAST_STEP env var
     plan2 = engine.record_plan(tid, "plan", "Retry.", stages=[{"id": "s1", "steps": [step("x")]}],
                                 author="claude-planner")
-    engine.start_step(tid, "x", plan_entry_id=plan2, stage_id="s1", stage_index=0,
+    engine.start_step(tid, "x", plan_id=plan2, stage_id="s1", stage_index=0,
                       role="explorer", model=None)
     code, out, err = run("bb", "report", tid, "--summary", "Done x.", "--handoff", "x result",
                          author="claude-explorer", step="x")
@@ -148,8 +148,8 @@ def test_refused_plans_exit_3_and_leave_the_board_alone(run, engine):
 def test_next_advances_the_stage(run, engine):
     tid = declare_auto(run)
     plan(run, tid, [{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("b")]}])
-    pid = engine.get_blackboard_state(tid)["entries"][-1]["entry_id"]
-    engine.start_step(tid, "a", plan_entry_id=pid, stage_id="s1", stage_index=0,
+    pid = engine.get_blackboard_state(tid)["entries"][-1]["id"]
+    engine.start_step(tid, "a", plan_id=pid, stage_id="s1", stage_index=0,
                       role="explorer", model=None)
     run("bb", "report", tid, "--step", "a", "--summary", "Done.", "--handoff", "done", author="claude-explorer")
     code, out, err = run("bb", "plan", tid, "--decision", "next", "--summary", "a holds.", author="claude-manager")
@@ -161,8 +161,8 @@ def test_next_advances_the_stage(run, engine):
 def test_escalate_and_the_planner_takes_over(run, engine):
     tid = declare_auto(run)
     plan(run, tid, [{"id": "s1", "steps": [step("a")]}, {"id": "s2", "steps": [step("b")]}])
-    pid = engine.get_blackboard_state(tid)["entries"][-1]["entry_id"]
-    engine.start_step(tid, "a", plan_entry_id=pid, stage_id="s1", stage_index=0,
+    pid = engine.get_blackboard_state(tid)["entries"][-1]["id"]
+    engine.start_step(tid, "a", plan_id=pid, stage_id="s1", stage_index=0,
                       role="explorer", model=None)
     run("bb", "report", tid, "--step", "a", "--summary", "Partly.", "--handoff", "only half",
         author="claude-explorer")

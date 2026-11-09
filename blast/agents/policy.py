@@ -33,7 +33,7 @@ Work = Dict[str, Any]    # {"kind": ..., "entry": record or None, ...}
 @dataclass(frozen=True)
 class StepRef:
     step_id: str
-    plan_entry: str
+    plan: str
     stage_id: str
     stage_index: int
     role: str
@@ -42,7 +42,7 @@ class StepRef:
 
     def to_work(self) -> Work:
         return {"kind": "step", "step": dict(self.data), "entry": None,
-                "plan_entry": self.plan_entry, "stage": self.stage_id,
+                "plan": self.plan, "stage": self.stage_id,
                 "stage_index": self.stage_index}
 
 
@@ -66,7 +66,7 @@ class RunIntent:
     model: Optional[str]
     step: Optional[StepRef]
     planner: Optional[PlannerReason]
-    basis_entry_id: Optional[str]
+    basis_id: Optional[str]
 
     def to_work(self) -> Work:
         if self.step is not None:
@@ -81,7 +81,7 @@ class BlockIntent:
     task: str
     step: StepRef
     reason: str
-    basis_entry_id: Optional[str]
+    basis_id: Optional[str]
 
     def to_work(self) -> Work:
         return {**self.step.to_work(), "kind": "block", "reason": self.reason}
@@ -100,15 +100,15 @@ class PolicyConfig:
     max_attempts: int = DEFAULT_MAX_ATTEMPTS
 
 
-def _failed_step_reason(entries: List[Dict[str, Any]], step_id: str, plan_entry: str) -> str:
-    for run in reversed(pair_runs(entries, step_id=step_id, plan_entry=plan_entry)):
+def _failed_step_reason(entries: List[Dict[str, Any]], step_id: str, plan: str) -> str:
+    for run in reversed(pair_runs(entries, step_id=step_id, plan=plan)):
         if run["finish_idx"] is None:
             continue
         finished = run["finished"] or {}
         result = (finished.get("data") or {}).get("result")
         if isinstance(result, str) and result.strip():
             return f"Retries exhausted; last run output:\n{result[:RUN_RESULT_MAX_CHARS]}"
-        return f"Retries exhausted; {finished.get('summary') or 'last run had no recorded output'}"
+        return f"Retries exhausted; last run ended {finished.get('outcome') or 'without an outcome'} with no recorded output"
     return "Retries exhausted; no AGENT_FINISHED output was recorded."
 
 
@@ -154,12 +154,11 @@ def decide(t: Task, config: PolicyConfig = PolicyConfig(), *,
     entries = t.get("entries") or []
     ps = plan_status(t)
     if ps["plan"] is not None:
-        basis_entry_id = ps["plan"]["entry_id"]
+        basis_id = ps["plan"]["id"]
     elif ps["latest"] is not None:
-        basis_entry_id = ps["latest"].get("entry_id")
+        basis_id = ps["latest"].get("id")
     else:
-        declarations = [entry for entry in entries if entry.get("action") == "DECLARE_TASK"]
-        basis_entry_id = declarations[-1].get("entry_id") if declarations else None
+        basis_id = t.get("created_id")
     blocks: List[BlockIntent] = []
     steps: List[RunIntent] = []
     plan = ps["plan"]
@@ -168,19 +167,19 @@ def decide(t: Task, config: PolicyConfig = PolicyConfig(), *,
         stage_steps = {step["id"]: step for step in stage["steps"]}
         for step_id in ps["waiting"] + ps["unstarted"]:
             step = stage_steps[step_id]
-            ref = StepRef(step_id=step_id, plan_entry=plan["entry_id"],
+            ref = StepRef(step_id=step_id, plan=plan["id"],
                           stage_id=stage["id"], stage_index=ps["stage_index"],
                           role=step["role"], model=step.get("model"), data=step)
             limit = config.retry_limits.get(step["role"], config.max_attempts)
-            if attempts_for_step(entries, step["role"], step_id, plan["entry_id"]) >= limit:
+            if attempts_for_step(entries, step["role"], step_id, plan["id"]) >= limit:
                 blocks.append(BlockIntent(task_id, ref,
-                                          _failed_step_reason(entries, step_id, plan["entry_id"]),
-                                          basis_entry_id))
+                                          _failed_step_reason(entries, step_id, plan["id"]),
+                                          basis_id))
             elif step["role"] not in config.roles:
                 blocks.append(BlockIntent(task_id, ref, f"no agent for {step['role']}",
-                                          basis_entry_id))
+                                          basis_id))
             else:
-                steps.append(RunIntent(task_id, step["role"], ref.model, ref, None, basis_entry_id))
+                steps.append(RunIntent(task_id, step["role"], ref.model, ref, None, basis_id))
     if blocks:
         return Decision(blocks=tuple(blocks))
 
@@ -198,4 +197,4 @@ def decide(t: Task, config: PolicyConfig = PolicyConfig(), *,
             or attempts_since_progress(entries, PLANNER) >= config.retry_limits.get(
                 PLANNER, config.max_attempts)):
         return Decision()
-    return Decision(runs=(RunIntent(task_id, PLANNER, None, None, reason, basis_entry_id),))
+    return Decision(runs=(RunIntent(task_id, PLANNER, None, None, reason, basis_id),))

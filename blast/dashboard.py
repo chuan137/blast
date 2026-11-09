@@ -7,25 +7,28 @@ from __future__ import annotations
 
 import fcntl
 import re
-import time
 from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .core import SUMMARY_MAX_CHARS, _iter_board_records, apply_tag_change, entry_text, next_entry_id, write_locked
+from .core import SUMMARY_MAX_CHARS, entry_text, iter_records, write_locked
 from .core.common import (
-    assign_numbers,
+    EVENT,
+    MSG,
+    TASK_CREATED,
+    TASK_UPDATED,
+    apply_task_changes,
     fold_task_numbers,
     match_task,
-    number_tasks_record,
+    new_record,
+    next_record_id,
     task_label,
 )
 from .core.projects import PROJECT_ID_RE
-from .core.runs import RUN_ACTIONS, pair_runs, run_summary
+from .core.runs import pair_runs, run_summary
 
 RESOLVE_STATUSES = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
 DEFAULT_BUDGET = 3
-LEGACY_TEXT_FIELDS = ("title", "content", "finding", "reason", "conclusion")
 
 
 def ui_html() -> bytes:
@@ -39,31 +42,24 @@ def _read_records(blackboard_file: Path) -> List[Dict[str, Any]]:
     with open(blackboard_file, "r", encoding="utf-8", errors="replace") as f:
         fcntl.flock(f, fcntl.LOCK_SH)
         try:
-            return list(_iter_board_records(f, blackboard_file))
+            return list(iter_records(f, blackboard_file))
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
 def _new_task(r: Dict[str, Any]) -> Dict[str, Any]:
-    plan = r.get("plan") if isinstance(r.get("plan"), dict) else {}
     return {
         "id": r["task"],
-        "parent": plan.get("parent"),  # a plan step: the auto task whose plan declared it
-        "step": plan.get("step"),
-        "role": plan.get("role"),
-        "model": plan.get("model"),
-        "stage": plan.get("stage"),
-        "plan_entry": plan.get("plan_entry"),
         "max_cost_usd": r.get("max_cost_usd"),  # an auto task's cap on what its runs may spend
         "title": r.get("title", r["task"]),
         "target": r.get("target", ""),
-        "constraints": r.get("constraints", []),
+        "constraints": list(r.get("constraints") or []),
         "tags": list(r.get("tags") or []),
-        "status": r.get("status", "EXPLORING"),
+        "status": "EXPLORING",
         "budget_max_turns": r.get("budget_max_turns", DEFAULT_BUDGET),
         "current_turn": 1,
         "turns_map": {},
-        "run_records": [],
+        "events": [],
         "files": set(),
     }
 
@@ -86,51 +82,46 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
                       memory_md: Optional[Path] = None) -> Dict[str, Any]:
     """Fold one project's blackboard.jsonl into {"tasks": [...], "files": {...}}.
 
-    Agent run records (AGENT_STARTED/FINISHED) are not turn entries: each task gets
-    them as ``runs`` (one flat summary per run) and ``active_run`` (the live one, or None).
+    Each task gets its messages as ``turns`` (the cards) and its events as ``events``
+    (task updates, step starts, agent runs), both in board order; every record carries
+    ``seq``, its line position in the file, so the UI can interleave them. Agent runs are
+    also folded into ``runs`` (one flat summary per run) and ``active_run`` (the live one,
+    or None). Metadata (title, tags, budget, ...) is replayed from TASK_CREATED and
+    TASK_UPDATED events.
 
     files holds the project's refs/*.md, any cross-project <project>:refs/*.md
     cited by tasks, and the shared MEMORY.md (memory_md, which lives at the
     home root, not beside the project's refs/).
-    Records for a task seen before its DECLARE_TASK are ignored."""
-    tasks: Dict[str, Dict[str, Any]] = {}  # insertion order = declaration order
+    Records for a task seen before its TASK_CREATED are ignored."""
+    tasks: Dict[str, Dict[str, Any]] = {}  # insertion order = creation order
     referenced_files: set[str] = set()
 
     records = _read_records(blackboard_file)
-    numbers, _ = fold_task_numbers(records)
-    for r in records:
-        tid = r.get("task")
-        if not tid:
+    numbers = fold_task_numbers(records)
+    for seq, r in enumerate(records):
+        if not isinstance(r, dict):
             continue
-        action = r.get("action")
-        if action == "DECLARE_TASK":
-            if tid not in tasks:
-                tasks[tid] = _new_task(r)
-            else:  # re-declared: reopened, maybe with a new budget
-                if "budget_max_turns" in r:
-                    tasks[tid]["budget_max_turns"] = r["budget_max_turns"]
-                tasks[tid]["status"] = "EXPLORING"
-                tasks[tid]["tags"] = apply_tag_change(tasks[tid]["tags"], add=r.get("tags"))
+        tid, kind, action = r.get("task"), r.get("kind"), r.get("action")
+        if not tid or kind not in (MSG, EVENT):
+            continue
+        if action == TASK_CREATED and tid not in tasks:
+            tasks[tid] = _new_task(r)
         t = tasks.get(tid)
         if t is None:
             continue
-        if action == "EXTEND_BUDGET":
-            t["budget_max_turns"] = (t["budget_max_turns"] or DEFAULT_BUDGET) + r.get("additional_turns", 1)
-            t["status"] = "EXPLORING"
-        elif action == "TAG_TASK":
-            t["tags"] = apply_tag_change(t["tags"], r.get("add"), r.get("remove"))
-        elif action == "RESOLVE_TASK":
-            t["status"] = r.get("status", "RESOLVED")
-            t["conclusion"] = entry_text(r)
-        elif action in RUN_ACTIONS:  # run bookkeeping: folded into t["runs"], not a card
-            t["run_records"].append(r)
+        r = {**r, "seq": seq}
+        if kind == EVENT:
+            t["events"].append(r)
+            if action == TASK_UPDATED:
+                changes = r.get("changes") or {}
+                apply_task_changes(t, changes)
+                if changes.get("status") == "EXPLORING":  # reopened: the last resolution no longer holds
+                    t.pop("conclusion", None)
             continue
 
-        # The UI renders one text per entry: hand it the folded summary, so
-        # records written before summary became the only text field read the same.
-        if action != "DECLARE_TASK":
-            r = {**{k: v for k, v in r.items() if k not in LEGACY_TEXT_FIELDS}, "summary": entry_text(r)}
-
+        if action == "RESOLVE_TASK":
+            t["status"] = r.get("status", "RESOLVED")
+            t["conclusion"] = entry_text(r)
         raw_turn = r.get("turn")
         if isinstance(raw_turn, int) and not isinstance(raw_turn, bool) and raw_turn > 0:
             turn_num = raw_turn
@@ -147,7 +138,7 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
 
     tasks_list = []
     for t in tasks.values():
-        t["number"] = numbers.get(t["id"])  # None until a write records one
+        t["number"] = numbers.get(t["id"])
         t["label"] = task_label(t["id"], t["number"])
         t.pop("current_turn", None)
         turns_map = t.pop("turns_map")
@@ -157,7 +148,7 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
         t["anomalies"] = []
         t["changed_files"] = []
         t["files"] = sorted(t["files"])
-        t["runs"] = [run_summary(run) for run in pair_runs(t.pop("run_records"))]
+        t["runs"] = [run_summary(run) for run in pair_runs(t["events"])]
         t["active_run"] = next((r for r in reversed(t["runs"]) if r["active"]), None)
         tasks_list.append(t)
 
@@ -334,39 +325,33 @@ def find_task(blackboard_file: Path, query: str) -> str:
     return match_task(query, tasks)
 
 
-def _task_entries(records: List[Dict[str, Any]], task: str) -> List[Dict[str, Any]]:
-    """The records replay counts as ``task``'s entries: its first DECLARE_TASK and after."""
-    out: List[Dict[str, Any]] = []
-    for r in records:
-        if r.get("task") == task and (out or r.get("action") == "DECLARE_TASK"):
-            out.append(r)
-    return out
-
-
-def _append_action(blackboard_file: Path, action: str, task: str, author: str, **fields: Any) -> Dict[str, Any]:
-    """Append a human action, numbered like every other entry of the task (tN.<seq>) under
-    the board's LOCK_EX, so it never collides with an agent writing at the same time. Like
-    every engine write, it first numbers tasks that have no number yet (one NUMBER_TASKS
-    record), so the dashboard and the CLI hand out the same numbers."""
+def _append_action(blackboard_file: Path, task: str, build: Any) -> Dict[str, Any]:
+    """Append a human action under the board's LOCK_EX, numbered like every other record of
+    the task, so it never collides with an agent writing at the same time.
+    ``build(meta, label, records)`` returns (kind, action, fields) from the task's replayed
+    metadata, its label (tN) and its records."""
     blackboard_file.parent.mkdir(parents=True, exist_ok=True)
     with open(blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         try:
             f.seek(0)
-            records = list(_iter_board_records(f, blackboard_file))
-            numbers, pending = fold_task_numbers(records)
-            if pending:
-                assigned = assign_numbers(numbers, pending)
-                write_locked(f, number_tasks_record(assigned))
-                numbers.update(assigned)
-            entry = {
-                "entry_id": next_entry_id(task, _task_entries(records, task), numbers.get(task)),
-                "task": task,
-                "action": action,
-                "author": author,
-                **fields,
-                "timestamp": time.time(),
-            }
+            records: List[Dict[str, Any]] = []
+            meta: Optional[Dict[str, Any]] = None
+            for r in iter_records(f, blackboard_file):
+                if not isinstance(r, dict) or r.get("task") != task or r.get("kind") not in (MSG, EVENT):
+                    continue
+                if meta is None and r.get("action") == TASK_CREATED:
+                    meta = _new_task(r)
+                if meta is None:
+                    continue
+                records.append(r)
+                if r.get("action") == TASK_UPDATED:
+                    apply_task_changes(meta, r.get("changes") or {})
+            if meta is None:
+                raise ValueError(f"unknown task {task!r}")
+            label = task_label(task, fold_task_numbers(records).get(task))
+            kind, action, fields = build(meta, label, records)
+            entry = new_record(kind, action, next_record_id(label, records, kind), task, **fields)
             write_locked(f, entry)
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
@@ -386,11 +371,12 @@ def extend_budget(blackboard_file: Path, task: str, additional_turns: int = 1,
         raise ValueError("missing task")
     if isinstance(additional_turns, bool) or not isinstance(additional_turns, int) or additional_turns < 1:
         raise ValueError("additional_turns must be a positive integer")
-    return _append_action(
-        blackboard_file, "EXTEND_BUDGET", task, author,
-        additional_turns=additional_turns,
-        summary=_human_summary(summary, f"Budget extended by {additional_turns} turn(s)"),
-    )
+    reason = _human_summary(summary, f"Budget extended by {additional_turns} turn(s)")
+    return _append_action(blackboard_file, task, lambda meta, label, records: (
+        EVENT, TASK_UPDATED,
+        {"author": author, "reason": reason,
+         "changes": {"budget_max_turns": (meta["budget_max_turns"] or DEFAULT_BUDGET) + additional_turns,
+                     "status": "EXPLORING"}}))
 
 
 def resolve_task(blackboard_file: Path, task: str, status: str = "RESOLVED",
@@ -400,8 +386,6 @@ def resolve_task(blackboard_file: Path, task: str, status: str = "RESOLVED",
     status = str(status).upper()
     if status not in RESOLVE_STATUSES:
         raise ValueError(f"status must be one of {', '.join(RESOLVE_STATUSES)}")
-    return _append_action(
-        blackboard_file, "RESOLVE_TASK", task, author,
-        status=status,
-        summary=_human_summary(summary, f"Task resolved as {status}"),
-    )
+    text = _human_summary(summary, f"Task resolved as {status}")
+    return _append_action(blackboard_file, task, lambda meta, label, records: (
+        MSG, "RESOLVE_TASK", {"author": author, "status": status, "summary": text}))

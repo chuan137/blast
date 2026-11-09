@@ -31,18 +31,18 @@ On timeout the runner kills the agent's process group and writes `AGENT_FINISHED
 
 ### 1. Runs are board entries
 
-Matching the record schema in [`BlastEngine._load_blackboard`](../../blast/core.py) and [`dashboard.replay_blackboard`](../../blast/dashboard.py) (`entry_id`, `task`, `UPPER_SNAKE_CASE` `action`, `timestamp`):
+Runs are events (`kind: "event"`, ids `tN#k`; see [board-messages-events.md](board-messages-events.md)):
 
-- `AGENT_STARTED {entry_id, task, action: "AGENT_STARTED", role, author, session_id, pid, cwd, timestamp}`
-- `AGENT_FINISHED {entry_id, task, action: "AGENT_FINISHED", role, author, session_id, started_id, outcome, cost_usd, timestamp}`
+- `AGENT_STARTED {id, task, kind: "event", action: "AGENT_STARTED", role, author, session_id, pid, cwd, timestamp}` (plus `step` and `plan` for a plan step)
+- `AGENT_FINISHED {id, task, kind: "event", action: "AGENT_FINISHED", role, author, session_id, started, outcome, cost_usd, timestamp}`
 
-`outcome` is `"ok"`, `"error"`, `"timeout"`, or `"abandoned"`. `started_id` is the `entry_id` of the matching `AGENT_STARTED` (since a resumed session reuses the same `session_id` across multiple runs).
+`outcome` is `"ok"`, `"error"`, `"timeout"`, or `"abandoned"`. `started` is the `id` of the matching `AGENT_STARTED` (since a resumed session reuses the same `session_id` across multiple runs).
 
 Recording `pid` (the spawned `claude -p` process ID and process-group leader from `Popen(..., start_new_session=True)`) on `AGENT_STARTED` lets schedulers observe run state across projects:
 - **Ordered start record under `flock`:** The scheduler selects and assigns work. The runner opens `blackboard.jsonl` with `LOCK_EX`, starts the assigned process, and appends `AGENT_STARTED` before releasing the lock. The new process's writes block until the start record is visible. This serializes writes; it does not assign or reserve tasks, and append order is not a guarantee of causal or assignment order.
-- **Liveness via `pid`:** A run is **active** if its `AGENT_STARTED` has no matching `AGENT_FINISHED` (`started_id == entry_id`), `now - timestamp < timeout`, and `os.kill(pid, 0)` succeeds. This is observable state for the scheduler, not a board-level task lock. If the process or runner crashes (`SIGKILL`), `os.kill(pid, 0)` raises `ProcessLookupError`, so the next reader immediately sees the run is dead without waiting for a server restart.
+- **Liveness via `pid`:** A run is **active** if its `AGENT_STARTED` has no matching `AGENT_FINISHED` (`started == id`), `now - timestamp < timeout`, and `os.kill(pid, 0)` succeeds. This is observable state for the scheduler, not a board-level task lock. If the process or runner crashes (`SIGKILL`), `os.kill(pid, 0)` raises `ProcessLookupError`, so the next reader immediately sees the run is dead without waiting for a server restart.
 - **Session resumption per `(task, role, cwd)`:** The runner looks up the latest `session_id` on that task for the same `role` and `cwd`. If found (and under `max_rounds_per_session`), it passes `--resume <session_id>`; otherwise it generates a new UUID and passes `--session-id <session_id>`.
-- **Clean prompt context and UI:** `get_task_turn_context()` (and `blast bb show` by default) filters out `AGENT_STARTED` and `AGENT_FINISHED` from `subsequent_entries` so agents do not spend prompt tokens on run bookkeeping. `dashboard.replay_blackboard()` folds them into turn/task run metadata rather than rendering two extra cards per turn.
+- **Clean prompt context and UI:** `get_task_turn_context()` (and `blast bb show` without `--all`) reads messages only, so agents do not spend prompt tokens on run bookkeeping or any other event. `dashboard.replay_blackboard()` folds them into turn/task run metadata rather than rendering two extra cards per turn.
 
 ### 2. Watching boards across projects
 
@@ -55,10 +55,10 @@ A task `(project_id, task_id)` is **open for role R** when all three hold:
 1. **No active run on the task:** `status == "EXPLORING"` and no `AGENT_STARTED` on the task is currently active (unmatched, within `timeout`, and `os.kill(pid, 0)` alive).
 2. **Role turn eligibility:**
    - **Open turn boundary** (`not awaiting_decider`, `not halted_by_decider`, and `turns_used < budget_max_turns`):
-     - **`reviewer`:** the last turn-opening entry (`DECLARE_TASK`, `DECIDER_CHECK`, or `EXTEND_BUDGET`) is a `DECIDER_CHECK` with `verdict == "CONTINUE"` whose turn action was `PROPOSE` or `SPIKE_RESULT` by `author != reviewer`.
+     - **`reviewer`:** the last turn-opening record (`TASK_CREATED`, `DECIDER_CHECK`, or a reopening `TASK_UPDATED`) is a `DECIDER_CHECK` with `verdict == "CONTINUE"` whose turn action was `PROPOSE` or `SPIKE_RESULT` by `author != reviewer`.
      - **`explorer`:** any open turn boundary where `reviewer` is not due (or when no `reviewer` subscriber is enabled).
    - **Orphaned mid-turn recovery:** If `awaiting_decider` or `halted_by_decider` is true and the pending entry is followed in the log by a finished or dead run (`AGENT_FINISHED` or dead `AGENT_STARTED`), that run's `role` is eligible to resume and finish its owed `decide` or `resolve`. (A live interactive CLI turn has no `AGENT_FINISHED` after its action, so the server never interrupts it.)
-3. **Bounded retries (`attempts < max_attempts`, default 2):** Count `AGENT_STARTED` entries for `role` after the task's last domain entry (`DECLARE_TASK`, `PROPOSE`, `SPIKE_RESULT`, `CRITIQUE`, `DECIDER_CHECK`, `EXTEND_BUDGET`). Once `attempts >= max_attempts`, the task is no longer open for `role` until a new domain entry is appended.
+3. **Bounded retries (`attempts < max_attempts`, default 2):** Count `AGENT_STARTED` events for `role` after the task's last progress record (any message, or a `TASK_CREATED` / `TASK_UPDATED` event: `blast.core.runs.is_progress`). Once `attempts >= max_attempts`, the task is no longer open for `role` until a new message or task update is appended.
 
 ### 4. Per-role and per-directory scheduler limits
 

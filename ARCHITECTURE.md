@@ -117,27 +117,35 @@ Only if all mechanical guards pass does an optional LLM decider evaluate whether
 
 All blackboard operations append immutable JSON objects to the project's `$BLAST_HOME/projects/<id>/blackboard.jsonl` (§2.1). Complete state is reconstructed by replaying the log sequentially.
 
-### 4.1 First-Class Additive Fields
+### 4.1 Messages and Events
 
-Every blackboard entry supports three additive fields:
-* **`turn` (integer):** The 1-indexed turn number within the task.
-* **`summary` (string, Markdown):** The entry's only text field. Its first line (or first sentence, when it is a single line) is the headline: bounded board reads and dashboard cards show only that; the rest elaborates on the headline rather than restating it. Capped at 1,500 characters for turn actions, decider checks and resolutions; longer material belongs in an attached `refs/` file. Records written before this rule also carry `title`/`content`/`finding`/`reason`/`conclusion`; readers fold those into one text (`blast.core.entry_text`).
-* **`refs` (list of strings):** Explicit references to prior entry IDs (e.g., `["b_2e11c105"]`), memory IDs (e.g., `["e_a1f10f0f89c2"]`), or relative artifact file paths (e.g., `["refs/b_2cc28e39.md"]`, relative to the project directory) that this entry builds upon or supersedes. Prefix any of these with `<project>:` to cite another project of the same home.
+Every record in `blackboard.jsonl` has a `kind` (design: [`docs/design/board-messages-events.md`](docs/design/board-messages-events.md)):
 
-**Pre-rename records.** Tasks were called topics until 2026-10-31. Older records carry `"topic"` instead of `"task"` and the actions `DECLARE_TOPIC`, `RESOLVE_TOPIC`, `TAG_TOPIC` and `NUMBER_TOPICS`. Board files are append-only, so they are not migrated: every board read goes through `iter_board_records`, which maps them to the current names (`upgrade_board_record`). New records are written only in the current names.
+| kind    | what | actions | id |
+|---------|------|---------|----|
+| `msg`   | what an agent or person said or decided | `PROPOSE`, `SPIKE_RESULT`, `CRITIQUE`, `DECIDER_CHECK`, `CHECKPOINT`, `PLAN`, `REPORT`, `BLOCKED`, `HUMAN_REPLY`, `RESOLVE_TASK` | `tN.1`, `tN.2`, ... (no gaps) |
+| `event` | task metadata and runtime bookkeeping | `TASK_CREATED`, `TASK_UPDATED`, `STEP_START`, `AGENT_STARTED`, `AGENT_FINISHED` | `tN#1`, `tN#2`, ... |
+
+Both series are per task and independent; the id field is `id`. `blast.core.common.new_record` refuses a message written as an event and the other way round, and checks each kind's and action's required fields. Turn accounting, agent prompts and `blast bb show` read messages only (`bb show --all` interleaves events); readers filter on `kind`, never on action lists. Task metadata (title, target, constraints, tags, budget, `max_cost_usd`, status) is replayed from `TASK_CREATED` and `TASK_UPDATED`, plus the status changes messages imply (`RESOLVE_TASK`). References use `plan` (a PLAN message id, on STEP_START, AGENT_STARTED, REPORT, BLOCKED and PLAN/next) and `started` (the AGENT_STARTED event id, on AGENT_FINISHED). Events may reference messages; messages never reference events. No backward compatibility: boards written before this scheme are not read.
+
+Every message carries:
+* **`turn` (integer, optional):** The 1-indexed turn number within the task.
+* **`summary` (string, Markdown):** The message's only text field. Its first line (or first sentence, when it is a single line) is the headline: bounded board reads and dashboard cards show only that; the rest elaborates on the headline rather than restating it. Capped at 1,500 characters; longer material belongs in an attached `refs/` file. Events have no summary: readers render them from their fields (`blast.core.event_text`).
+* **`refs` (list of strings):** Explicit references to prior message ids (e.g., `["t3.2"]`), memory IDs (e.g., `["e_a1f10f0f89c2"]`), or relative artifact file paths (e.g., `["refs/t3.4.md"]`, relative to the project directory) that this message builds upon or supersedes. Prefix any of these with `<project>:` to cite another project of the same home.
 
 ### 4.2 Record Types & Schemas
 
-#### `DECLARE_TASK`
-Initializes a new exploration task (`budget_max_turns` is the standard field name).
+#### `TASK_CREATED` (event)
+Creates a task (`budget_max_turns` is the standard field name).
 
-**Ids.** Every task has a per-project number N and is shown as `tN`. `declare_task(None, ...)` names the task `tN` outright; a hand-written id stores `"number": N` in its DECLARE_TASK record. A task declared under an old `t_<8hex>` id (or by an older blast) gets its number from an append-only board-level record `{"action": "NUMBER_TASKS", "numbers": {"t_20094df9": 3}}` with no `task` or `entry_id`, so older readers skip it. Every writer holding the board's `LOCK_EX` numbers all unnumbered tasks before its own entry (`_load_for_write` / `_commit`; the dashboard's actions do the same), and `blast bb number` does it on demand. Reads never write. Unnumbered tasks are numbered in the order of their first DECLARE_TASK line, since the file is appended under the lock and its line order is the declaration order, while timestamps can repeat or be skewed. A recorded number never changes (the first claim wins), and new numbers always start after every number in use, so aliases and new tasks never clash. An entry of task N is `tN.<seq>`, where `<seq>` is its position in the task (`tN.0` is the declaration); `tN.k` also resolves to the k-th entry of an old task stored as `b_<8hex>`. Old ids stay valid as plain strings and no record is rewritten.
+**Ids.** Every task has a per-project number N and is shown as `tN`. `declare_task(None, ...)` names the task `tN` outright; a hand-written id stores `"number": N` in its TASK_CREATED event. A message of task N is `tN.<k>`, an event `tN#<k>`, k counting from 1 in each series; the task's TASK_CREATED is `tN#1`.
 
 ```json
 {
-  "entry_id": "b_629f4cc4",
-  "task": "t_31d07c24",
-  "action": "DECLARE_TASK",
+  "id": "t3#1",
+  "task": "t3",
+  "kind": "event",
+  "action": "TASK_CREATED",
   "author": "architect-agent",
   "title": "Select Cache Eviction Policy for Embedded Runtime",
   "target": "Choose an eviction strategy meeting strict memory and zero-C-extension constraints",
@@ -146,13 +154,18 @@ Initializes a new exploration task (`budget_max_turns` is the standard field nam
     "Zero external C-extensions",
     "POSIX flock safe"
   ],
-  "status": "EXPLORING",
+  "tags": [],
   "budget_max_turns": 3,
-  "turn": 1,
-  "summary": "Declare task for embedded cache policy with 3-turn budget.",
-  "refs": [],
   "timestamp": 1792008000.0
 }
+```
+
+#### `TASK_UPDATED` (event)
+Changes task metadata: `changes` maps each changed field to its new value (`blast bb tag` writes the new `tags`; `blast bb extend` the new `budget_max_turns` and `status: EXPLORING`, which reopens the task). An optional `reason` keeps the person's note.
+
+```json
+{"id": "t3#2", "task": "t3", "kind": "event", "action": "TASK_UPDATED", "author": "human",
+ "changes": {"budget_max_turns": 5, "status": "EXPLORING"}, "reason": "One more spike", "timestamp": 1792008500.0}
 ```
 
 #### `PROPOSE`
@@ -160,15 +173,15 @@ Proposes an architectural design, hypothesis, or policy.
 
 ```json
 {
-  "entry_id": "b_2e11c105",
-  "task": "t_31d07c24",
+  "id": "t3.1",
+  "task": "t3",
+  "kind": "msg",
   "action": "PROPOSE",
-  "parent_id": null,
   "author": "perf-agent",
   "status": "PROPOSED",
   "turn": 1,
   "summary": "Pure-Python OrderedDict LRU with periodic compaction.\n\nEnforce a max size and compact every 1,000 writes; zero C dependencies.",
-  "refs": ["b_629f4cc4"],
+  "refs": [],
   "metadata": {"memory_estimate_mb": 12.0},
   "timestamp": 1792008100.0
 }
@@ -179,14 +192,15 @@ Records empirical benchmark or test execution findings.
 
 ```json
 {
-  "entry_id": "b_a914de20",
-  "task": "t_31d07c24",
+  "id": "t3.3",
+  "task": "t3",
+  "kind": "msg",
   "action": "SPIKE_RESULT",
-  "idea_id": "b_2e11c105",
+  "links": [{"relation": "tests", "id": "t3.1"}],
   "author": "benchmark-agent",
   "turn": 2,
-  "summary": "OrderedDict LRU peaks at 11.8MB RSS (<16MB) at 48k ops/sec.\n\nWorkload: 100k items; full run in refs/b_a914de20.md.",
-  "refs": ["b_2e11c105", "refs/b_a914de20.md"],
+  "summary": "OrderedDict LRU peaks at 11.8MB RSS (<16MB) at 48k ops/sec.\n\nWorkload: 100k items; full run in refs/t3.3.md.",
+  "refs": ["refs/t3.3.md"],
   "data": {"peak_rss_mb": 11.8, "throughput": 48000},
   "timestamp": 1792008200.0
 }
@@ -197,15 +211,16 @@ Applies peer or self-review to an active idea.
 
 ```json
 {
-  "entry_id": "b_8839039d",
-  "task": "t_31d07c24",
+  "id": "t3.4",
+  "task": "t3",
+  "kind": "msg",
   "action": "CRITIQUE",
-  "idea_id": "b_2e11c105",
+  "links": [{"relation": "reviews", "id": "t3.1"}],
   "author": "reviewer-agent",
   "critique_type": "ENDORSEMENT",
   "turn": 2,
   "summary": "Spike data proves compliance with the 16MB memory boundary.",
-  "refs": ["b_a914de20"],
+  "refs": ["t3.3"],
   "timestamp": 1792008250.0
 }
 ```
@@ -215,15 +230,16 @@ Logs the deterministic or judged decision at the conclusion of each turn.
 
 ```json
 {
-  "entry_id": "b_89a071c4",
-  "task": "t_31d07c24",
+  "id": "t3.2",
+  "task": "t3",
+  "kind": "msg",
   "action": "DECIDER_CHECK",
   "author": "claude-explorer",
   "verdict": "CONTINUE",
   "turn": 1,
   "budget_remaining": 2,
   "summary": "Idea proposed but empirical memory verification needed in Turn 2.",
-  "refs": ["b_2e11c105"],
+  "refs": ["t3.1"],
   "timestamp": 1792008300.0
 }
 ```
@@ -233,8 +249,9 @@ Replaces earlier turn context with a cumulative summary to keep board reads boun
 
 ```json
 {
-  "entry_id": "b_19f04a2c",
-  "task": "t_31d07c24",
+  "id": "t3.5",
+  "task": "t3",
+  "kind": "msg",
   "action": "CHECKPOINT",
   "author": "cleaner-agent",
   "summary": "Cumulative summary through Turn 2: ...",
@@ -248,15 +265,16 @@ Terminates task deliberation and establishes the canonical solution.
 
 ```json
 {
-  "entry_id": "b_c7f0391b",
-  "task": "t_31d07c24",
+  "id": "t3.6",
+  "task": "t3",
+  "kind": "msg",
   "action": "RESOLVE_TASK",
   "author": "claude-explorer",
   "status": "RESOLVED",
-  "chosen_idea_id": "b_2e11c105",
+  "chosen_idea_id": "t3.1",
   "turn": 2,
   "summary": "Adopt OrderedDict LRU with periodic compaction.\n\nEmit the implementation task into tasks.jsonl.",
-  "refs": ["b_2e11c105", "b_a914de20"],
+  "refs": ["t3.1", "t3.3"],
   "timestamp": 1792008400.0
 }
 ```
@@ -269,9 +287,9 @@ To ensure agents do not incur unbounded token costs as deliberation logs grow:
 
 1. **Checkpointing:** An agent can run `blast bb checkpoint` after a turn is decided. It appends a non-empty cumulative summary; it is rejected while a turn is awaiting a decision.
 2. **Turn Read Resolution:** When `get_task_turn_context(task)` prepares the prompt context for Turn $t$:
-  - It scans backwards for the most recent `CHECKPOINT` (or legacy `COMPACT_SUMMARY`, or `DECLARE_TASK` if neither exists).
-   - It loads that summary as the foundational baseline.
-  - It appends only entries created *after* that checkpoint.
+  - It reads the task's messages only (events never reach a prompt) and finds the most recent `CHECKPOINT` (or `COMPACT_SUMMARY`).
+   - It loads that summary as the foundational baseline (the task's target when there is none).
+  - It appends only messages written *after* that checkpoint.
 3. **Full Audit Log Retained:** Checkpointing never deletes entries; older raw records remain permanently on disk in `blackboard.jsonl` for auditability, debugging, and training data generation.
 
 ---
@@ -341,7 +359,7 @@ MEMORY.md        (Deterministically generated, lazily refreshed read-only view)
 To address the four failure modes of naive vector search (bare identifier blind spots, linear blend dilution, multi-clause averaging, and cross-terminology mismatch), LTM read retrieval operates in two regimes without any LLM in the loop:
 
 1. **Small Scope (`< 50` active memories when loading broad Turn-1 scope context):**
-   - Injects the full `repo` scope section from `MEMORY.md` directly into Turn 1 context and records the injected memory IDs in `DECLARE_TASK.refs`.
+   - Injects the full `repo` scope section from `MEMORY.md` directly into Turn 1 context and records the injected memory IDs in `TASK_CREATED.refs`.
 2. **Targeted Query / Large Scope (`>= 50` active memories):**
    - **Clause Decomposition:** Splits multi-goal queries (`target` / `constraints`) on `[.;\n]+` into clauses $C = \{c_1, \dots, c_m\}$ and batch-encodes them in one pass.
    - **Code-Aware Dual Tokenization & BM25 IDF:** Tokenizes both intact lowercased symbols (`sys_gettid`, `rk3588`) and split `snake_case` / `camelCase` / alphanumeric sub-tokens (`sys`, `gettid`, `rk`, `3588`) across `summary` + `tags`, weighting each token $t$ across the $N$ active memories in scope by:
@@ -374,7 +392,7 @@ class BlastEngine:
         budget_max_turns: int = 3,
         author: str = "agent",
     ) -> str:
-        """Append DECLARE_TASK entry to blackboard.jsonl under flock."""
+        """Append a TASK_CREATED event to blackboard.jsonl under flock."""
 
     def record_turn(
         self,
@@ -546,3 +564,4 @@ When LTM folds `events.jsonl` (`BlastEngine._load_events`):
 | **3.6** | 2026-10-30 | BLAST Team | Removed the unused task queue (`tasks.jsonl`, `register_task` / `claim_task` / `complete_task`): agent runs already coordinate through `AGENT_STARTED` / `AGENT_FINISHED` on the board. `recover_learnings()` now replays the board only; `blast project migrate` no longer moves `tasks.jsonl`. |
 | **3.7** | 2026-10-31 | BLAST Team | Renamed topics to tasks throughout: record key `task`, actions `DECLARE_TASK` / `RESOLVE_TASK` / `TAG_TASK` / `NUMBER_TASKS`, `declare_task` / `resolve_task` and friends, `TaskExistsError` / `TaskClosedError`, CLI `<task>` arguments, `$BLAST_TASK`, `/api/tasks/*`. Ids keep the `t` prefix. Old records are translated on read, never rewritten (§4). |
 | **3.8** | 2026-10-31 | BLAST Team | No `decider` author: a DECIDER_CHECK and a RESOLVE_TASK are signed by the agent or person who wrote them (`--author`, else `$BLAST_AUTHOR`, else `agent`). Only `human` may extend a budget. |
+| **3.9** | 2026-11-07 | BLAST Team | Messages and events (§4.1, `docs/design/board-messages-events.md`): every board record has `kind` `msg` (ids `tN.k`, no gaps) or `event` (ids `tN#k`); `entry_id` became `id`; `DECLARE_TASK` became the `TASK_CREATED` event and `TAG_TASK` / `EXTEND_BUDGET` the `TASK_UPDATED` event; `NUMBER_TASKS`, `b_` ids and the topic-era alias map are gone (no backward compatibility). |

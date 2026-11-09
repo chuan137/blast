@@ -25,13 +25,14 @@ register one; never use `--project` to bypass that safeguard.
 ## Ids
 
 Tasks are numbered per project: `t12` (type it as `t12`, `12`, `#12`, or words
-of its title). An entry is its task id plus a sequence number: `t12.3` is the
-fourth entry of `t12`, and `t12.0` its declaration. Boards written earlier also
-hold `t_<8hex>` tasks and `b_<8hex>` entries; those ids stay valid everywhere.
-Such a task gets a number on the board's next write (or `blast bb number`), so
-`t3`, `3`, `#3` and its old `t_...` id name the same task, and `t3.1` also
-names its second entry even when that entry is stored as `b_...`.
-Entry ids are project-local; cite another project's entry as `<project>:t12.3`.
+of its title). The board holds two kinds of record. A message is what an agent
+or person said or decided (PROPOSE, CRITIQUE, PLAN, REPORT, RESOLVE_TASK, ...):
+its id is the task id plus a sequence number with no gaps, so `t12.3` is the
+third message of `t12`. An event is bookkeeping (TASK_CREATED, TASK_UPDATED for
+tags and budget, STEP_START, AGENT_STARTED/FINISHED) and is numbered separately:
+`t12#2`. `blast bb show` prints messages only; `blast bb show --all` also shows
+the events. Cite messages, not events.
+Message ids are project-local; cite another project's message as `<project>:t12.3`.
 Ids are hard to remember, so pair a task id with its title when you write it
 for a person (`t12 "Rename topics to tasks"`).
 
@@ -40,7 +41,7 @@ for a person (`t12 "Rename topics to tasks"`).
 ```bash
 blast bb ls [--all] [--tag t]                         # list tasks; --tag filters (repeatable)
 blast bb show <task> [--full] [--ltm]                # read context; --ltm adds long-term memory
-blast bb ref t12.3|b_...|e_...|refs/<file>            # open cited evidence
+blast bb ref t12.3|e_...|refs/<file>                  # open cited evidence
 blast bb declare "Title" --target "..." --constraint "..." --budget 3 [--tag t]
 blast bb record <task> --kind propose|spike|critique --summary "..."
 blast bb check <task>                                # preview stop rules (read-only)
@@ -101,7 +102,7 @@ on a step:
      directory are registered in place; files elsewhere are copied there under
      an entry-based name. To share a file across turns, place it in `refs/`
      first or attach it from elsewhere.
-   - `blast bb ref <entry_id>` reads the board entry and shows its attachment
+   - `blast bb ref <id>` reads the board record and shows its attachment
      paths, but not the attachment contents. Read a file with
      `blast bb ref refs/<stored_path>`. Cite existing files in summaries by
      their exact `refs/<path>`; for a new attachment, get its generated path

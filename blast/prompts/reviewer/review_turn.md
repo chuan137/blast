@@ -18,7 +18,7 @@ error and consult the board context.
 
 ```bash
 blast bb show --full          # bounded context: checkpoint + entries since
-blast bb ref <entry_id>       # the entry you were asked to review
+blast bb ref <id>       # the entry you were asked to review
 blast bb ref refs/<file>      # its attachments (logs, reports, diffs)
 ```
 
@@ -40,7 +40,7 @@ Check the entry's claims against the working directory with Read, Grep, Glob.
 
 ```bash
 blast bb record --kind critique --link reviews=<idea entry id, e.g. t12.1> --verdict ENDORSEMENT|CHALLENGE \
-  --ref <entry_id> \
+  --ref <id> \
   --summary "<headline: the verdict as a claim>
 
 <evidence: file:line, numbers, what you checked>

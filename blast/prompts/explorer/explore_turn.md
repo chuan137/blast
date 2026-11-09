@@ -18,7 +18,7 @@ own. Exit code 3 means a turn rule refused the write; read the message and the
 
 ```bash
 blast bb show --full          # target, constraints, refs it was declared with, turns so far
-blast bb ref <entry_id>       # an entry it cites, e.g. a previous step's resolve
+blast bb ref <id>       # an entry it cites, e.g. a previous step's resolve
 blast bb ref refs/<file>      # attachments and handoff docs
 blast mem query "..."         # long-term memory
 ```

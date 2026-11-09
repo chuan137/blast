@@ -12,14 +12,27 @@ from blast.core.projects import init_project
 from fakes import FakeEmbedder
 
 DECLARE = {
-    "entry_id": "b_init1",
+    "id": "t1#1",
     "task": "t_test1",
-    "action": "DECLARE_TASK",
+    "kind": "event", "action": "TASK_CREATED",
+    "author": "human",
+    "number": 1,
     "title": "Test Task",
     "budget_max_turns": 3,
-    "status": "EXPLORING",
     "timestamp": 1000.0,
 }
+
+
+def msg(n, action, **fields):
+    """A message of t_test1 (numbered t1), id t1.<n>."""
+    return {"id": f"t1.{n}", "task": "t_test1", "kind": "msg", "action": action, "author": "agent",
+            "timestamp": 1000.0 + n, **fields}
+
+
+def event(n, action, **fields):
+    """An event of t_test1, id t1#<n>."""
+    return {"id": f"t1#{n}", "task": "t_test1", "kind": "event", "action": action,
+            "timestamp": 1000.0 + n, **fields}
 
 
 @pytest.fixture
@@ -59,14 +72,15 @@ def test_replay_initial_state(home):
     state = replay_blackboard(home / "blackboard.jsonl", home / "refs")
     [t] = state["tasks"]
     assert (t["id"], t["budget_max_turns"], t["status"], t["total_turns"], t["total_entries"]) == (
-        "t_test1", 3, "EXPLORING", 1, 1)
+        "t_test1", 3, "EXPLORING", 0, 0)  # TASK_CREATED is an event, not a card
+    assert [e["action"] for e in t["events"]] == ["TASK_CREATED"] and t["label"] == "t1"
     assert state["files"]["refs/b_note.md"]["lines"] == 2
 
 
 def test_replay_skips_torn_lines_and_undeclared_tasks(home):
     with open(home / "blackboard.jsonl", "a") as f:
-        f.write('{"task": "t_test1", "action": "EXTEND_BU')  # crash mid-write
-        f.write("\n" + json.dumps({"task": "t_ghost", "action": "RESOLVE_TASK"}) + "\n")
+        f.write('{"task": "t_test1", "kind": "event", "action": "TASK_UPD')  # crash mid-write
+        f.write("\n" + json.dumps({"task": "t_ghost", "kind": "msg", "action": "RESOLVE_TASK"}) + "\n")
     [t] = replay_blackboard(home / "blackboard.jsonl")["tasks"]
     assert t["budget_max_turns"] == 3
 
@@ -88,31 +102,34 @@ def test_state_ignores_query_string(server):
 def test_extend_budget(server):
     code, res = call(server, "POST", "/api/tasks/extend-budget",
                      {"task": "t_test1", "additional_turns": 2, "summary": "Deep spike required"})
-    assert code == 200 and res["entry"]["action"] == "EXTEND_BUDGET"
+    entry = res["entry"]
+    assert code == 200 and (entry["kind"], entry["action"], entry["id"]) == ("event", "TASK_UPDATED", "t1#2")
+    assert entry["changes"] == {"budget_max_turns": 5, "status": "EXPLORING"}
+    assert entry["reason"] == "Deep spike required"
     assert task(server)["budget_max_turns"] == 5
 
 
 def test_state_exposes_tags(server, home):
     entries = [
-        {"entry_id": "b_redecl", "task": "t_test1", "action": "DECLARE_TASK", "tags": ["infra"]},
-        {"entry_id": "b_tag1", "task": "t_test1", "action": "TAG_TASK", "add": ["ui", "infra"], "remove": []},
-        {"entry_id": "b_tag2", "task": "t_test1", "action": "TAG_TASK", "add": [], "remove": ["infra"],
-         "summary": "Tags -infra"},
+        event(2, "TASK_UPDATED", author="agent", changes={"tags": ["ui", "infra"]}),
+        event(3, "TASK_UPDATED", author="agent", changes={"tags": ["ui"]}, reason="not infra"),
     ]
     with open(home / "blackboard.jsonl", "a") as f:
         f.writelines(json.dumps(r) + "\n" for r in entries)
     t = task(server)
     assert t["tags"] == ["ui"]
-    tag_entries = [e for tn in t["turns"] for e in tn["entries"] if e["action"] == "TAG_TASK"]
-    assert [(e["add"], e["remove"]) for e in tag_entries] == [(["ui", "infra"], []), ([], ["infra"])]
+    updates = [e for e in t["events"] if e["action"] == "TASK_UPDATED"]
+    assert [e["changes"]["tags"] for e in updates] == [["ui", "infra"], ["ui"]]
     code, html = call(server, "GET", "/")
-    assert b"task-tag-filter" in html and b"TAG_TASK" in html
+    assert b"task-tag-filter" in html and b"TASK_UPDATED" in html
 
 
 def test_resolve_task(server):
     code, res = call(server, "POST", "/api/tasks/resolve",
                      {"task": "t_test1", "status": "resolved", "summary": "Decision verified"})
-    assert code == 200 and res["entry"]["status"] == "RESOLVED"
+    entry = res["entry"]
+    assert code == 200 and entry["status"] == "RESOLVED"
+    assert (entry["kind"], entry["id"]) == ("msg", "t1.1")
     t = task(server)
     assert (t["status"], t["conclusion"]) == ("RESOLVED", "Decision verified")
 
@@ -161,22 +178,6 @@ def test_live_pushes_refresh_on_write(server):
             buf += chunk
 
 
-def test_replay_folds_legacy_text_into_summary(home):
-    legacy = [
-        {"entry_id": "b_p1", "task": "t_test1", "action": "PROPOSE", "turn": 1, "title": "Smoke",
-         "summary": "Placeholder idea", "content": "Test-only proposal."},
-        {"entry_id": "b_d1", "task": "t_test1", "action": "DECIDER_CHECK", "turn": 1, "verdict": "STOP",
-         "reason": "Works.", "summary": "Turn 1 Decider: STOP. Works."},
-    ]
-    with open(home / "blackboard.jsonl", "a") as f:
-        f.writelines(json.dumps(r) + "\n" for r in legacy)
-    t = replay_blackboard(home / "blackboard.jsonl")["tasks"][0]
-    prop, dec = t["turns"][0]["entries"][1:]
-    assert prop["summary"] == "Placeholder idea\n\nTest-only proposal." and "content" not in prop
-    assert dec["summary"] == "Works." and "reason" not in dec
-    assert t["turns"][0]["entries"][0]["title"] == "Test Task"  # declare keeps its task title
-
-
 # ---------------------------------------------------------------- projects
 
 def test_projects_listed_and_state_is_per_project(start_server, home, tmp_path):
@@ -221,19 +222,19 @@ def test_replay_buckets_unturned_records_and_cross_project_refs(home, tmp_path):
     other = init_project(tmp_path, "other")
     (other.refs_dir / "b_cross.md").write_text("# cross\nbody\n")
     entries = [
-        {"entry_id": "b_t2", "task": "t_test1", "action": "PROPOSE", "turn": 2,
-         "summary": "Turn 2 proposal", "refs": ["other:refs/b_cross.md", "other:../secret.md"]},
-        {"entry_id": "b_ext", "task": "t_test1", "action": "EXTEND_BUDGET",
-         "additional_turns": 2, "turn": None, "summary": "Extend in turn 2"},
-        {"entry_id": "b_res", "task": "t_test1", "action": "RESOLVE_TASK",
-         "status": "RESOLVED", "summary": "Resolved in turn 2"},
+        msg(1, "PROPOSE", turn=2, summary="Turn 2 proposal",
+            refs=["other:refs/b_cross.md", "other:../secret.md"]),
+        event(2, "TASK_UPDATED", author="human", changes={"budget_max_turns": 5, "status": "EXPLORING"}),
+        msg(2, "RESOLVE_TASK", status="RESOLVED", summary="Resolved in turn 2"),
     ]
     with open(home / "blackboard.jsonl", "a") as f:
         f.writelines(json.dumps(r) + "\n" for r in entries)
     state = replay_blackboard(home / "blackboard.jsonl", home / "refs")
     t = state["tasks"][0]
-    assert [turn["turn"] for turn in t["turns"]] == [1, 2]
-    assert [e["entry_id"] for e in t["turns"][1]["entries"]] == ["b_t2", "b_ext", "b_res"]
+    assert [turn["turn"] for turn in t["turns"]] == [2]  # an unturned message joins the current turn
+    assert [e["id"] for e in t["turns"][0]["entries"]] == ["t1.1", "t1.2"]
+    assert [e["id"] for e in t["events"]] == ["t1#1", "t1#2"] and t["budget_max_turns"] == 5
+    assert [e["seq"] for e in t["turns"][0]["entries"]] == [1, 3]  # board positions, to interleave
     assert state["files"]["other:refs/b_cross.md"]["content"] == "# cross\nbody\n"
     assert "other:../secret.md" not in state["files"]
 
@@ -306,8 +307,8 @@ def test_workspace_file_without_roots(server):
 
 
 def test_replay_lists_cited_and_modified_workspace_files(home):
-    entry = {"entry_id": "b_p", "task": "t_test1", "action": "PROPOSE", "summary": "x",
-             "refs": ["blast/core.py:120"], "files_modified": ["blast/server.py", {"path": "tests/t.py"}]}
+    entry = msg(1, "PROPOSE", summary="x", refs=["blast/core.py:120"],
+                files_modified=["blast/server.py", {"path": "tests/t.py"}])
     with open(home / "blackboard.jsonl", "a") as f:
         f.write(json.dumps(entry) + "\n")
     t = replay_blackboard(home / "blackboard.jsonl", home / "refs")["tasks"][0]
@@ -319,30 +320,11 @@ def test_workspace_hidden_path_refused_even_when_missing(workspace):
     assert call(srv, "GET", "/api/file?path=.secrets")[0] == 403  # no existence probe
 
 
-def test_state_links_plan_steps_to_their_parent(server, home):
-    entries = [
-        {"entry_id": "t1.0", "task": "t1", "action": "DECLARE_TASK", "title": "Auto", "tags": ["auto"]},
-        {"entry_id": "t2.0", "task": "t2", "action": "DECLARE_TASK", "title": "Diagnose",
-         "plan": {"parent": "t1", "step": "diag", "role": "explorer", "stage": "s1"}},
-    ]
-    with open(home / "blackboard.jsonl", "a") as f:
-        f.writelines(json.dumps(r) + "\n" for r in entries)
-    code, body = call(server, "GET", "/api/state")
-    tasks = {t["id"]: t for t in body["tasks"]}
-    assert tasks["t2"]["parent"] == "t1" and tasks["t2"]["step"] == "diag" and tasks["t2"]["role"] == "explorer"
-    assert tasks["t1"]["parent"] is None
-    code, html = call(server, "GET", "/")
-    assert b"toggleParent" in html
-    assert b"renderPlanThread" in html and b"planBadge" in html
-
-
 def test_state_exposes_run_models_and_usage(server, home):
     entries = [
-        {"entry_id": "t_test1.9", "task": "t_test1", "action": "AGENT_STARTED", "role": "planner", "pid": 1,
-         "session_id": "s", "model": "opus", "timestamp": 1.0},
-        {"entry_id": "t_test1.10", "task": "t_test1", "action": "AGENT_FINISHED", "started_id": "t_test1.9",
-         "outcome": "ok", "cost_usd": 0.1, "timestamp": 2.0,
-         "data": {"usage": {"in": 1, "out": 2}, "models": {"claude-opus-5-5": 0.1}}},
+        event(2, "AGENT_STARTED", role="planner", pid=1, session_id="s", model="opus"),
+        event(3, "AGENT_FINISHED", started="t1#2", outcome="ok", cost_usd=0.1,
+              data={"usage": {"in": 1, "out": 2}, "models": {"claude-opus-5-5": 0.1}}),
     ]
     with open(home / "blackboard.jsonl", "a") as f:
         f.writelines(json.dumps(r) + "\n" for r in entries)
@@ -352,4 +334,4 @@ def test_state_exposes_run_models_and_usage(server, home):
 
 def test_ui_derives_the_plan_link_and_says_what_comes_next(server):
     code, html = call(server, "GET", "/")
-    assert b"withPlanLink" in html and b"planNext" in html
+    assert b"renderPlanThread" in html and b"planNext" in html and b"timelineOf" in html
