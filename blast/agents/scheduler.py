@@ -13,7 +13,6 @@ import logging
 import signal
 import threading
 import time
-from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
@@ -40,6 +39,7 @@ from .scheduling import (
     fair_order,
 )
 from . import runner as agent_runner
+from .calls import AgentCall, Effect, run_entries
 from .runner import LiveRuns, RoleSpec, RunAssignment, log_run
 
 log = logging.getLogger("blast.agents")
@@ -143,8 +143,7 @@ class Scheduler:
 
     def run_once(self, project: str, task: str, spec: RoleSpec, *, cwd: Optional[str] = None) -> Dict[str, Any]:
         """Run one explicitly requested assignment through the scheduler policy."""
-        result: Future[Dict[str, Any]] = Future()
-        self.subscribe(spec, result.set_result)
+        self.subscribe(spec)
         if self._policy_roles is None:
             # Requesting one role must not mark other available roles as missing.
             self._policy_roles = DEFAULT_AGENT_ROLES | frozenset(self.specs)
@@ -157,33 +156,60 @@ class Scheduler:
             if cwd is None and not project_record.roots:
                 return {"project": project, "task": task, "role": spec.name, "ran": False,
                         "skipped": f"project {project} has no root directory (blast project add-root)"}
-            started = self.scan(project_id=project, task_id=task, cwd_override=cwd, once=True)
-            if not started:
+            call = self.submit(project, task, spec.name, cwd=cwd)
+            if call is None:
                 return {"project": project, "task": task, "role": spec.name, "ran": False,
                         "skipped": "nothing to do"}
-            return result.result()
+            return dict(call.result().raw)
         finally:
             self.stop()
+
+    def submit(self, project: str, task: str, role: str, *, cwd: Optional[str] = None,
+               model: Optional[str] = None) -> Optional[AgentCall]:
+        """Start ``role`` on ``task`` if scheduler policy would, and return its call.
+
+        The call resolves to an ``Effect`` when the run ends; a failed run is an Effect, not
+        an exception. Returns None when there is nothing to run (policy has no such intent,
+        the assignment is stale, or capacity/throttle is unavailable). Explicit calls go
+        through the same policy, reservation and revalidation as ``scan``.
+        """
+        if role not in self.specs:
+            raise KeyError(f"no role {role!r} subscribed")
+        self._ensure_scheduler_lock()
+        with self._scan_lock:
+            if self._stop.is_set() or not self.throttle.is_open():
+                return None
+            candidates = [
+                c for c in self._candidates(project_id=project, task_id=task, cwd_override=cwd)
+                if isinstance(c.intent, BlockIntent)
+                or (c.intent.role == role and (model is None or c.intent.model == model))
+            ]
+            calls = self._dispatch(candidates, once=True)
+            return calls[0] if calls else None
 
     def scan(self, *, project_id: Optional[str] = None, task_id: Optional[str] = None,
              cwd_override: Optional[str] = None, once: bool = False) -> List[Key]:
         """Discover, reserve, revalidate and dispatch policy candidates."""
         self._ensure_scheduler_lock()
         with self._scan_lock:
-            started: List[Key] = []
             if not self.specs or self._stop.is_set() or not self.throttle.is_open():
-                return started
+                return []
             candidates = self._candidates(project_id=project_id, task_id=task_id,
                                           cwd_override=cwd_override)
-            for candidate in fair_order(candidates, lambda item: item.project, self._project_cursor):
-                if self._stop.is_set() or not self.throttle.is_open():
+            return [call.key[:2] for call in self._dispatch(candidates, once=once)]
+
+    def _dispatch(self, candidates: List[CandidateAssignment], *, once: bool) -> List[AgentCall]:
+        calls: List[AgentCall] = []
+        for candidate in fair_order(candidates, lambda item: item.project, self._project_cursor):
+            if self._stop.is_set() or not self.throttle.is_open():
+                break
+            call = self._try_launch(candidate)
+            if call is not None:
+                calls.append(call)
+                self._project_cursor = candidate.project
+                if once:
                     break
-                if self._try_launch(candidate):
-                    started.append((candidate.project, candidate.task))
-                    self._project_cursor = candidate.project
-                    if once:
-                        break
-            return started
+        return calls
 
     def _candidates(self, *, project_id: Optional[str], task_id: Optional[str],
                     cwd_override: Optional[str]) -> List[CandidateAssignment]:
@@ -251,20 +277,20 @@ class Scheduler:
             self._leases[candidate.key] = lease
         return True
 
-    def _try_launch(self, candidate: CandidateAssignment) -> bool:
-        """Apply a candidate; return whether an agent execution was submitted."""
+    def _try_launch(self, candidate: CandidateAssignment) -> Optional[AgentCall]:
+        """Apply a candidate; return the call if an agent execution was submitted."""
         try:
             intent = candidate.intent
             if isinstance(intent, BlockIntent):
                 self._apply_block(candidate.project, candidate.task, intent)
-                # The return value counts agent submissions, not successful board writes.
-                return False
+                # A call is an agent submission, not a successful board write.
+                return None
             return self._launch_run(candidate, intent)
         except Exception as exc:
             log.warning("project %s task %s: could not apply candidate: %s",
                         candidate.project, candidate.task, exc)
             self._wake.set()
-            return False
+            return None
 
     def _apply_block(self, project_id: str, task_id: str, intent: BlockIntent) -> None:
         # block_step supplies the latest task state while holding the board lock.
@@ -283,12 +309,12 @@ class Scheduler:
             log.info("task %s: wrote BLOCKED %s", task_id, blocked_id)
             self._wake.set()
 
-    def _launch_run(self, candidate: CandidateAssignment, intent: RunIntent) -> bool:
+    def _launch_run(self, candidate: CandidateAssignment, intent: RunIntent) -> Optional[AgentCall]:
         project_id, task_id, spec = candidate.project, candidate.task, candidate.spec
         if spec is None:
             raise RuntimeError("run intent has no subscribed role specification")
         if not self._reserve(candidate):
-            return False
+            return None
 
         submitted = False
         try:
@@ -303,10 +329,10 @@ class Scheduler:
             eng = BlastEngine(str(self.home), project=project_id)
             task_state = eng.get_blackboard_state()["tasks"].get(task_id)
             if task_state is None:
-                return False
+                return None
             if not validate_run(task_state):
                 log.info("project %s task %s: selected assignment became stale", project_id, task_id)
-                return False
+                return None
 
             step = intent.step
             assignment = RunAssignment(task=task_id, cwd=candidate.cwd, work=intent.to_work(),
@@ -314,10 +340,11 @@ class Scheduler:
                                        step_id=step.step_id if step else None,
                                        model=intent.model)
             # Capacity is already reserved: start a dedicated worker, not a queued job.
+            call = AgentCall(candidate.key, assignment)
             worker = threading.Thread(
                 target=self._run_assignment,
                 args=(project_id, spec, assignment, candidate.key, validate_run,
-                      self.handlers.get(spec.name)),
+                      self.handlers.get(spec.name), call),
                 name=f"blast-{spec.name}-{task_id}",
                 daemon=True,
             )
@@ -330,7 +357,7 @@ class Scheduler:
                     self._workers.discard(worker)
                 raise
             submitted = True
-            return True
+            return call
         finally:
             # After submission the worker owns cleanup; otherwise release here.
             if not submitted:
@@ -339,6 +366,7 @@ class Scheduler:
     def _run_assignment(
         self, project_id: str, spec: RoleSpec, assignment: RunAssignment, key: RunKey,
         validate: Callable[[Dict[str, Any]], bool], handler: Optional[Handler],
+        call: AgentCall,
     ) -> None:
         task_id = assignment.task
         out: Dict[str, Any] = {
@@ -365,10 +393,24 @@ class Scheduler:
                     handler(out)
                 except Exception:  # noqa: BLE001
                     log.exception("%s handler failed", spec.name)
+            self._resolve(call, project_id, task_id, out)
             with self._lock:
                 self._workers.discard(threading.current_thread())
             self._release_reservation(key)
             self._release_scheduler_lock_if_idle()
+
+    def _resolve(self, call: AgentCall, project_id: str, task_id: str, out: Dict[str, Any]) -> None:
+        """Resolve ``call`` with the run's Effect; reading the board must not leave it pending."""
+        try:
+            entries: Any = ()
+            if out.get("started"):
+                board = BlastEngine(str(self.home), project=project_id).get_blackboard_state(task_id)
+                entries = run_entries(board["entries"], out["started"])
+            effect = Effect.from_run(out, entries)
+        except Exception:  # noqa: BLE001
+            log.exception("%s %s:%s: could not read run effect", out.get("role"), project_id, task_id)
+            effect = Effect.from_run(out)
+        call.set_result(effect)
 
     def _release_reservation(self, key: RunKey) -> None:
         with self._lock:
