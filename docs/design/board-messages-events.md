@@ -39,6 +39,7 @@ formerly `plan_entry`); links are `{"relation", "id"}`.
 | `STEP_START`    | a plan step started (`step`, `stage`, `stage_index`, `plan` = msg id, `role`, `model`) |
 | `AGENT_STARTED` | runner started a process (`role`, `pid`, `cwd`, `session_id`, ...; `step` and `plan` for a plan step) |
 | `AGENT_FINISHED`| runner process ended (`started` = event id of its AGENT_STARTED, `outcome`) |
+| `HARNESS_STEP`  | an in-process step of a flow acted on the task (`name`, `outcome`, optional `detail`) |
 
 Required: `id`, `task`, `kind`, `action`, `timestamp`; per-action fields validated on write
 (`blast.core.common.new_record`, which also refuses a message written as an event and the

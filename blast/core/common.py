@@ -85,7 +85,9 @@ TASK_UPDATED = "TASK_UPDATED"
 STEP_START = "STEP_START"
 AGENT_STARTED = "AGENT_STARTED"
 AGENT_FINISHED = "AGENT_FINISHED"
-EVENT_ACTIONS = frozenset({TASK_CREATED, TASK_UPDATED, STEP_START, AGENT_STARTED, AGENT_FINISHED})
+HARNESS_STEP = "HARNESS_STEP"
+EVENT_ACTIONS = frozenset({TASK_CREATED, TASK_UPDATED, STEP_START, AGENT_STARTED, AGENT_FINISHED,
+                           HARNESS_STEP})
 MESSAGE_ACTIONS = frozenset({
     "PROPOSE", "SPIKE_RESULT", "CRITIQUE", "DECIDER_CHECK", "CHECKPOINT", "COMPACT_SUMMARY",
     "PLAN", "REPORT", "BLOCKED", "HUMAN_REPLY", "RESOLVE_TASK",
@@ -100,6 +102,7 @@ EVENT_FIELDS = {
     STEP_START: ("step", "stage", "stage_index", "plan", "role"),
     AGENT_STARTED: ("role",),
     AGENT_FINISHED: ("started", "outcome"),
+    HARNESS_STEP: ("name", "outcome"),
 }
 # Task metadata a TASK_UPDATED event may change ({field: new value}).
 TASK_FIELDS = ("title", "target", "constraints", "tags", "budget_max_turns", "max_cost_usd", "status")

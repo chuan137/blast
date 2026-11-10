@@ -25,6 +25,7 @@ from .common import (
     AGENT_FINISHED,
     AGENT_STARTED,
     EVENT,
+    HARNESS_STEP,
     MSG,
     STEP_START,
     TASK_CREATED,
@@ -148,6 +149,9 @@ def event_text(rec: Dict[str, Any]) -> str:
         text = f"{rec.get('role')} run {rec.get('started')} finished: {rec.get('outcome')}"
         cost = rec.get("cost_usd")
         return text + (f" (${cost:.4f})" if isinstance(cost, (int, float)) and not isinstance(cost, bool) else "")
+    if act == HARNESS_STEP:
+        return f"harness step {rec.get('name')}: {rec.get('outcome')}" + (
+            f" ({rec['detail']})" if rec.get("detail") else "")
     return str(rec.get("summary") or act or "")
 
 
@@ -1416,6 +1420,27 @@ class BlackboardMixin:
                 entry = self._event(state, task, AGENT_STARTED, **run_fields)
                 self._commit(f, state, entry)
                 return entry
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    def record_harness_step(self, task: str, name: str, outcome: str, *, author: str = "harness",
+                            detail: Optional[str] = None, data: Optional[Dict[str, Any]] = None) -> str:
+        """Append HARNESS_STEP: an in-process step of a flow acted on ``task`` (``outcome`` as
+        for a run: ok, error, ...). Not progress, and not a message. Returns the event id."""
+        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                state = self._load_for_write(f)
+                if task not in state["tasks"]:
+                    raise ValueError(f"unknown task {task!r}")
+                fields: Dict[str, Any] = {"name": name, "outcome": outcome, "author": author}
+                if detail:
+                    fields["detail"] = detail
+                if data:
+                    fields["data"] = data
+                entry = self._event(state, task, HARNESS_STEP, **fields)
+                self._commit(f, state, entry)
+                return entry["id"]
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
