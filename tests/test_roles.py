@@ -40,8 +40,8 @@ def flag(cmd, name):
 
 # -- commands -----------------------------------------------------------------------------
 
-def test_planner_command_is_isolated_read_only_and_fresh():
-    cmd = planner_spec().command(ctx(resume=True))  # even when asked to resume, the spec never does
+def test_planner_command_is_isolated_and_read_only():
+    cmd = planner_spec().command(ctx())
     assert cmd[:2] == ["claude", "-p"] and all(f in cmd for f in ISOLATION)
     assert flag(cmd, "--tools") == "Bash,Read,Grep,Glob" and flag(cmd, "--permission-mode") == "dontAsk"
     allowed = cmd[cmd.index("--allowed-tools") + 1: cmd.index("--permission-mode")]
@@ -49,7 +49,14 @@ def test_planner_command_is_isolated_read_only_and_fresh():
     assert flag(cmd, "--model") == "opus"
     hook = json.loads(flag(cmd, "--settings"))["hooks"]["Stop"][0]["hooks"][0]["command"]
     assert hook.endswith("-m blast.agents hook-stop planner")
-    assert planner_spec().resume is False and planner_spec().name == PLANNER
+    assert planner_spec().name == PLANNER
+
+
+def test_planner_resumes_only_a_recent_session():
+    spec = planner_spec()
+    assert spec.resume is True and spec.resume_within == 300.0
+    cmd = spec.command(ctx(resume=True))
+    assert flag(cmd, "--resume") == "sid" and "--session-id" not in cmd
 
 
 def test_planner_prompt_says_why_it_was_started():
@@ -137,7 +144,7 @@ def e(tmp_path):
     return eng
 
 
-def test_steps_run_on_their_model_and_the_planner_never_resumes(tmp_path, e):
+def test_steps_run_on_their_model_and_the_planner_resumes_a_recent_session(tmp_path, e):
     e.declare_task(None, title="Auto", auto=True)
     seen = []
 
@@ -169,13 +176,13 @@ def test_steps_run_on_their_model_and_the_planner_never_resumes(tmp_path, e):
     assert started["model"] == "haiku" and started["role"] == EXPLORER
     assert started["plan"] == e.plan_status("t1")["plan"]["id"] and started["step"] == "a"
 
-    # The parent's planner runs again later: still a new session, not --resume.
+    # The planner runs again right away: it resumes its own session (the cache is still warm).
     e.report_step("t1", "a", "Done.", refs=["refs/note.md"], author="claude-explorer")
     popen_impl["call"] = lambda cmd, **kw: seen.append(cmd) or FakeProc(
         cmd, lambda: e.record_plan("t1", "done", "Done.", refs=["refs/note.md"]))
     out = Scheduler(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
         TEST_PROJECT, "t1", planner_spec())
-    assert out["ran"] and "--resume" not in seen[-1] and flag(seen[-1], "--session-id") != "from-claude"
+    assert out["ran"] and flag(seen[-1], "--resume") == "from-claude" and "--session-id" not in seen[-1]
     started = [r for r in e.get_blackboard_state("t1")["entries"] if r["action"] == "AGENT_STARTED"][-1]
     assert started["work"]["kind"] in ("stage_done", "step")  # planner or step run
 
@@ -283,7 +290,7 @@ def test_server_runs_every_role_unless_told_not_to():
     specs = _server_specs("--explorer-max", "3", "--planner-model", "sonnet")
     assert set(specs) == {"planner", "explorer", "reviewer"}
     assert specs["planner"].model == "sonnet"
-    assert specs["explorer"].max_running == 3 and specs["planner"].resume is False
+    assert specs["explorer"].max_running == 3 and specs["planner"].resume is True
     cmd = specs["planner"].command(ctx())
     assert flag(cmd, "--model") == "sonnet"
     assert "`explorer`" in flag(cmd, "--append-system-prompt")

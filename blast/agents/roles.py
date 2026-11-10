@@ -48,6 +48,9 @@ PLANNER_ALLOWED = BOARD_ALLOWED
 EXPLORER_ALLOWED = ["Bash", "Read", "Grep", "Glob"]
 
 PLANNER_TIMEOUT = 600.0
+# The planner resumes its last session on a task only while the prompt cache is likely warm
+# (the API cache TTL is 5 minutes); an older session starts fresh and re-reads the board.
+PLANNER_RESUME_WITHIN = 300.0
 EXPLORER_TIMEOUT = 900.0
 PLANNER_MODEL = "opus"
 EXPLORER_MODEL = "sonnet"
@@ -163,7 +166,8 @@ def planner_spec(*, model: Optional[str] = PLANNER_MODEL, timeout: float = PLANN
     def env(ctx: RunContext) -> Dict[str, str]:
         return {**role_env(ctx), PLAN_ROLES_ENV: ",".join(limits.roles)}
 
-    kw.setdefault("resume", False)
+    kw.setdefault("resume", True)
+    kw.setdefault("resume_within", PLANNER_RESUME_WITHIN)
     return RoleSpec(name=PLANNER, author=PLANNER_AUTHOR, command=command, env=env, timeout=timeout,
                     model=model, **kw)
 

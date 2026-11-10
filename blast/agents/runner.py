@@ -103,7 +103,8 @@ class RoleSpec:
     max_per_cwd: int = 1           # per working directory, enforced by the scheduler
     max_attempts: int = DEFAULT_MAX_ATTEMPTS          # runs per piece of work before giving up until the board moves
     max_rounds_per_session: int = 50
-    resume: bool = True            # resume the role's last good session on the task; the planner starts fresh
+    resume: bool = True            # resume the role's last good session on the task
+    resume_within: Optional[float] = None  # ...only if it finished at most this many seconds ago (None: any age)
     model: Optional[str] = None    # the role's default model (None: Claude Code's own); a plan step may name another
 
 
@@ -224,7 +225,9 @@ def run(
     box: Dict[str, Any] = {}
 
     def launch(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-        sess = eng.last_run_session(task, spec.name, cwd, entries=t["entries"]) if spec.resume else None
+        sess = (eng.last_run_session(task, spec.name, cwd, entries=t["entries"], max_age=spec.resume_within,
+                                     model=(assignment.model or spec.model) if spec.resume_within is not None else None)
+                if spec.resume else None)
         resume = sess is not None and sess[1] < spec.max_rounds_per_session
         sid = sess[0] if resume else str(uuid.uuid4())
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=spec.author,

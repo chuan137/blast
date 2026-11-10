@@ -1281,10 +1281,12 @@ class BlackboardMixin:
     # -- agent runs (AGENT_STARTED / AGENT_FINISHED events, see blast/core/runs.py) ------
 
     def last_run_session(self, task: str, role: str, cwd: Optional[str], *,
-                         entries: Optional[List[Dict[str, Any]]] = None) -> Optional[Tuple[str, int]]:
-        """Return the last successful session for ``role`` and ``cwd`` on ``task``."""
+                         entries: Optional[List[Dict[str, Any]]] = None, max_age: Optional[float] = None,
+                         model: Optional[str] = None) -> Optional[Tuple[str, int]]:
+        """Return the last successful session for ``role`` and ``cwd`` on ``task``
+        (see ``runs.last_session`` for ``max_age`` and ``model``)."""
         task_entries = entries if entries is not None else self.get_blackboard_state(task)["entries"]
-        return last_session(task_entries, role, cwd)
+        return last_session(task_entries, role, cwd, max_age=max_age, model=model)
 
     def claim_run(
         self,

@@ -161,12 +161,18 @@ def _count_non_billing_starts(entries: Sequence[Dict[str, Any]],
                and rec.get("role") == role and rec.get("id") not in billing_ids)
 
 
-def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str]) -> Optional[Tuple[str, int]]:
+def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str], *,
+                 max_age: Optional[float] = None, model: Optional[str] = None,
+                 now: Optional[float] = None) -> Optional[Tuple[str, int]]:
     """(session_id, runs in that session) to resume for ``role`` in ``cwd``, or None.
 
     Only a session whose latest run finished ``ok`` is resumed. After an error, timeout
     or crash the next run starts fresh and re-reads the board: resuming a session that
     may never have been created (or is wedged) would fail the same way again.
+
+    ``max_age``: resume only if that run finished at most this many seconds ago, so the
+    resumed session still hits the prompt cache. ``model``: resume only a session that ran
+    on this model (the cache is per model).
     """
     runs = pair_runs(entries)
     for run in reversed(runs):
@@ -174,6 +180,12 @@ def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str
         if s.get("role") != role or s.get("cwd") != cwd:
             continue
         if f is None or f.get("outcome") != "ok":
+            return None
+        if max_age is not None:
+            finished_at = f.get("timestamp")
+            if not isinstance(finished_at, (int, float)) or (time.time() if now is None else now) - finished_at > max_age:
+                return None
+        if model is not None and s.get("model") != model:
             return None
         sid = f.get("session_id") or s.get("session_id")
         if not sid:

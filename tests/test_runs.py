@@ -269,6 +269,18 @@ def test_last_session_resumes_only_after_ok_in_same_cwd(engine):
     assert last_session(_state(engine, tid)["entries"], EXPLORER, "/repo") is None
 
 
+
+def test_last_session_respects_max_age_and_model(engine):
+    tid = _task(engine)
+    s = _start(engine, tid, cwd="/repo", launch=_launch(session_id="s-1", model="opus"))
+    engine.finish_run(tid, s["id"], "ok")
+    entries = _state(engine, tid)["entries"]
+    done = next(e for e in entries if e["action"] == "AGENT_FINISHED")["timestamp"]
+    assert last_session(entries, EXPLORER, "/repo", max_age=300, now=done + 299) == ("s-1", 1)
+    assert last_session(entries, EXPLORER, "/repo", max_age=300, now=done + 301) is None
+    assert last_session(entries, EXPLORER, "/repo", model="opus") == ("s-1", 1)
+    assert last_session(entries, EXPLORER, "/repo", model="sonnet") is None
+
 # -- managed work ------------------------------------------------------------------
 
 
