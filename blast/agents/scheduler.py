@@ -39,6 +39,7 @@ from .scheduling import (
     fair_order,
 )
 from . import runner as agent_runner
+from .admit import Gate, budget_gate, run_gates, throttle_gate
 from .calls import AgentCall, Effect, run_entries
 from .runner import LiveRuns, RoleSpec, RunAssignment, log_run
 
@@ -88,7 +89,8 @@ class Scheduler:
                  alive: Alive = pid_alive,
                  runner: AssignmentRunner = agent_runner.run,
                  throttle: Optional[Throttle] = None,
-                 policy_roles: Optional[Iterable[str]] = None) -> None:
+                 policy_roles: Optional[Iterable[str]] = None,
+                 budget_usd: Optional[float] = None) -> None:
         if not callable(alive):
             raise TypeError("alive must be callable and accept a process ID")
         if not callable(runner):
@@ -102,6 +104,14 @@ class Scheduler:
         self.slots = Slots()
         self.throttle = throttle or Throttle()
         self._policy_roles = frozenset(policy_roles) if policy_roles is not None else None
+        # Spending cap for this scheduler's runs (None: no cap). Reaching it defers new runs;
+        # raising it (set ``budget_usd``, then poke()) resumes them.
+        self.budget_usd = budget_usd
+        self._spent = 0.0
+        self._gates: Tuple[Gate, ...] = (
+            throttle_gate(self.throttle),
+            budget_gate(lambda: self.budget_usd, lambda: self.spent_usd),
+        )
         # All roles share one execution engine; RoleSpec supplies each role's command.
         self._runner = runner
         self._workers: Set[threading.Thread] = set()
@@ -113,6 +123,12 @@ class Scheduler:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+
+    @property
+    def spent_usd(self) -> float:
+        """Cost of the runs this scheduler has finished."""
+        with self._lock:
+            return self._spent
 
     def subscribe(self, spec: RoleSpec, handler: Optional[Handler] = None) -> "Scheduler":
         """Schedule work for ``spec``; ``handler`` receives its assignment-run result."""
@@ -333,6 +349,10 @@ class Scheduler:
             if not validate_run(task_state):
                 log.info("project %s task %s: selected assignment became stale", project_id, task_id)
                 return None
+            verdict = run_gates(self._gates, intent, task_state)
+            if not verdict.allowed:
+                log.info("project %s task %s: %s deferred (%s)", project_id, task_id, spec.name, verdict.reason)
+                return None
 
             step = intent.step
             assignment = RunAssignment(task=task_id, cwd=candidate.cwd, work=intent.to_work(),
@@ -377,6 +397,10 @@ class Scheduler:
                 self.home, project_id, assignment, spec, live=self.live, validate=validate,
             )
             log_run(out)
+            cost = out.get("cost_usd")
+            if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+                with self._lock:
+                    self._spent += cost
             delay = self.throttle.observe(
                 billing_error=out.get("billing_error") is True, outcome=out.get("outcome"),
             )

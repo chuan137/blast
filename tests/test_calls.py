@@ -127,3 +127,24 @@ def test_gather_keeps_order_and_as_completed_yields_finished_calls(home):
     d_.set_result(Effect.of("d"))
     threading.Timer(0.05, lambda: c.set_result(Effect.of("c"))).start()
     assert [f.result().data["value"] for f in as_completed([c, d_], 5)] == ["d", "c"]
+
+
+# -- admission ------------------------------------------------------------------------------
+
+def test_budget_defers_new_runs_until_the_cap_is_raised(home):
+    _plan_task(_eng(home, "alpha"), "t_a1")
+    runs = []
+
+    def runner(home_, project, assignment, spec, **kw):
+        runs.append(assignment.task)
+        return {"ran": True, "outcome": "ok", "role": spec.name, "cost_usd": 1.5}
+
+    d = Scheduler(home, runner=runner, alive=DEAD, budget_usd=1.0).subscribe(_spec())
+    try:
+        assert d.submit("alpha", "t_a1", EXPLORER).result(5).cost_usd == 1.5
+        assert d.spent_usd == 1.5
+        assert d.submit("alpha", "t_a1", EXPLORER) is None   # cap reached: deferred, not dropped
+        d.budget_usd = 10.0
+        assert d.submit("alpha", "t_a1", EXPLORER) is not None
+    finally:
+        d.stop()

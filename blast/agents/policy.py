@@ -1,21 +1,18 @@
 """Pure policy decisions derived from an auto task's board records.
 
-``decide`` returns typed run and block intents. It does not inspect process state,
-reserve capacity, write board records, or launch agents.
+``select`` says what could run: a run intent for every waiting plan step, or for the planner.
+``decide`` is ``select`` followed by the deterministic admission gates of its config (roles,
+retry limits, see ``blast.agents.admit``): a denied step becomes a block intent. Neither
+inspects process state, reserves capacity, writes board records, or launches agents.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..core.plans import DEFAULT_STEP_ROLES, is_auto_task, plan_status
-from ..core.runs import (
-    attempts_for_step,
-    attempts_since_progress,
-    pair_runs,
-)
+from .admit import DENY, Gate, retry_gate, roles_gate, run_gates
 from .limits import DEFAULT_MAX_ATTEMPTS
-from .runner import RUN_RESULT_MAX_CHARS
 
 REVIEWER = "reviewer"
 EXPLORER = "explorer"
@@ -100,18 +97,6 @@ class PolicyConfig:
     max_attempts: int = DEFAULT_MAX_ATTEMPTS
 
 
-def _failed_step_reason(entries: List[Dict[str, Any]], step_id: str, plan: str) -> str:
-    for run in reversed(pair_runs(entries, step_id=step_id, plan=plan)):
-        if run["finish_idx"] is None:
-            continue
-        finished = run["finished"] or {}
-        result = (finished.get("data") or {}).get("result")
-        if isinstance(result, str) and result.strip():
-            return f"Retries exhausted; last run output:\n{result[:RUN_RESULT_MAX_CHARS]}"
-        return f"Retries exhausted; last run ended {finished.get('outcome') or 'without an outcome'} with no recorded output"
-    return "Retries exhausted; no AGENT_FINISHED output was recorded."
-
-
 def planner_due(t: Task) -> Optional[PlannerReason]:
     """Return the planner's next business decision, without scheduler/runtime checks.
 
@@ -144,14 +129,14 @@ def planner_due(t: Task) -> Optional[PlannerReason]:
                          failed=tuple(ps["blocked"]) if kind == "failed" else ())
 
 
-def decide(t: Task, config: PolicyConfig = PolicyConfig(), *,
-           task_id: Optional[str] = None) -> Decision:
-    """Derive policy intents from board state alone; no IO or runtime inspection."""
+def select(t: Task, *, task_id: Optional[str] = None) -> Decision:
+    """What could run next, from board state alone: a run intent for every waiting or unstarted
+    step of the current stage, or the planner's when it is due (or has priority). No admission
+    checks: roles and retry limits are gates (``blast.agents.admit``)."""
     if not is_auto_task(t) or t["status"] != "EXPLORING":
         return Decision()
 
     task_id = task_id or t.get("id") or t.get("task") or ""
-    entries = t.get("entries") or []
     ps = plan_status(t)
     if ps["plan"] is not None:
         basis_id = ps["plan"]["id"]
@@ -159,7 +144,6 @@ def decide(t: Task, config: PolicyConfig = PolicyConfig(), *,
         basis_id = ps["latest"].get("id")
     else:
         basis_id = t.get("created_id")
-    blocks: List[BlockIntent] = []
     steps: List[RunIntent] = []
     plan = ps["plan"]
     if plan is not None and ps["stage_index"] is not None:
@@ -170,18 +154,7 @@ def decide(t: Task, config: PolicyConfig = PolicyConfig(), *,
             ref = StepRef(step_id=step_id, plan=plan["id"],
                           stage_id=stage["id"], stage_index=ps["stage_index"],
                           role=step["role"], model=step.get("model"), data=step)
-            limit = config.retry_limits.get(step["role"], config.max_attempts)
-            if attempts_for_step(entries, step["role"], step_id, plan["id"]) >= limit:
-                blocks.append(BlockIntent(task_id, ref,
-                                          _failed_step_reason(entries, step_id, plan["id"]),
-                                          basis_id))
-            elif step["role"] not in config.roles:
-                blocks.append(BlockIntent(task_id, ref, f"no agent for {step['role']}",
-                                          basis_id))
-            else:
-                steps.append(RunIntent(task_id, step["role"], ref.model, ref, None, basis_id))
-    if blocks:
-        return Decision(blocks=tuple(blocks))
+            steps.append(RunIntent(task_id, step["role"], ref.model, ref, None, basis_id))
 
     priority_to_planner = (
         ps["decision"] == "ask"
@@ -193,8 +166,32 @@ def decide(t: Task, config: PolicyConfig = PolicyConfig(), *,
         return Decision(runs=tuple(steps))
 
     reason = planner_due(t)
-    if (reason is None or PLANNER not in config.roles
-            or attempts_since_progress(entries, PLANNER) >= config.retry_limits.get(
-                PLANNER, config.max_attempts)):
+    if reason is None:
         return Decision()
     return Decision(runs=(RunIntent(task_id, PLANNER, None, None, reason, basis_id),))
+
+
+def admit_decision(selected: Decision, t: Task, gates: Sequence[Gate]) -> Decision:
+    """Apply ``gates`` to a selection. A denied plan step becomes a block intent and, as before,
+    blocks come alone (they change what the planner and the other steps see); a denied
+    planner run, or any deferred one, is dropped."""
+    blocks: List[BlockIntent] = []
+    runs: List[RunIntent] = []
+    for intent in selected.runs:
+        verdict = run_gates(gates, intent, t)
+        if verdict.allowed:
+            runs.append(intent)
+        elif verdict.kind == DENY and intent.step is not None:
+            blocks.append(BlockIntent(intent.task, intent.step, verdict.reason or "denied", intent.basis_id))
+    return Decision(blocks=tuple(blocks)) if blocks else Decision(runs=tuple(runs))
+
+
+def config_gates(config: PolicyConfig) -> Tuple[Gate, ...]:
+    """The deterministic gates a ``PolicyConfig`` stands for: retry limits, then roles."""
+    return (retry_gate(config.retry_limits, config.max_attempts), roles_gate(config.roles))
+
+
+def decide(t: Task, config: PolicyConfig = PolicyConfig(), *,
+           task_id: Optional[str] = None) -> Decision:
+    """Derive policy intents from board state alone; no IO or runtime inspection."""
+    return admit_decision(select(t, task_id=task_id), t, config_gates(config))

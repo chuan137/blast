@@ -1,7 +1,10 @@
 """Agents executing board-planned work: one short-lived process per assignment.
 
 Modules:
-    policy      typed run/block intents (``decide``), derived from task board records
+    policy      typed run/block intents derived from task board records: ``select`` (what could run),
+                ``decide`` (select + roles/retry gates)
+    admit       admission gates: may an intent run now (roles, retries, throttle, budget)
+    calls       ``AgentCall`` (a Future) and ``Effect`` (what a run did), ``gather``
     runner      execute assigned work: launch, AGENT_STARTED, wait or kill, AGENT_FINISHED
     scheduler   ``Scheduler``: watches every project's board and starts runs for subscribed roles
     scheduling  capacity, billing backoff, project fairness, and scheduler ownership lock
@@ -22,7 +25,10 @@ from .policy import (
     PlannerReason,
     RunIntent,
     StepRef,
+    admit_decision,
+    config_gates,
     decide,
+    select,
     planner_due,
 )
 from .runner import LiveRuns, RoleSpec, RunContext, log_run
@@ -40,7 +46,10 @@ __all__ = [
     "RunIntent",
     "RunContext",
     "StepRef",
+    "admit_decision",
+    "config_gates",
     "decide",
+    "select",
     "log_run",
     "planner_due",
 ]
