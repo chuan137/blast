@@ -5,6 +5,7 @@ Both resolve to an ``Effect`` and neither raises for a failure, so steps combine
 """
 from __future__ import annotations
 
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,19 +60,21 @@ def resolved(effect: Effect) -> "Future[Effect]":
     return future
 
 
-def agent(role: str, *, task: Optional[str] = None, model: Optional[str] = None) -> Step:
-    """A step that asks the scheduler to run ``role`` on the flow's task (or ``task``).
+def agent(role: str, *, task: Optional[str] = None, model: Optional[str] = None,
+          step: Optional[str] = None) -> Step:
+    """A step that asks the scheduler to run ``role`` on the flow's task (or ``task``);
+    ``step`` names the plan step to run when several are due.
 
     The run is admitted only if scheduler policy would start it; otherwise the effect has
     outcome ``skipped``.
     """
-    def step(ctx: Ctx) -> "Future[Effect]":
-        call = ctx.sched.submit(ctx.project, task or ctx.task, role, cwd=ctx.cwd, model=model)
+    def run(ctx: Ctx) -> "Future[Effect]":
+        call = ctx.sched.submit(ctx.project, task or ctx.task, role, cwd=ctx.cwd, model=model, step=step)
         if call is None:
             return resolved(Effect(outcome="skipped", name=role,
                                    data={"skipped": f"{role} not admitted on {task or ctx.task}"}))
         return call
-    return step
+    return run
 
 
 def harness(fn: Callable[[Ctx], Any], *, name: Optional[str] = None, record: bool = True) -> Step:
@@ -100,3 +103,8 @@ def harness(fn: Callable[[Ctx], Any], *, name: Optional[str] = None, record: boo
         assert ctx.pool is not None, "Ctx is closed"
         return ctx.pool.submit(work, ctx)
     return step
+
+
+def wait(seconds: float) -> Step:
+    """A step that does nothing for ``seconds`` (not recorded)."""
+    return harness(lambda ctx: time.sleep(seconds), name="wait", record=False)

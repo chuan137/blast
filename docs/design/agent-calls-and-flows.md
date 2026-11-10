@@ -1,6 +1,14 @@
 # Agent calls and flows
 
-Status: plan. Nothing here is implemented.
+Status: implemented (steps 1-5). Code: `blast/agents/calls.py`, `blast/agents/admit.py`,
+`blast/agents/scheduler.py` (`submit`, `own`), `blast/flows/`. Tests: `tests/test_calls.py`,
+`tests/test_flow_steps.py`, `tests/test_admit.py`, `tests/test_flows.py`.
+
+As built, differences from the plan: `decide()` is kept as `select()` + the roles/retry gates (so its
+tests are unchanged); throttle and the new scheduler `budget_usd` cap are gates the scheduler applies
+before starting a run; `agent()` steps still run only what policy would, so a flow on a non-auto task
+gets `skipped` effects; flow ownership is an in-memory `Scheduler.own()` (one scheduler per
+BLAST_HOME owns scanning).
 
 ## Goal
 

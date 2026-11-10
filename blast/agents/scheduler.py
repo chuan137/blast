@@ -9,6 +9,7 @@ Candidates are snapshots, not a queue; the board is revalidated before execution
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import signal
 import threading
@@ -108,6 +109,9 @@ class Scheduler:
         # raising it (set ``budget_usd``, then poke()) resumes them.
         self.budget_usd = budget_usd
         self._spent = 0.0
+        # Tasks a flow drives: scan skips them (explicit submit() still runs them), so a flow
+        # and the scan loop never both dispatch the same step.
+        self._owned: Dict[Key, int] = {}
         self._gates: Tuple[Gate, ...] = (
             throttle_gate(self.throttle),
             budget_gate(lambda: self.budget_usd, lambda: self.spent_usd),
@@ -181,7 +185,7 @@ class Scheduler:
             self.stop()
 
     def submit(self, project: str, task: str, role: str, *, cwd: Optional[str] = None,
-               model: Optional[str] = None) -> Optional[AgentCall]:
+               model: Optional[str] = None, step: Optional[str] = None) -> Optional[AgentCall]:
         """Start ``role`` on ``task`` if scheduler policy would, and return its call.
 
         The call resolves to an ``Effect`` when the run ends; a failed run is an Effect, not
@@ -196,12 +200,42 @@ class Scheduler:
             if self._stop.is_set() or not self.throttle.is_open():
                 return None
             candidates = [
-                c for c in self._candidates(project_id=project, task_id=task, cwd_override=cwd)
+                c for c in self._candidates(project_id=project, task_id=task, cwd_override=cwd,
+                                            include_owned=True)
                 if isinstance(c.intent, BlockIntent)
-                or (c.intent.role == role and (model is None or c.intent.model == model))
+                or (c.intent.role == role and (model is None or c.intent.model == model)
+                    and (step is None or (c.intent.step is not None and c.intent.step.step_id == step)))
             ]
             calls = self._dispatch(candidates, once=True)
             return calls[0] if calls else None
+
+    @contextlib.contextmanager
+    def own(self, project: str, task: str):
+        """While held, ``scan`` leaves ``task`` alone: a flow is driving it (see blast.flows)."""
+        key = (project, task)
+        with self._lock:
+            self._owned[key] = self._owned.get(key, 0) + 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._owned[key] -= 1
+                if self._owned[key] <= 0:
+                    del self._owned[key]
+            self._wake.set()
+
+    def is_owned(self, project: str, task: str) -> bool:
+        with self._lock:
+            return (project, task) in self._owned
+
+    def decision_for(self, project: str, task: str):
+        """The policy decision (select + roles/retry gates) for one task, from the current board."""
+        state = BlastEngine(str(self.home), project=project).get_blackboard_state()["tasks"].get(task)
+        return self._decision(state, task) if state is not None else None
+
+    def block(self, project: str, task: str, intent: BlockIntent) -> None:
+        """Write the BLOCKED a denied step calls for, if the board still says so."""
+        self._apply_block(project, task, intent)
 
     def scan(self, *, project_id: Optional[str] = None, task_id: Optional[str] = None,
              cwd_override: Optional[str] = None, once: bool = False) -> List[Key]:
@@ -228,7 +262,7 @@ class Scheduler:
         return calls
 
     def _candidates(self, *, project_id: Optional[str], task_id: Optional[str],
-                    cwd_override: Optional[str]) -> List[CandidateAssignment]:
+                    cwd_override: Optional[str], include_owned: bool = False) -> List[CandidateAssignment]:
         candidates: List[CandidateAssignment] = []
         for project in list_projects(self.home):
             if (project_id is not None and project.id != project_id) or self._stop.is_set():
@@ -246,6 +280,8 @@ class Scheduler:
 
             for task, state in tasks.items():
                 if task_id is not None and task != task_id:
+                    continue
+                if not include_owned and self.is_owned(project.id, task):
                     continue
                 try:
                     if board.reconcile_runs(task, alive=self.alive):
