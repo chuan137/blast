@@ -12,7 +12,7 @@ ctx = mp.get_context("spawn")
 
 
 def _push_worker(root, worker, n):
-    engine = BlastEngine(root, embedder=FakeEmbedder())
+    engine = BlastEngine(root, embedder=FakeEmbedder(), project="")
     for i in range(n):
         engine.push_event(f"event {i} from {worker}", author=worker)
 

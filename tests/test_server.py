@@ -102,7 +102,7 @@ def test_remote_matches_local_vectors(server):
 
 
 def test_engine_over_server(server, tmp_path):
-    engine = BlastEngine(str(tmp_path), embedder=RemoteEmbedder(server.url))
+    engine = BlastEngine(str(tmp_path), embedder=RemoteEmbedder(server.url), project="")
     engine.push_event("tensor alignment must be 64 bytes")
     engine.push_event("grpc port 8443")
     top = engine.query_events("tensor alignment", top_k=1)[0]

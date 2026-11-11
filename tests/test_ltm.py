@@ -405,38 +405,6 @@ def test_render_memory_view(engine):
     assert "BLAST Active Long-Term Memory" in res["content"]
 
 
-@pytest.mark.model
-def test_real_model_find_similar_and_query(tmp_path):
-    pytest.importorskip("sentence_transformers")
-    from blast.embeddings import LocalEmbedder
-
-    embedder = LocalEmbedder()
-    engine = BlastEngine(root_dir=str(tmp_path), embedder=embedder)
-
-    eid1 = engine.push_event(
-        "RK3588 NPU DMA crashes unless tensor dims are multiples of 64 bytes.",
-        repo="vision-driver",
-        tags=["rockchip", "dma"],
-    )
-
-    # Real semantic paraphrase: no exact token match on multiple/dims/crashes
-    paraphrase = "NPU DMA driver faults if tensor dimension is not a multiple of 64 bytes."
-    sims = engine.find_similar_memories(
-        paraphrase,
-        repo="vision-driver",
-        tags=["dma"],
-    )
-    assert len(sims) == 1
-    assert sims[0]["id"] == eid1
-    # Real model semantic cosine similarity > 0.80
-    assert sims[0]["similarity"] > 0.80
-
-    # Query with hybrid retrieval
-    results = engine.query_events("RK3588 NPU DMA tensor alignment", top_k=3)
-    assert len(results) == 1
-    assert results[0]["id"] == eid1
-
-
 def test_turn_1_ltm_injection_and_dashboard_memory_md(engine):
     from blast.dashboard import replay_blackboard
 

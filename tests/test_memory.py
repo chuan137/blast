@@ -76,8 +76,8 @@ def test_query_empty_store(engine):
 
 
 def test_events_from_other_models_are_skipped(tmp_path):
-    a = BlastEngine(str(tmp_path), embedder=FakeEmbedder("model-a"))
-    b = BlastEngine(str(tmp_path), embedder=FakeEmbedder("model-b"))
+    a = BlastEngine(str(tmp_path), embedder=FakeEmbedder("model-a"), project="")
+    b = BlastEngine(str(tmp_path), embedder=FakeEmbedder("model-b"), project="")
     a.push_event("shared words here")
     b.push_event("shared words here")
 
@@ -167,7 +167,7 @@ def test_deterministic_learning_id_idempotent_retry(engine):
 
 def test_missing_backend_raises_and_writes_nothing(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "sentence_transformers", None)  # import fails
-    engine = BlastEngine(str(tmp_path), embedder=LocalEmbedder())
+    engine = BlastEngine(str(tmp_path), embedder=LocalEmbedder(), project="")
 
     with pytest.raises(EmbeddingUnavailable):
         engine.push_memory("x")
@@ -261,20 +261,19 @@ def test_memory_method_aliases(tmp_path):
     assert eng.memories_file == eng.events_file
 
 
-def test_push_memory_with_memory_dataclass_and_bullet_format(tmp_path):
+def test_push_memory_with_memory_dataclass_and_bullet_format(engine):
     from blast import Memory
     from blast.core.memory import format_memory_bullets
 
-    eng = bound_engine(str(tmp_path))
     mem = Memory(
         summary="Always use 64-byte alignment for DMA transfers",
         category="constraint",
         tags=["dma", "npu"],
     )
-    mid = eng.push_memory(mem)
+    mid = engine.push_memory(mem)
     assert mid.startswith("e_")
 
-    res = eng.query_memories("DMA alignment")
+    res = engine.query_memories("DMA alignment")
     assert len(res) == 1
     assert res[0]["summary"] == mem.summary
     assert res[0]["category"] == "constraint"
@@ -284,24 +283,22 @@ def test_push_memory_with_memory_dataclass_and_bullet_format(tmp_path):
     assert f"- {mid} [constraint] {mem.summary}" in bullets
 
 
-def test_push_memory_on_supersede_conflict_ignore(tmp_path):
-    eng = bound_engine(str(tmp_path))
+def test_push_memory_on_supersede_conflict_ignore(engine):
     # Should not raise SupersedeError when target doesn't exist under on_supersede_conflict="ignore"
-    mid = eng.push_memory(
+    mid = engine.push_memory(
         "New fact superseding stale id",
         supersedes=["e_000000000000"],
         on_supersede_conflict="ignore",
     )
     assert mid.startswith("e_")
-    res = eng.query_memories("superseding stale id")
+    res = engine.query_memories("superseding stale id")
     assert len(res) == 1
 
 
-def test_push_memory_with_keyword_summary(tmp_path):
-    eng = bound_engine(str(tmp_path))
-    mid = eng.push_memory(summary="Keyword summary test", category="decision")
+def test_push_memory_with_keyword_summary(engine):
+    mid = engine.push_memory(summary="Keyword summary test", category="decision")
     assert mid.startswith("e_")
-    res = eng.query_memories("Keyword summary test")
+    res = engine.query_memories("Keyword summary test")
     assert len(res) == 1
     assert res[0]["summary"] == "Keyword summary test"
     assert res[0]["category"] == "decision"

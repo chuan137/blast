@@ -29,4 +29,8 @@ blast = ["static/*.html", "skills/*/SKILL.md", "prompts/*.md", "prompts/*/*.md"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-markers = ["model: needs the real sentence-transformers model in the local cache"]
+addopts = "-m 'not integration'"
+markers = [
+    "integration: requires external setup such as cached models, Node.js, or OpenSSL",
+    "model: needs the real sentence-transformers model in the local cache",
+]

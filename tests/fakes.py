@@ -1,11 +1,107 @@
 """Test doubles. Kept in a plain module (not conftest) so spawned worker
 processes in the concurrency tests can import them too."""
+import json
 import re
+import threading
 import zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
 
 DIM = 64
+
+
+def sse(*events):
+    return "".join(f"event: {e.get('type', 'message')}\ndata: {json.dumps(e)}\n\n" for e in events)
+
+
+def anthropic_reply(text=None, tool=None, stop="end_turn", model="claude-test", msg_id=None):
+    evs = [{"type": "message_start", "message": {"id": msg_id, "model": model, "usage": {"input_tokens": 10}}}]
+    i = 0
+    if text:
+        evs += [{"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": text[:3]}},
+                {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": text[3:]}},
+                {"type": "content_block_stop", "index": i}]
+        i += 1
+    if tool:
+        name, args = tool
+        js = json.dumps(args)
+        evs += [{"type": "content_block_start", "index": i,
+                 "content_block": {"type": "tool_use", "id": "toolu_1", "name": name, "input": {}}},
+                {"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": js[:5]}},
+                {"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": js[5:]}},
+                {"type": "content_block_stop", "index": i}]
+    evs += [{"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 7}},
+            {"type": "message_stop"}]
+    return sse(*evs)
+
+
+def body(messages, tools=True):
+    """A Claude Code request: the last message of a main-loop request carries a cache breakpoint;
+    a side call's prompt is a plain string without one."""
+    if messages and isinstance(messages[-1].get("content"), list):
+        last = dict(messages[-1], content=[dict(b) for b in messages[-1]["content"]])
+        last["content"][-1]["cache_control"] = {"type": "ephemeral"}
+        messages = messages[:-1] + [last]
+    b = {"model": "claude-test", "system": [{"type": "text", "text": "You are Claude Code"}],
+         "messages": messages, "max_tokens": 1000, "stream": True}
+    if tools:
+        b["tools"] = [{"name": "Bash", "input_schema": {}}]
+    return b
+
+
+def user(text):
+    return {"role": "user", "content": [{"type": "text", "text": text}]}
+
+
+ANTHROPIC_REPLY = anthropic_reply("Port 8443 is taken by nginx; use 9443.")
+
+
+class FakeAPI(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self):
+        self.seen = []
+        super().__init__(("127.0.0.1", 0), _FakeAPIHandler)
+        threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.server_address[1]}"
+
+
+class _FakeAPIHandler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        req = json.loads(self.rfile.read(n) or b"null")
+        self.server.seen.append({"path": self.path, "body": req,
+                                 "headers": {k.lower(): v for k, v in self.headers.items()}})
+        if self.path.startswith("/v1/messages/count_tokens"):
+            data = json.dumps({"input_tokens": 12}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        elif req.get("model") == "bad":
+            data = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": "nope"}}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        else:  # stream with no length: body ends with the connection
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            raw = ANTHROPIC_REPLY.encode()
+            for i in range(0, len(raw), 50):
+                self.wfile.write(raw[i:i + 50])
+                self.wfile.flush()
 
 
 class FakeEmbedder:

@@ -49,8 +49,16 @@ rewritten, so every record and `refs/...` path stays valid.
 
 ```bash
 ./setup.sh          # uv sync + download all-MiniLM-L6-v2 into the HF cache
-uv run pytest       # ~1s; real-model tests run only if the model is cached
+uv run pytest       # self-contained tests; no external model cache or tools required
+uv run pytest -m integration tests/integration  # opt-in external setup tests
+uv run pytest -m "" # all tests
 ```
+
+Tests in [`tests/integration/`](tests/integration/) need a cached
+`all-MiniLM-L6-v2` model, Node.js, or OpenSSL, depending on the test. They skip
+when their prerequisite is missing; model tests run offline and never download
+weights. The default suite retains tests backed by mocks, temporary files,
+and locally started fake servers.
 
 ## Usage
 

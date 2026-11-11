@@ -1,68 +1,22 @@
 import http.client
 import json
-import shutil
 import socket
-import ssl
 import threading
 import time
 import urllib.error
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from blast.bus import LocalBus
 from blast.extract import Extractor, TurnAssembler, parse_response, request_messages, start_proxy
 from blast.extract.apis import detect_provider
-
-
-def sse(*events):
-    return "".join(f"event: {e.get('type', 'message')}\ndata: {json.dumps(e)}\n\n" for e in events)
-
-
-def anthropic_reply(text=None, tool=None, stop="end_turn", model="claude-test", msg_id=None):
-    evs = [{"type": "message_start", "message": {"id": msg_id, "model": model, "usage": {"input_tokens": 10}}}]
-    i = 0
-    if text:
-        evs += [{"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}},
-                {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": text[:3]}},
-                {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": text[3:]}},
-                {"type": "content_block_stop", "index": i}]
-        i += 1
-    if tool:
-        name, args = tool
-        js = json.dumps(args)
-        evs += [{"type": "content_block_start", "index": i,
-                 "content_block": {"type": "tool_use", "id": "toolu_1", "name": name, "input": {}}},
-                {"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": js[:5]}},
-                {"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": js[5:]}},
-                {"type": "content_block_stop", "index": i}]
-    evs += [{"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 7}},
-            {"type": "message_stop"}]
-    return sse(*evs)
-
-
-def body(messages, tools=True):
-    """A Claude Code request: the last message of a main-loop request carries a cache breakpoint;
-    a side call's prompt (``side()``) is a plain string without one."""
-    if messages and isinstance(messages[-1].get("content"), list):
-        last = dict(messages[-1], content=[dict(b) for b in messages[-1]["content"]])
-        last["content"][-1]["cache_control"] = {"type": "ephemeral"}
-        messages = messages[:-1] + [last]
-    b = {"model": "claude-test", "system": [{"type": "text", "text": "You are Claude Code"}],
-         "messages": messages, "max_tokens": 1000, "stream": True}
-    if tools:
-        b["tools"] = [{"name": "Bash", "input_schema": {}}]
-    return b
+from fakes import ANTHROPIC_REPLY as REPLY, anthropic_reply, body, sse, user
 
 
 def side(text):
     """A side call's injected prompt, as Claude Code sends it: plain string content."""
     return {"role": "user", "content": text}
-
-
-def user(text):
-    return {"role": "user", "content": [{"type": "text", "text": text}]}
 
 
 def assistant(text, tool=None):
@@ -450,55 +404,6 @@ def test_idle_turns_are_flushed_as_incomplete():
 
 # -- proxy -------------------------------------------------------------------------------------
 
-class FakeAPI(ThreadingHTTPServer):
-    daemon_threads = True
-
-    def __init__(self):
-        self.seen = []
-        super().__init__(("127.0.0.1", 0), _FakeAPIHandler)
-        threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
-
-    @property
-    def url(self):
-        return f"http://127.0.0.1:{self.server_address[1]}"
-
-
-REPLY = anthropic_reply("Port 8443 is taken by nginx; use 9443.")
-
-
-class _FakeAPIHandler(BaseHTTPRequestHandler):
-    def log_message(self, *a):
-        pass
-
-    def do_POST(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        req = json.loads(self.rfile.read(n) or b"null")
-        self.server.seen.append({"path": self.path, "body": req,
-                                 "headers": {k.lower(): v for k, v in self.headers.items()}})
-        if self.path.startswith("/v1/messages/count_tokens"):
-            data = json.dumps({"input_tokens": 12}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-        elif req.get("model") == "bad":
-            data = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": "nope"}}).encode()
-            self.send_response(400)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-        else:  # stream with no length: body ends with the connection
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            raw = REPLY.encode()
-            for i in range(0, len(raw), 50):
-                self.wfile.write(raw[i:i + 50])
-                self.wfile.flush()
-
-
 def post(url, payload, headers=None):
     req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
                                  headers={"Content-Type": "application/json", "x-api-key": "sk-test",
@@ -509,14 +414,6 @@ def post(url, payload, headers=None):
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
-
-
-@pytest.fixture
-def api():
-    srv = FakeAPI()
-    yield srv
-    srv.shutdown()
-    srv.server_close()
 
 
 def test_proxy_passes_bytes_through_and_publishes_turns(tmp_path, api):
@@ -560,43 +457,6 @@ def test_proxy_passes_bytes_through_and_publishes_turns(tmp_path, api):
     assert [r["event"] for r in recs] == ["exchange", "exchange"] and recs[0]["data"]["status"] == 200
     replayed = Extractor(LocalBus(tmp_path / "replay"), session_id="s1").replay(log)
     assert replayed == 2  # the good turn, plus the failed request's open step flushed at the end
-
-
-@pytest.mark.skipif(shutil.which("openssl") is None, reason="forward mode makes its CA with openssl")
-def test_forward_proxy_intercepts_upstream_host_and_tunnels_the_rest(tmp_path, api):
-    bus = LocalBus(tmp_path)
-    ex = Extractor(bus, session_id="s1", agent="claude")
-    proxy = start_proxy(ex, api.url)
-    ca = proxy.enable_forward(tmp_path / "certs")
-    host, port = proxy.server_address[:2]
-    api_port = api.server_address[1]
-    payload = json.dumps(body([user("why does the gateway fail?")]))
-    try:
-        # CONNECT to the upstream host: TLS from the per-run CA, then captured like a base-URL call.
-        conn = http.client.HTTPSConnection(host, port, timeout=10,
-                                           context=ssl.create_default_context(cafile=str(ca)))
-        conn.set_tunnel("127.0.0.1", api_port)
-        conn.request("POST", "/v1/messages?beta=true", payload,
-                     {"Content-Type": "application/json", "x-api-key": "sk-test"})
-        r = conn.getresponse()
-        assert r.status == 200 and r.read() == REPLY.encode()
-        conn.close()
-
-        # CONNECT to any other host is a blind tunnel: bytes pass, nothing is captured.
-        conn = http.client.HTTPConnection(host, port, timeout=10)
-        conn.set_tunnel("localhost", api_port)
-        conn.request("POST", "/v1/messages/count_tokens", payload, {"Content-Type": "application/json"})
-        r = conn.getresponse()
-        assert r.status == 200 and json.loads(r.read()) == {"input_tokens": 12}
-        conn.close()
-    finally:
-        proxy.shutdown()
-        proxy.server_close()
-
-    assert [s["path"] for s in api.seen] == ["/v1/messages?beta=true", "/v1/messages/count_tokens"]
-    assert ex.close() == 1
-    events, _ = bus.read("extract")
-    assert [e.data["path"] for e in events if e.type == "exchange.captured"] == ["/v1/messages?beta=true"]
 
 
 def test_proxy_reports_unreachable_upstream(tmp_path):

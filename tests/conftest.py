@@ -4,7 +4,15 @@ import pytest
 
 from blast import BlastEngine
 from blast.server import make_server
-from fakes import FakeEmbedder, bound_engine
+from fakes import FakeAPI, FakeEmbedder, bound_engine
+
+
+@pytest.fixture
+def api():
+    srv = FakeAPI()
+    yield srv
+    srv.shutdown()
+    srv.server_close()
 
 
 @pytest.fixture
