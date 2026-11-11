@@ -1,7 +1,7 @@
 """Agent calls: a scheduled run as a future, and what it did as an ``Effect``.
 
-``Scheduler.submit`` returns an ``AgentCall`` (a ``Future[Effect]``). A call never raises
-for a run that failed: failure is an ``Effect`` whose ``outcome`` is not ``ok``. The
+``Scheduler.submit`` always returns an ``AgentCall`` (a ``Future[Effect]``). A call never raises
+for a run that failed or was refused: both are an ``Effect`` whose ``outcome`` is not ``ok``. The
 effect is read back from the board (the messages written between the run's
 AGENT_STARTED and AGENT_FINISHED), so it can be rebuilt from the board alone.
 
@@ -19,11 +19,17 @@ from ..core.common import MSG
 from ..core.runs import pair_runs
 
 OK = "ok"
+# Refusals: the run never started, and ``data["reason"]`` says why.
+DEFERRED = "deferred"   # not now (capacity, billing backoff, budget); asking again later may work
+DENIED = "denied"       # a guard refused it as it stands (retries exhausted, no agent for the role)
+SKIPPED = "skipped"     # nothing to run: no matching intent, a stale assignment, a missing task
+REFUSALS = (DEFERRED, DENIED, SKIPPED)
 
 
 @dataclass(frozen=True)
 class Effect:
-    """What one step did. ``outcome`` is ok | error | timeout | abandoned | skipped."""
+    """What one step did. ``outcome`` is ok | error | timeout | abandoned, or a refusal:
+    deferred | denied | skipped (the step never started; see ``refused`` and ``reason``)."""
     outcome: str
     run_id: Optional[str] = None
     entries: Tuple[Mapping[str, Any], ...] = ()
@@ -35,6 +41,20 @@ class Effect:
     @property
     def ok(self) -> bool:
         return self.outcome == OK
+
+    @property
+    def refused(self) -> bool:
+        return self.outcome in REFUSALS
+
+    @property
+    def reason(self) -> Optional[str]:
+        return self.data.get("reason") or self.data.get("skipped") or self.data.get("error")
+
+    @classmethod
+    def refusal(cls, outcome: str, reason: str, *, name: Optional[str] = None) -> "Effect":
+        """A step that did not start. ``skipped`` also fills ``data["skipped"]``, as a runner's result does."""
+        data = {"reason": reason, **({"skipped": reason} if outcome == SKIPPED else {})}
+        return cls(outcome=outcome, name=name, data=MappingProxyType(data))
 
     @classmethod
     def of(cls, value: Any = None, *, name: Optional[str] = None, outcome: str = OK) -> "Effect":

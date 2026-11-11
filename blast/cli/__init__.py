@@ -189,7 +189,7 @@ def _flag(t: Dict[str, Any]) -> str:
 
 def _plan_next(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> str:
     """next step for an auto parent: what the planner needs to decide."""
-    from ..agents.policy import planner_due
+    from ..agents.decision import planner_due
 
     tid = _label(t)
     ps = plan_status(t)

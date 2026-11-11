@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from ..agents.policy import REVIEWER_AUTHOR
+from ..agents.decision import REVIEWER_AUTHOR
 from ..core import BlastEngine
 from ..core.runs import TURN_ACTIONS
 

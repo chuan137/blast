@@ -1,8 +1,8 @@
-"""Admission gates: verdicts, and that decide() = select() + gates."""
+"""Admission gates: verdicts, and that decide() = next_steps() + gates."""
 from blast.agents.admit import (
     ALLOW, DEFER, DENY, budget_gate, retry_gate, roles_gate, run_gates, throttle_gate,
 )
-from blast.agents.policy import EXPLORER, PlannerReason, PolicyConfig, RunIntent, StepRef, admit_decision, decide, select
+from blast.agents.decision import EXPLORER, PlannerReason, DecisionConfig, RunIntent, StepRef, admit_decision, decide, next_steps
 from blast.agents.scheduling import Throttle
 
 
@@ -58,7 +58,7 @@ def test_first_non_allow_verdict_wins():
 
 
 def test_denied_step_becomes_a_block_and_a_denied_planner_is_dropped():
-    selected = type(select({}))(runs=(_step_intent("implementer"),))
+    selected = type(next_steps({}))(runs=(_step_intent("implementer"),))
     out = admit_decision(selected, {}, [roles_gate({EXPLORER})])
     assert [b.reason for b in out.blocks] == ["no agent for implementer"] and out.runs == ()
     selected = type(selected)(runs=(_planner_intent(),))

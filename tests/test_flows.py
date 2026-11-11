@@ -4,11 +4,11 @@ import time
 
 import pytest
 
-from blast.agents.policy import EXPLORER
+from blast.agents.decision import EXPLORER
 from blast.agents.scheduler import Scheduler
 from blast.core.projects import init_project
 from blast.flows import (
-    Ctx, any_of, agent, flow, harness, par, retry, run_plan, seq, switch, wait, when,
+    Ctx, any_of, agent, flow, harness, par, retry, run, run_plan, seq, switch, wait, when,
 )
 from test_scheduler import DEAD, FakeRunner, _eng, _plan_task, _spec
 
@@ -231,5 +231,60 @@ def test_run_plan_stalls_when_nothing_is_admitted(home):
         with Ctx(sched, "alpha", "t_a1") as ctx:
             result = run_plan.run(ctx, poll=0.01, patience=3)
         assert result.outcome == "skipped" and "stalled" in result.data["skipped"]
+    finally:
+        sched.stop()
+
+
+def test_run_step_runs_exactly_the_intent_and_a_stale_one_is_skipped(home):
+    eng = _eng(home, "alpha")
+    _plan_task(eng, "t_a1")
+    sched = Scheduler(home, runner=_reporting_runner(eng), alive=DEAD).subscribe(_spec())
+    try:
+        with Ctx(sched, "alpha", "t_a1") as ctx:
+            intent = sched.decision_for("alpha", "t_a1").runs[0]
+            assert run(intent)(ctx).result(5).ok
+            stale = run(intent)(ctx).result(5)          # the board has moved past this intent
+        assert stale.outcome == "skipped" and stale.reason == "stale assignment"
+    finally:
+        sched.stop()
+
+
+def test_run_step_is_deferred_by_a_guard_and_never_selects_again(home):
+    eng = _eng(home, "alpha")
+    _plan_task(eng, "t_a1")
+    sched = Scheduler(home, runner=_reporting_runner(eng), alive=DEAD, budget_usd=0.0).subscribe(_spec())
+    try:
+        with Ctx(sched, "alpha", "t_a1") as ctx:
+            effect = run(sched.decision_for("alpha", "t_a1").runs[0])(ctx).result(5)
+        assert effect.outcome == "deferred" and "budget" in effect.reason
+    finally:
+        sched.stop()
+
+
+def test_run_plan_reads_the_board_every_round_so_a_replan_is_picked_up(home):
+    eng = _eng(home, "alpha")
+    _plan_task(eng, "t_a1")
+    ran = []
+    inner = _reporting_runner(eng)
+
+    def runner(home_, project, assignment, spec, **kw):
+        ran.append((assignment.plan_id, assignment.step_id))
+        out = inner(home_, project, assignment, spec, **kw)
+        if len(ran) == 1:       # while the first plan runs, the planner replaces it with a longer one
+            eng.record_plan("t_a1", "plan", "Add b.", author="claude-planner", refs=["refs/note.md"],
+                            stages=[{"id": "s1", "steps": [
+                                {"id": "a", "role": EXPLORER, "title": "a", "target": "a"},
+                                {"id": "b", "role": EXPLORER, "title": "b", "target": "b"}]}])
+        return out
+
+    sched = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec())
+    try:
+        with Ctx(sched, "alpha", "t_a1") as ctx:
+            result = run_plan.run(ctx, poll=0.01)
+        assert result.ok
+        (old_plan, _), (new_plan, again), (same_plan, inserted) = ran
+        # The inserted step ran once, in the new plan. A revision is a new plan id, so progress
+        # does not carry over: the step that already finished under the old plan ran again.
+        assert old_plan != new_plan == same_plan and (again, inserted) == ("a", "b")
     finally:
         sched.stop()

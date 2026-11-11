@@ -4,7 +4,7 @@ import threading
 import pytest
 
 from blast.agents.calls import AgentCall, Effect, as_completed, gather, run_entries
-from blast.agents.policy import EXPLORER
+from blast.agents.decision import EXPLORER
 from blast.agents.scheduler import Scheduler
 from blast.core.projects import init_project
 from test_scheduler import DEAD, FakeRunner, _eng, _plan_task, _spec
@@ -36,15 +36,21 @@ def test_submit_returns_a_call_that_resolves_to_an_effect(home):
         d.stop()
 
 
-def test_submit_returns_none_without_policy_intent_or_capacity(home):
+def test_submit_says_why_a_run_did_not_start(home):
     _plan_task(_eng(home, "alpha"), "t_a1")
+    _plan_task(_eng(home, "alpha"), "t_a2", step_id="b")
     runner = FakeRunner()
     d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec())
     try:
-        assert d.submit("alpha", "missing-task", EXPLORER) is None   # nothing to run
+        missing = d.submit("alpha", "missing-task", EXPLORER).result(1)   # a refusal is a resolved call
+        assert missing.outcome == "skipped" and missing.refused and not missing.ok
+        assert missing.reason and missing.name == EXPLORER
         first = d.submit("alpha", "t_a1", EXPLORER)
-        assert first is not None
-        assert d.submit("alpha", "t_a1", EXPLORER) is None           # slot reserved / already active
+        assert not first.done()                                            # a real run is still pending
+        again = d.submit("alpha", "t_a1", EXPLORER).result(1)
+        assert again.outcome == "deferred" and "already running" in again.reason
+        other = d.submit("alpha", "t_a2", EXPLORER).result(1)              # the one slot is taken
+        assert other.outcome == "deferred" and "no capacity" in other.reason
         with pytest.raises(KeyError):
             d.submit("alpha", "t_a1", "nobody")
     finally:
@@ -56,7 +62,33 @@ def test_submit_does_not_run_a_role_policy_did_not_choose(home):
     _plan_task(_eng(home, "alpha"), "t_a1", role=EXPLORER)
     d = Scheduler(home, runner=FakeRunner(), alive=DEAD).subscribe(_spec()).subscribe(_spec("reviewer"))
     try:
-        assert d.submit("alpha", "t_a1", "reviewer") is None
+        effect = d.submit("alpha", "t_a1", "reviewer").result(1)
+        assert effect.outcome == "skipped" and "reviewer" in effect.reason
+    finally:
+        d.stop()
+
+
+def test_submit_is_denied_when_a_guard_refuses_the_step(home):
+    eng = _eng(home, "alpha")
+    _plan_task(eng, "t_a1")
+    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, decision_roles={"planner"}).subscribe(_spec())
+    try:
+        effect = d.submit("alpha", "t_a1", EXPLORER).result(1)
+        assert effect.outcome == "denied" and effect.refused
+        assert effect.reason == f"no agent for {EXPLORER}"
+        blocked = [r for r in eng.get_blackboard_state("t_a1")["entries"] if r.get("action") == "BLOCKED"]
+        assert blocked                                                     # the denial blocked the plan step
+    finally:
+        d.stop()
+
+
+def test_submit_is_deferred_while_billing_backs_off(home):
+    _plan_task(_eng(home, "alpha"), "t_a1")
+    d = Scheduler(home, runner=FakeRunner(), alive=DEAD).subscribe(_spec())
+    try:
+        d.throttle.observe(billing_error=True, outcome="error")
+        effect = d.submit("alpha", "t_a1", EXPLORER).result(1)
+        assert effect.outcome == "deferred" and effect.reason == "billing backoff"
     finally:
         d.stop()
 
@@ -143,8 +175,9 @@ def test_budget_defers_new_runs_until_the_cap_is_raised(home):
     try:
         assert d.submit("alpha", "t_a1", EXPLORER).result(5).cost_usd == 1.5
         assert d.spent_usd == 1.5
-        assert d.submit("alpha", "t_a1", EXPLORER) is None   # cap reached: deferred, not dropped
+        deferred = d.submit("alpha", "t_a1", EXPLORER).result(1)   # cap reached: deferred, not dropped
+        assert deferred.outcome == "deferred" and "budget" in deferred.reason
         d.budget_usd = 10.0
-        assert d.submit("alpha", "t_a1", EXPLORER) is not None
+        assert d.submit("alpha", "t_a1", EXPLORER).result(5).ok
     finally:
         d.stop()

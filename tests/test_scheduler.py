@@ -14,8 +14,8 @@ from blast.agents.scheduler import (
     SchedulerAlreadyRunning,
     _is_billing_error,
 )
-from blast.agents.policy import EXPLORER, PLANNER, REVIEWER, REVIEWER_AUTHOR, SUPPORTED_ROLES
-from blast.agents.policy import Decision, PlannerReason, RunIntent, StepRef
+from blast.agents.decision import EXPLORER, PLANNER, REVIEWER, REVIEWER_AUTHOR, SUPPORTED_ROLES
+from blast.agents.decision import Decision, PlannerReason, RunIntent, StepRef
 from blast.agents.runner import RoleSpec
 from blast.agents.scheduling import Slots, Throttle, fair_order
 from blast.dashboard import replay_blackboard
@@ -297,7 +297,7 @@ def test_stale_assignment_is_rejected_before_step_start(home, monkeypatch):
 def test_unsubscribed_candidate_is_skipped_without_a_block(home):
     eng = _eng(home, "alpha")
     _plan_task(eng, "t_block", role="implementer")
-    scheduler = Scheduler(home, alive=DEAD, policy_roles=SUPPORTED_ROLES).subscribe(
+    scheduler = Scheduler(home, alive=DEAD, decision_roles=SUPPORTED_ROLES).subscribe(
         _spec(max_running=0))
     before = eng.blackboard_file.read_bytes()
     try:

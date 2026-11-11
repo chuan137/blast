@@ -2,7 +2,7 @@
 import pytest
 
 from blast.agents.calls import gather
-from blast.agents.policy import EXPLORER
+from blast.agents.decision import EXPLORER
 from blast.agents.scheduler import Scheduler
 from blast.core.projects import init_project
 from blast.flows import Ctx, agent, harness
@@ -60,12 +60,13 @@ def test_pure_harness_step_is_not_recorded(home):
     assert _actions(eng, "t_a1") == []
 
 
-def test_agent_step_not_admitted_is_skipped(home):
+def test_agent_step_not_admitted_says_why(home):
     _plan_task(_eng(home, "alpha"), "t_a1")
     sched = Scheduler(home, runner=FakeRunner(), alive=DEAD).subscribe(_spec()).subscribe(_spec("reviewer"))
     try:
         with Ctx(sched, "alpha", "t_a1") as ctx:
             effect = agent("reviewer")(ctx).result(5)
-        assert effect.outcome == "skipped" and not effect.ok
+        assert effect.outcome == "skipped" and not effect.ok and effect.refused
+        assert "reviewer" in effect.reason
     finally:
         sched.stop()

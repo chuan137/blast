@@ -7,12 +7,12 @@ import pytest
 from blast.core.errors import PlanRejected
 
 from blast.agents.scheduler import Scheduler
-from blast.agents.policy import (
+from blast.agents.decision import (
     EXPLORER,
     IMPLEMENTER,
     PLANNER,
     REVIEWER,
-    PolicyConfig,
+    DecisionConfig,
     RunIntent,
     decide,
 )
@@ -42,8 +42,8 @@ def tasks(e):
 
 def open_works(t, *, max_attempts=2, now=None, alive=DEAD,
                available_roles=None, retry_limits=None):
-    config = PolicyConfig(roles=frozenset(available_roles) if available_roles is not None
-                          else PolicyConfig().roles,
+    config = DecisionConfig(roles=frozenset(available_roles) if available_roles is not None
+                          else DecisionConfig().roles,
                           retry_limits=retry_limits or {}, max_attempts=max_attempts)
     decision = decide(t, config)
     blocks = [intent.to_work() for intent in decision.blocks
@@ -357,7 +357,7 @@ def test_policy_returns_typed_intents_without_runtime_checks(e, parent):
     e.start_run(parent, EXPLORER,
                 lambda task, all_tasks: {"pid": 999999, "session_id": "running"},
                 timeout=60, plan_id=plan_id, step_id="a")
-    decision = decide(tasks(e)[parent], PolicyConfig())
+    decision = decide(tasks(e)[parent], DecisionConfig())
     assert not decision.blocks
     assert len(decision.runs) == 1
     assert isinstance(decision.runs[0], RunIntent)

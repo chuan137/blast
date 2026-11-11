@@ -4,10 +4,12 @@ Status: implemented (steps 1-5). Code: `blast/agents/calls.py`, `blast/agents/ad
 `blast/agents/scheduler.py` (`submit`, `own`), `blast/flows/`. Tests: `tests/test_calls.py`,
 `tests/test_flow_steps.py`, `tests/test_admit.py`, `tests/test_flows.py`.
 
-As built, differences from the plan: `decide()` is kept as `select()` + the roles/retry gates (so its
+As built, differences from the plan: `Scheduler.launch(project, task, intent)` runs one exact intent from `decision_for` (flow step `run`), with the same board revalidation, gates and capacity as `scan` but no selection; `run_plan` is stateless between rounds and built on it; `decide()` is kept as `next_steps()` + the roles/retry gates (so its
 tests are unchanged); throttle and the new scheduler `budget_usd` cap are gates the scheduler applies
 before starting a run; `agent()` steps still run only what policy would, so a flow on a non-auto task
-gets `skipped` effects; flow ownership is an in-memory `Scheduler.own()` (one scheduler per
+gets `skipped` effects; `submit` never returns `None`: a request that cannot start is an already-resolved
+call whose Effect is `deferred` (not now: capacity, throttle, budget), `denied` (a guard refused; the plan
+step is blocked) or `skipped` (nothing to run), with `effect.reason`; flow ownership is an in-memory `Scheduler.own()` (one scheduler per
 BLAST_HOME owns scanning).
 
 ## Goal
@@ -18,7 +20,7 @@ conditions and switches, without touching the policy-driven plan/step machinery.
 
 ## Today
 
-`Scheduler.scan()` -> `_candidates()` (board snapshot -> `policy.decide()`) ->
+`Scheduler.scan()` -> `_candidates()` (board snapshot -> `decision.decide()`) ->
 `_try_launch` -> `_reserve` (Slots lease) -> revalidate -> worker thread ->
 `runner.run()` -> `handler(out)` callback. The only future is the one
 `run_once` creates and wires in as the handler. A run's real effect is its
@@ -33,10 +35,10 @@ the returned dict is only a prompt to rescan.
 
 ## Terms
 
-- **select**: `policy.decide(board) -> intents` (what could run). Pure.
+- **next_steps**: `decision.decide(board) -> intents` (what could run). Pure.
 - **admit**: gates deciding whether an intent may run now: allowed roles,
   retry limits, slots, throttle, budget. Today these are spread over
-  `PolicyConfig`, `Slots`, `Throttle`.
+  `DecisionConfig`, `Slots`, `Throttle`.
 - **Effect**: what a run did, read back from the board.
 - **AgentCall**: a `Future[Effect]` for one scheduled run.
 - **Step**: `Callable[[Ctx], Future[Effect]]`; an agent step and a harness
@@ -54,7 +56,7 @@ Each step is independently shippable and leaves the existing tests green.
   runner's dict, so it can be rebuilt later.
 - `AgentCall(Future[Effect])` carries `key` and `assignment`.
 - Extract the body of `_launch_run` into `submit(project, task, role, *, cwd,
-  model) -> AgentCall | None` (None: stale, or no capacity). `_run_assignment`
+  model) -> AgentCall` (as built: never None; a refusal is a resolved call, see above). `_run_assignment`
   resolves the call instead of invoking `handler`; `subscribe(handler)` becomes
   `add_done_callback`.
 - `scan()` calls `submit`; `run_once` becomes submit + `result()`.

@@ -1,8 +1,8 @@
 """Agents executing board-planned work: one short-lived process per assignment.
 
 Modules:
-    policy      typed run/block intents derived from task board records: ``select`` (what could run),
-                ``decide`` (select + roles/retry gates)
+    decision    typed run/block intents derived from task board records: ``next_steps`` (what could run),
+                ``decide`` (next_steps + roles/retry gates)
     admit       admission gates: may an intent run now (roles, retries, throttle, budget)
     calls       ``AgentCall`` (a Future) and ``Effect`` (what a run did), ``gather``
     runner      execute assigned work: launch, AGENT_STARTED, wait or kill, AGENT_FINISHED
@@ -15,20 +15,20 @@ Modules:
 Run records themselves are read in ``blast.core.runs`` and written by ``BlastEngine.start_run`` /
 ``finish_run``. Design: docs/design/blackboard-events.md, docs/design/planner.md.
 """
-from .policy import (
+from .decision import (
     EXPLORER,
     REVIEWER,
     REVIEWER_AUTHOR,
     BlockIntent,
     Decision,
-    PolicyConfig,
+    DecisionConfig,
     PlannerReason,
     RunIntent,
     StepRef,
     admit_decision,
     config_gates,
     decide,
-    select,
+    next_steps,
     planner_due,
 )
 from .runner import LiveRuns, RoleSpec, RunContext, log_run
@@ -40,7 +40,7 @@ __all__ = [
     "BlockIntent",
     "Decision",
     "LiveRuns",
-    "PolicyConfig",
+    "DecisionConfig",
     "PlannerReason",
     "RoleSpec",
     "RunIntent",
@@ -49,7 +49,7 @@ __all__ = [
     "admit_decision",
     "config_gates",
     "decide",
-    "select",
+    "next_steps",
     "log_run",
     "planner_due",
 ]

@@ -1,7 +1,7 @@
-"""Pure policy decisions derived from an auto task's board records.
+"""Pure decisions derived from an auto task's board records: what runs next, and what is blocked.
 
-``select`` says what could run: a run intent for every waiting plan step, or for the planner.
-``decide`` is ``select`` followed by the deterministic admission gates of its config (roles,
+``next_steps`` says what could run: a run intent for every waiting plan step, or for the planner.
+``decide`` is ``next_steps`` followed by the deterministic admission gates of its config (roles,
 retry limits, see ``blast.agents.admit``): a denied step becomes a block intent. Neither
 inspects process state, reserves capacity, writes board records, or launches agents.
 """
@@ -91,7 +91,7 @@ class Decision:
 
 
 @dataclass(frozen=True)
-class PolicyConfig:
+class DecisionConfig:
     roles: frozenset[str] = SUPPORTED_ROLES
     retry_limits: Mapping[str, int] = field(default_factory=dict)
     max_attempts: int = DEFAULT_MAX_ATTEMPTS
@@ -129,7 +129,7 @@ def planner_due(t: Task) -> Optional[PlannerReason]:
                          failed=tuple(ps["blocked"]) if kind == "failed" else ())
 
 
-def select(t: Task, *, task_id: Optional[str] = None) -> Decision:
+def next_steps(t: Task, *, task_id: Optional[str] = None) -> Decision:
     """What could run next, from board state alone: a run intent for every waiting or unstarted
     step of the current stage, or the planner's when it is due (or has priority). No admission
     checks: roles and retry limits are gates (``blast.agents.admit``)."""
@@ -186,12 +186,12 @@ def admit_decision(selected: Decision, t: Task, gates: Sequence[Gate]) -> Decisi
     return Decision(blocks=tuple(blocks)) if blocks else Decision(runs=tuple(runs))
 
 
-def config_gates(config: PolicyConfig) -> Tuple[Gate, ...]:
-    """The deterministic gates a ``PolicyConfig`` stands for: retry limits, then roles."""
+def config_gates(config: DecisionConfig) -> Tuple[Gate, ...]:
+    """The deterministic gates a ``DecisionConfig`` stands for: retry limits, then roles."""
     return (retry_gate(config.retry_limits, config.max_attempts), roles_gate(config.roles))
 
 
-def decide(t: Task, config: PolicyConfig = PolicyConfig(), *,
+def decide(t: Task, config: DecisionConfig = DecisionConfig(), *,
            task_id: Optional[str] = None) -> Decision:
-    """Derive policy intents from board state alone; no IO or runtime inspection."""
-    return admit_decision(select(t, task_id=task_id), t, config_gates(config))
+    """Derive intents from board state alone; no IO or runtime inspection."""
+    return admit_decision(next_steps(t, task_id=task_id), t, config_gates(config))

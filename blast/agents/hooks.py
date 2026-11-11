@@ -2,12 +2,12 @@
 
 Each blocks a run's stop once (Claude Code sets ``stop_hook_active`` on the retry) while
 the run still owes the board something, and never raises: a hook that fails lets the
-run stop, and the board's own rules (policy, retries) pick it up from there.
+run stop, and the board's own rules (decision, retries) pick it up from there.
 
     explorer  on a plan step: the parent task has no REPORT for this step yet.
               On a task driven by hand: this session wrote a turn action without its
               decider check, or a STOP without the resolve (the same rule as ``blast hook stop``)
-    planner   policy still returns planner work for the auto task
+    planner   the decision still returns planner work for the auto task
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from ..core import BlastEngine
 from ..core.plans import step_report_entry
-from .policy import EXPLORER, PLANNER, planner_due
+from .decision import EXPLORER, PLANNER, planner_due
 
 
 def _input(stdin) -> Dict[str, Any]:

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from blast.agents.policy import EXPLORER, REVIEWER, PolicyConfig, decide
+from blast.agents.decision import EXPLORER, REVIEWER, DecisionConfig, decide
 from blast.agents import runner as agent_runner
 from blast.agents.scheduler import Scheduler
 from blast.agents.scheduler import _intent_is_active
@@ -65,7 +65,7 @@ def _state(engine, tid):
 
 
 def open_works(task, *, max_attempts=2, now=None, alive=pid_alive):
-    decision = decide(task, PolicyConfig(max_attempts=max_attempts))
+    decision = decide(task, DecisionConfig(max_attempts=max_attempts))
     blocks = [intent.to_work() for intent in decision.blocks
               if not _intent_is_active(task, intent, now=now, alive=alive)]
     if blocks:

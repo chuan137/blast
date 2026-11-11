@@ -8,7 +8,7 @@ import pytest
 
 from blast.agents.hooks import hook_stop
 from blast.agents.scheduler import Scheduler
-from blast.agents.policy import EXPLORER, PLANNER
+from blast.agents.decision import EXPLORER, PLANNER
 from blast.agents import runner as agent_runner
 from blast.agents.roles import (
     EXPLORER_ALLOWED,

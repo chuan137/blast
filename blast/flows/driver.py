@@ -10,7 +10,7 @@
 A yielded step, list of steps, or Future resolves to its Effect(s). ``any_of`` resolves to the first
 effect that finishes. Failed steps are effects, not exceptions; an exception a flow raises itself is
 a bug and surfaces from ``FlowRun.result()``. There is no replay: a flow that dies mid-way is lost,
-so keep long-running work on the policy path.
+so keep long-running work on the scan path.
 """
 from __future__ import annotations
 

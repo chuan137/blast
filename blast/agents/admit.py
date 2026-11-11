@@ -1,6 +1,6 @@
 """Admission: may this intent run now?
 
-``policy.select`` says what could run. Admission gates say whether it may, one small check
+``decision.next_steps`` says what could run. Admission gates say whether it may, one small check
 each: ``gate(intent, task_state) -> Verdict``. The first gate that does not allow decides.
 
 ``allow``  run it.

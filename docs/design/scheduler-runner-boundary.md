@@ -8,13 +8,13 @@ the runner owns child-process lifecycle.
 
 ### Current workflows and scope
 
-- **Automatic dispatch:** the service scans only `auto` plan tasks. `policy.decide(task,
+- **Automatic dispatch:** the service scans only `auto` plan tasks. `decision.decide(task,
   config)` returns immutable typed `RunIntent` and `BlockIntent` candidates; it does not
   inspect PIDs, reserve capacity, write board records, or launch agents. `planner_due()`
   is the business-only query used by planner Stop hooks and CLI hints, so an active
   planner run cannot mask work owed by that planner.
   Policy role configuration and process subscriptions are distinct. Continuous service
-  defaults policy roles to its configured subscriptions; callers can pass `policy_roles`
+  defaults policy roles to its configured subscriptions; callers can pass `decision_roles`
   explicitly. A one-shot `round` evaluates against built-in roles plus the requested
   role, so it skips another available role instead of persisting a misleading `BLOCKED`.
   A role absent from policy configuration produces a `BlockIntent`; a configured role
@@ -114,7 +114,7 @@ log ordering therefore makes step claims visible without a separate queue or lea
 
 ## Module boundaries
 
-- `policy.py`: pure `decide(task, config) -> Decision` and `planner_due(task)` queries.
+- `decision.py`: pure `decide(task, config) -> Decision` and `planner_due(task)` queries.
 - `scheduling.py`: thread-safe in-memory `Slots`, billing `Throttle`, project-fair
   candidate ordering, and `SchedulerLock` for canonicalized `BLAST_HOME` ownership.
 - `scheduler.py`: `Scheduler` scans projects, obtains candidates, reserves capacity,

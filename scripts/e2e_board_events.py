@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from blast import BlastEngine
-from blast.agents.policy import PLANNER, open_works
+from blast.agents.decision import PLANNER, open_works
 from blast.core.runs import pair_runs, run_summary
 
 HOME = Path(os.environ.get("BLAST_HOME", ".e2e/home")).resolve()
