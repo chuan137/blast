@@ -18,7 +18,7 @@ This document defines the architecture of the **Blackboard Subsystem** (`blackbo
 3. **Dual-Layered Decider:** Every turn terminates with an explicit Decider evaluation. Deterministic hard-stop rules (budget exhaustion, stalled findings, target answered) run *before* any LLM judgment. The Decider logs its verdict and remaining budget directly to the board.
 4. **Bounded Context Growth:** Additive fields (`turn`, `summary`, `refs`) enable checkpoint compaction. A turn reads only the latest summary plus subsequent entries, keeping prompt context bounded ($O(1)$) while preserving the complete raw log for auditability and model fine-tuning.
 5. **Event-Log LTM with Binary Vector Sidecar & Hybrid Retrieval:** Distilled learnings from resolved tasks are consolidated into a slim append-only `events.jsonl` (`MEMORY` and `SUPERSEDE` records), backed by an append-only `float32` binary sidecar (`events.vecs.f32`) and a deterministically generated, lazily refreshed `MEMORY.md` view. Queries combine clean `summary` dense embeddings, multi-clause max-pooling, and code-aware BM25 IDF coverage (across `summary` + `tags`), achieving **36.8–37.5 ms cold / 3.2–4.0 ms warm** for scoped queries (`444` active docs) and **54.2–57.7 ms cold / 6.0–9.5 ms warm** for unscoped queries (`8,000` active docs) at 10,000 records ([`benchmarks/ltm_eval.py`](benchmarks/ltm_eval.py)).
-6. **Board-Coordinated Runs:** Agent runs coordinate through the board alone: `AGENT_STARTED` / `AGENT_FINISHED` records (see `blast/runs.py`) mark which task a run holds, with no separate queue, lease or lockfile.
+6. **Board-Recorded Runs:** `AGENT_STARTED` / `AGENT_FINISHED` records (see [`blast/core/runs.py`](blast/core/runs.py)) record process lifecycle on a task. The harness selects work and owns scheduling capacity; the board lock only orders durable writes.
 7. **Complete-First, Append-Only Logs:** `events.jsonl`, `events.vecs.f32` and `blackboard.jsonl` are never truncated, rewritten or `os.replace`d at runtime; retire memories only with `SUPERSEDE`. `resolve_task` validates the task is still open and commits its record (with the planned learnings) under the board's `LOCK_EX`; a rejected call writes nothing. Learnings are pushed after the commit with `exist_ok` under the events lock, and `recover_learnings()` re-pushes any ids a crash left missing, so every step is idempotent and needs no task lock.
 
 ---
@@ -62,6 +62,33 @@ $BLAST_HOME/
 6. **Refs:** entry ids (`t12.3`, older `b_...`) and relative paths (`refs/...`) resolve inside the current project (path traversal out of the project directory is refused); `e_...` and `MEMORY.md` resolve in the shared LTM; `<project>:<ref>` reaches another project of the same home.
 7. **Agents and humans:** `blast wrap` appends the session's project and open tasks to Claude's system prompt; the `Stop` hook checks every project, since a session may write to another project with `--project`. One `blast-server` serves all projects: `/api/projects`, and `?project=` (or a `project` body field) on state, live and write endpoints, optional while the home has a single project.
 8. **Migration:** `blast project migrate <id>` renames a pre-project home's root `blackboard.jsonl` and `refs/*` into `projects/<id>/` (under the old file's lock), so records and `refs/...` strings stay byte-identical and valid. It refuses to merge into a project that already holds data.
+
+---
+
+### 2.2 Python package boundaries
+
+- [`blast/core/`](blast/core/): board and memory APIs, record validation, and log-derived
+  projections. `core.runs.pair_runs()` pairs persisted run events without inspecting
+  processes or making scheduling decisions.
+- [`blast/agents/`](blast/agents/): role identities and adapters, process execution,
+  liveness, timeout expiry, session resumption, and orphan recovery. Runtime helpers
+  live in `agents.runs`; the runner uses the board API for atomic lifecycle writes.
+- [`blast/harness/`](blast/harness/): work selection, admission, retry/progress policy,
+  capacity, scheduling, scheduled calls/effects, and Stop-hook obligations.
+- [`blast/flows/`](blast/flows/): flow composition over the harness APIs.
+
+Dependencies point downward: flows use the harness; the harness uses agents and core;
+agents use core. Core imports neither agents nor harness. The legacy
+`python -m blast.agents` entry point is only a CLI adapter to
+`python -m blast.harness`; existing commands and child Stop-hook commands still work.
+
+Python callers now import decisions, admission, scheduling, calls, and hooks from
+`blast.harness` instead of `blast.agents`. Role identities remain in `blast.agents`.
+`BlastEngine.last_run_session()` is replaced by
+`agents.runs.last_session(board_entries, ...)`; `BlastEngine.reconcile_runs()` is
+replaced by `agents.runs.reconcile_runs(board, task, ...)`. Core retains `claim_run`,
+`start_run`, and `finish_run` as atomic board transitions. No stored record format or
+scheduling behavior changes.
 
 ---
 

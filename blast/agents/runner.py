@@ -26,8 +26,8 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from ..core import BlastEngine
-from ..core.runs import DEFAULT_TIMEOUT
 from .limits import DEFAULT_MAX_ATTEMPTS
+from .runs import DEFAULT_TIMEOUT, last_session
 
 log = logging.getLogger("blast.agents")
 
@@ -225,8 +225,8 @@ def run(
     box: Dict[str, Any] = {}
 
     def launch(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-        sess = (eng.last_run_session(task, spec.name, cwd, entries=t["entries"], max_age=spec.resume_within,
-                                     model=(assignment.model or spec.model) if spec.resume_within is not None else None)
+        sess = (last_session(t["entries"], spec.name, cwd, max_age=spec.resume_within,
+                             model=(assignment.model or spec.model) if spec.resume_within is not None else None)
                 if spec.resume else None)
         resume = sess is not None and sess[1] < spec.max_rounds_per_session
         sid = sess[0] if resume else str(uuid.uuid4())

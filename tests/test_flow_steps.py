@@ -1,9 +1,9 @@
 """Harness and agent steps: both resolve to an Effect and combine with gather."""
 import pytest
 
-from blast.agents.calls import gather
-from blast.agents.decision import EXPLORER
-from blast.agents.scheduler import Scheduler
+from blast.harness.calls import gather
+from blast.agents import EXPLORER
+from blast.harness.scheduler import Scheduler
 from blast.core.projects import init_project
 from blast.flows import Ctx, agent, harness
 from test_scheduler import DEAD, FakeRunner, _eng, _plan_task, _spec

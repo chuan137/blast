@@ -9,22 +9,21 @@ from pathlib import Path
 
 import pytest
 
-from blast.agents.decision import EXPLORER, REVIEWER, DecisionConfig, decide
+from blast.agents import EXPLORER, REVIEWER
 from blast.agents import runner as agent_runner
-from blast.agents.scheduler import Scheduler
-from blast.agents.scheduler import _intent_is_active
 from blast.agents.runner import LiveRuns, RoleSpec, RunAssignment
-from blast.core.projects import add_root
-from blast.core.runs import (
-    AGENT_FINISHED,
-    AGENT_STARTED,
+from blast.agents.runs import (
     EXPIRY_GRACE,
     active_runs,
-    attempts_for_step,
-    attempts_since_progress,
     last_session,
     pid_alive,
+    reconcile_runs,
 )
+from blast.core.common import AGENT_FINISHED, AGENT_STARTED
+from blast.core.projects import add_root
+from blast.harness.decision import DecisionConfig, decide
+from blast.harness.runs import attempts_for_step, attempts_since_progress
+from blast.harness.scheduler import Scheduler, _intent_is_active
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
 ALIVE = lambda pid: True  # noqa: E731
@@ -105,15 +104,13 @@ def test_run_records_do_not_change_turn_state_or_context(engine):
     assert not any(e.get("action") in (AGENT_STARTED, AGENT_FINISHED) for e in ctx["subsequent_entries"])
 
 
-def test_engine_run_queries_keep_run_record_logic_behind_board_api(engine):
+def test_runtime_selects_session_from_board_records(engine):
     tid = _task(engine)
     started = _start(engine, tid, cwd="/repo")
     engine.record_turn(tid, action="PROPOSE", summary="Board progress.")
     engine.finish_run(tid, started["id"], "ok")
 
-    assert engine.last_run_session(tid, EXPLORER, "/repo") == ("s-1", 1)
-    assert not hasattr(engine, "run_entries")
-    assert not hasattr(engine, "run_made_progress")
+    assert last_session(_state(engine, tid)["entries"], EXPLORER, "/repo") == ("s-1", 1)
 
 
 def test_start_run_records_multiple_runs_on_the_same_task(engine):
@@ -242,13 +239,13 @@ def test_reconcile_finishes_orphaned_runs_once(engine):
     plan_id = engine.plan_status(tid)["plan"]["id"]
     started = engine.start_run(
         tid, EXPLORER, _launch(pid=999999), timeout=60, plan_id=plan_id, step_id="work")
-    assert engine.reconcile_runs(tid, alive=DEAD) == 1
+    assert reconcile_runs(engine, tid, alive=DEAD) == 1
     entries = _state(engine, tid)["entries"]
     finished = next(entry for entry in entries if entry.get("started") == started["id"])
     assert finished["action"] == AGENT_FINISHED
     assert finished["outcome"] == "abandoned"
     assert finished["data"]["subtype"] == "orphaned_run"
-    assert engine.reconcile_runs(tid, alive=DEAD) == 0
+    assert reconcile_runs(engine, tid, alive=DEAD) == 0
 
 
 def test_last_session_resumes_only_after_ok_in_same_cwd(engine):

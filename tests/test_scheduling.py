@@ -1,4 +1,4 @@
-from blast.agents.scheduling import Lease, Slots, Throttle, fair_order
+from blast.harness.scheduling import Lease, Slots, Throttle, fair_order
 
 
 def test_slots_allow_parallel_steps_but_exclude_planner_on_same_task():

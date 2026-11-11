@@ -104,7 +104,7 @@ class BlastServer(ThreadingHTTPServer):
             self.model_settled.set()
         self.home = home
         self.stopping = threading.Event()  # ends /api/live streams on shutdown
-        self.scheduler: Optional[Any] = None  # blast.agents.scheduler.Scheduler, poked after our writes
+        self.scheduler: Optional[Any] = None  # blast.harness.scheduler.Scheduler, poked after our writes
         self.bus = LocalBus(home)
         self.pipeline: Optional[Any] = None  # blast.pipeline.PipelineThread when run with --learn
         self._load_started = False
@@ -597,7 +597,7 @@ def main(argv=None) -> None:
 
     specs = agent_specs(args)
     if specs:
-        from .agents.scheduler import Scheduler
+        from .harness.scheduler import Scheduler
 
         server.scheduler = Scheduler(server.home)
         for spec in specs:

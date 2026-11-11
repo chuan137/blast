@@ -4,8 +4,8 @@ import time
 
 import pytest
 
-from blast.agents.decision import EXPLORER
-from blast.agents.scheduler import Scheduler
+from blast.agents import EXPLORER
+from blast.harness.scheduler import Scheduler
 from blast.core.projects import init_project
 from blast.flows import (
     Ctx, any_of, agent, flow, harness, par, retry, run, run_plan, seq, switch, wait, when,

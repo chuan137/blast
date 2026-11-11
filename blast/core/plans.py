@@ -2,7 +2,7 @@
 
 Stages advance through PLAN/next decisions; STEP_START, REPORT and BLOCKED track
 steps on the same auto task. ``plan_state`` provides the model and ``plan_status``
-the CLI/dashboard view. Scheduling eligibility belongs to agents.decision.
+the CLI/dashboard view. Scheduling eligibility belongs to blast.harness.decision.
 """
 from __future__ import annotations
 

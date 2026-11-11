@@ -34,7 +34,7 @@ from ..core.plans import (
     limits_for_roles,
 )
 from ..reviewer.role import ISOLATION, reviewer_env
-from .decision import EXPLORER, PLANNER
+from . import EXPLORER, PLANNER
 from .runner import RoleSpec, RunContext
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"

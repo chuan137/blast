@@ -14,8 +14,9 @@ import time
 from pathlib import Path
 
 from blast import BlastEngine
-from blast.agents.decision import PLANNER, open_works
-from blast.core.runs import pair_runs, run_summary
+from blast.agents.runs import active_runs, run_summary
+from blast.core.runs import pair_runs
+from blast.harness.decision import decide
 
 HOME = Path(os.environ.get("BLAST_HOME", ".e2e/home")).resolve()
 PROJECT = os.environ.get("BLAST_PROJECT", "e2e")
@@ -32,8 +33,10 @@ def _ago(ts) -> str:
 def status(_a) -> None:
     state = eng().get_blackboard_state()
     for tid, t in state["tasks"].items():
-        due = sorted({(work.get("step") or {}).get("role", PLANNER)
-                      for work in open_works(t) if work["kind"] != "block"})
+        due = sorted({intent.role for intent in decide(t).runs
+                      if not active_runs(t["entries"],
+                                         step_id=intent.step.step_id if intent.step else None,
+                                         plan=intent.step.plan if intent.step else None)})
         runs = [run_summary(r) for r in pair_runs(t["entries"])]
         active = next((r for r in runs if r["active"]), None)
         print(f"{tid}  {t['status']}  turns {t['turns_used']}/{t['budget_max_turns']}"

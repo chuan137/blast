@@ -19,7 +19,8 @@ from typing import Any, Dict, List, Optional
 
 from ..core import BlastEngine
 from ..core.plans import step_report_entry
-from .decision import EXPLORER, PLANNER, planner_due
+from ..agents import EXPLORER, PLANNER
+from .decision import planner_due
 
 
 def _input(stdin) -> Dict[str, Any]:

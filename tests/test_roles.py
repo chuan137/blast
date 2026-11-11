@@ -2,13 +2,13 @@
 import io
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from blast.agents.hooks import hook_stop
-from blast.agents.scheduler import Scheduler
-from blast.agents.decision import EXPLORER, PLANNER
+from blast.agents import EXPLORER, PLANNER
 from blast.agents import runner as agent_runner
 from blast.agents.roles import (
     EXPLORER_ALLOWED,
@@ -23,6 +23,8 @@ from blast.agents.runner import RunContext
 from blast.cli import _plan_next, main
 from blast.core.plans import PlanLimits, StepRole
 from blast.core.projects import add_root
+from blast.harness.hooks import hook_stop
+from blast.harness.scheduler import Scheduler
 from blast.reviewer.role import ISOLATION
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
@@ -36,6 +38,15 @@ def ctx(role=PLANNER, task="t1", work=None, resume=False, model=None):
 
 def flag(cmd, name):
     return cmd[cmd.index(name) + 1]
+
+
+@pytest.mark.parametrize("module", ["blast.agents", "blast.harness"])
+def test_harness_cli_and_legacy_agent_entry_point(module):
+    result = subprocess.run([sys.executable, "-m", module, "--help"],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert f"python -m {module}" in result.stdout
+    assert "round" in result.stdout and "hook-stop" in result.stdout
 
 
 # -- commands -----------------------------------------------------------------------------

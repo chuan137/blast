@@ -11,9 +11,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from ..agents.calls import Effect
-from ..agents.decision import BlockIntent, RunIntent
-from ..agents.scheduler import Scheduler
+from ..harness.calls import Effect
+from ..harness.decision import BlockIntent, RunIntent
+from ..harness.scheduler import Scheduler
 from ..core import BlastEngine
 
 

@@ -33,7 +33,8 @@ the runner owns child-process lifecycle.
 - **Service lifecycle:** `scheduler.Scheduler` coordinates discovery, capacity, policy
   revalidation, scans and shutdown, including worker threads, runner completion callbacks
   and slot release. `scheduling.py` contains slots, throttle, fair ordering and the
-  canonical-home ownership lock. The board API reconciles stale run records.
+  canonical-home ownership lock. Agent runtime reconciliation completes stale run
+  records through the board API.
   `poke()` and run completion wake scans early; periodic scans recover missed events.
   One-shot and continuous requests share the same selection and claim path.
 - **Other workflows:** CLI hints and Stop hooks use `planner_due`, not scheduling
@@ -68,9 +69,10 @@ The agent runner does not select tasks or steps, reserve capacity, or decide wha
 should be retried. It receives a validation callback from the service, which the board
 claim invokes while holding the board lock.
 
-Run-record interpretation and task-board reads belong behind `BlastEngine`'s board API.
-The assignment API may ask the engine for session-resumption data, but does not parse
-`AGENT_STARTED` / `AGENT_FINISHED` records itself or inspect task contributions.
+Task-board reads and durable transitions belong to `BlastEngine`'s board API.
+`core.runs` pairs persisted `AGENT_STARTED` / `AGENT_FINISHED` records.
+The assignment API uses `agents.runs.last_session()` to select a resumable session
+from the locked board snapshot; it does not inspect task contributions.
 Process success requires a zero exit status and a structured result without an error;
 whether the assigned work met its goal is a scheduler/domain decision.
 The assignment API does not return a `wrote` field or attribute entries in its run
@@ -86,7 +88,7 @@ board lock cannot publish work before its start record exists. Run completion is
 by the runner through the board API.
 
 The scheduler derives observable run status by pairing these records and checking the
-recorded process/timeout state. `BlastEngine.reconcile_runs()` writes an
+recorded process/timeout state. `agents.runs.reconcile_runs(board, task)` writes an
 `AGENT_FINISHED` with outcome `abandoned` for an unmatched run whose process exited or
 whose timeout expired. This turns process recovery into an explicit, idempotent board
 transition; periodic scans remain the source of recovery if notifications are missed.
@@ -114,16 +116,25 @@ log ordering therefore makes step claims visible without a separate queue or lea
 
 ## Module boundaries
 
-- `decision.py`: pure `decide(task, config) -> Decision` and `planner_due(task)` queries.
-- `scheduling.py`: thread-safe in-memory `Slots`, billing `Throttle`, project-fair
+- `harness/decision.py`: pure `decide(task, config) -> Decision` and `planner_due(task)` queries.
+- `harness/admit.py` and `harness/runs.py`: admission gates and retry/progress policy.
+- `harness/scheduling.py`: thread-safe in-memory `Slots`, billing `Throttle`, project-fair
   candidate ordering, and `SchedulerLock` for canonicalized `BLAST_HOME` ownership.
-- `scheduler.py`: `Scheduler` scans projects, obtains candidates, reserves capacity,
+- `harness/scheduler.py`: `Scheduler` scans projects, obtains candidates, reserves capacity,
   atomically claims, manages worker threads and completion handlers, releases slots,
   wakes/rescans, and coordinates shutdown. Callers import `Scheduler` directly.
-- `runner.py`: context and process lifecycle for one claimed assignment; no policy or
+- `harness/calls.py` and `harness/hooks.py`: scheduled effects and Stop-hook obligations.
+- `agents/runner.py`: context and process lifecycle for one claimed assignment; no policy or
   capacity selection.
-- `core/blackboard.py`: durable board transitions, including `claim_run`, and
-  `reconcile_runs()` for completing abandoned run records.
+- `agents/runs.py`: process liveness, timeout expiry, session selection, run summaries,
+  and `reconcile_runs()` for completing abandoned run records through the board API.
+- `core/runs.py`: pairing of persisted run records, without runtime inspection.
+- `core/blackboard.py`: durable board transitions, including `claim_run`, `start_run`,
+  and `finish_run`; no process inspection or session-resumption policy.
+
+The harness depends on agents and core; agent runtime depends only on core.
+`python -m blast.harness` owns the orchestration CLI; `python -m blast.agents`
+remains a compatibility adapter, not a runtime dependency on harness policy.
 
 The `blast agents round` and reviewer round entry points submit a one-shot request through
 the same scheduler, policy and claim path as continuous scheduling. Non-auto turns remain

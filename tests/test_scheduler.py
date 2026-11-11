@@ -7,17 +7,17 @@ import time
 
 import pytest
 
-from blast.agents.scheduler import (
+from blast.harness.scheduler import (
     BILLING_BACKOFF_INITIAL,
     BILLING_BACKOFF_MAX,
     Scheduler,
     SchedulerAlreadyRunning,
     _is_billing_error,
 )
-from blast.agents.decision import EXPLORER, PLANNER, REVIEWER, REVIEWER_AUTHOR, SUPPORTED_ROLES
-from blast.agents.decision import Decision, PlannerReason, RunIntent, StepRef
+from blast.agents import EXPLORER, PLANNER, REVIEWER, REVIEWER_AUTHOR
+from blast.harness.decision import SUPPORTED_ROLES, Decision, PlannerReason, RunIntent, StepRef
 from blast.agents.runner import RoleSpec
-from blast.agents.scheduling import Slots, Throttle, fair_order
+from blast.harness.scheduling import Slots, Throttle, fair_order
 from blast.dashboard import replay_blackboard
 from blast.core import BlastEngine
 from blast.core.projects import add_root, init_project, load_project
@@ -266,7 +266,7 @@ def test_run_once_rejects_an_existing_scheduler(home):
 
 
 def test_stale_assignment_is_rejected_before_step_start(home, monkeypatch):
-    import blast.agents.scheduler as scheduler_module
+    import blast.harness.scheduler as scheduler_module
 
     eng = _eng(home, "alpha")
     eng.refs_dir.mkdir(parents=True, exist_ok=True)
@@ -328,7 +328,7 @@ def test_unconfigured_step_role_is_blocked(home):
 
 
 def test_reservations_exclude_planner_and_steps_on_the_same_task(home):
-    from blast.agents.scheduler import CandidateAssignment
+    from blast.harness.scheduler import CandidateAssignment
 
     scheduler = Scheduler(home)
     spec = _spec(max_running=4, max_per_cwd=4)
@@ -571,7 +571,7 @@ def test_run_once_skips_another_configured_role_without_blocking_it(home):
 
 
 def test_stale_block_transition_is_not_recorded(home, monkeypatch):
-    import blast.agents.scheduler as scheduler_module
+    import blast.harness.scheduler as scheduler_module
 
     eng = _eng(home, "alpha")
     eng.declare_task(None, title="Auto", auto=True)

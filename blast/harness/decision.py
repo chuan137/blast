@@ -2,7 +2,7 @@
 
 ``next_steps`` says what could run: a run intent for every waiting plan step, or for the planner.
 ``decide`` is ``next_steps`` followed by the deterministic admission gates of its config (roles,
-retry limits, see ``blast.agents.admit``): a denied step becomes a block intent. Neither
+retry limits, see ``blast.harness.admit``): a denied step becomes a block intent. Neither
 inspects process state, reserves capacity, writes board records, or launches agents.
 """
 from __future__ import annotations
@@ -10,18 +10,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from ..agents import EXPLORER, PLANNER, REVIEWER
+from ..agents.limits import DEFAULT_MAX_ATTEMPTS
 from ..core.plans import DEFAULT_STEP_ROLES, is_auto_task, plan_status
 from .admit import DENY, Gate, retry_gate, roles_gate, run_gates
-from .limits import DEFAULT_MAX_ATTEMPTS
 
-REVIEWER = "reviewer"
-EXPLORER = "explorer"
-IMPLEMENTER = "implementer"
-PLANNER = "planner"
 SUPPORTED_ROLES = frozenset({PLANNER, *DEFAULT_STEP_ROLES})
 DEFAULT_AGENT_ROLES = frozenset({PLANNER, EXPLORER, REVIEWER})
-
-REVIEWER_AUTHOR = "claude-reviewer"
 
 Task = Dict[str, Any]   # one task's state from BlastEngine.get_blackboard_state()
 Work = Dict[str, Any]    # {"kind": ..., "entry": record or None, ...}
@@ -132,7 +127,7 @@ def planner_due(t: Task) -> Optional[PlannerReason]:
 def next_steps(t: Task, *, task_id: Optional[str] = None) -> Decision:
     """What could run next, from board state alone: a run intent for every waiting or unstarted
     step of the current stage, or the planner's when it is due (or has priority). No admission
-    checks: roles and retry limits are gates (``blast.agents.admit``)."""
+    checks: roles and retry limits are gates (``blast.harness.admit``)."""
     if not is_auto_task(t) or t["status"] != "EXPLORING":
         return Decision()
 

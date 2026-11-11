@@ -18,10 +18,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
+from ..agents import runner as agent_runner
+from ..agents.runner import LiveRuns, RoleSpec, RunAssignment, log_run
+from ..agents.runs import Alive, active_runs, pid_alive, reconcile_runs
 from ..core import BlastEngine
 from ..core.plans import DEFAULT_HARNESS_AUTHOR
 from ..core.projects import list_projects
-from ..core.runs import Alive, active_runs, pid_alive
+from .admit import Gate, budget_gate, run_gates, throttle_gate
+from .calls import DEFERRED, DENIED, SKIPPED, AgentCall, Effect, run_entries
 from .decision import (
     DEFAULT_AGENT_ROLES,
     BlockIntent,
@@ -39,11 +43,6 @@ from .scheduling import (
     Throttle,
     fair_order,
 )
-from . import runner as agent_runner
-from .admit import Gate, budget_gate, run_gates, throttle_gate
-from .calls import DEFERRED, DENIED, SKIPPED, AgentCall, Effect, run_entries
-from .runner import LiveRuns, RoleSpec, RunAssignment, log_run
-
 log = logging.getLogger("blast.agents")
 
 Key = Tuple[str, str]  # (project_id, task_id)
@@ -276,7 +275,7 @@ class Scheduler:
                                 project, task, role)
             board = BlastEngine(str(self.home), project=project)
             try:
-                board.reconcile_runs(task, alive=self.alive)   # dead runs must not count as active
+                reconcile_runs(board, task, alive=self.alive)   # dead runs must not count as active
             except Exception as exc:  # noqa: BLE001
                 log.warning("project %s task %s: cannot reconcile runs: %s", project, task, exc)
             candidate = CandidateAssignment(project=project, task=task,
@@ -364,7 +363,7 @@ class Scheduler:
                 if not include_owned and self.is_owned(project.id, task):
                     continue
                 try:
-                    if board.reconcile_runs(task, alive=self.alive):
+                    if reconcile_runs(board, task, alive=self.alive):
                         state = board.get_blackboard_state()["tasks"].get(task)
                         if state is None:
                             continue

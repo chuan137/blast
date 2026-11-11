@@ -18,7 +18,7 @@ import threading
 from concurrent.futures import FIRST_COMPLETED, Future, wait as _wait_futures
 from typing import Any, Callable, Generator, List, Optional, Sequence, Tuple, Union
 
-from ..agents.calls import Effect
+from ..harness.calls import Effect
 from .steps import Ctx, Step
 
 

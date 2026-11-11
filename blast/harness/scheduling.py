@@ -1,4 +1,4 @@
-"""Scheduling support: capacity, billing backoff, fairness, and home ownership."""
+"""Harness scheduling support: capacity, billing backoff, fairness, and home ownership."""
 from __future__ import annotations
 
 import errno

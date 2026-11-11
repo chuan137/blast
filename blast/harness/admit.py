@@ -15,13 +15,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
-from ..core.runs import attempts_for_step, attempts_since_progress, pair_runs
-from .limits import DEFAULT_MAX_ATTEMPTS
-from .runner import RUN_RESULT_MAX_CHARS
+from ..agents import PLANNER
+from ..agents.limits import DEFAULT_MAX_ATTEMPTS
+from ..agents.runner import RUN_RESULT_MAX_CHARS
+from ..core.runs import pair_runs
+from .runs import attempts_for_step, attempts_since_progress
 from .scheduling import Throttle
 
 ALLOW, DEFER, DENY = "allow", "defer", "deny"
-PLANNER = "planner"
 
 Task = Dict[str, Any]
 

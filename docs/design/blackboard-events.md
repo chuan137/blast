@@ -58,7 +58,7 @@ A task `(project_id, task_id)` is **open for role R** when all three hold:
      - **`reviewer`:** the last turn-opening record (`TASK_CREATED`, `DECIDER_CHECK`, or a reopening `TASK_UPDATED`) is a `DECIDER_CHECK` with `verdict == "CONTINUE"` whose turn action was `PROPOSE` or `SPIKE_RESULT` by `author != reviewer`.
      - **`explorer`:** any open turn boundary where `reviewer` is not due (or when no `reviewer` subscriber is enabled).
    - **Orphaned mid-turn recovery:** If `awaiting_decider` or `halted_by_decider` is true and the pending entry is followed in the log by a finished or dead run (`AGENT_FINISHED` or dead `AGENT_STARTED`), that run's `role` is eligible to resume and finish its owed `decide` or `resolve`. (A live interactive CLI turn has no `AGENT_FINISHED` after its action, so the server never interrupts it.)
-3. **Bounded retries (`attempts < max_attempts`, default 2):** Count `AGENT_STARTED` events for `role` after the task's last progress record (any message, or a `TASK_CREATED` / `TASK_UPDATED` event: `blast.core.runs.is_progress`). Once `attempts >= max_attempts`, the task is no longer open for `role` until a new message or task update is appended.
+3. **Bounded retries (`attempts < max_attempts`, default 2):** Count `AGENT_STARTED` events for `role` after the task's last progress record (any message, or a `TASK_CREATED` / `TASK_UPDATED` event: `blast.harness.runs.is_progress`). Once `attempts >= max_attempts`, the task is no longer open for `role` until a new message or task update is appended.
 
 ### 4. Per-role and per-directory scheduler limits
 
@@ -88,9 +88,9 @@ A queue or jobs table, priorities, fencing tokens, several explorer workers on o
 1. ~~Read the current board, the watch loop and the entry schema.~~ *(Done)*
 2. ~~Port `blast/reviewer` from `reviewer-agent` onto `main`'s multi-project layout (`projects/<id>/blackboard.jsonl`), pass `project=env.get("BLAST_PROJECT")` in `hook_stop`, and remove `SessionStore` (`sessions.py`).~~ *(Done: `blast/reviewer` is now a `RoleSpec` on `blast/agents`)*
 3. ~~Add `AGENT_STARTED` and `AGENT_FINISHED` handling in `BlastEngine._load_blackboard`, filtering them from `get_task_turn_context()` / `blast bb show` and folding them in `dashboard.replay_blackboard()`.~~ *(Done)*
-4. ~~Implement `active_run(task_state, timeout)`, `is_open_for_role(task_state, role, max_attempts=2)` and `session_for_role(task_state, role, cwd)` from board entries, with unit tests covering `pid` liveness, turn boundaries, orphan recovery, and retry caps.~~ *(Done: `blast/runs.py`, `blast/agents/decision.py`, `tests/test_runs.py`)*
-5. ~~Record agent process lifecycle atomically around `claude -p` execution and append `AGENT_FINISHED` on exit.~~ *(Done: `BlastEngine.start_run`/`finish_run`, `blast/agents/runner.py`; work selection is owned by `blast/agents/scheduler.py`.)*
-6. ~~Add the multi-project board watcher and `subscribe(role, handler)` scheduler in `blast/server.py`, enforcing per-role and per-`cwd` limits and re-scanning all projects on `AGENT_FINISHED`.~~ *(Done: `blast/agents/scheduler.py`; the server subscribes explorer, reviewer, and planner roles.)*
+4. ~~Implement `active_run(task_state, timeout)`, `is_open_for_role(task_state, role, max_attempts=2)` and `session_for_role(task_state, role, cwd)` from board entries, with unit tests covering `pid` liveness, turn boundaries, orphan recovery, and retry caps.~~ *(Done: `blast/core/runs.py`, `blast/agents/runs.py`, `blast/harness/runs.py`, `blast/harness/decision.py`, `tests/test_runs.py`)*
+5. ~~Record agent process lifecycle atomically around `claude -p` execution and append `AGENT_FINISHED` on exit.~~ *(Done: `BlastEngine.start_run`/`finish_run`, `blast/agents/runner.py`; work selection is owned by `blast/harness/scheduler.py`.)*
+6. ~~Add the multi-project board watcher and `subscribe(role, handler)` scheduler in `blast/server.py`, enforcing per-role and per-`cwd` limits and re-scanning all projects on `AGENT_FINISHED`.~~ *(Done: `blast/harness/scheduler.py`; the server subscribes explorer, reviewer, and planner roles.)*
 7. Test end to end: manual vs. server concurrency exclusion via `AGENT_STARTED`, event dispatch, session resume per role, timeout `killpg`, retry cap, and dead-`pid` crash recovery.
 
 ## Open questions (with proposed defaults)

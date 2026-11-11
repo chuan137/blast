@@ -81,7 +81,7 @@ Choices made while implementing, beyond the design above:
   without a `step` tag are no longer read. `pair_runs(step_id=, plan=)` and
   `attempts_for_step` keep only runs tagged with that step and plan.
 - **Retry counting.** Attempts are counted since the last progress record: any message, or a
-  TASK_CREATED / TASK_UPDATED event (`blast.core.runs.is_progress`).
+  TASK_CREATED / TASK_UPDATED event (`blast.harness.runs.is_progress`).
 - **Renames in the API.** `plan_entry_id` parameters are `plan_id`; `finish_run(task, started,
   ...)`; run summaries say `started`; an AGENT_STARTED's `work` names its message as `work.id`.
   `record_turn`, `decide_turn` and `resolve_task` no longer take a caller-fixed id.

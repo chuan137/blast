@@ -1,9 +1,10 @@
 """Admission gates: verdicts, and that decide() = next_steps() + gates."""
-from blast.agents.admit import (
+from blast.harness.admit import (
     ALLOW, DEFER, DENY, budget_gate, retry_gate, roles_gate, run_gates, throttle_gate,
 )
-from blast.agents.decision import EXPLORER, PlannerReason, DecisionConfig, RunIntent, StepRef, admit_decision, decide, next_steps
-from blast.agents.scheduling import Throttle
+from blast.agents import EXPLORER
+from blast.harness.decision import PlannerReason, DecisionConfig, RunIntent, StepRef, admit_decision, decide, next_steps
+from blast.harness.scheduling import Throttle
 
 
 def _step_intent(role=EXPLORER):

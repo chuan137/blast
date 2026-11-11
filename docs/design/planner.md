@@ -9,7 +9,7 @@
 现有基础：
 
 - board 是按项目分区的 append-only 日志，所有协调都通过它完成（`docs/design/blackboard-events.md`）。
-- `scheduler.Scheduler`（`blast/agents/scheduler.py`）扫描所有项目的 board，`decision.decide(task, config)` 返回类型化的 block/run 意图，scheduler 按容量、公平顺序和 active-run 状态选择候选。`BlastEngine.claim_run()` 在 board 锁内重验并同时提交 `STEP_START` / `AGENT_STARTED`，再由 `agent_runner.run()` 执行。`AGENT_STARTED` / `AGENT_FINISHED` 记录每次运行（含模型和 `cost_usd`）；启动失败也形成完整的失败 run。`policy` 不读取 PID、时钟、turn 或 decider 状态；Stop hook 与 CLI 提示通过独立的 `planner_due()` 查询 planner 业务责任。非 auto 任务不参与调度。policy 的可用角色配置独立于当前进程订阅：one-shot `round` 使用内置角色集合加上请求角色，因此不会把另一种可用角色步骤误写为 `BLOCKED`；连续服务可以显式提供 `decision_roles`，缺少实现的角色会成为阻塞候选。所有 `round` 请求也遵守唯一 scheduler 锁。
+- `scheduler.Scheduler`（`blast/harness/scheduler.py`）扫描所有项目的 board，`decision.decide(task, config)` 返回类型化的 block/run 意图，scheduler 按容量、公平顺序和 active-run 状态选择候选。`BlastEngine.claim_run()` 在 board 锁内重验并同时提交 `STEP_START` / `AGENT_STARTED`，再由 `agent_runner.run()` 执行。`AGENT_STARTED` / `AGENT_FINISHED` 记录每次运行（含模型和 `cost_usd`）；启动失败也形成完整的失败 run。`policy` 不读取 PID、时钟、turn 或 decider 状态；Stop hook 与 CLI 提示通过独立的 `planner_due()` 查询 planner 业务责任。非 auto 任务不参与调度。policy 的可用角色配置独立于当前进程订阅：one-shot `round` 使用内置角色集合加上请求角色，因此不会把另一种可用角色步骤误写为 `BLOCKED`；连续服务可以显式提供 `decision_roles`，缺少实现的角色会成为阻塞候选。所有 `round` 请求也遵守唯一 scheduler 锁。
 
 ## 核心思路
 

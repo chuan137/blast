@@ -11,7 +11,7 @@ of retries), or when no step started for ``patience`` rounds in a row (capacity,
 """
 from __future__ import annotations
 
-from ..agents.calls import DEFERRED, SKIPPED, Effect
+from ..harness.calls import DEFERRED, SKIPPED, Effect
 from .driver import flow
 from .steps import Ctx, block, harness, run, wait
 

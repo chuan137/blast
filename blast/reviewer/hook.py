@@ -7,9 +7,9 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from ..agents.decision import REVIEWER_AUTHOR
+from ..agents import REVIEWER_AUTHOR
 from ..core import BlastEngine
-from ..core.runs import TURN_ACTIONS
+from ..core.common import TURN_ACTIONS
 
 
 def reviewer_due(t: Dict[str, Any], author: str = REVIEWER_AUTHOR) -> Optional[Dict[str, Any]]:
@@ -44,7 +44,7 @@ def hook_stop(stdin=None, env=None) -> Optional[str]:
     if not task:
         return None
     try:
-        from ..agents.hooks import step_owed
+        from ..harness.hooks import step_owed
         from ..cli import owed_by_transcript
 
         eng = BlastEngine(root_dir=env.get("BLAST_HOME"), project=env.get("BLAST_PROJECT"))

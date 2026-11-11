@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from blast.agents.decision import REVIEWER, REVIEWER_AUTHOR
+from blast.agents import REVIEWER, REVIEWER_AUTHOR
 from blast.agents.runner import RunContext
 from blast.reviewer import INSTRUCTIONS, build_command, reviewer_env, reviewer_spec
 from blast.reviewer.hook import hook_stop, reviewer_due

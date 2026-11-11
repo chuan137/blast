@@ -6,17 +6,14 @@ the parent task, not child tasks. The policy returns typed candidates from board
 import pytest
 from blast.core.errors import PlanRejected
 
-from blast.agents.scheduler import Scheduler
-from blast.agents.decision import (
-    EXPLORER,
-    IMPLEMENTER,
-    PLANNER,
-    REVIEWER,
+from blast.harness.scheduler import Scheduler
+from blast.agents import EXPLORER, IMPLEMENTER, PLANNER, REVIEWER
+from blast.harness.decision import (
     DecisionConfig,
     RunIntent,
     decide,
 )
-from blast.agents.scheduler import _intent_is_active
+from blast.harness.scheduler import _intent_is_active
 from blast.agents.runner import RoleSpec
 from blast.core.projects import init_project
 from fakes import FakeEmbedder, bound_engine

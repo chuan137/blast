@@ -11,7 +11,7 @@ import threading
 from concurrent.futures import Future
 from typing import Any, Callable, Dict, Hashable, Mapping, Optional
 
-from ..agents.calls import Effect
+from ..harness.calls import Effect
 from .steps import Ctx, Step
 
 

@@ -8,19 +8,13 @@ import json
 import logging
 import os
 import re
+import socket
 import time
 from pathlib import Path
 from typing import IO, Any, Callable, Dict, List, Optional, Set, Tuple, TypedDict
 
 from .projects import Project
-from .runs import (
-    HOST,
-    OUTCOMES,
-    last_session,
-    pair_runs,
-    pid_alive,
-    run_is_active,
-)
+from .runs import OUTCOMES, pair_runs
 from .common import (
     AGENT_FINISHED,
     AGENT_STARTED,
@@ -1284,14 +1278,6 @@ class BlackboardMixin:
 
     # -- agent runs (AGENT_STARTED / AGENT_FINISHED events, see blast/core/runs.py) ------
 
-    def last_run_session(self, task: str, role: str, cwd: Optional[str], *,
-                         entries: Optional[List[Dict[str, Any]]] = None, max_age: Optional[float] = None,
-                         model: Optional[str] = None) -> Optional[Tuple[str, int]]:
-        """Return the last successful session for ``role`` and ``cwd`` on ``task``
-        (see ``runs.last_session`` for ``max_age`` and ``model``)."""
-        task_entries = entries if entries is not None else self.get_blackboard_state(task)["entries"]
-        return last_session(task_entries, role, cwd, max_age=max_age, model=model)
-
     def claim_run(
         self,
         task: str,
@@ -1360,7 +1346,7 @@ class BlackboardMixin:
                 if fields is None:
                     return None
                 run_fields: Dict[str, Any] = {"role": role, "author": author, "cwd": cwd,
-                                              "timeout": float(timeout), "host": HOST, **fields}
+                                              "timeout": float(timeout), "host": socket.gethostname(), **fields}
                 if step_id is not None:
                     run_fields["step"] = step_id
                     run_fields["plan"] = plan_id
@@ -1411,7 +1397,7 @@ class BlackboardMixin:
                 if fields is None:
                     return None
                 run_fields: Dict[str, Any] = {"role": role, "author": author, "cwd": cwd,
-                                              "timeout": float(timeout), "host": HOST, **fields}
+                                              "timeout": float(timeout), "host": socket.gethostname(), **fields}
                 if step_id is not None:
                     run_fields["step"] = step_id
                     if plan_id is not None:
@@ -1491,23 +1477,6 @@ class BlackboardMixin:
                 return entry["id"]
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
-
-    def reconcile_runs(self, task: str, *, now: Optional[float] = None,
-                       alive: Callable[[Any], bool] = pid_alive) -> int:
-        """Finish unmatched runs whose process exited or whose timeout expired."""
-        task_state = self.get_blackboard_state(task)
-        stale_runs = [
-            run["started"]
-            for run in pair_runs(task_state["entries"])
-            if run["finished"] is None and not run_is_active(run, now, alive)
-        ]
-        for started in stale_runs:
-            self.finish_run(
-                task, started["id"], "abandoned",
-                data={"subtype": "orphaned_run",
-                      "result": "Reconciled after the process exited or its timeout expired."},
-            )
-        return len(stale_runs)
 
     def get_blackboard_state(self, task: Optional[str] = None) -> Dict[str, Any]:
         """Replay blackboard.jsonl and return full state or a specific task's state."""

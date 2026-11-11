@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from ..agents.decision import REVIEWER, REVIEWER_AUTHOR
+from ..agents import REVIEWER, REVIEWER_AUTHOR
 from ..agents.runner import RoleSpec, RunContext
 
 INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "review_turn.md"

@@ -1,7 +1,7 @@
 # Agent calls and flows
 
-Status: implemented (steps 1-5). Code: `blast/agents/calls.py`, `blast/agents/admit.py`,
-`blast/agents/scheduler.py` (`submit`, `own`), `blast/flows/`. Tests: `tests/test_calls.py`,
+Status: implemented (steps 1-5). Code: `blast/harness/calls.py`, `blast/harness/admit.py`,
+`blast/harness/scheduler.py` (`submit`, `own`), `blast/flows/`. Tests: `tests/test_calls.py`,
 `tests/test_flow_steps.py`, `tests/test_admit.py`, `tests/test_flows.py`.
 
 As built, differences from the plan: `Scheduler.launch(project, task, intent)` runs one exact intent from `decision_for` (flow step `run`), with the same board revalidation, gates and capacity as `scan` but no selection; `run_plan` is stateless between rounds and built on it; `decide()` is kept as `next_steps()` + the roles/retry gates (so its

@@ -1,4 +1,4 @@
-"""Agent calls: a scheduled run as a future, and what it did as an ``Effect``.
+"""Harness calls: a scheduled run as a future, and what it did as an ``Effect``.
 
 ``Scheduler.submit`` always returns an ``AgentCall`` (a ``Future[Effect]``). A call never raises
 for a run that failed or was refused: both are an ``Effect`` whose ``outcome`` is not ``ok``. The

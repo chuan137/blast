@@ -25,7 +25,8 @@ from .core.common import (
     task_label,
 )
 from .core.projects import PROJECT_ID_RE
-from .core.runs import pair_runs, run_summary
+from .agents.runs import run_summary
+from .core.runs import pair_runs
 
 RESOLVE_STATUSES = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
 DEFAULT_BUDGET = 3

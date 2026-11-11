@@ -3,9 +3,9 @@ import threading
 
 import pytest
 
-from blast.agents.calls import AgentCall, Effect, as_completed, gather, run_entries
-from blast.agents.decision import EXPLORER
-from blast.agents.scheduler import Scheduler
+from blast.harness.calls import AgentCall, Effect, as_completed, gather, run_entries
+from blast.agents import EXPLORER
+from blast.harness.scheduler import Scheduler
 from blast.core.projects import init_project
 from test_scheduler import DEAD, FakeRunner, _eng, _plan_task, _spec
 

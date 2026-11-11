@@ -12,7 +12,7 @@ import os
 import sys
 from pathlib import Path
 
-from ..agents.scheduler import Scheduler, SchedulerAlreadyRunning
+from ..harness.scheduler import Scheduler, SchedulerAlreadyRunning
 from ..core.projects import resolve_project
 from .hook import hook_stop
 from .role import DEFAULT_TIMEOUT, reviewer_spec
