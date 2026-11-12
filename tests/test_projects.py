@@ -324,7 +324,7 @@ def test_copilot_session_start_uses_session_cwd_and_json(cli, home, tmp_path):
     init_project(home, "copilot", roots=[repo])
     eng(home, "copilot").declare_task("t_copilot", title="Copilot task")
     _, out, err = cli("hook", "copilot-session-start", stdin=json.dumps({"cwd": str(repo)}), cwd=tmp_path)
-    assert not err
+    assert "session context emitted" in err  # diagnostics go to stderr, never stdout
     assert "t_copilot" in json.loads(out)["additionalContext"]
     _, out, _ = cli("hook", "copilot-session-start", stdin=json.dumps({"cwd": str(tmp_path)}))
     assert out == ""
