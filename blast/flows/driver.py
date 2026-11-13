@@ -3,7 +3,7 @@
     @flow
     def feature(ctx):
         plan = yield agent("planner")                  # a step: resumes with its Effect
-        results = yield [agent("explorer", step=s) for s in ("a", "b")]   # a list: gathered, in order
+        results = yield [agent("explorer", item=k) for k in ("a", "b")]   # a list: gathered, in order
         if all(r.ok for r in results):                 # conditions are plain ``if``
             yield agent("reviewer")
 

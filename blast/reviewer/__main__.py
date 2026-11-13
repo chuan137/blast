@@ -1,7 +1,7 @@
 """python -m blast.reviewer round|watch|hook-stop
 
-    python -m blast.reviewer round t_3d98e3e4 --project blast   # one planned step, in the project's root
-    python -m blast.reviewer watch                              # watch every project's auto plans
+    python -m blast.reviewer round t_3d98e3e4 --project blast   # one ready reviewer item, in the project's root
+    python -m blast.reviewer watch                              # watch every project's auto tasks
 """
 from __future__ import annotations
 
@@ -30,12 +30,12 @@ def main(argv=None) -> int:
         sp.add_argument("--model")
         sp.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
 
-    sp = sub.add_parser("round", help="run one reviewer plan step on an auto task")
+    sp = sub.add_parser("round", help="run one ready reviewer item on an auto task (an ad hoc turn on a task driven by hand)")
     sp.add_argument("task")
     sp.add_argument("--project", help="project id (default $BLAST_PROJECT, else the project whose root holds cwd)")
     sp.add_argument("--cwd", help="code the reviewer may read (default: the project's first root)")
     round_opts(sp)
-    sp = sub.add_parser("watch", help="watch auto plans and run assigned reviewer steps")
+    sp = sub.add_parser("watch", help="watch auto tasks and run their reviewer items")
     round_opts(sp)
     sp.add_argument("--interval", type=float, default=1.0)
     sub.add_parser("hook-stop", help="Claude Code Stop hook (passed to reviewer runs)")

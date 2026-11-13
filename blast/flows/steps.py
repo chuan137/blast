@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from ..harness.calls import Effect
-from ..harness.decision import BlockIntent, RunIntent
 from ..harness.scheduler import Scheduler
 from ..core import BlastEngine
 
@@ -62,35 +61,17 @@ def resolved(effect: Effect) -> "Future[Effect]":
 
 
 def agent(role: str, *, task: Optional[str] = None, model: Optional[str] = None,
-          step: Optional[str] = None) -> Step:
-    """A step that asks the scheduler to run ``role`` on the flow's task (or ``task``);
-    ``step`` names the plan step to run when several are due.
+          item: Optional[str] = None) -> Step:
+    """A step that asks the scheduler to run ``role`` on the flow's task (or ``task``): work item
+    ``item`` (whose role must be ``role``), or without ``item`` an ad hoc run of the role.
 
-    The run is admitted only if scheduler decision would start it; otherwise the effect says why:
-    ``deferred`` (not now), ``denied`` (a guard refused it) or ``skipped`` (nothing to run),
-    with the detail in ``effect.reason``.
+    An item run is admitted only if the scheduler's gates allow it; otherwise the effect says why:
+    ``deferred`` (not now), ``denied`` (a gate refused it; the item is blocked) or ``skipped``
+    (nothing to run), with the detail in ``effect.reason``.
     """
     def run(ctx: Ctx) -> "Future[Effect]":
-        return ctx.sched.submit(ctx.project, task or ctx.task, role, cwd=ctx.cwd, model=model, step=step)
+        return ctx.sched.submit(ctx.project, task or ctx.task, role, cwd=ctx.cwd, model=model, item=item)
     return run
-
-
-def run(intent: RunIntent) -> Step:
-    """A step that runs exactly ``intent``, one the flow took from ``sched.decision_for``.
-
-    Unlike ``agent`` it does not select again: the flow chose the step, the scheduler only checks
-    that the board still agrees and applies its guards and capacity. A refusal is an effect
-    (``deferred``, ``denied`` or ``skipped``; ``effect.reason`` says why).
-    """
-    def go(ctx: Ctx) -> "Future[Effect]":
-        return ctx.sched.launch(ctx.project, intent.task or ctx.task, intent, cwd=ctx.cwd)
-    return go
-
-
-def block(intent: BlockIntent) -> Step:
-    """A step that writes the BLOCKED a denied plan step calls for (recorded as a harness step)."""
-    return harness(lambda c: c.sched.block(c.project, intent.task or c.task, intent),
-                   name=f"block {intent.step.step_id}")
 
 
 def harness(fn: Callable[[Ctx], Any], *, name: Optional[str] = None, record: bool = True) -> Step:

@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from .common import AGENT_FINISHED, AGENT_STARTED
 
-OUTCOMES = ("ok", "error", "timeout", "abandoned")
+OUTCOMES = ("ok", "error", "timeout", "abandoned", "dropped")  # dropped: its work item was dropped while it ran
 Run = Dict[str, Any]  # {"started", "finished", "start_idx", "finish_idx"}
 
 

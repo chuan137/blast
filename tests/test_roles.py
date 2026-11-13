@@ -21,6 +21,7 @@ from blast.agents.roles import (
 )
 from blast.agents.runner import RunContext
 from blast.cli import _plan_next, main
+from blast.core.items import Item, RoleTraits
 from blast.core.plans import PlanLimits, StepRole
 from blast.core.projects import add_root
 from blast.harness.hooks import hook_stop
@@ -29,6 +30,7 @@ from blast.reviewer.role import ISOLATION
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
 DEAD = lambda pid: False  # noqa: E731
+ITEM_ROLES = {EXPLORER: RoleTraits(), PLANNER: RoleTraits(directs="planned")}
 
 
 def ctx(role=PLANNER, task="t1", work=None, resume=False, model=None):
@@ -99,6 +101,18 @@ def test_step_runs_get_the_step_procedure():
     assert "Explorer turn" in flag(cmd, "--append-system-prompt")  # a task driven by hand
 
 
+def test_item_runs_get_the_step_procedure_and_blast_item():
+    from blast.agents.roles import role_env
+
+    c = RunContext(home=Path("/h"), project="p", task="t3", role=EXPLORER, author="claude-explorer", cwd="/c",
+                   work={"kind": "item", "entry": None, "item": "a"}, session_id="sid", resume=False, item="a")
+    cmd = explorer_spec().command(c)
+    assert "Do plan step" in cmd[2] and "Explorer step" in flag(cmd, "--append-system-prompt")
+    env = role_env(c)
+    assert env["BLAST_ITEM"] == "a"
+    assert "BLAST_ITEM" not in role_env(ctx(EXPLORER, "t3", {"kind": "turn", "entry": None}))
+
+
 def test_planner_system_prompt_states_the_enforced_limits():
     limits = PlanLimits(max_stages=2, roles={"explorer": StepRole(models=("haiku",), writes=False)})
     text = plan_rules(limits)
@@ -155,54 +169,39 @@ def e(tmp_path):
     return eng
 
 
-def test_steps_run_on_their_model_and_the_planner_resumes_a_recent_session(tmp_path, e):
+def test_items_run_on_their_model_and_the_planner_resumes_a_recent_session(tmp_path, e):
     e.declare_task(None, title="Auto", auto=True)
+    e.add_items("t1", [Item("planner@1", "Plan", PLANNER), Item("a", "A", EXPLORER, model="haiku")],
+                roles=ITEM_ROLES, author="blast", from_handler=True)
     seen = []
 
     def popen(cmd, **kw):
         seen.append(cmd)
-        if "planner" in flag(cmd, "--settings"):
-            def plan():
-                e.record_plan("t1", "plan", "Go.", refs=["refs/note.md"], author="claude-planner",
-                              stages=[{"id": "s1", "steps": [{"id": "a", "role": "explorer", "model": "haiku",
-                                                              "title": "A", "target": "a"}]}])
-            return FakeProc(cmd, plan)
-        # Step runs on t1 (parent task); step workers don't use turns
-        return FakeProc(cmd, lambda: None)  # explorer run ends without reporting
-
-    popen_impl = {"call": popen}
+        return FakeProc(cmd, lambda: None)  # the run ends without reporting
 
     def run_with_popen(home, project, assignment, spec, *, live=None, validate=None):
-        return agent_runner.run(home, project, assignment, spec, popen=popen_impl["call"],
-                                live=live, validate=validate)
+        return agent_runner.run(home, project, assignment, spec, popen=popen, live=live, validate=validate)
 
     out = Scheduler(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
         TEST_PROJECT, "t1", planner_spec())
     assert out["outcome"] == "ok" and "--session-id" in seen[-1]
-    # Now the explorer step "a" should be due on t1
     out = Scheduler(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
         TEST_PROJECT, "t1", explorer_spec())
     assert out["ran"] and flag(seen[-1], "--model") == "haiku"
     started = [r for r in e.get_blackboard_state("t1")["entries"] if r["action"] == "AGENT_STARTED"][-1]
-    assert started["model"] == "haiku" and started["role"] == EXPLORER
-    assert started["plan"] == e.plan_status("t1")["plan"]["id"] and started["step"] == "a"
+    assert started["model"] == "haiku" and started["role"] == EXPLORER and started["item"] == "a"
 
-    # The planner runs again right away: it resumes its own session (the cache is still warm).
-    e.report_step("t1", "a", "Done.", refs=["refs/note.md"], author="claude-explorer")
-    popen_impl["call"] = lambda cmd, **kw: seen.append(cmd) or FakeProc(
-        cmd, lambda: e.record_plan("t1", "done", "Done.", refs=["refs/note.md"]))
+    # The planner item runs again right away (no REPORT): it resumes its own session (the cache is still warm).
     out = Scheduler(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
         TEST_PROJECT, "t1", planner_spec())
     assert out["ran"] and flag(seen[-1], "--resume") == "from-claude" and "--session-id" not in seen[-1]
     started = [r for r in e.get_blackboard_state("t1")["entries"] if r["action"] == "AGENT_STARTED"][-1]
-    assert started["work"]["kind"] in ("stage_done", "step")  # planner or step run
+    assert started["item"] == "planner@1" and started["work"]["kind"] == "item"
 
 
-def test_step_run_result_is_stored_with_a_size_limit(tmp_path, e):
+def test_item_run_result_is_stored_with_a_size_limit(tmp_path, e):
     e.declare_task(None, title="Auto", auto=True)
-    e.record_plan("t1", "plan", "Go.", author="claude-planner", refs=["refs/note.md"],
-                  stages=[{"id": "s1", "steps": [
-                      {"id": "a", "role": EXPLORER, "title": "A", "target": "A"}]}])
+    e.add_items("t1", [Item("a", "A", EXPLORER)], roles=ITEM_ROLES, author="human")
     output = "x" * 1500
 
     class ResultProc(FakeProc):
@@ -333,26 +332,16 @@ def test_scheduler_logs_run_lifecycle_without_board_readback(tmp_path, e, caplog
     from blast.agents.runner import log_run
 
     e.declare_task(None, title="Auto", auto=True)
+    e.add_items("t1", [Item("look", "Look", EXPLORER)], roles=ITEM_ROLES, author="human")
 
     def popen(cmd, **kw):
-        if "planner" in flag(cmd, "--settings"):
-            return FakeProc(cmd, lambda: e.record_plan(
-                "t1", "plan", "Go.", refs=["refs/note.md"], author="claude-planner",
-                stages=[{"id": "a", "steps": [{"id": "look", "role": "explorer", "title": "A", "target": "a"}]}]))
-
-        pid_ref = []  # capture plan entry id written by planner
-
-        def work():
-            e.report_step("t1", "look", "Done.", refs=["refs/note.md"], author="claude-explorer")
-        return FakeProc(cmd, work)
+        return FakeProc(cmd, lambda: e.report_item("t1", "look", "Done.", roles=ITEM_ROLES,
+                                                   author="claude-explorer"))
 
     def run_with_popen(home, project, assignment, spec, *, live=None, validate=None):
         return agent_runner.run(home, project, assignment, spec, popen=popen, live=live,
                                 validate=validate)
 
-    out = Scheduler(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
-        TEST_PROJECT, "t1", planner_spec())
-    assert "wrote" not in out
     with caplog.at_level(logging.INFO, logger="blast.agents"):
         out = Scheduler(tmp_path, runner=run_with_popen, alive=DEAD).run_once(
             TEST_PROJECT, "t1", explorer_spec())
@@ -362,7 +351,7 @@ def test_scheduler_logs_run_lifecycle_without_board_readback(tmp_path, e, caplog
     caplog.clear()
     assert "wrote" not in out
     assert {entry["action"] for entry in e.get_blackboard_state("t1")["entries"]} >= {
-        "STEP_START", "REPORT"}
+        "AGENT_STARTED", "REPORT"}
     with caplog.at_level(logging.INFO, logger="blast.agents"):
         log_run(out)
     finished = next((r for r in caplog.records if "ok" in r.message), None)

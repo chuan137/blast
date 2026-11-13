@@ -7,7 +7,7 @@ from blast.harness.calls import AgentCall, Effect, as_completed, gather, run_ent
 from blast.agents import EXPLORER
 from blast.harness.scheduler import Scheduler
 from blast.core.projects import init_project
-from test_scheduler import DEAD, FakeRunner, _eng, _plan_task, _spec
+from test_scheduler import DEAD, ROLES, FakeRunner, _eng, _item_task, _spec
 
 
 @pytest.fixture
@@ -20,36 +20,38 @@ def home(tmp_path):
 
 
 def test_submit_returns_a_call_that_resolves_to_an_effect(home):
-    _plan_task(_eng(home, "alpha"), "t_a1")
+    _item_task(_eng(home, "alpha"), "t_a1")
     runner = FakeRunner()
     d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec())
-    call = d.submit("alpha", "t_a1", EXPLORER)
+    call = d.submit("alpha", "t_a1", EXPLORER, item="a")
     try:
         assert isinstance(call, AgentCall) and not call.done()
         assert call.key == ("alpha", "t_a1", "a")
         runner.release.set()
         effect = call.result(5)
         assert isinstance(effect, Effect) and effect.ok and effect.outcome == "ok"
-        assert effect.name == EXPLORER
+        assert effect.name == EXPLORER and effect.item == "a"
     finally:
         runner.release.set()
         d.stop()
 
 
 def test_submit_says_why_a_run_did_not_start(home):
-    _plan_task(_eng(home, "alpha"), "t_a1")
-    _plan_task(_eng(home, "alpha"), "t_a2", step_id="b")
+    _item_task(_eng(home, "alpha"), "t_a1")
+    _item_task(_eng(home, "alpha"), "t_a2", "b")
     runner = FakeRunner()
     d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec())
     try:
-        missing = d.submit("alpha", "missing-task", EXPLORER).result(1)   # a refusal is a resolved call
+        missing = d.submit("alpha", "missing-task", EXPLORER, item="a").result(1)   # a refusal is a resolved call
         assert missing.outcome == "skipped" and missing.refused and not missing.ok
-        assert missing.reason and missing.name == EXPLORER
-        first = d.submit("alpha", "t_a1", EXPLORER)
+        assert missing.reason and missing.name == EXPLORER and missing.item == "a"
+        no_item = d.submit("alpha", "t_a1", EXPLORER, item="zz").result(1)
+        assert no_item.outcome == "skipped" and "no item" in no_item.reason
+        first = d.submit("alpha", "t_a1", EXPLORER, item="a")
         assert not first.done()                                            # a real run is still pending
-        again = d.submit("alpha", "t_a1", EXPLORER).result(1)
-        assert again.outcome == "deferred" and "already running" in again.reason
-        other = d.submit("alpha", "t_a2", EXPLORER).result(1)              # the one slot is taken
+        again = d.submit("alpha", "t_a1", EXPLORER, item="a").result(1)
+        assert again.outcome == "skipped" and "not ready" in again.reason   # it is running
+        other = d.submit("alpha", "t_a2", EXPLORER, item="b").result(1)    # the one slot is taken
         assert other.outcome == "deferred" and "no capacity" in other.reason
         with pytest.raises(KeyError):
             d.submit("alpha", "t_a1", "nobody")
@@ -58,50 +60,50 @@ def test_submit_says_why_a_run_did_not_start(home):
         d.stop()
 
 
-def test_submit_does_not_run_a_role_policy_did_not_choose(home):
-    _plan_task(_eng(home, "alpha"), "t_a1", role=EXPLORER)
+def test_submit_does_not_run_an_item_with_another_role(home):
+    _item_task(_eng(home, "alpha"), "t_a1")
     d = Scheduler(home, runner=FakeRunner(), alive=DEAD).subscribe(_spec()).subscribe(_spec("reviewer"))
     try:
-        effect = d.submit("alpha", "t_a1", "reviewer").result(1)
+        effect = d.submit("alpha", "t_a1", "reviewer", item="a").result(1)
         assert effect.outcome == "skipped" and "reviewer" in effect.reason
     finally:
         d.stop()
 
 
-def test_submit_is_denied_when_a_guard_refuses_the_step(home):
+def test_submit_is_denied_when_a_gate_refuses_the_item(home):
     eng = _eng(home, "alpha")
-    _plan_task(eng, "t_a1")
-    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, decision_roles={"planner"}).subscribe(_spec())
+    _item_task(eng, "t_a1")
+    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, agent_roles={"planner"}).subscribe(_spec())
     try:
-        effect = d.submit("alpha", "t_a1", EXPLORER).result(1)
+        effect = d.submit("alpha", "t_a1", EXPLORER, item="a").result(1)
         assert effect.outcome == "denied" and effect.refused
         assert effect.reason == f"no agent for {EXPLORER}"
         blocked = [r for r in eng.get_blackboard_state("t_a1")["entries"] if r.get("action") == "BLOCKED"]
-        assert blocked                                                     # the denial blocked the plan step
+        assert [b["item"] for b in blocked] == ["a"]                       # the denial blocked the item
     finally:
         d.stop()
 
 
 def test_submit_is_deferred_while_billing_backs_off(home):
-    _plan_task(_eng(home, "alpha"), "t_a1")
+    _item_task(_eng(home, "alpha"), "t_a1")
     d = Scheduler(home, runner=FakeRunner(), alive=DEAD).subscribe(_spec())
     try:
         d.throttle.observe(billing_error=True, outcome="error")
-        effect = d.submit("alpha", "t_a1", EXPLORER).result(1)
+        effect = d.submit("alpha", "t_a1", EXPLORER, item="a").result(1)
         assert effect.outcome == "deferred" and effect.reason == "billing backoff"
     finally:
         d.stop()
 
 
 def test_failed_run_is_an_effect_not_an_exception(home):
-    _plan_task(_eng(home, "alpha"), "t_a1")
+    _item_task(_eng(home, "alpha"), "t_a1")
 
     def boom(*args, **kwargs):
         raise RuntimeError("runner failed")
 
     d = Scheduler(home, runner=boom, alive=DEAD).subscribe(_spec())
     try:
-        effect = d.submit("alpha", "t_a1", EXPLORER).result(5)
+        effect = d.submit("alpha", "t_a1", EXPLORER, item="a").result(5)
         assert effect.outcome == "error" and not effect.ok
         assert "runner failed" in effect.data["error"]
     finally:
@@ -109,12 +111,12 @@ def test_failed_run_is_an_effect_not_an_exception(home):
 
 
 def test_handler_still_receives_the_result_dict(home):
-    _plan_task(_eng(home, "alpha"), "t_a1")
+    _item_task(_eng(home, "alpha"), "t_a1")
     seen = []
     d = Scheduler(home, runner=lambda *a, **k: {"outcome": "ok", "role": EXPLORER}, alive=DEAD)
     d.subscribe(_spec(), seen.append)
     try:
-        call = d.submit("alpha", "t_a1", EXPLORER)
+        call = d.submit("alpha", "t_a1", EXPLORER, item="a")
         call.result(5)
         assert seen == [{"outcome": "ok", "role": EXPLORER}]
     finally:
@@ -123,24 +125,21 @@ def test_handler_still_receives_the_result_dict(home):
 
 def test_effect_entries_are_the_messages_written_during_the_run(home):
     eng = _eng(home, "alpha")
-    _plan_task(eng, "t_a1")
+    _item_task(eng, "t_a1")
 
     def runner(home_, project, assignment, spec, **kw):
         started = eng.claim_run(
             assignment.task, spec.name, lambda t, tasks: {"pid": 1, "session_id": "s"},
             timeout=spec.timeout, author=spec.author, cwd=assignment.cwd, validate=kw["validate"],
-            plan_id=assignment.plan_id, step_id=assignment.step_id,
-            stage_id=assignment.work.get("stage"), stage_index=assignment.work.get("stage_index"),
-            model=assignment.model, step_author=spec.author)
-        eng.report_step(assignment.task, assignment.step_id, "Done.", refs=["refs/note.md"],
-                        author=spec.author)
+            model=assignment.model, item=assignment.item)
+        eng.report_item(assignment.task, assignment.item, "Done.", roles=ROLES, author=spec.author)
         eng.finish_run(assignment.task, started["id"], "ok")
         return {"ran": True, "outcome": "ok", "role": spec.name, "started": started["id"],
                 "cost_usd": 0.25}
 
     d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec())
     try:
-        effect = d.submit("alpha", "t_a1", EXPLORER).result(5)
+        effect = d.submit("alpha", "t_a1", EXPLORER, item="a").result(5)
         assert effect.cost_usd == 0.25
         assert [rec["action"] for rec in effect.entries] == ["REPORT"]
         board = eng.get_blackboard_state("t_a1")["entries"]
@@ -164,7 +163,7 @@ def test_gather_keeps_order_and_as_completed_yields_finished_calls(home):
 # -- admission ------------------------------------------------------------------------------
 
 def test_budget_defers_new_runs_until_the_cap_is_raised(home):
-    _plan_task(_eng(home, "alpha"), "t_a1")
+    _item_task(_eng(home, "alpha"), "t_a1")
     runs = []
 
     def runner(home_, project, assignment, spec, **kw):
@@ -173,11 +172,12 @@ def test_budget_defers_new_runs_until_the_cap_is_raised(home):
 
     d = Scheduler(home, runner=runner, alive=DEAD, budget_usd=1.0).subscribe(_spec())
     try:
-        assert d.submit("alpha", "t_a1", EXPLORER).result(5).cost_usd == 1.5
+        assert d.submit("alpha", "t_a1", EXPLORER, item="a").result(5).cost_usd == 1.5
         assert d.spent_usd == 1.5
-        deferred = d.submit("alpha", "t_a1", EXPLORER).result(1)   # cap reached: deferred, not dropped
+        deferred = d.submit("alpha", "t_a1", EXPLORER, item="a").result(1)   # cap reached: deferred, not dropped
         assert deferred.outcome == "deferred" and "budget" in deferred.reason
+        assert d.submit("alpha", "t_a1", EXPLORER).result(1).outcome == "deferred"   # an ad hoc run too
         d.budget_usd = 10.0
-        assert d.submit("alpha", "t_a1", EXPLORER).result(5).ok
+        assert d.submit("alpha", "t_a1", EXPLORER, item="a").result(5).ok
     finally:
         d.stop()

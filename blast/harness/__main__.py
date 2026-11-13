@@ -1,12 +1,13 @@
 """python -m blast.harness round ROLE TASK | hook-stop ROLE
 
-    python -m blast.harness round planner t5 --project blast    # one planner run now, if t5 needs one
-    python -m blast.harness round explorer t6                   # one planned step, if t6 needs it
+    python -m blast.harness round planner t5 --project blast    # t5's ready planner item, if it has one
+    python -m blast.harness round explorer t6                   # t6's first ready explorer item
     python -m blast.harness hook-stop planner                   # Claude Code Stop hook (passed to runs)
 
-The server runs these roles continuously on auto plan tasks (blast-server); ``round``
-runs one scheduler-validated assignment on an auto plan task. Non-auto tasks stay on the
-interactive turn path. A request is rejected while another scheduler owns BLAST_HOME.
+The server runs these roles continuously on the work items of auto tasks (blast-server);
+``round`` runs one ready item of the role on an auto task, through the scheduler's gates.
+On a task driven by hand it runs one ad hoc turn of the role. A request is rejected while
+another scheduler owns BLAST_HOME.
 """
 from __future__ import annotations
 
@@ -28,7 +29,7 @@ def main(argv=None, *, prog: str = "python -m blast.harness") -> int:
     p = argparse.ArgumentParser(prog=prog, description="planner and explorer runs")
     p.add_argument("--home", help="blast home (default $BLAST_HOME, else ~/.blast)")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sp = sub.add_parser("round", help="run one planned assignment on an auto task")
+    sp = sub.add_parser("round", help="run one ready item of ROLE on an auto task (an ad hoc turn on a task driven by hand)")
     sp.add_argument("role", choices=sorted(SPECS))
     sp.add_argument("task")
     sp.add_argument("--project", help="project id (default $BLAST_PROJECT, else the project whose root holds cwd)")

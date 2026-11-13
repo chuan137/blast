@@ -33,7 +33,7 @@ from ..core.plans import (
     PlanLimits,
     limits_for_roles,
 )
-from ..reviewer.role import ISOLATION, reviewer_env
+from ..reviewer.role import ISOLATION, WORK_KINDS, reviewer_env
 from . import EXPLORER, PLANNER
 from .runner import RoleSpec, RunContext
 
@@ -176,7 +176,7 @@ def planner_spec(*, model: Optional[str] = PLANNER_MODEL, timeout: float = PLANN
 # -- explorer ---------------------------------------------------------------------------
 
 def explorer_system(ctx: RunContext) -> str:
-    step = (ctx.work or {}).get("kind") == "step"
+    step = (ctx.work or {}).get("kind") in WORK_KINDS
     procedure = read_prompt("explorer", "step.md" if step else "explore_turn.md")
     return (f"You are {ctx.author}, the explorer for blast task {ctx.task}. You run headless: nobody will "
             f"answer questions.\n\n{procedure}")
@@ -184,7 +184,7 @@ def explorer_system(ctx: RunContext) -> str:
 
 def explorer_prompt(ctx: RunContext) -> str:
     work = ctx.work or {}
-    if work.get("kind") == "step":
+    if work.get("kind") in WORK_KINDS:
         return step_prompt(ctx)
     entry = work.get("entry") or {}
     name = "finish_task.md" if work.get("kind") == "finish" else "work_task.md"

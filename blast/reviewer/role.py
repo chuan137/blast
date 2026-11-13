@@ -27,6 +27,9 @@ REVIEW_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" 
 FINISH_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "finish_task.md"
 TOOLS = "Bash,Read,Grep,Glob"
 ALLOWED = ["Bash(blast bb:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
+# Work kinds that are a unit of planned work (a work item; "step" until the plan path is gone),
+# as opposed to a turn of the turn loop on a task driven by hand.
+WORK_KINDS = ("item", "step")
 ISOLATION = ["--strict-mcp-config", "--setting-sources", "project", "--disable-slash-commands"]
 # Set when the caller is itself a Claude Code session; the child must not inherit them.
 PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT")
@@ -50,9 +53,8 @@ def reviewer_env(ctx: RunContext) -> Dict[str, str]:
         BLAST_TASK=ctx.task,
         BLAST_AUTHOR=ctx.author,
     )
-    step_id = ((ctx.work or {}).get("step") or {}).get("id") if ctx.work else None
-    if step_id:
-        env["BLAST_STEP"] = step_id
+    if ctx.item:
+        env["BLAST_ITEM"] = ctx.item
     bindir = _blast_bin_dir()
     if bindir:
         env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
@@ -68,13 +70,13 @@ def hook_settings() -> Dict[str, Any]:
 def system_prompt(ctx: RunContext) -> str:
     """The review procedure: a plan step's (review the steps it was given, then report), or
     the turn loop's (review one entry, then decide)."""
-    procedure = STEP_INSTRUCTIONS if (ctx.work or {}).get("kind") == "step" else INSTRUCTIONS
+    procedure = STEP_INSTRUCTIONS if (ctx.work or {}).get("kind") in WORK_KINDS else INSTRUCTIONS
     return (f"You are {ctx.author}, the reviewer for blast task {ctx.task}. You run headless: "
             f"nobody will answer questions. Never modify files.\n\n{procedure.read_text(encoding='utf-8')}")
 
 
 def reviewer_prompt(ctx: RunContext) -> str:
-    if ctx.work.get("kind") == "step":
+    if ctx.work.get("kind") in WORK_KINDS:
         return STEP_PROMPT.read_text(encoding="utf-8").rstrip("\n").format(task=ctx.task, role=ctx.role)
     entry = ctx.work.get("entry") or {}
     if ctx.work.get("kind") == "finish":

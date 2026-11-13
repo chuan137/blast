@@ -26,7 +26,8 @@ from blast.core.projects import add_root
 from blast.core.runs import pair_runs
 from blast.harness.decision import DecisionConfig, decide
 from blast.harness.runs import attempts_for_step, attempts_since_progress
-from blast.harness.scheduler import Scheduler, _intent_is_active
+from blast.harness.decision import intent_is_active as _intent_is_active
+from blast.harness.scheduler import Scheduler
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
 ALIVE = lambda pid: True  # noqa: E731
@@ -50,6 +51,13 @@ def _planned_task(engine, tid="t_runs"):
     engine.record_plan(tid, "plan", "Go.", refs=["refs/note.md"], author="claude-planner",
                        stages=[{"id": "s1", "steps": [
                            {"id": "work", "role": EXPLORER, "title": "Work", "target": "Work"}]}])
+    return tid
+
+
+def _item_task(engine, tid="t_runs"):
+    """An auto task with one explorer work item ``work``."""
+    engine.declare_task(tid, title="Runs", auto=True)
+    engine.add_items(tid, [Item("work", "Work", EXPLORER)], roles={EXPLORER: RoleTraits()}, author="human")
     return tid
 
 
@@ -359,39 +367,38 @@ def project_root(tmp_path, engine):
 
 
 def test_scheduler_round_records_start_finish_and_resumes_session(tmp_path, engine, project_root):
-    tid = _planned_task(engine)
+    tid = _item_task(engine)
     out = Scheduler(tmp_path).run_once(TEST_PROJECT, tid, _spec(NO_PROGRESS_AGENT))
     assert out["ran"] and out["outcome"] == "ok", out
     assert out["resumed"] is False and out["cost_usd"] == 0.01
     t = _state(engine, tid)
     acts = [e["action"] for e in t["entries"]]
-    assert acts == ["TASK_CREATED", "PLAN", "STEP_START", AGENT_STARTED, AGENT_FINISHED]
-    assert t["entries"][3]["cwd"] == str(project_root.resolve())
+    assert acts == ["TASK_CREATED", "ITEM", AGENT_STARTED, AGENT_FINISHED]
+    assert t["entries"][2]["cwd"] == str(project_root.resolve()) and t["entries"][2]["item"] == "work"
 
-    # A missing REPORT leaves the planned step retryable; the next run resumes its session.
+    # A missing REPORT leaves the item retryable; the next run resumes its session.
     out2 = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, _spec(NO_PROGRESS_AGENT))
     assert out2["outcome"] == "ok" and out2["resumed"] is True
     assert out2["session_id"] == out["session_id"]
 
 
 def test_scheduler_round_skips_when_not_open(tmp_path, engine, project_root):
-    tid = _planned_task(engine)
-    _start(engine, tid, launch=_launch(pid=os.getpid()), step_id="work",
-           plan_id=engine.plan_status(tid)["plan"]["id"])
+    tid = _item_task(engine)
+    _start(engine, tid, launch=_launch(pid=os.getpid()), item="work")
     out = Scheduler(tmp_path).run_once(TEST_PROJECT, tid, _spec(AGENT))
     assert not out["ran"] and out["skipped"] == "nothing to do"
 
 
 def test_process_success_does_not_require_board_progress(tmp_path, engine, project_root):
-    tid = _planned_task(engine)
+    tid = _item_task(engine)
     out = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, _spec("print('{}')"))
     assert out["outcome"] == "ok"
 
 
 def test_run_executes_given_work_without_writing_scheduler_state(tmp_path, engine, project_root, caplog):
-    tid = _task(engine)
+    tid = _item_task(engine)
     assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "scheduler-selected"},
-                               step_id="chosen-by-scheduler")
+                               item="work")
     out = agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec("print('{}')"))
     assert out["ran"] and out["outcome"] == "ok"
     assert "wrote" not in out
@@ -399,9 +406,9 @@ def test_run_executes_given_work_without_writing_scheduler_state(tmp_path, engin
         agent_runner.log_run(out)
     assert "wrote" not in caplog.text
     entries = _state(engine, tid)["entries"]
-    assert [e["action"] for e in entries] == ["TASK_CREATED", AGENT_STARTED, AGENT_FINISHED]
-    assert entries[1]["step"] == "chosen-by-scheduler"
-    assert entries[1]["work"]["kind"] == "scheduler-selected"
+    assert [e["action"] for e in entries] == ["TASK_CREATED", "ITEM", AGENT_STARTED, AGENT_FINISHED]
+    assert entries[2]["item"] == "work"
+    assert entries[2]["work"]["kind"] == "scheduler-selected"
 
 
 @pytest.mark.parametrize(("script", "outcome"), [
@@ -536,7 +543,7 @@ print(json.dumps({"result": str(child.pid)}))
 
 
 def test_run_timeout_kills_the_process_group(tmp_path, engine, project_root):
-    tid = _planned_task(engine)
+    tid = _item_task(engine)
     pidfile = tmp_path / "grandchild.pid"
     spec = _spec(HANG, str(pidfile), timeout=1.5)
     t0 = time.time()
@@ -551,13 +558,14 @@ def test_run_timeout_kills_the_process_group(tmp_path, engine, project_root):
     assert _state(engine, tid)["entries"][-1]["outcome"] == "timeout"
 
 
-def test_run_spawn_failure_keeps_the_scheduler_step_start(tmp_path, engine, project_root):
-    tid = _planned_task(engine)
+def test_run_spawn_failure_is_recorded_on_the_item(tmp_path, engine, project_root):
+    tid = _item_task(engine)
     spec = RoleSpec(name=EXPLORER, author="x", command=lambda ctx: ["/nonexistent/claude"])
     out = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
     assert out["subtype"] == "spawn_failed"
-    assert [e["action"] for e in _state(engine, tid)["entries"]] == [
-        "TASK_CREATED", "PLAN", "STEP_START", AGENT_STARTED, AGENT_FINISHED]
+    entries = _state(engine, tid)["entries"]
+    assert [e["action"] for e in entries] == ["TASK_CREATED", "ITEM", AGENT_STARTED, AGENT_FINISHED]
+    assert entries[2]["item"] == "work"
 
 
 def test_run_abandoned_on_shutdown(tmp_path, engine, project_root):

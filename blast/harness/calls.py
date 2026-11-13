@@ -28,8 +28,9 @@ REFUSALS = (DEFERRED, DENIED, SKIPPED)
 
 @dataclass(frozen=True)
 class Effect:
-    """What one step did. ``outcome`` is ok | error | timeout | abandoned, or a refusal:
-    deferred | denied | skipped (the step never started; see ``refused`` and ``reason``)."""
+    """What one step did. ``outcome`` is ok | error | timeout | abandoned | dropped, or a refusal:
+    deferred | denied | skipped (the step never started; see ``refused`` and ``reason``).
+    ``item`` is the work item key of an item run (None for an ad hoc run or a harness step)."""
     outcome: str
     run_id: Optional[str] = None
     entries: Tuple[Mapping[str, Any], ...] = ()
@@ -37,6 +38,7 @@ class Effect:
     data: Mapping[str, Any] = field(default_factory=dict)
     name: Optional[str] = None
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    item: Optional[str] = None
 
     @property
     def ok(self) -> bool:
@@ -51,10 +53,11 @@ class Effect:
         return self.data.get("reason") or self.data.get("skipped") or self.data.get("error")
 
     @classmethod
-    def refusal(cls, outcome: str, reason: str, *, name: Optional[str] = None) -> "Effect":
+    def refusal(cls, outcome: str, reason: str, *, name: Optional[str] = None,
+                item: Optional[str] = None) -> "Effect":
         """A step that did not start. ``skipped`` also fills ``data["skipped"]``, as a runner's result does."""
         data = {"reason": reason, **({"skipped": reason} if outcome == SKIPPED else {})}
-        return cls(outcome=outcome, name=name, data=MappingProxyType(data))
+        return cls(outcome=outcome, name=name, data=MappingProxyType(data), item=item)
 
     @classmethod
     def of(cls, value: Any = None, *, name: Optional[str] = None, outcome: str = OK) -> "Effect":
@@ -62,7 +65,8 @@ class Effect:
         return cls(outcome=outcome, name=name, data=MappingProxyType({"value": value}))
 
     @classmethod
-    def from_run(cls, out: Mapping[str, Any], entries: Sequence[Mapping[str, Any]] = ()) -> "Effect":
+    def from_run(cls, out: Mapping[str, Any], entries: Sequence[Mapping[str, Any]] = (), *,
+                 item: Optional[str] = None) -> "Effect":
         """Effect of a runner result dict, with the board entries the run wrote."""
         if out.get("skipped"):
             outcome = "skipped"
@@ -72,7 +76,7 @@ class Effect:
                                           "billing_error", "session_id") if out.get(key) is not None}
         return cls(outcome=outcome, run_id=out.get("started"), entries=tuple(entries),
                    cost_usd=float(out.get("cost_usd") or 0.0), data=MappingProxyType(data),
-                   name=out.get("role"), raw=MappingProxyType(dict(out)))
+                   name=out.get("role"), raw=MappingProxyType(dict(out)), item=item)
 
 
 def run_entries(board_entries: Sequence[Mapping[str, Any]], run_id: Optional[str]) -> Tuple[Mapping[str, Any], ...]:
@@ -90,7 +94,9 @@ def run_entries(board_entries: Sequence[Mapping[str, Any]], run_id: Optional[str
 
 
 class AgentCall(Future):
-    """A scheduled agent run. Resolves to an ``Effect`` and never raises for a failed run."""
+    """A scheduled agent run. Resolves to an ``Effect`` and never raises for a failed run.
+    ``key`` is (project, task, item key), or ``adhoc:<role>`` in place of the item key for an
+    ad hoc run."""
 
     def __init__(self, key: Tuple[str, str, Optional[str]], assignment: Any = None) -> None:
         super().__init__()

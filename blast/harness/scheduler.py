@@ -1,38 +1,57 @@
-"""Coordinate decision scans, capacity reservations, and agent lifecycle.
+"""Reconcile auto tasks toward their work items: task handlers, admission, capacity and runs.
 
 One OS lock owns scheduling per BLAST_HOME. Periodic scans recover board changes;
 poke() and run completion wake the scan early. stop() terminates and reaps runs.
 
-The server creates a Scheduler, subscribes role specs, and calls start(); CLI rounds
-use run_once(). Flow: scan -> decision candidates -> reserve -> worker -> runner.
-Candidates are snapshots, not a queue; the board is revalidated before execution.
+The server creates a Scheduler, subscribes role specs, and calls start(); CLI rounds use
+run_once(). A scan is the reconciler of docs/design/work-items.md (Control loop), per open
+auto task:
+
+    running = running item keys on the board | item keys this scheduler reserved
+    stop runs whose item is dropped
+    if idle(task, running): apply(task, task_handler(task).on_idle(task, why_idle(task)))
+    for item in ready(task, running): start_item(task, item, running)   # adds the key it reserves
+
+Nothing is queued in memory: ready items are a query over the board, and every run is
+revalidated against the board under its lock when it is claimed. Besides item runs, an explicit
+caller may run a role on a task with no item (``submit`` without ``item``; ``run_once`` on a task
+driven by hand): an ad hoc run, keyed ``adhoc:<role>`` so it never collides with an item key.
 """
 from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import signal
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
+from ..agents import PLANNER
 from ..agents import runner as agent_runner
 from ..agents.runner import LiveRuns, RoleSpec, RunAssignment, log_run
-from ..agents.runs import Alive, active_runs, pid_alive, reconcile_runs
+from ..agents.runs import HOST, Alive, pid_alive, reconcile_runs, run_is_active, running_keys
 from ..core import BlastEngine
-from ..core.plans import DEFAULT_HARNESS_AUTHOR
+from ..core.common import MSG
+from ..core.items import REPORT, Item, RoleTraits, idle, item_state, items_of, ready, why_idle
+from ..core.plans import DEFAULT_HARNESS_AUTHOR, DEFAULT_STEP_ROLES, is_auto_task
 from ..core.projects import list_projects
-from .admit import Gate, budget_gate, run_gates, throttle_gate
-from .calls import DEFERRED, DENIED, SKIPPED, AgentCall, Effect, run_entries
-from .decision import (
-    DEFAULT_AGENT_ROLES,
-    BlockIntent,
-    DecisionConfig,
-    RunIntent,
-    decide,
+from ..core.runs import pair_runs
+from .admit import (
+    DEFER,
+    DENY,
+    SKIP,
+    ItemGate,
+    item_budget_gate,
+    item_gates,
+    item_throttle_gate,
+    role_traits,
+    run_item_gates,
 )
+from .calls import DEFERRED, DENIED, SKIPPED, AgentCall, Effect, run_entries
+from .handlers import Close, TaskHandler, task_handler
 from .scheduling import (
     BILLING_BACKOFF_INITIAL,
     BILLING_BACKOFF_MAX,
@@ -46,60 +65,112 @@ from .scheduling import (
 log = logging.getLogger("blast.agents")
 
 Key = Tuple[str, str]  # (project_id, task_id)
-RunKey = Tuple[str, str, Optional[str]]  # (project_id, task_id, step_id); None for coordinator runs
+RunKey = Tuple[str, str, Optional[str]]  # (project_id, task_id, item key); "adhoc:<role>" for an ad hoc run
 Handler = Callable[[Dict[str, Any]], None]
 AssignmentRunner = Callable[..., Dict[str, Any]]
 
-
-def _intent_is_active(task_state: Dict[str, Any], intent: RunIntent | BlockIntent, *,
-                      now: Optional[float] = None, alive: Alive = pid_alive) -> bool:
-    entries = task_state.get("entries") or []
-    if intent.step is not None:
-        step = intent.step
-        return bool(active_runs(entries, now, alive, step_id=step.step_id,
-                                plan=step.plan))
-    return bool(active_runs(entries, now, alive))
+ADHOC = "adhoc:"  # item keys never contain ':', so an ad hoc run key never collides with one
+HANDLER_STEP = "task_handler"  # HARNESS_STEP name of a task handler error
+DROPPED = "dropped"  # AGENT_FINISHED outcome of a run whose item was dropped while it ran
 
 
-@dataclass(frozen=True)
-class CandidateAssignment:
-    """Ephemeral work derived from a board snapshot; only accepted work is recorded."""
+def adhoc_key(role: str) -> str:
+    return f"{ADHOC}{role}"
+
+
+def is_item_key(key: Any) -> bool:
+    return isinstance(key, str) and ":" not in key
+
+
+class HandlerError(ValueError):
+    """A task handler result that breaks the rules of docs/design/work-items.md (Task handler)."""
+
+
+def check_batch(result: Any) -> Union[List[Item], Close]:
+    """The handler result as ``apply`` writes it, or HandlerError: ``Close``, or a non-empty batch
+    of items in which ``after`` names only items of the same batch and at least one item is a
+    root (no ``after``)."""
+    if isinstance(result, Close):
+        return result
+    if isinstance(result, (str, bytes, Mapping)) or not isinstance(result, Iterable):
+        raise HandlerError(f"a task handler returns items or Close, not {type(result).__name__}")
+    items = list(result)
+    if not items:
+        raise HandlerError("a task handler returned no items: it must add items or close the task")
+    bad = [it for it in items if not isinstance(it, Item)]
+    if bad:
+        raise HandlerError(f"a task handler returns Item values, got {bad[0]!r}")
+    keys = {it.key for it in items}
+    for it in items:
+        outside = [a for a in it.after if a not in keys]
+        if outside:
+            raise HandlerError(f"item {it.key!r} waits for {', '.join(outside)}, which are not in the batch")
+    if not any(not it.after for it in items):
+        raise HandlerError("the batch has no root: at least one item must wait for nothing")
+    return items
+
+
+def _last_message(entries: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    return next((r for r in reversed(entries) if r.get("kind") == MSG), None)
+
+
+def item_work(item: Item, task: Mapping[str, Any]) -> Dict[str, Any]:
+    """What an item run is given: the item, and the REPORTs of the items it waits for."""
+    entries = task.get("entries") or []
+    reports = {r.get("item"): r for r in entries if r.get("action") == REPORT}
+    after = [{"item": k, "report": (reports.get(k) or {}).get("id"),
+              "summary": (reports.get(k) or {}).get("summary")} for k in item.after]
+    return {"kind": "item", "entry": None, "item": item.key, "title": item.title, "role": item.role,
+            "payload": item.payload, "after": after}
+
+
+def turn_work(task: Mapping[str, Any]) -> Dict[str, Any]:
+    """What an ad hoc run is given: one turn on the task, about its latest message."""
+    return {"kind": "turn", "entry": _last_message(task.get("entries") or [])}
+
+
+def _kill_group_of(pid: Any) -> None:
+    """SIGKILL the process group led by ``pid`` (runs are started in a new session), never our own."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return
+    try:
+        if os.getpgid(pid) != pid or pid == os.getpgrp():
+            return
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+@dataclass(frozen=True, eq=False)
+class Candidate:
+    """A ready item found by a scan. ``running`` is shared by every candidate of the task, so a
+    reservation made for one is seen by the gates of the next."""
     project: str
     task: str
     cwd: str
-    spec: Optional[RoleSpec]
-    intent: Union[RunIntent, BlockIntent]
-
-    @property
-    def key(self) -> RunKey:
-        step = self.intent.step
-        return self.project, self.task, step.step_id if step is not None else None
-
-    @property
-    def work(self) -> Dict[str, Any]:
-        return self.intent.to_work()
+    item: Item
+    state: Dict[str, Any] = field(repr=False)
+    running: Set[str] = field(repr=False)
 
 
 @dataclass(frozen=True)
 class Refusal:
-    """Why a candidate did not start: ``outcome`` is deferred | denied | skipped | error."""
+    """Why a run did not start: ``outcome`` is deferred | denied | skipped | error."""
     outcome: str
     reason: str
 
-    def effect(self, role: Optional[str]) -> Effect:
+    def effect(self, role: Optional[str], item: Optional[str] = None) -> Effect:
         if self.outcome == "error":
-            return Effect(outcome="error", name=role, data={"error": self.reason, "reason": self.reason})
-        return Effect.refusal(self.outcome, self.reason, name=role)
+            return Effect(outcome="error", name=role, data={"error": self.reason, "reason": self.reason},
+                          item=item)
+        return Effect.refusal(self.outcome, self.reason, name=role, item=item)
 
 
-def _refused(refusal: Refusal, project: str, task: str, role: str) -> AgentCall:
+def _refused(refusal: Refusal, project: str, task: str, role: str, item: Optional[str] = None) -> AgentCall:
     """A call that is already resolved to the effect of a request that did not start."""
-    call = AgentCall((project, task, role))
-    call.set_result(refusal.effect(role))
+    call = AgentCall((project, task, item if item is not None else adhoc_key(role)))
+    call.set_result(refusal.effect(role, item))
     return call
-
-
-_REFUSAL_RANK = {DEFERRED: 0, DENIED: 1, "error": 2, SKIPPED: 3}
 
 
 def _is_billing_error(out: Dict[str, Any]) -> bool:
@@ -111,8 +182,12 @@ class Scheduler:
                  alive: Alive = pid_alive,
                  runner: AssignmentRunner = agent_runner.run,
                  throttle: Optional[Throttle] = None,
-                 decision_roles: Optional[Iterable[str]] = None,
-                 budget_usd: Optional[float] = None) -> None:
+                 agent_roles: Optional[Iterable[str]] = None,
+                 budget_usd: Optional[float] = None,
+                 handlers: Optional[Mapping[str, TaskHandler]] = None) -> None:
+        """``agent_roles``: the roles that count as having an agent for the roles gate (default:
+        the subscribed ones). ``handlers``: task kind -> TaskHandler (default: the registry
+        ``blast.harness.handlers.TASK_HANDLERS``, read at each call)."""
         if not callable(alive):
             raise TypeError("alive must be callable and accept a process ID")
         if not callable(runner):
@@ -123,24 +198,31 @@ class Scheduler:
         self.live = LiveRuns()
         self.specs: Dict[str, RoleSpec] = {}
         self.handlers: Dict[str, Optional[Handler]] = {}
+        self.task_handlers = handlers
         self.slots = Slots()
         self.throttle = throttle or Throttle()
-        self._decision_roles = frozenset(decision_roles) if decision_roles is not None else None
+        self._agent_roles = frozenset(agent_roles) if agent_roles is not None else None
         # Spending cap for this scheduler's runs (None: no cap). Reaching it defers new runs;
         # raising it (set ``budget_usd``, then poke()) resumes them.
         self.budget_usd = budget_usd
         self._spent = 0.0
         # Tasks a flow drives: scan skips them (explicit submit() still runs them), so a flow
-        # and the scan loop never both dispatch the same step.
+        # and the scan loop never both dispatch work on the same task.
         self._owned: Dict[Key, int] = {}
-        self._gates: Tuple[Gate, ...] = (
-            throttle_gate(self.throttle),
-            budget_gate(lambda: self.budget_usd, lambda: self.spent_usd),
+        # Deferring gates that read process state; appended after the item gates.
+        self._limit_gates: Tuple[ItemGate, ...] = (
+            item_throttle_gate(self.throttle),
+            item_budget_gate(lambda: self.budget_usd, lambda: self.spent_usd),
         )
         # All roles share one execution engine; RoleSpec supplies each role's command.
         self._runner = runner
         self._workers: Set[threading.Thread] = set()
+        # ``_lock`` guards _leases, _workers, _spent and _owned. ``_leases`` is also the set of
+        # runs this scheduler has reserved or launched and not yet released: a key is added when
+        # its Slots lease is taken (before the worker starts) and removed after the run's
+        # AGENT_FINISHED, so it covers the gap before AGENT_STARTED is on the board.
         self._lock = threading.Lock()
+        # Serialises scans and explicit starts, so reservations are made one at a time.
         self._scan_lock = threading.Lock()
         self._scheduler_lock = SchedulerLock(self.home)
         self._leases: Dict[RunKey, Lease] = {}
@@ -182,12 +264,48 @@ class Scheduler:
         if not workers_active and not scheduler_active:
             self._release_scheduler_lock()
 
-    def run_once(self, project: str, task: str, spec: RoleSpec, *, cwd: Optional[str] = None) -> Dict[str, Any]:
-        """Run one explicitly requested assignment through the scheduler decision."""
+    # -- roles and gates ----------------------------------------------------------------------
+
+    def roles(self) -> Dict[str, RoleTraits]:
+        """Every role ``add`` accepts and the gates know: the built-in step roles and the planner,
+        overridden by the subscribed specs (``writes``, ``directs``)."""
+        out: Dict[str, RoleTraits] = {name: RoleTraits(writes=r.writes, models=frozenset(r.models))
+                                      for name, r in DEFAULT_STEP_ROLES.items()}
+        out[PLANNER] = RoleTraits(directs="planned")
+        out.update(role_traits(self.specs))
+        return out
+
+    def _item_gates(self) -> Sequence[ItemGate]:
+        """The deterministic gates (deps, roles, retry, writer), re-run under the board lock."""
+        agents = self._agent_roles if self._agent_roles is not None else frozenset(self.specs)
+        limits = {name: spec.max_attempts for name, spec in self.specs.items()}
+        return item_gates(self.roles(), agents, limits)
+
+    def _gates(self) -> Tuple[ItemGate, ...]:
+        return (*self._item_gates(), *self._limit_gates)
+
+    def _reserved(self, project: str, task: str, *, but: Optional[str] = None) -> Set[str]:
+        """Item keys of ``task`` this scheduler has reserved or launched, minus ``but``."""
+        with self._lock:
+            return {key[2] for key in self._leases
+                    if key[:2] == (project, task) and is_item_key(key[2]) and key[2] != but}
+
+    def _running(self, project: str, task: str, entries: Sequence[Dict[str, Any]], *,
+                 but: Optional[str] = None) -> Set[str]:
+        """Running item keys: active runs on the board, plus this scheduler's reservations
+        (excluding ``but``, a run validating its own claim)."""
+        return running_keys(entries, alive=self.alive) | self._reserved(project, task, but=but)
+
+    # -- explicit runs --------------------------------------------------------------------------
+
+    def run_once(self, project: str, task: str, spec: RoleSpec, *, cwd: Optional[str] = None,
+                 item: Optional[str] = None) -> Dict[str, Any]:
+        """Run ``spec`` once on ``task`` and return the runner's result.
+
+        ``item`` names the work item to run. Without it, on an auto task the first ready item of
+        the role runs ("nothing to do" when there is none); on a task driven by hand the role
+        takes one ad hoc turn."""
         self.subscribe(spec)
-        if self._decision_roles is None:
-            # Requesting one role must not mark other available roles as missing.
-            self._decision_roles = DEFAULT_AGENT_ROLES | frozenset(self.specs)
         self._ensure_scheduler_lock()
         try:
             project_record = next((p for p in list_projects(self.home) if p.id == project), None)
@@ -197,7 +315,16 @@ class Scheduler:
             if cwd is None and not project_record.roots:
                 return {"project": project, "task": task, "role": spec.name, "ran": False,
                         "skipped": f"project {project} has no root directory (blast project add-root)"}
-            effect = self.submit(project, task, spec.name, cwd=cwd).result()
+            if item is None:
+                state = BlastEngine(str(self.home), project=project).get_blackboard_state()["tasks"].get(task)
+                if state is not None and is_auto_task(state):
+                    running = self._running(project, task, state["entries"])
+                    item = next((it.key for it in ready(state, running) if it.role == spec.name), None)
+                    if item is None:
+                        return {"project": project, "task": task, "role": spec.name, "ran": False,
+                                "skipped": "nothing to do", "outcome": SKIPPED,
+                                "reason": f"no ready {spec.name} item on {task}"}
+            effect = self.submit(project, task, spec.name, cwd=cwd, item=item).result()
             if effect.refused or not effect.raw:
                 return {"project": project, "task": task, "role": spec.name, "ran": False,
                         "skipped": "nothing to do", "outcome": effect.outcome, "reason": effect.reason}
@@ -205,84 +332,121 @@ class Scheduler:
         finally:
             self.stop()
 
-    def submit(self, project: str, task: str, role: str, *, cwd: Optional[str] = None,
-               model: Optional[str] = None, step: Optional[str] = None) -> AgentCall:
-        """Start ``role`` on ``task`` if scheduler decision would, and return its call.
+    def submit(self, project: str, task: str, role: str, *, item: Optional[str] = None,
+               cwd: Optional[str] = None, model: Optional[str] = None) -> AgentCall:
+        """Start work item ``item`` of ``task`` (its role must be ``role``), or without ``item``
+        an ad hoc run of ``role`` on the task (``model``: its model; an item runs on its own).
 
         The call resolves to an ``Effect`` when the run ends; a failed run is an Effect, not
         an exception. A request that cannot start is also an Effect, already resolved, with
         the outcome saying why and ``data["reason"]`` the detail:
 
-        ``deferred``  not now: no capacity, billing backoff, budget spent. Asking again may work.
-        ``denied``    a guard refuses this step as it stands (retries exhausted); the plan step is blocked.
-        ``skipped``   nothing to run: no matching intent, a stale assignment, a missing task, stopping.
-        ``error``     the candidate could not be applied.
+        ``deferred``  not now: no capacity, another writer running, billing backoff, budget spent.
+        ``denied``    a gate refuses the item as it stands (no agent, retries exhausted); it is blocked.
+        ``skipped``   nothing to run: the item is not ready (running, done, waiting ...), a missing
+                      task or item, a stale assignment, stopping.
+        ``error``     the request could not be applied.
 
-        Explicit calls go through the same decision, reservation and revalidation as ``scan``.
+        Item runs go through the same gates, reservation and revalidation as ``scan``.
         """
         if role not in self.specs:
             raise KeyError(f"no role {role!r} subscribed")
         self._ensure_scheduler_lock()
         with self._scan_lock:
             if self._stop.is_set():
-                return _refused(Refusal(SKIPPED, "scheduler is stopping"), project, task, role)
+                return _refused(Refusal(SKIPPED, "scheduler is stopping"), project, task, role, item)
             if not self.throttle.is_open():
-                return _refused(Refusal(DEFERRED, "billing backoff"), project, task, role)
-
-            def wanted(intent: Union[RunIntent, BlockIntent]) -> bool:
-                if isinstance(intent, BlockIntent):
-                    return intent.step.role == role and (step is None or intent.step.step_id == step)
-                return (intent.role == role and (model is None or intent.model == model)
-                        and (step is None or (intent.step is not None and intent.step.step_id == step)))
-
-            # Blocks for any step are applied, as scan would; only the wanted ones explain the answer.
-            candidates = [c for c in self._candidates(project_id=project, task_id=task, cwd_override=cwd,
-                                                      include_owned=True)
-                          if isinstance(c.intent, BlockIntent) or wanted(c.intent)]
-            refusals: List[Tuple[CandidateAssignment, Refusal]] = []
-            calls = self._dispatch(candidates, once=True, refusals=refusals)
-            if calls:
-                return calls[0]
-            explained = [r for c, r in refusals if wanted(c.intent)]
-            if not explained:
-                return _refused(Refusal(SKIPPED, f"nothing for {role} to run on {task} (no due step, or already running)"),
-                                project, task, role)
-            return _refused(min(explained, key=lambda r: _REFUSAL_RANK.get(r.outcome, 9)), project, task, role)
-
-    def launch(self, project: str, task: str, intent: RunIntent, *,
-               cwd: Optional[str] = None) -> AgentCall:
-        """Run exactly ``intent`` (from ``decision_for``): no step selection, but the same
-        revalidation against the board, admission gates and capacity reservation as ``scan``.
-
-        Like ``submit`` it always returns a call; a refusal is a resolved call whose Effect is
-        ``deferred``, ``denied`` or ``skipped`` with ``data["reason"]``. An intent the board has
-        since moved past (another run started it, a new plan, retries now exhausted) is
-        ``skipped`` as a stale assignment: read the board again and decide again.
-        """
-        role = intent.role
-        if role not in self.specs:
-            raise KeyError(f"no role {role!r} subscribed")
-        self._ensure_scheduler_lock()
-        with self._scan_lock:
-            if self._stop.is_set():
-                return _refused(Refusal(SKIPPED, "scheduler is stopping"), project, task, role)
-            if not self.throttle.is_open():
-                return _refused(Refusal(DEFERRED, "billing backoff"), project, task, role)
+                return _refused(Refusal(DEFERRED, "billing backoff"), project, task, role, item)
             record = next((p for p in list_projects(self.home) if p.id == project), None)
             root = cwd if cwd is not None else next(iter(record.roots), None) if record else None
             if root is None:
                 return _refused(Refusal(SKIPPED, f"project {project} unknown or has no root directory"),
-                                project, task, role)
-            board = BlastEngine(str(self.home), project=project)
+                                project, task, role, item)
+            cwd = str(Path(root).expanduser().resolve())
             try:
-                reconcile_runs(board, task, alive=self.alive)   # dead runs must not count as active
-            except Exception as exc:  # noqa: BLE001
-                log.warning("project %s task %s: cannot reconcile runs: %s", project, task, exc)
-            candidate = CandidateAssignment(project=project, task=task,
-                                            cwd=str(Path(root).expanduser().resolve()),
-                                            spec=self.specs[role], intent=intent)
-            launched = self._try_launch(candidate)
-            return _refused(launched, project, task, role) if isinstance(launched, Refusal) else launched
+                if item is not None:
+                    started = self._submit_item(project, task, role, item, cwd)
+                else:
+                    started = self._start_adhoc(project, task, self.specs[role], cwd, model)
+            except Exception as exc:  # noqa: BLE001 - a refusal, not a crash of the caller
+                log.warning("project %s task %s: could not start %s: %s", project, task, role, exc)
+                started = Refusal("error", f"{type(exc).__name__}: {exc}")
+            return _refused(started, project, task, role, item) if isinstance(started, Refusal) else started
+
+    def start_item(self, project: str, task: Dict[str, Any], item: Item, running: Set[str], *,
+                   cwd: Optional[str] = None) -> AgentCall:
+        """Start ``item`` of ``task`` (a task state from the board): gates, reservation, launch.
+        ``running`` is the set of running item keys; the item's key is added to it when its
+        slot is reserved. A refusal is a resolved call (see ``submit``)."""
+        self._ensure_scheduler_lock()
+        role, task_id = item.role, task["task"]
+        with self._scan_lock:
+            if self._stop.is_set():
+                return _refused(Refusal(SKIPPED, "scheduler is stopping"), project, task_id, role, item.key)
+            if cwd is None:
+                record = next((p for p in list_projects(self.home) if p.id == project), None)
+                cwd = next(iter(record.roots), None) if record else None
+                if cwd is None:
+                    return _refused(Refusal(SKIPPED, f"project {project} unknown or has no root directory"),
+                                    project, task_id, role, item.key)
+            started = self._try_start(project, task, item, running, str(Path(cwd).expanduser().resolve()))
+            return _refused(started, project, task_id, role, item.key) if isinstance(started, Refusal) else started
+
+    def apply(self, project: str, task: str, result: Any) -> bool:
+        """Write a task handler's result: items go to ``add_items`` (as the task handler), a
+        ``Close`` resolves the task. A result that breaks the batch rules, or that the board
+        rejects, or that adds nothing new (the task would stay idle), writes one HARNESS_STEP
+        error instead, and the scan skips the task until a newer record lands. True when the
+        result was written."""
+        eng = BlastEngine(str(self.home), project=project)
+        try:
+            checked = check_batch(result)
+            if isinstance(checked, Close):
+                eng.resolve_task(task, checked.summary, status=checked.status, learnings=checked.learnings,
+                                 author=DEFAULT_HARNESS_AUTHOR)
+                log.info("project %s task %s: task handler closed it %s", project, task, checked.status)
+                return True
+            written = eng.add_items(task, checked, roles=self.roles(), author=DEFAULT_HARNESS_AUTHOR,
+                                    from_handler=True)
+            if not written:
+                raise HandlerError("the result adds nothing new, so the task would stay idle")
+            log.info("project %s task %s: task handler added %s", project, task, ", ".join(written))
+            return True
+        except Exception as exc:  # noqa: BLE001 - recorded on the board, the scan goes on
+            self._handler_error(eng, task, f"{type(exc).__name__}: {exc}")
+            return False
+
+    def _handler_error(self, eng: BlastEngine, task: str, detail: str) -> None:
+        log.warning("task %s: task handler error: %s", task, detail)
+        try:
+            eng.record_harness_step(task, HANDLER_STEP, "error", author=DEFAULT_HARNESS_AUTHOR, detail=detail)
+        except Exception:  # noqa: BLE001
+            log.exception("task %s: could not record the task handler error", task)
+
+    @staticmethod
+    def _handler_failed(state: Mapping[str, Any]) -> bool:
+        """The task's latest record is a task handler error: skip it until something newer lands."""
+        entries = state.get("entries") or []
+        last = entries[-1] if entries else {}
+        return (last.get("action") == "HARNESS_STEP" and last.get("name") == HANDLER_STEP
+                and last.get("outcome") == "error")
+
+    def _on_idle(self, project: str, task: str, state: Dict[str, Any]) -> None:
+        """Call the task's handler and apply its result; a missing or raising handler is a
+        handler error."""
+        try:
+            handler = task_handler(state, self.task_handlers)
+        except KeyError:
+            self._handler_error(BlastEngine(str(self.home), project=project), task,
+                                f"no task handler for kind {state.get('kind')!r}")
+            return
+        try:
+            result = handler.on_idle(state, why_idle(state))
+        except Exception as exc:  # noqa: BLE001
+            self._handler_error(BlastEngine(str(self.home), project=project), task,
+                                f"{type(exc).__name__}: {exc}")
+            return
+        self.apply(project, task, result)
 
     @contextlib.contextmanager
     def own(self, project: str, task: str):
@@ -303,46 +467,36 @@ class Scheduler:
         with self._lock:
             return (project, task) in self._owned
 
-    def decision_for(self, project: str, task: str):
-        """The decision (next_steps + roles/retry gates) for one task, from the current board."""
-        state = BlastEngine(str(self.home), project=project).get_blackboard_state()["tasks"].get(task)
-        return self._decision(state, task) if state is not None else None
-
-    def block(self, project: str, task: str, intent: BlockIntent) -> None:
-        """Write the BLOCKED a denied step calls for, if the board still says so."""
-        self._apply_block(project, task, intent)
+    # -- the scan -------------------------------------------------------------------------------
 
     def scan(self, *, project_id: Optional[str] = None, task_id: Optional[str] = None,
              cwd_override: Optional[str] = None, once: bool = False) -> List[Key]:
-        """Discover, reserve, revalidate and dispatch decision candidates."""
+        """Reconcile every open auto task (stop dropped runs, call idle tasks' handlers) and start
+        their ready items. Returns (project, task) per run started."""
         self._ensure_scheduler_lock()
         with self._scan_lock:
-            if not self.specs or self._stop.is_set() or not self.throttle.is_open():
+            if not self.specs or self._stop.is_set():
                 return []
-            candidates = self._candidates(project_id=project_id, task_id=task_id,
-                                          cwd_override=cwd_override)
+            candidates = self._reconcile(project_id=project_id, task_id=task_id, cwd_override=cwd_override)
             return [call.key[:2] for call in self._dispatch(candidates, once=once)]
 
-    def _dispatch(self, candidates: List[CandidateAssignment], *, once: bool,
-                  refusals: Optional[List[Tuple[CandidateAssignment, Refusal]]] = None) -> List[AgentCall]:
+    def _dispatch(self, candidates: List[Candidate], *, once: bool) -> List[AgentCall]:
         calls: List[AgentCall] = []
-        for candidate in fair_order(candidates, lambda item: item.project, self._project_cursor):
+        for candidate in fair_order(candidates, lambda c: c.project, self._project_cursor):
             if self._stop.is_set() or not self.throttle.is_open():
                 break
-            call = self._try_launch(candidate)
-            if isinstance(call, Refusal):
-                if refusals is not None:
-                    refusals.append((candidate, call))
-            elif call is not None:
+            call = self._try_start(candidate.project, candidate.state, candidate.item, candidate.running,
+                                   candidate.cwd)
+            if isinstance(call, AgentCall):
                 calls.append(call)
                 self._project_cursor = candidate.project
                 if once:
                     break
         return calls
 
-    def _candidates(self, *, project_id: Optional[str], task_id: Optional[str],
-                    cwd_override: Optional[str], include_owned: bool = False) -> List[CandidateAssignment]:
-        candidates: List[CandidateAssignment] = []
+    def _reconcile(self, *, project_id: Optional[str], task_id: Optional[str],
+                   cwd_override: Optional[str]) -> List[Candidate]:
+        candidates: List[Candidate] = []
         for project in list_projects(self.home):
             if (project_id is not None and project.id != project_id) or self._stop.is_set():
                 continue
@@ -360,145 +514,220 @@ class Scheduler:
             for task, state in tasks.items():
                 if task_id is not None and task != task_id:
                     continue
-                if not include_owned and self.is_owned(project.id, task):
+                if self.is_owned(project.id, task):
                     continue
                 try:
-                    if reconcile_runs(board, task, alive=self.alive):
-                        state = board.get_blackboard_state()["tasks"].get(task)
-                        if state is None:
-                            continue
+                    tended = self._tend(project.id, board, task, state)
                 except Exception as exc:  # noqa: BLE001 - a broken task must not stop other projects
-                    log.warning("project %s task %s: cannot reconcile runs: %s", project.id, task, exc)
+                    log.warning("project %s task %s: cannot reconcile: %s", project.id, task, exc)
                     continue
-                decision = self._decision(state, task)
-                for intent in (*decision.blocks, *decision.runs):
-                    if self._is_active(state, intent):
-                        continue
-                    role = None if isinstance(intent, BlockIntent) else intent.role
-                    spec = self.specs.get(role) if role is not None else None
-                    if isinstance(intent, RunIntent) and spec is None:
-                        continue
-                    candidates.append(CandidateAssignment(
-                        project=project.id, task=task, cwd=cwd, spec=spec,
-                        intent=intent,
-                    ))
+                if tended is None:
+                    continue
+                state, running = tended
+                candidates.extend(Candidate(project.id, task, cwd, item, state, running)
+                                  for item in ready(state, running))
         return candidates
 
-    def _decision(self, state: Dict[str, Any], task: Optional[str] = None):
-        roles = self._decision_roles if self._decision_roles is not None else frozenset(self.specs)
-        return decide(
-            state,
-            DecisionConfig(roles=roles,
-                         retry_limits={name: spec.max_attempts for name, spec in self.specs.items()}),
-            task_id=task,
-        )
+    def _tend(self, project: str, board: BlastEngine, task: str,
+              state: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], Set[str]]]:
+        """One task's reconcile step; returns its fresh state and running set, or None when it is
+        not an open auto task."""
+        def reload() -> Optional[Dict[str, Any]]:
+            return board.get_blackboard_state()["tasks"].get(task)
 
-    def _is_active(self, state: Dict[str, Any], intent: Union[RunIntent, BlockIntent]) -> bool:
-        return _intent_is_active(state, intent, alive=self.alive)
+        if reconcile_runs(board, task, alive=self.alive):
+            state = reload()
+        if state is None or not is_auto_task(state) or state["status"] != "EXPLORING":
+            return None
+        if self._stop_dropped(project, board, task, state):
+            state = reload()
+            if state is None:
+                return None
+        running = self._running(project, task, state["entries"])
+        if idle(state, running) and not self._handler_failed(state):
+            self._on_idle(project, task, state)
+            state = reload()
+            if state is None or state["status"] != "EXPLORING":
+                return None
+            running = self._running(project, task, state["entries"])
+        return state, running
 
-    def _reserve(self, candidate: CandidateAssignment) -> bool:
-        spec = candidate.spec
-        if spec is None:
-            return False
-        lease = self.slots.try_acquire(candidate.key, spec.name, candidate.cwd,
-                                       spec.max_running, spec.max_per_cwd)
-        if lease is None:
-            return False
-        with self._lock:
-            self._leases[candidate.key] = lease
-        return True
+    def _stop_dropped(self, project: str, board: BlastEngine, task: str, state: Dict[str, Any]) -> int:
+        """Stop every unfinished run whose item is dropped: kill its process group and finish the
+        run ``dropped``. A run this scheduler started is killed through ``live`` and its runner
+        records the finish; any other is finished here. Returns how many runs were stopped."""
+        entries = state["entries"]
+        items = items_of(entries)
+        stopped = 0
+        for run in pair_runs(entries):
+            started = run["started"]
+            key = started.get("item")
+            if run["finished"] is not None or key not in items or item_state(state, key) != "dropped":
+                continue
+            stopped += 1
+            log.info("project %s task %s: item %s was dropped; stopping run %s",
+                     project, task, key, started.get("id"))
+            if self.live.stop((project, task, started.get("id")), DROPPED):
+                continue
+            if run_is_active(run, alive=self.alive) and started.get("host", HOST) == HOST:
+                _kill_group_of(started.get("pid"))
+            board.finish_run(task, started["id"], DROPPED,
+                             data={"subtype": DROPPED, "result": f"Stopped: item {key} was dropped."})
+        return stopped
 
-    def _try_launch(self, candidate: CandidateAssignment) -> Union[AgentCall, Refusal]:
-        """Apply a candidate; return the call if an agent execution was submitted, else why not."""
+    # -- starting runs --------------------------------------------------------------------------
+
+    def _submit_item(self, project: str, task: str, role: str, key: str, cwd: str) -> Union[AgentCall, Refusal]:
+        board = BlastEngine(str(self.home), project=project)
+        state = board.get_blackboard_state()["tasks"].get(task)
+        if state is None:
+            return Refusal(SKIPPED, f"task {task} not found")
         try:
-            intent = candidate.intent
-            if isinstance(intent, BlockIntent):
-                self._apply_block(candidate.project, candidate.task, intent)
-                # A call is an agent submission, not a successful board write.
-                return Refusal(DENIED, intent.reason)
-            return self._launch_run(candidate, intent)
+            if reconcile_runs(board, task, alive=self.alive):   # dead runs must not count as running
+                state = board.get_blackboard_state()["tasks"][task]
+        except Exception as exc:  # noqa: BLE001
+            log.warning("project %s task %s: cannot reconcile runs: %s", project, task, exc)
+        item = items_of(state["entries"]).get(key)
+        if item is None:
+            return Refusal(SKIPPED, f"task {task} has no item {key!r}")
+        if item.role != role:
+            return Refusal(SKIPPED, f"item {key} is for {item.role}, not {role}")
+        return self._try_start(project, state, item, self._running(project, task, state["entries"]), cwd)
+
+    def _try_start(self, project: str, state: Dict[str, Any], item: Item, running: Set[str],
+                   cwd: str) -> Union[AgentCall, Refusal]:
+        """Start an item; return the call if an agent run was submitted, else why not."""
+        try:
+            return self._start_item(project, state, item, running, cwd)
         except Exception as exc:
-            log.warning("project %s task %s: could not apply candidate: %s",
-                        candidate.project, candidate.task, exc)
+            log.warning("project %s task %s: could not start item %s: %s",
+                        project, state.get("task"), item.key, exc)
             self._wake.set()
             return Refusal("error", f"{type(exc).__name__}: {exc}")
 
-    def _apply_block(self, project_id: str, task_id: str, intent: BlockIntent) -> None:
-        # block_step supplies the latest task state while holding the board lock.
-        def validate_block(task_state: Dict[str, Any]) -> bool:
-            current_decision = self._decision(task_state, task_id)
-            if intent not in current_decision.blocks:
-                return False
-            return not self._is_active(task_state, intent)
-
-        eng = BlastEngine(str(self.home), project=project_id)
-        blocked_id = eng.block_step(
-            task_id, intent.step.step_id, intent.reason,
-            author=DEFAULT_HARNESS_AUTHOR, validate=validate_block,
-        )
-        if blocked_id is not None:
-            log.info("task %s: wrote BLOCKED %s", task_id, blocked_id)
-            self._wake.set()
-
-    def _launch_run(self, candidate: CandidateAssignment, intent: RunIntent) -> Union[AgentCall, Refusal]:
-        project_id, task_id, spec = candidate.project, candidate.task, candidate.spec
+    def _start_item(self, project: str, state: Dict[str, Any], item: Item, running: Set[str],
+                    cwd: str) -> Union[AgentCall, Refusal]:
+        task = state["task"]
+        verdict = run_item_gates(self._gates(), item, state, frozenset(running))
+        if verdict.kind == SKIP:
+            return Refusal(SKIPPED, f"item {item.key}: {verdict.reason or 'not ready'}")
+        if verdict.kind == DEFER:
+            log.info("project %s task %s: item %s deferred (%s)", project, task, item.key, verdict.reason)
+            return Refusal(DEFERRED, verdict.reason or "deferred")
+        if verdict.kind == DENY:
+            self._block(project, task, item, verdict.reason or "denied")
+            return Refusal(DENIED, verdict.reason or "denied")
+        spec = self.specs.get(item.role)
         if spec is None:
-            raise RuntimeError("run intent has no subscribed role specification")
-        if not self._reserve(candidate):
-            return Refusal(DEFERRED, f"no capacity for {spec.name} (slots full, or this step is already running)")
-
+            return Refusal(SKIPPED, f"no subscribed agent runs {item.role}")
+        key: RunKey = (project, task, item.key)
+        if not self._reserve(key, spec, cwd):
+            return Refusal(DEFERRED, f"no capacity for {spec.name} (slots full, or this item is already running)")
+        running.add(item.key)
         submitted = False
         try:
-            # Check now to avoid a stale worker; runner repeats this under the board
-            # lock when claiming the run, before it creates the child process.
-            def validate_run(task_state: Dict[str, Any]) -> bool:
-                current_decision = self._decision(task_state, task_id)
-                if intent not in current_decision.runs:
+            # The runner calls this under the board lock when it claims the run, before it
+            # creates the child process: the item must still be ready, and pass the
+            # deterministic gates, given what runs then (excluding its own reservation).
+            def validate_run(t: Dict[str, Any]) -> bool:
+                if t.get("status") != "EXPLORING" or items_of(t["entries"]).get(item.key) != item:
                     return False
-                return not self._is_active(task_state, intent)
+                others = self._running(project, task, t["entries"], but=item.key)
+                return run_item_gates(self._item_gates(), item, t, frozenset(others)).allowed
 
-            eng = BlastEngine(str(self.home), project=project_id)
-            task_state = eng.get_blackboard_state()["tasks"].get(task_id)
-            if task_state is None:
-                return Refusal(SKIPPED, f"task {task_id} not found")
-            if not validate_run(task_state):
-                log.info("project %s task %s: selected assignment became stale", project_id, task_id)
-                return Refusal(SKIPPED, "stale assignment")
-            verdict = run_gates(self._gates, intent, task_state)
-            if not verdict.allowed:
-                log.info("project %s task %s: %s %s (%s)", project_id, task_id, spec.name,
-                         verdict.kind, verdict.reason)
-                return Refusal(DENIED if verdict.kind == "deny" else DEFERRED,
-                               verdict.reason or verdict.kind)
-
-            step = intent.step
-            assignment = RunAssignment(task=task_id, cwd=candidate.cwd, work=intent.to_work(),
-                                       plan_id=step.plan if step else None,
-                                       step_id=step.step_id if step else None,
-                                       model=intent.model)
-            # Capacity is already reserved: start a dedicated worker, not a queued job.
-            call = AgentCall(candidate.key, assignment)
-            worker = threading.Thread(
-                target=self._run_assignment,
-                args=(project_id, spec, assignment, candidate.key, validate_run,
-                      self.handlers.get(spec.name), call),
-                name=f"blast-{spec.name}-{task_id}",
-                daemon=True,
-            )
-            with self._lock:
-                self._workers.add(worker)
-            try:
-                worker.start()
-            except BaseException:
-                with self._lock:
-                    self._workers.discard(worker)
-                raise
+            assignment = RunAssignment(task=task, cwd=cwd, work=item_work(item, state), item=item.key,
+                                       model=item.model)
+            call = self._launch(project, spec, assignment, key, validate_run)
             submitted = True
             return call
         finally:
             # After submission the worker owns cleanup; otherwise release here.
             if not submitted:
-                self._release_reservation(candidate.key)
+                running.discard(item.key)
+                self._release_reservation(key)
+
+    def _block(self, project: str, task: str, item: Item, reason: str) -> None:
+        """BLOCKED for a denied item, if a gate still denies it on the board under the lock."""
+        def validate_block(t: Dict[str, Any]) -> bool:
+            fresh = items_of(t["entries"]).get(item.key)
+            if fresh is None:
+                return False
+            others = self._running(project, task, t["entries"])
+            return run_item_gates(self._item_gates(), fresh, t, frozenset(others)).kind == DENY
+
+        eng = BlastEngine(str(self.home), project=project)
+        blocked_id = eng.block_item(task, item.key, reason, author=DEFAULT_HARNESS_AUTHOR,
+                                    validate=validate_block)
+        if blocked_id is not None:
+            log.info("task %s: wrote BLOCKED %s for item %s", task, blocked_id, item.key)
+            self._wake.set()
+
+    def _start_adhoc(self, project: str, task: str, spec: RoleSpec, cwd: str,
+                     model: Optional[str]) -> Union[AgentCall, Refusal]:
+        """An ad hoc run of ``spec`` on ``task``: no item, only the deferring gates, one at a time
+        per role and task."""
+        board = BlastEngine(str(self.home), project=project)
+        if board.get_blackboard_state()["tasks"].get(task) is None:
+            return Refusal(SKIPPED, f"task {task} not found")
+        try:
+            reconcile_runs(board, task, alive=self.alive)   # dead runs must not count as active
+        except Exception as exc:  # noqa: BLE001
+            log.warning("project %s task %s: cannot reconcile runs: %s", project, task, exc)
+        state = board.get_blackboard_state()["tasks"][task]
+        verdict = run_item_gates(self._limit_gates, None, state, frozenset())  # type: ignore[arg-type]
+        if not verdict.allowed:
+            return Refusal(DEFERRED, verdict.reason or "deferred")
+
+        def validate_run(t: Dict[str, Any]) -> bool:
+            return t.get("status") == "EXPLORING" and not any(
+                run["started"].get("role") == spec.name and run["started"].get("item") is None
+                and run_is_active(run, alive=self.alive) for run in pair_runs(t["entries"]))
+
+        if state.get("status") != "EXPLORING":
+            return Refusal(SKIPPED, f"task {task} is {state.get('status')}")
+        if not validate_run(state):
+            return Refusal(SKIPPED, f"{spec.name} is already running on {task}")
+        key: RunKey = (project, task, adhoc_key(spec.name))
+        if not self._reserve(key, spec, cwd):
+            return Refusal(DEFERRED, f"no capacity for {spec.name} (slots full, or it is already running on {task})")
+        submitted = False
+        try:
+            assignment = RunAssignment(task=task, cwd=cwd, work=turn_work(state), model=model)
+            call = self._launch(project, spec, assignment, key, validate_run)
+            submitted = True
+            return call
+        finally:
+            if not submitted:
+                self._release_reservation(key)
+
+    def _reserve(self, key: RunKey, spec: RoleSpec, cwd: str) -> bool:
+        lease = self.slots.try_acquire(key, spec.name, cwd, spec.max_running, spec.max_per_cwd)
+        if lease is None:
+            return False
+        with self._lock:
+            self._leases[key] = lease
+        return True
+
+    def _launch(self, project: str, spec: RoleSpec, assignment: RunAssignment, key: RunKey,
+                validate: Callable[[Dict[str, Any]], bool]) -> AgentCall:
+        """Start the worker of a reserved run. Capacity is already reserved: a dedicated worker,
+        not a queued job."""
+        call = AgentCall(key, assignment)
+        worker = threading.Thread(
+            target=self._run_assignment,
+            args=(project, spec, assignment, key, validate, self.handlers.get(spec.name), call),
+            name=f"blast-{spec.name}-{assignment.task}",
+            daemon=True,
+        )
+        with self._lock:
+            self._workers.add(worker)
+        try:
+            worker.start()
+        except BaseException:
+            with self._lock:
+                self._workers.discard(worker)
+            raise
+        return call
 
     def _run_assignment(
         self, project_id: str, spec: RoleSpec, assignment: RunAssignment, key: RunKey,
@@ -537,20 +766,22 @@ class Scheduler:
             self._resolve(call, project_id, task_id, out)
             with self._lock:
                 self._workers.discard(threading.current_thread())
+            # Releasing the lease wakes the scan, which rescans the task the run worked on.
             self._release_reservation(key)
             self._release_scheduler_lock_if_idle()
 
     def _resolve(self, call: AgentCall, project_id: str, task_id: str, out: Dict[str, Any]) -> None:
         """Resolve ``call`` with the run's Effect; reading the board must not leave it pending."""
+        item = call.key[2] if is_item_key(call.key[2]) else None
         try:
             entries: Any = ()
             if out.get("started"):
                 board = BlastEngine(str(self.home), project=project_id).get_blackboard_state(task_id)
                 entries = run_entries(board["entries"], out["started"])
-            effect = Effect.from_run(out, entries)
+            effect = Effect.from_run(out, entries, item=item)
         except Exception:  # noqa: BLE001
             log.exception("%s %s:%s: could not read run effect", out.get("role"), project_id, task_id)
-            effect = Effect.from_run(out)
+            effect = Effect.from_run(out, item=item)
         call.set_result(effect)
 
     def _release_reservation(self, key: RunKey) -> None:
@@ -610,3 +841,10 @@ class Scheduler:
         if self._thread is not None:
             self._thread.join(max(0.0, deadline - time.monotonic()))
         self._release_scheduler_lock_if_idle()
+
+
+__all__ = [
+    "ADHOC", "BILLING_BACKOFF_INITIAL", "BILLING_BACKOFF_MAX", "Candidate", "DROPPED", "HANDLER_STEP",
+    "HandlerError", "Refusal", "RunKey", "Scheduler", "SchedulerAlreadyRunning", "adhoc_key", "check_batch",
+    "is_item_key", "item_work", "turn_work",
+]

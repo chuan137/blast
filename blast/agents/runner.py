@@ -64,7 +64,8 @@ class RunContext:
     work: Mapping[str, Any]
     session_id: str
     resume: bool
-    model: Optional[str] = None  # the plan step's model, if the task is a step that names one
+    model: Optional[str] = None  # the work item's model, if the item names one
+    item: Optional[str] = None   # the work item key (``BLAST_ITEM``); None for an ad hoc run
 
 
 @dataclass(frozen=True)
@@ -73,8 +74,7 @@ class RunAssignment:
     task: str
     cwd: str
     work: Mapping[str, Any]
-    plan_id: Optional[str] = None
-    step_id: Optional[str] = None
+    item: Optional[str] = None  # the work item key; None for an ad hoc run of a role on the task
     model: Optional[str] = None
 
     def __post_init__(self) -> None:
@@ -105,7 +105,7 @@ class RoleSpec:
     max_rounds_per_session: int = 50
     resume: bool = True            # resume the role's last good session on the task
     resume_within: Optional[float] = None  # ...only if it finished at most this many seconds ago (None: any age)
-    model: Optional[str] = None    # the role's default model (None: Claude Code's own); a plan step may name another
+    model: Optional[str] = None    # the role's default model (None: Claude Code's own); a work item may name another
     writes: bool = False           # the role changes the working tree (one writing item runs at a time)
     directs: Optional[str] = None  # the task kind the role directs (set: a director role)
 
@@ -116,6 +116,7 @@ class LiveRuns:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._procs: Dict[Any, subprocess.Popen] = {}
+        self._stopped: Dict[Any, str] = {}  # key -> the outcome its run is to be finished with
         self.abandoning = threading.Event()
 
     def add(self, key: Any, proc: subprocess.Popen) -> None:
@@ -125,6 +126,22 @@ class LiveRuns:
     def discard(self, key: Any) -> None:
         with self._lock:
             self._procs.pop(key, None)
+            self._stopped.pop(key, None)
+
+    def stop(self, key: Any, outcome: str) -> bool:
+        """Kill the process group of run ``key``; its runner then finishes the run with
+        ``outcome``. False when no such process is live here."""
+        with self._lock:
+            proc = self._procs.get(key)
+            if proc is None:
+                return False
+            self._stopped[key] = outcome
+        kill_group(proc, signal.SIGKILL)
+        return True
+
+    def stopped(self, key: Any) -> Optional[str]:
+        with self._lock:
+            return self._stopped.get(key)
 
     def kill_all(self, sig: int = signal.SIGTERM) -> int:
         with self._lock:
@@ -215,7 +232,7 @@ def run(
     """Execute scheduler-approved work and record the process lifecycle.
 
     This function does not choose or validate the assignment and does not write
-    scheduler state such as STEP_START. AGENT_STARTED and AGENT_FINISHED are durable
+    scheduler state. AGENT_STARTED and AGENT_FINISHED are durable
     board records; callers may use the returned result as a prompt to rescan.
     """
     home = Path(home)
@@ -233,7 +250,8 @@ def run(
         resume = sess is not None and sess[1] < spec.max_rounds_per_session
         sid = sess[0] if resume else str(uuid.uuid4())
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=spec.author,
-                         cwd=cwd, work=work, session_id=sid, resume=resume, model=assignment.model)
+                         cwd=cwd, work=work, session_id=sid, resume=resume, model=assignment.model,
+                         item=assignment.item)
         fields: Dict[str, Any] = {"pid": None, "session_id": sid, "resumed": resume,
                                   "work": {"kind": work.get("kind")}}
         if work.get("entry"):
@@ -254,19 +272,15 @@ def run(
         return fields
 
     try:
-        if validate is not None or assignment.plan_id is not None:
+        if validate is not None or assignment.item is not None:
             started = eng.claim_run(
                 task, spec.name, launch, timeout=spec.timeout, author=spec.author, cwd=cwd,
                 validate=validate or (lambda task_state: True),
-                plan_id=assignment.plan_id, step_id=assignment.step_id,
-                stage_id=work.get("stage") if assignment.step_id is not None else None,
-                stage_index=work.get("stage_index") if assignment.step_id is not None else None,
-                model=assignment.model, step_author=spec.author,
+                model=assignment.model, item=assignment.item,
             )
         else:
             started = eng.start_run(
                 task, spec.name, launch, timeout=spec.timeout, author=spec.author, cwd=cwd,
-                plan_id=assignment.plan_id, step_id=assignment.step_id,
             )
     except BaseException:
         if "proc" in box:
@@ -301,6 +315,7 @@ def _execute(
     project, task = ctx.project, ctx.task
     t0 = time.monotonic()
     key = (project, task, started["id"])
+    stopped: Optional[str] = None
     log.info("run %s: started pid=%s", started["id"], started.get("pid"),
              extra={"role": _who(spec.name, started.get("model")), "topic": f"{project}:{task}"})
     try:
@@ -319,9 +334,12 @@ def _execute(
             raise
     finally:
         if live is not None:
+            stopped = live.stopped(key)
             live.discard(key)
 
-    if timed_out:
+    if stopped is not None:
+        outcome = stopped
+    elif timed_out:
         outcome = "timeout"
     elif live is not None and live.abandoning.is_set() and proc.returncode != 0:
         outcome = "abandoned"

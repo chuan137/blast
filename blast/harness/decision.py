@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..agents import EXPLORER, PLANNER, REVIEWER
 from ..agents.limits import DEFAULT_MAX_ATTEMPTS
+from ..agents.runs import Alive, active_runs, pid_alive
 from ..core.plans import DEFAULT_STEP_ROLES, is_auto_task, plan_status
 from .admit import DENY, Gate, retry_gate, roles_gate, run_gates
 
@@ -190,3 +191,13 @@ def decide(t: Task, config: DecisionConfig = DecisionConfig(), *,
            task_id: Optional[str] = None) -> Decision:
     """Derive intents from board state alone; no IO or runtime inspection."""
     return admit_decision(next_steps(t, task_id=task_id), t, config_gates(config))
+
+
+def intent_is_active(task_state: Dict[str, Any], intent: "RunIntent | BlockIntent", *,
+                     now: Optional[float] = None, alive: Alive = pid_alive) -> bool:
+    """Whether the intent's step (or, for a planner intent, any run on the task) has an active run."""
+    entries = task_state.get("entries") or []
+    if intent.step is not None:
+        step = intent.step
+        return bool(active_runs(entries, now, alive, step_id=step.step_id, plan=step.plan))
+    return bool(active_runs(entries, now, alive))
