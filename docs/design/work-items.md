@@ -2,6 +2,8 @@
 
 Status: design, not built. Replaces the plan/stage/planner machinery in `blast/core/plans.py`,
 `blast/harness/decision.py`, `blast/harness/plan_harness.py` and `blast/flows/plan.py`.
+Implementation plan: [work-items-implementation.md](work-items-implementation.md). Follow-up:
+[nested-work-items.md](nested-work-items.md).
 
 ## Goal
 
@@ -33,79 +35,131 @@ Any new kind of work therefore touches `decision`, `admit` and the scheduler.
 - **Two verbs.** `add` declares work; `start` runs it. Agents, flows and people only add. The
   scanner starts. A crash loses nothing, because everything that matters is already on the board.
 - **One way in.** Everything that runs goes through `start` and the gates, including work a
-  supervisor or a person adds.
-- **People use the same records.** Approval is an item, rejection is a block. There is no separate
-  human channel for the harness to interpret.
+  task handler or a person adds.
+- **People use the same records.** Approval is a record on the item, rejection is a block. There
+  is no separate human channel for the harness to interpret.
 
 ## Terms
 
 - **item**: one unit of work on a task. Fields: `key` (unique within the task), `title` (one line
-  for people), `role`, `model`, `after` (keys it waits for), `max_attempts`, `close_only`,
+  for people), `role`, `model`, `after` (keys it waits for), `max_attempts`, `final`, `approve`
+  (it needs a person's approval before it starts; set by the harness, see *People*),
   `payload` (role-specific, opaque to the harness). Stored as an `ITEM` message. Whether an item
   writes the working tree comes from its role, not from the item.
-- **item state**, derived from the board:
+- **item state**, derived from the board. The first matching row wins:
 
   | state | meaning |
   |---|---|
-  | `reported` | has a REPORT, or an accepting HUMAN_REPLY |
+  | `done` | has a REPORT, or (a `human` item) an accepting HUMAN_REPLY |
   | `dropped` | named in a DROP |
   | `blocked` | has a BLOCKED with no RETRY after it |
   | `running` | has an active run |
-  | `ready` | none of the above, every `after` key reported, role is not `human`, task not held |
-  | `pending` | anything else: waiting for dependencies or for a person |
+  | `ready` | every `after` key done, role is not `human`, approved if `approve` is set, task not held |
+  | `waiting` | anything else: on dependencies or on a person |
 
+- **waiting on a person**: a waiting item whose `after` keys are all done and which is a `human`
+  item or an unapproved `approve` item. An item whose dependencies are not done waits on them, not
+  on a person, whatever its role.
 - **over budget**: the task's run cost has reached its `max_cost_usd`. Read from the board. An
-  over-budget task has no ready items except `close_only` ones.
-- **idle**: a task with no running items, no ready items, no pending `human` items, and not held.
-- **supervisor**: per-task-kind object that decides what happens when a task goes idle.
-- **expander**: any item whose result adds more items. The planner is an LLM expander; a flow's
-  `when`/`switch` is a Python expander.
+  over-budget task has no ready items except `final` ones.
+- **idle**: a task with no running items, no ready items, no items waiting on a person, and not
+  held.
+- **task handler**: per-task-kind harness code that decides how a task starts, continues and ends.
+  The harness calls it only when the task goes idle. It either adds a director item or closes the
+  task itself.
+- **director**: an item that decides what the task does next. Its REPORT may carry `items`, `drop`,
+  `retry` or `close`; no other item's may. Only the task handler adds a director item, and only when the
+  task is idle, so a task has at most one director at a time and nothing else runs beside it. A
+  role is a director role when its `directs` property is set: `planner` directs a `planned` task,
+  `decider` will direct a `deliberation` task.
 
 ## Board records
 
 | Action | Kind | Fields | Written by |
 |---|---|---|---|
-| `ITEM` | msg | key, title, role, model, after, max_attempts, close_only, payload, group (display only) | `harness.add` |
-| `REPORT` | msg | item key, summary, optional `items` and `drop` (expander output), optional `close` | the run, through the harness |
-| `BLOCKED` | msg | item key, reason | a denying gate, the run, or a rejecting HUMAN_REPLY |
-| `HUMAN_REPLY` | msg | item key, text, `reject` (default false) | a person; settles a `human` item |
-| `DROP` | msg | item keys, reason | a person, or the harness for an expander's `drop` |
-| `RETRY` | msg | item key | a person |
+| `ITEM` | msg | key, title, role, model, after, max_attempts, final, approve, payload, group (display only) | `harness.add` |
+| `REPORT` | msg | item key, summary, optional `items`, `drop`, `retry` and `close` (director only) | the run, through the harness |
+| `BLOCKED` | msg | item key, reason | a denying gate, the run (`blast bb report --blocked`), or a rejecting HUMAN_REPLY |
+| `HUMAN_REPLY` | msg | item key, text, `reject` (default false) | a person; settles a `human` item, or rejects an item waiting for approval |
+| `APPROVE` | msg | item key | a person; approves an `approve` item |
+| `DROP` | msg | item keys, reason | a person, or the harness for a director's `drop` |
+| `RETRY` | msg | item key | a person, or the harness for a director's `retry` |
 | `HOLD` / `RELEASE` | msg | reason | a person |
 | `RESOLVE_TASK` | msg | status, summary, learnings | `harness.apply(Close)` |
 
-`STEP_START`, `AGENT_STARTED`, `AGENT_FINISHED` stay as they are, keyed by item.
+Every msg also has `author` and `summary` (`REQUIRED_FIELDS` in `core/common.py`). The writer fills
+`summary` from the record's own text, so nobody writes it twice: `title` for ITEM, `reason` for
+BLOCKED, DROP and HOLD/RELEASE, `text` for HUMAN_REPLY, `retry <key>` for RETRY and
+`approve <key>` for APPROVE.
 
-Removed: `PLAN` (and its decisions `plan`, `next`, `escalate`, `ask`, `done`, `give_up`), stages,
-`stage_index`. No migration: there are no production boards.
+The table lists only the records of work items. The deliberation messages (`PROPOSE`,
+`SPIKE_RESULT`, `CRITIQUE`, `DECIDER_CHECK`, `CHECKPOINT`, `COMPACT_SUMMARY`) are unchanged. Moving
+topics onto items is a follow-up: a `deliberation` task kind whose turns are items and whose decider
+is its director, so that PROPOSE, SPIKE_RESULT, CRITIQUE and DECIDER_CHECK become REPORTs with a
+`contribution` field. CHECKPOINT and COMPACT_SUMMARY stay separate: they summarise the whole task,
+and the engine reads context from the latest one.
+
+`AGENT_STARTED` and `AGENT_FINISHED` stay and carry the item key. `STEP_START` is removed with no
+replacement: it was written in the same append as `AGENT_STARTED` and only existed to carry the
+stage index.
+
+Removed: `PLAN` (and its decisions `plan`, `next`, `escalate`, `ask`, `done`, `give_up`),
+`STEP_START`, stages, `stage_index`. No migration: there are no production boards.
 
 A task gets `kind` (default `planned`) and `approve` (default `none`), set at declare time. `kind`
-selects the supervisor; `approve` is described under *People*.
+selects the task handler; `approve` is described under *People*.
 
 ## Harness API
 
 ```python
 add(task, items) -> list[str]          # validate, one atomic append
-start(task, item) -> Future[Effect]    # deps gate, then roles/retry/writer/throttle/budget gates,
-                                       # reserve, launch; a refusal is an Effect (deferred/denied/skipped)
-apply(task, result)                    # supervisor result: items -> add, Close -> RESOLVE_TASK, None -> nothing
+start(task, item, running) -> Future[Effect]  # deps gate, then roles/retry/writer/throttle/budget
+                                       # gates, reserve, launch; a refusal is an Effect
+                                       # (deferred/denied/skipped); `running` is the set of running keys
+apply(task, result)                    # task handler result: items -> add, Close -> RESOLVE_TASK
 drop(task, keys, reason)               # DROP for the keys and every item that depends on them
 ```
 
-`add` validates: known roles, a model the role allows, no `:` in keys, `after` keys exist (on the board or in the
-batch), no cycles, item limits per task. An item identical to one already on the board is skipped,
-so adding twice is safe. The same key with different content is an error.
+`add` validates: known roles, a model the role allows, no `:` or `@` in keys, `after` keys exist
+(on the board or in the batch) and are not dropped, no cycles, item limits per task, and no item
+with a director role unless the call comes from `apply` (the task handler). An item identical to
+one already on the board is skipped, so adding twice is safe. The same key with different content
+is an error.
 
-Expander output:
+Item state, `ready`, `idle`, `why_idle` and the validation in `add` are pure functions in
+`blast/core`. The writes (`add`, `drop`, the REPORT of a run) are engine methods that validate and
+append under the board lock. The scheduler and the `blast bb` CLI call the same methods, so a
+record written by an agent's CLI process is checked exactly like one written by the scheduler.
 
-- The agent submits its REPORT through the CLI. The CLI validates `items`, `drop` and `close`
-  and returns the error to the agent, which corrects it in the same run. A run that ends without
-  a valid REPORT is a failed attempt; the retry gate blocks the item when attempts run out.
-- The harness writes the REPORT together with the new ITEMs, the DROP or the RESOLVE_TASK in one
-  append. Agents never call `add` themselves.
-- The harness prefixes the keys an expander emits with the expander's key
-  (`planner@41/review`), so two rounds cannot collide.
-- A planner REPORT must carry `items` or `close`. A REPORT with neither is invalid.
+Worker output:
+
+- A run ends its item with `blast bb report`. A REPORT says the item's success criterion was met.
+- A run that cannot meet the criterion ends with `blast bb report --blocked --reason "..."`,
+  which writes BLOCKED. This is a valid end of the run, not a failed attempt. The item's
+  dependants stay waiting, and the director sees the block in `why.blocked` when the task goes
+  idle. Without it, a negative result would be `done` and start its dependants at once.
+- A run that ends with neither is a failed attempt; the retry gate blocks the item when attempts
+  run out.
+
+Director output:
+
+- The agent submits its REPORT through the CLI. The CLI validates `items`, `drop`, `retry` and
+  `close` and returns the error to the agent, which corrects it in the same run.
+- The engine writes the REPORT together with the new ITEMs, the DROP, the RETRYs or the
+  RESOLVE_TASK in one append. Agents never call `add` themselves.
+- Keys are flat: an item the director calls `review` is `review` on the board, so people and
+  later rounds can name it. A key already on the board with different content is a validation
+  error, and the director picks another key in the same run. Only director items carry a
+  generated key (`planner@<basis_id>`); `@` is reserved for them.
+- A director REPORT must carry `items`, `retry` or `close`. A REPORT with none of them is invalid.
+- `retry` may only name blocked items. `drop` may name any item that is not done.
+- Blocked items do not outlive a director REPORT. In the same append the engine writes a RETRY
+  for each key in `retry` and drops every other blocked item with its dependants. A retried item
+  keeps its key and its dependants. What the director wants instead of a dropped item it adds
+  under a new key. The engine reads only the board for this, not the item's payload or role.
+- A director cannot emit another director item. The next director comes from the task handler
+  when the director's items have finished and the task is idle again.
+- A REPORT from a role that does not direct may not carry `items`, `drop`, `retry` or `close`.
 
 Gate verdicts:
 
@@ -116,7 +170,7 @@ Gate verdicts:
 | `writer_gate`, `throttle_gate`, scheduler `budget_gate` | defer | item stays ready, tried on a later scan |
 
 The task budget is not a gate. It is part of `ready` (see *over budget*), so that an over-budget
-task goes idle and its supervisor can close it. The scheduler-wide cap (`budget_usd`) stays a
+task goes idle and its task handler can close it. The scheduler-wide cap (`budget_usd`) stays a
 deferring gate and never makes a task idle.
 
 ## Control loop
@@ -125,60 +179,101 @@ The scanner is a reconciler: it observes the board and acts to move each task fo
 
 ```python
 for task in open_tasks():              # auto tasks in EXPLORING, as today
-    items = ready(task)
-    if items:
-        for item in items:
-            harness.start(task, item)
-    elif idle(task):
-        harness.apply(task, supervisor(task).on_idle(task, why_idle(task)))
+    running = running_keys(task)       # active runs and reserved slots
+    stop_dropped(task, running)        # a running item named in a DROP is stopped
+    if idle(task, running):
+        harness.apply(task, task_handler(task).on_idle(task, why_idle(task)))
+        task = reload(task)
+    for item in ready(task, running):
+        harness.start(task, item, running)   # adds item.key to running when it reserves
 ```
 
+- Idle is checked first, so an item the task handler adds starts in the same scan.
+- `running` is passed to `ready`, `idle` and the gates, and `start` adds to it. The second of two
+  ready writing items therefore sees the first as running and `writer_gate` defers it, although
+  the first run has not written `AGENT_STARTED` yet.
+- `start` puts the item's payload and the REPORTs of its `after` items in the run's first prompt,
+  and sets `BLAST_ITEM`. The Stop hook is one rule for every role: the run may stop when
+  `$BLAST_ITEM` has a REPORT or a BLOCKED.
 - When a run ends, the scheduler rescans that task. Nothing registers back: the board is the
-  registry. The periodic scan picks up records written by other processes (a person's CLI).
-- Dependencies are one pure function, `ready(task)`. The scanner uses it to find candidates;
+  registry. The periodic scan picks up records written by other processes (a person's CLI, an
+  agent writing through the CLI).
+- The loop checks state on every scan; it keeps no memory of earlier firings. It cannot fire the
+  task handler twice for one idle period, because every `on_idle` result takes the task out of idle
+  (see *Task handler*). The task becomes idle again only through a new record. One scheduler
+  process runs the scan, so `apply` has written before the next check.
+- A ready item is always passed to `start`; the scanner never filters it out. An item whose role
+  has no subscribed agent is denied by `roles_gate` (BLOCKED), so it cannot sit ready forever.
+- A new task has no items, so it is idle with `why = start` and the task handler starts it on the
+  first scan. To have a person start a task instead, leave it untagged (only auto tasks are
+  scanned) or declare it held and RELEASE it.
+- Dependencies are one pure function, `ready(task, running)`. The scanner uses it to find candidates;
   `start` checks it again as the first gate (`deps_gate`), because `start` has other callers and the
   board may have changed since the scan.
-- An item whose dependency is blocked stays pending until the task is idle; the supervisor then
-  sees the block in `why.blocked`. The supervisor does not fire while other branches are running.
+- An item whose dependency is blocked stays waiting until the task is idle; the task handler then
+  sees the block in `why.blocked`. The task handler does not fire while other branches are running.
 - A failed run writes no REPORT, so its item is ready again and is retried until `retry_gate`
   denies it. Attempts are counted per item key since its last RETRY; billing errors do not count.
 
-## Supervisor
+## Task handler
 
 ```python
-class Supervisor(Protocol):
-    def on_idle(self, task: Task, why: Why) -> Sequence[Item] | Close | None: ...
+class TaskHandler(Protocol):
+    def on_idle(self, task: Task, why: Why) -> Sequence[Item] | Close: ...
 
-def supervisor(task) -> Supervisor:
-    return SUPERVISORS[task.get("kind", "planned")]
+def task_handler(task) -> TaskHandler:
+    return TASK_HANDLERS[task.get("kind", "planned")]
 ```
 
-`why_idle(task)` returns `Why(kind, blocked, basis_id)`. The first matching row wins:
+`on_idle` must move the task. It returns `Close`, or a batch of items in which:
+
+- `after` names only items of the same batch, never items already on the board;
+- so at least one item has no dependencies, and that root is ready or waits on a person.
+
+Either way the task is no longer idle once `apply` has written the result: a ready root starts
+(or is deferred and stays ready), a `human` item waits for a person, and a denied root writes
+BLOCKED, which makes the task idle again with a new `why`. `apply` rejects a result that breaks
+these rules as a task handler error. There is no "do nothing" result.
+
+`why_idle(task)` returns `Why(kind, blocked, basis_id)`. The first matching row wins. `blocked`
+lists the blocked items with their reasons for every kind, not only for `stuck`:
 
 | kind | situation |
 |---|---|
 | `over_budget` | the task is over budget |
-| `stuck` | some item is blocked; `blocked` lists them with their reasons |
-| `drained` | every item is reported or dropped |
+| `stuck` | some item is blocked |
+| `drained` | every item is done or dropped |
 | `start` | the task has no items |
 
-`basis_id` is the task's last board entry id. Supervisors put it in the keys of the items they
-add (`planner@<basis_id>`), so a second firing on the same state is a duplicate that `add` skips.
+The rows cover every idle task. An item left waiting on an idle task waits on a dependency, and
+that dependency is blocked (`stuck`) or held back by the budget (`over_budget`): `add` refuses a
+dropped `after` key and `drop` takes dependants with it, so nothing can wait on a dropped item.
 
-Supervisors are pure: they read their arguments and return a value. If one raises, the harness
-writes a HARNESS_STEP error and skips the task until another record is appended after that error.
+`basis_id` is the task's last board entry id. Task handlers put it in the keys of the items they
+add (`planner@<basis_id>`), so a firing replayed after a crash is a duplicate that `add` skips.
+
+Task handlers are pure: they read their arguments and return a value. If one raises, or returns a
+result `apply` rejects, the harness writes a HARNESS_STEP error and skips the task until another
+record is appended after that error.
+
+The task handler is the only source of director items (see *director*). This keeps one place that
+decides when a task is directed, puts at most one director on a task at a time, and means a
+director's `close` never races other running items.
 
 Built in:
 
-- **`planned`** adds one planner item with `why` in its payload.
-  - On `over_budget` the item is `close_only`: it is exempt from the task budget and its REPORT
+- **`planned`** adds one planner item (its director) with `why` in its payload.
+  - On `over_budget` the item is `final`: it is exempt from the task budget and its REPORT
     must be `close`.
-  - On `stuck`, when the planner reports, the harness drops the items in `why.blocked` and their
-    dependants in the same append. The planner adds again, under new keys, what it still wants.
-  - It closes the task ABANDONED instead when `why.blocked` contains a planner item, or when the
-    task has reached its limit of planner items. This is what ends a planner that keeps failing.
-- **`fixed`** closes the task: RESOLVED when drained, ABANDONED when stuck, BUDGET_LIMITED when over
-  budget.
+  - On `stuck` the item's payload carries `why.blocked`, so the planner can retry or replace the
+    blocked items (see *Director output*). The handler does nothing else for this kind.
+  - It closes the task instead of adding a planner when `why.blocked` contains a planner item,
+    whatever the kind, or when the task has reached its limit of planner items: BUDGET_LIMITED
+    when over budget, else ABANDONED. This is what ends a planner that keeps failing, including a
+    `final` one.
+- **`fixed`** has no director. It runs a flow (see *Flows*): on idle it returns the flow's next
+  items, and when the flow has none left it closes the task: RESOLVED when drained, ABANDONED when
+  stuck, BUDGET_LIMITED when over budget.
 
 ## People
 
@@ -186,31 +281,41 @@ A person watches the board and acts on it with the same records the harness uses
 
 | A person wants to | Record | Effect |
 |---|---|---|
-| answer or approve | `HUMAN_REPLY` on a `human` item | the item is reported; its dependants become ready |
-| reject | `HUMAN_REPLY` with `reject` | the harness writes BLOCKED with the reply as reason; the task goes stuck when idle |
-| add work | `ITEM` through `add` | runs through `start` and the gates like any item |
+| answer | `HUMAN_REPLY` on a `human` item | the item is done; its dependants become ready |
+| approve | `APPROVE` on an item waiting for approval | the item is ready |
+| reject | `HUMAN_REPLY` with `reject`, on a `human` item or an item waiting for approval | the harness writes BLOCKED with the reply as reason; the task goes stuck when idle |
+| add work | `ITEM` through `add` | runs through `start` and the gates like any item; director roles are refused |
 | cancel work | `DROP` | the items and their dependants are dropped; a running item is stopped |
 | try a blocked item again | `RETRY` | the block is cleared and the attempt count restarts |
-| pause a task | `HOLD`, then `RELEASE` | nothing new starts and the supervisor does not fire; running items finish |
+| pause a task | `HOLD`, then `RELEASE` | nothing new starts and the task handler does not fire; running items finish |
 
-- A HUMAN_REPLY without an item key goes to the task's only pending `human` item. With several
-  pending, the CLI asks which one.
-- `human` items are never started: `ready` excludes them. They sit pending until a person replies,
-  and they keep the task from going idle.
+- A HUMAN_REPLY or APPROVE without an item key goes to the task's only item waiting on a person.
+  With several waiting, the CLI asks which one.
+- `human` items are never started: `ready` excludes them. They wait until a person replies. Once
+  their `after` keys are done they keep the task from going idle; before that they do not, so a
+  blocked dependency still reaches the task handler.
 - A plain message from a person does not interrupt running work. The next planner item reads it.
-  To change course at once, hold the task and drop or add items.
+  To change course at once, hold the task and drop or add items. To ask for a new plan, drop the
+  pending items: the task goes idle and the task handler adds a planner.
 
 **Approval.** A task's `approve` setting makes agents semi-automatic:
 
 | `approve` | effect |
 |---|---|
-| `none` | expander output runs as soon as it is ready |
+| `none` | director output runs as soon as it is ready |
 | `writes` | items with a writing role wait for approval |
-| `all` | every item an expander emits waits for approval |
+| `all` | every item a director emits waits for approval |
 
-The harness applies it when it writes an expander's REPORT: it adds one `human` item
-(`<expander key>/approve`) and puts it in the `after` of the gated items. The planner cannot skip
-it, because the planner does not write the items. Items a person adds are not gated.
+The engine applies it when it writes a director's REPORT: it sets `approve` on each gated item.
+The planner cannot skip it, because the planner does not write the items. Items a person adds are
+not gated.
+
+- A gated item waits for its `after` keys like any item. When they are done it waits on a person,
+  who then decides with the upstream reports in hand.
+- Approval is per item: a person can approve one item of a batch and reject another.
+- While a gated item's dependencies are not done it does not keep the task from going idle, so a
+  blocked dependency reaches the planner without a person answering first.
+- `human` stays the role for questions and tasks a person does. Approval is not an item.
 
 **Reading the board.** Every item has a `title` written for people; keys are for the harness. The
 dashboard shows item state from the table in *Terms*, and lists what waits for a person first.
@@ -219,15 +324,16 @@ dashboard shows item state from the table in *Terms*, and lists what waits for a
 
 | Before | After |
 |---|---|
-| no plan yet: `plan` | `start`: the supervisor adds a planner item |
-| `stage_done` | `drained`: the supervisor adds a planner item |
-| `failed` | `stuck`: the supervisor adds a planner item with the blocked list |
-| `over_budget` | `over_budget`: a `close_only` planner item |
+| no plan yet: `plan` | `start`: the task handler adds a planner item |
+| `stage_done` | `drained`: the task handler adds a planner item |
+| `failed` | `stuck`: the task handler adds a planner item with the blocked list |
+| `over_budget` | `over_budget`: a `final` planner item |
 | decision `plan` with stages | REPORT with `items`; a stage becomes items with shared `after` |
 | decision `next` | gone: dependencies replace stages |
-| decision `ask` | REPORT with items `[human q, planner after q]`; HUMAN_REPLY reports `q` |
+| decision `ask` | REPORT with items `[human q]`; HUMAN_REPLY settles `q`, the task goes idle, and the task handler adds the next planner |
 | decision `done` / `give_up` | REPORT with `close` |
 | decision `escalate` (manager) | gone |
+| planner priority over steps | gone: the planner only runs when nothing else can |
 | `max_plans` | a limit on planner items per task |
 | `max_writes_per_stage = 1` | writer gate: at most one running item with a writing role per task |
 | `planner_due` (hooks, CLI hints) | the running planner item's `why` payload |
@@ -239,11 +345,13 @@ Flows are an authoring layer above `add`. The scanner never sees them.
 - `seq`, `par` and `retry` compile to items when the flow is added: `seq(a, par(b, c), d)` gives
   `a`, then `b` and `c` after `a`, then `d` after `b, c`; `retry(x, n)` sets `max_attempts`.
 - Keys come from the flow's structure (`review/par.1/b`), so adding the same flow again is a no-op.
-- `when` and `switch` compile to a `fn` item: a registered Python function that returns the items
-  of the chosen branch (an expander). The board stores the function's registered name, so it must
-  be importable and stable across restarts.
-- A `fn` item goes through `start` like any item. It runs in the scheduler process, takes no slot,
-  and passes only `deps_gate` and `retry_gate`. An exception is a failed attempt.
+- `when` and `switch` are decided by the `fixed` task handler, not by an item. A `fixed` task names
+  a registered flow at declare time (`flow`). On idle the task handler walks the flow: the parts
+  already on the board are behind it; at the next `when` or `switch` it evaluates the condition on
+  the reports and returns the chosen branch's items, up to the next branch point. The board stores
+  the flow's registered name, so it must be importable and stable across restarts.
+- So `seq(a, when(p, b, c), d)` runs `a`, goes idle, the task handler picks `b` or `c` and adds it
+  with `d` after it. Each branch point is one idle.
 
 Flows are optional. The planner plus `after` covers everything that runs today.
 
@@ -264,22 +372,22 @@ Added later, each as its own step:
 
 | Addition | What it is |
 |---|---|
-| triggers | a pure function from a new record to items, passed to `add`; keys carry the record id, so a second firing is a duplicate |
-| mid-run `add` | an agent adds items during its run; keys are prefixed with its item key |
+| triggers | a pure function from a new record to items, passed to `add`; keys carry the record id, so a second firing is a duplicate; no director items |
+| mid-run `add` | an agent adds items during its run; no director items |
 | `CLAIM` record | a lease with expiry on an item; `start` becomes one claimer among several |
 | cross-task `after` | an item waits for an item of another task |
 | worktree isolation | more than one writing item at a time |
 
-**Possible blockers in this design.** The first three need care during the work-item build; the
-rest can wait.
+**Possible blockers in this design.** 1 and 3 need care during the work-item build, and 2 is
+resolved; the rest can wait.
 
 | # | Issue | Blocks | What to do |
 |---|---|---|---|
 | 1 | `running` is not board state. It comes from `active_runs` with `pid_alive`, which only works on the scheduler's machine. | independent workers | Now: `ready` and `idle` take the set of running keys as an argument and read nothing else outside the board. Later a `CLAIM` lease supplies that set. |
-| 2 | `close` is only defined for an idle task. With several expanders, one can close while other items run. | coordinated swarm | Now: decide the rule. Suggested: a `close` while other items are running or ready is invalid, except from a `close_only` item, which drops the rest. |
+| 2 | A `close` while other items run. | — | Resolved: only the task handler adds a director, only on idle, so nothing else runs when a director closes. |
 | 3 | Keys have no reserved separator for a task. | cross-task `after` | Now: `add` rejects `:` in keys, so `task:key` stays free. |
-| 4 | "Agents never call `add`": output is only accepted in the final REPORT. | mid-run publishing | Later: relax the rule. `add` already validates and prefixes, so it is a new caller, not a new path. |
-| 5 | The supervisor fires only on idle; nothing reacts to a single record. | event-driven work | Later: triggers. They call `add` and need no change here. |
+| 4 | "Agents never call `add`": output is only accepted in the REPORT that ends the run. | mid-run publishing | Later: relax the rule. `add` already validates, so it is a new caller, not a new path. |
+| 5 | The task handler fires only on idle; nothing reacts to a single record. | event-driven work | Later: triggers. They call `add` and need no change here. |
 | 6 | The writer gate allows one writing item per task, and the tree is shared by every task in the same directory. | parallel writers | Later: worktree isolation, then the gate counts per worktree. |
 | 7 | One `SchedulerLock` per BLAST_HOME; appends are serialised with `flock` on the board file. Safe for many processes on one machine, not across machines. | independent workers on several machines | Later: the database case in *No job database*. |
 | 8 | Every scan replays the task's board; a swarm writes far more records. | throughput | Later: the derived index in *No job database*. |
@@ -290,6 +398,7 @@ Rules that keep the swarm possible while building work items:
 - `ready`, `idle`, `why_idle` and the gates read only their arguments. Process state (`Slots`,
   PID checks) stays in the scheduler.
 - `add` is the only way to create items, whoever calls it.
+- Only the task handler adds director items.
 - Runs are keyed by item key, so a claim can attach to an item later without a schema change.
 
 ## No job database
@@ -307,24 +416,24 @@ schedulers across machines.
 
 - `flows/plan.py` (`run_plan`); the threads in `flows/combinators.py` (they become compile functions)
 - `planner_due`, `_planner_reason`, `PlannerReason`, `StepRef`, `RunIntent`, `BlockIntent`, `Decision`
+- `STEP_START`, `attempts_since_progress`, `BLAST_STEP` (replaced by `BLAST_ITEM`)
 - stages, `next`, `escalate`, `PlanState.stage_index`, `plan_status` stage fields
 - in `core/plans.py`: `plan_state`, `normalize_stages`, and the stage limits in `PlanLimits`
 - `harness/plan_harness.py` (the uncommitted draft), folded into `ready`/`idle`/`why_idle`
 
 ## Build order
 
-1. `ITEM`, `DROP`, `RETRY`, `HOLD`/`RELEASE` records; `add`, `drop`, item state, `ready`, `idle`,
-   `why_idle` as pure functions over task state, with tests.
-2. `deps_gate` and `writer_gate`; gates take `Item`; `retry_gate` counts attempts by item key.
-3. Scheduler on `Item`: run key = item key, active check by key, `start`, `apply`; delete
-   `BlockIntent`.
-4. Supervisors `planned` and `fixed`; scanner calls `on_idle`.
-5. Planner prompt and CLI: REPORT with `items` / `drop` / `close` replaces `blast plan --decision`;
-   delete `PLAN`, stages, `run_plan`.
-6. People: `human` items, HUMAN_REPLY with `reject`, the `approve` setting, CLI for drop, retry
-   and hold; dashboard by item state.
-7. Flows as compilers (`seq`, `par`, `retry`), replacing the combinator threads; then `fn` items
-   for `when`/`switch`.
+Tasks and steps are in [work-items-implementation.md](work-items-implementation.md). In short:
+
+1. Records and item state as pure functions in `blast/core/items.py`.
+2. Engine writes: `add`, `drop`, the item REPORT, runs keyed by item.
+3. Gates on `Item`: `deps_gate`, `writer_gate`, `retry_gate` by item key.
+4. Scheduler on `Item`: `start`, `apply`, the reconciler scan.
+5. Task handler `planned`.
+6. Agent surface: `blast bb report` for workers and directors, prompts, the Stop hook.
+7. People: `human` items, approval, CLI for add, drop, retry and hold; dashboard by item state.
+8. Delete `PLAN`, stages, `decision.py`, `run_plan`.
+9. Flows as compilers (`seq`, `par`, `retry`), then `when` and `switch` in the `fixed` handler.
 
 ## Open questions
 
@@ -332,9 +441,10 @@ schedulers across machines.
   `max_steps_per_stage`.
 - Generator flows (`flows/driver.py`, `Scheduler.own`, `submit`, `launch`): they cannot compile to
   items and are lost on a crash. Delete them with `run_plan`, or keep them for short scripted runs.
-- What a `close` does while other items are running or ready (see *Swarm*, blocker 2).
 - Whether `approve` should also gate items added by a flow or a trigger.
-- Whether a person's plain message should wake the supervisor instead of waiting for the next
+- Whether a person's plain message should wake the task handler instead of waiting for the next
   planner item.
 - Whether `human` items need a timeout or reminder.
+- Deliberation as a task kind (see *Board records*): when, and whether the reviewer hook and
+  `record_turn`'s turn order then go away.
 - Dashboard layout without stages: group by `group` label, or draw the `after` graph.
