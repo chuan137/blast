@@ -13,6 +13,7 @@ from blast.core import (
     entry_text,
     headline,
 )
+from blast.core.items import Item, ItemRejected, RoleTraits, item_state, items_of
 from blast.dashboard import replay_blackboard
 from fakes import FakeEmbedder, bound_engine
 
@@ -561,3 +562,380 @@ def test_entry_text_is_the_summary_or_an_event_description():
     assert entry_text(step) == "step a started (stage s1, explorer on haiku, plan t1.2)"
     assert entry_text({"kind": "event", "action": "TASK_UPDATED", "changes": {"tags": ["a", "b"]},
                        "reason": "triage"}) == "updated: tags=[a, b] (triage)"
+
+
+# -- work items (docs/design/work-items.md): engine writes ------------------------------------
+
+ITEM_ROLES = {
+    "explorer": RoleTraits(),
+    "implementer": RoleTraits(writes=True),
+    "human": RoleTraits(),
+    "planner": RoleTraits(directs="planned"),
+}
+
+
+def _it(key, role="explorer", **kw):
+    return Item(key=key, title=f"do {key}", role=role, **kw)
+
+
+def _items_task(engine, approve="none"):
+    engine.declare_task(None, title="Items", approve=approve)
+    return "t1"
+
+
+def _bytes(engine):
+    return engine.blackboard_file.read_bytes()
+
+
+def _acts(engine, tid, n):
+    return [e["action"] for e in engine.get_blackboard_state(tid)["entries"][-n:]]
+
+
+def _with_planner(engine, approve="none", **kw):
+    tid = _items_task(engine, approve)
+    engine.add_items(tid, [_it("planner@t1#1", "planner", **kw)], roles=ITEM_ROLES, from_handler=True)
+    return tid, "planner@t1#1"
+
+
+def _report(engine, tid, key, summary="Done.", **kw):
+    return engine.report_item(tid, key, summary, roles=ITEM_ROLES, **kw)
+
+
+def test_declare_task_kind_and_approve(engine):
+    engine.declare_task(None, title="Default")
+    t = engine.get_blackboard_state("t1")
+    assert (t["kind"], t["approve"]) == ("planned", "none")
+    engine.declare_task(None, title="Fixed", kind="fixed", approve="writes")
+    t = engine.get_blackboard_state("t2")
+    assert (t["kind"], t["approve"]) == ("fixed", "writes")
+    assert t["entries"][0]["kind"] == "event" and t["entries"][0]["task_kind"] == "fixed"
+    with pytest.raises(ValueError, match="approve"):
+        engine.declare_task(None, title="Bad", approve="some")
+
+
+def test_add_items_writes_one_item_per_new_key_and_is_idempotent(engine):
+    tid = _items_task(engine)
+    assert engine.add_items(tid, [_it("a"), _it("b", after=("a",))], roles=ITEM_ROLES) == ["a", "b"]
+    t = engine.get_blackboard_state(tid)
+    a = t["entries"][-2]
+    assert a["action"] == "ITEM" and a["summary"] == "do a" and a["author"] == "agent"
+    assert list(items_of(t["entries"])) == ["a", "b"]
+    before = _bytes(engine)
+    assert engine.add_items(tid, [_it("a"), _it("b", after=("a",))], roles=ITEM_ROLES) == []
+    assert _bytes(engine) == before
+
+
+def test_add_items_rejects_without_writing(engine):
+    tid = _items_task(engine)
+    before = _bytes(engine)
+    with pytest.raises(ItemRejected, match="director"):
+        engine.add_items(tid, [_it("ok"), _it("p", "planner")], roles=ITEM_ROLES)
+    with pytest.raises(ItemRejected, match="title"):
+        engine.add_items(tid, [Item(key="x", title=" ", role="explorer")], roles=ITEM_ROLES)
+    assert _bytes(engine) == before
+
+
+def test_add_items_accepts_plain_dicts(engine):
+    tid = _items_task(engine)
+    assert engine.add_items(tid, [{"key": "a", "title": "A", "role": "explorer"}], roles=ITEM_ROLES) == ["a"]
+
+
+def test_item_writes_refuse_a_closed_task(engine):
+    tid = _items_task(engine)
+    engine.resolve_task(tid, "Done.")
+    with pytest.raises(TaskClosedError):
+        engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
+
+
+def test_drop_items_takes_dependants(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a"), _it("b", after=("a",)), _it("c", after=("b",)), _it("d")],
+                     roles=ITEM_ROLES)
+    did = engine.drop_items(tid, ["a"], "Not needed.", author="human")
+    rec = engine.get_blackboard_state(tid)["entries"][-1]
+    assert rec["id"] == did and rec["action"] == "DROP"
+    assert rec["keys"] == ["a", "b", "c"] and rec["reason"] == rec["summary"] == "Not needed."
+    # Everything named is dropped already: nothing to write.
+    before = _bytes(engine)
+    assert engine.drop_items(tid, ["b"], "Again.") is None
+    assert _bytes(engine) == before
+
+
+def test_drop_items_rejects_unknown_and_done_keys(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a"), _it("b")], roles=ITEM_ROLES)
+    _report(engine, tid, "a")
+    before = _bytes(engine)
+    with pytest.raises(ItemRejected, match="no item 'ghost'"):
+        engine.drop_items(tid, ["b", "ghost"], "x")
+    with pytest.raises(ItemRejected, match="done"):
+        engine.drop_items(tid, ["a"], "x")
+    assert _bytes(engine) == before
+
+
+def test_retry_only_a_blocked_item(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
+    with pytest.raises(ItemRejected, match="not blocked"):
+        engine.retry_item(tid, "a")
+    engine.block_item(tid, "a", "Cannot reach the server.")
+    rid = engine.retry_item(tid, "a", author="human")
+    rec = engine.get_blackboard_state(tid)["entries"][-1]
+    assert rec["id"] == rid and (rec["action"], rec["item"], rec["summary"]) == ("RETRY", "a", "retry a")
+    assert item_state(engine.get_blackboard_state(tid), "a") == "ready"
+
+
+def test_approve_only_an_item_waiting_for_approval(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a"), _it("w", approve=True)], roles=ITEM_ROLES)
+    with pytest.raises(ItemRejected, match="not waiting for approval"):
+        engine.approve_item(tid, "a")
+    engine.approve_item(tid, "w")
+    rec = engine.get_blackboard_state(tid)["entries"][-1]
+    assert (rec["action"], rec["item"], rec["summary"], rec["author"]) == ("APPROVE", "w", "approve w", "human")
+    with pytest.raises(ItemRejected, match="not waiting for approval"):
+        engine.approve_item(tid, "w")  # already approved
+
+
+def test_hold_and_release(engine):
+    tid = _items_task(engine)
+    with pytest.raises(ItemRejected, match="not held"):
+        engine.release_task(tid)
+    engine.hold_task(tid, "Looking at the plan.")
+    rec = engine.get_blackboard_state(tid)["entries"][-1]
+    assert (rec["action"], rec["reason"], rec["summary"]) == ("HOLD", "Looking at the plan.", "Looking at the plan.")
+    with pytest.raises(ItemRejected, match="already held"):
+        engine.hold_task(tid, "Again.")
+    engine.release_task(tid, "Go on.")
+    assert _acts(engine, tid, 1) == ["RELEASE"]
+
+
+def test_block_item_validate_callback_and_states(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a"), _it("b")], roles=ITEM_ROLES)
+    before = _bytes(engine)
+    seen = []
+    assert engine.block_item(tid, "a", "No.", validate=lambda t: seen.append(t["task"]) or False) is None
+    assert seen == [tid] and _bytes(engine) == before
+    bid = engine.block_item(tid, "a", "No access.", validate=lambda t: True)
+    rec = engine.get_blackboard_state(tid)["entries"][-1]
+    assert rec["id"] == bid and (rec["item"], rec["reason"], rec["summary"]) == ("a", "No access.", "No access.")
+    with pytest.raises(ItemRejected, match="already blocked"):
+        engine.block_item(tid, "a", "Again.")
+    _report(engine, tid, "b")
+    with pytest.raises(ItemRejected, match="already done"):
+        engine.block_item(tid, "b", "Late.")
+    with pytest.raises(ItemRejected, match="no item"):
+        engine.block_item(tid, "ghost", "x")
+
+
+def test_reply_task_settles_a_human_item(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("q", "human"), _it("a")], roles=ITEM_ROLES)
+    with pytest.raises(ItemRejected, match="not a 'human' item"):
+        engine.reply_task(tid, "Yes.", item="a")
+    rid = engine.reply_task(tid, "Use port 9443.", item="q")
+    t = engine.get_blackboard_state(tid)
+    rec = t["entries"][-1]
+    assert rec["id"] == rid and rec["action"] == "HUMAN_REPLY"
+    assert (rec["item"], rec["text"], rec["reject"], rec["summary"]) == ("q", "Use port 9443.", False, "Use port 9443.")
+    assert item_state(t, "q") == "done"
+    with pytest.raises(ItemRejected, match="done"):
+        engine.reply_task(tid, "Again.", item="q")
+
+
+@pytest.mark.parametrize("gated", [{"role": "human"}, {"approve": True}])
+def test_reply_task_reject_writes_blocked_in_the_same_append(engine, gated):
+    tid = _items_task(engine)
+    engine.add_items(tid, [Item(key="g", title="g", **{"role": "explorer", **gated})], roles=ITEM_ROLES)
+    engine.reply_task(tid, "Not like this.", item="g", reject=True)
+    t = engine.get_blackboard_state(tid)
+    reply, blocked = t["entries"][-2:]
+    assert reply["action"] == "HUMAN_REPLY" and reply["reject"] is True
+    assert (blocked["action"], blocked["item"], blocked["reason"]) == ("BLOCKED", "g", "Not like this.")
+    assert item_state(t, "g") == "blocked"
+
+
+def test_reply_task_reject_needs_a_gated_item(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
+    with pytest.raises(ItemRejected, match="neither"):
+        engine.reply_task(tid, "No.", item="a", reject=True)
+    with pytest.raises(ValueError, match="reject needs an item"):
+        engine.reply_task(tid, "No.", reject=True)
+
+
+def test_worker_report_marks_the_item_done(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
+    rid = _report(engine, tid, "a", "Found it.", refs=["refs/x.md"], author="claude-explorer")
+    t = engine.get_blackboard_state(tid)
+    rec = t["entries"][-1]
+    assert rec["id"] == rid and (rec["action"], rec["item"], rec["refs"]) == ("REPORT", "a", ["refs/x.md"])
+    assert "items" not in rec and item_state(t, "a") == "done"
+    with pytest.raises(ItemRejected, match="already done"):
+        _report(engine, tid, "a")
+
+
+@pytest.mark.parametrize("extra", [{"items": [_it("x")]}, {"drop": ["b"]}, {"retry": ["b"]}, {"close": "RESOLVED"}])
+def test_worker_report_may_not_direct(engine, extra):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a"), _it("b")], roles=ITEM_ROLES)
+    before = _bytes(engine)
+    with pytest.raises(ItemRejected, match="does not direct"):
+        _report(engine, tid, "a", **extra)
+    assert _bytes(engine) == before
+
+
+def test_director_report_needs_items_retry_or_close(engine):
+    tid, p = _with_planner(engine)
+    with pytest.raises(ItemRejected, match="must carry items, retry or close"):
+        _report(engine, tid, p)
+    engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
+    with pytest.raises(ItemRejected, match="must carry items, retry or close"):
+        _report(engine, tid, p, drop=["a"])  # drop alone does not direct the task
+
+
+def test_director_report_writes_report_and_items_in_one_append(engine):
+    tid, p = _with_planner(engine)
+    _report(engine, tid, p, "Plan: explore, then implement.",
+            items=[_it("explore"), _it("impl", "implementer", after=("explore",))])
+    t = engine.get_blackboard_state(tid)
+    rep, a, b = t["entries"][-3:]
+    assert (rep["action"], rep["item"], rep["items"]) == ("REPORT", p, ["explore", "impl"])
+    assert (a["action"], a["key"], b["key"], b["after"]) == ("ITEM", "explore", "impl", ["explore"])
+    assert a["approve"] is False and b["approve"] is False
+    assert item_state(t, p) == "done" and item_state(t, "explore") == "ready"
+
+
+def test_director_may_not_emit_a_director(engine):
+    tid, p = _with_planner(engine)
+    before = _bytes(engine)
+    with pytest.raises(ItemRejected, match="may not emit an item with director role"):
+        _report(engine, tid, p, items=[_it("next", "planner")])
+    assert _bytes(engine) == before
+
+
+@pytest.mark.parametrize("mode,gated", [("none", set()), ("writes", {"impl"}), ("all", {"explore", "impl", "q"})])
+def test_approval_is_applied_by_the_engine(engine, mode, gated):
+    tid, p = _with_planner(engine, approve=mode)
+    # The caller asks for approval on nothing, or on the wrong item: the engine decides.
+    _report(engine, tid, p, items=[_it("explore", approve=True), _it("impl", "implementer"), _it("q", "human")])
+    items = items_of(engine.get_blackboard_state(tid)["entries"])
+    assert {k for k, it in items.items() if it.approve} == gated
+
+
+def test_items_a_person_adds_are_not_gated(engine):
+    tid = _items_task(engine, approve="all")
+    engine.add_items(tid, [_it("impl", "implementer")], roles=ITEM_ROLES, author="human")
+    assert items_of(engine.get_blackboard_state(tid)["entries"])["impl"].approve is False
+
+
+def test_director_report_retries_and_drops_blocked_items(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a"), _it("a2", after=("a",)), _it("b"), _it("b2", after=("b",)), _it("c")],
+                     roles=ITEM_ROLES)
+    engine.block_item(tid, "a", "Flaky.")
+    engine.block_item(tid, "b", "Wrong approach.")
+    engine.add_items(tid, [_it("planner@t1#9", "planner")], roles=ITEM_ROLES, from_handler=True)
+    _report(engine, tid, "planner@t1#9", "Retry a; replace b.", retry=["a"], items=[_it("b-new")])
+    t = engine.get_blackboard_state(tid)
+    rep, drop, retry, new = t["entries"][-4:]
+    assert rep["action"] == "REPORT" and rep["retry"] == ["a"]
+    assert drop["action"] == "DROP" and drop["keys"] == ["b", "b2"]
+    assert (retry["action"], retry["item"]) == ("RETRY", "a")
+    assert (new["action"], new["key"]) == ("ITEM", "b-new")
+    states = {k: item_state(t, k) for k in items_of(t["entries"])}
+    assert states == {"a": "ready", "a2": "waiting", "b": "dropped", "b2": "dropped", "c": "ready",
+                      "planner@t1#9": "done", "b-new": "ready"}
+
+
+def test_director_drop_takes_dependants_and_rejects_done_items(engine):
+    tid, p = _with_planner(engine)
+    engine.add_items(tid, [_it("a"), _it("b", after=("a",)), _it("done")], roles=ITEM_ROLES)
+    _report(engine, tid, "done")
+    before = _bytes(engine)
+    with pytest.raises(ItemRejected, match="done"):
+        _report(engine, tid, p, drop=["done"], items=[_it("x")])
+    assert _bytes(engine) == before
+    _report(engine, tid, p, drop=["a"], items=[_it("x")])
+    drop = engine.get_blackboard_state(tid)["entries"][-2]
+    assert drop["action"] == "DROP" and drop["keys"] == ["a", "b"]
+
+
+def test_director_retry_names_blocked_items_only(engine):
+    tid, p = _with_planner(engine)
+    engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
+    before = _bytes(engine)
+    with pytest.raises(ItemRejected, match="retry: item 'a' is ready, not blocked"):
+        _report(engine, tid, p, retry=["a"])
+    with pytest.raises(ItemRejected, match="retry: task has no item"):
+        _report(engine, tid, p, retry=["ghost"])
+    assert _bytes(engine) == before
+
+
+def test_retried_item_may_not_depend_on_a_dropped_one(engine):
+    tid, p = _with_planner(engine)
+    engine.add_items(tid, [_it("a"), _it("b", after=("a",))], roles=ITEM_ROLES)
+    engine.block_item(tid, "a", "x")
+    engine.block_item(tid, "b", "y")
+    with pytest.raises(ItemRejected, match="depend on an item this report drops"):
+        _report(engine, tid, p, retry=["b"])  # a is dropped, and b waits for a
+
+
+def test_emitted_item_may_not_wait_on_a_key_dropped_in_the_same_report(engine):
+    tid, p = _with_planner(engine)
+    engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
+    engine.block_item(tid, "a", "x")
+    before = _bytes(engine)
+    with pytest.raises(ItemRejected, match="dropped"):
+        _report(engine, tid, p, items=[_it("next", after=("a",))])
+    assert _bytes(engine) == before
+
+
+def test_report_item_atomicity_any_error_writes_nothing(engine):
+    tid, p = _with_planner(engine)
+    engine.add_items(tid, [_it("a"), _it("b")], roles=ITEM_ROLES)
+    engine.block_item(tid, "a", "x")
+    before = _bytes(engine)
+    # Valid retry and drop, but the second new item is bad: no REPORT, DROP, RETRY or ITEM lands.
+    with pytest.raises(ItemRejected, match="unknown item 'ghost'"):
+        _report(engine, tid, p, retry=["a"], drop=["b"], items=[_it("ok"), _it("bad", after=("ghost",))])
+    with pytest.raises(ItemRejected, match="different content"):
+        _report(engine, tid, p, items=[Item(key="b", title="other", role="explorer")])
+    assert _bytes(engine) == before
+
+
+def test_director_close_resolves_the_task_in_the_same_append(engine):
+    tid, p = _with_planner(engine)
+    engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
+    engine.block_item(tid, "a", "x")
+    rid = _report(engine, tid, p, "Goal met.",
+                  close={"status": "resolved", "learnings": [{"summary": "Port 9443 is free on CI."}]})
+    t = engine.get_blackboard_state(tid)
+    rep, drop, res = t["entries"][-3:]
+    assert rep["id"] == rid and rep["close"] == "RESOLVED"
+    assert drop["action"] == "DROP" and drop["keys"] == ["a"]
+    assert res["action"] == "RESOLVE_TASK" and res["status"] == "RESOLVED" and res["summary"] == "Goal met."
+    assert rid in res["refs"] and len(res["learning_ids"]) == 1 and res["learning_ids"][0] in res["refs"]
+    assert t["status"] == "RESOLVED"
+    pushed = [json.loads(line) for line in Path(engine.events_file).read_text().splitlines() if line.strip()]
+    assert [(e["id"], e["summary"]) for e in pushed] == [(res["learning_ids"][0], "Port 9443 is free on CI.")]
+
+
+def test_director_close_rules(engine):
+    tid, p = _with_planner(engine)
+    with pytest.raises(ItemRejected, match="close status"):
+        _report(engine, tid, p, close="DONE")
+    with pytest.raises(ItemRejected, match="may not add or retry"):
+        _report(engine, tid, p, close="RESOLVED", items=[_it("x")])
+    _report(engine, tid, p, close="ABANDONED")
+    assert engine.get_blackboard_state(tid)["status"] == "ABANDONED"
+
+
+def test_final_director_report_must_close(engine):
+    tid, p = _with_planner(engine, final=True)
+    with pytest.raises(ItemRejected, match="final"):
+        _report(engine, tid, p, items=[_it("x")])
+    _report(engine, tid, p, "Out of budget.", close="BUDGET_LIMITED")
+    assert engine.get_blackboard_state(tid)["status"] == "BUDGET_LIMITED"

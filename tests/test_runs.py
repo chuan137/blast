@@ -18,9 +18,12 @@ from blast.agents.runs import (
     last_session,
     pid_alive,
     reconcile_runs,
+    running_keys,
 )
 from blast.core.common import AGENT_FINISHED, AGENT_STARTED
+from blast.core.items import Item, ItemRejected, RoleTraits
 from blast.core.projects import add_root
+from blast.core.runs import pair_runs
 from blast.harness.decision import DecisionConfig, decide
 from blast.harness.runs import attempts_for_step, attempts_since_progress
 from blast.harness.scheduler import Scheduler, _intent_is_active
@@ -636,3 +639,54 @@ def test_usage_keeps_the_token_counts_of_a_result():
         "claude-haiku-5-5": 0.0123}
     assert _models({}) == {}
     assert _usage({}) == {} and _usage({"usage": "n/a"}) == {}
+
+
+# -- runs keyed by work item ------------------------------------------------------------------
+
+def _items_task(engine):
+    engine.declare_task(None, title="Items")
+    engine.add_items("t1", [Item(key=k, title=k, role=EXPLORER) for k in ("a", "b")],
+                     roles={EXPLORER: RoleTraits()})
+    return "t1"
+
+
+def test_claim_run_for_an_item_writes_item_and_no_step_start(engine):
+    tid = _items_task(engine)
+    started = engine.claim_run(tid, EXPLORER, _launch(), timeout=60, validate=lambda t: True, item="a")
+    entries = _state(engine, tid)["entries"]
+    assert entries[-1] == started and started["item"] == "a" and "step" not in started
+    assert not any(e["action"] == "STEP_START" for e in entries)
+    assert [r["started"]["id"] for r in pair_runs(entries, item="a")] == [started["id"]]
+    assert pair_runs(entries, item="b") == []
+
+
+def test_claim_run_refuses_an_unknown_or_finished_item(engine):
+    tid = _items_task(engine)
+    with pytest.raises(ItemRejected, match="no item"):
+        engine.claim_run(tid, EXPLORER, _launch(), timeout=60, validate=lambda t: True, item="ghost")
+    engine.block_item(tid, "a", "No access.")
+    with pytest.raises(ItemRejected, match="blocked"):
+        engine.claim_run(tid, EXPLORER, _launch(), timeout=60, validate=lambda t: True, item="a")
+    with pytest.raises(ValueError, match="not both"):
+        engine.claim_run(tid, EXPLORER, _launch(), timeout=60, validate=lambda t: True, item="b",
+                         step_id="s", plan_id="p", stage_id="s1", stage_index=0)
+
+
+def test_start_run_writes_the_item_key(engine):
+    tid = _items_task(engine)
+    s = _start(engine, tid, item="b")
+    assert s["item"] == "b" and "step" not in s
+    assert [e["action"] for e in _state(engine, tid)["entries"]][-1] == AGENT_STARTED
+
+
+def test_active_runs_and_running_keys_by_item(engine):
+    tid = _items_task(engine)
+    a = _start(engine, tid, item="a", now=1000.0)
+    _start(engine, tid, item="b", now=1000.0)
+    _start(engine, tid, now=1000.0)  # a run without an item is not a running key
+    entries = _state(engine, tid)["entries"]
+    assert [r["started"]["id"] for r in active_runs(entries, now=1001.0, alive=ALIVE, item="a")] == [a["id"]]
+    assert running_keys(entries, now=1001.0, alive=ALIVE) == {"a", "b"}
+    assert running_keys(entries, now=1001.0, alive=DEAD) == set()
+    engine.finish_run(tid, a["id"], "ok")
+    assert running_keys(_state(engine, tid)["entries"], now=1001.0, alive=ALIVE) == {"b"}

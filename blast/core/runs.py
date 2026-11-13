@@ -14,13 +14,13 @@ Run = Dict[str, Any]  # {"started", "finished", "start_idx", "finish_idx"}
 
 
 def pair_runs(entries: Sequence[Dict[str, Any]], *, step_id: Optional[str] = None,
-              plan: Optional[str] = None) -> List[Run]:
+              plan: Optional[str] = None, item: Optional[str] = None) -> List[Run]:
     """One dict per AGENT_STARTED, in board order, with its AGENT_FINISHED (or None).
 
     ``start_idx`` / ``finish_idx`` are positions in ``entries``, so callers can tell
-    which other records a run wrote (those between the two). ``step_id`` and ``plan``
-    keep only the runs of that step / of that plan (by the AGENT_STARTED's ``step`` and
-    ``plan`` fields).
+    which other records a run wrote (those between the two). ``step_id``, ``plan`` and
+    ``item`` keep only the runs of that step / plan / work item (by the AGENT_STARTED's
+    ``step``, ``plan`` and ``item`` fields).
     """
     runs: List[Run] = []
     by_id: Dict[str, Run] = {}
@@ -40,4 +40,6 @@ def pair_runs(entries: Sequence[Dict[str, Any]], *, step_id: Optional[str] = Non
         runs = [run for run in runs if run["started"].get("step") == step_id]
     if plan is not None:
         runs = [run for run in runs if run["started"].get("plan") == plan]
+    if item is not None:
+        runs = [run for run in runs if run["started"].get("item") == item]
     return runs

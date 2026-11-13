@@ -107,7 +107,12 @@ Removed: `PLAN` (and its decisions `plan`, `next`, `escalate`, `ask`, `done`, `g
 `STEP_START`, stages, `stage_index`. No migration: there are no production boards.
 
 A task gets `kind` (default `planned`) and `approve` (default `none`), set at declare time. `kind`
-selects the task handler; `approve` is described under *People*.
+selects the task handler; `approve` is described under *People*. On the `TASK_CREATED` record the
+field is `task_kind`, because `kind` is the record's own kind (`msg` / `event`).
+
+Field names: REPORT, BLOCKED, HUMAN_REPLY, APPROVE and RETRY carry the item key as `item`; DROP
+carries `keys`. A director REPORT stores the emitted keys in `items` (the items themselves are the
+ITEM records), plus `drop`, `retry` and `close`.
 
 ## Harness API
 
@@ -152,6 +157,7 @@ Director output:
   error, and the director picks another key in the same run. Only director items carry a
   generated key (`planner@<basis_id>`); `@` is reserved for them.
 - A director REPORT must carry `items`, `retry` or `close`. A REPORT with none of them is invalid.
+  `close` excludes `items` and `retry`, which would never run.
 - `retry` may only name blocked items. `drop` may name any item that is not done.
 - Blocked items do not outlive a director REPORT. In the same append the engine writes a RETRY
   for each key in `retry` and drops every other blocked item with its dependants. A retried item

@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import socket
 import time
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..core import BlastEngine
 from ..core.runs import Run, pair_runs
@@ -61,9 +61,16 @@ def run_is_active(run: Run, now: Optional[float] = None, alive: Alive = pid_aliv
 
 def active_runs(entries: Sequence[Dict[str, Any]], now: Optional[float] = None,
                 alive: Alive = pid_alive, *, step_id: Optional[str] = None,
-                plan: Optional[str] = None) -> List[Run]:
-    return [r for r in pair_runs(entries, step_id=step_id, plan=plan)
+                plan: Optional[str] = None, item: Optional[str] = None) -> List[Run]:
+    return [r for r in pair_runs(entries, step_id=step_id, plan=plan, item=item)
             if run_is_active(r, now, alive)]
+
+
+def running_keys(entries: Sequence[Dict[str, Any]], now: Optional[float] = None,
+                 alive: Alive = pid_alive) -> Set[str]:
+    """The work item keys with an active run (AGENT_STARTED carrying ``item``)."""
+    return {r["started"]["item"] for r in active_runs(entries, now, alive)
+            if isinstance(r["started"].get("item"), str)}
 
 
 def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str], *,

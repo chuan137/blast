@@ -106,9 +106,11 @@ EVENT_FIELDS = {
     AGENT_FINISHED: ("started", "outcome"),
     HARNESS_STEP: ("name", "outcome"),
 }
-# Optional fields of TASK_CREATED with their defaults (docs/design/work-items.md): ``kind`` selects
-# the task handler, ``approve`` says which director items wait for a person.
-TASK_CREATED_OPTIONAL = {TASK_CREATED: {"kind": "planned", "approve": "none"}}
+# Optional fields of TASK_CREATED with their defaults (docs/design/work-items.md): the task kind
+# selects the task handler, ``approve`` says which director items wait for a person. The record
+# field is ``task_kind`` because ``kind`` is the record's own kind (msg / event); the task state
+# shows it as ``kind``.
+TASK_CREATED_OPTIONAL = {TASK_CREATED: {"task_kind": "planned", "approve": "none"}}
 TASK_APPROVE_MODES = ("none", "writes", "all")
 # Task metadata a TASK_UPDATED event may change ({field: new value}).
 TASK_FIELDS = ("title", "target", "constraints", "tags", "budget_max_turns", "max_cost_usd", "status")
