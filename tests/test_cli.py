@@ -1028,3 +1028,22 @@ def test_declare_auto_and_show_lists_items(run, engine):
     assert "next: auto task with no items yet" in out
     code, _, err = run("bb", "record", tid, "--kind", "propose", "--summary", "idea")
     assert code == 3 and "planner" in err
+
+
+@pytest.mark.parametrize("argv", [
+    ("bb", "add", "t1", "Extra work", "--role", "explorer"),
+    ("bb", "resolve", "t1", "--summary", "done"),
+    ("bb", "hold", "t1", "--reason", "pause"),
+    ("bb", "drop", "t1", "a"),
+])
+def test_people_commands_refuse_in_an_item_run(run, engine, argv):
+    engine.declare_task(None, title="People only", auto=True)
+    code, _, err = run(*argv, item="a")
+    assert code == 3 and f"blast bb {argv[1]} is for people" in err and "blast bb report" in err
+    assert [e["action"] for e in engine.get_blackboard_state("t1")["entries"]] == ["TASK_CREATED"]
+
+
+def test_people_commands_work_outside_an_item_run(run, engine):
+    engine.declare_task(None, title="People only", auto=True)
+    code, _, err = run("bb", "add", "t1", "Extra work", "--role", "explorer")
+    assert code == 0, err

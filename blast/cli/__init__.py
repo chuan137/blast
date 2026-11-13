@@ -2010,6 +2010,21 @@ def _engine(args) -> BlastEngine:
     return BlastEngine(str(home), project=proj.id)
 
 
+# Commands a person (or their interactive session) uses to change a task's plan or close it.
+# An agent the scheduler runs ($BLAST_ITEM set) changes the plan only through its REPORT, so only
+# a director decides what runs next and when the task ends.
+PEOPLE_COMMANDS = ("add", "approve", "reject", "reply", "drop", "retry", "hold", "release",
+                   "resolve", "extend")
+
+
+def _refuse_in_item_run(args) -> None:
+    fn = getattr(args, "fn", None)
+    if os.environ.get("BLAST_ITEM") and getattr(fn, "__name__", "") in {f"cmd_{c}" for c in PEOPLE_COMMANDS}:
+        raise CliError(f"blast bb {args.cmd} is for people: an item run ($BLAST_ITEM={os.environ['BLAST_ITEM']}) "
+                       f"changes the task only through blast bb report (a director's --items, --drop, --retry "
+                       f"or --close)", code=3)
+
+
 def main(argv: Optional[List[str]] = None, engine: Optional[BlastEngine] = None) -> int:
     args = build_parser().parse_args(argv)
     if getattr(args, "is_hook", False):
@@ -2029,6 +2044,7 @@ def main(argv: Optional[List[str]] = None, engine: Optional[BlastEngine] = None)
             print(f"blast hook {args.cmd}: {e}", file=sys.stderr)
         return 0
     try:
+        _refuse_in_item_run(args)
         if getattr(args, "no_engine", False):
             args.fn(args)
             return 0
