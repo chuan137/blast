@@ -106,6 +106,8 @@ class RoleSpec:
     resume: bool = True            # resume the role's last good session on the task
     resume_within: Optional[float] = None  # ...only if it finished at most this many seconds ago (None: any age)
     model: Optional[str] = None    # the role's default model (None: Claude Code's own); a plan step may name another
+    writes: bool = False           # the role changes the working tree (one writing item runs at a time)
+    directs: Optional[str] = None  # the task kind the role directs (set: a director role)
 
 
 class LiveRuns:

@@ -690,3 +690,16 @@ def test_active_runs_and_running_keys_by_item(engine):
     assert running_keys(entries, now=1001.0, alive=DEAD) == set()
     engine.finish_run(tid, a["id"], "ok")
     assert running_keys(_state(engine, tid)["entries"], now=1001.0, alive=ALIVE) == {"b"}
+
+
+def test_attempts_for_item_counts_since_retry_and_skips_billing():
+    def start(key, i):
+        return {"action": "AGENT_STARTED", "role": "implementer", "item": key, "id": f"r{i}"}
+    entries = [start("a", 1), start("b", 2), start("a", 3),
+               {"action": "AGENT_FINISHED", "started": "r3", "data": {"billing_error": True}}]
+    from blast.harness.runs import attempts_for_item
+    assert attempts_for_item(entries, "a") == 1
+    assert attempts_for_item(entries, "b") == 1
+    entries += [{"action": "RETRY", "item": "a"}, start("a", 4)]
+    assert attempts_for_item(entries, "a") == 1
+    assert attempts_for_item(entries[:4] + [{"action": "RETRY", "item": "a"}], "a") == 0

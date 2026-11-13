@@ -168,6 +168,7 @@ def planner_spec(*, model: Optional[str] = PLANNER_MODEL, timeout: float = PLANN
 
     kw.setdefault("resume", True)
     kw.setdefault("resume_within", PLANNER_RESUME_WITHIN)
+    kw.setdefault("directs", "planned")
     return RoleSpec(name=PLANNER, author=PLANNER_AUTHOR, command=command, env=env, timeout=timeout,
                     model=model, **kw)
 

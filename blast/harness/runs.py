@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any, Dict, Optional, Sequence
 
 from ..core.common import AGENT_FINISHED, AGENT_STARTED, MSG, TASK_CREATED, TASK_UPDATED
+from ..core.items import RETRY
 
 
 def is_progress(rec: Dict[str, Any]) -> bool:
@@ -40,8 +41,20 @@ def attempts_for_step(entries: Sequence[Dict[str, Any]], role: str, step_id: str
     return _count_non_billing_starts(entries, starts, role)
 
 
+def attempts_for_item(entries: Sequence[Dict[str, Any]], key: str) -> int:
+    """Runs started for work item ``key`` since its last RETRY record, excluding billing failures
+    (as ``attempts_for_step``). A run that ended with the item blocked still counts."""
+    last = -1
+    for i, rec in enumerate(entries):
+        if rec.get("action") == RETRY and rec.get("item") == key:
+            last = i
+    window = entries[last + 1:]
+    starts = [rec for rec in window if rec.get("action") == AGENT_STARTED and rec.get("item") == key]
+    return _count_non_billing_starts(window, starts, None)
+
+
 def _count_non_billing_starts(entries: Sequence[Dict[str, Any]],
-                              starts: Sequence[Dict[str, Any]], role: str) -> int:
+                              starts: Sequence[Dict[str, Any]], role: Optional[str]) -> int:
     finished_data = {
         rec.get("started"): rec.get("data") or {}
         for rec in entries if rec.get("action") == AGENT_FINISHED and rec.get("started")
@@ -51,4 +64,4 @@ def _count_non_billing_starts(entries: Sequence[Dict[str, Any]],
         if finished_data.get(rec.get("id") or "", {}).get("billing_error")
     }
     return sum(1 for rec in starts if rec.get("action") == AGENT_STARTED
-               and rec.get("role") == role and rec.get("id") not in billing_ids)
+               and (role is None or rec.get("role") == role) and rec.get("id") not in billing_ids)
