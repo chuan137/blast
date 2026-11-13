@@ -11,6 +11,8 @@ from blast.agents import EXPLORER, PLANNER
 from blast.agents import runner as agent_runner
 from blast.agents.roles import (
     EXPLORER_ALLOWED,
+    IMPLEMENTER_ALLOWED,
+    implementer_spec,
     PLANNER_ALLOWED,
     explorer_prompt,
     explorer_spec,
@@ -74,7 +76,9 @@ def test_planner_command_is_isolated_and_read_only():
     assert cmd[:2] == ["claude", "-p"] and all(f in cmd for f in ISOLATION)
     assert flag(cmd, "--tools") == "Bash,Read,Grep,Glob" and flag(cmd, "--permission-mode") == "dontAsk"
     allowed = cmd[cmd.index("--allowed-tools") + 1: cmd.index("--permission-mode")]
-    assert allowed == PLANNER_ALLOWED and "Bash(blast bb:*)" in allowed
+    assert allowed == PLANNER_ALLOWED and "Bash(blast bb report:*)" in allowed
+    # no blanket `blast bb`: the people commands (add, resolve, approve, ...) are not allowed
+    assert "Bash(blast bb:*)" not in allowed
     assert flag(cmd, "--model") == "opus"
     hook = json.loads(flag(cmd, "--settings"))["hooks"]["Stop"][0]["hooks"][0]["command"]
     assert hook.endswith("-m blast.agents hook-stop planner")
@@ -379,6 +383,30 @@ def test_server_runs_every_role_unless_told_not_to():
     assert "`explorer`" in flag(cmd, "--append-system-prompt")
     assert "`implementer`" not in flag(cmd, "--append-system-prompt")  # no implementer runs here
     assert specs["planner"].env(ctx())["BLAST_PLAN_ROLES"] == "explorer,reviewer"
+
+
+def test_server_runs_the_implementer_only_when_asked():
+    specs = _server_specs("--implementer", "--implementer-model", "opus")
+    assert set(specs) == {"planner", "explorer", "reviewer", "implementer"}
+    assert specs["implementer"].model == "opus" and specs["implementer"].writes
+    assert specs["planner"].env(ctx())["BLAST_PLAN_ROLES"] == "explorer,implementer,reviewer"
+    assert "`implementer`" in flag(specs["planner"].command(ctx()), "--append-system-prompt")
+
+
+def test_implementer_command_can_edit_and_runs_items_only():
+    spec = implementer_spec()
+    assert spec.writes and spec.max_per_cwd == 1 and spec.name == "implementer"
+    work = {"kind": "item", "entry": None, "item": "fix", "payload": {"target": "t", "success": "s"},
+            "title": "Fix it", "role": "implementer"}
+    cmd = spec.command(ctx(role="implementer", work=work, item="fix"))
+    assert cmd[:2] == ["claude", "-p"] and all(f in cmd for f in ISOLATION)
+    assert flag(cmd, "--tools") == "Bash,Read,Grep,Glob,Edit,Write" and flag(cmd, "--permission-mode") == "dontAsk"
+    allowed = cmd[cmd.index("--allowed-tools") + 1: cmd.index("--permission-mode")]
+    assert allowed == IMPLEMENTER_ALLOWED and {"Edit", "Write"} <= set(allowed)
+    system = flag(cmd, "--append-system-prompt")
+    assert "do not commit" in system and "blast bb report" in system
+    with pytest.raises(ValueError, match="work items only"):
+        spec.command(ctx(role="implementer", work={"kind": "turn", "entry": None}))
 
 
 def test_a_planner_without_workers_is_told_it_can_plan_no_steps():

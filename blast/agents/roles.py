@@ -10,6 +10,9 @@ if it owes the board a write.
               task handler adds when the task is idle, and ends with one REPORT that adds
               items, retries blocked ones, or closes the task. Read-only tools plus
               ``blast bb`` and ``blast mem query``. opus.
+    implementer  does one work item that changes the working tree (Edit, Write, any command) and
+              ends it with a REPORT or ``--blocked``; one per working tree at a time. Item runs
+              only; it does not commit. sonnet.
     explorer  does one work item (investigates, runs experiments) and ends it with a REPORT
               and a handoff, or ``--blocked``; on a task driven by hand, takes one turn of
               the turn loop. Bash is allowed so it can run things; it is told, not
@@ -29,19 +32,25 @@ from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.items import (DEFAULT_PLAN_LIMITS, DEFAULT_PLANNER_AUTHOR, HUMAN_ROLE, PlanLimits,
                           limits_for_roles)
 from ..reviewer.role import ISOLATION, reviewer_env
-from . import EXPLORER, PLANNER
+from . import EXPLORER, IMPLEMENTER, PLANNER
 from .prompting import director_prompt, is_item_run, read_prompt, worker_prompt
 from .runner import RoleSpec, RunContext
 from .traits import AVAILABLE_ROLES_ENV
 
 EXPLORER_AUTHOR = "claude-explorer"
+IMPLEMENTER_AUTHOR = "claude-implementer"
 PLANNER_AUTHOR = DEFAULT_PLANNER_AUTHOR
 
 READ_ONLY_TOOLS = "Bash,Read,Grep,Glob"
-BOARD_ALLOWED = ["Bash(blast bb:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
 PLANNER_TOOLS = EXPLORER_TOOLS = READ_ONLY_TOOLS
-PLANNER_ALLOWED = BOARD_ALLOWED
+# The planner reads the board and ends with one REPORT; it gets no other blast command.
+PLANNER_ALLOWED = ["Bash(blast bb report:*)", "Bash(blast bb show:*)", "Bash(blast bb ref:*)",
+                   "Bash(blast bb ls:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
 EXPLORER_ALLOWED = ["Bash", "Read", "Grep", "Glob"]
+
+# The implementer changes the working tree: file tools and any command (tests, builds).
+IMPLEMENTER_TOOLS = "Bash,Read,Grep,Glob,Edit,Write"
+IMPLEMENTER_ALLOWED = ["Bash", "Read", "Grep", "Glob", "Edit", "Write"]
 
 PLANNER_TIMEOUT = 600.0
 # The planner resumes its last session on a task only while the prompt cache is likely warm
@@ -50,11 +59,14 @@ PLANNER_RESUME_WITHIN = 300.0
 EXPLORER_TIMEOUT = 900.0
 PLANNER_MODEL = "opus"
 EXPLORER_MODEL = "sonnet"
+IMPLEMENTER_TIMEOUT = 1800.0
+IMPLEMENTER_MODEL = "sonnet"
 
 ROLE_NOTES = {
     "explorer": "investigates and runs experiments (reads code, runs commands, benchmarks); never changes "
                 "tracked files. Writes what it finds and a handoff.",
-    "implementer": "changes code in the working tree. One writing item runs at a time on a task.",
+    "implementer": "changes code in the working tree and can run its tests; leaves the changes uncommitted "
+                   "for a person to review. One writing item runs at a time on a task.",
     "reviewer": "checks earlier items' results against the code and their claims; never changes files. "
                 "Put it `after` the items to review.",
 }
@@ -176,7 +188,33 @@ def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXP
                     model=model, **kw)
 
 
-SPECS: Dict[str, Callable[..., RoleSpec]] = {PLANNER: planner_spec, EXPLORER: explorer_spec}
+# -- implementer ------------------------------------------------------------------------
 
-__all__ = ["EXPLORER_AUTHOR", "PLANNER_AUTHOR", "SPECS", "explorer_spec",
-           "plan_rules", "planner_spec", "role_env"]
+def implementer_system(ctx: RunContext) -> str:
+    return (f"You are {ctx.author}, the implementer for blast task {ctx.task}. You run headless: nobody will "
+            f"answer questions.\n\n{read_prompt('implementer', 'step.md')}")
+
+
+def implementer_spec(*, model: Optional[str] = IMPLEMENTER_MODEL, timeout: float = IMPLEMENTER_TIMEOUT,
+                     claude_bin: str = "claude", **kw) -> RoleSpec:
+    """Does one work item that changes the working tree, and ends it with a REPORT or
+    ``--blocked``. Item runs only. ``writes``: the scheduler runs one writing item per task at a
+    time, and (``max_per_cwd``) one implementer per working tree."""
+    def command(ctx: RunContext) -> List[str]:
+        if not is_item_run(ctx):
+            raise ValueError("the implementer runs work items only")
+        return claude_command(ctx, role=IMPLEMENTER, prompt=worker_prompt(ctx), system=implementer_system(ctx),
+                              tools=IMPLEMENTER_TOOLS, allowed=IMPLEMENTER_ALLOWED, model=ctx.model or model,
+                              claude_bin=claude_bin)
+    kw.setdefault("max_running", 1)
+    kw.setdefault("max_per_cwd", 1)
+    kw.setdefault("resume", False)
+    return RoleSpec(name=IMPLEMENTER, author=IMPLEMENTER_AUTHOR, command=command, env=role_env, timeout=timeout,
+                    model=model, writes=True, **kw)
+
+
+SPECS: Dict[str, Callable[..., RoleSpec]] = {PLANNER: planner_spec, EXPLORER: explorer_spec,
+                                             IMPLEMENTER: implementer_spec}
+
+__all__ = ["EXPLORER_AUTHOR", "IMPLEMENTER_AUTHOR", "PLANNER_AUTHOR", "SPECS", "explorer_spec",
+           "implementer_spec", "plan_rules", "planner_spec", "role_env"]
