@@ -1,7 +1,9 @@
 # Work items
 
-Status: design, not built. Replaces the plan/stage/planner machinery in `blast/core/plans.py`,
-`blast/harness/decision.py`, `blast/harness/plan_harness.py` and `blast/flows/plan.py`.
+Status: built on branch `work-items` (tasks T1 to T9 of the implementation plan). It replaced the
+plan/stage/planner machinery in `blast/core/plans.py`, `blast/harness/decision.py`,
+`blast/harness/plan_harness.py` and `blast/flows/plan.py`, all deleted. Not yet run with real
+agents. Where the code differs from this text, see *As built* at the end.
 Implementation plan: [work-items-implementation.md](work-items-implementation.md). Follow-up:
 [nested-work-items.md](nested-work-items.md).
 
@@ -351,6 +353,12 @@ Flows are an authoring layer above `add`. The scanner never sees them.
 - `seq`, `par` and `retry` compile to items when the flow is added: `seq(a, par(b, c), d)` gives
   `a`, then `b` and `c` after `a`, then `d` after `b, c`; `retry(x, n)` sets `max_attempts`.
 - Keys come from the flow's structure (`review/par.1/b`), so adding the same flow again is a no-op.
+  A key is the path from the root joined with `/`: `seq.<i>` / `par.<i>` per nested container,
+  `when.<i>.then` / `when.<i>.else` and `switch.<i>.<label>` per branch, then the leaf's own key.
+  The root container and `retry` add no segment: `seq(a, par(b, c), d)` gives `a`, `par.1/b`,
+  `par.1/c`, `d`.
+- A flow is registered under a name; modules listed in `$BLAST_FLOWS` are imported by the server
+  and the CLI so both see the same registry.
 - `when` and `switch` are decided by the `fixed` task handler, not by an item. A `fixed` task names
   a registered flow at declare time (`flow`). On idle the task handler walks the flow: the parts
   already on the board are behind it; at the next `when` or `switch` it evaluates the condition on
@@ -454,3 +462,26 @@ Tasks and steps are in [work-items-implementation.md](work-items-implementation.
 - Deliberation as a task kind (see *Board records*): when, and whether the reviewer hook and
   `record_turn`'s turn order then go away.
 - Dashboard layout without stages: group by `group` label, or draw the `after` graph.
+
+## As built
+
+Differences between this document and the code on branch `work-items`:
+
+| Topic | In the code |
+|---|---|
+| `start(task, item, running)` | `Scheduler.start_item`; `start()` already starts the scheduler thread. |
+| Task `kind` on the record | `task_kind` on `TASK_CREATED`; `kind` on the task state. A `fixed` task also stores `flow`. |
+| Run outcome for a dropped item | A new outcome `dropped` on `AGENT_FINISHED`. |
+| `--items` | Takes inline JSON as well as a file or `-`: the planner cannot write files. |
+| Fields a director may set | `key`, `title`, `role`, `model`, `after`, `max_attempts`, `payload`, `group`. Not `final` or `approve`. |
+| Exit codes of `blast bb` writes | 3 when a rule refuses the write (nothing is written), 2 for bad input. |
+| Ad hoc runs | `submit(role)` without an item runs the role once on the task, under key `adhoc:<role>`. It is how a task driven by hand gets a turn. |
+| `blast bb reply` | Only answers a `human` item. The old path for a planner's `ask` went with `PLAN`. |
+| Handler result that adds nothing | A task handler error, so an idle task cannot fire its handler on every scan. |
+| `fixed` task that is stuck | Closes ABANDONED even when the flow has items left. A person who wants to retry must hold the task first. |
+| `approve` and `fixed` tasks | Not applied: only a director REPORT sets `approve`. Still the open question below. |
+| Flow types and registry | `blast/harness/flowspec.py`, re-exported from `blast.flows`; the `fixed` handler cannot import `blast.flows` without a cycle. |
+| Generator flows | Kept as they were (`flows/driver.py`, `Scheduler.own`). Still the open question below. |
+| Role table | `blast/agents/traits.py`, shared by the scheduler and the CLI. A role a server subscribes beyond the built-in ones is not visible to the CLI. |
+| Names that still say "step" | `DEFAULT_STEP_ROLES`, `StepRole`, and the prompt files `step_task.md`, `explorer/step.md`, `reviewer/review_step.md`. Not renamed. |
+

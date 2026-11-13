@@ -1,6 +1,7 @@
 # Work items: implementation plan
 
-Status: plan, not started. Design: [work-items.md](work-items.md). Not covered here:
+Status: done. T1 to T9 are one commit each on branch `work-items`; differences from this plan
+are listed under *As built* in the design. Design: [work-items.md](work-items.md). Not covered here:
 [nested-work-items.md](nested-work-items.md) and the *Swarm* additions.
 
 ## Ground rules
