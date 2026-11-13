@@ -31,7 +31,8 @@ ISOLATION = ["--strict-mcp-config", "--setting-sources", "project", "--disable-s
 # Set when the caller is itself a Claude Code session; the child must not inherit them.
 PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT")
 # Set per run, never inherited: a run started from inside another run gets its own item (or none).
-# BLAST_STEP is the old plan-step variable; no run sets it any more.
+# The second name is a retired variable, stripped only so a stale one in the caller's environment
+# is never passed on to a child.
 RUN_ENV = ("BLAST_ITEM", "BLAST_STEP")
 DEFAULT_TIMEOUT = 600.0
 

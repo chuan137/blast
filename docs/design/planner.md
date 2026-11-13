@@ -1,3 +1,5 @@
+> 注意 / Note: the plan/stage design described here was replaced by work items; see [work-items.md](work-items.md). The plan, stage and step machinery has been deleted.
+
 # Planner：自动规划与派发 — 设计
 
 2026-10-31 · @Chuan Miao · 状态：基础实现已落地（单一 planner 决策；步骤是任务上的记录；机械调度由 harness 完成。）

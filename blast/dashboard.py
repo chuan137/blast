@@ -97,7 +97,7 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
     see ``items_view``).
 
     Each task gets its messages as ``turns`` (the cards) and its events as ``events``
-    (task updates, step starts, agent runs), both in board order; every record carries
+    (task updates, agent runs), both in board order; every record carries
     ``seq``, its line position in the file, so the UI can interleave them. Agent runs are
     also folded into ``runs`` (one flat summary per run) and ``active_run`` (the live one,
     or None). Metadata (title, tags, budget, ...) is replayed from TASK_CREATED and

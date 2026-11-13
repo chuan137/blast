@@ -28,7 +28,3 @@ class TurnOrderError(ValueError):
 
 class RunConflictError(ValueError):
     """Legacy scheduler-conflict error; run assignment is now external to the board."""
-
-
-class PlanRejected(ValueError):
-    """record_plan(), reply_task() or a planned child's resolve broke a plan rule (schema, limits, handoff)."""

@@ -13,14 +13,12 @@ OUTCOMES = ("ok", "error", "timeout", "abandoned", "dropped")  # dropped: its wo
 Run = Dict[str, Any]  # {"started", "finished", "start_idx", "finish_idx"}
 
 
-def pair_runs(entries: Sequence[Dict[str, Any]], *, step_id: Optional[str] = None,
-              plan: Optional[str] = None, item: Optional[str] = None) -> List[Run]:
+def pair_runs(entries: Sequence[Dict[str, Any]], *, item: Optional[str] = None) -> List[Run]:
     """One dict per AGENT_STARTED, in board order, with its AGENT_FINISHED (or None).
 
     ``start_idx`` / ``finish_idx`` are positions in ``entries``, so callers can tell
-    which other records a run wrote (those between the two). ``step_id``, ``plan`` and
-    ``item`` keep only the runs of that step / plan / work item (by the AGENT_STARTED's
-    ``step``, ``plan`` and ``item`` fields).
+    which other records a run wrote (those between the two). ``item`` keeps only the runs of
+    that work item (by the AGENT_STARTED's ``item`` field).
     """
     runs: List[Run] = []
     by_id: Dict[str, Run] = {}
@@ -36,10 +34,6 @@ def pair_runs(entries: Sequence[Dict[str, Any]], *, step_id: Optional[str] = Non
             matched_run = by_id.get(started) if isinstance(started, str) else None
             if matched_run is not None and matched_run["finished"] is None:
                 matched_run["finished"], matched_run["finish_idx"] = rec, i
-    if step_id is not None:
-        runs = [run for run in runs if run["started"].get("step") == step_id]
-    if plan is not None:
-        runs = [run for run in runs if run["started"].get("plan") == plan]
     if item is not None:
         runs = [run for run in runs if run["started"].get("item") == item]
     return runs

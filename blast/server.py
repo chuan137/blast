@@ -523,7 +523,7 @@ def agent_specs(args: argparse.Namespace) -> List[Any]:
     if args.no_agents:
         return []
     from .agents.roles import explorer_spec, planner_spec
-    from .core.plans import DEFAULT_STEP_ROLES
+    from .core.items import DEFAULT_STEP_ROLES
     from .reviewer import reviewer_spec
 
     specs: List[Any] = [
@@ -551,7 +551,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--planner-model", default="opus", help="model for planner runs (default opus)")
     parser.add_argument("--planner-timeout", type=float, default=600.0, help="seconds per run (default 600)")
     parser.add_argument("--explorer-model", default="sonnet",
-                        help="model for explorer turns when the step names none (default sonnet)")
+                        help="model for explorer turns when the item names none (default sonnet)")
     parser.add_argument("--explorer-timeout", type=float, default=900.0, help="seconds per turn (default 900)")
     parser.add_argument("--explorer-max", type=int, default=2, help="explorer turns at a time (default 2)")
     parser.add_argument("--learn", action="store_true",

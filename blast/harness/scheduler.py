@@ -36,8 +36,8 @@ from ..agents.runs import HOST, Alive, pid_alive, reconcile_runs, run_is_active,
 from ..agents.traits import default_role_traits
 from ..core import BlastEngine
 from ..core.common import MSG
-from ..core.items import Item, RoleTraits, idle, item_state, items_of, ready, why_idle
-from ..core.plans import DEFAULT_HARNESS_AUTHOR, is_auto_task
+from ..core.items import (DEFAULT_HARNESS_AUTHOR, Item, RoleTraits, idle, is_auto_task, item_state, items_of,
+                          ready, why_idle)
 from ..core.projects import list_projects
 from ..core.runs import pair_runs
 from .admit import (

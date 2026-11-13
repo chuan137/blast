@@ -60,9 +60,8 @@ def run_is_active(run: Run, now: Optional[float] = None, alive: Alive = pid_aliv
 
 
 def active_runs(entries: Sequence[Dict[str, Any]], now: Optional[float] = None,
-                alive: Alive = pid_alive, *, step_id: Optional[str] = None,
-                plan: Optional[str] = None, item: Optional[str] = None) -> List[Run]:
-    return [r for r in pair_runs(entries, step_id=step_id, plan=plan, item=item)
+                alive: Alive = pid_alive, *, item: Optional[str] = None) -> List[Run]:
+    return [r for r in pair_runs(entries, item=item)
             if run_is_active(r, now, alive)]
 
 

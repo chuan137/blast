@@ -17,8 +17,7 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb report   [TASK] [--item KEY] --summary ... [--items JSON|FILE|-] [--retry K,..] [--drop K,..]
                       [--close STATUS [--learning ...]]                   a director's (planner's) REPORT
     blast bb show     [TASK] --item KEY                 one work item: payload, the reports it waits for
-    blast bb plan     [TASK] --decision ... / blast bb block [TASK] --step ID --reason ...  (legacy plan steps)
-    blast bb reply    [TASK] [KEY] --summary ...           answer a human item (or the planner's question)
+    blast bb reply    [TASK] [KEY] --summary ...           answer a human item
     blast bb approve  [TASK] [KEY]                         approve an item waiting for approval
     blast bb reject   [TASK] [KEY] --reason ...            refuse it (it becomes blocked)
     blast bb add      [TASK] TITLE --role R [--key K] [--after K,..] [--model M] [--payload JSON|@FILE] [--group G]
@@ -48,7 +47,7 @@ Item commands (reply, approve, reject, drop, retry) take TASK/KEY (t14/lru) for 
 the first word is the TASK when written as one (t14, 14, #14, a stored id) and the words the
 command needs follow it; every other word is a KEY. Without KEY, reply/approve/reject use
 the task's only item waiting on a person. Messages are
-numbered per task (t12.3); events (task updates, step starts, runs) separately (t12#2).
+numbered per task (t12.3); events (task updates, runs) separately (t12#2).
 --summary is a message's only text (Markdown, max 1500 chars): the first line is the
 headline shown in bounded reads, the rest elaborates. Longer material goes in --attach.
 Text options accept a literal, "-" for stdin, or "@path" to read a file.
@@ -58,7 +57,7 @@ records on the task (ITEM, REPORT, BLOCKED, ...) that the scheduler starts when 
 Each item is one agent run, with the item key in $BLAST_ITEM, that ends with blast bb report
 (or blast bb report --blocked). The planner is the director item: its REPORT adds items,
 retries blocked ones, or closes the task.
-Exit codes: 0 ok, 2 bad input, 3 refused by the turn, item or plan rules; nothing was written
+Exit codes: 0 ok, 2 bad input, 3 refused by the turn or item rules; nothing was written
 (read the message and the "next:" line).
 """
 from __future__ import annotations
@@ -74,7 +73,6 @@ from typing import Any, Dict, List, Optional
 
 from ..core import (
     BlastEngine,
-    PlanRejected,
     TaskClosedError,
     TaskExistsError,
     TurnOrderError,
@@ -98,13 +96,14 @@ from ..core.items import (
     RoleTraits,
     held,
     idle,
+    is_auto_task,
     item_state,
     items_of,
     over_budget,
+    run_cost,
     waits_on_person,
     why_idle,
 )
-from ..core.plans import is_auto_task, limits_from_env, run_cost
 from ..core.projects import (
     NoProjectError,
     Project,
@@ -405,10 +404,6 @@ def _entry_line(e: Dict[str, Any]) -> str:
         tag = f"[{e.get('critique_type', 'CRITIQUE')}] "
     elif act == "RESOLVE_TASK":
         tag = f"[{e.get('status')}] "
-    elif act == "PLAN":
-        tag = f"[{e.get('decision')}" + (
-            " " + ", ".join(f"{s['id']}x{len(s['steps'])}" for s in e.get("stages") or [])
-            if e.get("stages") else "") + "] "
     links = e.get("links") or []
     if links:
         link_text = ", ".join(f"{link['relation']} {link['id']}" for link in links)
@@ -926,29 +921,6 @@ def cmd_resolve(args, eng):
     _wrote(args, eng, tid, eid, extra)
 
 
-def cmd_plan(args, eng):
-    tid = _resolve_task(eng, args.task)
-    stages = _json_arg(args.stages, "--stages") if args.stages else None
-    if isinstance(stages, dict) and "stages" in stages:  # a whole plan document is fine too
-        stages = stages["stages"]
-    attach, copied = _attacher(eng, args, _text(args.note), "note")
-    try:
-        eid = eng.record_plan(
-            tid, args.decision, _text(args.summary), stages=stages, question=_text(args.question),
-            outlook=args.outlook, refs=_split_ids(args.ref), before_write=attach,
-            learnings=_learnings(args) or None,
-            author=_author(args, "claude-planner"), limits=limits_from_env(),
-        )
-    except BaseException:
-        _unattach(eng, copied)
-        raise
-    extra = []
-    closed = eng.get_blackboard_state()["tasks"][tid]["status"]
-    if closed != "EXPLORING":
-        extra.append(f"task closed ({closed})")
-    _wrote(args, eng, tid, eid, extra)
-
-
 ITEM_FIELDS = ("key", "title", "role", "model", "after", "max_attempts", "payload", "group")
 
 
@@ -1142,14 +1114,9 @@ def _wrote_item(args, eng: BlastEngine, tid: str, eid: Optional[str], hint, extr
 
 
 def cmd_reply(args, eng):
-    """Answer a ``human`` item (HUMAN_REPLY), or on a task with no items the planner's question."""
+    """Answer a ``human`` item (HUMAN_REPLY)."""
     tid, words = _item_target(args, eng, args.words, need=0, most=1)
-    t = eng.get_blackboard_state()["tasks"][tid]
     summary = _text(args.summary)
-    if not items_of(t["entries"]) and not words:  # a task without items: the legacy plan question
-        eid = eng.reply_task(tid, summary, author=_author(args, "human"), refs=_split_ids(args.ref))
-        _wrote(args, eng, tid, eid)
-        return
     key = _person_key(eng, tid, words[0] if words else None, "reply")
     eid = eng.reply_task(tid, summary, author=_author(args, "human"), refs=_split_ids(args.ref), item=key)
     _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
@@ -1245,20 +1212,6 @@ def cmd_release(args, eng):
     tid = _resolve_task(eng, args.task)
     eid = eng.release_task(tid, _text(args.reason) or "released", author=_author(args, "human"))
     _wrote_item(args, eng, tid, eid, _task_hint)
-
-
-def cmd_block(args, eng):
-    """Record BLOCKED on a legacy plan step. A work item ends blocked with blast bb report --blocked."""
-    tid = _resolve_task(eng, args.task)
-    step_id = args.step
-    if not step_id:
-        raise CliError("blast bb block requires --step <step-id>; a work item ends with "
-                       "blast bb report --blocked --reason ...")
-    reason = _text(args.reason) or ""
-    if not reason.strip():
-        raise CliError("blast bb block requires --reason")
-    eid = eng.block_step(tid, step_id, reason, author=_author(args))
-    _wrote(args, eng, tid, eid)
 
 
 def cmd_checkpoint(args, eng):
@@ -1426,10 +1379,8 @@ def owed_by_transcript(eng: BlastEngine, transcript: str) -> List[str]:
             continue
         dc = t.get("last_decider_check") or {}
         if t["halted_by_decider"] and dc.get("verdict") == "STOP" and wrote(dc.get("id", "")):
-            handoff = " --handoff ..." if t.get("plan_link") else ""
             owed.append(f"{pid}:{tid}: decider {dc['id']} said STOP but the task is not resolved. "
-                        f"Run `blast bb resolve {tid} --summary ... --learning ...{handoff} --project {pid}`"
-                        + (" (a plan step needs its handoff doc)." if handoff else "."))
+                        f"Run `blast bb resolve {tid} --summary ... --learning ... --project {pid}`.")
     return owed
 
 
@@ -1615,7 +1566,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--full", action="store_true", help="full summaries, not just headlines")
     sp.add_argument("--last", type=int, default=0, help="only the last N records since the checkpoint")
     sp.add_argument("--all", action="store_true",
-                    help="also show events (task updates, step starts, agent runs) between the messages")
+                    help="also show events (task updates, agent runs) between the messages")
     sp.add_argument("--ltm", action="store_true", help="inject long-term memory (turn 1 only)")
     sp.add_argument("--repo")
     sp.set_defaults(fn=cmd_show)
@@ -1675,22 +1626,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--handoff", help="handoff doc text (text, -, or @file), saved as refs/<entry>-handoff.md")
     sp.set_defaults(fn=cmd_resolve)
 
-    sp = bb.add_parser("plan", parents=[common], help="the planner's decision on an --auto task")
-    record_opts(sp)
-    sp.add_argument("--decision", required=True, type=str.lower,
-                    choices=["plan", "next", "escalate", "done", "give_up", "ask"])
-    sp.add_argument("--stages", help="with --decision plan: JSON list of stages (text, -, or @file); "
-                                     "see docs/design/planner.md")
-    sp.add_argument("--question", help="with --decision ask: what to ask the person (text, -, or @file)")
-    sp.add_argument("--outlook", action="append", help="a later step not planned yet (repeatable)")
-    sp.add_argument("--note", help="optional planner note: analysis worth keeping (text, -, or @file), "
-                                   "saved as refs/<entry>-note.md")
-    sp.add_argument("--learning", action="append", help="with done/give_up: one reusable fact for LTM (repeatable)")
-    sp.add_argument("--learnings", help="with done/give_up: JSON list (text, -, or @file) of {summary, category, tags, repo}")
-    sp.add_argument("--category", default="decision", help="category for --learning items (default decision)")
-    sp.add_argument("--tag", action="append", help="tag for --learning items")
-    sp.set_defaults(fn=cmd_plan)
-
     sp = bb.add_parser("report", parents=[common],
                        help="end a work item: a REPORT (its success criterion was met) or --blocked")
     write_opts(sp, summary_required=False)
@@ -1716,14 +1651,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--repo", help="repo for --learning items")
     sp.set_defaults(fn=cmd_report)
 
-    sp = bb.add_parser("block", parents=[common],
-                       help="record a legacy plan step as blocked (a work item: blast bb report --blocked)")
-    sp.add_argument("task", nargs="?")
-    sp.add_argument("--step", required=False, help="step id")
-    sp.add_argument("--reason", help="why the step is blocked (text, -, or @file)")
-    sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
-    sp.set_defaults(fn=cmd_block)
-
     item_cmds = argparse.RawDescriptionHelpFormatter
 
     def person_opts(sp, words_help, nargs="*"):
@@ -1732,7 +1659,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("reply", parents=[common], formatter_class=item_cmds,
                        usage="blast bb reply [TASK] [KEY] --summary TEXT",
-                       help="answer a human item (or, on a task without items, the planner's question)",
+                       help="answer a human item",
                        description="Answer an item waiting for an answer (a human item); without KEY, the "
                                    "task's only item waiting on a person.\n\n" + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] [KEY], or TASK/KEY")
@@ -1955,7 +1882,7 @@ def main(argv: Optional[List[str]] = None, engine: Optional[BlastEngine] = None)
     except CliError as e:
         print(f"error: {e}", file=sys.stderr)
         return e.code
-    except (TurnOrderError, TaskClosedError, PlanRejected, ItemRejected) as e:
+    except (TurnOrderError, TaskClosedError, ItemRejected) as e:
         print(f"refused: {e}" + (" (nothing was written)" if isinstance(e, ItemRejected) else ""), file=sys.stderr)
         tid = getattr(args, "task", None) or os.environ.get("BLAST_TASK")
         try:

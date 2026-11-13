@@ -30,3 +30,19 @@ def test_lower_layers_do_not_import_orchestration(package, forbidden):
                 if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden):
                     violations.append(f"{path.relative_to(ROOT)}:{node.lineno}: {name}")
     assert not violations, "\n".join(violations)
+
+
+RETIRED = ("StepRef", "PlannerReason", "RunIntent", "BlockIntent", "STEP_START", "BLAST_STEP", "record_plan",
+           "report_step", "block_step", "plan_status", "stage_index", "normalize_stages")
+
+
+def test_retired_plan_machinery_is_not_mentioned_in_blast():
+    """Plans, stages and steps were replaced by work items (docs/design/work-items.md). The one
+    allowed mention is the env strip list that drops a stale retired variable from a child."""
+    hits = []
+    for path in (ROOT / "blast").rglob("*.py"):
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if line.startswith("RUN_ENV = (") and path.name == "role.py":
+                continue
+            hits += [f"{path.relative_to(ROOT)}:{n}: {name}" for name in RETIRED if name in line]
+    assert not hits, "\n".join(hits)

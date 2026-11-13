@@ -962,3 +962,16 @@ def test_show_on_a_task_driven_by_hand_without_items(run, engine):
     code, out, err = run("bb", "show", tid)
     assert code == 0, err
     assert "turns used 0/3" in out and "items (" not in out
+
+
+def test_declare_auto_and_show_lists_items(run, engine):
+    code, out, err = run("bb", "declare", "Pick a cache", "--target", "land one", "--auto",
+                         "--max-cost", "2", "--json")
+    assert code == 0, err
+    tid = json.loads(out)["task"]
+    assert engine.get_blackboard_state(tid)["max_cost_usd"] == 2.0
+    code, out, _ = run("bb", "show", tid)
+    assert code == 0 and "items (kind planned, approve none): spent $0.00 of $2.00" in out and "(no items yet)" in out
+    assert "next: auto task with no items yet" in out
+    code, _, err = run("bb", "record", tid, "--kind", "propose", "--summary", "idea")
+    assert code == 3 and "planner" in err

@@ -21,8 +21,7 @@ from blast.agents.roles import (
 from blast.agents.runner import RunContext
 from blast.agents.prompting import item_work
 from blast.cli import main
-from blast.core.items import Item, RoleTraits, items_of
-from blast.core.plans import PlanLimits, StepRole
+from blast.core.items import Item, PlanLimits, RoleTraits, StepRole, items_of
 from blast.core.projects import add_root
 from blast.harness.hooks import hook_stop
 from blast.harness.scheduler import Scheduler
@@ -362,15 +361,6 @@ def test_explorer_hook_on_a_hand_driven_task_keeps_the_turn_rule(tmp_path, e, ca
     assert "has no decider check" in out["reason"]
 
 
-def test_plan_note_text_becomes_a_ref(tmp_path, e, capsys):
-    e.declare_task(None, title="Auto", auto=True)
-    assert main(["bb", "plan", "t1", "--decision", "ask", "--summary", "Need a call.",
-                 "--question", "Dependency ok?", "--note", "Considered vendoring; too big."], engine=e) == 0
-    rec = e.get_blackboard_state("t1")["entries"][-1]
-    assert rec["refs"] == [f"refs/{rec['id']}-note.md"]
-    assert (e.project_dir / rec["refs"][0]).read_text() == "Considered vendoring; too big.\n"
-
-
 # -- blast-server flags -----------------------------------------------------------------------
 
 def _server_specs(*argv):
@@ -395,18 +385,6 @@ def test_a_planner_without_workers_is_told_it_can_plan_no_steps():
     spec = planner_spec(step_roles=[])
     assert spec.env(ctx())["BLAST_PLAN_ROLES"] == ""
     assert "no worker role runs on this server" in flag(spec.command(ctx()), "--append-system-prompt")
-
-
-def test_the_cli_refuses_steps_for_roles_that_do_not_run(tmp_path, e, capsys, monkeypatch):
-    e.declare_task(None, title="Auto", auto=True)
-    monkeypatch.setenv("BLAST_PLAN_ROLES", "explorer")
-    stages = json.dumps([{"id": "s1", "steps": [{"id": "a", "role": "implementer", "title": "A", "target": "a"}]}])
-    code = main(["bb", "plan", "t1", "--decision", "plan", "--summary", "Go.", "--note", "n", "--stages", stages],
-                engine=e)
-    assert code == 3 and "role 'implementer' is not available (roles: explorer)" in capsys.readouterr().err
-    stages = stages.replace("implementer", "explorer")
-    assert main(["bb", "plan", "t1", "--decision", "plan", "--summary", "Go.", "--note", "n", "--stages", stages],
-                engine=e) == 0
 
 
 def test_scheduler_logs_run_lifecycle_without_board_readback(tmp_path, e, caplog):

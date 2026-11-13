@@ -9,6 +9,7 @@ import pytest
 
 from blast.cli import main
 from blast.core.common import new_record
+from blast.core.items import Item, RoleTraits
 from fakes import FakeEmbedder, bound_engine
 
 
@@ -37,48 +38,40 @@ def _board(engine):
     return [json.loads(line) for line in engine.blackboard_file.read_text().splitlines()]
 
 
-def _auto_task_with_a_running_step(engine):
+def _auto_task_with_a_running_item(engine):
     engine.declare_task(None, title="Auto", auto=True)
-    pid = engine.record_plan("t1", "plan", "Go.", refs=["refs/note.md"], stages=[{"id": "s1", "steps": [
-        {"id": "look", "role": "explorer", "model": "haiku", "title": "Look", "target": "Find it"}]}])
-    engine.claim_run("t1", "explorer", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60,
-                     validate=lambda t: True, plan_id=pid, step_id="look", stage_id="s1", stage_index=0,
-                     model="haiku")
-    return pid
+    engine.add_items("t1", [Item("look", "Look", "explorer", model="haiku")], roles={"explorer": RoleTraits()})
+    engine.claim_run("t1", "explorer", lambda t, ts: {"pid": 999999, "session_id": "s", "model": "haiku"},
+                     timeout=60, validate=lambda t: True, item="look")
 
 
 def test_every_record_has_a_kind_and_ids_follow_it(engine):
-    pid = _auto_task_with_a_running_step(engine)
+    _auto_task_with_a_running_item(engine)
     engine.tag_task("t1", add=["x"])
     recs = _board(engine)
     assert [(r["kind"], r["action"], r["id"]) for r in recs] == [
         ("event", "TASK_CREATED", "t1#1"),
-        ("msg", "PLAN", "t1.1"),
-        ("event", "STEP_START", "t1#2"),
-        ("event", "AGENT_STARTED", "t1#3"),
-        ("event", "TASK_UPDATED", "t1#4"),
+        ("msg", "ITEM", "t1.1"),
+        ("event", "AGENT_STARTED", "t1#2"),
+        ("event", "TASK_UPDATED", "t1#3"),
     ]
-    assert pid == "t1.1"
-    step, started = recs[2], recs[3]
-    assert (step["plan"], step["step"], step["stage"], step["role"], step["model"]) == (pid, "look", "s1",
-                                                                                         "explorer", "haiku")
-    assert started["plan"] == pid and started["step"] == "look"
+    assert recs[2]["item"] == "look" and recs[2]["role"] == "explorer"
     assert all("entry_id" not in r and "plan_entry" not in r for r in recs)
 
 
 def test_agent_finished_references_its_start_by_event_id(engine):
-    _auto_task_with_a_running_step(engine)
-    fid = engine.finish_run("t1", "t1#3", "error")
-    assert fid == "t1#4"
+    _auto_task_with_a_running_item(engine)
+    fid = engine.finish_run("t1", "t1#2", "error")
+    assert fid == "t1#3"
     finished = _board(engine)[-1]
-    assert finished["kind"] == "event" and finished["started"] == "t1#3" and "started_id" not in finished
+    assert finished["kind"] == "event" and finished["started"] == "t1#2" and "started_id" not in finished
 
 
 def test_messages_and_events_cannot_be_written_as_the_other_kind():
     with pytest.raises(ValueError, match="PROPOSE is a msg, not a event"):
         new_record("event", "PROPOSE", "t1#1", "t1", author="a", summary="s")
-    with pytest.raises(ValueError, match="STEP_START is a event, not a msg"):
-        new_record("msg", "STEP_START", "t1.1", "t1", author="a", summary="s")
+    with pytest.raises(ValueError, match="AGENT_STARTED is a event, not a msg"):
+        new_record("msg", "AGENT_STARTED", "t1.1", "t1", author="a", summary="s")
     with pytest.raises(ValueError, match="unknown action"):
         new_record("msg", "DECLARE_TASK", "t1.1", "t1", author="a", summary="s")
     with pytest.raises(ValueError, match="form tN#k"):  # an event id uses '#'
@@ -89,9 +82,8 @@ def test_messages_and_events_cannot_be_written_as_the_other_kind():
         new_record("event", "TASK_UPDATED", "t1#2", "t1", changes={"entries": []})
     with pytest.raises(ValueError, match="set by the board"):
         new_record("msg", "PROPOSE", "t1.1", "t1", author="a", summary="s", id="t1.9")
-    rec = new_record("event", "STEP_START", "t1#2", "t1", step="a", stage="s1", stage_index=0,
-                     plan="t1.1", role="explorer")
-    assert (rec["id"], rec["kind"], rec["action"]) == ("t1#2", "event", "STEP_START")
+    rec = new_record("event", "AGENT_STARTED", "t1#2", "t1", item="a", role="explorer")
+    assert (rec["id"], rec["kind"], rec["action"]) == ("t1#2", "event", "AGENT_STARTED")
 
 
 def test_tags_and_budget_are_replayed_from_task_updated(engine):
@@ -132,30 +124,27 @@ def test_turn_context_for_prompts_has_messages_only(engine):
 
 
 def test_bb_show_hides_events_and_all_shows_them(run, engine):
-    _auto_task_with_a_running_step(engine)
+    _auto_task_with_a_running_item(engine)
     engine.tag_task("t1", add=["x"])
     code, out, _ = run("bb", "show", "t1")
     assert code == 0
-    assert any(line.startswith("t1.1 ") and " PLAN " in line for line in out.splitlines())
-    assert "STEP_START" not in out and "AGENT_STARTED" not in out and "TASK_UPDATED" not in out
+    assert any(line.startswith("t1.1 ") and " ITEM " in line for line in out.splitlines())
+    assert "AGENT_STARTED" not in out and "TASK_UPDATED" not in out
     assert "t1#" not in out
 
     code, out, _ = run("bb", "show", "t1", "--all")
     assert code == 0
     lines = out.splitlines()
-    step = next(line for line in lines if " STEP_START " in line)
-    assert step.startswith("t1#2 ")
-    assert "step look started (stage s1, explorer on haiku, plan t1.1)" in step
     assert any(line.startswith("t1#1 ") and "TASK_CREATED" in line and "created: Auto" in line for line in lines)
-    assert any(line.startswith("t1#3 ") and "AGENT_STARTED" in line and "explorer run started" in line
-               for line in lines)
-    assert any(line.startswith("t1#4 ") and "TASK_UPDATED" in line and "tags=[auto, x]" in line for line in lines)
+    assert any(line.startswith("t1#2 ") and "AGENT_STARTED" in line and "explorer run started" in line
+               and "item look" in line for line in lines)
+    assert any(line.startswith("t1#3 ") and "TASK_UPDATED" in line and "tags=[auto, x]" in line for line in lines)
     order = [line.split()[0] for line in lines if line.startswith("t1")]
-    assert order == ["t1#1", "t1.1", "t1#2", "t1#3", "t1#4"]  # board order
+    assert order == ["t1#1", "t1.1", "t1#2", "t1#3"]  # board order
 
 
 def test_bb_show_json_all_includes_events(run, engine):
-    _auto_task_with_a_running_step(engine)
+    _auto_task_with_a_running_item(engine)
     code, out, _ = run("bb", "show", "t1", "--json")
     assert {e["kind"] for e in json.loads(out)["subsequent_entries"]} == {"msg"}
     code, out, _ = run("bb", "show", "t1", "--json", "--all")

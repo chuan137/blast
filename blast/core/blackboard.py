@@ -23,7 +23,6 @@ from .common import (
     EVENT,
     HARNESS_STEP,
     MSG,
-    STEP_START,
     TASK_APPROVE_MODES,
     TASK_CREATED,
     TASK_CREATED_OPTIONAL,
@@ -44,18 +43,23 @@ from .common import (
     write_locked_many,
 )
 from .errors import (
-    PlanRejected,
     TaskClosedError,
     TaskExistsError,
     TurnOrderError,
 )
 from .items import (
     APPROVE,
+    AUTO_TAG,
+    BLOCKED,
+    CLOSED,
+    DEFAULT_MAX_COST_USD,
     DROP,
     HOLD,
+    HUMAN_REPLY,
     HUMAN_ROLE,
     ITEM,
     RELEASE,
+    REPORT,
     RETRY,
     Item,
     ItemLimits,
@@ -63,32 +67,12 @@ from .items import (
     RoleTraits,
     dependants,
     held,
+    is_auto_task,
     item_state,
     items_of,
     validate_add,
 )
 from .items import DEFAULT_LIMITS as DEFAULT_ITEM_LIMITS
-from .plans import (
-    AUTO_TAG,
-    BLOCKED,
-    CLOSED,
-    DECISIONS,
-    DECISIONS_BY_AUTHOR,
-    DEFAULT_LIMITS,
-    DEFAULT_MANAGER_AUTHOR,
-    DEFAULT_MAX_COST_USD,
-    DEFAULT_PLANNER_AUTHOR,
-    HUMAN_REPLY,
-    MOVES_ON,
-    PLAN,
-    REPORT,
-    PlanLimits,
-    is_auto_task,
-    normalize_stages,
-    plan_state,
-    plan_status,
-    step_report_entry,
-)
 
 log = logging.getLogger(__name__)
 
@@ -155,12 +139,8 @@ def event_text(rec: Dict[str, Any]) -> str:
         changes = rec.get("changes") or {}
         text = "updated: " + ", ".join(_fmt_change(k, v) for k, v in changes.items())
         return text + (f" ({rec['reason']})" if rec.get("reason") else "")
-    if act == STEP_START:
-        text = f"step {rec.get('step')} started (stage {rec.get('stage')}, {rec.get('role')}"
-        return text + (f" on {rec['model']}" if rec.get("model") else "") + f", plan {rec.get('plan')})"
     if act == AGENT_STARTED:
         text = f"{rec.get('role')} run started (pid {rec.get('pid')}"
-        text += f", step {rec['step']}" if rec.get("step") else ""
         text += f", item {rec['item']}" if rec.get("item") else ""
         return text + (f", {rec['model']}" if rec.get("model") else "") + ")"
     if act == AGENT_FINISHED:
@@ -188,21 +168,13 @@ def headline(text: str) -> str:
     return first[: m.end()] if m and "\n" not in text else first
 
 
-def _is_ref_file(ref: Any) -> bool:
-    return isinstance(ref, str) and ref.startswith("refs/") and len(ref) > len("refs/")
-
-
-def _has_ref_file(refs: Optional[List[str]]) -> bool:
-    return any(_is_ref_file(r) for r in refs or [])
-
-
 class Task(TypedDict):
     """A task as _load_blackboard derives it from blackboard.jsonl.
 
     ``entries`` is the task's record stream in board order, messages and events alike:
     every other field is derived from it. ``messages`` and ``events`` split it by kind.
     Turn accounting and agent prompts read ``messages`` only; run and step bookkeeping
-    read ``entries`` (see plans.plan_state, runs.pair_runs). Metadata (title, target,
+    read ``entries`` (see items.item_state, runs.pair_runs). Metadata (title, target,
     constraints, tags, budget, max_cost_usd, status) is replayed from TASK_CREATED and
     TASK_UPDATED events, plus the status changes messages imply (RESOLVE_TASK)."""
     task: str  # the task id
@@ -497,8 +469,8 @@ class BlackboardMixin:
         ``task=None`` takes the project's next task number (t1, t2, ...) under the lock.
         Writes a TASK_CREATED event and returns its id (``tN#1`` for a new task).
 
-        ``auto=True`` tags it ``auto``, which hands it to the planner (docs/design/planner.md):
-        its work is done by the planner via plan steps (entries on this task),
+        ``auto=True`` tags it ``auto``, which hands it to the planner and the scheduler
+        (docs/design/work-items.md): its work is done by work items (entries on this task),
         with ``max_cost_usd`` (default DEFAULT_MAX_COST_USD) capping total spend.
 
         ``kind`` selects the task handler and ``approve`` (none | writes | all) which items a
@@ -608,7 +580,7 @@ class BlackboardMixin:
                 if is_auto_task(t):
                     raise TurnOrderError(
                         f"task {task!r} is an auto task managed by the planner: "
-                        f"only blast bb plan / start_step / report writes to it")
+                        f"it takes items: blast bb add / report")
                 if t["status"] != "EXPLORING" or t["halted_by_decider"]:
                     raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
 
@@ -772,7 +744,7 @@ class BlackboardMixin:
                 if is_auto_task(t):
                     raise TurnOrderError(
                         f"task {task!r} is an auto task managed by the planner: "
-                        f"only blast bb plan writes to it")
+                        f"it takes items: blast bb add / report")
                 if t["status"] != "EXPLORING" or t["halted_by_decider"]:
                     raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
 
@@ -932,9 +904,7 @@ class BlackboardMixin:
         learnings are pushed idempotently. A losing resolver raises TaskClosedError having
         written nothing; a crash after the commit is repaired by recover_learnings().
 
-        Only the planner, a legacy manager author or a person closes a plan step (STEP_CLOSERS); the
-        step's own worker ends it with a REPORT instead. ``before_write(id)`` works
-        as in record_turn (attachments)."""
+        ``before_write(id)`` works as in record_turn (attachments)."""
         st = status.upper()
         if st not in ("RESOLVED", "ABANDONED", "BUDGET_LIMITED"):
             raise ValueError(f"status must be one of ('RESOLVED', 'ABANDONED', 'BUDGET_LIMITED'), got {status!r}")
@@ -977,45 +947,6 @@ class BlackboardMixin:
         self._push_planned_learnings(plan, task_id=task)
         return eid
 
-    # -- planner (PLAN / REPORT / HUMAN_REPLY, see blast/core/plans.py) ----------
-
-    def _resolve_input(self, state: Dict[str, Any], inp: str, parent_task: str, plan_eid: str) -> List[str]:
-        """The refs an input of a plan step stands for.
-
-        - A step id of the same plan: the REPORT entry on the parent with that step id.
-        - A task id: that task's last RESOLVE_TASK (or REPORT entry if it is a step), plus
-          its refs/ files.
-        - A message id or refs/ path: itself.
-        Raises PlanRejected when nothing matches.
-        """
-        # Same-plan step id: look for a REPORT with step == inp on the parent
-        p = state["tasks"].get(parent_task)
-        if p is not None:
-            rep = step_report_entry(p["entries"], inp)
-            if rep is not None:
-                return [rep["id"]] + [r for r in rep.get("refs") or [] if _is_ref_file(r)]
-            # The step exists in the plan but hasn't reported yet — allowed at plan-write time
-            # for earlier-stage steps; the engine validates ordering.
-
-        # Task id (resolved to task object)
-        tid = inp if inp in state["tasks"] else None
-        if tid is None and re.fullmatch(rf"{TASK_PREFIX}\d+", inp):
-            tid = state["numbers"].get(int(inp[len(TASK_PREFIX):]))
-        if tid is not None:
-            t = state["tasks"][tid]
-            res = next((r for r in reversed(t["messages"]) if r.get("action") == "RESOLVE_TASK"), None)
-            if t["status"] not in CLOSED or res is None:
-                raise PlanRejected(f"input {inp!r}: task {tid} is still open, so it has nothing to hand over yet")
-            return [res["id"]] + [r for r in res.get("refs") or [] if _is_ref_file(r)]
-
-        if inp in state["entries"] and state["entries"][inp].get("kind") == MSG:
-            return [inp]
-        if _is_ref_file(inp):
-            if (self._bound().dir / inp).is_file():
-                return [inp]
-            raise PlanRejected(f"input {inp!r}: no such file in this project")
-        raise PlanRejected(f"input {inp!r} is not a step id of this plan, a task id, a message id or a refs/ file")
-
     @staticmethod
     def _apply(state: Dict[str, Any], entry: Dict[str, Any]) -> None:
         """Fold a record about to be written into ``state``, so later checks (and ids) in
@@ -1031,283 +962,14 @@ class BlackboardMixin:
                     t["status"] = entry["status"]
         state["entries"][entry["id"]] = entry
 
-    def plan_status(self, task: str) -> Dict[str, Any]:
-        """Where parent ``task`` stands: see blast.core.plans.plan_status."""
-        state = self.get_blackboard_state()
-        if task not in state["tasks"]:
-            raise KeyError(f"unknown task {task!r}")
-        return plan_status(state["tasks"][task])
+    def reply_task(self, task: str, summary: str, *, item: str, author: str = "human",
+                   refs: Optional[List[str]] = None, reject: bool = False) -> str:
+        """A person's HUMAN_REPLY on item ``item`` of ``task``.
 
-    def start_step(self, task: str, step_id: str, *, plan_id: str, stage_id: str,
-                   stage_index: int, role: str, model: Optional[str], author: str = "agent") -> str:
-        """Record a STEP_START event on ``task`` for ``step_id`` of plan message ``plan_id``.
-
-        Written by the dispatcher just before it launches the step's run, so the board
-        shows the step as active. Returns the STEP_START event id."""
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            try:
-                state = self._load_for_write(f)
-                if task not in state["tasks"]:
-                    raise ValueError(f"unknown task {task!r}")
-                t = state["tasks"][task]
-                if not is_auto_task(t):
-                    raise PlanRejected(f"task {task!r} is not an auto task")
-                if t["status"] != "EXPLORING":
-                    raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
-                entries = t["entries"]
-                ps = plan_state(entries)
-                if ps is None or ps.plan["id"] != plan_id:
-                    raise PlanRejected(f"plan {plan_id!r} is not the current plan on task {task!r}")
-                step_state = ps.steps.get(step_id)
-                if step_state is None:
-                    raise PlanRejected(f"step {step_id!r} is not in the current plan")
-                stages = ps.plan.get("stages") or []
-                if (stage_index != ps.stage_index or stage_index < 0 or stage_index >= len(stages)
-                        or stages[stage_index].get("id") != stage_id
-                        or not any(step.get("id") == step_id
-                                   for step in (stages[stage_index].get("steps") or []))):
-                    raise PlanRejected(f"step {step_id!r} is not in the current stage of plan {plan_id!r}")
-                if step_state.step.get("role") != role or step_state.step.get("model") != model:
-                    raise PlanRejected(f"assignment for step {step_id!r} does not match the current plan")
-                if step_state.status in ("reported", "blocked"):
-                    raise PlanRejected(f"step {step_id!r} on task {task!r} is already done or blocked")
-                entry = self._event(state, task, STEP_START, author=author, step=step_id, plan=plan_id,
-                                    stage=stage_id, stage_index=stage_index, role=role,
-                                    **({"model": model} if model else {}))
-                self._commit(f, state, entry)
-                return entry["id"]
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
-
-    def report_step(self, task: str, step_id: str, summary: str, *, refs: Optional[List[str]] = None,
-                    author: str = "agent", before_write: Optional[Callable[[str], List[str]]] = None) -> str:
-        """End plan step ``step_id`` on ``task``: what was done and found (``summary``) and
-        a handoff doc (a refs/ file in ``refs`` or attached by ``before_write``).
-        A step reports once; the planner then decides what follows."""
+        An accepting reply settles a ``human`` item; ``reject=True`` (on a ``human`` item or an
+        item waiting for approval) also writes BLOCKED with the reply as its reason, in the
+        same append. Returns the HUMAN_REPLY id."""
         summary = _require_summary(summary)
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            try:
-                state = self._load_for_write(f)
-                if task not in state["tasks"]:
-                    raise ValueError(f"unknown task {task!r}")
-                t = state["tasks"][task]
-                if not is_auto_task(t):
-                    raise PlanRejected(f"task {task!r} is not an auto task; use blast bb report on a parent task")
-                if t["status"] != "EXPLORING":
-                    raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
-                ps = plan_state(t["entries"])
-                if ps is None:
-                    raise PlanRejected(f"task {task!r} has no plan")
-                step_state = ps.steps.get(step_id)
-                if step_state is None:
-                    raise PlanRejected(f"step {step_id!r} is not in the current plan")
-                if step_state.status == "reported":
-                    raise PlanRejected(f"step {step_id!r} on {task!r} has already reported")
-                if step_state.status != "running":
-                    raise PlanRejected(f"step {step_id!r} on {task!r} is not running")
-                eid = self._next_id(state, task, MSG)
-                extra = before_write(eid) if before_write else []
-                all_refs = list(refs or []) + [r for r in (extra or []) if r not in (refs or [])]
-                if not _has_ref_file(all_refs):
-                    raise PlanRejected("a report needs a handoff doc (blast bb report --handoff TEXT or --attach "
-                                       "FILE): what you found, the evidence, decisions, files involved, what is open")
-                entry = new_record(MSG, REPORT, eid, task, author=author, plan=ps.plan["id"], step=step_id,
-                                   summary=summary, refs=all_refs)
-                self._commit(f, state, entry)
-                return eid
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
-
-    def block_step(
-        self,
-        task: str,
-        step_id: str,
-        reason: str,
-        *,
-        author: str = "agent",
-        validate: Optional[Callable[[Dict[str, Any]], bool]] = None,
-    ) -> Optional[str]:
-        """Record BLOCKED on ``task`` for ``step_id`` after retries are exhausted.
-
-        Written by the dispatcher when a step's run exits without a REPORT and retries
-        are used up. Returns the BLOCKED message id."""
-        reason = _require_summary(reason)
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            try:
-                state = self._load_for_write(f)
-                if task not in state["tasks"]:
-                    raise ValueError(f"unknown task {task!r}")
-                t = state["tasks"][task]
-                if validate is not None and not validate(t):
-                    return None
-                if not is_auto_task(t):
-                    raise PlanRejected(f"task {task!r} is not an auto task")
-                if t["status"] != "EXPLORING":
-                    raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
-                ps = plan_state(t["entries"])
-                if ps is None:
-                    raise PlanRejected(f"task {task!r} has no plan")
-                step_state = ps.steps.get(step_id)
-                if step_state is None:
-                    raise PlanRejected(f"step {step_id!r} is not in the current plan")
-                if step_state.status == "reported":
-                    raise PlanRejected(f"step {step_id!r} on {task!r} has already reported")
-                entry = self._msg(state, task, BLOCKED, author=author, plan=ps.plan["id"], step=step_id,
-                                  summary=reason)
-                self._commit(f, state, entry)
-                return entry["id"]
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
-
-    def record_plan(
-        self,
-        task: str,
-        decision: str,
-        summary: str,
-        *,
-        stages: Optional[List[Dict[str, Any]]] = None,
-        question: Optional[str] = None,
-        outlook: Optional[List[str]] = None,
-        refs: Optional[List[str]] = None,
-        learnings: Optional[List[Dict[str, Any]]] = None,
-        author: str = DEFAULT_PLANNER_AUTHOR,
-        limits: PlanLimits = DEFAULT_LIMITS,
-        before_write: Optional[Callable[[str], List[str]]] = None,
-    ) -> str:
-        """Append a decision on auto task ``task`` as a PLAN entry.
-
-        The planner writes ``plan`` (with ``stages``), ``next``, ``done``, ``give_up`` or
-        ``ask`` (with ``question``). Legacy manager-authored decisions remain readable
-        for existing boards. Steps are tracked as STEP_START events and REPORT/BLOCKED
-        messages on this task; no child tasks are created.  ``done`` and ``give_up`` close the task in
-        the same write (a RESOLVE_TASK with the same summary and ``learnings``).
-        Refused with PlanRejected (nothing written) when it breaks a rule in ``limits`` or
-        docs/design/planner.md."""
-        dec = (decision or "").lower()
-        if dec not in DECISIONS:
-            raise PlanRejected(f"decision must be one of {DECISIONS}, got {decision!r}")
-        allowed = DECISIONS_BY_AUTHOR.get(author)
-        if allowed is None:
-            raise PlanRejected(f"{author!r} cannot write a PLAN (writers: {', '.join(DECISIONS_BY_AUTHOR)})")
-        if dec not in allowed:
-            raise PlanRejected(f"{author} cannot decide {dec!r} (may decide: {', '.join(allowed)})")
-        summary = _require_summary(summary)
-        norm = normalize_stages(stages, limits) if dec == "plan" else None
-        if dec != "plan" and stages:
-            raise PlanRejected(f"a {dec!r} decision takes no stages")
-        if dec == "ask" and not (isinstance(question, str) and question.strip()):
-            raise PlanRejected("an 'ask' decision needs a question")
-        if outlook is not None and (not isinstance(outlook, list) or not all(isinstance(o, str) for o in outlook)):
-            raise PlanRejected("outlook must be a list of strings")
-        if learnings and dec not in ("done", "give_up"):
-            raise PlanRejected("learnings go with done or give_up, which close the task")
-        planned: List[Dict[str, Any]] = []
-
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            try:
-                state = self._load_for_write(f)
-                if task not in state["tasks"]:
-                    raise ValueError(f"unknown task {task!r}")
-                t = state["tasks"][task]
-                if not t.get("auto"):
-                    raise PlanRejected(f"task {task!r} is not an auto task (declare it with --auto, "
-                                       f"or tag it: blast bb tag {task} --add auto)")
-                if t["status"] != "EXPLORING":
-                    raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
-                ps = plan_status(t)
-                if dec == "plan" and ps["plans"] >= limits.max_plans:
-                    raise PlanRejected(f"task {task!r} already has {ps['plans']} plans (max {limits.max_plans}); "
-                                       f"write done or give_up and resolve it")
-                if ps["over_budget"] and dec not in ("done", "give_up", "escalate"):
-                    raise PlanRejected(f"task {task!r} has spent ${ps['cost_usd']:.2f} of ${ps['max_cost_usd']:.2f}: "
-                                       f"only done or give_up are allowed")
-                if author == DEFAULT_MANAGER_AUTHOR:
-                    if dec == "done" and ps["has_next_stage"]:
-                        raise PlanRejected("legacy manager writes done only on the plan's last stage: write next, "
-                                           "or escalate to the planner")
-                    if dec == "give_up" and not ps["over_budget"]:
-                        raise PlanRejected("legacy manager gives up only when the cost cap is spent: escalate to "
-                                           "the planner instead")
-                if dec == "next":
-                    if ps["plan"] is None or ps["stage_index"] is None:
-                        raise PlanRejected(f"task {task!r} has no plan running: write one with --decision plan")
-                    if not ps["has_next_stage"]:
-                        raise PlanRejected(f"plan {ps['plan']['id']} has no stage after "
-                                           f"{ps['plan']['stages'][ps['stage_index']]['id']}: write done, or a new plan")
-                eid = self._next_id(state, task, MSG)
-                extra = before_write(eid) if before_write else []
-                all_refs = list(refs or []) + [r for r in (extra or []) if r not in (refs or [])]
-                fields: Dict[str, Any] = {
-                    "author": author,
-                    "seq": sum(1 for r in t["messages"] if r.get("action") == PLAN) + 1,
-                    "decision": dec, "summary": summary, "refs": all_refs,
-                }
-                if norm:
-                    fields["stages"] = norm
-                if dec == "ask":
-                    fields["question"] = question.strip()
-                if outlook:
-                    fields["outlook"] = [o.strip() for o in outlook if o.strip()]
-                if dec == "next":
-                    fields["plan"] = ps["plan"]["id"]
-                    fields["stage"] = ps["plan"]["stages"][ps["stage_index"] + 1]["id"]
-                entry = new_record(MSG, PLAN, eid, task, **fields)
-                writes = [entry]
-                self._apply(state, entry)
-
-                if dec in MOVES_ON:
-                    # Check that every step of the current stage has finished (REPORT or BLOCKED).
-                    # Unstarted steps and started-but-incomplete steps both block moving on.
-                    incomplete = (ps.get("waiting") or []) + (ps.get("unstarted") or [])
-                    if incomplete:
-                        raise PlanRejected(
-                            f"step(s) {', '.join(incomplete)} have no report yet: wait for them, or "
-                            f"block them first (blast bb block <task> --step <id> --reason <why>)")
-
-                if dec in ("done", "give_up"):  # the decision closes the task: no separate resolve
-                    rid = self._next_id(state, task, MSG)
-                    planned = self._plan_learnings(f"{task}:{rid}", learnings, author=author)
-                    st = "RESOLVED" if dec == "done" else ("BUDGET_LIMITED" if ps["over_budget"] else "ABANDONED")
-                    res = new_record(MSG, "RESOLVE_TASK", rid, task, author=author, status=st,
-                                     chosen_idea_id=None, summary=summary, refs=[eid],
-                                     learning_ids=[p["id"] for p in planned],
-                                     **({"learnings": planned} if planned else {}))
-                    writes.append(res)
-                    self._apply(state, res)
-
-                if norm:  # validate inputs that reference closed tasks or refs/ (step ids validated at start_step time)
-                    for st_stage in norm:
-                        for step in st_stage["steps"]:
-                            for inp in step["inputs"]:
-                                # Step ids of this plan are resolved at run time; other inputs check now
-                                is_plan_step = any(inp == s["id"] for s2 in norm for s in s2["steps"])
-                                if not is_plan_step:
-                                    self._resolve_input(state, inp, task, eid)
-
-                self._commit_many(f, state, writes)
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
-        self._push_planned_learnings(planned, task_id=task)
-        return eid
-
-    def reply_task(self, task: str, summary: str, *, author: str = "human",
-                   refs: Optional[List[str]] = None, item: Optional[str] = None,
-                   reject: bool = False) -> str:
-        """A person's HUMAN_REPLY on ``task``.
-
-        Without ``item``: answer the planner's open question on auto task ``task``.
-        With ``item``: an accepting reply settles a ``human`` item; ``reject=True`` (on a
-        ``human`` item or an item waiting for approval) also writes BLOCKED with the reply as
-        its reason, in the same append. Returns the HUMAN_REPLY id."""
-        summary = _require_summary(summary)
-        if item is None:
-            if reject:
-                raise ValueError("reject needs an item key")
-            return self._reply_plan(task, summary, author=author, refs=refs)
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             it = self._item_of(t, item)
@@ -1329,24 +991,6 @@ class BlackboardMixin:
             return writes
 
         return self._write_items(task, build)[0]["id"]
-
-    def _reply_plan(self, task: str, summary: str, *, author: str, refs: Optional[List[str]]) -> str:
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            try:
-                state = self._load_for_write(f)
-                if task not in state["tasks"]:
-                    raise ValueError(f"unknown task {task!r}")
-                t = state["tasks"][task]
-                ps = plan_status(t) if is_auto_task(t) else {"awaiting_reply": False}
-                if t["status"] != "EXPLORING" or not ps["awaiting_reply"]:
-                    raise PlanRejected(f"task {task!r} has no open question from the planner")
-                entry = self._msg(state, task, HUMAN_REPLY, author=author, reply_to=ps["latest"]["id"],
-                                  summary=summary, refs=list(refs or []))
-                self._commit(f, state, entry)
-                return entry["id"]
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
 
     # -- work items (ITEM / REPORT / BLOCKED / DROP / RETRY / APPROVE / HOLD / RELEASE) --------
     # docs/design/work-items.md. Validation is in blast.core.items; these methods apply it to
@@ -1589,7 +1233,7 @@ class BlackboardMixin:
         from the task's ``approve`` setting; and RESOLVE_TASK for ``close`` (a status, or
         ``{"status", "summary", "learnings"}``). Learnings are pushed to memory after the
         append, as resolve_task does. ItemRejected, writing nothing, when any rule is broken.
-        ``before_write(id)`` works as in report_step (attachments). Returns the REPORT id."""
+        ``before_write(id)`` may attach files: it gets the REPORT id and returns refs. Returns the REPORT id."""
         summary = _require_summary(summary)
         batch = self._as_items(items)
         drop_keys = self._keys(drop, "drop")
@@ -1715,28 +1359,18 @@ class BlackboardMixin:
         author: str = "agent",
         cwd: Optional[str] = None,
         validate: Callable[[Dict[str, Any]], bool],
-        plan_id: Optional[str] = None,
-        step_id: Optional[str] = None,
-        stage_id: Optional[str] = None,
-        stage_index: Optional[int] = None,
         model: Optional[str] = None,
-        step_author: Optional[str] = None,
         item: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Validate and claim a scheduled run in one board transaction.
 
-        For a plan step, ``STEP_START`` and ``AGENT_STARTED`` are committed together.
-        For a work item (``item``), AGENT_STARTED carries the item key and no STEP_START is
-        written; the item must exist on the open task and not be done, dropped or blocked.
+        For a work item (``item``), AGENT_STARTED carries the item key; the item must exist
+        on the open task and not be done, dropped or blocked.
         The launcher runs under the board lock after validation; a process it creates
         cannot write to the board until its records are durable.
         """
         if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
             raise ValueError("timeout must be a positive number of seconds")
-        if item is not None and step_id is not None:
-            raise ValueError("a run claims either a work item or a plan step, not both")
-        if step_id is not None and (plan_id is None or stage_id is None or stage_index is None):
-            raise ValueError("a step claim requires plan id, stage id, and stage index")
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
@@ -1747,54 +1381,22 @@ class BlackboardMixin:
                 if not validate(t):
                     return None
 
-                pending: List[Dict[str, Any]] = []
                 if item is not None:
                     if t["status"] != "EXPLORING":
                         raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
                     st = item_state(t, self._item_of(t, item).key)
                     if st in ("done", "dropped", "blocked"):
                         raise ItemRejected(f"item {item!r} is {st}")
-                if step_id is not None:
-                    if not is_auto_task(t):
-                        raise PlanRejected(f"task {task!r} is not an auto task")
-                    if t["status"] != "EXPLORING":
-                        raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
-                    ps = plan_state(t["entries"])
-                    if ps is None or ps.plan["id"] != plan_id:
-                        raise PlanRejected(f"plan {plan_id!r} is not current on task {task!r}")
-                    if (stage_index != ps.stage_index or stage_index < 0
-                            or stage_index >= len(ps.plan["stages"])
-                            or ps.plan["stages"][stage_index].get("id") != stage_id):
-                        raise PlanRejected(f"stage {stage_id!r} is not current on task {task!r}")
-                    stage_steps = ps.plan["stages"][stage_index].get("steps") or []
-                    step = next((item for item in stage_steps if item.get("id") == step_id), None)
-                    if step is None or step.get("role") != role or step.get("model") != model:
-                        raise PlanRejected(f"assignment for step {step_id!r} does not match the current plan")
-                    step_state = ps.steps.get(step_id)
-                    if step_state is None or step_state.status in ("reported", "blocked"):
-                        raise PlanRejected(f"step {step_id!r} is already done or blocked")
-                    step_entry = self._event(
-                        state, task, STEP_START, author=step_author or author, step=step_id,
-                        plan=plan_id, stage=stage_id, stage_index=stage_index, role=role,
-                        **({"model": model} if model else {}))
-                    pending.append(step_entry)
-                    self._apply(state, step_entry)
-
                 fields = launch(t, state["tasks"])
                 if fields is None:
                     return None
                 run_fields: Dict[str, Any] = {"role": role, "author": author, "cwd": cwd,
                                               "timeout": float(timeout), "host": socket.gethostname(), **fields}
-                if step_id is not None:
-                    run_fields["step"] = step_id
-                    run_fields["plan"] = plan_id
                 if item is not None:
                     run_fields["item"] = item
                 run_fields["timestamp"] = time.time()
                 entry = self._event(state, task, AGENT_STARTED, **run_fields)
-                pending.append(entry)
-                # STEP_START and AGENT_STARTED go out in this one locked append.
-                self._commit_many(f, state, pending)
+                self._commit(f, state, entry)
                 return entry
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -1808,8 +1410,6 @@ class BlackboardMixin:
         timeout: float,
         author: str = "agent",
         cwd: Optional[str] = None,
-        plan_id: Optional[str] = None,
-        step_id: Optional[str] = None,
         now: Optional[float] = None,
         item: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
@@ -1822,12 +1422,10 @@ class BlackboardMixin:
         all other board writes; writes from the new process wait until that record is
         on disk. A None result from the launcher means no process was started and no
         entry is written. ``item`` is written on AGENT_STARTED as the run's work item key
-        (not validated here, like ``step_id``).
+        (not validated here).
         """
         if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
             raise ValueError("timeout must be a positive number of seconds")
-        if item is not None and step_id is not None:
-            raise ValueError("a run starts either a work item or a plan step, not both")
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
@@ -1842,10 +1440,6 @@ class BlackboardMixin:
                     return None
                 run_fields: Dict[str, Any] = {"role": role, "author": author, "cwd": cwd,
                                               "timeout": float(timeout), "host": socket.gethostname(), **fields}
-                if step_id is not None:
-                    run_fields["step"] = step_id
-                    if plan_id is not None:
-                        run_fields["plan"] = plan_id
                 if item is not None:
                     run_fields["item"] = item
                 run_fields["timestamp"] = now

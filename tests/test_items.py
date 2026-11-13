@@ -4,7 +4,7 @@ import pytest
 from blast.core.common import AGENT_FINISHED, MESSAGE_ACTIONS
 from blast.core.items import (
     Item, ItemLimits, ItemRejected, RoleTraits, dependants, held, idle, item_state, items_of,
-    over_budget, ready, validate_add, waits_on_person, why_idle,
+    over_budget, ready, run_cost, validate_add, waits_on_person, why_idle,
 )
 
 ROLES = {
@@ -177,6 +177,13 @@ def test_over_budget_reuses_run_cost():
     assert not over_budget(b.task)
     b.cost(3)
     assert over_budget(b.task)
+
+
+def test_run_cost_sums_only_numeric_costs_of_finished_runs():
+    entries = [{"action": AGENT_FINISHED, "cost_usd": cost} for cost in (True, None, "1.5", 0.25, 0.5)]
+    entries.append({"action": "AGENT_STARTED", "cost_usd": 9})
+    assert run_cost(entries) == 0.75
+    assert not over_budget({"entries": entries, "max_cost_usd": True})  # a bool cap is no cap
 
 
 def test_over_budget_task_readies_only_final_items():

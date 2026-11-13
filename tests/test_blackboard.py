@@ -548,6 +548,16 @@ def test_summary_is_the_only_text_field(engine):
     assert engine.get_blackboard_state(tid)["conclusion"] == "Adopt the LRU."
 
 
+def test_auto_task_records_cap_and_refuses_turns(engine):
+    engine.declare_task(None, title="Pick a cache", target="Choose and land a cache", auto=True)
+    st = engine.get_blackboard_state("t1")
+    assert st["auto"] is True and st["max_cost_usd"] == 5.0
+    with pytest.raises(TurnOrderError, match="planner"):
+        engine.record_turn("t1", "PROPOSE", "An idea.")
+    with pytest.raises(ValueError, match="only applies to auto"):
+        engine.declare_task(None, title="x", max_cost_usd=2)
+
+
 def test_headline_is_first_line_or_first_sentence():
     assert headline("Use an LRU.\n\nBecause it is bounded.") == "Use an LRU."
     assert headline("Use an LRU. Because it is bounded.") == "Use an LRU."
@@ -557,9 +567,8 @@ def test_headline_is_first_line_or_first_sentence():
 
 def test_entry_text_is_the_summary_or_an_event_description():
     assert entry_text({"kind": "msg", "action": "PROPOSE", "summary": " Gist.\n\nMore. "}) == "Gist.\n\nMore."
-    step = {"kind": "event", "action": "STEP_START", "step": "a", "stage": "s1", "role": "explorer",
-            "model": "haiku", "plan": "t1.2"}
-    assert entry_text(step) == "step a started (stage s1, explorer on haiku, plan t1.2)"
+    run = {"kind": "event", "action": "AGENT_STARTED", "role": "explorer", "pid": 7, "item": "a", "model": "haiku"}
+    assert entry_text(run) == "explorer run started (pid 7, item a, haiku)"
     assert entry_text({"kind": "event", "action": "TASK_UPDATED", "changes": {"tags": ["a", "b"]},
                        "reason": "triage"}) == "updated: tags=[a, b] (triage)"
 
@@ -761,8 +770,6 @@ def test_reply_task_reject_needs_a_gated_item(engine):
     engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
     with pytest.raises(ItemRejected, match="neither"):
         engine.reply_task(tid, "No.", item="a", reject=True)
-    with pytest.raises(ValueError, match="reject needs an item"):
-        engine.reply_task(tid, "No.", reject=True)
 
 
 def test_worker_report_marks_the_item_done(engine):

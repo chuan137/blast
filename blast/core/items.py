@@ -17,10 +17,11 @@ Record fields used (all messages on the task):
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, FrozenSet, Iterable, List, Literal, Mapping, Optional, Sequence, Set, Tuple
 
-from .plans import run_cost
+from .common import AGENT_FINISHED
 
 ITEM = "ITEM"
 DROP = "DROP"
@@ -34,6 +35,12 @@ HUMAN_REPLY = "HUMAN_REPLY"
 
 HUMAN_ROLE = "human"
 DEFAULT_MAX_ATTEMPTS = 3
+
+AUTO_TAG = "auto"  # the tag of a task the planner runs (``blast bb declare --auto``)
+CLOSED = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")  # the statuses that close a task
+DEFAULT_PLANNER_AUTHOR = "claude-planner"
+DEFAULT_HARNESS_AUTHOR = "blast"
+DEFAULT_MAX_COST_USD = 5.0  # a task's spend cap unless it is declared with another
 
 ItemState = Literal["done", "dropped", "blocked", "running", "ready", "waiting"]
 WhyKind = Literal["over_budget", "stuck", "drained", "start"]
@@ -84,6 +91,63 @@ class ItemLimits:
 
 
 DEFAULT_LIMITS = ItemLimits()
+
+
+@dataclass(frozen=True)
+class StepRole:
+    """A worker role an item may name: which models it may run on, and whether it writes."""
+    models: Tuple[str, ...]
+    writes: bool  # implementer writes the working tree; explorer and reviewer must not
+
+
+DEFAULT_STEP_ROLES: Dict[str, StepRole] = {
+    "explorer": StepRole(models=("haiku", "sonnet", "opus"), writes=False),
+    "implementer": StepRole(models=("sonnet", "opus"), writes=True),
+    "reviewer": StepRole(models=("haiku", "sonnet", "opus"), writes=False),
+}
+
+
+@dataclass(frozen=True)
+class PlanLimits:
+    """The worker roles a planner may add items for."""
+    roles: Dict[str, StepRole] = field(default_factory=lambda: dict(DEFAULT_STEP_ROLES))
+
+
+DEFAULT_PLAN_LIMITS = PlanLimits()
+
+# Set by the server for its planner runs: the worker roles it actually runs (comma-separated),
+# so the CLI refuses an item no worker would ever pick up, exactly as the prompt says.
+PLAN_ROLES_ENV = "BLAST_PLAN_ROLES"
+
+
+def limits_for_roles(names: Optional[Iterable[str]], base: PlanLimits = DEFAULT_PLAN_LIMITS) -> PlanLimits:
+    """``base`` with only the roles in ``names`` (unknown names are ignored). None keeps every role."""
+    if names is None:
+        return base
+    wanted = [n.strip() for n in names if n and n.strip()]
+    return replace(base, roles={k: v for k, v in base.roles.items() if k in wanted})
+
+
+def limits_from_env(env: Optional[Mapping[str, str]] = None, base: PlanLimits = DEFAULT_PLAN_LIMITS) -> PlanLimits:
+    env = os.environ if env is None else env
+    raw = env.get(PLAN_ROLES_ENV)
+    return base if raw is None else limits_for_roles(raw.split(","), base)
+
+
+def is_auto_task(t: Dict[str, Any]) -> bool:
+    """Whether this task participates in planner-managed automatic execution."""
+    return bool(t.get("auto"))
+
+
+def run_cost(entries: Entries) -> float:
+    """What the task's agent runs cost so far: the sum of ``cost_usd`` over AGENT_FINISHED."""
+    total = 0.0
+    for r in entries:
+        if r.get("action") == AGENT_FINISHED:
+            c = r.get("cost_usd")
+            if isinstance(c, (int, float)) and not isinstance(c, bool):
+                total += float(c)
+    return total
 
 
 @dataclass(frozen=True)
@@ -374,8 +438,11 @@ def _check_acyclic(new: Mapping[str, Item]) -> None:
 
 
 __all__ = [
-    "APPROVE", "BLOCKED", "Blocked", "DEFAULT_LIMITS", "DEFAULT_MAX_ATTEMPTS", "DROP", "HOLD",
-    "HUMAN_REPLY", "HUMAN_ROLE", "ITEM", "Item", "ItemLimits", "ItemRejected", "ItemState",
-    "RELEASE", "REPORT", "RETRY", "RoleTraits", "Why", "WhyKind", "dependants", "held", "idle",
-    "item_state", "items_of", "over_budget", "ready", "validate_add", "waits_on_person", "why_idle",
+    "APPROVE", "AUTO_TAG", "BLOCKED", "Blocked", "CLOSED", "DEFAULT_HARNESS_AUTHOR", "DEFAULT_LIMITS",
+    "DEFAULT_MAX_ATTEMPTS", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR", "DEFAULT_PLAN_LIMITS",
+    "DEFAULT_STEP_ROLES", "DROP", "HOLD", "HUMAN_REPLY", "HUMAN_ROLE", "ITEM", "Item", "ItemLimits",
+    "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "RELEASE", "REPORT", "RETRY",
+    "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "held", "idle", "is_auto_task",
+    "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
+    "validate_add", "waits_on_person", "why_idle",
 ]

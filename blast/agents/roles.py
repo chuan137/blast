@@ -26,8 +26,8 @@ import sys
 from typing import Callable, Dict, Iterable, List, Optional
 
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
-from ..core.items import HUMAN_ROLE
-from ..core.plans import DEFAULT_LIMITS, DEFAULT_PLANNER_AUTHOR, PlanLimits, limits_for_roles
+from ..core.items import (DEFAULT_PLAN_LIMITS, DEFAULT_PLANNER_AUTHOR, HUMAN_ROLE, PlanLimits,
+                          limits_for_roles)
 from ..reviewer.role import ISOLATION, reviewer_env
 from . import EXPLORER, PLANNER
 from .prompting import director_prompt, is_item_run, read_prompt, worker_prompt
@@ -93,7 +93,7 @@ def claude_command(ctx: RunContext, *, role: str, prompt: str, system: str, tool
 
 # -- planner ----------------------------------------------------------------------------
 
-def plan_rules(limits: PlanLimits = DEFAULT_LIMITS) -> str:
+def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS) -> str:
     """The rules the board enforces on the planner's REPORT, as its system prompt states them:
     the worker roles that run here (``limits.roles``) and the item limits ``add`` enforces, so
     it never writes a REPORT that is bound to be refused."""
@@ -111,7 +111,7 @@ def plan_rules(limits: PlanLimits = DEFAULT_LIMITS) -> str:
             f"one item with a writing role runs at a time.")
 
 
-def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_LIMITS) -> str:
+def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_PLAN_LIMITS) -> str:
     return (f"You are {ctx.author}, the planner for blast task {ctx.task}. You run headless: nobody will "
             f"answer questions except through a `{HUMAN_ROLE}` item in your REPORT. Never modify files.\n\n"
             f"{read_prompt('planner', 'plan_turn.md')}\n\n## Rules the board enforces\n\n{plan_rules(limits)}")
@@ -124,7 +124,7 @@ def planner_prompt(ctx: RunContext) -> str:
 
 
 def planner_spec(*, model: Optional[str] = PLANNER_MODEL, timeout: float = PLANNER_TIMEOUT,
-                 claude_bin: str = "claude", limits: PlanLimits = DEFAULT_LIMITS,
+                 claude_bin: str = "claude", limits: PlanLimits = DEFAULT_PLAN_LIMITS,
                  step_roles: Optional[Iterable[str]] = None, **kw) -> RoleSpec:
     """``step_roles``: the worker roles that will actually run (the server passes the ones
     it subscribed). The planner is told only about those, and its ``blast bb report`` refuses

@@ -18,14 +18,12 @@ own. Exit code 3 means a turn rule refused the write; read the message and the
 
 ```bash
 blast bb show --full          # target, constraints, refs it was declared with, turns so far
-blast bb ref <id>       # an entry it cites, e.g. a previous step's resolve
+blast bb ref <id>       # an entry it cites, e.g. a previous turn's resolve
 blast bb ref refs/<file>      # attachments and handoff docs
 blast mem query "..."         # long-term memory
 ```
 
-If the task is a plan step, `show` names its parent and step. Its refs are the
-earlier steps' results: start from them, do not redo them. Stay inside the
-target and constraints; the planner decides what comes after.
+Stay inside the target and constraints.
 
 ## 2. Work
 
@@ -66,11 +64,9 @@ blast bb resolve --status RESOLVED --summary "<what was found, which question it
 involved, what is still open>" [--learning "<one distilled, reusable fact>"]
 ```
 
-A plan step resolves RESOLVED only with a handoff (`--handoff` text or
-`--attach` a file): the next step starts from it. If the target cannot be met,
-resolve `--status ABANDONED` and say why in the summary. If the budget forced
-STOP while work remains, resolve `BUDGET_LIMITED` (or leave it for a human
-extension when the task is not a plan step).
+If the target cannot be met, resolve `--status ABANDONED` and say why in the
+summary. If the budget forced STOP while work remains, resolve `BUDGET_LIMITED`
+(or leave it for a human extension).
 
 Then reply with one line: what you recorded and the decider verdict. A Stop hook
 sends you back once if the turn is not closed.
