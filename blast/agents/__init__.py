@@ -3,7 +3,9 @@
 ``runner`` executes an accepted assignment; ``runs`` interprets process liveness,
 selects resumable sessions, and reconciles orphaned runs through the board API.
 ``roles`` builds the planner and explorer commands; the reviewer lives in
-``blast.reviewer``. Work selection, admission, scheduling, and Stop-hook policy
+``blast.reviewer``. ``prompting`` builds an item run's first prompt from the item, and
+``traits`` holds the built-in role -> RoleTraits mapping the scheduler and ``blast bb report``
+share. Work selection, admission, scheduling, and Stop-hook policy
 belong to ``blast.harness``. The legacy ``python -m blast.agents`` CLI forwards
 there without making the runtime depend on harness policy.
 """

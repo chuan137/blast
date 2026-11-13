@@ -1,1 +1,5 @@
-Decide the next step on blast task {task} ({kind}): you were started because {reason}
+Direct blast task {task}: you run its planner item `{item}` ({kind}).
+
+{details}
+
+{required}

@@ -30,8 +30,10 @@ def reviewer_due(t: Dict[str, Any], author: str = REVIEWER_AUTHOR) -> Optional[D
 def hook_stop(stdin=None, env=None) -> Optional[str]:
     """Returns the block JSON (or None) and never raises.
 
-    Blocks once while (a) this session owes a decider check or a resolve
-    (same rule as `blast hook stop`), or (b) the task is still due for review.
+    In an item run (``$BLAST_ITEM``), blocks once while the item has neither a REPORT nor a
+    BLOCKED, the rule of every item run (``blast.harness.hooks.item_owed``). On a task driven
+    by hand, blocks once while (a) this session owes a decider check or a resolve (same rule
+    as `blast hook stop`), or (b) the task is still due for review.
     """
     env = env if env is not None else os.environ
     try:
@@ -44,14 +46,16 @@ def hook_stop(stdin=None, env=None) -> Optional[str]:
     if not task:
         return None
     try:
-        from ..harness.hooks import step_owed
+        from ..harness.hooks import item_owed
         from ..cli import owed_by_transcript
 
         eng = BlastEngine(root_dir=env.get("BLAST_HOME"), project=env.get("BLAST_PROJECT"))
         state = eng.get_blackboard_state(task)
-        if state.get("plan_link"):  # a plan step: it owes its report, nothing else
-            reason = step_owed(state, task)
-            return json.dumps({"decision": "block", "reason": f"blast reviewer: {reason}"}) if reason else None
+        item = env.get("BLAST_ITEM")
+        if item:  # a work item: it owes its REPORT or BLOCKED, nothing else
+            reason = item_owed(state, task, item)
+            return json.dumps({"decision": "block", "reason": f"blast reviewer: end item {item} before "
+                                                              f"stopping.\n{reason}"}) if reason else None
         reasons = []
         path = data.get("transcript_path")
         if path:

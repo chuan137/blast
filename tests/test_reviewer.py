@@ -6,8 +6,10 @@ import sys
 import pytest
 
 from blast.agents import REVIEWER, REVIEWER_AUTHOR
-from blast.agents.runner import RunContext
+from blast.agents.prompting import item_work
+from blast.agents.runner import RunAssignment, RunContext
 from blast.reviewer import INSTRUCTIONS, build_command, reviewer_env, reviewer_spec
+from blast.core.items import Item, RoleTraits, items_of
 from blast.reviewer.hook import hook_stop, reviewer_due
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
@@ -134,3 +136,53 @@ def test_hook_is_silent_outside_reviewer_sessions(tmp_path):
 
 def test_instructions_ship_in_the_package():
     assert INSTRUCTIONS.read_text().startswith("# Reviewer turn")
+
+
+# -- work items ------------------------------------------------------------------------------
+
+ROLES = {"explorer": RoleTraits(), REVIEWER: RoleTraits()}
+
+
+def _item_task(engine):
+    engine.declare_task(None, title="Pick a cache", target="land one", auto=True)
+    engine.add_items("t1", [Item("lru", "Measure LRU", "explorer"),
+                            Item("check", "Check the LRU numbers", REVIEWER, after=("lru",),
+                                 payload={"target": "verify the RSS claim", "success": "a verdict per claim"})],
+                     roles=ROLES)
+    return engine.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=["t1.1"], roles=ROLES)
+
+
+def _item_ctx(engine, tmp_path, key="check"):
+    t = engine.get_blackboard_state()["tasks"]["t1"]
+    work = RunAssignment(task="t1", cwd=str(tmp_path), work=item_work(items_of(t["entries"])[key], t), item=key).work
+    return RunContext(home=tmp_path, project=TEST_PROJECT, task="t1", role=REVIEWER, author=REVIEWER_AUTHOR,
+                      cwd=str(tmp_path), work=work, session_id="sid-1", resume=False, item=key)
+
+
+def test_item_run_prompt_is_built_from_the_item(engine, tmp_path, monkeypatch):
+    rep = _item_task(engine)
+    monkeypatch.setenv("BLAST_STEP", "stale")
+    ctx = _item_ctx(engine, tmp_path)
+    cmd = build_command(ctx)
+    prompt, system = cmd[2], cmd[cmd.index("--append-system-prompt") + 1]
+    assert prompt.startswith("Do item `check` on blast task t1 as the reviewer: Check the LRU numbers")
+    assert "- target: verify the RSS claim" in prompt and "- success: a verdict per claim" in prompt
+    assert f"`lru` (REPORT {rep}; refs: t1.1):\n    LRU fits: 11.8 MB RSS." in prompt
+    assert "# Reviewer item" in system and "blast bb record" not in system and "--step" not in system
+    env = reviewer_env(ctx)
+    assert env["BLAST_ITEM"] == "check" and "BLAST_STEP" not in env
+
+
+def test_hook_on_an_item_run_waits_for_its_report_or_block(engine, tmp_path):
+    _item_task(engine)
+    env = {"BLAST_TASK": "t1", "BLAST_ITEM": "check", "BLAST_HOME": str(tmp_path), "BLAST_PROJECT": TEST_PROJECT,
+           "BLAST_AUTHOR": REVIEWER_AUTHOR}
+    out = json.loads(hook_stop(io.StringIO("{}"), env))
+    assert out["decision"] == "block" and "end item check before stopping" in out["reason"]
+    assert "blast bb report --blocked --reason" in out["reason"]
+    engine.block_item("t1", "check", "the log is missing")
+    assert hook_stop(io.StringIO("{}"), env) is None
+    engine.retry_item("t1", "check")
+    assert json.loads(hook_stop(io.StringIO("{}"), env))["decision"] == "block"
+    engine.report_item("t1", "check", "Holds.", roles=ROLES)
+    assert hook_stop(io.StringIO("{}"), env) is None

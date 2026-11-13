@@ -30,10 +30,14 @@ def engine(tmp_path):
 
 @pytest.fixture
 def run(engine, capsys, monkeypatch):
-    monkeypatch.delenv("BLAST_TASK", raising=False)
-    monkeypatch.delenv("BLAST_AUTHOR", raising=False)
+    for name in ("BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM", "BLAST_PLAN_ROLES", "BLAST_STEP"):
+        monkeypatch.delenv(name, raising=False)
 
-    def _run(*argv, stdin=None):
+    def _run(*argv, stdin=None, item=None):
+        if item is not None:  # the run of a work item: $BLAST_ITEM, as the scheduler sets it
+            monkeypatch.setenv("BLAST_ITEM", item)
+        else:
+            monkeypatch.delenv("BLAST_ITEM", raising=False)
         if stdin is not None:
             monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
         code = main(list(argv), engine=engine)
@@ -440,3 +444,256 @@ def test_decide_and_resolve_are_signed_by_the_agent(run, engine, monkeypatch):
                        ("RESOLVE_TASK", "claude-explorer")]
     code, _, err = run("bb", "extend", tid, "--author", "decider")
     assert code == 2 and "only a person" in err
+
+
+# ---------------------------------------------------------------- work items: blast bb report / show
+
+from blast.agents.traits import default_role_traits  # noqa: E402
+from blast.core.items import Item, item_state  # noqa: E402
+
+ROLES = default_role_traits()
+PLANNER_KEY = "planner@t1.0"
+
+
+def _items_task(engine, *workers, max_cost=None):
+    """An auto task with a planner item (added as the task handler would) and ``workers``."""
+    engine.declare_task(None, title="Pick a cache", target="land one", auto=True, max_cost_usd=max_cost)
+    why = {"kind": "start", "blocked": [], "basis_id": "t1.0"}
+    engine.add_items("t1", [Item(PLANNER_KEY, "Plan the task", "planner", payload={"why": why})],
+                     roles=ROLES, author="blast", from_handler=True)
+    if workers:
+        engine.add_items("t1", list(workers), roles=ROLES)
+    return "t1"
+
+
+def _entries(engine, tid="t1"):
+    return engine.get_blackboard_state(tid)["entries"]
+
+
+def _state(engine, key, tid="t1"):
+    return item_state(engine.get_blackboard_state()["tasks"][tid], key)
+
+
+def _plan(engine, *keys):
+    """The planner's REPORT, through the engine: explorer items ``keys``, no dependencies."""
+    engine.report_item("t1", PLANNER_KEY, "Plan.", roles=ROLES,
+                       items=[{"key": k, "title": f"Do {k}", "role": "explorer"} for k in keys])
+
+
+def test_worker_report_ends_its_item(run, engine):
+    _items_task(engine, Item("a", "Measure A", "explorer"), Item("b", "Use A", "explorer", after=("a",)))
+    code, out, err = run("bb", "report", "--summary", "A uses 12 MB.", "--handoff", "the numbers", item="a")
+    assert code == 0, err
+    rep = _entries(engine)[-1]
+    assert rep["action"] == "REPORT" and rep["item"] == "a" and "step" not in rep and "plan" not in rep
+    assert rep["refs"] == [f"refs/{rep['id']}-handoff.md"]
+    assert (engine.project_dir / rep["refs"][0]).read_text() == "the numbers\n"
+    assert f"recorded {rep['id']}" in out and "next: item a is done: its run is over" in out
+    assert _state(engine, "a") == "done" and _state(engine, "b") == "ready"  # the dependant starts at once
+    code, _, err = run("bb", "report", "--summary", "Again.", item="a")
+    assert code == 3 and "item 'a' is already done" in err
+
+
+def test_report_takes_item_from_flag_and_needs_one(run, engine):
+    _items_task(engine, Item("a", "A", "explorer"), Item("b", "B", "explorer"))
+    code, _, err = run("bb", "report", "--summary", "Done.")
+    assert code == 2 and "pass --item KEY" in err and "$BLAST_ITEM" in err
+    with pytest.raises(SystemExit):  # --step (and $BLAST_STEP) are gone
+        run("bb", "report", "--step", "a", "--summary", "Done.")
+    code, _, err = run("bb", "report", "--item", "b", "--summary", "B done.", item="a")
+    assert code == 0, err
+    assert _state(engine, "b") == "done" and _state(engine, "a") == "ready"
+    code, _, err = run("bb", "report", "--item", "zz", "--summary", "x")
+    assert code == 3 and "has no item 'zz'" in err
+
+
+def test_worker_blocked_is_a_valid_end(run, engine):
+    _items_task(engine, Item("a", "A", "explorer"), Item("b", "B", "explorer", after=("a",)))
+    before = engine.blackboard_file.read_bytes()
+    code, _, err = run("bb", "report", "--blocked", item="a")
+    assert code == 2 and "--blocked needs --reason" in err
+    code, _, err = run("bb", "report", "--blocked", "--reason", "x", "--summary", "y", item="a")
+    assert code == 2 and "--blocked takes only --reason, not --summary" in err
+    code, _, err = run("bb", "report", "--reason", "x", "--summary", "y", item="a")
+    assert code == 2 and "--reason goes with --blocked" in err
+    assert engine.blackboard_file.read_bytes() == before
+    code, out, err = run("bb", "report", "--blocked", "--reason", "No benchmark exists.", item="a")
+    assert code == 0, err
+    blk = _entries(engine)[-1]
+    assert blk["action"] == "BLOCKED" and blk["item"] == "a" and blk["reason"] == "No benchmark exists."
+    assert "next: item a is blocked" in out
+    assert _state(engine, "a") == "blocked" and _state(engine, "b") == "waiting"
+
+
+def test_worker_report_may_not_direct(run, engine):
+    _items_task(engine, Item("a", "A", "explorer"))
+    before = engine.blackboard_file.read_bytes()
+    for extra in (["--items", '[{"key": "x", "title": "X", "role": "explorer"}]'], ["--retry", "a"],
+                  ["--drop", "a"], ["--close", "resolved"]):
+        code, _, err = run("bb", "report", "--summary", "Done.", *extra, item="a")
+        assert code == 3 and "which does not direct" in err and "nothing was written" in err, extra
+    assert engine.blackboard_file.read_bytes() == before
+
+
+def test_director_report_round_trip(run, engine, tmp_path):
+    _items_task(engine)
+    items = [{"key": "lru", "title": "Measure LRU", "role": "explorer", "model": "sonnet",
+              "payload": {"target": "RSS at 10k", "success": "a log"}},
+             {"key": "check", "title": "Check LRU", "role": "reviewer", "after": ["lru"], "group": "review"}]
+    f = tmp_path / "items.json"
+    f.write_text(json.dumps(items))
+    code, out, err = run("bb", "report", "--summary", "Measure, then check.", "--items", str(f), item=PLANNER_KEY)
+    assert code == 0, err
+    assert "added items: lru, check" in out
+    rep = next(e for e in _entries(engine) if e["action"] == "REPORT")
+    assert rep["item"] == PLANNER_KEY and rep["items"] == ["lru", "check"]
+    check = next(e for e in _entries(engine) if e.get("key") == "check")
+    assert check["after"] == ["lru"] and check["group"] == "review" and not check["approve"]
+    assert _state(engine, "lru") == "ready" and _state(engine, PLANNER_KEY) == "done"
+
+    # Round two (stuck): lru blocked; the next planner retries it, and adds an item from stdin.
+    engine.block_item("t1", "lru", "flaky run")
+    engine.add_items("t1", [Item("planner@t1.9", "Handle blocked items: lru", "planner")], roles=ROLES,
+                     from_handler=True)
+    code, out, err = run("bb", "report", "--summary", "Retry lru; add a sweep.", "--retry", "lru", "--items", "-",
+                         stdin=json.dumps([{"key": "sweep", "title": "Sweep sizes", "role": "explorer",
+                                            "after": ["lru"]}]), item="planner@t1.9")
+    assert code == 0, err
+    assert "added items: sweep" in out and "retried: lru" in out
+    assert _state(engine, "lru") == "ready" and _state(engine, "check") == "waiting"
+
+    # Round three: lru blocked again, not retried: dropped with its dependants; --drop names more.
+    engine.block_item("t1", "lru", "really broken")
+    engine.add_items("t1", [Item("planner@t1.15", "Handle blocked items: lru", "planner"),
+                            Item("spare", "Spare", "explorer")], roles=ROLES, from_handler=True)
+    code, out, err = run("bb", "report", "--summary", "Replace lru.", "--drop", "spare",
+                         "--items", '[{"key": "lru-2", "title": "Measure LRU again", "role": "explorer"}]',
+                         item="planner@t1.15")
+    assert code == 0, err
+    assert "dropped: lru, check, sweep, spare" in out
+    assert {k: _state(engine, k) for k in ("lru", "check", "sweep", "spare", "lru-2")} == {
+        "lru": "dropped", "check": "dropped", "sweep": "dropped", "spare": "dropped", "lru-2": "ready"}
+
+    # Last round: close, with a learning.
+    engine.report_item("t1", "lru-2", "Fits.", roles=ROLES)
+    engine.add_items("t1", [Item("planner@t1.20", "Re-plan", "planner")], roles=ROLES, from_handler=True)
+    code, out, err = run("bb", "report", "--summary", "LRU fits in 12 MB.", "--close", "resolved",
+                         "--learning", "LRU fits 10k entries in 12 MB", item="planner@t1.20")
+    assert code == 0, err
+    assert "task closed (RESOLVED)" in out and "next: task is RESOLVED" in out
+    res = _entries(engine)[-1]
+    assert res["action"] == "RESOLVE_TASK" and res["status"] == "RESOLVED" and res["summary"] == "LRU fits in 12 MB."
+    assert res["learnings"][0]["summary"] == "LRU fits 10k entries in 12 MB"
+
+
+@pytest.mark.parametrize("args,code,message", [
+    (["--items", "[not json"], 2, "--items is not valid JSON"),
+    (["--items", '{"key": "a"}'], 2, "--items must be a JSON array"),
+    (["--items", "[]"], 2, "--items is an empty array"),
+    (["--items", "nope.json"], 2, "--items: no such file"),
+    (["--items", '["a"]'], 2, "--items[0] must be an object"),
+    (["--items", '[{"key": "a", "title": "A", "role": "explorer", "final": true}]'], 2,
+     "item 'a' has unknown field(s) final"),
+    (["--items", '[{"key": "a", "role": "explorer"}]'], 2, "item 'a' needs title"),
+    (["--items", '[{"key": "a", "title": "A", "role": "explorer", "after": "b"}]'], 2,
+     "after must be a list of item keys"),
+    (["--items", '[{"key": "a", "title": "A", "role": "wizard"}]'], 3, "item 'a' has unknown role 'wizard'"),
+    (["--items", '[{"key": "a", "title": "A", "role": "explorer", "model": "gpt"}]'], 3,
+     "role 'explorer' does not allow model 'gpt'"),
+    (["--items", '[{"key": "a@1", "title": "A", "role": "explorer"}]'], 3, "may not contain '@'"),
+    (["--items", '[{"key": "a", "title": "A", "role": "explorer", "after": ["x"]}]'], 3,
+     "waits for unknown item 'x'"),
+    (["--items", '[{"key": "a", "title": "A", "role": "explorer", "after": ["b"]}, '
+                 '{"key": "b", "title": "B", "role": "explorer", "after": ["a"]}]'], 3, "dependency cycle"),
+    (["--items", '[{"key": "old", "title": "Something else", "role": "explorer"}]'], 3,
+     "item 'old' is already on the board with different content"),
+    (["--items", '[{"key": "p2", "title": "Plan more", "role": "planner"}]'], 3,
+     "a director may not emit an item with director role 'planner'"),
+    ([], 3, "must carry items, retry or close"),
+    (["--retry", "old"], 3, "retry: item 'old' is ready, not blocked"),
+    (["--drop", "nope", "--close", "resolved"], 3, "drop: task has no item 'nope'"),
+    (["--close", "resolved", "--retry", "old"], 3, "a report that closes the task may not add or retry items"),
+    (["--learning", "x"], 2, "--learning and --learnings go with --close"),
+])
+def test_director_report_validation_errors_write_nothing(run, engine, args, code, message):
+    _items_task(engine, Item("old", "Old", "explorer"))
+    before = engine.blackboard_file.read_bytes()
+    got, _, err = run("bb", "report", "--summary", "Plan.", *args, item=PLANNER_KEY)
+    assert got == code and message in err, err
+    assert engine.blackboard_file.read_bytes() == before
+    assert not list(engine.refs_dir.glob("*")) if engine.refs_dir.exists() else True
+
+
+def test_director_report_handoff_is_removed_when_refused(run, engine):
+    _items_task(engine)
+    code, _, err = run("bb", "report", "--summary", "Plan.", "--handoff", "my analysis",
+                       "--items", '[{"key": "a", "title": "A", "role": "explorer", "after": ["x"]}]', item=PLANNER_KEY)
+    assert code == 3 and "unknown item 'x'" in err
+    assert not engine.refs_dir.exists() or not list(engine.refs_dir.glob("*"))
+
+
+def test_final_director_must_close(run, engine):
+    engine.declare_task(None, title="Spent", auto=True)
+    engine.add_items("t1", [Item("planner@t1.0", "Close the task: it is over budget", "planner", final=True)],
+                     roles=ROLES, from_handler=True)
+    code, _, err = run("bb", "report", "--summary", "More.", "--items",
+                       '[{"key": "a", "title": "A", "role": "explorer"}]', item=PLANNER_KEY)
+    assert code == 3 and "is final: its report must close the task" in err
+    code, out, err = run("bb", "report", "--summary", "Out of money.", "--close", "budget_limited", item=PLANNER_KEY)
+    assert code == 0 and "task closed (BUDGET_LIMITED)" in out, err
+
+
+def test_director_report_refuses_roles_this_server_does_not_run(run, engine, monkeypatch):
+    _items_task(engine)
+    monkeypatch.setenv("BLAST_PLAN_ROLES", "explorer")
+    items = '[{"key": "fix", "title": "Fix it", "role": "implementer"}]'
+    code, _, err = run("bb", "report", "--summary", "Fix.", "--items", items, item=PLANNER_KEY)
+    assert code == 3 and "role 'implementer' does not run on this server (roles: explorer, human, planner)" in err
+    code, _, err = run("bb", "report", "--summary", "Fix.", "--items", items.replace("implementer", "explorer"),
+                       item=PLANNER_KEY)
+    assert code == 0, err
+
+
+def test_show_a_worker_item(run, engine):
+    _items_task(engine, Item("a", "Measure A", "explorer"),
+                Item("b", "Use A", "explorer", model="haiku", after=("a",),
+                     payload={"target": "compare with A", "success": "a table"}))
+    run("bb", "report", "--summary", "A uses 12 MB.\n\nMeasured with bench/rss.py.", "--handoff", "log", item="a")
+    rep = next(e for e in _entries(engine) if e["action"] == "REPORT")
+    code, out, err = run("bb", "show", item="b")
+    assert code == 0, err
+    assert out.startswith("# t1 item b: Use A\n")
+    assert "role explorer, state ready, model haiku, after a, max_attempts 3" in out
+    assert "payload:\n  - target: compare with A\n  - success: a table" in out
+    assert f"- `a` (REPORT {rep['id']}; refs: refs/{rep['id']}-handoff.md):\n" in out
+    assert "    A uses 12 MB.\n\n    Measured with bench/rss.py." in out
+    assert "next: end item b: blast bb report --summary" in out
+    assert "why:" not in out and "PLAN" not in out
+    code, out, _ = run("bb", "show", "--item", "a", "--json")
+    data = json.loads(out)
+    assert data["item"] == "a" and data["state"] == "done" and data["work"]["title"] == "Measure A"
+    code, _, err = run("bb", "show", "--item", "zz")
+    assert code == 2 and "has no item 'zz'" in err
+
+
+def test_show_a_planner_item(run, engine):
+    _items_task(engine, Item("a", "Measure A", "explorer"), Item("b", "Measure B", "explorer"), max_cost=2.0)
+    run("bb", "report", "--summary", "A uses 12 MB.", item="a")
+    run("bb", "report", "--blocked", "--reason", "no benchmark for B", item="b")
+    why = {"kind": "stuck", "blocked": [{"key": "b", "reason": "no benchmark for B", "role": "explorer"}],
+           "basis_id": "t1.7"}
+    engine.add_items("t1", [Item("planner@t1.7", "Handle blocked items: b", "planner", payload={"why": why})],
+                     roles=ROLES, from_handler=True)
+    code, out, err = run("bb", "show", item="planner@t1.7")
+    assert code == 0, err
+    assert "why: stuck (basis t1.7)\n  blocked b (explorer): no benchmark for B" in out
+    assert "spend: $0.00 of $2.00" in out
+    assert "- `a` explorer, done: Measure A\n    report: A uses 12 MB." in out
+    assert "- `b` explorer, blocked: Measure B\n    blocked: no benchmark for B" in out
+    assert "next: end item planner@t1.7 with one REPORT" in out and "--retry KEY" in out
+
+
+def test_show_without_an_item_on_an_auto_task_points_at_items(run, engine):
+    _items_task(engine, Item("a", "A", "explorer"))
+    code, out, _ = run("bb", "show")
+    assert code == 0 and "next: auto task, items: 2 ready." in out and "bb plan" not in out.split("next:")[1]

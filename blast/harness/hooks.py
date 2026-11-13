@@ -2,12 +2,11 @@
 
 Each blocks a run's stop once (Claude Code sets ``stop_hook_active`` on the retry) while
 the run still owes the board something, and never raises: a hook that fails lets the
-run stop, and the board's own rules (decision, retries) pick it up from there.
+run stop, and the board's own rules (retries, the task handler) pick it up from there.
 
-    explorer  on a plan step: the parent task has no REPORT for this step yet.
-              On a task driven by hand: this session wrote a turn action without its
-              decider check, or a STOP without the resolve (the same rule as ``blast hook stop``)
-    planner   the decision still returns planner work for the auto task
+    item run (``$BLAST_ITEM`` set), any role: the item has neither a REPORT nor a BLOCKED
+    a task driven by hand: this session wrote a turn action without its decider check, or a
+              STOP without the resolve (the same rule as ``blast hook stop``)
 """
 from __future__ import annotations
 
@@ -15,12 +14,12 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
-from ..core import BlastEngine
-from ..core.plans import step_report_entry
 from ..agents import EXPLORER, PLANNER
-from .decision import planner_due
+from ..agents.traits import default_role_traits
+from ..core import BlastEngine
+from ..core.items import RoleTraits, item_state, items_of
 
 
 def _input(stdin) -> Dict[str, Any]:
@@ -44,31 +43,23 @@ def _owed(eng: BlastEngine, data: Dict[str, Any]) -> List[str]:
     return owed_by_transcript(eng, transcript)
 
 
-def step_owed(t: Dict[str, Any], task: str, step_id: Optional[str] = None) -> Optional[str]:
-    """Why a plan step's run on ``task`` may not stop yet, or None.
-
-    ``step_id`` is the step currently running (from BLAST_STEP env var).
-    """
+def item_owed(t: Dict[str, Any], task: str, key: str,
+              roles: Optional[Mapping[str, RoleTraits]] = None) -> Optional[str]:
+    """Why the run of item ``key`` on ``task`` may not stop yet, or None: the task is open and
+    the item has neither a REPORT nor a BLOCKED (and was not dropped)."""
     if t["status"] != "EXPLORING":
         return None
-    # Check if there's an active step (via BLAST_STEP or the latest STEP_START)
-    entries = t.get("entries") or []
-    if step_id is None:
-        # Find the latest STEP_START that has no REPORT or BLOCKED
-        from ..core.plans import step_blocked_entry, STEP_START
-        for e in reversed(entries):
-            if e.get("action") == STEP_START:
-                sid = e.get("step")
-                if sid and not step_report_entry(entries, sid) and not step_blocked_entry(entries, sid):
-                    step_id = sid
-                    break
-    if step_id is None:
+    item = items_of(t.get("entries") or []).get(key)
+    if item is None or item_state(t, key) in ("done", "blocked", "dropped"):
         return None
-    if step_report_entry(entries, step_id):
-        return None
-    return (f"{task} step {step_id!r} has no report. End it with "
-            f"blast bb report {task} --step {step_id} --summary \"...\" "
-            f"--handoff \"...\": what you found, and whether its success criterion is met.")
+    traits = (roles if roles is not None else default_role_traits()).get(item.role)
+    if traits is not None and traits.directs:
+        ends = ("`blast bb report --summary \"...\"` with `--items '[...]'`, `--retry KEY` or "
+                "`--close STATUS` (or `blast bb report --blocked --reason \"...\"` if you cannot decide)")
+    else:
+        ends = ("`blast bb report --summary \"...\" --handoff \"...\"` when its success criterion is met, or "
+                "`blast bb report --blocked --reason \"...\"` when it cannot be met")
+    return f"{task} item {key!r} has no REPORT and no BLOCKED. End it with {ends}."
 
 
 def hook_stop(role: str, stdin=None, env=None) -> Optional[str]:
@@ -82,27 +73,19 @@ def hook_stop(role: str, stdin=None, env=None) -> Optional[str]:
         return None
     try:
         eng = BlastEngine(root_dir=env.get("BLAST_HOME"), project=env.get("BLAST_PROJECT"))
-        tasks = eng.get_blackboard_state()["tasks"]
-        t = tasks.get(task)
+        t = eng.get_blackboard_state()["tasks"].get(task)
         if t is None:
             return None
-        reasons: List[str] = []
-        if role == PLANNER:
-            from ..cli import _plan_next
-
-            if planner_due(t) is not None:
-                reasons.append(f"{task} still needs your decision. next: {_plan_next(t, tasks)}")
-        elif t.get("auto"):
-            # Worker role on an auto task: check if the current step is unreported
-            step_id = env.get("BLAST_STEP")
-            owed = step_owed(t, task, step_id)
-            if owed:
-                reasons.append(owed)
+        item = env.get("BLAST_ITEM")
+        if item:
+            owed = item_owed(t, task, item)
+            reasons = [owed] if owed else []
+            what = f"end item {item}"
         else:
-            reasons += _owed(eng, data)
+            reasons = _owed(eng, data)
+            what = "finish the turn"
         if not reasons:
             return None
-        what = "finish the planner run" if role == PLANNER else "finish the step"
         return json.dumps({"decision": "block", "reason": f"blast {role}: {what} before stopping.\n"
                                                            + "\n".join(reasons)})
     except Exception as e:  # noqa: BLE001 - hooks fail open
@@ -110,4 +93,4 @@ def hook_stop(role: str, stdin=None, env=None) -> Optional[str]:
         return None
 
 
-__all__ = ["hook_stop", "step_owed", "EXPLORER", "PLANNER"]
+__all__ = ["hook_stop", "item_owed", "EXPLORER", "PLANNER"]

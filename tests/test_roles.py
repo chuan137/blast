@@ -1,7 +1,6 @@
 """The planner and explorer roles: commands, prompts, model choice, fresh sessions, stop hooks."""
 import io
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -20,8 +19,9 @@ from blast.agents.roles import (
     planner_spec,
 )
 from blast.agents.runner import RunContext
-from blast.cli import _plan_next, main
-from blast.core.items import Item, RoleTraits
+from blast.agents.prompting import item_work
+from blast.cli import main
+from blast.core.items import Item, RoleTraits, items_of
 from blast.core.plans import PlanLimits, StepRole
 from blast.core.projects import add_root
 from blast.harness.hooks import hook_stop
@@ -33,9 +33,26 @@ DEAD = lambda pid: False  # noqa: E731
 ITEM_ROLES = {EXPLORER: RoleTraits(), PLANNER: RoleTraits(directs="planned")}
 
 
-def ctx(role=PLANNER, task="t1", work=None, resume=False, model=None):
+def ctx(role=PLANNER, task="t1", work=None, resume=False, model=None, item=None):
     return RunContext(home=Path("/h"), project="p", task=task, role=role, author=f"claude-{role}", cwd="/c",
-                      work=work or {"kind": "plan", "entry": None}, session_id="sid", resume=resume, model=model)
+                      work=work or {"kind": "item", "entry": None, "item": "planner@t1.1", "payload": {
+                          "why": {"kind": "start", "blocked": [], "basis_id": "t1.1"}}},
+                      session_id="sid", resume=resume, model=model, item=item)
+
+
+def _board(eng, task="t1"):
+    return eng.get_blackboard_state()["tasks"][task]
+
+
+def _item_ctx(eng, key, role, task="t1"):
+    """The RunContext the scheduler gives the run of item ``key``, from the board as it is."""
+    from blast.agents.runner import RunAssignment
+
+    t = _board(eng, task)
+    item = items_of(t["entries"])[key]
+    work = RunAssignment(task=task, cwd="/c", work=item_work(item, t), item=key).work  # frozen, as in a run
+    return RunContext(home=Path("/h"), project="p", task=task, role=role, author=f"claude-{role}", cwd="/c",
+                      work=work, session_id="sid", resume=False, item=key)
 
 
 def flag(cmd, name):
@@ -73,53 +90,114 @@ def test_planner_resumes_only_a_recent_session():
 
 
 def test_planner_prompt_says_why_it_was_started():
-    assert "has no plan running" in planner_prompt(ctx())
-    p = planner_prompt(ctx(work={"kind": "failed", "failed": ["t3", "t4"], "entry": None}))
-    assert "(failed)" in p and "t3, t4 used up their retries" in p
-    p = planner_prompt(ctx(work={"kind": "escalated", "entry": {"decision": "escalate",
-                                                                 "summary": "c gives no numbers.\n\nDetails."}}))
-    assert "the plan was escalated: c gives no numbers." in p
-    p = planner_prompt(ctx(work={"kind": "finish", "entry": {"decision": "give_up"}}))
-    assert "says give_up" in p
+    p = planner_prompt(ctx(item="planner@t1.1"))
+    assert "planner item `planner@t1.1` (start)" in p and "The task has no items yet." in p
+    assert "Items on the task:\n(none yet)" in p and "--items '[...]'" in p
+    why = {"kind": "stuck", "blocked": [{"key": "a", "reason": "the API is down", "role": EXPLORER}],
+           "basis_id": "t1.9"}
+    p = planner_prompt(ctx(work={"kind": "item", "item": "planner@t1.9", "payload": {"why": why}}))
+    assert "(stuck)" in p and "- `a` (explorer): the API is down" in p
+    assert "--retry KEY" in p and "dropped, with its dependants" in p
+    p = planner_prompt(ctx(work={"kind": "item", "item": "planner@t1.12", "final": True,
+                                 "payload": {"why": {"kind": "over_budget", "blocked": []}}}))
+    assert "The task has spent its budget." in p and "your REPORT must close the task" in p
+
+
+def test_planner_prompt_lists_the_items_their_reports_and_the_spend(e):
+    e.declare_task(None, title="Pick a cache", target="land one", auto=True, max_cost_usd=2.0)
+    e.add_items("t1", [Item("a", "Measure A", EXPLORER), Item("b", "Measure B", EXPLORER)], roles=ITEM_ROLES)
+    e.report_item("t1", "a", "A uses 12 MB.\n\nDetails.", roles=ITEM_ROLES)
+    e.block_item("t1", "b", "no benchmark exists")
+    created = _board(e)["entries"][-1]["id"]
+    why = {"kind": "stuck", "blocked": [{"key": "b", "reason": "no benchmark exists", "role": EXPLORER}],
+           "basis_id": created}
+    e.add_items("t1", [Item(f"planner@{created}", "Handle blocked items: b", PLANNER, payload={"why": why})],
+                roles=ITEM_ROLES, from_handler=True)
+    p = planner_prompt(_item_ctx(e, f"planner@{created}", PLANNER))
+    assert "Task t1: Pick a cache" in p and "Target: land one" in p and "Spend: $0.00 of $2.00" in p
+    assert "- `b` (explorer): no benchmark exists" in p  # why.blocked
+    assert "- `a` explorer, done: Measure A\n    report: A uses 12 MB." in p
+    assert "- `b` explorer, blocked: Measure B\n    blocked: no benchmark exists" in p
+    assert f"`planner@{created}` explorer" not in p  # its own item is not listed
+    assert "PLAN" not in p and "stage" not in p and "bb plan" not in p
+
+
+def test_worker_prompt_has_the_item_payload_and_the_reports_it_waits_for(e):
+    e.declare_task(None, title="Pick a cache", target="land one", constraints=["16MB"], auto=True)
+    e.add_items("t1", [Item("lru", "Measure LRU", EXPLORER),
+                       Item("check", "Check the LRU numbers", "reviewer", after=("lru",),
+                            payload={"target": "verify the RSS claim", "success": "a verdict per claim"})],
+                roles={**ITEM_ROLES, "reviewer": RoleTraits()})
+    e.refs_dir.mkdir(parents=True, exist_ok=True)
+    (e.refs_dir / "lru.md").write_text("RSS 11.8 MB")
+    rep = e.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=["refs/lru.md"], roles=ITEM_ROLES)
+    from blast.reviewer import reviewer_spec
+
+    c = _item_ctx(e, "check", "reviewer")
+    cmd = reviewer_spec().command(c)
+    p = cmd[2]
+    assert p.startswith("Do item `check` on blast task t1 as the reviewer: Check the LRU numbers")
+    assert "Target: land one" in p and "- 16MB" in p
+    assert "- target: verify the RSS claim" in p and "- success: a verdict per claim" in p
+    assert f"- `lru` (REPORT {rep}; refs: refs/lru.md):\n    LRU fits: 11.8 MB RSS." in p
+    assert "blast bb report --blocked --reason" in p and "blast bb show" not in p
+    assert "Reviewer item" in flag(cmd, "--append-system-prompt")
+    c = _item_ctx(e, "lru", EXPLORER)
+    p = explorer_spec().command(c)[2]
+    assert "Do item `lru`" in p and "(empty)" in p and "It waits for no other item." in p
 
 
 def test_planner_is_the_only_plan_decision_maker():
-    system = flag(planner_spec().command(ctx()), "--append-system-prompt")
+    system = " ".join(flag(planner_spec().command(ctx()), "--append-system-prompt").split())
     assert "You are the only decision maker" in system
-    assert "The scheduler starts" in system and "it does not judge their results" in system
+    assert "The scheduler starts the items you add" in system and "it does not judge their results" in system
 
 
-def test_step_runs_get_the_step_procedure():
+def test_item_runs_get_the_item_procedure():
     from blast.reviewer import reviewer_spec
 
-    cmd = explorer_spec().command(ctx(EXPLORER, "t3", {"kind": "step", "entry": None}))
-    assert "Do plan step" in cmd[2] and "explorer" in cmd[2] and "Explorer step" in flag(cmd, "--append-system-prompt")
-    cmd = reviewer_spec().command(ctx("reviewer", "t4", {"kind": "step", "entry": None}, model="haiku"))
-    assert "Do plan step" in cmd[2] and "reviewer" in cmd[2] and "Reviewer step" in flag(cmd, "--append-system-prompt")
+    cmd = explorer_spec().command(ctx(EXPLORER, "t3", {"kind": "item", "item": "a", "title": "A"}, item="a"))
+    assert "Do item `a`" in cmd[2] and "explorer" in cmd[2] and "Explorer item" in flag(cmd, "--append-system-prompt")
+    cmd = reviewer_spec().command(ctx("reviewer", "t4", {"kind": "item", "item": "r", "title": "R"}, model="haiku",
+                                      item="r"))
+    assert "Do item `r`" in cmd[2] and "reviewer" in cmd[2] and "Reviewer item" in flag(cmd, "--append-system-prompt")
     assert flag(cmd, "--model") == "haiku"
     cmd = explorer_spec().command(ctx(EXPLORER, "t3", {"kind": "turn", "entry": None}))
     assert "Explorer turn" in flag(cmd, "--append-system-prompt")  # a task driven by hand
+    cmd = explorer_spec().command(ctx(EXPLORER, "t3", {"kind": "step", "entry": None}))
+    assert "Explorer item" not in flag(cmd, "--append-system-prompt")  # the old plan-step kind is gone
 
 
-def test_item_runs_get_the_step_procedure_and_blast_item():
+def test_item_runs_carry_blast_item_and_not_blast_step(monkeypatch):
     from blast.agents.roles import role_env
 
-    c = RunContext(home=Path("/h"), project="p", task="t3", role=EXPLORER, author="claude-explorer", cwd="/c",
-                   work={"kind": "item", "entry": None, "item": "a"}, session_id="sid", resume=False, item="a")
-    cmd = explorer_spec().command(c)
-    assert "Do plan step" in cmd[2] and "Explorer step" in flag(cmd, "--append-system-prompt")
+    monkeypatch.setenv("BLAST_STEP", "stale")  # never passed on to a child
+    monkeypatch.setenv("BLAST_ITEM", "parent-item")
+    c = ctx(EXPLORER, "t3", {"kind": "item", "entry": None, "item": "a"}, item="a")
     env = role_env(c)
-    assert env["BLAST_ITEM"] == "a"
+    assert env["BLAST_ITEM"] == "a" and env["BLAST_TASK"] == "t3"
+    assert "BLAST_STEP" not in env and "BLAST_STEP" not in planner_spec().env(c)
     assert "BLAST_ITEM" not in role_env(ctx(EXPLORER, "t3", {"kind": "turn", "entry": None}))
 
 
+def test_no_agent_prompt_points_at_the_plan_protocol():
+    from blast.agents.prompting import PROMPTS
+
+    for name in ("step_task.md", "explorer/step.md", "reviewer/review_step.md", "planner/plan_task.md",
+                 "planner/plan_turn.md"):
+        text = (PROMPTS / name).read_text()
+        for old in ("bb plan", "--step", "BLAST_STEP", "STEP_START", "stage", "bb block"):
+            assert old not in text, (name, old)
+
+
 def test_planner_system_prompt_states_the_enforced_limits():
-    limits = PlanLimits(max_stages=2, roles={"explorer": StepRole(models=("haiku",), writes=False)})
+    limits = PlanLimits(roles={"explorer": StepRole(models=("haiku",), writes=False)})
     text = plan_rules(limits)
-    assert "at most 2 stages" in text and "`explorer` (models: haiku; read-only)" in text
-    assert "implementer" not in text
+    assert "at most 50 items per task and 10 planner items" in text
+    assert "`explorer` (models: haiku; read-only)" in text and "`human`" in text
+    assert "implementer" not in text and "stage" not in text
     system = flag(planner_spec(limits=limits).command(ctx()), "--append-system-prompt")
-    assert "at most 2 stages" in system and "blast bb plan --decision plan" in system
+    assert "at most 50 items" in system and "blast bb report --summary" in system and "bb plan" not in system
 
 
 def test_explorer_runs_on_the_steps_model_and_resumes_its_session():
@@ -227,46 +305,51 @@ def _env(tmp_path, task):
     return {"BLAST_HOME": str(tmp_path), "BLAST_PROJECT": TEST_PROJECT, "BLAST_TASK": task}
 
 
-def test_planner_hook_blocks_until_the_task_needs_nothing_from_it(tmp_path, e):
+def _items_task(e):
     e.declare_task(None, title="Auto", auto=True)
-    out = json.loads(hook_stop(PLANNER, io.StringIO("{}"), _env(tmp_path, "t1")))
-    assert out["decision"] == "block" and "no plan running" in out["reason"]
-    assert hook_stop(PLANNER, io.StringIO('{"stop_hook_active": true}'), _env(tmp_path, "t1")) is None
-    e.record_plan("t1", "done", "Nothing to do.")  # closes the task: nobody owes anything
-    assert hook_stop(PLANNER, io.StringIO("{}"), _env(tmp_path, "t1")) is None
+    e.add_items("t1", [Item("planner@1", "Plan", PLANNER)], roles=ITEM_ROLES, from_handler=True)
+    e.add_items("t1", [Item("a", "A", EXPLORER), Item("b", "B", EXPLORER), Item("c", "C", EXPLORER)],
+                roles=ITEM_ROLES)
 
 
-def test_planner_due_ignores_its_own_active_run(tmp_path, e):
-    e.declare_task(None, title="Auto", auto=True)
-    e.start_run("t1", PLANNER, lambda task, tasks: {"pid": os.getpid(), "session_id": "s"},
-                timeout=600)
-
-    out = json.loads(hook_stop(PLANNER, io.StringIO("{}"), _env(tmp_path, "t1")))
-    assert out["decision"] == "block"
-    assert "no plan running" in out["reason"]
-    tasks = e.get_blackboard_state()["tasks"]
-    assert "no plan running" in _plan_next(tasks["t1"], tasks)
-
-
-def test_step_hooks_block_until_the_step_reports(tmp_path, e, capsys):
+def test_item_hook_blocks_until_the_item_has_a_report(tmp_path, e, capsys):
     from blast.reviewer import hook_stop as reviewer_hook
 
-    e.declare_task(None, title="Auto", auto=True)
-    pid = e.record_plan("t1", "plan", "Go.", refs=["refs/note.md"], stages=[{"id": "s1", "steps": [
-        {"id": "a", "role": "explorer", "title": "A", "target": "a"},
-        {"id": "r", "role": "reviewer", "title": "R", "target": "r"}]}])
-    # Write a STEP_START so the hook sees an active step
-    e.start_step("t1", "a", plan_id=pid, stage_id="s1", stage_index=0, role="explorer", model=None)
-    env_with_step = {**_env(tmp_path, "t1"), "BLAST_STEP": "a"}
-    out = json.loads(hook_stop(EXPLORER, io.StringIO("{}"), env_with_step))
-    assert "has no report" in out["reason"] and "blast bb report" in out["reason"]
-    # report via blast bb report t1 --step a
-    import os
-    os.environ["BLAST_STEP"] = "a"  # so the CLI picks it up
-    assert main(["bb", "report", "t1", "--step", "a", "--summary", "Answered.", "--handoff", "the finding"],
+    _items_task(e)
+    env = {**_env(tmp_path, "t1"), "BLAST_ITEM": "a"}
+    for role in (EXPLORER, "implementer"):
+        out = json.loads(hook_stop(role, io.StringIO("{}"), env))
+        assert out["decision"] == "block" and f"blast {role}: end item a before stopping." in out["reason"]
+        assert "has no REPORT and no BLOCKED" in out["reason"] and "blast bb report --blocked --reason" in out["reason"]
+    out = json.loads(reviewer_hook(io.StringIO("{}"), env))
+    assert "item 'a' has no REPORT and no BLOCKED" in out["reason"]
+    assert hook_stop(EXPLORER, io.StringIO('{"stop_hook_active": true}'), env) is None  # blocks once
+    assert main(["bb", "report", "t1", "--item", "a", "--summary", "Answered.", "--handoff", "the finding"],
                 engine=e) == 0
     capsys.readouterr()
-    assert hook_stop(EXPLORER, io.StringIO("{}"), env_with_step) is None
+    assert hook_stop(EXPLORER, io.StringIO("{}"), env) is None
+    assert reviewer_hook(io.StringIO("{}"), env) is None
+
+
+def test_item_hook_lets_a_blocked_or_dropped_item_stop(tmp_path, e, capsys):
+    _items_task(e)
+    assert main(["bb", "report", "t1", "--item", "b", "--blocked", "--reason", "no data"], engine=e) == 0
+    capsys.readouterr()
+    assert hook_stop(EXPLORER, io.StringIO("{}"), {**_env(tmp_path, "t1"), "BLAST_ITEM": "b"}) is None
+    e.drop_items("t1", ["c"], "not needed")
+    assert hook_stop(EXPLORER, io.StringIO("{}"), {**_env(tmp_path, "t1"), "BLAST_ITEM": "c"}) is None
+
+
+def test_planner_item_hook_is_the_same_rule(tmp_path, e):
+    _items_task(e)
+    env = {**_env(tmp_path, "t1"), "BLAST_ITEM": "planner@1"}
+    out = json.loads(hook_stop(PLANNER, io.StringIO("{}"), env))
+    assert "item 'planner@1' has no REPORT and no BLOCKED" in out["reason"] and "--close STATUS" in out["reason"]
+    e.report_item("t1", "planner@1", "Done.", roles=ITEM_ROLES, close="RESOLVED")
+    assert hook_stop(PLANNER, io.StringIO("{}"), env) is None  # the task is closed
+    # Without BLAST_ITEM the planner gets the hand-driven rule: nothing owed on this transcript-less run.
+    e.declare_task(None, title="Another", auto=True)
+    assert hook_stop(PLANNER, io.StringIO("{}"), _env(tmp_path, "t2")) is None
 
 
 def test_explorer_hook_on_a_hand_driven_task_keeps_the_turn_rule(tmp_path, e, capsys):

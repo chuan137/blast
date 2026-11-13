@@ -18,21 +18,21 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..agents import REVIEWER, REVIEWER_AUTHOR
+from ..agents.prompting import is_item_run, worker_prompt
 from ..agents.runner import RoleSpec, RunContext
 
 INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "review_turn.md"
 STEP_INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "review_step.md"
-STEP_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "step_task.md"
 REVIEW_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "review_task.md"
 FINISH_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "finish_task.md"
 TOOLS = "Bash,Read,Grep,Glob"
 ALLOWED = ["Bash(blast bb:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
-# Work kinds that are a unit of planned work (a work item; "step" until the plan path is gone),
-# as opposed to a turn of the turn loop on a task driven by hand.
-WORK_KINDS = ("item", "step")
 ISOLATION = ["--strict-mcp-config", "--setting-sources", "project", "--disable-slash-commands"]
 # Set when the caller is itself a Claude Code session; the child must not inherit them.
 PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT")
+# Set per run, never inherited: a run started from inside another run gets its own item (or none).
+# BLAST_STEP is the old plan-step variable; no run sets it any more.
+RUN_ENV = ("BLAST_ITEM", "BLAST_STEP")
 DEFAULT_TIMEOUT = 600.0
 
 
@@ -46,7 +46,7 @@ def _blast_bin_dir() -> Optional[str]:
 
 
 def reviewer_env(ctx: RunContext) -> Dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k not in PARENT_ENV}
+    env = {k: v for k, v in os.environ.items() if k not in PARENT_ENV and k not in RUN_ENV}
     env.update(
         BLAST_HOME=str(Path(ctx.home).resolve()),
         BLAST_PROJECT=ctx.project,
@@ -68,16 +68,18 @@ def hook_settings() -> Dict[str, Any]:
 
 
 def system_prompt(ctx: RunContext) -> str:
-    """The review procedure: a plan step's (review the steps it was given, then report), or
+    """The review procedure: a work item's (review the items it waits for, then report), or
     the turn loop's (review one entry, then decide)."""
-    procedure = STEP_INSTRUCTIONS if (ctx.work or {}).get("kind") in WORK_KINDS else INSTRUCTIONS
+    procedure = STEP_INSTRUCTIONS if is_item_run(ctx) else INSTRUCTIONS
     return (f"You are {ctx.author}, the reviewer for blast task {ctx.task}. You run headless: "
             f"nobody will answer questions. Never modify files.\n\n{procedure.read_text(encoding='utf-8')}")
 
 
 def reviewer_prompt(ctx: RunContext) -> str:
-    if ctx.work.get("kind") in WORK_KINDS:
-        return STEP_PROMPT.read_text(encoding="utf-8").rstrip("\n").format(task=ctx.task, role=ctx.role)
+    """An item run's first prompt is built from the item (title, payload, the reports of the
+    items under review); a turn on a task driven by hand names the entry to review."""
+    if is_item_run(ctx):
+        return worker_prompt(ctx)
     entry = ctx.work.get("entry") or {}
     if ctx.work.get("kind") == "finish":
         template = FINISH_PROMPT
@@ -103,7 +105,7 @@ def build_command(ctx: RunContext, model: Optional[str] = None, claude_bin: str 
         "--append-system-prompt", system_prompt(ctx),
     ]
     cmd += ["--resume", ctx.session_id] if ctx.resume else ["--session-id", ctx.session_id]
-    model = ctx.model or model  # a plan step may name the reviewer's model
+    model = ctx.model or model  # an item may name the reviewer's model
     if model:
         cmd += ["--model", model]
     return cmd

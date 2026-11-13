@@ -11,10 +11,12 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb check    [TASK]                    optional preview of mechanical stop rules
     blast bb decide   [TASK] continue|stop --summary ...
     blast bb resolve  [TASK] --summary ... --learning ... [--status RESOLVED] [--attach FILE] [--handoff TEXT]
-    blast bb plan     [TASK] --decision plan|next|escalate|done|give_up|ask --summary ... --note TEXT
-                      [--stages JSON] [--question ...] [--outlook ...]   the planner, on --auto tasks
-    blast bb report   [TASK] --step STEP_ID --summary ... --handoff TEXT  end a plan step
-    blast bb block    [TASK] --step STEP_ID --reason TEXT                 record step as blocked
+    blast bb report   [TASK] [--item KEY] --summary ... [--handoff TEXT]  end a work item (REPORT)
+    blast bb report   [TASK] [--item KEY] --blocked --reason TEXT         it cannot be met (BLOCKED)
+    blast bb report   [TASK] [--item KEY] --summary ... [--items JSON|FILE|-] [--retry K,..] [--drop K,..]
+                      [--close STATUS [--learning ...]]                   a director's (planner's) REPORT
+    blast bb show     [TASK] --item KEY                 one work item: payload, the reports it waits for
+    blast bb plan     [TASK] --decision ... / blast bb block [TASK] --step ID --reason ...  (legacy plan steps)
     blast bb reply    [TASK] --summary ...                 answer the planner's question
     blast bb checkpoint [TASK] --summary ...
     blast bb extend   [TASK] --turns 1 --summary ...     (humans only)
@@ -40,11 +42,13 @@ numbered per task (t12.3); events (task updates, step starts, runs) separately (
 headline shown in bounded reads, the rest elaborates. Longer material goes in --attach.
 Text options accept a literal, "-" for stdin, or "@path" to read a file.
 Author defaults to $BLAST_AUTHOR (else "agent"): the agent that decides or resolves signs it.
-Agents only work on tasks tagged auto. An --auto task is planned: the planner writes
-PLANs with stages of steps; steps run as records on the parent task (STEP_START, REPORT,
-BLOCKED), not as child tasks (docs/design/planner.md §0). Each step is one agent run
-that ends with blast bb report --step STEP_ID; only the planner moves on.
-Exit codes: 0 ok, 2 bad input, 3 refused by the turn or plan rules (read the "next:" line).
+Agents only work on tasks tagged auto. An --auto task runs work items (docs/design/work-items.md):
+records on the task (ITEM, REPORT, BLOCKED, ...) that the scheduler starts when they are ready.
+Each item is one agent run, with the item key in $BLAST_ITEM, that ends with blast bb report
+(or blast bb report --blocked). The planner is the director item: its REPORT adds items,
+retries blocked ones, or closes the task.
+Exit codes: 0 ok, 2 bad input, 3 refused by the turn, item or plan rules; nothing was written
+(read the message and the "next:" line).
 """
 from __future__ import annotations
 
@@ -67,8 +71,12 @@ from ..core import (
     headline,
     normalize_tags,
 )
+from ..agents.prompting import after_lines, item_line, item_work, payload_lines
+from ..agents.runs import running_keys
+from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
 from ..core.common import task_label
-from ..core.plans import is_auto_task, limits_from_env, plan_status, step_report_entry
+from ..core.items import DROP, ITEM, RETRY, ItemRejected, RoleTraits, item_state, items_of
+from ..core.plans import is_auto_task, limits_from_env, plan_status, run_cost, step_report_entry
 from ..core.projects import (
     NoProjectError,
     Project,
@@ -187,51 +195,50 @@ def _flag(t: Dict[str, Any]) -> str:
     return "OPEN"
 
 
-def _plan_next(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> str:
-    """next step for an auto parent: what the planner needs to decide."""
-    from ..harness.decision import planner_due
+def _roles() -> Dict[str, RoleTraits]:
+    """The role -> traits mapping the engine validates items against: the built-in roles
+    (shared with the scheduler), limited to $BLAST_PLAN_ROLES in a planner run."""
+    raw = os.environ.get(AVAILABLE_ROLES_ENV)
+    return default_role_traits(None if raw is None else [r.strip() for r in raw.split(",") if r.strip()])
 
+
+def _directs(t: Dict[str, Any], key: str) -> bool:
+    item = items_of(t["entries"]).get(key)
+    return item is not None and bool((default_role_traits().get(item.role) or RoleTraits()).directs)
+
+
+def _item_next(t: Dict[str, Any], key: Optional[str]) -> str:
+    """next step on an open auto task: what the run of item ``key`` still owes, or (no item)
+    where the task's items stand."""
     tid = _label(t)
-    ps = plan_status(t)
-    write = f"blast bb plan {tid} --decision plan --stages '[...]' --summary \"...\""
-    due = planner_due(t)
-    if ps["decision"] == "ask" and ps["awaiting_reply"]:
-        return f"waiting for a person to answer: blast bb reply {tid} --summary \"...\""
-    if due is None:
-        running = ps["waiting"]
-        return f"step(s) {', '.join(running)} are working; nothing to decide until they report." if running \
-            else "nothing to decide right now."
-    kind = due.kind
-    if kind == "finish":
-        dec = ps["decision"]
-        return f"the plan says {dec}. Close the task: blast bb resolve {tid} --status " + \
-               ("RESOLVED" if dec == "done" else "ABANDONED") + ' --summary "..."'
-    if kind == "over_budget":
-        waiting_ids = ps["waiting"]
-        return (f"spent ${ps['cost_usd']:.2f} of ${ps['max_cost_usd']:.2f} with step(s) "
-                f"{', '.join(waiting_ids)} still open: block them, then "
-                f"blast bb plan {tid} --decision done|give_up ...")
-    if kind == "failed":
-        failed_ids = due.failed
-        return (f"step(s) {', '.join(failed_ids)} failed without a report: "
-                f"blast bb block {tid} --step <id> --reason <why>, then decide: {write}")
-    if kind == "plan":
-        return f"no plan running. Write one: {write}"
-    if kind == "reply":
-        return f"a person replied. Read it and decide: {write}"
-    if kind == "escalated":
-        return (f"the plan was escalated: {headline(entry_text(ps['latest']))} Read the reports, then decide "
-                f"(blast bb plan {tid} --decision plan|next|done|give_up ...)")
-    return (f"every step of the stage reported. Read the reports (blast bb show {tid} --full), then decide: "
-            f"blast bb plan {tid} --decision done|next|plan|give_up --summary \"...\"")
+    items = items_of(t["entries"])
+    if key and key in items:
+        st = item_state(t, key, running_keys(t["entries"]))
+        if st in ("done", "blocked", "dropped"):
+            return f"item {key} is {st}: its run is over. Reply with one line and stop."
+        if _directs(t, key):
+            return (f"end item {key} with one REPORT: blast bb report --summary \"...\" and --items '[...]', "
+                    f"--retry KEY or --close STATUS")
+        return (f"end item {key}: blast bb report --summary \"...\" --handoff \"...\" when its success "
+                f"criterion is met, or blast bb report --blocked --reason \"...\" when it cannot be met")
+    if not items:
+        return "auto task with no items yet: the scheduler adds a planner item on its next scan."
+    running = running_keys(t["entries"])
+    counts: Dict[str, int] = {}
+    for k in items:
+        st = item_state(t, k, running)
+        counts[st] = counts.get(st, 0) + 1
+    where = ", ".join(f"{n} {st}" for st, n in counts.items())
+    return f"auto task, items: {where}. The scheduler starts ready items; blast bb show {tid} --item KEY shows one."
 
 
-def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = None) -> str:
-    """One line telling the agent what the protocol expects next. ``tasks`` (the whole
-    board) lets it answer for an auto parent."""
+def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = None,
+              item: Optional[str] = None) -> str:
+    """One line telling the agent what the protocol expects next. On an auto task, ``item`` is
+    the work item the caller runs ($BLAST_ITEM)."""
     tid = _label(t)
     if is_auto_task(t) and _is_open(t):
-        return _plan_next(t, tasks) if tasks is not None else f"auto task: blast bb show {tid} for its plan"
+        return _item_next(t, item)
     if not _is_open(t):
         return f"task is {t['status']}; nothing to do (a human can reopen it with extend)."
     if t["awaiting_decider"]:
@@ -349,11 +356,11 @@ def _emit(args: argparse.Namespace, payload: Dict[str, Any], lines: List[str]) -
 
 
 def _wrote(args, eng: BlastEngine, tid: str, eid: str, extra: Optional[List[str]] = None,
-           payload: Optional[Dict[str, Any]] = None) -> None:
+           payload: Optional[Dict[str, Any]] = None, item: Optional[str] = None) -> None:
     tasks = eng.get_blackboard_state()["tasks"]
     t = tasks[tid]
     rec = next((e for e in reversed(t["entries"]) if e.get("id") == eid), {})
-    nxt = next_step(t, tasks)
+    nxt = next_step(t, tasks, item)
     lines = [f"recorded {_entry_line(rec)}"] + (extra or []) + [f"next: {nxt}"]
     _emit(args, {"id": eid, "task": tid, "record": rec, "next": nxt, **(payload or {})}, lines)
 
@@ -413,8 +420,24 @@ def cmd_number(args, eng: BlastEngine) -> None:
         print(f"{_ident(titles[tid])}  {titles[tid]['title']}")
 
 
+def _env_item(eng: BlastEngine, tid: str, given_task: Optional[str]) -> Optional[str]:
+    """$BLAST_ITEM, when it belongs to task ``tid``: no TASK was typed, or it is $BLAST_TASK."""
+    key = os.environ.get("BLAST_ITEM")
+    if not key or not given_task:
+        return key or None
+    env_task = os.environ.get("BLAST_TASK")
+    try:
+        return key if env_task and eng.find_task(env_task) == tid else None
+    except LookupError:
+        return None
+
+
 def cmd_show(args, eng: BlastEngine) -> None:
     tid = _resolve_task(eng, args.task)
+    key = getattr(args, "item", None) or _env_item(eng, tid, args.task)
+    if key:
+        _show_item(args, eng, tid, key)
+        return
     repo = _ltm_scope(eng, "project", args.repo)
     ctx = eng.get_task_turn_context(tid, repo=repo, include_ltm=args.ltm)
     board = eng.get_blackboard_state()["tasks"]
@@ -463,6 +486,52 @@ def cmd_show(args, eng: BlastEngine) -> None:
         for m in ctx["ltm_memories"]:
             out.append(f"  {m.get('id')} [{m.get('category')}] {m.get('summary')}")
     out += ["", f"next: {next_step(t, board)}"]
+    print("\n".join(out))
+
+
+def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
+    """One work item: its fields and state, payload, and the REPORTs of the items it waits for.
+    A director item also shows ``why``, every item of the task with its state and result, and
+    the spend against the budget."""
+    t = eng.get_blackboard_state()["tasks"][tid]
+    item = items_of(t["entries"]).get(key)
+    if item is None:
+        raise CliError(f"task {tid} has no item {key!r} (blast bb show {tid} lists the task)")
+    work = item_work(item, t, running_keys(t["entries"]))
+    state = next(it["state"] for it in work["items"] if it["key"] == key)
+    directs = _directs(t, key)
+    nxt = next_step(t, None, key)
+    if args.json:
+        print(json.dumps({"task": tid, "item": key, "state": state, "directs": directs, "work": work,
+                          "next": nxt}, indent=2, default=str))
+        return
+    out = [f"# {_label(t)} item {key}: {item.title}",
+           f"task {_label(t)}: {t['title']} ({t['status']})" + (f", target: {t['target']}" if t.get("target") else "")]
+    facts = [f"role {item.role}", f"state {state}"]
+    if item.model:
+        facts.append(f"model {item.model}")
+    if item.after:
+        facts.append(f"after {', '.join(item.after)}")
+    facts.append(f"max_attempts {item.max_attempts}")
+    if item.final:
+        facts.append("final")
+    if item.approve:
+        facts.append("needs approval")
+    out.append(", ".join(facts))
+    if directs:
+        why = (item.payload or {}).get("why") if isinstance(item.payload, dict) else None
+        why = why or {}
+        out += ["", f"why: {why.get('kind') or '-'}" + (f" (basis {why['basis_id']})" if why.get("basis_id") else "")]
+        out += [f"  blocked {b.get('key')} ({b.get('role')}): {b.get('reason') or 'no reason given'}"
+                for b in why.get("blocked") or []]
+        cap = t.get("max_cost_usd")
+        out.append(f"spend: ${run_cost(t['entries']):.2f}" + (f" of ${cap:.2f}" if cap is not None else " (no budget)"))
+        others = [it for it in work["items"] if it["key"] != key]
+        out += ["", "items:" if others else "items: none yet"] + [item_line(it) for it in others]
+    else:
+        out += ["", "payload:"] + [f"  {line}" for p in payload_lines(item.payload) for line in p.splitlines()]
+        out += [""] + after_lines(work["after"])
+    out += ["", f"next: {nxt}"]
     print("\n".join(out))
 
 
@@ -617,7 +686,7 @@ def _learnings(args) -> List[Dict[str, Any]]:
         if not it.get("summary"):
             raise CliError("every learning needs a summary")
         it.setdefault("category", args.category)
-        if args.repo:
+        if getattr(args, "repo", None):
             it.setdefault("repo", args.repo)
         if args.tag:
             it.setdefault("tags", list(args.tag))
@@ -693,19 +762,120 @@ def cmd_plan(args, eng):
     _wrote(args, eng, tid, eid, extra)
 
 
+ITEM_FIELDS = ("key", "title", "role", "model", "after", "max_attempts", "payload", "group")
+
+
+def _items_arg(value: str) -> List[Dict[str, Any]]:
+    """--items: a JSON array of item objects, inline, from a file (a path or @path), or "-" for
+    stdin. Only the fields a director may set are accepted."""
+    if value == "-" or value.startswith("@") or value.lstrip().startswith(("[", "{")):
+        raw = _text(value)
+    else:
+        path = Path(value).expanduser()
+        if not path.is_file():
+            raise CliError(f"--items: no such file {path} (pass a JSON array inline, a file, or - for stdin)")
+        raw = path.read_text(encoding="utf-8")
+    try:
+        items = json.loads(raw or "")
+    except json.JSONDecodeError as e:
+        raise CliError(f"--items is not valid JSON: {e}")
+    if isinstance(items, list) and not items:
+        raise CliError("--items is an empty array: leave --items out, or list the items to add")
+    if not isinstance(items, list):
+        raise CliError("--items must be a JSON array of item objects: "
+                       "[{\"key\": ..., \"title\": ..., \"role\": ..., \"after\": [...], \"payload\": {...}}]")
+    for i, it in enumerate(items):
+        if not isinstance(it, dict):
+            raise CliError(f"--items[{i}] must be an object with key, title and role, got {it!r}")
+        name = it.get("key") or f"#{i}"
+        extra = sorted(set(it) - set(ITEM_FIELDS))
+        if extra:
+            raise CliError(f"--items: item {name!r} has unknown field(s) {', '.join(extra)}; "
+                           f"an item has {', '.join(ITEM_FIELDS)}")
+        missing = [f for f in ("key", "title", "role") if not it.get(f)]
+        if missing:
+            raise CliError(f"--items: item {name!r} needs {', '.join(missing)}")
+        after = it.get("after", [])
+        if not isinstance(after, list) or not all(isinstance(a, str) and a for a in after):
+            raise CliError(f"--items: item {name!r}: after must be a list of item keys, got {after!r}")
+    return items
+
+
+def _check_available(items: List[Dict[str, Any]], roles: Dict[str, RoleTraits]) -> None:
+    """A role the board knows but this server does not run ($BLAST_PLAN_ROLES): refuse it with
+    the roles that do run, before the engine calls it unknown."""
+    for it in items:
+        role = it.get("role")
+        if role not in roles and role in default_role_traits():
+            raise ItemRejected(f"item {it.get('key')!r}: role {role!r} does not run on this server "
+                               f"(roles: {', '.join(sorted(roles))})")
+
+
+def _report_effects(eng: BlastEngine, tid: str, eid: str) -> List[str]:
+    """What a director REPORT wrote with it: added items, retries, drops, the close."""
+    entries = eng.get_blackboard_state()["tasks"][tid]["entries"]
+    idx = next(i for i, e in enumerate(entries) if e.get("id") == eid)
+    after = entries[idx + 1:]
+    added = [e["key"] for e in after if e.get("action") == ITEM]
+    retried = [e["item"] for e in after if e.get("action") == RETRY]
+    dropped = [k for e in after if e.get("action") == DROP for k in e.get("keys") or []]
+    closed = next((e for e in after if e.get("action") == "RESOLVE_TASK"), None)
+    out = []
+    if added:
+        out.append(f"added items: {', '.join(added)}")
+    if retried:
+        out.append(f"retried: {', '.join(retried)}")
+    if dropped:
+        out.append(f"dropped: {', '.join(dropped)}")
+    if closed:
+        out.append(f"task closed ({closed.get('status')})")
+    return out
+
+
 def cmd_report(args, eng):
-    step_id = getattr(args, "step", None) or os.environ.get("BLAST_STEP")
-    if not step_id:
-        raise CliError("blast bb report requires --step <step-id> (or set BLAST_STEP)")
+    """End a work item: a REPORT (its success criterion was met), or with --blocked a BLOCKED
+    (it cannot be met). A director's REPORT may add items, retry or drop blocked ones, or close
+    the task; the engine validates it and writes it in one append, or writes nothing."""
     tid = _resolve_task(eng, args.task)
+    key = args.item or _env_item(eng, tid, args.task)
+    if not key:
+        raise CliError("blast bb report ends a work item: pass --item KEY (an item run has it in $BLAST_ITEM)")
+    directing = [f for f, v in (("--items", args.items is not None), ("--drop", args.drop), ("--retry", args.retry),
+                                ("--close", args.close)) if v]
+    learns = args.learning or args.learnings
+    if args.blocked:
+        others = directing + [f for f, v in (("--summary", args.summary), ("--handoff", args.handoff),
+                                             ("--attach", args.attach), ("--learning", learns)) if v]
+        if others:
+            raise CliError(f"--blocked takes only --reason, not {', '.join(others)}")
+        reason = _text(args.reason) or ""
+        if not reason.strip():
+            raise CliError("--blocked needs --reason: why the item's success criterion cannot be met")
+        eid = eng.block_item(tid, key, reason, author=_author(args))
+        _wrote(args, eng, tid, eid, item=key)
+        return
+    if args.reason is not None:
+        raise CliError("--reason goes with --blocked; a REPORT says what was done in --summary")
+    summary = _text(args.summary)
+    if not summary or not summary.strip():
+        raise CliError("blast bb report needs --summary (or --blocked --reason ... when the item cannot be met)")
+    if learns and not args.close:
+        raise CliError("--learning and --learnings go with --close")
+    roles = _roles()
+    items = _items_arg(args.items) if args.items is not None else None
+    if items:
+        _check_available(items, roles)
+    close = {"status": args.close, "learnings": _learnings(args) or None} if args.close else None
     attach, copied = _attacher(eng, args, _text(args.handoff), "handoff")
     try:
-        eid = eng.report_step(tid, step_id, _text(args.summary), refs=_split_ids(args.ref),
+        eid = eng.report_item(tid, key, summary, roles=roles, items=items, drop=_split_ids(args.drop),
+                              retry=_split_ids(args.retry), close=close, refs=_split_ids(args.ref),
                               author=_author(args), before_write=attach)
     except BaseException:
         _unattach(eng, copied)
         raise
-    _wrote(args, eng, tid, eid)
+    extra = _report_effects(eng, tid, eid) if directing else []
+    _wrote(args, eng, tid, eid, extra, item=key)
 
 
 def cmd_reply(args, eng):
@@ -715,11 +885,12 @@ def cmd_reply(args, eng):
 
 
 def cmd_block(args, eng):
-    """Record BLOCKED on a plan step (used by the dispatcher after retries are exhausted)."""
+    """Record BLOCKED on a legacy plan step. A work item ends blocked with blast bb report --blocked."""
     tid = _resolve_task(eng, args.task)
-    step_id = args.step or os.environ.get("BLAST_STEP")
+    step_id = args.step
     if not step_id:
-        raise CliError("blast bb block requires --step <step-id> (or set BLAST_STEP)")
+        raise CliError("blast bb block requires --step <step-id>; a work item ends with "
+                       "blast bb report --blocked --reason ...")
     reason = _text(args.reason) or ""
     if not reason.strip():
         raise CliError("blast bb block requires --reason")
@@ -1074,8 +1245,10 @@ def build_parser() -> argparse.ArgumentParser:
                        help="no-op kept for scripts: every task is numbered when it is created")
     sp.set_defaults(fn=cmd_number)
 
-    sp = bb.add_parser("show", parents=[common], help="bounded context for the next turn")
+    sp = bb.add_parser("show", parents=[common], help="bounded context for the next turn, or one work item")
     sp.add_argument("task", nargs="?")
+    sp.add_argument("--item", help="show this work item: payload, the reports it waits for "
+                                   "(default $BLAST_ITEM in an item run)")
     sp.add_argument("--full", action="store_true", help="full summaries, not just headlines")
     sp.add_argument("--last", type=int, default=0, help="only the last N records since the checkpoint")
     sp.add_argument("--all", action="store_true",
@@ -1151,15 +1324,35 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--tag", action="append", help="tag for --learning items")
     sp.set_defaults(fn=cmd_plan)
 
-    sp = bb.add_parser("report", parents=[common], help="end a plan step: what you found, and a handoff")
-    record_opts(sp)
-    sp.add_argument("--step", help="step id (required; or set BLAST_STEP env var)")
+    sp = bb.add_parser("report", parents=[common],
+                       help="end a work item: a REPORT (its success criterion was met) or --blocked")
+    write_opts(sp, summary_required=False)
+    sp.add_argument("--item", help="the item key (default $BLAST_ITEM)")
+    sp.add_argument("--attach", action="append", help="attach a project file in place, or copy an external file into refs/")
     sp.add_argument("--handoff", help="handoff doc text (text, -, or @file), saved as refs/<entry>-handoff.md")
+    sp.add_argument("--blocked", action="store_true",
+                    help="the success criterion cannot be met: write BLOCKED with --reason instead of a REPORT")
+    sp.add_argument("--reason", help="with --blocked: why (text, -, or @file)")
+    sp.add_argument("--items", metavar="JSON|FILE|-",
+                    help="director only: a JSON array of items to add (inline, a file, or - for stdin); "
+                         "fields key, title, role, model, after, max_attempts, payload, group")
+    sp.add_argument("--drop", action="append", metavar="KEY[,KEY]",
+                    help="director only: drop these items and their dependants (repeat or comma-separate)")
+    sp.add_argument("--retry", action="append", metavar="KEY[,KEY]",
+                    help="director only: run these blocked items again (repeat or comma-separate)")
+    sp.add_argument("--close", type=str.upper, choices=list(CLOSED),
+                    help="director only: close the task with this status; the summary is the task's result")
+    sp.add_argument("--learning", action="append", help="with --close: one reusable fact for LTM (repeatable)")
+    sp.add_argument("--learnings", help="with --close: JSON list (text, -, or @file) of {summary, category, tags, repo}")
+    sp.add_argument("--category", default="decision", help="category for --learning items (default decision)")
+    sp.add_argument("--tag", action="append", help="tag for --learning items")
+    sp.add_argument("--repo", help="repo for --learning items")
     sp.set_defaults(fn=cmd_report)
 
-    sp = bb.add_parser("block", parents=[common], help="record a step as blocked after retries exhausted")
+    sp = bb.add_parser("block", parents=[common],
+                       help="record a legacy plan step as blocked (a work item: blast bb report --blocked)")
     sp.add_argument("task", nargs="?")
-    sp.add_argument("--step", required=False, help="step id (or set BLAST_STEP)")
+    sp.add_argument("--step", required=False, help="step id")
     sp.add_argument("--reason", help="why the step is blocked (text, -, or @file)")
     sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
     sp.set_defaults(fn=cmd_block)
@@ -1317,13 +1510,14 @@ def main(argv: Optional[List[str]] = None, engine: Optional[BlastEngine] = None)
     except CliError as e:
         print(f"error: {e}", file=sys.stderr)
         return e.code
-    except (TurnOrderError, TaskClosedError, PlanRejected) as e:
-        print(f"refused: {e}", file=sys.stderr)
+    except (TurnOrderError, TaskClosedError, PlanRejected, ItemRejected) as e:
+        print(f"refused: {e}" + (" (nothing was written)" if isinstance(e, ItemRejected) else ""), file=sys.stderr)
         tid = getattr(args, "task", None) or os.environ.get("BLAST_TASK")
         try:
             tid = _resolve_task(eng, tid)
             tasks = eng.get_blackboard_state()["tasks"]
-            print(f"next: {next_step(tasks[tid], tasks)}", file=sys.stderr)
+            item = getattr(args, "item", None) or _env_item(eng, tid, getattr(args, "task", None))
+            print(f"next: {next_step(tasks[tid], tasks, item)}", file=sys.stderr)
         except Exception:  # noqa: BLE001
             pass
         return 3

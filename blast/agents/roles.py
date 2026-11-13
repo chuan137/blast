@@ -6,15 +6,16 @@ user settings, plugins, hooks or skills), gets an explicit tool list, runs with
 carries a Stop hook (``python -m blast.agents hook-stop ROLE``) that sends it back once
 if it owes the board a write.
 
-    planner   the one role that moves an auto task forward (docs/design/planner.md): plans,
-              judges results, finishes or gives up. Read-only tools plus ``blast bb`` and
-              ``blast mem query``. Always a fresh session: what it knows comes from the
-              board and its own planner notes. opus.
-    explorer  does one plan step (investigates, runs experiments) and ends it with a
-              REPORT and a handoff; on a task driven by hand, takes one turn of the turn
-              loop. Bash is allowed so it can run things; it is told, not prevented, not to
-              change tracked files (the implementer is the role that writes code).
+    planner   the director of an auto task (docs/design/work-items.md): runs as an item the
+              task handler adds when the task is idle, and ends with one REPORT that adds
+              items, retries blocked ones, or closes the task. Read-only tools plus
+              ``blast bb`` and ``blast mem query``. opus.
+    explorer  does one work item (investigates, runs experiments) and ends it with a REPORT
+              and a handoff, or ``--blocked``; on a task driven by hand, takes one turn of
+              the turn loop. Bash is allowed so it can run things; it is told, not
+              prevented, not to change tracked files (the implementer writes code).
 
+An item run's first prompt is built from the item (``blast.agents.prompting``).
 The reviewer lives in ``blast.reviewer``. Prompts: blast/prompts/<role>/.
 """
 from __future__ import annotations
@@ -22,22 +23,17 @@ from __future__ import annotations
 import json
 import shlex
 import sys
-from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
 
-from ..core import headline
-from ..core.plans import (
-    DEFAULT_LIMITS,
-    DEFAULT_PLANNER_AUTHOR,
-    PLAN_ROLES_ENV,
-    PlanLimits,
-    limits_for_roles,
-)
-from ..reviewer.role import ISOLATION, WORK_KINDS, reviewer_env
+from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
+from ..core.items import HUMAN_ROLE
+from ..core.plans import DEFAULT_LIMITS, DEFAULT_PLANNER_AUTHOR, PlanLimits, limits_for_roles
+from ..reviewer.role import ISOLATION, reviewer_env
 from . import EXPLORER, PLANNER
+from .prompting import director_prompt, is_item_run, read_prompt, worker_prompt
 from .runner import RoleSpec, RunContext
+from .traits import AVAILABLE_ROLES_ENV
 
-PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 EXPLORER_AUTHOR = "claude-explorer"
 PLANNER_AUTHOR = DEFAULT_PLANNER_AUTHOR
 
@@ -55,32 +51,19 @@ EXPLORER_TIMEOUT = 900.0
 PLANNER_MODEL = "opus"
 EXPLORER_MODEL = "sonnet"
 
-# Why the planner was started, as the first line of its task prompt.
-PLANNER_REASONS = {
-    "plan": "it has no plan running. Read the task and write a PLAN.",
-    "stage_done": "every step of the plan's current stage reported. Judge the reports against the task's target: "
-                  "write done, "
-                  "a new plan, or next if the plan goes on.",
-    "failed": "step task(s) {failed} used up their retries without a report. Close them ABANDONED, then decide "
-              "what comes next: a new plan, or give up.",
-    "escalated": "the plan was escalated: {why}. Read the reports and decide.",
-    "finish": "the latest PLAN says {decision} but the task is still open. Resolve it.",
-    "over_budget": "it has spent its cost cap while steps are still open. Close "
-                   "the open steps ABANDONED, then write done or give_up and resolve the task.",
-}
-
 ROLE_NOTES = {
     "explorer": "investigates and runs experiments (reads code, runs commands, benchmarks); never changes "
                 "tracked files. Writes what it finds and a handoff.",
-    "implementer": "changes code in the working tree. At most one per stage until worktrees exist.",
-    "reviewer": "checks earlier steps' results against the code and their claims; never changes files. "
-                "Give it the steps to review as inputs, in a later stage.",
+    "implementer": "changes code in the working tree. One writing item runs at a time on a task.",
+    "reviewer": "checks earlier items' results against the code and their claims; never changes files. "
+                "Put it `after` the items to review.",
 }
 
 
 def role_env(ctx: RunContext) -> Dict[str, str]:
     """The child's environment: the caller's minus Claude Code's own session variables,
-    plus BLAST_HOME / BLAST_PROJECT / BLAST_TASK / BLAST_AUTHOR and the blast bin dir."""
+    plus BLAST_HOME / BLAST_PROJECT / BLAST_TASK / BLAST_AUTHOR (and BLAST_ITEM for an item run)
+    and the blast bin dir."""
     return reviewer_env(ctx)
 
 
@@ -108,55 +91,44 @@ def claude_command(ctx: RunContext, *, role: str, prompt: str, system: str, tool
     return cmd
 
 
-def read_prompt(*parts: str) -> str:
-    return (PROMPTS.joinpath(*parts)).read_text(encoding="utf-8").rstrip("\n")
-
-
-def step_prompt(ctx: RunContext) -> str:
-    """The task prompt of a plan step's run, whatever its role."""
-    return read_prompt("step_task.md").format(task=ctx.task, role=ctx.role)
-
-
 # -- planner ----------------------------------------------------------------------------
 
 def plan_rules(limits: PlanLimits = DEFAULT_LIMITS) -> str:
-    """The plan rules as the planner's system prompt states them, from the same limits
-    the engine enforces, so it never proposes a plan that is bound to be refused."""
+    """The rules the board enforces on the planner's REPORT, as its system prompt states them:
+    the worker roles that run here (``limits.roles``) and the item limits ``add`` enforces, so
+    it never writes a REPORT that is bound to be refused."""
     roles = "\n".join(
         f"- `{name}` (models: {', '.join(spec.models)}; {'writes files' if spec.writes else 'read-only'}): "
         f"{ROLE_NOTES.get(name, '')}".rstrip()
         for name, spec in limits.roles.items())
     if not roles:
-        roles = ("- none: no worker role runs on this server, so a plan step would never start. "
-                 "You can only ask, write done or give_up.")
-    return (f"Step roles:\n{roles}\n\n"
-            f"Limits: at most {limits.max_stages} stages per plan, {limits.max_steps_per_stage} steps per stage, "
-            f"{limits.max_writes_per_stage} writing step per stage, {limits.max_plans} plans per task.")
+        roles = ("- none: no worker role runs on this server, so an agent item would never start. "
+                 "You can only add `human` items or close the task.")
+    roles += (f"\n- `{HUMAN_ROLE}`: a question or instruction for a person, in its title. It never runs; the "
+              f"items after it start once a person replies.")
+    return (f"Item roles:\n{roles}\n\n"
+            f"Limits: at most {ITEM_LIMITS.items} items per task and {ITEM_LIMITS.directors} planner items; "
+            f"one item with a writing role runs at a time.")
 
 
 def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_LIMITS) -> str:
     return (f"You are {ctx.author}, the planner for blast task {ctx.task}. You run headless: nobody will "
-            f"answer questions except through a PLAN with --decision ask. Never modify files.\n\n"
+            f"answer questions except through a `{HUMAN_ROLE}` item in your REPORT. Never modify files.\n\n"
             f"{read_prompt('planner', 'plan_turn.md')}\n\n## Rules the board enforces\n\n{plan_rules(limits)}")
 
 
 def planner_prompt(ctx: RunContext) -> str:
-    work = ctx.work or {}
-    kind = work.get("kind", "plan")
-    latest = work.get("entry") or {}
-    reason = PLANNER_REASONS.get(kind, PLANNER_REASONS["plan"]).format(
-        failed=", ".join(work.get("failed") or []) or "?",
-        decision=latest.get("decision"),
-        why=headline(latest.get("summary") or "") or "see its PLAN")
-    return read_prompt("planner", "plan_task.md").format(task=ctx.task, kind=kind, reason=reason)
+    """The planner item's first prompt: why it was started, the task's items, the spend, and
+    what its REPORT must contain (``blast.agents.prompting.director_prompt``)."""
+    return director_prompt(ctx)
 
 
 def planner_spec(*, model: Optional[str] = PLANNER_MODEL, timeout: float = PLANNER_TIMEOUT,
                  claude_bin: str = "claude", limits: PlanLimits = DEFAULT_LIMITS,
                  step_roles: Optional[Iterable[str]] = None, **kw) -> RoleSpec:
     """``step_roles``: the worker roles that will actually run (the server passes the ones
-    it subscribed). The planner is told only about those, and its ``blast bb plan`` refuses
-    any other (``$BLAST_PLAN_ROLES``), so it never plans a step nobody picks up."""
+    it subscribed). The planner is told only about those, and its ``blast bb report`` refuses
+    items of any other (``$BLAST_PLAN_ROLES``), so it never adds an item nobody picks up."""
     limits = limits_for_roles(step_roles, limits)
 
     def command(ctx: RunContext) -> List[str]:
@@ -164,7 +136,7 @@ def planner_spec(*, model: Optional[str] = PLANNER_MODEL, timeout: float = PLANN
                               tools=PLANNER_TOOLS, allowed=PLANNER_ALLOWED, model=model, claude_bin=claude_bin)
 
     def env(ctx: RunContext) -> Dict[str, str]:
-        return {**role_env(ctx), PLAN_ROLES_ENV: ",".join(limits.roles)}
+        return {**role_env(ctx), AVAILABLE_ROLES_ENV: ",".join(limits.roles)}
 
     kw.setdefault("resume", True)
     kw.setdefault("resume_within", PLANNER_RESUME_WITHIN)
@@ -176,16 +148,15 @@ def planner_spec(*, model: Optional[str] = PLANNER_MODEL, timeout: float = PLANN
 # -- explorer ---------------------------------------------------------------------------
 
 def explorer_system(ctx: RunContext) -> str:
-    step = (ctx.work or {}).get("kind") in WORK_KINDS
-    procedure = read_prompt("explorer", "step.md" if step else "explore_turn.md")
+    procedure = read_prompt("explorer", "step.md" if is_item_run(ctx) else "explore_turn.md")
     return (f"You are {ctx.author}, the explorer for blast task {ctx.task}. You run headless: nobody will "
             f"answer questions.\n\n{procedure}")
 
 
 def explorer_prompt(ctx: RunContext) -> str:
     work = ctx.work or {}
-    if work.get("kind") in WORK_KINDS:
-        return step_prompt(ctx)
+    if is_item_run(ctx):
+        return worker_prompt(ctx)
     entry = work.get("entry") or {}
     name = "finish_task.md" if work.get("kind") == "finish" else "work_task.md"
     return read_prompt("explorer", name).format(task=ctx.task, action=entry.get("action"),
@@ -194,7 +165,7 @@ def explorer_prompt(ctx: RunContext) -> str:
 
 def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXPLORER_TIMEOUT,
                   claude_bin: str = "claude", **kw) -> RoleSpec:
-    """``model`` is the default; a plan step that names a model runs on that one."""
+    """``model`` is the default; an item that names a model runs on that one."""
     def command(ctx: RunContext) -> List[str]:
         return claude_command(ctx, role=EXPLORER, prompt=explorer_prompt(ctx), system=explorer_system(ctx),
                               tools=EXPLORER_TOOLS, allowed=EXPLORER_ALLOWED, model=ctx.model or model,
@@ -208,4 +179,4 @@ def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXP
 SPECS: Dict[str, Callable[..., RoleSpec]] = {PLANNER: planner_spec, EXPLORER: explorer_spec}
 
 __all__ = ["EXPLORER_AUTHOR", "PLANNER_AUTHOR", "SPECS", "explorer_spec",
-           "plan_rules", "planner_spec", "role_env", "step_prompt"]
+           "plan_rules", "planner_spec", "role_env"]

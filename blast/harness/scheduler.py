@@ -29,14 +29,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
-from ..agents import PLANNER
 from ..agents import runner as agent_runner
 from ..agents.runner import LiveRuns, RoleSpec, RunAssignment, log_run
+from ..agents.prompting import item_work
 from ..agents.runs import HOST, Alive, pid_alive, reconcile_runs, run_is_active, running_keys
+from ..agents.traits import default_role_traits
 from ..core import BlastEngine
 from ..core.common import MSG
-from ..core.items import REPORT, Item, RoleTraits, idle, item_state, items_of, ready, why_idle
-from ..core.plans import DEFAULT_HARNESS_AUTHOR, DEFAULT_STEP_ROLES, is_auto_task
+from ..core.items import Item, RoleTraits, idle, item_state, items_of, ready, why_idle
+from ..core.plans import DEFAULT_HARNESS_AUTHOR, is_auto_task
 from ..core.projects import list_projects
 from ..core.runs import pair_runs
 from .admit import (
@@ -112,16 +113,6 @@ def check_batch(result: Any) -> Union[List[Item], Close]:
 
 def _last_message(entries: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return next((r for r in reversed(entries) if r.get("kind") == MSG), None)
-
-
-def item_work(item: Item, task: Mapping[str, Any]) -> Dict[str, Any]:
-    """What an item run is given: the item, and the REPORTs of the items it waits for."""
-    entries = task.get("entries") or []
-    reports = {r.get("item"): r for r in entries if r.get("action") == REPORT}
-    after = [{"item": k, "report": (reports.get(k) or {}).get("id"),
-              "summary": (reports.get(k) or {}).get("summary")} for k in item.after]
-    return {"kind": "item", "entry": None, "item": item.key, "title": item.title, "role": item.role,
-            "payload": item.payload, "after": after}
 
 
 def turn_work(task: Mapping[str, Any]) -> Dict[str, Any]:
@@ -267,11 +258,10 @@ class Scheduler:
     # -- roles and gates ----------------------------------------------------------------------
 
     def roles(self) -> Dict[str, RoleTraits]:
-        """Every role ``add`` accepts and the gates know: the built-in step roles and the planner,
-        overridden by the subscribed specs (``writes``, ``directs``)."""
-        out: Dict[str, RoleTraits] = {name: RoleTraits(writes=r.writes, models=frozenset(r.models))
-                                      for name, r in DEFAULT_STEP_ROLES.items()}
-        out[PLANNER] = RoleTraits(directs="planned")
+        """Every role ``add`` accepts and the gates know: the built-in roles
+        (``default_role_traits``, which the agents' ``blast bb report`` also uses), overridden by
+        the subscribed specs (``writes``, ``directs``)."""
+        out = default_role_traits()
         out.update(role_traits(self.specs))
         return out
 
