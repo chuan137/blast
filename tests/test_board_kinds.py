@@ -128,7 +128,10 @@ def test_bb_show_hides_events_and_all_shows_them(run, engine):
     engine.tag_task("t1", add=["x"])
     code, out, _ = run("bb", "show", "t1")
     assert code == 0
-    assert any(line.startswith("t1.1 ") and " ITEM " in line for line in out.splitlines())
+    # the item is listed in the items block; its ITEM record only with --full
+    assert "look" in out and not any(line.startswith("t1.1 ") for line in out.splitlines())
+    code, full, _ = run("bb", "show", "t1", "--full")
+    assert any(line.startswith("t1.1 ") and " ITEM " in line for line in full.splitlines())
     assert "AGENT_STARTED" not in out and "TASK_UPDATED" not in out
     assert "t1#" not in out
 

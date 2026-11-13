@@ -226,7 +226,7 @@ def test_wrapped_system_prompt_includes_project_tasks(tmp_path):
 
     assert "This is a Blast session." in prompt
     assert '<open_tasks project="test"' in prompt
-    listing = prompt.index("t_startup  0/3 turns")
+    listing = prompt.index("t_startup  OPEN  0/3 turns")
     assert "Startup context" in prompt
     assert prompt.index("AskUserQuestion") > listing
 

@@ -1,3 +1,4 @@
+import re
 import io
 import json
 import os
@@ -240,7 +241,7 @@ def test_tags_declare_tag_ls_and_show(run, engine):
     assert [t["task"] for t in json.loads(out)] == [tagged] and json.loads(out)[0]["tags"] == ["perf", "cli", "docs"]
 
     code, out, _ = run("bb", "show", tagged)
-    assert code == 0 and "tags: perf, cli, docs" in out
+    assert code == 0 and "  [perf, cli, docs]" in out.splitlines()[1]
 
 
 def test_checkpoint_updates_bounded_context(run, engine):
@@ -966,7 +967,7 @@ def test_ls_lists_what_needs_a_person_first_and_counts_items(run, engine):
                          "  t1/fix  waits for an approval         Fix the cache",
                          "  t1/blk  blocked: no benchmark exists  Blocked item"]
     row = next(line for line in lines if line.startswith("t1 "))
-    assert "running 1/7, ready 1/7, waiting 2/7, blocked 1/7, done 1/7, dropped 1/7, $0.00/$5.00" in row
+    assert "NEEDS PERSON  running 1/7, ready 1/7, waiting 2/7, blocked 1/7, done 1/7, dropped 1/7  $0.00/$5.00" in row
     assert "NEEDS PERSON" in row and "Pick a cache" in row
     assert any(line.startswith("t2 ") and "0/3 turns" in line for line in lines)
     data = {t["label"]: t for t in json.loads(run("bb", "ls", "--json")[1])}
@@ -978,17 +979,19 @@ def test_show_prints_the_items_of_a_task(run, engine):
     _every_state(engine)
     code, out, err = run("bb", "show", "t1")
     assert code == 0, err
-    assert "status NEEDS PERSON\n" in out and "turns used" not in out
+    assert "status NEEDS PERSON  [auto]\n" in out and "turns used" not in out
     assert "target: land one" in out
     assert "items (kind planned, approve writes): spent $0.00 of $5.00" in out
-    assert "  done     planner      planner@t1.0  Plan the task\n" in out
-    assert "report t1." in out and ": Plan.\n" in out
-    assert "  running  explorer     run           Running item\n" in out
-    assert "  ready    explorer     rdy           Ready item\n" in out
-    assert "  waiting  explorer     dep           Waits on rdy  (after rdy)\n" in out
-    assert "  blocked  explorer     blk           Blocked item\n" in out and ": no benchmark exists" in out
-    assert "  dropped  explorer     drp           Dropped item\n" in out
-    assert "  waiting  implementer  fix           Fix the cache  (waits for an approval)\n" in out
+    # `role  state  [key] title`, each item's records under it as `who  label  [id] text`
+    assert "  planner      done     [planner@t1.0] Plan the task\n" in out
+    assert re.search(r"^ +\[t1\.\d+\] Plan\.$", out, re.M)  # its report
+    assert "  explorer     running  [run] Running item\n" in out
+    assert "  explorer     ready    [rdy] Ready item\n" in out
+    assert "  explorer     waiting  [dep] Waits on rdy  (after rdy)\n" in out
+    assert "  explorer     blocked  [blk] Blocked item\n" in out
+    assert re.search(r"^ +blocked +\[t1\.\d+\] no benchmark exists", out, re.M)
+    assert "  explorer     dropped  [drp] Dropped item\n" in out
+    assert "  implementer  waiting  [fix] Fix the cache  (waits for an approval)\n" in out
     assert "next: auto task, items: 1 running, 1 ready, 2 waiting, 1 blocked, 1 done, 1 dropped. " \
            "Waiting for you: t1/fix (an approval)" in out
     data = json.loads(run("bb", "show", "t1", "--json")[1])["items"]

@@ -80,12 +80,15 @@ from ..core import (
     headline,
     normalize_tags,
 )
+from . import style
 from ..agents.prompting import after_lines, item_line, item_work, payload_lines
 from ..agents.runs import running_keys
 from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
 from ..core.common import task_label
 from ..core.common import FLOW_KIND, TASK_APPROVE_MODES
 from ..core.items import (
+    AUTO_TAG,
+    DEFAULT_HARNESS_AUTHOR,
     DROP,
     HOLD,
     HUMAN_ROLE,
@@ -413,10 +416,12 @@ def _entry_line(e: Dict[str, Any]) -> str:
         link_text = target or ""
         targets = {target} if target else set()
     on = f" -> {link_text}" if link_text else ""
-    line = f"{e.get('id', '?')} {turn:>3} {act:<15} {e.get('author') or '-'}{on}: {tag}{headline(entry_text(e))}"
+    turn_col = f" {turn:>3}" if turn != "--" else ""   # item tasks have no turns
+    line = (f"{e.get('id', '?'):<6}{turn_col} {style.action(act, 13)} {style.paint(e.get('author') or '-', 'dim')}"
+            f"{on}: {tag}{headline(entry_text(e))}")
     refs = [r for r in (e.get("refs") or []) if r not in targets]
     if refs:
-        line += f"  (refs: {', '.join(refs)})"
+        line += style.paint(f"  (refs: {', '.join(refs)})", "dim")
     return line
 
 
@@ -496,7 +501,7 @@ def _wrote(args, eng: BlastEngine, tid: str, eid: str, extra: Optional[List[str]
     t = tasks[tid]
     rec = next((e for e in reversed(t["entries"]) if e.get("id") == eid), {})
     nxt = next_step(t, tasks, item)
-    lines = [f"recorded {_entry_line(rec)}"] + (extra or []) + [f"next: {nxt}"]
+    lines = [f"recorded {_entry_line(rec)}"] + (extra or []) + [f"{_next_label()} {nxt}"]
     _emit(args, {"id": eid, "task": tid, "record": rec, "next": nxt, **(payload or {})}, lines)
 
 
@@ -531,18 +536,28 @@ def cmd_ls(args, eng: BlastEngine) -> None:
     if getattr(args, "attention", True):
         attention = _attention_lines([t for t in tasks if _is_open(t)])
         if attention:
-            print("\n".join(["blocked or waiting on a person:"] + attention + [""]))
-    for t in tasks:
-        tags = f"  [{', '.join(t['tags'])}]" if t["tags"] else ""
-        if is_auto_task(t):
-            states = _item_states(t)
-            cap = t.get("max_cost_usd")
-            where = (_state_counts(states) or "no items") + f", ${run_cost(t['entries']):.2f}" + \
-                (f"/${cap:.2f}" if cap is not None else "")
-            print(f"{_ident(t)}  {where:<26} {_flag(t):<14} {t['title']}{tags}")
-            continue
-        turns = f"{t['turns_used']}/{t['budget_max_turns']} turns"
-        print(f"{_ident(t)}  {turns:<10} {_flag(t):<22} {t['title']}{tags}")
+            print("\n".join([style.paint("blocked or waiting on a person:", "yellow", "bold")] + attention + [""]))
+    rows = [_ls_row(t) for t in tasks]
+    widths = [max(len(r[i]) for r in rows) for i in range(4)]
+    for (ident, flag, progress, cost, title, tags), t in zip(rows, tasks):
+        over = is_auto_task(t) and over_budget(t)
+        head = (f"{style.paint(f'{ident:<{widths[0]}}', 'bold')}  {style.status(flag, widths[1])}  "
+                f"{progress:<{widths[2]}}  {style.paint(f'{cost:>{widths[3]}}', 'red' if over else 'dim')}  ")
+        pad = " " * (sum(widths) + 8)
+        text = title + (f"  {style.paint(tags.strip(), 'dim')}" if tags else "")
+        print("\n".join(style.wrap(text, pad, head)))
+
+
+def _ls_row(t: Dict[str, Any]) -> tuple:
+    """(ident, flag, progress, cost, title, tags) of one `blast bb ls` line. The auto tag is
+    left out: item counts already mark an auto task."""
+    shown = [g for g in t["tags"] if g != AUTO_TAG] if is_auto_task(t) else t["tags"]
+    tags = f"  [{', '.join(shown)}]" if shown else ""
+    if is_auto_task(t):
+        cap = t.get("max_cost_usd")
+        cost = f"${run_cost(t['entries']):.2f}" + (f"/${cap:.2f}" if cap is not None else "")
+        return _ident(t), _flag(t), _state_counts(_item_states(t)) or "no items", cost, t["title"], tags
+    return (_ident(t), _flag(t), f"{t['turns_used']}/{t['budget_max_turns']} turns", "", t["title"], tags)
 
 
 def _ls_items_json(t: Dict[str, Any]) -> Dict[str, Any]:
@@ -573,7 +588,12 @@ def _attention_lines(tasks: List[Dict[str, Any]]) -> List[str]:
         return []
     kw = max(len(r[1]) for r in rows)
     ww = max(len(r[2]) for r in rows)
-    return [f"  {r[1]:<{kw}}  {r[2]:<{ww}}  {r[3]}" for r in sorted(rows, key=lambda r: r[0])]
+    return [f"  {style.paint(f'{r[1]:<{kw}}', 'bold')}  {style.paint(f'{r[2]:<{ww}}', 'yellow' if r[0] == 0 else 'red')}"
+            f"  {r[3]}" for r in sorted(rows, key=lambda r: r[0])]
+
+
+def _next_label() -> str:
+    return style.paint("next:", "bold")
 
 
 def cmd_number(args, eng: BlastEngine) -> None:
@@ -624,32 +644,36 @@ def cmd_show(args, eng: BlastEngine) -> None:
         extra = {"items": _items_json(t)} if with_items else {}
         print(json.dumps(ctx | {"next": next_step(t, board)} | extra, indent=2, default=str))
         return
-    status = f"status {_flag(t) if _is_open(t) else ctx['status']}"
+    status = f"status {style.status(_flag(t) if _is_open(t) else ctx['status'])}"
     if not is_auto_task(t):  # a task driven by hand has turns; an auto task runs items
         status += f", turns used {ctx['turns_used']}/{ctx['budget_max_turns']}, {ctx['turns_remaining']} remaining"
+    if ctx["tags"]:
+        status += style.paint(f"  [{', '.join(ctx['tags'])}]", "dim")
     out = [
-        f"# {_label(t)}: {ctx['title']}" + (f" ({tid})" if _label(t) != tid else ""),
+        style.paint(f"# {_label(t)}: {ctx['title']}" + (f" ({tid})" if _label(t) != tid else ""), "bold"),
         status,
-        f"target: {ctx['target'] or '-'}",
+        *style.wrap(ctx['target'] or '-', "        ", "target: "),
     ]
     if t.get("flow"):
         out.append(f"flow: {t['flow']} (kind {t.get('kind')})")
-    if ctx["tags"]:
-        out.append(f"tags: {', '.join(ctx['tags'])}")
     if ctx["constraints"]:
         out.append("constraints:")
-        out += [f"  - {c}" for c in ctx["constraints"]]
+        out += [line for c in ctx["constraints"] for line in style.wrap(c, "    ", "  - ")]
+    stream = with_items and not args.full and not getattr(args, "all", False)
     if with_items:
-        out += _items_block(t)
+        # by default one stream in time order: each item with its own records, and the task's
+        # records between them; --full lists the items, then every record
+        out += [""] + _items_block(t, ctx["subsequent_entries"] if stream else None)
     cp = ctx["checkpoint"] or {}
     if cp.get("action") in ("CHECKPOINT", "COMPACT_SUMMARY"):
         out.append(f"checkpoint {cp.get('id')} (T{cp.get('turn')}): {cp.get('summary')}")
-    out.append("")
-    entries = ctx["subsequent_entries"]
+    entries = [] if stream else ctx["subsequent_entries"]
+    if not stream:
+        out.append("")
     if args.last and len(entries) > args.last:
         out.append(f"... {len(entries) - args.last} earlier entries hidden (--last 0 shows all)")
         entries = entries[-args.last:]
-    if not entries:
+    if not entries and not stream:
         out.append("(no entries since the checkpoint)")
     for e in entries:
         out.append(_entry_line(e))
@@ -660,8 +684,8 @@ def cmd_show(args, eng: BlastEngine) -> None:
         out.append(f"long-term memory ({ctx.get('ltm_source')}):")
         for m in ctx["ltm_memories"]:
             out.append(f"  {m.get('id')} [{m.get('category')}] {m.get('summary')}")
-    out += ["", f"next: {next_step(t, board)}"]
-    print("\n".join(out))
+    out += [""] + style.wrap(next_step(t, board), "      ", f"{_next_label()} ")
+    print("\n".join(style.fit(out)))
 
 
 def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
@@ -680,9 +704,10 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
         print(json.dumps({"task": tid, "item": key, "state": state, "directs": directs, "work": work,
                           "next": nxt}, indent=2, default=str))
         return
-    out = [f"# {_label(t)} item {key}: {item.title}",
-           f"task {_label(t)}: {t['title']} ({t['status']})" + (f", target: {t['target']}" if t.get("target") else "")]
-    facts = [f"role {item.role}", f"state {state}"]
+    out = [style.paint(f"# {_label(t)} item {key}: {item.title}", "bold"),
+           *style.wrap(f"{t['title']} ({style.status(t['status'])})"
+                       + (f", target: {t['target']}" if t.get("target") else ""), "  ", f"task {_label(t)}: ")]
+    facts = [f"role {style.paint(item.role, 'magenta')}", f"state {style.state(state)}"]
     if item.model:
         facts.append(f"model {item.model}")
     if item.after:
@@ -704,10 +729,11 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
         others = [it for it in work["items"] if it["key"] != key]
         out += ["", "items:" if others else "items: none yet"] + [item_line(it) for it in others]
     else:
-        out += ["", "payload:"] + [f"  {line}" for p in payload_lines(item.payload) for line in p.splitlines()]
+        out += ["", "payload:"] + [w for p in payload_lines(item.payload) for line in p.splitlines()
+                                   for w in style.wrap(line, "      ", "  ")]
         out += [""] + after_lines(work["after"])
-    out += ["", f"next: {nxt}"]
-    print("\n".join(out))
+    out += [""] + style.wrap(nxt, "      ", f"{_next_label()} ")
+    print("\n".join(style.fit(out)))
 
 
 def _items_json(t: Dict[str, Any]) -> Dict[str, Any]:
@@ -726,15 +752,17 @@ def _items_json(t: Dict[str, Any]) -> Dict[str, Any]:
                       for k, it in items_of(t["entries"]).items()]}
 
 
-def _items_block(t: Dict[str, Any]) -> List[str]:
+def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = None) -> List[str]:
     """The task's items as `blast bb show` prints them: spend, held, why it is idle, then each
-    item with its state, role, key, title, `after`, and its report or block headline."""
+    item with its state, role, key, title and notes. With ``stream`` (the task's records), each
+    item is followed by its own records (report, approval, block, ...) and the other records of
+    ``stream`` sit between the items, all in board order; without it each item shows its result."""
     data = _items_json(t)
     cap = data["max_cost_usd"]
     spend = f"spent ${data['cost_usd']:.2f}" + (f" of ${cap:.2f}" if cap is not None else " (no budget)")
     if over_budget(t):
-        spend += ", over budget"
-    out = [f"items (kind {data['kind']}, approve {data['approve']}): {spend}"]
+        spend = style.paint(spend + ", over budget", "red")
+    out = [f"{style.paint('items', 'bold')} (kind {data['kind']}, approve {data['approve']}): {spend}"]
     if data["held"] is not None:
         out.append(f"held: {data['held']} (blast bb release {_label(t)})")
     if data["idle"]:
@@ -744,9 +772,43 @@ def _items_block(t: Dict[str, Any]) -> List[str]:
     items = data["items"]
     if not items:
         return out + ["  (no items yet)"]
-    kw = max(len(it["key"]) for it in items)
-    rw = max(len(it["role"] or "") for it in items)
-    for it in items:
+    keys = {it["key"] for it in items}
+    own: Dict[str, List[Dict[str, Any]]] = {k: [] for k in keys}   # item key -> its records
+    added: Dict[str, int] = {}                                       # item key -> index of its ITEM
+    for i, e in enumerate(t["entries"]):
+        act = e.get("action")
+        if act == "ITEM" and e.get("key") in keys:
+            added.setdefault(e["key"], i)
+        elif stream is not None and act in _ITEM_RECORDS:
+            for k in _record_keys(e):
+                if k in own:
+                    own[k].append(e)
+    others = [] if stream is None else [
+        e for e in stream if e.get("action") not in _ITEM_RECORDS | {"ITEM"} or not set(_record_keys(e)) & keys]
+    pos = {e.get("id"): i for i, e in enumerate(t["entries"])}
+    # one line per item: `role  state  [key] title`; under it its records: `who  label  [id] text`
+    rows = {k: [_event_row(e) for e in own[k]] for k in keys}
+    if stream is None:
+        rows = {it["key"]: [_result_row(it["result"])] if it["result"] else [] for it in items}
+    by_id = {e.get("id"): e for e in t["entries"]}
+    task_rows = [(pos.get(e.get("id"), len(t["entries"])), _event_row(e, by_id)) for e in others]
+    every = [r for rs in rows.values() for r in rs] + [r for _, r in task_rows]
+    rw = max([len(it["role"] or "-") for it in items] + [len(r[0]) for r in every])
+    sw = max([len(it["state"]) for it in items] + [len(r[1]) for r in every] + [len("report")])
+    indent = " " * (2 + rw + 2 + sw + 2)
+
+    def emit(row) -> None:
+        who, label, rid, text, styles = row
+        first = (f"  {style.paint(f'{who:<{rw}}', 'magenta')}  {style.paint(f'{label:<{sw}}', *styles)}  "
+                 f"{style.paint(f'[{rid}]', 'dim')}" + (" " if text else ""))
+        out.extend(style.wrap(text, indent + " " * (len(rid) + 3), first,
+                              *(("cyan",) if label in ("", "report") else ())))
+
+    order = sorted(items, key=lambda it: added.get(it["key"], len(t["entries"])))
+    for it in order:
+        at = added.get(it["key"], len(t["entries"]))
+        while task_rows and task_rows[0][0] < at:
+            emit(task_rows.pop(0)[1])
         notes = []
         if it["after"]:
             notes.append(f"after {', '.join(it['after'])}")
@@ -756,11 +818,78 @@ def _items_block(t: Dict[str, Any]) -> List[str]:
             notes.append("needs approval")
         if it["group"]:
             notes.append(f"group {it['group']}")
-        out.append(f"  {it['state']:<8} {it['role'] or '-':<{rw}}  {it['key']:<{kw}}  {it['title']}"
-                   + (f"  ({'; '.join(notes)})" if notes else ""))
-        if it["result"]:
-            out.append(f"  {'':<8} {'':<{rw}}  {it['result']}")
+        role = f"{it['role'] or '-':<{rw}}"
+        first = f"  {style.paint(role, 'magenta')}  {style.state(it['state'], sw)}  {style.paint('[' + it['key'] + ']', 'dim')} "
+        lines = style.wrap(it["title"], indent + " " * (len(it["key"]) + 3), first)
+        if notes:
+            lines[-1] += style.paint(f"  ({'; '.join(notes)})", "yellow")
+        out.extend(lines)
+        after_own = True   # the last line printed is the item's or its own run's
+        for row, e in zip(rows[it["key"]], own[it["key"]] if stream is not None else [None] * len(rows[it["key"]])):
+            if not row[0] and not after_own and e is not None:
+                # the item's own record after someone else's (e.g. a report after an approval): name it
+                row = (_who(e) or it["role"] or "-", row[1] or "report") + row[2:]
+            after_own = not row[0] or (e is not None and e.get("action") in ("REPORT", "BLOCKED"))
+            emit(row)
+    for _, row in task_rows:
+        emit(row)
     return out
+
+
+# records about one item, shown under it in `blast bb show`
+_ITEM_RECORDS = {"REPORT", "BLOCKED", "APPROVE", "RETRY", "DROP", "HUMAN_REPLY", "REJECT"}
+# the label a record gets in the role column; a REPORT has none (its text is cyan)
+_EVENT_LABEL = {"REPORT": "", "BLOCKED": "blocked", "APPROVE": "approved", "RETRY": "retry",
+                "DROP": "dropped", "HUMAN_REPLY": "answer", "REJECT": "rejected", "RESOLVE_TASK": "closed",
+                "HOLD": "held", "RELEASE": "released"}
+
+
+def _record_keys(e: Dict[str, Any]) -> List[str]:
+    """The item keys a record is about: its ``item`` (``key`` on an ITEM), else its ``keys`` (DROP)."""
+    if e.get("item") or e.get("key"):
+        return [e.get("item") or e["key"]]
+    return [k for k in e.get("keys") or [] if isinstance(k, str)]
+
+
+def _who(e: Dict[str, Any]) -> str:
+    """The author of a record as a short name: `claude-planner` -> `planner`; the engine -> ''."""
+    author = str(e.get("author") or "")
+    return "" if author in ("blast", DEFAULT_HARNESS_AUTHOR) else author.removeprefix("claude-")
+
+
+def _event_row(e: Dict[str, Any], by_id: Optional[Dict[str, Dict[str, Any]]] = None) -> tuple:
+    """(who, label, id, text, styles) of a record shown in the items stream. A record by the
+    item's own run (its REPORT or BLOCKED) has no `who`: it sits under the item it belongs to."""
+    act = e.get("action", "?")
+    label = _EVENT_LABEL.get(act, act.lower())
+    text = headline(str(e.get("reason") or entry_text(e)))
+    who = "" if act in ("REPORT", "BLOCKED") else _who(e)
+    styles = {"blocked": ("red",), "rejected": ("red",)}.get(label, ("yellow",))
+    if act == "RESOLVE_TASK":
+        label = str(e.get("status") or "closed").lower()
+        styles = style.STATUS_STYLE.get(str(e.get("status")), ("bold",))
+        # a close made by a REPORT carries that report's summary, shown just above: don't repeat it
+        reports = [by_id[r] for r in e.get("refs") or [] if by_id and r in by_id
+                   and by_id[r].get("action") == "REPORT"]
+        if any(headline(entry_text(r)) == text for r in reports):
+            text = ""
+    elif act == "APPROVE":
+        text = ""
+    elif act == "DROP":
+        text = text.removeprefix("dropped ")
+    return who, label, str(e.get("id", "?")), text, styles
+
+
+def _result_row(result: str) -> tuple:
+    label, text = _result_parts(result)
+    word, _, rid = label.rpartition(" ")
+    return "", word, rid, text, (("red",) if word == "blocked" else ())
+
+
+def _result_parts(result: str) -> tuple:
+    """(`t1.5`, text) of a report line, (`blocked t1.9`, reason) or (`answer t1.4`, text) otherwise."""
+    word, _, text = result.partition(": ")
+    return (word[len("report "):] if word.startswith("report ") else word), text
 
 
 def _check_flow_arg(args) -> None:
