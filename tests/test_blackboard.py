@@ -614,12 +614,28 @@ def test_declare_task_kind_and_approve(engine):
     engine.declare_task(None, title="Default")
     t = engine.get_blackboard_state("t1")
     assert (t["kind"], t["approve"]) == ("planned", "none")
-    engine.declare_task(None, title="Fixed", kind="fixed", approve="writes")
+    assert t["flow"] is None and "flow" not in t["entries"][0]
+    engine.declare_task(None, title="Fixed", kind="fixed", approve="writes", flow="review")
     t = engine.get_blackboard_state("t2")
-    assert (t["kind"], t["approve"]) == ("fixed", "writes")
+    assert (t["kind"], t["approve"], t["flow"]) == ("fixed", "writes", "review")
     assert t["entries"][0]["kind"] == "event" and t["entries"][0]["task_kind"] == "fixed"
+    assert t["entries"][0]["flow"] == "review"
     with pytest.raises(ValueError, match="approve"):
         engine.declare_task(None, title="Bad", approve="some")
+
+
+@pytest.mark.parametrize("kw,match", [
+    ({"kind": "fixed"}, "needs a flow"),
+    ({"flow": "review"}, "only a fixed task takes a flow"),
+    ({"kind": "custom", "flow": "review"}, "only a fixed task takes a flow"),
+    ({"kind": "fixed", "flow": "two words"}, "flow must be"),
+    ({"kind": "Not A Kind"}, "kind must be"),
+    ({"kind": ""}, "kind must be"),
+])
+def test_declare_task_refuses_a_bad_kind_or_flow(engine, kw, match):
+    with pytest.raises(ValueError, match=match):
+        engine.declare_task(None, title="Bad", **kw)
+    assert engine.get_blackboard_state()["tasks"] == {}
 
 
 def test_add_items_writes_one_item_per_new_key_and_is_idempotent(engine):

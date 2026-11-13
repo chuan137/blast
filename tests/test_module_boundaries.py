@@ -11,6 +11,9 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.parametrize("package,forbidden", [
     ("core", ("blast.agents", "blast.harness", "blast.flows")),
     ("agents", ("blast.harness", "blast.flows")),
+    # Flows are an authoring layer above the harness: the fixed handler's flow types live in
+    # blast/harness/flowspec.py, and blast.flows re-exports them.
+    ("harness", ("blast.flows",)),
 ])
 def test_lower_layers_do_not_import_orchestration(package, forbidden):
     violations = []

@@ -723,11 +723,61 @@ def test_declare_takes_kind_and_approve(run, engine):
     assert code == 0, err
     t = engine.get_blackboard_state(json.loads(out)["task"])
     assert (t["kind"], t["approve"]) == ("planned", "writes")
-    code, out, err = run("bb", "declare", "Fixed", "--auto", "--kind", "fixed", "--json")
+    code, out, err = run("bb", "declare", "Custom", "--auto", "--kind", "custom", "--json")
     t = engine.get_blackboard_state(json.loads(out)["task"])
-    assert code == 0 and (t["kind"], t["approve"]) == ("fixed", "none")
+    assert code == 0 and (t["kind"], t["approve"], t["flow"]) == ("custom", "none", None)
     with pytest.raises(SystemExit):
         run("bb", "declare", "Bad", "--approve", "some")
+
+
+@pytest.fixture
+def review_flow(monkeypatch):
+    from blast.flows import item, seq
+    from blast.harness.flowspec import FLOWS
+    monkeypatch.delenv("BLAST_FLOWS", raising=False)
+    monkeypatch.setitem(FLOWS, "review", seq(item("a", "explorer", "Look"), item("b", "reviewer", "Review")))
+    return "review"
+
+
+def test_declare_fixed_names_a_registered_flow_and_show_prints_it(run, engine, review_flow):
+    code, out, err = run("bb", "declare", "Fixed", "--auto", "--kind", "fixed", "--flow", "review", "--json")
+    assert code == 0, err
+    tid = json.loads(out)["task"]
+    t = engine.get_blackboard_state(tid)
+    assert (t["kind"], t["flow"]) == ("fixed", "review")
+    code, out, err = run("bb", "show", tid)
+    assert code == 0, err
+    assert "flow: review (kind fixed)" in out
+    code, out, _ = run("bb", "show", tid, "--json")
+    assert json.loads(out)["items"]["flow"] == "review"
+
+
+@pytest.mark.parametrize("argv,match", [
+    (["--kind", "fixed"], "--kind fixed needs --flow NAME"),
+    (["--flow", "review"], "--flow goes with --kind fixed"),
+    (["--kind", "custom", "--flow", "review"], "--flow goes with --kind fixed"),
+    (["--kind", "fixed", "--flow", "nope"], "no flow is registered as 'nope'"),
+])
+def test_declare_refuses_a_flow_without_fixed_fixed_without_a_flow_and_an_unknown_flow(run, engine, review_flow,
+                                                                                       argv, match):
+    code, _, err = run("bb", "declare", "Bad", "--auto", *argv)
+    assert code != 0 and match in err
+    assert engine.get_blackboard_state()["tasks"] == {}
+
+
+def test_declare_sees_flows_registered_by_the_modules_in_blast_flows(run, engine, tmp_path, monkeypatch):
+    from blast.harness.flowspec import FLOWS
+    mod = tmp_path / "mods" / "my_cli_flows.py"
+    mod.parent.mkdir()
+    mod.write_text("from blast.flows import item, register\n"
+                   "register('mine', item('a', 'explorer', 'Look'))\n")
+    monkeypatch.syspath_prepend(str(mod.parent))
+    monkeypatch.setenv("BLAST_FLOWS", "my_cli_flows")
+    monkeypatch.setattr("blast.harness.flowspec.FLOWS", dict(FLOWS))   # the module registers here
+    code, out, err = run("bb", "declare", "Mine", "--auto", "--kind", "fixed", "--flow", "mine", "--json")
+    assert code == 0, err
+    assert "mine" not in FLOWS
+    assert engine.get_blackboard_state(json.loads(out)["task"])["flow"] == "mine"
 
 
 def test_person_approves_and_rejects_items_of_one_batch(run, engine):

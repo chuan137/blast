@@ -1,4 +1,5 @@
-"""Flows: generator driver, combinators and task ownership."""
+"""Flows: the generator driver and task ownership, and compiled flows (``seq``, ``par``, ``retry``
+as items; ``when`` / ``switch`` are decided by the ``fixed`` handler, tests/test_fixed.py)."""
 import threading
 import time
 
@@ -7,7 +8,9 @@ import pytest
 from blast.agents import EXPLORER
 from blast.harness.scheduler import Scheduler
 from blast.core.projects import init_project
-from blast.flows import Ctx, any_of, agent, flow, harness, par, retry, seq, switch, when
+from blast.core.items import DEFAULT_MAX_ATTEMPTS, Item
+from blast.flows import Ctx, any_of, agent, compile, flow, harness, item, par, register, retry, seq, switch, when
+from blast.harness.flowspec import FLOWS, check_flow
 from test_scheduler import DEAD, FakeRunner, _eng, _item_task, _spec
 
 
@@ -130,60 +133,117 @@ def test_a_running_flow_owns_its_task_so_scan_skips_it(home):
         sched.stop()
 
 
-# -- combinators --------------------------------------------------------------------------------
+# -- compiled flows ---------------------------------------------------------------------------
 
-def test_seq_stops_at_the_first_failure(ctx):
-    ran = []
-
-    def mark(name, ok=True):
-        def fn(c):
-            ran.append(name)
-            if not ok:
-                raise ValueError(name)
-        return harness(fn, name=name, record=False)
-
-    effect = seq(mark("a"), mark("b", ok=False), mark("c"))(ctx).result(5)
-    assert ran == ["a", "b"] and effect.outcome == "error" and effect.name == "b"
-    assert ctx.state["last"] is effect
+def leaf(key, role=EXPLORER, **kw):
+    return item(key, role, f"do {key}", **kw)
 
 
-def test_par_collects_effects_in_order_and_fails_if_any_fails(ctx):
-    ok = par(val(1), val(2))(ctx).result(5)
-    assert ok.ok and [e.data["value"] for e in ok.data["effects"]] == [1, 2]
-    bad = par(val(1), harness(lambda c: 1 / 0, record=False))(ctx).result(5)
-    assert bad.outcome == "error"
+A, B, C, D = (leaf(k) for k in "abcd")
 
 
-def test_when_and_switch_choose_a_branch(ctx):
-    assert when(lambda c: True, val("yes"), val("no"))(ctx).result(5).data["value"] == "yes"
-    assert when(lambda c: False, val("yes"), val("no"))(ctx).result(5).data["value"] == "no"
-    assert when(lambda c: False, val("yes"))(ctx).result(5).outcome == "skipped"
-    cases = {"a": val("A"), "b": val("B")}
-    assert switch(lambda c: "b", cases)(ctx).result(5).data["value"] == "B"
-    assert switch(lambda c: "z", cases, default=val("D"))(ctx).result(5).data["value"] == "D"
-    assert switch(lambda c: "z", cases)(ctx).result(5).outcome == "skipped"
+def _graph(items):
+    return {it.key: it.after for it in items}
 
 
-def test_retry_repeats_until_ok_or_attempts_run_out(ctx):
-    calls = []
-
-    def flaky(c):
-        calls.append(1)
-        if len(calls) < 3:
-            raise RuntimeError("flaky")
-        return "fine"
-
-    step = harness(flaky, name="flaky", record=False)
-    assert retry(step, times=2)(ctx).result(5).data["value"] == "fine" and len(calls) == 3
-    calls.clear()
-    assert retry(harness(lambda c: calls.append(1) or 1 / 0, record=False), times=1)(ctx).result(5).outcome == "error"
-    assert len(calls) == 2
+def test_seq_par_seq_compiles_to_the_after_graph_with_structural_keys():
+    items = compile(seq(A, par(B, C), D))
+    assert _graph(items) == {"a": (), "par.1/b": ("a",), "par.1/c": ("a",), "d": ("par.1/b", "par.1/c")}
+    assert items[0] == Item(key="a", title="do a", role=EXPLORER)
+    assert compile(seq(A, par(B, C), D), prefix="review")[1].key == "review/par.1/b"
 
 
-def test_combinators_nest_inside_a_flow(ctx):
-    @flow
-    def f(c):
-        e = yield seq(par(val(1), val(2)), when(lambda c2: c2.state["last"].ok, val("after")))
-        return e.data["value"]
+def test_nested_containers_get_a_segment_and_par_ends_are_every_arm():
+    items = compile(par(seq(A, B), seq(C, par(D, leaf("e")))))
+    assert _graph(items) == {"seq.0/a": (), "seq.0/b": ("seq.0/a",), "seq.1/c": (),
+                             "seq.1/par.1/d": ("seq.1/c",), "seq.1/par.1/e": ("seq.1/c",)}
+    tail = compile(seq(par(seq(A, B), C), D))
+    assert _graph(tail)["d"] == ("par.0/seq.0/b", "par.0/c")
 
-    assert f.run(ctx) == "after"
+
+def test_the_same_leaf_key_in_different_containers_is_fine():
+    items = compile(seq(par(A, B), par(A, B)))
+    assert [it.key for it in items] == ["par.0/a", "par.0/b", "par.1/a", "par.1/b"]
+
+
+def test_compiling_twice_gives_identical_items():
+    flow_ = seq(A, retry(par(B, C), 5), D)
+    assert compile(flow_) == compile(flow_)
+    assert compile(seq(A, retry(par(B, C), 5), D)) == compile(flow_)   # a rebuilt flow too
+
+
+def test_adding_the_same_flow_twice_writes_nothing_the_second_time(home):
+    eng = _eng(home, "alpha")
+    eng.declare_task("t_f", title="Flow", auto=True)
+    roles = Scheduler(home, alive=DEAD).subscribe(_spec()).roles()
+    items = compile(seq(A, par(B, C), D))
+    assert eng.add_items("t_f", items, roles=roles) == ["a", "par.1/b", "par.1/c", "d"]
+    n = len(eng.get_blackboard_state("t_f")["entries"])
+    assert eng.add_items("t_f", compile(seq(A, par(B, C), D)), roles=roles) == []
+    assert len(eng.get_blackboard_state("t_f")["entries"]) == n
+
+
+def test_retry_sets_max_attempts_and_the_innermost_setting_wins():
+    items = {it.key: it.max_attempts for it in compile(
+        retry(seq(A, retry(par(B, leaf("c", max_attempts=1)), 4), D), 2))}
+    assert items == {"a": 2, "par.1/b": 4, "par.1/c": 1, "d": 2}
+    assert compile(A)[0].max_attempts == DEFAULT_MAX_ATTEMPTS
+    with pytest.raises(ValueError, match="positive"):
+        retry(A, 0)
+
+
+def test_duplicate_keys_are_a_compile_error():
+    with pytest.raises(ValueError, match="'a'"):
+        compile(seq(A, B, A))
+    with pytest.raises(ValueError, match="par.1/b"):
+        check_flow(seq(A, par(B, B)))
+
+
+@pytest.mark.parametrize("bad", ["a:b", "a@b", "a/b", "", "with space", ".hidden"])
+def test_leaf_keys_and_prefixes_refuse_separators(bad):
+    with pytest.raises(ValueError):
+        leaf(bad)
+    with pytest.raises(ValueError):
+        compile(A, prefix=bad)
+
+
+def test_keys_never_contain_colon_or_at():
+    flow_ = seq(A, when(lambda r: True, par(B, C), D), switch(lambda r: "x", {"x": leaf("e")}, leaf("f")))
+    keys = check_flow(flow_, prefix="my.flow-1")
+    assert keys == ["my.flow-1/a", "my.flow-1/when.1.then/b", "my.flow-1/when.1.then/c",
+                    "my.flow-1/when.1.else/d", "my.flow-1/switch.2.x/e", "my.flow-1/switch.2.default/f"]
+    assert not any(":" in k or "@" in k for k in keys)
+
+
+def test_a_branch_point_does_not_compile_statically():
+    with pytest.raises(ValueError, match="branch point"):
+        compile(seq(A, when(lambda r: True, B)))
+
+
+def test_constructors_check_their_parts():
+    with pytest.raises(ValueError):
+        seq()
+    with pytest.raises(TypeError):
+        par(A, "b")
+    with pytest.raises(TypeError):
+        when("yes", A)
+    with pytest.raises(ValueError, match="reserved"):
+        switch(lambda r: "default", {"default": A})
+    with pytest.raises(ValueError):
+        switch(lambda r: 1, {"x y": A})
+
+
+def test_register_checks_the_flow_and_refuses_a_second_flow_under_a_name(monkeypatch):
+    monkeypatch.setattr("blast.harness.flowspec.FLOWS", {})
+    import blast.harness.flowspec as fs
+    flow_ = seq(A, B)
+    assert register("pair", flow_) is flow_ and register("pair", seq(A, B)) == flow_   # equal: fine
+    with pytest.raises(ValueError, match="already registered"):
+        register("pair", seq(B, A))
+    register("pair", seq(B, A), replace=True)
+    assert fs.FLOWS["pair"] == seq(B, A)
+    with pytest.raises(ValueError, match="'a'"):
+        register("dup", seq(A, A))
+    with pytest.raises(ValueError, match="flow name"):
+        register("no:colons", A)
+    assert "pair" not in FLOWS

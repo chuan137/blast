@@ -7,7 +7,8 @@ returns a result ``apply`` rejects gets one HARNESS_STEP error, and the task is 
 newer record lands on it. Design: docs/design/work-items.md (Task handler).
 
 Handlers are pure: they read their arguments and return a value. ``TASK_HANDLERS`` maps a task's
-``kind`` to its handler; ``planned`` (``Planned``) is built in.
+``kind`` to its handler; ``planned`` (``Planned``) and ``fixed`` (``Fixed``, which runs a registered
+flow: ``blast.harness.flowspec``) are built in.
 """
 from __future__ import annotations
 
@@ -16,10 +17,12 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Protocol, Sequence, Union
 
 from ..agents import PLANNER
+from ..core.common import FLOW_KIND
 from ..core.items import DEFAULT_LIMITS, Item, Why, items_of
+from .flowspec import FLOWS, Flow, next_items
 
 DEFAULT_KIND = "planned"
-ABANDONED, BUDGET_LIMITED = "ABANDONED", "BUDGET_LIMITED"
+RESOLVED, ABANDONED, BUDGET_LIMITED = "RESOLVED", "ABANDONED", "BUDGET_LIMITED"
 
 
 @dataclass(frozen=True)
@@ -98,7 +101,41 @@ class Planned:
                      role=self.role, final=why.kind == "over_budget", payload=payload)]
 
 
-TASK_HANDLERS: Dict[str, TaskHandler] = {"planned": Planned()}
+def _blocked_line(why: Why) -> str:
+    return "; ".join(f"{b.key}: {b.reason or 'no reason given'}" for b in why.blocked) or "no item is blocked"
+
+
+@dataclass(frozen=True)
+class Fixed:
+    """The ``fixed`` task handler: runs the flow the task names (its ``flow`` field), looked up in
+    ``flows`` (default: the registry ``flowspec.FLOWS``, read at each call). It has no director.
+
+    On ``start`` and ``drained`` it returns the flow's next items (``flowspec.next_items``: up to
+    the next branch point, which the following idle decides), or, when the flow has nothing left,
+    ``Close`` RESOLVED. A ``stuck`` task (an item is blocked) closes ABANDONED and an
+    ``over_budget`` one BUDGET_LIMITED, whatever the flow has left: nothing would retry the
+    blocked item or spend past the budget. A task without a flow, an unknown flow name and a
+    predicate that raises are handler errors (they raise)."""
+    flows: Optional[Mapping[str, Flow]] = None
+
+    def on_idle(self, task: Mapping[str, Any], why: Why) -> Result:
+        name = task.get("flow")
+        if not name:
+            raise ValueError(f"a {FLOW_KIND} task needs a flow (declare it with --flow NAME)")
+        registry = FLOWS if self.flows is None else self.flows
+        if name not in registry:
+            raise KeyError(f"no flow is registered as {name!r}")
+        if why.kind == "over_budget":
+            return Close(BUDGET_LIMITED, f"Flow {name}: the task is over budget.")
+        if why.kind == "stuck":
+            return Close(ABANDONED, f"Flow {name}: an item is blocked ({_blocked_line(why)}).")
+        items = next_items(registry[name], task)
+        if items:
+            return items
+        return Close(RESOLVED, f"Flow {name} is done.")
+
+
+TASK_HANDLERS: Dict[str, TaskHandler] = {"planned": Planned(), FLOW_KIND: Fixed()}
 
 
 def task_handler(task: Mapping[str, Any],
@@ -110,5 +147,5 @@ def task_handler(task: Mapping[str, Any],
     return registry[kind]
 
 
-__all__ = ["Close", "DEFAULT_KIND", "Planned", "Result", "TASK_HANDLERS", "TaskHandler", "director_key",
+__all__ = ["Close", "DEFAULT_KIND", "Fixed", "Planned", "Result", "TASK_HANDLERS", "TaskHandler", "director_key",
            "task_handler"]

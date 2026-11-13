@@ -7,7 +7,7 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb number                              no-op: every task is numbered when created
     blast bb show [TASK]                        bounded context for the next turn + what to do next
     blast bb declare TITLE --target ... --constraint ... --tag ... --budget 3 [--auto [--max-cost 5]]
-                     [--kind planned] [--approve none|writes|all]
+                     [--kind planned | --kind fixed --flow NAME] [--approve none|writes|all]
     blast bb record [TASK] --kind propose|spike|critique --summary ...
     blast bb check    [TASK]                    optional preview of mechanical stop rules
     blast bb decide   [TASK] continue|stop --summary ...
@@ -84,7 +84,7 @@ from ..agents.prompting import after_lines, item_line, item_work, payload_lines
 from ..agents.runs import running_keys
 from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
 from ..core.common import task_label
-from ..core.common import TASK_APPROVE_MODES
+from ..core.common import FLOW_KIND, TASK_APPROVE_MODES
 from ..core.items import (
     DROP,
     HOLD,
@@ -632,6 +632,8 @@ def cmd_show(args, eng: BlastEngine) -> None:
         status,
         f"target: {ctx['target'] or '-'}",
     ]
+    if t.get("flow"):
+        out.append(f"flow: {t['flow']} (kind {t.get('kind')})")
     if ctx["tags"]:
         out.append(f"tags: {', '.join(ctx['tags'])}")
     if ctx["constraints"]:
@@ -716,7 +718,7 @@ def _items_json(t: Dict[str, Any]) -> Dict[str, Any]:
     hold = _last_of(t, HOLD) if held(t) else None
     running = running_keys(t["entries"])
     is_idle = _is_open(t) and idle(t, running)
-    return {"kind": t.get("kind"), "approve": t.get("approve"), "held": hold.get("reason") if hold else None,
+    return {"kind": t.get("kind"), "flow": t.get("flow"), "approve": t.get("approve"), "held": hold.get("reason") if hold else None,
             "cost_usd": round(run_cost(t["entries"]), 4), "max_cost_usd": t.get("max_cost_usd"),
             "idle": why_idle(t).kind if is_idle else None,
             "items": [it.to_fields() | {"state": states[k], "waits_for": person.get(k),
@@ -761,14 +763,36 @@ def _items_block(t: Dict[str, Any]) -> List[str]:
     return out
 
 
+def _check_flow_arg(args) -> None:
+    """``--flow`` goes with ``--kind fixed`` and names a registered flow. The registry is filled by
+    importing the modules in $BLAST_FLOWS, the same ones the server imports."""
+    if args.flow is None and args.kind != FLOW_KIND:
+        return
+    if args.flow is None:
+        raise CliError(f"--kind {FLOW_KIND} needs --flow NAME: the registered flow the task runs")
+    if args.kind != FLOW_KIND:
+        raise CliError(f"--flow goes with --kind {FLOW_KIND} (got --kind {args.kind})")
+    from ..harness.flowspec import FLOWS, FLOWS_ENV, load_flow_modules
+    try:
+        modules = load_flow_modules()
+    except ImportError as e:
+        raise CliError(f"cannot import the flow modules in ${FLOWS_ENV}: {e}")
+    if args.flow not in FLOWS:
+        known = ", ".join(sorted(FLOWS)) or "none"
+        where = f"the modules in ${FLOWS_ENV} ({', '.join(modules)})" if modules else f"${FLOWS_ENV} is not set"
+        raise CliError(f"no flow is registered as {args.flow!r} (registered: {known}; {where}). Name the "
+                       f"modules that register your flows in ${FLOWS_ENV}, for this command and the server.")
+
+
 def cmd_declare(args, eng: BlastEngine) -> None:
+    _check_flow_arg(args)
     try:
         eid = eng.declare_task(
             args.task or None, title=args.title, target=_text(args.target) or "",
             constraints=args.constraint, budget_max_turns=args.budget,
             author=_author(args), summary=_text(args.summary), refs=_split_ids(args.ref),
             tags=_tags(args.tag), auto=args.auto, max_cost_usd=args.max_cost,
-            kind=args.kind, approve=args.approve,
+            kind=args.kind, approve=args.approve, flow=args.flow,
         )
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
@@ -1582,7 +1606,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="hand the task to the planner: it plans, and child tasks do the work")
     sp.add_argument("--max-cost", type=float, metavar="USD",
                     help="with --auto: what all its agent runs may spend (default 5)")
-    sp.add_argument("--kind", default="planned", help="task kind: selects the task handler (default planned)")
+    sp.add_argument("--kind", default="planned",
+                    help=f"task kind: selects the task handler (default planned; {FLOW_KIND} runs --flow)")
+    sp.add_argument("--flow", metavar="NAME",
+                    help=f"with --kind {FLOW_KIND}: the registered flow the task runs (modules in $BLAST_FLOWS)")
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
                     help="which items a director (the planner) emits wait for a person's approval: "
                          "none (default), writes (items with a writing role), all")

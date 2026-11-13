@@ -600,8 +600,10 @@ def main(argv=None) -> None:
 
     specs = agent_specs(args)
     if specs:
+        from .harness.flowspec import load_flow_modules
         from .harness.scheduler import Scheduler
 
+        load_flow_modules()   # $BLAST_FLOWS: the modules that register the flows fixed tasks run
         server.scheduler = Scheduler(server.home)
         for spec in specs:
             server.scheduler.subscribe(spec)

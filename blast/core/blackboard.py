@@ -21,9 +21,11 @@ from .common import (
     AGENT_FINISHED,
     AGENT_STARTED,
     EVENT,
+    FLOW_KIND,
     HARNESS_STEP,
     MSG,
     TASK_APPROVE_MODES,
+    TASK_KIND_RE,
     TASK_CREATED,
     TASK_CREATED_OPTIONAL,
     TASK_PREFIX,
@@ -187,6 +189,7 @@ class Task(TypedDict):
     auto: bool  # AUTO_TAG is in tags: the planner runs it
     kind: str  # selects the task handler (docs/design/work-items.md); default planned
     approve: str  # none | writes | all: which director items wait for a person
+    flow: Optional[str]  # the registered flow a ``fixed`` task runs; None for other kinds
     status: str  # EXPLORING, or one of CLOSED
     max_cost_usd: Optional[float]  # auto tasks only
     conclusion: Optional[str]  # from the latest RESOLVE_TASK
@@ -284,6 +287,7 @@ class BlackboardMixin:
             "tags": list(rec.get("tags") or []),
             "kind": rec.get("task_kind") or TASK_CREATED_OPTIONAL[TASK_CREATED]["task_kind"],
             "approve": rec.get("approve") or TASK_CREATED_OPTIONAL[TASK_CREATED]["approve"],
+            "flow": rec.get("flow") or TASK_CREATED_OPTIONAL[TASK_CREATED]["flow"],
             "status": "EXPLORING",
             "budget_max_turns": rec.get("budget_max_turns", 3),
             "max_cost_usd": rec.get("max_cost_usd"),
@@ -462,6 +466,7 @@ class BlackboardMixin:
         max_cost_usd: Optional[float] = None,
         kind: str = "planned",
         approve: str = "none",
+        flow: Optional[str] = None,
     ) -> str:
         """Initialize an exploration task. Task declaration is a bookend and does
         not consume a numbered turn. Rejects duplicates unless exist_ok=True (R4).
@@ -474,9 +479,19 @@ class BlackboardMixin:
         with ``max_cost_usd`` (default DEFAULT_MAX_COST_USD) capping total spend.
 
         ``kind`` selects the task handler and ``approve`` (none | writes | all) which items a
-        director emits wait for a person's approval (docs/design/work-items.md)."""
-        if not isinstance(kind, str) or not kind.strip():
-            raise ValueError("kind must be a non-empty string")
+        director emits wait for a person's approval (docs/design/work-items.md). A ``fixed`` task
+        (FLOW_KIND) names the registered flow it runs in ``flow``; no other kind takes one. Whether
+        the flow is registered is checked by the caller that can see the registry (the CLI), and
+        again by the task handler."""
+        if not isinstance(kind, str) or not TASK_KIND_RE.match(kind.strip()):
+            raise ValueError(f"kind must be a lowercase word like planned or {FLOW_KIND}, got {kind!r}")
+        kind = kind.strip()
+        if flow is not None and (not isinstance(flow, str) or not flow.strip() or any(c.isspace() for c in flow)):
+            raise ValueError(f"flow must be a flow name without spaces, got {flow!r}")
+        if kind == FLOW_KIND and flow is None:
+            raise ValueError(f"a {FLOW_KIND} task needs a flow: the name of a registered flow")
+        if kind != FLOW_KIND and flow is not None:
+            raise ValueError(f"only a {FLOW_KIND} task takes a flow (kind is {kind!r})")
         if approve not in TASK_APPROVE_MODES:
             raise ValueError(f"approve must be one of {TASK_APPROVE_MODES}, got {approve!r}")
         if max_cost_usd is not None and not auto:
@@ -520,9 +535,11 @@ class BlackboardMixin:
                     "constraints": list(constraints or []),
                     "tags": tags,
                     "budget_max_turns": budget_max_turns,
-                    "task_kind": kind.strip(),
+                    "task_kind": kind,
                     "approve": approve,
                 }
+                if flow is not None:
+                    fields["flow"] = flow
                 if summary:
                     fields["summary"] = summary
                 if refs:
