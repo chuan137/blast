@@ -235,7 +235,15 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/bus/*": self._bus_publish,
         })
 
+    # the dashboard polls these every second; a successful one is not worth a log line
+    _QUIET_PATHS = ("/api/state", "/api/live", "/api/projects", "/health")
+
     def log_message(self, fmt: str, *args: Any) -> None:
+        if fmt == '"%s" %s %s' and len(args) == 3:  # an access line: request, status, size
+            parts = str(args[0]).split()
+            path = parts[1].split("?", 1)[0] if len(parts) > 1 else ""
+            if parts and parts[0] == "GET" and path in self._QUIET_PATHS and str(args[1]).startswith(("2", "3")):
+                return
         log.debug("%s %s", self.address_string(), fmt % args)
 
     # -- embeddings -----------------------------------------------------------

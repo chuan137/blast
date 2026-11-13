@@ -1051,7 +1051,9 @@
         return '<button type="button" class="tag-chip" title="Show tasks tagged ' + escapeAttr(g) + '" onclick="event.stopPropagation(); filterByTag(this.textContent)">' + escapeHtml(g) + '</button>';
       }).join('');
       const goal = document.getElementById('task-goal');
-      goal.classList.remove('is-open');
+      // collapse only when another task is shown: the poll re-renders the header every second
+      if (goal.dataset.task !== task.id) goal.classList.remove('is-open');
+      goal.dataset.task = task.id;
       const declares = [];
       eventsOf(task).forEach(function(e) { if (e.action === 'TASK_CREATED' || (e.action === 'TASK_UPDATED' && (e.changes || {}).status === 'EXPLORING')) declares.push(e); });
       const fmtWhen = function(ts) {
