@@ -131,6 +131,7 @@ def run_summary(run: Run, now: Optional[float] = None, alive: Alive = pid_alive)
     return {
         "started": s.get("id"),
         "role": s.get("role"),
+        "item": s.get("item"),
         "author": s.get("author"),
         "pid": s.get("pid"),
         "session_id": f.get("session_id") or s.get("session_id"),

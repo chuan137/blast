@@ -74,8 +74,11 @@ you work on an item:
 - Do the work without writing progress entries: an item writes exactly one
   thing, its report. An item takes no decider checks.
 - End it with `blast bb report --summary "..." --handoff "..."`: what you found
-  and the handoff for whoever comes next. When the success criterion cannot be
-  met, end it with `blast bb report --blocked --reason "..."` instead.
+  and the handoff for whoever comes next. Write the handoff doc with minimal
+  styling (short paragraphs, flat `-` lists, inline `` `file:line` ``; no `#`
+  title banner, metadata header, horizontal rules, tables, or heavy bolding).
+  When the success criterion cannot be met, end it with
+  `blast bb report --blocked --reason "..."` instead.
 - A `human` item is a question or task for a person: answer it with
   `blast bb reply <task>/<key> --summary "..."`. With `--approve`, a person approves
   or rejects items before they start.

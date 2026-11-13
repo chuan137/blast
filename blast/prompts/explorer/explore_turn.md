@@ -71,8 +71,12 @@ summary. If the budget forced STOP while work remains, resolve `BUDGET_LIMITED`
 Then reply with one line: what you recorded and the decider verdict. A Stop hook
 sends you back once if the turn is not closed.
 
-## Summaries
+## Summaries and handoffs
 
-Plain recap, not technical: what was done and which question it addresses.
-Several points, each one or two sentences; details go in the attachment.
-Objective and firm.
+- **Summary**: plain recap, not technical: what was done and which question it
+  addresses. Several points, each one or two sentences; details go in the
+  attachment or the handoff. Objective and firm.
+- **Handoff** (`--handoff`): minimal styling — short paragraphs, flat `-` lists,
+  inline `` `file:line` `` and fenced code blocks only when needed. No `#` title
+  banner, metadata header, horizontal rules (`---`), tables, or bold labels on
+  every bullet.

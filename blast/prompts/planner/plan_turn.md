@@ -111,6 +111,7 @@ combined with `--items` or `--retry`:
 
 ```bash
 blast bb report --close RESOLVED --summary "<the result, one or two sentences>" \
+  --handoff "<optional: findings, evidence, or analysis worth keeping>" \
   --learning "<optional: one distilled, reusable fact>"
 ```
 
@@ -118,8 +119,11 @@ Learnings go to long-term memory: only facts worth knowing next time, not
 project notes. Then reply with one line: what you decided and the entry id. A
 Stop hook sends you back once if your item has no REPORT yet.
 
-## Summaries
+## Summaries and handoffs
 
 Short and plain: one line for a plan; the result in one or two sentences for a
-close. Put analysis worth keeping in `--handoff "<analysis>"` (saved as a ref
-doc the next planner run can read), never in the summary.
+close. Put analysis or findings worth keeping in `--handoff "<analysis>"` (saved
+as a ref doc), never in the summary. Write handoff docs with minimal styling:
+short paragraphs, flat `-` lists, and inline `` `file:line` ``; no `#` title
+banner, metadata header, horizontal rules (`---`), tables, or bold labels on
+every bullet.

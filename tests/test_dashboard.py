@@ -322,20 +322,21 @@ def test_workspace_hidden_path_refused_even_when_missing(workspace):
 
 def test_state_exposes_run_models_and_usage(server, home):
     entries = [
-        event(2, "AGENT_STARTED", role="planner", pid=1, session_id="s", model="opus"),
+        event(2, "AGENT_STARTED", role="planner", item="planner@init", pid=1, session_id="s", model="opus"),
         event(3, "AGENT_FINISHED", started="t1#2", outcome="ok", cost_usd=0.1,
               data={"usage": {"in": 1, "out": 2}, "models": {"claude-opus-5-5": 0.1}}),
     ]
     with open(home / "blackboard.jsonl", "a") as f:
         f.writelines(json.dumps(r) + "\n" for r in entries)
     run = task(server)["runs"][-1]
+    assert run["item"] == "planner@init"  # the dashboard hangs a run on its item
     assert run["model"] == "opus" and run["usage"] == {"in": 1, "out": 2} and run["models"] == {"claude-opus-5-5": 0.1}
 
 
 def test_ui_derives_the_plan_link_and_says_what_comes_next(server):
     code, html = call(server, "GET", "/")
     assert b"renderPlanThread" in html and b"planNext" in html and b"timelineOf" in html
-    assert b"renderItemsPanel" in html  # items by state replace the stage view
+    assert b"renderStoryBlock" in html and b"renderItemsPanel" not in html  # one block per item, in time order
     assert b"renderPlanStages" not in html and b"stepState" not in html and b"stepsOf" not in html
 
 
@@ -366,6 +367,7 @@ def test_replay_lists_items_by_state_and_what_waits_for_a_person(home):
                     "q": ("waiting", "answer", None), "c": ("blocked", None, "no benchmark"),
                     "d": ("waiting", None, None)}      # d waits on c, not on a person
     a = t["items"][0]
+    assert a["added_at"] == ITEM_RECORDS[0]["timestamp"]
     assert (a["title"], a["role"], a["after"], a["group"]) == ("Do a", "explorer", [], "measure")
     assert t["items"][1]["after"] == ["a"] and t["items"][1]["approve"] is True
     assert t["waiting_on_person"] == ["b", "q"] and t["held"] == "lunch" and t["idle"] is None

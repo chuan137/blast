@@ -54,3 +54,13 @@ blast bb report --blocked --reason "<what stops it, what you changed on the way>
 A report starts the items that wait for this one, on the strength of what you
 wrote; a block hands the decision to the planner. Either one ends the item. A
 Stop hook sends you back once if the item has neither.
+
+## Summaries and handoffs
+
+- **Summary**: one or two plain sentences stating what changed and how it meets
+  the criterion.
+- **Handoff** (`--handoff`): write a handoff doc with minimal styling — short
+  paragraphs, flat `-` lists, inline `` `file:line` `` and fenced code blocks
+  only when quoting commands or output. No `#` title banner, metadata header
+  (`Task:`, `Item:`, `Status:`), horizontal rules (`---`), tables, or bold
+  labels on every bullet.

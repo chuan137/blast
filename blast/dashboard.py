@@ -183,7 +183,10 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any]) -> Dict[str,
         return {"items": [], "waiting_on_person": [], "held": None, "idle": None}
     running = running_keys(records)
     last: Dict[tuple, Dict[str, Any]] = {}
+    added: Dict[str, Any] = {}  # when each item was planned (its first ITEM record)
     for r in records:
+        if r.get("action") == "ITEM" and isinstance(r.get("key"), str):
+            added.setdefault(r["key"], r.get("timestamp"))
         if r.get("action") in ("REPORT", "BLOCKED") and isinstance(r.get("item"), str):
             last[(r["action"], r["item"])] = r
     out = []
@@ -193,7 +196,7 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any]) -> Dict[str,
         rec = last.get(("REPORT", key)) if state == "done" else last.get(("BLOCKED", key)) if state == "blocked" else None
         text = str((rec or {}).get("reason") or (rec or {}).get("summary") or "").strip()
         out.append({"key": key, "title": it.title, "role": it.role, "model": it.model, "after": list(it.after),
-                    "group": it.group, "final": it.final, "approve": it.approve, "state": state,
+                    "group": it.group, "final": it.final, "added_at": added.get(key), "approve": it.approve, "state": state,
                     "waits_for": ("answer" if it.role == HUMAN_ROLE else "approval") if person else None,
                     "result": text.splitlines()[0] if text else None})
     hold = next((r for r in reversed(records) if r.get("action") in ("HOLD", "RELEASE")), None)

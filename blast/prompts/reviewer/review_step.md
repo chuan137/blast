@@ -60,7 +60,9 @@ once; a block keeps them waiting and hands the decision to the planner.
 
 First line of the summary is the headline: make it the verdict itself ("LRU
 spike holds: 11.8 MB RSS matches refs/t7.2.log"), not "Review". At most 1500
-characters.
+characters. Write `--handoff` with minimal styling: short paragraphs, flat `-`
+lists, and inline `` `file:line` ``; no `#` title banner, metadata header,
+horizontal rules (`---`), tables, or bold labels on every bullet.
 
 Then reply with one line: the entry id and its headline. A Stop hook sends you
 back once if the item has neither a report nor a block.

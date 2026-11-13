@@ -63,8 +63,13 @@ confident wrong report. Items that wait for yours start from your handoff.
 Then reply with one line: the entry id and its headline. A Stop hook sends you
 back once if the item has neither a report nor a block.
 
-## Summaries
+## Summaries and handoffs
 
-Plain recap, not technical: what was done and which question it answers.
-Several points, each one or two sentences; details go in the attachment or the
-handoff. Objective and firm.
+- **Summary**: plain recap, one or two sentences: what was done and which
+  question it answers. Objective and firm; details go in the attachment or the
+  handoff.
+- **Handoff** (`--handoff`): write a handoff doc with minimal styling — short
+  paragraphs, flat `-` lists, inline `` `file:line` `` and fenced code blocks
+  only when quoting code or output. No `#` title banner, metadata header
+  (`Task:`, `Item:`, `Status:`), horizontal rules (`---`), tables, or bold
+  labels on every bullet.
