@@ -92,6 +92,7 @@ EVENT_ACTIONS = frozenset({TASK_CREATED, TASK_UPDATED, STEP_START, AGENT_STARTED
 MESSAGE_ACTIONS = frozenset({
     "PROPOSE", "SPIKE_RESULT", "CRITIQUE", "DECIDER_CHECK", "CHECKPOINT", "COMPACT_SUMMARY",
     "PLAN", "REPORT", "BLOCKED", "HUMAN_REPLY", "RESOLVE_TASK",
+    "ITEM", "DROP", "RETRY", "HOLD", "RELEASE", "APPROVE",
 })
 ACTIONS_BY_KIND = {MSG: MESSAGE_ACTIONS, EVENT: EVENT_ACTIONS}
 # Required fields per kind, beyond what new_record always sets (id, task, kind, action, timestamp).
@@ -105,6 +106,10 @@ EVENT_FIELDS = {
     AGENT_FINISHED: ("started", "outcome"),
     HARNESS_STEP: ("name", "outcome"),
 }
+# Optional fields of TASK_CREATED with their defaults (docs/design/work-items.md): ``kind`` selects
+# the task handler, ``approve`` says which director items wait for a person.
+TASK_CREATED_OPTIONAL = {TASK_CREATED: {"kind": "planned", "approve": "none"}}
+TASK_APPROVE_MODES = ("none", "writes", "all")
 # Task metadata a TASK_UPDATED event may change ({field: new value}).
 TASK_FIELDS = ("title", "target", "constraints", "tags", "budget_max_turns", "max_cost_usd", "status")
 
