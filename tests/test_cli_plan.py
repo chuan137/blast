@@ -58,7 +58,8 @@ def test_declare_auto_and_show_says_plan(run, engine):
     tid = declare_auto(run, "--max-cost", "2")
     assert engine.get_blackboard_state(tid)["max_cost_usd"] == 2.0
     code, out, _ = run("bb", "show", tid)
-    assert code == 0 and "auto task: 0 plan(s), spent $0.00 of $2.00" in out and "plan: none yet" in out
+    # The plan block is gone from show (work items, T7): an auto task shows its items.
+    assert code == 0 and "items (kind planned, approve none): spent $0.00 of $2.00" in out and "(no items yet)" in out
     assert "next: auto task with no items yet" in out
     code, _, err = run("bb", "record", tid, "--kind", "propose", "--summary", "idea")
     assert code == 3 and "planner" in err
@@ -76,11 +77,10 @@ def test_plan_writes_no_child_tasks_and_show_follows(run, engine):
     assert list(all_tasks.keys()) == [tid]
 
     code, out, _ = run("bb", "ls")
-    assert "auto, 1 plan(s), $0.00/$5.00" in out and "plan step" not in out
+    assert "no items, $0.00/$5.00" in out and "plan step" not in out   # ls shows items, not plans
 
     code, out, _ = run("bb", "show", tid)
-    assert "stage s1" in out and "stage s2" in out
-    assert "lru" in out and "compact" in out
+    assert "stage s1" not in out and "PLAN" in out   # the PLAN record still shows as an entry
 
 
 def test_block_step(run, engine):
@@ -113,7 +113,7 @@ def test_next_advances_the_stage(run, engine):
     code, out, err = run("bb", "plan", tid, "--decision", "next", "--summary", "a holds.", author="claude-manager")
     assert code == 0, err
     code, out, _ = run("bb", "show", tid)
-    assert "stage s1" in out and "stage s2" in out
+    assert code == 0 and "[next] a holds." in out
 
 
 def test_escalate_and_the_planner_takes_over(run, engine):
@@ -136,7 +136,7 @@ def test_ask_and_reply(run, engine):
                          "--question", "Is a new dependency ok?", "--note", "n", author="claude-planner")
     assert code == 0, err
     code, out, _ = run("bb", "show", tid)
-    assert "ask by claude-planner - Is a new dependency ok?" in out
+    assert code == 0 and "[ask] Need a call." in out
     code, out, err = run("bb", "reply", tid, "--summary", "No new dependencies.")
     assert code == 0, err
     rec = engine.get_blackboard_state(tid)["entries"][-1]

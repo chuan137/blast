@@ -91,7 +91,7 @@ def _wrapped_system_prompt(args, ex) -> str:
     if peng is not None:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            cmd_ls(argparse.Namespace(all=False, json=False), peng)
+            cmd_ls(argparse.Namespace(all=False, json=False, attention=False), peng)
         tasks = out.getvalue().strip()
     if not tasks or tasks.startswith("no open tasks"):
         prompt = TASK_PICKER.sub("", template).strip()

@@ -697,3 +697,268 @@ def test_show_without_an_item_on_an_auto_task_points_at_items(run, engine):
     _items_task(engine, Item("a", "A", "explorer"))
     code, out, _ = run("bb", "show")
     assert code == 0 and "next: auto task, items: 2 ready." in out and "bb plan" not in out.split("next:")[1]
+
+
+# ---------------------------------------------------------------- people: add, approve, reject, reply,
+# drop, retry, hold, release; ls and show (docs/design/work-items.md, People)
+
+def _gated(engine, approve="all", items=None):
+    """An auto task declared with ``approve``, whose planner REPORT emitted ``items``."""
+    engine.declare_task(None, title="Pick a cache", target="land one", auto=True, approve=approve)
+    why = {"kind": "start", "blocked": [], "basis_id": "t1.0"}
+    engine.add_items("t1", [Item(PLANNER_KEY, "Plan the task", "planner", payload={"why": why})],
+                     roles=ROLES, author="blast", from_handler=True)
+    engine.report_item("t1", PLANNER_KEY, "Plan.", roles=ROLES, author="claude-planner", items=items or [
+        {"key": "lru", "title": "Measure LRU", "role": "explorer"},
+        {"key": "compact", "title": "Measure compaction", "role": "explorer"}])
+    return "t1"
+
+
+def _last(engine, action, tid="t1"):
+    return [e for e in _entries(engine, tid) if e["action"] == action][-1]
+
+
+def test_declare_takes_kind_and_approve(run, engine):
+    code, out, err = run("bb", "declare", "Gated", "--auto", "--approve", "writes", "--json")
+    assert code == 0, err
+    t = engine.get_blackboard_state(json.loads(out)["task"])
+    assert (t["kind"], t["approve"]) == ("planned", "writes")
+    code, out, err = run("bb", "declare", "Fixed", "--auto", "--kind", "fixed", "--json")
+    t = engine.get_blackboard_state(json.loads(out)["task"])
+    assert code == 0 and (t["kind"], t["approve"]) == ("fixed", "none")
+    with pytest.raises(SystemExit):
+        run("bb", "declare", "Bad", "--approve", "some")
+
+
+def test_person_approves_and_rejects_items_of_one_batch(run, engine):
+    _gated(engine)
+    assert _state(engine, "lru") == _state(engine, "compact") == "waiting"
+    code, out, err = run("bb", "approve", "t1/lru")
+    assert code == 0, err
+    rec = _last(engine, "APPROVE")
+    assert (rec["item"], rec["author"], rec["summary"]) == ("lru", "human", "approve lru")
+    assert "next: the scheduler starts lru on its next scan." in out
+    assert _state(engine, "lru") == "ready"
+    code, out, err = run("bb", "reject", "t1", "compact", "--reason", "Not worth it.")
+    assert code == 0, err
+    reply, blocked = _entries(engine)[-2:]
+    assert reply["action"] == "HUMAN_REPLY" and reply["reject"] and reply["item"] == "compact"
+    assert blocked["action"] == "BLOCKED" and blocked["reason"] == "Not worth it."
+    assert _state(engine, "compact") == "blocked" and "blast bb retry t1/compact" in out
+
+
+def test_person_answers_a_human_item_and_its_dependants_become_ready(run, engine):
+    _gated(engine, approve="none", items=[{"key": "q", "title": "Which size?", "role": "human"},
+                                          {"key": "go", "title": "Measure that size", "role": "explorer",
+                                           "after": ["q"]}])
+    code, out, err = run("bb", "reply", "--summary", "10k entries.")   # the only item waiting on a person
+    assert code == 0, err
+    rec = _last(engine, "HUMAN_REPLY")
+    assert (rec["item"], rec["text"], rec["reject"], rec["author"]) == ("q", "10k entries.", False, "human")
+    assert _state(engine, "q") == "done" and _state(engine, "go") == "ready"
+    assert "next: q is done. auto task, items: 1 ready, 2 done. The scheduler starts go on its next scan." in out
+
+
+def test_person_rejects_a_human_item(run, engine):
+    _gated(engine, approve="none", items=[{"key": "q", "title": "Which size?", "role": "human"}])
+    code, _, err = run("bb", "reject", "--reason", "Ask me later.")
+    assert code == 0, err
+    assert _state(engine, "q") == "blocked"
+
+
+def test_without_key_reply_approve_reject_need_exactly_one_item_waiting_on_a_person(run, engine):
+    _gated(engine)
+    before = engine.blackboard_file.read_bytes()
+    for argv in (["approve"], ["approve", "t1"], ["reject", "--reason", "no"], ["reply", "--summary", "x"]):
+        code, _, err = run("bb", *argv)
+        assert code == 2, argv
+        assert "2 items of t1 wait on a person; pass one" in err
+        assert "t1/lru      waits for an approval  Measure LRU" in err
+        assert "t1/compact  waits for an approval  Measure compaction" in err
+    assert engine.blackboard_file.read_bytes() == before
+    assert run("bb", "approve", "lru")[0] == 0
+    code, _, err = run("bb", "approve", "t1")                  # one left: compact
+    assert code == 0, err
+    assert _state(engine, "compact") == "ready"
+    assert _last(engine, "APPROVE")["item"] == "compact"
+    code, _, err = run("bb", "approve")                        # none left
+    assert code == 2 and "nothing on t1 waits on a person; pass KEY" in err
+
+
+def test_a_human_item_waiting_alone_refuses_approve_and_takes_reply(run, engine):
+    _gated(engine, approve="none", items=[{"key": "q", "title": "Which size?", "role": "human"}])
+    before = engine.blackboard_file.read_bytes()
+    code, _, err = run("bb", "approve")
+    assert code == 3 and "item 'q' is not waiting for approval" in err and "nothing was written" in err
+    assert engine.blackboard_file.read_bytes() == before
+
+
+def test_task_and_key_forms(run, engine):
+    _gated(engine)
+    engine.declare_task(None, title="Other", auto=True)          # t2: several open tasks now
+    code, _, err = run("bb", "approve", "lru")
+    assert code == 2 and "several open tasks" in err
+    assert run("bb", "approve", "t1", "lru")[0] == 0               # TASK KEY
+    assert run("bb", "approve", "#1/compact")[0] == 0              # TASK/KEY, any task form
+    assert _state(engine, "lru") == _state(engine, "compact") == "ready"
+    code, _, err = run("bb", "retry", "t1/lru", "t2/compact")
+    assert code == 2 and "names another task" in err
+    code, _, err = run("bb", "retry", "t1", "a", "b")
+    assert code == 2 and "too many arguments" in err
+
+
+def test_person_adds_items_with_and_without_a_key(run, engine):
+    _gated(engine, approve="all")
+    code, out, err = run("bb", "add", "Check the LRU numbers twice", "--role", "reviewer", "--after", "lru",
+                         "--payload", '{"success": "a table"}', "--group", "review", "--model", "sonnet")
+    assert code == 0, err
+    rec = _last(engine, "ITEM")
+    assert rec["key"] == "check-the-lru-numbers" and rec["author"] == "human" and not rec["approve"]
+    assert (rec["after"], rec["payload"], rec["group"], rec["model"]) == (["lru"], {"success": "a table"}, "review",
+                                                                            "sonnet")
+    assert "added item check-the-lru-numbers" in out and "next: check-the-lru-numbers starts when lru is done." in out
+    code, _, err = run("bb", "add", "t1", "Check", "the", "LRU", "numbers", "twice", "--role", "reviewer")
+    assert code == 0, err
+    assert _last(engine, "ITEM")["key"] == "check-the-lru-numbers-2"
+    code, out, err = run("bb", "add", "Run it now", "--role", "explorer", "--key", "now")
+    assert code == 0 and _state(engine, "now") == "ready", err   # not gated by approve: all
+    assert "the scheduler starts now on its next scan" in out
+
+
+def test_add_refusals_write_nothing(run, engine):
+    _gated(engine)
+    before = engine.blackboard_file.read_bytes()
+    for argv, msg in ((["Plan again", "--role", "planner"], "only the task handler may add 'planner'"),
+                      (["X", "--role", "wizard"], "unknown role 'wizard'"),
+                      (["X", "--role", "explorer", "--after", "nope"], "waits for unknown item 'nope'"),
+                      (["X", "--role", "explorer", "--key", "lru"], "already on the board with different content"),
+                      (["X", "--role", "explorer", "--key", "a@b"], "may not contain '@'")):
+        code, _, err = run("bb", "add", *argv)
+        assert code == 3 and msg in err and "nothing was written" in err, (argv, err)
+    code, _, err = run("bb", "add", "X", "--role", "explorer", "--payload", "{bad")
+    assert code == 2 and "--payload is not valid JSON" in err
+    assert engine.blackboard_file.read_bytes() == before
+
+
+def test_person_drops_and_retries_items(run, engine):
+    _gated(engine, approve="none", items=[{"key": "a", "title": "A", "role": "explorer"},
+                                          {"key": "b", "title": "B", "role": "explorer", "after": ["a"]},
+                                          {"key": "c", "title": "C", "role": "explorer"}])
+    code, out, err = run("bb", "drop", "a", "--reason", "Not needed.")
+    assert code == 0, err
+    assert _last(engine, "DROP")["keys"] == ["a", "b"] and "dropped: a, b" in out
+    engine.block_item("t1", "c", "flaky")
+    code, out, err = run("bb", "retry", "c")
+    assert code == 0, err
+    assert _last(engine, "RETRY")["item"] == "c" and _state(engine, "c") == "ready"
+    assert "attempt count restarts" in out
+    before = engine.blackboard_file.read_bytes()
+    code, _, err = run("bb", "retry", "c")
+    assert code == 3 and "is ready, not blocked" in err
+    code, _, err = run("bb", "drop", "t1/zz", "--reason", "x")
+    assert code == 3 and "has no item 'zz'" in err
+    code, _, err = run("bb", "drop", "c")
+    assert code == 2 and "needs --reason" in err
+    assert engine.blackboard_file.read_bytes() == before
+
+
+def test_dropping_a_running_item_says_the_run_is_stopped(run, engine):
+    _gated(engine, approve="none")
+    engine.start_run("t1", "explorer", lambda t, ts: {"pid": os.getpid(), "session_id": "s"}, timeout=60,
+                     author="claude-explorer", item="lru")
+    code, out, err = run("bb", "drop", "lru", "--reason", "Wrong idea.")
+    assert code == 0, err
+    assert "the scheduler stops the run of lru on its next scan" in out
+
+
+def test_person_holds_and_releases_a_task(run, engine):
+    _gated(engine, approve="none")
+    code, out, err = run("bb", "hold", "--reason", "Lunch.")
+    assert code == 0, err
+    assert _last(engine, "HOLD")["reason"] == "Lunch." and "t1 is held: nothing new starts" in out
+    assert _state(engine, "lru") == "waiting"
+    before = engine.blackboard_file.read_bytes()
+    code, _, err = run("bb", "hold", "--reason", "Again.")
+    assert code == 3 and "already held" in err
+    code, _, err = run("bb", "hold")
+    assert code == 2 and "needs --reason" in err
+    assert engine.blackboard_file.read_bytes() == before
+    code, out, err = run("bb", "release")
+    assert code == 0, err
+    assert _last(engine, "RELEASE")["reason"] == "released" and _state(engine, "lru") == "ready"
+    assert "The scheduler starts lru, compact on its next scan." in out
+    code, _, err = run("bb", "release")
+    assert code == 3 and "is not held" in err
+
+
+def _every_state(engine):
+    """t1 with an item in every state, and one waiting on a person."""
+    _gated(engine, approve="writes", items=[
+        {"key": "run", "title": "Running item", "role": "explorer"},
+        {"key": "rdy", "title": "Ready item", "role": "explorer"},
+        {"key": "dep", "title": "Waits on rdy", "role": "explorer", "after": ["rdy"]},
+        {"key": "blk", "title": "Blocked item", "role": "explorer"},
+        {"key": "drp", "title": "Dropped item", "role": "explorer"},
+        {"key": "fix", "title": "Fix the cache", "role": "implementer"}])
+    engine.start_run("t1", "explorer", lambda t, ts: {"pid": os.getpid(), "session_id": "s"}, timeout=60,
+                     author="claude-explorer", item="run")
+    engine.block_item("t1", "blk", "no benchmark exists")
+    engine.drop_items("t1", ["drp"], "not needed")
+
+
+def test_ls_lists_what_needs_a_person_first_and_counts_items(run, engine):
+    _every_state(engine)
+    engine.declare_task(None, title="By hand")
+    code, out, err = run("bb", "ls")
+    assert code == 0, err
+    lines = out.splitlines()
+    assert lines[:3] == ["blocked or waiting on a person:",
+                         "  t1/fix  waits for an approval         Fix the cache",
+                         "  t1/blk  blocked: no benchmark exists  Blocked item"]
+    row = next(line for line in lines if line.startswith("t1 "))
+    assert "running 1/7, ready 1/7, waiting 2/7, blocked 1/7, done 1/7, dropped 1/7, $0.00/$5.00" in row
+    assert "NEEDS PERSON" in row and "Pick a cache" in row
+    assert any(line.startswith("t2 ") and "0/3 turns" in line for line in lines)
+    data = {t["label"]: t for t in json.loads(run("bb", "ls", "--json")[1])}
+    assert data["t1"]["waiting_on_person"] == ["fix"] and data["t1"]["blocked"] == ["blk"]
+    assert data["t1"]["items"]["waiting"] == 2 and data["t1"]["flag"] == "NEEDS PERSON" and "items" not in data["t2"]
+
+
+def test_show_prints_the_items_of_a_task(run, engine):
+    _every_state(engine)
+    code, out, err = run("bb", "show", "t1")
+    assert code == 0, err
+    assert "status NEEDS PERSON\n" in out and "turns used" not in out
+    assert "target: land one" in out
+    assert "items (kind planned, approve writes): spent $0.00 of $5.00" in out
+    assert "  done     planner      planner@t1.0  Plan the task\n" in out
+    assert "report t1." in out and ": Plan.\n" in out
+    assert "  running  explorer     run           Running item\n" in out
+    assert "  ready    explorer     rdy           Ready item\n" in out
+    assert "  waiting  explorer     dep           Waits on rdy  (after rdy)\n" in out
+    assert "  blocked  explorer     blk           Blocked item\n" in out and ": no benchmark exists" in out
+    assert "  dropped  explorer     drp           Dropped item\n" in out
+    assert "  waiting  implementer  fix           Fix the cache  (waits for an approval)\n" in out
+    assert "next: auto task, items: 1 running, 1 ready, 2 waiting, 1 blocked, 1 done, 1 dropped. " \
+           "Waiting for you: t1/fix (an approval)" in out
+    data = json.loads(run("bb", "show", "t1", "--json")[1])["items"]
+    assert {i["key"]: i["state"] for i in data["items"]}["fix"] == "waiting" and data["approve"] == "writes"
+
+
+def test_show_says_held_and_idle(run, engine):
+    _gated(engine, approve="none", items=[{"key": "a", "title": "A", "role": "explorer"}])
+    engine.hold_task("t1", "Lunch.")
+    code, out, _ = run("bb", "show")
+    assert "status HELD" in out and "held: Lunch. (blast bb release t1)" in out and "idle:" not in out
+    engine.release_task("t1")
+    engine.block_item("t1", "a", "dead end")
+    code, out, _ = run("bb", "show")
+    assert "idle: stuck, blocked a; the scheduler adds a planner item on its next scan" in out
+    assert "The task is idle (stuck): the scheduler adds a planner item on its next scan." in out
+
+
+def test_show_on_a_task_driven_by_hand_without_items(run, engine):
+    tid = _declare(run)
+    code, out, err = run("bb", "show", tid)
+    assert code == 0, err
+    assert "turns used 0/3" in out and "items (" not in out

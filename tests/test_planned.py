@@ -439,3 +439,247 @@ def test_run_once_for_one_role_does_not_call_the_handler_or_block_other_roles(ho
         assert _actions(eng, task, "BLOCKED") == []                    # r has no agent, yet not blocked
         assert _planner_items(eng, task) == []                         # no handler fired
         assert _actions(eng, task, "HARNESS_STEP") == []
+
+
+# -- people: approval, human items, hold, drop, retry (docs/design/work-items.md, People) ---------
+
+def _scan_until(d, cond, timeout=10.0):
+    """Scan by hand until ``cond()``: runs finish in their worker threads between scans."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        d.scan()
+        if cond():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _settle(d, scans=5):
+    """A few more scans, for checks that something does *not* happen."""
+    for _ in range(scans):
+        d.scan()
+        time.sleep(0.02)
+
+
+def _task(eng, task="t1"):
+    return eng.get_blackboard_state()["tasks"][task]
+
+
+def _reported(eng, key, task="t1"):
+    return any(e.get("item") == key for e in _actions(eng, task, "REPORT"))
+
+
+def test_approve_writes_holds_a_writer_after_its_dependencies_until_approved(home):
+    from blast.core.items import idle, waits_on_person
+    eng = _eng(home)
+    eng.declare_task(None, title="Gated writes", auto=True, approve="writes")
+
+    def act(run):
+        if run.role == PLANNER:
+            if run.why["kind"] == "start":
+                return run.report("Measure, then fix.", items=[
+                    {"key": "a", "title": "Measure", "role": EXPLORER},
+                    {"key": "fix", "title": "Fix it", "role": IMPLEMENTER, "after": ["a"]}])
+            return run.report("Done.", close="RESOLVED")
+        return run.report()
+
+    d, agents = _scheduler(home, act, roles=(EXPLORER, IMPLEMENTER))
+    try:
+        assert _scan_until(d, lambda: _reported(eng, "a"))
+        fix = next(i for i in _actions(eng, "t1", "ITEM") if i["key"] == "fix")
+        assert fix["approve"] and not next(i for i in _actions(eng, "t1", "ITEM") if i["key"] == "a")["approve"]
+        _settle(d)
+        state = _task(eng)
+        assert item_state(state, "fix") == "waiting" and waits_on_person(state, "fix")
+        assert not idle(state) and "fix" not in agents.log and len(_planner_items(eng)) == 1
+        eng.approve_item("t1", "fix", author="human")
+        assert _scan_until(d, lambda: _status(eng) == "RESOLVED")
+    finally:
+        d.stop()
+    p1, p2 = (i["key"] for i in _planner_items(eng))
+    assert agents.log == [p1, "a", "fix", p2]
+
+
+def test_approve_all_a_person_rejects_one_item_of_a_batch_and_approves_the_other(home):
+    eng = _eng(home)
+    eng.declare_task(None, title="Gated all", auto=True, approve="all")
+    seen = {}
+
+    def act(run):
+        if run.role == PLANNER:
+            if run.why["kind"] == "start":
+                return run.report("Two ways.", items=_items(("a",), ("b",)))
+            seen["why"] = run.why
+            return run.report("a was refused.", close="ABANDONED")
+        return run.report()
+
+    d, agents = _scheduler(home, act)
+    try:
+        assert _scan_until(d, lambda: len(_actions(eng, "t1", "ITEM")) == 3)
+        _settle(d)
+        assert agents.log == [_planner_items(eng)[0]["key"]]           # both wait for a person
+        eng.reply_task("t1", "Not this one.", item="a", reject=True, author="human")
+        eng.approve_item("t1", "b", author="human")
+        assert _scan_until(d, lambda: _status(eng) == "ABANDONED")
+    finally:
+        d.stop()
+    assert "a" not in agents.log and "b" in agents.log and _reported(eng, "b")
+    assert [r["item"] for r in _actions(eng, "t1", "BLOCKED")] == ["a"]
+    assert seen["why"]["kind"] == "stuck"
+    assert [dict(b) for b in seen["why"]["blocked"]] == [{"key": "a", "reason": "Not this one.", "role": EXPLORER}]
+
+
+def test_a_gated_item_whose_dependency_is_blocked_lets_the_task_go_stuck_without_a_person(home):
+    eng = _eng(home)
+    eng.declare_task(None, title="Gated stuck", auto=True, approve="all")
+    seen = {}
+
+    def act(run):
+        if run.role == PLANNER:
+            if run.why["kind"] == "start":
+                return run.report("a, then b.", items=_items(("a",), ("b", "a")))
+            seen["why"] = run.why
+            return run.report("Give up.", close="ABANDONED")
+        return run.block("no data")
+
+    d, agents = _scheduler(home, act)
+    try:
+        assert _scan_until(d, lambda: len(_actions(eng, "t1", "ITEM")) == 3)
+        eng.approve_item("t1", "a", author="human")                    # b is never answered
+        assert _scan_until(d, lambda: _status(eng) == "ABANDONED")
+    finally:
+        d.stop()
+    p1, p2 = (i["key"] for i in _planner_items(eng))
+    assert agents.log == [p1, "a", p2]
+    assert seen["why"]["kind"] == "stuck" and [b["key"] for b in seen["why"]["blocked"]] == ["a"]
+    assert [a["item"] for a in _actions(eng, "t1", "APPROVE")] == ["a"] and not _actions(eng, "t1", "HUMAN_REPLY")
+
+
+@pytest.mark.parametrize("reject", [False, True])
+def test_a_human_item_waits_for_a_reply_and_a_reject_blocks_it(home, reject):
+    from blast.core.items import idle
+    eng = _eng(home)
+    eng.declare_task(None, title="Ask", auto=True)
+    seen = []
+
+    def act(run):
+        if run.role == PLANNER:
+            seen.append(run.why)
+            if run.why["kind"] == "start":
+                return run.report("Ask first.", items=[{"key": "q", "title": "Which size?", "role": "human"},
+                                                       {"key": "go", "title": "Measure it", "role": EXPLORER,
+                                                        "after": ["q"]}])
+            return run.report("Over.", close="RESOLVED" if run.why["kind"] == "drained" else "ABANDONED")
+        return run.report()
+
+    d, agents = _scheduler(home, act)
+    try:
+        assert _scan_until(d, lambda: len(_actions(eng, "t1", "ITEM")) == 3)
+        _settle(d)
+        assert not idle(_task(eng)) and len(agents.log) == 1 and len(_planner_items(eng)) == 1
+        eng.reply_task("t1", "Not now." if reject else "10k entries.", item="q", reject=reject, author="human")
+        assert _scan_until(d, lambda: _status(eng) != "EXPLORING")
+    finally:
+        d.stop()
+    p1, p2 = (i["key"] for i in _planner_items(eng))
+    if reject:
+        assert _status(eng) == "ABANDONED" and agents.log == [p1, p2]
+        assert seen[1]["kind"] == "stuck" and seen[1]["blocked"][0]["key"] == "q"
+    else:
+        assert _status(eng) == "RESOLVED" and agents.log == [p1, "go", p2] and seen[1]["kind"] == "drained"
+
+
+def test_hold_starts_nothing_new_and_keeps_the_handler_quiet_until_release(home):
+    eng = _eng(home)
+    eng.declare_task(None, title="Hold", auto=True)
+    gates = {"a": threading.Event(), "b": threading.Event()}
+
+    def act(run):
+        if run.role == PLANNER:
+            if run.why["kind"] == "start":
+                return run.report("a, then b.", items=_items(("a",), ("b", "a")))
+            return run.report("Done.", close="RESOLVED")
+        assert gates[run.item].wait(10)
+        return run.report()
+
+    d, agents = _scheduler(home, act)
+    try:
+        assert _scan_until(d, lambda: "a" in agents.log)
+        eng.hold_task("t1", "Lunch.", author="human")
+        gates["a"].set()                                               # a running item finishes
+        assert _wait(lambda: _reported(eng, "a"))
+        _settle(d)
+        assert "b" not in agents.log and item_state(_task(eng), "b") == "waiting"
+        eng.release_task("t1", author="human")
+        assert _scan_until(d, lambda: "b" in agents.log)
+        eng.hold_task("t1", "Again.", author="human")
+        gates["b"].set()
+        assert _wait(lambda: _reported(eng, "b"))
+        _settle(d)                                                     # drained, but held: no planner
+        assert len(_planner_items(eng)) == 1 and _status(eng) == "EXPLORING"
+        eng.release_task("t1", author="human")
+        assert _scan_until(d, lambda: _status(eng) == "RESOLVED")
+    finally:
+        for g in gates.values():
+            g.set()
+        d.stop()
+    assert len(_planner_items(eng)) == 2
+
+
+def _cli(home, *argv):
+    from blast.cli import main
+    return main(["bb", *argv], engine=_eng(home))
+
+
+def test_a_persons_drop_of_a_running_item_stops_the_run(home, monkeypatch):
+    import sys
+    from blast.agents.runs import pid_alive
+    from blast.harness.handlers import Close
+    for name in ("BLAST_TASK", "BLAST_ITEM", "BLAST_AUTHOR"):
+        monkeypatch.delenv(name, raising=False)
+    eng = _eng(home)
+    eng.declare_task(None, title="Drop", auto=True)
+    roles = Scheduler(home, alive=DEAD).roles()
+    eng.add_items("t1", _items(("a",)), roles=roles, author="human")
+    spec = RoleSpec(name=EXPLORER, author="claude-explorer", timeout=60,
+                    command=lambda ctx: [sys.executable, "-c", "import time; time.sleep(60)"])
+    d = Scheduler(home, handlers={"planned": type("C", (), {"on_idle": lambda self, t, w: Close("ABANDONED", "x")})()})
+    d.subscribe(spec)
+    try:
+        assert len(d.scan()) == 1
+        assert _wait(lambda: len(d.live) == 1)
+        [started] = _actions(eng, "t1", "AGENT_STARTED")
+        assert _cli(home, "drop", "t1/a", "--reason", "Wrong idea.") == 0
+        d.scan()
+        assert _wait(lambda: ("alpha", "t1", "a") not in d.running())
+        assert _wait(lambda: not pid_alive(started["pid"]))
+        [finished] = _actions(eng, "t1", "AGENT_FINISHED")
+        assert finished["started"] == started["id"] and finished["outcome"] == "dropped"
+    finally:
+        d.stop()
+
+
+def test_a_persons_retry_of_a_blocked_item_restarts_its_attempt_count(home, monkeypatch):
+    for name in ("BLAST_TASK", "BLAST_ITEM", "BLAST_AUTHOR"):
+        monkeypatch.delenv(name, raising=False)
+    eng = _eng(home)
+    eng.declare_task(None, title="Retry", auto=True)
+
+    def act(run):
+        if run.n == 1:
+            return run.report("Second time lucky.")
+        return None                     # neither REPORT nor BLOCKED: a failed attempt
+
+    d, agents = _scheduler(home, act)
+    # q waits on a person, so the task never goes idle and no planner steps in.
+    eng.add_items("t1", [Item("a", "Flaky", EXPLORER, max_attempts=1), Item("q", "Watch it", "human")],
+                  roles=d.roles(), author="human")
+    try:
+        assert _scan_until(d, lambda: item_state(_task(eng), "a") == "blocked")
+        assert agents.log == ["a"] and "Retries exhausted" in _actions(eng, "t1", "BLOCKED")[0]["reason"]
+        assert _cli(home, "retry", "a") == 0
+        assert _scan_until(d, lambda: _reported(eng, "a"))
+    finally:
+        d.stop()
+    assert agents.log == ["a", "a"] and [r["item"] for r in _actions(eng, "t1", "RETRY")] == ["a"]
+    assert _planner_items(eng) == []

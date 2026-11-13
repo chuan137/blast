@@ -246,15 +246,16 @@
     @keyframes dot-pulse { 0%, 80%, 100% { opacity: .2; } 40% { opacity: 1; } }
     @media (prefers-reduced-motion: reduce) { .evt.is-working .dots i { animation: none; } }
 
-    /* Plan tasks: an auto task's stream also carries its steps' own entries (tagged with the step),
-       the plan's stages with each step's state, and one quiet line per finished agent run. */
+    /* Item tasks: an auto task's stream carries its agent runs, one quiet line per finished run,
+       and at the end its work items by state: what waits for a person first, then by group. */
     .msg.is-step { margin-left: 20px; padding-left: 14px; box-shadow: inset 2px 0 0 var(--border-subtle); border-radius: 0 10px 10px 0; }
     .msg-step { flex-shrink: 0; border: 0; height: 18px; line-height: 18px; padding: 0 7px; border-radius: 6px; align-self: center; font-size: 11px;
       background: var(--bg-elevated); color: var(--text-sub); white-space: nowrap; }
     button.msg-step:hover { color: var(--text-main); }
     .msg-model { flex-shrink: 0; font-size: 11.5px; color: var(--text-faint); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
-    .plan-stages { margin-top: 10px; display: grid; gap: 10px; }
-    .plan-stage-h { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); padding: 0 8px 3px; }
+    .items-panel { margin: 14px 0; display: grid; gap: 10px; }
+    .items-h { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); padding: 0 8px 3px; }
+    .items-h.is-you { color: var(--accent-amber); }
     .plan-step { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 6px 8px; border-radius: 8px;
       background: var(--bg-elevated); font-size: 13px; color: var(--text-sub); }
     .plan-step + .plan-step { margin-top: 4px; }
@@ -295,8 +296,8 @@
     .ac-steps li[onclick]:hover { color: var(--text-main); }
     .ac-steps i { font-style: normal; width: 14px; display: inline-block; text-align: center; color: var(--text-faint); }
     .ac-steps .st-running i { color: var(--accent-blue); }
-    .ac-steps .st-accepted i, .ac-steps .st-reported i { color: #2fa36b; }
-    .ac-steps .st-abandoned i { color: var(--accent-amber); }
+    .ac-steps .st-done i { color: #2fa36b; }
+    .ac-steps .st-blocked i { color: var(--accent-amber); }
     .ac-who { color: var(--text-faint); font-size: 12px; }
     .ac-dec { font-size: 11px; padding: 0 7px; height: 18px; line-height: 18px; border-radius: 6px; background: var(--bg-main, transparent); color: var(--text-sub); }
     .ac-dec-done { color: #2fa36b; }
@@ -314,9 +315,10 @@
     .plan-sub span { display: block; }
     .plan-state { order: -1; min-width: 74px; font-size: 11px; color: var(--text-faint); }
     .plan-state[data-s="running"] { color: var(--accent-blue); }
-    .plan-state[data-s="reported"] { color: var(--accent-purple); }
-    .plan-state[data-s="accepted"] { color: var(--accent-green); }
-    .plan-state[data-s="abandoned"] { color: var(--accent-amber); }
+    .plan-state[data-s="ready"] { color: var(--accent-purple); }
+    .plan-state[data-s="done"] { color: var(--accent-green); }
+    .plan-state[data-s="blocked"], .plan-state[data-s="you"] { color: var(--accent-amber); }
+    .plan-state[data-s="dropped"] { text-decoration: line-through; }
     .evt.is-run { margin-top: 8px; margin-bottom: 8px; }
 
     /* Live arrivals slide in; a jumped-to entry flashes */
@@ -851,8 +853,8 @@
     }
 
     function taskRow(t, opts) {
-      const nSteps = isAutoParent(t) ? stepsOf(t).length : 0;
-      const turns = isPlanTask(t) ? (nSteps ? nSteps + (nSteps === 1 ? ' step' : ' steps') : '') : t.total_turns + (t.budget_max_turns ? '/' + t.budget_max_turns : '');
+      const its = isPlanTask(t) ? itemsOf(t) : [];
+      const turns = isPlanTask(t) ? (its.length ? countItems(its, 'done') + '/' + its.length + ' done' : '') : t.total_turns + (t.budget_max_turns ? '/' + t.budget_max_turns : '');
       const last = taskLastActivity(t);
       const running = !!t.active_run;
       const alert = taskHasAlert(t);
@@ -865,6 +867,7 @@
           name +
           '<span class="label">' + escapeHtml(t.title) + '</span>' +
           (alert ? '<span class="aside" style="color: var(--accent-amber)" title="Process alert">!</span>' : '') +
+          ((t.waiting_on_person || []).length ? '<span class="aside" style="color: var(--accent-amber)" title="Waits for you: ' + escapeAttr(t.waiting_on_person.join(', ')) + '">?</span>' : '') +
           (running ? '<span class="aside" style="color: var(--accent-blue)" title="' + escapeHtml(runningRole) + ' running">●</span>' : '') +
           (turns ? '<span class="aside">' + turns + '</span>' : '') +
         '</div>'
@@ -1216,10 +1219,10 @@
       syncJumpLatest();
     }
 
-    // ---- Plan tasks: an auto task whose entries record all step activity -------------------------
-    // No child tasks. One stream: the plan decisions (with the stages and each step's state), the
-    // step entries inline (tagged with the step field), one quiet line per finished agent run, and
-    // at the end who is working now.
+    // ---- Item tasks: an auto task runs work items (docs/design/work-items.md) -----------------------
+    // One stream: one card per agent run (a planner's card lists the items it added), one quiet
+    // line per finished run, then the items by state (what waits for a person first) and what
+    // happens next.
     function isAutoParent(t) { return (t.tags || []).indexOf('auto') !== -1 && !t.parent; }
     function isPlanTask(t) { return isAutoParent(t); }
     function taskById(id) { return TASKS_DATA.find(function(t) { return t.id === id; }); }
@@ -1238,34 +1241,13 @@
       return entriesOf(t).concat(eventsOf(t).filter(function(e) { return !isRunEvent(e); }))
         .sort(function(a, b) { return (a.seq || 0) - (b.seq || 0); });
     }
-    // The latest PLAN entry with decision='plan' (the one that carries stages[])
-    function latestPlanDecision(task) {
-      var plans = entriesOf(task).filter(function(e) { return e.action === 'PLAN' && e.decision === 'plan'; });
-      return plans.length ? plans[plans.length - 1] : null;
-    }
-    // Current stage index: highest stage_index seen in STEP_START events, or 0
-    function currentStageIndex(task) {
-      var si = 0;
-      eventsOf(task).forEach(function(e) {
-        if (e.action === 'STEP_START' && typeof e.stage_index === 'number' && e.stage_index > si) si = e.stage_index;
-      });
-      return si;
-    }
-    // Steps for the current stage from the latest plan
-    function stepsOf(task) {
-      var plan = latestPlanDecision(task);
-      if (!plan) return [];
-      var si = currentStageIndex(task);
-      return ((plan.stages[si] || {}).steps) || [];
-    }
-    // Step state read from parent entries
-    function stepState(task, stepId) {
-      var entries = entriesOf(task);
-      if (entries.find(function(e) { return e.action === 'REPORT' && e.step === stepId; }))    return { key: 'reported', label: 'reported' };
-      if (entries.find(function(e) { return e.action === 'BLOCKED' && e.step === stepId; }))   return { key: 'blocked',  label: 'blocked' };
-      if (eventsOf(task).find(function(e) { return e.action === 'STEP_START' && e.step === stepId; })) return { key: 'running',  label: 'running' };
-      return { key: 'pending', label: 'not started' };
-    }
+    // Work items, replayed by the server (blast/dashboard.py items_view): key, title, role, after,
+    // group, state (done | dropped | blocked | running | ready | waiting), waits_for, result
+    function itemsOf(t) { return t.items || []; }
+    function countItems(its, state) { return its.filter(function(i) { return i.state === state; }).length; }
+    function itemByKey(t, key) { return itemsOf(t).find(function(i) { return i.key === key; }) || null; }
+    function itemStateKey(it) { return it.waits_for ? 'you' : it.state; }
+    function itemStateLabel(it) { return it.waits_for ? 'needs ' + it.waits_for : it.state; }
     function hasReport(t) { return entriesOf(t).some(function(e) { return e.action === 'REPORT'; }); }
     function planRuns(task) {
       var out = [];
@@ -1310,30 +1292,6 @@
       return items;
     }
 
-    // The stages of a plan with each step's state; a `next` decision shows the stage it starts.
-    function renderPlanStages(entry, parent) {
-      var planEntry = entry;
-      if (entry.decision === 'next') {
-        planEntry = entriesOf(parent).find(function(x) { return x.id === entry.plan; }) || null;
-      }
-      if (!planEntry || !planEntry.stages) return '';
-      var stages = planEntry.stages.filter(function(st) { return entry.decision !== 'next' || st.id === entry.stage; });
-      return '<div class="plan-stages">' + stages.map(function(st) {
-        return '<div class="plan-stage"><div class="plan-stage-h">Stage ' + escapeHtml(st.id) + '</div>' +
-          (st.steps || []).map(function(sp) {
-            var state = stepState(parent, sp.id);
-            return '<div class="plan-step">' +
-              '<span class="plan-state" data-s="' + state.key + '">' + state.label + '</span>' +
-              '<b>' + escapeHtml(sp.id) + '</b>' +
-              '<span class="plan-role">' + escapeHtml(sp.role || '') + (sp.model ? ' · ' + escapeHtml(sp.model) : '') + '</span>' +
-              '<span class="plan-title">' + escapeHtml(sp.title || '') + '</span>' +
-              (sp.target || sp.success ? '<div class="plan-sub">' + escapeHtml(sp.target || '') +
-                (sp.success ? '<span>Success: ' + escapeHtml(sp.success) + '</span>' : '') + '</div>' : '') +
-            '</div>';
-          }).join('') + '</div>';
-      }).join('') + '</div>';
-    }
-
     function renderRunRow(item) {
       var r = item.run;
       var secs = r.finished_at && r.started_at ? Math.round(r.finished_at - r.started_at) : null;
@@ -1354,54 +1312,20 @@
       });
     }
 
-    function renderStepClosed(e, step) {
-      var st = e.status || 'RESOLVED';
-      var text = String(e.summary || '').replace(/^Accepted \([^)]*\):\s*/, '');
-      return eventRow({
-        eid: e.id, cls: st === 'RESOLVED' ? '' : 'is-forced', icon: ICON_CHECK,
-        title: (e.id || '') + (e.timestamp ? ' · ' + fmtFull(e.timestamp) : ''),
-        label: '<b>' + escapeHtml(e.author || 'agent') + '</b> ' + (st === 'RESOLVED' ? 'accepted' : 'closed (' + escapeHtml(statusLabel(st).toLowerCase()) + ')') +
-               ' step <b>' + escapeHtml(step.step || taskLabel(step)) + '</b>' + (text ? ' ·' : ''),
-        text: text,
-      });
-    }
-
-    // What the plan does next, in words ('' when the planner or manager is deciding right now).
+    // What the task does next, in words ('' when an agent is running and nothing waits for a person).
     function planNext(task) {
       if (task.status !== 'EXPLORING') return '';
-      var own = (task.runs || []).some(function(r) { return r.active; });
-      if (own) return '';
-      var entries = entriesOf(task);
-      var plans = entries.filter(function(e) { return e.action === 'PLAN'; });
-      var latest = plans[plans.length - 1];
-      if (!latest) return 'planner writes the plan';
-      var dec = latest.decision;
-      if (dec === 'done' || dec === 'give_up') return 'manager resolves the task';
-      if (dec === 'escalate') return 'planner reads the manager\u2019s note and decides';
-      if (dec === 'ask') {
-        var replied = entries.some(function(e) { return e.action === 'HUMAN_REPLY' && e.timestamp > latest.timestamp; });
-        return replied ? 'planner reads your reply' : 'you answer the planner\u2019s question';
-      }
-      var planEntry = dec === 'plan' ? latest : entries.find(function(e) { return e.id === latest.plan; });
-      if (!planEntry || !planEntry.stages) return '';
-      var stageId = dec === 'next' ? latest.stage : planEntry.stages[0].id;
-      var si = planEntry.stages.findIndex(function(st) { return st.id === stageId; });
-      var stageSteps = ((planEntry.stages[si] || {}).steps || []).map(function(sp) { return sp.id; });
-      var waiting = stageSteps.filter(function(sid) {
-        var st = stepState(task, sid);
-        return st.key === 'running' || st.key === 'pending';
-      });
-      if (waiting.length) {
-        return 'after ' + waiting.map(function(sid) {
-          var e = eventsOf(task).find(function(x) { return x.action === 'STEP_START' && x.step === sid; });
-          return escapeHtml((e && e.role) || 'agent') + ' ' + escapeHtml(sid);
-        }).join(' and ') +
-               ' reports: ' + (si + 1 < planEntry.stages.length ? 'the manager reviews stage ' + escapeHtml(stageId) + ' and starts ' + escapeHtml(planEntry.stages[si + 1].id)
-                                                                 : 'the manager reviews the reports and closes the plan');
-      }
-      return si + 1 < planEntry.stages.length
-        ? 'manager reviews stage ' + escapeHtml(stageId) + ' and starts ' + escapeHtml(planEntry.stages[si + 1].id)
-        : 'manager reviews the reports and closes the plan';
+      var its = itemsOf(task), you = its.filter(function(i) { return i.waits_for; });
+      if (task.held) return 'held: nothing new starts until a person releases the task (' + escapeHtml(task.held) + ')';
+      if (you.length) return 'you ' + you.map(function(i) {
+        return (i.waits_for === 'answer' ? 'answer ' : 'approve or reject ') + '<b>' + escapeHtml(i.key) + '</b>';
+      }).join(', ');
+      if ((task.runs || []).some(function(r) { return r.active; })) return '';
+      var ready = its.filter(function(i) { return i.state === 'ready'; });
+      if (ready.length) return 'the scheduler starts ' + ready.map(function(i) { return escapeHtml(i.key); }).join(', ');
+      if (!its.length) return 'the planner plans the task';
+      if (task.idle) return 'the planner decides what comes next (' + escapeHtml(task.idle) + ')';
+      return '';
     }
     function renderNextRow(task) {
       var next = planNext(task);
@@ -1414,14 +1338,43 @@
       if (activePlanRuns(task).length) return '';  // a running agent shows as its own card
       if (task.status !== 'EXPLORING' || planNext(task)) return '';  // the Next line says what it waits for
       var items = planItems(task), lastTs = items.length ? items[items.length - 1].ts : 0;
-      var plans = entriesOf(task).filter(function(e) { return e.action === 'PLAN'; });
-      var latest = plans[plans.length - 1];
-      var label = latest && latest.decision === 'ask' && !entriesOf(task).some(function(e) { return e.action === 'HUMAN_REPLY' && e.timestamp > latest.timestamp; })
-        ? 'Waiting for your answer' : 'Idle';
+      var label = (task.waiting_on_person || []).length ? 'Waiting for you' : task.held ? 'Held' : 'Idle';
       return eventRow({
         cls: 'is-live', icon: '<span class="dots"><i></i><i></i><i></i></span>', label: label, expandable: false,
         headHtml: lastTs ? '<span data-since="' + lastTs + '" data-prefix="last activity ">last activity ' + relTime(lastTs) + '</span>' : '',
       });
+    }
+
+    // The task's items by state: what waits for a person first, then the rest by `group`
+    // (display only; board order inside a group). Replaces the stage view.
+    function renderItemsPanel(task) {
+      var its = itemsOf(task);
+      if (!its.length) return '';
+      var row = function(it) {
+        return '<div class="plan-step">' +
+          '<span class="plan-state" data-s="' + itemStateKey(it) + '">' + escapeHtml(itemStateLabel(it)) + '</span>' +
+          '<b>' + escapeHtml(it.key) + '</b>' +
+          '<span class="plan-role">' + escapeHtml(it.role || '') + (it.model ? ' · ' + escapeHtml(it.model) : '') + '</span>' +
+          '<span class="plan-title">' + escapeHtml(it.title || '') + '</span>' +
+          ((it.after || []).length || it.result ? '<div class="plan-sub">' +
+            ((it.after || []).length ? '<span>after ' + it.after.map(escapeHtml).join(', ') + '</span>' : '') +
+            (it.result ? '<span>' + (it.state === 'blocked' ? 'blocked: ' : 'report: ') + escapeHtml(it.result) + '</span>' : '') +
+          '</div>' : '') +
+        '</div>';
+      };
+      var section = function(title, rows, cls) {
+        return rows.length ? '<div class="items-sec"><div class="items-h' + (cls ? ' ' + cls : '') + '">' + escapeHtml(title) + '</div>' + rows.map(row).join('') + '</div>' : '';
+      };
+      var you = its.filter(function(i) { return i.waits_for; });
+      var rest = its.filter(function(i) { return !i.waits_for; });
+      var groups = [], byGroup = {};
+      rest.forEach(function(i) {
+        var g = i.group || '';
+        if (!byGroup[g]) { byGroup[g] = []; groups.push(g); }
+        byGroup[g].push(i);
+      });
+      return '<div class="items-panel">' + section('Waiting for you', you, 'is-you') +
+        groups.map(function(g) { return section(g || 'Items', byGroup[g]); }).join('') + '</div>';
     }
 
     // ---- One card per agent run: what the agent did and what it reported --------------------------
@@ -1451,11 +1404,11 @@
     }
 
     // One agent run = one card = its one output. The input is the previous card's output.
-    //   planner -> the steps (a checklist with each step's state)
+    //   planner -> the items its REPORT added (a checklist with each item's state)
     //   a step  -> its report
     //   manager -> its decision: next / done / handed back / gave up
     var DECISION_LABEL = { plan: 'Plan', next: 'Next stage', done: 'Done', escalate: 'Handed back', give_up: 'Gave up', ask: 'Question' };
-    var STEP_MARK = { pending: '○', running: '◐', reported: '●', blocked: '✕' };
+    var ITEM_MARK = { waiting: '○', ready: '○', you: '?', running: '◐', done: '●', blocked: '✕', dropped: '–' };
     function renderAgentCard(task, it) {
       var run = it.run, rows = it.rows;
       var role = run.role || run.author || 'agent';
@@ -1465,18 +1418,19 @@
       var text = function(e) { return renderLead(cleanLead(((e && e.summary) || '').trim())); };
 
       var out = '', label = '', files = [];
-      if (rep) {
+      if (rep && (rep.items || []).length) {  // a director's REPORT: the items it added, with their states
+        out = '<p class="ac-line1">' + escapeHtml(splitSummary(cleanLead((rep.summary || '').trim())).head) + '</p><ul class="ac-steps">' +
+          rep.items.map(function(key) {
+            var it = itemByKey(task, key) || { key: key, state: 'waiting' };
+            var sk = itemStateKey(it);
+            return '<li class="st-' + sk + '" title="' + escapeHtml(itemStateLabel(it)) + '">' +
+              '<i>' + (ITEM_MARK[sk] || '○') + '</i><span class="ac-who">' + escapeHtml(it.role || 'agent') + (it.model ? ' · ' + escapeHtml(it.model) : '') + '</span>' +
+              escapeHtml(it.title || key) + '</li>';
+          }).join('') + '</ul>';
+        files = entryFiles(rep);
+      } else if (rep) {
         out = text(rep);
         files = entryFiles(rep);
-      } else if (plan && plan.decision === 'plan' && plan.stages) {
-        out = '<p class="ac-line1">' + escapeHtml(splitSummary(cleanLead((plan.summary || '').trim())).head) + '</p><ul class="ac-steps">' +
-          plan.stages.map(function(st) { return (st.steps || []).map(function(sp) {
-            var state = stepState(task, sp.id);
-            return '<li class="st-' + state.key + '" title="' + escapeHtml(state.label) + '">' +
-              '<i>' + STEP_MARK[state.key] + '</i><span class="ac-who">' + escapeHtml(sp.role || 'agent') + (sp.model ? ' · ' + escapeHtml(sp.model) : '') + '</span>' +
-              escapeHtml(sp.title || sp.target || '') + '</li>';
-          }).join(''); }).join('') + '</ul>';
-        files = entryFiles(plan);
       } else if (plan) {
         label = DECISION_LABEL[plan.decision] || plan.decision;
         out = text(plan);
@@ -1534,7 +1488,7 @@
         }
         html += out;
       });
-      html += renderPlanTail(task) + renderNextRow(task);
+      html += renderPlanTail(task) + renderItemsPanel(task) + renderNextRow(task);
 
       container.innerHTML = html ? '<div class="stream">' + html + '</div>'
         : '<div class="py-8 text-[var(--text-faint)]">No entries yet.</div>';
@@ -1553,17 +1507,15 @@
       syncJumpLatest();
     }
 
-    // The header line of a plan task: step summary and spend; and who is running.
+    // The header line of an item task: items by state, spend, held; and who is running.
     function planBadge(task) {
       var parts = [];
-      var steps = stepsOf(task);
-      if (steps.length) {
-        var reported = steps.filter(function(sp) {
-          var st = stepState(task, sp.id);
-          return st.key === 'reported' || st.key === 'blocked';
-        }).length;
-        parts.push(steps.length + (steps.length === 1 ? ' step' : ' steps') + ', ' + reported + ' reported');
+      var its = itemsOf(task);
+      if (its.length) {
+        parts.push(its.length + (its.length === 1 ? ' item' : ' items') + ', ' + countItems(its, 'done') + ' done' +
+          ((task.waiting_on_person || []).length ? ', ' + task.waiting_on_person.length + ' waiting for you' : ''));
       }
+      if (task.held) parts.push('held');
       parts.push('$' + planCost(task).toFixed(2) + (task.max_cost_usd ? ' of $' + Number(task.max_cost_usd).toFixed(2) : ''));
       var act = activePlanRuns(task);
       if (act.length) {

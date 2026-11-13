@@ -26,10 +26,10 @@ register one; never use `--project` to bypass that safeguard.
 
 Tasks are numbered per project: `t12` (type it as `t12`, `12`, `#12`, or words
 of its title). The board holds two kinds of record. A message is what an agent
-or person said or decided (PROPOSE, CRITIQUE, PLAN, REPORT, RESOLVE_TASK, ...):
+or person said or decided (PROPOSE, CRITIQUE, ITEM, REPORT, RESOLVE_TASK, ...):
 its id is the task id plus a sequence number with no gaps, so `t12.3` is the
 third message of `t12`. An event is bookkeeping (TASK_CREATED, TASK_UPDATED for
-tags and budget, STEP_START, AGENT_STARTED/FINISHED) and is numbered separately:
+tags and budget, AGENT_STARTED/FINISHED) and is numbered separately:
 `t12#2`. `blast bb show` prints messages only; `blast bb show --all` also shows
 the events. Cite messages, not events.
 Message ids are project-local; cite another project's message as `<project>:t12.3`.
@@ -49,32 +49,36 @@ blast bb decide <task> continue|stop --summary "..."
 blast bb checkpoint <task> --summary "..."           # add cumulative context for future turns
 blast bb extend <task> --turns 1                      # humans/dashboard only
 blast bb tag <task> --add a,b --remove c             # labels only: takes no turn, works on closed tasks
-blast bb declare "Title" --target "..." --auto [--max-cost 5]  # hand a task to the planner
-blast bb reply <task> --summary "..."                 # answer the planner's question
-blast bb report <step> --summary "..." --handoff "..."  # end a plan step (its own run)
+blast bb declare "Title" --target "..." --auto [--max-cost 5] [--approve none|writes|all]  # hand a task to the planner
+blast bb report --summary "..." --handoff "..."       # end your work item ($BLAST_ITEM; --blocked --reason if it cannot be met)
+blast bb approve|reject|reply <task>/<key>            # a person: approve an item, refuse it (--reason), answer it (--summary)
+blast bb add <task> "Title" --role R [--after k]      # a person: add an item
+blast bb drop|retry <task>/<key> / hold|release <task>  # a person: cancel, re-run a blocked item, pause a task
 blast mem query "..." [--scope all]                   # search long-term memory
 ```
 
 ## Planned tasks
 
 Agents (`blast-server`) only work on tasks tagged `auto`. A task declared with
-`--auto` (or tagged `auto` later) is planned: the planner is the only role that
-moves it forward, and `blast bb show` on it prints its plan, its steps, their
-reports and what they cost. `blast bb tag <task> --remove auto` pauses a task,
-`--add auto` resumes it.
+`--auto` (or tagged `auto` later) runs work items: the planner adds items (a key,
+a title, a role, the keys it waits for), and the scheduler starts each one when
+it is ready. `blast bb show <task>` prints the items with their state, reports
+and spend; `blast bb ls` lists first what is blocked or waits for a person.
+`blast bb hold <task>` pauses a task and `release` resumes it.
 
-Each step of a plan is a child task, done in one run of its role. When you work
-on a step:
+Each item is done in one run of its role, with its key in `$BLAST_ITEM`. When
+you work on an item:
 
-- Read it with `blast bb show <step> --full`: its target, its `Success:`
-  criterion, and the refs it was given (the earlier steps' reports and handoffs).
-- Do the work without writing progress entries: a step writes exactly one
-  thing, its report. A step takes no decider checks.
-- End it with `blast bb report <step> --summary "..." --handoff "..."`: what you
-  found, whether the success criterion is met, and the handoff for whoever comes
-  next. You do not resolve the step; the planner (or manager) accepts or rejects it.
-- A step without the `auto` tag is one the planner left for a person: do it the
-  same way.
+- Its first prompt holds its payload (target, `Success:` criterion) and the
+  reports of the items it waits for; `blast bb show --item <key>` prints them again.
+- Do the work without writing progress entries: an item writes exactly one
+  thing, its report. An item takes no decider checks.
+- End it with `blast bb report --summary "..." --handoff "..."`: what you found
+  and the handoff for whoever comes next. When the success criterion cannot be
+  met, end it with `blast bb report --blocked --reason "..."` instead.
+- A `human` item is a question or task for a person: answer it with
+  `blast bb reply <task>/<key> --summary "..."`. With `--approve`, a person approves
+  or rejects items before they start.
 
 ## One turn
 

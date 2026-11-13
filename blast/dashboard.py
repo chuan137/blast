@@ -25,7 +25,16 @@ from .core.common import (
     task_label,
 )
 from .core.projects import PROJECT_ID_RE
-from .agents.runs import run_summary
+from .agents.runs import run_summary, running_keys
+from .core.items import (
+    HUMAN_ROLE,
+    held,
+    idle,
+    item_state,
+    items_of,
+    waits_on_person,
+    why_idle,
+)
 from .core.runs import pair_runs
 
 RESOLVE_STATUSES = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
@@ -62,6 +71,7 @@ def _new_task(r: Dict[str, Any]) -> Dict[str, Any]:
         "turns_map": {},
         "events": [],
         "files": set(),
+        "records": [],  # every record of the task, in board order (dropped after replay)
     }
 
 
@@ -82,6 +92,9 @@ def _modified_files(r: Dict[str, Any]) -> List[str]:
 def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
                       memory_md: Optional[Path] = None) -> Dict[str, Any]:
     """Fold one project's blackboard.jsonl into {"tasks": [...], "files": {...}}.
+
+    Each task also gets its work items (``items``, ``waiting_on_person``, ``held``, ``idle``;
+    see ``items_view``).
 
     Each task gets its messages as ``turns`` (the cards) and its events as ``events``
     (task updates, step starts, agent runs), both in board order; every record carries
@@ -111,6 +124,7 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
         if t is None:
             continue
         r = {**r, "seq": seq}
+        t["records"].append(r)
         if kind == EVENT:
             t["events"].append(r)
             if action == TASK_UPDATED:
@@ -151,9 +165,42 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
         t["files"] = sorted(t["files"])
         t["runs"] = [run_summary(run) for run in pair_runs(t["events"])]
         t["active_run"] = next((r for r in reversed(t["runs"]) if r["active"]), None)
+        t.update(items_view(t.pop("records"), t))
         tasks_list.append(t)
 
     return {"tasks": tasks_list, "files": _load_ref_files(refs_dir, memory_md, referenced_files)}
+
+
+def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any]) -> Dict[str, Any]:
+    """A task's work items for the dashboard (docs/design/work-items.md, Reading the board):
+    ``items`` in board order, each with its ``state`` (core.items), ``waits_for`` ("answer" or
+    "approval" when it waits on a person, else None) and ``result`` (the REPORT or BLOCKED
+    headline); ``waiting_on_person`` (keys); ``held`` (the HOLD reason, or None); ``idle``
+    (why the open task is idle, or None)."""
+    task = {"entries": records, "max_cost_usd": meta.get("max_cost_usd")}
+    items = items_of(records)
+    if not items:
+        return {"items": [], "waiting_on_person": [], "held": None, "idle": None}
+    running = running_keys(records)
+    last: Dict[tuple, Dict[str, Any]] = {}
+    for r in records:
+        if r.get("action") in ("REPORT", "BLOCKED") and isinstance(r.get("item"), str):
+            last[(r["action"], r["item"])] = r
+    out = []
+    for key, it in items.items():
+        state = item_state(task, key, running)
+        person = waits_on_person(task, key)
+        rec = last.get(("REPORT", key)) if state == "done" else last.get(("BLOCKED", key)) if state == "blocked" else None
+        text = str((rec or {}).get("reason") or (rec or {}).get("summary") or "").strip()
+        out.append({"key": key, "title": it.title, "role": it.role, "model": it.model, "after": list(it.after),
+                    "group": it.group, "final": it.final, "approve": it.approve, "state": state,
+                    "waits_for": ("answer" if it.role == HUMAN_ROLE else "approval") if person else None,
+                    "result": text.splitlines()[0] if text else None})
+    hold = next((r for r in reversed(records) if r.get("action") in ("HOLD", "RELEASE")), None)
+    is_idle = meta.get("status") == "EXPLORING" and idle(task, running)
+    return {"items": out, "waiting_on_person": [i["key"] for i in out if i["waits_for"]],
+            "held": (hold.get("reason") or hold.get("summary")) if held(task) and hold else None,
+            "idle": why_idle(task).kind if is_idle else None}
 
 
 def _load_ref_files(

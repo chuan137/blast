@@ -6,10 +6,11 @@ serves the dashboard, so short-lived agents don't each pay the model load.
     uv run blast-server --no-embed               # dashboard only, no model
     uv run blast-server --no-agents              # no agent runs: dashboard and embeddings only
 
-By default the server also runs the agents (blast/agents, docs/design/planner.md) on every
-project's tasks tagged `auto`: the planner on tasks declared with --auto, and the explorer
-and reviewer on their plan steps. Tasks without the tag are never touched; removing the tag
-(blast bb tag TASK --remove auto) pauses a task, adding it back resumes it.
+By default the server also runs the agents (blast/agents, docs/design/work-items.md) on every
+project's tasks tagged `auto`: the planner item the task handler adds, and the explorer and
+reviewer on the work items it emits. Tasks without the tag are never touched; removing the tag
+(blast bb tag TASK --remove auto) pauses a task, adding it back resumes it (blast bb hold and
+release pause one task without untagging it).
 
 The dashboard is up as soon as the port is bound; the model loads in a
 background thread. /embed requests that arrive meanwhile wait for that load
@@ -25,7 +26,9 @@ Embeddings (used by RemoteEmbedder):
 Dashboard (one server serves every project of the home):
     GET  /                          inspector UI
     GET  /api/projects              [{"id", "name", "repo", "repos", "roots", "open_tasks"}, ...]
-    GET  /api/state?project=ID      that project's tasks, replayed from its blackboard.jsonl
+    GET  /api/state?project=ID      that project's tasks, replayed from its blackboard.jsonl; each
+                                    with its work items by state ("items", "waiting_on_person",
+                                    "held", "idle"; blast.dashboard.items_view)
     GET  /api/live?project=ID       server-sent events: "refresh" on that blackboard's change
     GET  /api/file?project=ID&path=P  a workspace file a task cites, read-only: P is relative to
                                     one of the project's roots (or absolute inside one); hidden

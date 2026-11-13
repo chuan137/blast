@@ -335,3 +335,52 @@ def test_state_exposes_run_models_and_usage(server, home):
 def test_ui_derives_the_plan_link_and_says_what_comes_next(server):
     code, html = call(server, "GET", "/")
     assert b"renderPlanThread" in html and b"planNext" in html and b"timelineOf" in html
+    assert b"renderItemsPanel" in html  # items by state replace the stage view
+    assert b"renderPlanStages" not in html and b"stepState" not in html and b"stepsOf" not in html
+
+
+def item(n, key, role="explorer", **fields):
+    rec = {"key": key, "title": f"Do {key}", "role": role, "model": None, "after": [], "max_attempts": 3,
+           "final": False, "approve": False, "payload": None, "group": None, "summary": f"Do {key}"}
+    return msg(n, "ITEM", **(rec | fields))
+
+
+ITEM_RECORDS = [
+    item(1, "a", group="measure"),
+    item(2, "b", role="implementer", after=["a"], approve=True),
+    item(3, "q", role="human"),
+    item(4, "c", group="measure"),
+    item(5, "d", after=["c"], approve=True),
+    msg(6, "REPORT", item="a", summary="A uses 12 MB.\n\nDetails."),
+    msg(7, "BLOCKED", item="c", reason="no benchmark", summary="no benchmark"),
+    msg(8, "HOLD", reason="lunch", summary="lunch"),
+]
+
+
+def test_replay_lists_items_by_state_and_what_waits_for_a_person(home):
+    with open(home / "blackboard.jsonl", "a") as f:
+        f.writelines(json.dumps(r) + "\n" for r in ITEM_RECORDS)
+    [t] = replay_blackboard(home / "blackboard.jsonl")["tasks"]
+    view = {i["key"]: (i["state"], i["waits_for"], i["result"]) for i in t["items"]}
+    assert view == {"a": ("done", None, "A uses 12 MB."), "b": ("waiting", "approval", None),
+                    "q": ("waiting", "answer", None), "c": ("blocked", None, "no benchmark"),
+                    "d": ("waiting", None, None)}      # d waits on c, not on a person
+    a = t["items"][0]
+    assert (a["title"], a["role"], a["after"], a["group"]) == ("Do a", "explorer", [], "measure")
+    assert t["items"][1]["after"] == ["a"] and t["items"][1]["approve"] is True
+    assert t["waiting_on_person"] == ["b", "q"] and t["held"] == "lunch" and t["idle"] is None
+    assert "records" not in t
+
+
+def test_replay_of_a_task_without_items(home):
+    [t] = replay_blackboard(home / "blackboard.jsonl")["tasks"]
+    assert (t["items"], t["waiting_on_person"], t["held"], t["idle"]) == ([], [], None, None)
+
+
+def test_state_exposes_items_and_idle(server, home):
+    records = [item(1, "a"), msg(2, "BLOCKED", item="a", reason="dead end", summary="dead end")]
+    with open(home / "blackboard.jsonl", "a") as f:
+        f.writelines(json.dumps(r) + "\n" for r in records)
+    t = task(server)
+    assert [(i["key"], i["state"], i["result"]) for i in t["items"]] == [("a", "blocked", "dead end")]
+    assert t["idle"] == "stuck" and t["held"] is None and t["waiting_on_person"] == []
