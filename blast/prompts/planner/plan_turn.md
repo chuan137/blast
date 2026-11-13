@@ -37,8 +37,8 @@ blast bb ref refs/<handoff>.md  # an item's handoff doc (from a REPORT's refs)
 blast mem query "..."           # long-term memory, for what the repo already knows
 ```
 
-Read the source files the task is about when that shapes the plan. Do not do
-the items' work yourself: plan it, and judge what comes back.
+You can read the repo yourself, close the task with what you find, or add
+items for other agents to do; which fits is yours to judge.
 
 ## 2. Decide
 
