@@ -156,13 +156,13 @@ def test_each_idle_kind_adds_the_right_planner_item(home):
         d.stop()
     start, stuck, final = _planner_items(eng)
     created = eng.get_blackboard_state("t1")["entries"][0]["id"]
-    assert (start["key"], start["final"]) == (f"planner@{created}", False)
+    assert (start["key"], start["final"]) == ("planner@init", False)
     assert start["payload"] == {"why": {"kind": "start", "blocked": [], "basis_id": created}}
-    assert not stuck["final"] and stuck["key"] == f"planner@{stuck['payload']['why']['basis_id']}"
+    assert not stuck["final"] and stuck["key"] == "planner@unblock-2"
     assert stuck["payload"]["why"]["kind"] == "stuck"
     assert stuck["payload"]["why"]["blocked"] == [{"key": "a", "reason": "the API is down", "role": EXPLORER}]
     assert final["final"] and final["payload"]["why"]["kind"] == "over_budget"
-    assert final["key"] == f"planner@{final['payload']['why']['basis_id']}"
+    assert final["key"] == "planner@wrapup-3"
     assert agents.log == [start["key"], "a", stuck["key"], "c", final["key"]]
     assert _no_handler_errors(eng)
 

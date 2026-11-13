@@ -157,7 +157,7 @@ Director output:
 - Keys are flat: an item the director calls `review` is `review` on the board, so people and
   later rounds can name it. A key already on the board with different content is a validation
   error, and the director picks another key in the same run. Only director items carry a
-  generated key (`planner@<basis_id>`); `@` is reserved for them.
+  generated key (`planner@init`, then `planner@replan-2`, `planner@unblock-3`, `planner@wrapup-4`: why it was added, numbered after the first); `@` is reserved for them.
 - A director REPORT must carry `items`, `retry` or `close`. A REPORT with none of them is invalid.
   `close` excludes `items` and `retry`, which would never run.
 - `retry` may only name blocked items. `drop` may name any item that is not done.
@@ -258,7 +258,7 @@ that dependency is blocked (`stuck`) or held back by the budget (`over_budget`):
 dropped `after` key and `drop` takes dependants with it, so nothing can wait on a dropped item.
 
 `basis_id` is the task's last board entry id. Task handlers put it in the keys of the items they
-add (`planner@<basis_id>`), so a firing replayed after a crash is a duplicate that `add` skips.
+add: a firing replayed for the same basis (`why.basis_id`, kept in the item's payload) returns the item already added, a duplicate that `add` skips.
 
 Task handlers are pure: they read their arguments and return a value. If one raises, or returns a
 result `apply` rejects, the harness writes a HARNESS_STEP error and skips the task until another

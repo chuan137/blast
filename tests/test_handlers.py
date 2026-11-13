@@ -55,16 +55,16 @@ def test_planned_is_the_registered_handler_of_the_default_kind():
     assert Planned() == Planned(role="planner", max_directors=DEFAULT_LIMITS.directors)
 
 
-def test_start_adds_one_planner_item_keyed_by_the_basis():
+def test_start_adds_one_planner_item_keyed_init():
     [item] = fire(Board())
-    assert item == Item(key="planner@t1#1", title="Plan the task", role="planner", final=False,
+    assert item == Item(key="planner@init", title="Plan the task", role="planner", final=False,
                         payload={"why": {"kind": "start", "blocked": [], "basis_id": "t1#1"}})
 
 
 def test_drained_adds_a_planner_to_re_plan():
     b = Board().item("a").report("a")
     [item] = fire(b)
-    assert item.key == "planner@t1.2" and item.role == "planner" and not item.final
+    assert item.key == "planner@replan" and item.role == "planner" and not item.final
     assert "Re-plan" in item.title
     assert item.payload == {"why": {"kind": "drained", "blocked": [], "basis_id": "t1.2"}}
 
@@ -72,7 +72,7 @@ def test_drained_adds_a_planner_to_re_plan():
 def test_stuck_carries_the_blocked_items_in_the_payload():
     b = Board().item("a").item("b", after=["a"]).blocked("a", "needs a token")
     [item] = fire(b)
-    assert item.key == "planner@t1.3" and not item.final
+    assert item.key == "planner@unblock" and not item.final
     assert item.title == "Handle blocked items: a"
     assert item.payload == {"why": {"kind": "stuck", "basis_id": "t1.3",
                                     "blocked": [{"key": "a", "reason": "needs a token", "role": "explorer"}]}}
@@ -82,7 +82,7 @@ def test_stuck_carries_the_blocked_items_in_the_payload():
 def test_over_budget_adds_a_final_planner_with_the_blocked_items():
     b = Board(max_cost_usd=1.0).item("a").item("b").blocked("b", "flaky").cost(2.0)
     [item] = fire(b)
-    assert item.key == "planner@t1#2" and item.final
+    assert item.key == "planner@wrapup" and item.final
     assert "over budget" in item.title
     assert item.payload["why"] == {"kind": "over_budget", "basis_id": "t1#2",
                                    "blocked": [{"key": "b", "reason": "flaky", "role": "explorer"}]}
@@ -152,7 +152,7 @@ def test_the_planner_limit_may_not_exceed_what_add_allows(limit):
 def test_the_director_role_is_a_parameter():
     handler = Planned(role="lead", max_directors=1)
     [item] = handler.on_idle(Board().task, why_idle(Board().task))
-    assert (item.key, item.role) == ("lead@t1#1", "lead")
+    assert (item.key, item.role) == ("lead@init", "lead")
     b = Board().item("lead@t1#1", role="lead").blocked("lead@t1#1", "stuck")
     assert handler.on_idle(b.task, why_idle(b.task)).status == "ABANDONED"
     # A blocked `planner` is just a worker to a handler whose director is `lead`.
@@ -170,12 +170,26 @@ def test_a_replayed_firing_returns_the_same_item_and_add_skips_it():
     assert validate_add(b.task, again, roles=ROLES, from_handler=True) == []
 
 
-def test_director_key_maps_characters_a_key_may_not_hold():
-    assert director_key("planner", "t3.1") == "planner@t3.1"
-    assert director_key("planner", "t3#2") == "planner@t3#2"
-    assert director_key("planner", "odd:id@x y") == "planner@odd_id_x_y"
-    with pytest.raises(ValueError, match="basis_id"):
-        director_key("planner", None)
+def test_director_key_says_why_and_numbers_after_the_first():
+    assert director_key("planner", "start", 1) == "planner@init"
+    assert director_key("planner", "drained", 2) == "planner@replan-2"
+    assert director_key("planner", "stuck", 3) == "planner@unblock-3"
+    assert director_key("planner", "over_budget", 4) == "planner@wrapup-4"
+
+
+def test_later_planners_are_numbered_and_unique():
+    b = Board().item("planner@init", role="planner").report("planner@init").item("a").report("a")
+    [item] = fire(b)
+    assert item.key == "planner@replan-2"
+
+
+def test_a_firing_replayed_after_the_add_returns_the_added_item():
+    b = Board().item("a").report("a")
+    why = why_idle(b.task)
+    [first] = Planned().on_idle(b.task, why)
+    b.add("ITEM", **first.to_fields())
+    assert Planned().on_idle(b.task, why) == [first]
+    assert validate_add(b.task, [first], roles=ROLES, from_handler=True) == []
 
 
 def test_a_new_task_with_only_its_creation_record_yields_a_valid_key(tmp_path):
@@ -186,6 +200,6 @@ def test_a_new_task_with_only_its_creation_record_yields_a_valid_key(tmp_path):
     why = why_idle(state)
     assert why.kind == "start" and why.basis_id == task
     [item] = Planned().on_idle(state, why)
-    assert item.key == f"planner@{task}"
+    assert item.key == "planner@init"
     assert validate_add(state, [item], roles=ROLES, from_handler=True) == [item]
     assert eng.add_items("t1", [item], roles=ROLES, author="blast", from_handler=True) == [item.key]

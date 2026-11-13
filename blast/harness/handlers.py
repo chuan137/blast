@@ -12,7 +12,6 @@ flow: ``blast.harness.flowspec``) are built in.
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Protocol, Sequence, Union
 
@@ -40,11 +39,6 @@ class TaskHandler(Protocol):
     def on_idle(self, task: Mapping[str, Any], why: Why) -> Result: ...
 
 
-# Characters a board entry id may carry into a director key unchanged. Ids are tN.<k> (message)
-# or tN#<k> (event), and a task id is [A-Za-z0-9_-], so nothing is mapped in practice; anything
-# else (':' is forbidden in keys, '@' is the director separator) becomes '_'.
-_KEY_UNSAFE = re.compile(r"[^A-Za-z0-9._#-]")
-
 _TITLES = {
     "start": "Plan the task",
     "drained": "Re-plan: every item is done or dropped",
@@ -52,13 +46,16 @@ _TITLES = {
     "over_budget": "Close the task: it is over budget",
 }
 
+# the word in a director key: why the director was added
+_KEY_WORDS = {"start": "init", "drained": "replan", "stuck": "unblock", "over_budget": "wrapup"}
 
-def director_key(role: str, basis_id: Optional[str]) -> str:
-    """``<role>@<basis_id>``, the key of the director item a handler adds for one idle period.
-    The same idle period gives the same key, so a replayed firing is a duplicate ``add`` skips."""
-    if not basis_id:
-        raise ValueError("why.basis_id is empty: the task has no board entry to key the director by")
-    return f"{role}@{_KEY_UNSAFE.sub('_', str(basis_id))}"
+
+def director_key(role: str, kind: str, n: int) -> str:
+    """``<role>@<word>``, the key of the ``n``-th director item of ``role`` on a task, the word
+    saying why it was added: ``planner@init``, then ``planner@replan-2``, ``planner@unblock-3``,
+    ``planner@wrapup-4``. ``n`` keeps keys unique; the first one has no number."""
+    word = _KEY_WORDS.get(kind, kind)
+    return f"{role}@{word}" if n <= 1 else f"{role}@{word}-{n}"
 
 
 @dataclass(frozen=True)
@@ -85,7 +82,13 @@ class Planned:
         if failed is not None:
             reason = failed.reason or "no reason given"
             return Close(status, f"Director item {failed.key} ({self.role}) is blocked: {reason}")
-        held = sum(1 for it in items_of(task.get("entries") or ()).values() if it.role == self.role)
+        mine = [it for it in items_of(task.get("entries") or ()).values() if it.role == self.role]
+        # A firing replayed for the same idle period (same basis) gets the item already added,
+        # a duplicate ``add`` skips.
+        for it in mine:
+            if isinstance(it.payload, dict) and (it.payload.get("why") or {}).get("basis_id") == why.basis_id:
+                return [it]
+        held = len(mine)
         if held >= self.max_directors:
             return Close(status, f"The task has reached its limit of {self.max_directors} {self.role} items "
                                  f"({why.kind}).")
@@ -97,7 +100,7 @@ class Planned:
         title = _TITLES[why.kind]
         if why.kind == "stuck" and why.blocked:
             title += ": " + ", ".join(b.key for b in why.blocked)
-        return [Item(key=director_key(self.role, why.basis_id), title=title,
+        return [Item(key=director_key(self.role, why.kind, held + 1), title=title,
                      role=self.role, final=why.kind == "over_budget", payload=payload)]
 
 
