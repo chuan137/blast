@@ -15,7 +15,9 @@ def attempts_for_item(entries: Sequence[Dict[str, Any]], key: str) -> int:
         if rec.get("action") == RETRY and rec.get("item") == key:
             last = i
     window = entries[last + 1:]
-    starts = [rec for rec in window if rec.get("action") == AGENT_STARTED and rec.get("item") == key]
+    # a run that resumes an answered question is the same attempt continuing, not a new one
+    starts = [rec for rec in window if rec.get("action") == AGENT_STARTED and rec.get("item") == key
+              and not (rec.get("work") or {}).get("answer")]
     return _count_non_billing_starts(window, starts)
 
 

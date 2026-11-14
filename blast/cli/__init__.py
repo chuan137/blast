@@ -14,10 +14,11 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb resolve  [TASK] --summary ... --learning ... [--status RESOLVED] [--attach FILE] [--handoff TEXT]
     blast bb report   [TASK] [--item KEY] --summary ... [--handoff TEXT]  end a work item (REPORT)
     blast bb report   [TASK] [--item KEY] --blocked --reason TEXT         it cannot be met (BLOCKED)
+    blast bb report   [TASK] [--item KEY] --ask TEXT                      a person's answer would unblock it (ASK)
     blast bb report   [TASK] [--item KEY] --summary ... [--items JSON|FILE|-] [--retry K,..] [--drop K,..]
                       [--close STATUS [--learning ...]]                   a director's (planner's) REPORT
     blast bb show     [TASK] --item KEY                 one work item: payload, the reports it waits for
-    blast bb reply    [TASK] [KEY] --summary ...           answer a human item
+    blast bb reply    [TASK] [KEY] --summary ...           answer a human item or an agent's question
     blast bb approve  [TASK] [KEY]                         approve an item waiting for approval
     blast bb reject   [TASK] [KEY] --reason ...            refuse it (it becomes blocked)
     blast bb add      [TASK] TITLE --role R [--key K] [--after K,..] [--model M] [--payload JSON|@FILE] [--group G]
@@ -99,6 +100,7 @@ from ..core.items import (
     RoleTraits,
     held,
     idle,
+    is_asked,
     is_auto_task,
     item_state,
     items_of,
@@ -250,11 +252,14 @@ def _item_next(t: Dict[str, Any], key: Optional[str]) -> str:
         st = item_state(t, key, running_keys(t["entries"]))
         if st in ("done", "blocked", "dropped"):
             return f"item {key} is {st}: its run is over. Reply with one line and stop."
+        if is_asked(t["entries"], key):
+            return f"item {key} asked a question: its run is over until a person answers. Reply with one line and stop."
         if _directs(t, key):
             return (f"end item {key} with one REPORT: blast bb report --summary \"...\" and --items '[...]', "
                     f"--retry KEY or --close STATUS")
         return (f"end item {key}: blast bb report --summary \"...\" --handoff \"...\" when its success "
-                f"criterion is met, or blast bb report --blocked --reason \"...\" when it cannot be met")
+                f"criterion is met, blast bb report --ask \"...\" when only a person's answer unblocks it, or "
+                f"blast bb report --blocked --reason \"...\" when it cannot be met")
     return _task_hint(t)
 
 
@@ -276,9 +281,9 @@ def _state_counts(states: Dict[str, str]) -> str:
                      for c in [sum(1 for s in states.values() if s == st)] if c)
 
 
-def _waits_for(it: Item) -> str:
+def _waits_for(it: Item, t: Dict[str, Any]) -> str:
     """What an item waiting on a person waits for."""
-    return "an answer" if it.role == HUMAN_ROLE else "an approval"
+    return "an answer" if it.role == HUMAN_ROLE or is_asked(t["entries"], it.key) else "an approval"
 
 
 def _on_person(t: Dict[str, Any]) -> List[Item]:
@@ -333,7 +338,7 @@ def _task_hint(t: Dict[str, Any]) -> str:
     out = f"auto task, items: {where}." if auto else f"items: {where}."
     person = _on_person(t)
     if person:
-        out += " Waiting for you: " + "; ".join(f"{tid}/{it.key} ({_waits_for(it)})" for it in person) + \
+        out += " Waiting for you: " + "; ".join(f"{tid}/{it.key} ({_waits_for(it, t)})" for it in person) + \
                " (blast bb approve|reject|reply)."
     if not auto:
         return out + f" {tid} is not tagged auto: the scheduler does not run it."
@@ -364,6 +369,10 @@ def _item_hint(t: Dict[str, Any], key: str) -> str:
     if st == "running":
         return f"{key} is running."
     if waits_on_person(t, key):
+        if is_asked(t["entries"], key):
+            q = headline(str((_last_of(t, "ASK", key) or {}).get("question") or ""))
+            return (f"{key} asked: {q} -- blast bb reply {tid}/{key} --summary \"...\" answers it; the item then "
+                    f"runs again in the same session.")
         if it.role == HUMAN_ROLE:
             return f"{key} waits for an answer: blast bb reply {tid}/{key} --summary \"...\" (or reject it)."
         return f"{key} waits for approval: blast bb approve {tid}/{key}, or blast bb reject {tid}/{key} --reason \"...\"."
@@ -590,7 +599,7 @@ def _attention_lines(tasks: List[Dict[str, Any]]) -> List[str]:
     rows: List[tuple] = []
     for t in tasks:
         for it in _on_person(t):
-            rows.append((0, f"{_label(t)}/{it.key}", f"waits for {_waits_for(it)}", it.title))
+            rows.append((0, f"{_label(t)}/{it.key}", f"waits for {_waits_for(it, t)}", it.title))
     for t in tasks:
         items = items_of(t["entries"])
         for k, st in _item_states(t).items():
@@ -764,7 +773,7 @@ def _items_json(t: Dict[str, Any]) -> Dict[str, Any]:
     """The items of ``t`` for `show --json`: each with its state and result, plus held, spend
     and why the task is idle."""
     states = _item_states(t)
-    person = {it.key: _waits_for(it) for it in _on_person(t)}
+    person = {it.key: _waits_for(it, t) for it in _on_person(t)}
     hold = _last_of(t, HOLD) if held(t) else None
     running = running_keys(t["entries"])
     is_idle = _is_open(t) and idle(t, running)
@@ -1208,6 +1217,21 @@ def cmd_report(args, eng):
     directing = [f for f, v in (("--items", args.items is not None), ("--drop", args.drop), ("--retry", args.retry),
                                 ("--close", args.close)) if v]
     learns = args.learning or args.learnings
+    if args.ask is not None:
+        if args.blocked:
+            raise CliError("--ask and --blocked are exclusive: ask when a person's answer unblocks the item, "
+                           "block when it cannot be met")
+        others = directing + [f for f, v in (("--summary", args.summary), ("--handoff", args.handoff),
+                                             ("--attach", args.attach), ("--reason", args.reason),
+                                             ("--learning", learns)) if v]
+        if others:
+            raise CliError(f"--ask takes only the question, not {', '.join(others)}")
+        question = _text(args.ask) or ""
+        if not question.strip():
+            raise CliError("--ask needs the question for a person")
+        eid = eng.ask_item(tid, key, question, author=_author(args))
+        _wrote(args, eng, tid, eid, ["the item waits for a person's answer (blast bb reply); end the run now."], item=key)
+        return
     if args.blocked:
         others = directing + [f for f, v in (("--summary", args.summary), ("--handoff", args.handoff),
                                              ("--attach", args.attach), ("--learning", learns)) if v]
@@ -1304,7 +1328,7 @@ def _person_key(eng: BlastEngine, tid: str, key: Optional[str], cmd: str) -> str
     if not person:
         raise CliError(f"nothing on {label} waits on a person; pass KEY (blast bb show {label} lists the items)")
     kw = max(len(it.key) for it in person) + len(label) + 1
-    lines = [f"  {label + '/' + it.key:<{kw}}  waits for {_waits_for(it):<11}  {it.title}" for it in person]
+    lines = [f"  {label + '/' + it.key:<{kw}}  waits for {_waits_for(it, t):<11}  {it.title}" for it in person]
     raise CliError(f"{len(person)} items of {label} wait on a person; pass one "
                    f"(blast bb {cmd} {label}/KEY):\n" + "\n".join(lines))
 
@@ -1894,6 +1918,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--blocked", action="store_true",
                     help="the success criterion cannot be met: write BLOCKED with --reason instead of a REPORT")
     sp.add_argument("--reason", help="with --blocked: why (text, -, or @file)")
+    sp.add_argument("--ask", metavar="QUESTION",
+                    help="a person's decision would unblock the item: write ASK instead of a REPORT; the item "
+                         "waits for `blast bb reply`, then runs again resuming this session (text, -, or @file)")
     sp.add_argument("--items", metavar="JSON|FILE|-",
                     help="director only: a JSON array of items to add (inline, a file, or - for stdin); "
                          "fields key, title, role, model, after, max_attempts, payload, group")
@@ -1918,8 +1945,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("reply", parents=[common], formatter_class=item_cmds,
                        usage="blast bb reply [TASK] [KEY] --summary TEXT",
-                       help="answer a human item",
-                       description="Answer an item waiting for an answer (a human item); without KEY, the "
+                       help="answer a human item or an agent's question",
+                       description="Answer an item waiting for an answer (a human item, or an item whose run "
+                                   "asked with report --ask: it runs again with the answer); without KEY, the "
                                    "task's only item waiting on a person.\n\n" + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] [KEY], or TASK/KEY")
     sp.add_argument("--summary", required=True, help="the answer (text, -, or @file)")

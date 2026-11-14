@@ -36,7 +36,7 @@ When invoked as `/blast $ARGUMENTS`:
    - Run `blast bb show <task> --item <key>` to load the item's payload (target, `Success:` criterion) and the reports of the items it waits for; open cited handoffs or attachments with `blast bb ref refs/<file>`.
    - If it prints a `worktree:` line, `cd` into that path before editing, so the item's changes land with the rest of the task. If the worktree is not made yet, create it with `git worktree add <path> -b blast/<task>` (or check out the existing branch).
    - If the item's role is `human`, ask the user for their answer (if not already given) and run `blast bb reply <task>/<key> --summary "..."`.
-   - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "..." --handoff "..."` (or `--blocked --reason "..."` when the success criterion cannot be met).
+   - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "..." --handoff "..."` (or `--ask "..."` when a person's decision would unblock it: the item waits for `blast bb reply` and resumes with the answer; or `--blocked --reason "..."` when the success criterion cannot be met).
 
 4. **`new [title]` or `declare ...`:**
    - Choose the right shape under **Putting work on the board** below (quick 1-item task via `blast bb add --new`, co-planned manual DAG, or planner-driven `--auto` task).
@@ -73,7 +73,7 @@ blast bb tag <task> --add auto                       # hand a task to the agents
 blast bb hold|release <task>                         # pause / resume: nothing new starts
 blast bb approve|reject|reply <task>/<key>           # approve, refuse (--reason), answer (--summary)
 blast bb drop|retry <task>/<key>                     # cancel with dependants / re-run a blocked item
-blast bb report [task] [--item k] --summary "..." --handoff "..."  # end an item ($BLAST_ITEM or --item); --blocked --reason
+blast bb report [task] [--item k] --summary "..." --handoff "..."  # end an item ($BLAST_ITEM or --item); --ask "..." / --blocked --reason
 blast bb ref t12.3|e_...|refs/<file>                 # open cited evidence
 blast mem query "..." [--scope all]                  # search long-term memory
 ```
@@ -154,9 +154,12 @@ passed via `--item <key>`):
   what you found and the handoff for whoever comes next. Write the handoff with
   minimal styling (short paragraphs, flat `-` lists, inline `` `file:line` ``;
   no `#` title banner, metadata header, horizontal rules, tables, or heavy bolding).
-  When the success criterion cannot be met, end with
+  When a person's decision would unblock the work, prefer
+  `blast bb report [task] [--item <key>] --ask "..."`: the item waits for the
+  answer (`blast bb reply`) and the run resumes with it. When the success
+  criterion cannot be met at all, end with
   `blast bb report [task] [--item <key>] --blocked --reason "..."` instead.
-- A `human` item is answered with `blast bb reply <task>/<key> --summary "..."`.
+- A `human` item, or an item that asked with `--ask`, is answered with `blast bb reply <task>/<key> --summary "..."`.
 
 ## Deliberation turns
 

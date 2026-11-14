@@ -26,6 +26,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from ..core import BlastEngine
+from . import gitsnap
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, last_session
 
@@ -243,10 +244,16 @@ def run(
     eng = BlastEngine(str(home), project=project)
     box: Dict[str, Any] = {}
 
+    base = gitsnap.head(cwd)
+
     def launch(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-        sess = (last_session(t["entries"], spec.name, cwd, max_age=spec.resume_within,
-                             model=(assignment.model or spec.model) if spec.resume_within is not None else None)
-                if spec.resume else None)
+        answered = bool(work.get("answer") and assignment.item)
+        if answered:  # an ASK was answered: resume the session that asked, whatever the role's default
+            sess = last_session(t["entries"], spec.name, cwd, item=assignment.item)
+        else:
+            sess = (last_session(t["entries"], spec.name, cwd, max_age=spec.resume_within,
+                                 model=(assignment.model or spec.model) if spec.resume_within is not None else None)
+                    if spec.resume else None)
         resume = sess is not None and sess[1] < spec.max_rounds_per_session
         sid = sess[0] if resume else str(uuid.uuid4())
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=spec.author,
@@ -256,6 +263,8 @@ def run(
                                   "work": {"kind": work.get("kind")}}
         if work.get("entry"):
             fields["work"]["id"] = work["entry"].get("id")
+        if work.get("answer"):
+            fields["work"]["answer"] = work["answer"].get("reply")
         if work.get("failed"):
             fields["work"]["failed"] = list(work["failed"])
         model = assignment.model or spec.model
@@ -300,7 +309,7 @@ def run(
                 "result": str(error), "started": started["id"], "finished": finished,
                 "session_id": box["ctx"].session_id, "resumed": box["ctx"].resume}
 
-    return _execute(eng, box["ctx"], box["proc"], started, spec, live=live)
+    return _execute(eng, box["ctx"], box["proc"], started, spec, live=live, base=base)
 
 
 def _execute(
@@ -311,6 +320,7 @@ def _execute(
     spec: RoleSpec,
     *,
     live: Optional[LiveRuns],
+    base: Optional[str] = None,
 ) -> Dict[str, Any]:
     project, task = ctx.project, ctx.task
     t0 = time.monotonic()
@@ -353,6 +363,7 @@ def _execute(
     result_text = str(res.get("result") or "")
     billing = outcome == "error" and any(p in result_text.lower() for p in _BILLING_PHRASES)
     usage, models = _usage(res), _models(res)
+    git = _record_git(eng, ctx, started, base)
     finished = eng.finish_run(task, started["id"], outcome, session_id=sid, cost_usd=cost,
                               data={"subtype": res.get("subtype"), "seconds": seconds,
                                     "returncode": proc.returncode,
@@ -363,7 +374,8 @@ def _execute(
                                     )} if result_text else {}),
                                     **({"usage": usage} if usage else {}),
                                     **({"models": models} if models else {}),
-                                    **({"billing_error": True} if billing else {})})
+                                    **({"billing_error": True} if billing else {}),
+                                    **({"git": git} if git else {})})
     return {"project": project, "task": task, "role": spec.name,
             "ran": True, "ok": outcome == "ok", "outcome": outcome, "work": started.get("work"),
             "model": started.get("model"),
@@ -371,6 +383,27 @@ def _execute(
             "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
             "usage": usage, "models": models, "result": res.get("result"),
             "billing_error": billing}
+
+
+def _record_git(eng: BlastEngine, ctx: RunContext, started: Dict[str, Any],
+                base: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Harness-side git snapshot of the run's cwd: summary fields for AGENT_FINISHED, the full diff
+    in refs/<task>/<key>.diff. Nothing for a non-git cwd; never fails the run."""
+    try:
+        snap = gitsnap.snapshot(ctx.cwd, base)
+        if snap is None:
+            return None
+        summary, diff = snap
+        name = (ctx.item or started["id"]).replace("/", "_")
+        rel = f"refs/{ctx.task}/{name}.diff"
+        path = Path(eng.refs_dir).parent / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(diff, encoding="utf-8")
+        summary["diff_ref"] = rel
+        return summary
+    except Exception:
+        log.exception("run %s: git snapshot failed", started.get("id"))
+        return None
 
 
 def _usage(res: Dict[str, Any]) -> Dict[str, int]:

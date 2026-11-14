@@ -19,7 +19,7 @@ from blast.agents.runs import (
     running_keys,
 )
 from blast.core.common import AGENT_FINISHED, AGENT_STARTED
-from blast.core.items import Item, ItemRejected, RoleTraits
+from blast.core.items import Item, ItemRejected, RoleTraits, item_state
 from blast.core.projects import add_root
 from blast.core.runs import pair_runs
 from blast.harness.scheduler import Scheduler
@@ -608,3 +608,102 @@ def test_attempts_for_item_counts_since_retry_and_skips_billing():
     entries += [{"action": "RETRY", "item": "a"}, start("a", 4)]
     assert attempts_for_item(entries, "a") == 1
     assert attempts_for_item(entries[:4] + [{"action": "RETRY", "item": "a"}], "a") == 0
+
+
+GIT_AGENT = """
+import subprocess
+open('a.txt', 'w').write('one\\ntwo\\n')
+open('new.txt', 'w').write('fresh\\n')
+subprocess.run(['git', 'add', 'a.txt'], check=True)
+subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'edit a'], check=True)
+open('a.txt', 'a').write('three\\n')
+print('{}')
+"""
+
+
+def _git(root, *args):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, check=True,
+                   capture_output=True)
+
+
+def test_run_records_git_snapshot(tmp_path, engine, project_root):
+    from blast.dashboard import replay_blackboard
+    _git(project_root, "init", "-q")
+    (project_root / "a.txt").write_text("one\n")
+    _git(project_root, "add", "a.txt")
+    _git(project_root, "commit", "-qm", "init")
+    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=project_root, capture_output=True,
+                          text=True).stdout.strip()
+    tid = _item_task(engine)
+    assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "x"}, item="work")
+    out = agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec(GIT_AGENT))
+    assert out["outcome"] == "ok"
+    git = _state(engine, tid)["entries"][-1]["data"]["git"]
+    assert git["base"] == base and git["head"] != base
+    assert [c["subject"] for c in git["commits"]] == ["edit a"]
+    files = {f["path"]: f for f in git["files"]}
+    assert files["a.txt"]["added"] == 2 and files["new.txt"]["added"] == 1
+    assert git["added"] == 3 and "a.txt" in git["stat"]
+    diff = (engine.refs_dir.parent / git["diff_ref"]).read_text()
+    assert "+three" in diff and "+fresh" in diff
+    assert git["diff_ref"] == f"refs/{tid}/work.diff"
+    view = replay_blackboard(engine.blackboard_file)
+    assert view["tasks"][0]["items"][0]["git"]["diff_ref"] == git["diff_ref"]
+    assert view["tasks"][0]["runs"][0]["git"]["added"] == 3
+
+
+def test_run_in_non_git_cwd_records_no_git(tmp_path, engine, project_root):
+    tid = _task(engine)
+    assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})
+    out = agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec("print('{}')"))
+    assert out["outcome"] == "ok"
+    assert "git" not in (_state(engine, tid)["entries"][-1].get("data") or {})
+
+
+def test_answered_ask_restarts_the_item_resuming_its_session_with_the_answer(tmp_path, engine, project_root):
+    from blast.agents.prompting import worker_prompt
+    tid = _item_task(engine)
+    seen = []
+    spec = _spec("""import json, sys
+print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
+""", resume=False)  # the role never resumes on its own
+    command = spec.command
+
+    def capture(ctx):
+        seen.append((ctx.resume, ctx.session_id, worker_prompt(ctx)))
+        return command(ctx)
+    spec.command = capture
+    first = Scheduler(tmp_path).run_once(TEST_PROJECT, tid, spec)
+    assert first["outcome"] == "ok" and seen[0][0] is False
+    assert "Use B." not in seen[0][2]
+
+    engine.ask_item(tid, "work", "Use A or B?", author="claude-explorer")
+    assert item_state(_state(engine, tid), "work") == "waiting"
+    assert Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)["skipped"] == "nothing to do"
+    engine.reply_task(tid, "Use B.", item="work")
+    assert item_state(_state(engine, tid), "work") == "ready"
+
+    second = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
+    assert second["outcome"] == "ok" and second["resumed"] is True
+    assert second["session_id"] == first["session_id"]
+    resume, sid, prompt = seen[1]
+    assert resume is True and sid == first["session_id"]
+    assert "Use B." in prompt and "answered your question" in prompt
+    started = [e for e in _state(engine, tid)["entries"] if e["action"] == AGENT_STARTED][-1]
+    assert started["resumed"] is True and started["work"]["answer"]
+    from blast.harness.runs import attempts_for_item
+    assert attempts_for_item(_state(engine, tid)["entries"], "work") == 1  # the answered run is not a new attempt
+
+
+def test_answer_reaches_a_fresh_session_when_the_old_one_cannot_resume(tmp_path, engine, project_root):
+    from blast.agents.prompting import worker_prompt
+    tid = _item_task(engine)
+    s = _start(engine, tid, cwd=str(project_root.resolve()), item="work")
+    engine.finish_run(tid, s["id"], "error")  # the asking run did not end ok
+    engine.ask_item(tid, "work", "Which?")
+    engine.reply_task(tid, "The second.", item="work")
+    seen = []
+    spec = _spec("print('{}')", resume=False)
+    spec.command = lambda ctx: (seen.append((ctx.resume, worker_prompt(ctx))), [sys.executable, "-c", "print('{}')"])[1]
+    Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
+    assert seen[0][0] is False and "Which?" in seen[0][1] and "The second." in seen[0][1]

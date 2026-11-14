@@ -32,6 +32,7 @@ from .core.items import (
     idle,
     item_state,
     items_of,
+    is_asked,
     waits_on_person,
     why_idle,
 )
@@ -61,6 +62,7 @@ def _new_task(r: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": r["task"],
         "kind": r.get("task_kind") or "planned",
+        "worktree": bool(r.get("worktree")),  # its items run in <root>/.worktrees/<task>
         "max_cost_usd": r.get("max_cost_usd"),  # an auto task's cap on what its runs may spend
         "title": r.get("title", r["task"]),
         "target": r.get("target", ""),
@@ -188,19 +190,27 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any]) -> Dict[str,
     for r in records:
         if r.get("action") == "ITEM" and isinstance(r.get("key"), str):
             added.setdefault(r["key"], r.get("timestamp"))
-        if r.get("action") in ("REPORT", "BLOCKED") and isinstance(r.get("item"), str):
+        if r.get("action") in ("REPORT", "BLOCKED", "ASK") and isinstance(r.get("item"), str):
             last[(r["action"], r["item"])] = r
+    git: Dict[str, Any] = {}  # each item's latest finished run's git snapshot
+    for run in pair_runs(records):
+        k, g = run["started"].get("item"), ((run["finished"] or {}).get("data") or {}).get("git")
+        if isinstance(k, str) and g:
+            git[k] = g
     out = []
     for key, it in items.items():
         state = item_state(task, key, running)
         person = waits_on_person(task, key)
+        asked = is_asked(records, key)
         rec = last.get(("REPORT", key)) if state == "done" else last.get(("BLOCKED", key)) if state == "blocked" else None
         text = str((rec or {}).get("reason") or (rec or {}).get("summary") or "").strip()
         out.append({"key": key, "title": it.title, "role": it.role, "model": it.model, "after": list(it.after),
                     "group": it.group, "final": it.final, "added_at": added.get(key), "approve": it.approve,
                     "payload": it.payload, "state": state,
-                    "waits_for": ("answer" if it.role == HUMAN_ROLE else "approval") if person else None,
-                    "result": text.splitlines()[0] if text else None})
+                    "waits_for": ("answer" if it.role == HUMAN_ROLE or asked else "approval") if person else None,
+                    "question": str((last.get(("ASK", key)) or {}).get("question") or "") if asked else None,
+                    "result": text.splitlines()[0] if text else None,
+                    "git": git.get(key)})
     hold = next((r for r in reversed(records) if r.get("action") in ("HOLD", "RELEASE")), None)
     is_idle = meta.get("status") == "EXPLORING" and idle(task, running)
     return {"items": out, "waiting_on_person": [i["key"] for i in out if i["waits_for"]],
@@ -307,6 +317,17 @@ def _within(path: Path, root: Path) -> Optional[Path]:
         return path.relative_to(root)
     except ValueError:
         return None
+
+
+def read_ref_diff(refs_dir: Path, path: str) -> Dict[str, Any]:
+    """A run's ``refs/<task>/<item>.diff`` (written by the harness), read-only, inside refs_dir."""
+    target = (refs_dir / path[len("refs/"):]).resolve()
+    if _within(target, refs_dir.resolve()) is None or not target.is_file():
+        raise ProjectFileError(404, f"{path} not found")
+    if target.stat().st_size > MAX_PROJECT_FILE_BYTES * 8:
+        raise ProjectFileError(413, f"{path} is too large to show")
+    return {"path": path, "filename": target.name, "lang": "diff",
+            "content": target.read_text(encoding="utf-8", errors="replace")}
 
 
 def read_project_file(roots: List[str], path: str) -> Dict[str, Any]:

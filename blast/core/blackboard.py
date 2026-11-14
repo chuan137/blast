@@ -51,6 +51,7 @@ from .errors import (
 )
 from .items import (
     APPROVE,
+    ASK,
     AUTO_TAG,
     BLOCKED,
     CLOSED,
@@ -67,6 +68,7 @@ from .items import (
     ItemLimits,
     ItemRejected,
     RoleTraits,
+    is_asked,
     dependants,
     held,
     is_auto_task,
@@ -994,7 +996,8 @@ class BlackboardMixin:
                    refs: Optional[List[str]] = None, reject: bool = False) -> str:
         """A person's HUMAN_REPLY on item ``item`` of ``task``.
 
-        An accepting reply settles a ``human`` item; ``reject=True`` (on a ``human`` item or an
+        An accepting reply settles a ``human`` item; on an item that ASKed a question it answers
+        it, and the item runs again with the answer (``blast.agents.prompting``); ``reject=True`` (on a ``human`` item or an
         item waiting for approval) also writes BLOCKED with the reply as its reason, in the
         same append. Returns the HUMAN_REPLY id."""
         summary = _require_summary(summary)
@@ -1004,13 +1007,14 @@ class BlackboardMixin:
             st = item_state(t, item)
             if st in ("done", "dropped", "blocked"):
                 raise ItemRejected(f"item {item!r} is {st}: there is nothing to reply to")
+            asked = is_asked(t["entries"], item)
             if reject:
-                if it.role != HUMAN_ROLE and not self._awaits_approval(t, it):
-                    raise ItemRejected(f"item {item!r} is neither a {HUMAN_ROLE!r} item nor waiting for "
-                                       f"approval: drop it instead of rejecting it")
-            elif it.role != HUMAN_ROLE:
-                raise ItemRejected(f"item {item!r} is not a {HUMAN_ROLE!r} item: approve it, or reply "
-                                   f"with reject to refuse it")
+                if it.role != HUMAN_ROLE and not asked and not self._awaits_approval(t, it):
+                    raise ItemRejected(f"item {item!r} is neither a {HUMAN_ROLE!r} item, nor asking a question, "
+                                       f"nor waiting for approval: drop it instead of rejecting it")
+            elif it.role != HUMAN_ROLE and not asked:
+                raise ItemRejected(f"item {item!r} is not a {HUMAN_ROLE!r} item and asked no question: approve "
+                                   f"it, or reply with reject to refuse it")
             writes = [self._put(state, task, HUMAN_REPLY, author=author, item=item, text=summary,
                                 reject=bool(reject), summary=summary, refs=list(refs or []))]
             if reject:
@@ -1225,6 +1229,26 @@ class BlackboardMixin:
 
         writes = self._write_items(task, build, validate=validate)
         return writes[0]["id"] if writes else None
+
+    def ask_item(self, task: str, key: str, question: str, *, author: str = "agent") -> str:
+        """ASK for item ``key``: a run ends with a question for a person. The item waits on a
+        person (not blocked) until a HUMAN_REPLY answers it, then runs again resuming its
+        session. ItemRejected for an item that is done, dropped, blocked, a ``human`` item, or
+        already asking. Returns the ASK id."""
+        question = _require_summary(question)
+
+        def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
+            it = self._item_of(t, key)
+            st = item_state(t, key)
+            if st in ("done", "dropped", "blocked"):
+                raise ItemRejected(f"item {key!r} is already {st}")
+            if it.role == HUMAN_ROLE:
+                raise ItemRejected(f"item {key!r} is a {HUMAN_ROLE!r} item: it is already a question for a person")
+            if is_asked(t["entries"], key):
+                raise ItemRejected(f"item {key!r} already asked a question and waits for the answer")
+            return [self._put(state, task, ASK, author=author, item=key, question=question, summary=question)]
+
+        return self._write_items(task, build)[0]["id"]
 
     @staticmethod
     def _close_spec(close: Union[None, str, Mapping[str, Any]],

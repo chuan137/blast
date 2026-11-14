@@ -11,7 +11,7 @@ if it owes the board a write.
               items, retries blocked ones, or closes the task. Read-only tools plus
               ``blast bb`` and ``blast mem query``. opus.
     implementer  does one work item that changes the working tree (Edit, Write, any command) and
-              ends it with a REPORT or ``--blocked``; one per working tree at a time. Item runs
+              ends it with a REPORT, ``--ask`` or ``--blocked``; one per working tree at a time. Item runs
               only; it does not commit. sonnet.
     explorer  does one work item (investigates, runs experiments) and ends it with a REPORT
               and a handoff, or ``--blocked``; on a task driven by hand, takes one turn of
@@ -161,8 +161,8 @@ def planner_spec(*, model: Optional[str] = PLANNER_MODEL, timeout: float = PLANN
 
 def explorer_system(ctx: RunContext) -> str:
     procedure = read_prompt("explorer", "step.md" if is_item_run(ctx) else "explore_turn.md")
-    return (f"You are {ctx.author}, the explorer for blast task {ctx.task}. You run headless: nobody will "
-            f"answer questions.\n\n{procedure}")
+    return (f"You are {ctx.author}, the explorer for blast task {ctx.task}. You run headless: nobody answers "
+            f"in this session, so a question goes to a person with `blast bb report --ask`.\n\n{procedure}")
 
 
 def explorer_prompt(ctx: RunContext) -> str:
@@ -191,8 +191,8 @@ def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXP
 # -- implementer ------------------------------------------------------------------------
 
 def implementer_system(ctx: RunContext) -> str:
-    return (f"You are {ctx.author}, the implementer for blast task {ctx.task}. You run headless: nobody will "
-            f"answer questions.\n\n{read_prompt('implementer', 'step.md')}")
+    return (f"You are {ctx.author}, the implementer for blast task {ctx.task}. You run headless: nobody answers "
+            f"in this session, so a question goes to a person with `blast bb report --ask`.\n\n{read_prompt('implementer', 'step.md')}")
 
 
 def implementer_spec(*, model: Optional[str] = IMPLEMENTER_MODEL, timeout: float = IMPLEMENTER_TIMEOUT,

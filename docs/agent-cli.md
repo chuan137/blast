@@ -147,7 +147,7 @@ blast bb ls                         # blocked items and items waiting on you com
 blast bb show t15                   # item states, report headlines, spend
 blast bb approve t15/parser         # with --approve writes|all
 blast bb reject t15/parser --reason "..."
-blast bb reply t15/question --summary "..."   # answer a `human` item
+blast bb reply t15/question --summary "..."   # answer a `human` item, or an agent's `report --ask` question (it resumes with the answer)
 blast bb retry t15/parser           # re-run a blocked item
 blast bb drop t15/parser --reason "..."       # cancel it and its dependants
 blast bb hold t15 --reason "..."    # pause: nothing new starts

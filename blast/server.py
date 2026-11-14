@@ -29,11 +29,17 @@ Dashboard (one server serves every project of the home):
     GET  /api/state?project=ID      that project's tasks, replayed from its blackboard.jsonl; each
                                     with its work items by state ("items", "waiting_on_person",
                                     "held", "idle"; blast.dashboard.items_view)
+    GET  /api/git?project=ID&task=T  the task's worktree (or checkout) now: path, exists, branch, dirty
+                                    files, commits ahead/behind the root branch, merged; read-only
     GET  /api/live?project=ID       server-sent events: "refresh" on that blackboard's change
     GET  /api/file?project=ID&path=P  a workspace file a task cites, read-only: P is relative to
                                     one of the project's roots (or absolute inside one); hidden
                                     paths, binaries and files over 512 KB are refused
     POST /api/tasks/extend-budget  {"project", "task", "additional_turns"?, "summary"?, "author"?}
+    POST /api/items/<reply|approve|reject|retry|drop>
+                                   {"project", "task", "item", "summary"? (reply), "reason"? (reject, drop),
+                                    "note"? (retry), "author"?}  -> same core calls and refusals as
+                                   blast bb reply|approve|reject|retry|drop; a refusal is a 409 with "next"
     POST /api/tasks/resolve        {"project", "task", "status"?, "summary"?, "author"?}
 project may be omitted while the home has exactly one project.
 
@@ -66,6 +72,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from . import dashboard
+from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder
 from .core.projects import Project, ProjectError, UnknownProjectError, legacy_board, list_projects, load_project
@@ -223,6 +230,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/state": self._state,
             "/api/live": self._live,
             "/api/file": self._file,
+            "/api/git": self._git,
             "/api/bus": self._bus_channels,
             "/api/bus/*": self._bus_stream,
         })
@@ -232,6 +240,11 @@ class _Handler(BaseHTTPRequestHandler):
             "/embed": self._embed,
             "/api/tasks/extend-budget": self._extend_budget,
             "/api/tasks/resolve": self._resolve,
+            "/api/items/reply": lambda: self._item_action("reply"),
+            "/api/items/approve": lambda: self._item_action("approve"),
+            "/api/items/reject": lambda: self._item_action("reject"),
+            "/api/items/retry": lambda: self._item_action("retry"),
+            "/api/items/drop": lambda: self._item_action("drop"),
             "/api/bus/*": self._bus_publish,
         })
 
@@ -318,10 +331,28 @@ class _Handler(BaseHTTPRequestHandler):
     def _file(self) -> None:
         """One workspace file a task cites, read-only, from inside the project's roots."""
         p = self.server.project(self._query("project"))
+        path = self._query("path") or ""
+        if path.startswith("refs/") and path.endswith(".diff"):  # a run's git diff, written by the harness
+            try:
+                self._json(200, dashboard.read_ref_diff(p.refs_dir, path))
+            except dashboard.ProjectFileError as e:
+                raise HTTPError(e.code, str(e))
+            return
         try:
-            self._json(200, dashboard.read_project_file(p.roots, self._query("path") or ""))
+            self._json(200, dashboard.read_project_file(p.roots, path))
         except dashboard.ProjectFileError as e:
             raise HTTPError(e.code, str(e))
+
+    def _git(self) -> None:
+        """A task's live git state (worktree or checkout), read-only, from inside the project's roots."""
+        srv = self.server
+        p = srv.project(self._query("project"))
+        ident = self._query("task") or ""
+        state = dashboard.replay_blackboard(p.blackboard_file)
+        t = next((t for t in state["tasks"] if ident in (t["id"], t.get("label"))), None)
+        if t is None:
+            raise HTTPError(404, f"unknown task {ident!r}")
+        self._json(200, gitstate.task_git_state(p.roots, t["id"], bool(t.get("worktree"))))
 
     def _live(self) -> None:
         """Push a refresh event whenever the project's blackboard.jsonl changes."""
@@ -471,6 +502,61 @@ class _Handler(BaseHTTPRequestHandler):
             status=b.get("status", "RESOLVED"),
             summary=b.get("summary"), author=str(b.get("author", "human")),
         )
+
+    def _item_action(self, action: str) -> None:
+        """A person's item action: the same engine calls and refusals as the blast bb command."""
+        from .cli import _item_hint, next_step
+        from .core import BlastEngine, TaskClosedError, TurnOrderError
+        from .core.items import ItemRejected
+        b, p = self._task_body()
+        key = b.get("item")
+        if not isinstance(key, str) or not key:
+            raise HTTPError(400, "missing item")
+        author = str(b.get("author") or "human")
+
+        def text(name: str, need: bool) -> str:
+            v = b.get(name)
+            if v is not None and not isinstance(v, str):
+                raise HTTPError(400, f"{name} must be a string")
+            v = (v or "").strip()
+            if need and not v:
+                raise HTTPError(400, f"{action} needs {name}")
+            return v
+
+        eng = BlastEngine(str(self.server.home), project=p.id)
+        tid = b["task"]
+        try:
+            if action == "reply":
+                eid = eng.reply_task(tid, text("summary", True), author=author, item=key)
+            elif action == "reject":
+                eid = eng.reply_task(tid, text("reason", True), author=author, item=key, reject=True)
+            elif action == "approve":
+                eid = eng.approve_item(tid, key, author=author)
+            elif action == "retry":
+                eid = eng.retry_item(tid, key, author=author, prompt=text("note", False) or None)
+            else:
+                eid = eng.drop_items(tid, [key], text("reason", True), author=author)
+        except (TurnOrderError, TaskClosedError, ItemRejected) as e:
+            nxt = None
+            try:
+                tasks = eng.get_blackboard_state()["tasks"]
+                nxt = next_step(tasks[tid], tasks, key)
+            except Exception:  # noqa: BLE001
+                pass
+            self._json(409, {"status": "refused", "error": str(e), "next": nxt})
+            return
+        except (ValueError, KeyError) as e:
+            raise HTTPError(400, str(e))
+        t = eng.get_blackboard_state()["tasks"][tid]
+        rec = next((e for e in reversed(t["entries"]) if e.get("id") == eid), None) if eid else None
+        try:
+            nxt = _item_hint(t, key)
+        except Exception:  # noqa: BLE001
+            nxt = None
+        log.info("%s %s:%s/%s (record %s)", action, p.id, tid, key, eid)
+        if self.server.scheduler is not None:
+            self.server.scheduler.poke()
+        self._json(200, {"status": "ok", "project": p.id, "id": eid, "entry": rec, "next": nxt})
 
 
 def lan_address() -> Optional[str]:

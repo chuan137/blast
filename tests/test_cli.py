@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 
 from blast import BlastEngine
-from blast.cli import build_parser, main
+from blast.agents.prompting import item_work
+from blast.cli import _on_person, build_parser, main
+from blast.core.items import items_of, pending_answer
 from fakes import FakeEmbedder, bound_engine
 
 
@@ -1121,3 +1123,53 @@ def test_worktree_flag_needs_a_git_root_and_shows_its_path(run, engine, tmp_path
     assert code == 0 and "worktree: .worktrees/t1 (branch blast/t1, made on its first run)" in out
     code, _, err = cli("bb", "add", "t1", "More", "--role", "explorer", "--worktree")
     assert code == 2 and "goes with --new" in err
+
+
+def test_ask_waits_on_a_person_and_reply_makes_the_item_ready_again(run, engine):
+    _items_task(engine, Item("a", "Pick a library", "explorer"))
+    code, out, err = run("bb", "report", "--ask", "Use A or B?", item="a")
+    assert code == 0, err
+    ask = _entries(engine)[-1]
+    assert ask["action"] == "ASK" and ask["item"] == "a" and ask["question"] == "Use A or B?"
+    assert "its run is over until a person answers" in out
+    assert _state(engine, "a") == "waiting"  # not blocked
+    t = engine.get_blackboard_state()["tasks"]["t1"]
+    assert [it.key for it in _on_person(t)] == ["a"]
+    code, out, _ = run("bb", "ls")
+    assert "t1/a" in out and "waits for an answer" in out
+    code, out, _ = run("bb", "show", "t1", "--item", "a")
+    assert "state waiting" in out and "asked a question" in out
+    code, _, err = run("bb", "report", "--ask", "Again?", item="a")
+    assert code == 3 and "already asked" in err
+
+    code, out, err = run("bb", "reply", "t1/a", "--summary", "Use B.")
+    assert code == 0, err
+    assert _state(engine, "a") == "ready"
+    t = engine.get_blackboard_state()["tasks"]["t1"]
+    assert pending_answer(t["entries"], "a")["text"] == "Use B."
+    assert item_work(items_of(t["entries"])["a"], t)["answer"]["question"] == "Use A or B?"
+
+
+def test_ask_refusals_and_blocked_flow_unchanged(run, engine):
+    _items_task(engine, Item("a", "A", "explorer"), Item("h", "Human", "human"))
+    code, _, err = run("bb", "report", "--ask", "Q?", "--blocked", "--reason", "r", item="a")
+    assert code != 0 and "exclusive" in err
+    code, _, err = run("bb", "report", "--ask", "Q?", "--summary", "done", item="a")
+    assert code != 0 and "--ask takes only" in err
+    code, _, _ = run("bb", "report", "--ask", "Q?", item="h")
+    assert code == 3
+    code, _, _ = run("bb", "reply", "t1/a", "--summary", "unasked")
+    assert code == 3  # no question to answer
+    code, _, err = run("bb", "report", "--blocked", "--reason", "cannot", item="a")
+    assert code == 0, err
+    assert _state(engine, "a") == "blocked"
+
+
+def test_retry_clears_an_unanswered_ask_and_a_stale_answer(run, engine):
+    _items_task(engine, Item("a", "A", "explorer"))
+    run("bb", "report", "--ask", "Q?", item="a")
+    run("bb", "reply", "t1/a", "--summary", "A.")
+    run("bb", "report", "--blocked", "--reason", "x", item="a")
+    run("bb", "retry", "t1/a")
+    t = engine.get_blackboard_state()["tasks"]["t1"]
+    assert pending_answer(t["entries"], "a") is None and _state(engine, "a") == "ready"

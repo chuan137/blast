@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from ..core import headline
-from ..core.items import BLOCKED, REPORT, RETRY, Item, item_state, items_of, run_cost
+from ..core.items import BLOCKED, REPORT, RETRY, Item, item_state, items_of, pending_answer, run_cost
 from .runner import RunContext
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
@@ -56,7 +56,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
             "task": {"title": task.get("title"), "target": task.get("target"),
                      "description": task.get("description"),
                      "constraints": list(task.get("constraints") or [])},
-            "items": items, "retry_note": note,
+            "items": items, "retry_note": note, "answer": pending_answer(entries, item.key),
             "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")}}
 
 
@@ -151,15 +151,34 @@ def after_lines(after: Any) -> List[str]:
     return out
 
 
+def answer_lines(answer: Any, resumed: bool) -> List[str]:
+    """The person's answer to the item's question. A resumed session already knows the question."""
+    if not answer or not answer.get("text"):
+        return []
+    who = f" ({answer['author']})" if answer.get("author") else ""
+    if resumed:
+        return [f"A person answered your question{who}:", "", str(answer["text"]), "",
+                "Continue the item with this answer and end it as before (REPORT, or --ask / --blocked again)."]
+    return [f"You asked a person: {answer.get('question') or '(question not recorded)'}",
+            f"The answer{who}: {answer['text']}",
+            "Continue the item with this answer (the earlier session could not be resumed)."]
+
+
 def worker_prompt(ctx: RunContext) -> str:
-    """The first prompt of a worker item's run, whatever its role."""
+    """The first prompt of a worker item's run, whatever its role. A run that resumes the session
+    of an answered ASK gets only the answer."""
     work = ctx.work or {}
+    if ctx.resume and work.get("answer"):
+        return "\n".join(answer_lines(work["answer"], True))
     lines = task_lines(ctx.task, work.get("task") or {})
     lines += ["", "The item's payload:"] + payload_lines(work.get("payload"))
     lines += [""] + after_lines(work.get("after"))
     guidance = retry_lines(work.get("retry_note"))
     if guidance:
         lines += [""] + guidance
+    given = answer_lines(work.get("answer"), False)
+    if given:
+        lines += [""] + given
     return read_prompt("step_task.md").format(task=ctx.task, role=ctx.role, item=ctx.item or work.get("item"),
                                               title=work.get("title") or "", details="\n".join(lines))
 
@@ -227,4 +246,4 @@ def director_prompt(ctx: RunContext) -> str:
 
 
 __all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "director_prompt", "is_item_run", "item_line", "item_work",
-           "payload_lines", "read_prompt", "retry_lines", "retry_note", "task_lines", "thaw", "worker_prompt"]
+           "answer_lines", "payload_lines", "read_prompt", "retry_lines", "retry_note", "task_lines", "thaw", "worker_prompt"]

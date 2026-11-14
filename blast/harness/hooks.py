@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from ..agents import EXPLORER, PLANNER
 from ..agents.traits import default_role_traits
 from ..core import BlastEngine
-from ..core.items import RoleTraits, item_state, items_of
+from ..core.items import RoleTraits, is_asked, item_state, items_of
 
 
 def _input(stdin) -> Dict[str, Any]:
@@ -50,7 +50,7 @@ def item_owed(t: Dict[str, Any], task: str, key: str,
     if t["status"] != "EXPLORING":
         return None
     item = items_of(t.get("entries") or []).get(key)
-    if item is None or item_state(t, key) in ("done", "blocked", "dropped"):
+    if item is None or item_state(t, key) in ("done", "blocked", "dropped") or is_asked(t.get("entries") or [], key):
         return None
     traits = (roles if roles is not None else default_role_traits()).get(item.role)
     if traits is not None and traits.directs:
@@ -58,6 +58,7 @@ def item_owed(t: Dict[str, Any], task: str, key: str,
                 "`--close STATUS` (or `blast bb report --blocked --reason \"...\"` if you cannot decide)")
     else:
         ends = ("`blast bb report --summary \"...\" --handoff \"...\"` when its success criterion is met, or "
+                "`blast bb report --ask \"...\"` when only a person's answer unblocks it, or "
                 "`blast bb report --blocked --reason \"...\"` when it cannot be met")
     return f"{task} item {key!r} has no REPORT and no BLOCKED. End it with {ends}."
 

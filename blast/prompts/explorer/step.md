@@ -54,6 +54,10 @@ target is wrong):
 blast bb report --blocked --reason "<what stops it, and what you found on the way>"
 ```
 
+When a person's decision would unblock you (not more evidence), prefer
+`blast bb report --ask "<question, options, your recommendation>"` to
+`--blocked`: the item waits for the answer and your session resumes with it.
+
 Either command ends the item, and it matters which one you use: a report starts
 the items that wait for this one at once, on the strength of what you wrote,
 while a block keeps them waiting and hands the decision to the planner. Never

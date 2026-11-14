@@ -56,6 +56,7 @@ Any new kind of work therefore touches `decision`, `admit` and the scheduler.
   | `dropped` | named in a DROP |
   | `blocked` | has a BLOCKED with no RETRY after it |
   | `running` | has an active run |
+  | `waiting` (asked) | its latest ASK has no accepting HUMAN_REPLY or RETRY after it: a person has to answer |
   | `ready` | every `after` key done, role is not `human`, approved if `approve` is set, task not held |
   | `waiting` | anything else: on dependencies or on a person |
 
@@ -82,7 +83,8 @@ Any new kind of work therefore touches `decision`, `admit` and the scheduler.
 | `ITEM` | msg | key, title, role, model, after, max_attempts, final, approve, payload, group (display only) | `harness.add` |
 | `REPORT` | msg | item key, summary, optional `items`, `drop`, `retry` and `close` (director only) | the run, through the harness |
 | `BLOCKED` | msg | item key, reason | a denying gate, the run (`blast bb report --blocked`), or a rejecting HUMAN_REPLY |
-| `HUMAN_REPLY` | msg | item key, text, `reject` (default false) | a person; settles a `human` item, or rejects an item waiting for approval |
+| `ASK` | msg | item key, question | the run (`blast bb report --ask`); the item waits on a person, not blocked |
+| `HUMAN_REPLY` | msg | item key, text, `reject` (default false) | a person; settles a `human` item, answers an item's ASK, or rejects an item waiting for approval or an answer |
 | `APPROVE` | msg | item key | a person; approves an `approve` item |
 | `DROP` | msg | item keys, reason | a person, or the harness for a director's `drop` |
 | `RETRY` | msg | item key, `prompt` (optional) | a person, or the harness for a director's `retry` |
@@ -151,6 +153,13 @@ Worker output:
   which writes BLOCKED. This is a valid end of the run, not a failed attempt. The item's
   dependants stay waiting, and the director sees the block in `why.blocked` when the task goes
   idle. Without it, a negative result would be `done` and start its dependants at once.
+- A run that a person's decision would unblock ends with `blast bb report --ask "..."`, which
+  writes ASK (preferred over `--blocked` in that case). The item is `waiting` on a person
+  (`bb ls`/`show` list it, the dashboard shows an answer box) and no attempt fails. When a person
+  answers (`blast bb reply <task>/<key> --summary "..."` or the dashboard), the item is `ready`
+  again; its next run resumes the same claude session (`--resume`) with the answer as its
+  prompt, and does not count as a new attempt. If that session cannot be resumed, the run starts
+  fresh and its first prompt carries the question and the answer. A RETRY drops a pending answer.
 - A run that ends with neither is a failed attempt; the retry gate blocks the item when attempts
   run out.
 

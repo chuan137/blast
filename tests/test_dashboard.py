@@ -388,3 +388,177 @@ def test_state_exposes_items_and_idle(server, home):
     assert [(i["key"], i["state"], i["result"], i["payload"]) for i in t["items"]] == [
         ("a", "blocked", "dead end", {"target": "map repo", "success": "report path"})]
     assert t["kind"] == "planned" and t["idle"] == "stuck" and t["held"] is None and t["waiting_on_person"] == []
+
+
+def _sh(cwd, *args):
+    import subprocess
+    subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                   check=True, capture_output=True)
+
+
+@pytest.fixture
+def git_project(tmp_path, start_server):
+    root = tmp_path / "repo"
+    root.mkdir()
+    _sh(root, "init", "-b", "main")
+    (root / "a.txt").write_text("a\n")
+    _sh(root, "add", "."), _sh(root, "commit", "-m", "init")
+    home = tmp_path / "home"
+    p = init_project(home, "demo", roots=[str(root)])
+    p.blackboard_file.write_text(json.dumps({**DECLARE, "worktree": True}) + "\n"
+                                 + json.dumps({**DECLARE, "id": "t2#1", "task": "t_plain", "number": 2}) + "\n")
+    return start_server(None, home=home), root
+
+
+def test_git_state_worktree(git_project):
+    srv, root = git_project
+    q = "/api/git?project=demo&task=t_test1"
+    code, res = call(srv, "GET", q)  # worktree not made yet
+    assert code == 200 and res["exists"] is False and res["files"] == []
+    assert res["path"] == str((root / ".worktrees" / "t_test1").resolve())
+
+    wt = root / ".worktrees" / "t_test1"
+    _sh(root, "worktree", "add", "-b", "blast/t_test1", str(wt), "HEAD")
+    (wt / "b.txt").write_text("b\n")
+    _sh(wt, "add", "."), _sh(wt, "commit", "-m", "work")
+    (wt / "a.txt").write_text("changed\n")
+    (wt / "new.txt").write_text("n\n")
+    code, res = call(srv, "GET", q)
+    assert code == 200 and res["exists"] is True and res["branch"] == "blast/t_test1"
+    assert (res["ahead"], res["behind"], res["merged"], res["dirty"]) == (1, 0, False, True)
+    assert {f["path"]: f["status"] for f in res["files"]} == {"a.txt": "M", "new.txt": "??"}
+
+    _sh(root, "merge", "--no-ff", "-m", "merge", "blast/t_test1")
+    code, res = call(srv, "GET", q)
+    assert res["merged"] is True and (res["ahead"], res["behind"]) == (0, 1)
+    code, res = call(srv, "GET", "/api/git?project=demo&task=t1")  # label works too
+    assert code == 200 and res["exists"] is True
+
+
+def test_git_state_plain_task_and_unknown(git_project):
+    srv, root = git_project
+    (root / "a.txt").write_text("dirty\n")
+    code, res = call(srv, "GET", "/api/git?project=demo&task=t_plain")
+    assert code == 200 and res["exists"] and res["branch"] == "main" and res["path"] == str(root.resolve())
+    assert res["files"] == [{"path": "a.txt", "status": "M"}]
+    assert call(srv, "GET", "/api/git?project=demo&task=nope")[0] == 404
+
+
+# -- person actions on items (POST /api/items/*) ---------------------------------------------
+
+from blast.core.items import Item, RoleTraits  # noqa: E402
+from fakes import bound_engine  # noqa: E402
+
+_ROLES = {"explorer": RoleTraits(), "human": RoleTraits()}
+
+
+@pytest.fixture
+def board(tmp_path, start_server):
+    """A server over a temp board with items: ask (human), gate (approval), bad (blocked), ok (done)."""
+    eng = bound_engine(str(tmp_path))
+    eng.declare_task(None, title="Acts")
+    items = [Item(key="ask", title="Which port?", role="human"),
+             Item(key="gate", title="Needs a nod", role="explorer", approve=True),
+             Item(key="bad", title="Fails", role="explorer"),
+             Item(key="ok", title="Fine", role="explorer"),
+             Item(key="later", title="After bad", role="explorer", after=("bad",))]
+    eng.add_items("t1", items, roles=_ROLES)
+    eng.block_item("t1", "bad", "no network")
+    eng.report_item("t1", "ok", "Done.", roles=_ROLES)
+    return start_server(None, home=tmp_path), eng
+
+
+def _act(srv, name, **body):
+    return call(srv, "POST", f"/api/items/{name}", {"task": "t1", **body})
+
+
+def _last(eng):
+    return eng.get_blackboard_state("t1")["entries"][-1]
+
+
+def test_item_reply_settles_a_human_item(board):
+    srv, eng = board
+    code, res = _act(srv, "reply", item="ask", summary="Use 8080.")
+    assert code == 200 and res["status"] == "ok" and "next" in res
+    rec = _last(eng)
+    assert (rec["action"], rec["item"], rec["author"], rec["summary"]) == ("HUMAN_REPLY", "ask", "human", "Use 8080.")
+    assert res["id"] == rec["id"]
+
+
+def test_item_reply_needs_text_and_a_waiting_item(board):
+    srv, eng = board
+    n = len(eng.get_blackboard_state("t1")["entries"])
+    assert _act(srv, "reply", item="ask", summary="  ")[0] == 400
+    code, res = _act(srv, "reply", item="ok", summary="hi")
+    assert code == 409 and "done" in res["error"] and res["next"]
+    assert len(eng.get_blackboard_state("t1")["entries"]) == n
+
+
+def test_item_approve_and_reject(board):
+    srv, eng = board
+    code, res = _act(srv, "approve", item="gate")
+    assert code == 200 and (_last(eng)["action"], _last(eng)["item"], _last(eng)["author"]) == ("APPROVE", "gate", "human")
+    assert _act(srv, "approve", item="gate")[0] == 409  # already approved
+    assert _act(srv, "approve", item="ok")[0] == 409
+    # reject needs a reason, and writes HUMAN_REPLY + BLOCKED
+    assert _act(srv, "reject", item="ask")[0] == 400
+    code, res = _act(srv, "reject", item="ask", reason="wrong question")
+    assert code == 200
+    tail = eng.get_blackboard_state("t1")["entries"][-2:]
+    assert [e["action"] for e in tail] == ["HUMAN_REPLY", "BLOCKED"]
+
+
+def test_item_reject_refuses_a_plain_item(board):
+    srv, _ = board
+    code, res = _act(srv, "reject", item="later", reason="no")
+    assert code == 409 and "drop it instead" in res["error"]
+
+
+def test_item_retry_with_and_without_note(board):
+    srv, eng = board
+    code, res = _act(srv, "retry", item="bad", note="  network is back ")
+    assert code == 200
+    rec = _last(eng)
+    assert (rec["action"], rec["item"], rec["author"], rec["prompt"]) == ("RETRY", "bad", "human", "network is back")
+    eng.block_item("t1", "bad", "again")
+    assert _act(srv, "retry", item="bad")[0] == 200
+    assert "prompt" not in _last(eng)
+
+
+def test_item_retry_on_a_done_item_is_refused_with_next(board):
+    srv, eng = board
+    n = len(eng.get_blackboard_state("t1")["entries"])
+    code, res = _act(srv, "retry", item="ok", note="again")
+    assert code == 409 and "not blocked" in res["error"] and res["next"]
+    assert len(eng.get_blackboard_state("t1")["entries"]) == n
+
+
+def test_item_drop(board):
+    srv, eng = board
+    assert _act(srv, "drop", item="bad")[0] == 400  # reason needed
+    code, res = _act(srv, "drop", item="bad", reason="not needed")
+    assert code == 200
+    rec = _last(eng)
+    assert rec["action"] == "DROP" and rec["author"] == "human" and rec["keys"] == ["bad", "later"]
+    code, res = _act(srv, "drop", item="ok", reason="x")
+    assert code == 409 and "done" in res["error"]
+
+
+def test_item_action_input_errors(board):
+    srv, _ = board
+    assert _act(srv, "retry")[0] == 400  # no item
+    assert call(srv, "POST", "/api/items/retry", {"task": "t9", "item": "a"})[0] == 404
+    assert call(srv, "POST", "/api/items/retry", {"task": "t1", "item": "bad"}, ctype="text/plain")[0] == 415
+
+
+def test_items_view_shows_an_agents_question_as_waiting_for_an_answer():
+    from blast.dashboard import items_view
+    recs = [msg(1, "ITEM", key="a", title="A", role="explorer", after=[]),
+            msg(2, "ASK", item="a", question="Use A or B?", summary="Use A or B?")]
+    view = items_view(recs, {"status": "EXPLORING"})
+    a = view["items"][0]
+    assert a["state"] == "waiting" and a["waits_for"] == "answer" and a["question"] == "Use A or B?"
+    assert view["waiting_on_person"] == ["a"]
+    recs.append(msg(3, "HUMAN_REPLY", item="a", text="B", summary="B", reject=False))
+    a = items_view(recs, {"status": "EXPLORING"})["items"][0]
+    assert a["state"] == "ready" and a["waits_for"] is None and a["question"] is None

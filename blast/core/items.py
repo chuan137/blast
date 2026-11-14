@@ -9,6 +9,7 @@ Record fields used (all messages on the task):
   ITEM        key, title, role, model, after, max_attempts, final, approve, payload, group
   REPORT      item (the item key)
   BLOCKED     item, reason
+  ASK         item, question          (a run asks a person; the item waits for a HUMAN_REPLY)
   HUMAN_REPLY item, text, reject
   APPROVE     item
   RETRY       item
@@ -31,6 +32,7 @@ RELEASE = "RELEASE"
 APPROVE = "APPROVE"
 REPORT = "REPORT"
 BLOCKED = "BLOCKED"
+ASK = "ASK"
 HUMAN_REPLY = "HUMAN_REPLY"
 
 HUMAN_ROLE = "human"
@@ -222,6 +224,38 @@ def _is_blocked(entries: Entries, key: str) -> bool:
     return _last_index(entries, BLOCKED, key) > _last_index(entries, RETRY, key)
 
 
+def is_asked(entries: Entries, key: str) -> bool:
+    """The item's latest ASK has no answer (an accepting HUMAN_REPLY) or RETRY after it."""
+    ask = _last_index(entries, ASK, key)
+    if ask < 0:
+        return False
+    for r in entries[ask + 1:]:
+        if r.get("item") == key and (r.get("action") == RETRY or (r.get("action") == HUMAN_REPLY and not r.get("reject"))):
+            return False
+    return True
+
+
+def pending_answer(entries: Entries, key: str) -> Optional[Dict[str, Any]]:
+    """The answer to an item's question that its next run starts from: ``ask`` (question text),
+    ``text`` (the answer) and the ASK / HUMAN_REPLY ids. The latest ASK has an accepting
+    HUMAN_REPLY after it and no RETRY or later ASK; None otherwise."""
+    ask = _last_index(entries, ASK, key)
+    if ask < 0:
+        return None
+    reply = None
+    for r in entries[ask + 1:]:
+        if r.get("item") != key:
+            continue
+        if r.get("action") == RETRY:
+            return None
+        if r.get("action") == HUMAN_REPLY and not r.get("reject"):
+            reply = r
+    if reply is None:
+        return None
+    return {"ask": entries[ask].get("id"), "question": entries[ask].get("question") or entries[ask].get("summary"),
+            "reply": reply.get("id"), "text": reply.get("text") or reply.get("summary"), "author": reply.get("author")}
+
+
 def _is_approved(entries: Entries, key: str) -> bool:
     return _last_index(entries, APPROVE, key) >= 0
 
@@ -264,6 +298,8 @@ class _Board:
             return "blocked"
         if key in self.running:
             return "running"
+        if is_asked(self.entries, key):
+            return "waiting"
         if (self._deps_done(item) and item.role != HUMAN_ROLE and not self.held
                 and (not item.approve or _is_approved(self.entries, key))):
             return "ready"
@@ -275,7 +311,7 @@ class _Board:
     def on_person(self, key: str) -> bool:
         item = self.items[key]
         return (self.state(key) == "waiting" and self._deps_done(item)
-                and (item.role == HUMAN_ROLE or (item.approve and not _is_approved(self.entries, key))))
+                and (item.role == HUMAN_ROLE or is_asked(self.entries, key) or (item.approve and not _is_approved(self.entries, key))))
 
     def ready(self) -> List[Item]:
         return [it for k, it in self.items.items()
@@ -438,11 +474,11 @@ def _check_acyclic(new: Mapping[str, Item]) -> None:
 
 
 __all__ = [
-    "APPROVE", "AUTO_TAG", "BLOCKED", "Blocked", "CLOSED", "DEFAULT_HARNESS_AUTHOR", "DEFAULT_LIMITS",
+    "APPROVE", "ASK", "AUTO_TAG", "BLOCKED", "Blocked", "CLOSED", "DEFAULT_HARNESS_AUTHOR", "DEFAULT_LIMITS",
     "DEFAULT_MAX_ATTEMPTS", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR", "DEFAULT_PLAN_LIMITS",
     "DEFAULT_STEP_ROLES", "DROP", "HOLD", "HUMAN_REPLY", "HUMAN_ROLE", "ITEM", "Item", "ItemLimits",
     "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "RELEASE", "REPORT", "RETRY",
     "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "held", "idle", "is_auto_task",
     "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
-    "validate_add", "waits_on_person", "why_idle",
+    "is_asked", "pending_answer", "validate_add", "waits_on_person", "why_idle",
 ]

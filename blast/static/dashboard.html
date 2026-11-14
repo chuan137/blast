@@ -307,7 +307,27 @@
     .sb-spec[open] > summary .sb-spec-preview { white-space: normal; color: var(--text-sub); font-weight: 500; }
     .sb-spec-body { margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); font-size: 12.5px; line-height: 1.55; user-select: text; }
     .sb-spec-body > * + * { margin-top: 6px; }
+    .sb-actions { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+    .sb-act-text { width: 100%; font: inherit; font-size: 12px; padding: 6px 8px; border-radius: 6px; background: var(--bg-elevated); color: var(--text-main); border: 1px solid var(--border-subtle); resize: vertical; }
+    .sb-act-btns { display: flex; gap: 6px; }
+    .sb-act-btn { font-size: 12px; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-elevated); color: var(--text-sub); cursor: pointer; }
+    .sb-act-btn.is-primary { border-color: var(--accent-green); color: var(--accent-green); }
     .sb-spec-label { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 2px; }
+    .sb-changes { margin-top: 4px; font-size: 12.5px; color: var(--text-sub); }
+    .sb-changes > summary { cursor: pointer; color: var(--text-faint); display: flex; align-items: center; gap: 6px; line-height: 1.5; }
+    .sb-changes > summary:hover { color: var(--text-main); }
+    .sb-changes > summary::before { content: '▸'; font-size: 10px; transition: transform .15s; flex-shrink: 0; }
+    .sb-changes[open] > summary::before { transform: rotate(90deg); }
+    .sb-changes .ch-add, .wt-badge .ch-add { color: var(--accent-green); }
+    .sb-changes .ch-del, .wt-badge .ch-del { color: #e5534b; }
+    .ch-files { margin: 6px 0 0 0; display: grid; gap: 1px; font: 11.5px ui-monospace, monospace; }
+    .ch-file { display: flex; gap: 8px; } .ch-file span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ch-diff { margin: 6px 0 0 0; padding: 8px 0; max-height: 420px; overflow: auto; border-radius: 8px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); font: 11.5px/1.5 ui-monospace, monospace; user-select: text; }
+    .ch-diff > div { padding: 0 10px; white-space: pre; }
+    .ch-diff .d-add { color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 10%, transparent); }
+    .ch-diff .d-del { color: #e5534b; background: color-mix(in srgb, #e5534b 10%, transparent); }
+    .ch-diff .d-hunk { color: var(--text-faint); } .ch-diff .d-file { color: var(--text-main); font-weight: 600; }
+    .wt-badge { font-size: 11.5px; color: var(--text-faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
     .sb-files { margin: 8px 0 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
     /* Tier 1: Logic / planner routing steps — hidden by default once real steps exist; toggled via View menu (P) */
     .sb-logic { padding-top: 3px; padding-bottom: 5px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
@@ -596,6 +616,7 @@
           <span id="task-title-text" class="bar-title truncate"></span>
           <!-- Task status lives inline with the title: no extra row -->
           <span id="task-status-pill" class="status-quiet"><span class="dot"></span><span id="task-status-text"></span><span class="sep">·</span><span id="task-turns-badge"></span></span>
+          <span id="task-worktree-badge" class="wt-badge hidden"></span>
         </div>
 
         <div id="task-anomaly-pill" class="hidden items-center gap-1 h-8 px-2.5 rounded-lg bg-amber-500/10 text-amber-500 text-[13px]">
@@ -1633,6 +1654,8 @@
         body = text(reply.text || reply.summary);
       } else if (st === 'blocked' && blk) {
         body = text(blk.reason || blk.summary);
+      } else if (st === 'you' && it.question) {
+        body = '<b>Asks:</b> ' + text(it.question);
       } else if (st === 'you') {
         body = escapeHtml(it.waits_for === 'answer' ? 'Waiting for a person to answer.' : 'Starts once a person approves it.');
       }
@@ -1686,9 +1709,143 @@
           '</header>' +
           (body ? '<div class="sb-out">' + body + '</div>' : '') +
           specHtml +
+          (st === 'done' ? renderChanges(task, it) : '') +
+          renderItemActions(task, it) +
           (files.length ? '<div class="sb-files">' + files.map(renderFileLink).join('') + '</div>' : '') +
         '</article>'
       );
+    }
+
+    // A person's actions on an item, by state: an answer box (human item), Approve / Reject
+    // (waiting for approval), Retry with a note / Drop (blocked). POST /api/items/<action>.
+    var ACT_DRAFTS = {};
+
+    function itemActions(it) {
+      if (it.waits_for === 'answer') return ['reply', 'reject'];
+      if (it.waits_for === 'approval') return ['approve', 'reject'];
+      if (it.state === 'blocked') return ['retry', 'drop'];
+      return [];
+    }
+
+    function renderItemActions(task, it) {
+      var acts = itemActions(it);
+      if (!acts.length) return '';
+      var id = (task.id || '') + ':' + it.key;
+      var label = { reply: 'Send answer', reject: 'Reject', approve: 'Approve', retry: 'Retry', drop: 'Drop' };
+      var hint = it.waits_for === 'answer' ? 'Your answer…' : it.waits_for === 'approval' ? 'Reason (needed to reject)…' : 'Note for the next attempt (needed to drop: the reason)…';
+      var inputs = it.waits_for === 'approval'
+        ? '<input class="sb-act-text" type="text"'
+        : '<textarea class="sb-act-text" rows="2"';
+      var draft = ACT_DRAFTS[id] || '';
+      var field = it.waits_for === 'approval'
+        ? inputs + ' placeholder="' + escapeHtml(hint) + '" value="' + escapeHtml(draft) + '" oninput="ACT_DRAFTS[\'' + escapeHtml(id) + '\']=this.value">'
+        : inputs + ' placeholder="' + escapeHtml(hint) + '" oninput="ACT_DRAFTS[\'' + escapeHtml(id) + '\']=this.value">' + escapeHtml(draft) + '</textarea>';
+      return '<div class="sb-actions" data-act-for="' + escapeHtml(it.key) + '">' + field +
+        '<div class="sb-act-btns">' + acts.map(function(a, i) {
+          return '<button type="button" class="sb-act-btn' + (i === 0 ? ' is-primary' : '') + '" data-act="' + a + '" onclick="submitItemAction(\'' +
+            escapeHtml(task.id || '') + '\',\'' + escapeHtml(it.key) + '\',\'' + a + '\')">' + label[a] + '</button>';
+        }).join('') + '</div></div>';
+    }
+
+    function itemActionBody(action, text) {
+      text = (text || '').trim();
+      if (action === 'reply') return text ? { summary: text } : null;
+      if (action === 'reject') return text ? { reason: text } : null;
+      if (action === 'drop') return { reason: text || 'dropped from the dashboard' };
+      if (action === 'retry') return text ? { note: text } : {};
+      return {};
+    }
+
+    function submitItemAction(taskId, key, action) {
+      var id = taskId + ':' + key;
+      var extra = itemActionBody(action, ACT_DRAFTS[id]);
+      if (!extra) { showToast(action === 'reply' ? 'Write an answer first' : 'Write the reason first'); return; }
+      fetch('/api/items/' + action, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.assign({ project: currentProjectId, task: taskId, item: key, author: 'human' }, extra))
+      }).then(function(res) {
+        return res.json().catch(function() { return {}; }).then(function(b) { return { ok: res.ok, b: b }; });
+      }).then(function(r) {
+        if (r.ok) { delete ACT_DRAFTS[id]; showToast('✓ ' + action + ' ' + key); }
+        else showToast((r.b.error || 'Failed') + (r.b.next ? ' — next: ' + r.b.next : ''));
+        loadLiveState();
+      }).catch(function(err) { showToast('Server error: ' + err.message); });
+    }
+
+    // Git changes of an item's latest run: a compact line that opens to files + the unified diff
+    // (refs/<task>/<item>.diff, fetched when opened and cached).
+    var DIFFS = {};
+    var GIT_STATE = {};
+
+    function plural(n, w) { return n + ' ' + w + (n === 1 ? '' : 's'); }
+
+    function changesSummary(g) {
+      var n = (g.files || []).length, k = (g.commits || []).length;
+      return plural(n, 'file') + ' · <span class="ch-add">+' + (g.added || 0) + '</span> <span class="ch-del">−' + (g.deleted || 0) + '</span> · ' + plural(k, 'commit');
+    }
+
+    function renderDiff(text) {
+      return '<div class="ch-diff">' + String(text || '').replace(/\n$/, '').split('\n').map(function(l) {
+        var c = /^(diff --git|index |--- |\+\+\+ |new file|deleted file|similarity|rename )/.test(l) ? 'd-file'
+          : l.indexOf('@@') === 0 ? 'd-hunk' : l[0] === '+' ? 'd-add' : l[0] === '-' ? 'd-del' : '';
+        return '<div' + (c ? ' class="' + c + '"' : '') + '>' + (escapeHtml(l) || ' ') + '</div>';
+      }).join('') + '</div>';
+    }
+
+    function fetchDiff(ref) {
+      if (DIFFS[ref] && DIFFS[ref].loading) return;
+      DIFFS[ref] = { loading: true };
+      fetch('/api/file?' + (currentProjectId ? 'project=' + encodeURIComponent(currentProjectId) + '&' : '') + 'path=' + encodeURIComponent(ref))
+        .then(function(r) { return r.json().then(function(b) { return r.ok ? { content: b.content } : { error: (b && b.error) || 'HTTP ' + r.status }; }); })
+        .catch(function() { return { error: 'Could not reach blast-server' }; })
+        .then(function(d) { DIFFS[ref] = d; renderActiveView(); });
+    }
+
+    function renderChanges(task, it) {
+      var g = it.git;
+      if (!g || !(g.files || []).length && !(g.commits || []).length) return '';
+      var key = 'changes:' + (task.id || '') + ':' + it.key;
+      var open = typeof streamState !== 'undefined' && streamState.expand && streamState.expand[key];
+      var body = '';
+      if (open) {
+        body = '<div class="ch-files">' + (g.files || []).map(function(f) {
+          return '<div class="ch-file"><span>' + escapeHtml(f.path) + '</span><span class="ch-add">+' + (f.added || 0) + '</span><span class="ch-del">−' + (f.deleted || 0) + '</span></div>';
+        }).join('') + '</div>';
+        var d = g.diff_ref ? DIFFS[g.diff_ref] : null;
+        if (!g.diff_ref) body += '';
+        else if (d && d.content != null) body += renderDiff(d.content);
+        else if (d && d.error) body += '<div class="ch-file">' + escapeHtml(d.error) + '</div>';
+        else { body += '<div class="ch-file">Loading diff…</div>'; if (!d && typeof fetchDiff === 'function' && typeof fetch === 'function') fetchDiff(g.diff_ref); }
+      }
+      return '<details class="sb-changes"' + (open ? ' open' : '') + ' ontoggle="if (typeof streamState !== \'undefined\') { streamState.expand[\'' + escapeHtml(key) + '\'] = this.open; if (this.open) renderActiveView(); }">' +
+        '<summary>' + changesSummary(g) + '</summary>' + body + '</details>';
+    }
+
+    function renderWorktreeBadge(g) {
+      if (!g || !g.path) return '';
+      if (!g.exists) return 'no worktree';
+      var parts = [escapeHtml(g.branch || 'detached')];
+      var n = (g.files || []).length;
+      if (n) parts.push(n + ' dirty');
+      if (g.ahead) parts.push(g.ahead + ' ahead');
+      if (g.merged) parts.push('merged');
+      return parts.join(' · ');
+    }
+
+    function loadGitState() {
+      var tid = currentTaskId, el = document.getElementById('task-worktree-badge');
+      if (!isServerMode || !tid || !el) return;
+      fetch('/api/git?' + (currentProjectId ? 'project=' + encodeURIComponent(currentProjectId) + '&' : '') + 'task=' + encodeURIComponent(tid))
+        .then(function(r) { return r.json(); })
+        .then(function(g) {
+          if (tid !== currentTaskId || !g || g.error) return;
+          GIT_STATE[tid] = g;
+          var h = renderWorktreeBadge(g);
+          el.innerHTML = h;
+          el.title = g.path || '';
+          el.classList.toggle('hidden', !h);
+        })
+        .catch(function() {});
     }
 
     // DROP / HOLD / RELEASE: harness bookkeeping, one faint line
@@ -3241,6 +3398,7 @@
           renderTaskHeader();
           renderActiveView();
           populateInspectorFiles();
+          loadGitState();
         })
         .catch(function() {});
     }

@@ -74,7 +74,7 @@ def running_keys(entries: Sequence[Dict[str, Any]], now: Optional[float] = None,
 
 def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str], *,
                  max_age: Optional[float] = None, model: Optional[str] = None,
-                 now: Optional[float] = None) -> Optional[Tuple[str, int]]:
+                 item: Optional[str] = None, now: Optional[float] = None) -> Optional[Tuple[str, int]]:
     """(session_id, runs in that session) to resume for ``role`` in ``cwd``, or None.
 
     Only a session whose latest run finished ``ok`` is resumed. After an error, timeout
@@ -83,12 +83,13 @@ def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str
 
     ``max_age``: resume only if that run finished at most this many seconds ago, so the
     resumed session still hits the prompt cache. ``model``: resume only a session that ran
-    on this model (the cache is per model).
+    on this model (the cache is per model). ``item``: only runs of this work item count (the
+    session of an answered ASK).
     """
     runs = pair_runs(entries)
     for run in reversed(runs):
         s, f = run["started"], run["finished"]
-        if s.get("role") != role or s.get("cwd") != cwd:
+        if s.get("role") != role or s.get("cwd") != cwd or (item is not None and s.get("item") != item):
             continue
         if f is None or f.get("outcome") != "ok":
             return None
@@ -145,5 +146,6 @@ def run_summary(run: Run, now: Optional[float] = None, alive: Alive = pid_alive)
         "model": s.get("model"),
         "usage": (f.get("data") or {}).get("usage"),
         "models": (f.get("data") or {}).get("models"),
+        "git": (f.get("data") or {}).get("git"),
         "active": run_is_active(run, now, alive),
     }

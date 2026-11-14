@@ -46,6 +46,9 @@ STORY_STUBS = """
 const renderLead = s => '<p>' + escapeHtml(s) + '</p>', cleanLead = s => s, fmtFull = String, ICON_PLUS = '';
 const splitSummary = s => ({head: String(s).split('\\n')[0]}), fmtClock = ts => '@' + ts;
 const renderFileLink = f => '<a>' + escapeHtml(f.path) + '</a>', eventRow = o => o.label + '|' + o.headHtml;
+// story blocks also render changes and person actions; their own tests cover them
+function renderChanges() { return ''; }
+function renderItemActions() { return ''; }
 """
 
 
@@ -59,7 +62,7 @@ def test_dashboard_tells_an_item_task_as_a_story():
     script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + STORY_STUBS + _vars(
         html, "ROLE_HUE", "FOLDED", "QUIET", "ITEM_MARK") + _functions(
         html, "entriesOf", "eventsOf", "isRunEvent", "timelineOf", "itemsOf", "itemByKey", "itemStateKey",
-        "itemStateLabel", "runModelName", "entryFiles", "storyState", "storyItems", "lastOf", "renderStoryBlock",
+        "itemStateLabel", "runModelName", "entryFiles", "storyState", "storyItems", "lastOf", "renderStoryBlock", "renderChanges",
         "renderQuietRow", "planNext")
     item = lambda key, title, role, state, **kw: {"key": key, "title": title, "role": role, "model": None,
                                                  "after": [], "group": None, "final": False, "state": state,
@@ -344,3 +347,70 @@ console.log(JSON.stringify({r1, r2, r3}));
     assert "#0" not in r3
 
 
+
+
+def test_dashboard_renders_changes_line_diff_and_worktree_badge():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    html = ui_html().decode()
+    script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + _vars(
+        html, "DIFFS", "GIT_STATE") + _functions(
+        html, "plural", "changesSummary", "renderDiff", "renderChanges", "renderWorktreeBadge")
+    git = {"files": [{"path": "calc.py", "added": 3, "deleted": 1}, {"path": "t<x>.py", "added": 2, "deleted": 0}],
+           "commits": [{"sha": "a" * 40, "subject": "fix"}], "added": 5, "deleted": 1, "diff_ref": "refs/t1/fix.diff"}
+    diff = "diff --git a/calc.py b/calc.py\n--- a/calc.py\n+++ b/calc.py\n@@ -1 +1 @@\n-a - b\n+a + <b>\n ctx\n"
+    script += f"""
+const streamState = {{expand: {{}}}};
+const task = {{id: 't1'}}, it = {{key: 'fix', git: {json.dumps(git)}}};
+const closed = renderChanges(task, it);
+streamState.expand['changes:t1:fix'] = true;
+const loading = renderChanges(task, it);
+DIFFS['refs/t1/fix.diff'] = {{content: {json.dumps(diff)}}};
+const open = renderChanges(task, it);
+console.log(JSON.stringify({{closed, loading, open, none: renderChanges(task, {{key: 'x', git: null}}),
+  wt: renderWorktreeBadge({{path: '/r', exists: true, branch: 'blast/t1', files: [1, 2], ahead: 3, merged: false}}),
+  merged: renderWorktreeBadge({{path: '/r', exists: true, branch: 'blast/t1', files: [], ahead: 0, merged: true}}),
+  gone: renderWorktreeBadge({{path: '/r', exists: false}})}}));
+"""
+    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert "2 files" in res["closed"] and "+5" in res["closed"] and "−1" in res["closed"] and "1 commit<" in res["closed"]
+    assert "<details" in res["closed"] and " open" not in res["closed"].split(">")[0] and "ch-diff" not in res["closed"]
+    assert "Loading diff" not in res["closed"] and "Loading diff" in res["loading"] and "calc.py" in res["loading"]
+    assert "t&lt;x&gt;.py" in res["open"]
+    assert '<div class="d-add">+a + &lt;b&gt;</div>' in res["open"] and '<div class="d-del">-a - b</div>' in res["open"]
+    assert '<div class="d-hunk">@@ -1 +1 @@</div>' in res["open"] and 'd-file' in res["open"]
+    assert res["none"] == ""
+    assert res["wt"] == "blast/t1 · 2 dirty · 3 ahead" and res["merged"] == "blast/t1 · merged" and res["gone"] == "no worktree"
+
+
+def test_dashboard_item_action_buttons_by_state():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    html = ui_html().decode()
+    script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + _vars(
+        html, "ACT_DRAFTS") + _functions(html, "itemActions", "renderItemActions", "itemActionBody")
+    script += """
+const task = {id: 't1'};
+const mk = (state, waits) => ({key: 'k', state, waits_for: waits || null});
+const btns = it => (renderItemActions(task, it).match(/data-act="(\\w+)"/g) || []).map(m => m.slice(10, -1));
+const out = {};
+for (const [n, it] of Object.entries({human: mk('ready', 'answer'), approval: mk('ready', 'approval'),
+  blocked: mk('blocked'), done: mk('done'), running: mk('running'), dropped: mk('dropped'), ready: mk('ready'), waiting: mk('waiting')}))
+  out[n] = btns(it);
+out.box = renderItemActions(task, mk('ready', 'answer')).includes('<textarea');
+out.note = renderItemActions(task, mk('blocked')).includes('<textarea');
+out.none = renderItemActions(task, mk('done'));
+out.body = [itemActionBody('reply', ' hi '), itemActionBody('reply', ' '), itemActionBody('reject', ''),
+  itemActionBody('retry', ''), itemActionBody('retry', ' n '), itemActionBody('drop', ''), itemActionBody('approve', 'x')];
+console.log(JSON.stringify(out));
+"""
+    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert res["human"] == ["reply", "reject"] and res["approval"] == ["approve", "reject"]
+    assert res["blocked"] == ["retry", "drop"]
+    for quiet in ("done", "running", "dropped", "ready", "waiting"):
+        assert res[quiet] == []
+    assert res["none"] == "" and res["box"] and res["note"]
+    assert res["body"] == [{"summary": "hi"}, None, None, {}, {"note": "n"},
+                           {"reason": "dropped from the dashboard"}, {}]
