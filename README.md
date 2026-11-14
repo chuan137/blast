@@ -72,6 +72,10 @@ blast.query_events("tensor padding", filter_repo="vision-driver", top_k=3)
 
 ## Agents: `blast` CLI, skill and hooks
 
+For a task-oriented guide (the `/blast` skill in Claude Code, auto mode with
+background agents, wrapped sessions, autocompletion) see
+[`docs/agent-cli.md`](docs/agent-cli.md).
+
 Agents drive the blackboard turn loop through the `blast` CLI (a bash tool), so
 they need no Python glue. Every write goes through `BlastEngine`, which enforces
 one action per turn, the decider step, the budget and the mechanical stop rules.

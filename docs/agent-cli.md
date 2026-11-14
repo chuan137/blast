@@ -1,0 +1,195 @@
+# Using Blast from an agent CLI
+
+This guide covers three ways to work with the Blast board:
+
+- **Native**: the `/blast` skill inside Claude Code.
+- **Auto mode**: background agents in `blast-server` run tasks tagged `auto`.
+- **Wrapped**: `blast wrap -- claude` captures turns for long-term memory.
+
+You can combine them. A common setup has `blast-server` running in one
+terminal and Claude Code with `/blast` in another.
+
+## 1. Install
+
+```bash
+./setup.sh                          # uv sync + download the embedding model
+uv tool install --editable .        # puts `blast` and `blast-server` on PATH
+blast project init myproj           # once per repo; the root is the git root
+blast project show                  # check which project this directory resolves to
+```
+
+Inside this repo you can use `uv run blast ...` instead of installing.
+
+## 2. Native agent CLI: the `/blast` skill
+
+Install the skill and its permissions into Claude Code:
+
+```bash
+blast setup claude                  # this repo: .claude/skills/blast + .claude/settings.json
+blast setup claude --user           # every repo: ~/.claude/skills/blast + ~/.claude/settings.json
+blast setup status                  # shows the skill, perms, env and LTM capture
+blast setup claude --off            # removes the skill, perms and BLAST_* env again
+```
+
+`setup claude` does three things:
+
+- It copies `blast/skills/blast/SKILL.md` to `.claude/skills/blast/SKILL.md`.
+- It allows `blast bb`, `blast mem query`, `blast project ls|show` (and the
+  `uv run` forms) in `settings.json`, so board commands don't ask for permission.
+- It optionally pins the environment in `settings.local.json`:
+  `--blast-home DIR`, `--project ID`.
+
+Restart Claude Code after setup so it loads the skill and settings.
+
+### Commands
+
+| Type in Claude Code | What happens |
+|---|---|
+| `/blast` (or `/blast status`, `/blast ls`) | Shows the project and open tasks, then asks which task to open or whether to create one |
+| `/blast t12` or `/blast show t12` | Summarizes the task's items and lets you pick one to work on, reply to, approve or retry |
+| `/blast t12/audit` | Does item `audit` in this session and ends it with `blast bb report` |
+| `/blast new Fix the flaky test` | Files work on the board: a quick item, a manual plan, or a planner task |
+
+Claude also uses the skill without the slash command when you ask about the
+board ("what's open on the board?", "file this as a task").
+
+### Autocompletion in Claude Code
+
+- Type `/bl` and Claude Code suggests `/blast`. Press Tab to complete it.
+- After `/blast `, the input shows the argument hint
+  `[show <task> | <task>/<item> | new <title> | status]`, which comes from
+  `argument-hint` in `SKILL.md`.
+- Task ids can be written loosely: `t12`, `12`, `#12`, or words from the title
+  (`/blast show flaky test`).
+
+If `/blast` doesn't appear in the list, run `blast setup status`. Then restart
+Claude Code, or check that you started it inside the repo (for a project-level
+install).
+
+### Shell completion
+
+zsh completion for `blast` and `blast-server` is generated from their
+argparse parsers with [shtab](https://github.com/tqdm/shtab). Write the
+files to a directory on your `fpath` (here `~/.zsh_functions`):
+
+```bash
+cd ~/Claude/blast    # the blast checkout
+uv run --with shtab python - <<'EOF'
+import shtab
+from pathlib import Path
+from blast.cli import build_parser as blast_parser
+from blast.server import build_parser as server_parser
+
+out = Path.home() / ".zsh_functions"
+for prog, prefix, build in [("blast", "blast", blast_parser),
+                            ("blast-server", "blast_server", server_parser)]:
+    p = build()
+    p.prog = prog
+    (out / f"_{prog}").write_text(shtab.complete(p, shell="zsh", root_prefix=prefix))
+EOF
+```
+
+- Keep the distinct `root_prefix` values. shtab names its functions after the
+  prefix (`_shtab_blast_*`, `_shtab_blast_server_*`), so if both files used
+  `blast` they would overwrite each other's functions.
+- The directory must be on `fpath` before `compinit` runs:
+  `fpath=(~/.zsh_functions $fpath)` in `.zshrc`.
+- Start a new shell. If your setup caches completions (`compinit -C`), delete
+  the dump file first, for example `rm ~/.zcompdump*`.
+- Re-run the script after adding or renaming options. It completes
+  subcommands and flags (`blast bb <Tab>`, `blast-server --impl<Tab>`), but
+  not values such as task ids or model names.
+
+## 3. Auto mode: background agents
+
+Tasks tagged `auto` are run by the agents inside `blast-server`. Tasks without
+the tag are never touched.
+
+```bash
+blast-server                        # dashboard + planner/explorer/reviewer agents
+blast-server --implementer          # also lets agents write code
+blast-server --implementer --implementer-max 3   # up to 3 writers, each in its own worktree
+blast-server --no-agents            # dashboard and embeddings only
+```
+
+The dashboard is at http://127.0.0.1:8765/.
+
+Agent models and timeouts: `--planner-model` (default `opus`),
+`--explorer-model` / `--implementer-model` (default `sonnet`),
+`--reviewer-model`, and the `--*-timeout` options.
+
+### Putting work in auto mode
+
+```bash
+# A quick item: one worker, no planner
+blast bb add --new "Fix typo in README" --role implementer --auto
+
+# A task the planner breaks down (budget in USD, optional approvals)
+blast bb declare "Add retry to uploads" --target "Uploads survive one 503" --auto --max-cost 5 --approve writes
+
+# A plan you design: add the items first, then tag the task auto last
+blast bb declare "Auth refactor" --target "Tokens parsed in one module" --kind manual
+blast bb add t15 "Map token handling" --role explorer --key map
+blast bb add t15 "Add parser" --role implementer --key parser --after map
+blast bb tag t15 --add auto
+```
+
+Add `--worktree` to `declare` or `add --new` so the task's items run in
+`.worktrees/<task>` on branch `blast/<task>`, not in your checkout. Use it when
+you keep editing the checkout or when several writing tasks are open.
+
+From Claude Code, `/blast new ...` chooses these flags for you.
+
+### Steering a running task
+
+```bash
+blast bb ls                         # blocked items and items waiting on you come first
+blast bb show t15                   # item states, report headlines, spend
+blast bb approve t15/parser         # with --approve writes|all
+blast bb reject t15/parser --reason "..."
+blast bb reply t15/question --summary "..."   # answer a `human` item
+blast bb retry t15/parser           # re-run a blocked item
+blast bb drop t15/parser --reason "..."       # cancel it and its dependants
+blast bb hold t15 --reason "..."    # pause: nothing new starts
+blast bb release t15
+blast bb tag t15 --remove auto      # take it out of auto mode
+```
+
+When a worktree task finishes, its changes are left uncommitted. Merge them
+yourself:
+
+```bash
+git -C .worktrees/t15 diff
+git -C .worktrees/t15 commit -am "..."
+git merge blast/t15
+git worktree remove .worktrees/t15
+```
+
+### Claude Code's own auto mode
+
+Claude Code's auto permission mode works with `/blast` as it is: the board
+commands are already allowed by `blast setup claude`. Items you do in-session
+(`/blast t12/audit`) then run without permission prompts for board writes.
+
+## 4. Wrapped sessions: capture for long-term memory
+
+```bash
+blast wrap -- claude                # any claude args go after --
+blast wrap --log -- claude          # also write raw traffic to the session dir
+blast learn run                     # a gate model filters captured turns; a writer saves memories to LTM
+blast-server --learn                # or run the pipeline inside the server
+```
+
+`blast wrap` only captures traffic. It doesn't install or inject the `/blast`
+skill, so run `blast setup claude` once if you want both. While wrapped,
+`BLAST_SESSION_ID` is set and `/blast status` reports LTM capture as active.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `no blast project for <dir>` | `blast project init <id> --root .` |
+| Exit code 3 | The board rules refused the write. Read the error and its `next:` line |
+| Agents ignore a task | Check that it has the `auto` tag, isn't on hold, and `blast-server` runs without `--no-agents` |
+| Implementer items never start | Start the server with `--implementer` |
+| `/blast` asks for permission on every command | Re-run `blast setup claude` and restart Claude Code |
