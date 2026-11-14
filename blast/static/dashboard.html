@@ -19,7 +19,7 @@
       --border-subtle: rgba(0, 0, 0, 0.07);
       --border-medium: rgba(0, 0, 0, 0.12);
       --text-main: #18181b;
-      --text-body: #3f3f46;
+      --text-body: #27272a;
       --text-sub: #52525b;
       --text-faint: #a1a1aa;
       --accent-green: #10b981;
@@ -28,9 +28,9 @@
       --accent-purple: #8b5cf6;
       --accent-pink: #db2777;
       --accent-cyan: #0891b2;
-      --code-fg: #4f46e5;
-      --code-bg: rgba(79, 70, 229, 0.08);
-      --code-border: rgba(79, 70, 229, 0.18);
+      --code-fg: #27272a;
+      --code-bg: rgba(0, 0, 0, 0.045);
+      --code-border: rgba(0, 0, 0, 0.08);
     }
 
     html.dark {
@@ -40,7 +40,7 @@
       --border-subtle: rgba(255, 255, 255, 0.07);
       --border-medium: rgba(255, 255, 255, 0.14);
       --text-main: #f4f4f6;
-      --text-body: #d4d4d8;
+      --text-body: #e4e4e7;
       --text-sub: #9ca3af;
       --text-faint: #6b7280;
       --accent-green: #34d399;
@@ -49,15 +49,16 @@
       --accent-purple: #a78bfa;
       --accent-pink: #f472b6;
       --accent-cyan: #22d3ee;
-      --code-fg: #a5b4fc;
-      --code-bg: rgba(129, 140, 248, 0.13);
-      --code-border: rgba(129, 140, 248, 0.24);
+      --code-fg: #e4e4e7;
+      --code-bg: rgba(255, 255, 255, 0.06);
+      --code-border: rgba(255, 255, 255, 0.1);
     }
 
     body {
       background-color: var(--bg-canvas);
       color: var(--text-main);
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-weight: 450;
       transition: background-color 0.2s ease, color 0.2s ease;
     }
 
@@ -71,45 +72,36 @@
     ::-webkit-scrollbar-thumb { background: rgba(156, 163, 175, 0.25); border-radius: 9999px; }
     ::-webkit-scrollbar-thumb:hover { background: rgba(156, 163, 175, 0.45); }
 
-    .prose-minimal { font-size: 13.5px; line-height: 1.65; color: var(--text-body); user-select: text; }
+    .prose-minimal { font-size: 13.5px; font-weight: 450; line-height: 1.68; color: var(--text-body); user-select: text; }
     .prose-minimal h1 { font-size: 16px; font-weight: 650; margin-top: 0.5rem; margin-bottom: 0.5rem; color: var(--text-main); }
-    .prose-minimal h1.doc-title { font-size: 17px; line-height: 1.35; letter-spacing: -0.01em; margin-top: 0; margin-bottom: 0.85rem;
+    .prose-minimal h1.doc-title { font-size: 16.5px; line-height: 1.35; letter-spacing: -0.01em; margin-top: 0; margin-bottom: 0.85rem;
       padding-bottom: 0.65rem; border-bottom: 1px solid var(--border-subtle); }
     .prose-minimal .doc-head { margin-bottom: 0.9rem; padding-bottom: 0.7rem; border-bottom: 1px solid var(--border-subtle); }
     .prose-minimal .doc-head h1.doc-title { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
     .prose-minimal .doc-kicker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 11.5px; color: var(--text-faint); }
-    .prose-minimal h2 { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 650; letter-spacing: -0.005em;
-      margin-top: 1.25rem; margin-bottom: 0.5rem; padding-bottom: 0.3rem; border-bottom: 1px solid var(--border-subtle); color: var(--text-main); }
+    .prose-minimal h2 { font-size: 13.5px; font-weight: 650; letter-spacing: -0.005em;
+      margin-top: 1.25rem; margin-bottom: 0.45rem; color: var(--text-main); }
     .prose-minimal > h2:first-child, .prose-minimal .doc-head + h2 { margin-top: 0.2rem; }
-    .prose-minimal h2::before { content: ''; width: 3px; height: 13px; border-radius: 2px; background: var(--accent-blue); flex-shrink: 0; }
-    .prose-minimal h3 { font-size: 13px; font-weight: 600; margin-top: 0.95rem; margin-bottom: 0.35rem; color: var(--text-main); }
-    .prose-minimal p { margin-bottom: 0.65rem; line-height: 1.65; color: var(--text-body); font-size: 13.5px; }
-    .prose-minimal ul { list-style-type: disc; margin-left: 1.25rem; margin-bottom: 0.75rem; color: var(--text-body); font-size: 13.5px; }
-    .prose-minimal ol { list-style-type: decimal; margin-left: 1.25rem; margin-bottom: 0.75rem; color: var(--text-body); font-size: 13.5px; }
-    .prose-minimal li { margin-bottom: 0.4rem; line-height: 1.62; }
+    .prose-minimal h3 { font-size: 13px; font-weight: 650; margin-top: 0.95rem; margin-bottom: 0.35rem; color: var(--text-main); }
+    .prose-minimal p { margin-bottom: 0.65rem; line-height: 1.68; color: var(--text-body); font-size: 13.5px; font-weight: 450; }
+    .prose-minimal ul { list-style-type: disc; margin-left: 1.25rem; margin-bottom: 0.75rem; color: var(--text-body); font-size: 13.5px; font-weight: 450; }
+    .prose-minimal ol { list-style-type: decimal; margin-left: 1.25rem; margin-bottom: 0.75rem; color: var(--text-body); font-size: 13.5px; font-weight: 450; }
+    .prose-minimal li { margin-bottom: 0.4rem; line-height: 1.65; }
     .prose-minimal li::marker { color: var(--text-faint); }
-    .prose-minimal code, .rich code { padding: 1px 5px; border-radius: 5px; background: var(--code-bg); border: 1px solid var(--code-border);
+    .prose-minimal code, .rich code { padding: 1px 5px; border-radius: 4px; background: var(--code-bg); border: 1px solid var(--code-border);
       color: var(--code-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 500; }
-    .prose-minimal code.hl-env, .rich code.hl-env { background: color-mix(in srgb, var(--accent-amber) 11%, transparent);
-      border-color: color-mix(in srgb, var(--accent-amber) 28%, transparent); color: var(--accent-amber); }
-    .prose-minimal code.hl-net, .rich code.hl-net { background: color-mix(in srgb, var(--accent-cyan) 11%, transparent);
-      border-color: color-mix(in srgb, var(--accent-cyan) 28%, transparent); color: var(--accent-cyan); }
-    .prose-minimal code.hl-endpoint, .rich code.hl-endpoint { background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
-      border-color: color-mix(in srgb, var(--accent-blue) 30%, transparent); color: var(--accent-blue); font-weight: 600; }
-    .prose-minimal code.hl-handle, .rich code.hl-handle { background: color-mix(in srgb, var(--accent-purple) 12%, transparent);
-      border-color: color-mix(in srgb, var(--accent-purple) 28%, transparent); color: var(--accent-purple); }
-    .prose-minimal .hl-lead, .rich .hl-lead { font-weight: 650; color: var(--text-main);
-      background: color-mix(in srgb, var(--accent-blue) 10%, transparent); padding: 1px 6px; border-radius: 4px; margin-right: 2px; }
-    .prose-minimal .hl-kv, .rich .hl-kv { display: inline-flex; align-items: baseline; gap: 2px; padding: 0 5px; border-radius: 5px;
-      background: var(--bg-elevated); border: 1px solid var(--border-medium); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
-    .prose-minimal .hl-k, .rich .hl-k { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; font-weight: 600; color: var(--accent-cyan); }
+    .prose-minimal .hl-lead, .rich .hl-lead { font-weight: 650; color: var(--text-main); }
+    .prose-minimal .hl-kv, .rich .hl-kv { display: inline-flex; align-items: baseline; gap: 2px; padding: 1px 5px; border-radius: 4px;
+      background: var(--code-bg); border: 1px solid var(--code-border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .prose-minimal .hl-k, .rich .hl-k { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 500; color: var(--text-sub); }
     .prose-minimal .hl-eq, .rich .hl-eq { color: var(--text-faint); margin: 0 1px; }
-    .prose-minimal .hl-v, .rich .hl-v { color: var(--text-main); font-weight: 500; }
-    .prose-minimal a, .rich a { color: var(--accent-blue); text-decoration: underline; text-underline-offset: 2px; font-weight: 500; }
+    .prose-minimal .hl-v, .rich .hl-v { color: var(--code-fg); font-weight: 450; }
+    .prose-minimal a, .rich a { color: var(--text-main); text-decoration: underline; text-decoration-color: var(--border-medium); text-underline-offset: 3px; }
+    .prose-minimal a:hover, .rich a:hover { text-decoration-color: var(--text-main); }
     .prose-minimal pre { background: var(--bg-elevated); border: 1px solid var(--border-subtle); padding: 0.75rem; border-radius: 0.5rem; overflow-x: auto; margin-bottom: 0.85rem; }
     .prose-minimal pre code { background: transparent; border: 0; padding: 0; color: var(--text-sub); font-size: 0.82rem; font-weight: 400; }
     .prose-minimal hr { border-color: var(--border-subtle); margin: 1.25rem 0; }
-    .prose-minimal blockquote { border-left: 2px solid var(--accent-blue); padding-left: 0.75rem; font-style: italic; color: var(--text-sub); margin-bottom: 0.75rem; }
+    .prose-minimal blockquote { border-left: 2px solid var(--border-medium); padding-left: 0.75rem; font-style: italic; color: var(--text-sub); margin-bottom: 0.75rem; }
     .prose-minimal table { display: block; overflow-x: auto; width: 100%; border-collapse: collapse; margin-bottom: 1rem; font-size: 0.82rem; }
     .prose-minimal th, .prose-minimal td { border: 1px solid var(--border-subtle); padding: 0.45rem 0.65rem; text-align: left; }
     .prose-minimal th { background: var(--bg-elevated); font-weight: 600; color: var(--text-main); }
@@ -288,7 +280,7 @@
     .msg-model { flex-shrink: 0; font-size: 11.5px; color: var(--text-faint); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
     .sb { position: relative; margin: 0; padding: 8px 12px 12px 30px; border-radius: 10px; border: 1px solid transparent; background: transparent; }
     .sb::before { content: ''; position: absolute; left: 11px; top: 0; bottom: 0; width: 1.5px; background: var(--border-medium); }
-    .stream > .sb:first-child::before, .day-sep + .sb::before, body:not(.show-logic) .sb-logic + .sb:not(.sb-logic)::before { top: 14px; }
+    .stream > .sb:first-child::before, :not(.sb) + .sb::before, .sb-running + .sb::before, .sb-you + .sb::before, .sb-result + .sb::before, body:not(.show-logic) .sb-logic + .sb:not(.sb-logic)::before { top: 14px; }
     .sb-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 13px; line-height: 20px; }
     .sb-mark { position: absolute; left: 4px; top: 11px; width: 16px; height: 14px; line-height: 14px; text-align: center;
       font-style: normal; font-size: 11px; color: var(--sb-hue); background: var(--bg-canvas); z-index: 1; }
@@ -301,8 +293,10 @@
     .sb-done .sb-mark { color: var(--accent-green); }
     .sb-meta { margin-left: auto; font-size: 11.5px; color: var(--text-faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
     .sb:hover .sb-model { display: inline; }
-    .sb-out { margin: 4px 0 0 0; font-size: 13.5px; line-height: 1.6; color: var(--text-body); user-select: text; }
+    .sb-out { margin: 5px 0 0 0; font-size: 13.5px; font-weight: 450; line-height: 1.65; color: var(--text-body); user-select: text; }
     .sb-out p, .sb-out .rich p { margin: 0; }
+    .sb-out .rich > p:first-child { color: inherit; }
+    .sb-out .rich > * + * { margin-top: 5px; }
     .sb-out .rich + .rich { margin-top: 6px; }
     .sb-spec { margin-top: 4px; font-size: 12.5px; color: var(--text-sub); }
     .sb-spec > summary { cursor: pointer; color: var(--text-faint); display: flex; align-items: center; gap: 6px; line-height: 1.5; }
@@ -334,7 +328,8 @@
     .sb-planned .sb-title { font-size: 13.5px; font-weight: 500; color: var(--text-main); }
     .sb-running { margin: 4px 0; background: color-mix(in srgb, var(--accent-blue) 5%, var(--bg-surface));
       border-color: color-mix(in srgb, var(--accent-blue) 35%, transparent); animation: sb-glow 2.4s ease-in-out infinite; }
-    .sb-running .sb-mark { background: transparent; }
+    .sb-running::before, .sb-you::before { display: none; }
+    .sb-running .sb-mark { left: 7px; width: 18px; background: transparent; }
     .sb-running .sb-tag { color: var(--accent-blue); }
     .sb-running .dots i { background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
     .sb-running .dots i:nth-child(2) { animation-delay: .16s; }
@@ -1509,9 +1504,12 @@
       });
       Object.keys(byKey).forEach(function(k) {
         var b = byKey[k], st = storyState(b.it);
+        var blk = lastOf(b.entries, 'BLOCKED'), retry = lastOf(b.entries, 'RETRY');
+        if (blk && retry && (retry.seq || retry.timestamp || 0) > (blk.seq || blk.timestamp || 0)) blk = null;
         if (b.runs.length) b.ts = b.runs[0].started_at || 0;
-        else if (b.entries.length) b.ts = b.entries[0].timestamp || 0;  // a person answered or blocked it
-        else if (st === 'dropped') return;  // dropped before it ran: the DROP line says so
+        else if (st === 'planned' || st === 'you') { future.push(b); return; }
+        else if (st === 'dropped' && !blk) return;  // dropped before it ran: the DROP line says so
+        else if (b.entries.length) b.ts = b.entries[b.entries.length - 1].timestamp || 0;  // a person answered or blocked it
         else { future.push(b); return; }
         past.push(b);
       });
@@ -1533,7 +1531,8 @@
     function renderStoryBlock(task, b) {
       var it = b.it, st = storyState(it), role = it.role || 'agent', runs = b.runs, run = runs[runs.length - 1];
       var rep = lastOf(b.entries, 'REPORT'), blk = lastOf(b.entries, 'BLOCKED'), reply = lastOf(b.entries, 'HUMAN_REPLY');
-      var appr = lastOf(b.entries, 'APPROVE');
+      var appr = lastOf(b.entries, 'APPROVE'), retry = lastOf(b.entries, 'RETRY');
+      if (blk && retry && (retry.seq || retry.timestamp || 0) > (blk.seq || blk.timestamp || 0)) blk = null;
       // An item that ran and wrote BLOCKED is auto-dropped when a director closes the task;
       // keep it as 'blocked' so the story shows what it hit instead of striking it through.
       if (st === 'dropped' && blk) st = 'blocked';
@@ -1851,14 +1850,18 @@
     }
 
     // Auto-highlight code tokens agents write without backticks (file paths, git repos, URLs,
-    // endpoints, IPs/ports, env vars, key=value pairs, *.py/*.yaml, fn(), --flags) plus subtitles.
-    var AUTO_CODE_RE = /(^|[\s([,=;])((?:~?\/[A-Za-z0-9_.-]+)+(?:\/(?:\.[A-Za-z0-9_.-]+|&lt;[A-Za-z0-9_.-]+&gt;))?\/?|(?:[A-Za-z0-9_.-]+\/)+(?:[A-Za-z0-9_.:-]+|&lt;[A-Za-z0-9_.-]+&gt;)|\b[A-Za-z0-9_-]+\.(?:py|js|ts|tsx|jsx|json|jsonl|ya?ml|toml|md|sh|sql|go|rs|html|css|c|h|cpp|rb|java|db|sock|conf|ini|service|lock|env)\b(?::\d+(?:-\d+)?)?|\.[a-z][a-z0-9_.-]*|\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\(\)|\b[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_.]*\b|--[a-z0-9][a-z0-9-]*|\$[A-Z_][A-Z0-9_]*)/g;
+    // endpoints, IPs/ports, env vars, key=value pairs, *.py/*.yaml, fn(), snake_case, --flags) plus subtitles.
+    var AUTO_CODE_RE = /(^|[\s([,=;])((?:~?\/[A-Za-z0-9_.-]+)+(?:\/(?:\.[A-Za-z0-9_.-]+|&lt;[A-Za-z0-9_.-]+&gt;))?\/?(?<![.:])|(?:(?:refs|blast|tests|docs|instances|src|pkg|lib|bin|scripts|config|systemd|etc|var|opt|usr|home)\/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+\/&lt;[A-Za-z0-9_.-]+&gt;|(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+\.(?:py|js|ts|tsx|jsx|json|jsonl|ya?ml|toml|md|sh|sql|go|rs|html|css|c|h|cpp|rb|java|db|sock|conf|ini|service|lock|env))(?::\d+(?:-\d+)?)?(?<![.:])|\b[A-Za-z0-9_-]+\.(?:py|js|ts|tsx|jsx|json|jsonl|ya?ml|toml|md|sh|sql|go|rs|html|css|c|h|cpp|rb|java|db|sock|conf|ini|service|lock|env)\b(?::\d+(?:-\d+)?)?|\.[a-z][a-z0-9_.-]*|\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\(\)|\b[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_.]*\b|\b_?[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b|--[a-z0-9][a-z0-9-]*|\$[A-Z_][A-Z0-9_]*)/g;
 
     function renderInline(t) {
       var slots = [];
       function stash(html) {
         slots.push(html);
         return '\u0000#' + (slots.length - 1) + '#\u0000';
+      }
+      function leadTag(label) {
+        var warn = /^(?:Blocker|Warning|Error|Precondition|Risk|Caveat)\b/i.test(label);
+        return '<strong class="hl-lead' + (warn ? ' is-warn' : '') + '">' + label + '</strong>';
       }
       function codeTokenHtml(c) {
         if (/^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\/[A-Za-z0-9_./:{}-]+$/.test(c)) {
@@ -1880,6 +1883,9 @@
         return '<code>' + c + '</code>';
       }
       t = escapeHtml(t).replace(/`([^`]+)`/g, function(_, c) { return stash(codeTokenHtml(c)); });
+      // Protect leading option labels like "a/b:" or "c:" before path/code regexes run
+      t = t.replace(/^([a-z](?:\/[a-z])?:)(?=\s)/i, function(_, lbl) { return stash(leadTag(lbl.toLowerCase())); });
+      t = t.replace(/([.;]\s+)([a-z](?:\/[a-z])?:)(?=\s)/g, function(_, pre, lbl) { return pre + stash(leadTag(lbl)); });
       t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, function(_, label, url) {
         return stash('<a href="' + url + '" target="_blank" rel="noopener">' + label + '</a>');
       });
@@ -1898,22 +1904,30 @@
       t = t.replace(/(^|[\s([,=])(@[A-Za-z0-9_][A-Za-z0-9_-]{1,31})\b/g, function(_, pre, h) {
         return pre + stash('<code class="hl-handle">' + h + '</code>');
       });
+      // Slash-separated tool lists like Read/Grep/Glob or Bash/Write/Edit
+      t = t.replace(/\b((?:Read|Write|Edit|Grep|Glob|Bash|MultiEdit)(?:\/(?:Read|Write|Edit|Grep|Glob|Bash|MultiEdit))+)\b/g, function(list) {
+        return stash(list.split('/').map(function(x) { return '<code>' + x + '</code>'; }).join('/'));
+      });
+      // Common CLI commands written inline without backticks
+      t = t.replace(/\b(blast\s+wrap\s+--\s+claude(?:\s+-p)?|claude\s+(?:-p|setup-token)|blast-wrap-claude)\b/g, function(cmd) {
+        return stash('<code>' + cmd + '</code>');
+      });
       t = t.replace(AUTO_CODE_RE, function(_, pre, tok) {
         return pre + stash('<code>' + tok + '</code>');
       });
       t = t.replace(/\b([a-zA-Z][a-zA-Z0-9_-]{1,20})\s*=\s*(\u0000#\d+#\u0000|[A-Za-z0-9_./:@-]+(?:\s+\u0000#\d+#\u0000)?)/g, function(_, k, v) {
         return stash('<span class="hl-kv"><span class="hl-k">' + k + '</span><span class="hl-eq">=</span><span class="hl-v">' + v + '</span></span>');
       });
-      t = t.replace(/\b(git repo|branch|compose dir|network|tag|context|gateway|ssh alias|user)\s+(\u0000#\d+#\u0000|bot-mgr-&lt;[a-z]+&gt;|[A-Za-z0-9_.-]+)(?=[,;.:\s)]|$)/g, function(_, k, v) {
+      t = t.replace(/\b(git repo|branch|compose dir|network|tag|context|gateway|ssh alias|user|cwd)\s+(\u0000#\d+#\u0000|bot-mgr-&lt;[a-z]+&gt;|[A-Za-z0-9_.-]+)(?=[,;.:\s)]|$)/g, function(_, k, v) {
         var valHtml = /^\u0000#/.test(v) ? v : stash('<code>' + v + '</code>');
         return '<span class="hl-k">' + k + '</span> ' + valHtml;
       });
-      t = t.replace(/^\*\*([^*]{1,48}:)\*\*(?=\s)/, '<strong class="hl-lead">$1</strong>')
-           .replace(/^\*\*([^*]{1,48})\*\*:(?=\s)/, '<strong class="hl-lead">$1:</strong>')
+      t = t.replace(/^\*\*([^*]{1,48}:)\*\*(?=\s)/, function(_, lbl) { return leadTag(lbl); })
+           .replace(/^\*\*([^*]{1,48})\*\*:(?=\s)/, function(_, lbl) { return leadTag(lbl + ':'); })
            .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
            .replace(/(^|[^*\w])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
-           .replace(/^([A-Z][A-Za-z0-9 /_-]{1,36}:)(?=\s)/, '<strong class="hl-lead">$1</strong>')
-           .replace(/([.;]\s+)([A-Z][A-Za-z0-9 /_-]{1,32}:)(?=\s)/g, '$1<strong class="hl-lead">$2</strong>')
+           .replace(/^([A-Z][A-Za-z0-9 /_-]{1,36}:)(?=\s)/, function(_, lbl) { return leadTag(lbl); })
+           .replace(/([.;]\s+)([A-Z][A-Za-z0-9 /_-]{1,32}:)(?=\s)/g, function(_, pre, lbl) { return pre + leadTag(lbl); })
            .replace(/\b(lines?\s+\d+(?:[\u2013-]\d+)?)\b/gi, '<span class="hl-loc">$1</span>');
       while (/\u0000#\d+#\u0000/.test(t)) {
         t = t.replace(/\u0000#(\d+)#\u0000/g, function(_, i) { return slots[+i]; });
@@ -1921,13 +1935,23 @@
       return t;
     }
 
+    // Break single-line summaries with multiple inline labels ("Mapped: … . Plan: … . Blocker: …"
+    // or "a/b: … . c: … . d: …") into separate lines so each clause reads as its own row.
+    function expandClauses(text) {
+      return String(text || '').replace(
+        /([.;])\s+(?=(?:[a-z](?:\/[a-z])?:|\([a-z0-9]\)|\b(?:Mapped|Plan|Blocker|Precondition[^:.\n]{0,24}|Finding|Findings|Fix|Result|Outcome|Cause|Root cause|Note|Warning|Error|Caveat|Risk|Next|Decision|Scope|Trigger|Context|Timeout|Auth):)\s)/g,
+        '$1\n'
+      );
+    }
+
     // Block-level Markdown for entry summaries: paragraphs, headings, lists,
     // fenced code, quotes and pipe tables. Everything is escaped first.
     function renderRich(md) {
-      var lines = (md || '').replace(/\r\n?/g, '\n').split('\n');
+      var lines = expandClauses(md || '').replace(/\r\n?/g, '\n').split('\n');
       var out = [], i = 0;
       var isList = function(l) { return /^\s*([-*+]|\d+[.)])\s+/.test(l); };
       var isTable = function(l) { return /^\s*\|.*\|\s*$/.test(l); };
+      var isClause = function(l) { return /^(?:[a-z](?:\/[a-z])?:|[A-Z][A-Za-z0-9 /_-]{1,36}:|\([a-z0-9]\))\s/.test((l || '').trim()); };
       while (i < lines.length) {
         var line = lines[i];
         if (!line.trim()) { i++; continue; }
@@ -1963,9 +1987,11 @@
           for (; i < lines.length && /^\s*>/.test(lines[i]); i++) q.push(lines[i].replace(/^\s*>\s?/, ''));
           out.push('<blockquote>' + renderInline(q.join(' ')) + '</blockquote>');
         } else {
-          var para = [];
+          var para = [lines[i++].trim()];
           for (; i < lines.length && lines[i].trim() && !/^\s*```/.test(lines[i]) && !/^#{1,6}\s/.test(lines[i])
-                 && !isList(lines[i]) && !isTable(lines[i]) && !/^\s*>/.test(lines[i]); i++) para.push(lines[i].trim());
+                 && !isList(lines[i]) && !isTable(lines[i]) && !/^\s*>/.test(lines[i]) && !isClause(lines[i]); i++) {
+            para.push(lines[i].trim());
+          }
           out.push('<p>' + renderInline(para.join(' ')) + '</p>');
         }
       }
@@ -2047,7 +2073,8 @@
         LEAD_INS.forEach(function(re) { t = t.replace(re, ''); });
         if (t === before) break;
       }
-      return t.trim() ? t.charAt(0).toUpperCase() + t.slice(1) : text;
+      if (!t.trim() || /^[a-z0-9_./-]+[:.)]/.test(t.trim())) return t.trim() || text;
+      return t.charAt(0).toUpperCase() + t.slice(1);
     }
 
     function fmtFull(ts) { return ts ? new Date(ts * 1000).toLocaleString() : ''; }
@@ -2118,12 +2145,16 @@
     // as one paragraph; it keeps its own line only when it is a Markdown heading or the
     // rest opens with a list, table, quote or code block.
     function renderLead(text) {
+      text = expandClauses(text);
       var head = text, rest = '', isHeading = false;
       var nl = text.indexOf('\n');
       if (nl !== -1) {
         isHeading = /^#+\s/.test(text);
         head = text.slice(0, nl).replace(/^#+\s*/, '').trim();
         rest = text.slice(nl + 1).trim();
+        if (!isHeading && /^(?:[a-z](?:\/[a-z])?:|[A-Z][A-Za-z0-9 /_-]{1,36}:|\([a-z0-9]\)|[-*+]|\d+[.)])\s/.test(rest)) {
+          return renderRich(text);
+        }
       } else {
         var m = /[.!?](?=\s)/.exec(text);
         if (m) { head = text.slice(0, m.index + 1); rest = text.slice(m.index + 1).trim(); }

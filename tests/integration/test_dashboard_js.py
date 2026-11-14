@@ -116,6 +116,54 @@ console.log(JSON.stringify({{
     assert res["next"] == "you approve or reject <b>ok</b>"
 
 
+def test_retried_items_without_runs_stay_in_planned_board_order():
+    """Items that blocked before any agent ran (e.g. no agent for role) and were retried back to
+    ready/waiting must stay in future (board order) rather than sorting into past at the old BLOCKED timestamp."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    html = ui_html().decode()
+    script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + STORY_STUBS + _vars(
+        html, "ROLE_HUE", "FOLDED", "QUIET", "ITEM_MARK") + _functions(
+        html, "entriesOf", "eventsOf", "isRunEvent", "timelineOf", "itemsOf", "itemByKey", "itemStateKey",
+        "itemStateLabel", "runModelName", "entryFiles", "storyState", "storyItems", "lastOf", "renderStoryBlock")
+    item = lambda key, title, state, **kw: {"key": key, "title": title, "role": "implementer", "model": None,
+                                            "after": [], "group": None, "final": False, "state": state,
+                                            "waits_for": None, "result": None, **kw}
+    msg = lambda n, ts, action, **kw: {"id": f"t1.{n}", "seq": n, "timestamp": ts, "action": action,
+                                       "author": "blast", "kind": "msg", **kw}
+    task = {
+        "status": "EXPLORING", "held": None, "idle": None, "events": [],
+        "items": [
+            item("runner", "Build the claude runner", "running"),
+            item("threads", "Keep follow-up questions in one session", "waiting", after=["runner"]),
+            item("bot", "Wire the bot to the runner", "waiting", after=["threads"]),
+            item("gitpull", "Keep repo current", "ready"),
+            item("verify", "Review security", "waiting", after=["bot", "gitpull"]),
+        ],
+        "runs": [
+            {"item": "runner", "role": "implementer", "author": "claude-implementer", "started": "t1#4",
+             "started_at": 200, "active": True},
+        ],
+        "turns": [{"entries": [
+            msg(1, 100, "BLOCKED", item="runner", reason="no agent for implementer"),
+            msg(2, 101, "BLOCKED", item="gitpull", reason="no agent for implementer"),
+            msg(3, 199, "RETRY", item="runner", summary="retry runner"),
+            msg(4, 205, "RETRY", item="gitpull", summary="retry gitpull"),
+        ]}],
+    }
+    script += f"""
+const s = storyItems({json.dumps(task)});
+console.log(JSON.stringify({{
+  past: s.past.map(x => x.kind === 'block' ? x.it.key : x.kind),
+  future: s.future.map(b => b.it.key),
+}}));
+"""
+    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert res["past"] == ["runner"]
+    assert res["future"] == ["threads", "bot", "gitpull", "verify"]
+
+
 def test_untagged_manual_task_uses_plan_view_and_messages_omit_turn_tag():
     node = shutil.which("node")
     if not node:
@@ -171,4 +219,35 @@ console.log(renderMarkdown(doc));
     assert '<code class="hl-env">AI_ENABLED=1</code>' in out
     assert '<code class="hl-env">CLAUDE_RUNNER_URL</code>' in out
     assert "<code>handlers.py</code>" in out
+
+
+def test_render_lead_splits_inline_clauses_and_avoids_false_positive_slash_paths():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    html = ui_html().decode()
+    lead_ins = re.search(r"    var LEAD_INS = \[.*?\];\n", html, re.S).group(0)
+    script = (
+        lead_ins
+        + _vars(html, "AUTO_CODE_RE")
+        + _functions(html, "escapeHtml", "renderInline", "expandClauses", "renderRich", "cleanLead", "renderLead")
+        + """
+const r1 = renderLead(cleanLead("Mapped: hook in handlers.on_message. Plan: runner on 172.20.0.1 runs blast wrap -- claude -p, called from on_message. Blocker: claude -p fails."));
+const r2 = renderLead(cleanLead("a/b: keep gate for admins/creator with @gb_fxj_bot (admin_or_owner on on_message). c: cwd /home/chuan/gb/lynxi-hq, tools Read/Grep/Glob only, no Bash/Write/Edit. Precondition for install: restore ANTHROPIC_API_KEY."));
+console.log(JSON.stringify({r1, r2}));
+"""
+    )
+    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    r1, r2 = res["r1"], res["r2"]
+    assert '<p><strong class="hl-lead">Mapped:</strong>' in r1
+    assert '<p><strong class="hl-lead">Plan:</strong>' in r1
+    assert '<p><strong class="hl-lead is-warn">Blocker:</strong>' in r1
+    assert "<code>on_message</code>" in r1 and "<code>blast wrap -- claude -p</code>" in r1
+    assert '<p><strong class="hl-lead">a/b:</strong>' in r2
+    assert "<code>admins/creator</code>" not in r2
+    assert "<code>Read</code>/<code>Grep</code>/<code>Glob</code>" in r2
+    assert "<code>Bash</code>/<code>Write</code>/<code>Edit</code>." in r2
+    assert "<code>/home/chuan/gb/lynxi-hq</code>" in r2
+    assert '<p><strong class="hl-lead is-warn">Precondition for install:</strong>' in r2
+
 
