@@ -380,9 +380,11 @@ def test_replay_of_a_task_without_items(home):
 
 
 def test_state_exposes_items_and_idle(server, home):
-    records = [item(1, "a"), msg(2, "BLOCKED", item="a", reason="dead end", summary="dead end")]
+    records = [item(1, "a", payload={"target": "map repo", "success": "report path"}),
+               msg(2, "BLOCKED", item="a", reason="dead end", summary="dead end")]
     with open(home / "blackboard.jsonl", "a") as f:
         f.writelines(json.dumps(r) + "\n" for r in records)
     t = task(server)
-    assert [(i["key"], i["state"], i["result"]) for i in t["items"]] == [("a", "blocked", "dead end")]
-    assert t["idle"] == "stuck" and t["held"] is None and t["waiting_on_person"] == []
+    assert [(i["key"], i["state"], i["result"], i["payload"]) for i in t["items"]] == [
+        ("a", "blocked", "dead end", {"target": "map repo", "success": "report path"})]
+    assert t["kind"] == "planned" and t["idle"] == "stuck" and t["held"] is None and t["waiting_on_person"] == []

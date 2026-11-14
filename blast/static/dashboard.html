@@ -268,16 +268,26 @@
       font-style: normal; font-size: 11px; color: var(--sb-hue); background: var(--bg-canvas); z-index: 1; }
     .sb-mark .dots { transform: translateY(-2px); }
     .sb-title { min-width: 0; font-size: 14px; font-weight: 600; color: var(--text-main); }
-    .sb-who { font-size: 12px; color: var(--text-faint); }
+    .sb-who { font-size: 11.5px; padding: 0 6px; border-radius: 999px; color: var(--sb-hue, var(--text-sub));
+      background: color-mix(in srgb, var(--sb-hue, var(--text-sub)) 12%, transparent); }
     .sb-model { display: none; }
-    .sb-tag { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); }
-    .sb-meta { margin-left: auto; font-size: 11.5px; color: var(--text-faint); white-space: nowrap; font-variant-numeric: tabular-nums;
-      opacity: 0; transition: opacity .15s; }
+    .sb-tag { font-size: 11px; color: var(--text-faint); }
+    .sb-done .sb-mark { color: var(--accent-green); }
+    .sb-meta { margin-left: auto; font-size: 11.5px; color: var(--text-faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
     .sb:hover .sb-model { display: inline; }
-    .sb:hover .sb-meta, .sb-planned .sb-meta { opacity: 1; }
     .sb-out { margin: 4px 0 0 0; font-size: 13.5px; line-height: 1.6; color: var(--text-body); user-select: text; }
     .sb-out p, .sb-out .rich p { margin: 0; }
     .sb-out .rich + .rich { margin-top: 6px; }
+    .sb-spec { margin-top: 4px; font-size: 12.5px; color: var(--text-sub); }
+    .sb-spec > summary { cursor: pointer; color: var(--text-faint); display: flex; align-items: center; gap: 6px; line-height: 1.5; }
+    .sb-spec > summary:hover { color: var(--text-main); }
+    .sb-spec > summary::before { content: '▸'; font-size: 10px; transition: transform .15s; flex-shrink: 0; }
+    .sb-spec[open] > summary::before { transform: rotate(90deg); }
+    .sb-spec > summary .sb-spec-preview { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sb-spec[open] > summary .sb-spec-preview { white-space: normal; color: var(--text-sub); font-weight: 500; }
+    .sb-spec-body { margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); font-size: 12.5px; line-height: 1.55; user-select: text; }
+    .sb-spec-body > * + * { margin-top: 6px; }
+    .sb-spec-label { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 2px; }
     .sb-files { margin: 8px 0 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
     /* Tier 1: Logic / planner routing steps — hidden by default once real steps exist; toggled via View menu (P) */
     .sb-logic { padding-top: 3px; padding-bottom: 5px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
@@ -285,17 +295,17 @@
     .sb-logic .sb-mark { top: 6px; font-size: 10px; color: var(--text-faint); }
     .sb-logic .sb-head { display: contents; font-size: 12px; }
     .sb-logic .sb-title { font-size: 12px; font-weight: 400; color: var(--text-faint); }
-    .sb-logic .sb-who { display: none; }
+    .sb-logic .sb-who, .sb-logic .sb-tag, .sb-logic .sb-key { display: none; }
     .sb-logic .sb-out { margin: 0; font-size: 12px; line-height: 20px; color: var(--text-faint); }
     .sb-logic .sb-out::before { content: '· '; }
     .sb-logic .sb-out p, .sb-logic .sb-out .rich { display: inline; }
     .sb-logic .sb-meta { order: 99; }
     /* Tier 2: Planned, Running, Needs-You, Blocked, Dropped */
-    .sb-planned { padding-top: 4px; padding-bottom: 4px; }
+    .sb-planned { padding-top: 6px; padding-bottom: 6px; }
     .sb-planned::before { background: none; border-left: 1.5px dashed color-mix(in srgb, var(--text-faint) 40%, transparent); }
-    .sb-planned .sb-mark { top: 7px; color: var(--text-faint); }
-    .sb-planned .sb-title { font-size: 13px; font-weight: 500; color: var(--text-sub); }
-    .sb-planned .sb-tag { display: none; }
+    .sb-planned .sb-mark { top: 9px; color: var(--text-faint); }
+    .sb-planned.sb-ready .sb-mark { color: var(--accent-blue); }
+    .sb-planned .sb-title { font-size: 13.5px; font-weight: 500; color: var(--text-main); }
     .sb-running { margin: 4px 0; background: color-mix(in srgb, var(--accent-blue) 5%, var(--bg-surface));
       border-color: color-mix(in srgb, var(--accent-blue) 35%, transparent); animation: sb-glow 2.4s ease-in-out infinite; }
     .sb-running .sb-mark { background: transparent; }
@@ -1093,10 +1103,10 @@
       document.getElementById('task-status-text').innerText = statusLabel(task.status);
       document.getElementById('task-status-pill').className = 'status-quiet ' +
         ({ RESOLVED: 's-resolved', EXPLORING: 's-exploring', BUDGET_LIMITED: 's-budget' }[task.status] || '');
-      const used = task.total_turns || 0, max = task.budget_max_turns || 0;
+      const entriesCount = task.total_entries || 0;
       const badge = document.getElementById('task-turns-badge');
       if (isPlanTask(task)) badge.innerHTML = planBadge(task);
-      else badge.innerText = (max ? used + '/' + max + ' turns' : used + (used === 1 ? ' turn' : ' turns')) +
+      else badge.innerText = entriesCount + (entriesCount === 1 ? ' entry' : ' entries') +
         (task.active_run ? ' · ' + task.active_run.role + ' running' : '');
       document.getElementById('menu-extend-budget').classList.toggle('hidden', isPlanTask(task));  // plans have a cost cap, not turns
       document.getElementById('task-id-text').innerText = taskLabel(task);
@@ -1235,10 +1245,9 @@
       const nextSeen = {};
 
       var html = '', prev = null, fresh = 0, lastDay = null;
-      var timeline = timelineOf(task), turnNow = 1;
+      var timeline = timelineOf(task);
       timeline.forEach(function(entry, idx) {
           var out;
-          if (typeof entry.turn === 'number' && entry.turn > 0) turnNow = entry.turn;
           // The pinned header shows the task's creation
           if (entry.action === 'TASK_CREATED') return;
           var day = entry.timestamp ? new Date(entry.timestamp * 1000).toDateString() : null;
@@ -1249,15 +1258,14 @@
             prev = null;
           } else if (entry.action === 'DECIDER_CHECK') {
             // A close right after says it all: the STOP then stays folded
-            var turnHere = turnNow;
-            var closedNext = timeline.slice(idx + 1).some(function(e) { return e.action === 'RESOLVE_TASK' && (e.turn || turnHere) === turnHere; });
+            var closedNext = timeline.slice(idx + 1).some(function(e) { return e.action === 'RESOLVE_TASK'; });
             out = renderDeciderRow(entry, closedNext);
             prev = null;
           } else {
-            // Consecutive messages by one author in one turn read as one speaker
-            var cont = !!prev && prev.author === (entry.author || 'agent') && prev.turn === turnNow;
-            out = renderMessage(entry, cont, turnNow);
-            prev = { author: entry.author || 'agent', turn: turnNow };
+            // Consecutive messages by one author read as one speaker
+            var cont = !!prev && prev.author === (entry.author || 'agent');
+            out = renderMessage(entry, cont);
+            prev = { author: entry.author || 'agent' };
           }
           if (entry.id) {
             if (seen && !seen[entry.id]) { fresh++; out = out.replace(/^<(\w+) class="/, '<$1 class="is-new '); }
@@ -1285,12 +1293,9 @@
       syncJumpLatest();
     }
 
-    // ---- Item tasks: an auto task runs work items (docs/design/work-items.md) -----------------------
-    // One stream: one card per agent run (a planner's card lists the items it added), one quiet
-    // line per finished run, then the items by state (what waits for a person first) and what
-    // happens next.
+    // ---- Item tasks: tasks with work items or auto/manual/fixed tasks (docs/design/work-items.md) --
     function isAutoParent(t) { return (t.tags || []).indexOf('auto') !== -1 && !t.parent; }
-    function isPlanTask(t) { return isAutoParent(t); }
+    function isPlanTask(t) { return isAutoParent(t) || itemsOf(t).length > 0 || t.kind === 'manual' || t.kind === 'fixed'; }
     function taskById(id) { return TASKS_DATA.find(function(t) { return t.id === id; }); }
     function planGroup(task) { return [task]; }
     // A task's messages (what agents and people said), in board order
@@ -1391,9 +1396,13 @@
         return (i.waits_for === 'answer' ? 'answer ' : 'approve or reject ') + '<b>' + escapeHtml(i.key) + '</b>';
       }).join(', ');
       if ((task.runs || []).some(function(r) { return r.active; })) return '';
+      if (Array.isArray(task.tags) && task.tags.indexOf('auto') === -1) {
+        var tid = escapeHtml(task.label || task.id || 'TASK');
+        return 'not tagged <code>auto</code> yet — run <code>blast bb tag ' + tid + ' --add auto</code> to start execution';
+      }
       var ready = its.filter(function(i) { return i.state === 'ready'; });
       if (ready.length) return 'the scheduler starts ' + ready.map(function(i) { return escapeHtml(i.key); }).join(', ');
-      if (!its.length) return 'the planner plans the task';
+      if (!its.length) return task.kind === 'manual' ? 'add items with <code>blast bb add</code>' : 'the planner plans the task';
       if (task.idle) return 'the planner decides what comes next (' + escapeHtml(task.idle) + ')';
       return '';
     }
@@ -1402,7 +1411,8 @@
       if (activePlanRuns(task).length || task.status !== 'EXPLORING') return '';
       var next = planNext(task);
       var items = planItems(task), lastTs = items.length ? items[items.length - 1].ts : 0;
-      var label = (task.waiting_on_person || []).length ? 'Waiting for you' : task.held ? 'Held' : next ? 'Next' : 'Idle';
+      var untagged = Array.isArray(task.tags) && task.tags.indexOf('auto') === -1;
+      var label = (task.waiting_on_person || []).length ? 'Waiting for you' : task.held ? 'Held' : untagged ? 'Not started' : next ? 'Next' : 'Idle';
       return eventRow({
         cls: 'is-live', icon: '<span class="dots"><i></i><i></i><i></i></span>', label: label, expandable: false,
         headHtml: next || (lastTs ? '<span data-since="' + lastTs + '" data-prefix="last activity ">last activity ' + relTime(lastTs) + '</span>' : ''),
@@ -1480,9 +1490,13 @@
       if (st === 'dropped' && blk) st = 'blocked';
       var isResult = st === 'done' && !!((rep && rep.close) || it.final);
       var isLogic = role === 'planner' && st === 'done' && !isResult;
+      var isReady = st === 'planned' && it.state === 'ready';
       var text = function(s) { return renderLead(cleanLead(String(s || '').trim())); };
-      var tag = { planned: 'planned', running: 'working', blocked: 'blocked', dropped: 'dropped',
-        you: it.waits_for === 'answer' ? 'needs your answer' : 'needs your approval', done: isResult ? 'result' : '' }[st];
+      var tag = { running: 'working', blocked: 'blocked', dropped: 'dropped',
+        you: it.waits_for === 'answer' ? 'needs your answer' : 'needs your approval' }[st];
+      var stateTip = { planned: isReady ? 'Ready' : 'Planned', running: 'Working', done: isResult ? 'Result' : 'Done',
+        blocked: 'Blocked', dropped: 'Dropped',
+        you: it.waits_for === 'answer' ? 'Needs your answer' : 'Needs your approval' }[st] || st;
 
       var body = '', files = [];
       if (st === 'running') {
@@ -1499,6 +1513,20 @@
         body = escapeHtml(it.waits_for === 'answer' ? 'Waiting for a person to answer.' : 'Starts once a person approves it.');
       }
 
+      var specHtml = '';
+      if (!isLogic && it.payload) {
+        var pTarget = typeof it.payload === 'string' ? it.payload : (it.payload.target || it.payload.prompt || '');
+        var pSuccess = typeof it.payload === 'object' ? (it.payload.success || '') : '';
+        if (pTarget || pSuccess) {
+          var preview = splitSummary(String(pTarget || pSuccess).trim()).head;
+          specHtml = '<details class="sb-spec"><summary><span class="sb-spec-preview">' + escapeHtml(preview) + '</span></summary>' +
+            '<div class="sb-spec-body">' +
+              (pTarget ? '<div><div class="sb-spec-label">Target</div>' + text(pTarget) + '</div>' : '') +
+              (pSuccess ? '<div><div class="sb-spec-label">Success criteria</div>' + text(pSuccess) + '</div>' : '') +
+            '</div></details>';
+        }
+      }
+
       var meta = [];
       if (runs.length) {
         var secs = 0, cost = 0, timed = false, priced = false;
@@ -1510,22 +1538,21 @@
         if (timed) meta.push(Math.round(secs) + 's');
         if (priced) meta.push('$' + cost.toFixed(3));
         if (runs.length > 1) meta.push(runs.length + ' attempts');
-      } else if (st === 'planned' && (it.after || []).length) {
-        meta.push('after ' + it.after.join(', '));
       }
       var bad = run && run.outcome && run.outcome !== 'ok' && st !== 'done';
       var model = run ? runModelName(run) : (it.model || '');
-      var tip = [it.key, appr ? 'approved by ' + (appr.author || 'a person') : '',
+      var tip = [stateTip, it.key, (it.after || []).length ? 'after ' + it.after.join(', ') : '',
+        appr ? 'approved by ' + (appr.author || 'a person') : '',
         run && run.session_id ? 'session ' + run.session_id : ''].filter(Boolean).join(' · ');
       var mark = st === 'running' ? '<span class="dots"><i></i><i></i><i></i></span>'
-        : isResult ? '✓' : isLogic ? '◦' : (ITEM_MARK[st] || '○');
+        : isResult ? '✓' : isLogic ? '◦' : isReady ? '◐' : (ITEM_MARK[st] || '○');
       var title = isResult ? (role === 'planner' ? 'Result' : 'Result · ' + (it.title || it.key)) : (it.title || it.key);
 
       return (
-        '<article class="sb sb-' + st + (isResult ? ' sb-result' : '') + (isLogic ? ' sb-logic' : '') + '" style="--sb-hue: ' + (ROLE_HUE[role] || 'var(--text-faint)') + '"' +
+        '<article class="sb sb-' + st + (isReady ? ' sb-ready' : '') + (isResult ? ' sb-result' : '') + (isLogic ? ' sb-logic' : '') + '" style="--sb-hue: ' + (ROLE_HUE[role] || 'var(--text-faint)') + '"' +
           ' data-eid="item:' + escapeHtml(it.key) + '" title="' + escapeHtml(tip) + '">' +
           b.entries.map(function(e) { return '<a class="ac-anchor" id="entry-' + escapeHtml(e.id || '') + '"></a>'; }).join('') +
-          '<header class="sb-head"><i class="sb-mark">' + mark + '</i>' +
+          '<header class="sb-head"><i class="sb-mark" title="' + escapeHtml(stateTip) + '">' + mark + '</i>' +
             '<b class="sb-title">' + escapeHtml(title) + '</b>' +
             '<span class="sb-who">' + escapeHtml(role) + (model ? '<span class="sb-model"> · ' + escapeHtml(model) + '</span>' : '') + '</span>' +
             (tag ? '<span class="sb-tag">' + escapeHtml(tag) + '</span>' : '') +
@@ -1533,6 +1560,7 @@
             (meta.length ? '<span class="sb-meta">' + escapeHtml(meta.join(' · ')) + '</span>' : '') +
           '</header>' +
           (body ? '<div class="sb-out">' + body + '</div>' : '') +
+          specHtml +
           (files.length ? '<div class="sb-files">' + files.map(renderFileLink).join('') + '</div>' : '') +
         '</article>'
       );
@@ -1555,7 +1583,7 @@
     }
 
     // A run not tied to an item: one card with its report (or its last note).
-    var ITEM_MARK = { planned: '○', waiting: '○', ready: '○', you: '?', running: '◐', done: '●', blocked: '✕', dropped: '–' };
+    var ITEM_MARK = { planned: '○', waiting: '○', ready: '◐', you: '?', running: '◐', done: '●', blocked: '✕', dropped: '–' };
     function renderAgentCard(task, it) {
       var run = it.run, rows = it.rows;
       var role = run.role || run.author || 'agent';
@@ -1607,6 +1635,10 @@
         nextSeen[key] = 1;
         return out;
       };
+      var hasPastBlocks = story.past.some(function(it) { return it.kind === 'block' || it.kind === 'card'; });
+      if (hasPastBlocks && story.future.length) {
+        html += '<div class="sb-sep">Executed / Active</div>';
+      }
       story.past.forEach(function(it) {
         var out, key;
         var day = it.ts ? new Date(it.ts * 1000).toDateString() : null;
@@ -1626,12 +1658,15 @@
         }
         html += key ? mark(out, key) : out;
       });
-      html += renderPlanTail(task);
       if (story.future.length) {  // what the plan does next, below the present
-        html += '<div class="sb-sep">planned</div>' + story.future.map(function(b) {
+        var sepLabel = hasPastBlocks
+          ? 'Planned · ' + story.future.length + ' waiting'
+          : 'Planned steps · ' + story.future.length + ' not started yet';
+        html += '<div class="sb-sep">' + sepLabel + '</div>' + story.future.map(function(b) {
           return mark(renderStoryBlock(task, b), 'item:' + b.it.key);
         }).join('');
       }
+      html += renderPlanTail(task);
 
       container.innerHTML = html ? '<div class="stream">' + html + '</div>'
         : '<div class="py-8 text-[var(--text-faint)]">No entries yet.</div>';
@@ -1655,10 +1690,17 @@
       var parts = [];
       var its = workItemsOf(task);
       if (its.length) {
-        parts.push(its.length + (its.length === 1 ? ' item' : ' items') + ', ' + countItems(its, 'done') + ' done' +
-          ((task.waiting_on_person || []).length ? ', ' + task.waiting_on_person.length + ' waiting for you' : ''));
+        var done = countItems(its, 'done'), run = countItems(its, 'running');
+        var plan = its.length - done - run - countItems(its, 'blocked') - countItems(its, 'dropped');
+        var summary = done + '/' + its.length + ' done';
+        if (run) summary += ', ' + run + ' running';
+        else if (plan === its.length) summary += ' (all planned)';
+        else if (plan > 0) summary += ', ' + plan + ' planned';
+        if ((task.waiting_on_person || []).length) summary += ', ' + task.waiting_on_person.length + ' waiting for you';
+        parts.push(summary);
       }
       if (task.held) parts.push('held');
+      else if (task.status === 'EXPLORING' && Array.isArray(task.tags) && task.tags.indexOf('auto') === -1) parts.push('not started');
       parts.push('$' + planCost(task).toFixed(2) + (task.max_cost_usd ? ' of $' + Number(task.max_cost_usd).toFixed(2) : ''));
       var act = activePlanRuns(task);
       if (act.length) {
@@ -1956,7 +1998,7 @@
               '<span class="msg-kind"' + (kind.tick ? ' style="--tick: ' + kind.tick + '"' : '') + '><span class="tick"></span>' + escapeHtml(kind.label) + '</span>' +
               (opts.model ? '<span class="msg-model" title="Model that wrote this">' + escapeHtml(opts.model) + '</span>' : '') +
               '<span class="msg-time" title="' + escapeHtml(fmtFull(entry.timestamp)) + '">' +
-                (turnNum ? 'Turn ' + turnNum + (entry.timestamp ? ' \u00b7 ' : '') : '') + escapeHtml(fmtClock(entry.timestamp)) + '</span>' +
+                escapeHtml(fmtClock(entry.timestamp)) + '</span>' +
               (eid ? '<button type="button" class="msg-id" onclick="copyText(\'' + eid + '\')" title="Copy entry id">' + eid + '</button>' : '') +
             '</header>' +
             '<div class="msg-text" onclick="expandMsgText(this, event)">' +
@@ -2089,8 +2131,7 @@
       var ruleLabel = rule ? (FORCED_STOPS[rule] || rule.toLowerCase().replace(/_/g, ' ')) : '';
       var left = entry.budget_remaining !== undefined
         ? entry.budget_remaining + (entry.budget_remaining === 1 ? ' turn left' : ' turns left') : '';
-      var label = (entry.turn ? '<b>Turn ' + entry.turn + '</b> · ' : '') +
-        'Decider: ' + escapeHtml(isStop ? 'stop' : String(entry.verdict || 'continue').toLowerCase()) +
+      var label = 'Decider: ' + escapeHtml(isStop ? 'stop' : String(entry.verdict || 'continue').toLowerCase()) +
         (ruleLabel ? ' · <span class="rule-tag">' + escapeHtml(ruleLabel) + '</span>' : '') +
         (left ? ' · ' + left : '');
       // The one-line view leads with the reason, not the rule check the label already sums up
@@ -2141,11 +2182,10 @@
       var run = task.active_run;
       if (run) {
         var who = run.role || run.author || 'agent';
-        var turnNow = task.turns.length ? task.turns[task.turns.length - 1].turn : 1;
         return eventRow({
           cls: 'is-live is-working', icon: '<span class="dots"><i></i><i></i><i></i></span>',
           title: [run.author, run.session_id ? 'session ' + run.session_id : '', run.started].filter(Boolean).join(' · '),
-          label: '<b>' + escapeHtml(who) + '</b> working on turn ' + turnNow,
+          label: '<b>' + escapeHtml(who) + '</b> working',
           headHtml: run.started_at ? '<span data-since="' + run.started_at + '" data-prefix="started ">started ' + relTime(run.started_at) + '</span>' : '',
           expandable: false,
         });
@@ -2156,12 +2196,7 @@
         last = e;
         if (e.timestamp > lastTs) lastTs = e.timestamp;
       });
-      var lastTurn = task.turns.length ? task.turns[task.turns.length - 1].turn : 1;
-      var label;
-      if (!last || (last.action === 'TASK_CREATED' && task.total_entries === 0)) label = 'Waiting for the first turn';
-      else if (last.action === 'DECIDER_CHECK' && last.verdict !== 'STOP') label = 'Waiting for turn ' + (lastTurn + 1);
-      else if (last.action === 'DECIDER_CHECK' || last.kind === 'event') label = 'Waiting for the next turn';
-      else label = 'Turn ' + lastTurn + ' in progress';
+      var label = (!last || (last.action === 'TASK_CREATED' && task.total_entries === 0)) ? 'Waiting for activity' : 'In progress';
       return eventRow({
         cls: 'is-live', icon: '<span class="dots"><i></i><i></i><i></i></span>',
         label: label,
@@ -2202,19 +2237,14 @@
       syncJumpLatest();
     }
 
-    // VIEW 2: Timeline, one compact row per entry, grouped by turn
+    // VIEW 2: Timeline, one compact row per entry
     function renderTimeline() {
       const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
 
       const container = document.getElementById('view-timeline');
-      var groups;
-      if (isPlanTask(task)) {  // no turns: the task's entries in one group
-        groups = [{ title: 'Plan', entries: entriesOf(task) }]
-          .filter(function(g) { return g.entries.length; });
-      } else {
-        groups = task.turns.map(function(tn) { return { title: 'Turn ' + tn.turn, entries: tn.entries }; });
-      }
+      var groups = [{ title: isPlanTask(task) ? 'Plan' : 'Entries', entries: entriesOf(task) }]
+        .filter(function(g) { return g.entries.length; });
       container.innerHTML = groups.map(function(turnObj) {
         var n = turnObj.entries.length;
         return (

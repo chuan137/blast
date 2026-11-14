@@ -568,7 +568,7 @@ def _ls_row(t: Dict[str, Any]) -> tuple:
     left out: item counts already mark an auto task."""
     shown = [g for g in t["tags"] if g != AUTO_TAG] if is_auto_task(t) else t["tags"]
     tags = f"  [{', '.join(shown)}]" if shown else ""
-    if is_auto_task(t):
+    if is_auto_task(t) or items_of(t["entries"]):
         cap = t.get("max_cost_usd")
         cost = f"${run_cost(t['entries']):.2f}" + (f"/${cap:.2f}" if cap is not None else "")
         return _ident(t), _flag(t), _state_counts(_item_states(t)) or "no items", cost, t["title"], tags
@@ -660,7 +660,7 @@ def cmd_show(args, eng: BlastEngine) -> None:
         print(json.dumps(ctx | {"next": next_step(t, board)} | extra, indent=2, default=str))
         return
     status = f"status {style.status(_flag(t) if _is_open(t) else ctx['status'])}"
-    if not is_auto_task(t):  # a task driven by hand has turns; an auto task runs items
+    if not with_items:  # a task driven by hand has turns; an item task runs items
         status += f", turns used {ctx['turns_used']}/{ctx['budget_max_turns']}, {ctx['turns_remaining']} remaining"
     if ctx["tags"]:
         status += style.paint(f"  [{', '.join(ctx['tags'])}]", "dim")

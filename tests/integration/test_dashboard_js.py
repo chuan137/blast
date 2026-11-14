@@ -71,7 +71,8 @@ def test_dashboard_tells_an_item_task_as_a_story():
         item("audit", "Audit calc.py", "explorer", "done"),
         item("fix", "Fix add()", "implementer", "running", after=["audit"]),
         item("old", "Old idea", "explorer", "dropped"),
-        item("check", "Re-run tests", "explorer", "waiting", after=["fix"]),
+        item("check", "Re-run tests", "explorer", "waiting", after=["fix"],
+             payload={"target": "Run pytest", "success": "0 failures"}),
         item("ok", "Ship it", "implementer", "waiting", waits_for="approval")],
       "runs": [
         {"item": "planner@init", "role": "planner", "author": "claude-planner", "started": "t1#1",
@@ -108,7 +109,27 @@ console.log(JSON.stringify({{
     assert "sb-done" in b["audit"] and "add() subtracts &lt;b&gt;" in b["audit"] and "refs/t4.4-handoff.md" in b["audit"]
     assert "@30 · 10s · $0.020" in b["audit"] and "Audit calc.py" in b["audit"]
     assert "sb-running" in b["fix"] and "editing calc.py" in b["fix"] and "working" in b["fix"]
-    assert "sb-planned" in b["check"] and "after fix" in b["check"]
+    assert "sb-planned" in b["check"] and "sb-key" not in b["check"] and '<span class="sb-meta">after fix' not in b["check"]
+    assert "Run pytest" in b["check"] and "0 failures" in b["check"]
     assert "sb-you" in b["ok"] and "needs your approval" in b["ok"]
     assert "dropped <b>Old idea</b>" in res["drop"] and "superseded" in res["drop"]
     assert res["next"] == "you approve or reject <b>ok</b>"
+
+
+def test_untagged_manual_task_uses_plan_view_and_messages_omit_turn_tag():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    html = ui_html().decode()
+    assert "Turn ' + turnNum" not in html and "working on turn " not in html and " in progress'" not in html
+    script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + (
+        "function isAutoParent(t) { return (t.tags || []).indexOf('auto') !== -1 && !t.parent; }\n"
+        "function isPlanTask(t) { return isAutoParent(t) || itemsOf(t).length > 0 || t.kind === 'manual' || t.kind === 'fixed'; }\n"
+    ) + _functions(html, "itemsOf", "planNext") + """
+const manualTask = {id: 't1', label: 't1', status: 'EXPLORING', kind: 'manual', tags: [],
+                    items: [{key: 'map', state: 'ready'}], runs: []};
+console.log(JSON.stringify({isPlan: isPlanTask(manualTask), next: planNext(manualTask)}));
+"""
+    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert res["isPlan"] is True
+    assert "blast bb tag t1 --add auto" in res["next"]
