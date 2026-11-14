@@ -205,6 +205,9 @@ class Scheduler:
         # (project, task) -> the id of the task's last record when its handler returned Wait:
         # the scan leaves the task alone until a newer record lands.
         self._waiting: Dict[Tuple[str, str], Optional[str]] = {}
+        # (project, task, item) -> the reason it was last deferred: a deferral is logged only
+        # when its reason changes, not on every scan while the same gate holds it back.
+        self._deferred: Dict[RunKey, str] = {}
         # Deferring gates that read process state; appended after the item gates.
         self._limit_gates: Tuple[ItemGate, ...] = (
             item_throttle_gate(self.throttle),
@@ -657,8 +660,12 @@ class Scheduler:
         if verdict.kind == SKIP:
             return Refusal(SKIPPED, f"item {item.key}: {verdict.reason or 'not ready'}")
         if verdict.kind == DEFER:
-            log.info("project %s task %s: item %s deferred (%s)", project, task, item.key, verdict.reason)
-            return Refusal(DEFERRED, verdict.reason or "deferred")
+            reason = verdict.reason or "deferred"
+            if self._deferred.get((project, task, item.key)) != reason:
+                self._deferred[(project, task, item.key)] = reason
+                log.info("project %s task %s: item %s deferred (%s)", project, task, item.key, reason)
+            return Refusal(DEFERRED, reason)
+        self._deferred.pop((project, task, item.key), None)
         if verdict.kind == DENY:
             self._block(project, task, item, verdict.reason or "denied")
             return Refusal(DENIED, verdict.reason or "denied")
