@@ -98,7 +98,8 @@ class Project:
 
     def ensure_files(self) -> None:
         self.refs_dir.mkdir(parents=True, exist_ok=True)
-        self.blackboard_file.touch(exist_ok=True)
+        if not self.blackboard_file.exists():
+            self.blackboard_file.touch(exist_ok=True)
 
 
 def validate_id(pid: str) -> str:

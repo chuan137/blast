@@ -48,7 +48,8 @@ class BaseEngine:
         self.memories_file = self.events_file
         self.vecs_file = self.root / "events.vecs.f32"
         self.memory_md_file = self.root / "MEMORY.md"
-        self.events_file.touch(exist_ok=True)
+        if not self.events_file.exists():
+            self.events_file.touch(exist_ok=True)
 
         # project=None -> $BLAST_PROJECT; project="" -> explicitly unbound.
         pid = (os.environ.get("BLAST_PROJECT") if project is None else project) or None

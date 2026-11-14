@@ -164,6 +164,32 @@ console.log(JSON.stringify({{
     assert res["future"] == ["threads", "bot", "gitpull", "verify"]
 
 
+def test_story_block_preserves_open_spec_details_across_refreshes():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    html = ui_html().decode()
+    script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + STORY_STUBS + _vars(
+        html, "ROLE_HUE", "FOLDED", "QUIET", "ITEM_MARK", "streamState") + _functions(
+        html, "entriesOf", "eventsOf", "isRunEvent", "timelineOf", "itemsOf", "itemByKey", "itemStateKey",
+        "itemStateLabel", "runModelName", "entryFiles", "storyState", "storyItems", "lastOf", "renderStoryBlock")
+    script += """
+const task = {
+  id: 't1', status: 'EXPLORING', events: [], runs: [], turns: [{entries: []}],
+  items: [{key: 'check', title: 'Re-run tests', role: 'explorer', state: 'waiting',
+           after: [], payload: {target: 'Run pytest', success: '0 failures'}}]
+};
+const b = storyItems(task).future[0];
+const closedHtml = renderStoryBlock(task, b);
+streamState.expand['spec:t1:check'] = true;
+const openHtml = renderStoryBlock(task, b);
+console.log(JSON.stringify({closedHtml, openHtml}));
+"""
+    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert '<details class="sb-spec"' in res["closedHtml"] and '<details class="sb-spec" open' not in res["closedHtml"]
+    assert '<details class="sb-spec" open' in res["openHtml"]
+
+
 def test_untagged_manual_task_uses_plan_view_and_messages_omit_turn_tag():
     node = shutil.which("node")
     if not node:

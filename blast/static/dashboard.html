@@ -281,17 +281,17 @@
     .sb { position: relative; margin: 0; padding: 8px 12px 12px 30px; border-radius: 10px; border: 1px solid transparent; background: transparent; }
     .sb::before { content: ''; position: absolute; left: 11px; top: 0; bottom: 0; width: 1.5px; background: var(--border-medium); }
     .stream > .sb:first-child::before, :not(.sb) + .sb::before, .sb-running + .sb::before, .sb-you + .sb::before, .sb-result + .sb::before, body:not(.show-logic) .sb-logic + .sb:not(.sb-logic)::before { top: 14px; }
-    .sb-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 13px; line-height: 20px; }
+    .sb-head { display: flex; flex-wrap: nowrap; align-items: baseline; gap: 2px 8px; font-size: 13px; line-height: 20px; }
     .sb-mark { position: absolute; left: 4px; top: 11px; width: 16px; height: 14px; line-height: 14px; text-align: center;
       font-style: normal; font-size: 11px; color: var(--sb-hue); background: var(--bg-canvas); z-index: 1; }
     .sb-mark .dots { transform: translateY(-2px); }
-    .sb-title { min-width: 0; font-size: 14px; font-weight: 600; color: var(--text-main); }
-    .sb-who { font-size: 11.5px; padding: 0 6px; border-radius: 999px; color: var(--sb-hue, var(--text-sub));
+    .sb-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; color: var(--text-main); }
+    .sb-who { flex-shrink: 0; white-space: nowrap; font-size: 11.5px; padding: 0 6px; border-radius: 999px; color: var(--sb-hue, var(--text-sub));
       background: color-mix(in srgb, var(--sb-hue, var(--text-sub)) 12%, transparent); }
     .sb-model { display: none; }
-    .sb-tag { font-size: 11px; color: var(--text-faint); }
+    .sb-tag { flex-shrink: 0; white-space: nowrap; font-size: 11px; color: var(--text-faint); }
     .sb-done .sb-mark { color: var(--accent-green); }
-    .sb-meta { margin-left: auto; font-size: 11.5px; color: var(--text-faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .sb-meta { flex-shrink: 0; margin-left: auto; font-size: 11.5px; color: var(--text-faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
     .sb:hover .sb-model { display: inline; }
     .sb-out { margin: 5px 0 0 0; font-size: 13.5px; font-weight: 450; line-height: 1.65; color: var(--text-body); user-select: text; }
     .sb-out p, .sb-out .rich p { margin: 0; }
@@ -360,7 +360,7 @@
     .sb-sep::after { content: ''; flex: 1; height: 1px; border-top: 1px dashed color-mix(in srgb, var(--text-faint) 35%, transparent); }
     .evt.is-quiet { margin-top: 4px; margin-bottom: 4px; opacity: .7; }
     @media (prefers-reduced-motion: reduce) { .sb-running, .sb-running .dots i { animation: none; } }
-    @media (max-width: 640px) { .sb-meta { margin-left: 0; flex-basis: 100%; opacity: 1; } }
+    @media (max-width: 640px) { .sb-head { flex-wrap: wrap; } .sb-meta { margin-left: 0; flex-basis: 100%; opacity: 1; } }
 
     /* Plan tasks, agent cards: one card per agent run -- what it did, what it reported. */
     .ac { margin: 14px 0; padding: 12px 14px 12px; border-radius: 12px; background: var(--bg-elevated); box-shadow: inset 3px 0 0 var(--ac-hue, var(--border-subtle)); }
@@ -1567,7 +1567,9 @@
         var pSuccess = typeof it.payload === 'object' ? (it.payload.success || '') : '';
         if (pTarget || pSuccess) {
           var preview = splitSummary(String(pTarget || pSuccess).trim()).head;
-          specHtml = '<details class="sb-spec"><summary><span class="sb-spec-preview">' + escapeHtml(preview) + '</span></summary>' +
+          var specKey = 'spec:' + (task.id || '') + ':' + it.key;
+          var specOpen = typeof streamState !== 'undefined' && streamState.expand && streamState.expand[specKey] ? ' open' : '';
+          specHtml = '<details class="sb-spec"' + specOpen + ' ontoggle="if (typeof streamState !== \'undefined\') streamState.expand[\'' + escapeHtml(specKey) + '\'] = this.open"><summary><span class="sb-spec-preview">' + escapeHtml(preview) + '</span></summary>' +
             '<div class="sb-spec-body">' +
               (pTarget ? '<div><div class="sb-spec-label">Target</div>' + text(pTarget) + '</div>' : '') +
               (pSuccess ? '<div><div class="sb-spec-label">Success criteria</div>' + text(pSuccess) + '</div>' : '') +
