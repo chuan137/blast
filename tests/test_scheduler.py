@@ -11,6 +11,7 @@ from blast.harness.scheduler import (
     BILLING_BACKOFF_INITIAL,
     BILLING_BACKOFF_MAX,
     HANDLER_STEP,
+    WORKTREE_STEP,
     HandlerError,
     Scheduler,
     SchedulerAlreadyRunning,
@@ -966,4 +967,48 @@ def test_a_manual_task_waits_quietly_then_runs_its_items_and_resolves(home):
         assert state["status"] == "RESOLVED"
         assert not [e for e in state["entries"] if e.get("role") == PLANNER]
     finally:
+        d.stop()
+
+
+def _git_repo(root):
+    import subprocess
+    run = lambda *a: subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True)  # noqa: E731
+    run("init", "-q")
+    (root / "f.txt").write_text("x\n")
+    run("add", "-A")
+    run("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "init")
+
+
+def test_a_worktree_task_runs_in_its_worktree_and_a_plain_task_in_the_root(home):
+    root = home / "repo-alpha"
+    _git_repo(root)
+    eng = _eng(home, "alpha")
+    _item_task(eng, None, "a", worktree=True)
+    eng.declare_task(None, title="Plain", auto=True)
+    eng.add_items("t2", [_item("b")], roles=ROLES, author="human")
+    runner = FakeRunner()
+    runner.release.set()
+    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_per_cwd=2, max_running=2))
+    try:
+        d.scan()
+        _wait(lambda: len(runner.calls) == 2)
+        cwds = {c[1]: c[3] for c in runner.calls}
+        assert cwds["t1"] == str(root.resolve() / ".worktrees" / "t1")
+        assert cwds["t2"] == str(root.resolve())
+    finally:
+        d.stop()
+
+
+def test_a_worktree_task_on_a_non_git_root_writes_one_error_and_waits(home):
+    eng = _eng(home, "alpha")
+    _item_task(eng, None, "a", worktree=True)
+    runner = FakeRunner()
+    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec())
+    try:
+        assert d.scan() == [] and d.scan() == []
+        errors = _actions(eng, "t1", "HARNESS_STEP")
+        assert len(errors) == 1 and errors[0]["name"] == WORKTREE_STEP and "not a git work tree" in errors[0]["detail"]
+        assert runner.calls == []
+    finally:
+        runner.release.set()
         d.stop()

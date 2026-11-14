@@ -966,3 +966,10 @@ def test_final_director_report_must_close(engine):
         _report(engine, tid, p, items=[_it("x")])
     _report(engine, tid, p, "Out of budget.", close="BUDGET_LIMITED")
     assert engine.get_blackboard_state(tid)["status"] == "BUDGET_LIMITED"
+
+
+def test_worktree_flag_round_trips(engine):
+    engine.declare_task(None, title="W", worktree=True, kind="manual")
+    engine.declare_task(None, title="P")
+    assert engine.get_blackboard_state("t1")["worktree"] is True
+    assert engine.get_blackboard_state("t2")["worktree"] is False

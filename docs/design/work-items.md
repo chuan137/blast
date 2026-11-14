@@ -402,7 +402,7 @@ resolved; the rest can wait.
 | 3 | Keys have no reserved separator for a task. | cross-task `after` | Now: `add` rejects `:` in keys, so `task:key` stays free. |
 | 4 | "Agents never call `add`": output is only accepted in the REPORT that ends the run. | mid-run publishing | Later: relax the rule. `add` already validates, so it is a new caller, not a new path. |
 | 5 | The task handler fires only on idle; nothing reacts to a single record. | event-driven work | Later: triggers. They call `add` and need no change here. |
-| 6 | The writer gate allows one writing item per task, and the tree is shared by every task in the same directory. | parallel writers | Later: worktree isolation, then the gate counts per worktree. |
+| 6 | The writer gate allows one writing item per task, and the tree is shared by every task in the same directory. | parallel writers | Built (opt-in): `--worktree` runs a task's items in `.worktrees/<task>` on branch `blast/<task>` (`blast/harness/worktree.py`); the writer gate stays per task and `max_per_cwd` counts per worktree, so worktree tasks write in parallel. |
 | 7 | One `SchedulerLock` per BLAST_HOME; appends are serialised with `flock` on the board file. Safe for many processes on one machine, not across machines. | independent workers on several machines | Later: the database case in *No job database*. |
 | 8 | Every scan replays the task's board; a swarm writes far more records. | throughput | Later: the derived index in *No job database*. |
 | 9 | Item limits and `approve` are per task. A swarm can hit the limit quickly, and `approve: all` makes a person the bottleneck. | throughput | Later: tune limits; prefer `approve: writes`. |

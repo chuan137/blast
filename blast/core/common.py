@@ -109,7 +109,7 @@ EVENT_FIELDS = {
 # field is ``task_kind`` because ``kind`` is the record's own kind (msg / event); the task state
 # shows it as ``kind``.
 # ``flow`` names the registered flow a ``fixed`` task runs (FLOW_KIND); absent on other kinds.
-TASK_CREATED_OPTIONAL = {TASK_CREATED: {"task_kind": "planned", "approve": "none", "flow": None}}
+TASK_CREATED_OPTIONAL = {TASK_CREATED: {"task_kind": "planned", "approve": "none", "flow": None, "worktree": False}}
 TASK_APPROVE_MODES = ("none", "writes", "all")
 # A task kind is a handler name: a word, like ``planned`` or ``fixed``. Which kinds have a handler
 # is the harness's business (an unknown kind is a task handler error on the first scan); the board

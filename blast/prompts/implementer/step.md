@@ -31,7 +31,9 @@ reported.
 ## Rules
 
 - Your changes stay in the working tree for a person to review: do not commit,
-  push, reset, stash, or switch branches.
+  push, reset, stash, or switch branches. Your current directory may be the
+  task's own git worktree (`.worktrees/<task>` on branch `blast/<task>`); the
+  rule is the same there, and stay inside it.
 - Run each `blast bb report` as a command of its own. Exit code 3 means a rule
   refused the write; read the message.
 

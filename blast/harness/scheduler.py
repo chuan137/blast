@@ -53,6 +53,7 @@ from .admit import (
 )
 from .calls import DEFERRED, DENIED, SKIPPED, AgentCall, Effect, run_entries
 from .handlers import Close, TaskHandler, Wait, task_handler
+from .worktree import WorktreeError, task_cwd
 from .scheduling import (
     BILLING_BACKOFF_INITIAL,
     BILLING_BACKOFF_MAX,
@@ -72,6 +73,7 @@ AssignmentRunner = Callable[..., Dict[str, Any]]
 
 ADHOC = "adhoc:"  # item keys never contain ':', so an ad hoc run key never collides with one
 HANDLER_STEP = "task_handler"  # HARNESS_STEP name of a task handler error
+WORKTREE_STEP = "worktree"     # HARNESS_STEP name of a task worktree that could not be made
 DROPPED = "dropped"  # AGENT_FINISHED outcome of a run whose item was dropped while it ran
 
 
@@ -355,7 +357,13 @@ class Scheduler:
             if root is None:
                 return _refused(Refusal(SKIPPED, f"project {project} unknown or has no root directory"),
                                 project, task, role, item)
-            cwd = str(Path(root).expanduser().resolve())
+            if cwd is None:
+                state = BlastEngine(str(self.home), project=project).get_blackboard_state()["tasks"].get(task) or {}
+                cwd = self._task_cwd(project, task, state, root)
+                if cwd is None:
+                    return _refused(Refusal("error", f"task {task}: its worktree could not be made"),
+                                    project, task, role, item)
+            cwd = str(Path(cwd).expanduser().resolve())
             try:
                 if item is not None:
                     started = self._submit_item(project, task, role, item, cwd)
@@ -378,9 +386,13 @@ class Scheduler:
                 return _refused(Refusal(SKIPPED, "scheduler is stopping"), project, task_id, role, item.key)
             if cwd is None:
                 record = next((p for p in list_projects(self.home) if p.id == project), None)
-                cwd = next(iter(record.roots), None) if record else None
-                if cwd is None:
+                root = next(iter(record.roots), None) if record else None
+                if root is None:
                     return _refused(Refusal(SKIPPED, f"project {project} unknown or has no root directory"),
+                                    project, task_id, role, item.key)
+                cwd = self._task_cwd(project, task_id, task, root)
+                if cwd is None:
+                    return _refused(Refusal("error", f"task {task_id}: its worktree could not be made"),
                                     project, task_id, role, item.key)
             started = self._try_start(project, task, item, running, str(Path(cwd).expanduser().resolve()))
             return _refused(started, project, task_id, role, item.key) if isinstance(started, Refusal) else started
@@ -418,6 +430,23 @@ class Scheduler:
             eng.record_harness_step(task, HANDLER_STEP, "error", author=DEFAULT_HARNESS_AUTHOR, detail=detail)
         except Exception:  # noqa: BLE001
             log.exception("task %s: could not record the task handler error", task)
+
+    def _task_cwd(self, project: str, task: str, state: Mapping[str, Any], root: str) -> Optional[str]:
+        """Where the task's items run (``worktree.task_cwd``), or None when its worktree cannot be
+        made: one HARNESS_STEP error is recorded, and the scan skips the task until a newer record."""
+        try:
+            return task_cwd(root, task, state)
+        except (WorktreeError, OSError) as exc:
+            entries = state.get("entries") or []
+            last = entries[-1] if entries else {}
+            if not (last.get("action") == "HARNESS_STEP" and last.get("name") == WORKTREE_STEP):
+                log.warning("project %s task %s: %s", project, task, exc)
+                try:
+                    BlastEngine(str(self.home), project=project).record_harness_step(
+                        task, WORKTREE_STEP, "error", author=DEFAULT_HARNESS_AUTHOR, detail=str(exc))
+                except Exception:  # noqa: BLE001
+                    log.exception("task %s: could not record the worktree error", task)
+            return None
 
     @staticmethod
     def _handler_failed(state: Mapping[str, Any]) -> bool:
@@ -535,8 +564,13 @@ class Scheduler:
                 if tended is None:
                     continue
                 state, running = tended
-                candidates.extend(Candidate(project.id, task, cwd, item, state, running)
-                                  for item in ready(state, running))
+                items = ready(state, running)
+                if not items:
+                    continue
+                where = self._task_cwd(project.id, task, state, cwd) if state.get("worktree") else cwd
+                if where is None:
+                    continue
+                candidates.extend(Candidate(project.id, task, where, item, state, running) for item in items)
         return candidates
 
     def _tend(self, project: str, board: BlastEngine, task: str,
@@ -856,6 +890,6 @@ class Scheduler:
 
 __all__ = [
     "ADHOC", "BILLING_BACKOFF_INITIAL", "BILLING_BACKOFF_MAX", "Candidate", "DROPPED", "HANDLER_STEP",
-    "HandlerError", "Refusal", "RunKey", "Scheduler", "SchedulerAlreadyRunning", "adhoc_key", "check_batch",
-    "is_item_key", "item_work", "turn_work",
+    "WORKTREE_STEP", "HandlerError", "Refusal", "RunKey", "Scheduler", "SchedulerAlreadyRunning", "adhoc_key",
+    "check_batch", "is_item_key", "item_work", "turn_work",
 ]

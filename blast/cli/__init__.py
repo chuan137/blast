@@ -387,6 +387,11 @@ def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = No
     if is_auto_task(t) and _is_open(t):
         return _item_next(t, item)
     if not _is_open(t):
+        if t.get("worktree"):
+            from ..harness.worktree import WORKTREES_DIR, branch_name
+            path, branch = f"{WORKTREES_DIR}/{t['task']}", branch_name(t["task"])
+            return (f"task is {t['status']}. Its changes are uncommitted in {path}: review with "
+                    f"git -C {path} diff, commit there, merge {branch}; then git worktree remove {path}.")
         return f"task is {t['status']}; nothing to do (a human can reopen it with extend)."
     if t.get("kind") == "manual":
         n = len(items_of(t["entries"]))
@@ -666,6 +671,9 @@ def cmd_show(args, eng: BlastEngine) -> None:
     ]
     if t.get("flow"):
         out.append(f"flow: {t['flow']} (kind {t.get('kind')})")
+    wt = _worktree_line(eng, t)
+    if wt:
+        out.append(wt)
     if ctx["constraints"]:
         out.append("constraints:")
         out += [line for c in ctx["constraints"] for line in style.wrap(c, "    ", "  - ")]
@@ -717,6 +725,9 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     out = [style.paint(f"# {_label(t)} item {key}: {item.title}", "bold"),
            *style.wrap(f"{t['title']} ({style.status(t['status'])})"
                        + (f", target: {t['target']}" if t.get("target") else ""), "  ", f"task {_label(t)}: ")]
+    wt = _worktree_line(eng, t)
+    if wt:
+        out.append(wt + "  (work there: cd into it before editing)")
     facts = [f"role {style.paint(item.role, 'magenta')}", f"state {style.state(state)}"]
     if item.model:
         facts.append(f"model {item.model}")
@@ -923,15 +934,42 @@ def _check_flow_arg(args) -> None:
                        f"modules that register your flows in ${FLOWS_ENV}, for this command and the server.")
 
 
+def _check_worktree_arg(args, eng: BlastEngine) -> None:
+    """``--worktree`` needs the project root to be a git work tree: refuse it when filing."""
+    if not getattr(args, "worktree", False):
+        return
+    from ..harness.worktree import is_git_worktree
+    roots = list(eng.project.roots) if eng.project is not None else []
+    if not roots:
+        raise CliError("--worktree needs a project with a root directory (blast project add-root)")
+    if not is_git_worktree(roots[0]):
+        raise CliError(f"--worktree: {roots[0]} is not a git work tree")
+
+
+def _worktree_line(eng: BlastEngine, t: Dict[str, Any]) -> Optional[str]:
+    if not t.get("worktree"):
+        return None
+    from ..harness.worktree import branch_name, worktree_path
+    roots = list(eng.project.roots) if eng.project is not None else []
+    if not roots:
+        return f"worktree: (no project root) branch {branch_name(t['task'])}"
+    path = worktree_path(roots[0], t["task"])
+    shown = path.relative_to(Path(roots[0]).expanduser().resolve()) if path.is_relative_to(
+        Path(roots[0]).expanduser().resolve()) else path
+    made = "" if path.exists() else ", made on its first run"
+    return f"worktree: {shown} (branch {branch_name(t['task'])}{made})"
+
+
 def cmd_declare(args, eng: BlastEngine) -> None:
     _check_flow_arg(args)
+    _check_worktree_arg(args, eng)
     try:
         eid = eng.declare_task(
             args.task or None, title=args.title, target=_text(args.target) or "",
             constraints=args.constraint, budget_max_turns=args.budget,
             author=_author(args), summary=_text(args.summary), refs=_split_ids(args.ref),
             tags=_tags(args.tag), auto=args.auto, max_cost_usd=args.max_cost,
-            kind=args.kind, approve=args.approve, flow=args.flow,
+            kind=args.kind, approve=args.approve, flow=args.flow, worktree=args.worktree,
         )
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
@@ -1319,7 +1357,8 @@ def cmd_add(args, eng):
     ``--auto`` tags it auto after the item is on, so no scan sees it empty."""
     if args.new:
         return _add_new(args, eng)
-    for flag, value in (("--auto", args.auto), ("--target", args.target), ("--max-cost", args.max_cost)):
+    for flag, value in (("--auto", args.auto), ("--target", args.target), ("--max-cost", args.max_cost),
+                        ("--worktree", args.worktree)):
         if value:
             raise CliError(f"{flag} goes with --new: it creates a new task for this item")
     tid, words = _item_target(args, eng, args.words, need=1, split=False)
@@ -1356,10 +1395,11 @@ def _add_new(args, eng: BlastEngine) -> None:
     item: Dict[str, Any] = {"key": key, "title": title, "role": args.role, "model": args.model, "after": [],
                             "payload": _json_arg(args.payload, "--payload"), "group": args.group}
     _check_available([item], roles)
+    _check_worktree_arg(args, eng)
     try:
         eid = eng.declare_task(None, title=title, target=_text(args.target) or title, author=author,
                                tags=_tags(args.tag), auto=False, max_cost_usd=args.max_cost,
-                               kind=MANUAL_KIND, approve=args.approve)
+                               kind=MANUAL_KIND, approve=args.approve, worktree=args.worktree)
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
     tid = eng.get_blackboard_state()["entries"][eid]["task"]
@@ -1791,6 +1831,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
                     help="which items a director (the planner) emits wait for a person's approval: "
                          "none (default), writes (items with a writing role), all")
+    sp.add_argument("--worktree", action="store_true",
+                    help="run the task's items in their own git worktree, .worktrees/<task> on branch "
+                         "blast/<task>, instead of the project checkout")
     write_opts(sp, task=False, summary_required=False)
     sp.set_defaults(fn=cmd_declare)
 
@@ -1892,7 +1935,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("add", parents=[common], formatter_class=item_cmds,
                        usage="blast bb add [TASK] TITLE --role R [--key K] [--after K,..] [--model M] "
-                             "[--payload JSON|@FILE] [--group G]\n       blast bb add --new TITLE --role R [--auto]",
+                             "[--payload JSON|@FILE] [--group G]\n       blast bb add --new TITLE --role R [--auto] [--worktree]",
                        help="add a work item (a person's; not gated by the task's approve setting)",
                        description="Add an item; the scheduler starts it through the gates like any item. "
                                    "Director roles (planner) are refused. Without --key, a key is made from "
@@ -1914,6 +1957,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
                     help="with --new: the task's approve setting")
     sp.add_argument("--tag", action="append", help="with --new: task tag (repeatable or comma-separated)")
+    sp.add_argument("--worktree", action="store_true",
+                    help="with --new: run it in its own git worktree (.worktrees/<task>, branch blast/<task>)")
     sp.set_defaults(fn=cmd_add)
 
     sp = bb.add_parser("drop", parents=[common], formatter_class=item_cmds,

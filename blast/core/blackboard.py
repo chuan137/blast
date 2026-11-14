@@ -190,6 +190,7 @@ class Task(TypedDict):
     kind: str  # selects the task handler (docs/design/work-items.md); default planned
     approve: str  # none | writes | all: which director items wait for a person
     flow: Optional[str]  # the registered flow a ``fixed`` task runs; None for other kinds
+    worktree: bool  # its items run in <root>/.worktrees/<task> (blast.harness.worktree)
     status: str  # EXPLORING, or one of CLOSED
     max_cost_usd: Optional[float]  # tasks that run items (see declare_task)
     conclusion: Optional[str]  # from the latest RESOLVE_TASK
@@ -288,6 +289,7 @@ class BlackboardMixin:
             "kind": rec.get("task_kind") or TASK_CREATED_OPTIONAL[TASK_CREATED]["task_kind"],
             "approve": rec.get("approve") or TASK_CREATED_OPTIONAL[TASK_CREATED]["approve"],
             "flow": rec.get("flow") or TASK_CREATED_OPTIONAL[TASK_CREATED]["flow"],
+            "worktree": bool(rec.get("worktree", TASK_CREATED_OPTIONAL[TASK_CREATED]["worktree"])),
             "status": "EXPLORING",
             "budget_max_turns": rec.get("budget_max_turns", 3),
             "max_cost_usd": rec.get("max_cost_usd"),
@@ -467,6 +469,7 @@ class BlackboardMixin:
         kind: str = "planned",
         approve: str = "none",
         flow: Optional[str] = None,
+        worktree: bool = False,
     ) -> str:
         """Initialize an exploration task. Task declaration is a bookend and does
         not consume a numbered turn. Rejects duplicates unless exist_ok=True (R4).
@@ -484,7 +487,11 @@ class BlackboardMixin:
         director emits wait for a person's approval (docs/design/work-items.md). A ``fixed`` task
         (FLOW_KIND) names the registered flow it runs in ``flow``; no other kind takes one. Whether
         the flow is registered is checked by the caller that can see the registry (the CLI), and
-        again by the task handler."""
+        again by the task handler.
+
+        ``worktree=True`` runs every item of the task in its own git worktree,
+        ``<root>/.worktrees/<task>`` on branch ``blast/<task>`` (``blast.harness.worktree``); the
+        board stores only the flag."""
         if not isinstance(kind, str) or not TASK_KIND_RE.match(kind.strip()):
             raise ValueError(f"kind must be a lowercase word like planned or {FLOW_KIND}, got {kind!r}")
         kind = kind.strip()
@@ -540,6 +547,8 @@ class BlackboardMixin:
                 }
                 if flow is not None:
                     fields["flow"] = flow
+                if worktree:
+                    fields["worktree"] = True
                 if summary:
                     fields["summary"] = summary
                 if refs:

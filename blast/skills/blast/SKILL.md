@@ -34,11 +34,14 @@ When invoked as `/blast $ARGUMENTS`:
 
 3. **`<task>/<key>` or `work <task>/<key>` (e.g. `/blast t12/audit`):**
    - Run `blast bb show <task> --item <key>` to load the item's payload (target, `Success:` criterion) and the reports of the items it waits for; open cited handoffs or attachments with `blast bb ref refs/<file>`.
+   - If it prints a `worktree:` line, `cd` into that path before editing, so the item's changes land with the rest of the task. If the worktree is not made yet, create it with `git worktree add <path> -b blast/<task>` (or check out the existing branch).
    - If the item's role is `human`, ask the user for their answer (if not already given) and run `blast bb reply <task>/<key> --summary "..."`.
    - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "..." --handoff "..."` (or `--blocked --reason "..."` when the success criterion cannot be met).
 
 4. **`new [title]` or `declare ...`:**
-   - Choose the right shape under **Putting work on the board** below (quick 1-item task via `blast bb add --new`, co-planned manual DAG, or planner-driven `--auto` task). Ask with `AskUserQuestion` if the target or shape is unclear.
+   - Choose the right shape under **Putting work on the board** below (quick 1-item task via `blast bb add --new`, co-planned manual DAG, or planner-driven `--auto` task).
+   - Choose where it runs (**Where it runs** below): add `--worktree` or not. You decide this when filing; the planner never does.
+   - Ask with one `AskUserQuestion` if the target, the shape or the place is unclear.
 
 ## Project selection
 
@@ -62,8 +65,8 @@ its title (`t12 "Rename topics to tasks"`).
 ```bash
 blast bb ls [--all] [--tag t]                        # tasks; blocked and waiting-on-you first
 blast bb show <task> [--item k] [--full] [--all]     # items, states, reports, spend
-blast bb add --new "Title" --role R [--auto]         # a new 1-item task, no planner
-blast bb declare "Title" --target "..." --kind manual   # a task whose items you add
+blast bb add --new "Title" --role R [--auto] [--worktree]   # a new 1-item task, no planner
+blast bb declare "Title" --target "..." --kind manual [--worktree]   # a task whose items you add
 blast bb declare "Title" --target "..." --auto [--max-cost 5] [--approve none|writes|all]  # the planner plans it
 blast bb add <task> "Title" --role R [--key k] [--after k1,k2] [--payload JSON]
 blast bb tag <task> --add auto                       # hand a task to the agents
@@ -112,6 +115,25 @@ To seed items yourself and still keep the planner's review, declare without
 `--auto` but with `--max-cost` (so the task keeps a budget), add the items,
 then tag `auto`. Never tag `auto` before your items
 are on, or the planner starts from an empty task.
+
+### Where it runs
+
+By default every item runs in the project checkout, the tree the user works
+in. One implementer runs per checkout at a time. With `--worktree`, the task's
+items all run in its own git worktree instead: `.worktrees/<task>` on branch
+`blast/<task>`, made from `HEAD` before its first item starts. `bb show`
+prints the path.
+
+- **Add `--worktree`** when the task has an `implementer` item that background
+  agents will run **and** either the user (or you) keeps editing this
+  checkout meanwhile, or other writing tasks are open (worktree tasks write in
+  parallel).
+- **Leave it off** for read-only tasks (explorer/reviewer only), and for a
+  small fix the user wants straight in the checkout.
+- **When it is done**, the changes are uncommitted in the worktree. Review
+  them with `git -C .worktrees/t15 diff`, commit there, merge `blast/t15`, then
+  run `git worktree remove .worktrees/t15`. Nothing merges or removes it
+  automatically.
 
 Then follow it: `blast bb ls` lists blocked items and items waiting for a
 person first; `blast bb show t15` prints each item's state, report headline

@@ -540,7 +540,8 @@ def agent_specs(args: argparse.Namespace) -> List[Any]:
         reviewer_spec(model=args.reviewer_model, timeout=args.reviewer_timeout),
     ]
     if getattr(args, "implementer", False):  # opt in: it edits the project's working tree
-        specs.append(implementer_spec(model=args.implementer_model, timeout=args.implementer_timeout))
+        specs.append(implementer_spec(model=args.implementer_model, timeout=args.implementer_timeout,
+                                      max_running=args.implementer_max))
     workers = [s.name for s in specs if s.name in DEFAULT_STEP_ROLES]
     specs.append(planner_spec(model=args.planner_model, timeout=args.planner_timeout, step_roles=workers))
     return specs
@@ -572,6 +573,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="model for implementer items when the item names none (default sonnet)")
     parser.add_argument("--implementer-timeout", type=float, default=1800.0,
                         help="seconds per implementer item (default 1800)")
+    parser.add_argument("--implementer-max", type=int, default=2,
+                        help="implementer runs at a time across worktrees (default 2); one per working tree "
+                             "regardless, so tasks without --worktree still write one at a time")
     parser.add_argument("--learn", action="store_true",
                         help="follow the bus's extract channel: gate each agent turn with a light model, "
                              "write long-term memories for the kept ones (blast/pipeline)")

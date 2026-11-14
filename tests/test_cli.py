@@ -1070,3 +1070,34 @@ def test_add_task_flags_need_new(run, engine):
         assert code == 2 and "goes with --new" in err, err
     code, _, err = run("bb", "add", "--new", "X", "--role", "explorer", "--after", "a")
     assert code == 2 and "--after" in err
+
+
+def _git_root(path):
+    import subprocess
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "-C", str(path), "init", "-q"], check=True)
+    return path
+
+
+def test_worktree_flag_needs_a_git_root_and_shows_its_path(run, engine, tmp_path, capsys):
+    from blast.core.projects import init_project
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    init_project(engine.root, "wt", roots=[str(plain)])
+    eng = bound_engine(str(engine.root), embedder=FakeEmbedder(), project="wt")
+
+    def cli(*argv):
+        code = main(list(argv), engine=eng)
+        out = capsys.readouterr()
+        return code, out.out, out.err
+
+    code, _, err = cli("bb", "declare", "X", "--target", "y", "--kind", "manual", "--worktree")
+    assert code == 2 and "not a git work tree" in err
+    _git_root(plain)
+    code, out, err = cli("bb", "add", "--new", "Fix it", "--role", "implementer", "--worktree")
+    assert code == 0, err
+    assert eng.get_blackboard_state("t1")["worktree"] is True
+    code, out, err = cli("bb", "show", "t1")
+    assert code == 0 and "worktree: .worktrees/t1 (branch blast/t1, made on its first run)" in out
+    code, _, err = cli("bb", "add", "t1", "More", "--role", "explorer", "--worktree")
+    assert code == 2 and "goes with --new" in err
