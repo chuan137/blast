@@ -912,6 +912,26 @@ def test_person_drops_and_retries_items(run, engine):
     code, _, err = run("bb", "drop", "c")
     assert code == 2 and "needs --reason" in err
     assert engine.blackboard_file.read_bytes() == before
+    assert "prompt" not in _last(engine, "RETRY")
+
+
+def test_retry_with_prompt_stores_the_note_and_show_displays_it(run, engine):
+    _gated(engine, approve="none", items=[{"key": "c", "title": "C", "role": "explorer"}])
+    engine.block_item("t1", "c", "blocked by mistake")
+    code, _, err = run("bb", "retry", "c", "--prompt", "")
+    assert code == 2 and "--prompt is empty" in err and _state(engine, "c") == "blocked"
+    code, out, err = run("bb", "retry", "t1/c", "--prompt", "The fixture exists; look in tests/data.")
+    assert code == 0, err
+    rec = _last(engine, "RETRY")
+    assert rec["prompt"] == "The fixture exists; look in tests/data." and _state(engine, "c") == "ready"
+    assert "appended to the first prompt of its next attempt" in out
+    code, out, err = run("bb", "show", "t1", "--item", "c")
+    assert code == 0, err
+    assert f"Guidance from a person on this retry (human, RETRY {rec['id']})" in out
+    assert "The fixture exists; look in tests/data." in out
+    code, out, err = run("bb", "show", "t1")
+    assert code == 0, err
+    assert "note: The fixture exists; look in tests/data." in out
 
 
 def test_dropping_a_running_item_says_the_run_is_stopped(run, engine):

@@ -85,7 +85,7 @@ Any new kind of work therefore touches `decision`, `admit` and the scheduler.
 | `HUMAN_REPLY` | msg | item key, text, `reject` (default false) | a person; settles a `human` item, or rejects an item waiting for approval |
 | `APPROVE` | msg | item key | a person; approves an `approve` item |
 | `DROP` | msg | item keys, reason | a person, or the harness for a director's `drop` |
-| `RETRY` | msg | item key | a person, or the harness for a director's `retry` |
+| `RETRY` | msg | item key, `prompt` (optional) | a person, or the harness for a director's `retry` |
 | `HOLD` / `RELEASE` | msg | reason | a person |
 | `RESOLVE_TASK` | msg | status, summary, learnings | `harness.apply(Close)` |
 
@@ -115,6 +115,12 @@ field is `task_kind`, because `kind` is the record's own kind (`msg` / `event`).
 Field names: REPORT, BLOCKED, HUMAN_REPLY, APPROVE and RETRY carry the item key as `item`; DROP
 carries `keys`. A director REPORT stores the emitted keys in `items` (the items themselves are the
 ITEM records), plus `drop`, `retry` and `close`.
+
+A RETRY written by `blast bb retry KEY --prompt TEXT` carries the note as `prompt`; a plain retry
+has no such field. The note of the item's latest RETRY, when no BLOCKED of the item followed it, is
+appended to the first prompt of its next attempt, after the payload and the reports it waits for,
+under "Guidance from a person on this retry" (`retry_note` in `item_work`). `blast bb show` shows
+it on the item.
 
 ## Harness API
 

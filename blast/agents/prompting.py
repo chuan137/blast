@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from ..core import headline
-from ..core.items import BLOCKED, REPORT, Item, item_state, items_of, run_cost
+from ..core.items import BLOCKED, REPORT, RETRY, Item, item_state, items_of, run_cost
 from .runner import RunContext
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
@@ -45,6 +45,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
         return headline(rec.get("reason") or rec.get("summary") or "") if rec else None
 
     running = set(running)
+    note = retry_note(entries, item.key)
     items = []
     for key, it in items_of(entries).items():
         state = item_state(task, key, running)
@@ -55,8 +56,34 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
             "task": {"title": task.get("title"), "target": task.get("target"),
                      "description": task.get("description"),
                      "constraints": list(task.get("constraints") or [])},
-            "items": items,
+            "items": items, "retry_note": note,
             "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")}}
+
+
+def retry_note(entries: Iterable[Mapping[str, Any]], key: str) -> Optional[Dict[str, Any]]:
+    """The note a person left on the latest RETRY of item ``key`` (``prompt``, with the RETRY's id
+    and author), when no BLOCKED of the item came after it; None otherwise."""
+    for rec in reversed(list(entries)):
+        if rec.get("item") != key:
+            continue
+        if rec.get("action") == BLOCKED:
+            return None
+        if rec.get("action") == RETRY:
+            text = rec.get("prompt")
+            if not isinstance(text, str) or not text.strip():
+                return None
+            return {"retry": rec.get("id"), "author": rec.get("author"), "prompt": text}
+    return None
+
+
+def retry_lines(note: Any) -> List[str]:
+    """The section of a worker prompt with the note a person left on the item's retry."""
+    note = thaw(note)
+    if not note or not note.get("prompt"):
+        return []
+    who = f" ({note['author']}, RETRY {note['retry']})" if note.get("author") and note.get("retry") else ""
+    return [f"Guidance from a person on this retry{who}: the item was blocked before and retried "
+            "by a person, who adds:", _indent(note["prompt"])]
 
 
 def read_prompt(*parts: str) -> str:
@@ -130,6 +157,9 @@ def worker_prompt(ctx: RunContext) -> str:
     lines = task_lines(ctx.task, work.get("task") or {})
     lines += ["", "The item's payload:"] + payload_lines(work.get("payload"))
     lines += [""] + after_lines(work.get("after"))
+    guidance = retry_lines(work.get("retry_note"))
+    if guidance:
+        lines += [""] + guidance
     return read_prompt("step_task.md").format(task=ctx.task, role=ctx.role, item=ctx.item or work.get("item"),
                                               title=work.get("title") or "", details="\n".join(lines))
 
@@ -197,4 +227,4 @@ def director_prompt(ctx: RunContext) -> str:
 
 
 __all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "director_prompt", "is_item_run", "item_line", "item_work",
-           "payload_lines", "read_prompt", "task_lines", "thaw", "worker_prompt"]
+           "payload_lines", "read_prompt", "retry_lines", "retry_note", "task_lines", "thaw", "worker_prompt"]

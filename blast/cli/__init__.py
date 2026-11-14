@@ -81,7 +81,7 @@ from ..core import (
     normalize_tags,
 )
 from . import style
-from ..agents.prompting import after_lines, item_line, item_work, payload_lines
+from ..agents.prompting import after_lines, item_line, item_work, payload_lines, retry_lines
 from ..agents.runs import running_keys
 from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
 from ..core.common import task_label
@@ -753,6 +753,9 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
         out += ["", "payload:"] + [w for p in payload_lines(item.payload) for line in p.splitlines()
                                    for w in style.wrap(line, "      ", "  ")]
         out += [""] + after_lines(work["after"])
+        guidance = retry_lines(work.get("retry_note"))
+        if guidance:
+            out += [""] + guidance
     out += [""] + style.wrap(nxt, "      ", f"{_next_label()} ")
     print("\n".join(style.fit(out)))
 
@@ -896,6 +899,8 @@ def _event_row(e: Dict[str, Any], by_id: Optional[Dict[str, Dict[str, Any]]] = N
             text = ""
     elif act == "APPROVE":
         text = ""
+    elif act == "RETRY" and isinstance(e.get("prompt"), str) and e["prompt"].strip():
+        text = f"note: {headline(e['prompt'])}"
     elif act == "DROP":
         text = text.removeprefix("dropped ")
     return who, label, str(e.get("id", "?")), text, styles
@@ -1436,8 +1441,14 @@ def cmd_drop(args, eng):
 def cmd_retry(args, eng):
     tid, words = _item_target(args, eng, args.words, need=1, most=1)
     key = words[0]
-    eid = eng.retry_item(tid, key, author=_author(args, "human"))
-    _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key), [f"{key}: block cleared, attempt count restarts"])
+    note = _text(args.prompt) if args.prompt is not None else None
+    if args.prompt is not None and not (note or "").strip():
+        raise CliError("--prompt is empty: give the note for the next attempt, or leave --prompt out")
+    eid = eng.retry_item(tid, key, author=_author(args, "human"), prompt=note)
+    extra = [f"{key}: block cleared, attempt count restarts"]
+    if note:
+        extra.append("the note is appended to the first prompt of its next attempt")
+    _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key), extra)
 
 
 def cmd_hold(args, eng):
@@ -1970,11 +1981,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--reason", help="why (text, -, or @file)")
     sp.set_defaults(fn=cmd_drop)
 
-    sp = bb.add_parser("retry", parents=[common], formatter_class=item_cmds, usage="blast bb retry [TASK] KEY",
+    sp = bb.add_parser("retry", parents=[common], formatter_class=item_cmds,
+                       usage="blast bb retry [TASK] KEY [--prompt TEXT]",
                        help="run a blocked item again (its attempt count restarts)",
                        description="RETRY a blocked item: the block is cleared and the attempt count "
-                                   "restarts.\n\n" + ITEM_ARGS_RULE)
+                                   "restarts. --prompt stores a note on the RETRY; it is appended to the "
+                                   "first prompt of the item's next attempt as guidance from a person.\n\n"
+                                   + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] KEY, or TASK/KEY", nargs="+")
+    sp.add_argument("--prompt", help="a note for the next attempt (text, -, or @file)")
     sp.set_defaults(fn=cmd_retry)
 
     sp = bb.add_parser("hold", parents=[common], usage="blast bb hold [TASK] --reason TEXT",

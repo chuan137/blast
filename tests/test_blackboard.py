@@ -711,7 +711,26 @@ def test_retry_only_a_blocked_item(engine):
     rid = engine.retry_item(tid, "a", author="human")
     rec = engine.get_blackboard_state(tid)["entries"][-1]
     assert rec["id"] == rid and (rec["action"], rec["item"], rec["summary"]) == ("RETRY", "a", "retry a")
+    assert "prompt" not in rec  # a plain retry writes the RETRY as before
     assert item_state(engine.get_blackboard_state(tid), "a") == "ready"
+
+
+def test_retry_with_a_prompt_stores_the_note_on_the_retry(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
+    engine.block_item(tid, "a", "Cannot reach the server.")
+    blocked = engine.get_blackboard_state(tid)["entries"][-1]
+    before = list(engine.get_blackboard_state(tid)["entries"])
+    rid = engine.retry_item(tid, "a", author="human", prompt="  The server is up again; use port 8080.\n")
+    entries = engine.get_blackboard_state(tid)["entries"]
+    rec = entries[-1]
+    assert rec["id"] == rid and (rec["action"], rec["item"]) == ("RETRY", "a")
+    assert rec["prompt"] == "The server is up again; use port 8080." and rec["summary"] == "retry a"
+    assert entries[:len(before)] == before and blocked in entries  # append-only: past entries untouched
+    engine.block_item(tid, "a", "again")
+    assert "prompt" not in engine.get_blackboard_state(tid)["entries"][-1]
+    engine.retry_item(tid, "a", prompt="   ")  # a blank note is a plain retry
+    assert "prompt" not in engine.get_blackboard_state(tid)["entries"][-1]
 
 
 def test_approve_only_an_item_waiting_for_approval(engine):

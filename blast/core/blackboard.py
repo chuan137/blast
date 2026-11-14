@@ -1154,13 +1154,18 @@ class BlackboardMixin:
         return [k for k in items_of(t["entries"])
                 if k in named and item_state(t, k) not in ("done", "dropped")]
 
-    def retry_item(self, task: str, key: str, *, author: str = "agent") -> str:
-        """RETRY a blocked item: the block is cleared and its attempt count restarts."""
+    def retry_item(self, task: str, key: str, *, author: str = "agent", prompt: Optional[str] = None) -> str:
+        """RETRY a blocked item: the block is cleared and its attempt count restarts. ``prompt``:
+        a note from a person, stored as ``prompt`` on the RETRY and appended to the first prompt
+        of the item's next attempt; a blank note writes the plain RETRY."""
+        note = prompt.strip() if isinstance(prompt, str) else ""
+
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             st = item_state(t, self._item_of(t, key).key)
             if st != "blocked":
                 raise ItemRejected(f"item {key!r} is {st}, not blocked: only a blocked item can be retried")
-            return [self._put(state, task, RETRY, author=author, item=key, summary=f"retry {key}")]
+            extra = {"prompt": note} if note else {}
+            return [self._put(state, task, RETRY, author=author, item=key, summary=f"retry {key}", **extra)]
 
         return self._write_items(task, build)[0]["id"]
 

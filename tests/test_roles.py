@@ -150,6 +150,29 @@ def test_worker_prompt_has_the_item_payload_and_the_reports_it_waits_for(e):
     assert "Do item `lru`" in p and "(empty)" in p and "It waits for no other item." in p
 
 
+def test_worker_prompt_appends_the_retry_note_after_payload_and_reports(e):
+    e.declare_task(None, title="Pick a cache", target="land one", auto=True)
+    e.add_items("t1", [Item("lru", "Measure LRU", EXPLORER),
+                       Item("check", "Check the LRU numbers", EXPLORER, after=("lru",),
+                            payload={"target": "verify the RSS claim"})], roles=ITEM_ROLES)
+    rep = e.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", roles=ITEM_ROLES)
+    e.block_item("t1", "check", "no benchmark")
+    e.retry_item("t1", "check", author="human")  # plain retry: no note, prompt as before
+    plain = explorer_spec().command(_item_ctx(e, "check", EXPLORER))[2]
+    assert "Guidance from a person" not in plain
+    e.block_item("t1", "check", "still no benchmark")
+    rid = e.retry_item("t1", "check", author="human", prompt="The benchmark is in bench/rss.py; run it.")
+    p = explorer_spec().command(_item_ctx(e, "check", EXPLORER))[2]
+    payload_at = p.index("- target: verify the RSS claim")
+    report_at = p.index(f"- `lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.")
+    note_at = p.index(f"Guidance from a person on this retry (human, RETRY {rid})")
+    assert payload_at < report_at < note_at
+    assert "\n  The benchmark is in bench/rss.py; run it." in p[note_at:]
+    assert p.replace(p[note_at - 2:p.index("run it.") + len("run it.")], "") == plain  # only the note added
+    e.block_item("t1", "check", "blocked again")  # a later BLOCKED retires the note
+    assert item_work(items_of(_board(e)["entries"])["check"], _board(e))["retry_note"] is None
+
+
 def test_planner_is_the_only_plan_decision_maker():
     system = " ".join(flag(planner_spec().command(ctx()), "--append-system-prompt").split())
     assert "You are the only decision maker" in system
