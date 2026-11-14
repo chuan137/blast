@@ -1,9 +1,11 @@
 ---
-name: blast-blackboard
-description: Plan and run work on the Blast board — file a quick item, break a feature into work items with dependencies that background agents run, do or report an item, answer or approve items. Also covers deliberation turns (propose / spike / critique, then decide). Use when asked to put work on the board, add items, let Blast run something, work on a task (t12, #12, or an older t_... id), or take a turn.
+name: blast
+description: Plan and run work on the Blast board — list open tasks, inspect a task (`show`), pick an item to work on or reply to, file a quick item, break a feature into work items with dependencies that background agents run, or take a deliberation turn. Invoke with `/blast`, `/blast show <task>`, `/blast <task>/<item>`, or `/blast new ...`.
+argument-hint: "[show <task> | <task>/<item> | new <title> | status]"
+allowed-tools: Bash(blast bb:*), Bash(blast mem query:*), Bash(blast project:*), Bash(blast setup:*), Bash(uv run blast:*)
 ---
 
-# Blast board
+# Blast board (`/blast`)
 
 Each project has an append-only board at
 `$BLAST_HOME/projects/<id>/blackboard.jsonl`; long-term memory is shared.
@@ -11,6 +13,32 @@ Never edit the board file directly. Use the `blast` CLI (or `uv run blast ...`
 inside the repo), which enforces item, turn and budget rules. Set
 `BLAST_AUTHOR` to your role or pass `--author`. Exit code 3 means a write was
 refused; read the error and its `next:` hint.
+
+## `/blast` command (`$ARGUMENTS`)
+
+When invoked as `/blast $ARGUMENTS`:
+
+1. **No arguments (`/blast`), `ls`, or `status`:**
+   - Run `blast project show` and `blast bb ls` (and check whether `$BLAST_SESSION_ID` is set in the environment to report if `blast wrap` LTM capture is active).
+   - If no project matches the working directory, stop and ask the user whether to register one (`blast project init <id> --root .`).
+   - Show the open tasks (highlighting blocked items and items waiting on a person), then call `AskUserQuestion` so the user can pick an open task (up to 3 choices) or create a new task.
+
+2. **`<task>` or `show <task>` (e.g. `/blast t12` or `/blast show t12`):**
+   - Run `blast bb show <task>`.
+   - Summarize the task's target, status, and work items (done, ready/planned, blocked, or `human` items waiting for a person).
+   - If the task has actionable items, call `AskUserQuestion` so the user can pick:
+     - A planned/ready item to work on now (`<task>/<key>`)
+     - A `human` item to answer (`blast bb reply <task>/<key> --summary "..."`)
+     - An item awaiting approval (`blast bb approve <task>/<key>` or `reject --reason "..."`)
+     - A blocked item to retry or drop (`blast bb retry|drop <task>/<key>`)
+
+3. **`<task>/<key>` or `work <task>/<key>` (e.g. `/blast t12/audit`):**
+   - Run `blast bb show <task> --item <key>` to load the item's payload (target, `Success:` criterion) and the reports of the items it waits for; open cited handoffs or attachments with `blast bb ref refs/<file>`.
+   - If the item's role is `human`, ask the user for their answer (if not already given) and run `blast bb reply <task>/<key> --summary "..."`.
+   - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "..." --handoff "..."` (or `--blocked --reason "..."` when the success criterion cannot be met).
+
+4. **`new [title]` or `declare ...`:**
+   - Choose the right shape under **Putting work on the board** below (quick 1-item task via `blast bb add --new`, co-planned manual DAG, or planner-driven `--auto` task). Ask with `AskUserQuestion` if the target or shape is unclear.
 
 ## Project selection
 
@@ -42,7 +70,7 @@ blast bb tag <task> --add auto                       # hand a task to the agents
 blast bb hold|release <task>                         # pause / resume: nothing new starts
 blast bb approve|reject|reply <task>/<key>           # approve, refuse (--reason), answer (--summary)
 blast bb drop|retry <task>/<key>                     # cancel with dependants / re-run a blocked item
-blast bb report --summary "..." --handoff "..."      # end your item ($BLAST_ITEM); --blocked --reason
+blast bb report [task] [--item k] --summary "..." --handoff "..."  # end an item ($BLAST_ITEM or --item); --blocked --reason
 blast bb ref t12.3|e_...|refs/<file>                 # open cited evidence
 blast mem query "..." [--scope all]                  # search long-term memory
 ```
@@ -92,19 +120,20 @@ start.
 
 ## Doing an item
 
-Each item is done in one run of its role, with its key in `$BLAST_ITEM`:
+Each item is done in one run of its role (with its key in `$BLAST_ITEM` or
+passed via `--item <key>`):
 
 - Its first prompt holds its payload (target, `Success:` criterion) and the
-  reports of the items it waits for; `blast bb show --item <key>` prints them again.
+  reports of the items it waits for; `blast bb show <task> --item <key>` prints them again.
 - Do the work without writing progress entries: an item writes exactly one
   thing, its report. An item takes no decider checks. People commands (`add`,
   `approve`, `drop`, ...) are refused inside an item run.
-- End it with `blast bb report --summary "..." --handoff "..."`: what you
-  found and the handoff for whoever comes next. Write the handoff with minimal
-  styling (short paragraphs, flat `-` lists, inline `` `file:line` ``; no `#`
-  title banner, metadata header, horizontal rules, tables, or heavy bolding).
+- End it with `blast bb report [task] [--item <key>] --summary "..." --handoff "..."`:
+  what you found and the handoff for whoever comes next. Write the handoff with
+  minimal styling (short paragraphs, flat `-` lists, inline `` `file:line` ``;
+  no `#` title banner, metadata header, horizontal rules, tables, or heavy bolding).
   When the success criterion cannot be met, end with
-  `blast bb report --blocked --reason "..."` instead.
+  `blast bb report [task] [--item <key>] --blocked --reason "..."` instead.
 - A `human` item is answered with `blast bb reply <task>/<key> --summary "..."`.
 
 ## Deliberation turns

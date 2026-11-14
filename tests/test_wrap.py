@@ -1,13 +1,10 @@
 from __future__ import annotations
 
-import io
-import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from blast.cli.wrap import _banner, forward_by_default, _wrap_log_path, _wrap_session_dir, format_banner, inject_claude
-from fakes import FakeEmbedder, bound_engine
+from blast.cli.wrap import _banner, _wrap_log_path, _wrap_session_dir, format_banner, forward_by_default
 
 
 def _fake_extractor(session_id="s_test123", project="blast", channel="extract", bus_path="/tmp/bus"):
@@ -39,7 +36,7 @@ class _FakeStream:
 def test_format_banner_unicode():
     ex = _fake_extractor()
     home = Path.home() / ".blast"
-    banner = format_banner(ex, home, asked=True, injected=True, log_enabled=True, color=False)
+    banner = format_banner(ex, home, log_enabled=True, color=False, capture="https proxy")
     lines = banner.splitlines()
 
     assert len(lines) == 6  # top border + 4 content lines + bottom border
@@ -58,16 +55,16 @@ def test_format_banner_unicode():
     assert "○" in banner
     assert "session  s_test123" in banner
     assert "location ~/.blast / blast" in banner
+    assert "capture  https proxy" in banner
     assert "log      enabled" in banner
     assert "/tmp/bus" not in banner
-    assert "agent" not in banner
-    assert "board    on  (skill + prompt + hooks + permissions)" in banner
+    assert "board" not in banner
 
 
 def test_format_banner_ascii_fallback():
     ex = _fake_extractor()
     stream = _FakeStream(encoding="ascii")
-    banner = format_banner(ex, Path("/tmp/blast-home"), asked=True, injected=True, log_enabled=False,
+    banner = format_banner(ex, Path("/tmp/blast-home"), log_enabled=False,
                            stream=stream, color=False)
     lines = banner.splitlines()
 
@@ -84,32 +81,11 @@ def test_format_banner_ascii_fallback():
 def test_format_banner_color():
     ex = _fake_extractor()
     home = Path("/tmp/blast-home")
-    colored = format_banner(ex, home, asked=True, injected=True, log_enabled=True, color=True)
-    uncolored = format_banner(ex, home, asked=True, injected=True, log_enabled=True, color=False)
+    colored = format_banner(ex, home, log_enabled=True, color=True)
+    uncolored = format_banner(ex, home, log_enabled=True, color=False)
 
     assert "\033[" in colored
     assert "\033[" not in uncolored
-
-
-def test_format_banner_board_variations():
-    ex = _fake_extractor(project="blast")
-
-    # Not claude (with project set)
-    b1 = format_banner(ex, Path("/tmp/blast-home"), asked=True, injected=False,
-                       log_enabled=False, color=False)
-    assert "board    off (not claude)" in b1
-
-    # No project
-    ex.project = None
-    b2 = format_banner(ex, Path("/tmp/blast-home"), asked=True, injected=False,
-                       log_enabled=False, color=False)
-    assert "board    off (no project resolved)" in b2
-
-    # Not asked (--no-blackboard)
-    ex.project = "blast"
-    b3 = format_banner(ex, Path("/tmp/blast-home"), asked=False, injected=False,
-                       log_enabled=False, color=False)
-    assert "board    off (--no-blackboard)" in b3
 
 
 def test_banner_prints_to_stderr(monkeypatch):
@@ -117,7 +93,7 @@ def test_banner_prints_to_stderr(monkeypatch):
     err = _FakeStream(encoding="utf-8")
     monkeypatch.setattr("sys.stderr", err)
 
-    _banner(ex, Path("/tmp/blast-home"), asked=True, injected=True, log_enabled=False)
+    _banner(ex, Path("/tmp/blast-home"), log_enabled=False)
     output = err.getvalue()
 
     assert "blast wrap" in output
@@ -128,7 +104,7 @@ def test_banner_prints_to_stderr(monkeypatch):
 
 def test_format_banner_shows_blast_home_without_log_path():
     ex = _fake_extractor(bus_path="/secret/path/capture.jsonl")
-    banner = format_banner(ex, Path.home() / ".blast", asked=True, injected=True,
+    banner = format_banner(ex, Path.home() / ".blast",
                            log_enabled=True, color=False)
     assert "~/.blast" in banner
     assert "enabled" in banner
@@ -142,11 +118,11 @@ def test_wrap_log_path_is_disabled_by_default(tmp_path):
     assert _wrap_log_path(args, "session_42") is None
 
 
-def test_wrap_log_flag_uses_session_folder_and_sanitizes_session_id(tmp_path):
+def test_wrap_log_flag_uses_bus_session_folder_and_sanitizes_session_id(tmp_path):
     args = SimpleNamespace(home=str(tmp_path), log_file=None, log=True)
     path = _wrap_log_path(args, "../../session:42")
 
-    assert path == tmp_path / "sessions" / "session_42" / "capture.jsonl"
+    assert path == tmp_path / "bus" / "sessions" / "session_42" / "capture.jsonl"
     assert _wrap_session_dir(args, "../../session:42") == path.parent
 
 
@@ -168,128 +144,25 @@ def test_log_flag_uses_default_path_from_cli(tmp_path):
     from blast.cli import build_parser
 
     args = build_parser().parse_args(["--home", str(tmp_path), "wrap", "--log", "--", "claude"])
-    assert _wrap_log_path(args, "session_42") == tmp_path / "sessions" / "session_42" / "capture.jsonl"
+    assert _wrap_log_path(args, "session_42") == tmp_path / "bus" / "sessions" / "session_42" / "capture.jsonl"
 
 
-def test_inject_claude_adds_skill_hooks_and_permissions(tmp_path, monkeypatch):
-    monkeypatch.setattr("blast.cli.wrap.blast_executable", lambda: "blast")
-    plugin_dir = tmp_path / "plugin"
-    prompt = "blast project blast: 1 open task"
-    cmd = inject_claude(["claude", "--resume"], plugin_dir, prompt)
-
-    assert cmd[:3] == ["claude", "--plugin-dir", str(plugin_dir)]
-    assert cmd[5:7] == ["--resume", "--append-system-prompt"]
-    assert cmd[7] == prompt
-    assert cmd[3] == "--settings"
-    settings = json.loads(cmd[4])
-    assert {"Stop", "SubagentStop"} <= settings["hooks"].keys()
-    assert "SessionStart" not in settings["hooks"]
-    assert "Bash(blast bb:*)" in settings["permissions"]["allow"]
-    assert (plugin_dir / "skills" / "blast-blackboard" / "SKILL.md").is_file()
-    assert (plugin_dir / ".claude-plugin" / "plugin.json").is_file()
-
-
-def test_inject_claude_removes_old_blast_session_hook_but_keeps_other_hooks():
+def test_merge_settings_removes_old_blast_hooks_but_keeps_other_hooks():
     from blast.cli.setup_claude import merge_settings
 
-    old = {"hooks": {"SessionStart": [
-        {"hooks": [{"type": "command", "command": "/usr/bin/blast hook session-start"}]},
-        {"hooks": [{"type": "command", "command": "other startup hook"}]},
-    ]}}
-    settings = merge_settings(old, "blast")
-    assert settings["hooks"]["SessionStart"] == [
-        {"hooks": [{"type": "command", "command": "other startup hook"}]}
-    ]
-
-
-def test_inject_claude_appends_to_existing_system_prompt(tmp_path, monkeypatch):
-    monkeypatch.setattr("blast.cli.wrap.blast_executable", lambda: "blast")
-    cmd = inject_claude(
-        ["claude", "--append-system-prompt", "user context"],
-        tmp_path / "plugin",
-        "Blast context",
-    )
-    index = cmd.index("--append-system-prompt")
-    assert cmd[index + 1] == "user context\n\nBlast context"
-
-
-def test_wrapped_system_prompt_includes_project_tasks(tmp_path):
-    from blast.cli.wrap import _wrapped_system_prompt
-
-    engine = bound_engine(tmp_path, embedder=FakeEmbedder())
-    engine.declare_task("t_startup", "Startup context", target="show task", budget_max_turns=3)
-    ex = _fake_extractor(project="test")
-    ex.cwd = str(tmp_path)
-    args = SimpleNamespace(home=str(tmp_path), project=None, project_sub=None)
-
-    prompt = _wrapped_system_prompt(args, ex)
-
-    assert "This is a Blast session." in prompt
-    assert '<open_tasks project="test"' in prompt
-    listing = prompt.index("t_startup  OPEN  0/3 turns")
-    assert "Startup context" in prompt
-    assert prompt.index("AskUserQuestion") > listing
-
-
-def test_wrapped_system_prompt_caps_listed_tasks(tmp_path):
-    from blast.cli.wrap import MAX_PICKER_TASKS, _wrapped_system_prompt
-
-    engine = bound_engine(tmp_path, embedder=FakeEmbedder())
-    for i in range(MAX_PICKER_TASKS + 2):
-        engine.declare_task(f"t_cap{i}", f"Task {i}", target="t", budget_max_turns=3)
-    ex = _fake_extractor(project="test")
-    ex.cwd = str(tmp_path)
-    args = SimpleNamespace(home=str(tmp_path), project=None, project_sub=None)
-
-    prompt = _wrapped_system_prompt(args, ex)
-
-    assert prompt.count("0/3 turns") == MAX_PICKER_TASKS
-    assert "... 2 more open task(s); `blast bb ls` lists all" in prompt
-
-
-def test_wrapped_system_prompt_skips_task_picker_without_open_tasks(tmp_path):
-    from blast.cli.wrap import _wrapped_system_prompt
-
-    bound_engine(tmp_path, embedder=FakeEmbedder())
-    ex = _fake_extractor(project="test")
-    ex.cwd = str(tmp_path)
-    args = SimpleNamespace(home=str(tmp_path), project=None, project_sub=None)
-
-    prompt = _wrapped_system_prompt(args, ex)
-
-    assert prompt.startswith("This is a Blast session.")
-    assert "AskUserQuestion" not in prompt
-    assert "task_picker" not in prompt
-
-
-def test_wrapped_system_prompt_appends_global_then_project_instructions(tmp_path):
-    from blast.cli.wrap import INSTRUCTIONS_FILE, _wrapped_system_prompt
-
-    engine = bound_engine(tmp_path, embedder=FakeEmbedder())
-    (tmp_path / INSTRUCTIONS_FILE).write_text("Implement in a worktree.\n", encoding="utf-8")
-    (Path(engine.project_dir) / INSTRUCTIONS_FILE).write_text("Run pytest first.", encoding="utf-8")
-    ex = _fake_extractor(project="test")
-    ex.cwd = str(tmp_path)
-    args = SimpleNamespace(home=str(tmp_path), project=None, project_sub=None)
-
-    prompt = _wrapped_system_prompt(args, ex)
-
-    assert prompt.startswith("This is a Blast session.")
-    assert '<instructions scope="global"' in prompt
-    assert prompt.index("Implement in a worktree.") < prompt.index("Run pytest first.")
-
-
-def test_wrapped_system_prompt_skips_missing_or_empty_instructions(tmp_path):
-    from blast.cli.wrap import INSTRUCTIONS_FILE, _wrapped_system_prompt
-
-    bound_engine(tmp_path, embedder=FakeEmbedder())
-    (tmp_path / INSTRUCTIONS_FILE).write_text("  \n", encoding="utf-8")
-    ex = _fake_extractor(project="test")
-    ex.cwd = str(tmp_path)
-    args = SimpleNamespace(home=str(tmp_path), project=None, project_sub=None)
-
-    assert "<instructions" not in _wrapped_system_prompt(args, ex)
-
+    old = {"hooks": {
+        "SessionStart": [
+            {"hooks": [{"type": "command", "command": "/usr/bin/blast hook session-start"}]},
+            {"hooks": [{"type": "command", "command": "other startup hook"}]},
+        ],
+        "Stop": [
+            {"hooks": [{"type": "command", "command": "/Users/x/.venv/bin/blast hook stop"}]},
+        ],
+    }}
+    settings = merge_settings(old)
+    assert settings["hooks"] == {
+        "SessionStart": [{"hooks": [{"type": "command", "command": "other startup hook"}]}]
+    }
 
 
 def test_forward_capture_is_the_default_only_for_claude_on_the_real_api(monkeypatch):
@@ -302,9 +175,3 @@ def test_forward_capture_is_the_default_only_for_claude_on_the_real_api(monkeypa
     assert not forward_by_default(["claude"], plain, {"ANTHROPIC_BASE_URL": "https://gw.example"})
     monkeypatch.setattr("blast.cli.wrap.shutil.which", lambda name: None)
     assert not forward_by_default(["claude"], plain, {})
-
-
-def test_format_banner_shows_capture_mode():
-    banner = format_banner(_fake_extractor(), Path("/tmp/home"), True, True, False, color=False,
-                           capture="https proxy")
-    assert "capture  https proxy" in banner

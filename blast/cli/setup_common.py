@@ -9,7 +9,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-SKILL_NAME = "blast-blackboard"
+SKILL_NAME = "blast"
+LEGACY_SKILL_NAME = "blast-blackboard"
 SKILL_SRC = Path(__file__).parent.parent / "skills" / SKILL_NAME / "SKILL.md"
 
 

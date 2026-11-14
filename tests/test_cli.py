@@ -348,28 +348,29 @@ def test_setup_no_longer_installs_persistent_integrations(integration):
     assert exc.value.code == 2
 
 
-def test_setup_claude_only_configures_environment(tmp_path, capsys):
+def test_setup_claude_installs_skill_hooks_and_env_by_default(tmp_path, capsys):
     claude = tmp_path / ".claude"
     claude.mkdir()
     settings = claude / "settings.json"
-    original_settings = json.dumps({
+    settings.write_text(json.dumps({
         "permissions": {"allow": ["Bash(ls:*)"]},
         "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo hi"}]}]},
-    })
-    settings.write_text(original_settings)
+    }))
     for _ in range(2):
         assert main(["setup", "claude", "--dir", str(tmp_path), "--blast-home", str(tmp_path / "home")]) == 0
     capsys.readouterr()
 
-    assert settings.read_text() == original_settings
+    merged = json.loads(settings.read_text())
+    assert "Bash(ls:*)" in merged["permissions"]["allow"]
+    assert "Bash(blast bb:*)" in merged["permissions"]["allow"]
     local = json.loads((claude / "settings.local.json").read_text())
     assert local["env"]["BLAST_HOME"] == str((tmp_path / "home").resolve())
-    assert not (claude / "skills").exists()
+    assert (claude / "skills" / "blast" / "SKILL.md").is_file()
 
 
-def test_setup_claude_user_configures_environment_only(tmp_path, monkeypatch, capsys):
+def test_setup_claude_no_skill_only_configures_environment(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HOME", str(tmp_path))
-    assert main(["setup", "claude", "--user", "--blast-home", str(tmp_path / "home")]) == 0
+    assert main(["setup", "claude", "--user", "--no-skill", "--blast-home", str(tmp_path / "home")]) == 0
     capsys.readouterr()
 
     settings = tmp_path / ".claude" / "settings.json"
@@ -413,7 +414,7 @@ def test_setup_claude_defaults_to_git_root_not_cwd(tmp_path, monkeypatch, capsys
     assert main(["setup", "claude"]) == 0
     capsys.readouterr()
     assert (tmp_path / ".claude" / "settings.local.json").exists()
-    assert not (tmp_path / ".claude" / "settings.json").exists()
+    assert (tmp_path / ".claude" / "skills" / "blast" / "SKILL.md").is_file()
     assert not (sub / ".claude").exists()
 
     # inside a Claude Code session the project dir wins
@@ -422,7 +423,7 @@ def test_setup_claude_defaults_to_git_root_not_cwd(tmp_path, monkeypatch, capsys
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(other))
     assert main(["setup", "claude"]) == 0
     assert (other / ".claude" / "settings.local.json").exists()
-    assert not (other / ".claude" / "skills").exists()
+    assert (other / ".claude" / "skills" / "blast" / "SKILL.md").is_file()
 
 
 def test_declare_reads_summary_from_file(run, tmp_path):

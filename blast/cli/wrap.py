@@ -1,47 +1,31 @@
-"""blast wrap: run an agent connected to blast, with nothing installed in its settings.
+"""blast wrap: run an agent through Blast's capture proxy for LTM extraction and learning.
 
-    blast wrap [--bus URL] [--log | --log-file FILE] [--no-blackboard] -- claude ...
+    blast wrap [--bus URL] [--log | --log-file FILE] -- claude ...
 
 The wrapper starts a capture proxy (for claude, its HTTPS_PROXY with a per-run CA, so the
-base URL stays api.anthropic.com and Remote Control keeps working; with ANTHROPIC_BASE_URL set it is the base URL that is pointed at
-the proxy, which chains through the original),
-publishes the agent's turns on the bus, and, when blackboard injection is enabled for a resolved project, injects the blast-blackboard skill,
-the session context in Claude's appended system prompt, and hooks and permissions (a per-run
-plugin dir and --settings). It also sets BLAST_BUS_URL / BLAST_SESSION_ID in the agent's
-process env; BLAST_HOME and BLAST_PROJECT are left as the caller set them.
+base URL stays api.anthropic.com and Remote Control keeps working; with ANTHROPIC_BASE_URL set
+it is the base URL that is pointed at the proxy, which chains through the original) and
+publishes the agent's turns on the bus. It also sets BLAST_BUS_URL / BLAST_SESSION_ID in the
+agent's process env; BLAST_HOME and BLAST_PROJECT are left as the caller set them.
 """
 from __future__ import annotations
 
 import argparse
-import contextlib
-import io
-import json
 import logging
 import os
-import re
 import shutil
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, TextIO
 
-from .learn import _extractor, _logging, extract_opts
-from .learn import _home
-from .setup_claude import ALLOW, merge_settings
-from .setup_common import SKILL_NAME, SKILL_SRC, blast_executable
-
-SESSION_START_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "wrap" / "session_start.md"
-TASK_PICKER = re.compile(r"\s*<task_picker>.*?</task_picker>", re.DOTALL)
-# AskUserQuestion takes at most 4 options, and one of them is "None of these".
-MAX_PICKER_TASKS = 3
-# The user's standing instructions for wrapped sessions, read from BLAST_HOME and the project dir.
-INSTRUCTIONS_FILE = "instructions.md"
+from .learn import _extractor, _home, _logging, extract_opts
 
 
 def _wrap_session_dir(args, session_id: str) -> Path:
     filename = "".join(c if c.isalnum() or c in "-_" else "_" for c in session_id).strip("_")
     filename = filename or "session"
-    return _home(args) / "sessions" / filename
+    return _home(args) / "bus" / "sessions" / filename
 
 
 def _wrap_log_path(args, session_id: str) -> Optional[Path]:
@@ -51,65 +35,6 @@ def _wrap_log_path(args, session_id: str) -> Optional[Path]:
     if not getattr(args, "log", False):
         return None
     return _wrap_session_dir(args, session_id) / "capture.jsonl"
-
-
-def inject_claude(cmd: List[str], plugin_dir: Path, system_prompt: Optional[str] = None) -> List[str]:
-    """Add per-run Blast skill, system context, hooks and permissions to ``cmd``."""
-    skill = plugin_dir / "skills" / SKILL_NAME / "SKILL.md"
-    skill.parent.mkdir(parents=True)
-    shutil.copyfile(SKILL_SRC, skill)
-    manifest = plugin_dir / ".claude-plugin" / "plugin.json"
-    manifest.parent.mkdir(parents=True)
-    manifest.write_text(json.dumps({"name": "blast", "description": "blast-blackboard skill"}), encoding="utf-8")
-    settings = merge_settings({}, blast_executable())
-    wrapped = [cmd[0], "--plugin-dir", str(plugin_dir), "--settings", json.dumps(settings), *cmd[1:]]
-    if system_prompt:
-        append_flag = "--append-system-prompt"
-        existing = next((i for i, arg in enumerate(wrapped) if arg == append_flag), None)
-        existing_equals = next((i for i, arg in enumerate(wrapped)
-                                if arg.startswith(append_flag + "=")), None)
-        if existing is not None and existing + 1 < len(wrapped):
-            wrapped[existing + 1] += "\n\n" + system_prompt
-        elif existing_equals is not None:
-            wrapped[existing_equals] += "\n\n" + system_prompt
-        else:
-            wrapped.extend([append_flag, system_prompt])
-    return wrapped
-
-
-def _wrapped_system_prompt(args, ex) -> str:
-    """The session prompt, plus the `blast bb ls` listing (capped at MAX_PICKER_TASKS) and a
-    task-picker instruction when the session's project has open tasks, then the user's
-    instructions: BLAST_HOME/instructions.md for every project, the project dir's for this one."""
-    from .. import BlastEngine
-    from . import _hook_project_engine, cmd_ls
-
-    template = SESSION_START_PROMPT.read_text(encoding="utf-8")
-    engine = BlastEngine(str(_home(args)), project=ex.project or "")
-    peng = _hook_project_engine(args, engine, {"cwd": ex.cwd})
-    tasks = ""
-    if peng is not None:
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            cmd_ls(argparse.Namespace(all=False, json=False, attention=False), peng)
-        tasks = out.getvalue().strip()
-    if not tasks or tasks.startswith("no open tasks"):
-        prompt = TASK_PICKER.sub("", template).strip()
-    else:
-        lines = tasks.splitlines()
-        if len(lines) > MAX_PICKER_TASKS:
-            hidden = len(lines) - MAX_PICKER_TASKS
-            lines = [*lines[:MAX_PICKER_TASKS], f"... {hidden} more open task(s); `blast bb ls` lists all"]
-            tasks = "\n".join(lines)
-        prompt = template.format(project=peng.project_id, project_dir=peng.project_dir, tasks=tasks).strip()
-    sources = [("global", _home(args) / INSTRUCTIONS_FILE)]
-    if peng is not None:
-        sources.append(("project", Path(peng.project_dir) / INSTRUCTIONS_FILE))
-    for scope, path in sources:
-        text = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
-        if text:
-            prompt += f'\n\n<instructions scope="{scope}" source="{path}">\n{text}\n</instructions>'
-    return prompt
 
 
 def forward_by_default(cmd: List[str], args, env: Dict[str, str]) -> bool:
@@ -122,7 +47,7 @@ def forward_by_default(cmd: List[str], args, env: Dict[str, str]) -> bool:
             and not env.get("ANTHROPIC_BASE_URL") and shutil.which("openssl") is not None)
 
 
-def format_banner(ex, home: Path, asked: bool, injected: bool, log_enabled: bool,
+def format_banner(ex, home: Path, log_enabled: bool,
                   stream: Optional[TextIO] = None, color: Optional[bool] = None,
                   capture: Optional[str] = None) -> str:
     """Format a startup summary with a multi-line ASCII art icon and side-by-side info."""
@@ -130,15 +55,6 @@ def format_banner(ex, home: Path, asked: bool, injected: bool, log_enabled: bool
     user_home = str(Path.home())
     if home_path.startswith(user_home + "/") or home_path == user_home:
         home_path = "~" + home_path[len(user_home):]
-
-    if injected:
-        board = "on  (skill + prompt + hooks + permissions)"
-    elif not asked:
-        board = "off (--no-blackboard)"
-    elif not ex.project:
-        board = "off (no project resolved)"
-    else:
-        board = "off (not claude)"
 
     target_stream = stream if stream is not None else sys.stderr
     use_color = (target_stream.isatty() and not os.environ.get("NO_COLOR")) if color is None else color
@@ -175,10 +91,8 @@ def format_banner(ex, home: Path, asked: bool, injected: bool, log_enabled: bool
     RESET = f"{ESC}0m" if use_color else ""
     BOLD = f"{ESC}1m" if use_color else ""
     DIM = f"{ESC}2m" if use_color else ""
-    AMBER = f"{ESC}33m" if use_color else ""
     CYAN = f"{ESC}36m" if use_color else ""
     WHITE = f"{ESC}1;37m" if use_color else ""
-    GREEN = f"{ESC}32m" if use_color else ""
 
     if use_color:
         col_icon = [
@@ -190,22 +104,14 @@ def format_banner(ex, home: Path, asked: bool, injected: bool, log_enabled: bool
     else:
         col_icon = raw_icon
 
-    if use_color and board.startswith("on"):
-        board_disp = f"{GREEN}on{RESET}" + board[2:]
-    elif use_color and board.startswith("off"):
-        board_disp = f"{AMBER}off{RESET}" + board[3:]
-    else:
-        board_disp = board
-
+    cap = capture or "proxy"
     rows = [
         ("session", ex.session_id, ex.session_id),
         ("location", f"{home_path} / {ex.project or 'none (turns untagged)'}",
          f"{home_path} / {ex.project or 'none (turns untagged)'}"),
+        ("capture", cap, cap),
         ("log", "enabled" if log_enabled else "disabled", "enabled" if log_enabled else "disabled"),
-        ("board", board, board_disp),
     ]
-    if capture:
-        rows.insert(3, ("capture", capture, capture))
 
     label_width = max(8, max(len(k) for k, _, _ in rows))
     raw_info = [f"{k:<{label_width}} {v}" for k, v, _ in rows]
@@ -234,10 +140,9 @@ def format_banner(ex, home: Path, asked: bool, injected: bool, log_enabled: bool
     return "\n".join(out) + "\n"
 
 
-def _banner(ex, home: Path, asked: bool, injected: bool, log_enabled: bool,
-            capture: Optional[str] = None) -> None:
+def _banner(ex, home: Path, log_enabled: bool, capture: Optional[str] = None) -> None:
     """A boxed startup summary on stderr with a multi-line ASCII art icon on the left."""
-    print(format_banner(ex, home, asked, injected, log_enabled, capture=capture), file=sys.stderr)
+    print(format_banner(ex, home, log_enabled, capture=capture), file=sys.stderr)
 
 
 def cmd_wrap(args) -> None:
@@ -246,20 +151,22 @@ def cmd_wrap(args) -> None:
     if not cmd:
         raise SystemExit("blast wrap: give the agent command after --, e.g. blast wrap -- claude")
     session_id = args.session or new_session_id()
-    _logging(logging.WARNING, _wrap_session_dir(args, session_id) / "proxy.log")  # the agent owns the terminal
     args.log = _wrap_log_path(args, session_id)
-    args.event_log = _wrap_session_dir(args, session_id) / "events.jsonl"
+    if args.log is not None:
+        sdir = _wrap_session_dir(args, session_id)
+        _logging(logging.WARNING, sdir / "proxy.log")
+        args.event_log = sdir / "events.jsonl"
+    else:
+        _logging(logging.CRITICAL, Path(os.devnull))
+        args.event_log = None
     ex = _extractor(args, session_id, agent=Path(cmd[0]).name)
-    blackboard = args.blackboard and bool(ex.project)
     env: Dict[str, str] = dict(os.environ)  # BLAST_HOME / BLAST_PROJECT pass through as set
     if args.bus:
         env["BLAST_BUS_URL"] = args.bus
     forward = forward_by_default(cmd, args, env)
-    _banner(ex, _home(args), args.blackboard, blackboard, ex.log_path is not None,
+    _banner(ex, _home(args), ex.log_path is not None,
             capture="https proxy" if forward else "base url")
     with tempfile.TemporaryDirectory(prefix="blast-wrap-") as tmp:
-        if blackboard and Path(cmd[0]).name == "claude":
-            cmd = inject_claude(cmd, Path(tmp) / "plugin", _wrapped_system_prompt(args, ex))
         rc = wrap(cmd, ex, upstream=args.upstream, port=args.port, env=env,
                   forward_dir=Path(tmp) / "certs" if forward else None)
     print(f"[blast] session {ex.session_id}: {ex.published} turn(s) published to bus channel {ex.channel}",
@@ -268,16 +175,13 @@ def cmd_wrap(args) -> None:
 
 
 def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
-    sp = sub.add_parser("wrap", parents=[common], help="run an agent with blast injected and its traffic captured",
+    sp = sub.add_parser("wrap", parents=[common], help="run an agent with its traffic captured for LTM learning",
                         description="Run AGENT through a capture proxy on a free port (HTTPS_PROXY with a per-run CA "
                                     "for claude, OPENAI_BASE_URL for codex, ANTHROPIC_BASE_URL otherwise) "
-                                    "and connect it to blast: for claude the "
-                                    "Blast system context, skill, hooks and permissions are injected for this run only; "
-                                    "--bus is passed on as BLAST_BUS_URL. --no-blackboard only captures, as does a run with no resolvable project.")
+                                    "and publish its turns to the bus for LTM extraction and learning; "
+                                    "--bus is passed on as BLAST_BUS_URL.")
     extract_opts(sp, log_help="enable raw capture logging at this path", log_enable=True)
     sp.add_argument("--port", type=int, default=0, help="proxy port (default: any free port)")
     sp.add_argument("--upstream", help="model API base URL (default: the agent's base-URL env var, else by agent)")
-    sp.add_argument("--blackboard", action=argparse.BooleanOptionalAction, default=True,
-                    help="inject Blast system context, skill, hooks and permissions (claude only; default on)")
     sp.add_argument("agent", nargs=argparse.REMAINDER, help="-- AGENT [ARGS...]")
     sp.set_defaults(fn=cmd_wrap, no_engine=True)

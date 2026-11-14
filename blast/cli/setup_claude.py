@@ -1,22 +1,18 @@
-"""`blast setup claude`: configure BLAST environment variables for Claude Code.
+"""`blast setup claude`: configure `/blast` skill, permissions, and BLAST environment for Claude Code.
 
-When enabled for a resolved Claude project, `blast wrap` injects the skill,
-hooks and permissions per run. `--skill` installs them natively instead, for a plain
-`claude` session started without `blast wrap`.
-
-    blast setup claude --blast-home ./test_blast_home
-    blast setup claude --project blast
-    blast setup claude --skill
+    blast setup claude                      # install /blast skill, permissions, and env
+    blast setup claude --user               # install globally in ~/.claude
+    blast setup status                      # check whether /blast, permissions, and env are enabled
+    blast setup claude --off                # remove /blast skill, permissions, and env
 """
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import shutil
-
-from .setup_common import SKILL_NAME, SKILL_SRC, blast_executable, load_settings, save_settings
+from .setup_common import LEGACY_SKILL_NAME, SKILL_NAME, SKILL_SRC, load_settings, save_settings
 from .setup_common import project_root as find_project_root
 
 ALLOW = [
@@ -29,7 +25,6 @@ ALLOW = [
     "Bash(uv run blast project ls:*)",
     "Bash(uv run blast project show:*)",
 ]
-HOOKS = {"Stop": "stop", "SubagentStop": "stop"}
 
 
 def _is_blast_hook(h: Dict[str, Any]) -> bool:
@@ -37,30 +32,39 @@ def _is_blast_hook(h: Dict[str, Any]) -> bool:
     return "blast" in cmd and " hook " in cmd
 
 
-def merge_settings(settings: Dict[str, Any], exe: str) -> Dict[str, Any]:
+def _strip_blast_hooks(settings: Dict[str, Any]) -> None:
+    hooks = settings.get("hooks")
+    if not isinstance(hooks, dict):
+        return
+    for event in list(hooks.keys()):
+        groups = hooks.get(event)
+        if isinstance(groups, list):
+            for g in groups:
+                if isinstance(g, dict) and isinstance(g.get("hooks"), list):
+                    g["hooks"] = [h for h in g["hooks"] if not _is_blast_hook(h)]
+            groups[:] = [g for g in groups if isinstance(g, dict) and g.get("hooks")]
+            if not groups:
+                hooks.pop(event, None)
+    if not hooks:
+        settings.pop("hooks", None)
+
+
+def merge_settings(settings: Dict[str, Any], exe: Optional[str] = None) -> Dict[str, Any]:
     perms = settings.setdefault("permissions", {})
     allow: List[str] = perms.setdefault("allow", [])
     for rule in ALLOW:
         if rule not in allow:
             allow.append(rule)
+    _strip_blast_hooks(settings)
+    return settings
 
-    hooks = settings.setdefault("hooks", {})
-    # Wrapped Claude sessions receive startup context through --append-system-prompt.
-    # Remove a SessionStart hook left by older Blast versions, but retain other hooks.
-    groups = hooks.get("SessionStart", [])
-    for group in groups:
-        group["hooks"] = [hook for hook in group.get("hooks", []) if not _is_blast_hook(hook)]
-    groups[:] = [group for group in groups if group.get("hooks")]
-    if not groups:
-        hooks.pop("SessionStart", None)
 
-    for event, sub in HOOKS.items():
-        groups: List[Dict[str, Any]] = hooks.setdefault(event, [])
-        for g in groups:  # drop stale blast hooks, keep everything else
-            g["hooks"] = [h for h in g.get("hooks", []) if not _is_blast_hook(h)]
-        groups[:] = [g for g in groups if g.get("hooks")]
-        command = f'{exe} hook {sub} 2>> "$HOME/.blast-hook.log"'
-        groups.append({"hooks": [{"type": "command", "command": command, "timeout": 30}]})
+def unmerge_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
+    """Remove Blast permissions and any legacy Blast hooks from ``settings``."""
+    perms = settings.get("permissions")
+    if isinstance(perms, dict) and isinstance(perms.get("allow"), list):
+        perms["allow"] = [r for r in perms["allow"] if r not in ALLOW]
+    _strip_blast_hooks(settings)
     return settings
 
 
@@ -72,14 +76,17 @@ def project_root(start: Optional[Path] = None) -> Path:
     return find_project_root(start)
 
 
+def _base_dir(project_dir: Optional[str] = None, user: bool = False) -> Path:
+    if user:
+        return Path.home() / ".claude"
+    root = Path(project_dir).expanduser().resolve() if project_dir else project_root()
+    return root / ".claude"
+
+
 def setup_claude(project_dir: Optional[str] = None, user: bool = False,
                  blast_home: Optional[str] = None, project: Optional[str] = None,
-                 skill: bool = False, exe: Optional[str] = None) -> List[str]:
-    if user:
-        base = Path.home() / ".claude"
-    else:
-        root = Path(project_dir).expanduser().resolve() if project_dir else project_root()
-        base = root / ".claude"
+                 skill: bool = True, exe: Optional[str] = None) -> List[str]:
+    base = _base_dir(project_dir, user)
     lines: List[str] = []
     env: Dict[str, str] = {}
     if blast_home:
@@ -93,11 +100,87 @@ def setup_claude(project_dir: Optional[str] = None, user: bool = False,
         save_settings(local_path, local)
         lines.append(f"env      {local_path}  " + " ".join(f"{k}={v}" for k, v in env.items()))
     if skill:
+        legacy_dir = base / "skills" / LEGACY_SKILL_NAME
+        if legacy_dir.exists():
+            shutil.rmtree(legacy_dir, ignore_errors=True)
         dest = base / "skills" / SKILL_NAME / "SKILL.md"
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SKILL_SRC, dest)
-        lines.append(f"skill    {dest}")
+        lines.append(f"skill    {dest}  (/blast)")
         settings_path = base / "settings.json"
-        save_settings(settings_path, merge_settings(load_settings(settings_path), exe or blast_executable()))
-        lines.append(f"hooks    {settings_path}  permissions + Stop hook")
+        save_settings(settings_path, merge_settings(load_settings(settings_path), exe))
+        lines.append(f"perms    {settings_path}  blast commands allowed")
     return lines
+
+
+def uninstall_claude(project_dir: Optional[str] = None, user: bool = False) -> List[str]:
+    """Remove `/blast` skill, permissions, legacy hooks, and BLAST_* env from `.claude` (or `~/.claude`)."""
+    base = _base_dir(project_dir, user)
+    lines: List[str] = []
+    for name in (SKILL_NAME, LEGACY_SKILL_NAME):
+        skill_dir = base / "skills" / name
+        if skill_dir.exists():
+            shutil.rmtree(skill_dir, ignore_errors=True)
+            lines.append(f"skill    removed {skill_dir}")
+    settings_path = base / "settings.json"
+    if settings_path.exists():
+        settings = unmerge_settings(load_settings(settings_path))
+        if user and isinstance(settings.get("env"), dict):
+            for k in ("BLAST_HOME", "BLAST_PROJECT"):
+                settings["env"].pop(k, None)
+            if not settings["env"]:
+                settings.pop("env", None)
+        save_settings(settings_path, settings)
+        lines.append(f"perms    removed from {settings_path}")
+    if not user:
+        local_path = base / "settings.local.json"
+        if local_path.exists():
+            local = load_settings(local_path)
+            if isinstance(local.get("env"), dict):
+                for k in ("BLAST_HOME", "BLAST_PROJECT"):
+                    local["env"].pop(k, None)
+                if not local["env"]:
+                    local.pop("env", None)
+                save_settings(local_path, local)
+                lines.append(f"env      removed BLAST_* from {local_path}")
+    if not lines:
+        lines.append(f"off      nothing installed in {base}")
+    return lines
+
+
+def status_claude(project_dir: Optional[str] = None, user: bool = False,
+                  blast_home: Optional[str] = None, project: Optional[str] = None) -> List[str]:
+    """Human-readable status of `/blast` skill, permissions, environment, and LTM capture."""
+    base = _base_dir(project_dir, user)
+    user_base = Path.home() / ".claude"
+    skill_path = base / "skills" / SKILL_NAME / "SKILL.md"
+    user_skill_path = user_base / "skills" / SKILL_NAME / "SKILL.md"
+    if skill_path.is_file():
+        skill_state = f"enabled  ({skill_path})"
+    elif not user and user_skill_path.is_file():
+        skill_state = f"enabled  ({user_skill_path}, user-level)"
+    else:
+        flag = " --user" if user else ""
+        skill_state = f"disabled (run `blast setup claude{flag}` to install /blast)"
+
+    settings_path = base / "settings.json"
+    settings = load_settings(settings_path) if settings_path.is_file() else {}
+    allow = (settings.get("permissions") or {}).get("allow") or []
+    has_perms = any(r in allow for r in ALLOW)
+    perms_state = f"enabled  ({settings_path})" if has_perms else "disabled"
+
+    local_path = base / ("settings.json" if user else "settings.local.json")
+    local_env = (load_settings(local_path).get("env") or {}) if local_path.is_file() else {}
+    env_pairs = [f"{k}={local_env[k]}" for k in ("BLAST_HOME", "BLAST_PROJECT") if k in local_env]
+    env_state = " ".join(env_pairs) if env_pairs else "not pinned (uses default ~/.blast and cwd project)"
+
+    session_id = os.environ.get("BLAST_SESSION_ID")
+    ltm_state = f"active   (session {session_id})" if session_id else "inactive (run `blast wrap -- claude` to capture turns for LTM)"
+
+    return [
+        f"project  {project or 'none'} ({blast_home or '~/.blast'})",
+        f"/blast   {skill_state}",
+        f"perms    {perms_state}",
+        f"env      {env_state}",
+        f"ltm      {ltm_state}",
+    ]

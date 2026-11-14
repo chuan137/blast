@@ -2019,16 +2019,25 @@ def build_parser() -> argparse.ArgumentParser:
     hook.add_parser("stop", parents=[common]).set_defaults(fn=hook_stop, is_hook=True)
 
     setup = sub.add_parser("setup", help="configure agent environment").add_subparsers(dest="cmd", required=True)
-    sp = setup.add_parser("claude", help="configure BLAST_HOME and BLAST_PROJECT for Claude Code")
+    sp = setup.add_parser("claude", help="configure /blast skill, hooks, and BLAST environment for Claude Code")
     sp.add_argument("--dir", help="project directory (default: $CLAUDE_PROJECT_DIR, else the git root, else cwd)")
     sp.add_argument("--user", action="store_true", help="configure ~/.claude instead")
     sp.add_argument("--blast-home", help="set env.BLAST_HOME in settings.local.json")
     sp.add_argument("--project", dest="pin_project", metavar="ID",
                     help="pin BLAST_PROJECT (settings.local.json); otherwise pinned if dir belongs to a project")
-    sp.add_argument("--skill", action="store_true",
-                    help="install the blast-blackboard skill, permissions and Stop hook for plain `claude` "
-                         "sessions (without blast wrap)")
+    sp.add_argument("--skill", action=argparse.BooleanOptionalAction, default=True,
+                    help="install the /blast skill, permissions and Stop hook (default on; --no-skill for env only)")
+    sp.add_argument("--off", action="store_true",
+                    help="remove the /blast skill, hooks, permissions, and BLAST_* env from .claude (or ~/.claude)")
+    sp.add_argument("--status", action="store_true",
+                    help="show whether /blast, hooks, env, and LTM capture are enabled")
     sp.set_defaults(fn=cmd_setup_claude, no_engine=True)
+
+    sp_status = setup.add_parser("status", help="show whether /blast, hooks, env, and LTM capture are enabled")
+    sp_status.add_argument("--dir", help="project directory (default: $CLAUDE_PROJECT_DIR, else the git root, else cwd)")
+    sp_status.add_argument("--user", action="store_true", help="check ~/.claude instead")
+    sp_status.add_argument("--blast-home", help="BLAST_HOME to check against")
+    sp_status.set_defaults(fn=cmd_setup_claude, no_engine=True, status=True, off=False, skill=False, pin_project=None)
 
     from .learn import add_parsers as add_learn_parsers
     add_learn_parsers(sub, common)
@@ -2038,9 +2047,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def cmd_setup_claude(args, eng=None) -> None:
-    from .setup_claude import project_root, setup_claude
+    from .setup_claude import project_root, setup_claude, status_claude, uninstall_claude
     home = default_home(args.blast_home or args.home)
-    pin = args.pin_project
+    pin = getattr(args, "pin_project", None)
     root = None if args.user else (Path(args.dir).expanduser().resolve() if args.dir else project_root())
     if pin:
         load_project(home, pin)  # refuse to pin a project that doesn't exist
@@ -2048,6 +2057,15 @@ def cmd_setup_claude(args, eng=None) -> None:
         matched = project_for_path(home, root)
         if matched is not None:
             pin = matched.id
+    if getattr(args, "status", False):
+        for line in status_claude(args.dir, user=args.user, blast_home=str(home), project=pin):
+            print(line)
+        return
+    if getattr(args, "off", False):
+        for line in uninstall_claude(args.dir, user=args.user):
+            print(line)
+        print("restart Claude Code to apply changes")
+        return
     for line in setup_claude(args.dir, user=args.user, blast_home=str(home), project=pin, skill=args.skill):
         print(line)
     if not pin and root is not None:
