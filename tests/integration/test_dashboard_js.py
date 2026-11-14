@@ -133,3 +133,42 @@ console.log(JSON.stringify({isPlan: isPlanTask(manualTask), next: planNext(manua
     res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
     assert res["isPlan"] is True
     assert "blast bb tag t1 --add auto" in res["next"]
+
+
+def test_render_markdown_highlights_headings_subtitles_paths_urls_and_kv():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    html = ui_html().decode()
+    script = (
+        "var window = {};\n"
+        + _vars(html, "AUTO_CODE_RE")
+        + _functions(html, "escapeHtml", "highlightLines", "renderInline", "renderMarkdown")
+        + """
+const doc = [
+  'Bot code and deploy',
+  '- Bot code lives in git repo /home/chuan/bot/tg-bot-default (branch main). Both bots (gb-fx = @gb_fxj_bot) use /home/chuan/bot/.env.',
+  '- FastAPI on 127.0.0.1:8000. Redeploy gb-fx only: POST /bots/gb-fx/sync or https://example.com/docs.',
+  '',
+  'Where to hook in',
+  '- Smallest change: set AI_ENABLED=1 and CLAUDE_RUNNER_URL in handlers.py.'
+].join('\\n');
+console.log(renderMarkdown(doc));
+"""
+    )
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
+    assert "<h2>Bot code and deploy</h2>" in out
+    assert "<h2>Where to hook in</h2>" in out
+    assert "<code>/home/chuan/bot/tg-bot-default</code>" in out
+    assert '<span class="hl-k">branch</span> <code>main</code>' in out
+    assert '<code class="hl-handle">@gb_fxj_bot</code>' in out
+    assert '<span class="hl-kv">' in out
+    assert '<code class="hl-net">127.0.0.1:8000</code>' in out
+    assert '<strong class="hl-lead">Redeploy gb-fx only:</strong>' in out
+    assert '<code class="hl-endpoint">POST /bots/gb-fx/sync</code>' in out
+    assert '<a href="https://example.com/docs"' in out
+    assert '<strong class="hl-lead">Smallest change:</strong>' in out
+    assert '<code class="hl-env">AI_ENABLED=1</code>' in out
+    assert '<code class="hl-env">CLAUDE_RUNNER_URL</code>' in out
+    assert "<code>handlers.py</code>" in out
+

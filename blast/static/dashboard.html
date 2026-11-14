@@ -71,17 +71,43 @@
     ::-webkit-scrollbar-thumb { background: rgba(156, 163, 175, 0.25); border-radius: 9999px; }
     ::-webkit-scrollbar-thumb:hover { background: rgba(156, 163, 175, 0.45); }
 
-    .prose-minimal h1 { font-size: 16px; font-weight: 600; margin-top: 0.5rem; margin-bottom: 0.5rem; color: var(--text-main); }
-    .prose-minimal h1.doc-title { font-size: 18px; line-height: 1.35; letter-spacing: -0.01em; margin-top: 0; margin-bottom: 0.85rem; }
-    .prose-minimal h2 { font-size: 14px; font-weight: 600; margin-top: 1.1rem; margin-bottom: 0.4rem; color: var(--text-main); }
-    .prose-minimal h3 { font-size: 13px; font-weight: 600; margin-top: 0.9rem; margin-bottom: 0.35rem; color: var(--text-main); }
-    .prose-minimal p { margin-bottom: 0.7rem; line-height: 1.65; color: var(--text-sub); font-size: 13px; }
-    .prose-minimal ul { list-style-type: disc; margin-left: 1.25rem; margin-bottom: 0.7rem; color: var(--text-sub); font-size: 13px; }
-    .prose-minimal ol { list-style-type: decimal; margin-left: 1.25rem; margin-bottom: 0.7rem; color: var(--text-sub); font-size: 13px; }
-    .prose-minimal li { margin-bottom: 0.3rem; }
-    .prose-minimal code { background: rgba(156, 163, 175, 0.15); color: var(--text-main); padding: 0.1rem 0.3rem; border-radius: 0.25rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .prose-minimal { font-size: 13.5px; line-height: 1.65; color: var(--text-body); user-select: text; }
+    .prose-minimal h1 { font-size: 16px; font-weight: 650; margin-top: 0.5rem; margin-bottom: 0.5rem; color: var(--text-main); }
+    .prose-minimal h1.doc-title { font-size: 17px; line-height: 1.35; letter-spacing: -0.01em; margin-top: 0; margin-bottom: 0.85rem;
+      padding-bottom: 0.65rem; border-bottom: 1px solid var(--border-subtle); }
+    .prose-minimal .doc-head { margin-bottom: 0.9rem; padding-bottom: 0.7rem; border-bottom: 1px solid var(--border-subtle); }
+    .prose-minimal .doc-head h1.doc-title { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
+    .prose-minimal .doc-kicker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 11.5px; color: var(--text-faint); }
+    .prose-minimal h2 { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 650; letter-spacing: -0.005em;
+      margin-top: 1.25rem; margin-bottom: 0.5rem; padding-bottom: 0.3rem; border-bottom: 1px solid var(--border-subtle); color: var(--text-main); }
+    .prose-minimal > h2:first-child, .prose-minimal .doc-head + h2 { margin-top: 0.2rem; }
+    .prose-minimal h2::before { content: ''; width: 3px; height: 13px; border-radius: 2px; background: var(--accent-blue); flex-shrink: 0; }
+    .prose-minimal h3 { font-size: 13px; font-weight: 600; margin-top: 0.95rem; margin-bottom: 0.35rem; color: var(--text-main); }
+    .prose-minimal p { margin-bottom: 0.65rem; line-height: 1.65; color: var(--text-body); font-size: 13.5px; }
+    .prose-minimal ul { list-style-type: disc; margin-left: 1.25rem; margin-bottom: 0.75rem; color: var(--text-body); font-size: 13.5px; }
+    .prose-minimal ol { list-style-type: decimal; margin-left: 1.25rem; margin-bottom: 0.75rem; color: var(--text-body); font-size: 13.5px; }
+    .prose-minimal li { margin-bottom: 0.4rem; line-height: 1.62; }
+    .prose-minimal li::marker { color: var(--text-faint); }
+    .prose-minimal code, .rich code { padding: 1px 5px; border-radius: 5px; background: var(--code-bg); border: 1px solid var(--code-border);
+      color: var(--code-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 500; }
+    .prose-minimal code.hl-env, .rich code.hl-env { background: color-mix(in srgb, var(--accent-amber) 11%, transparent);
+      border-color: color-mix(in srgb, var(--accent-amber) 28%, transparent); color: var(--accent-amber); }
+    .prose-minimal code.hl-net, .rich code.hl-net { background: color-mix(in srgb, var(--accent-cyan) 11%, transparent);
+      border-color: color-mix(in srgb, var(--accent-cyan) 28%, transparent); color: var(--accent-cyan); }
+    .prose-minimal code.hl-endpoint, .rich code.hl-endpoint { background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
+      border-color: color-mix(in srgb, var(--accent-blue) 30%, transparent); color: var(--accent-blue); font-weight: 600; }
+    .prose-minimal code.hl-handle, .rich code.hl-handle { background: color-mix(in srgb, var(--accent-purple) 12%, transparent);
+      border-color: color-mix(in srgb, var(--accent-purple) 28%, transparent); color: var(--accent-purple); }
+    .prose-minimal .hl-lead, .rich .hl-lead { font-weight: 650; color: var(--text-main);
+      background: color-mix(in srgb, var(--accent-blue) 10%, transparent); padding: 1px 6px; border-radius: 4px; margin-right: 2px; }
+    .prose-minimal .hl-kv, .rich .hl-kv { display: inline-flex; align-items: baseline; gap: 2px; padding: 0 5px; border-radius: 5px;
+      background: var(--bg-elevated); border: 1px solid var(--border-medium); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+    .prose-minimal .hl-k, .rich .hl-k { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; font-weight: 600; color: var(--accent-cyan); }
+    .prose-minimal .hl-eq, .rich .hl-eq { color: var(--text-faint); margin: 0 1px; }
+    .prose-minimal .hl-v, .rich .hl-v { color: var(--text-main); font-weight: 500; }
+    .prose-minimal a, .rich a { color: var(--accent-blue); text-decoration: underline; text-underline-offset: 2px; font-weight: 500; }
     .prose-minimal pre { background: var(--bg-elevated); border: 1px solid var(--border-subtle); padding: 0.75rem; border-radius: 0.5rem; overflow-x: auto; margin-bottom: 0.85rem; }
-    .prose-minimal pre code { background: transparent; padding: 0; color: var(--text-sub); font-size: 0.82rem; }
+    .prose-minimal pre code { background: transparent; border: 0; padding: 0; color: var(--text-sub); font-size: 0.82rem; font-weight: 400; }
     .prose-minimal hr { border-color: var(--border-subtle); margin: 1.25rem 0; }
     .prose-minimal blockquote { border-left: 2px solid var(--accent-blue); padding-left: 0.75rem; font-style: italic; color: var(--text-sub); margin-bottom: 0.75rem; }
     .prose-minimal table { display: block; overflow-x: auto; width: 100%; border-collapse: collapse; margin-bottom: 1rem; font-size: 0.82rem; }
@@ -781,54 +807,77 @@
       }, 2500);
     }
 
-    // Markdown Parser (Ultra clean & minimal)
+    // Markdown Parser for ref files & docs: block-aware + rich inline token highlighting
     function renderMarkdown(md) {
-      if (!md) return '<div class="text-[var(--text-faint)] italic">Empty file</div>';
-      var html = md.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-      // Code blocks
-      html = html.replace(/```([a-zA-Z0-9_\-]*)\n([\s\S]*?)```/g, function(match, lang, code) {
-        return '<pre class="bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-2.5 rounded my-2 overflow-x-auto"><code class="font-mono text-xs text-[var(--text-main)]">' + code.trim() + '</code></pre>';
-      });
-
-      // Headers
-      html = html.replace(/^### (.*$)/gim, '<h3>$1</h3>');
-      html = html.replace(/^## (.*$)/gim, '<h2>$1</h2>');
-      html = html.replace(/^# (.*$)/gim, '<h1>$1</h1>');
-
-      // Blockquotes
-      html = html.replace(/^> (.*$)/gim, '<blockquote class="border-l-2 border-blue-500 pl-2.5 italic text-[var(--text-sub)] my-1.5">$1</blockquote>');
-
-      // Horizontal rule
-      html = html.replace(/^---$/gim, '<hr class="border-[var(--border-subtle)] my-2.5">');
-
-      // Bold & Italic & Inline Code
-      html = html.replace(/\*\*(.*?)\*\*/g, '<strong class="font-semibold text-[var(--text-main)]">$1</strong>');
-      html = html.replace(/\*(.*?)\*/g, '<em class="italic text-[var(--text-sub)]">$1</em>');
-      html = html.replace(/`([^`]+)`/g, '<code class="bg-[var(--bg-elevated)] text-[var(--text-main)] px-1 py-0.2 rounded font-mono text-[11px]">$1</code>');
-
-      // Unordered lists
-      html = html.replace(/^\s*-\s+(.*$)/gim, '<li class="my-0.5">$1</li>');
-      html = html.replace(/(<li>.*<\/li>)/s, '<ul class="list-disc ml-4 my-1.5 text-[var(--text-sub)]">$1</ul>');
-
-      // Tables
-      html = html.replace(/^\|(.+)\|$/gim, function(match, row) {
-        var cells = row.split('|').map(function(c) { return c.trim(); }).filter(function(c) { return c !== ''; });
-        if (cells.every(function(c) { return c.match(/^:?-+:?$/); })) return '';
-        var tdType = match.includes('---') ? 'th' : 'td';
-        return '<tr>' + cells.map(function(c) { return '<' + tdType + ' class="border border-[var(--border-subtle)] px-2 py-1 text-xs">' + c + '</' + tdType + '>'; }).join('') + '</tr>';
-      });
-      html = html.replace(/(<tr>.*<\/tr>)/s, '<table class="w-full border-collapse border border-[var(--border-subtle)] my-2 text-xs">$1</table>');
-
-      // Paragraphs
-      html = html.split('\n\n').map(function(block) {
-        if (block.startsWith('<h') || block.startsWith('<ul') || block.startsWith('<pre') || block.startsWith('<table') || block.startsWith('<block') || block.startsWith('<hr')) {
-          return block;
+      if (!md || !md.trim()) return '<div class="text-[var(--text-faint)] italic">Empty file</div>';
+      var lines = md.replace(/\r\n?/g, '\n').split('\n');
+      var out = [], i = 0;
+      var isList = function(l) { return /^\s*([-*+]|\d+[.)])\s+/.test(l); };
+      var isTable = function(l) { return /^\s*\|.*\|\s*$/.test(l); };
+      var isHr = function(l) { return /^\s*(?:---+|\*\*\*+)\s*$/.test(l); };
+      var isBlockStart = function(l) {
+        return !l || !l.trim() || /^\s*```/.test(l) || /^#{1,6}\s/.test(l) || isList(l) || isTable(l) || /^\s*>/.test(l) || isHr(l);
+      };
+      var isImplicitHeading = function(idx) {
+        var l = lines[idx];
+        if (!l || /^\s/.test(l) || isBlockStart(l)) return false;
+        var t = l.trim();
+        if (t.length < 2 || t.length > 88 || /[.;,!?]$/.test(t)) return false;
+        var prevBlank = idx === 0 || !lines[idx - 1].trim();
+        var next = lines[idx + 1];
+        var nextIsSectionBody = !next || !next.trim() || isList(next) || isTable(next) || /^\s*```/.test(next);
+        return prevBlank && nextIsSectionBody;
+      };
+      while (i < lines.length) {
+        var line = lines[i];
+        if (!line.trim()) { i++; continue; }
+        if (/^\s*```/.test(line)) {
+          var lang = (line.match(/^\s*```([A-Za-z0-9_-]*)/) || [])[1] || '';
+          var code = [];
+          for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
+          i++;
+          var rendered = highlightLines(code.join('\n'), lang).join('\n');
+          out.push('<pre><code>' + rendered + '</code></pre>');
+        } else if (isHr(line)) {
+          out.push('<hr>');
+          i++;
+        } else if (/^#{1,6}\s/.test(line)) {
+          var lvl = Math.min(3, (line.match(/^#+/) || ['#'])[0].length);
+          out.push('<h' + lvl + '>' + renderInline(line.replace(/^#+\s*/, '').trim()) + '</h' + lvl + '>');
+          i++;
+        } else if (isImplicitHeading(i)) {
+          out.push('<h2>' + renderInline(line.trim().replace(/:$/, '')) + '</h2>');
+          i++;
+        } else if (isList(line)) {
+          var ordered = /^\s*\d/.test(line), items = [];
+          for (; i < lines.length && (isList(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length)); i++) {
+            if (isList(lines[i])) items.push(lines[i].replace(/^\s*([-*+]|\d+[.)])\s+/, ''));
+            else items[items.length - 1] += ' ' + lines[i].trim();
+          }
+          var tag = ordered ? 'ol' : 'ul';
+          out.push('<' + tag + '>' + items.map(function(it) { return '<li>' + renderInline(it) + '</li>'; }).join('') + '</' + tag + '>');
+        } else if (isTable(line)) {
+          var rows = [];
+          for (; i < lines.length && isTable(lines[i]); i++) rows.push(lines[i].trim().replace(/^\||\|$/g, '').split('|').map(function(c) { return c.trim(); }));
+          var hasHead = rows.length > 1 && rows[1].every(function(c) { return /^:?-+:?$/.test(c); });
+          var tbl = '<table>';
+          rows.forEach(function(r, ri) {
+            if (hasHead && ri === 1) return;
+            var td = hasHead && ri === 0 ? 'th' : 'td';
+            tbl += '<tr>' + r.map(function(c) { return '<' + td + '>' + renderInline(c) + '</' + td + '>'; }).join('') + '</tr>';
+          });
+          out.push(tbl + '</table>');
+        } else if (/^\s*>/.test(line)) {
+          var q = [];
+          for (; i < lines.length && /^\s*>/.test(lines[i]); i++) q.push(lines[i].replace(/^\s*>\s?/, ''));
+          out.push('<blockquote>' + renderInline(q.join(' ')) + '</blockquote>');
+        } else {
+          var para = [];
+          for (; i < lines.length && !isBlockStart(lines[i]) && !isImplicitHeading(i); i++) para.push(lines[i].trim());
+          out.push('<p>' + renderInline(para.join(' ')) + '</p>');
         }
-        return '<p class="my-1.5 leading-relaxed text-[var(--text-sub)]">' + block.replace(/\n/g, '<br>') + '</p>';
-      }).join('');
-
-      return '<div class="prose-minimal">' + html + '</div>';
+      }
+      return '<div class="prose-minimal">' + out.join('') + '</div>';
     }
 
     // Highlight a whole file, then split it into lines: a token spanning lines
@@ -1801,27 +1850,75 @@
       return { head: first, full: text, hasMore: text.replace(/^#+\s*/, '') !== first };
     }
 
-    // Auto-highlight code tokens agents write without backticks (file paths, *.py/*.yaml,
-    // fn(), module.attr, --flags) plus line references and opening label prefixes.
-    var AUTO_CODE_RE = /(^|[\s([,;])((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.:-]+|\b[A-Za-z0-9_-]+\.(?:py|js|ts|tsx|jsx|json|jsonl|ya?ml|toml|md|sh|sql|go|rs|html|css|c|h|cpp|rb|java)\b(?::\d+(?:-\d+)?)?|\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\(\)|\b[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_.]*\b|--[a-z0-9][a-z0-9-]*|\$[A-Z_][A-Z0-9_]*)/g;
+    // Auto-highlight code tokens agents write without backticks (file paths, git repos, URLs,
+    // endpoints, IPs/ports, env vars, key=value pairs, *.py/*.yaml, fn(), --flags) plus subtitles.
+    var AUTO_CODE_RE = /(^|[\s([,=;])((?:~?\/[A-Za-z0-9_.-]+)+(?:\/(?:\.[A-Za-z0-9_.-]+|&lt;[A-Za-z0-9_.-]+&gt;))?\/?|(?:[A-Za-z0-9_.-]+\/)+(?:[A-Za-z0-9_.:-]+|&lt;[A-Za-z0-9_.-]+&gt;)|\b[A-Za-z0-9_-]+\.(?:py|js|ts|tsx|jsx|json|jsonl|ya?ml|toml|md|sh|sql|go|rs|html|css|c|h|cpp|rb|java|db|sock|conf|ini|service|lock|env)\b(?::\d+(?:-\d+)?)?|\.[a-z][a-z0-9_.-]*|\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\(\)|\b[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_.]*\b|--[a-z0-9][a-z0-9-]*|\$[A-Z_][A-Z0-9_]*)/g;
 
     function renderInline(t) {
-      var codes = [], links = [];
-      t = escapeHtml(t).replace(/`([^`]+)`/g, function(_, c) { codes.push(c); return '\u0000C' + (codes.length - 1) + '\u0000'; });
+      var slots = [];
+      function stash(html) {
+        slots.push(html);
+        return '\u0000#' + (slots.length - 1) + '#\u0000';
+      }
+      function codeTokenHtml(c) {
+        if (/^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\/[A-Za-z0-9_./:{}-]+$/.test(c)) {
+          return '<code class="hl-endpoint">' + c + '</code>';
+        }
+        if (/^(?:(?:\d{1,3}\.){3}\d{1,3}(?::(?:\d+|&lt;[a-z]+&gt;)|\/\d{1,2})?|(?:\d+:)?localhost:\d+)$/.test(c)) {
+          return '<code class="hl-net">' + c + '</code>';
+        }
+        if (/^[A-Z][A-Z0-9]*(?:_[A-Z0-9*]+)+(?:=[^\s]+)?$/.test(c)) {
+          return '<code class="hl-env">' + c + '</code>';
+        }
+        if (/^@[A-Za-z0-9_][A-Za-z0-9_-]{1,31}$/.test(c)) {
+          return '<code class="hl-handle">' + c + '</code>';
+        }
+        var kv = c.match(/^([a-zA-Z][a-zA-Z0-9_-]{0,20})\s*=\s*(.+)$/);
+        if (kv) {
+          return '<span class="hl-kv"><span class="hl-k">' + kv[1] + '</span><span class="hl-eq">=</span><span class="hl-v">' + kv[2] + '</span></span>';
+        }
+        return '<code>' + c + '</code>';
+      }
+      t = escapeHtml(t).replace(/`([^`]+)`/g, function(_, c) { return stash(codeTokenHtml(c)); });
       t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, function(_, label, url) {
-        links.push('<a href="' + url + '" target="_blank" rel="noopener">' + label + '</a>');
-        return '\u0000L' + (links.length - 1) + '\u0000';
+        return stash('<a href="' + url + '" target="_blank" rel="noopener">' + label + '</a>');
+      });
+      t = t.replace(/\bhttps?:\/\/[^\s<>)"']+(?<![.,;:!?])/g, function(url) {
+        return stash('<a href="' + url + '" target="_blank" rel="noopener">' + url + '</a>');
+      });
+      t = t.replace(/\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\/[A-Za-z0-9_./:{}-]+)/g, function(_, m, p) {
+        return stash('<code class="hl-endpoint">' + m + ' ' + p + '</code>');
+      });
+      t = t.replace(/\b((?:\d{1,3}\.){3}\d{1,3}(?::(?:\d+|&lt;[a-z]+&gt;)|\/\d{1,2})?|(?:\d+:)?localhost:\d+)\b/g, function(addr) {
+        return stash('<code class="hl-net">' + addr + '</code>');
+      });
+      t = t.replace(/\b([A-Z][A-Z0-9]*(?:_[A-Z0-9*]+)+)(?:=([^\s,;)]+))?\b/g, function(_, k, v) {
+        return stash('<code class="hl-env">' + k + (v !== undefined ? '=' + v : '') + '</code>');
+      });
+      t = t.replace(/(^|[\s([,=])(@[A-Za-z0-9_][A-Za-z0-9_-]{1,31})\b/g, function(_, pre, h) {
+        return pre + stash('<code class="hl-handle">' + h + '</code>');
       });
       t = t.replace(AUTO_CODE_RE, function(_, pre, tok) {
-        codes.push(tok);
-        return pre + '\u0000C' + (codes.length - 1) + '\u0000';
+        return pre + stash('<code>' + tok + '</code>');
       });
-      t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      t = t.replace(/\b([a-zA-Z][a-zA-Z0-9_-]{1,20})\s*=\s*(\u0000#\d+#\u0000|[A-Za-z0-9_./:@-]+(?:\s+\u0000#\d+#\u0000)?)/g, function(_, k, v) {
+        return stash('<span class="hl-kv"><span class="hl-k">' + k + '</span><span class="hl-eq">=</span><span class="hl-v">' + v + '</span></span>');
+      });
+      t = t.replace(/\b(git repo|branch|compose dir|network|tag|context|gateway|ssh alias|user)\s+(\u0000#\d+#\u0000|bot-mgr-&lt;[a-z]+&gt;|[A-Za-z0-9_.-]+)(?=[,;.:\s)]|$)/g, function(_, k, v) {
+        var valHtml = /^\u0000#/.test(v) ? v : stash('<code>' + v + '</code>');
+        return '<span class="hl-k">' + k + '</span> ' + valHtml;
+      });
+      t = t.replace(/^\*\*([^*]{1,48}:)\*\*(?=\s)/, '<strong class="hl-lead">$1</strong>')
+           .replace(/^\*\*([^*]{1,48})\*\*:(?=\s)/, '<strong class="hl-lead">$1:</strong>')
+           .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
            .replace(/(^|[^*\w])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
-           .replace(/^([A-Z][A-Za-z0-9 _-]{1,28}:)(?=\s)/, '<strong>$1</strong>')
+           .replace(/^([A-Z][A-Za-z0-9 /_-]{1,36}:)(?=\s)/, '<strong class="hl-lead">$1</strong>')
+           .replace(/([.;]\s+)([A-Z][A-Za-z0-9 /_-]{1,32}:)(?=\s)/g, '$1<strong class="hl-lead">$2</strong>')
            .replace(/\b(lines?\s+\d+(?:[\u2013-]\d+)?)\b/gi, '<span class="hl-loc">$1</span>');
-      t = t.replace(/\u0000L(\d+)\u0000/g, function(_, i) { return links[+i]; });
-      return t.replace(/\u0000C(\d+)\u0000/g, function(_, i) { return '<code>' + codes[+i] + '</code>'; });
+      while (/\u0000#\d+#\u0000/.test(t)) {
+        t = t.replace(/\u0000#(\d+)#\u0000/g, function(_, i) { return slots[+i]; });
+      }
+      return t;
     }
 
     // Block-level Markdown for entry summaries: paragraphs, headings, lists,
@@ -2515,6 +2612,14 @@
       }
 
       renderFilesList();
+      const selfId = String(file.filename || '').replace(/\.[^.]+$/, '');  // refs/b_xxx.md or refs/t1.6-handoff.md
+      const entryPrefix = selfId.replace(/-[A-Za-z0-9_-]+$/, '');
+      const curTask = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      const refEntry = curTask ? entriesOf(curTask).find(function(e) {
+        return e.id === selfId || e.id === entryPrefix || (e.refs || []).indexOf(key) !== -1 || (e.refs || []).indexOf(file.path) !== -1;
+      }) : null;
+      const refItem = (curTask && refEntry && refEntry.item) ? itemByKey(curTask, refEntry.item) : null;
+
       // A document's own title (its opening H1) stays at the top of its text; the
       // tab shows the file name. Agents put a provenance line under the H1
       // ("Task: … · Entry: … · Turn 3"); that moves into the metadata row.
@@ -2529,11 +2634,28 @@
             provenance = next.innerHTML;
             next.remove();
           }
+        } else if (refItem || refEntry) {
+          const prose = viewer.querySelector('.prose-minimal');
+          if (prose) {
+            const role = (refItem && refItem.role) || (refEntry && refEntry.author) || 'agent';
+            const hue = ROLE_HUE[role] || 'var(--text-sub)';
+            const docTitle = refItem ? (refItem.title || refItem.key) : splitSummary(cleanLead((refEntry && refEntry.summary) || '')).head;
+            const headEl = document.createElement('div');
+            headEl.className = 'doc-head';
+            headEl.innerHTML =
+              '<div class="doc-kicker">' +
+                '<span class="hl-k">ref</span>' +
+                (refItem ? '<span>·</span><code>' + escapeHtml(refItem.key) + '</code>' : '') +
+                '<span>·</span><span class="sb-who" style="--sb-hue: ' + hue + '">' + escapeHtml(role) + '</span>' +
+                (refEntry && refEntry.author && refEntry.author !== role ? '<span>·</span><span>' + escapeHtml(refEntry.author) + '</span>' : '') +
+              '</div>' +
+              (docTitle ? '<h1 class="doc-title">' + escapeHtml(docTitle) + '</h1>' : '');
+            prose.insertBefore(headEl, prose.firstChild);
+          }
         }
       } else {
         viewer.innerHTML = renderCode(file.content, file.lang, file.line);
       }
-      const selfId = String(file.filename || '').replace(/\.[^.]+$/, '');  // refs/b_xxx.md was written by entry b_xxx
 
       const segs = [];
       if (provenance) {
@@ -2556,8 +2678,14 @@
         segs.push('<span class="mono" title="' + escapeAttr(file.root + '/' + file.rel) + '">' + escapeHtml(file.rel) + '</span>');
         if (file.line) segs.push('<span>line ' + file.line + '</span>');
         segs.push('<span>read-only</span>');
+      } else if (!segs.length) {
+        segs.push('<span class="mono">' + escapeHtml(file.path || key) + '</span>');
+        if (refEntry) {
+          segs.push('<span>entry <span class="mono">' + escapeHtml(refEntry.id) + '</span></span>');
+          if (refEntry.author) segs.push('<span>by <span class="mono">' + escapeHtml(refEntry.author) + '</span></span>');
+          if (refEntry.timestamp) segs.push('<span>' + escapeHtml(fmtClock(refEntry.timestamp)) + '</span>');
+        }
       }
-      if (!segs.length) segs.push('<span class="mono">' + escapeHtml(file.path || key) + '</span>');
       meta.innerHTML = segs.join(' <span class="dot-sep">·</span> ');
       meta.classList.remove('is-open');
       requestAnimationFrame(function() { meta.classList.toggle('is-clipped', meta.scrollWidth > meta.clientWidth + 1); });
