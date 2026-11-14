@@ -45,3 +45,16 @@ def test_settings_round_trip_and_invalid_json(tmp_path):
     path.write_text("{invalid")
     with pytest.raises(SystemExit, match="is not valid JSON"):
         load_settings(path)
+
+
+def test_setup_claude_skill_installs_skill_and_hooks(tmp_path):
+    import json
+    from blast.cli.setup_claude import setup_claude
+    from blast.cli.setup_common import SKILL_SRC
+    lines = setup_claude(str(tmp_path), skill=True, exe="blast")
+    skill = tmp_path / ".claude" / "skills" / "blast-blackboard" / "SKILL.md"
+    assert skill.read_text() == SKILL_SRC.read_text()
+    settings = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    assert "Bash(blast bb:*)" in settings["permissions"]["allow"]
+    assert "blast hook stop" in settings["hooks"]["Stop"][0]["hooks"][0]["command"]
+    assert any(line.startswith("skill") for line in lines)

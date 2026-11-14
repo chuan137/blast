@@ -203,3 +203,31 @@ def test_a_new_task_with_only_its_creation_record_yields_a_valid_key(tmp_path):
     assert item.key == "planner@init"
     assert validate_add(state, [item], roles=ROLES, from_handler=True) == [item]
     assert eng.add_items("t1", [item], roles=ROLES, author="blast", from_handler=True) == [item.key]
+
+
+# -- the manual handler ---------------------------------------------------------------------
+
+def test_manual_waits_for_items_and_for_a_person_on_a_blocked_item():
+    from blast.harness.handlers import Manual, Wait
+    assert isinstance(fire(Board(), Manual()), Wait)
+    stuck = fire(Board().item("a").blocked("a", "no access"), Manual())
+    assert isinstance(stuck, Wait) and "a: no access" in stuck.reason
+
+
+def test_manual_resolves_when_drained_and_lists_report_headlines():
+    from blast.harness.handlers import Manual
+    board = Board().item("a").item("b", after=["a"]).report("a").report("b")
+    res = fire(board, Manual())
+    assert isinstance(res, Close) and res.status == "RESOLVED"
+    assert "- a: done" in res.summary and "- b: done" in res.summary
+
+
+def test_manual_closes_budget_limited_over_budget():
+    from blast.harness.handlers import Manual
+    res = fire(Board(max_cost_usd=1.0).item("a").cost(2.0), Manual())
+    assert isinstance(res, Close) and res.status == "BUDGET_LIMITED"
+
+
+def test_manual_is_registered():
+    from blast.harness.handlers import Manual
+    assert isinstance(task_handler({"kind": "manual"}), Manual)

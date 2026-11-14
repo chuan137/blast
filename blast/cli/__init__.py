@@ -308,7 +308,10 @@ def _result_line(t: Dict[str, Any], key: str, state: str) -> Optional[str]:
 
 
 def _handler_word(t: Dict[str, Any]) -> str:
-    return "adds a planner item" if t.get("kind", "planned") == "planned" else "calls the task handler"
+    kind = t.get("kind", "planned")
+    if kind == "manual":
+        return "closes it when every item is done (no planner)"
+    return "adds a planner item" if kind == "planned" else "calls the task handler"
 
 
 def _task_hint(t: Dict[str, Any]) -> str:
@@ -319,6 +322,8 @@ def _task_hint(t: Dict[str, Any]) -> str:
     if held(t):
         return (f"{tid} is held: nothing new starts and no planner is added; running items finish. "
                 f"blast bb release {tid} resumes it.")
+    if not items and auto and t.get("kind") == "manual":
+        return f"manual task with no items yet: no planner runs; add them with blast bb add {tid} \"Title\" --role R."
     if not items:
         return (f"auto task with no items yet: the scheduler {_handler_word(t)} on its next scan." if auto
                 else f"{tid} has no items.")
@@ -383,6 +388,11 @@ def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = No
         return _item_next(t, item)
     if not _is_open(t):
         return f"task is {t['status']}; nothing to do (a human can reopen it with extend)."
+    if t.get("kind") == "manual":
+        n = len(items_of(t["entries"]))
+        return (f"add items: blast bb add {tid} \"Title\" --role R [--key k] [--after k]; "
+                f"then blast bb tag {tid} --add auto to run them" if n == 0 else
+                f"{n} item(s) on {tid}; blast bb tag {tid} --add auto runs them")
     if t["awaiting_decider"]:
         return (f"turn {t['current_turn']} has its action. End the turn with "
                 f"blast bb decide {tid} continue|stop --summary \"...\" "
@@ -1304,7 +1314,14 @@ def _derive_key(title: str, taken) -> str:
 
 
 def cmd_add(args, eng):
-    """A person adds an item; it runs through the gates like any other. Not gated by approve."""
+    """A person adds an item; it runs through the gates like any other. Not gated by approve.
+    With ``--new`` the words are the title of a new ``manual`` task that holds just this item;
+    ``--auto`` tags it auto after the item is on, so no scan sees it empty."""
+    if args.new:
+        return _add_new(args, eng)
+    for flag, value in (("--auto", args.auto), ("--target", args.target), ("--max-cost", args.max_cost)):
+        if value:
+            raise CliError(f"{flag} goes with --new: it creates a new task for this item")
     tid, words = _item_target(args, eng, args.words, need=1, split=False)
     title = " ".join(words).strip()
     if not title:
@@ -1323,6 +1340,37 @@ def cmd_add(args, eng):
         return
     rec = next(e for e in reversed(eng.get_blackboard_state()["tasks"][tid]["entries"]) if e.get("key") == key)
     _wrote_item(args, eng, tid, rec["id"], lambda t: _item_hint(t, key), [f"added item {key}"])
+
+
+def _add_new(args, eng: BlastEngine) -> None:
+    """``blast bb add --new TITLE --role R [--auto]``: a new manual task with one item."""
+    from ..harness.handlers import MANUAL_KIND
+    title = " ".join(args.words or []).strip()
+    if not title:
+        raise CliError("blast bb add --new needs a TITLE: one line for people")
+    if args.after:
+        raise CliError("--after names items of the same task; a new task has none yet")
+    author = _author(args, "human")
+    roles = _roles()
+    key = args.key or _derive_key(title, {})
+    item: Dict[str, Any] = {"key": key, "title": title, "role": args.role, "model": args.model, "after": [],
+                            "payload": _json_arg(args.payload, "--payload"), "group": args.group}
+    _check_available([item], roles)
+    try:
+        eid = eng.declare_task(None, title=title, target=_text(args.target) or title, author=author,
+                               tags=_tags(args.tag), auto=False, max_cost_usd=args.max_cost,
+                               kind=MANUAL_KIND, approve=args.approve)
+    except (TaskExistsError, ValueError) as e:
+        raise CliError(str(e))
+    tid = eng.get_blackboard_state()["entries"][eid]["task"]
+    args.task = tid
+    eng.add_items(tid, [item], roles=roles, author=author)
+    extra = [f"task {tid}: {title}", f"added item {key}"]
+    if args.auto:
+        eng.tag_task(tid, add=[AUTO_TAG], remove=[], summary="", author=author)
+        extra.append("tagged auto: the scheduler runs it")
+    rec = next(e for e in reversed(eng.get_blackboard_state()["tasks"][tid]["entries"]) if e.get("key") == key)
+    _wrote_item(args, eng, tid, rec["id"], lambda t: _item_hint(t, key), extra)
 
 
 def cmd_drop(args, eng):
@@ -1734,9 +1782,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--auto", action="store_true",
                     help="hand the task to the planner: it plans, and child tasks do the work")
     sp.add_argument("--max-cost", type=float, metavar="USD",
-                    help="with --auto: what all its agent runs may spend (default 5)")
+                    help="what all its agent runs may spend (default 5 with --auto or a kind other than planned)")
     sp.add_argument("--kind", default="planned",
-                    help=f"task kind: selects the task handler (default planned; {FLOW_KIND} runs --flow)")
+                    help=f"task kind: selects the task handler (default planned; manual: you add the items, "
+                         f"no planner; {FLOW_KIND} runs --flow)")
     sp.add_argument("--flow", metavar="NAME",
                     help=f"with --kind {FLOW_KIND}: the registered flow the task runs (modules in $BLAST_FLOWS)")
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
@@ -1843,7 +1892,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("add", parents=[common], formatter_class=item_cmds,
                        usage="blast bb add [TASK] TITLE --role R [--key K] [--after K,..] [--model M] "
-                             "[--payload JSON|@FILE] [--group G]",
+                             "[--payload JSON|@FILE] [--group G]\n       blast bb add --new TITLE --role R [--auto]",
                        help="add a work item (a person's; not gated by the task's approve setting)",
                        description="Add an item; the scheduler starts it through the gates like any item. "
                                    "Director roles (planner) are refused. Without --key, a key is made from "
@@ -1857,6 +1906,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--model", help="a model the role allows")
     sp.add_argument("--payload", metavar="JSON|@FILE", help="role-specific payload, e.g. {\"target\": ..., \"success\": ...}")
     sp.add_argument("--group", help="display-only group label")
+    sp.add_argument("--new", action="store_true",
+                    help="create a new manual task (no planner) holding just this item; all words are the title")
+    sp.add_argument("--auto", action="store_true", help="with --new: tag the new task auto so agents run it")
+    sp.add_argument("--target", help="with --new: what counts as done (default: the title)")
+    sp.add_argument("--max-cost", type=float, metavar="USD", help="with --new: what its runs may spend")
+    sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
+                    help="with --new: the task's approve setting")
+    sp.add_argument("--tag", action="append", help="with --new: task tag (repeatable or comma-separated)")
     sp.set_defaults(fn=cmd_add)
 
     sp = bb.add_parser("drop", parents=[common], formatter_class=item_cmds,
@@ -1968,6 +2025,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--blast-home", help="set env.BLAST_HOME in settings.local.json")
     sp.add_argument("--project", dest="pin_project", metavar="ID",
                     help="pin BLAST_PROJECT (settings.local.json); otherwise pinned if dir belongs to a project")
+    sp.add_argument("--skill", action="store_true",
+                    help="install the blast-blackboard skill, permissions and Stop hook for plain `claude` "
+                         "sessions (without blast wrap)")
     sp.set_defaults(fn=cmd_setup_claude, no_engine=True)
 
     from .learn import add_parsers as add_learn_parsers
@@ -1988,7 +2048,7 @@ def cmd_setup_claude(args, eng=None) -> None:
         matched = project_for_path(home, root)
         if matched is not None:
             pin = matched.id
-    for line in setup_claude(args.dir, user=args.user, blast_home=str(home), project=pin):
+    for line in setup_claude(args.dir, user=args.user, blast_home=str(home), project=pin, skill=args.skill):
         print(line)
     if not pin and root is not None:
         print(f"note: no blast project in {home} claims {root}; blast bb commands will refuse to run there "

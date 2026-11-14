@@ -1,6 +1,8 @@
 # Nested work items: tasks and steps as one concept
 
-Status: design, not built. A follow-up to [work-items.md](work-items.md), built after it. It
+Status: design; partly built. The standalone item landed as the `manual` task kind plus
+`blast bb add --new TITLE --role R [--auto]` (one item, no director); nesting, `--parent`, `blast bb ready`
+and the collapsed board are not built. A follow-up to [work-items.md](work-items.md), built after it. It
 changes what people see and how small work is declared; it adds no new machinery to the harness.
 
 ## Goal

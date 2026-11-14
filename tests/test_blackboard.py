@@ -554,8 +554,12 @@ def test_auto_task_records_cap_and_refuses_turns(engine):
     assert st["auto"] is True and st["max_cost_usd"] == 5.0
     with pytest.raises(TurnOrderError, match="planner"):
         engine.record_turn("t1", "PROPOSE", "An idea.")
-    with pytest.raises(ValueError, match="only applies to auto"):
-        engine.declare_task(None, title="x", max_cost_usd=2)
+    engine.declare_task(None, title="x", max_cost_usd=2)                 # a cap for a task tagged auto later
+    assert engine.get_blackboard_state("t2")["max_cost_usd"] == 2.0
+    engine.declare_task(None, title="y", kind="manual")                  # manual tasks are capped by default
+    assert engine.get_blackboard_state("t3")["max_cost_usd"] == 5.0
+    engine.declare_task(None, title="z")                                 # a deliberation task has none
+    assert engine.get_blackboard_state("t4")["max_cost_usd"] is None
 
 
 def test_headline_is_first_line_or_first_sentence():

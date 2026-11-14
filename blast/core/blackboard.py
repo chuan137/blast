@@ -191,7 +191,7 @@ class Task(TypedDict):
     approve: str  # none | writes | all: which director items wait for a person
     flow: Optional[str]  # the registered flow a ``fixed`` task runs; None for other kinds
     status: str  # EXPLORING, or one of CLOSED
-    max_cost_usd: Optional[float]  # auto tasks only
+    max_cost_usd: Optional[float]  # tasks that run items (see declare_task)
     conclusion: Optional[str]  # from the latest RESOLVE_TASK
     learning_ids: List[str]
     resolve_count: int
@@ -476,7 +476,9 @@ class BlackboardMixin:
 
         ``auto=True`` tags it ``auto``, which hands it to the planner and the scheduler
         (docs/design/work-items.md): its work is done by work items (entries on this task),
-        with ``max_cost_usd`` (default DEFAULT_MAX_COST_USD) capping total spend.
+        with ``max_cost_usd`` (default DEFAULT_MAX_COST_USD) capping total spend. A task of another
+        kind than ``planned`` (``manual``, ``fixed``) gets the same cap without ``auto``, so tagging it
+        auto later still runs it under a budget; ``max_cost_usd`` may be given for any task.
 
         ``kind`` selects the task handler and ``approve`` (none | writes | all) which items a
         director emits wait for a person's approval (docs/design/work-items.md). A ``fixed`` task
@@ -494,8 +496,6 @@ class BlackboardMixin:
             raise ValueError(f"only a {FLOW_KIND} task takes a flow (kind is {kind!r})")
         if approve not in TASK_APPROVE_MODES:
             raise ValueError(f"approve must be one of {TASK_APPROVE_MODES}, got {approve!r}")
-        if max_cost_usd is not None and not auto:
-            raise ValueError("max_cost_usd only applies to auto tasks")
         if max_cost_usd is not None and (isinstance(max_cost_usd, bool) or not isinstance(max_cost_usd, (int, float))
                                          or max_cost_usd <= 0):
             raise ValueError("max_cost_usd must be a positive number")
@@ -548,7 +548,9 @@ class BlackboardMixin:
                     fields["number"] = number
                 if metadata:
                     fields["metadata"] = metadata
-                if auto:
+                # A task that runs items is capped even when it is tagged auto later (a person adds
+                # the items first): auto tasks, and kinds other than planned, which only run items.
+                if auto or max_cost_usd is not None or kind != "planned":
                     fields["max_cost_usd"] = float(max_cost_usd if max_cost_usd is not None else DEFAULT_MAX_COST_USD)
                 entry = new_record(EVENT, TASK_CREATED, eid, task, **fields)
                 self._commit(f, state, entry)

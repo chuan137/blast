@@ -1047,3 +1047,25 @@ def test_people_commands_work_outside_an_item_run(run, engine):
     engine.declare_task(None, title="People only", auto=True)
     code, _, err = run("bb", "add", "t1", "Extra work", "--role", "explorer")
     assert code == 0, err
+
+
+def test_add_new_files_a_one_item_manual_task_and_tags_it_auto_last(run, engine):
+    code, out, err = run("bb", "add", "--new", "Fix typo in README", "--role", "implementer", "--auto")
+    assert code == 0, err
+    t = engine.get_blackboard_state("t1")
+    assert t["kind"] == "manual" and "auto" in t["tags"] and t["target"] == "Fix typo in README"
+    actions = [e.get("action") for e in t["entries"]]
+    assert actions.index("ITEM") < actions.index("TASK_UPDATED")   # the item is on before auto
+    assert "task t1: Fix typo in README" in out and "added item fix-typo-in-readme" in out
+    code, _, err = run("bb", "add", "--new", "Look around", "--role", "explorer")
+    assert code == 0, err
+    assert "auto" not in engine.get_blackboard_state("t2")["tags"]
+
+
+def test_add_task_flags_need_new(run, engine):
+    engine.declare_task(None, title="Open", target="x")
+    for flag in (["--auto"], ["--target", "x"]):
+        code, _, err = run("bb", "add", "X", "--role", "explorer", *flag)
+        assert code == 2 and "goes with --new" in err, err
+    code, _, err = run("bb", "add", "--new", "X", "--role", "explorer", "--after", "a")
+    assert code == 2 and "--after" in err

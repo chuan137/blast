@@ -947,3 +947,23 @@ def test_stop_waits_for_completion_handler_and_then_releases_lock(home):
         release.set()
         d.stop()
         replacement.stop()
+
+
+def test_a_manual_task_waits_quietly_then_runs_its_items_and_resolves(home):
+    eng = _eng(home, "alpha")
+    eng.declare_task(None, title="Manual", auto=True, kind="manual")
+    runner = FakeRunner(report=True)
+    runner.release.set()
+    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec())
+    try:
+        assert d.scan() == [] and d.scan() == []                 # no items yet: waits, writes nothing
+        assert _actions(eng, "t1", "HARNESS_STEP") == [] and _actions(eng, "t1", "ITEM") == []
+        eng.add_items("t1", [_item("a"), _item("b", after=("a",))], roles=ROLES, author="human")
+        assert d.scan() == [("alpha", "t1")]                       # a starts; b waits for it
+        _wait(lambda: (d.scan() or True) and eng.get_blackboard_state("t1")["status"] != "EXPLORING")
+        assert [c[4].item for c in runner.calls] == ["a", "b"]
+        state = eng.get_blackboard_state("t1")
+        assert state["status"] == "RESOLVED"
+        assert not [e for e in state["entries"] if e.get("role") == PLANNER]
+    finally:
+        d.stop()

@@ -7,8 +7,9 @@ returns a result ``apply`` rejects gets one HARNESS_STEP error, and the task is 
 newer record lands on it. Design: docs/design/work-items.md (Task handler).
 
 Handlers are pure: they read their arguments and return a value. ``TASK_HANDLERS`` maps a task's
-``kind`` to its handler; ``planned`` (``Planned``) and ``fixed`` (``Fixed``, which runs a registered
-flow: ``blast.harness.flowspec``) are built in.
+``kind`` to its handler; ``planned`` (``Planned``), ``fixed`` (``Fixed``, which runs a registered
+flow: ``blast.harness.flowspec``) and ``manual`` (``Manual``: a person adds the items, no
+director runs) are built in.
 """
 from __future__ import annotations
 
@@ -32,7 +33,14 @@ class Close:
     learnings: Optional[List[Dict[str, Any]]] = None
 
 
-Result = Union[Sequence[Item], Close]
+@dataclass(frozen=True)
+class Wait:
+    """Nothing to do until a person acts (adds, retries or drops an item). The scheduler writes
+    nothing and leaves the task alone until a newer record lands on it."""
+    reason: str
+
+
+Result = Union[Sequence[Item], Close, Wait]
 
 
 class TaskHandler(Protocol):
@@ -138,7 +146,39 @@ class Fixed:
         return Close(RESOLVED, f"Flow {name} is done.")
 
 
-TASK_HANDLERS: Dict[str, TaskHandler] = {"planned": Planned(), FLOW_KIND: Fixed()}
+MANUAL_KIND = "manual"
+
+
+def _headline(entries: Sequence[Mapping[str, Any]], key: str) -> str:
+    rep = next((e for e in reversed(entries) if e.get("action") == "REPORT" and e.get("item") == key), None)
+    text = str((rep or {}).get("summary") or "").strip()
+    return text.splitlines()[0][:120] if text else ""
+
+
+@dataclass(frozen=True)
+class Manual:
+    """The ``manual`` task handler: a person (or an interactive session) adds the items; no
+    director runs. With no items yet it waits for them; once every item is done or dropped it
+    closes RESOLVED; a blocked item waits for a person to ``retry`` or ``drop`` it; over budget
+    it closes BUDGET_LIMITED."""
+
+    def on_idle(self, task: Mapping[str, Any], why: Why) -> Result:
+        if why.kind == "over_budget":
+            return Close(BUDGET_LIMITED, "The task is over budget.")
+        if why.kind == "start":
+            return Wait("no items yet: add them with blast bb add")
+        if why.kind == "stuck":
+            return Wait(f"blocked, waiting for a person to retry or drop: {_blocked_line(why)}")
+        entries = task.get("entries") or ()
+        items = items_of(entries)
+        lines = []
+        for key in items:
+            head = _headline(entries, key)
+            lines.append(f"- {key}: {head}" if head else f"- {key}: dropped")
+        return Close(RESOLVED, "Every item is done or dropped.\n\n" + "\n".join(lines))
+
+
+TASK_HANDLERS: Dict[str, TaskHandler] = {"planned": Planned(), FLOW_KIND: Fixed(), MANUAL_KIND: Manual()}
 
 
 def task_handler(task: Mapping[str, Any],
@@ -150,5 +190,5 @@ def task_handler(task: Mapping[str, Any],
     return registry[kind]
 
 
-__all__ = ["Close", "DEFAULT_KIND", "Fixed", "Planned", "Result", "TASK_HANDLERS", "TaskHandler", "director_key",
-           "task_handler"]
+__all__ = ["Close", "DEFAULT_KIND", "Fixed", "MANUAL_KIND", "Manual", "Planned", "Result", "TASK_HANDLERS",
+           "TaskHandler", "Wait", "director_key", "task_handler"]

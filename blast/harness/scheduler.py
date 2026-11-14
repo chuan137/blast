@@ -52,7 +52,7 @@ from .admit import (
     run_item_gates,
 )
 from .calls import DEFERRED, DENIED, SKIPPED, AgentCall, Effect, run_entries
-from .handlers import Close, TaskHandler, task_handler
+from .handlers import Close, TaskHandler, Wait, task_handler
 from .scheduling import (
     BILLING_BACKOFF_INITIAL,
     BILLING_BACKOFF_MAX,
@@ -200,6 +200,9 @@ class Scheduler:
         # Tasks a flow drives: scan skips them (explicit submit() still runs them), so a flow
         # and the scan loop never both dispatch work on the same task.
         self._owned: Dict[Key, int] = {}
+        # (project, task) -> the id of the task's last record when its handler returned Wait:
+        # the scan leaves the task alone until a newer record lands.
+        self._waiting: Dict[Tuple[str, str], Optional[str]] = {}
         # Deferring gates that read process state; appended after the item gates.
         self._limit_gates: Tuple[ItemGate, ...] = (
             item_throttle_gate(self.throttle),
@@ -390,6 +393,9 @@ class Scheduler:
         result was written."""
         eng = BlastEngine(str(self.home), project=project)
         try:
+            if isinstance(result, Wait):
+                log.info("project %s task %s: task handler waits: %s", project, task, result.reason)
+                return False
             checked = check_batch(result)
             if isinstance(checked, Close):
                 eng.resolve_task(task, checked.summary, status=checked.status, learnings=checked.learnings,
@@ -436,7 +442,22 @@ class Scheduler:
             self._handler_error(BlastEngine(str(self.home), project=project), task,
                                 f"{type(exc).__name__}: {exc}")
             return
+        if isinstance(result, Wait):
+            entries = state.get("entries") or []
+            self._waiting[(project, task)] = entries[-1].get("id") if entries else None
         self.apply(project, task, result)
+
+    def _is_waiting(self, project: str, task: str, state: Mapping[str, Any]) -> bool:
+        """The handler returned Wait and no record landed on the task since."""
+        key = (project, task)
+        if key not in self._waiting:
+            return False
+        entries = state.get("entries") or []
+        last = entries[-1].get("id") if entries else None
+        if last == self._waiting[key]:
+            return True
+        del self._waiting[key]
+        return False
 
     @contextlib.contextmanager
     def own(self, project: str, task: str):
@@ -534,7 +555,7 @@ class Scheduler:
             if state is None:
                 return None
         running = self._running(project, task, state["entries"])
-        if idle(state, running) and not self._handler_failed(state):
+        if idle(state, running) and not self._handler_failed(state) and not self._is_waiting(project, task, state):
             self._on_idle(project, task, state)
             state = reload()
             if state is None or state["status"] != "EXPLORING":
