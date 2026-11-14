@@ -278,11 +278,11 @@
        (planner routing) dissolve once work steps exist; real work steps show their findings
        and files; the closing Result is a prominent hero card at the bottom. */
     .msg-model { flex-shrink: 0; font-size: 11.5px; color: var(--text-faint); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
-    .sb { position: relative; margin: 0; padding: 8px 12px 12px 30px; border-radius: 10px; border: 1px solid transparent; background: transparent; }
+    .sb { position: relative; margin: 0; padding: 12px 12px 16px 30px; border-radius: 10px; border: 1px solid transparent; background: transparent; }
     .sb::before { content: ''; position: absolute; left: 11px; top: 0; bottom: 0; width: 1.5px; background: var(--border-medium); }
-    .stream > .sb:first-child::before, :not(.sb) + .sb::before, .sb-running + .sb::before, .sb-you + .sb::before, .sb-result + .sb::before, body:not(.show-logic) .sb-logic + .sb:not(.sb-logic)::before { top: 14px; }
+    .stream > .sb:first-child::before, :not(.sb) + .sb::before, .sb-running + .sb::before, .sb-blocked + .sb::before, .sb-you + .sb::before, .sb-result + .sb::before, body:not(.show-logic) .sb-logic + .sb:not(.sb-logic)::before { top: 18px; }
     .sb-head { display: flex; flex-wrap: nowrap; align-items: baseline; gap: 2px 8px; font-size: 13px; line-height: 20px; }
-    .sb-mark { position: absolute; left: 4px; top: 11px; width: 16px; height: 14px; line-height: 14px; text-align: center;
+    .sb-mark { position: absolute; left: 4px; top: 15px; width: 16px; height: 14px; line-height: 14px; text-align: center;
       font-style: normal; font-size: 11px; color: var(--sb-hue); background: var(--bg-canvas); z-index: 1; }
     .sb-mark .dots { transform: translateY(-2px); }
     .sb-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; color: var(--text-main); }
@@ -321,25 +321,39 @@
     .sb-logic .sb-out p, .sb-logic .sb-out .rich { display: inline; }
     .sb-logic .sb-meta { order: 99; }
     /* Tier 2: Planned, Running, Needs-You, Blocked, Dropped */
-    .sb-planned { padding-top: 6px; padding-bottom: 6px; }
+    .sb-planned { padding-top: 10px; padding-bottom: 12px; }
     .sb-planned::before { background: none; border-left: 1.5px dashed color-mix(in srgb, var(--text-faint) 40%, transparent); }
-    .sb-planned .sb-mark { top: 9px; color: var(--text-faint); }
+    .sb-planned .sb-mark { top: 13px; color: var(--text-faint); }
     .sb-planned.sb-ready .sb-mark { color: var(--accent-blue); }
     .sb-planned .sb-title { font-size: 13.5px; font-weight: 500; color: var(--text-main); }
-    .sb-running { margin: 4px 0; background: color-mix(in srgb, var(--accent-blue) 5%, var(--bg-surface));
+    .sb-running { margin: 10px 0; padding: 12px 14px 14px 30px; background: color-mix(in srgb, var(--accent-blue) 5%, var(--bg-surface));
       border-color: color-mix(in srgb, var(--accent-blue) 35%, transparent); animation: sb-glow 2.4s ease-in-out infinite; }
-    .sb-running::before, .sb-you::before { display: none; }
-    .sb-running .sb-mark { left: 7px; width: 18px; background: transparent; }
+    .sb-running::before, .sb-blocked::before, .sb-you::before { display: none; }
+    .sb-running .sb-mark { left: 7px; top: 15px; width: 18px; background: transparent; }
     .sb-running .sb-tag { color: var(--accent-blue); }
     .sb-running .dots i { background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
     .sb-running .dots i:nth-child(2) { animation-delay: .16s; }
     .sb-running .dots i:nth-child(3) { animation-delay: .32s; }
     @keyframes sb-glow { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-blue) 12%, transparent); } }
-    .sb-blocked, .sb-you { --sb-hue: var(--accent-amber) !important; }
-    .sb-blocked .sb-tag, .sb-you .sb-tag { color: var(--accent-amber); }
-    .sb-you { margin: 4px 0; background: color-mix(in srgb, var(--accent-amber) 5%, var(--bg-surface));
+    .sb-blocked, .sb-you { --sb-hue: var(--accent-amber) !important; margin: 10px 0; padding: 12px 14px 14px 30px;
+      background: color-mix(in srgb, var(--accent-amber) 5%, var(--bg-surface));
       border-color: color-mix(in srgb, var(--accent-amber) 38%, transparent); }
-    .sb-you .sb-mark { background: transparent; }
+    .sb-blocked .sb-tag, .sb-you .sb-tag { color: var(--accent-amber); }
+    .sb-blocked .sb-mark, .sb-you .sb-mark { top: 15px; background: transparent; }
+    .sb-prior { padding-top: 6px; padding-bottom: 8px; }
+    .sb-prior .sb-head { cursor: pointer; }
+    .sb-prior .sb-mark { top: 9px; color: var(--accent-amber); }
+    .sb-prior .sb-title { font-size: 13px; font-weight: 500; color: var(--text-sub); flex-shrink: 0; }
+    .sb-prior .sb-head:hover .sb-title, .sb-prior.is-open .sb-title { color: var(--text-main); }
+    .sb-prior .sb-tag { color: var(--accent-amber); }
+    .sb-prior-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text-faint); }
+    .sb-prior-preview::before { content: '· '; }
+    .sb-prior.is-open .sb-prior-preview { display: none; }
+    .sb-prior-chev { display: inline-block; margin-left: 5px; font-size: 10px; color: var(--text-faint); transition: transform .15s; }
+    .sb-prior.is-open .sb-prior-chev { transform: rotate(90deg); }
+    .sb-prior .sb-out { display: none; margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); font-size: 13px; }
+    .sb-prior.is-open .sb-out { display: block; }
+    .sb-prior-retry { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--border-subtle); }
     .sb-dropped { padding-top: 2px; padding-bottom: 2px; }
     .sb-dropped .sb-mark { top: 5px; color: var(--text-faint); }
     .sb-dropped .sb-title { font-size: 12.5px; font-weight: 400; color: var(--text-faint); text-decoration: line-through; }
@@ -579,8 +593,6 @@
           <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 4.5v15"/></svg>
         </button>
         <div class="flex items-center gap-2 min-w-0 flex-1 text-[14px]">
-          <span class="text-[var(--text-sub)] flex-shrink-0">Tasks</span>
-          <span class="text-[var(--text-faint)] flex-shrink-0">/</span>
           <span id="task-title-text" class="bar-title truncate"></span>
           <!-- Task status lives inline with the title: no extra row -->
           <span id="task-status-pill" class="status-quiet"><span class="dot"></span><span id="task-status-text"></span><span class="sep">·</span><span id="task-turns-badge"></span></span>
@@ -638,7 +650,7 @@
       </section>
 
       <div id="center-scroll" class="flex-1 overflow-y-auto">
-        <div class="max-w-3xl mx-auto px-6 pt-5 pb-10">
+        <div class="max-w-4xl mx-auto px-6 pt-5 pb-10">
           <div id="view-thread"></div>
           <div id="view-timeline" class="hidden"></div>
           <div id="view-audit" class="hidden space-y-4"></div>
@@ -1154,10 +1166,7 @@
         (task.active_run ? ' · ' + task.active_run.role + ' running' : '');
       document.getElementById('menu-extend-budget').classList.toggle('hidden', isPlanTask(task));  // plans have a cost cap, not turns
       document.getElementById('task-id-text').innerText = taskLabel(task);
-      if (task.number) {  // the number sits next to the title; the stored id stays in the tooltip
-        titleEl.innerText = taskLabel(task) + '  ' + task.title;
-        titleEl.title = task.title + (task.id !== taskLabel(task) ? ' (' + task.id + ')' : '');
-      }
+      titleEl.title = task.title + (taskLabel(task) ? ' (' + taskLabel(task) + ')' : '');
 
       document.getElementById('task-target-preview').innerText = task.target || 'No goal recorded.';
       document.getElementById('task-tags').innerHTML = (task.tags || []).map(function(g) {
@@ -1506,7 +1515,31 @@
         var b = byKey[k], st = storyState(b.it);
         var blk = lastOf(b.entries, 'BLOCKED'), retry = lastOf(b.entries, 'RETRY');
         if (blk && retry && (retry.seq || retry.timestamp || 0) > (blk.seq || blk.timestamp || 0)) blk = null;
-        if (b.runs.length) b.ts = b.runs[0].started_at || 0;
+        if (b.runs.length) {
+          var allRuns = b.runs, allEntries = b.entries;
+          var lastRun = allRuns[allRuns.length - 1];
+          var retriedAfterLastRun = st === 'planned' && retry && (retry.timestamp || 0) >= (lastRun.started_at || 0);
+          var priorCount = retriedAfterLastRun ? allRuns.length : Math.max(0, allRuns.length - 1);
+          for (var i = 0; i < priorCount; i++) {
+            var pr = allRuns[i];
+            var fromTs = i === 0 ? 0 : (pr.started_at || 0) - 1;
+            var toTs = (i + 1 < allRuns.length) ? (allRuns[i + 1].started_at || Infinity) - 0.001 : Infinity;
+            var pEntries = allEntries.filter(function(e) {
+              var ets = e.timestamp || 0;
+              if (e.author === 'blast' && e.action === 'BLOCKED' && ets < (pr.started_at || 0)) return false;
+              return ets >= fromTs && ets <= toTs;
+            });
+            past.push({ kind: 'prior', ts: pr.started_at || 0, it: b.it, attempt: i + 1, run: pr, entries: pEntries });
+          }
+          if (priorCount > 0) {
+            b.attempt = priorCount + 1;
+            b.runs = allRuns.slice(priorCount);
+            var curStart = b.runs[0] ? (b.runs[0].started_at || 0) - 0.001 : ((retry && retry.timestamp) || Infinity);
+            b.entries = allEntries.filter(function(e) { return (e.timestamp || 0) >= curStart; });
+          }
+          if (retriedAfterLastRun) { future.push(b); return; }
+          b.ts = b.runs[0].started_at || 0;
+        }
         else if (st === 'planned' || st === 'you') { future.push(b); return; }
         else if (st === 'dropped' && !blk) return;  // dropped before it ran: the DROP line says so
         else if (b.entries.length) b.ts = b.entries[b.entries.length - 1].timestamp || 0;  // a person answered or blocked it
@@ -1528,8 +1561,49 @@
       return null;
     }
 
+    function renderPriorBlock(task, b) {
+      var it = b.it, role = it.role || 'agent', run = b.run, attempt = b.attempt || 1;
+      var rep = lastOf(b.entries, 'REPORT'), blk = lastOf(b.entries, 'BLOCKED'), retry = lastOf(b.entries, 'RETRY');
+      var state = blk ? 'blocked' : rep ? 'done' : (run && run.outcome && run.outcome !== 'ok' ? run.outcome : 'ran');
+      var mark = blk ? '✕' : rep ? '●' : '◦';
+      var raw = (blk && (blk.reason || blk.summary)) || (rep && rep.summary) || '';
+      var head = splitSummary(cleanLead(String(raw).trim())).head;
+      var text = function(s) { return renderLead(cleanLead(String(s || '').trim())); };
+      var files = blk ? entryFiles(blk) : rep ? entryFiles(rep) : [];
+      var meta = [];
+      if (run) {
+        meta.push(fmtClock(run.started_at));
+        if (run.finished_at && run.started_at) meta.push(Math.round(run.finished_at - run.started_at) + 's');
+        if (typeof run.cost_usd === 'number') meta.push('$' + run.cost_usd.toFixed(3));
+      }
+      var model = run ? runModelName(run) : (it.model || '');
+      var priorKey = 'prior:' + (task.id || '') + ':' + it.key + ':' + attempt;
+      var isOpen = typeof streamState !== 'undefined' && streamState.expand && streamState.expand[priorKey];
+      var toggleJs = 'var a=this.closest(\'.sb-prior\'),on=a.classList.toggle(\'is-open\');if(typeof streamState!==\'undefined\')streamState.expand[\'' + escapeHtml(priorKey) + '\']=on;';
+      return (
+        '<article class="sb sb-prior' + (isOpen ? ' is-open' : '') + '" style="--sb-hue: ' + (ROLE_HUE[role] || 'var(--text-faint)') + '"' +
+          ' data-eid="prior:' + escapeHtml(it.key) + ':' + attempt + '">' +
+          b.entries.map(function(e) { return '<a class="ac-anchor" id="entry-' + escapeHtml(e.id || '') + '"></a>'; }).join('') +
+          '<header class="sb-head" onclick="' + toggleJs + '" title="Click to ' + (isOpen ? 'collapse' : 'expand') + ' attempt ' + attempt + '">' +
+            '<i class="sb-mark">' + mark + '</i>' +
+            '<b class="sb-title">' + escapeHtml(it.title || it.key) + '</b>' +
+            '<span class="sb-who">' + escapeHtml(role) + (model ? '<span class="sb-model"> · ' + escapeHtml(model) + '</span>' : '') + '</span>' +
+            '<span class="sb-tag">attempt ' + attempt + ' · ' + escapeHtml(state) + '</span>' +
+            (head ? '<span class="sb-prior-preview">' + escapeHtml(head) + '</span>' : '') +
+            '<span class="sb-meta">' + escapeHtml(meta.join(' · ')) + '<span class="sb-prior-chev">▸</span></span>' +
+          '</header>' +
+          '<div class="sb-out">' +
+            (raw ? text(raw) : '') +
+            (files.length ? '<div class="sb-files">' + files.map(renderFileLink).join('') + '</div>' : '') +
+            (retry && retry.prompt ? '<div class="sb-prior-retry"><div class="sb-spec-label">Retry prompt</div>' + text(retry.prompt) + '</div>' : '') +
+          '</div>' +
+        '</article>'
+      );
+    }
+
     function renderStoryBlock(task, b) {
       var it = b.it, st = storyState(it), role = it.role || 'agent', runs = b.runs, run = runs[runs.length - 1];
+      var attempt = b.attempt || 1;
       var rep = lastOf(b.entries, 'REPORT'), blk = lastOf(b.entries, 'BLOCKED'), reply = lastOf(b.entries, 'HUMAN_REPLY');
       var appr = lastOf(b.entries, 'APPROVE'), retry = lastOf(b.entries, 'RETRY');
       if (blk && retry && (retry.seq || retry.timestamp || 0) > (blk.seq || blk.timestamp || 0)) blk = null;
@@ -1540,7 +1614,9 @@
       var isLogic = role === 'planner' && st === 'done' && !isResult;
       var isReady = st === 'planned' && it.state === 'ready';
       var text = function(s) { return renderLead(cleanLead(String(s || '').trim())); };
-      var tag = { running: 'working', blocked: 'blocked', dropped: 'dropped',
+      var tag = { blocked: attempt > 1 ? 'blocked · attempt ' + attempt : 'blocked', dropped: 'dropped',
+        running: attempt > 1 ? 'attempt ' + attempt : '', done: attempt > 1 ? 'attempt ' + attempt : '',
+        planned: attempt > 1 ? 'attempt ' + attempt : '',
         you: it.waits_for === 'answer' ? 'needs your answer' : 'needs your approval' }[st];
       var stateTip = { planned: isReady ? 'Ready' : 'Planned', running: 'Working', done: isResult ? 'Result' : 'Done',
         blocked: 'Blocked', dropped: 'Dropped',
@@ -1584,10 +1660,9 @@
           if (r.finished_at && r.started_at) { secs += r.finished_at - r.started_at; timed = true; }
           if (typeof r.cost_usd === 'number') { cost += r.cost_usd; priced = true; }
         });
-        meta.push(fmtClock(runs[0].started_at));
+        meta.push(fmtClock(run.started_at));
         if (timed) meta.push(Math.round(secs) + 's');
         if (priced) meta.push('$' + cost.toFixed(3));
-        if (runs.length > 1) meta.push(runs.length + ' attempts');
       }
       var bad = run && run.outcome && run.outcome !== 'ok' && st !== 'done';
       var model = run ? runModelName(run) : (it.model || '');
@@ -1678,23 +1753,19 @@
       const seen = streamState.seen[task.id];
       const nextSeen = {};
 
-      var html = '', fresh = 0, lastDay = null;
+      var html = '', fresh = 0;
       var story = storyItems(task);
       var mark = function(out, key) {
         if (seen && !seen[key]) { fresh++; out = out.replace(/^<(\w+) class="/, '<$1 class="is-new '); }
         nextSeen[key] = 1;
         return out;
       };
-      var hasPastBlocks = story.past.some(function(it) { return it.kind === 'block' || it.kind === 'card'; });
-      if (hasPastBlocks && story.future.length) {
-        html += '<div class="sb-sep">Executed / Active</div>';
-      }
       story.past.forEach(function(it) {
         var out, key;
-        var day = it.ts ? new Date(it.ts * 1000).toDateString() : null;
-        if (day && day !== lastDay) { html += renderDaySep(it.ts); lastDay = day; }
         if (it.kind === 'block') {
           out = renderStoryBlock(task, it); key = 'item:' + it.it.key;
+        } else if (it.kind === 'prior') {
+          out = renderPriorBlock(task, it); key = 'prior:' + it.it.key + ':' + it.attempt;
         } else if (it.kind === 'card') {
           out = renderAgentCard(task, it); key = it.run.started;
         } else if (it.kind === 'quiet') {
@@ -1709,10 +1780,7 @@
         html += key ? mark(out, key) : out;
       });
       if (story.future.length) {  // what the plan does next, below the present
-        var sepLabel = hasPastBlocks
-          ? 'Planned · ' + story.future.length + ' waiting'
-          : 'Planned steps · ' + story.future.length + ' not started yet';
-        html += '<div class="sb-sep">' + sepLabel + '</div>' + story.future.map(function(b) {
+        html += story.future.map(function(b) {
           return mark(renderStoryBlock(task, b), 'item:' + b.it.key);
         }).join('');
       }
@@ -1739,20 +1807,20 @@
     function planBadge(task) {
       var parts = [];
       var its = workItemsOf(task);
+      var act = activePlanRuns(task);
       if (its.length) {
         var done = countItems(its, 'done'), run = countItems(its, 'running');
         var plan = its.length - done - run - countItems(its, 'blocked') - countItems(its, 'dropped');
         var summary = done + '/' + its.length + ' done';
-        if (run) summary += ', ' + run + ' running';
+        if (run && !act.length) summary += ', ' + run + ' running';
         else if (plan === its.length) summary += ' (all planned)';
-        else if (plan > 0) summary += ', ' + plan + ' planned';
+        else if (!run && plan > 0) summary += ', ' + plan + ' planned';
         if ((task.waiting_on_person || []).length) summary += ', ' + task.waiting_on_person.length + ' waiting for you';
         parts.push(summary);
       }
       if (task.held) parts.push('held');
       else if (task.status === 'EXPLORING' && Array.isArray(task.tags) && task.tags.indexOf('auto') === -1) parts.push('not started');
       parts.push('$' + planCost(task).toFixed(2) + (task.max_cost_usd ? ' of $' + Number(task.max_cost_usd).toFixed(2) : ''));
-      var act = activePlanRuns(task);
       if (act.length) {
         parts.push(act.map(function(x) { return runWho(x.run); }).join(', ') + ' running');
       }
@@ -1845,7 +1913,7 @@
       var nl = text.indexOf('\n');
       var first = (nl === -1 ? text : text.slice(0, nl)).trim().replace(/^#+\s*/, '');
       if (nl === -1) {
-        var m = /[.!?](?=\s|$)/.exec(first);
+        var m = /(?<!\be\.g|\bi\.e)[.!?](?=\s|$)/i.exec(first);
         if (m) first = first.slice(0, m.index + 1);
       }
       return { head: first, full: text, hasMore: text.replace(/^#+\s*/, '') !== first };
@@ -1891,6 +1959,9 @@
       t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, function(_, label, url) {
         return stash('<a href="' + url + '" target="_blank" rel="noopener">' + label + '</a>');
       });
+      t = t.replace(/\b([A-Z][A-Z0-9]*(?:_[A-Z0-9*]+)+)(?:=([^\s,;)\u0000]+(?<![.,;:!?]))|\b)/g, function(_, k, v) {
+        return stash('<code class="hl-env">' + k + (v !== undefined ? '=' + v : '') + '</code>');
+      });
       t = t.replace(/\bhttps?:\/\/[^\s<>)"']+(?<![.,;:!?])/g, function(url) {
         return stash('<a href="' + url + '" target="_blank" rel="noopener">' + url + '</a>');
       });
@@ -1899,9 +1970,6 @@
       });
       t = t.replace(/\b((?:\d{1,3}\.){3}\d{1,3}(?::(?:\d+|&lt;[a-z]+&gt;)|\/\d{1,2})?|(?:\d+:)?localhost:\d+)\b/g, function(addr) {
         return stash('<code class="hl-net">' + addr + '</code>');
-      });
-      t = t.replace(/\b([A-Z][A-Z0-9]*(?:_[A-Z0-9*]+)+)(?:=([^\s,;)]+))?\b/g, function(_, k, v) {
-        return stash('<code class="hl-env">' + k + (v !== undefined ? '=' + v : '') + '</code>');
       });
       t = t.replace(/(^|[\s([,=])(@[A-Za-z0-9_][A-Za-z0-9_-]{1,31})\b/g, function(_, pre, h) {
         return pre + stash('<code class="hl-handle">' + h + '</code>');

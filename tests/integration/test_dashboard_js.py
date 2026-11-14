@@ -108,7 +108,7 @@ console.log(JSON.stringify({{
     assert "sb-done" in b["planner@init"] and "Explorer audits calc.py" in b["planner@init"] and "why" not in b["planner@init"]
     assert "sb-done" in b["audit"] and "add() subtracts &lt;b&gt;" in b["audit"] and "refs/t4.4-handoff.md" in b["audit"]
     assert "@30 · 10s · $0.020" in b["audit"] and "Audit calc.py" in b["audit"]
-    assert "sb-running" in b["fix"] and "editing calc.py" in b["fix"] and "working" in b["fix"]
+    assert "sb-running" in b["fix"] and "editing calc.py" in b["fix"] and 'class="sb-tag">working<' not in b["fix"]
     assert "sb-planned" in b["check"] and "sb-key" not in b["check"] and '<span class="sb-meta">after fix' not in b["check"]
     assert "Run pytest" in b["check"] and "0 failures" in b["check"]
     assert "sb-you" in b["ok"] and "needs your approval" in b["ok"]
@@ -247,6 +247,70 @@ console.log(renderMarkdown(doc));
     assert "<code>handlers.py</code>" in out
 
 
+def test_retried_item_with_second_run_moves_to_latest_attempt_and_folds_prior_attempt():
+    """An item that ran once, blocked, and ran again after another item finished leaves a collapsed
+    Attempt 1 row on the main spine at its original timestamp and puts Attempt 2 at the latest timestamp."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    html = ui_html().decode()
+    script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + STORY_STUBS + _vars(
+        html, "ROLE_HUE", "FOLDED", "QUIET", "ITEM_MARK", "streamState") + _functions(
+        html, "entriesOf", "eventsOf", "isRunEvent", "timelineOf", "itemsOf", "itemByKey", "itemStateKey",
+        "itemStateLabel", "runModelName", "entryFiles", "storyState", "storyItems", "lastOf",
+        "renderPriorBlock", "renderStoryBlock")
+    item = lambda key, title, state, **kw: {"key": key, "title": title, "role": "implementer", "model": None,
+                                            "after": [], "group": None, "final": False, "state": state,
+                                            "waits_for": None, "result": None, **kw}
+    msg = lambda n, ts, action, author="claude-implementer", **kw: {
+        "id": f"t1.{n}", "seq": n, "timestamp": ts, "action": action, "author": author, "kind": "msg", **kw}
+    task = {
+        "id": "t1", "status": "EXPLORING", "held": None, "idle": None, "events": [],
+        "items": [
+            item("bot", "Wire the gb-fx bot to the runner", "blocked"),
+            item("gitpull", "Keep lynxi-hq on lake01 current", "done"),
+            item("verify", "Review security and verify end to end", "waiting", after=["bot", "gitpull"]),
+        ],
+        "runs": [
+            {"item": "bot", "role": "implementer", "author": "claude-implementer", "started": "t1#8",
+             "started_at": 100, "finished_at": 113, "cost_usd": 0.08, "outcome": "ok", "active": False},
+            {"item": "gitpull", "role": "implementer", "author": "claude-implementer", "started": "t1#10",
+             "started_at": 120, "finished_at": 144, "cost_usd": 0.055, "outcome": "ok", "active": False},
+            {"item": "bot", "role": "implementer", "author": "claude-implementer", "started": "t1#12",
+             "started_at": 500, "finished_at": 538, "cost_usd": 0.101, "outcome": "ok", "active": False},
+        ],
+        "turns": [{"entries": [
+            msg(22, 110, "BLOCKED", item="bot", reason="Cannot reach /home/chuan/bot on lake01: ssh lands as uid ubuntu."),
+            msg(23, 142, "REPORT", item="gitpull", summary="lynxi-hq-pull.timer is enabled."),
+            msg(24, 499, "RETRY", author="human", item="bot", summary="retry bot",
+                prompt="Wasn't actually blocked. ssh to chuan@lake01 and retry."),
+            msg(25, 536, "BLOCKED", item="bot", reason="Not done. Edit command was refused with a permission denial."),
+        ]}],
+    }
+    script += f"""
+const t = {json.dumps(task)};
+const s = storyItems(t);
+const priorBlock = renderPriorBlock(t, s.past.find(b => b.kind === 'prior'));
+const botBlock = renderStoryBlock(t, s.past.find(b => b.kind === 'block' && b.it.key === 'bot'));
+console.log(JSON.stringify({{
+  past: s.past.map(x => x.kind === 'prior' ? x.it.key + '#' + x.attempt : x.kind === 'block' ? x.it.key : x.kind),
+  future: s.future.map(b => b.it.key),
+  priorBlock,
+  botBlock,
+}}));
+"""
+    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert res["past"] == ["bot#1", "gitpull", "bot"]
+    assert res["future"] == ["verify"]
+    assert "sb-prior" in res["priorBlock"]
+    assert "attempt 1 · blocked" in res["priorBlock"]
+    assert "@100 · 13s · $0.080" in res["priorBlock"]
+    assert "Cannot reach /home/chuan/bot on lake01: ssh lands as uid ubuntu." in res["priorBlock"]
+    assert "Retry prompt" in res["priorBlock"] and "ssh to chuan@lake01 and retry." in res["priorBlock"]
+    assert "blocked · attempt 2" in res["botBlock"]
+    assert "@500 · 38s · $0.101" in res["botBlock"]
+
+
 def test_render_lead_splits_inline_clauses_and_avoids_false_positive_slash_paths():
     node = shutil.which("node")
     if not node:
@@ -260,11 +324,12 @@ def test_render_lead_splits_inline_clauses_and_avoids_false_positive_slash_paths
         + """
 const r1 = renderLead(cleanLead("Mapped: hook in handlers.on_message. Plan: runner on 172.20.0.1 runs blast wrap -- claude -p, called from on_message. Blocker: claude -p fails."));
 const r2 = renderLead(cleanLead("a/b: keep gate for admins/creator with @gb_fxj_bot (admin_or_owner on on_message). c: cwd /home/chuan/gb/lynxi-hq, tools Read/Grep/Glob only, no Bash/Write/Edit. Precondition for install: restore ANTHROPIC_API_KEY."));
-console.log(JSON.stringify({r1, r2}));
+const r3 = renderLead(cleanLead("The bot-mgr network gateway is 172.20.0.1, so CLAUDE_RUNNER_URL=http://172.20.0.1:8765."));
+console.log(JSON.stringify({r1, r2, r3}));
 """
     )
     res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
-    r1, r2 = res["r1"], res["r2"]
+    r1, r2, r3 = res["r1"], res["r2"], res["r3"]
     assert '<p><strong class="hl-lead">Mapped:</strong>' in r1
     assert '<p><strong class="hl-lead">Plan:</strong>' in r1
     assert '<p><strong class="hl-lead is-warn">Blocker:</strong>' in r1
@@ -275,5 +340,7 @@ console.log(JSON.stringify({r1, r2}));
     assert "<code>Bash</code>/<code>Write</code>/<code>Edit</code>." in r2
     assert "<code>/home/chuan/gb/lynxi-hq</code>" in r2
     assert '<p><strong class="hl-lead is-warn">Precondition for install:</strong>' in r2
+    assert '<code class="hl-env">CLAUDE_RUNNER_URL=http://172.20.0.1:8765</code>.' in r3
+    assert "#0" not in r3
 
 
