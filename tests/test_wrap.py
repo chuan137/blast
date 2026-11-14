@@ -4,7 +4,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from blast.cli.wrap import _banner, _wrap_log_path, _wrap_session_dir, format_banner, forward_by_default
+from blast.cli.wrap import (_banner, _wrap_log_path, _wrap_session_dir, project_at_home, format_banner,
+                            forward_by_default)
 
 
 def _fake_extractor(session_id="s_test123", project="blast", channel="extract", bus_path="/tmp/bus"):
@@ -39,7 +40,7 @@ def test_format_banner_unicode():
     banner = format_banner(ex, home, log_enabled=True, color=False, capture="https proxy")
     lines = banner.splitlines()
 
-    assert len(lines) == 6  # top border + 4 content lines + bottom border
+    assert len(lines) == 6  # top border + 4 rows + bottom border
     assert lines[0].startswith("╭─ blast wrap") and lines[0].endswith("╮")
     assert lines[-1].startswith("╰") and lines[-1].endswith("╯")
     assert banner.endswith("\n")
@@ -50,11 +51,9 @@ def test_format_banner_unicode():
         assert line.endswith(" │")
         assert len(line) == len(lines[0])
 
-    # Check icon and info side-by-side
-    assert "◈" in banner
-    assert "○" in banner
+    assert lines[1].startswith("│ project  blast ")  # default home is left out
+    assert "@" not in banner
     assert "session  s_test123" in banner
-    assert "location ~/.blast / blast" in banner
     assert "capture  https proxy" in banner
     assert "log      enabled" in banner
     assert "/tmp/bus" not in banner
@@ -71,10 +70,8 @@ def test_format_banner_ascii_fallback():
     assert len(lines) == 6
     assert lines[0].startswith("+- blast wrap") and lines[0].endswith("+")
     assert lines[-1].startswith("+") and lines[-1].endswith("+")
-    assert "◈" not in banner
-    assert "*" in banner
-    assert "o" in banner
-    assert "location /tmp/blast-home / blast" in banner
+    assert "╭" not in banner
+    assert "project  blast@/tmp/blast-home" in banner
     assert "log      disabled" in banner
 
 
@@ -97,7 +94,7 @@ def test_banner_prints_to_stderr(monkeypatch):
     output = err.getvalue()
 
     assert "blast wrap" in output
-    assert "location /tmp/blast-home / blast" in output
+    assert "project  blast@/tmp/blast-home" in output
     assert "╭" in output
     assert output.endswith("\n\n")  # empty line below banner
 
@@ -106,10 +103,17 @@ def test_format_banner_shows_blast_home_without_log_path():
     ex = _fake_extractor(bus_path="/secret/path/capture.jsonl")
     banner = format_banner(ex, Path.home() / ".blast",
                            log_enabled=True, color=False)
-    assert "~/.blast" in banner
+    assert "project  blast " in banner
     assert "enabled" in banner
     assert "capture.jsonl" not in banner
     assert "/secret/path" not in banner
+
+
+def test_project_at_home_omits_default_home(tmp_path):
+    assert project_at_home("blast", Path.home() / ".blast") == "blast"
+    assert project_at_home("blast", Path("~/.blast")) == "blast"
+    assert project_at_home("blast", Path.home() / "work" / "bh") == "blast@~/work/bh"
+    assert project_at_home(None, tmp_path) == f"none@{tmp_path}"
 
 
 def test_wrap_log_path_is_disabled_by_default(tmp_path):

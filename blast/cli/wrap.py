@@ -47,101 +47,57 @@ def forward_by_default(cmd: List[str], args, env: Dict[str, str]) -> bool:
             and not env.get("ANTHROPIC_BASE_URL") and shutil.which("openssl") is not None)
 
 
+def project_at_home(project: Optional[str], home: Path) -> str:
+    """``<project>@<home>``; the home is left out when it is the default ``~/.blast``."""
+    name = project or "none"
+    home = home.expanduser()
+    if home.resolve() == (Path.home() / ".blast").resolve():
+        return name
+    home_path, user_home = str(home), str(Path.home())
+    if home_path.startswith(user_home + "/"):
+        home_path = "~" + home_path[len(user_home):]
+    return f"{name}@{home_path}"
+
+
 def format_banner(ex, home: Path, log_enabled: bool,
                   stream: Optional[TextIO] = None, color: Optional[bool] = None,
                   capture: Optional[str] = None) -> str:
-    """Format a startup summary with a multi-line ASCII art icon and side-by-side info."""
-    home_path = str(home.expanduser())
-    user_home = str(Path.home())
-    if home_path.startswith(user_home + "/") or home_path == user_home:
-        home_path = "~" + home_path[len(user_home):]
-
+    """A boxed startup summary: ``project <project>@<home>`` first, the session last."""
     target_stream = stream if stream is not None else sys.stderr
     use_color = (target_stream.isatty() and not os.environ.get("NO_COLOR")) if color is None else color
     encoding = getattr(target_stream, "encoding", None) or "utf-8"
-
-    can_unicode = True
     try:
-        "╭─╮│╰─╯○◈".encode(encoding)
+        "╭─╮│╰╯".encode(encoding)
+        tl, tr, bl, br, h, v = "╭", "╮", "╰", "╯", "─", "│"
     except (UnicodeEncodeError, LookupError):
-        can_unicode = False
-
-    if can_unicode:
-        box_tl, box_tr, box_bl, box_br, box_h, box_v = "╭", "╮", "╰", "╯", "─", "│"
-        node = "○"
-        core = "◈"
-        raw_icon = [
-            "   ○       ○   ",
-            "  ╭┴───────┴╮  ",
-            "  │  ◈ ─ ◈  │  ",
-            "  ╰┬───────┬╯  ",
-        ]
-    else:
-        box_tl, box_tr, box_bl, box_br, box_h, box_v = "+", "+", "+", "+", "-", "|"
-        node = "o"
-        core = "*"
-        raw_icon = [
-            "   o       o   ",
-            "  +---------+  ",
-            "  |  * - *  |  ",
-            "  +---------+  ",
-        ]
+        tl, tr, bl, br, h, v = "+", "+", "+", "+", "-", "|"
 
     ESC = "\033["
     RESET = f"{ESC}0m" if use_color else ""
     BOLD = f"{ESC}1m" if use_color else ""
     DIM = f"{ESC}2m" if use_color else ""
-    CYAN = f"{ESC}36m" if use_color else ""
-    WHITE = f"{ESC}1;37m" if use_color else ""
 
-    if use_color:
-        col_icon = [
-            f"   {CYAN}{node}{RESET}       {CYAN}{node}{RESET}   ",
-            f"{DIM}{raw_icon[1]}{RESET}",
-            f"{DIM}{raw_icon[2][:5]}{WHITE}{core}{DIM}{raw_icon[2][6:9]}{WHITE}{core}{DIM}{raw_icon[2][10:]}{RESET}",
-            f"{DIM}{raw_icon[3]}{RESET}",
-        ]
-    else:
-        col_icon = raw_icon
-
-    cap = capture or "proxy"
     rows = [
-        ("session", ex.session_id, ex.session_id),
-        ("location", f"{home_path} / {ex.project or 'none (turns untagged)'}",
-         f"{home_path} / {ex.project or 'none (turns untagged)'}"),
-        ("capture", cap, cap),
-        ("log", "enabled" if log_enabled else "disabled", "enabled" if log_enabled else "disabled"),
+        ("project", project_at_home(ex.project, home)),
+        ("capture", capture or "proxy"),
+        ("log", "enabled" if log_enabled else "disabled"),
+        ("session", ex.session_id),
     ]
+    label_w = max(8, max(len(k) for k, _ in rows))
+    info = [(f"{k:<{label_w}} {val}", f"{DIM}{k:<{label_w}}{RESET} {val}") for k, val in rows]
 
-    label_width = max(8, max(len(k) for k, _, _ in rows))
-    raw_info = [f"{k:<{label_width}} {v}" for k, v, _ in rows]
-    if use_color:
-        disp_info = [f"{DIM}{k:<{label_width}} {RESET}{disp_v}" for k, _, disp_v in rows]
-    else:
-        disp_info = raw_info
-
-    icon_w = len(raw_icon[0])
-    max_info = max(len(l) for l in raw_info)
-    inner_w = icon_w + 3 + max_info
-
-    rem = max(0, inner_w - 11)
-    if use_color:
-        top = f"{DIM}{box_tl}{box_h}{RESET} {BOLD}blast wrap{RESET} {DIM}{box_h * rem}{box_tr}{RESET}"
-        bot = f"{DIM}{box_bl}" + box_h * (inner_w + 2) + f"{box_br}{RESET}"
-    else:
-        top = f"{box_tl}{box_h} blast wrap {box_h * rem}{box_tr}"
-        bot = f"{box_bl}" + box_h * (inner_w + 2) + f"{box_br}"
-
+    inner_w = max(max(len(raw) for raw, _ in info), 12)
+    rem = inner_w - 11  # "─ blast wrap " fills the rest of the top border
+    top = f"{DIM}{tl}{h}{RESET} {BOLD}blast wrap{RESET} {DIM}{h * rem}{tr}{RESET}"
     out = [top]
-    for col_i, raw_inf, disp_inf in zip(col_icon, raw_info, disp_info):
-        pad = " " * (max_info - len(raw_inf))
-        out.append(f"{DIM}{box_v}{RESET} {col_i}   {disp_inf}{pad} {DIM}{box_v}{RESET}")
-    out.append(bot)
+    for raw, disp in info:
+        out.append(f"{DIM}{v}{RESET} {disp}{' ' * (inner_w - len(raw))} {DIM}{v}{RESET}")
+    out.append(f"{DIM}{bl}{h * (inner_w + 2)}{br}{RESET}")
     return "\n".join(out) + "\n"
 
 
 def _banner(ex, home: Path, log_enabled: bool, capture: Optional[str] = None) -> None:
-    """A boxed startup summary on stderr with a multi-line ASCII art icon on the left."""
+    """The boxed startup summary on stderr."""
     print(format_banner(ex, home, log_enabled, capture=capture), file=sys.stderr)
 
 
