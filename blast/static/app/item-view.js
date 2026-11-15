@@ -23,9 +23,9 @@ const STATE_TONE = { blocked: 'amber', you: 'amber', running: 'blue', done: 'gre
 // The left column every message shares with the main thread: an agent's role dot or a person's face, all on
 // one centre line, and the text starting at the same edge after it.
 function Gutter({ speaker }) {
-  // a person's message is marked like an agent's, with a dot (in the person colour): no face here
-  const sp = speaker.person ? { ...speaker, person: false, hue: 'var(--accent-cyan)' } : speaker;
-  return html`<div class="th-gutter"><${SpeakerMark} speaker=${sp} /></div>`;
+  // an agent's message has a filled dot in its role colour; a person's a hollow ring: no face here
+  if (speaker.person) return html`<div class="th-gutter"><span class="msg-ring" title=${speaker.title} aria-hidden="true"></span></div>`;
+  return html`<div class="th-gutter"><${SpeakerMark} speaker=${speaker} /></div>`;
 }
 
 export function ItemHeader({ header: h, brief, onCopy, question }) {
