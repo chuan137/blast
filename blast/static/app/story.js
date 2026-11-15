@@ -4,10 +4,12 @@
 // that reaches the server.
 import { useEffect } from 'preact/hooks';
 import { html } from './html.js';
-import { expand, drafts, diffs } from './store.js';
+import { expand, drafts, diffs, replying } from './store.js';
 import { Icon } from './icons.js';
 import { FileLinks } from './file-link.js';
 import { Block } from './html-bridge.js';
+import { Composer } from './composer.js';
+import { fmtClock, plural } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
@@ -65,6 +67,35 @@ function Actions({ actions: a, ctx }) {
       onClick=${() => ctx.submitItemAction(a.taskId, a.key, b.act)}>${b.label}</button>`)}</div></div>`;
 }
 
+// "↩ Reply" on the main timeline: a one-line composer under the item and its last messages, indented.
+// The composer is the thread view's, in compact form, on the same draft; one is open at a time.
+// reply: { taskId, key, draftKey } (lib/thread.js inlineReplyLink); the data comes from ctx.inlineReply(taskId, key).
+function InlineReply({ reply: r, ctx }) {
+  const open = replying.value === r.draftKey;
+  const shown = expand.get('inline:' + r.draftKey) === true;
+  const d = open || shown ? ctx.inlineReply(r.taskId, r.key) : null;
+  if (!d) return null;
+  const hide = () => { if (open) replying.value = null; expand.set('inline:' + r.draftKey, false); };
+  return html`<div class="sb-inline" data-inline-for=${r.key}>
+    ${d.earlier ? html`<div class="sb-im-more">${plural(d.earlier, 'earlier message')} in the thread</div>` : null}
+    ${d.messages.map((m) => html`<div key=${m.id} class=${cx('sb-im', 'is-' + m.kind)}>
+      <b class="sb-im-who">${m.who}</b>
+      <span class="sb-im-meta">${m.kind === 'turn' ? 'turn · ' + m.word + ' · ' : m.word ? m.word + ' · ' : ''}${fmtClock(m.ts)}</span>
+      ${m.note ? html`<span class="sb-im-note">${m.note}</span>` : null}
+      ${m.text ? html`<div class="sb-im-text">${m.text}</div>` : null}</div>`)}
+    ${open ? html`<${Composer} draftKey=${r.draftKey} compact=${true} autoFocus=${true} placeholder=${d.placeholder}
+      buttons=${[{ act: 'reply', label: 'Reply', kind: 'primary', title: d.title }]}
+      candidates=${(trigger, query) => ctx.candidates(r.taskId, trigger, query)}
+      onEscape=${() => { replying.value = null; }}
+      onAction=${(act, text) => {
+        const out = ctx.sendReply(r.taskId, r.key, text);
+        if (out && typeof out.then === 'function') out.then((ok) => { if (ok && replying.peek() === r.draftKey) replying.value = null; });
+        return out;
+      }} />` : null}
+    ${shown && !open ? html`<button type="button" class="sb-im-hide" onClick=${hide}>Hide</button>` : null}
+  </div>`;
+}
+
 export function StoryBlock({ model: m, ctx }) {
   const cls = cx(m.isNew && 'is-new', 'sb', 'sb-' + m.st, m.ready && 'sb-ready', m.result && 'sb-result', m.logic && 'sb-logic');
   return html`<article class=${cls} style=${'--sb-hue: ' + m.hue} data-eid=${m.eid} title=${m.tip}>
@@ -84,7 +115,14 @@ export function StoryBlock({ model: m, ctx }) {
     <${FileLinks} files=${m.files} cls="sb-files" ctx=${ctx} />
     ${m.thread ? html`<div class="sb-thread">
       <button type="button" class="sb-thread-link" title="Open this item's thread" onClick=${() => ctx.openItem(m.thread.key)}>${m.thread.label}</button>
-      ${m.thread.note ? html`<span class="sb-thread-note">${m.thread.note}</span>` : null}</div>` : null}
+      ${m.thread.note ? html`<span class="sb-thread-note">${m.thread.note}</span>` : null}
+      ${m.reply ? html`<button type="button" class="sb-reply-link" title="Reply without leaving the timeline"
+        onClick=${() => {
+          if (replying.peek() === m.reply.draftKey) { replying.value = null; return; }
+          expand.set('inline:' + m.reply.draftKey, true);
+          replying.value = m.reply.draftKey;
+        }}>↩ Reply</button>` : null}</div>
+    ${m.reply ? html`<${InlineReply} reply=${m.reply} ctx=${ctx} />` : null}` : null}
   </article>`;
 }
 

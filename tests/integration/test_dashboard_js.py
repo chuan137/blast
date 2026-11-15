@@ -699,3 +699,44 @@ console.log(JSON.stringify({{
     assert res["links"] == [{"key": "fix", "label": "6 messages", "note": "1 reply queued · runs after this turn"},
                             {"key": "flaky", "label": "4 messages", "note": ""},
                             {"key": "fresh", "label": "1 message", "note": "reply waiting for its turn"}]
+
+
+def test_inline_reply_shows_where_a_reply_is_allowed_and_the_last_messages_of_the_thread():
+    """"↩ Reply" on the main timeline follows the composer's rule (no director items, dropped items, closed tasks)
+    and is left out where the block already has a reply box (blocked, asked); under it show the thread's last
+    turns and replies, taken from the thread model."""
+    task = _thread_task()
+    res = _run_node(f"""
+const t = {json.dumps(task)};
+const open = {{id: 't1', status: 'EXPLORING'}}, closed = {{id: 't1', status: 'RESOLVED'}};
+const it = (state, o) => ({{key: 'k', role: 'implementer', state, waits_for: null, ...o}});
+const link = (task, item) => {{ const l = inlineReplyLink(task, item); return l ? l.draftKey : null; }};
+const msgs = (k) => {{ const m = inlineReplyModel(t, itemByKey(t, k)); return {{ earlier: m.earlier, placeholder: m.placeholder, title: m.title,
+  rows: m.messages.map(x => [x.kind, x.who, x.word, x.text, x.note]) }}; }};
+console.log(JSON.stringify({{
+  link: {{ ready: link(open, it('ready')), waiting: link(open, it('waiting')), running: link(open, it('running')), done: link(open, it('done')),
+    blocked: link(open, it('blocked')), asked: link(open, it('waiting', {{waits_for: 'answer'}})), approval: link(open, it('waiting', {{waits_for: 'approval'}})),
+    human: link(open, it('ready', {{role: 'human', waits_for: 'answer'}})), dropped: link(open, it('dropped')),
+    director: link(open, it('done', {{role: 'planner'}})), closed: link(closed, it('done')) }},
+  fix: msgs('fix'), flaky: msgs('flaky'), fresh: msgs('fresh'),
+  last: INLINE_LAST,
+}}));
+""")
+    assert res["link"] == {"ready": "t1:k", "waiting": "t1:k", "running": "t1:k", "done": "t1:k", "blocked": None, "asked": None,
+                           "approval": "t1:k", "human": None, "dropped": None, "director": None, "closed": None}
+    assert res["last"] == 3
+    # fix: turns 1-3 and three replies; the last three in board order are the follow-up written after turn 2,
+    # turn 3 (still running) and the reply written while it runs (queued)
+    fix = res["fix"]
+    assert fix["earlier"] == 3 and fix["title"] == "Queued: runs after this turn"
+    assert fix["placeholder"] == "Reply: queued until this turn ends…"
+    assert [r[:3] for r in fix["rows"]] == [["reply", "Chuan", ""], ["turn", "implementer", "working"], ["reply", "Chuan", ""]]
+    assert [r[3] for r in fix["rows"]] == ["Also add a test", "", "and a doc line"]
+    assert [r[4] for r in fix["rows"]] == ["", "", "queued · runs after this turn"]
+    # fresh never ran: its one reply waits for its first turn
+    assert res["fresh"]["rows"] == [["reply", "Chuan", "", "Use the v2 API", "waiting for its turn"]] and res["fresh"]["earlier"] == 0
+    assert res["fresh"]["placeholder"] == "Add to the brief…"
+    # flaky: a failed run shows its outcome (not "report") and what it printed; four records, the first is folded into "earlier"
+    assert res["flaky"]["earlier"] == 1
+    assert res["flaky"]["rows"] == [["turn", "implementer", "timeout", "", ""], ["reply", "Chuan", "", "It is up now", ""],
+                                    ["turn", "implementer", "error", "no session to resume", ""]]

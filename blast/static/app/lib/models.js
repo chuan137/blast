@@ -4,7 +4,7 @@
 import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
-import { threadCounts } from './thread.js';
+import { threadCounts, inlineReplyLink } from './thread.js';
 const { FOLDED, FORCED_STOPS, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
 const { cleanLead, escapeHtml, renderInline, renderLead, renderRich, splitSummary } = T;
 const { fmtClock, fmtFull, plural, relTime, shortAge, statusLabel, statusDot, taskLabel } = F;
@@ -165,7 +165,7 @@ export function renderStoryBlock(task, b) {
     role: role, model: run ? runModelName(run) : (it.model || ''), tag: tag || '', bad: bad ? run.outcome : '',
     meta: meta.join(' · '), bodyHtml: body, spec: spec,
     changes: st === 'done' ? changesModel(task, it) : null, actions: itemActionsModel(task, it),
-    files: files.map(fileModel), thread: threadLink(task, it),
+    files: files.map(fileModel), thread: threadLink(task, it), reply: inlineReplyLink(task, it),
   } };
 }
 

@@ -686,6 +686,17 @@
     .sb-thread-link { color: var(--accent-blue); font-weight: 600; }
     .sb-thread-link:hover { text-decoration: underline; }
     .sb-thread-note { color: var(--text-faint); }
+    .sb-reply-link { margin-left: auto; color: var(--text-faint); }
+    .sb-reply-link:hover { color: var(--text-main); }
+    .sb-inline { margin: 8px 0 0 14px; padding-left: 12px; border-left: 2px solid var(--border-subtle); font-size: 12.5px; }
+    .sb-im { padding: 3px 0; line-height: 1.5; }
+    .sb-im-who { font-weight: 600; color: var(--text-main); margin-right: 6px; }
+    .sb-im-meta, .sb-im-more { color: var(--text-faint); font-size: 11.5px; }
+    .sb-im-note { margin-left: 6px; color: var(--accent-blue); font-size: 11.5px; }
+    .sb-im-text { color: var(--text-sub); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+    .sb-im-hide { margin-top: 2px; font-size: 11.5px; color: var(--text-faint); }
+    .sb-im-hide:hover { color: var(--text-main); }
+    .sb-inline .cmp { margin: 6px 0 2px; }
     .needs-wrap { position: sticky; top: 0; z-index: 3; padding-bottom: 6px; background: var(--bg-canvas); }
     .needs-you { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; background: #fdf3e1; border: 1px solid #f8d9a0; border-radius: 9px; padding: 8px 12px; color: #92400e; font-size: 12.5px; }
     html.dark .needs-you { background: rgba(251, 191, 36, .08); border-color: rgba(251, 191, 36, .3); color: var(--accent-amber); }
@@ -1369,6 +1380,17 @@
       submitItemAction: function(t, k, a) { submitItemAction(t, k, a); },
       openItem: function(k) { openItem(k); },
       messagePlanner: function(text) { return messagePlanner(text); },
+      // the main timeline's inline quick reply: the data under an item, completion, and the send (same path as the thread view's composer)
+      inlineReply: function(taskId, key) {
+        var task = TASKS_DATA.find(function(t) { return t.id === taskId; });
+        var it = task && itemByKey(task, key);
+        return it ? inlineReplyModel(task, it) : null;
+      },
+      candidates: function(taskId, trigger, query) {
+        var task = TASKS_DATA.find(function(t) { return t.id === taskId; });
+        return task ? completionCandidates(task, FILES_DATA, trigger, query) : [];
+      },
+      sendReply: function(taskId, key, text) { return itemComposerAction(taskId, key, 'reply', text, null); },
     };
 
     function drawStream(container, task, blocks) {

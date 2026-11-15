@@ -1,6 +1,6 @@
 # Item threads: reply to any item, a thread view, a session later
 
-Status: phases 1 and 2 are built (branch `item-threads`); phase 3 and phase 4 are not started. Follows [work-items.md](work-items.md) (*People*). Mocks: v4 is the
+Status: phases 1, 2 and 3 are built (branch `item-threads`); phase 4 is not started. Follows [work-items.md](work-items.md) (*People*). Mocks: v4 is the
 thread view built first ([png](item-threads-mock-v4.png), [html](item-threads-mock-v4.html)); v3 is the
 inline quick reply added later ([png](item-threads-mock-v3.png)). v1 and v2 are kept for reference.
 
@@ -176,11 +176,23 @@ the item, and its last messages show indented. It reuses the phase 2 composer an
 
 **Phase 2: v4 thread view (Preact).** Route `#<task>/<item>`, item header, thread, docked composer,
 right Timeline tab, quote from refs, "N messages" link on the main timeline. Done, except
-"Message the planner" (disabled, see *Dashboard*). Not checked in a browser: a queued reply on a live
-running item, and Open session's copy to the clipboard.
+"Message the planner" (disabled, see *Dashboard*). A queued reply on a running item and Open session's copy
+were first checked in a browser in phase 3 (see below).
 `test_dashboard_js.py` for the thread grouping and the composer's buttons per state.
 
-**Phase 3: v3 inline quick reply** on the main timeline.
+**Phase 3: v3 inline quick reply** on the main timeline. Done. "↩ Reply" sits on the "N messages" line of each
+item block (`story.js` `InlineReply`; the model is `inlineReplyLink` / `inlineReplyModel` in `lib/thread.js`). It
+opens the phase 2 composer in `compact` form (Reply only; Enter sends, Esc closes, `@` / `#` / `[[` completion
+works) on the same draft as the thread view, under the item's last three turns and replies from `itemThread`,
+indented. Sending goes through `itemComposerAction`, the same path as the thread view; the box then closes and the
+messages stay until "Hide". One box is open at a time. Differences from the spec: the link is left out where the
+block already has a reply box (blocked, asked), so there are not two; and the messages stay shown after the box
+closes. Checked in a browser (headless Chrome against a scratch board, no agents): open, Esc, one at a time,
+completion, send; a reply queued on an item with a live run (a fake run on a sleeping pid, not a real agent), which
+shows "queued · runs after this turn" inline and in the thread view; and "Open session" copying
+`claude --resume <sid>` to the clipboard (clipboard permission granted through the debugging protocol, clicks
+dispatched from script, not a hand). The phase 2 note about those two being unchecked no longer holds.
+`test_dashboard_js.py` and `tests/integration/js/` cover the gating, the messages and the request.
 
 **Phase 4: interactive session.** SESSION_OPENED / SESSION_CLOSED as a lease (the item counts as running),
 stale leases closed on server start, `blast session <task>/<item>`, then a web terminal (pty + SSE +

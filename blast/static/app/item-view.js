@@ -10,13 +10,12 @@ import { Icon } from './icons.js';
 import { FileLinks } from './file-link.js';
 import {
   ROLE_HUE, ITEM_MARK, avatarModel, renderLead, cleanLead, entryFiles, fmtClock, fmtFull, plural,
-  briefText, pendingLabel, renderReplyText, turnHeadline, itemsOf, renderInline,
+  briefText, pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const lead = (s) => renderLead(cleanLead(String(s || '').trim()));
-const OUTCOME_WORD = { done: 'report', asked: 'asked', blocked: 'blocked', running: 'working', ran: 'ended without a report' };
 const STATE_TONE = { blocked: 'amber', you: 'amber', running: 'blue', done: 'green' };
 
 function Avatar({ initials, hue }) {

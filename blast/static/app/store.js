@@ -24,3 +24,4 @@ export const expand = keyed(undefined);   // key -> true | false | undefined (ne
 export const drafts = keyed('');          // item id -> text typed in its reply box
 export const diffs = keyed(undefined);    // diff ref -> { loading } | { content } | { error }
 export const quotes = keyed(null);        // composer draft key -> { source, lines, text } quoted into the reply
+export const replying = signal(null);  // draft key of the item whose inline reply is open on the main timeline (one at a time)

@@ -267,5 +267,62 @@ assert.equal(cmp.querySelector('.cmp-quote'), null);
 ui.renderComposer(cmp, cprops({ disabled: true, note: 'not yet' })); await tick();
 assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act=reply]').disabled); assert.equal(cmp.querySelector('.cmp-note').textContent, 'not yet');
 
+// ---- the main timeline's inline quick reply (app/story.js): one box open at a time, Esc, send
+const st = box('div'); const inlineSent = []; let sendOk = true;
+const data = { placeholder: 'Reply: the next turn reads it…', title: 'Resume the session with this reply', earlier: 2,
+  messages: [{ id: 'r1', kind: 'reply', who: 'Chuan', ts: 1000, word: '', text: 'Use one lock', note: 'queued · runs after this turn' },
+             { id: 'turn:3', kind: 'turn', who: 'implementer', ts: 1100, word: 'report', text: 'Switched to shard locks', note: '' }] };
+const sctx = { openItem() {}, copyText() {}, openFile() {}, fetchDiff() {}, submitItemAction() {}, messagePlanner() {},
+  inlineReply: (taskId, key) => ({ ...data, key }), candidates: () => [],
+  sendReply: (taskId, key, text) => { inlineSent.push([taskId, key, text]); return Promise.resolve(sendOk); } };
+const storyBlock = (key, reply) => ({ key: 'item:' + key, kind: 'story', model: { st: 'done', ready: false, result: false, logic: false, hue: '#000',
+  eid: 'item:' + key, tip: '', anchors: [], running: false, mark: '●', stateTip: 'Done', title: 'Item ' + key, role: 'implementer', model: '', tag: '',
+  bad: '', meta: '', bodyHtml: '', spec: null, changes: null, actions: null, files: [], thread: { key, label: '2 messages', note: '' }, reply } });
+const rb = (key) => ({ taskId: 't1', key, draftKey: 't1:' + key });
+const drawStory = async () => {
+  ui.renderStream(st, { blocks: [storyBlock('a', rb('a')), storyBlock('b', rb('b')), storyBlock('c', null)], taskId: 't1', emptyHtml: '', ctx: sctx });
+  await tick();
+};
+await drawStory();
+const link = (key) => st.querySelector(`[data-eid="item:${key}"] .sb-reply-link`);
+assert.ok(link('a') && link('b'), 'an item with a reply model has the link');
+assert.equal(st.querySelector('[data-eid="item:c"] .sb-reply-link'), null, 'an item with none has no link');
+assert.equal(st.querySelector('.sb-inline'), null, 'nothing is open at first');
+link('a').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); await tick();
+const inl = () => st.querySelectorAll('.sb-inline');
+assert.equal(inl().length, 1); assert.ok(st.querySelector('[data-eid="item:a"] .sb-inline'));
+assert.deepEqual([...st.querySelectorAll('.sb-im')].map(e => e.querySelector('.sb-im-who').textContent + '|' + e.querySelector('.sb-im-text').textContent),
+  ['Chuan|Use one lock', 'implementer|Switched to shard locks']);
+assert.equal(st.querySelector('.sb-im-note').textContent, 'queued · runs after this turn');
+assert.match(st.querySelector('.sb-im-more').textContent, /2 earlier messages/);
+assert.ok(st.querySelector('.sb-inline .cmp.is-compact'), 'the thread composer in its compact form');
+assert.deepEqual([...st.querySelectorAll('.sb-inline .cmp-btn')].map(b => b.dataset.act), ['reply'], 'Reply only: no fresh, session, drop');
+assert.equal(st.querySelector('.sb-inline .cmp-quote'), null);
+assert.equal(st.querySelector('.sb-inline textarea').placeholder, 'Reply: the next turn reads it…');
+// one at a time: opening b closes a's box (its messages stay)
+link('b').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); await tick();
+assert.equal(st.querySelectorAll('.cmp').length, 1); assert.ok(st.querySelector('[data-eid="item:b"] .cmp'));
+assert.ok(st.querySelector('[data-eid="item:a"] .sb-im'), 'a keeps its messages');
+// Esc closes without sending; the draft stays
+let ta2 = st.querySelector('.cmp textarea');
+ta2.value = 'draft text'; ta2.dispatchEvent(new dom.window.Event('input', { bubbles: true })); await tick();
+ta2.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await tick();
+assert.equal(st.querySelectorAll('.cmp').length, 0); assert.equal(inlineSent.length, 0, 'Esc sends nothing');
+assert.equal(ui.store.drafts.peek('t1:b'), 'draft text');
+// reopen, send with Enter: the request goes to sendReply, the box closes, the draft clears
+link('b').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); await tick();
+ta2 = st.querySelector('.cmp textarea'); assert.equal(ta2.value, 'draft text');
+sendOk = false;
+ta2.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await tick(); await tick();
+assert.deepEqual(inlineSent.pop(), ['t1', 'b', 'draft text']); assert.equal(st.querySelectorAll('.cmp').length, 1, 'a refused reply keeps the box open');
+sendOk = true;
+st.querySelector('.cmp [data-act=reply]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); await tick(); await tick();
+assert.deepEqual(inlineSent.pop(), ['t1', 'b', 'draft text']);
+assert.equal(st.querySelectorAll('.cmp').length, 0, 'a taken reply closes the box'); assert.equal(ui.store.drafts.peek('t1:b'), '');
+assert.ok(st.querySelector('[data-eid="item:b"] .sb-im'), 'its messages stay');
+st.querySelector('[data-eid="item:b"] .sb-im-hide').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); await tick();
+assert.equal(st.querySelector('[data-eid="item:b"] .sb-inline'), null, 'Hide folds the messages');
+ui.renderStream(st, { blocks: [], taskId: 't1', emptyHtml: '', ctx: sctx });
+
 console.log('ALL OK');
 process.exit(0);

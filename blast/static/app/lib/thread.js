@@ -3,7 +3,7 @@
 // server sends: the item's state comes from the server (items_view); the rest is read off the
 // records that carry the item key.
 
-import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runModelName } from './board.js';
+import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runModelName, itemActions } from './board.js';
 import { escapeHtml, splitSummary, cleanLead } from './text.js';
 import { fmtClock, plural } from './format.js';
 
@@ -258,6 +258,43 @@ export function composerModel(task, it, thread) {
     : ran ? 'Reply: the next turn reads it…'
     : 'Add to the brief…';
   return { visible: true, reason: '', placeholder: placeholder, buttons: b };
+}
+
+// ---- Inline quick reply -------------------------------------------------------------------------
+
+// How many of an item's last messages the main timeline shows under it.
+export const INLINE_LAST = 3;
+
+// How a turn's outcome reads in a thread.
+export const OUTCOME_WORD = { done: 'report', asked: 'asked', blocked: 'blocked', running: 'working', ran: 'ended without a report' };
+
+// The "↩ Reply" on an item of the main timeline: { key, draftKey, taskId }, or null where the item takes no
+// reply (the composer's rule) or its block already has a reply box (a blocked or asked item). The draft is the
+// thread view's, so what is typed in one shows in the other.
+export function inlineReplyLink(task, it) {
+  if (!composerModel(task, it, null).visible || itemActions(it).indexOf('reply') !== -1) return null;
+  return { taskId: task.id || '', key: it.key, draftKey: (task.id || '') + ':' + it.key };
+}
+
+// What shows under that item once the reply is opened: the thread's last turns and replies, taken from
+// the thread model. { placeholder, title, earlier, messages: [{ id, kind: 'turn' | 'reply', who, ts, word, text, note }] }
+export function inlineReplyModel(task, it) {
+  const thread = itemThread(task, it.key);
+  const comp = composerModel(task, it, thread);
+  if (!comp.visible) return null;
+  const all = thread.blocks.filter(function(b) { return b.kind === 'turn' || b.kind === 'reply'; });
+  const messages = all.slice(-INLINE_LAST).map(function(b) {
+    if (b.kind === 'reply') {
+      const text = b.parts.filter(function(p) { return p.kind === 'text'; }).map(function(p) { return p.text; }).join(' ');
+      return { id: b.e.id, kind: 'reply', who: b.e.author || 'human', ts: b.e.timestamp || 0, word: b.reject ? 'rejected' : '',
+        text: text || b.text, note: pendingLabel(b, it) };
+    }
+    const t = b.turn;
+    return { id: 'turn:' + t.n, kind: 'turn', who: t.role || t.author, ts: t.ts, word: t.failure && t.outcome === t.failure.outcome ? t.failure.outcome : OUTCOME_WORD[t.outcome] || t.outcome,
+      text: turnHeadline(t), note: '' };
+  });
+  return { placeholder: comp.placeholder, title: comp.buttons.find(function(b) { return b.act === 'reply'; }).title,
+    earlier: all.length - messages.length, messages: messages };
 }
 
 // The request for a composer button: { endpoint, body } for POST /api/items/<endpoint>, or null when

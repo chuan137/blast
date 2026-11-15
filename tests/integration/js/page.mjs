@@ -160,6 +160,31 @@ const early = asked.slice(0, 2).map(u => u.replace(/\?.*/, ''));
 assert.deepEqual(early.sort(), ['/api/projects', '/api/state'], 'both requests start together: ' + asked.slice(0, 4).join(' '));
 assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
 
+// 9. the inline quick reply on the main timeline: the link only where a reply is allowed, the messages come from the
+// thread, and sending posts /api/items/reply like the thread view's composer
+{
+  w.selectTask('t_plan'); await settle();
+  const posted = [];
+  const realFetch = w.fetch;
+  w.fetch = (url, opts) => /api\/items\/reply/.test(url) ? (posted.push([url, JSON.parse(opts.body)]), json({ ok: true })) : realFetch(url, opts);
+  const withLink = [...thread().querySelectorAll('.sb')].filter(e => e.querySelector('.sb-reply-link')).map(e => e.dataset.eid.replace('item:', ''));
+  const without = [...thread().querySelectorAll('.sb')].filter(e => !e.querySelector('.sb-reply-link')).map(e => e.dataset.eid.replace('item:', ''));
+  console.log('inline reply on:', withLink.join(','), '| not on:', without.join(','));
+  assert.ok(withLink.length && !withLink.includes('init'), 'some items take a reply');
+  for (const k of without) assert.ok(!thread().querySelector(`[data-eid="item:${k}"] .sb-actions`) || thread().querySelector(`[data-eid="item:${k}"] .sb-actions textarea`), k);
+  const k = withLink[0], at = () => thread().querySelector(`[data-eid="item:${k}"]`);
+  at().querySelector('.sb-reply-link').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
+  const box = at().querySelector('.sb-inline textarea'); assert.ok(box, 'the box opens under the item');
+  assert.equal(thread().querySelectorAll('.sb-inline .cmp').length, 1);
+  box.value = 'also check the edge case'; box.dispatchEvent(new w.Event('input', { bubbles: true })); await settle();  // the keystroke re-renders before Enter
+  box.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await settle();
+  assert.equal(posted.length, 1, 'one request');
+  assert.ok(/api\/items\/reply$/.test(posted[0][0]));
+  assert.deepEqual(posted[0][1], { project: 'demo', task: 't_plan', item: k, author: 'human', summary: 'also check the edge case' });
+  assert.equal(thread().querySelectorAll('.sb-inline .cmp').length, 0, 'the box closes once the reply is taken');
+  w.fetch = realFetch;
+}
+
 {
   const key = k => w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: k, bubbles: true }));
   const sb = () => w.document.getElementById('left-sidebar').classList.contains('-ml-72');

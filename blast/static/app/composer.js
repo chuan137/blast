@@ -9,7 +9,8 @@
 //   onAction      (act, text) => Promise<boolean> | boolean: text is the quote block plus what was
 //                 typed (lib/thread.js composeText); true clears the draft and the quote
 //   candidates    (trigger, query) => [{ value, label, hint }], or null for no completion
-//   placeholder, compact (one line: Enter sends), disabled, note (a line under the box), autoFocus
+//   placeholder, compact (one line: Enter sends), disabled, note (a line under the box), autoFocus,
+//   onEscape      Esc in the box (with no completion list open) calls this instead of leaving the box
 import { useState, useRef, useEffect } from 'preact/hooks';
 import { html } from './html.js';
 import { drafts, quotes } from './store.js';
@@ -19,7 +20,7 @@ const cx = (...parts) => parts.filter(Boolean).join(' ');
 const TRIGGERS = ['@', '#', '[['];
 const TRIGGER_TIP = { '@': 'Mention an item', '#': 'Cite a record', '[[': 'Cite a ref' };
 
-export function Composer({ draftKey, buttons, onAction, candidates, placeholder, compact, disabled, note, autoFocus }) {
+export function Composer({ draftKey, buttons, onAction, candidates, placeholder, compact, disabled, note, autoFocus, onEscape }) {
   const value = drafts.get(draftKey);
   const quote = quotes.get(draftKey);
   const [popState, setPop] = useState(null);   // { key, token, list, sel }: a list for another draft is not shown
@@ -78,6 +79,7 @@ export function Composer({ draftKey, buttons, onAction, candidates, placeholder,
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pick(pop.list[pop.sel]); return; }
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setPop(null); return; }
     }
+    if (e.key === 'Escape' && onEscape) { e.preventDefault(); e.stopPropagation(); onEscape(); return; }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && primary) { e.preventDefault(); run(primary.act); }
   };
   const insertTrigger = (t) => {
