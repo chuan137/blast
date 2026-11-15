@@ -587,8 +587,8 @@
               <option value="">Any tag</option>
             </select>
             <select id="task-status-filter" onchange="handleFilterChange()" class="quiet-select" title="Filter tasks">
-              <option value="ALL">All</option>
-              <option value="ACTIVE" selected>Active</option>
+              <option value="ALL" selected>All</option>
+              <option value="ACTIVE">Active</option>
               <option value="RESOLVED">Resolved</option>
               <option value="ALERTS">Alerts</option>
             </select>
@@ -801,6 +801,7 @@
     // Application State
     let currentTaskId = TASKS_DATA.length > 0 ? TASKS_DATA[0].id : null;
     let currentFileKey = null;
+    let initialTaskPicked = false;  // set once the first load has selected the top task
     let currentViewMode = 'THREAD';
     let currentFilter = 'ALL';
     let leftSidebarOpen = true;
@@ -1013,8 +1014,8 @@
       );
     }
 
-    function renderTasksList() {
-      const container = document.getElementById('nav-view-tasks');
+    // The tasks the sidebar lists under the current search, tag and status filters, in order.
+    function filteredTasks() {
       const search = (document.getElementById('search-input').value || '').toLowerCase();
       const filter = document.getElementById('task-status-filter').value;
       const tag = syncTagFilter();
@@ -1029,8 +1030,20 @@
         if (filter === 'ALERTS') return taskHasAlert(t);
         return true;
       }
+      return TASKS_DATA.filter(matches);
+    }
 
-      var filtered = TASKS_DATA.filter(matches);
+    // The first (newest) task of the list as filtered now, or null.
+    function topTaskId() {
+      var t = filteredTasks()[0];
+      return t ? t.id : null;
+    }
+
+    function renderTasksList() {
+      const container = document.getElementById('nav-view-tasks');
+      const search = (document.getElementById('search-input').value || '').toLowerCase();
+
+      var filtered = filteredTasks();
       document.getElementById('nav-count-tasks').innerText = TASKS_DATA.length || '';
 
       if (filtered.length === 0) {
@@ -3090,7 +3103,7 @@
       renderTasksList();
     }
 
-    // The sidebar filter starts on Active; a choice made in the dropdown is remembered.
+    // The sidebar filter starts on All; a choice made in the dropdown is remembered.
     function restoreTaskFilter() {
       var sel = document.getElementById('task-status-filter');
       var saved = null;
@@ -3367,6 +3380,7 @@
       FILES_DATA = {};
       PROJECT_FILES = {};
       currentTaskId = null;
+      initialTaskPicked = false;
       currentFileKey = null;
       openTabs = [];
       tabsRestoredFor = undefined;
@@ -3389,8 +3403,13 @@
         .then(function(data) {
           if (req !== stateRequest || !data || !data.tasks) return;  // a newer request (or project) won
           TASKS_DATA = sortTasksByActivity(data.tasks);  // newest activity first
-          if (!TASKS_DATA.some(function(t) { return t.id === currentTaskId; })) {
-            currentTaskId = defaultTaskId();
+          if (!initialTaskPicked) {
+            // first load (page load or refresh): the top task of the list as filtered
+            initialTaskPicked = true;
+            restoreTaskFilter();
+            currentTaskId = topTaskId() || defaultTaskId();
+          } else if (!TASKS_DATA.some(function(t) { return t.id === currentTaskId; })) {
+            currentTaskId = topTaskId() || defaultTaskId();
           }
           FILES_DATA = data.files || {};
           renderTasksList();

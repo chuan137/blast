@@ -414,3 +414,26 @@ console.log(JSON.stringify(out));
     assert res["none"] == "" and res["box"] and res["note"]
     assert res["body"] == [{"summary": "hi"}, None, None, {}, {"note": "n"},
                            {"reason": "dropped from the dashboard"}, {}]
+
+
+def test_dashboard_task_filter_defaults_to_all_and_load_selects_top_task():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    html = ui_html().decode()
+    select = re.search(r'<select id="task-status-filter".*?</select>', html, re.S).group(0)
+    assert re.search(r'<option value="ALL" selected>', select) and "ACTIVE\" selected" not in select
+    script = _functions(html, "filteredTasks", "topTaskId") + """
+const els = {'search-input': {value: ''}, 'task-status-filter': {value: 'ALL'}};
+const document = {getElementById: id => els[id]};
+const syncTagFilter = () => '', taskMatchesSearch = () => true, taskHasAlert = () => false;
+let TASKS_DATA = [{id: 'new', status: 'RESOLVED'}, {id: 'mid', status: 'EXPLORING'}, {id: 'old', status: 'EXPLORING'}];
+const out = {all: topTaskId()};
+els['task-status-filter'].value = 'ACTIVE'; out.active = topTaskId();
+TASKS_DATA = []; out.none = topTaskId();
+console.log(JSON.stringify(out));
+"""
+    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert res == {"all": "new", "active": "mid", "none": None}
+    load = re.search(r"function loadLiveState\(\) \{.*?\n    \}\n", html, re.S).group(0)
+    assert "initialTaskPicked" in load and "topTaskId()" in load
