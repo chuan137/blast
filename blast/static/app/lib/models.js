@@ -1,0 +1,415 @@
+// Thread model builders: turn board data into the plain models the stream components draw.
+// Pure apart from `fileModel`, which the page owns (it knows the open project) and injects.
+
+import * as B from './board.js';
+import * as T from './text.js';
+import * as F from './format.js';
+const { FOLDED, FORCED_STOPS, activePlanRuns, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
+const { cleanLead, escapeHtml, renderInline, renderLead, renderRich, splitSummary } = T;
+const { fmtClock, fmtFull, plural, relTime, shortAge, statusLabel, statusDot, taskLabel } = F;
+
+let fileModel = (f) => f;
+export function setModelHost(host) { if (host.fileModel) fileModel = host.fileModel; }
+
+// ---- The story line: one block per work item, in time order -----------------------------------
+// A block holds the item's runs, its REPORT / BLOCKED / reply and the notes its runs wrote.
+// Blocks sit where their first run started; items nothing has started yet follow at the end
+// as "planned". Harness bookkeeping (ITEM, RETRY, APPROVE) folds into blocks; DROP, HOLD and
+// RELEASE are one quiet line. Runs not tied to an item (older boards) keep their agent card.
+export var ROLE_HUE = { planner: '#4f7cf5', explorer: '#8b5cf6', implementer: '#2fa36b', reviewer: '#d9528b', human: '#f59e0b' };
+
+// A run not tied to an item: one card with its report (or its last note).
+export var ITEM_MARK = { planned: '○', waiting: '○', ready: '◐', you: '?', running: '◐', done: '●', blocked: '✕', dropped: '–' };
+
+export var ICON_NEXT = 'next';
+
+export var ICON_CHECK = 'check';
+
+export var ICON_HALT = 'halt';
+
+export var ICON_PLUS = 'plus';
+
+export var ICON_REOPEN = 'reopen';
+
+// One stable color per author, from the accent set; humans stay neutral
+export var AVATAR_HUES = ['--accent-blue', '--accent-purple', '--accent-green', '--accent-amber', '--accent-pink', '--accent-cyan'];
+
+// What the task does next, in words ('' when an agent is running and nothing waits for a person).
+export function planNext(task) {
+  if (task.status !== 'EXPLORING') return '';
+  var its = itemsOf(task), you = its.filter(function(i) { return i.waits_for; });
+  if (task.held) return 'held: nothing new starts until a person releases the task (' + escapeHtml(task.held) + ')';
+  if (you.length) return 'you ' + you.map(function(i) {
+    return (i.waits_for === 'answer' ? 'answer ' : 'approve or reject ') + '<b>' + escapeHtml(i.key) + '</b>';
+  }).join(', ');
+  if ((task.runs || []).some(function(r) { return r.active; })) return '';
+  if (Array.isArray(task.tags) && task.tags.indexOf('auto') === -1) {
+    var tid = escapeHtml(task.label || task.id || 'TASK');
+    return 'not tagged <code>auto</code> yet — run <code>blast bb tag ' + tid + ' --add auto</code> to start execution';
+  }
+  var ready = its.filter(function(i) { return i.state === 'ready'; });
+  if (ready.length) return 'the scheduler starts ' + ready.map(function(i) { return escapeHtml(i.key); }).join(', ');
+  if (!its.length) return task.kind === 'manual' ? 'add items with <code>blast bb add</code>' : 'the planner plans the task';
+  if (task.idle) return 'the planner decides what comes next (' + escapeHtml(task.idle) + ')';
+  return '';
+}
+
+// The end of the stream, when no agent is running: what the open task waits for.
+export function renderPlanTail(task) {
+  if (activePlanRuns(task).length || task.status !== 'EXPLORING') return '';
+  var next = planNext(task);
+  var items = planItems(task), lastTs = items.length ? items[items.length - 1].ts : 0;
+  var untagged = Array.isArray(task.tags) && task.tags.indexOf('auto') === -1;
+  var label = (task.waiting_on_person || []).length ? 'Waiting for you' : task.held ? 'Held' : untagged ? 'Not started' : next ? 'Next' : 'Idle';
+  return eventRow({
+    cls: 'is-live', icon: 'dots', label: label, expandable: false,
+    headHtml: next || (lastTs ? '<span data-since="' + lastTs + '" data-prefix="last activity ">last activity ' + relTime(lastTs) + '</span>' : ''),
+  });
+}
+
+export function renderPriorBlock(task, b) {
+  var it = b.it, role = it.role || 'agent', run = b.run, attempt = b.attempt || 1;
+  var rep = lastOf(b.entries, 'REPORT'), blk = lastOf(b.entries, 'BLOCKED'), retry = lastOf(b.entries, 'RETRY');
+  var state = blk ? 'blocked' : rep ? 'done' : (run && run.outcome && run.outcome !== 'ok' ? run.outcome : 'ran');
+  var mark = blk ? '✕' : rep ? '●' : '◦';
+  var raw = (blk && (blk.reason || blk.summary)) || (rep && rep.summary) || '';
+  var head = splitSummary(cleanLead(String(raw).trim())).head;
+  var text = function(s) { return renderLead(cleanLead(String(s || '').trim())); };
+  var files = blk ? entryFiles(blk) : rep ? entryFiles(rep) : [];
+  var meta = [];
+  if (run) {
+    meta.push(fmtClock(run.started_at));
+    if (run.finished_at && run.started_at) meta.push(Math.round(run.finished_at - run.started_at) + 's');
+    if (typeof run.cost_usd === 'number') meta.push('$' + run.cost_usd.toFixed(3));
+  }
+  return { kind: 'prior', model: {
+    key: 'prior:' + (task.id || '') + ':' + it.key + ':' + attempt, eid: 'prior:' + it.key + ':' + attempt, attempt: attempt,
+    hue: ROLE_HUE[role] || 'var(--text-faint)', anchors: b.entries.map(function(e) { return e.id || ''; }),
+    mark: mark, title: it.title || it.key, role: role, model: run ? runModelName(run) : (it.model || ''),
+    tag: 'attempt ' + attempt + ' · ' + state, head: head, meta: meta.join(' · '),
+    bodyHtml: raw ? text(raw) : '', files: files.map(fileModel),
+    retryHtml: retry && retry.prompt ? text(retry.prompt) : '',
+  } };
+}
+
+export function renderStoryBlock(task, b) {
+  var it = b.it, st = storyState(it), role = it.role || 'agent', runs = b.runs, run = runs[runs.length - 1];
+  var attempt = b.attempt || 1;
+  var rep = lastOf(b.entries, 'REPORT'), blk = lastOf(b.entries, 'BLOCKED'), reply = lastOf(b.entries, 'HUMAN_REPLY');
+  var appr = lastOf(b.entries, 'APPROVE'), retry = lastOf(b.entries, 'RETRY');
+  if (blk && retry && (retry.seq || retry.timestamp || 0) > (blk.seq || blk.timestamp || 0)) blk = null;
+  // An item that ran and wrote BLOCKED is auto-dropped when a director closes the task;
+  // keep it as 'blocked' so the story shows what it hit instead of striking it through.
+  if (st === 'dropped' && blk) st = 'blocked';
+  var isResult = st === 'done' && !!((rep && rep.close) || it.final);
+  var isLogic = role === 'planner' && st === 'done' && !isResult;
+  var isReady = st === 'planned' && it.state === 'ready';
+  var text = function(s) { return renderLead(cleanLead(String(s || '').trim())); };
+  var tag = { blocked: attempt > 1 ? 'blocked · attempt ' + attempt : 'blocked', dropped: 'dropped',
+    running: attempt > 1 ? 'attempt ' + attempt : '', done: attempt > 1 ? 'attempt ' + attempt : '',
+    planned: attempt > 1 ? 'attempt ' + attempt : '',
+    you: it.waits_for === 'answer' ? 'needs your answer' : 'needs your approval' }[st];
+  var stateTip = { planned: isReady ? 'Ready' : 'Planned', running: 'Working', done: isResult ? 'Result' : 'Done',
+    blocked: 'Blocked', dropped: 'Dropped',
+    you: it.waits_for === 'answer' ? 'Needs your answer' : 'Needs your approval' }[st] || st;
+
+  var body = '', files = [];
+  if (st === 'running') {
+    var note = lastOf(b.entries.filter(function(e) { return !FOLDED[e.action]; }));
+    body = note ? escapeHtml(splitSummary(cleanLead((note.summary || '').trim())).head) : '';
+  } else if (st === 'done' && rep) {
+    body = isLogic ? escapeHtml(splitSummary(cleanLead((rep.summary || '').trim())).head) : text(rep.summary);
+    files = entryFiles(rep);
+  } else if (st === 'done' && reply) {
+    body = text(reply.text || reply.summary);
+  } else if (st === 'blocked' && blk) {
+    body = text(blk.reason || blk.summary);
+  } else if (st === 'you' && it.question) {
+    body = '<b>Asks:</b> ' + text(it.question);
+  } else if (st === 'you') {
+    body = escapeHtml(it.waits_for === 'answer' ? 'Waiting for a person to answer.' : 'Starts once a person approves it.');
+  }
+
+  var spec = null;
+  if (!isLogic && it.payload) {
+    var pTarget = typeof it.payload === 'string' ? it.payload : (it.payload.target || it.payload.prompt || '');
+    var pSuccess = typeof it.payload === 'object' ? (it.payload.success || '') : '';
+    if (pTarget || pSuccess) {
+      spec = { key: 'spec:' + (task.id || '') + ':' + it.key, preview: splitSummary(String(pTarget || pSuccess).trim()).head,
+        targetHtml: pTarget ? text(pTarget) : '', successHtml: pSuccess ? text(pSuccess) : '' };
+    }
+  }
+
+  var meta = [];
+  if (runs.length) {
+    var secs = 0, cost = 0, timed = false, priced = false;
+    runs.forEach(function(r) {
+      if (r.finished_at && r.started_at) { secs += r.finished_at - r.started_at; timed = true; }
+      if (typeof r.cost_usd === 'number') { cost += r.cost_usd; priced = true; }
+    });
+    meta.push(fmtClock(run.started_at));
+    if (timed) meta.push(Math.round(secs) + 's');
+    if (priced) meta.push('$' + cost.toFixed(3));
+  }
+  var bad = run && run.outcome && run.outcome !== 'ok' && st !== 'done';
+  var tip = [stateTip, it.key, (it.after || []).length ? 'after ' + it.after.join(', ') : '',
+    appr ? 'approved by ' + (appr.author || 'a person') : '',
+    run && run.session_id ? 'session ' + run.session_id : ''].filter(Boolean).join(' · ');
+  var mark = isResult ? '✓' : isLogic ? '◦' : isReady ? '◐' : (ITEM_MARK[st] || '○');
+
+  return { kind: 'story', model: {
+    st: st, ready: isReady, result: isResult, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
+    eid: 'item:' + it.key, tip: tip, anchors: b.entries.map(function(e) { return e.id || ''; }),
+    running: st === 'running', mark: mark, stateTip: stateTip,
+    title: isResult ? (role === 'planner' ? 'Result' : 'Result · ' + (it.title || it.key)) : (it.title || it.key),
+    role: role, model: run ? runModelName(run) : (it.model || ''), tag: tag || '', bad: bad ? run.outcome : '',
+    meta: meta.join(' · '), bodyHtml: body, spec: spec,
+    changes: st === 'done' ? changesModel(task, it) : null, actions: itemActionsModel(task, it),
+    files: files.map(fileModel),
+  } };
+}
+
+export function itemActionsModel(task, it) {
+  var acts = itemActions(it);
+  if (!acts.length) return null;
+  var label = { reply: 'Send answer', reject: 'Reject', approve: 'Approve', retry: 'Retry', drop: 'Drop' };
+  return {
+    taskId: task.id || '', key: it.key, id: (task.id || '') + ':' + it.key, input: it.waits_for === 'approval',
+    hint: it.waits_for === 'answer' ? 'Your answer…' : it.waits_for === 'approval' ? 'Reason (needed to reject)…' : 'Note for the next attempt (needed to drop: the reason)…',
+    buttons: acts.map(function(a) { return { act: a, label: label[a] }; }),
+  };
+}
+
+// What the Changes component draws for an item's git state
+export function changesModel(task, it) {
+  var g = it.git;
+  if (!g || !(g.files || []).length && !(g.commits || []).length) return null;
+  return {
+    key: 'changes:' + (task.id || '') + ':' + it.key, diffRef: g.diff_ref || '',
+    fileCount: plural((g.files || []).length, 'file'), added: g.added || 0, deleted: g.deleted || 0,
+    commitCount: plural((g.commits || []).length, 'commit'),
+    files: (g.files || []).map(function(f) { return { path: f.path, added: f.added || 0, deleted: f.deleted || 0 }; }),
+  };
+}
+
+export function renderWorktreeBadge(g) {
+  if (!g || !g.path) return '';
+  if (!g.exists) return 'no worktree';
+  var parts = [escapeHtml(g.branch || 'detached')];
+  var n = (g.files || []).length;
+  if (n) parts.push(n + ' dirty');
+  if (g.ahead) parts.push(g.ahead + ' ahead');
+  if (g.merged) parts.push('merged');
+  return parts.join(' · ');
+}
+
+// DROP / HOLD / RELEASE: harness bookkeeping, one faint line
+export function renderQuietRow(task, e) {
+  var what;
+  if (e.action === 'DROP') {
+    what = 'dropped ' + (e.keys || []).map(function(k) { var i = itemByKey(task, k); return '<b>' + escapeHtml(i ? i.title || k : k) + '</b>'; }).join(', ');
+  } else {
+    what = e.action === 'HOLD' ? 'held the task' : 'released the task';
+  }
+  var reason = String(e.reason || '').trim();
+  return eventRow({
+    cls: 'is-quiet', eid: e.id, title: (e.id || '') + (e.timestamp ? ' · ' + fmtFull(e.timestamp) : ''),
+    icon: ICON_PLUS, label: escapeHtml(e.author || 'blast') + ' ' + what + (reason ? ' ·' : ''),
+    headHtml: escapeHtml(splitSummary(reason).head), expandable: false,
+  });
+}
+
+export function renderAgentCard(task, it) {
+  var run = it.run, rows = it.rows;
+  var role = run.role || run.author || 'agent';
+  var lastOf = function(f) { var m = rows.filter(function(x) { return f(x.e); }); return m.length ? m[m.length - 1].e : null; };
+  var rep = lastOf(function(e) { return e.action === 'REPORT'; });
+  var text = function(e) { return renderLead(cleanLead(((e && e.summary) || '').trim())); };
+
+  var out = '', files = [];
+  if (rep) {
+    out = text(rep);
+    files = entryFiles(rep);
+  } else if (rows.length) {
+    out = text(rows[rows.length - 1].e);
+  }
+
+  var secs = run.finished_at && run.started_at ? Math.round(run.finished_at - run.started_at) : null;
+  var meta = [fmtClock(run.started_at)];
+  if (secs !== null) meta.push(secs + 's');
+  if (typeof run.cost_usd === 'number') meta.push('$' + run.cost_usd.toFixed(3));
+  var bad = run.outcome && run.outcome !== 'ok';
+  var m = runModelName(run);
+
+  return { kind: 'card', model: {
+    working: !!run.active, hue: ROLE_HUE[role] || 'var(--border-subtle)', eid: run.started || '',
+    tip: [run.author, run.session_id ? 'session ' + run.session_id : '', run.started].filter(Boolean).join(' · '),
+    anchors: rows.map(function(x) { return x.e.id || ''; }), role: role, model: m, bad: bad ? run.outcome : '',
+    meta: meta.join(' · '), outHtml: out, files: files.map(fileModel),
+  } };
+}
+
+// The header line of an item task: items by state, spend, held; and who is running.
+export function planBadge(task) {
+  var parts = [];
+  var its = workItemsOf(task);
+  var act = activePlanRuns(task);
+  if (its.length) {
+    var done = countItems(its, 'done'), run = countItems(its, 'running');
+    var plan = its.length - done - run - countItems(its, 'blocked') - countItems(its, 'dropped');
+    var summary = done + '/' + its.length + ' done';
+    if (run && !act.length) summary += ', ' + run + ' running';
+    else if (plan === its.length) summary += ' (all planned)';
+    else if (!run && plan > 0) summary += ', ' + plan + ' planned';
+    if ((task.waiting_on_person || []).length) summary += ', ' + task.waiting_on_person.length + ' waiting for you';
+    parts.push(summary);
+  }
+  if (task.held) parts.push('held');
+  else if (task.status === 'EXPLORING' && Array.isArray(task.tags) && task.tags.indexOf('auto') === -1) parts.push('not started');
+  parts.push('$' + planCost(task).toFixed(2) + (task.max_cost_usd ? ' of $' + Number(task.max_cost_usd).toFixed(2) : ''));
+  if (act.length) {
+    parts.push(act.map(function(x) { return runWho(x.run); }).join(', ') + ' running');
+  }
+  return parts.join(' · ');
+}
+
+export function avatarModel(author) {
+  var words = String(author).split(/[-_\s.]+/).filter(function(w) { return w && !/^agent$/i.test(w); });
+  var initials = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || String(author)).slice(0, 2)).toUpperCase();
+  var hue = 'var(--text-sub)';
+  if (!/^human$/i.test(author)) {
+    var h = 0;
+    for (var i = 0; i < author.length; i++) h = (h * 31 + author.charCodeAt(i)) >>> 0;
+    hue = 'var(' + AVATAR_HUES[h % AVATAR_HUES.length] + ')';
+  }
+  return { initials: initials, hue: hue };
+}
+
+export function renderDaySep(ts) {
+  var d = new Date(ts * 1000), today = new Date(), yday = new Date();
+  yday.setDate(today.getDate() - 1);
+  var label = d.toDateString() === today.toDateString() ? 'Today'
+    : d.toDateString() === yday.toDateString() ? 'Yesterday'
+    : d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric',
+        year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' });
+  return { kind: 'sep', model: { label: label } };
+}
+
+export function renderMessage(entry, cont, turnNum, opts) {
+  opts = opts || {};
+  var author = entry.author || 'agent';
+  var eid = entry.id || '';
+  var kind = entryKind(entry);
+
+  var facts = [];
+  var actionData = ['PROPOSE', 'SPIKE_RESULT', 'CRITIQUE'].includes(entry.action) ? null : entry.data;
+  if (actionData) Object.keys(actionData).forEach(function(k) {
+    var v = actionData[k];
+    if (k !== 'file' && v !== null && typeof v !== 'object') facts.push({ k: k, v: String(v) });
+  });
+  (entry.links || []).forEach(function(link) { facts.push({ k: link.relation, v: link.id }); });
+  if (entry.confidence !== undefined) facts.push({ k: 'confidence', v: String(entry.confidence) });
+  var files = entryFiles(entry).map(fileModel);
+  // More than a line of facts and files folds behind a count until the message is opened
+  var foldMeta = facts.length + files.length > 3;
+  var counts = [];
+  if (foldMeta && facts.length) counts.push(facts.length + (facts.length === 1 ? ' fact' : ' facts'));
+  if (foldMeta && files.length) counts.push(files.length + (files.length === 1 ? ' file' : ' files'));
+
+  var text = cleanLead((entry.summary || '').trim());
+  return { kind: 'msg', model: {
+    eid: eid, cont: !!cont, foldMeta: foldMeta, author: author, avatar: avatarModel(author), kind: kind,
+    model: opts.model || '', time: fmtClock(entry.timestamp), timeTitle: fmtFull(entry.timestamp),
+    leadHtml: text ? renderLead(text) : '', facts: facts, files: files, counts: counts.join(' \u00b7 '),
+  } };
+}
+
+export function eventRow(o) {
+  var s = splitSummary(o.text || '');
+  var expandable = o.expandable !== undefined ? o.expandable : s.hasMore;
+  return { kind: 'evt', model: {
+    eid: o.eid || '', cls: o.cls || '', title: o.title || '', icon: o.icon, expandable: !!expandable, open: !!o.open,
+    labelHtml: o.label, headHtml: o.headHtml !== undefined ? o.headHtml : renderInline(s.head),
+    bodyHtml: expandable ? renderRich(s.full) : '',
+  } };
+}
+
+// CONTINUE is routine: one quiet line. STOP is the turn's outcome: it reads
+// brighter and starts open; amber when a rule forced it.
+export function renderDeciderRow(entry, closedNext) {
+  var isStop = entry.verdict === 'STOP';
+  var text = (entry.summary || '').trim() || 'Decider judgment recorded.';
+  // The engine prefixes mechanical stops with "[Mechanical Stop: RULE] "; the rule goes in the label
+  var m = /^(?:\[Mechanical Stop: ([A-Z_]+)\]\s*)+/.exec(text);  // some records repeat it
+  var rule = m ? m[1] : null;
+  if (m) text = text.slice(m[0].length);
+  // ...and the label already says "Turn N · Decider: stop"
+  text = text.replace(/^Turn\s+\d+\s+Decider:\s*(STOP|CONTINUE)\.?\s*/i, '') || 'Decider judgment recorded.';
+  var forced = !!FORCED_STOPS[rule];
+  var ruleLabel = rule ? (FORCED_STOPS[rule] || rule.toLowerCase().replace(/_/g, ' ')) : '';
+  var left = entry.budget_remaining !== undefined
+    ? entry.budget_remaining + (entry.budget_remaining === 1 ? ' turn left' : ' turns left') : '';
+  var label = 'Decider: ' + escapeHtml(isStop ? 'stop' : String(entry.verdict || 'continue').toLowerCase()) +
+    (ruleLabel ? ' · <span class="rule-tag">' + escapeHtml(ruleLabel) + '</span>' : '') +
+    (left ? ' · ' + left : '');
+  // The one-line view leads with the reason, not the rule check the label already sums up
+  var head = text.replace(/^Mechanical rules pass(?:ed)?\s*(?:\([^)]*\))?\s*[.;:,]?\s*/i, '');
+  if (ruleLabel) head = head.replace(/^Mechanical hard[- ]stop[^:]*:\s*[^.]*\.\s*/i, '');
+  return eventRow({
+    headHtml: renderInline(splitSummary(head || text).head),
+    cls: 'is-decider' + (isStop ? ' is-stop' : '') + (forced ? ' is-forced' : ''),
+    eid: entry.id, title: (entry.id || '') + (entry.timestamp ? ' · ' + fmtFull(entry.timestamp) : ''),
+    icon: isStop ? (forced ? ICON_HALT : ICON_CHECK) : ICON_NEXT,
+    label: label, text: text, expandable: true, open: isStop && !closedNext,
+  });
+}
+
+// Task updates (budget, tags, reopening): one line each
+export function renderEventRow(entry) {
+  var who = '<b>' + escapeHtml(entry.author || 'blast') + '</b>';
+  var label, icon = ICON_PLUS, text = (entry.reason || '').trim();
+  if (entry.action === 'TASK_UPDATED') {
+    var reopened = (entry.changes || {}).status === 'EXPLORING';
+    var what = changeText(entry);
+    label = who + (reopened ? ' reopened the task' + (what ? ' · ' + escapeHtml(what) : '') : ' set ' + escapeHtml(what));
+    if (reopened) icon = ICON_REOPEN;
+    if (/^Budget extended by \d+ turn/i.test(text)) text = '';  // the default text repeats the label
+  } else {
+    label = who + ' ' + escapeHtml(String(entry.action || '').toLowerCase().replace(/_/g, ' '));
+  }
+  return eventRow({
+    eid: entry.id, title: (entry.id || '') + (entry.timestamp ? ' · ' + fmtFull(entry.timestamp) : ''),
+    icon: icon, label: label + (text ? ' ·' : ''), text: text,
+  });
+}
+
+// While a task is open, the stream ends in a "typing" line: whose move it is.
+// When an agent run is in progress on it (task.active_run, from AGENT_STARTED
+// without AGENT_FINISHED), the line names it and its dots pulse.
+export function renderLiveTail(task) {
+  var run = task.active_run;
+  if (run) {
+    var who = run.role || run.author || 'agent';
+    return eventRow({
+      cls: 'is-live is-working', icon: 'dots',
+      title: [run.author, run.session_id ? 'session ' + run.session_id : '', run.started].filter(Boolean).join(' · '),
+      label: '<b>' + escapeHtml(who) + '</b> working',
+      headHtml: run.started_at ? '<span data-since="' + run.started_at + '" data-prefix="started ">started ' + relTime(run.started_at) + '</span>' : '',
+      expandable: false,
+    });
+  }
+  if (task.status !== 'EXPLORING') return '';
+  var last = null, lastTs = 0;
+  timelineOf(task).forEach(function(e) {
+    last = e;
+    if (e.timestamp > lastTs) lastTs = e.timestamp;
+  });
+  var label = (!last || (last.action === 'TASK_CREATED' && task.total_entries === 0)) ? 'Waiting for activity' : 'In progress';
+  return eventRow({
+    cls: 'is-live', icon: 'dots',
+    label: label,
+    headHtml: lastTs ? '<span data-since="' + lastTs + '" data-prefix="last entry ">last entry ' + relTime(lastTs) + '</span>' : '',
+    expandable: false,
+  });
+}
+

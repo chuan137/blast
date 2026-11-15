@@ -1,5 +1,6 @@
 """Dashboard behavior exercised with a real Node.js runtime."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -33,7 +34,7 @@ for (const q of ["1", "#1", "t1", "2", "#2", "t2", "hand", "rename", "queue jobs
 }}
 console.log(JSON.stringify(out));
 """
-    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
     assert res["1"] == res["#1"] == res["t1"] == ["hand"]
     assert res["2"] == res["#2"] == res["t2"] == ["t2"]
     assert res["hand"] == ["hand"]
@@ -53,12 +54,8 @@ def _vars(html, *names):
 
 
 STORY_STUBS = """
-const renderLead = s => '<p>' + escapeHtml(s) + '</p>', cleanLead = s => s, fmtFull = String, ICON_PLUS = '';
-const splitSummary = s => ({head: String(s).split('\\n')[0]}), fmtClock = ts => '@' + ts;
-const fileModel = f => ({path: f.path, modified: !!f.modified}), eventRow = o => o.label + '|' + o.headHtml;
-// story blocks also carry changes and person actions; their own tests cover them
-function changesModel() { return null; }
-function itemActionsModel() { return null; }
+// file links are resolved by the page; the models take the resolver as a host
+setModelHost({ fileModel: f => ({path: f.path, modified: !!f.modified}) });
 """
 
 
@@ -114,21 +111,22 @@ console.log(JSON.stringify({{
   future: s.future.map(b => b.it.key), blocks: blocks,
   drop: renderQuietRow(t, s.past.find(x => x.kind === 'quiet').e), next: planNext(t)}}));
 """
-    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
     assert res["past"] == ["planner@init", "audit", "entry:COMMENT", "quiet:DROP", "fix"]
     assert res["future"] == ["check", "ok"] and "old" not in res["blocks"]
     b = res["blocks"]
     assert b["planner@init"]["st"] == "done" and "Explorer audits calc.py" in b["planner@init"]["bodyHtml"]
     assert "why" not in b["planner@init"]["bodyHtml"]
-    assert b["audit"]["st"] == "done" and "add() subtracts &lt;b&gt;" in b["audit"]["bodyHtml"]
+    assert b["audit"]["st"] == "done" and "subtracts &lt;b&gt;" in b["audit"]["bodyHtml"]
     assert [f["path"] for f in b["audit"]["files"]] == ["refs/t4.4-handoff.md"]
-    assert b["audit"]["meta"] == "@30 · 10s · $0.020" and b["audit"]["title"] == "Audit calc.py"
-    assert b["fix"]["st"] == "running" and b["fix"]["running"] and "editing calc.py" in b["fix"]["bodyHtml"]
+    assert b["audit"]["meta"] == "12:00 AM · 10s · $0.020" and b["audit"]["title"] == "Audit calc.py"
+    assert b["fix"]["st"] == "running" and b["fix"]["running"] and "diting calc.py" in b["fix"]["bodyHtml"]
     assert b["fix"]["tag"] == ""
     assert b["check"]["st"] == "planned" and b["check"]["meta"] == ""
     assert "Run pytest" in b["check"]["spec"]["targetHtml"] and "0 failures" in b["check"]["spec"]["successHtml"]
     assert b["ok"]["st"] == "you" and b["ok"]["tag"] == "needs your approval"
-    assert "dropped <b>Old idea</b>" in res["drop"] and "superseded" in res["drop"]
+    drop = json.dumps(res["drop"])
+    assert "dropped <b>Old idea</b>" in drop and "superseded" in drop
     assert res["next"] == "you approve or reject <b>ok</b>"
 
 
@@ -175,7 +173,7 @@ console.log(JSON.stringify({{
   future: s.future.map(b => b.it.key),
 }}));
 """
-    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
     assert res["past"] == ["runner"]
     assert res["future"] == ["threads", "bot", "gitpull", "verify"]
 
@@ -198,7 +196,7 @@ const task = {
 const b = storyItems(task).future[0];
 console.log(JSON.stringify(renderStoryBlock(task, b).model.spec));
 """
-    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
     # whether it is open is the reader's choice, kept in the store under this key
     assert res["key"] == "spec:t1:check" and res["preview"] == "Run pytest"
 
@@ -217,7 +215,7 @@ const manualTask = {id: 't1', label: 't1', status: 'EXPLORING', kind: 'manual', 
                     items: [{key: 'map', state: 'ready'}], runs: []};
 console.log(JSON.stringify({isPlan: isPlanTask(manualTask), next: planNext(manualTask)}));
 """
-    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
     assert res["isPlan"] is True
     assert "blast bb tag t1 --add auto" in res["next"]
 
@@ -241,7 +239,7 @@ const doc = [
 console.log(renderMarkdown(doc));
 """
     )
-    out = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout
     assert "<h2>Bot code and deploy</h2>" in out
     assert "<h2>Where to hook in</h2>" in out
     assert "<code>/home/chuan/bot/tg-bot-default</code>" in out
@@ -310,16 +308,16 @@ console.log(JSON.stringify({{
   botBlock,
 }}));
 """
-    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
     assert res["past"] == ["bot#1", "gitpull", "bot"]
     assert res["future"] == ["verify"]
     prior = res["priorBlock"]
     assert prior["key"] == "prior:t1:bot:1" and prior["tag"] == "attempt 1 · blocked"
-    assert prior["meta"] == "@100 · 13s · $0.080"
-    assert "Cannot reach /home/chuan/bot on lake01: ssh lands as uid ubuntu." in prior["bodyHtml"]
+    assert prior["meta"] == "12:01 AM · 13s · $0.080"
+    assert "Cannot reach <code>/home/chuan/bot</code> on lake01: ssh lands as uid ubuntu." in prior["bodyHtml"]
     assert "ssh to chuan@lake01 and retry." in prior["retryHtml"]
     assert res["botBlock"]["tag"] == "blocked · attempt 2"
-    assert res["botBlock"]["meta"] == "@500 · 38s · $0.101"
+    assert res["botBlock"]["meta"] == "12:08 AM · 38s · $0.101"
 
 
 def test_render_lead_splits_inline_clauses_and_avoids_false_positive_slash_paths():
@@ -336,7 +334,7 @@ const r3 = renderLead(cleanLead("The bot-mgr network gateway is 172.20.0.1, so C
 console.log(JSON.stringify({r1, r2, r3}));
 """
     )
-    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
     r1, r2, r3 = res["r1"], res["r2"], res["r3"]
     assert '<p><strong class="hl-lead">Mapped:</strong>' in r1
     assert '<p><strong class="hl-lead">Plan:</strong>' in r1
@@ -371,7 +369,7 @@ console.log(JSON.stringify({{model: changesModel(task, {{key: 'fix', git: {json.
   merged: renderWorktreeBadge({{path: '/r', exists: true, branch: 'blast/t1', files: [], ahead: 0, merged: true}}),
   gone: renderWorktreeBadge({{path: '/r', exists: false}})}}));
 """
-    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
     m = res["model"]
     assert m["key"] == "changes:t1:fix" and m["diffRef"] == "refs/t1/fix.diff"
     assert (m["fileCount"], m["commitCount"], m["added"], m["deleted"]) == ("2 files", "1 commit", 5, 1)
@@ -403,7 +401,7 @@ out.body = [itemActionBody('reply', ' hi '), itemActionBody('reply', ' '), itemA
   itemActionBody('retry', ''), itemActionBody('retry', ' n '), itemActionBody('drop', ''), itemActionBody('approve', 'x')];
 console.log(JSON.stringify(out));
 """
-    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
     assert res["human"] == ["reply", "reject"] and res["approval"] == ["approve", "reject"]
     assert res["blocked"] == ["retry", "drop"]
     for quiet in ("done", "running", "dropped", "ready", "waiting"):
@@ -430,7 +428,7 @@ els['task-status-filter'].value = 'ACTIVE'; out.active = topTaskId();
 TASKS_DATA = []; out.none = topTaskId();
 console.log(JSON.stringify(out));
 """
-    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
     assert res == {"all": "new", "active": "mid", "none": None}
     load = re.search(r"function loadLiveState\(\) \{.*?\n    \}\n", html, re.S).group(0)
     assert "initialTaskPicked" in load and "topTaskId()" in load

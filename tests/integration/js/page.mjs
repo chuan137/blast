@@ -34,6 +34,7 @@ const dom = new JSDOM(body, { url: 'http://localhost/?project=demo', runScripts:
 const w = dom.window;
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0)); };
 await settle();
+for (let i = 0; i < 100 && !last; i++) await new Promise(r => setTimeout(r, 20));  // the first load answers asynchronously
 // inline handlers resolve names in this (Node) global scope; make the page's functions and vars visible there
 for (const k of Object.getOwnPropertyNames(w)) if (!(k in globalThis) && ['function', 'object'].includes(typeof w[k])) globalThis[k] = w[k];
 
@@ -83,6 +84,7 @@ function expectedFromGolden(id, update = false) {
 const mine = k => w[k];
 
 // 1. the open task's thread is exactly what innerHTML would have drawn
+
 assert.ok(last, 'the thread was rendered through the Stream');
 const firstTask = w.eval('currentTaskId');
 console.log('open task:', firstTask, '| blocks:', last.p.blocks.length);
@@ -154,4 +156,10 @@ const early = asked.slice(0, 2).map(u => u.replace(/\?.*/, ''));
 assert.deepEqual(early.sort(), ['/api/projects', '/api/state'], 'both requests start together: ' + asked.slice(0, 4).join(' '));
 assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
 
+{
+  const key = k => w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: k, bubbles: true }));
+  const sb = () => w.document.getElementById('left-sidebar').classList.contains('-ml-72');
+  const before = sb(); key('['); assert.equal(before, false); assert.equal(sb(), true, '[ folds the sidebar away');
+  const ins = () => w.eval('rightInspectorOpen'); const b2 = ins(); key(']'); assert.equal(b2, true); assert.equal(ins(), false, '] closes the file panel');
+}
 console.log('PAGE OK'); process.exit(0);

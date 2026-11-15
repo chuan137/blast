@@ -356,7 +356,7 @@ def test_state_exposes_run_models_and_usage(server, home):
 
 def test_ui_derives_the_plan_link_and_says_what_comes_next(server):
     code, html = call(server, "GET", "/")
-    assert b"renderPlanThread" in html and b"planNext" in html and b"timelineOf" in html
+    assert b"renderPlanThread" in html and b"timelineOf" in html
     assert b"renderStoryBlock" in html and b"renderItemsPanel" not in html  # one block per item, in time order
     assert b"renderPlanStages" not in html and b"stepState" not in html and b"stepsOf" not in html
 
