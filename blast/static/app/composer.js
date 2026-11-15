@@ -1,0 +1,114 @@
+// The reply composer: a text box with `@` / `#` / `[[` completion, a quote chip, and the buttons the
+// item's state allows. What is typed and quoted lives in the store under `draftKey`, so it survives
+// refreshes and switching items. The thread view docks it under the thread; the main timeline's
+// inline quick reply reuses it with `compact`.
+//
+// props:
+//   draftKey      store key of the draft and the quote (e.g. 't14:fix')
+//   buttons       [{ act, label, kind: 'primary' | 'ghost' | '', title }] (lib/thread.js composerModel)
+//   onAction      (act, text) => Promise<boolean> | boolean: text is the quote block plus what was
+//                 typed (lib/thread.js composeText); true clears the draft and the quote
+//   candidates    (trigger, query) => [{ value, label, hint }], or null for no completion
+//   placeholder, compact (one line: Enter sends), disabled, note (a line under the box), autoFocus
+import { useState, useRef, useEffect } from 'preact/hooks';
+import { html } from './html.js';
+import { drafts, quotes } from './store.js';
+import { tokenAt, applyCompletion, composeText, quoteLabel } from './lib/thread.js';
+
+const cx = (...parts) => parts.filter(Boolean).join(' ');
+const TRIGGERS = ['@', '#', '[['];
+const TRIGGER_TIP = { '@': 'Mention an item', '#': 'Cite a record', '[[': 'Cite a ref' };
+
+export function Composer({ draftKey, buttons, onAction, candidates, placeholder, compact, disabled, note, autoFocus }) {
+  const value = drafts.get(draftKey);
+  const quote = quotes.get(draftKey);
+  const [popState, setPop] = useState(null);   // { key, token, list, sel }: a list for another draft is not shown
+  const pop = popState && popState.key === draftKey ? popState : null;
+  const [busy, setBusy] = useState(false);
+  const box = useRef(null);
+  const pendingCaret = useRef(null);
+
+  useEffect(() => {
+    if (pendingCaret.current !== null && box.current) {
+      box.current.focus();
+      box.current.setSelectionRange(pendingCaret.current, pendingCaret.current);
+      pendingCaret.current = null;
+    }
+  });
+  useEffect(() => { if (autoFocus && box.current) box.current.focus(); }, [draftKey]);
+
+  const complete = (text, caret) => {
+    const token = candidates ? tokenAt(text, caret) : null;
+    const list = token ? candidates(token.trigger, token.query) : [];
+    setPop(token && list.length ? { key: draftKey, token, list, sel: 0 } : null);
+  };
+  const setText = (text, caret) => {
+    drafts.set(draftKey, text);
+    if (caret !== undefined) pendingCaret.current = caret;
+  };
+  const onInput = (e) => {
+    const el = e.currentTarget;
+    drafts.set(draftKey, el.value);
+    complete(el.value, el.selectionStart);
+  };
+  const pick = (c) => {
+    const r = applyCompletion(value, pop.token, c.value);
+    setPop(null);
+    setText(r.text, r.caret);
+  };
+  const run = (act) => {
+    if (busy || disabled) return;
+    const out = onAction(act, act === 'session' ? '' : composeText(value, quote));
+    const done = (ok) => {
+      setBusy(false);
+      if (ok && act !== 'session') { drafts.delete(draftKey); quotes.delete(draftKey); setPop(null); }  // copying the command keeps the draft
+    };
+    if (out && typeof out.then === 'function') { setBusy(true); out.then(done, () => setBusy(false)); }
+    else done(out);
+  };
+  const primary = (buttons || []).find((b) => b.kind === 'primary');
+  const onKey = (e) => {
+    if (pop) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const n = pop.list.length;
+        setPop({ ...pop, sel: (pop.sel + (e.key === 'ArrowDown' ? 1 : n - 1)) % n });
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pick(pop.list[pop.sel]); return; }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setPop(null); return; }
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && primary) { e.preventDefault(); run(primary.act); }
+  };
+  const insertTrigger = (t) => {
+    const el = box.current;
+    const at = el ? el.selectionStart : value.length;
+    const pre = value.slice(0, at), lead = pre && !/\s$/.test(pre) ? ' ' : '';
+    const text = pre + lead + t + value.slice(at);
+    const caret = at + lead.length + t.length;
+    setText(text, caret);
+    complete(text, caret);
+  };
+
+  return html`<div class=${cx('cmp', compact && 'is-compact', disabled && 'is-disabled')} data-draft=${draftKey}>
+    ${pop ? html`<div class="cmp-pop" role="listbox">${pop.list.map((c, i) => html`
+      <div key=${c.value} role="option" aria-selected=${String(i === pop.sel)} class=${cx('cmp-opt', i === pop.sel && 'is-sel')}
+        onMouseDown=${(e) => { e.preventDefault(); pick(c); }}>
+        <span class="cmp-opt-l">${c.label}</span>${c.hint ? html`<span class="cmp-opt-h">${c.hint}</span>` : null}</div>`)}</div>` : null}
+    <textarea ref=${box} class="cmp-in" rows=${compact ? 1 : 2} placeholder=${placeholder || 'Reply…'} value=${value}
+      disabled=${!!disabled} onInput=${onInput} onKeyDown=${onKey} onBlur=${() => setTimeout(() => setPop(null), 100)}
+      onClick=${(e) => complete(e.currentTarget.value, e.currentTarget.selectionStart)}></textarea>
+    <div class="cmp-foot">
+      ${quote ? html`<span class="cmp-quote" title=${quote.text}>❝ ${quoteLabel(quote)}
+        <button type="button" class="cmp-x" aria-label="Remove quote" onClick=${() => quotes.delete(draftKey)}>×</button></span>` : null}
+      ${candidates ? TRIGGERS.map((t) => html`<button type="button" key=${t} class="cmp-trig" title=${TRIGGER_TIP[t]}
+        disabled=${!!disabled} onClick=${() => insertTrigger(t)}>${t}</button>`) : null}
+      ${note ? html`<span class="cmp-note">${note}</span>` : null}
+      <span class="cmp-gap"></span>
+      ${(buttons || []).map((b) => html`<button type="button" key=${b.act} data-act=${b.act} title=${b.title || null}
+        class=${cx('cmp-btn', b.kind === 'primary' && 'is-primary', b.kind === 'ghost' && 'is-ghost')}
+        disabled=${busy || !!disabled} onClick=${() => run(b.act)}>
+        ${b.act === 'fresh' ? '↺ ' : null}${b.act === 'session' ? html`<span class="cmp-term">>_</span>` : null}${b.label}${b.kind === 'primary' ? ' ↵' : null}</button>`)}
+    </div>
+  </div>`;
+}

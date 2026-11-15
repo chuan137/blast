@@ -70,12 +70,15 @@ function same(a, b, msg) {
 }
 const actual = () => [...thread().childNodes].map(n => canon(n)).join('');
 // golden/thread-<task>.json holds the thread's markup as the string renderers made it; the page must still draw
-// the same DOM from components. UPDATE_GOLDEN=1 rewrites them from the current blocks (only while all are markup).
+// the same DOM from components. UPDATE_GOLDEN=1 rewrites them from the current blocks while all are markup, else
+// from the drawn DOM (one entry per block): review the diff, it is the change to what the thread shows.
 function expectedFromGolden(id, update = false) {
   const file = process.env.GOLDEN + `/thread-${id}.json`;
   if (update && process.env.UPDATE_GOLDEN) {
-    assert.ok(last.p.blocks.every(b => typeof b.html === 'string'), 'goldens are made from markup blocks');
-    fs.writeFileSync(file, JSON.stringify(last.p.blocks.map(b => b.html), null, 1) + '\n');
+    const stream = thread().querySelector('.stream');
+    const blocks = last.p.blocks.every(b => typeof b.html === 'string') ? last.p.blocks.map(b => b.html)
+      : stream ? [...stream.children].map(c => c.outerHTML) : [];
+    fs.writeFileSync(file, JSON.stringify(blocks, null, 1) + '\n');
   }
   const blocks = JSON.parse(fs.readFileSync(file, 'utf8'));
   const d = w.document.createElement('div');

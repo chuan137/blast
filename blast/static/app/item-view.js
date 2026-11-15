@@ -1,0 +1,174 @@
+// The thread view of one item (docs/design/item-threads.md, Dashboard): its header, its brief, and its
+// thread — turns (older ones folded to one line), replies with their quotes, a divider per session,
+// failed runs with their outcome and output. The page docks the composer under it.
+//
+// props: { task, item, thread (lib/thread.js itemThread), header (itemHeader), composerReason, ctx }
+// ctx: { openFile(key), fileModel(f), copyText(text) }
+import { html } from './html.js';
+import { expand } from './store.js';
+import { Icon } from './icons.js';
+import { FileLinks } from './file-link.js';
+import {
+  ROLE_HUE, ITEM_MARK, avatarModel, renderLead, cleanLead, entryFiles, fmtClock, fmtFull, plural,
+  briefText, pendingLabel, renderReplyText, turnHeadline, itemsOf, renderInline,
+} from './lib/index.js';
+
+const raw = (markup) => ({ __html: markup });
+const cx = (...parts) => parts.filter(Boolean).join(' ');
+const lead = (s) => renderLead(cleanLead(String(s || '').trim()));
+const OUTCOME_WORD = { done: 'report', asked: 'asked', blocked: 'blocked', running: 'working', ran: 'ended without a report' };
+const STATE_TONE = { blocked: 'amber', you: 'amber', running: 'blue', done: 'green' };
+
+function Avatar({ initials, hue }) {
+  return html`<span class="avatar" style=${'--hue: ' + hue} aria-hidden="true">${initials}</span>`;
+}
+
+function roleAvatar(role) {
+  return { initials: avatarModel(role || 'agent').initials, hue: ROLE_HUE[role] || 'var(--text-sub)' };
+}
+
+function personAvatar(author) {
+  return { initials: avatarModel(author || 'human').initials, hue: 'var(--accent-cyan)' };
+}
+
+export function ItemHeader({ header: h, brief, onCopy }) {
+  const tone = STATE_TONE[h.state] || '';
+  return html`<header class="th-head">
+    <div class="th-head-row">
+      <i class=${cx('th-mark', tone && 'is-' + tone)} aria-hidden="true">${h.state === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[h.state] || '○'}</i>
+      <b class="th-title">${h.title}</b>
+      <span class="sb-who" style=${'--sb-hue: ' + (ROLE_HUE[h.role] || 'var(--text-faint)')}>${h.role}</span>
+      <span class=${cx('th-state', tone && 'is-' + tone)}>${h.label}</span>
+      <span class="th-meta">${h.meta}${h.command ? html` <button type="button" class="th-copy" title=${'Copy: ' + h.command}
+        onClick=${() => onCopy(h.command)}>copy</button>` : null}</span>
+    </div>
+    ${brief ? html`<div class="th-brief"><span class="th-brief-l">Brief</span><span dangerouslySetInnerHTML=${raw(renderInline(brief.text))}></span>
+      ${brief.author ? html`<span class="th-faint"> — ${brief.author}${brief.ts ? ', ' + fmtClock(brief.ts) : ''}</span>` : null}</div>` : null}
+  </header>`;
+}
+
+function Changes({ git, ctx }) {
+  if (!git || !(git.files || []).length) return null;
+  const label = html`▸ Changes · ${plural(git.files.length, 'file')} <span class="ch-add">+${git.added || 0}</span> <span class="ch-del">−${git.deleted || 0}</span>`;
+  return git.diff_ref
+    ? html`<button type="button" class="th-changes" title=${'Open ' + git.diff_ref} onClick=${() => ctx.openFile(git.diff_ref)}>${label}</button>`
+    : html`<span class="th-changes">${label}</span>`;
+}
+
+function Failure({ t }) {
+  const f = t.failure;
+  return html`<div class="th-fail">
+    <div class="th-fail-h"><b>${f.outcome}</b>${f.subtype ? html` · <span class="mono">${f.subtype}</span>` : null}
+      ${t.resumeFailed ? html` · no session could be resumed and no agent started` : null}</div>
+    ${f.result ? html`<pre class="th-fail-out">${f.result}</pre>` : null}
+    ${t.resumeFailed ? html`<div class="th-fail-hint">Start fresh opens a new session with your reply.</div>` : null}
+  </div>`;
+}
+
+function turnMeta(t) {
+  const m = [fmtClock(t.ts)];
+  if (t.secs !== null) m.push(t.secs + 's');
+  if (t.cost !== null) m.push('$' + t.cost.toFixed(3));
+  return m.join(' · ');
+}
+
+function Turn({ t, folded, itemKey, taskId, ctx }) {
+  const key = 'turn:' + taskId + ':' + itemKey + ':' + t.n;
+  const stored = expand.get(key);
+  const open = stored !== undefined ? stored : !folded;
+  const av = roleAvatar(t.role);
+  const word = t.failure && t.outcome === t.failure.outcome ? t.failure.outcome : OUTCOME_WORD[t.outcome] || t.outcome;
+  const kindTag = t.kind === 'reply' ? 'reply turn' : t.kind === 'restart' ? 'restart' : '';
+  if (!open) {
+    return html`<article class="th-msg is-folded" data-turn=${t.n}>
+      <${Avatar} ...${av} />
+      <div class="th-fold" role="button" tabindex="0" title="Show this turn" onClick=${() => expand.set(key, true)}
+        onKeyDown=${(e) => { if (e.key === 'Enter') expand.set(key, true); }}>
+        <span class="th-author">${t.role || t.author}</span>
+        <span class="th-faint">turn ${t.n} · ${word} · ${fmtClock(t.ts)}</span>
+        <span class="th-fold-pv">${turnHeadline(t)}</span><span class="th-chev">▸</span>
+      </div></article>`;
+  }
+  const rep = t.report, files = rep ? entryFiles(rep).map(ctx.fileModel) : [];
+  const note = t.outcome === 'running' && t.notes.length ? t.notes[t.notes.length - 1] : null;
+  return html`<article class=${cx('th-msg', t.outcome === 'running' && 'is-running')} data-turn=${t.n} title=${t.sid ? 'session ' + t.sid : null}>
+    <${Avatar} ...${av} />
+    <div class="th-body">
+      <div class="th-msg-head">
+        <span class="th-author">${t.role || t.author}</span>
+        ${t.model ? html`<span class="th-faint">${t.model}</span>` : null}
+        <span class="th-faint">turn ${t.n}${kindTag ? ' · ' + kindTag : ''} · ${turnMeta(t)}</span>
+        ${t.outcome === 'running' ? html`<span class="th-working"><${Icon} name="dots" /> working</span>` : null}
+        ${folded ? html`<button type="button" class="th-fold-btn" title="Fold this turn" onClick=${() => expand.set(key, false)}>▾</button>` : null}
+      </div>
+      ${rep ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(lead(rep.summary))}></div>` : null}
+      ${t.ask ? html`<div class="th-q"><b>Question</b> · <span dangerouslySetInnerHTML=${raw(renderInline(String(t.ask.question || t.ask.summary || '')))}></span></div>` : null}
+      ${t.blocked ? html`<div class="th-q is-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderInline(String(t.blocked.reason || t.blocked.summary || '')))}></span></div>` : null}
+      ${t.failure ? html`<${Failure} t=${t} />` : null}
+      ${note ? html`<div class="th-text th-faint" dangerouslySetInnerHTML=${raw(renderInline(String(note.summary || '')))}></div>` : null}
+      ${t.outcome === 'ran' && !t.failure ? html`<div class="th-faint">The run ended without a report.</div>` : null}
+      ${files.length || (t.git && (t.git.files || []).length) ? html`<div class="th-files">
+        <${FileLinks} files=${files} cls="th-file-links" ctx=${ctx} /><${Changes} git=${t.git} ctx=${ctx} /></div>` : null}
+    </div>
+  </article>`;
+}
+
+function Reply({ r, item, keys }) {
+  const av = personAvatar(r.e.author);
+  const pend = pendingLabel(r, item);
+  return html`<article class="th-msg is-reply" data-reply=${r.e.id}>
+    <${Avatar} ...${av} />
+    <div class="th-body">
+      <div class="th-msg-head">
+        <span class="th-author">${r.e.author || 'human'}</span>
+        <span class="th-faint" title=${fmtFull(r.e.timestamp)}>${fmtClock(r.e.timestamp)}</span>
+        ${r.fresh ? html`<span class="th-tag">start fresh</span>` : null}
+        ${r.reject ? html`<span class="th-tag is-amber">rejected</span>` : null}
+        ${pend ? html`<span class="th-tag is-blue">${pend}</span>` : null}
+      </div>
+      ${r.parts.map((p, i) => p.kind === 'quote'
+        ? html`<div key=${i} class="th-quote">${p.src ? html`<span class="src">${p.src}</span>` : null}${p.text}</div>`
+        : html`<div key=${i} class="th-text" dangerouslySetInnerHTML=${raw(renderReplyText(p.text, keys))}></div>`)}
+    </div>
+  </article>`;
+}
+
+function Record({ e }) {
+  const av = personAvatar(e.author);
+  const text = e.action === 'ASK' ? e.question || e.summary : e.reason || e.summary || e.text;
+  return html`<article class="th-msg">
+    <${Avatar} ...${av} />
+    <div class="th-body">
+      <div class="th-msg-head"><span class="th-author">${e.author || 'agent'}</span>
+        <span class="th-faint">${String(e.action || '').toLowerCase()} · ${fmtClock(e.timestamp)}</span></div>
+      <div class="th-text" dangerouslySetInnerHTML=${raw(lead(text))}></div>
+    </div>
+  </article>`;
+}
+
+export function ItemView({ task, item, thread, header, composerReason, ctx }) {
+  const keys = itemsOf(task).map((i) => i.key);
+  const brief = briefText(item, thread.brief);
+  return html`<div class="th-view" key=${task.id + '/' + item.key}>
+    <${ItemHeader} header=${header} brief=${brief} onCopy=${ctx.copyText} />
+    <div class="th-convo">
+      ${thread.blocks.length ? null : html`<div class="th-empty">Nothing has run yet${item.state === 'waiting' ? ': the item waits for its dependencies' : ''}.</div>`}
+      ${thread.blocks.map((b) => {
+        if (b.kind === 'session') return html`<div key=${'s' + b.turn.n} class="th-sys" title=${b.turn.sid}>${b.label}</div>`;
+        if (b.kind === 'turn') return html`<${Turn} key=${'t' + b.turn.n} t=${b.turn} folded=${b.folded} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />`;
+        if (b.kind === 'reply') return html`<${Reply} key=${b.e.id} r=${b} item=${item} keys=${keys} />`;
+        if (b.kind === 'exhausted') return html`<div key=${b.e.id} class="th-sys is-warn" title=${b.e.reason || ''}>restarts ran out · the item waits for your reply</div>`;
+        if (b.kind === 'event') return html`<div key=${b.e.id} class="th-sys">${b.label}${b.text ? ' · ' + b.text.split('\n')[0] : ''}</div>`;
+        return html`<${Record} key=${b.e.id} e=${b.e} />`;
+      })}
+      ${composerReason ? html`<div class="th-sys">${composerReason}</div>` : null}
+    </div>
+  </div>`;
+}
+
+// "Tasks / t14 Title / Item title    ← Back to timeline  Esc", drawn in the center bar
+export function ItemCrumb({ title, onBack }) {
+  return html`<span class="th-crumb-sep">/</span><b class="th-crumb-item truncate" title=${title}>${title}</b>
+    <button type="button" class="th-back" onClick=${onBack} title="Back to the timeline (Esc)">← Back to timeline <span class="kbd">Esc</span></button>`;
+}
+

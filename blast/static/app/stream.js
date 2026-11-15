@@ -5,8 +5,28 @@ import { html } from './html.js';
 import { Block } from './html-bridge.js';
 import { DaySep, Message, EventRow } from './blocks.js';
 import { StoryBlock, PriorBlock, AgentCard } from './story.js';
+import { NeedsYou } from './right-timeline.js';
+import { Composer } from './composer.js';
 
-const KINDS = { sep: DaySep, msg: Message, evt: EventRow, story: StoryBlock, prior: PriorBlock, card: AgentCard };
+// "Needs you": the items waiting on a person, each a link to its thread. model: lib/thread.js needsYouModel
+function NeedsBlock({ model, ctx }) {
+  return html`<div class="needs-wrap"><${NeedsYou} needs=${model} onOpen=${ctx.openItem} /></div>`;
+}
+
+// "Message the planner": a task-level message at the end of the timeline.
+// model: { draftKey, disabled, note }; ctx.messagePlanner(text) -> Promise<boolean>
+function PlannerBox({ model: m, ctx }) {
+  return html`<div class="planner-box">
+    <div class="planner-box-l">Message the planner</div>
+    <${Composer} draftKey=${m.draftKey} compact=${true} disabled=${m.disabled} note=${m.note}
+      placeholder="A task-level message: the next planner run reads it…"
+      buttons=${[{ act: 'message', label: 'Send', kind: 'primary', title: m.disabled ? m.note : 'Send to the planner' }]}
+      onAction=${(act, text) => ctx.messagePlanner(text)} candidates=${null} />
+  </div>`;
+}
+
+const KINDS = { sep: DaySep, msg: Message, evt: EventRow, story: StoryBlock, prior: PriorBlock, card: AgentCard,
+  needs: NeedsBlock, planner: PlannerBox };
 
 export function Stream({ blocks, taskId, emptyHtml, ctx }) {
   if (!blocks.length) return html`<${Block} key="empty" html=${emptyHtml} />`;

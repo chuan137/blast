@@ -234,5 +234,38 @@ const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); docum
 ui.renderThemeIcon(svg, true); await tick(); assert.equal(svg.querySelectorAll('path').length, 1); assert.equal(svg.querySelector('path').namespaceURI, 'http://www.w3.org/2000/svg');
 ui.renderThemeIcon(svg, false); await tick(); assert.ok(svg.querySelector('circle')); assert.equal(svg.querySelectorAll('path').length, 1);
 
+// ---- the reply composer (app/composer.js): completion, the quote, the buttons, the draft
+for (const k of ['KeyboardEvent', 'InputEvent']) globalThis[k] = dom.window[k];
+const cmp = box('div'); const sent = [];
+let answer = true;
+const cprops = (extra = {}) => ({ draftKey: 't1:fix',
+  buttons: [{ act: 'drop', label: 'Drop', kind: 'ghost' }, { act: 'session', label: 'Open session', kind: '' }, { act: 'reply', label: 'Reply', kind: 'primary' }],
+  candidates: (trigger, query) => trigger === '@' ? [{ value: '@fix', label: 'fix', hint: 'Fix add()' }, { value: '@flaky', label: 'flaky', hint: '' }].filter(c => c.label.startsWith(query)) : [],
+  onAction: (act, text) => { sent.push([act, text]); return Promise.resolve(answer); }, placeholder: 'Reply…', ...extra });
+ui.renderComposer(cmp, cprops()); await tick();
+const area = cmp.querySelector('textarea');
+assert.deepEqual([...cmp.querySelectorAll('.cmp-btn')].map(b => b.dataset.act), ['drop', 'session', 'reply']);
+assert.ok(cmp.querySelector('[data-act=reply]').classList.contains('is-primary'));
+area.value = 'ask @f'; area.setSelectionRange(6, 6); area.dispatchEvent(new dom.window.Event('input', { bubbles: true })); await tick();
+assert.deepEqual([...cmp.querySelectorAll('.cmp-opt-l')].map(e => e.textContent), ['fix', 'flaky'], 'completion lists the items');
+area.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); await tick();
+area.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await tick();
+assert.equal(ui.store.drafts.peek('t1:fix'), 'ask @flaky ', 'Enter takes the selected candidate'); assert.equal(cmp.querySelector('.cmp-pop'), null);
+assert.equal(sent.length, 0, 'Enter in the list does not send');
+ui.store.quotes.set('t1:fix', { source: 'refs/notes.md', lines: 'L3', text: 'one lock' }); await tick();
+assert.match(cmp.querySelector('.cmp-quote').textContent, /notes\.md · L3/);
+cmp.querySelector('[data-act=session]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); await tick();
+assert.deepEqual(sent.pop(), ['session', ''], 'Open session sends no text');
+answer = false;
+area.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await tick(); await tick();
+assert.deepEqual(sent.pop(), ['reply', '> [[refs/notes.md]] · L3\n> one lock\n\nask @flaky'], 'Enter sends the quote and the text');
+assert.equal(ui.store.drafts.peek('t1:fix'), 'ask @flaky ', 'a refused reply keeps the draft');
+answer = true;
+cmp.querySelector('[data-act=reply]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); await tick(); await tick();
+assert.equal(ui.store.drafts.peek('t1:fix'), '', 'a taken reply clears the draft'); assert.equal(ui.store.quotes.peek('t1:fix'), null, 'and the quote');
+assert.equal(cmp.querySelector('.cmp-quote'), null);
+ui.renderComposer(cmp, cprops({ disabled: true, note: 'not yet' })); await tick();
+assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act=reply]').disabled); assert.equal(cmp.querySelector('.cmp-note').textContent, 'not yet');
+
 console.log('ALL OK');
 process.exit(0);

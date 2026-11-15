@@ -82,6 +82,9 @@ export function StoryBlock({ model: m, ctx }) {
     ${m.changes ? html`<${Changes} changes=${m.changes} ctx=${ctx} />` : null}
     ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
     <${FileLinks} files=${m.files} cls="sb-files" ctx=${ctx} />
+    ${m.thread ? html`<div class="sb-thread">
+      <button type="button" class="sb-thread-link" title="Open this item's thread" onClick=${() => ctx.openItem(m.thread.key)}>${m.thread.label}</button>
+      ${m.thread.note ? html`<span class="sb-thread-note">${m.thread.note}</span>` : null}</div>` : null}
   </article>`;
 }
 

@@ -12,6 +12,9 @@ import { Stream } from './stream.js';
 import * as store from './store.js';
 import * as lib from './lib/index.js';
 import { TagChips, Constraints, Options, FileTabs, ThemeIcon } from './chrome.js';
+import { ItemView, ItemCrumb } from './item-view.js';
+import { Composer } from './composer.js';
+import { RightTimeline, RightTabs } from './right-timeline.js';
 
 // The page's script still calls these by bare name: put them where it looks
 Object.assign(window, lib);
@@ -39,6 +42,13 @@ window.blastUI = {
   renderOptions(container, options) { render(html`<${Options} options=${options} />`, container); },
   renderTabs(container, props) { render(html`<${FileTabs} ...${props} />`, container); },
   renderThemeIcon(container, dark) { render(html`<${ThemeIcon} dark=${dark} />`, container); },
+  // The thread view of one item (#<task>/<item>): the thread, its docked composer, the crumb in the
+  // center bar, and the right panel's Timeline tab
+  renderItemView(container, props) { render(html`<${ItemView} ...${props} />`, container); },
+  renderComposer(container, props) { render(html`<${Composer} ...${props} />`, container); },
+  renderItemCrumb(container, props) { render(html`<${ItemCrumb} ...${props} />`, container); },
+  renderRightTimeline(container, props) { render(html`<${RightTimeline} ...${props} />`, container); },
+  renderRightTabs(container, props) { render(html`<${RightTabs} ...${props} />`, container); },
   // A region that is just one piece of markup (a notice)
   renderHtml(container, markup) {
     render(html`<${Block} html=${markup} />`, container);

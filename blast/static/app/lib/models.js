@@ -4,7 +4,8 @@
 import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
-const { FOLDED, FORCED_STOPS, activePlanRuns, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
+import { threadCounts } from './thread.js';
+const { FOLDED, FORCED_STOPS, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
 const { cleanLead, escapeHtml, renderInline, renderLead, renderRich, splitSummary } = T;
 const { fmtClock, fmtFull, plural, relTime, shortAge, statusLabel, statusDot, taskLabel } = F;
 
@@ -95,9 +96,8 @@ export function renderPriorBlock(task, b) {
 export function renderStoryBlock(task, b) {
   var it = b.it, st = storyState(it), role = it.role || 'agent', runs = b.runs, run = runs[runs.length - 1];
   var attempt = b.attempt || 1;
-  var rep = lastOf(b.entries, 'REPORT'), blk = lastOf(b.entries, 'BLOCKED'), reply = lastOf(b.entries, 'HUMAN_REPLY');
-  var appr = lastOf(b.entries, 'APPROVE'), retry = lastOf(b.entries, 'RETRY');
-  if (blk && retry && (retry.seq || retry.timestamp || 0) > (blk.seq || blk.timestamp || 0)) blk = null;
+  var rep = lastOf(b.entries, 'REPORT'), blk = currentBlock(b.entries), reply = lastOf(b.entries, 'HUMAN_REPLY');
+  var appr = lastOf(b.entries, 'APPROVE');
   // An item that ran and wrote BLOCKED is auto-dropped when a director closes the task;
   // keep it as 'blocked' so the story shows what it hit instead of striking it through.
   if (st === 'dropped' && blk) st = 'blocked';
@@ -165,17 +165,28 @@ export function renderStoryBlock(task, b) {
     role: role, model: run ? runModelName(run) : (it.model || ''), tag: tag || '', bad: bad ? run.outcome : '',
     meta: meta.join(' · '), bodyHtml: body, spec: spec,
     changes: st === 'done' ? changesModel(task, it) : null, actions: itemActionsModel(task, it),
-    files: files.map(fileModel),
+    files: files.map(fileModel), thread: threadLink(task, it),
   } };
+}
+
+// The "N messages" link under an item block, which opens its thread view; a reply not yet taken
+// says so. Counts are cached on the task object (a refresh brings new objects).
+export function threadLink(task, it) {
+  if (!task._threadCounts) task._threadCounts = threadCounts(task);
+  var c = task._threadCounts[it.key];
+  if (!c) return null;
+  var note = c.queued ? plural(c.queued, 'reply') + ' queued · runs after this turn'
+    : c.pending && (it.state === 'ready' || it.state === 'waiting') ? 'reply waiting for its turn' : '';
+  return { key: it.key, label: c.count ? plural(c.count, 'message') : 'Open thread', note: note };
 }
 
 export function itemActionsModel(task, it) {
   var acts = itemActions(it);
   if (!acts.length) return null;
-  var label = { reply: 'Send answer', reject: 'Reject', approve: 'Approve', retry: 'Retry', drop: 'Drop' };
+  var label = { reply: it.waits_for === 'answer' ? 'Send answer' : 'Reply', reject: 'Reject', approve: 'Approve', retry: 'Retry', drop: 'Drop' };
   return {
     taskId: task.id || '', key: it.key, id: (task.id || '') + ':' + it.key, input: it.waits_for === 'approval',
-    hint: it.waits_for === 'answer' ? 'Your answer…' : it.waits_for === 'approval' ? 'Reason (needed to reject)…' : 'Note for the next attempt (needed to drop: the reason)…',
+    hint: it.waits_for === 'answer' ? 'Your answer…' : it.waits_for === 'approval' ? 'Reason (needed to reject)…' : 'Reply to clear the block (needed to drop: the reason)…',
     buttons: acts.map(function(a) { return { act: a, label: label[a] }; }),
   };
 }

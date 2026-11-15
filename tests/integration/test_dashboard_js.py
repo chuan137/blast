@@ -397,16 +397,17 @@ out.box = itemActionsModel(task, mk('ready', 'answer')).input === false;
 out.line = itemActionsModel(task, mk('ready', 'approval')).input === true;
 out.note = itemActionsModel(task, mk('blocked')).input === false;
 out.id = itemActionsModel(task, mk('blocked')).id;
+out.labels = itemActionsModel(task, mk('blocked')).buttons.map(b => b.label);
 out.body = [itemActionBody('reply', ' hi '), itemActionBody('reply', ' '), itemActionBody('reject', ''),
   itemActionBody('retry', ''), itemActionBody('retry', ' n '), itemActionBody('drop', ''), itemActionBody('approve', 'x')];
 console.log(JSON.stringify(out));
 """
     res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
     assert res["human"] == ["reply", "reject"] and res["approval"] == ["approve", "reject"]
-    assert res["blocked"] == ["retry", "drop"]
+    assert res["blocked"] == ["reply", "drop"]  # a reply clears a block: the dashboard no longer writes RETRY
     for quiet in ("done", "running", "dropped", "ready", "waiting"):
         assert res[quiet] == []
-    assert res["box"] and res["line"] and res["note"] and res["id"] == "t1:k"
+    assert res["box"] and res["line"] and res["note"] and res["id"] == "t1:k" and res["labels"] == ["Reply", "Drop"]
     assert res["body"] == [{"summary": "hi"}, None, None, {}, {"note": "n"},
                            {"reason": "dropped from the dashboard"}, {}]
 
@@ -467,3 +468,234 @@ console.log(JSON.stringify(out));
     assert res["reopens"]["panelOpen"] and not res["reopens"]["panelAutoClosed"]
     assert res["sidebarBack"]["sidebarOpen"] and not res["sidebarBack"]["sidebarAutoCollapsed"]
     assert not res["userClosedStaysClosed"]["panelOpen"]
+
+
+
+def _run_node(script):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    out = subprocess.run([node, "--input-type=module", "-e", PRELUDE + script], env={**os.environ, "TZ": "UTC"},
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def _thread_task():
+    """An item task with every kind of thread record (docs/design/item-threads.md):
+    fix: turn 1 blocked, a reply quoting a ref, turn 2 resumed in the same session and done, a follow-up
+         written while turn 3 runs (queued);
+    flaky: a failed run, an automatic restart in a new session, restarts ran out (harness BLOCKED),
+           a reply whose turn could not resume (resume_failed), a RETRY;
+    fresh: never ran, a reply adds to its brief (pending)."""
+    recs, n = [], [0]
+
+    def rec(kind, action, **f):
+        n[0] += 1
+        r = {"id": f"t1{'.' if kind == 'msg' else '#'}{n[0]}", "seq": n[0], "timestamp": 1000.0 + n[0] * 10,
+             "kind": kind, "action": action, "author": f.pop("author", "agent"), **f}
+        recs.append(r)
+        return r
+
+    def start(key, sid, **f):
+        return rec("event", "AGENT_STARTED", item=key, role="implementer", author="claude-implementer",
+                   session_id=sid, cwd="/repo/my tree", work=f.pop("work", {"kind": "item"}), **f)
+
+    def finish(s, outcome="ok", cost=0.1, **data):
+        return rec("event", "AGENT_FINISHED", started=s["id"], outcome=outcome, session_id=s["session_id"],
+                   cost_usd=cost, data=data)
+
+    for key in ("fix", "flaky", "fresh"):
+        rec("msg", "ITEM", key=key, title="Do " + key, role="implementer", author="claude-planner",
+            payload={"target": "Make " + key + " work", "success": "tests pass"})
+    s1 = start("fix", "sess-aaaaaaaa-1")
+    rec("msg", "BLOCKED", item="fix", reason="test_concurrency fails under the global lock")
+    finish(s1, cost=0.4)
+    r1 = rec("msg", "HUMAN_REPLY", item="fix", author="Chuan", text="> [[refs/notes.md]] · L3\n> one lock per shard\n\nUse @flaky's count. [[refs/notes.md]]",
+             refs=["@flaky", "refs/notes.md"], fresh=False)
+    s2 = start("fix", "sess-aaaaaaaa-1", resumed=True, work={"kind": "item", "reply": r1["id"]})
+    rec("msg", "NOTE", item="fix", summary="editing")
+    rec("msg", "REPORT", item="fix", summary="Switched to shard locks", refs=["refs/t1-fix-handoff.md"])
+    finish(s2, cost=0.5, git={"files": [{"path": "a.py"}], "added": 9, "deleted": 2, "diff_ref": "refs/t1/fix.diff"})
+    r2 = rec("msg", "HUMAN_REPLY", item="fix", author="Chuan", text="Also add a test", fresh=False)
+    s3 = start("fix", "sess-aaaaaaaa-1", resumed=True, work={"kind": "item", "answer": r2["id"]})  # an old board's work.answer
+    r3 = rec("msg", "HUMAN_REPLY", item="fix", author="Chuan", text="and a doc line", fresh=False)  # written while turn 3 runs
+
+    f1 = start("flaky", "sess-f1")
+    finish(f1, outcome="error", cost=0.01, result="connection refused", subtype="error_during_execution")
+    f2 = start("flaky", "sess-f2")
+    finish(f2, outcome="timeout", cost=0.02, result="")
+    rec("msg", "BLOCKED", item="flaky", author="blast", reason="Retries exhausted; last run ended timeout with no recorded output")
+    r4 = rec("msg", "HUMAN_REPLY", item="flaky", author="Chuan", text="It is up now", fresh=False)
+    f3 = start("flaky", "", work={"kind": "item", "reply": r4["id"]})
+    finish(f3, outcome="error", cost=0.0, result="no session to resume", subtype="resume_failed")
+    rec("msg", "RETRY", item="flaky", author="human", prompt="try once more")
+
+    rec("msg", "HUMAN_REPLY", item="fresh", author="Chuan", text="Use the v2 API", fresh=False)
+    item = lambda key, state, **kw: {"key": key, "title": "Do " + key, "role": "implementer", "state": state,
+                                     "after": [], "waits_for": None, "payload": {"target": "Make " + key + " work", "success": "tests pass"}, **kw}
+    return {"id": "t1", "status": "EXPLORING", "files": ["refs/notes.md"],
+            "events": [r for r in recs if r["kind"] == "event"],
+            "turns": [{"entries": [r for r in recs if r["kind"] == "msg"]}],
+            "items": [item("fix", "running", git={"diff_ref": "refs/t1/fix.diff", "added": 9, "deleted": 2}),
+                      item("flaky", "ready"), item("fresh", "ready")]}
+
+
+def test_item_thread_groups_turns_replies_sessions_and_failed_runs():
+    task = _thread_task()
+    res = _run_node(f"""
+const t = {json.dumps(task)};
+const view = k => {{
+  const th = itemThread(t, k), it = itemByKey(t, k);
+  return {{
+    blocks: th.blocks.map(b => b.kind === 'turn' ? 'turn' + b.turn.n + ':' + b.turn.kind + ':' + b.turn.outcome + (b.folded ? ':folded' : '')
+      : b.kind === 'session' ? 'session:' + b.label : b.kind === 'reply' ? 'reply' + (b.queued ? ':queued' : b.pending ? ':pending' : '') + ':' + pendingLabel(b, it)
+      : b.kind === 'event' ? 'event:' + b.label + ':' + b.text : b.kind),
+    turns: th.turns.map(x => ({{n: x.n, sid: x.sid, cost: x.cost, failure: x.failure, report: x.report && x.report.summary,
+      blocked: x.blocked && x.blocked.reason, notes: x.notes.length, reply: x.reply, resumeFailed: x.resumeFailed}})),
+    replies: th.replies.map(r => r.parts),
+    header: itemHeader(t, it, th), brief: briefText(it, th.brief), arts: threadArtifacts(it, th),
+    headline: th.turns.map(turnHeadline),
+  }};
+}};
+console.log(JSON.stringify({{fix: view('fix'), flaky: view('flaky'), fresh: view('fresh'), counts: threadCounts(t)}}));
+""")
+    fix, flaky, fresh = res["fix"], res["flaky"], res["fresh"]
+    assert fix["blocks"] == [
+        "turn1:first:blocked:folded", "reply:",
+        "session:turn 2 · resumed session sess-aaa", "turn2:reply:done:folded", "reply:",
+        "session:turn 3 · resumed session sess-aaa", "turn3:reply:running", "reply:queued:queued · runs after this turn"]
+    t1, t2, t3 = fix["turns"]
+    assert t1["blocked"].startswith("test_concurrency") and t2["report"] == "Switched to shard locks" and t2["notes"] == 1
+    fix_replies = [e["id"] for e in task["turns"][0]["entries"] if e["action"] == "HUMAN_REPLY" and e["item"] == "fix"]
+    assert t3["reply"] == fix_replies[1]  # work.answer of an old board still marks a reply turn
+    assert fix["replies"][0] == [{"kind": "quote", "src": "refs/notes.md · L3", "text": "one lock per shard"},
+                                 {"kind": "text", "text": "Use @flaky's count. [[refs/notes.md]]"}]
+    h = fix["header"]
+    assert h["meta"] == "3 turns · $0.900 · session sess-aaa" and h["label"] == "working"
+    assert h["command"] == "cd '/repo/my tree' && claude --resume sess-aaaaaaaa-1"
+    assert fix["brief"]["text"] == "Make fix work Success: tests pass" and fix["brief"]["author"] == "claude-planner"
+    assert fix["arts"] == [{"path": "refs/t1-fix-handoff.md", "from": "turn 2", "diff": False},
+                           {"path": "refs/t1/fix.diff", "from": "+9 −2", "diff": True},
+                           {"path": "refs/notes.md", "from": "quoted", "diff": False}]
+    assert fix["headline"][:2] == ["test_concurrency fails under the global lock", "Switched to shard locks"]
+
+    assert flaky["blocks"] == [
+        "turn1:first:error:folded", "session:turn 2 · new session sess-f2 · automatic restart", "turn2:restart:timeout:folded",
+        "exhausted", "reply:", "session:turn 3 · no session could be resumed", "turn3:reply:error",
+        "event:human retried the item:try once more"]
+    f1, f2, f3 = flaky["turns"]
+    assert f1["failure"] == {"outcome": "error", "subtype": "error_during_execution", "result": "connection refused"}
+    assert f2["failure"]["outcome"] == "timeout" and f3["resumeFailed"] and not f1["resumeFailed"]
+    assert flaky["header"]["meta"] == "3 turns · $0.030 · session sess-f2"  # a turn that resumed nothing names no session
+    assert fresh["blocks"] == ["reply:pending:waiting for its turn"] and fresh["header"]["meta"] == "0 turns"
+    assert res["counts"]["fix"] == {"turns": 3, "replies": 3, "pending": 1, "queued": 1, "count": 6}
+    assert res["counts"]["fresh"] == {"turns": 0, "replies": 1, "pending": 1, "queued": 0, "count": 1}
+    assert res["counts"]["flaky"]["pending"] == 0 and res["counts"]["flaky"]["queued"] == 0
+
+
+def test_item_composer_offers_the_buttons_the_state_allows():
+    """Reply on every open state; Start fresh once the item has run; Open session when it has a session and
+    is neither running nor ready; Drop until done; Approve / Reject when it waits on a person. Hidden on a
+    closed task, a dropped item, a director item and an answered human item."""
+    res = _run_node("""
+const open = {status: 'EXPLORING'}, closed = {status: 'RESOLVED'};
+const ran = {turns: [{sid: 's1', cwd: '/r', resumeFailed: false}]}, never = {turns: []};
+const it = (state, o) => ({key: 'k', role: 'implementer', state, waits_for: null, ...o});
+const acts = (task, item, th) => { const m = composerModel(task, item, th); return m.visible ? m.buttons.map(b => b.act + (b.kind === 'primary' ? '*' : '')) : 'hidden: ' + m.reason; };
+const out = {
+  blocked: acts(open, it('blocked'), ran), done: acts(open, it('done'), ran), running: acts(open, it('running'), ran),
+  readyRan: acts(open, it('ready'), ran), readyNever: acts(open, it('ready'), never), waiting: acts(open, it('waiting'), never),
+  asked: acts(open, it('waiting', {waits_for: 'answer', question: 'A or B?'}), ran),
+  approval: acts(open, it('waiting', {waits_for: 'approval'}), never),
+  human: acts(open, it('ready', {role: 'human', waits_for: 'answer'}), never),
+  humanDone: acts(open, it('done', {role: 'human'}), never),
+  dropped: acts(open, it('dropped'), ran), director: acts(open, it('done', {role: 'planner'}), ran),
+  closed: acts(closed, it('blocked'), ran),
+  command: composerModel(open, it('blocked'), ran).buttons.find(b => b.act === 'session').command,
+  placeholders: ['blocked', 'done', 'running'].map(s => composerModel(open, it(s), ran).placeholder),
+  requests: [composerRequest('reply', ' hi '), composerRequest('reply', ' '), composerRequest('fresh', 'go'),
+    composerRequest('fresh', ''), composerRequest('drop', ''), composerRequest('drop', 'dup'), composerRequest('reject', ''),
+    composerRequest('approve', ''), composerRequest('session', 'x')],
+};
+console.log(JSON.stringify(out));
+""")
+    assert res["blocked"] == ["drop", "fresh", "session", "reply*"]
+    assert res["done"] == ["fresh", "session", "reply*"]          # done: follow up; nothing to drop
+    assert res["running"] == ["drop", "fresh", "reply*"]          # the session is busy: no Open session
+    assert res["readyRan"] == ["drop", "fresh", "reply*"]         # about to run: no Open session either
+    assert res["readyNever"] == ["drop", "reply*"] and res["waiting"] == ["drop", "reply*"]  # never ran: no session, nothing to start fresh from
+    assert res["asked"] == ["drop", "fresh", "session", "reply*"]
+    assert res["approval"] == ["drop", "reject", "reply", "approve*"]
+    assert res["human"] == ["drop", "reject", "reply*"]
+    assert res["humanDone"].startswith("hidden") and res["dropped"].startswith("hidden")
+    assert res["director"].startswith("hidden") and "planner" in res["director"]
+    assert res["closed"].startswith("hidden") and "closed" in res["closed"]
+    assert res["command"] == "cd /r && claude --resume s1"
+    assert res["placeholders"] == ["Reply to clear the block…", "Follow up: the item reopens…", "Reply: queued until this turn ends…"]
+    assert res["requests"] == [
+        {"endpoint": "reply", "body": {"summary": "hi"}}, None, {"endpoint": "reply", "body": {"summary": "go", "fresh": True}},
+        None, {"endpoint": "drop", "body": {"reason": "dropped from the dashboard"}}, {"endpoint": "drop", "body": {"reason": "dup"}},
+        None, {"endpoint": "approve", "body": {}}, None]
+
+
+def test_composer_completion_quotes_and_routes():
+    task = _thread_task()
+    res = _run_node(f"""
+const t = {json.dumps(task)};
+const files = {{'refs/notes.md': {{}}, 'refs/t1-fix-handoff.md': {{}}}};
+const tok = (s, c) => tokenAt(s, c === undefined ? s.length : c);
+const q = {{source: 'refs/notes.md', lines: 'L12–14', text: 'line one\\nline two\\n'}};
+console.log(JSON.stringify({{
+  tokens: [tok('see @fi'), tok('see #t1.'), tok('read [[refs/no'), tok('mail a@b'), tok('plain'), tok('x @fix more', 4)],
+  at: completionCandidates(t, files, '@', 'fl').map(c => c.value),
+  atAll: completionCandidates(t, files, '@', '').map(c => c.value),
+  hash: completionCandidates(t, files, '#', 't1.1', 3).map(c => c.value),
+  refs: completionCandidates(t, files, '[[', 'handoff').map(c => c.value),
+  apply: applyCompletion('see @fi now', tokenAt('see @fi now', 7), '@fix'),
+  applyEnd: applyCompletion('read [[no', tokenAt('read [[no', 9), '[[refs/notes.md]]'),
+  block: quoteBlock(q), composed: composeText(' do it ', q), plain: composeText(' do it ', null),
+  parsed: parseReply(composeText('do it', q)), label: quoteLabel(q),
+  html: renderReplyText('see @fix, @nope and [[refs/notes.md]] `x<y`', ['fix']),
+  routes: [parseItemRoute('#t1/planner%40init'), parseItemRoute('#t12'), parseItemRoute(''), parseItemRoute('#%E0'),
+           itemRoute('t 1', 'planner@init'), itemRoute('t1', null)],
+}}));
+""")
+    assert res["tokens"] == [{"trigger": "@", "query": "fi", "start": 4, "end": 7}, {"trigger": "#", "query": "t1.", "start": 4, "end": 8},
+                             {"trigger": "[[", "query": "refs/no", "start": 5, "end": 14}, None, None,
+                             {"trigger": "@", "query": "f", "start": 2, "end": 4}]
+    assert res["at"] == ["@flaky"] and res["atAll"] == ["@fix", "@flaky", "@fresh"]
+    assert all(v.startswith("t1.1") for v in res["hash"]) and len(res["hash"]) == 3
+    assert res["refs"] == ["[[refs/t1-fix-handoff.md]]"]
+    assert res["apply"] == {"text": "see @fix now", "caret": 8}
+    assert res["applyEnd"] == {"text": "read [[refs/notes.md]] ", "caret": 23}
+    assert res["block"] == "> [[refs/notes.md]] · L12–14\n> line one\n> line two"
+    assert res["composed"] == res["block"] + "\n\ndo it" and res["plain"] == "do it"
+    assert res["parsed"] == [{"kind": "quote", "src": "refs/notes.md · L12–14", "text": "line one\nline two"},
+                             {"kind": "text", "text": "do it"}]
+    assert res["label"] == "notes.md · L12–14"
+    assert res["html"] == ('see <span class="th-ref">@fix</span>, @nope and <span class="th-ref">[[refs/notes.md]]</span> '
+                           '<code>x&lt;y</code>')
+    assert res["routes"] == [{"task": "t1", "item": "planner@init"}, {"task": "t12", "item": None}, None, None,
+                             "#t%201/planner%40init", "#t1"]
+
+
+def test_main_timeline_drops_a_block_a_reply_cleared_and_links_each_item_thread():
+    """On the main timeline an item a reply unblocked no longer shows its BLOCKED as current, and each item
+    block carries its "N messages" link (with a note while a reply waits)."""
+    task = _thread_task()
+    blk = {"id": "t1.900", "seq": 900, "timestamp": 9000, "kind": "msg", "action": "BLOCKED", "item": "x", "reason": "stuck"}
+    reply = {"id": "t1.901", "seq": 901, "timestamp": 9010, "kind": "msg", "action": "HUMAN_REPLY", "item": "x", "text": "go"}
+    rej = dict(reply, reject=True)
+    res = _run_node(STORY_STUBS + f"""
+const t = {json.dumps(task)};
+const blk = {json.dumps(blk)}, reply = {json.dumps(reply)}, rej = {json.dumps(rej)};
+console.log(JSON.stringify({{
+  alone: currentBlock([blk]) && currentBlock([blk]).id, replied: currentBlock([blk, reply]), rejected: currentBlock([blk, rej]) && 'still',
+  links: ['fix', 'flaky', 'fresh'].map(k => threadLink(t, itemByKey(t, k))),
+}}));
+""")
+    assert res["alone"] == "t1.900" and res["replied"] is None and res["rejected"] == "still"
+    assert res["links"] == [{"key": "fix", "label": "6 messages", "note": "1 reply queued · runs after this turn"},
+                            {"key": "flaky", "label": "4 messages", "note": ""},
+                            {"key": "fresh", "label": "1 message", "note": "reply waiting for its turn"}]

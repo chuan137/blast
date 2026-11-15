@@ -161,8 +161,7 @@ export function storyItems(task) {
   });
   Object.keys(byKey).forEach(function(k) {
     var b = byKey[k], st = storyState(b.it);
-    var blk = lastOf(b.entries, 'BLOCKED'), retry = lastOf(b.entries, 'RETRY');
-    if (blk && retry && (retry.seq || retry.timestamp || 0) > (blk.seq || blk.timestamp || 0)) blk = null;
+    var blk = currentBlock(b.entries), retry = lastOf(b.entries, 'RETRY');
     if (b.runs.length) {
       var allRuns = b.runs, allEntries = b.entries;
       var lastRun = allRuns[allRuns.length - 1];
@@ -204,17 +203,30 @@ export function storyItems(task) {
   return { past: past, future: future };  // future stays in board order
 }
 
+// The item's BLOCKED that still holds: the last one, unless a RETRY or an accepting reply came after it
+// (a reply clears a block: docs/design/item-threads.md).
+export function currentBlock(entries) {
+  var blk = lastOf(entries, 'BLOCKED');
+  if (!blk) return null;
+  var at = blk.seq || blk.timestamp || 0;
+  var cleared = entries.some(function(e) {
+    return (e.action === 'RETRY' || (e.action === 'HUMAN_REPLY' && !e.reject)) && (e.seq || e.timestamp || 0) > at;
+  });
+  return cleared ? null : blk;
+}
+
 export function lastOf(list, action) {
   for (var i = list.length - 1; i >= 0; i--) if (!action || list[i].action === action) return list[i];
   return null;
 }
 
 // A person's actions on an item, by state: an answer box (human item), Approve / Reject
-// (waiting for approval), Retry with a note / Drop (blocked). POST /api/items/<action>.
+// (waiting for approval), Reply / Drop (blocked: a reply clears the block and resumes the session;
+// the dashboard no longer writes RETRY). POST /api/items/<action>.
 export function itemActions(it) {
   if (it.waits_for === 'answer') return ['reply', 'reject'];
   if (it.waits_for === 'approval') return ['approve', 'reject'];
-  if (it.state === 'blocked') return ['retry', 'drop'];
+  if (it.state === 'blocked') return ['reply', 'drop'];
   return [];
 }
 

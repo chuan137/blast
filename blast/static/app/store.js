@@ -1,5 +1,5 @@
 // What the reader has done in the thread, kept across refreshes and task switches:
-// which messages, rows and blocks are open, the reply being typed, and diffs fetched so far.
+// which messages, rows and blocks are open, the reply being typed (and what it quotes), and diffs fetched so far.
 // One signal per key, so changing one message re-renders only that message.
 import { signal } from '@preact/signals';
 
@@ -23,3 +23,4 @@ function keyed(initial) {
 export const expand = keyed(undefined);   // key -> true | false | undefined (never touched)
 export const drafts = keyed('');          // item id -> text typed in its reply box
 export const diffs = keyed(undefined);    // diff ref -> { loading } | { content } | { error }
+export const quotes = keyed(null);        // composer draft key -> { source, lines, text } quoted into the reply

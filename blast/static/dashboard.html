@@ -23,6 +23,7 @@
   <link rel="modulepreload" href="/static/app/audit.js">
   <link rel="modulepreload" href="/static/app/blocks.js">
   <link rel="modulepreload" href="/static/app/chrome.js">
+  <link rel="modulepreload" href="/static/app/composer.js">
   <link rel="modulepreload" href="/static/app/file-link.js">
   <link rel="modulepreload" href="/static/app/files-list.js">
   <link rel="modulepreload" href="/static/app/hooks.js">
@@ -30,6 +31,8 @@
   <link rel="modulepreload" href="/static/app/html.js">
   <link rel="modulepreload" href="/static/app/icons.js">
   <link rel="modulepreload" href="/static/app/index.js">
+  <link rel="modulepreload" href="/static/app/item-view.js">
+  <link rel="modulepreload" href="/static/app/right-timeline.js">
   <link rel="modulepreload" href="/static/app/store.js">
   <link rel="modulepreload" href="/static/app/story.js">
   <link rel="modulepreload" href="/static/app/stream.js">
@@ -41,6 +44,7 @@
   <link rel="modulepreload" href="/static/app/lib/layout.js">
   <link rel="modulepreload" href="/static/app/lib/index.js">
   <link rel="modulepreload" href="/static/app/lib/text.js">
+  <link rel="modulepreload" href="/static/app/lib/thread.js">
   <link rel="modulepreload" href="/static/vendor/htm.js">
   <link rel="modulepreload" href="/static/vendor/preact-hooks.js">
   <link rel="modulepreload" href="/static/vendor/preact-signals.js">
@@ -355,8 +359,8 @@
     .sb-changes > summary:hover { color: var(--text-main); }
     .sb-changes > summary::before { content: '▸'; font-size: 10px; transition: transform .15s; flex-shrink: 0; }
     .sb-changes[open] > summary::before { transform: rotate(90deg); }
-    .sb-changes .ch-add, .wt-badge .ch-add { color: var(--accent-green); }
-    .sb-changes .ch-del, .wt-badge .ch-del { color: #e5534b; }
+    .sb-changes .ch-add, .wt-badge .ch-add, .th-changes .ch-add { color: var(--accent-green); }
+    .sb-changes .ch-del, .wt-badge .ch-del, .th-changes .ch-del { color: #e5534b; }
     .ch-files { margin: 6px 0 0 0; display: grid; gap: 1px; font: 11.5px ui-monospace, monospace; }
     .ch-file { display: flex; gap: 8px; } .ch-file span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .ch-diff { margin: 6px 0 0 0; padding: 8px 0; max-height: 420px; overflow: auto; border-radius: 8px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); font: 11.5px/1.5 ui-monospace, monospace; user-select: text; }
@@ -587,6 +591,150 @@
 
     details > summary::-webkit-details-marker { display: none; }
     details > summary { list-style: none; }
+    /* ---- Item thread view (#<task>/<item>; app/item-view.js, composer.js, right-timeline.js) ---- */
+    .item-crumb { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+    .th-crumb-sep { color: var(--text-faint); }
+    .th-crumb-item { font-size: 15px; font-weight: 600; color: var(--text-main); min-width: 0; }
+    .th-back { margin-left: auto; flex-shrink: 0; font-size: 13px; color: var(--text-faint); white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+    .th-back:hover { color: var(--text-main); }
+    .th-back .kbd, .item-crumb .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; border: 1px solid var(--border-medium); border-radius: 4px; padding: 0 4px; }
+    body.item-open #task-status-pill, body.item-open #task-worktree-badge { display: none; }
+    .th-view { max-width: 760px; margin: 0 auto; user-select: text; }
+    .th-head { padding: 0 0 12px; border-bottom: 1px solid var(--border-subtle); }
+    .th-head-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 9px; }
+    .th-mark { font-style: normal; font-size: 13px; color: var(--text-faint); width: 14px; text-align: center; }
+    .th-mark .dots, .rt-mark .dots { transform: translateY(-2px); }
+    .th-title { font-size: 18px; font-weight: 600; color: var(--text-main); }
+    .th-head .sb-who { font-size: 12px; }
+    .th-state { font-size: 12px; color: var(--text-faint); }
+    .is-amber { color: var(--accent-amber) !important; }
+    .is-blue { color: var(--accent-blue) !important; }
+    .is-green { color: var(--accent-green) !important; }
+    .th-meta { margin-left: auto; font-size: 12px; color: var(--text-faint); white-space: nowrap; }
+    .th-copy { font-size: 11px; color: var(--text-faint); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0 4px; margin-left: 2px; }
+    .th-copy:hover { color: var(--text-main); }
+    .th-brief { margin-top: 10px; font-size: 13px; line-height: 1.6; color: var(--text-sub); }
+    .th-brief-l { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-right: 6px; }
+    .th-faint { color: var(--text-faint); font-size: 12px; }
+    .th-convo { padding: 8px 0 12px; }
+    .th-msg { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; padding: 10px 0; }
+    .th-msg + .th-msg { margin-top: 4px; }
+    .th-msg-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; min-height: 22px; line-height: 22px; }
+    .th-author { font-weight: 600; color: var(--text-main); }
+    .th-body { min-width: 0; }
+    .th-text { font-size: 14px; line-height: 1.65; color: var(--text-body); }
+    .th-text .rich p { margin: 0; }
+    .th-text .rich p + p { margin-top: 6px; }
+    .th-fold { display: flex; align-items: center; gap: 8px; font-size: 13px; white-space: nowrap; height: 28px; cursor: pointer; min-width: 0; }
+    .th-fold:hover .th-fold-pv, .th-fold:hover .th-chev { color: var(--text-sub); }
+    .th-fold-pv { color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+    .th-chev { font-size: 10px; color: var(--text-faint); }
+    .th-fold-btn { margin-left: auto; color: var(--text-faint); font-size: 11px; }
+    .th-q { margin-top: 8px; padding-left: 12px; border-left: 2px solid var(--accent-amber); font-size: 14px; line-height: 1.65; color: var(--text-body); }
+    .th-q b { color: #b45309; font-weight: 600; }
+    html.dark .th-q b { color: var(--accent-amber); }
+    .th-q.is-blocked { border-left-color: var(--accent-amber); }
+    .th-fail { margin-top: 8px; padding: 8px 11px; border-radius: 8px; background: color-mix(in srgb, #e5534b 5%, var(--bg-surface)); border: 1px solid color-mix(in srgb, #e5534b 30%, transparent); font-size: 13px; }
+    .th-fail-h { color: var(--text-sub); }
+    .th-fail-h b { color: #e5534b; font-weight: 600; }
+    .th-fail-out { margin-top: 6px; max-height: 180px; overflow: auto; white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--text-sub); }
+    .th-fail-hint { margin-top: 6px; color: var(--text-sub); }
+    .th-fail .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .th-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 8px; }
+    .th-file-links { display: contents; }
+    .th-changes { font-size: 12.5px; color: var(--text-faint); }
+    button.th-changes:hover { color: var(--text-main); }
+    .th-working { font-size: 12px; color: var(--accent-blue); display: inline-flex; align-items: center; gap: 4px; }
+    .th-working .dots i { background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
+    .th-tag { font-size: 11px; color: var(--text-faint); border: 1px solid var(--border-subtle); border-radius: 999px; padding: 0 7px; line-height: 17px; }
+    .th-tag.is-blue { border-style: dashed; border-color: color-mix(in srgb, var(--accent-blue) 40%, transparent); }
+    .th-quote { margin-top: 6px; border-left: 2px solid var(--border-medium); padding: 2px 10px; color: var(--text-sub); font-size: 12.5px; white-space: pre-wrap; }
+    .th-quote .src { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: var(--text-faint); margin-bottom: 1px; white-space: normal; }
+    .th-ref { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 8%, transparent); border-radius: 4px; padding: 0 4px; }
+    .th-sys { display: flex; align-items: center; gap: 12px; margin: 8px 0; font-size: 11.5px; color: var(--text-faint); }
+    .th-sys::before, .th-sys::after { content: ''; flex: 1; height: 1px; background: var(--border-subtle); }
+    .th-sys.is-warn { color: var(--accent-amber); }
+    .th-empty { padding: 16px 0; color: var(--text-faint); font-size: 13px; }
+    /* the docked composer */
+    .item-dock { flex-shrink: 0; border-top: 1px solid var(--border-subtle); background: var(--bg-canvas); padding: 10px 24px 14px; }
+    .item-dock > .cmp { max-width: 760px; margin: 0 auto; }
+    .cmp { position: relative; border: 1px solid var(--border-medium); border-radius: 10px; background: var(--bg-surface); box-shadow: 0 1px 3px rgba(0, 0, 0, .04); }
+    .cmp-in { display: block; width: 100%; resize: none; border: 0; outline: none; background: transparent; padding: 9px 12px 6px; color: var(--text-body); font: inherit; font-size: 13.5px; line-height: 1.55; min-height: 52px; user-select: text; }
+    .cmp.is-compact .cmp-in { min-height: 36px; }
+    .cmp-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 8px 6px 10px; border-top: 1px solid var(--border-subtle); }
+    .cmp-gap { flex: 1; }
+    .cmp-quote { display: inline-flex; align-items: center; gap: 5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text-sub); background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 2px 7px; white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+    .cmp-x { color: var(--text-faint); }
+    .cmp-x:hover { color: var(--text-main); }
+    .cmp-trig { font-size: 12.5px; color: var(--text-faint); padding: 0 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .cmp-trig:hover { color: var(--text-main); }
+    .cmp-note { font-size: 11.5px; color: var(--text-faint); }
+    .cmp-btn { font-size: 12px; font-weight: 500; border: 1px solid var(--border-subtle); border-radius: 6px; padding: 4px 10px; color: var(--text-sub); background: var(--bg-elevated); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .cmp-btn:hover:not(:disabled) { color: var(--text-main); border-color: var(--border-medium); }
+    .cmp-btn.is-primary { border-color: var(--accent-green); color: var(--accent-green); background: var(--bg-surface); }
+    .cmp-btn.is-ghost { background: transparent; border-color: transparent; color: var(--text-faint); }
+    .cmp-btn:disabled { opacity: .5; cursor: default; }
+    .cmp-term { width: 14px; height: 14px; border-radius: 3px; background: #18181b; color: #a7f3d0; display: inline-flex; align-items: center; justify-content: center; font-family: ui-monospace, Menlo, monospace; font-size: 8px; }
+    .cmp-pop { position: absolute; left: 8px; bottom: calc(100% + 4px); z-index: 20; min-width: 260px; max-width: 520px; max-height: 240px; overflow-y: auto; background: var(--bg-surface); border: 1px solid var(--border-medium); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .14); padding: 4px; }
+    .cmp-opt { display: flex; align-items: baseline; gap: 8px; padding: 4px 8px; border-radius: 5px; cursor: pointer; font-size: 12.5px; white-space: nowrap; overflow: hidden; }
+    .cmp-opt.is-sel { background: var(--bg-elevated); }
+    .cmp-opt-l { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-main); font-size: 12px; }
+    .cmp-opt-h { color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; }
+    .cmp.is-disabled .cmp-in { opacity: .6; }
+    /* main timeline: the thread link under each item, Needs you, Message the planner */
+    .sb-thread { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; }
+    .sb-thread-link { color: var(--accent-blue); font-weight: 600; }
+    .sb-thread-link:hover { text-decoration: underline; }
+    .sb-thread-note { color: var(--text-faint); }
+    .needs-wrap { position: sticky; top: 0; z-index: 3; padding-bottom: 6px; background: var(--bg-canvas); }
+    .needs-you { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; background: #fdf3e1; border: 1px solid #f8d9a0; border-radius: 9px; padding: 8px 12px; color: #92400e; font-size: 12.5px; }
+    html.dark .needs-you { background: rgba(251, 191, 36, .08); border-color: rgba(251, 191, 36, .3); color: var(--accent-amber); }
+    .needs-you b { font-weight: 600; }
+    .needs-items { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: 6px; }
+    .needs-go { color: #b45309; font-weight: 500; text-decoration: underline; text-decoration-color: rgba(180, 83, 9, .35); text-underline-offset: 2px; }
+    html.dark .needs-go { color: var(--accent-amber); }
+    .needs-you.is-compact { margin: 12px 14px 4px; padding: 6px 10px; font-size: 12px; }
+    .needs-you.is-compact .needs-go { margin-left: auto; }
+    .planner-box { margin: 18px 0 4px; }
+    .planner-box-l { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 6px; }
+    /* right panel: Timeline tab */
+    .rt-tabs { display: flex; align-self: stretch; gap: 16px; padding: 0 12px 0 4px; flex-shrink: 0; }
+    body.item-open:not(.rt-on-timeline) .rt-tabs { border-right: 1px solid var(--border-subtle); margin-right: 4px; }
+    .rt-tab { display: flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--text-sub); border-bottom: 2px solid transparent; }
+    .rt-tab.is-active { color: var(--text-main); font-weight: 600; border-bottom-color: var(--text-main); }
+    .rt-tab .c { font-size: 10.5px; color: var(--text-faint); font-weight: 500; }
+    body.item-open.rt-on-timeline #file-tabs { opacity: 0; pointer-events: none; }
+    .rt-list { padding: 6px 14px; }
+    .rt-plan { display: flex; gap: 9px; padding: 8px 6px; font-size: 12.5px; color: var(--text-sub); line-height: 1.5; }
+    .rt-plan .avatar { width: 20px; height: 20px; font-size: 8.5px; flex-shrink: 0; }
+    .rt-plan b { color: var(--text-main); font-weight: 600; }
+    .rt-item { position: relative; padding: 8px 8px 9px 28px; border-radius: 8px; cursor: pointer; }
+    .rt-item::before { content: ''; position: absolute; left: 13px; top: 0; bottom: 0; width: 1.5px; background: var(--border-medium); }
+    .rt-item.is-planned::before { background: none; border-left: 1.5px dashed color-mix(in srgb, var(--text-faint) 40%, transparent); }
+    .rt-item:hover { background: var(--bg-elevated); }
+    .rt-mark { position: absolute; left: 6px; top: 10px; width: 16px; text-align: center; font-size: 10.5px; font-style: normal; background: var(--bg-surface); z-index: 1; line-height: 14px; color: var(--text-faint); }
+    .rt-item:hover .rt-mark { background: var(--bg-elevated); }
+    .rt-r1 { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+    .rt-title { font-size: 13px; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .rt-item.is-planned .rt-title { font-weight: 500; }
+    .rt-item .sb-who { font-size: 10.5px; }
+    .rt-meta { margin-left: auto; font-size: 11px; color: var(--text-faint); white-space: nowrap; }
+    .rt-pv { margin-top: 2px; font-size: 12px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .rt-pv.is-amber { color: #b45309 !important; }
+    html.dark .rt-pv.is-amber { color: var(--accent-amber) !important; }
+    .rt-cnt { margin-top: 3px; font-size: 11px; color: var(--accent-blue); font-weight: 600; }
+    .rt-item.is-open { background: color-mix(in srgb, var(--accent-amber) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-amber) 30%, transparent); }
+    .rt-item.is-open .rt-mark { background: transparent; }
+    .rt-item.is-open .rt-cnt { color: var(--text-sub); }
+    .rt-sec { margin: 14px 14px 0; padding-top: 12px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-faint); display: flex; justify-content: space-between; }
+    .rt-arts { padding: 6px 14px 16px; }
+    .rt-art { display: flex; width: 100%; align-items: center; gap: 8px; padding: 6px 4px; font-size: 12px; text-align: left; border-radius: 6px; }
+    .rt-art:hover { background: var(--bg-elevated); }
+    .rt-art svg { width: 13px; height: 13px; fill: none; stroke: var(--text-sub); stroke-width: 1.6; flex-shrink: 0; }
+    .rt-art-i { width: 13px; text-align: center; color: var(--text-sub); }
+    .rt-art b { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 500; color: var(--text-main); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rt-art-from { margin-left: auto; color: var(--text-faint); font-size: 11px; white-space: nowrap; }
+    .quote-pop { position: fixed; z-index: 60; display: inline-flex; align-items: center; gap: 6px; background: var(--text-main); color: var(--bg-surface); border-radius: 7px; padding: 4px 10px; font-size: 11.5px; font-weight: 500; box-shadow: 0 6px 16px rgba(0, 0, 0, .18); }
   </style>
   <!-- after the page rules, as the Play CDN placed it: utilities such as .hidden must beat component rules like .icon-btn -->
   <link rel="stylesheet" href="/static/tailwind.css">
@@ -656,6 +804,8 @@
           <!-- Task status lives inline with the title: no extra row -->
           <span id="task-status-pill" class="status-quiet"><span class="dot"></span><span id="task-status-text"></span><span class="sep">·</span><span id="task-turns-badge"></span></span>
           <span id="task-worktree-badge" class="wt-badge hidden"></span>
+          <!-- the open item (#<task>/<item>): " / Item title  ← Back to timeline" -->
+          <span id="item-crumb" class="item-crumb hidden"></span>
         </div>
 
         <div id="task-anomaly-pill" class="hidden items-center gap-1 h-8 px-2.5 rounded-lg bg-amber-500/10 text-amber-500 text-[13px]">
@@ -714,8 +864,11 @@
           <div id="view-thread"></div>
           <div id="view-timeline" class="hidden"></div>
           <div id="view-audit" class="hidden space-y-4"></div>
+          <div id="view-item" class="hidden"></div>
         </div>
       </div>
+      <!-- the open item's composer, docked under its thread -->
+      <div id="item-dock" class="item-dock hidden"></div>
       <button id="jump-latest" type="button" class="jump-latest hidden" onclick="jumpToLatest()">
         <svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg><span></span>
       </button>
@@ -727,25 +880,29 @@
     <!-- RIGHT: FILE PANEL -->
     <aside id="right-inspector" class="flex-shrink-0 bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] flex flex-col h-full z-10" style="width: 420px; min-width: 260px; max-width: 80vw;">
       <div id="inspector-bar" class="bar">
+        <!-- while an item is open: Timeline | Files -->
+        <div id="right-tabs" class="rt-tabs hidden" role="tablist" aria-label="Right panel"></div>
         <div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div>
         <!-- Open another of the task's files: an icon button with the native select laid over it -->
-        <label class="icon-btn file-picker" title="Open a file from this task">
+        <label id="inspector-picker" class="icon-btn file-picker" title="Open a file from this task">
           <svg viewBox="0 0 24 24"><path d="M8 9.5l4-4 4 4M8 14.5l4 4 4-4"/></svg>
           <select id="inspector-file-selector" onchange="if (this.value) openWorkspaceFile(this.value); this.value = ''" aria-label="Open a file from this task"></select>
         </label>
-        <button onclick="copyActiveFileContent()" class="icon-btn" title="Copy file content">
+        <button id="inspector-copy-btn" onclick="copyActiveFileContent()" class="icon-btn" title="Copy file content">
           <svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg>
         </button>
       </div>
       <!-- File metadata: one line, same height as the task goal row so both
            dividers sit on one horizontal line across the window -->
-      <div class="pane-sub border-b border-[var(--border-subtle)]">
+      <div id="inspector-meta-row" class="pane-sub border-b border-[var(--border-subtle)]">
         <div id="inspector-file-meta" class="file-meta" onclick="if (this.classList.contains('is-clipped') || this.classList.contains('is-open')) this.classList.toggle('is-open')"></div>
       </div>
 
-      <div class="flex-1 overflow-y-auto px-5 pt-4 pb-6">
+      <div id="inspector-scroll" class="flex-1 overflow-y-auto px-5 pt-4 pb-6">
         <div id="inspector-file-content" class="text-[13px] text-[var(--text-sub)] leading-relaxed"></div>
       </div>
+      <!-- while an item is open: the main timeline, compact, and the thread's artifacts -->
+      <div id="right-timeline" class="flex-1 overflow-y-auto hidden"></div>
     </aside>
 
   </div>
@@ -828,6 +985,9 @@
   </div>
 
   <!-- TOAST FEEDBACK -->
+  <!-- text selected in a ref while an item is open -->
+  <button id="quote-pop" type="button" class="quote-pop hidden">❝ Quote in reply</button>
+
   <div id="toast-container" class="fixed bottom-4 right-4 z-50 pointer-events-none"></div>
 
   <!-- JAVASCRIPT APPLICATION -->
@@ -1002,8 +1162,9 @@
       });
     }
 
-    // Select Active Task
-    function selectTask(tid) {
+    // Select Active Task. keepItem: the route chose the task and the item to open in it.
+    function selectTask(tid, keepItem) {
+      if (!keepItem && currentItemKey) leaveItemRoute();
       currentTaskId = tid;
       renderTasksList();
       renderTaskHeader();
@@ -1116,6 +1277,7 @@
 
     // Switch View Mode (Thread / Timeline / Audit)
     function switchViewMode(mode) {
+      if (currentItemKey) leaveItemRoute();
       currentViewMode = mode;
       ['thread', 'timeline', 'audit'].forEach(function(m) {
         const on = m.toUpperCase() === mode;
@@ -1154,6 +1316,11 @@
     }
 
     function renderActiveView() {
+      var itask = currentItemKey ? TASKS_DATA.find(function(t) { return t.id === currentTaskId; }) : null;
+      var itemOpen = !!(itask && isPlanTask(itask) && itemByKey(itask, currentItemKey));
+      if (!itemOpen) currentItemKey = null;
+      syncItemMode(itemOpen);
+      if (itemOpen) { renderItemView(itask); syncJumpLatest(); return; }
       if (currentViewMode === 'THREAD') renderThread();
       else if (currentViewMode === 'TIMELINE') renderTimeline();
       else if (currentViewMode === 'AUDIT') renderAudit();
@@ -1200,6 +1367,8 @@
       openFile: function(k) { openWorkspaceFile(k); },
       fetchDiff: function(ref) { fetchDiff(ref); },
       submitItemAction: function(t, k, a) { submitItemAction(t, k, a); },
+      openItem: function(k) { openItem(k); },
+      messagePlanner: function(text) { return messagePlanner(text); },
     };
 
     function drawStream(container, task, blocks) {
@@ -1331,6 +1500,8 @@
       const nextSeen = {};
 
       var blocks = newStreamBlocks(), fresh = 0;
+      var needs = needsYouModel(task);
+      if (needs) blocks.add('needs', { kind: 'needs', model: needs });
       var story = storyItems(task);
       var mark = function(out, key) {
         if (seen && !seen[key]) { fresh++; out = markNew(out); }
@@ -1362,6 +1533,7 @@
         });
       }
       blocks.add('tail', renderPlanTail(task));
+      if (task.status === 'EXPLORING') blocks.add('planner-box', { kind: 'planner', model: plannerBoxModel(task) });
 
       drawStream(container, task, blocks);
       streamState.seen[task.id] = nextSeen;
@@ -1376,6 +1548,217 @@
         streamState.pendingNew += fresh;
       }
       syncJumpLatest();
+    }
+
+    // ---- The thread view of one item: #<task>/<item> (docs/design/item-threads.md, Dashboard) -----
+    // Opening an item switches the center to its thread (app/item-view.js) with the composer docked
+    // under it (app/composer.js), and the right panel to a Timeline tab (app/right-timeline.js).
+    let currentItemKey = null;
+    let rightTab = 'timeline';   // 'timeline' | 'files', while an item is open
+    var itemViewState = { key: null, blocks: 0 };
+
+    function findTaskByRef(ref) {
+      return TASKS_DATA.find(function(t) { return t.id === ref; }) ||
+        TASKS_DATA.find(function(t) { return taskLabel(t) === ref; }) || null;
+    }
+
+    // The route changed (the "N messages" link, Back, a pasted URL): show what it names.
+    function applyItemRoute() {
+      var r = parseItemRoute(window.location.hash);
+      if (!r) { if (currentItemKey) { currentItemKey = null; renderActiveView(); } return; }
+      var task = findTaskByRef(r.task);
+      if (!task) return;  // not loaded yet: the first load reads the route itself
+      currentItemKey = r.item && itemByKey(task, r.item) ? r.item : null;
+      if (currentItemKey) rightTab = 'timeline';
+      if (task.id !== currentTaskId) selectTask(task.id, true);
+      else renderActiveView();
+    }
+
+    function openItem(key) {
+      var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      if (!task) return;
+      var h = itemRoute(task.id, key);
+      if (window.location.hash === h) applyItemRoute();
+      else window.location.hash = h;  // hashchange applies it, and Back returns here
+    }
+
+    // Leave the item route without rendering (the caller renders).
+    function leaveItemRoute() {
+      currentItemKey = null;
+      if (window.location.hash) {
+        try { history.pushState(null, '', window.location.pathname + window.location.search); } catch (e) {}
+      }
+    }
+
+    function closeItem() {
+      var key = currentItemKey;
+      if (!key) return;
+      leaveItemRoute();
+      renderActiveView();
+      var el = document.querySelector('[data-eid="item:' + key + '"]');  // back where the item sits on the timeline
+      var sc = document.getElementById('center-scroll');
+      if (el) sc.scrollTop += el.getBoundingClientRect().top - sc.getBoundingClientRect().top - 64;  // below the Needs you banner
+    }
+
+    function overlayOpen() {
+      return !document.getElementById('view-menu').classList.contains('hidden') ||
+        ['modal-extend-budget', 'modal-resolve-task'].some(function(id) { return !document.getElementById(id).classList.contains('hidden'); }) ||
+        inspectorOverlay;
+    }
+
+    // Show the item view or the task's view: which regions are shown, the crumb, the right panel's tabs.
+    function syncItemMode(on) {
+      document.body.classList.toggle('item-open', on);
+      document.body.classList.toggle('rt-on-timeline', on && rightTab === 'timeline');
+      ['thread', 'timeline', 'audit'].forEach(function(m) {
+        document.getElementById('view-' + m).classList.toggle('hidden', on || m.toUpperCase() !== currentViewMode);
+      });
+      document.getElementById('view-item').classList.toggle('hidden', !on);
+      document.getElementById('task-head').classList.toggle('hidden', on);
+      document.getElementById('item-crumb').classList.toggle('hidden', !on);
+      document.getElementById('right-tabs').classList.toggle('hidden', !on);
+      var timeline = on && rightTab === 'timeline';
+      ['inspector-picker', 'inspector-copy-btn', 'inspector-meta-row', 'inspector-scroll'].forEach(function(id) {
+        document.getElementById(id).classList.toggle('hidden', timeline);
+      });
+      document.getElementById('right-timeline').classList.toggle('hidden', !timeline);
+      if (!on) {
+        itemViewState.key = null;
+        ['view-item', 'item-dock', 'item-crumb', 'right-tabs', 'right-timeline'].forEach(function(id) { window.blastUI.clear(document.getElementById(id)); });
+        document.getElementById('item-dock').classList.add('hidden');
+        hideQuotePop();
+      }
+    }
+
+    var ITEM_CTX = {
+      openFile: function(k) { openWorkspaceFile(k); },
+      fileModel: function(f) { return fileModel(f); },
+      copyText: function(t) { copyText(t); },
+    };
+
+    function renderItemView(task) {
+      var it = itemByKey(task, currentItemKey);
+      var thread = itemThread(task, it.key);
+      var header = itemHeader(task, it, thread);
+      var comp = composerModel(task, it, thread);
+      var scroller = document.getElementById('center-scroll');
+      var id = task.id + '/' + it.key;
+      var switched = itemViewState.key !== id;
+      var nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
+      var grew = thread.blocks.length > itemViewState.blocks;
+
+      window.blastUI.renderItemView(document.getElementById('view-item'), {
+        task: task, item: it, thread: thread, header: header, composerReason: comp.visible ? '' : comp.reason, ctx: ITEM_CTX });
+      var dock = document.getElementById('item-dock');
+      dock.classList.toggle('hidden', !comp.visible);
+      if (comp.visible) {
+        window.blastUI.renderComposer(dock, {
+          draftKey: task.id + ':' + it.key, buttons: comp.buttons, placeholder: comp.placeholder, autoFocus: false,
+          candidates: function(trigger, query) { return completionCandidates(task, FILES_DATA, trigger, query); },
+          onAction: function(act, text) { return itemComposerAction(task.id, it.key, act, text, comp); },
+        });
+      } else {
+        window.blastUI.clear(dock);
+      }
+      window.blastUI.renderItemCrumb(document.getElementById('item-crumb'), { title: header.title, onBack: closeItem });
+      window.blastUI.renderRightTabs(document.getElementById('right-tabs'), {
+        active: rightTab, timelineCount: workItemsOf(task).length, filesCount: openTabs.length,
+        onPick: function(tab) { rightTab = tab; renderActiveView(); } });
+      if (rightTab === 'timeline') {
+        window.blastUI.renderRightTimeline(document.getElementById('right-timeline'), {
+          needs: needsYouModel(task), rows: compactTimeline(task, it.key), artifacts: threadArtifacts(it, thread),
+          onOpen: openItem, onOpenFile: openWorkspaceFile });
+      }
+      document.title = header.title + ' · ' + task.title + ' · BLAST';
+
+      itemViewState.key = id;
+      itemViewState.blocks = thread.blocks.length;
+      if (switched) requestAnimationFrame(function() { scroller.scrollTop = scroller.scrollHeight; });
+      else if (grew && nearBottom) scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
+    }
+
+    // A composer button: POST /api/items/<reply|drop|approve|reject>, or copy the session command.
+    // Resolves true when the server took it (the composer then clears the draft and the quote).
+    function itemComposerAction(taskId, key, act, text, comp) {
+      if (act === 'session') {
+        var b = comp.buttons.find(function(x) { return x.act === 'session'; });
+        if (b) copyText(b.command);
+        return false;
+      }
+      var req = composerRequest(act, text);
+      if (!req) { showToast(act === 'reject' ? 'Write the reason first' : 'Write a reply first'); return false; }
+      return fetch('/api/items/' + req.endpoint, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.assign({ project: currentProjectId, task: taskId, item: key, author: 'human' }, req.body)),
+      }).then(function(res) {
+        return res.json().catch(function() { return {}; }).then(function(b) { return { ok: res.ok, b: b }; });
+      }).then(function(r) {
+        var word = { reply: 'replied to', fresh: 'started fresh on', drop: 'dropped', approve: 'approved', reject: 'rejected' }[act] || act;
+        if (r.ok) showToast('✓ ' + word + ' ' + key);
+        else showToast((r.b.error || 'Failed') + (r.b.next ? ' — next: ' + r.b.next : ''));
+        loadLiveState();
+        return r.ok;
+      }).catch(function(err) { showToast('Server error: ' + err.message); return false; });
+    }
+
+    // "Message the planner" (a task-level message). The server has no endpoint that writes one yet:
+    // reply_task refuses the planner's item and no other route takes a person's free text on a task.
+    var PLANNER_MESSAGE_NOTE = 'not available yet: the server takes no task-level message';
+    function plannerBoxModel(task) {
+      return { draftKey: task.id + ':@planner', disabled: true, note: PLANNER_MESSAGE_NOTE };
+    }
+    function messagePlanner() {
+      showToast('Message the planner is ' + PLANNER_MESSAGE_NOTE);
+      return false;
+    }
+
+    // ---- Quote in reply: text selected in a ref while an item is open --------------------------------
+    var pendingQuote = null;
+    function hideQuotePop() {
+      pendingQuote = null;
+      var pop = document.getElementById('quote-pop');
+      if (pop) pop.classList.add('hidden');
+    }
+    function selectionQuote() {
+      var sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.rangeCount || !currentFileKey) return null;
+      var range = sel.getRangeAt(0);
+      if (!document.getElementById('inspector-file-content').contains(range.commonAncestorContainer)) return null;
+      var text = String(sel).trim();
+      if (!text) return null;
+      var lineOf = function(node) {
+        var el = node.nodeType === 1 ? node : node.parentElement;
+        var row = el && el.closest('[id^="code-L"]');
+        return row ? parseInt(row.id.slice(6), 10) : 0;
+      };
+      var a = lineOf(range.startContainer), b = lineOf(range.endContainer);
+      var lines = a && b ? (a === b ? 'L' + a : 'L' + Math.min(a, b) + '–' + Math.max(a, b)) : '';
+      return { source: currentFileKey, lines: lines, text: text.slice(0, 2000), rect: range.getBoundingClientRect() };
+    }
+    function syncQuotePop() {
+      var dock = document.getElementById('item-dock');
+      var q = currentItemKey && !dock.classList.contains('hidden') ? selectionQuote() : null;
+      if (!q) { hideQuotePop(); return; }
+      pendingQuote = q;
+      var pop = document.getElementById('quote-pop');
+      pop.classList.remove('hidden');
+      pop.style.top = Math.max(8, q.rect.top - 34) + 'px';
+      pop.style.left = Math.max(8, Math.min(window.innerWidth - 150, q.rect.left)) + 'px';
+    }
+    function initQuotePop() {
+      var pop = document.getElementById('quote-pop');
+      pop.addEventListener('mousedown', function(e) { e.preventDefault(); });  // keep the selection
+      pop.addEventListener('click', function() {
+        if (!pendingQuote || !currentItemKey) return;
+        var draftKey = currentTaskId + ':' + currentItemKey;
+        window.blastUI.store.quotes.set(draftKey, { source: pendingQuote.source, lines: pendingQuote.lines, text: pendingQuote.text });
+        window.getSelection().removeAllRanges();
+        hideQuotePop();
+        var box = document.querySelector('#item-dock textarea');
+        if (box) box.focus();
+      });
+      document.addEventListener('mouseup', function() { setTimeout(syncQuotePop, 0); });
+      document.getElementById('inspector-scroll').addEventListener('scroll', hideQuotePop, { passive: true });
     }
 
 
@@ -1466,7 +1849,7 @@
       var btn = document.getElementById('jump-latest');
       var away = sc.scrollHeight - sc.scrollTop - sc.clientHeight > 160;
       if (!away) streamState.pendingNew = 0;
-      var show = currentViewMode === 'THREAD' && away && streamState.pendingNew > 0;
+      var show = !currentItemKey && currentViewMode === 'THREAD' && away && streamState.pendingNew > 0;
       btn.classList.toggle('hidden', !show);
       if (show) btn.querySelector('span').textContent =
         streamState.pendingNew + (streamState.pendingNew === 1 ? ' new entry' : ' new entries');
@@ -1683,6 +2066,7 @@
     function openWorkspaceFile(filepath) {
       var key = resolveFileKey(filepath) || filepath;
       tabsClosedForTask = null;
+      if (currentItemKey && rightTab !== 'files') { rightTab = 'files'; renderActiveView(); }
 
       if (!rightInspectorOpen) toggleRightInspector();
 
@@ -2218,6 +2602,8 @@
             initialTaskPicked = true;
             restoreTaskFilter();
             currentTaskId = topTaskId() || defaultTaskId();
+            var route = parseItemRoute(window.location.hash), rtask = route && findTaskByRef(route.task);
+            if (rtask) { currentTaskId = rtask.id; currentItemKey = route.item && itemByKey(rtask, route.item) ? route.item : null; }
           } else if (!TASKS_DATA.some(function(t) { return t.id === currentTaskId; })) {
             currentTaskId = topTaskId() || defaultTaskId();
           }
@@ -2262,9 +2648,11 @@
     document.addEventListener('keydown', function(e) {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') {
         if (e.key === 'Escape') closeModals();
+        if (e.key === 'Escape' && e.target.closest('.cmp')) e.target.blur();  // the next Esc goes back to the timeline
         return;
       }
-      if (e.key === 'Escape') { closeViewMenu(); closeModals(); dismissInspectorOverlay(); }
+      if (e.key === 'Escape' && currentItemKey && !overlayOpen()) closeItem();
+      else if (e.key === 'Escape') { closeViewMenu(); closeModals(); dismissInspectorOverlay(); }
       else if (e.key === '[') toggleLeftSidebar();
       else if (e.key === ']') toggleRightInspector();
       else if (e.key === 't' || e.key === 'T') toggleTheme();
@@ -2298,6 +2686,8 @@
       document.addEventListener('mousedown', function(e) {
         if (!e.target.closest('#view-menu-wrap')) closeViewMenu();
       });
+      window.addEventListener('hashchange', applyItemRoute);
+      initQuotePop();
       initLiveConnection();
     });
 
