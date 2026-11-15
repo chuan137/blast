@@ -24,7 +24,7 @@ dev = ["pytest>=8.0"]
 packages = ["blast", "blast.core", "blast.cli", "blast.agents", "blast.harness", "blast.flows", "blast.reviewer", "blast.extract", "blast.pipeline"]
 
 [tool.setuptools.package-data]
-blast = ["static/*.html", "static/app/*.js", "static/vendor/*.js", "skills/*/SKILL.md", "prompts/*.md", "prompts/*/*.md"]
+blast = ["static/*.html", "static/*.css", "static/app/*.js", "static/vendor/*.js", "skills/*/SKILL.md", "prompts/*.md", "prompts/*/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

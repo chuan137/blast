@@ -645,3 +645,12 @@ def test_every_module_is_preloaded_so_the_import_chain_is_not_fetched_one_level_
     static = resources.files("blast").joinpath("static")
     shipped = {f"/static/{d}/{f.name}" for d in ("app", "vendor") for f in static.joinpath(d).iterdir() if f.name.endswith(".js")}
     assert preloaded == shipped
+
+
+def test_the_page_uses_its_own_built_stylesheet_not_the_tailwind_cdn(server):
+    html = ui_html().decode()
+    assert "cdn.tailwindcss.com" not in html and 'href="/static/tailwind.css"' in html
+    with embeddings._DIRECT.open(server.url + "/static/tailwind.css", timeout=5) as r:
+        css = r.read().decode()
+        assert r.headers["Content-Type"].startswith("text/css") and r.headers["ETag"]
+    assert ".flex{" in css and ".hidden{" in css  # the utilities the page's classes name are in it
