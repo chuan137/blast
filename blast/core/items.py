@@ -73,6 +73,7 @@ class Item:
     payload: Any = None  # role-specific, opaque to the harness
     group: Optional[str] = None  # display only
     by: Optional[str] = None  # the director item whose REPORT proposed it (set by the engine)
+    under: Optional[str] = None  # the message it is a subthread of: a question hangs under the proposal that raised it
 
     @classmethod
     def from_record(cls, rec: Mapping[str, Any]) -> "Item":
@@ -83,7 +84,8 @@ class Item:
             model=rec.get("model"), after=tuple(rec.get("after") or ()),
             max_attempts=DEFAULT_MAX_ATTEMPTS if mx is None else mx,
             final=bool(rec.get("final")), approve=bool(rec.get("approve")),
-            payload=rec.get("payload"), group=rec.get("group"), by=rec.get("by") or None)
+            payload=rec.get("payload"), group=rec.get("group"), by=rec.get("by") or None,
+            under=rec.get("under") or None)
 
     def to_fields(self) -> Dict[str, Any]:
         """The item's fields as they are written on an ITEM record."""
@@ -92,6 +94,8 @@ class Item:
                "approve": self.approve, "payload": self.payload, "group": self.group}
         if self.by:
             out["by"] = self.by
+        if self.under:
+            out["under"] = self.under
         return out
 
 
@@ -505,7 +509,10 @@ def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mappi
                 raise ItemRejected(f"item {it.key!r} is already on the board with different content")
             continue
         new[it.key] = it
+    ids = {r.get("id") for r in entries}
     for it in new.values():
+        if it.under and it.under not in ids:
+            raise ItemRejected(f"item {it.key!r} is under {it.under!r}, which is no message of the task")
         for a in it.after:
             if a in dropped:
                 raise ItemRejected(f"item {it.key!r} waits for {a!r}, which was dropped")

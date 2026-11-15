@@ -1414,6 +1414,14 @@ def _derive_key(title: str, taken) -> str:
     return key
 
 
+def _entry_id(tid: str, ref: Optional[str]) -> Optional[str]:
+    """``--under``: a message id as written (t14.6) or without the task (6)."""
+    if not ref:
+        return None
+    ref = ref.strip()
+    return ref if "." in ref else f"{tid}.{ref}"
+
+
 def cmd_add(args, eng):
     """A person adds an item; it runs through the gates like any other. Not gated by approve.
     With ``--new`` the words are the title of a new ``manual`` task that holds just this item;
@@ -1432,7 +1440,7 @@ def cmd_add(args, eng):
     key = args.key or _derive_key(title, items_of(t["entries"]))
     item: Dict[str, Any] = {"key": key, "title": title, "role": args.role, "model": args.model,
                             "after": _split_ids(args.after), "payload": _json_arg(args.payload, "--payload"),
-                            "group": args.group}
+                            "group": args.group, "under": _entry_id(tid, args.under)}
     roles = _roles()
     _check_available([item], roles)
     added = eng.add_items(tid, [item], roles=roles, author=_author(args, "human"))
@@ -1450,8 +1458,8 @@ def _add_new(args, eng: BlastEngine) -> None:
     title = " ".join(args.words or []).strip()
     if not title:
         raise CliError("blast bb add --new needs a TITLE: one line for people")
-    if args.after:
-        raise CliError("--after names items of the same task; a new task has none yet")
+    if args.after or args.under:
+        raise CliError("--after and --under name things of the same task; a new task has none yet")
     author = _author(args, "human")
     roles = _roles()
     key = args.key or _derive_key(title, {})
@@ -2040,6 +2048,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--model", help="a model the role allows")
     sp.add_argument("--payload", metavar="JSON|@FILE", help="role-specific payload, e.g. {\"target\": ..., \"success\": ...}")
     sp.add_argument("--group", help="display-only group label")
+    sp.add_argument("--under", metavar="MSG", help="the message (t14.6) this item is a subthread of: a question "
+                    "for a person hangs under the proposal that raised it")
     sp.add_argument("--new", action="store_true",
                     help="create a new manual task (no planner) holding just this item; all words are the title")
     sp.add_argument("--auto", action="store_true", help="with --new: tag the new task auto so agents run it")

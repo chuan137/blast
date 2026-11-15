@@ -202,6 +202,25 @@ export function askerOf(task, it) {
   return { key: by, role: role, session: runs.length ? runResumeCommand(runs[runs.length - 1]) : '' };
 }
 
+// The subthread links under a message: one line per question item hanging under it, as a link into its
+// thread. Neither the question's conversation nor its answer shows on the main thread.
+// A resolved question also shows its answer, the last reply before it was resolved, nested under the line.
+// [{ key, title, st, open, mark, label, replies, answer: { speaker, html } | null }]
+export function subthreadModel(task, blocks) {
+  return blocks.map(function(b) {
+    var it = b.it, st = storyState(it), link = threadLink(task, it);
+    var open = st === 'you' || st === 'planned';
+    var last = st === 'done' ? lastOf((b.entries || []).filter(function(e) { return e.action === 'HUMAN_REPLY' && !e.reject; })) : null;
+    return {
+      answer: last ? { speaker: speakerModel(last), html: renderLead(cleanLead(String(last.text || last.summary || '').trim())) } : null,
+      key: it.key, title: it.title || it.key, st: open ? 'open' : st, open: open,
+      mark: open ? '?' : { done: '✓', blocked: '!', dropped: '–' }[st] || '?',
+      label: open ? (st === 'you' ? 'waits for you' : 'question') : { done: 'resolved', blocked: 'rejected', dropped: 'dropped' }[st] || st,
+      replies: link && link.label ? link.label : '',
+    };
+  });
+}
+
 export function replies(n) { return n + (n === 1 ? ' reply' : ' replies'); }
 
 // The line under an item once its thread has a conversation (Slack's rule: no replies, no link):

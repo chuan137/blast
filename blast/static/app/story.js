@@ -6,7 +6,7 @@ import { useEffect } from 'preact/hooks';
 import { html } from './html.js';
 import { expand, drafts, diffs } from './store.js';
 import { Icon } from './icons.js';
-import { SpeakerName } from './blocks.js';
+import { SpeakerName, Subthreads } from './blocks.js';
 import { FileLinks } from './file-link.js';
 import { Block } from './html-bridge.js';
 import { useTick } from './hooks.js';
@@ -120,6 +120,7 @@ export function StoryBlock({ model: m, ctx }) {
     <${FileLinks} files=${m.files} cls="sb-files" ctx=${ctx} />
     ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
     ${m.thread ? html`<${ThreadLine} thread=${m.thread} ctx=${ctx} />` : null}
+    <${Subthreads} items=${m.questions} ctx=${ctx} />
   </article>`;
 }
 

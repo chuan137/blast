@@ -134,8 +134,19 @@ export function storyState(it) {
   return s === 'waiting' || s === 'ready' ? 'planned' : s;
 }
 
+// Where a question item hangs as a subthread: 'msg:<id>' for the message it is under (``under``), or
+// 'item:<key>' for the director item whose report raised it when that report is folded into its block.
+// null: it is not a subthread and stays a block of its own.
+export function subthreadOf(task, it) {
+  if (!it || !it.under) return null;
+  var e = entriesOf(task).find(function(x) { return x.id === it.under; });
+  if (e && !FOLDED[e.action] && e.action !== 'ITEM' && e.kind !== 'event') return 'msg:' + e.id;
+  if (it.by && itemByKey(task, it.by)) return 'item:' + it.by;
+  return null;
+}
+
 export function storyItems(task) {
-  var byKey = {}, used = {}, past = [], future = [], n = 0;
+  var byKey = {}, used = {}, past = [], future = [], nested = {}, n = 0;
   itemsOf(task).forEach(function(it) { byKey[it.key] = { kind: 'block', it: it, runs: [], entries: [] }; });
   var runs = (task.runs || []).slice().sort(function(a, b) { return (a.started_at || 0) - (b.started_at || 0); });
   var within = function(r, e) {
@@ -161,6 +172,9 @@ export function storyItems(task) {
   });
   Object.keys(byKey).forEach(function(k) {
     var b = byKey[k], st = storyState(b.it);
+    // a question under a message is that message's subthread: a link there, not a block of its own
+    var parent = subthreadOf(task, b.it);
+    if (parent) { (nested[parent] = nested[parent] || []).push(b); return; }
     var blk = currentBlock(b.entries), retry = lastOf(b.entries, 'RETRY');
     if (b.runs.length) {
       var allRuns = b.runs, allEntries = b.entries;
@@ -200,7 +214,7 @@ export function storyItems(task) {
   });
   past.forEach(function(x) { x.n = n++; });
   past.sort(function(a, b) { return (a.ts - b.ts) || (a.n - b.n); });
-  return { past: past, future: future };  // future stays in board order
+  return { past: past, future: future, nested: nested };  // future stays in board order
 }
 
 // The item's BLOCKED that still holds: the last one, unless a RETRY or an accepting reply came after it

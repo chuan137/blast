@@ -1247,3 +1247,14 @@ def test_retry_clears_an_unanswered_ask_and_a_stale_answer(run, engine):
     run("bb", "retry", "t1/a")
     t = engine.get_blackboard_state()["tasks"]["t1"]
     assert pending_reply(t["entries"], "a") is None and _state(engine, "a") == "ready"
+
+
+def test_add_under_hangs_a_question_under_a_message(run, engine):
+    _gated(engine, approve="none", items=[{"key": "a", "title": "A", "role": "explorer"}])
+    msg = next(e["id"] for e in engine.get_blackboard_state("t1")["entries"] if e.get("action") == "ITEM")
+    num = msg.split(".")[1]
+    code, _, err = run("bb", "add", "t1", "Which size?", "--role", "human", "--key", "q", "--under", num)
+    assert code == 0, err
+    assert _last(engine, "ITEM")["under"] == msg                # 6 is read as t1.6
+    code, _, err = run("bb", "add", "t1", "Other?", "--role", "human", "--key", "r", "--under", "t1.999")
+    assert code != 0 and "no message of the task" in err

@@ -1401,7 +1401,7 @@ class BlackboardMixin:
                 writes.append(self._put(state, task, RETRY, author=author, item=k, summary=f"retry {k}"))
             if batch:
                 mode = t.get("approve") or "none"
-                gated = [replace(it, by=key, approve=mode == "all" or (
+                gated = [replace(it, by=key, under=report["id"], approve=mode == "all" or (
                     mode == "writes" and roles.get(it.role, RoleTraits()).writes)) for it in batch]
                 # Against the board as it is after the DROP: an item may not wait on a key dropped here.
                 for it in validate_add(t, gated, roles=roles, from_handler=False):

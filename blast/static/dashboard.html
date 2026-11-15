@@ -771,6 +771,26 @@
     .cmp-opt-h { color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; }
     .cmp.is-disabled .cmp-in { opacity: .6; }
     /* main timeline: the line under an item whose thread has a conversation, Needs you, Message the planner */
+    .subthreads { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin-top: 7px; }
+    .subthread { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; padding: 2px 8px 2px 4px; margin-left: -4px;
+      border: 0; border-radius: 7px; background: none; font: inherit; font-size: 12.5px; color: var(--text-sub); cursor: pointer; text-align: left; }
+    .subthread:hover { background: var(--bg-hover, color-mix(in srgb, var(--text-main) 6%, transparent)); }
+    .subthread .st-mark { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px;
+      border-radius: 999px; font-style: normal; font-size: 10px; font-weight: 700; color: var(--text-faint);
+      border: 1.5px solid var(--border-subtle); }
+    .subthread.is-open .st-mark { color: var(--accent-amber); border-color: var(--accent-amber); }
+    .subthread.is-done .st-mark { color: #fff; background: var(--text-faint); border-color: var(--text-faint); }
+    .subthread .st-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--accent-blue); }
+    .subthread:hover .st-title { text-decoration: underline; text-underline-offset: 2px; }
+    .subthread .st-state { flex-shrink: 0; color: var(--text-faint); }
+    .subthread.is-open .st-state { color: var(--accent-amber); }
+    .subthread .st-replies { flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; color: var(--accent-blue); }
+    .subthread .st-replies svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .st-answer { display: flex; gap: 6px; align-items: baseline; max-width: 100%; margin: 0 0 3px 18px; padding-left: 8px;
+      border-left: 2px solid var(--border-subtle); font-size: 12.5px; color: var(--text-body); }
+    .st-answer .msg-author { flex-shrink: 0; font-size: 12px; }
+    .st-answer-text { min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .st-answer-text p { margin: 0; }
     .sb-thread { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: 7px; font-size: 12.5px; }
     .sb-thread-link { display: inline-flex; align-items: center; gap: 6px; color: var(--accent-blue); font-weight: 600; }
     .sb-thread-link:hover { text-decoration: underline; text-underline-offset: 2px; }
@@ -1660,7 +1680,7 @@
       var blocks = newStreamBlocks(), fresh = 0;
       var needs = needsYouModel(task);
       if (needs) blocks.add('needs', { kind: 'needs', model: needs });
-      var story = storyItems(task);
+      var story = storyItems(task), placed = {};
       var mark = function(out, key) {
         if (seen && !seen[key]) { fresh++; out = markNew(out); }
         nextSeen[key] = 1;
@@ -1695,9 +1715,17 @@
           else if (e.action === 'DECIDER_CHECK') out = renderDeciderRow(e, false);
           else out = renderMessage(e, false, null, { model: entryModel(task, e) });
         }
+        // the questions hanging under this message or item: links into their threads
+        var under = it.kind === 'block' ? 'item:' + it.it.key : it.kind === 'entry' ? 'msg:' + it.e.id : '';
+        if (under && story.nested[under] && out && out.model && (out.kind === 'msg' || out.kind === 'story')) {
+          out.model.questions = subthreadModel(task, story.nested[under]);
+          placed[under] = 1;
+        }
         blocks.add(key ? 'p:' + key : 'x', key ? mark(out, key) : out);
       });
       flush();
+      // a question whose message is not drawn here stays a block of its own
+      Object.keys(story.nested).forEach(function(k) { if (!placed[k]) story.future = story.future.concat(story.nested[k]); });
       if (story.future.length) {  // what waits for a person, then what the plan does next, below the present
         var waiting = story.future.filter(function(b) { return storyState(b.it) === 'you'; });
         var planned = story.future.filter(function(b) { return storyState(b.it) !== 'you'; });

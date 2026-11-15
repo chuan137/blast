@@ -1,4 +1,5 @@
 import os
+from dataclasses import replace
 import json
 import time
 from pathlib import Path
@@ -828,6 +829,18 @@ def test_a_directors_report_records_which_item_proposed_each_item(engine):
     engine.report_item(tid, "p", "Ask first.", roles=roles, items=[{"key": "q", "title": "Which size?", "role": "human"}])
     ent = [e for e in engine.get_blackboard_state(tid)["entries"] if e.get("action") == "ITEM"]
     assert [(e["key"], e.get("by")) for e in ent] == [("p", None), ("q", "p")]
+    report = next(e for e in engine.get_blackboard_state(tid)["entries"] if e.get("action") == "REPORT")
+    assert ent[1]["under"] == report["id"]                      # and hangs under that report as a subthread
+
+
+def test_an_item_may_hang_under_a_message_of_the_task_and_nothing_else(engine):
+    tid = _items_task(engine)
+    ids = [e["id"] for e in engine.get_blackboard_state(tid)["entries"]]
+    engine.add_items(tid, [replace(_it("q", "human"), under=ids[-1])], roles=ITEM_ROLES)
+    rec = [e for e in engine.get_blackboard_state(tid)["entries"] if e.get("key") == "q"][0]
+    assert rec["under"] == ids[-1]
+    with pytest.raises(ItemRejected, match="no message of the task"):
+        engine.add_items(tid, [replace(_it("r", "human"), under="t99.1")], roles=ITEM_ROLES)
 
 
 def test_reply_and_task_record_who_typed_them_only_when_given(engine):
