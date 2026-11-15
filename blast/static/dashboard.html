@@ -1321,10 +1321,23 @@
     // VIEW 1: the deliberation as a chat stream. Agents' entries are messages;
     // decider checks, budget extensions and reopenings are one quiet line in
     // between. Live updates append without losing what the reader opened.
-    var streamState = { taskId: null, seen: {}, expand: {}, pendingNew: 0 };
+    var streamState = { taskId: null, seen: {}, pendingNew: 0 };
+    // What the reader opened lives in the UI store (app/store.js); this is the same data as a plain object
+    streamState.expand = new Proxy({}, {
+      get: function(_, k) { return window.blastUI.store.expand.peek(k); },
+      set: function(_, k, v) { window.blastUI.store.expand.set(k, v); return true; },
+      has: function(_, k) { return window.blastUI.store.expand.peek(k) !== undefined; },
+    });
 
     // The thread is a list of blocks of markup, each with a key that stays the same from one
     // refresh to the next (so its DOM is reused); app/html-bridge.js draws them.
+    // A block that arrived since the last render animates in
+    function markNew(out) {
+      if (typeof out === 'string') return out.replace(/^<(\w+) class="/, '<$1 class="is-new ');
+      if (out) out.model.isNew = true;
+      return out;
+    }
+
     function newStreamBlocks() {
       var list = [], used = {};
       return {
@@ -1334,14 +1347,20 @@
           var k = key, n = 1;
           while (used[k]) k = key + '#' + (++n);
           used[k] = 1;
-          list.push({ key: k, html: out });
+          list.push(typeof out === 'string' ? { key: k, html: out } : { key: k, kind: out.kind, model: out.model });
         },
       };
     }
 
+    // What thread components call back into
+    var STREAM_CTX = {
+      copyText: function(t) { copyText(t); },
+      openFile: function(k) { openWorkspaceFile(k); },
+    };
+
     function drawStream(container, task, blocks) {
       window.blastUI.renderStream(container, {
-        blocks: blocks.list, taskId: task.id,
+        blocks: blocks.list, taskId: task.id, ctx: STREAM_CTX,
         emptyHtml: '<div class="py-8 text-[var(--text-faint)]">No entries yet.</div>',
       });
     }
@@ -1382,7 +1401,7 @@
             prev = { author: entry.author || 'agent' };
           }
           if (entry.id) {
-            if (seen && !seen[entry.id]) { fresh++; out = out.replace(/^<(\w+) class="/, '<$1 class="is-new '); }
+            if (seen && !seen[entry.id]) { fresh++; out = markNew(out); }
             nextSeen[entry.id] = 1;
           }
           blocks.add(entry.id ? 'e:' + entry.id : 'i:' + idx, out);
@@ -1393,7 +1412,6 @@
       streamState.seen[task.id] = nextSeen;
       streamState.taskId = task.id;
 
-      syncClamps(container);
       if (switched) {
         // A live task opens at its newest entry, a closed one at its start
         scroller.scrollTop = task.status === 'EXPLORING' ? scroller.scrollHeight : 0;
@@ -1480,26 +1498,6 @@
       return items;
     }
 
-    function renderRunRow(item) {
-      var r = item.run;
-      var secs = r.finished_at && r.started_at ? Math.round(r.finished_at - r.started_at) : null;
-      var bad = r.outcome && r.outcome !== 'ok';
-      var parts = [];
-      if (r.work && r.work.kind) parts.push(escapeHtml(String(r.work.kind).replace(/_/g, ' ')));
-      if (secs !== null) parts.push(secs + 's');
-      if (typeof r.cost_usd === 'number') parts.push('$' + r.cost_usd.toFixed(3));
-      var u = r.usage;
-      var tip = [r.started, r.session_id ? 'session ' + r.session_id : '',
-        u ? 'tokens in ' + (u.in || 0) + ' · cache write ' + (u.cache_write || 0) + ' · cache read ' + (u.cache_read || 0) + ' · out ' + (u.out || 0) : ''
-      ].filter(Boolean).join('\n');
-      return eventRow({
-        cls: 'is-run' + (bad ? ' is-forced' : ''), icon: bad ? ICON_HALT : ICON_CHECK, title: tip, expandable: false,
-        label: '<b>' + runWho(r) + '</b>' + (item.src ? ' · ' + escapeHtml(taskLabel(item.src)) : '') +
-               ' ' + (bad ? escapeHtml(r.outcome) : 'finished'),
-        headHtml: parts.join(' · '),
-      });
-    }
-
     // What the task does next, in words ('' when an agent is running and nothing waits for a person).
     function planNext(task) {
       if (task.status !== 'EXPLORING') return '';
@@ -1527,7 +1525,7 @@
       var untagged = Array.isArray(task.tags) && task.tags.indexOf('auto') === -1;
       var label = (task.waiting_on_person || []).length ? 'Waiting for you' : task.held ? 'Held' : untagged ? 'Not started' : next ? 'Next' : 'Idle';
       return eventRow({
-        cls: 'is-live', icon: '<span class="dots"><i></i><i></i><i></i></span>', label: label, expandable: false,
+        cls: 'is-live', icon: 'dots', label: label, expandable: false,
         headHtml: next || (lastTs ? '<span data-since="' + lastTs + '" data-prefix="last activity ">last activity ' + relTime(lastTs) + '</span>' : ''),
       });
     }
@@ -1952,7 +1950,7 @@
       var blocks = newStreamBlocks(), fresh = 0;
       var story = storyItems(task);
       var mark = function(out, key) {
-        if (seen && !seen[key]) { fresh++; out = out.replace(/^<(\w+) class="/, '<$1 class="is-new '); }
+        if (seen && !seen[key]) { fresh++; out = markNew(out); }
         nextSeen[key] = 1;
         return out;
       };
@@ -1986,7 +1984,6 @@
       streamState.seen[task.id] = nextSeen;
       streamState.taskId = task.id;
 
-      syncClamps(container);
       if (switched) {
         scroller.scrollTop = task.status === 'EXPLORING' ? scroller.scrollHeight : 0;
         streamState.pendingNew = 0;
@@ -2087,18 +2084,24 @@
       return req;
     }
 
-    var ICON_FILE = '<svg viewBox="0 0 24 24"><path d="M13.5 3.5H7a2 2 0 00-2 2v13a2 2 0 002 2h10a2 2 0 002-2V9z"/><path d="M13.5 3.5V9H19"/></svg>';
-    var ICON_EDIT = '<svg viewBox="0 0 24 24"><path d="M12 20.5h8"/><path d="M16.5 4.5a2.1 2.1 0 013 3L8 19l-4 1 1-4z"/></svg>';
 
-    function renderFileLink(f) {
+    // A file an entry mentions, as the model FileLink draws
+    function fileModel(f) {
       var key = resolveFileKey(f.path) || f.path;
-      var cls = 'file-link' + (f.modified ? ' is-modified' : '');
-      var icon = f.modified ? ICON_EDIT : ICON_FILE;
-      var tip = (f.modified ? 'Modified' : 'Referenced') + ' · open in file panel';
-      if (!isServerMode && !FILES_DATA[key]) {
-        return '<span class="' + cls + '" title="' + (f.modified ? 'Modified' : 'Referenced') + ' · no preview">' + icon + '<span class="truncate">' + escapeHtml(f.path) + '</span></span>';
+      return { path: f.path, key: key, modified: !!f.modified, interactive: isServerMode || !!FILES_DATA[key] };
+    }
+
+    // Markup form of a file link, for the blocks still built as strings (until they are components too)
+    function renderFileLink(f) {
+      var m = fileModel(f);
+      var cls = 'file-link' + (m.modified ? ' is-modified' : '');
+      var icon = m.modified
+        ? '<svg viewBox="0 0 24 24"><path d="M12 20.5h8"/><path d="M16.5 4.5a2.1 2.1 0 013 3L8 19l-4 1 1-4z"/></svg>'
+        : '<svg viewBox="0 0 24 24"><path d="M13.5 3.5H7a2 2 0 00-2 2v13a2 2 0 002 2h10a2 2 0 002-2V9z"/><path d="M13.5 3.5V9H19"/></svg>';
+      if (!m.interactive) {
+        return '<span class="' + cls + '" title="' + (m.modified ? 'Modified' : 'Referenced') + ' · no preview">' + icon + '<span class="truncate">' + escapeHtml(m.path) + '</span></span>';
       }
-      return '<button type="button" class="' + cls + '" data-path="' + escapeAttr(key) + '" onclick="openWorkspaceFile(this.dataset.path)" title="' + tip + '">' + icon + '<span class="truncate">' + escapeHtml(f.path) + '</span></button>';
+      return '<button type="button" class="' + cls + '" data-path="' + escapeAttr(m.key) + '" onclick="openWorkspaceFile(this.dataset.path)" title="' + (m.modified ? 'Modified' : 'Referenced') + ' · open in file panel">' + icon + '<span class="truncate">' + escapeHtml(m.path) + '</span></button>';
     }
 
     // An entry's summary is Markdown: the first line (or first sentence, for a
@@ -2263,15 +2266,15 @@
       return '<div class="rich">' + out.join('') + '</div>';
     }
 
-    var ICON_NEXT = '<svg viewBox="0 0 24 24"><path d="M5 12h13"/><path d="M13 7l5 5-5 5"/></svg>';
-    var ICON_CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
-    var ICON_HALT = '<svg viewBox="0 0 24 24"><path d="M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7z"/><path d="M12 8v4.5M12 15.8v.2"/></svg>';
-    var ICON_PLUS = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>';
-    var ICON_REOPEN = '<svg viewBox="0 0 24 24"><path d="M4 5v5h5"/><path d="M5 15a7.5 7.5 0 102-7.8L4 10"/></svg>';
+    var ICON_NEXT = 'next';
+    var ICON_CHECK = 'check';
+    var ICON_HALT = 'halt';
+    var ICON_PLUS = 'plus';
+    var ICON_REOPEN = 'reopen';
 
     // One stable color per author, from the accent set; humans stay neutral
     var AVATAR_HUES = ['--accent-blue', '--accent-purple', '--accent-green', '--accent-amber', '--accent-pink', '--accent-cyan'];
-    function renderAvatar(author) {
+    function avatarModel(author) {
       var words = String(author).split(/[-_\s.]+/).filter(function(w) { return w && !/^agent$/i.test(w); });
       var initials = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || String(author)).slice(0, 2)).toUpperCase();
       var hue = 'var(--text-sub)';
@@ -2280,7 +2283,7 @@
         for (var i = 0; i < author.length; i++) h = (h * 31 + author.charCodeAt(i)) >>> 0;
         hue = 'var(' + AVATAR_HUES[h % AVATAR_HUES.length] + ')';
       }
-      return '<span class="avatar" style="--hue: ' + hue + '" aria-hidden="true">' + escapeHtml(initials) + '</span>';
+      return { initials: initials, hue: hue };
     }
 
     // What kind of message an entry is, as a word and a colored tick
@@ -2320,7 +2323,7 @@
         : d.toDateString() === yday.toDateString() ? 'Yesterday'
         : d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric',
             year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' });
-      return '<div class="day-sep"><span>' + escapeHtml(label) + '</span></div>';
+      return { kind: 'sep', model: { label: label } };
     }
 
     // Agents often open with what the header already says ("CHALLENGE …",
@@ -2357,20 +2360,16 @@
       var author = entry.author || 'agent';
       var eid = entry.id || '';
       var kind = entryKind(entry);
-      var open = streamState.expand[eid] === true;
 
       var facts = [];
       var actionData = ['PROPOSE', 'SPIKE_RESULT', 'CRITIQUE'].includes(entry.action) ? null : entry.data;
       if (actionData) Object.keys(actionData).forEach(function(k) {
         var v = actionData[k];
-        if (k !== 'file' && v !== null && typeof v !== 'object') facts.push('<span>' + escapeHtml(k) + ' <b>' + escapeHtml(String(v)) + '</b></span>');
+        if (k !== 'file' && v !== null && typeof v !== 'object') facts.push({ k: k, v: String(v) });
       });
-      var links = entry.links || [];
-      links.forEach(function(link) {
-        facts.push('<span>' + escapeHtml(link.relation) + ' <b>' + escapeHtml(link.id) + '</b></span>');
-      });
-      if (entry.confidence !== undefined) facts.push('<span>confidence <b>' + escapeHtml(String(entry.confidence)) + '</b></span>');
-      var files = entryFiles(entry);
+      (entry.links || []).forEach(function(link) { facts.push({ k: link.relation, v: link.id }); });
+      if (entry.confidence !== undefined) facts.push({ k: 'confidence', v: String(entry.confidence) });
+      var files = entryFiles(entry).map(fileModel);
       // More than a line of facts and files folds behind a count until the message is opened
       var foldMeta = facts.length + files.length > 3;
       var counts = [];
@@ -2378,31 +2377,11 @@
       if (foldMeta && files.length) counts.push(files.length + (files.length === 1 ? ' file' : ' files'));
 
       var text = cleanLead((entry.summary || '').trim());
-      return (
-        '<article class="msg' + (cont ? ' is-cont' : '') + (foldMeta ? ' has-meta' : '') + (open ? ' is-open' : '') + '" id="entry-' + eid + '" data-eid="' + eid + '">' +
-          '<div class="msg-gutter">' + (cont ? '' : renderAvatar(author)) + '</div>' +
-          '<div class="msg-main">' +
-            '<header class="msg-head">' +
-              (cont ? '' : '<span class="msg-author">' + escapeHtml(author) + '</span>') +
-              '<span class="msg-kind"' + (kind.tick ? ' style="--tick: ' + kind.tick + '"' : '') + '><span class="tick"></span>' + escapeHtml(kind.label) + '</span>' +
-              (opts.model ? '<span class="msg-model" title="Model that wrote this">' + escapeHtml(opts.model) + '</span>' : '') +
-              '<span class="msg-time" title="' + escapeHtml(fmtFull(entry.timestamp)) + '">' +
-                escapeHtml(fmtClock(entry.timestamp)) + '</span>' +
-              (eid ? '<button type="button" class="msg-id" onclick="copyText(\'' + eid + '\')" title="Copy entry id">' + eid + '</button>' : '') +
-            '</header>' +
-            '<div class="msg-text" onclick="expandMsgText(this, event)">' +
-              (text ? renderLead(text) : '<div class="rich-empty">No summary.</div>') +
-            '</div>' + (opts.extra || '') +
-            '<button type="button" class="msg-more" onclick="toggleMsg(this)"><span class="more">Show more</span><span class="less">Show less</span>' +
-              (counts.length ? '<span class="cnt">' + counts.join(' \u00b7 ') + '</span>' : '') +
-              '<svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>' +
-            (facts.length || files.length ? '<div class="msg-meta">' +
-              (facts.length ? '<div class="msg-facts">' + facts.join('') + '</div>' : '') +
-              (files.length ? '<div class="msg-files">' + files.map(renderFileLink).join('') + '</div>' : '') +
-            '</div>' : '') +
-          '</div>' +
-        '</article>'
-      );
+      return { kind: 'msg', model: {
+        eid: eid, cont: !!cont, foldMeta: foldMeta, author: author, avatar: avatarModel(author), kind: kind,
+        model: opts.model || '', time: fmtClock(entry.timestamp), timeTitle: fmtFull(entry.timestamp),
+        leadHtml: text ? renderLead(text) : '', facts: facts, files: files, counts: counts.join(' \u00b7 '),
+      } };
     }
 
     // Long messages show their first lines; "Show more" opens them in place
@@ -2435,54 +2414,6 @@
       return '<div class="rich"><p>' + lead + '</p></div>' + body;
     }
 
-    function syncClamp(m) {
-      var t = m.querySelector('.msg-text');
-      if (m.classList.contains('is-open')) { m.classList.add('has-more'); return; }
-      var clamped = t.scrollHeight > t.clientHeight + 2;
-      t.classList.toggle('is-clamped', clamped);
-      m.classList.toggle('has-more', clamped);
-    }
-
-    function syncClamps(root) { root.querySelectorAll('.msg').forEach(syncClamp); }
-
-    function setMsgOpen(m, open) {
-      m.classList.toggle('is-open', open);
-      streamState.expand[m.dataset.eid] = open;
-      if (!open) {
-        syncClamp(m);
-        if (m.getBoundingClientRect().top < document.getElementById('center-scroll').getBoundingClientRect().top) {
-          m.scrollIntoView({ block: 'start' });
-        }
-      }
-    }
-
-    function toggleMsg(btn) {
-      var m = btn.closest('.msg');
-      setMsgOpen(m, !m.classList.contains('is-open'));
-    }
-
-    function expandMsgText(el, e) {
-      // Clicking a cut-off message opens it; links and text selection still work
-      if (!el.classList.contains('is-clamped') || e.target.closest('a') || String(window.getSelection() || '')) return;
-      var m = el.closest('.msg');
-      if (!m.classList.contains('is-open')) setMsgOpen(m, true);
-    }
-
-    function toggleEvt(el, e) {
-      if (e && (e.target.closest('a') || String(window.getSelection() || ''))) return;
-      var row = el.closest('.evt');
-      if (!row.classList.contains('is-expandable')) return;
-      var open = row.classList.toggle('is-open');
-      el.setAttribute('aria-expanded', open);
-      if (row.dataset.eid) streamState.expand[row.dataset.eid] = open;
-    }
-
-    function toggleEvtKey(el, e) {
-      if (e.key !== 'Enter' && e.key !== ' ') return;
-      e.preventDefault();
-      toggleEvt(el);
-    }
-
     function copyText(text) {
       if (text && navigator.clipboard) navigator.clipboard.writeText(text).then(function() { showToast('Copied ' + text); });
     }
@@ -2493,20 +2424,11 @@
     function eventRow(o) {
       var s = splitSummary(o.text || '');
       var expandable = o.expandable !== undefined ? o.expandable : s.hasMore;
-      var open = expandable && (o.eid && o.eid in streamState.expand ? streamState.expand[o.eid] : !!o.open);
-      var line = '<span class="evt-label">' + o.label + '</span>' +
-                 '<span class="evt-head">' + (o.headHtml !== undefined ? o.headHtml : renderInline(s.head)) + '</span>' +
-                 (expandable ? '<svg class="evt-chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>' : '');
-      return (
-        '<div class="evt' + (o.cls ? ' ' + o.cls : '') + (expandable ? ' is-expandable' : '') + (open ? ' is-open' : '') + '"' +
-          (o.eid ? ' id="entry-' + o.eid + '" data-eid="' + o.eid + '"' : '') + (o.title ? ' title="' + escapeHtml(o.title) + '"' : '') + '>' +
-          '<span class="evt-icon">' + o.icon + '</span>' +
-          (expandable
-            ? '<div class="evt-line" role="button" tabindex="0" aria-expanded="' + open + '" onclick="toggleEvt(this, event)" onkeydown="toggleEvtKey(this, event)">' + line + '</div>' +
-              '<div class="evt-body">' + renderRich(s.full) + '</div>'
-            : '<div class="evt-line">' + line + '</div>') +
-        '</div>'
-      );
+      return { kind: 'evt', model: {
+        eid: o.eid || '', cls: o.cls || '', title: o.title || '', icon: o.icon, expandable: !!expandable, open: !!o.open,
+        labelHtml: o.label, headHtml: o.headHtml !== undefined ? o.headHtml : renderInline(s.head),
+        bodyHtml: expandable ? renderRich(s.full) : '',
+      } };
     }
 
     // CONTINUE is routine: one quiet line. STOP is the turn's outcome: it reads
@@ -2576,7 +2498,7 @@
       if (run) {
         var who = run.role || run.author || 'agent';
         return eventRow({
-          cls: 'is-live is-working', icon: '<span class="dots"><i></i><i></i><i></i></span>',
+          cls: 'is-live is-working', icon: 'dots',
           title: [run.author, run.session_id ? 'session ' + run.session_id : '', run.started].filter(Boolean).join(' · '),
           label: '<b>' + escapeHtml(who) + '</b> working',
           headHtml: run.started_at ? '<span data-since="' + run.started_at + '" data-prefix="started ">started ' + relTime(run.started_at) + '</span>' : '',
@@ -2591,7 +2513,7 @@
       });
       var label = (!last || (last.action === 'TASK_CREATED' && task.total_entries === 0)) ? 'Waiting for activity' : 'In progress';
       return eventRow({
-        cls: 'is-live', icon: '<span class="dots"><i></i><i></i><i></i></span>',
+        cls: 'is-live', icon: 'dots',
         label: label,
         headHtml: lastTs ? '<span data-since="' + lastTs + '" data-prefix="last entry ">last entry ' + relTime(lastTs) + '</span>' : '',
         expandable: false,
@@ -3480,7 +3402,6 @@
       applyResponsiveLayout();
       window.addEventListener('resize', applyResponsiveLayout);
       window.addEventListener('resize', syncGoalExpandable);
-      window.addEventListener('resize', function() { syncClamps(document.getElementById('view-thread')); });
       document.getElementById('center-scroll').addEventListener('scroll', syncJumpLatest, { passive: true });
       setInterval(refreshRelativeTimes, 30000);
       // Clicking the thread dismisses the overlaid file panel

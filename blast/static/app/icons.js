@@ -1,0 +1,20 @@
+import { html } from './html.js';
+
+const svg = (cls, ...paths) =>
+  html`<svg class=${cls} viewBox="0 0 24 24">${paths.map((d) => html`<path d=${d} />`)}</svg>`;
+
+const PATHS = {
+  file: ['M13.5 3.5H7a2 2 0 00-2 2v13a2 2 0 002 2h10a2 2 0 002-2V9z', 'M13.5 3.5V9H19'],
+  edit: ['M12 20.5h8', 'M16.5 4.5a2.1 2.1 0 013 3L8 19l-4 1 1-4z'],
+  next: ['M5 12h13', 'M13 7l5 5-5 5'],
+  check: ['M5 12.5l4.5 4.5L19 7.5'],
+  halt: ['M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7z', 'M12 8v4.5M12 15.8v.2'],
+  plus: ['M12 5v14M5 12h14'],
+  reopen: ['M4 5v5h5', 'M5 15a7.5 7.5 0 102-7.8L4 10'],
+  chev: ['M7 10l5 5 5-5'],
+};
+
+export function Icon({ name, class: cls }) {
+  if (name === 'dots') return html`<span class="dots"><i></i><i></i><i></i></span>`;
+  return svg(cls || null, ...PATHS[name]);
+}

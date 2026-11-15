@@ -17,6 +17,7 @@ const compiled = new Map();
 function inlineHandler(code) {
   let fn = compiled.get(code);
   if (!fn) {
+    if (compiled.size >= 2000) compiled.clear();  // entry ids make most handlers unique: don't keep them all
     const run = new Function('event', code);
     fn = function (event) { return run.call(event.currentTarget, event); };
     compiled.set(code, fn);
@@ -59,12 +60,4 @@ export function htmlToNodes(html) {
 export class Block extends Component {
   shouldComponentUpdate(next) { return next.html !== this.props.html; }
   render({ html }) { return h(Fragment, null, ...htmlToNodes(html)); }
-}
-
-// The thread: blocks of markup under one `.stream`. Switching task starts a fresh stream.
-// blocks: [{ key, html }]
-export function Stream({ blocks, taskId, emptyHtml }) {
-  if (!blocks.length) return h(Block, { key: 'empty', html: emptyHtml });
-  return h('div', { class: 'stream', key: taskId },
-    blocks.map((b) => h(Block, { key: b.key, html: b.html })));
 }

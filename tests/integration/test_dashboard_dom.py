@@ -65,6 +65,14 @@ def board_state():
       rec(P, "t1", 21, "event", "AGENT_STARTED", T0 + 50, role="implementer", item="fix", pid=3, session_id="sess-3", model="sonnet", author="claude-implementer"),
       rec(P, "t1", 22, "msg", "NOTE", T0 + 55, item="fix", author="claude-implementer", summary="editing calc.py"),
       rec(P, "t1", 23, "msg", "ASK", T0 + 56, item="q", author="claude-implementer", summary="Use the old API or the new one?"),
+      # chk is retried after its block: the first attempt becomes a collapsed "prior" block
+      rec(P, "t1", 30, "msg", "RETRY", T0 + 49, item="chk", author="human", note="try with a benchmark", summary="retry"),
+      rec(P, "t1", 31, "event", "AGENT_STARTED", T0 + 52, role="explorer", item="chk", pid=4, session_id="sess-4", model="sonnet", author="claude-explorer"),
+      rec(P, "t1", 32, "event", "AGENT_FINISHED", T0 + 58, started="t1#31", outcome="error", cost_usd=0.01, author="claude-explorer"),
+      # a run that belongs to no item draws as a card
+      rec(P, "t1", 33, "event", "AGENT_STARTED", T0 + 61, role="reviewer", pid=5, session_id="sess-5", model="opus", author="claude-reviewer"),
+      rec(P, "t1", 34, "msg", "REPORT", T0 + 62, author="claude-reviewer", refs=["refs/t1.34-review.md"], summary="Looks fine.\n\nOne nit."),
+      rec(P, "t1", 35, "event", "AGENT_FINISHED", T0 + 63, started="t1#33", outcome="ok", cost_usd=0.015, author="claude-reviewer"),
       rec(P, "t1", 24, "msg", "DECIDER_CHECK", T0 + 60, author="claude-planner", verdict="CONTINUE", summary="Keep going: the fix is in progress."),
     ]
     # ---- task 2: a plain deliberation across two days
@@ -109,7 +117,9 @@ def run(node, tmp_path_factory):
     state = tmp_path_factory.mktemp("dom") / "state.json"
     state.write_text(json.dumps(board_state()))
     env = {"PATH": os.environ["PATH"], "STATE": str(state),
-           "STATIC": str(resources.files("blast").joinpath("static"))}
+           "STATIC": str(resources.files("blast").joinpath("static")),
+           "GOLDEN": str(JS / "golden"),
+           "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}  # dates in the markup depend on both
 
     def go(script):
         res = subprocess.run([node, "--import", "./register.mjs", script], cwd=JS, env=env,

@@ -7,9 +7,12 @@ import { TasksList } from './tasks-list.js';
 import { FilesList } from './files-list.js';
 import { Timeline } from './timeline.js';
 import { Audit } from './audit.js';
-import { Block, Stream } from './html-bridge.js';
+import { Block } from './html-bridge.js';
+import { Stream } from './stream.js';
+import * as store from './store.js';
 
 window.blastUI = {
+  store,
   renderTasksList(container, props) {
     render(html`<${TasksList} ...${props} />`, container);
   },

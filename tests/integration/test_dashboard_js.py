@@ -182,6 +182,7 @@ const task = {
   items: [{key: 'check', title: 'Re-run tests', role: 'explorer', state: 'waiting',
            after: [], payload: {target: 'Run pytest', success: '0 failures'}}]
 };
+streamState.expand = {};  // the page backs this with the UI store
 const b = storyItems(task).future[0];
 const closedHtml = renderStoryBlock(task, b);
 streamState.expand['spec:t1:check'] = true;

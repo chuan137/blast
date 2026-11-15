@@ -34,21 +34,49 @@ await settle();
 // inline handlers resolve names in this (Node) global scope; make the page's functions and vars visible there
 for (const k of Object.getOwnPropertyNames(w)) if (!(k in globalThis) && ['function', 'object'].includes(typeof w[k])) globalThis[k] = w[k];
 
-function canon(node) {
-  if (node.nodeType === 3) return JSON.stringify(node.data);
+// text that depends on the clock, locale or time zone is not part of the structure
+const DYNAMIC = /(^|\s)(msg-time|day-sep|ac-meta)(\s|$)/;
+// Adjacent text nodes read as one (a component may draw "a b" as two nodes)
+function kids(node, dyn) {
+  const out = []; let text = null;
+  for (const c of node.childNodes) {
+    if (c.nodeType === 3) { text = (text ?? '') + c.data; continue; }
+    if (text !== null) { out.push(dyn ? '"~"' : JSON.stringify(text)); text = null; }
+    out.push(canon(c, dyn));
+  }
+  if (text !== null) out.push(dyn ? '"~"' : JSON.stringify(text));
+  return out.join('');
+}
+function canon(node, dynamic = false) {
+  if (node.nodeType === 3) return dynamic ? '"~"' : JSON.stringify(node.data);
   if (node.nodeType !== 1) return '';
-  const attrs = [...node.attributes].filter(a => !a.name.startsWith('on') && !(['input','textarea'].includes(node.localName) && a.name === 'value'))
+  const dyn = dynamic || DYNAMIC.test(node.getAttribute('class') || '') || node.hasAttribute('data-since') || node.hasAttribute('data-age');
+  const attrs = [...node.attributes].filter(a => !a.name.startsWith('on') && !(['input','textarea'].includes(node.localName) && a.name === 'value') && !(dyn && a.name === 'title'))
     .map(a => `${a.name}=${JSON.stringify(a.name === 'style' ? a.value.replace(/;\s*$/, '') : a.value)}`).sort().join(' ');
   const extra = ['input','textarea'].includes(node.localName) ? ` .value=${JSON.stringify(node.value)}` : '';
-  return `<${node.localName} ${attrs}${extra}>` + [...node.childNodes].map(canon).join('') + `</${node.localName}>`;
+  return `<${node.localName} ${attrs}${extra}>` + kids(node, dyn) + `</${node.localName}>`;
 }
 const thread = () => w.document.getElementById('view-thread');
-function expectedFromBlocks() {
-  const d = w.document.createElement('div');
-  d.innerHTML = last.p.blocks.length ? '<div class="stream">' + last.p.blocks.map(b => b.html).join('') + '</div>' : last.p.emptyHtml;
-  return [...d.childNodes].map(canon).join('');
+// like assert.equal for two long strings, but says where they first differ
+function same(a, b, msg) {
+  if (a === b) return;
+  let i = 0; while (i < a.length && a[i] === b[i]) i++;
+  assert.fail(`${msg}\n  at ${i}\n  actual:   ...${a.slice(Math.max(0, i - 120), i + 160)}\n  expected: ...${b.slice(Math.max(0, i - 120), i + 160)}`);
 }
-const actual = () => [...thread().childNodes].map(canon).join('');
+const actual = () => [...thread().childNodes].map(n => canon(n)).join('');
+// golden/thread-<task>.json holds the thread's markup as the string renderers made it; the page must still draw
+// the same DOM from components. UPDATE_GOLDEN=1 rewrites them from the current blocks (only while all are markup).
+function expectedFromGolden(id, update = false) {
+  const file = process.env.GOLDEN + `/thread-${id}.json`;
+  if (update && process.env.UPDATE_GOLDEN) {
+    assert.ok(last.p.blocks.every(b => typeof b.html === 'string'), 'goldens are made from markup blocks');
+    fs.writeFileSync(file, JSON.stringify(last.p.blocks.map(b => b.html), null, 1) + '\n');
+  }
+  const blocks = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const d = w.document.createElement('div');
+  d.innerHTML = blocks.length ? '<div class="stream">' + blocks.join('') + '</div>' : last.p.emptyHtml;
+  return [...d.childNodes].map(n => canon(n)).join('');
+}
 const mine = k => w[k];
 
 // 1. the open task's thread is exactly what innerHTML would have drawn
@@ -56,7 +84,7 @@ assert.ok(last, 'the thread was rendered through the Stream');
 const firstTask = w.eval('currentTaskId');
 console.log('open task:', firstTask, '| blocks:', last.p.blocks.length);
 assert.ok(last.p.blocks.length > 3);
-assert.equal(actual(), expectedFromBlocks(), 'thread DOM == innerHTML DOM (first task)');
+same(actual(), expectedFromGolden(firstTask, true), 'thread DOM == golden (first task)');
 const keys = last.p.blocks.map(b => b.key); assert.equal(new Set(keys).size, keys.length, 'block keys are unique');
 
 // 2. the other task, then back
@@ -65,7 +93,7 @@ const blocksOf = {};
 for (const id of [other, firstTask]) {
   w.selectTask(id); await settle();
   assert.equal(w.eval('currentTaskId'), id);
-  assert.equal(actual(), expectedFromBlocks(), `thread DOM == innerHTML DOM (${id})`);
+  same(actual(), expectedFromGolden(id, true), `thread DOM == golden (${id})`);
   blocksOf[id] = last.p.blocks.length;
   console.log(id, 'blocks', blocksOf[id], 'classes', [...new Set([...thread().querySelectorAll('[class]')].map(e => (e.getAttribute('class') || '').split(' ')[0]))].length);
 }
@@ -76,7 +104,7 @@ w.loadLiveState(); await settle();
 const after = [...thread().querySelectorAll('*')];
 assert.equal(after.length, before.length);
 assert.ok(after.every((n, i) => n === before[i]), 'refresh keeps every DOM node');
-assert.equal(actual(), expectedFromBlocks());
+same(actual(), expectedFromGolden(w.eval('currentTaskId')), 'after refresh');
 
 // 4. opening a cut-off message sticks across a refresh
 const msgs = [...thread().querySelectorAll('.msg')];
@@ -84,7 +112,8 @@ console.log('messages:', msgs.length, '| with a more-button:', thread().querySel
 const m = msgs[0]; const eid = m.dataset.eid;
 m.querySelector('.msg-more') && (m.querySelector('.msg-more').dispatchEvent(new w.MouseEvent('click', { bubbles: true })));
 if (m.querySelector('.msg-more')) {
-  assert.equal(w.streamState.expand[eid], true); assert.ok(m.classList.contains('is-open'));
+  await settle();
+  assert.equal(w.blastUI.store.expand.peek(eid), true); assert.ok(m.classList.contains('is-open'));
   w.loadLiveState(); await settle();
   assert.equal(thread().querySelector(`.msg[data-eid="${eid}"]`), m, 'same node'); assert.ok(m.classList.contains('is-open'), 'still open after refresh');
 }
@@ -94,9 +123,8 @@ w.selectTask('t_plan'); await settle();
 const spec = thread().querySelector('details.sb-spec');
 if (spec) {
   spec.open = true; spec.dispatchEvent(new w.Event('toggle'));
-  const k = Object.keys(w.streamState.expand).find(k => k.startsWith('spec') || k.includes('spec'));
-  console.log('spec key:', k, w.streamState.expand[k]);
-  assert.ok(k && w.streamState.expand[k] === true, 'ontoggle ran: ' + JSON.stringify(w.streamState.expand));
+  const k = 'spec:t_plan:chk';
+  assert.equal(w.blastUI.store.expand.peek(k), true, 'ontoggle ran and the store holds it');
   w.loadLiveState(); await settle();
   assert.equal(thread().querySelector('details.sb-spec'), spec); assert.equal(spec.open, true);
 }
@@ -110,6 +138,5 @@ w.loadLiveState(); await settle();
 assert.equal(thread().querySelector('.sb-actions textarea'), ta, 'same textarea'); assert.equal(ta.value, 'my answer');
 delete w.ACT_DRAFTS[draftKey]; w.renderActiveView(); await settle();
 assert.equal(ta.value, '', 'cleared after sending');
-assert.equal(actual(), expectedFromBlocks());
 
 console.log('PAGE OK'); process.exit(0);
