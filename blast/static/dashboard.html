@@ -38,6 +38,7 @@
   <link rel="modulepreload" href="/static/app/lib/board.js">
   <link rel="modulepreload" href="/static/app/lib/models.js">
   <link rel="modulepreload" href="/static/app/lib/format.js">
+  <link rel="modulepreload" href="/static/app/lib/layout.js">
   <link rel="modulepreload" href="/static/app/lib/index.js">
   <link rel="modulepreload" href="/static/app/lib/text.js">
   <link rel="modulepreload" href="/static/vendor/htm.js">
@@ -847,11 +848,7 @@
     let inspectorOverlay = false;  // open over the thread because the window is too narrow to dock it
     let inspectorAutoClosed = false;  // closed by a narrow window, not by the user
     let sidebarAutoCollapsed = false;  // collapsed to make room for the file panel, not by the user
-    const SIDEBAR_WIDTH = 288;
-    const MIN_THREAD_WIDTH = 400;
-    const MIN_PANEL_WIDTH = 280;
-    const DEFAULT_PANEL_WIDTH = 420;
-    let panelPrefWidth = DEFAULT_PANEL_WIDTH;  // the width the user dragged to; it renders narrower when space is short
+    let panelPrefWidth = 420;  // the width (DEFAULT_PANEL_WIDTH, app/lib/layout.js) the user dragged to; it renders narrower when space is short
     let isServerMode = window.location.protocol.startsWith('http');
 
     // Modal state
@@ -1850,9 +1847,7 @@
     }
 
     // Width left over for a docked file panel once the thread has its minimum.
-    function panelRoom(withSidebar) {
-      return window.innerWidth - (withSidebar ? SIDEBAR_WIDTH : 0) - MIN_THREAD_WIDTH;
-    }
+    function panelRoomNow(withSidebar) { return panelRoom(window.innerWidth, withSidebar); }
 
     function renderInspectorLayout() {
       const inspector = document.getElementById('right-inspector');
@@ -1867,48 +1862,19 @@
       document.getElementById('inspector-open-btn').title = (rightInspectorOpen ? 'Hide' : 'Show') + ' file panel (])';
     }
 
-    // Arrange sidebar, thread and file panel for the window's width. The panel
-    // docks beside the thread whenever both fit, narrowing from its preferred
-    // width down to MIN_PANEL_WIDTH first. If that's not enough, the sidebar
-    // folds away to make room (and comes back once there's room again). Only
-    // when even that won't do: a panel the user just opened floats over the
-    // thread, and one that was already docked closes until there's room.
-    // who: 'resize', 'user-panel' (opened/closed the panel) or 'user-sidebar'
-    // (toggled the sidebar: that choice is kept, the panel adapts to it).
+    // Arrange sidebar, thread and file panel for the window's width (the rules: app/lib/layout.js).
     function layoutPanels(who) {
-      const canFoldSidebar = function() { return leftSidebarOpen && who !== 'user-sidebar'; };
-      const fitsWith = function(sidebar) { return panelRoom(sidebar) >= MIN_PANEL_WIDTH; };
-
-      if (!rightInspectorOpen && inspectorAutoClosed && who !== 'user-panel' &&
-          (fitsWith(leftSidebarOpen) || (canFoldSidebar() && fitsWith(false)))) {
-        rightInspectorOpen = true;
-        inspectorAutoClosed = false;
-      }
-      if (rightInspectorOpen) {
-        if (fitsWith(leftSidebarOpen)) {
-          inspectorOverlay = false;
-        } else if (canFoldSidebar() && fitsWith(false)) {
-          setSidebar(false);
-          sidebarAutoCollapsed = true;
-          inspectorOverlay = false;
-        } else if (who === 'user-panel' || inspectorOverlay) {
-          inspectorOverlay = true;
-        } else {
-          rightInspectorOpen = false;
-          inspectorAutoClosed = true;
-          inspectorOverlay = false;
-        }
-      }
-      // Give the sidebar back once the panel no longer needs its space.
-      if (sidebarAutoCollapsed && !leftSidebarOpen &&
-          (!rightInspectorOpen || inspectorOverlay || fitsWith(true))) {
-        setSidebar(true);
-        sidebarAutoCollapsed = false;
-      }
-
-      const inspector = document.getElementById('right-inspector');
-      const room = inspectorOverlay ? window.innerWidth - 48 : panelRoom(leftSidebarOpen);
-      inspector.style.width = Math.max(MIN_PANEL_WIDTH, Math.min(panelPrefWidth, room)) + 'px';
+      const next = planLayout({
+        windowWidth: window.innerWidth, sidebarOpen: leftSidebarOpen, panelOpen: rightInspectorOpen,
+        overlay: inspectorOverlay, panelAutoClosed: inspectorAutoClosed,
+        sidebarAutoCollapsed: sidebarAutoCollapsed, prefWidth: panelPrefWidth,
+      }, who);
+      if (next.sidebarOpen !== leftSidebarOpen) setSidebar(next.sidebarOpen);
+      rightInspectorOpen = next.panelOpen;
+      inspectorOverlay = next.overlay;
+      inspectorAutoClosed = next.panelAutoClosed;
+      sidebarAutoCollapsed = next.sidebarAutoCollapsed;
+      document.getElementById('right-inspector').style.width = next.panelWidth + 'px';
       renderInspectorLayout();
     }
 
@@ -1993,7 +1959,7 @@
       resizer.addEventListener('pointermove', function(e) {
         if (!isDragging) return;
         const dx = e.clientX - startX;
-        const maxW = Math.max(MIN_PANEL_WIDTH, panelRoom(leftSidebarOpen));
+        const maxW = Math.max(MIN_PANEL_WIDTH, panelRoomNow(leftSidebarOpen));
         const newW = Math.round(Math.min(Math.max(startWidth - dx, MIN_PANEL_WIDTH), maxW));
         inspector.style.width = newW + 'px';
       });

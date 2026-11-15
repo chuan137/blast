@@ -19,7 +19,6 @@ const appScript = [...htmlText.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m 
 const body = htmlText.replace(/<script[\s\S]*?<\/script>/g, '').replace('</body>', () => '<script>' + appScript.replace(/<\/script>/g, '<\\/script>') + '</script></body>');
 const dom = new JSDOM(body, { url: 'http://localhost/?project=demo', runScripts: 'dangerously', pretendToBeVisual: true,
   beforeParse(w) {
-    w.blastUI = blastUI; Object.assign(w, blastUI.lib);  // what index.js does for the browser's window
     globalThis.window = w; globalThis.document = w.document;
     for (const k of ['Node','Element','HTMLElement','Text','MouseEvent','Event']) globalThis[k] = w[k];
     w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
@@ -32,6 +31,8 @@ const dom = new JSDOM(body, { url: 'http://localhost/?project=demo', runScripts:
     w.console.error = (...a) => { console.error('[page error]', ...a); };
   } });
 const w = dom.window;
+// the classic script has run by now; the deferred modules add blastUI and the lib before DOMContentLoaded, as in a browser
+w.blastUI = blastUI; Object.assign(w, blastUI.lib);
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0)); };
 await settle();
 for (let i = 0; i < 100 && !last; i++) await new Promise(r => setTimeout(r, 20));  // the first load answers asynchronously

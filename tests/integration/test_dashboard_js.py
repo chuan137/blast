@@ -432,3 +432,38 @@ console.log(JSON.stringify(out));
     assert res == {"all": "new", "active": "mid", "none": None}
     load = re.search(r"function loadLiveState\(\) \{.*?\n    \}\n", html, re.S).group(0)
     assert "initialTaskPicked" in load and "topTaskId()" in load
+
+
+def test_panel_layout_docks_folds_floats_and_closes_by_the_window_width():
+    """The sidebar folds to make room for the file panel, comes back, and a panel that cannot fit
+    floats when the user just opened it and closes when it was already docked."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    script = PRELUDE + """
+const base = {windowWidth: 1400, sidebarOpen: true, panelOpen: true, overlay: false, panelAutoClosed: false,
+              sidebarAutoCollapsed: false, prefWidth: 420};
+const at = (o, who) => planLayout({...base, ...o}, who || 'resize');
+const out = {
+  roomy: at({}),
+  narrowed: at({windowWidth: 1100}),                       // 1100-288-400 = 412 < 420 but >= 280: docks narrower
+  folds: at({windowWidth: 900}),                           // no room with the sidebar: it folds away
+  floatsOnOpen: at({windowWidth: 600}, 'user-panel'),      // not even then: floats over the thread
+  closesWhenDocked: at({windowWidth: 600}),                // was docked: closes until there is room
+  keepsUserSidebar: at({windowWidth: 900}, 'user-sidebar'),// the sidebar choice is kept; the panel adapts
+  reopens: at({windowWidth: 1400, panelOpen: false, panelAutoClosed: true}),
+  sidebarBack: at({windowWidth: 1400, sidebarOpen: false, sidebarAutoCollapsed: true}),
+  userClosedStaysClosed: at({windowWidth: 1400, panelOpen: false}),
+};
+console.log(JSON.stringify(out));
+"""
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert res["roomy"]["panelWidth"] == 420 and res["roomy"]["sidebarOpen"] and not res["roomy"]["overlay"]
+    assert res["narrowed"]["panelWidth"] == 412 and res["narrowed"]["sidebarOpen"]
+    assert not res["folds"]["sidebarOpen"] and res["folds"]["sidebarAutoCollapsed"] and res["folds"]["panelOpen"]
+    assert res["floatsOnOpen"]["overlay"] and res["floatsOnOpen"]["panelOpen"] and res["floatsOnOpen"]["panelWidth"] == 420
+    assert not res["closesWhenDocked"]["panelOpen"] and res["closesWhenDocked"]["panelAutoClosed"]
+    assert res["keepsUserSidebar"]["sidebarOpen"] and not res["keepsUserSidebar"]["panelOpen"]  # the panel yields
+    assert res["reopens"]["panelOpen"] and not res["reopens"]["panelAutoClosed"]
+    assert res["sidebarBack"]["sidebarOpen"] and not res["sidebarBack"]["sidebarAutoCollapsed"]
+    assert not res["userClosedStaysClosed"]["panelOpen"]
