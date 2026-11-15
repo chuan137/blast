@@ -1,0 +1,131 @@
+"""The dashboard in a real DOM (jsdom): the Preact components, the HTML bridge, and the page as a whole.
+
+Needs Node.js and jsdom: `npm install` in tests/integration/js. Without them these tests skip."""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from importlib import resources
+from pathlib import Path
+
+import pytest
+
+from blast.dashboard import replay_blackboard
+
+pytestmark = pytest.mark.integration
+
+JS = Path(__file__).parent / "js"
+
+
+def board_state():
+    """A replayed board: an item task with agents, reports, a question and a block, and a two-day chat task."""
+    DAY = 86400.0
+    T0 = 1_760_000_000.0   # an arbitrary day
+
+    def rec(task, tag, n, kind, action, ts, **f):
+        sep = '.' if kind == 'msg' else '#'
+        return {"id": f"{tag}{sep}{n}", "task": task, "kind": kind, "action": action, "timestamp": ts,
+                "author": f.pop("author", "agent"), **f}
+
+    recs = []
+    # ---- task 1: an item task with agents, reports, a question, a block, a drop
+    P = "t_plan"
+    recs += [rec(P, "t1", 1, "event", "TASK_CREATED", T0, author="human", number=1, title="Speed up calc", budget_max_turns=3,
+                 tags=["auto"], target="Make add() fast", success="0 failures")]
+    def item(n, key, role="explorer", ts=T0, **f):
+        base = {"key": key, "title": f"Do {key}", "role": role, "model": None, "after": [], "max_attempts": 3,
+                "final": False, "approve": False, "payload": None, "group": None, "summary": f"Do {key}"}
+        return rec(P, "t1", n, "msg", "ITEM", ts + n, author="claude-planner", **(base | f))
+    recs += [
+      item(2, "planner@init", "planner", title="Plan the task", summary="Plan the task"),
+      item(3, "audit", title="Audit calc.py", summary="Audit calc.py", group="measure"),
+      item(4, "fix", "implementer", title="Fix add()", after=["audit"], summary="Fix add()"),
+      item(5, "q", "human", title="Which API?", summary="Which API?"),
+      item(6, "ok", "implementer", title="Ship it", after=["fix"], approve=True, summary="Ship it"),
+      item(7, "old", title="Old idea", summary="Old idea"),
+      item(8, "chk", title="Check <perf> & more", after=["fix"], summary="Check", payload={"target": "Run pytest", "success": "0 failures"}),
+    ]
+    recs += [
+      rec(P, "t1", 10, "event", "AGENT_STARTED", T0 + 10, role="planner", item="planner@init", pid=1, session_id="sess-1", model="opus", author="claude-planner"),
+      rec(P, "t1", 11, "msg", "REPORT", T0 + 20, item="planner@init", author="claude-planner",
+          summary="Explorer audits calc.py, then the implementer fixes add().\n\nWhy: the loop is O(n^2).", items=["audit", "fix", "q", "ok", "old", "chk"]),
+      rec(P, "t1", 12, "event", "AGENT_FINISHED", T0 + 21, started="t1#10", outcome="ok", cost_usd=0.031, author="claude-planner",
+          data={"usage": {"in": 10, "out": 20}, "models": {"claude-opus-5-5": 0.031}}),
+      rec(P, "t1", 13, "event", "AGENT_STARTED", T0 + 30, role="explorer", item="audit", pid=2, session_id="sess-2", model="sonnet", author="claude-explorer"),
+      rec(P, "t1", 14, "msg", "NOTE", T0 + 35, item="audit", author="claude-explorer", summary="Reading `calc.py` and **profiling** it."),
+      rec(P, "t1", 15, "msg", "REPORT", T0 + 40, item="audit", author="claude-explorer", refs=["refs/t1.15-handoff.md"],
+          summary="add() is quadratic: see `calc.py:12` and ~/proj/calc.py.\n\n- first point\n- second point\n\n```py\nfor i in x:\n    pass\n```\n\nDetails & <tags>."),
+      rec(P, "t1", 16, "event", "AGENT_FINISHED", T0 + 41, started="t1#13", outcome="ok", cost_usd=0.02, author="claude-explorer",
+          data={"models": {"claude-sonnet-5-5": 0.02}}),
+      rec(P, "t1", 17, "msg", "COMMENT", T0 + 45, author="a person", summary="nice, thanks"),
+      rec(P, "t1", 18, "msg", "DROP", T0 + 46, author="blast", keys=["old"], reason="superseded", summary="dropped old"),
+      rec(P, "t1", 19, "msg", "HOLD", T0 + 47, author="blast", reason="lunch", summary="lunch"),
+      rec(P, "t1", 20, "msg", "BLOCKED", T0 + 48, item="chk", author="claude-explorer", reason="no benchmark", summary="no benchmark"),
+      rec(P, "t1", 21, "event", "AGENT_STARTED", T0 + 50, role="implementer", item="fix", pid=3, session_id="sess-3", model="sonnet", author="claude-implementer"),
+      rec(P, "t1", 22, "msg", "NOTE", T0 + 55, item="fix", author="claude-implementer", summary="editing calc.py"),
+      rec(P, "t1", 23, "msg", "ASK", T0 + 56, item="q", author="claude-implementer", summary="Use the old API or the new one?"),
+      rec(P, "t1", 24, "msg", "DECIDER_CHECK", T0 + 60, author="claude-planner", verdict="CONTINUE", summary="Keep going: the fix is in progress."),
+    ]
+    # ---- task 2: a plain deliberation across two days
+    C = "t_chat"
+    recs += [rec(C, "t2", 1, "event", "TASK_CREATED", T0 + 100, author="human", number=2, title="Pick a cache", budget_max_turns=3)]
+    for n, (act, who, text, ts) in enumerate([
+        ("PROPOSE", "agent-a", "Use an LRU cache.\n\nIt is simple and **fast**; see `cache.py`.", T0 + 110),
+        ("CRITIQUE", "agent-b", "LRU ignores cost. What about [ARC](https://example.com/arc)?", T0 + 120),
+        ("PROPOSE", "agent-b", "Then ARC, with a size cap of 1_000.", T0 + 125),
+        ("SPIKE_RESULT", "agent-a", "ARC hit rate 91% vs 84%.\n\n| a | b |\n|---|---|\n| 1 | 2 |", T0 + DAY + 130),
+    ], start=2):
+        recs.append(rec(C, "t2", n, "msg", act, ts, author=who, summary=text))
+    recs += [
+      rec(C, "t2", 7, "event", "TASK_UPDATED", T0 + DAY + 135, author="human", changes={"budget_max_turns": 5, "status": "EXPLORING"}, reason="Deep spike required"),
+      rec(C, "t2", 8, "msg", "DECIDER_CHECK", T0 + DAY + 140, author="decider", verdict="STOP", summary="Settled on ARC."),
+      rec(C, "t2", 9, "msg", "RESOLVE_TASK", T0 + DAY + 141, author="decider", summary="ARC it is."),
+    ]
+    with tempfile.TemporaryDirectory() as d:
+        bb = Path(d) / "blackboard.jsonl"
+        bb.write_text("".join(json.dumps(r) + "\n" for r in recs))
+        state = replay_blackboard(bb)
+    for t in state["tasks"]:  # a git summary on an item, as the server attaches it
+        for it in t.get("items") or []:
+            if it["key"] == "audit":
+                it["git"] = {"files": [{"path": "calc.py", "added": 3, "deleted": 1}], "commits": ["abc fix"],
+                             "added": 3, "deleted": 1, "diff_ref": "refs/t1/audit.diff"}
+    return state
+
+
+@pytest.fixture(scope="module")
+def node():
+    exe = shutil.which("node")
+    if not exe:
+        pytest.skip("node is not installed")
+    if not (JS / "node_modules" / "jsdom").exists():
+        pytest.skip("jsdom is not installed: run `npm install` in tests/integration/js")
+    return exe
+
+
+@pytest.fixture(scope="module")
+def run(node, tmp_path_factory):
+    state = tmp_path_factory.mktemp("dom") / "state.json"
+    state.write_text(json.dumps(board_state()))
+    env = {"PATH": os.environ["PATH"], "STATE": str(state),
+           "STATIC": str(resources.files("blast").joinpath("static"))}
+
+    def go(script):
+        res = subprocess.run([node, "--import", "./register.mjs", script], cwd=JS, env=env,
+                             capture_output=True, text=True, timeout=120)
+        assert res.returncode == 0, res.stdout + res.stderr
+        return res.stdout
+    return go
+
+
+def test_the_list_views_draw_their_rows_and_reuse_nodes_on_refresh(run):
+    assert "ALL OK" in run("components.mjs")
+
+
+def test_the_html_bridge_draws_what_innerhtml_would_and_keeps_state(run):
+    assert "BRIDGE OK" in run("bridge.mjs")
+
+
+def test_the_page_draws_its_threads_through_the_bridge_and_keeps_what_the_reader_did(run):
+    assert "PAGE OK" in run("page.mjs")

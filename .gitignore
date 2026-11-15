@@ -8,3 +8,7 @@ build/
 
 # Unaccepted proposal drafts
 *.draft.md
+
+# jsdom for the dashboard DOM tests
+tests/integration/js/node_modules/
+tests/integration/js/package-lock.json

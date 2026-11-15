@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "description": "Test-only: jsdom for the dashboard DOM tests (tests/integration/test_dashboard_dom.py). Run `npm install` here.",
+  "devDependencies": { "jsdom": "^24.1.3" }
+}

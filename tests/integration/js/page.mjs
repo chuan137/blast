@@ -1,0 +1,115 @@
+import { JSDOM } from 'jsdom';
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+const S = process.env.STATIC;
+const state = JSON.parse(fs.readFileSync(process.env.STATE, 'utf8'));
+const htmlText = fs.readFileSync(S + '/dashboard.html', 'utf8');
+// load the components first, so the page finds window.blastUI when its script runs
+globalThis.window = {};
+await import(S + '/app/index.js');
+const blastUI = globalThis.window.blastUI;
+let last = null;
+const realStream = blastUI.renderStream;
+blastUI.renderStream = (c, p) => { last = { c, p }; realStream(c, p); };
+const json = body => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
+const page = htmlText.replace(/<script[\s\S]*?<\/script>/g, (m) => (/^<script>\s*\n\s*\/\/ Filled|JAVASCRIPT APPLICATION/.test(m) ? m : m)).trim();
+const appScript = [...htmlText.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).pop();
+const body = htmlText.replace(/<script[\s\S]*?<\/script>/g, '').replace('</body>', () => '<script>' + appScript.replace(/<\/script>/g, '<\\/script>') + '</script></body>');
+const dom = new JSDOM(body, { url: 'http://localhost/', runScripts: 'dangerously', pretendToBeVisual: true,
+  beforeParse(w) {
+    w.blastUI = blastUI;
+    globalThis.window = w; globalThis.document = w.document;
+    for (const k of ['Node','Element','HTMLElement','Text','MouseEvent','Event']) globalThis[k] = w[k];
+    w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+    w.Element.prototype.scrollTo = function () {}; w.Element.prototype.scrollIntoView = function () {};
+    w.ResizeObserver = class { observe() {} disconnect() {} }; w.IntersectionObserver = class { observe() {} disconnect() {} };
+    w.EventSource = class { constructor() {} close() {} };
+    w.fetch = url => /api\/projects/.test(url) ? json({ projects: [{ id: 'demo', name: 'demo' }] })
+      : /api\/state/.test(url) ? json(state) : Promise.reject(new Error('unexpected fetch ' + url));
+    w.console.error = (...a) => { console.error('[page error]', ...a); };
+  } });
+const w = dom.window;
+const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0)); };
+await settle();
+// inline handlers resolve names in this (Node) global scope; make the page's functions and vars visible there
+for (const k of Object.getOwnPropertyNames(w)) if (!(k in globalThis) && ['function', 'object'].includes(typeof w[k])) globalThis[k] = w[k];
+
+function canon(node) {
+  if (node.nodeType === 3) return JSON.stringify(node.data);
+  if (node.nodeType !== 1) return '';
+  const attrs = [...node.attributes].filter(a => !a.name.startsWith('on') && !(['input','textarea'].includes(node.localName) && a.name === 'value'))
+    .map(a => `${a.name}=${JSON.stringify(a.name === 'style' ? a.value.replace(/;\s*$/, '') : a.value)}`).sort().join(' ');
+  const extra = ['input','textarea'].includes(node.localName) ? ` .value=${JSON.stringify(node.value)}` : '';
+  return `<${node.localName} ${attrs}${extra}>` + [...node.childNodes].map(canon).join('') + `</${node.localName}>`;
+}
+const thread = () => w.document.getElementById('view-thread');
+function expectedFromBlocks() {
+  const d = w.document.createElement('div');
+  d.innerHTML = last.p.blocks.length ? '<div class="stream">' + last.p.blocks.map(b => b.html).join('') + '</div>' : last.p.emptyHtml;
+  return [...d.childNodes].map(canon).join('');
+}
+const actual = () => [...thread().childNodes].map(canon).join('');
+const mine = k => w[k];
+
+// 1. the open task's thread is exactly what innerHTML would have drawn
+assert.ok(last, 'the thread was rendered through the Stream');
+const firstTask = w.eval('currentTaskId');
+console.log('open task:', firstTask, '| blocks:', last.p.blocks.length);
+assert.ok(last.p.blocks.length > 3);
+assert.equal(actual(), expectedFromBlocks(), 'thread DOM == innerHTML DOM (first task)');
+const keys = last.p.blocks.map(b => b.key); assert.equal(new Set(keys).size, keys.length, 'block keys are unique');
+
+// 2. the other task, then back
+const other = state.tasks.map(t => t.id).find(id => id !== firstTask);
+const blocksOf = {};
+for (const id of [other, firstTask]) {
+  w.selectTask(id); await settle();
+  assert.equal(w.eval('currentTaskId'), id);
+  assert.equal(actual(), expectedFromBlocks(), `thread DOM == innerHTML DOM (${id})`);
+  blocksOf[id] = last.p.blocks.length;
+  console.log(id, 'blocks', blocksOf[id], 'classes', [...new Set([...thread().querySelectorAll('[class]')].map(e => (e.getAttribute('class') || '').split(' ')[0]))].length);
+}
+
+// 3. a refresh with nothing new reuses every node
+const before = [...thread().querySelectorAll('*')];
+w.loadLiveState(); await settle();
+const after = [...thread().querySelectorAll('*')];
+assert.equal(after.length, before.length);
+assert.ok(after.every((n, i) => n === before[i]), 'refresh keeps every DOM node');
+assert.equal(actual(), expectedFromBlocks());
+
+// 4. opening a cut-off message sticks across a refresh
+const msgs = [...thread().querySelectorAll('.msg')];
+console.log('messages:', msgs.length, '| with a more-button:', thread().querySelectorAll('.msg-more').length);
+const m = msgs[0]; const eid = m.dataset.eid;
+m.querySelector('.msg-more') && (m.querySelector('.msg-more').dispatchEvent(new w.MouseEvent('click', { bubbles: true })));
+if (m.querySelector('.msg-more')) {
+  assert.equal(w.streamState.expand[eid], true); assert.ok(m.classList.contains('is-open'));
+  w.loadLiveState(); await settle();
+  assert.equal(thread().querySelector(`.msg[data-eid="${eid}"]`), m, 'same node'); assert.ok(m.classList.contains('is-open'), 'still open after refresh');
+}
+
+w.selectTask('t_plan'); await settle();
+// 5. an open <details> follows streamState, and the page's ontoggle handler runs through the bridge
+const spec = thread().querySelector('details.sb-spec');
+if (spec) {
+  spec.open = true; spec.dispatchEvent(new w.Event('toggle'));
+  const k = Object.keys(w.streamState.expand).find(k => k.startsWith('spec') || k.includes('spec'));
+  console.log('spec key:', k, w.streamState.expand[k]);
+  assert.ok(k && w.streamState.expand[k] === true, 'ontoggle ran: ' + JSON.stringify(w.streamState.expand));
+  w.loadLiveState(); await settle();
+  assert.equal(thread().querySelector('details.sb-spec'), spec); assert.equal(spec.open, true);
+}
+
+// 6. a reply being typed is kept across a refresh, and cleared once it is sent
+const ta = thread().querySelector('.sb-actions textarea');
+assert.ok(ta, 'a waiting item shows an answer box');
+ta.value = 'my answer'; ta.dispatchEvent(new w.Event('input', { bubbles: true }));
+const draftKey = Object.keys(w.ACT_DRAFTS)[0]; assert.equal(w.ACT_DRAFTS[draftKey], 'my answer');
+w.loadLiveState(); await settle();
+assert.equal(thread().querySelector('.sb-actions textarea'), ta, 'same textarea'); assert.equal(ta.value, 'my answer');
+delete w.ACT_DRAFTS[draftKey]; w.renderActiveView(); await settle();
+assert.equal(ta.value, '', 'cleared after sending');
+assert.equal(actual(), expectedFromBlocks());
+
+console.log('PAGE OK'); process.exit(0);

@@ -1179,9 +1179,9 @@
       const pill = document.getElementById('task-anomaly-pill');
       pill.classList.add('hidden');
       pill.classList.remove('flex');
-      document.getElementById('view-thread').innerHTML =
+      window.blastUI.renderHtml(document.getElementById('view-thread'),
         '<div class="p-8 text-[var(--text-faint)]">Nothing on this board yet. Agents declare tasks with ' +
-        '<span class="font-mono">blast bb declare</span>.</div>';
+        '<span class="font-mono">blast bb declare</span>.</div>');
       window.blastUI.clear(document.getElementById('view-timeline'));
       window.blastUI.clear(document.getElementById('view-audit'));
     }
@@ -1323,6 +1323,29 @@
     // between. Live updates append without losing what the reader opened.
     var streamState = { taskId: null, seen: {}, expand: {}, pendingNew: 0 };
 
+    // The thread is a list of blocks of markup, each with a key that stays the same from one
+    // refresh to the next (so its DOM is reused); app/html-bridge.js draws them.
+    function newStreamBlocks() {
+      var list = [], used = {};
+      return {
+        list: list,
+        add: function(key, out) {
+          if (!out) return;
+          var k = key, n = 1;
+          while (used[k]) k = key + '#' + (++n);
+          used[k] = 1;
+          list.push({ key: k, html: out });
+        },
+      };
+    }
+
+    function drawStream(container, task, blocks) {
+      window.blastUI.renderStream(container, {
+        blocks: blocks.list, taskId: task.id,
+        emptyHtml: '<div class="py-8 text-[var(--text-faint)]">No entries yet.</div>',
+      });
+    }
+
     function renderThread() {
       const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
@@ -1335,7 +1358,7 @@
       const seen = streamState.seen[task.id];  // unset on a task's first render: nothing animates in
       const nextSeen = {};
 
-      var html = '', prev = null, fresh = 0, lastDay = null;
+      var blocks = newStreamBlocks(), prev = null, fresh = 0, lastDay = null;
       var timeline = timelineOf(task);
       timeline.forEach(function(entry, idx) {
           var out;
@@ -1343,7 +1366,7 @@
           if (entry.action === 'TASK_CREATED') return;
           var day = entry.timestamp ? new Date(entry.timestamp * 1000).toDateString() : null;
           var newDay = !!day && day !== lastDay;
-          if (newDay) { html += renderDaySep(entry.timestamp); lastDay = day; prev = null; }
+          if (newDay) { blocks.add('day:' + entry.timestamp, renderDaySep(entry.timestamp)); lastDay = day; prev = null; }
           if (entry.kind === 'event') {
             out = renderEventRow(entry);
             prev = null;
@@ -1362,12 +1385,11 @@
             if (seen && !seen[entry.id]) { fresh++; out = out.replace(/^<(\w+) class="/, '<$1 class="is-new '); }
             nextSeen[entry.id] = 1;
           }
-          html += out;
+          blocks.add(entry.id ? 'e:' + entry.id : 'i:' + idx, out);
       });
-      html += renderLiveTail(task);
+      blocks.add('live', renderLiveTail(task));
 
-      container.innerHTML = html ? '<div class="stream">' + html + '</div>'
-        : '<div class="py-8 text-[var(--text-faint)]">No entries yet.</div>';
+      drawStream(container, task, blocks);
       streamState.seen[task.id] = nextSeen;
       streamState.taskId = task.id;
 
@@ -1927,7 +1949,7 @@
       const seen = streamState.seen[task.id];
       const nextSeen = {};
 
-      var html = '', fresh = 0;
+      var blocks = newStreamBlocks(), fresh = 0;
       var story = storyItems(task);
       var mark = function(out, key) {
         if (seen && !seen[key]) { fresh++; out = out.replace(/^<(\w+) class="/, '<$1 class="is-new '); }
@@ -1951,17 +1973,16 @@
           else if (e.action === 'DECIDER_CHECK') out = renderDeciderRow(e, false);
           else out = renderMessage(e, false, null, { model: entryModel(task, e) });
         }
-        html += key ? mark(out, key) : out;
+        blocks.add(key ? 'p:' + key : 'x', key ? mark(out, key) : out);
       });
       if (story.future.length) {  // what the plan does next, below the present
-        html += story.future.map(function(b) {
-          return mark(renderStoryBlock(task, b), 'item:' + b.it.key);
-        }).join('');
+        story.future.forEach(function(b) {
+          blocks.add('f:' + b.it.key, mark(renderStoryBlock(task, b), 'item:' + b.it.key));
+        });
       }
-      html += renderPlanTail(task);
+      blocks.add('tail', renderPlanTail(task));
 
-      container.innerHTML = html ? '<div class="stream">' + html + '</div>'
-        : '<div class="py-8 text-[var(--text-faint)]">No entries yet.</div>';
+      drawStream(container, task, blocks);
       streamState.seen[task.id] = nextSeen;
       streamState.taskId = task.id;
 

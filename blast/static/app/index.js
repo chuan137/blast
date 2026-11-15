@@ -7,6 +7,7 @@ import { TasksList } from './tasks-list.js';
 import { FilesList } from './files-list.js';
 import { Timeline } from './timeline.js';
 import { Audit } from './audit.js';
+import { Block, Stream } from './html-bridge.js';
 
 window.blastUI = {
   renderTasksList(container, props) {
@@ -20,6 +21,13 @@ window.blastUI = {
   },
   renderAudit(container, props) {
     render(html`<${Audit} ...${props} />`, container);
+  },
+  renderStream(container, props) {
+    render(html`<${Stream} ...${props} />`, container);
+  },
+  // A region that is just one piece of markup (a notice)
+  renderHtml(container, markup) {
+    render(html`<${Block} html=${markup} />`, container);
   },
   // Empty a region this module draws into. Never set innerHTML on such a region yourself:
   // Preact would still hold the old nodes and the next render would patch ones that are gone.
