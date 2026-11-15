@@ -62,7 +62,7 @@ def test_dashboard_tells_an_item_task_as_a_story():
     script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + STORY_STUBS + _vars(
         html, "ROLE_HUE", "FOLDED", "QUIET", "ITEM_MARK") + _functions(
         html, "entriesOf", "eventsOf", "isRunEvent", "timelineOf", "itemsOf", "itemByKey", "itemStateKey",
-        "itemStateLabel", "runModelName", "entryFiles", "storyState", "storyItems", "lastOf", "renderStoryBlock",
+        "runModelName", "entryFiles", "storyState", "storyItems", "lastOf", "renderStoryBlock",
         "renderQuietRow", "planNext")
     item = lambda key, title, role, state, **kw: {"key": key, "title": title, "role": role, "model": None,
                                                  "after": [], "group": None, "final": False, "state": state,
@@ -132,7 +132,7 @@ def test_retried_items_without_runs_stay_in_planned_board_order():
     script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + STORY_STUBS + _vars(
         html, "ROLE_HUE", "FOLDED", "QUIET", "ITEM_MARK") + _functions(
         html, "entriesOf", "eventsOf", "isRunEvent", "timelineOf", "itemsOf", "itemByKey", "itemStateKey",
-        "itemStateLabel", "runModelName", "entryFiles", "storyState", "storyItems", "lastOf", "renderStoryBlock")
+        "runModelName", "entryFiles", "storyState", "storyItems", "lastOf", "renderStoryBlock")
     item = lambda key, title, state, **kw: {"key": key, "title": title, "role": "implementer", "model": None,
                                             "after": [], "group": None, "final": False, "state": state,
                                             "waits_for": None, "result": None, **kw}
@@ -178,7 +178,7 @@ def test_story_block_gives_its_spec_a_stable_key_for_the_open_state():
     script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + STORY_STUBS + _vars(
         html, "ROLE_HUE", "FOLDED", "QUIET", "ITEM_MARK", "streamState") + _functions(
         html, "entriesOf", "eventsOf", "isRunEvent", "timelineOf", "itemsOf", "itemByKey", "itemStateKey",
-        "itemStateLabel", "runModelName", "entryFiles", "storyState", "storyItems", "lastOf", "renderStoryBlock")
+        "runModelName", "entryFiles", "storyState", "storyItems", "lastOf", "renderStoryBlock")
     script += """
 const task = {
   id: 't1', status: 'EXPLORING', events: [], runs: [], turns: [{entries: []}],
@@ -260,7 +260,7 @@ def test_retried_item_with_second_run_moves_to_latest_attempt_and_folds_prior_at
     script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + STORY_STUBS + _vars(
         html, "ROLE_HUE", "FOLDED", "QUIET", "ITEM_MARK", "streamState") + _functions(
         html, "entriesOf", "eventsOf", "isRunEvent", "timelineOf", "itemsOf", "itemByKey", "itemStateKey",
-        "itemStateLabel", "runModelName", "entryFiles", "storyState", "storyItems", "lastOf",
+        "runModelName", "entryFiles", "storyState", "storyItems", "lastOf",
         "renderPriorBlock", "renderStoryBlock")
     item = lambda key, title, state, **kw: {"key": key, "title": title, "role": "implementer", "model": None,
                                             "after": [], "group": None, "final": False, "state": state,

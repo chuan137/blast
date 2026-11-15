@@ -1421,8 +1421,6 @@
     // ---- Item tasks: tasks with work items or auto/manual/fixed tasks (docs/design/work-items.md) --
     function isAutoParent(t) { return (t.tags || []).indexOf('auto') !== -1 && !t.parent; }
     function isPlanTask(t) { return isAutoParent(t) || itemsOf(t).length > 0 || t.kind === 'manual' || t.kind === 'fixed'; }
-    function taskById(id) { return TASKS_DATA.find(function(t) { return t.id === id; }); }
-    function planGroup(task) { return [task]; }
     // A task's messages (what agents and people said), in board order
     function entriesOf(t) {
       var out = [];
@@ -1447,8 +1445,6 @@
     function countItems(its, state) { return its.filter(function(i) { return i.state === state; }).length; }
     function itemByKey(t, key) { return itemsOf(t).find(function(i) { return i.key === key; }) || null; }
     function itemStateKey(it) { return it.waits_for ? 'you' : it.state; }
-    function itemStateLabel(it) { return it.waits_for ? 'needs ' + it.waits_for : it.state; }
-    function hasReport(t) { return entriesOf(t).some(function(e) { return e.action === 'REPORT'; }); }
     function planRuns(task) {
       var out = [];
       (task.runs || []).forEach(function(r) { out.push({ run: r, task: task }); });
@@ -2015,18 +2011,6 @@
       return { path: f.path, key: key, modified: !!f.modified, interactive: isServerMode || !!FILES_DATA[key] };
     }
 
-    // Markup form of a file link, for the blocks still built as strings (until they are components too)
-    function renderFileLink(f) {
-      var m = fileModel(f);
-      var cls = 'file-link' + (m.modified ? ' is-modified' : '');
-      var icon = m.modified
-        ? '<svg viewBox="0 0 24 24"><path d="M12 20.5h8"/><path d="M16.5 4.5a2.1 2.1 0 013 3L8 19l-4 1 1-4z"/></svg>'
-        : '<svg viewBox="0 0 24 24"><path d="M13.5 3.5H7a2 2 0 00-2 2v13a2 2 0 002 2h10a2 2 0 002-2V9z"/><path d="M13.5 3.5V9H19"/></svg>';
-      if (!m.interactive) {
-        return '<span class="' + cls + '" title="' + (m.modified ? 'Modified' : 'Referenced') + ' · no preview">' + icon + '<span class="truncate">' + escapeHtml(m.path) + '</span></span>';
-      }
-      return '<button type="button" class="' + cls + '" data-path="' + escapeAttr(m.key) + '" onclick="openWorkspaceFile(this.dataset.path)" title="' + (m.modified ? 'Modified' : 'Referenced') + ' · open in file panel">' + icon + '<span class="truncate">' + escapeHtml(m.path) + '</span></button>';
-    }
 
     // An entry's summary is Markdown: the first line (or first sentence, for a
     // single line) is the headline; the rest elaborates. Mirrors core.headline().
@@ -2817,11 +2801,6 @@
         });
         else if (!fromFetch || file.project_file) scroller.scrollTop = 0;
       }
-    }
-
-    function selectTaskAndEntry(tid, eid) {
-      if (currentTaskId !== tid) selectTask(tid);
-      setTimeout(function() { jumpToEntry(eid); }, 150);
     }
 
     function copyActiveFileContent() {
