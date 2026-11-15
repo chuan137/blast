@@ -42,7 +42,6 @@ function Row({ r, onOpen }) {
 
 export function RightTimeline({ needs, rows, artifacts, onOpen, onOpenFile }) {
   return html`<div class="rt">
-    <${NeedsYou} needs=${needs} onOpen=${onOpen} compact=${true} />
     <div class="rt-list">${rows.map((r) => html`<${Row} key=${r.key} r=${r} onOpen=${onOpen} />`)}</div>
     ${artifacts.length ? html`<div class="rt-sec"><span>This thread's artifacts</span><span>${artifacts.length}</span></div>
       <div class="rt-arts">${artifacts.map((a) => html`<button type="button" key=${a.path} class="rt-art" title=${a.path} onClick=${() => onOpenFile(a.path)}>

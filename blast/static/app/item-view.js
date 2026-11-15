@@ -23,7 +23,9 @@ const STATE_TONE = { blocked: 'amber', you: 'amber', running: 'blue', done: 'gre
 // The left column every message shares with the main thread: an agent's role dot or a person's face, all on
 // one centre line, and the text starting at the same edge after it.
 function Gutter({ speaker }) {
-  return html`<div class="th-gutter"><${SpeakerMark} speaker=${speaker} /></div>`;
+  // a person's message is marked like an agent's, with a dot (in the person colour): no face here
+  const sp = speaker.person ? { ...speaker, person: false, hue: 'var(--accent-cyan)' } : speaker;
+  return html`<div class="th-gutter"><${SpeakerMark} speaker=${sp} /></div>`;
 }
 
 export function ItemHeader({ header: h, brief, onCopy, question }) {
@@ -31,7 +33,7 @@ export function ItemHeader({ header: h, brief, onCopy, question }) {
   return html`<header class=${cx('th-head', question && 'is-question')}>
     <div class="th-head-row">
       <i class=${cx('th-mark', tone && 'is-' + tone)} aria-hidden="true">${h.state === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[h.state] || '○'}</i>
-      <b class="th-title">${h.title}</b>
+      ${question ? html`<b class="th-title">Question</b>` : html`<b class="th-title">${h.title}</b>`}
       ${question ? null : html`<span class="sb-who" style=${'--sb-hue: ' + (ROLE_HUE[h.role] || 'var(--text-faint)')}>${h.role}</span>`}
       <span class=${cx('th-state', tone && 'is-' + tone)}>${h.label}</span>
       <span class="th-meta">${question ? '' : h.meta}${h.command ? html` <button type="button" class="th-copy" title=${'Copy: ' + h.command}
@@ -111,7 +113,7 @@ function Turn({ t, folded, itemKey, taskId, ctx }) {
 function Reply({ r, item, keys }) {
   const sp = speakerModel({ ...r.e, action: 'HUMAN_REPLY' });
   const pend = item.role === 'human' ? '' : pendingLabel(r, item);
-  return html`<article class="th-msg is-reply is-person" data-reply=${r.e.id}>
+  return html`<article class="th-msg is-reply" data-reply=${r.e.id}>
     <${Gutter} speaker=${sp} />
     <div class="th-body">
       <div class="th-msg-head">
@@ -131,7 +133,7 @@ function Reply({ r, item, keys }) {
 function Record({ e }) {
   const sp = speakerModel(e);
   const text = e.action === 'ASK' ? e.question || e.summary : e.reason || e.summary || e.text;
-  return html`<article class=${cx('th-msg', sp.person && 'is-person')}>
+  return html`<article class="th-msg">
     <${Gutter} speaker=${sp} />
     <div class="th-body">
       <div class="th-msg-head"><${SpeakerName} speaker=${sp} />
