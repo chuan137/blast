@@ -1356,6 +1356,8 @@
     var STREAM_CTX = {
       copyText: function(t) { copyText(t); },
       openFile: function(k) { openWorkspaceFile(k); },
+      fetchDiff: function(ref) { fetchDiff(ref); },
+      submitItemAction: function(t, k, a) { submitItemAction(t, k, a); },
     };
 
     function drawStream(container, task, blocks) {
@@ -1634,29 +1636,14 @@
         if (run.finished_at && run.started_at) meta.push(Math.round(run.finished_at - run.started_at) + 's');
         if (typeof run.cost_usd === 'number') meta.push('$' + run.cost_usd.toFixed(3));
       }
-      var model = run ? runModelName(run) : (it.model || '');
-      var priorKey = 'prior:' + (task.id || '') + ':' + it.key + ':' + attempt;
-      var isOpen = typeof streamState !== 'undefined' && streamState.expand && streamState.expand[priorKey];
-      var toggleJs = 'var a=this.closest(\'.sb-prior\'),on=a.classList.toggle(\'is-open\');if(typeof streamState!==\'undefined\')streamState.expand[\'' + escapeHtml(priorKey) + '\']=on;';
-      return (
-        '<article class="sb sb-prior' + (isOpen ? ' is-open' : '') + '" style="--sb-hue: ' + (ROLE_HUE[role] || 'var(--text-faint)') + '"' +
-          ' data-eid="prior:' + escapeHtml(it.key) + ':' + attempt + '">' +
-          b.entries.map(function(e) { return '<a class="ac-anchor" id="entry-' + escapeHtml(e.id || '') + '"></a>'; }).join('') +
-          '<header class="sb-head" onclick="' + toggleJs + '" title="Click to ' + (isOpen ? 'collapse' : 'expand') + ' attempt ' + attempt + '">' +
-            '<i class="sb-mark">' + mark + '</i>' +
-            '<b class="sb-title">' + escapeHtml(it.title || it.key) + '</b>' +
-            '<span class="sb-who">' + escapeHtml(role) + (model ? '<span class="sb-model"> · ' + escapeHtml(model) + '</span>' : '') + '</span>' +
-            '<span class="sb-tag">attempt ' + attempt + ' · ' + escapeHtml(state) + '</span>' +
-            (head ? '<span class="sb-prior-preview">' + escapeHtml(head) + '</span>' : '') +
-            '<span class="sb-meta">' + escapeHtml(meta.join(' · ')) + '<span class="sb-prior-chev">▸</span></span>' +
-          '</header>' +
-          '<div class="sb-out">' +
-            (raw ? text(raw) : '') +
-            (files.length ? '<div class="sb-files">' + files.map(renderFileLink).join('') + '</div>' : '') +
-            (retry && retry.prompt ? '<div class="sb-prior-retry"><div class="sb-spec-label">Retry prompt</div>' + text(retry.prompt) + '</div>' : '') +
-          '</div>' +
-        '</article>'
-      );
+      return { kind: 'prior', model: {
+        key: 'prior:' + (task.id || '') + ':' + it.key + ':' + attempt, eid: 'prior:' + it.key + ':' + attempt, attempt: attempt,
+        hue: ROLE_HUE[role] || 'var(--text-faint)', anchors: b.entries.map(function(e) { return e.id || ''; }),
+        mark: mark, title: it.title || it.key, role: role, model: run ? runModelName(run) : (it.model || ''),
+        tag: 'attempt ' + attempt + ' · ' + state, head: head, meta: meta.join(' · '),
+        bodyHtml: raw ? text(raw) : '', files: files.map(fileModel),
+        retryHtml: retry && retry.prompt ? text(retry.prompt) : '',
+      } };
     }
 
     function renderStoryBlock(task, b) {
@@ -1697,19 +1684,13 @@
         body = escapeHtml(it.waits_for === 'answer' ? 'Waiting for a person to answer.' : 'Starts once a person approves it.');
       }
 
-      var specHtml = '';
+      var spec = null;
       if (!isLogic && it.payload) {
         var pTarget = typeof it.payload === 'string' ? it.payload : (it.payload.target || it.payload.prompt || '');
         var pSuccess = typeof it.payload === 'object' ? (it.payload.success || '') : '';
         if (pTarget || pSuccess) {
-          var preview = splitSummary(String(pTarget || pSuccess).trim()).head;
-          var specKey = 'spec:' + (task.id || '') + ':' + it.key;
-          var specOpen = typeof streamState !== 'undefined' && streamState.expand && streamState.expand[specKey] ? ' open' : '';
-          specHtml = '<details class="sb-spec"' + specOpen + ' ontoggle="if (typeof streamState !== \'undefined\') streamState.expand[\'' + escapeHtml(specKey) + '\'] = this.open"><summary><span class="sb-spec-preview">' + escapeHtml(preview) + '</span></summary>' +
-            '<div class="sb-spec-body">' +
-              (pTarget ? '<div><div class="sb-spec-label">Target</div>' + text(pTarget) + '</div>' : '') +
-              (pSuccess ? '<div><div class="sb-spec-label">Success criteria</div>' + text(pSuccess) + '</div>' : '') +
-            '</div></details>';
+          spec = { key: 'spec:' + (task.id || '') + ':' + it.key, preview: splitSummary(String(pTarget || pSuccess).trim()).head,
+            targetHtml: pTarget ? text(pTarget) : '', successHtml: pSuccess ? text(pSuccess) : '' };
         }
       }
 
@@ -1725,38 +1706,25 @@
         if (priced) meta.push('$' + cost.toFixed(3));
       }
       var bad = run && run.outcome && run.outcome !== 'ok' && st !== 'done';
-      var model = run ? runModelName(run) : (it.model || '');
       var tip = [stateTip, it.key, (it.after || []).length ? 'after ' + it.after.join(', ') : '',
         appr ? 'approved by ' + (appr.author || 'a person') : '',
         run && run.session_id ? 'session ' + run.session_id : ''].filter(Boolean).join(' · ');
-      var mark = st === 'running' ? '<span class="dots"><i></i><i></i><i></i></span>'
-        : isResult ? '✓' : isLogic ? '◦' : isReady ? '◐' : (ITEM_MARK[st] || '○');
-      var title = isResult ? (role === 'planner' ? 'Result' : 'Result · ' + (it.title || it.key)) : (it.title || it.key);
+      var mark = isResult ? '✓' : isLogic ? '◦' : isReady ? '◐' : (ITEM_MARK[st] || '○');
 
-      return (
-        '<article class="sb sb-' + st + (isReady ? ' sb-ready' : '') + (isResult ? ' sb-result' : '') + (isLogic ? ' sb-logic' : '') + '" style="--sb-hue: ' + (ROLE_HUE[role] || 'var(--text-faint)') + '"' +
-          ' data-eid="item:' + escapeHtml(it.key) + '" title="' + escapeHtml(tip) + '">' +
-          b.entries.map(function(e) { return '<a class="ac-anchor" id="entry-' + escapeHtml(e.id || '') + '"></a>'; }).join('') +
-          '<header class="sb-head"><i class="sb-mark" title="' + escapeHtml(stateTip) + '">' + mark + '</i>' +
-            '<b class="sb-title">' + escapeHtml(title) + '</b>' +
-            '<span class="sb-who">' + escapeHtml(role) + (model ? '<span class="sb-model"> · ' + escapeHtml(model) + '</span>' : '') + '</span>' +
-            (tag ? '<span class="sb-tag">' + escapeHtml(tag) + '</span>' : '') +
-            (bad ? '<span class="ac-bad">' + escapeHtml(run.outcome) + '</span>' : '') +
-            (meta.length ? '<span class="sb-meta">' + escapeHtml(meta.join(' · ')) + '</span>' : '') +
-          '</header>' +
-          (body ? '<div class="sb-out">' + body + '</div>' : '') +
-          specHtml +
-          (st === 'done' ? renderChanges(task, it) : '') +
-          renderItemActions(task, it) +
-          (files.length ? '<div class="sb-files">' + files.map(renderFileLink).join('') + '</div>' : '') +
-        '</article>'
-      );
+      return { kind: 'story', model: {
+        st: st, ready: isReady, result: isResult, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
+        eid: 'item:' + it.key, tip: tip, anchors: b.entries.map(function(e) { return e.id || ''; }),
+        running: st === 'running', mark: mark, stateTip: stateTip,
+        title: isResult ? (role === 'planner' ? 'Result' : 'Result · ' + (it.title || it.key)) : (it.title || it.key),
+        role: role, model: run ? runModelName(run) : (it.model || ''), tag: tag || '', bad: bad ? run.outcome : '',
+        meta: meta.join(' · '), bodyHtml: body, spec: spec,
+        changes: st === 'done' ? changesModel(task, it) : null, actions: itemActionsModel(task, it),
+        files: files.map(fileModel),
+      } };
     }
 
     // A person's actions on an item, by state: an answer box (human item), Approve / Reject
     // (waiting for approval), Retry with a note / Drop (blocked). POST /api/items/<action>.
-    var ACT_DRAFTS = {};
-
     function itemActions(it) {
       if (it.waits_for === 'answer') return ['reply', 'reject'];
       if (it.waits_for === 'approval') return ['approve', 'reject'];
@@ -1764,24 +1732,15 @@
       return [];
     }
 
-    function renderItemActions(task, it) {
+    function itemActionsModel(task, it) {
       var acts = itemActions(it);
-      if (!acts.length) return '';
-      var id = (task.id || '') + ':' + it.key;
+      if (!acts.length) return null;
       var label = { reply: 'Send answer', reject: 'Reject', approve: 'Approve', retry: 'Retry', drop: 'Drop' };
-      var hint = it.waits_for === 'answer' ? 'Your answer…' : it.waits_for === 'approval' ? 'Reason (needed to reject)…' : 'Note for the next attempt (needed to drop: the reason)…';
-      var inputs = it.waits_for === 'approval'
-        ? '<input class="sb-act-text" type="text"'
-        : '<textarea class="sb-act-text" rows="2"';
-      var draft = ACT_DRAFTS[id] || '';
-      var field = it.waits_for === 'approval'
-        ? inputs + ' placeholder="' + escapeHtml(hint) + '" value="' + escapeHtml(draft) + '" oninput="ACT_DRAFTS[\'' + escapeHtml(id) + '\']=this.value">'
-        : inputs + ' placeholder="' + escapeHtml(hint) + '" oninput="ACT_DRAFTS[\'' + escapeHtml(id) + '\']=this.value">' + escapeHtml(draft) + '</textarea>';
-      return '<div class="sb-actions" data-act-for="' + escapeHtml(it.key) + '">' + field +
-        '<div class="sb-act-btns">' + acts.map(function(a, i) {
-          return '<button type="button" class="sb-act-btn' + (i === 0 ? ' is-primary' : '') + '" data-act="' + a + '" onclick="submitItemAction(\'' +
-            escapeHtml(task.id || '') + '\',\'' + escapeHtml(it.key) + '\',\'' + a + '\')">' + label[a] + '</button>';
-        }).join('') + '</div></div>';
+      return {
+        taskId: task.id || '', key: it.key, id: (task.id || '') + ':' + it.key, input: it.waits_for === 'approval',
+        hint: it.waits_for === 'answer' ? 'Your answer…' : it.waits_for === 'approval' ? 'Reason (needed to reject)…' : 'Note for the next attempt (needed to drop: the reason)…',
+        buttons: acts.map(function(a) { return { act: a, label: label[a] }; }),
+      };
     }
 
     function itemActionBody(action, text) {
@@ -1795,7 +1754,7 @@
 
     function submitItemAction(taskId, key, action) {
       var id = taskId + ':' + key;
-      var extra = itemActionBody(action, ACT_DRAFTS[id]);
+      var extra = itemActionBody(action, window.blastUI.store.drafts.peek(id));
       if (!extra) { showToast(action === 'reply' ? 'Write an answer first' : 'Write the reason first'); return; }
       fetch('/api/items/' + action, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1803,7 +1762,7 @@
       }).then(function(res) {
         return res.json().catch(function() { return {}; }).then(function(b) { return { ok: res.ok, b: b }; });
       }).then(function(r) {
-        if (r.ok) { delete ACT_DRAFTS[id]; showToast('✓ ' + action + ' ' + key); }
+        if (r.ok) { window.blastUI.store.drafts.delete(id); showToast('✓ ' + action + ' ' + key); }
         else showToast((r.b.error || 'Failed') + (r.b.next ? ' — next: ' + r.b.next : ''));
         loadLiveState();
       }).catch(function(err) { showToast('Server error: ' + err.message); });
@@ -1811,51 +1770,30 @@
 
     // Git changes of an item's latest run: a compact line that opens to files + the unified diff
     // (refs/<task>/<item>.diff, fetched when opened and cached).
-    var DIFFS = {};
     var GIT_STATE = {};
 
     function plural(n, w) { return n + ' ' + w + (n === 1 ? '' : 's'); }
 
-    function changesSummary(g) {
-      var n = (g.files || []).length, k = (g.commits || []).length;
-      return plural(n, 'file') + ' · <span class="ch-add">+' + (g.added || 0) + '</span> <span class="ch-del">−' + (g.deleted || 0) + '</span> · ' + plural(k, 'commit');
-    }
-
-    function renderDiff(text) {
-      return '<div class="ch-diff">' + String(text || '').replace(/\n$/, '').split('\n').map(function(l) {
-        var c = /^(diff --git|index |--- |\+\+\+ |new file|deleted file|similarity|rename )/.test(l) ? 'd-file'
-          : l.indexOf('@@') === 0 ? 'd-hunk' : l[0] === '+' ? 'd-add' : l[0] === '-' ? 'd-del' : '';
-        return '<div' + (c ? ' class="' + c + '"' : '') + '>' + (escapeHtml(l) || ' ') + '</div>';
-      }).join('') + '</div>';
+    // What the Changes component draws for an item's git state
+    function changesModel(task, it) {
+      var g = it.git;
+      if (!g || !(g.files || []).length && !(g.commits || []).length) return null;
+      return {
+        key: 'changes:' + (task.id || '') + ':' + it.key, diffRef: g.diff_ref || '',
+        fileCount: plural((g.files || []).length, 'file'), added: g.added || 0, deleted: g.deleted || 0,
+        commitCount: plural((g.commits || []).length, 'commit'),
+        files: (g.files || []).map(function(f) { return { path: f.path, added: f.added || 0, deleted: f.deleted || 0 }; }),
+      };
     }
 
     function fetchDiff(ref) {
-      if (DIFFS[ref] && DIFFS[ref].loading) return;
-      DIFFS[ref] = { loading: true };
+      var diffs = window.blastUI.store.diffs;
+      if (diffs.peek(ref) !== undefined) return;
+      diffs.set(ref, { loading: true });
       fetch('/api/file?' + (currentProjectId ? 'project=' + encodeURIComponent(currentProjectId) + '&' : '') + 'path=' + encodeURIComponent(ref))
         .then(function(r) { return r.json().then(function(b) { return r.ok ? { content: b.content } : { error: (b && b.error) || 'HTTP ' + r.status }; }); })
         .catch(function() { return { error: 'Could not reach blast-server' }; })
-        .then(function(d) { DIFFS[ref] = d; renderActiveView(); });
-    }
-
-    function renderChanges(task, it) {
-      var g = it.git;
-      if (!g || !(g.files || []).length && !(g.commits || []).length) return '';
-      var key = 'changes:' + (task.id || '') + ':' + it.key;
-      var open = typeof streamState !== 'undefined' && streamState.expand && streamState.expand[key];
-      var body = '';
-      if (open) {
-        body = '<div class="ch-files">' + (g.files || []).map(function(f) {
-          return '<div class="ch-file"><span>' + escapeHtml(f.path) + '</span><span class="ch-add">+' + (f.added || 0) + '</span><span class="ch-del">−' + (f.deleted || 0) + '</span></div>';
-        }).join('') + '</div>';
-        var d = g.diff_ref ? DIFFS[g.diff_ref] : null;
-        if (!g.diff_ref) body += '';
-        else if (d && d.content != null) body += renderDiff(d.content);
-        else if (d && d.error) body += '<div class="ch-file">' + escapeHtml(d.error) + '</div>';
-        else { body += '<div class="ch-file">Loading diff…</div>'; if (!d && typeof fetchDiff === 'function' && typeof fetch === 'function') fetchDiff(g.diff_ref); }
-      }
-      return '<details class="sb-changes"' + (open ? ' open' : '') + ' ontoggle="if (typeof streamState !== \'undefined\') { streamState.expand[\'' + escapeHtml(key) + '\'] = this.open; if (this.open) renderActiveView(); }">' +
-        '<summary>' + changesSummary(g) + '</summary>' + body + '</details>';
+        .then(function(d) { diffs.set(ref, d); });
     }
 
     function renderWorktreeBadge(g) {
@@ -1925,18 +1863,12 @@
       var bad = run.outcome && run.outcome !== 'ok';
       var m = runModelName(run);
 
-      return (
-        '<article class="ac' + (run.active ? ' is-working' : '') + '" style="--ac-hue: ' + (ROLE_HUE[role] || 'var(--border-subtle)') + '"' +
-          ' data-eid="' + escapeHtml(run.started || '') + '" title="' + escapeHtml([run.author, run.session_id ? 'session ' + run.session_id : '', run.started].filter(Boolean).join(' · ')) + '">' +
-          rows.map(function(x) { return '<a class="ac-anchor" id="entry-' + escapeHtml(x.e.id || '') + '"></a>'; }).join('') +
-          '<header class="ac-head"><b class="ac-role">' + escapeHtml(role) + '</b>' + (m ? '<span class="ac-model">' + escapeHtml(m) + '</span>' : '') +
-            (run.active ? '<span class="dots"><i></i><i></i><i></i></span><span class="ac-model">working</span>' : '') +
-            (bad ? '<span class="ac-bad">' + escapeHtml(run.outcome) + '</span>' : '') +
-            '<span class="ac-meta">' + meta.join(' · ') + '</span></header>' +
-          (out ? '<div class="ac-out msg-text">' + out + '</div>' : '') +
-          (files.length ? '<div class="ac-files">' + files.map(renderFileLink).join('') + '</div>' : '') +
-        '</article>'
-      );
+      return { kind: 'card', model: {
+        working: !!run.active, hue: ROLE_HUE[role] || 'var(--border-subtle)', eid: run.started || '',
+        tip: [run.author, run.session_id ? 'session ' + run.session_id : '', run.started].filter(Boolean).join(' · '),
+        anchors: rows.map(function(x) { return x.e.id || ''; }), role: role, model: m, bad: bad ? run.outcome : '',
+        meta: meta.join(' · '), outHtml: out, files: files.map(fileModel),
+      } };
     }
 
     function renderPlanThread(task) {

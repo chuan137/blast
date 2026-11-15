@@ -133,10 +133,11 @@ if (spec) {
 const ta = thread().querySelector('.sb-actions textarea');
 assert.ok(ta, 'a waiting item shows an answer box');
 ta.value = 'my answer'; ta.dispatchEvent(new w.Event('input', { bubbles: true }));
-const draftKey = Object.keys(w.ACT_DRAFTS)[0]; assert.equal(w.ACT_DRAFTS[draftKey], 'my answer');
+const draftKey = 't_plan:' + ta.closest('.sb-actions').dataset.actFor;
+await settle(); assert.equal(w.blastUI.store.drafts.peek(draftKey), 'my answer');
 w.loadLiveState(); await settle();
 assert.equal(thread().querySelector('.sb-actions textarea'), ta, 'same textarea'); assert.equal(ta.value, 'my answer');
-delete w.ACT_DRAFTS[draftKey]; w.renderActiveView(); await settle();
+w.blastUI.store.drafts.delete(draftKey); await settle();
 assert.equal(ta.value, '', 'cleared after sending');
 
 console.log('PAGE OK'); process.exit(0);

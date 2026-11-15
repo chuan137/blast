@@ -4,8 +4,9 @@ import { h } from 'preact';
 import { html } from './html.js';
 import { Block } from './html-bridge.js';
 import { DaySep, Message, EventRow } from './blocks.js';
+import { StoryBlock, PriorBlock, AgentCard } from './story.js';
 
-const KINDS = { sep: DaySep, msg: Message, evt: EventRow };
+const KINDS = { sep: DaySep, msg: Message, evt: EventRow, story: StoryBlock, prior: PriorBlock, card: AgentCard };
 
 export function Stream({ blocks, taskId, emptyHtml, ctx }) {
   if (!blocks.length) return html`<${Block} key="empty" html=${emptyHtml} />`;

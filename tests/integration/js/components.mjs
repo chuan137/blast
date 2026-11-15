@@ -136,5 +136,65 @@ assert.equal(ac.innerHTML, '');
 ui.renderAudit(ac, { stats: { tasks: 1, entries: 1 }, alerts: [], onSelect() {} });
 await tick();
 assert.equal(ac.querySelectorAll('.num').length, 3, 'renders again after clear');
+
+// ---- thread blocks drawn from models ----
+const ctx = { copyText: t => calls.push(['copy', t]), openFile: k => calls.push(['open', k]),
+  fetchDiff: r => calls.push(['diff', r]), submitItemAction: (t, k, a) => calls.push(['act', t, k, a]) };
+const stream = blocks => ui.renderStream(c, { blocks, taskId: 'T', emptyHtml: '<i>none</i>', ctx });
+const story = (extra = {}) => ({ st: 'done', hue: 'red', eid: 'item:fix', tip: 'Done', anchors: ['t1.4'], mark: '●', stateTip: 'Done',
+  title: 'Fix', role: 'implementer', model: '', tag: '', bad: '', meta: '', bodyHtml: '<p>done</p>', spec: null, changes: null,
+  actions: null, files: [], ...extra });
+const git = { key: 'changes:T:fix', diffRef: 'refs/T/fix.diff', fileCount: '2 files', added: 5, deleted: 1, commitCount: '1 commit',
+  files: [{ path: 'calc.py', added: 3, deleted: 1 }, { path: 't<x>.py', added: 2, deleted: 0 }] };
+const DIFF = 'diff --git a/calc.py b/calc.py\n--- a/calc.py\n+++ b/calc.py\n@@ -1 +1 @@\n-a - b\n+a + <b>\n ctx\n';
+
+stream([{ key: 's', kind: 'story', model: story({ changes: git }) }]); await tick();
+let det = c.querySelector('details.sb-changes');
+assert.match(det.querySelector('summary').textContent, /^2 files · \+5 −1 · 1 commit$/);
+assert.equal(det.open, false); assert.equal(c.querySelector('.ch-diff'), null);
+det.open = true; det.dispatchEvent(new dom.window.Event('toggle')); await tick();
+assert.equal(ui.store.expand.peek('changes:T:fix'), true);
+assert.ok(c.querySelector('details.sb-changes').textContent.includes('Loading diff'));
+assert.deepEqual(calls.filter(x => x[0] === 'diff'), [['diff', 'refs/T/fix.diff']], 'the diff is asked for once opened');
+assert.ok([...c.querySelectorAll('.ch-file span:first-child')].some(e => e.textContent === 't<x>.py'), 'paths are text, not markup');
+ui.store.diffs.set('refs/T/fix.diff', { content: DIFF }); await tick();
+assert.equal(c.querySelector('.d-add').textContent, '+a + <b>'); assert.equal(c.querySelector('.d-del').textContent, '-a - b');
+assert.equal(c.querySelector('.d-hunk').textContent, '@@ -1 +1 @@'); assert.ok(c.querySelector('.d-file'));
+ui.store.diffs.set('refs/T/fix.diff', { error: 'HTTP 404' }); await tick();
+assert.ok(c.querySelector('.sb-changes').textContent.includes('HTTP 404'));
+
+// reply box: what is typed is the store's, a render does not lose it, clearing it clears the box
+const acts = { taskId: 'T', key: 'ok', id: 'T:ok', input: false, hint: 'Your answer…',
+  buttons: [{ act: 'reply', label: 'Send answer' }, { act: 'reject', label: 'Reject' }] };
+stream([{ key: 's', kind: 'story', model: story({ st: 'you', actions: acts }) }]); await tick();
+const ta = c.querySelector('textarea.sb-act-text'); assert.ok(ta); assert.equal(ta.getAttribute('placeholder'), 'Your answer…');
+ta.value = 'hello'; ta.dispatchEvent(new dom.window.Event('input', { bubbles: true })); await tick();
+assert.equal(ui.store.drafts.peek('T:ok'), 'hello');
+stream([{ key: 's', kind: 'story', model: story({ st: 'you', actions: acts, tag: 'x' }) }]); await tick();
+assert.equal(c.querySelector('textarea'), ta); assert.equal(ta.value, 'hello');
+const bts = [...c.querySelectorAll('.sb-act-btn')];
+assert.deepEqual(bts.map(b => [b.dataset.act, b.className.includes('is-primary')]), [['reply', true], ['reject', false]]);
+bts[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+assert.deepEqual(calls.pop(), ['act', 'T', 'ok', 'reject']);
+ui.store.drafts.delete('T:ok'); await tick(); assert.equal(ta.value, '');
+stream([{ key: 's', kind: 'story', model: story({ st: 'you', actions: { ...acts, input: true } }) }]); await tick();
+assert.ok(c.querySelector('input.sb-act-text[type=text]'));
+
+// a finished attempt folds to one line and opens on click
+const prior = { key: 'prior:T:bot:1', eid: 'prior:bot:1', attempt: 1, hue: 'x', anchors: [], mark: '✕', title: 'Bot', role: 'implementer',
+  model: '', tag: 'attempt 1 · blocked', head: 'Cannot reach', meta: '@1', bodyHtml: '<p>why</p>', files: [], retryHtml: '<p>again</p>' };
+stream([{ key: 'p', kind: 'prior', model: prior }]); await tick();
+const pb = c.querySelector('.sb-prior'); assert.ok(!pb.classList.contains('is-open'));
+assert.equal(pb.querySelector('.sb-head').getAttribute('title'), 'Click to expand attempt 1');
+pb.querySelector('.sb-head').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); await tick();
+assert.ok(pb.classList.contains('is-open')); assert.equal(pb.querySelector('.sb-head').getAttribute('title'), 'Click to collapse attempt 1');
+assert.ok(pb.querySelector('.sb-prior-retry').textContent.includes('again'));
+
+// a file link opens the file; one with nothing to open is plain text
+stream([{ key: 's', kind: 'story', model: story({ files: [{ path: 'a.py', key: 'a.py', modified: true, interactive: true }, { path: 'b.py', key: 'b.py', modified: false, interactive: false }] }) }]); await tick();
+const fl = c.querySelectorAll('.sb-files .file-link');
+assert.equal(fl[0].localName, 'button'); assert.ok(fl[0].classList.contains('is-modified')); assert.equal(fl[1].localName, 'span');
+fl[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(calls.pop(), ['open', 'a.py']);
+
 console.log('ALL OK');
 process.exit(0);
