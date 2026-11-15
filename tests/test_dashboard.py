@@ -583,3 +583,41 @@ def test_items_view_shows_an_agents_question_as_waiting_for_an_answer():
     recs.append(msg(3, "HUMAN_REPLY", item="a", text="B", summary="B", reject=False))
     a = items_view(recs, {"status": "EXPLORING"})["items"][0]
     assert a["state"] == "ready" and a["waits_for"] is None and a["question"] is None
+
+
+def test_state_lists_files_without_their_text_and_ref_serves_one(server, home):
+    _, state = call(server, "GET", "/api/state")
+    note = state["files"]["refs/b_note.md"]
+    assert note == {"path": "refs/b_note.md", "filename": "b_note.md", "lines": 2, "lang": "markdown", "lazy": True}
+    code, ref = call(server, "GET", "/api/ref?key=refs/b_note.md")
+    assert code == 200 and ref["content"] == "# note\nline two\n" and ref["lines"] == 2 and ref["filename"] == "b_note.md"
+    (home / "refs" / "b_note.md").write_text("# note\nline two\nthree\n")  # changed on disk: the next read is fresh
+    assert call(server, "GET", "/api/ref?key=refs/b_note.md")[1]["lines"] == 3
+    assert call(server, "GET", "/api/state")[1]["files"]["refs/b_note.md"]["lines"] == 3
+
+
+@pytest.mark.parametrize("key", ["", "refs/nope.md", "../blackboard.jsonl", "refs/../blackboard.jsonl", "/etc/passwd"])
+def test_ref_only_serves_listed_files(server, key):
+    code, _ = call(server, "GET", "/api/ref?key=" + key)
+    assert code == 404
+
+
+def test_the_board_is_replayed_again_only_when_it_changes(home, monkeypatch):
+    import blast.dashboard as d
+    d._fold_cache.clear()
+    calls = []
+    real = d.fold_blackboard
+    monkeypatch.setattr(d, "fold_blackboard", lambda f: calls.append(f) or real(f))
+    bb = home / "blackboard.jsonl"
+    first, _ = d.cached_fold(bb)
+    assert d.cached_fold(bb)[0] is first and len(calls) == 1
+    with open(bb, "a") as f:
+        f.write(json.dumps(event(1, "TASK_UPDATED", changes={"tags": ["x"]})) + "\n")
+    again, _ = d.cached_fold(bb)
+    assert len(calls) == 2 and again[0]["tags"] == ["x"]
+
+
+def test_cached_replay_matches_a_fresh_one(home):
+    import blast.dashboard as d
+    d._fold_cache.clear()
+    assert d.cached_fold(home / "blackboard.jsonl")[0] == d.replay_blackboard(home / "blackboard.jsonl")["tasks"]

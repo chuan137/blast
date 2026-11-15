@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import fcntl
 import re
+import threading
 from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -28,12 +29,11 @@ from .core.projects import PROJECT_ID_RE
 from .agents.runs import run_summary, running_keys
 from .core.items import (
     HUMAN_ROLE,
+    board,
     held,
     idle,
-    item_state,
     items_of,
     is_asked,
-    waits_on_person,
     why_idle,
 )
 from .core.runs import pair_runs
@@ -131,6 +131,12 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
     cited by tasks, and the shared MEMORY.md (memory_md, which lives at the
     home root, not beside the project's refs/).
     Records for a task seen before its TASK_CREATED are ignored."""
+    tasks, referenced = fold_blackboard(blackboard_file)
+    return {"tasks": tasks, "files": _load_ref_files(refs_dir, memory_md, referenced)}
+
+
+def fold_blackboard(blackboard_file: Path) -> Tuple[List[Dict[str, Any]], set[str]]:
+    """The tasks of ``replay_blackboard`` and the refs their entries cite (what files can be opened)."""
     tasks: Dict[str, Dict[str, Any]] = {}  # insertion order = creation order
     referenced_files: set[str] = set()
 
@@ -192,7 +198,7 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
         t.update(items_view(t.pop("records"), t))
         tasks_list.append(t)
 
-    return {"tasks": tasks_list, "files": _load_ref_files(refs_dir, memory_md, referenced_files)}
+    return tasks_list, referenced_files
 
 
 def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any]) -> Dict[str, Any]:
@@ -206,6 +212,7 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any]) -> Dict[str,
     if not items:
         return {"items": [], "waiting_on_person": [], "held": None, "idle": None}
     running = running_keys(records)
+    with_runs, plain = board(task, running), board(task, ())  # one pass each, not one per item
     last: Dict[tuple, Dict[str, Any]] = {}
     added: Dict[str, Any] = {}  # when each item was planned (its first ITEM record)
     for r in records:
@@ -220,8 +227,8 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any]) -> Dict[str,
             git[k] = g
     out = []
     for key, it in items.items():
-        state = item_state(task, key, running)
-        person = waits_on_person(task, key)
+        state = with_runs.state(key)
+        person = plain.on_person(key)
         asked = is_asked(records, key)
         rec = last.get(("REPORT", key)) if state == "done" else last.get(("BLOCKED", key)) if state == "blocked" else None
         text = str((rec or {}).get("reason") or (rec or {}).get("summary") or "").strip()
@@ -239,47 +246,27 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any]) -> Dict[str,
             "idle": why_idle(task).kind if is_idle else None}
 
 
-def _load_ref_files(
+def _ref_sources(
     refs_dir: Optional[Path],
     memory_md: Optional[Path] = None,
     referenced_files: Optional[set[str]] = None,
-) -> Dict[str, Any]:
-    files: Dict[str, Any] = {}
+) -> Dict[str, Tuple[Path, str]]:
+    """The files the file list offers, as key -> (path on disk, display name): the shared MEMORY.md,
+    the project's refs/*.md, and cross-project ``<project>:refs/*.md`` that tasks cite."""
+    files: Dict[str, Tuple[Path, str]] = {}
     candidates = [memory_md] if memory_md else []
     if refs_dir:
         if refs_dir.name == "refs":
             candidates.append(refs_dir.parent / "MEMORY.md")
         candidates.append(refs_dir / "MEMORY.md")
-    if candidates:
-        for mem_p in candidates:
-            if mem_p.is_file():
-                try:
-                    content = mem_p.read_text(encoding="utf-8", errors="replace")
-                    files["MEMORY.md"] = {
-                        "path": "MEMORY.md",
-                        "filename": "MEMORY.md",
-                        "content": content,
-                        "lines": len(content.splitlines()),
-                        "lang": "markdown",
-                    }
-                    break
-                except OSError:
-                    pass
+    for mem_p in candidates:
+        if mem_p.is_file():
+            files["MEMORY.md"] = (mem_p, "MEMORY.md")
+            break
 
     if refs_dir and refs_dir.is_dir():
         for p in sorted(refs_dir.glob("*.md")):
-            try:
-                content = p.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            key = f"refs/{p.name}"
-            files[key] = {
-                "path": key,
-                "filename": p.name,
-                "content": content,
-                "lines": len(content.splitlines()),
-                "lang": "markdown",
-            }
+            files[f"refs/{p.name}"] = (p, p.name)
 
     pdir_root = None
     if memory_md is not None:
@@ -301,18 +288,110 @@ def _load_ref_files(
             except ValueError:
                 continue
             if target.is_file() and target.suffix == ".md":
-                try:
-                    content = target.read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    continue
-                files[ref] = {
-                    "path": ref,
-                    "filename": f"{pid}:{target.name}",
-                    "content": content,
-                    "lines": len(content.splitlines()),
-                    "lang": "markdown",
-                }
+                files[ref] = (target, f"{pid}:{target.name}")
     return files
+
+
+def _read_text(path: Path) -> Optional[str]:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _entry(key: str, name: str, content: str) -> Dict[str, Any]:
+    return {"path": key, "filename": name, "content": content, "lines": len(content.splitlines()), "lang": "markdown"}
+
+
+def _load_ref_files(
+    refs_dir: Optional[Path],
+    memory_md: Optional[Path] = None,
+    referenced_files: Optional[set[str]] = None,
+) -> Dict[str, Any]:
+    files: Dict[str, Any] = {}
+    for key, (path, name) in _ref_sources(refs_dir, memory_md, referenced_files).items():
+        content = _read_text(path)
+        if content is not None:
+            files[key] = _entry(key, name, content)
+    return files
+
+
+_line_counts: Dict[Tuple[str, int, int], int] = {}
+_cache_lock = threading.Lock()
+
+
+def _line_count(path: Path) -> Optional[int]:
+    """Lines in a file, read again only when its size or modification time changed."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    sig = (str(path), st.st_mtime_ns, st.st_size)
+    with _cache_lock:
+        if sig in _line_counts:
+            return _line_counts[sig]
+    content = _read_text(path)
+    if content is None:
+        return None
+    n = len(content.splitlines())
+    with _cache_lock:
+        if len(_line_counts) > 4096:
+            _line_counts.clear()
+        _line_counts[sig] = n
+    return n
+
+
+def ref_listing(
+    refs_dir: Optional[Path],
+    memory_md: Optional[Path] = None,
+    referenced_files: Optional[set[str]] = None,
+) -> Dict[str, Any]:
+    """The file list without the files: what the sidebar shows (name, lines). A listed file has
+    ``lazy`` set; its text comes from ``read_ref`` when it is opened."""
+    files: Dict[str, Any] = {}
+    for key, (path, name) in _ref_sources(refs_dir, memory_md, referenced_files).items():
+        n = _line_count(path)
+        if n is not None:
+            files[key] = {"path": key, "filename": name, "lines": n, "lang": "markdown", "lazy": True}
+    return files
+
+
+def read_ref(
+    refs_dir: Optional[Path],
+    memory_md: Optional[Path],
+    referenced_files: Optional[set[str]],
+    key: str,
+) -> Optional[Dict[str, Any]]:
+    """One listed file with its text, or None when ``key`` is not in the listing."""
+    source = _ref_sources(refs_dir, memory_md, referenced_files).get(key)
+    content = _read_text(source[0]) if source else None
+    return _entry(key, source[1], content) if source and content is not None else None
+
+
+_fold_cache: Dict[str, Tuple[Tuple[int, int], List[Dict[str, Any]], set[str]]] = {}
+
+
+def cached_fold(blackboard_file: Path) -> Tuple[List[Dict[str, Any]], set[str]]:
+    """``fold_blackboard``, remembered until the file's size or modification time changes.
+
+    Several requests read the same board (the page load asks three times); only the first
+    replays it. The result is shared: callers must not change it."""
+    try:
+        st = blackboard_file.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return fold_blackboard(blackboard_file)
+    key = str(blackboard_file)
+    with _cache_lock:
+        hit = _fold_cache.get(key)
+        if hit and hit[0] == sig:
+            return hit[1], hit[2]
+    tasks, referenced = fold_blackboard(blackboard_file)
+    with _cache_lock:
+        if len(_fold_cache) > 16:
+            _fold_cache.clear()
+        _fold_cache[key] = (sig, tasks, referenced)
+    return tasks, referenced
 
 
 MAX_PROJECT_FILE_BYTES = 512 * 1024

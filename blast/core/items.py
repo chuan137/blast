@@ -318,6 +318,13 @@ class _Board:
                 if self.state(k) == "ready" and (it.final or not self.over_budget)]
 
 
+def board(task: Mapping[str, Any], running: Iterable[str] = ()) -> _Board:
+    """One pass over a task, for callers that ask about many items: ``.state(key)`` and
+    ``.on_person(key)`` are ``item_state`` and ``waits_on_person`` without re-reading the
+    task for every item."""
+    return _Board(task, running)
+
+
 def item_state(task: Mapping[str, Any], key: str, running: Iterable[str] = ()) -> ItemState:
     """done | dropped | blocked | running | ready | waiting; the first matching row wins.
 

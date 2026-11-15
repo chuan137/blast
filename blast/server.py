@@ -232,6 +232,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/state": self._state,
             "/api/live": self._live,
             "/api/file": self._file,
+            "/api/ref": self._ref,
             "/api/git": self._git,
             "/api/bus": self._bus_channels,
             "/api/bus/*": self._bus_stream,
@@ -323,7 +324,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _projects(self) -> None:
         out = []
         for p in list_projects(self.server.home):
-            tasks = dashboard.replay_blackboard(p.blackboard_file)["tasks"]
+            tasks, _ = dashboard.cached_fold(p.blackboard_file)
             out.append(p.to_dict() | {"open_tasks": sum(1 for t in tasks if t["status"] == "EXPLORING")})
         legacy = legacy_board(self.server.home)
         self._json(200, {"projects": out, "legacy_board": str(legacy) if legacy else None})
@@ -334,8 +335,20 @@ class _Handler(BaseHTTPRequestHandler):
         if not pid and not list_projects(srv.home):
             return self._json(200, {"project": None, "tasks": [], "files": {}})
         p = srv.project(pid)
-        state = dashboard.replay_blackboard(p.blackboard_file, p.refs_dir, memory_md=srv.home / "MEMORY.md")
-        self._json(200, {"project": p.id, **state})
+        tasks, referenced = dashboard.cached_fold(p.blackboard_file)
+        # the file list without the files: a file's text is asked for when it is opened (/api/ref)
+        files = dashboard.ref_listing(p.refs_dir, srv.home / "MEMORY.md", referenced)
+        self._json(200, {"project": p.id, "tasks": tasks, "files": files})
+
+    def _ref(self) -> None:
+        """The text of one file in the state's file list (MEMORY.md, refs/*.md, cross-project refs)."""
+        srv = self.server
+        p = srv.project(self._query("project"))
+        _, referenced = dashboard.cached_fold(p.blackboard_file)
+        entry = dashboard.read_ref(p.refs_dir, srv.home / "MEMORY.md", referenced, self._query("key") or "")
+        if entry is None:
+            raise HTTPError(404, "not a listed file")
+        self._json(200, entry)
 
     def _file(self) -> None:
         """One workspace file a task cites, read-only, from inside the project's roots."""
@@ -357,8 +370,8 @@ class _Handler(BaseHTTPRequestHandler):
         srv = self.server
         p = srv.project(self._query("project"))
         ident = self._query("task") or ""
-        state = dashboard.replay_blackboard(p.blackboard_file)
-        t = next((t for t in state["tasks"] if ident in (t["id"], t.get("label"))), None)
+        tasks, _ = dashboard.cached_fold(p.blackboard_file)
+        t = next((t for t in tasks if ident in (t["id"], t.get("label"))), None)
         if t is None:
             raise HTTPError(404, f"unknown task {ident!r}")
         self._json(200, gitstate.task_git_state(p.roots, t["id"], bool(t.get("worktree"))))

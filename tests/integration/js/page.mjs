@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 const S = process.env.STATIC;
 const state = JSON.parse(fs.readFileSync(process.env.STATE, 'utf8'));
+state.files = { 'refs/x.md': { path: 'refs/x.md', filename: 'x.md', lines: 3, lang: 'markdown', lazy: true } };  // listed, text not sent
+const asked = [];
 const htmlText = fs.readFileSync(S + '/dashboard.html', 'utf8');
 // load the components first, so the page finds window.blastUI when its script runs
 globalThis.window = {};
@@ -24,7 +26,8 @@ const dom = new JSDOM(body, { url: 'http://localhost/', runScripts: 'dangerously
     w.Element.prototype.scrollTo = function () {}; w.Element.prototype.scrollIntoView = function () {};
     w.ResizeObserver = class { observe() {} disconnect() {} }; w.IntersectionObserver = class { observe() {} disconnect() {} };
     w.EventSource = class { constructor() {} close() {} };
-    w.fetch = url => /api\/projects/.test(url) ? json({ projects: [{ id: 'demo', name: 'demo' }] })
+    w.fetch = url => (asked.push(url), 0) || /api\/ref/.test(url) ? json({ path: 'refs/x.md', filename: 'x.md', content: '# Hello ref\n\nbody text', lines: 3, lang: 'markdown' })
+      : /api\/projects/.test(url) ? json({ projects: [{ id: 'demo', name: 'demo' }] })
       : /api\/state/.test(url) ? json(state) : Promise.reject(new Error('unexpected fetch ' + url));
     w.console.error = (...a) => { console.error('[page error]', ...a); };
   } });
@@ -139,5 +142,11 @@ w.loadLiveState(); await settle();
 assert.equal(thread().querySelector('.sb-actions textarea'), ta, 'same textarea'); assert.equal(ta.value, 'my answer');
 w.blastUI.store.drafts.delete(draftKey); await settle();
 assert.equal(ta.value, '', 'cleared after sending');
+
+// 7. a listed file has no text until it is opened: the page asks /api/ref for it
+assert.ok(!asked.some(u => /api\/ref/.test(u)), 'the state load does not fetch ref text');
+w.openWorkspaceFile('refs/x.md'); await settle();
+assert.ok(asked.some(u => /api\/ref\?.*key=refs%2Fx\.md/.test(u)), 'asked for the ref: ' + asked.join(' '));
+assert.ok(w.document.getElementById('inspector-file-content').textContent.includes('Hello ref'), 'the ref is shown once it arrives');
 
 console.log('PAGE OK'); process.exit(0);

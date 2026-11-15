@@ -1974,15 +1974,18 @@
     var projectFileFetches = {};
 
     function getFile(key) {
-      if (FILES_DATA[key]) return FILES_DATA[key];
       var pf = PROJECT_FILES[key];
-      return pf && !pf.error ? pf : null;
+      var loaded = pf && !pf.error ? pf : null;
+      if (FILES_DATA[key]) return FILES_DATA[key].lazy ? (loaded && Object.assign({}, FILES_DATA[key], loaded)) : FILES_DATA[key];
+      return loaded;
     }
 
     function fetchProjectFile(key) {
       if (projectFileFetches[key]) return projectFileFetches[key];
-      var url = '/api/file?' + (currentProjectId ? 'project=' + encodeURIComponent(currentProjectId) + '&' : '') +
-        'path=' + encodeURIComponent(key);
+      // refs and MEMORY.md are listed without their text (/api/state): their text comes from /api/ref
+      var listed = FILES_DATA[key] && FILES_DATA[key].lazy;
+      var url = (listed ? '/api/ref?' : '/api/file?') + (currentProjectId ? 'project=' + encodeURIComponent(currentProjectId) + '&' : '') +
+        (listed ? 'key=' : 'path=') + encodeURIComponent(key);
       var project = currentProjectId;
       var req = fetch(url)
         .then(function(r) {
@@ -2691,7 +2694,8 @@
       let file = FILES_DATA[key];
       const viewer = document.getElementById('inspector-file-content');
       const meta = document.getElementById('inspector-file-meta');
-      if (!file && key && isServerMode) {
+      const lazy = !!(file && file.lazy);  // listed without its text
+      if ((!file || lazy) && key && isServerMode) {
         const pf = PROJECT_FILES[key];
         // Workspace files change while agents work: refetch when reopened or on a live refresh.
         if (!fromFetch && (!pf || opened || Date.now() - pf.fetchedAt > 2000)) fetchProjectFile(key);
@@ -2702,7 +2706,7 @@
           meta.classList.remove('is-open', 'is-clipped');
           return;
         }
-        file = pf;
+        file = lazy ? Object.assign({}, file, pf) : pf;
         if (fromFetch) opened = true;  // first content for this open: go to the cited line
       }
       if (!file) {
