@@ -643,7 +643,7 @@ def test_every_module_is_preloaded_so_the_import_chain_is_not_fetched_one_level_
     html = ui_html().decode()
     preloaded = set(re.findall(r'<link rel="modulepreload" href="([^"]+)"', html))
     static = resources.files("blast").joinpath("static")
-    shipped = {f"/static/{d}/{f.name}" for d in ("app", "vendor") for f in static.joinpath(d).iterdir() if f.name.endswith(".js")}
+    shipped = {f"/static/{d}/{f.name}" for d in ("app", "app/lib", "vendor") for f in static.joinpath(*d.split("/")).iterdir() if f.name.endswith(".js")}
     assert preloaded == shipped
 
 

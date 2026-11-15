@@ -6,9 +6,16 @@ import subprocess
 
 import pytest
 
+from importlib import resources
+
 from blast.dashboard import ui_html
 
 pytestmark = pytest.mark.integration
+
+# The page's pure helpers live in app/lib; the scripts under test import them like the page does.
+# What is still defined in dashboard.html is cut out of it by name.
+LIB = resources.files("blast").joinpath("static", "app", "lib", "index.js")
+PRELUDE = f"import * as L from {json.dumps(LIB.as_uri() if hasattr(LIB, 'as_uri') else 'file://' + str(LIB))};\nObject.assign(globalThis, L);\n"
 
 
 def test_dashboard_search_box_matches_like_the_cli():
@@ -16,10 +23,9 @@ def test_dashboard_search_box_matches_like_the_cli():
     if not node:
         pytest.skip("node is not installed")
     html = ui_html().decode()
-    fn = re.search(r"function taskMatchesSearch\(t, search\) \{.*?\n    \}\n", html, re.S).group(0)
     tasks = [{"id": "hand", "number": 1, "title": "Rename topics to tasks"},
              {"id": "t2", "number": 2, "title": "Rename the queue to jobs"}]
-    script = fn + f"""
+    script = PRELUDE + f"""
 const tasks = {json.dumps(tasks)};
 const out = {{}};
 for (const q of ["1", "#1", "t1", "2", "#2", "t2", "hand", "rename", "queue jobs", "#9"]) {{
@@ -27,7 +33,7 @@ for (const q of ["1", "#1", "t1", "2", "#2", "t2", "hand", "rename", "queue jobs
 }}
 console.log(JSON.stringify(out));
 """
-    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
     assert res["1"] == res["#1"] == res["t1"] == ["hand"]
     assert res["2"] == res["#2"] == res["t2"] == ["t2"]
     assert res["hand"] == ["hand"]
@@ -35,11 +41,15 @@ console.log(JSON.stringify(out));
 
 
 def _functions(html, *names):
-    return "".join(re.search(rf"    function {n}\(.*?\n    \}}\n", html, re.S).group(0) for n in names)
+    """The named functions as dashboard.html defines them; a name that moved to app/lib is skipped
+    (PRELUDE brings it in)."""
+    found = (re.search(rf"    function {n}\(.*?\n    \}}\n", html, re.S) for n in names)
+    return "".join(m.group(0) for m in found if m)
 
 
 def _vars(html, *names):
-    return "".join(re.search(rf"    var {n} = .*?;\n", html).group(0) for n in names)
+    found = (re.search(rf"    var {n} = .*?;\n", html) for n in names)
+    return "".join(m.group(0) for m in found if m)
 
 
 STORY_STUBS = """
@@ -59,7 +69,7 @@ def test_dashboard_tells_an_item_task_as_a_story():
     if not node:
         pytest.skip("node is not installed")
     html = ui_html().decode()
-    script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + STORY_STUBS + _vars(
+    script = PRELUDE + STORY_STUBS + _vars(
         html, "ROLE_HUE", "FOLDED", "QUIET", "ITEM_MARK") + _functions(
         html, "entriesOf", "eventsOf", "isRunEvent", "timelineOf", "itemsOf", "itemByKey", "itemStateKey",
         "runModelName", "entryFiles", "storyState", "storyItems", "lastOf", "renderStoryBlock",
@@ -104,7 +114,7 @@ console.log(JSON.stringify({{
   future: s.future.map(b => b.it.key), blocks: blocks,
   drop: renderQuietRow(t, s.past.find(x => x.kind === 'quiet').e), next: planNext(t)}}));
 """
-    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
     assert res["past"] == ["planner@init", "audit", "entry:COMMENT", "quiet:DROP", "fix"]
     assert res["future"] == ["check", "ok"] and "old" not in res["blocks"]
     b = res["blocks"]
@@ -129,7 +139,7 @@ def test_retried_items_without_runs_stay_in_planned_board_order():
     if not node:
         pytest.skip("node is not installed")
     html = ui_html().decode()
-    script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + STORY_STUBS + _vars(
+    script = PRELUDE + STORY_STUBS + _vars(
         html, "ROLE_HUE", "FOLDED", "QUIET", "ITEM_MARK") + _functions(
         html, "entriesOf", "eventsOf", "isRunEvent", "timelineOf", "itemsOf", "itemByKey", "itemStateKey",
         "runModelName", "entryFiles", "storyState", "storyItems", "lastOf", "renderStoryBlock")
@@ -165,7 +175,7 @@ console.log(JSON.stringify({{
   future: s.future.map(b => b.it.key),
 }}));
 """
-    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
     assert res["past"] == ["runner"]
     assert res["future"] == ["threads", "bot", "gitpull", "verify"]
 
@@ -175,7 +185,7 @@ def test_story_block_gives_its_spec_a_stable_key_for_the_open_state():
     if not node:
         pytest.skip("node is not installed")
     html = ui_html().decode()
-    script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + STORY_STUBS + _vars(
+    script = PRELUDE + STORY_STUBS + _vars(
         html, "ROLE_HUE", "FOLDED", "QUIET", "ITEM_MARK", "streamState") + _functions(
         html, "entriesOf", "eventsOf", "isRunEvent", "timelineOf", "itemsOf", "itemByKey", "itemStateKey",
         "runModelName", "entryFiles", "storyState", "storyItems", "lastOf", "renderStoryBlock")
@@ -188,7 +198,7 @@ const task = {
 const b = storyItems(task).future[0];
 console.log(JSON.stringify(renderStoryBlock(task, b).model.spec));
 """
-    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
     # whether it is open is the reader's choice, kept in the store under this key
     assert res["key"] == "spec:t1:check" and res["preview"] == "Run pytest"
 
@@ -199,7 +209,7 @@ def test_untagged_manual_task_uses_plan_view_and_messages_omit_turn_tag():
         pytest.skip("node is not installed")
     html = ui_html().decode()
     assert "Turn ' + turnNum" not in html and "working on turn " not in html and " in progress'" not in html
-    script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + (
+    script = PRELUDE + (
         "function isAutoParent(t) { return (t.tags || []).indexOf('auto') !== -1 && !t.parent; }\n"
         "function isPlanTask(t) { return isAutoParent(t) || itemsOf(t).length > 0 || t.kind === 'manual' || t.kind === 'fixed'; }\n"
     ) + _functions(html, "itemsOf", "planNext") + """
@@ -207,7 +217,7 @@ const manualTask = {id: 't1', label: 't1', status: 'EXPLORING', kind: 'manual', 
                     items: [{key: 'map', state: 'ready'}], runs: []};
 console.log(JSON.stringify({isPlan: isPlanTask(manualTask), next: planNext(manualTask)}));
 """
-    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
     assert res["isPlan"] is True
     assert "blast bb tag t1 --add auto" in res["next"]
 
@@ -218,9 +228,7 @@ def test_render_markdown_highlights_headings_subtitles_paths_urls_and_kv():
         pytest.skip("node is not installed")
     html = ui_html().decode()
     script = (
-        "var window = {};\n"
-        + _vars(html, "AUTO_CODE_RE")
-        + _functions(html, "escapeHtml", "highlightLines", "renderInline", "renderMarkdown")
+        PRELUDE
         + """
 const doc = [
   'Bot code and deploy',
@@ -233,7 +241,7 @@ const doc = [
 console.log(renderMarkdown(doc));
 """
     )
-    out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout
     assert "<h2>Bot code and deploy</h2>" in out
     assert "<h2>Where to hook in</h2>" in out
     assert "<code>/home/chuan/bot/tg-bot-default</code>" in out
@@ -257,7 +265,7 @@ def test_retried_item_with_second_run_moves_to_latest_attempt_and_folds_prior_at
     if not node:
         pytest.skip("node is not installed")
     html = ui_html().decode()
-    script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + STORY_STUBS + _vars(
+    script = PRELUDE + STORY_STUBS + _vars(
         html, "ROLE_HUE", "FOLDED", "QUIET", "ITEM_MARK", "streamState") + _functions(
         html, "entriesOf", "eventsOf", "isRunEvent", "timelineOf", "itemsOf", "itemByKey", "itemStateKey",
         "runModelName", "entryFiles", "storyState", "storyItems", "lastOf",
@@ -302,7 +310,7 @@ console.log(JSON.stringify({{
   botBlock,
 }}));
 """
-    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
     assert res["past"] == ["bot#1", "gitpull", "bot"]
     assert res["future"] == ["verify"]
     prior = res["priorBlock"]
@@ -319,11 +327,8 @@ def test_render_lead_splits_inline_clauses_and_avoids_false_positive_slash_paths
     if not node:
         pytest.skip("node is not installed")
     html = ui_html().decode()
-    lead_ins = re.search(r"    var LEAD_INS = \[.*?\];\n", html, re.S).group(0)
     script = (
-        lead_ins
-        + _vars(html, "AUTO_CODE_RE")
-        + _functions(html, "escapeHtml", "renderInline", "expandClauses", "renderRich", "cleanLead", "renderLead")
+        PRELUDE
         + """
 const r1 = renderLead(cleanLead("Mapped: hook in handlers.on_message. Plan: runner on 172.20.0.1 runs blast wrap -- claude -p, called from on_message. Blocker: claude -p fails."));
 const r2 = renderLead(cleanLead("a/b: keep gate for admins/creator with @gb_fxj_bot (admin_or_owner on on_message). c: cwd /home/chuan/gb/lynxi-hq, tools Read/Grep/Glob only, no Bash/Write/Edit. Precondition for install: restore ANTHROPIC_API_KEY."));
@@ -331,7 +336,7 @@ const r3 = renderLead(cleanLead("The bot-mgr network gateway is 172.20.0.1, so C
 console.log(JSON.stringify({r1, r2, r3}));
 """
     )
-    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
     r1, r2, r3 = res["r1"], res["r2"], res["r3"]
     assert '<p><strong class="hl-lead">Mapped:</strong>' in r1
     assert '<p><strong class="hl-lead">Plan:</strong>' in r1
@@ -354,7 +359,7 @@ def test_dashboard_models_changes_and_worktree_badge():
     if not node:
         pytest.skip("node is not installed")
     html = ui_html().decode()
-    script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + _functions(
+    script = PRELUDE + _functions(
         html, "plural", "changesModel", "renderWorktreeBadge")
     git = {"files": [{"path": "calc.py", "added": 3, "deleted": 1}, {"path": "t<x>.py", "added": 2}],
            "commits": [{"sha": "a" * 40, "subject": "fix"}], "added": 5, "deleted": 1, "diff_ref": "refs/t1/fix.diff"}
@@ -366,7 +371,7 @@ console.log(JSON.stringify({{model: changesModel(task, {{key: 'fix', git: {json.
   merged: renderWorktreeBadge({{path: '/r', exists: true, branch: 'blast/t1', files: [], ahead: 0, merged: true}}),
   gone: renderWorktreeBadge({{path: '/r', exists: false}})}}));
 """
-    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
     m = res["model"]
     assert m["key"] == "changes:t1:fix" and m["diffRef"] == "refs/t1/fix.diff"
     assert (m["fileCount"], m["commitCount"], m["added"], m["deleted"]) == ("2 files", "1 commit", 5, 1)
@@ -380,7 +385,7 @@ def test_dashboard_item_action_models_by_state():
     if not node:
         pytest.skip("node is not installed")
     html = ui_html().decode()
-    script = re.search(r"    function escapeHtml\(t\) \{.*?\n    \}\n", html, re.S).group(0) + _functions(
+    script = PRELUDE + _functions(
         html, "itemActions", "itemActionsModel", "itemActionBody")
     script += """
 const task = {id: 't1'};
@@ -398,7 +403,7 @@ out.body = [itemActionBody('reply', ' hi '), itemActionBody('reply', ' '), itemA
   itemActionBody('retry', ''), itemActionBody('retry', ' n '), itemActionBody('drop', ''), itemActionBody('approve', 'x')];
 console.log(JSON.stringify(out));
 """
-    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
     assert res["human"] == ["reply", "reject"] and res["approval"] == ["approve", "reject"]
     assert res["blocked"] == ["retry", "drop"]
     for quiet in ("done", "running", "dropped", "ready", "waiting"):
@@ -425,7 +430,7 @@ els['task-status-filter'].value = 'ACTIVE'; out.active = topTaskId();
 TASKS_DATA = []; out.none = topTaskId();
 console.log(JSON.stringify(out));
 """
-    res = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
     assert res == {"all": "new", "active": "mid", "none": None}
     load = re.search(r"function loadLiveState\(\) \{.*?\n    \}\n", html, re.S).group(0)
     assert "initialTaskPicked" in load and "topTaskId()" in load

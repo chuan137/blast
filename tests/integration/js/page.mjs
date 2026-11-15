@@ -19,7 +19,7 @@ const appScript = [...htmlText.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m 
 const body = htmlText.replace(/<script[\s\S]*?<\/script>/g, '').replace('</body>', () => '<script>' + appScript.replace(/<\/script>/g, '<\\/script>') + '</script></body>');
 const dom = new JSDOM(body, { url: 'http://localhost/?project=demo', runScripts: 'dangerously', pretendToBeVisual: true,
   beforeParse(w) {
-    w.blastUI = blastUI;
+    w.blastUI = blastUI; Object.assign(w, blastUI.lib);  // what index.js does for the browser's window
     globalThis.window = w; globalThis.document = w.document;
     for (const k of ['Node','Element','HTMLElement','Text','MouseEvent','Event']) globalThis[k] = w[k];
     w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });

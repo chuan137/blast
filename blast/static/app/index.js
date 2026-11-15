@@ -10,10 +10,15 @@ import { Audit } from './audit.js';
 import { Block } from './html-bridge.js';
 import { Stream } from './stream.js';
 import * as store from './store.js';
+import * as lib from './lib/index.js';
 import { TagChips, Constraints, Options, FileTabs, ThemeIcon } from './chrome.js';
+
+// The page's script still calls these by bare name: put them where it looks
+Object.assign(window, lib);
 
 window.blastUI = {
   store,
+  lib,
   renderTasksList(container, props) {
     render(html`<${TasksList} ...${props} />`, container);
   },

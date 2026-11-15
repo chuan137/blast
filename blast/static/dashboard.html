@@ -36,6 +36,10 @@
   <link rel="modulepreload" href="/static/app/stream.js">
   <link rel="modulepreload" href="/static/app/tasks-list.js">
   <link rel="modulepreload" href="/static/app/timeline.js">
+  <link rel="modulepreload" href="/static/app/lib/board.js">
+  <link rel="modulepreload" href="/static/app/lib/format.js">
+  <link rel="modulepreload" href="/static/app/lib/index.js">
+  <link rel="modulepreload" href="/static/app/lib/text.js">
   <link rel="modulepreload" href="/static/vendor/htm.js">
   <link rel="modulepreload" href="/static/vendor/preact-hooks.js">
   <link rel="modulepreload" href="/static/vendor/preact-signals.js">
@@ -868,163 +872,6 @@
       }, 2500);
     }
 
-    // Markdown Parser for ref files & docs: block-aware + rich inline token highlighting
-    function renderMarkdown(md) {
-      if (!md || !md.trim()) return '<div class="text-[var(--text-faint)] italic">Empty file</div>';
-      var lines = md.replace(/\r\n?/g, '\n').split('\n');
-      var out = [], i = 0;
-      var isList = function(l) { return /^\s*([-*+]|\d+[.)])\s+/.test(l); };
-      var isTable = function(l) { return /^\s*\|.*\|\s*$/.test(l); };
-      var isHr = function(l) { return /^\s*(?:---+|\*\*\*+)\s*$/.test(l); };
-      var isBlockStart = function(l) {
-        return !l || !l.trim() || /^\s*```/.test(l) || /^#{1,6}\s/.test(l) || isList(l) || isTable(l) || /^\s*>/.test(l) || isHr(l);
-      };
-      var isImplicitHeading = function(idx) {
-        var l = lines[idx];
-        if (!l || /^\s/.test(l) || isBlockStart(l)) return false;
-        var t = l.trim();
-        if (t.length < 2 || t.length > 88 || /[.;,!?]$/.test(t)) return false;
-        var prevBlank = idx === 0 || !lines[idx - 1].trim();
-        var next = lines[idx + 1];
-        var nextIsSectionBody = !next || !next.trim() || isList(next) || isTable(next) || /^\s*```/.test(next);
-        return prevBlank && nextIsSectionBody;
-      };
-      while (i < lines.length) {
-        var line = lines[i];
-        if (!line.trim()) { i++; continue; }
-        if (/^\s*```/.test(line)) {
-          var lang = (line.match(/^\s*```([A-Za-z0-9_-]*)/) || [])[1] || '';
-          var code = [];
-          for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
-          i++;
-          var rendered = highlightLines(code.join('\n'), lang).join('\n');
-          out.push('<pre><code>' + rendered + '</code></pre>');
-        } else if (isHr(line)) {
-          out.push('<hr>');
-          i++;
-        } else if (/^#{1,6}\s/.test(line)) {
-          var lvl = Math.min(3, (line.match(/^#+/) || ['#'])[0].length);
-          out.push('<h' + lvl + '>' + renderInline(line.replace(/^#+\s*/, '').trim()) + '</h' + lvl + '>');
-          i++;
-        } else if (isImplicitHeading(i)) {
-          out.push('<h2>' + renderInline(line.trim().replace(/:$/, '')) + '</h2>');
-          i++;
-        } else if (isList(line)) {
-          var ordered = /^\s*\d/.test(line), items = [];
-          for (; i < lines.length && (isList(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length)); i++) {
-            if (isList(lines[i])) items.push(lines[i].replace(/^\s*([-*+]|\d+[.)])\s+/, ''));
-            else items[items.length - 1] += ' ' + lines[i].trim();
-          }
-          var tag = ordered ? 'ol' : 'ul';
-          out.push('<' + tag + '>' + items.map(function(it) { return '<li>' + renderInline(it) + '</li>'; }).join('') + '</' + tag + '>');
-        } else if (isTable(line)) {
-          var rows = [];
-          for (; i < lines.length && isTable(lines[i]); i++) rows.push(lines[i].trim().replace(/^\||\|$/g, '').split('|').map(function(c) { return c.trim(); }));
-          var hasHead = rows.length > 1 && rows[1].every(function(c) { return /^:?-+:?$/.test(c); });
-          var tbl = '<table>';
-          rows.forEach(function(r, ri) {
-            if (hasHead && ri === 1) return;
-            var td = hasHead && ri === 0 ? 'th' : 'td';
-            tbl += '<tr>' + r.map(function(c) { return '<' + td + '>' + renderInline(c) + '</' + td + '>'; }).join('') + '</tr>';
-          });
-          out.push(tbl + '</table>');
-        } else if (/^\s*>/.test(line)) {
-          var q = [];
-          for (; i < lines.length && /^\s*>/.test(lines[i]); i++) q.push(lines[i].replace(/^\s*>\s?/, ''));
-          out.push('<blockquote>' + renderInline(q.join(' ')) + '</blockquote>');
-        } else {
-          var para = [];
-          for (; i < lines.length && !isBlockStart(lines[i]) && !isImplicitHeading(i); i++) para.push(lines[i].trim());
-          out.push('<p>' + renderInline(para.join(' ')) + '</p>');
-        }
-      }
-      return '<div class="prose-minimal">' + out.join('') + '</div>';
-    }
-
-    // Highlight a whole file, then split it into lines: a token spanning lines
-    // (a docstring, say) is closed at each line end and reopened on the next.
-    function highlightLines(code, lang) {
-      var plain = function() { return code.split('\n').map(escapeHtml); };
-      if (!window.hljs || !lang || lang === 'plaintext' || !hljs.getLanguage(lang)) return plain();
-      var html;
-      try { html = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value; } catch (e) { return plain(); }
-      var open = [];
-      return html.split('\n').map(function(line) {
-        var out = open.join('') + line;
-        line.replace(/<span[^>]*>|<\/span>/g, function(tag) { if (tag[1] === '/') open.pop(); else open.push(tag); return tag; });
-        return out + '</span>'.repeat(open.length);
-      });
-    }
-
-    function renderCode(code, lang, targetLine) {
-      if (!code) return '<div class="text-[var(--text-faint)] italic">Empty file</div>';
-      var lines = highlightLines(code.replace(/\n$/, ''), lang);
-      var gutter = String(lines.length).length;
-      return (
-        '<div class="font-mono text-xs leading-relaxed overflow-x-auto">' +
-        lines.map(function(line, idx) {
-          return (
-            '<div id="code-L' + (idx + 1) + '" class="code-line flex items-baseline px-1 rounded' + (idx + 1 === targetLine ? ' is-target' : '') + '">' +
-              '<span class="text-right pr-3 select-none text-[var(--text-faint)] text-[10px] flex-shrink-0" style="min-width:' + (gutter + 2) + 'ch">' + (idx + 1) + '</span>' +
-              '<span class="text-[var(--text-main)] flex-1 whitespace-pre">' + (line || ' ') + '</span>' +
-            '</div>'
-          );
-        }).join('') +
-        '</div>'
-      );
-    }
-
-    function escapeHtml(t) {
-      return (t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    }
-
-    function escapeAttr(t) {
-      return escapeHtml(t).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-    }
-
-    // Status → dot color, used everywhere a task status is shown
-    function statusDot(status) {
-      if (status === 'RESOLVED') return 'bg-emerald-400';
-      if (status === 'EXPLORING') return 'bg-blue-400';
-      if (status === 'BUDGET_LIMITED') return 'bg-amber-400';
-      return 'bg-zinc-400';
-    }
-
-    function statusLabel(status) {
-      return String(status || '').toLowerCase().replace(/_/g, ' ').replace(/^./, function(c) { return c.toUpperCase(); });
-    }
-
-    function taskHasAlert(t) {
-      return (t.anomalies && t.anomalies.length > 0) || t.turns.some(function(tn) { return tn.anomalies && tn.anomalies.length > 0; });
-    }
-
-    // The search box finds tasks the way `blast bb show` does (match_task in
-    // blast/core/common.py): an id (t12 or hand-written), a number (12, #12, t12), else every word of the query in the title. A filter
-    // shows all matches, so several title matches are simply listed.
-    function taskMatchesSearch(t, search) {
-      const q = search.trim();
-      if (!q) return true;
-      const num = q.match(/^(?:#|t)?(\d+)$/);
-      if (num) return t.number === parseInt(num[1], 10) || t.id.toLowerCase() === q;
-      if (t.id.toLowerCase().includes(q)) return true;
-      const title = (t.title || '').toLowerCase();
-      return q.split(/\s+/).every(function(w) { return title.includes(w); });
-    }
-
-    function taskLabel(t) {
-      return t.number ? 't' + t.number : t.id;
-    }
-
-    function shortAge(ts) {
-      if (!ts) return '';
-      var s = Math.max(0, Date.now() / 1000 - ts);
-      if (s < 60) return 'now';
-      if (s < 3600) return Math.round(s / 60) + 'm';
-      if (s < 86400) return Math.round(s / 3600) + 'h';
-      if (s < 86400 * 30) return Math.round(s / 86400) + 'd';
-      return Math.round(s / (86400 * 30)) + 'mo';
-    }
-
     // What the sidebar needs to draw one task, as plain data (app/tasks-list.js draws it).
     function taskRowModel(t) {
       const last = taskLastActivity(t);
@@ -1130,17 +977,6 @@
       renderTasksList();
     }
 
-    // When a task last moved: its newest entry's timestamp
-    function taskLastActivity(t) {
-      if (t._last === undefined) {
-        t._last = 0;
-        timelineOf(t).forEach(function(e) {
-          if (typeof e.timestamp === 'number' && e.timestamp > t._last) t._last = e.timestamp;
-        });
-      }
-      return t._last;
-    }
-
     // The task shown when none is selected: one with an agent running, else the most
     // recently active one still being explored, else the most recent of all.
     function defaultTaskId() {
@@ -1148,13 +984,6 @@
               TASKS_DATA.find(function(x) { return x.status === 'EXPLORING'; }) ||
               TASKS_DATA[0];
       return t ? t.id : null;
-    }
-
-    function sortTasksByActivity(tasks) {
-      return tasks
-        .map(function(t, i) { return { t: t, i: i, last: taskLastActivity(t) }; })
-        .sort(function(a, b) { return (b.last - a.last) || (b.i - a.i); })  // ties: later-declared first
-        .map(function(x) { return x.t; });
     }
 
     // Left sidebar: companion files under blast home refs/
@@ -1440,76 +1269,6 @@
       syncJumpLatest();
     }
 
-    // ---- Item tasks: tasks with work items or auto/manual/fixed tasks (docs/design/work-items.md) --
-    function isAutoParent(t) { return (t.tags || []).indexOf('auto') !== -1 && !t.parent; }
-    function isPlanTask(t) { return isAutoParent(t) || itemsOf(t).length > 0 || t.kind === 'manual' || t.kind === 'fixed'; }
-    // A task's messages (what agents and people said), in board order
-    function entriesOf(t) {
-      var out = [];
-      t.turns.forEach(function(tn) { tn.entries.forEach(function(e) { out.push(e); }); });
-      return out.sort(function(a, b) { return (a.seq || 0) - (b.seq || 0); });
-    }
-    // A task's events (task created/updated, agent runs), in board order
-    function eventsOf(t) { return t.events || []; }
-    function isRunEvent(e) { return e.action === 'AGENT_STARTED' || e.action === 'AGENT_FINISHED'; }
-    // Messages and the events worth a line (runs show as their own cards), in board order
-    function timelineOf(t) {
-      return entriesOf(t).concat(eventsOf(t).filter(function(e) { return !isRunEvent(e); }))
-        .sort(function(a, b) { return (a.seq || 0) - (b.seq || 0); });
-    }
-    // Work items, replayed by the server (blast/dashboard.py items_view): key, title, role, after,
-    // group, state (done | dropped | blocked | running | ready | waiting), waits_for, result
-    function itemsOf(t) { return t.items || []; }
-    function workItemsOf(t) {
-      var all = itemsOf(t), w = all.filter(function(i) { return i.role !== 'planner' && i.state !== 'dropped'; });
-      return w.length ? w : all;
-    }
-    function countItems(its, state) { return its.filter(function(i) { return i.state === state; }).length; }
-    function itemByKey(t, key) { return itemsOf(t).find(function(i) { return i.key === key; }) || null; }
-    function itemStateKey(it) { return it.waits_for ? 'you' : it.state; }
-    function planRuns(task) {
-      var out = [];
-      (task.runs || []).forEach(function(r) { out.push({ run: r, task: task }); });
-      return out;
-    }
-    function activePlanRuns(task) { return planRuns(task).filter(function(x) { return x.run.active; }); }
-    function planCost(task) {
-      return planRuns(task).reduce(function(sum, x) { return sum + (typeof x.run.cost_usd === 'number' ? x.run.cost_usd : 0); }, 0);
-    }
-    // The model a run actually used (what Claude Code reports), else the one it was asked for
-    function runModelName(run) {
-      var m = (run.models && Object.keys(run.models)[0]) || run.model || '';
-      return String(m).replace(/^claude-/, '');
-    }
-    // The model of the run that wrote ``entry`` on ``owner``: the run whose span holds its timestamp
-    function entryModel(owner, entry) {
-      var ts = entry.timestamp, hit = null;
-      if (typeof ts !== 'number') return '';
-      (owner.runs || []).forEach(function(r) {
-        if (typeof r.started_at === 'number' && r.started_at <= ts + 0.5 && (!r.finished_at || ts <= r.finished_at + 0.5)) hit = r;
-      });
-      return hit ? runModelName(hit) : '';
-    }
-    // `explorer[sonnet-5-5]`: the role and the model Claude Code actually ran
-    function runWho(run) {
-      var m = runModelName(run);
-      return escapeHtml(run.role || run.author || 'agent') + (m ? '<span style="color: var(--text-faint)">[' + escapeHtml(m) + ']</span>' : '');
-    }
-
-    function planItems(task) {
-      var items = [], n = 0;
-      var src = null;  // entries all live on the task itself
-      entriesOf(task).forEach(function(e) {
-        items.push({ ts: e.timestamp || 0, n: n++, kind: 'entry', e: e, src: src });
-      });
-      (task.runs || []).forEach(function(r) {
-        if (r.active || !r.finished_at) return;
-        items.push({ ts: r.finished_at, n: n++, kind: 'run', run: r, src: src });
-      });
-      items.sort(function(a, b) { return (a.ts - b.ts) || (a.n - b.n); });
-      return items;
-    }
-
     // What the task does next, in words ('' when an agent is running and nothing waits for a person).
     function planNext(task) {
       if (task.status !== 'EXPLORING') return '';
@@ -1548,89 +1307,6 @@
     // as "planned". Harness bookkeeping (ITEM, RETRY, APPROVE) folds into blocks; DROP, HOLD and
     // RELEASE are one quiet line. Runs not tied to an item (older boards) keep their agent card.
     var ROLE_HUE = { planner: '#4f7cf5', explorer: '#8b5cf6', implementer: '#2fa36b', reviewer: '#d9528b', human: '#f59e0b' };
-    var FOLDED = { REPORT: 1, BLOCKED: 1, HUMAN_REPLY: 1, APPROVE: 1, RETRY: 1 };
-    var QUIET = { DROP: 1, HOLD: 1, RELEASE: 1 };
-
-    function storyState(it) {
-      var s = itemStateKey(it);
-      return s === 'waiting' || s === 'ready' ? 'planned' : s;
-    }
-
-    function storyItems(task) {
-      var byKey = {}, used = {}, past = [], future = [], n = 0;
-      itemsOf(task).forEach(function(it) { byKey[it.key] = { kind: 'block', it: it, runs: [], entries: [] }; });
-      var runs = (task.runs || []).slice().sort(function(a, b) { return (a.started_at || 0) - (b.started_at || 0); });
-      var within = function(r, e) {
-        var ts = e.timestamp || 0;
-        return e.author === r.author && ts >= (r.started_at || 0) - 1 && ts <= (r.finished_at ? r.finished_at + 1 : Infinity);
-      };
-      var cards = [], startItem = {};  // a server older than run.item: read it off AGENT_STARTED
-      eventsOf(task).forEach(function(e) { if (e.action === 'AGENT_STARTED' && e.item) startItem[e.id] = e.item; });
-      runs.forEach(function(r) {
-        var key = r.item || startItem[r.started];
-        var b = key && byKey[key];
-        if (b) b.runs.push(r);
-        else cards.push({ kind: 'card', ts: r.started_at || 0, run: r, owner: task, rows: [] });
-      });
-      entriesOf(task).forEach(function(e) {
-        if (e.action === 'ITEM') { used[e.id] = 1; return; }
-        var b = typeof e.item === 'string' && byKey[e.item];
-        if (b && FOLDED[e.action]) { b.entries.push(e); used[e.id] = 1; return; }
-        var owner = null;
-        Object.keys(byKey).some(function(k) { return byKey[k].runs.some(function(r) { if (within(r, e)) { owner = byKey[k]; return true; } }); });
-        if (owner) { owner.entries.push(e); used[e.id] = 1; return; }
-        cards.some(function(c) { if (within(c.run, e)) { c.rows.push({ e: e, t: task }); used[e.id] = 1; return true; } });
-      });
-      Object.keys(byKey).forEach(function(k) {
-        var b = byKey[k], st = storyState(b.it);
-        var blk = lastOf(b.entries, 'BLOCKED'), retry = lastOf(b.entries, 'RETRY');
-        if (blk && retry && (retry.seq || retry.timestamp || 0) > (blk.seq || blk.timestamp || 0)) blk = null;
-        if (b.runs.length) {
-          var allRuns = b.runs, allEntries = b.entries;
-          var lastRun = allRuns[allRuns.length - 1];
-          var retriedAfterLastRun = st === 'planned' && retry && (retry.timestamp || 0) >= (lastRun.started_at || 0);
-          var priorCount = retriedAfterLastRun ? allRuns.length : Math.max(0, allRuns.length - 1);
-          for (var i = 0; i < priorCount; i++) {
-            var pr = allRuns[i];
-            var fromTs = i === 0 ? 0 : (pr.started_at || 0) - 1;
-            var toTs = (i + 1 < allRuns.length) ? (allRuns[i + 1].started_at || Infinity) - 0.001 : Infinity;
-            var pEntries = allEntries.filter(function(e) {
-              var ets = e.timestamp || 0;
-              if (e.author === 'blast' && e.action === 'BLOCKED' && ets < (pr.started_at || 0)) return false;
-              return ets >= fromTs && ets <= toTs;
-            });
-            past.push({ kind: 'prior', ts: pr.started_at || 0, it: b.it, attempt: i + 1, run: pr, entries: pEntries });
-          }
-          if (priorCount > 0) {
-            b.attempt = priorCount + 1;
-            b.runs = allRuns.slice(priorCount);
-            var curStart = b.runs[0] ? (b.runs[0].started_at || 0) - 0.001 : ((retry && retry.timestamp) || Infinity);
-            b.entries = allEntries.filter(function(e) { return (e.timestamp || 0) >= curStart; });
-          }
-          if (retriedAfterLastRun) { future.push(b); return; }
-          b.ts = b.runs[0].started_at || 0;
-        }
-        else if (st === 'planned' || st === 'you') { future.push(b); return; }
-        else if (st === 'dropped' && !blk) return;  // dropped before it ran: the DROP line says so
-        else if (b.entries.length) b.ts = b.entries[b.entries.length - 1].timestamp || 0;  // a person answered or blocked it
-        else { future.push(b); return; }
-        past.push(b);
-      });
-      cards.forEach(function(c) { past.push(c); });
-      timelineOf(task).forEach(function(e) {
-        if (used[e.id] || e.action === 'TASK_CREATED') return;
-        past.push({ kind: QUIET[e.action] ? 'quiet' : 'entry', ts: e.timestamp || 0, e: e });
-      });
-      past.forEach(function(x) { x.n = n++; });
-      past.sort(function(a, b) { return (a.ts - b.ts) || (a.n - b.n); });
-      return { past: past, future: future };  // future stays in board order
-    }
-
-    function lastOf(list, action) {
-      for (var i = list.length - 1; i >= 0; i--) if (!action || list[i].action === action) return list[i];
-      return null;
-    }
-
     function renderPriorBlock(task, b) {
       var it = b.it, role = it.role || 'agent', run = b.run, attempt = b.attempt || 1;
       var rep = lastOf(b.entries, 'REPORT'), blk = lastOf(b.entries, 'BLOCKED'), retry = lastOf(b.entries, 'RETRY');
@@ -1733,15 +1409,6 @@
       } };
     }
 
-    // A person's actions on an item, by state: an answer box (human item), Approve / Reject
-    // (waiting for approval), Retry with a note / Drop (blocked). POST /api/items/<action>.
-    function itemActions(it) {
-      if (it.waits_for === 'answer') return ['reply', 'reject'];
-      if (it.waits_for === 'approval') return ['approve', 'reject'];
-      if (it.state === 'blocked') return ['retry', 'drop'];
-      return [];
-    }
-
     function itemActionsModel(task, it) {
       var acts = itemActions(it);
       if (!acts.length) return null;
@@ -1751,15 +1418,6 @@
         hint: it.waits_for === 'answer' ? 'Your answer…' : it.waits_for === 'approval' ? 'Reason (needed to reject)…' : 'Note for the next attempt (needed to drop: the reason)…',
         buttons: acts.map(function(a) { return { act: a, label: label[a] }; }),
       };
-    }
-
-    function itemActionBody(action, text) {
-      text = (text || '').trim();
-      if (action === 'reply') return text ? { summary: text } : null;
-      if (action === 'reject') return text ? { reason: text } : null;
-      if (action === 'drop') return { reason: text || 'dropped from the dashboard' };
-      if (action === 'retry') return text ? { note: text } : {};
-      return {};
     }
 
     function submitItemAction(taskId, key, action) {
@@ -1781,8 +1439,6 @@
     // Git changes of an item's latest run: a compact line that opens to files + the unified diff
     // (refs/<task>/<item>.diff, fetched when opened and cached).
     var GIT_STATE = {};
-
-    function plural(n, w) { return n + ' ' + w + (n === 1 ? '' : 's'); }
 
     // What the Changes component draws for an item's git state
     function changesModel(task, it) {
@@ -1961,26 +1617,6 @@
       return parts.join(' · ');
     }
 
-    // Files an entry touches: refs it cites, plus files it says it modified.
-    function entryFiles(entry) {
-      var out = [], seen = {};
-      function add(path, modified) {
-        if (typeof path !== 'string' || !path) return;
-        if (seen[path]) { if (modified) seen[path].modified = true; return; }
-        seen[path] = { path: path, modified: !!modified };
-        out.push(seen[path]);
-      }
-      [].concat(entry.files_modified || [], entry.changed_files || []).forEach(function(f) {
-        add(typeof f === 'object' && f ? f.path : f, true);
-      });
-        if (!['PROPOSE', 'SPIKE_RESULT', 'CRITIQUE'].includes(entry.action)
-          && entry.data && typeof entry.data.file === 'string') add(entry.data.file, true);
-      (entry.refs || []).forEach(function(r) {
-        if (typeof r === 'string' && (r.includes('/') || /\.[a-z0-9]+$/i.test(r))) add(r, false);
-      });
-      return out;
-    }
-
     // A cited path → its key in FILES_DATA (refs, MEMORY.md), or null for a workspace file.
     function resolveFileKey(path) {
       if (FILES_DATA[path]) return path;
@@ -2037,168 +1673,6 @@
     }
 
 
-    // An entry's summary is Markdown: the first line (or first sentence, for a
-    // single line) is the headline; the rest elaborates. Mirrors core.headline().
-    function splitSummary(text) {
-      text = (text || '').trim();
-      var nl = text.indexOf('\n');
-      var first = (nl === -1 ? text : text.slice(0, nl)).trim().replace(/^#+\s*/, '');
-      if (nl === -1) {
-        var m = /(?<!\be\.g|\bi\.e)[.!?](?=\s|$)/i.exec(first);
-        if (m) first = first.slice(0, m.index + 1);
-      }
-      return { head: first, full: text, hasMore: text.replace(/^#+\s*/, '') !== first };
-    }
-
-    // Auto-highlight code tokens agents write without backticks (file paths, git repos, URLs,
-    // endpoints, IPs/ports, env vars, key=value pairs, *.py/*.yaml, fn(), snake_case, --flags) plus subtitles.
-    var AUTO_CODE_RE = /(^|[\s([,=;])((?:~?\/[A-Za-z0-9_.-]+)+(?:\/(?:\.[A-Za-z0-9_.-]+|&lt;[A-Za-z0-9_.-]+&gt;))?\/?(?<![.:])|(?:(?:refs|blast|tests|docs|instances|src|pkg|lib|bin|scripts|config|systemd|etc|var|opt|usr|home)\/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+\/&lt;[A-Za-z0-9_.-]+&gt;|(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+\.(?:py|js|ts|tsx|jsx|json|jsonl|ya?ml|toml|md|sh|sql|go|rs|html|css|c|h|cpp|rb|java|db|sock|conf|ini|service|lock|env))(?::\d+(?:-\d+)?)?(?<![.:])|\b[A-Za-z0-9_-]+\.(?:py|js|ts|tsx|jsx|json|jsonl|ya?ml|toml|md|sh|sql|go|rs|html|css|c|h|cpp|rb|java|db|sock|conf|ini|service|lock|env)\b(?::\d+(?:-\d+)?)?|\.[a-z][a-z0-9_.-]*|\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\(\)|\b[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_.]*\b|\b_?[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b|--[a-z0-9][a-z0-9-]*|\$[A-Z_][A-Z0-9_]*)/g;
-
-    function renderInline(t) {
-      var slots = [];
-      function stash(html) {
-        slots.push(html);
-        return '\u0000#' + (slots.length - 1) + '#\u0000';
-      }
-      function leadTag(label) {
-        var warn = /^(?:Blocker|Warning|Error|Precondition|Risk|Caveat)\b/i.test(label);
-        return '<strong class="hl-lead' + (warn ? ' is-warn' : '') + '">' + label + '</strong>';
-      }
-      function codeTokenHtml(c) {
-        if (/^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\/[A-Za-z0-9_./:{}-]+$/.test(c)) {
-          return '<code class="hl-endpoint">' + c + '</code>';
-        }
-        if (/^(?:(?:\d{1,3}\.){3}\d{1,3}(?::(?:\d+|&lt;[a-z]+&gt;)|\/\d{1,2})?|(?:\d+:)?localhost:\d+)$/.test(c)) {
-          return '<code class="hl-net">' + c + '</code>';
-        }
-        if (/^[A-Z][A-Z0-9]*(?:_[A-Z0-9*]+)+(?:=[^\s]+)?$/.test(c)) {
-          return '<code class="hl-env">' + c + '</code>';
-        }
-        if (/^@[A-Za-z0-9_][A-Za-z0-9_-]{1,31}$/.test(c)) {
-          return '<code class="hl-handle">' + c + '</code>';
-        }
-        var kv = c.match(/^([a-zA-Z][a-zA-Z0-9_-]{0,20})\s*=\s*(.+)$/);
-        if (kv) {
-          return '<span class="hl-kv"><span class="hl-k">' + kv[1] + '</span><span class="hl-eq">=</span><span class="hl-v">' + kv[2] + '</span></span>';
-        }
-        return '<code>' + c + '</code>';
-      }
-      t = escapeHtml(t).replace(/`([^`]+)`/g, function(_, c) { return stash(codeTokenHtml(c)); });
-      // Protect leading option labels like "a/b:" or "c:" before path/code regexes run
-      t = t.replace(/^([a-z](?:\/[a-z])?:)(?=\s)/i, function(_, lbl) { return stash(leadTag(lbl.toLowerCase())); });
-      t = t.replace(/([.;]\s+)([a-z](?:\/[a-z])?:)(?=\s)/g, function(_, pre, lbl) { return pre + stash(leadTag(lbl)); });
-      t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, function(_, label, url) {
-        return stash('<a href="' + url + '" target="_blank" rel="noopener">' + label + '</a>');
-      });
-      t = t.replace(/\b([A-Z][A-Z0-9]*(?:_[A-Z0-9*]+)+)(?:=([^\s,;)\u0000]+(?<![.,;:!?]))|\b)/g, function(_, k, v) {
-        return stash('<code class="hl-env">' + k + (v !== undefined ? '=' + v : '') + '</code>');
-      });
-      t = t.replace(/\bhttps?:\/\/[^\s<>)"']+(?<![.,;:!?])/g, function(url) {
-        return stash('<a href="' + url + '" target="_blank" rel="noopener">' + url + '</a>');
-      });
-      t = t.replace(/\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\/[A-Za-z0-9_./:{}-]+)/g, function(_, m, p) {
-        return stash('<code class="hl-endpoint">' + m + ' ' + p + '</code>');
-      });
-      t = t.replace(/\b((?:\d{1,3}\.){3}\d{1,3}(?::(?:\d+|&lt;[a-z]+&gt;)|\/\d{1,2})?|(?:\d+:)?localhost:\d+)\b/g, function(addr) {
-        return stash('<code class="hl-net">' + addr + '</code>');
-      });
-      t = t.replace(/(^|[\s([,=])(@[A-Za-z0-9_][A-Za-z0-9_-]{1,31})\b/g, function(_, pre, h) {
-        return pre + stash('<code class="hl-handle">' + h + '</code>');
-      });
-      // Slash-separated tool lists like Read/Grep/Glob or Bash/Write/Edit
-      t = t.replace(/\b((?:Read|Write|Edit|Grep|Glob|Bash|MultiEdit)(?:\/(?:Read|Write|Edit|Grep|Glob|Bash|MultiEdit))+)\b/g, function(list) {
-        return stash(list.split('/').map(function(x) { return '<code>' + x + '</code>'; }).join('/'));
-      });
-      // Common CLI commands written inline without backticks
-      t = t.replace(/\b(blast\s+wrap\s+--\s+claude(?:\s+-p)?|claude\s+(?:-p|setup-token)|blast-wrap-claude)\b/g, function(cmd) {
-        return stash('<code>' + cmd + '</code>');
-      });
-      t = t.replace(AUTO_CODE_RE, function(_, pre, tok) {
-        return pre + stash('<code>' + tok + '</code>');
-      });
-      t = t.replace(/\b([a-zA-Z][a-zA-Z0-9_-]{1,20})\s*=\s*(\u0000#\d+#\u0000|[A-Za-z0-9_./:@-]+(?:\s+\u0000#\d+#\u0000)?)/g, function(_, k, v) {
-        return stash('<span class="hl-kv"><span class="hl-k">' + k + '</span><span class="hl-eq">=</span><span class="hl-v">' + v + '</span></span>');
-      });
-      t = t.replace(/\b(git repo|branch|compose dir|network|tag|context|gateway|ssh alias|user|cwd)\s+(\u0000#\d+#\u0000|bot-mgr-&lt;[a-z]+&gt;|[A-Za-z0-9_.-]+)(?=[,;.:\s)]|$)/g, function(_, k, v) {
-        var valHtml = /^\u0000#/.test(v) ? v : stash('<code>' + v + '</code>');
-        return '<span class="hl-k">' + k + '</span> ' + valHtml;
-      });
-      t = t.replace(/^\*\*([^*]{1,48}:)\*\*(?=\s)/, function(_, lbl) { return leadTag(lbl); })
-           .replace(/^\*\*([^*]{1,48})\*\*:(?=\s)/, function(_, lbl) { return leadTag(lbl + ':'); })
-           .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-           .replace(/(^|[^*\w])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
-           .replace(/^([A-Z][A-Za-z0-9 /_-]{1,36}:)(?=\s)/, function(_, lbl) { return leadTag(lbl); })
-           .replace(/([.;]\s+)([A-Z][A-Za-z0-9 /_-]{1,32}:)(?=\s)/g, function(_, pre, lbl) { return pre + leadTag(lbl); })
-           .replace(/\b(lines?\s+\d+(?:[\u2013-]\d+)?)\b/gi, '<span class="hl-loc">$1</span>');
-      while (/\u0000#\d+#\u0000/.test(t)) {
-        t = t.replace(/\u0000#(\d+)#\u0000/g, function(_, i) { return slots[+i]; });
-      }
-      return t;
-    }
-
-    // Break single-line summaries with multiple inline labels ("Mapped: … . Plan: … . Blocker: …"
-    // or "a/b: … . c: … . d: …") into separate lines so each clause reads as its own row.
-    function expandClauses(text) {
-      return String(text || '').replace(
-        /([.;])\s+(?=(?:[a-z](?:\/[a-z])?:|\([a-z0-9]\)|\b(?:Mapped|Plan|Blocker|Precondition[^:.\n]{0,24}|Finding|Findings|Fix|Result|Outcome|Cause|Root cause|Note|Warning|Error|Caveat|Risk|Next|Decision|Scope|Trigger|Context|Timeout|Auth):)\s)/g,
-        '$1\n'
-      );
-    }
-
-    // Block-level Markdown for entry summaries: paragraphs, headings, lists,
-    // fenced code, quotes and pipe tables. Everything is escaped first.
-    function renderRich(md) {
-      var lines = expandClauses(md || '').replace(/\r\n?/g, '\n').split('\n');
-      var out = [], i = 0;
-      var isList = function(l) { return /^\s*([-*+]|\d+[.)])\s+/.test(l); };
-      var isTable = function(l) { return /^\s*\|.*\|\s*$/.test(l); };
-      var isClause = function(l) { return /^(?:[a-z](?:\/[a-z])?:|[A-Z][A-Za-z0-9 /_-]{1,36}:|\([a-z0-9]\))\s/.test((l || '').trim()); };
-      while (i < lines.length) {
-        var line = lines[i];
-        if (!line.trim()) { i++; continue; }
-        if (/^\s*```/.test(line)) {
-          var code = [];
-          for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
-          i++;
-          out.push('<pre><code>' + escapeHtml(code.join('\n')) + '</code></pre>');
-        } else if (/^#{1,6}\s/.test(line)) {
-          out.push('<p class="rich-h">' + renderInline(line.replace(/^#+\s*/, '')) + '</p>');
-          i++;
-        } else if (isList(line)) {
-          var ordered = /^\s*\d/.test(line), items = [];
-          for (; i < lines.length && (isList(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length)); i++) {
-            if (isList(lines[i])) items.push(lines[i].replace(/^\s*([-*+]|\d+[.)])\s+/, ''));
-            else items[items.length - 1] += ' ' + lines[i].trim();
-          }
-          var tag = ordered ? 'ol' : 'ul';
-          out.push('<' + tag + '>' + items.map(function(it) { return '<li>' + renderInline(it) + '</li>'; }).join('') + '</' + tag + '>');
-        } else if (isTable(line)) {
-          var rows = [];
-          for (; i < lines.length && isTable(lines[i]); i++) rows.push(lines[i].trim().replace(/^\||\|$/g, '').split('|').map(function(c) { return c.trim(); }));
-          var hasHead = rows.length > 1 && rows[1].every(function(c) { return /^:?-+:?$/.test(c); });
-          var html = '<table>';
-          rows.forEach(function(r, ri) {
-            if (hasHead && ri === 1) return;
-            var td = hasHead && ri === 0 ? 'th' : 'td';
-            html += '<tr>' + r.map(function(c) { return '<' + td + '>' + renderInline(c) + '</' + td + '>'; }).join('') + '</tr>';
-          });
-          out.push(html + '</table>');
-        } else if (/^\s*>/.test(line)) {
-          var q = [];
-          for (; i < lines.length && /^\s*>/.test(lines[i]); i++) q.push(lines[i].replace(/^\s*>\s?/, ''));
-          out.push('<blockquote>' + renderInline(q.join(' ')) + '</blockquote>');
-        } else {
-          var para = [lines[i++].trim()];
-          for (; i < lines.length && lines[i].trim() && !/^\s*```/.test(lines[i]) && !/^#{1,6}\s/.test(lines[i])
-                 && !isList(lines[i]) && !isTable(lines[i]) && !/^\s*>/.test(lines[i]) && !isClause(lines[i]); i++) {
-            para.push(lines[i].trim());
-          }
-          out.push('<p>' + renderInline(para.join(' ')) + '</p>');
-        }
-      }
-      return '<div class="rich">' + out.join('') + '</div>';
-    }
-
     var ICON_NEXT = 'next';
     var ICON_CHECK = 'check';
     var ICON_HALT = 'halt';
@@ -2219,36 +1693,6 @@
       return { initials: initials, hue: hue };
     }
 
-    // What kind of message an entry is, as a word and a colored tick
-    function entryKind(entry) {
-      var a = entry.action || '';
-      if (a === 'PROPOSE') {
-        var links = entry.links || [];
-        var refines = links.some(function(link) { return link.relation === 'refines'; }) || (!links.length && entry.parent_id);
-        return { label: refines ? 'revised proposal' : 'proposal', tick: 'var(--accent-blue)' };
-      }
-      if (a === 'SPIKE_RESULT') return { label: 'spike result', tick: 'var(--accent-purple)' };
-      if (a === 'CRITIQUE') {
-        var ct = String(entry.critique_type || '').toUpperCase();
-        if (ct === 'ENDORSEMENT') return { label: 'endorsement', tick: 'var(--accent-green)' };
-        if (ct === 'CHALLENGE') return { label: 'challenge', tick: 'var(--accent-amber)' };
-        return { label: 'critique', tick: 'var(--accent-amber)' };
-      }
-      if (a === 'REPORT') return { label: 'report', tick: 'var(--accent-green)' };
-      if (a === 'BLOCKED') return { label: '✕ blocked', tick: 'var(--accent-amber)' };
-      if (a === 'HUMAN_REPLY') return { label: 'reply', tick: 'var(--accent-blue)' };
-      if (a === 'RESOLVE_TASK') {
-        var st = entry.status || 'RESOLVED';
-        return { label: 'closed · ' + statusLabel(st).toLowerCase(),
-                 tick: st === 'RESOLVED' ? 'var(--accent-green)' : st === 'BUDGET_LIMITED' ? 'var(--accent-amber)' : 'var(--text-faint)' };
-      }
-      return { label: a.toLowerCase().replace(/_/g, ' ') || 'entry', tick: '' };
-    }
-
-    function fmtClock(ts) {
-      return ts ? new Date(ts * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : '';
-    }
-
     function renderDaySep(ts) {
       var d = new Date(ts * 1000), today = new Date(), yday = new Date();
       yday.setDate(today.getDate() - 1);
@@ -2257,35 +1701,6 @@
         : d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric',
             year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' });
       return { kind: 'sep', model: { label: label } };
-    }
-
-    // Agents often open with what the header already says ("CHALLENGE …",
-    // "Turn 2 spike: …", "Task t_… RESOLVED: …"); the stream drops that lead-in.
-    var LEAD_INS = [
-      /^(?:CHALLENGE|ENDORSEMENT|CRITIQUE)\b[\s:\-\u2013\u2014]*/,
-      /^(?:challenge|endorsement|endorse|critique)\s*:\s*/i,
-      /^Turn\s+\d+\s+(?:spike|(?:counter-)?proposal|critique|(?:peer\s+)?review|fix(?:es)?)(?:\s+result)?\s*[:\-\u2013\u2014]\s*/i,
-      /^Task\s+t_\w+\s+(?:RESOLVED|ABANDONED|BUDGET_LIMITED)\b(?:\s+at\s+\d+\/\d+)?\s*[:.\-\u2013\u2014]\s*/i,
-    ];
-    function cleanLead(text) {
-      var t = text;
-      for (var pass = 0; pass < 3; pass++) {
-        var before = t;
-        LEAD_INS.forEach(function(re) { t = t.replace(re, ''); });
-        if (t === before) break;
-      }
-      if (!t.trim() || /^[a-z0-9_./-]+[:.)]/.test(t.trim())) return t.trim() || text;
-      return t.charAt(0).toUpperCase() + t.slice(1);
-    }
-
-    function fmtFull(ts) { return ts ? new Date(ts * 1000).toLocaleString() : ''; }
-
-    function relTime(ts) {
-      var s = Math.max(0, Date.now() / 1000 - ts);
-      if (s < 45) return 'just now';
-      if (s < 3600) return Math.max(1, Math.round(s / 60)) + ' min ago';
-      if (s < 86400) return Math.round(s / 3600) + ' h ago';
-      return Math.round(s / 86400) + ' d ago';
     }
 
     function renderMessage(entry, cont, turnNum, opts) {
@@ -2317,42 +1732,9 @@
       } };
     }
 
-    // Long messages show their first lines; "Show more" opens them in place
-    // The headline (first line, or first sentence of a one-line text) runs into the rest
-    // as one paragraph; it keeps its own line only when it is a Markdown heading or the
-    // rest opens with a list, table, quote or code block.
-    function renderLead(text) {
-      text = expandClauses(text);
-      var head = text, rest = '', isHeading = false;
-      var nl = text.indexOf('\n');
-      if (nl !== -1) {
-        isHeading = /^#+\s/.test(text);
-        head = text.slice(0, nl).replace(/^#+\s*/, '').trim();
-        rest = text.slice(nl + 1).trim();
-        if (!isHeading && /^(?:[a-z](?:\/[a-z])?:|[A-Z][A-Za-z0-9 /_-]{1,36}:|\([a-z0-9]\)|[-*+]|\d+[.)])\s/.test(rest)) {
-          return renderRich(text);
-        }
-      } else {
-        var m = /[.!?](?=\s)/.exec(text);
-        if (m) { head = text.slice(0, m.index + 1); rest = text.slice(m.index + 1).trim(); }
-      }
-      var lead = '<span class="lead">' + renderInline(head) + '</span>';
-      if (!rest) return '<div class="rich"><p>' + lead + '</p></div>';
-      var body = renderRich(rest);
-      if (!isHeading && body.indexOf('<div class="rich"><p>') === 0) {
-        // A title-style headline gets a period so it doesn't run into the next sentence
-        if (!/[.!?:;\u2026)]$/.test(head) || /\)$/.test(head)) lead = lead.replace(/<\/span>$/, '.</span>');
-        return body.replace('<div class="rich"><p>', '<div class="rich"><p>' + lead + ' ');
-      }
-      return '<div class="rich"><p>' + lead + '</p></div>' + body;
-    }
-
     function copyText(text) {
       if (text && navigator.clipboard) navigator.clipboard.writeText(text).then(function() { showToast('Copied ' + text); });
     }
-
-    // Rules that force a STOP without the question being answered
-    var FORCED_STOPS = { BUDGET_EXHAUSTED: 'budget exhausted', STAGNATION: 'stagnated' };
 
     function eventRow(o) {
       var s = splitSummary(o.text || '');
@@ -2392,16 +1774,6 @@
         icon: isStop ? (forced ? ICON_HALT : ICON_CHECK) : ICON_NEXT,
         label: label, text: text, expandable: true, open: isStop && !closedNext,
       });
-    }
-
-    // "tags a, b · budget 5 turns" for a TASK_UPDATED event
-    function changeText(entry) {
-      var c = entry.changes || {};
-      return Object.keys(c).filter(function(k) { return k !== 'status'; }).map(function(k) {
-        var v = c[k];
-        if (k === 'budget_max_turns') return 'budget ' + v + (v === 1 ? ' turn' : ' turns');
-        return k.replace(/_/g, ' ') + ' ' + (Array.isArray(v) ? (v.join(', ') || 'none') : String(v));
-      }).join(' · ');
     }
 
     // Task updates (budget, tags, reopening): one line each
