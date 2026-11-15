@@ -1087,9 +1087,7 @@
       TASKS_DATA.forEach(function(t) { (t.tags || []).forEach(function(g) { if (all.indexOf(g) === -1) all.push(g); }); });
       all.sort();
       const cur = all.indexOf(sel.value) === -1 ? '' : sel.value;
-      sel.innerHTML = '<option value="">Any tag</option>' + all.map(function(g) {
-        return '<option value="' + escapeAttr(g) + '">' + escapeHtml(g) + '</option>';
-      }).join('');
+      window.blastUI.renderOptions(sel, [{ value: '', label: 'Any tag' }].concat(all.map(function(g) { return { value: g, label: g }; })));
       sel.value = cur;
       sel.classList.toggle('hidden', all.length === 0);
       return cur;
@@ -1170,12 +1168,12 @@
       titleEl.title = '';
       document.title = 'BLAST';
       document.getElementById('task-status-text').innerText = '';
-      document.getElementById('task-turns-badge').innerText = '';
+      window.blastUI.clear(document.getElementById('task-turns-badge'));
       document.getElementById('task-status-pill').className = 'status-quiet hidden';
       document.getElementById('task-id-text').innerText = '';
       document.getElementById('task-target-preview').innerText = '';
-      document.getElementById('task-tags').innerHTML = '';
-      document.getElementById('task-constraints-list').innerHTML = '';
+      window.blastUI.clear(document.getElementById('task-tags'));
+      window.blastUI.clear(document.getElementById('task-constraints-list'));
       const pill = document.getElementById('task-anomaly-pill');
       pill.classList.add('hidden');
       pill.classList.remove('flex');
@@ -1199,17 +1197,15 @@
         ({ RESOLVED: 's-resolved', EXPLORING: 's-exploring', BUDGET_LIMITED: 's-budget' }[task.status] || '');
       const entriesCount = task.total_entries || 0;
       const badge = document.getElementById('task-turns-badge');
-      if (isPlanTask(task)) badge.innerHTML = planBadge(task);
-      else badge.innerText = entriesCount + (entriesCount === 1 ? ' entry' : ' entries') +
-        (task.active_run ? ' · ' + task.active_run.role + ' running' : '');
+      window.blastUI.renderHtml(badge, isPlanTask(task) ? planBadge(task)
+        : escapeHtml(entriesCount + (entriesCount === 1 ? ' entry' : ' entries') +
+            (task.active_run ? ' · ' + task.active_run.role + ' running' : '')));
       document.getElementById('menu-extend-budget').classList.toggle('hidden', isPlanTask(task));  // plans have a cost cap, not turns
       document.getElementById('task-id-text').innerText = taskLabel(task);
       titleEl.title = task.title + (taskLabel(task) ? ' (' + taskLabel(task) + ')' : '');
 
       document.getElementById('task-target-preview').innerText = task.target || 'No goal recorded.';
-      document.getElementById('task-tags').innerHTML = (task.tags || []).map(function(g) {
-        return '<button type="button" class="tag-chip" title="Show tasks tagged ' + escapeAttr(g) + '" onclick="event.stopPropagation(); filterByTag(this.textContent)">' + escapeHtml(g) + '</button>';
-      }).join('');
+      window.blastUI.renderTags(document.getElementById('task-tags'), { tags: task.tags || [], onPick: filterByTag });
       const goal = document.getElementById('task-goal');
       // collapse only when another task is shown: the poll re-renders the header every second
       if (goal.dataset.task !== task.id) goal.classList.remove('is-open');
@@ -1230,11 +1226,7 @@
       document.getElementById('task-status-pill').title = tip.join('\n');
 
       const constraintsContainer = document.getElementById('task-constraints-list');
-      constraintsContainer.innerHTML = (task.constraints && task.constraints.length > 0)
-        ? task.constraints.map(function(c) {
-            return '<div class="flex items-baseline gap-2"><span class="text-[var(--text-faint)]">–</span><span>' + escapeHtml(c) + '</span></div>';
-          }).join('')
-        : '<div class="text-[var(--text-faint)]">No constraints recorded.</div>';
+      window.blastUI.renderConstraints(constraintsContainer, { list: task.constraints || [] });
 
       requestAnimationFrame(syncGoalExpandable);
 
@@ -1816,7 +1808,7 @@
           if (tid !== currentTaskId || !g || g.error) return;
           GIT_STATE[tid] = g;
           var h = renderWorktreeBadge(g);
-          el.innerHTML = h;
+          window.blastUI.renderHtml(el, h);
           el.title = g.path || '';
           el.classList.toggle('hidden', !h);
         })
@@ -2582,20 +2574,14 @@
 
     function renderTabs() {
       const host = document.getElementById('file-tabs');
-      if (!openTabs.length) {
-        host.innerHTML = '<span class="file-tabs-empty">No file open</span>';
-        return;
-      }
-      host.innerHTML = openTabs.map(function(key) {
-        const t = tabParts(key);
-        const active = key === currentFileKey;
-        return '<div class="file-tab' + (active ? ' is-active' : '') + '" role="tab" aria-selected="' + active + '" data-key="' + escapeAttr(key) + '"' +
-          ' title="' + escapeAttr(key) + '" onclick="activateTab(this.dataset.key)" onauxclick="if (event.button === 1) closeTab(this.dataset.key)">' +
-          '<span class="tab-label">' + (t.dir ? '<span class="tab-dir">' + escapeHtml(t.dir) + '</span>' : '') + escapeHtml(t.name) + '</span>' +
-          '<span class="tab-close" role="button" aria-label="Close" title="Close" onclick="event.stopPropagation(); closeTab(this.parentElement.dataset.key)">' +
-            '<svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></span>' +
-        '</div>';
-      }).join('');
+      window.blastUI.renderTabs(host, {
+        tabs: openTabs.map(function(key) {
+          const t = tabParts(key);
+          return { key: key, active: key === currentFileKey, dir: t.dir, name: t.name };
+        }),
+        onActivate: activateTab, onClose: closeTab,
+      });
+      if (!openTabs.length) return;
       const act = host.querySelector('.file-tab.is-active');
       if (act) {  // bring the active tab into view (only this row scrolls)
         const pad = 28;
@@ -2653,10 +2639,10 @@
     }
 
     function showNoFile() {
-      document.getElementById('inspector-file-content').innerHTML =
-        '<div class="p-4 text-center text-xs text-[var(--text-faint)]">Open a file from an entry, or pick one of this task\'s files above.</div>';
+      window.blastUI.renderHtml(document.getElementById('inspector-file-content'),
+        '<div class="p-4 text-center text-xs text-[var(--text-faint)]">Open a file from an entry, or pick one of this task\'s files above.</div>');
       const meta = document.getElementById('inspector-file-meta');
-      meta.innerHTML = '';
+      window.blastUI.clear(meta);
       meta.classList.remove('is-open', 'is-clipped');
     }
 
@@ -2681,9 +2667,8 @@
         saveTabs();
       }
 
-      select.innerHTML = '<option value="" disabled selected hidden></option>' + allUnique.map(function(f) {
-        return '<option value="' + escapeAttr(f) + '">' + escapeHtml(f) + (openTabs.indexOf(f) !== -1 ? '  (open)' : '') + '</option>';
-      }).join('');
+      inspectorFileList = allUnique;
+      populateInspectorFilesPicker();
       select.parentElement.classList.toggle('is-single', allUnique.length === 0);
 
       renderTabs();
@@ -2709,11 +2694,11 @@
       displayFileContent(key, false, true);
     }
 
+    var inspectorFileList = [];
     function populateInspectorFilesPicker() {
-      document.querySelectorAll('#inspector-file-selector option[value]').forEach(function(o) {
-        if (!o.value) return;
-        o.textContent = o.value + (openTabs.indexOf(o.value) !== -1 ? '  (open)' : '');
-      });
+      window.blastUI.renderOptions(document.getElementById('inspector-file-selector'),
+        [{ value: '', label: '', disabled: true, selected: true, hidden: true }].concat(
+          inspectorFileList.map(function(f) { return { value: f, label: f + (openTabs.indexOf(f) !== -1 ? '  (open)' : '') }; })));
     }
 
     // fromFetch: re-render after /api/file answered; opened: the user just opened it
@@ -2727,9 +2712,9 @@
         // Workspace files change while agents work: refetch when reopened or on a live refresh.
         if (!fromFetch && (!pf || opened || Date.now() - pf.fetchedAt > 2000)) fetchProjectFile(key);
         if (!pf || pf.error) {
-          viewer.innerHTML = '<div class="p-4 text-center text-xs text-[var(--text-faint)]">' +
-            (pf ? escapeHtml(pf.error) : 'Loading…') + '</div>';
-          meta.innerHTML = '<span class="mono">' + escapeHtml(key) + '</span>';
+          window.blastUI.renderHtml(viewer, '<div class="p-4 text-center text-xs text-[var(--text-faint)]">' +
+            (pf ? escapeHtml(pf.error) : 'Loading…') + '</div>');
+          window.blastUI.renderHtml(meta, '<span class="mono">' + escapeHtml(key) + '</span>');
           meta.classList.remove('is-open', 'is-clipped');
           return;
         }
@@ -2737,8 +2722,8 @@
         if (fromFetch) opened = true;  // first content for this open: go to the cited line
       }
       if (!file) {
-        viewer.innerHTML = '<div class="p-4 text-center text-xs text-[var(--text-faint)]">File content not inlined.</div>';
-        meta.innerHTML = '<span>' + escapeHtml(key || '') + '</span><span>·</span><span>Not inlined</span>';
+        window.blastUI.renderHtml(viewer, '<div class="p-4 text-center text-xs text-[var(--text-faint)]">File content not inlined.</div>');
+        window.blastUI.renderHtml(meta, '<span>' + escapeHtml(key || '') + '</span><span>·</span><span>Not inlined</span>');
         return;
       }
 
@@ -2754,11 +2739,13 @@
       // A document's own title (its opening H1) stays at the top of its text; the
       // tab shows the file name. Agents put a provenance line under the H1
       // ("Task: … · Entry: … · Turn 3"); that moves into the metadata row.
-      var provenance = null;
+      var provenance = null, doc = null;
       if (file.lang === 'markdown') {
-        viewer.innerHTML = renderMarkdown(file.content);
-        const h1 = viewer.querySelector('h1');  // only if it opens the document
-        if (h1 && h1.textContent.trim() && viewer.textContent.trim().indexOf(h1.textContent.trim()) === 0) {
+        // Edited on a detached element and drawn once, so Preact owns the viewer's nodes
+        doc = document.createElement('div');
+        doc.innerHTML = renderMarkdown(file.content);
+        const h1 = doc.querySelector('h1');  // only if it opens the document
+        if (h1 && h1.textContent.trim() && doc.textContent.trim().indexOf(h1.textContent.trim()) === 0) {
           h1.classList.add('doc-title');
           const next = h1.nextElementSibling;
           if (next && next.tagName === 'P' && /^task\s*:/i.test(next.textContent.trim())) {
@@ -2766,7 +2753,7 @@
             next.remove();
           }
         } else if (refItem || refEntry) {
-          const prose = viewer.querySelector('.prose-minimal');
+          const prose = doc.querySelector('.prose-minimal');
           if (prose) {
             const role = (refItem && refItem.role) || (refEntry && refEntry.author) || 'agent';
             const hue = ROLE_HUE[role] || 'var(--text-sub)';
@@ -2785,8 +2772,10 @@
           }
         }
       } else {
-        viewer.innerHTML = renderCode(file.content, file.lang, file.line);
+        doc = null;
+        window.blastUI.renderHtml(viewer, renderCode(file.content, file.lang, file.line));
       }
+      if (doc) window.blastUI.renderHtml(viewer, doc.innerHTML);
 
       const segs = [];
       if (provenance) {
@@ -2817,7 +2806,7 @@
           if (refEntry.timestamp) segs.push('<span>' + escapeHtml(fmtClock(refEntry.timestamp)) + '</span>');
         }
       }
-      meta.innerHTML = segs.join(' <span class="dot-sep">·</span> ');
+      window.blastUI.renderHtml(meta, segs.join(' <span class="dot-sep">·</span> '));
       meta.classList.remove('is-open');
       requestAnimationFrame(function() { meta.classList.toggle('is-clipped', meta.scrollWidth > meta.clientWidth + 1); });
       const scroller = viewer.parentElement;
@@ -2936,14 +2925,9 @@
       if (rightInspectorOpen && inspectorOverlay) toggleRightInspector();
     }
 
-    const THEME_ICONS = {
-      dark: '<path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z"/>',
-      light: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>'
-    };
-
     function syncThemeIcon() {
       const dark = document.documentElement.classList.contains('dark');
-      document.getElementById('theme-icon').innerHTML = THEME_ICONS[dark ? 'dark' : 'light'];
+      window.blastUI.renderThemeIcon(document.getElementById('theme-icon'), dark);
     }
 
     function toggleTheme() {
@@ -3200,11 +3184,9 @@
       pick.classList.toggle('is-single', projects.length < 2);
       document.getElementById('project-name').innerText = currentProjectId || '';
       const select = document.getElementById('project-select');
-      select.innerHTML = projects.map(function(p) {
-        const open = p.open_tasks ? ' (' + p.open_tasks + ' open)' : '';
-        return '<option value="' + escapeHtml(p.id) + '"' + (p.id === currentProjectId ? ' selected' : '') + '>' +
-          escapeHtml(p.id) + open + '</option>';
-      }).join('');
+      window.blastUI.renderOptions(select, projects.map(function(p) {
+        return { value: p.id, label: p.id + (p.open_tasks ? ' (' + p.open_tasks + ' open)' : ''), selected: p.id === currentProjectId };
+      }));
       const cur = projects.find(function(p) { return p.id === currentProjectId; });
       pick.title = cur ? 'Project ' + cur.id + (cur.repo ? ' · repo ' + cur.repo : '') +
         (cur.roots && cur.roots.length ? '\n' + cur.roots.join('\n') : '') : '';

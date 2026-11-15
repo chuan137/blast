@@ -10,6 +10,7 @@ import { Audit } from './audit.js';
 import { Block } from './html-bridge.js';
 import { Stream } from './stream.js';
 import * as store from './store.js';
+import { TagChips, Constraints, Options, FileTabs, ThemeIcon } from './chrome.js';
 
 window.blastUI = {
   store,
@@ -28,6 +29,11 @@ window.blastUI = {
   renderStream(container, props) {
     render(html`<${Stream} ...${props} />`, container);
   },
+  renderTags(container, props) { render(html`<${TagChips} ...${props} />`, container); },
+  renderConstraints(container, props) { render(html`<${Constraints} ...${props} />`, container); },
+  renderOptions(container, options) { render(html`<${Options} options=${options} />`, container); },
+  renderTabs(container, props) { render(html`<${FileTabs} ...${props} />`, container); },
+  renderThemeIcon(container, dark) { render(html`<${ThemeIcon} dark=${dark} />`, container); },
   // A region that is just one piece of markup (a notice)
   renderHtml(container, markup) {
     render(html`<${Block} html=${markup} />`, container);

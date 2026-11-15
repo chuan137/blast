@@ -197,5 +197,42 @@ const fl = c.querySelectorAll('.sb-files .file-link');
 assert.equal(fl[0].localName, 'button'); assert.ok(fl[0].classList.contains('is-modified')); assert.equal(fl[1].localName, 'span');
 fl[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(calls.pop(), ['open', 'a.py']);
 
+
+// ---- header and inspector pieces ----
+const box = tag => { const e = document.createElement(tag); document.body.append(e); return e; };
+const tg = box('div'); const pickedTags = [];
+ui.renderTags(tg, { tags: ['a', 'b<i>'], onPick: g => pickedTags.push(g) }); await tick();
+assert.deepEqual([...tg.children].map(e => e.textContent), ['a', 'b<i>']);
+tg.children[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(pickedTags, ['b<i>']);
+ui.renderTags(tg, { tags: [], onPick() {} }); await tick(); assert.equal(tg.children.length, 0);
+
+const cs = box('div');
+ui.renderConstraints(cs, { list: [] }); await tick(); assert.equal(cs.textContent, 'No constraints recorded.');
+ui.renderConstraints(cs, { list: ['x < y', 'z'] }); await tick(); assert.equal(cs.textContent, '–x < y–z');
+
+const sel = box('select');
+ui.renderOptions(sel, [{ value: '', label: 'Any tag' }, { value: 'a', label: 'a' }, { value: 'b', label: 'b', selected: true }]); await tick();
+assert.equal(sel.options.length, 3); assert.equal(sel.value, 'b');
+sel.value = 'a'; ui.renderOptions(sel, [{ value: '', label: 'Any tag' }, { value: 'a', label: 'a (open)' }, { value: 'b', label: 'b' }]); await tick();
+assert.equal(sel.options[1].textContent, 'a (open)'); assert.equal(sel.value, 'a', 'a re-render keeps what was picked');
+
+const tb = box('div'); const tabCalls = [];
+const tabsOf = (active) => ({ tabs: [{ key: 'x/a.md', active: active === 'x/a.md', dir: 'x/', name: 'a.md' }, { key: 'b.md', active: active === 'b.md', dir: '', name: 'b.md' }],
+  onActivate: k => tabCalls.push(['on', k]), onClose: k => tabCalls.push(['close', k]) });
+ui.renderTabs(tb, tabsOf('b.md')); await tick();
+const tabEls = tb.querySelectorAll('.file-tab');
+assert.equal(tabEls.length, 2); assert.ok(tabEls[1].classList.contains('is-active')); assert.equal(tabEls[0].querySelector('.tab-dir').textContent, 'x/');
+assert.equal(tabEls[0].getAttribute('aria-selected'), 'false');
+tabEls[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(tabCalls.pop(), ['on', 'x/a.md']);
+tabEls[1].querySelector('.tab-close').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+assert.deepEqual(tabCalls, [['close', 'b.md']], 'closing does not also activate');
+ui.renderTabs(tb, tabsOf('x/a.md')); await tick();
+assert.equal(tb.querySelectorAll('.file-tab')[0], tabEls[0]); assert.ok(tabEls[0].classList.contains('is-active') && !tabEls[1].classList.contains('is-active'));
+ui.renderTabs(tb, { tabs: [], onActivate() {}, onClose() {} }); await tick(); assert.equal(tb.textContent, 'No file open');
+
+const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); document.body.append(svg);
+ui.renderThemeIcon(svg, true); await tick(); assert.equal(svg.querySelectorAll('path').length, 1); assert.equal(svg.querySelector('path').namespaceURI, 'http://www.w3.org/2000/svg');
+ui.renderThemeIcon(svg, false); await tick(); assert.ok(svg.querySelector('circle')); assert.equal(svg.querySelectorAll('path').length, 1);
+
 console.log('ALL OK');
 process.exit(0);
