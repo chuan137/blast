@@ -8,9 +8,11 @@ import { html } from './html.js';
 import { expand } from './store.js';
 import { Icon } from './icons.js';
 import { FileLinks } from './file-link.js';
+import { SpeakerMark, SpeakerName } from './blocks.js';
 import {
-  ROLE_HUE, ITEM_MARK, avatarModel, renderLead, cleanLead, entryFiles, fmtClock, fmtFull, plural,
+  ROLE_HUE, ITEM_MARK, renderLead, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   briefText, pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
+  speakerModel, askerOf, entriesOf,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -18,27 +20,21 @@ const cx = (...parts) => parts.filter(Boolean).join(' ');
 const lead = (s) => renderLead(cleanLead(String(s || '').trim()));
 const STATE_TONE = { blocked: 'amber', you: 'amber', running: 'blue', done: 'green' };
 
-function Avatar({ initials, hue }) {
-  return html`<span class="avatar" style=${'--hue: ' + hue} aria-hidden="true">${initials}</span>`;
+// The left column every message shares with the main thread: an agent's role dot or a person's face, all on
+// one centre line, and the text starting at the same edge after it.
+function Gutter({ speaker }) {
+  return html`<div class="th-gutter"><${SpeakerMark} speaker=${speaker} /></div>`;
 }
 
-function roleAvatar(role) {
-  return { initials: avatarModel(role || 'agent').initials, hue: ROLE_HUE[role] || 'var(--text-sub)' };
-}
-
-function personAvatar(author) {
-  return { initials: avatarModel(author || 'human').initials, hue: 'var(--accent-cyan)' };
-}
-
-export function ItemHeader({ header: h, brief, onCopy }) {
+export function ItemHeader({ header: h, brief, onCopy, question }) {
   const tone = STATE_TONE[h.state] || '';
-  return html`<header class="th-head">
+  return html`<header class=${cx('th-head', question && 'is-question')}>
     <div class="th-head-row">
       <i class=${cx('th-mark', tone && 'is-' + tone)} aria-hidden="true">${h.state === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[h.state] || '○'}</i>
       <b class="th-title">${h.title}</b>
-      <span class="sb-who" style=${'--sb-hue: ' + (ROLE_HUE[h.role] || 'var(--text-faint)')}>${h.role}</span>
+      ${question ? null : html`<span class="sb-who" style=${'--sb-hue: ' + (ROLE_HUE[h.role] || 'var(--text-faint)')}>${h.role}</span>`}
       <span class=${cx('th-state', tone && 'is-' + tone)}>${h.label}</span>
-      <span class="th-meta">${h.meta}${h.command ? html` <button type="button" class="th-copy" title=${'Copy: ' + h.command}
+      <span class="th-meta">${question ? '' : h.meta}${h.command ? html` <button type="button" class="th-copy" title=${'Copy: ' + h.command}
         onClick=${() => onCopy(h.command)}>copy</button>` : null}</span>
     </div>
     ${brief ? html`<div class="th-brief"><span class="th-brief-l">Brief</span><span dangerouslySetInnerHTML=${raw(renderInline(brief.text))}></span>
@@ -75,15 +71,15 @@ function Turn({ t, folded, itemKey, taskId, ctx }) {
   const key = 'turn:' + taskId + ':' + itemKey + ':' + t.n;
   const stored = expand.get(key);
   const open = stored !== undefined ? stored : !folded;
-  const av = roleAvatar(t.role);
+  const sp = speakerModel({ author: t.role || t.author });
   const word = t.failure && t.outcome === t.failure.outcome ? t.failure.outcome : OUTCOME_WORD[t.outcome] || t.outcome;
   const kindTag = t.kind === 'reply' ? 'reply turn' : t.kind === 'restart' ? 'restart' : '';
   if (!open) {
     return html`<article class="th-msg is-folded" data-turn=${t.n}>
-      <${Avatar} ...${av} />
+      <${Gutter} speaker=${sp} />
       <div class="th-fold" role="button" tabindex="0" title="Show this turn" onClick=${() => expand.set(key, true)}
         onKeyDown=${(e) => { if (e.key === 'Enter') expand.set(key, true); }}>
-        <span class="th-author">${t.role || t.author}</span>
+        <${SpeakerName} speaker=${sp} />
         <span class="th-faint">turn ${t.n} · ${word} · ${fmtClock(t.ts)}</span>
         <span class="th-fold-pv">${turnHeadline(t)}</span><span class="th-chev">▸</span>
       </div></article>`;
@@ -91,10 +87,10 @@ function Turn({ t, folded, itemKey, taskId, ctx }) {
   const rep = t.report, files = rep ? entryFiles(rep).map(ctx.fileModel) : [];
   const note = t.outcome === 'running' && t.notes.length ? t.notes[t.notes.length - 1] : null;
   return html`<article class=${cx('th-msg', t.outcome === 'running' && 'is-running')} data-turn=${t.n} title=${t.sid ? 'session ' + t.sid : null}>
-    <${Avatar} ...${av} />
+    <${Gutter} speaker=${sp} />
     <div class="th-body">
       <div class="th-msg-head">
-        <span class="th-author">${t.role || t.author}</span>
+        <${SpeakerName} speaker=${sp} />
         ${t.model ? html`<span class="th-faint">${t.model}</span>` : null}
         <span class="th-faint">turn ${t.n}${kindTag ? ' · ' + kindTag : ''} · ${turnMeta(t)}</span>
         ${t.outcome === 'running' ? html`<span class="th-working"><${Icon} name="dots" /> working</span>` : null}
@@ -113,13 +109,13 @@ function Turn({ t, folded, itemKey, taskId, ctx }) {
 }
 
 function Reply({ r, item, keys }) {
-  const av = personAvatar(r.e.author);
-  const pend = pendingLabel(r, item);
-  return html`<article class="th-msg is-reply" data-reply=${r.e.id}>
-    <${Avatar} ...${av} />
+  const sp = speakerModel({ ...r.e, action: 'HUMAN_REPLY' });
+  const pend = item.role === 'human' ? '' : pendingLabel(r, item);
+  return html`<article class="th-msg is-reply is-person" data-reply=${r.e.id}>
+    <${Gutter} speaker=${sp} />
     <div class="th-body">
       <div class="th-msg-head">
-        <span class="th-author">${r.e.author || 'human'}</span>
+        <${SpeakerName} speaker=${sp} />
         <span class="th-faint" title=${fmtFull(r.e.timestamp)}>${fmtClock(r.e.timestamp)}</span>
         ${r.fresh ? html`<span class="th-tag">start fresh</span>` : null}
         ${r.reject ? html`<span class="th-tag is-amber">rejected</span>` : null}
@@ -133,25 +129,44 @@ function Reply({ r, item, keys }) {
 }
 
 function Record({ e }) {
-  const av = personAvatar(e.author);
+  const sp = speakerModel(e);
   const text = e.action === 'ASK' ? e.question || e.summary : e.reason || e.summary || e.text;
-  return html`<article class="th-msg">
-    <${Avatar} ...${av} />
+  return html`<article class=${cx('th-msg', sp.person && 'is-person')}>
+    <${Gutter} speaker=${sp} />
     <div class="th-body">
-      <div class="th-msg-head"><span class="th-author">${e.author || 'agent'}</span>
+      <div class="th-msg-head"><${SpeakerName} speaker=${sp} />
         <span class="th-faint">${String(e.action || '').toLowerCase()} · ${fmtClock(e.timestamp)}</span></div>
       <div class="th-text" dangerouslySetInnerHTML=${raw(lead(text))}></div>
     </div>
   </article>`;
 }
 
+// A question's thread opens with the question itself: the asking agent's message "@you …" (the director item
+// that raised it, else the author of the message it hangs under), as on the main thread.
+function Question({ task, item }) {
+  const ask = askerOf(task, item);
+  const parent = item.under ? entriesOf(task).find((e) => e.id === item.under) : null;
+  const sp = speakerModel({ author: ask.role ? (ask.role === 'planner' ? 'claude-planner' : ask.role) : (parent && parent.author) || 'agent' });
+  const p = item.payload, more = typeof p === 'string' ? p : p && typeof p === 'object' ? p.target || p.prompt || '' : '';
+  return html`<article class="th-msg is-question">
+    <${Gutter} speaker=${sp} />
+    <div class="th-body">
+      <div class="th-msg-head"><${SpeakerName} speaker=${sp} /><span class="th-faint">question${item.added_at ? ' · ' + fmtClock(item.added_at) : ''}</span></div>
+      <div class="th-text"><span class="mention">@you</span> ${item.title || item.key}</div>
+      ${more ? html`<div class="th-text th-sub" dangerouslySetInnerHTML=${raw(lead(more))}></div>` : null}
+    </div>
+  </article>`;
+}
+
 export function ItemView({ task, item, thread, header, composerReason, ctx }) {
   const keys = itemsOf(task).map((i) => i.key);
-  const brief = briefText(item, thread.brief);
+  const question = item.role === 'human';
+  const brief = question ? null : briefText(item, thread.brief);
   return html`<div class="th-view" key=${task.id + '/' + item.key}>
-    <${ItemHeader} header=${header} brief=${brief} onCopy=${ctx.copyText} />
+    <${ItemHeader} header=${header} brief=${brief} onCopy=${ctx.copyText} question=${question} />
     <div class="th-convo">
-      ${thread.blocks.length ? null : html`<div class="th-empty">Nothing has run yet${item.state === 'waiting' ? ': the item waits for its dependencies' : ''}.</div>`}
+      ${question ? html`<${Question} task=${task} item=${item} />` : null}
+      ${thread.blocks.length || question ? null : html`<div class="th-empty">Nothing has run yet${item.state === 'waiting' ? ': the item waits for its dependencies' : ''}.</div>`}
       ${thread.blocks.map((b) => {
         if (b.kind === 'session') return html`<div key=${'s' + b.turn.n} class="th-sys" title=${b.turn.sid}>${b.label}</div>`;
         if (b.kind === 'turn') return html`<${Turn} key=${'t' + b.turn.n} t=${b.turn} folded=${b.folded} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />`;

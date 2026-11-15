@@ -705,8 +705,22 @@
     .th-brief { margin-top: 10px; font-size: 13px; line-height: 1.6; color: var(--text-sub); }
     .th-brief-l { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-right: 6px; }
     .th-faint { color: var(--text-faint); font-size: 12px; }
-    .th-convo { padding: 8px 0 12px; }
-    .th-msg { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; padding: 10px 0; }
+    /* The same left column as the main thread: speakers on one centre line, text from one edge */
+    /* a question's header is one line: the question itself opens the thread below */
+    .th-head.is-question .th-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+    .th-head.is-question .th-head-row { flex-wrap: nowrap; }
+    .th-head.is-question .th-state { flex-shrink: 0; white-space: nowrap; }
+    .th-convo { --gutter: 28px; --gap: 12px; padding: 8px 0 12px; }
+    .th-msg { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); column-gap: var(--gap); padding: 8px 0; }
+    .th-gutter { display: flex; justify-content: center; padding-top: 0; }
+    .th-msg .face { box-shadow: none; }
+    .th-msg.is-person { margin: 6px 0; padding: 9px 11px 9px 0; border-radius: 11px;
+      grid-template-columns: calc(var(--gutter) - 2px) minmax(0, 1fr); column-gap: calc(var(--gap) + 1px);
+      border: 1px solid color-mix(in srgb, var(--accent-cyan) 24%, transparent);
+      background: color-mix(in srgb, var(--accent-cyan) 5%, var(--bg-surface)); }
+    .th-msg.is-question .th-text { font-weight: 500; }
+    .th-msg.is-question .th-sub { font-weight: 400; margin-top: 4px; color: var(--text-sub); font-size: 13.5px; }
+    .th-msg-head .msg-who { align-self: center; }
     .th-msg + .th-msg { margin-top: 4px; }
     .th-msg-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; min-height: 22px; line-height: 22px; }
     .th-author { font-weight: 600; color: var(--text-main); }

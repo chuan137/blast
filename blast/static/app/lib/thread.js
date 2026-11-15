@@ -142,7 +142,7 @@ export function itemThread(task, key) {
 // A pending reply reads as "queued" while a run is open, else "waiting for its turn"; a reply a
 // REPORT or BLOCKED written outside a run settled reads as nothing.
 export function pendingLabel(reply, it) {
-  if (!reply.pending || !it) return '';
+  if (!reply.pending || !it || it.role === 'human') return '';
   if (reply.queued && it.state === 'running') return 'queued · runs after this turn';
   if (it.state === 'ready' || it.state === 'waiting' || it.state === 'running') return 'waiting for its turn';
   return '';
@@ -432,7 +432,8 @@ export function compactTimeline(task, openKey) {
     }
     const st = storyState(it);
     let preview = '', tone = '';
-    if (it.waits_for === 'answer' && it.question) { preview = 'Asks: ' + it.question; tone = 'amber'; }
+    if (it.role === 'human' && it.waits_for) { preview = 'asks you'; tone = 'amber'; }
+    else if (it.waits_for === 'answer' && it.question) { preview = 'Asks: ' + it.question; tone = 'amber'; }
     else if (it.waits_for === 'approval') { preview = 'Starts once a person approves it'; tone = 'amber'; }
     else if (c.queued) preview = plural(c.queued, 'reply') + ' queued · runs after this turn';
     else if (c.pending && (it.state === 'ready' || it.state === 'waiting')) preview = plural(c.pending, 'reply') + ' waiting for its turn';
@@ -444,7 +445,8 @@ export function compactTimeline(task, openKey) {
     const meta = st === 'running' ? 'working' : st === 'planned' ? (it.state === 'ready' ? 'ready' : 'planned')
       : lastTs[it.key] ? fmtClock(lastTs[it.key]) : '';
     return {
-      kind: 'item', key: it.key, title: it.title || it.key, role: it.role || 'agent', st: st, meta: meta,
+      // a question is the agent's to the person: no 'human' role pill
+      kind: 'item', key: it.key, title: it.title || it.key, role: it.role === 'human' ? '' : it.role || 'agent', st: st, meta: meta,
       preview: preview.replace(/`/g, ''), tone: tone, count: c.count, open: it.key === openKey,
     };
   });
