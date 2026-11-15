@@ -1,0 +1,29 @@
+// Entry point. The page's classic script computes state and calls these; each function
+// renders one region into its container. Preact diffs against the previous render, so
+// scroll position, focus and selection inside a region survive every refresh.
+import { render } from 'preact';
+import { html } from './html.js';
+import { TasksList } from './tasks-list.js';
+import { FilesList } from './files-list.js';
+import { Timeline } from './timeline.js';
+import { Audit } from './audit.js';
+
+window.blastUI = {
+  renderTasksList(container, props) {
+    render(html`<${TasksList} ...${props} />`, container);
+  },
+  renderFilesList(container, props) {
+    render(html`<${FilesList} ...${props} />`, container);
+  },
+  renderTimeline(container, props) {
+    render(html`<${Timeline} ...${props} />`, container);
+  },
+  renderAudit(container, props) {
+    render(html`<${Audit} ...${props} />`, container);
+  },
+  // Empty a region this module draws into. Never set innerHTML on such a region yourself:
+  // Preact would still hold the old nodes and the next render would patch ones that are gone.
+  clear(container) {
+    render(null, container);
+  },
+};

@@ -9,7 +9,7 @@ import fcntl
 import re
 from importlib import resources
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .core import SUMMARY_MAX_CHARS, entry_text, iter_records, write_locked
 from .core.common import (
@@ -45,6 +45,27 @@ DEFAULT_BUDGET = 3
 def ui_html() -> bytes:
     """The dashboard page, shipped inside the package."""
     return resources.files("blast").joinpath("static/dashboard.html").read_bytes()
+
+
+_ASSET_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
+
+
+def static_asset(rel: str) -> Optional[Tuple[bytes, str]]:
+    """A script or stylesheet under ``blast/static``, as (bytes, content type); None if there is none.
+
+    Only plain ``.js``/``.css`` files are served and the path may not climb out of the
+    static folder, so this is not a general file server."""
+    parts = rel.split("/")
+    if not rel or any(p in ("", ".", "..") or "\\" in p or p.startswith(".") for p in parts):
+        return None
+    ctype = _ASSET_TYPES.get(Path(parts[-1]).suffix)
+    if ctype is None:
+        return None
+    node = resources.files("blast").joinpath("static", *parts)
+    try:
+        return node.read_bytes(), ctype
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+        return None
 
 
 def _read_records(blackboard_file: Path) -> List[Dict[str, Any]]:

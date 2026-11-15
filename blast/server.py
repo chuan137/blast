@@ -212,6 +212,8 @@ class _Handler(BaseHTTPRequestHandler):
         route = routes.get(path)
         if route is None and path.startswith("/api/bus/"):
             route = routes.get("/api/bus/*")
+        if route is None and path.startswith("/static/"):
+            route = routes.get("/static/*")
         try:
             if route is None:
                 raise HTTPError(404, "not found")
@@ -233,6 +235,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/git": self._git,
             "/api/bus": self._bus_channels,
             "/api/bus/*": self._bus_stream,
+            "/static/*": self._static,
         })
 
     def do_POST(self) -> None:
@@ -306,6 +309,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _ui(self) -> None:
         self._send(200, dashboard.ui_html(), "text/html; charset=utf-8")
+
+    def _static(self) -> None:
+        asset = dashboard.static_asset(urlsplit(self.path).path[len("/static/"):])
+        if asset is None:
+            raise HTTPError(404, "not found")
+        self._send(200, asset[0], asset[1])
 
     def _query(self, name: str) -> Optional[str]:
         vals = parse_qs(urlsplit(self.path).query).get(name)

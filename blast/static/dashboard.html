@@ -10,6 +10,16 @@
     } catch (e) {}
   </script>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <script type="importmap">
+  {"imports": {
+    "preact": "/static/vendor/preact.js",
+    "preact/hooks": "/static/vendor/preact-hooks.js",
+    "htm": "/static/vendor/htm.js",
+    "@preact/signals": "/static/vendor/preact-signals.js",
+    "@preact/signals-core": "/static/vendor/signals-core.js"
+  }}
+  </script>
+  <script type="module" src="/static/app/index.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
   <style>
     :root {
@@ -993,25 +1003,24 @@
       return Math.round(s / (86400 * 30)) + 'mo';
     }
 
-    function taskRow(t, opts) {
+    // What the sidebar needs to draw one task, as plain data (app/tasks-list.js draws it).
+    function taskRowModel(t) {
       const last = taskLastActivity(t);
-      const age = shortAge(last);
-      const running = !!t.active_run;
-      const alert = taskHasAlert(t);
-      const runningRole = t.active_run ? t.active_run.role : '';
-      const name = t.number ? '<span class="aside mono">t' + t.number + '</span>' : '';
-      return (
-        '<div onclick="selectTask(\'' + t.id + '\')" class="nav-item' + (t.id === currentTaskId ? ' is-active' : '') + '"' +
-          ' title="' + escapeHtml(t.title) + ' · ' + escapeHtml(taskLabel(t)) + (t.number ? ' · ' + t.id : '') + (t.tags && t.tags.length ? '\nTags: ' + escapeAttr(t.tags.join(', ')) : '') + (last ? '\nLast activity ' + escapeHtml(fmtFull(last)) : '') + '">' +
-          '<span class="w-1.5 h-1.5 rounded-full flex-shrink-0 ' + statusDot(t.status) + '"></span>' +
-          name +
-          '<span class="label">' + escapeHtml(t.title) + '</span>' +
-          (alert ? '<span class="aside" style="color: var(--accent-amber)" title="Process alert">!</span>' : '') +
-          ((t.waiting_on_person || []).length ? '<span class="aside" style="color: var(--accent-amber)" title="Waits for you: ' + escapeAttr(t.waiting_on_person.join(', ')) + '">?</span>' : '') +
-          (running ? '<span class="aside" style="color: var(--accent-blue)" title="' + escapeHtml(runningRole) + ' running">●</span>' : '') +
-          (age ? '<span class="aside" data-age="' + last + '">' + age + '</span>' : '') +
-        '</div>'
-      );
+      const waits = t.waiting_on_person || [];
+      return {
+        id: t.id,
+        number: t.number || 0,
+        title: t.title,
+        tip: t.title + ' · ' + taskLabel(t) + (t.number ? ' · ' + t.id : '') +
+          (t.tags && t.tags.length ? '\nTags: ' + t.tags.join(', ') : '') +
+          (last ? '\nLast activity ' + fmtFull(last) : ''),
+        dot: statusDot(t.status),
+        active: t.id === currentTaskId,
+        alert: taskHasAlert(t),
+        waitsTitle: waits.length ? 'Waits for you: ' + waits.join(', ') : '',
+        runningTitle: t.active_run ? t.active_run.role + ' running' : '',
+        last: last,
+      };
     }
 
     // The tasks the sidebar lists under the current search, tag and status filters, in order.
@@ -1046,11 +1055,6 @@
       var filtered = filteredTasks();
       document.getElementById('nav-count-tasks').innerText = TASKS_DATA.length || '';
 
-      if (filtered.length === 0) {
-        container.innerHTML = '<div class="px-2 py-1.5 text-[13px] text-[var(--text-faint)]">' + (TASKS_DATA.length ? 'No matches' : 'No tasks yet') + '</div>';
-        return;
-      }
-
       // Newest activity first (TASKS_DATA is kept sorted); a search looks through all of them
       var hidden = 0;
       if (!search && !tasksShowAll && filtered.length > TASKS_LIMIT) {
@@ -1061,12 +1065,18 @@
         filtered = shown;
       }
 
-      container.innerHTML = filtered.map(function(t) {
-        return taskRow(t, {});
-      }).join('') +
-      (hidden ? '<button type="button" class="nav-item w-full text-left text-[var(--text-faint)]" onclick="setTasksShowAll(true)"><span class="label">Show all ' + (filtered.length + hidden) + '</span></button>'
-       : (!search && tasksShowAll && TASKS_DATA.length > TASKS_LIMIT
-          ? '<button type="button" class="nav-item w-full text-left text-[var(--text-faint)]" onclick="setTasksShowAll(false)"><span class="label">Show fewer</span></button>' : ''));
+      var toggle = null;
+      if (hidden) toggle = { label: 'Show all ' + (filtered.length + hidden), showAll: true };
+      else if (!search && tasksShowAll && TASKS_DATA.length > TASKS_LIMIT) toggle = { label: 'Show fewer', showAll: false };
+
+      window.blastUI.renderTasksList(container, {
+        rows: filtered.map(taskRowModel),
+        empty: filtered.length ? '' : (TASKS_DATA.length ? 'No matches' : 'No tasks yet'),
+        toggle: toggle,
+        onSelect: selectTask,
+        onToggleAll: setTasksShowAll,
+        shortAge: shortAge,
+      });
     }
 
     // The tag filter offers every tag in use and hides itself when there are none.
@@ -1134,20 +1144,14 @@
       const keys = Object.keys(FILES_DATA).sort();
       document.getElementById('nav-count-files').innerText = keys.length || '';
       const shown = keys.filter(function(k) { return !search || k.toLowerCase().includes(search); });
-      if (shown.length === 0) {
-        container.innerHTML = '<div class="px-2 py-1.5 text-[13px] text-[var(--text-faint)]">' + (keys.length ? 'No matches' : 'No files') + '</div>';
-        return;
-      }
-      container.innerHTML = shown.map(function(k) {
-        const f = FILES_DATA[k];
-        return (
-          '<div onclick="openWorkspaceFile(\'' + k + '\')" class="nav-item' + (k === currentFileKey ? ' is-active' : '') + '" title="' + escapeHtml(k) + '">' +
-            '<svg class="w-4 h-4 flex-shrink-0 text-[var(--text-faint)]" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24"><path stroke-linejoin="round" d="M13.5 3.5H7a2 2 0 00-2 2v13a2 2 0 002 2h10a2 2 0 002-2V9z M13.5 3.5V9H19"/></svg>' +
-            '<span class="label font-mono text-[12px]">' + escapeHtml(f.filename || k) + '</span>' +
-            '<span class="aside">' + (f.lines || '') + '</span>' +
-          '</div>'
-        );
-      }).join('');
+      window.blastUI.renderFilesList(container, {
+        rows: shown.map(function(k) {
+          const f = FILES_DATA[k];
+          return { key: k, name: f.filename || k, lines: f.lines || '', active: k === currentFileKey };
+        }),
+        empty: shown.length ? '' : (keys.length ? 'No matches' : 'No files'),
+        onOpen: openWorkspaceFile,
+      });
     }
 
     // Select Active Task
@@ -1178,8 +1182,8 @@
       document.getElementById('view-thread').innerHTML =
         '<div class="p-8 text-[var(--text-faint)]">Nothing on this board yet. Agents declare tasks with ' +
         '<span class="font-mono">blast bb declare</span>.</div>';
-      document.getElementById('view-timeline').innerHTML = '';
-      document.getElementById('view-audit').innerHTML = '';
+      window.blastUI.clear(document.getElementById('view-timeline'));
+      window.blastUI.clear(document.getElementById('view-audit'));
     }
 
     function renderTaskHeader() {
@@ -2610,34 +2614,27 @@
       const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
 
-      const container = document.getElementById('view-timeline');
       var groups = [{ title: isPlanTask(task) ? 'Plan' : 'Entries', entries: entriesOf(task) }]
         .filter(function(g) { return g.entries.length; });
-      container.innerHTML = groups.map(function(turnObj) {
-        var n = turnObj.entries.length;
-        return (
-          '<section class="tl-turn">' +
-            '<div class="tl-head"><b>' + escapeHtml(turnObj.title) + '</b><span>' + n + (n === 1 ? ' entry' : ' entries') + '</span></div>' +
-            turnObj.entries.map(function(e) {
+      window.blastUI.renderTimeline(document.getElementById('view-timeline'), {
+        groups: groups.map(function(g) {
+          return {
+            title: g.title,
+            count: g.entries.length,
+            rows: g.entries.map(function(e) {
               var kind = e.action === 'DECIDER_CHECK' ? 'decider · ' + String(e.verdict || '').toLowerCase()
                 : entryKind(e).label;
               var head = splitSummary(String(e.summary || '').replace(/^(?:\[Mechanical Stop: [A-Z_]+\]\s*)+/, '')).head;
-              return (
-                '<div onclick="jumpToEntry(\'' + e.id + '\')" class="nav-item">' +
-                  '<span class="tl-kind">' + escapeHtml(kind) + '</span>' +
-                  '<span class="label text-[var(--text-main)]">' + renderInline(head || '') + '</span>' +
-                  '<span class="aside">' + escapeHtml(e.author || '') + '</span>' +
-                '</div>'
-              );
-            }).join('') +
-          '</section>'
-        );
-      }).join('');
+              return { id: e.id, kind: kind, headHtml: renderInline(head || ''), author: e.author || '' };
+            }),
+          };
+        }),
+        onJump: jumpToEntry,
+      });
     }
 
     // VIEW 3: Audit overview
     function renderAudit() {
-      const container = document.getElementById('view-audit');
       var totalEntries = 0, alerts = [];
       TASKS_DATA.forEach(function(t) {
         totalEntries += t.total_entries || 0;
@@ -2647,25 +2644,13 @@
         });
       });
 
-      container.innerHTML = (
-        '<div class="audit-stats">' +
-          '<div><div class="meta">Tasks</div><div class="num">' + TASKS_DATA.length + '</div></div>' +
-          '<div><div class="meta">Entries</div><div class="num">' + totalEntries + '</div></div>' +
-          '<div><div class="meta">Governance alerts</div><div class="num"' + (alerts.length ? ' style="color: var(--accent-amber)"' : '') + '>' + alerts.length + '</div></div>' +
-        '</div>' +
-        '<div class="section-label" style="padding-left: 8px; padding-right: 8px">Process alerts</div>' +
-        (alerts.length ? alerts.map(function(a) {
-          return (
-            '<div class="audit-row">' +
-              '<div class="flex items-center gap-3 min-w-0">' +
-                '<button onclick="selectTask(\'' + a.task + '\')" class="font-mono text-[var(--accent-blue)] hover:underline">' + a.task + '</button>' +
-                '<span class="text-[var(--text-sub)] truncate">' + escapeHtml(a.label || a.type) + '</span>' +
-              '</div>' +
-              '<span class="text-[var(--accent-amber)]">' + escapeHtml(a.severity || 'warning') + '</span>' +
-            '</div>'
-          );
-        }).join('') : '<div class="px-2 meta">None detected.</div>')
-      );
+      window.blastUI.renderAudit(document.getElementById('view-audit'), {
+        stats: { tasks: TASKS_DATA.length, entries: totalEntries },
+        alerts: alerts.map(function(a) {
+          return { task: a.task, label: a.label || a.type, severity: a.severity || 'warning' };
+        }),
+        onSelect: selectTask,
+      });
     }
 
     function jumpToEntry(eid) {

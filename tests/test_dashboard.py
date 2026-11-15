@@ -94,6 +94,27 @@ def test_ui_is_served(server):
     assert code == 200 and b"/api/state" in html and b"TASKS_DATA = [];" in html
 
 
+def test_ui_page_loads_its_modules_from_the_vendor_import_map(server):
+    code, html = call(server, "GET", "/")
+    assert code == 200 and b'type="importmap"' in html and b'src="/static/app/index.js"' in html
+
+
+def test_static_serves_the_dashboard_scripts(server):
+    for path in ("/static/app/index.js", "/static/vendor/preact.js", "/static/vendor/htm.js"):
+        code, body = call(server, "GET", path)
+        assert code == 200 and body, path
+
+
+@pytest.mark.parametrize("path", [
+    "/static/../server.py", "/static/%2e%2e/server.py", "/static/app/../../server.py",
+    "/static/dashboard.html", "/static/vendor/README.md", "/static/app/nope.js", "/static/app", "/static/",
+    "/static/.hidden.js", "/static/app//index.js",
+])
+def test_static_serves_only_plain_scripts_inside_the_static_folder(server, path):
+    code, _ = call(server, "GET", path)
+    assert code == 404
+
+
 def test_state_ignores_query_string(server):
     code, state = call(server, "GET", "/api/state?t=123")
     assert code == 200 and state["tasks"][0]["id"] == "t_test1"
