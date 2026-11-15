@@ -155,6 +155,7 @@ assert.equal(det.open, false); assert.equal(c.querySelector('.ch-diff'), null);
 det.open = true; det.dispatchEvent(new dom.window.Event('toggle')); await tick();
 assert.equal(ui.store.expand.peek('changes:T:fix'), true);
 assert.ok(c.querySelector('details.sb-changes').textContent.includes('Loading diff'));
+for (let i = 0; i < 50 && !calls.some(x => x[0] === 'diff'); i++) await new Promise(r => setTimeout(r, 10));  // effects run after paint
 assert.deepEqual(calls.filter(x => x[0] === 'diff'), [['diff', 'refs/T/fix.diff']], 'the diff is asked for once opened');
 assert.ok([...c.querySelectorAll('.ch-file span:first-child')].some(e => e.textContent === 't<x>.py'), 'paths are text, not markup');
 ui.store.diffs.set('refs/T/fix.diff', { content: DIFF }); await tick();
