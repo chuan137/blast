@@ -33,7 +33,7 @@ def engine(tmp_path):
 
 @pytest.fixture
 def run(engine, capsys, monkeypatch):
-    for name in ("BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM", "BLAST_PLAN_ROLES", "BLAST_STEP"):
+    for name in ("BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM", "BLAST_PLAN_ROLES", "BLAST_STEP", "CLAUDECODE"):
         monkeypatch.delenv(name, raising=False)
 
     def _run(*argv, stdin=None, item=None):
@@ -1170,6 +1170,35 @@ def test_reply_is_accepted_on_any_open_item_and_takes_fresh(run, engine):
     engine.drop_items("t1", ["b"], "no")
     code, _, err = run("bb", "reply", "t1/b", "--summary", "Hi.")
     assert code == 3 and "dropped" in err
+
+
+def test_a_person_s_words_typed_by_a_claude_session_record_who_typed_them(run, engine, monkeypatch):
+    """Inside an interactive Claude Code session a reply or a task written as a person records via="claude";
+    --via names someone else or nobody; an agent run (BLAST_AUTHOR) writes as itself and gets none."""
+    _items_task(engine, Item("a", "A", "explorer"), Item("b", "B", "explorer"))
+    assert run("bb", "reply", "t1/a", "--summary", "Plain.")[0] == 0
+    assert "via" not in _entries(engine)[-1]
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert run("bb", "reply", "t1/a", "--summary", "Typed for me.")[0] == 0
+    rec = _entries(engine)[-1]
+    assert (rec["author"], rec["via"]) == ("human", "claude")
+    assert run("bb", "reply", "t1/b", "--summary", "From the phone.", "--via", "copilot")[0] == 0
+    assert _entries(engine)[-1]["via"] == "copilot"
+    assert run("bb", "reply", "t1/b", "--summary", "I typed this.", "--via", "")[0] == 0
+    assert "via" not in _entries(engine)[-1]
+    code, out, err = run("bb", "declare", "Deploy bots", "--author", "Chuan", "--json")
+    assert code == 0, err
+    tid = json.loads(out)["task"]
+    created = next(e for e in engine.get_blackboard_state(tid)["entries"] if e.get("action") == "TASK_CREATED")
+    assert (created["author"], created["via"]) == ("Chuan", "claude")
+    code, out, err = run("bb", "declare", "Agent's own task", "--json")   # author 'agent': nobody typed it for anyone
+    assert code == 0, err
+    tid2 = json.loads(out)["task"]
+    created = next(e for e in engine.get_blackboard_state(tid2)["entries"] if e.get("action") == "TASK_CREATED")
+    assert "via" not in created
+    monkeypatch.setenv("BLAST_AUTHOR", "claude-explorer")
+    assert run("bb", "reply", "t1/a", "--summary", "As the agent.", "--author", "human")[0] == 0
+    assert "via" not in _entries(engine)[-1]
 
 
 def test_reply_refuses_the_planner_item_and_a_closed_task(run, engine):

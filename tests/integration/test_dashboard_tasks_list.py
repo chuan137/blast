@@ -3,6 +3,7 @@ import json
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -78,7 +79,8 @@ def test_a_task_row_carries_what_the_sidebar_shows():
         "id": "t_abc", "number": 7, "title": "Fix <b>it</b>",  # plain text: the component escapes it
         "tip": "Fix <b>it</b> · label · t_abc\nTags: x, y\nLast activity T100",
         "dot": "dot-EXPLORING", "active": True, "alert": True,
-        "waitsTitle": "Waits for you: review", "runningTitle": "planner running", "last": 100}
+        "waits": 1, "waitsTitle": "Waits for you: review", "runningTitle": "planner working",
+        "mode": "", "items": 0, "last": 100}
     assert res["fns"] == ["select", "all", "5s"]
 
 
@@ -86,6 +88,33 @@ def test_a_quiet_task_has_no_badges_and_no_number():
     row = _run_render([{"id": "t_q", "title": "Quiet", "status": "RESOLVED"}])["rows"][0]
     assert (row["number"], row["alert"], row["waitsTitle"], row["runningTitle"], row["active"]) == (0, False, "", "", False)
     assert row["tip"] == "Quiet · label"
+    assert (row["mode"], row["waits"], row["items"]) == ("resolved", 0, 0)
+
+
+def test_the_meta_line_names_the_mode_and_counts_the_items():
+    base = {"title": "T", "status": "EXPLORING"}
+    rows = _run_render([
+        dict(base, id="a", tags=["auto"], items=[{}, {}]),
+        dict(base, id="b", held="waiting on CI", tags=["auto"]),
+        dict(base, id="c", status="BUDGET_LIMITED"),
+        dict(base, id="d", tags=["backlog"], items=[{}]),
+    ])["rows"]
+    assert [(r["mode"], r["items"]) for r in rows] == [("auto", 2), ("held", 0), ("budget limited", 0), ("", 1)]
+
+
+def _meta(row, age):
+    src = (Path(__file__).parents[2] / "blast/static/app/tasks-list.js").read_text()
+    fn = re.search(r"export function taskMeta\(.*?\n\}\n", src, re.S).group(0).replace("export ", "")
+    script = f"{fn}\nconsole.log(JSON.stringify(taskMeta({json.dumps(row)}, {json.dumps(age)})));"
+    return json.loads(subprocess.run([_node(), "-e", script], capture_output=True, text=True, check=True).stdout)
+
+
+def test_the_meta_line_reads_like_the_mock():
+    assert _meta({"number": 14, "mode": "auto", "items": 4}, "2m") == "t14 · auto · 4 items · 2m"
+    assert _meta({"number": 11, "mode": "resolved", "items": 1}, "1d") == "t11 · resolved · 1 item · 1d"
+    assert _meta({"number": 3, "mode": "", "items": 0}, "") == "t3"
+    # a running agent takes the place of the age (the component appends it in blue)
+    assert _meta({"number": 2, "mode": "auto", "items": 0, "runningTitle": "explorer working"}, "now") == "t2 · auto"
 
 
 def test_the_list_says_why_it_is_empty():
@@ -198,3 +227,26 @@ def test_the_audit_counts_the_board_and_lists_its_alerts():
     assert res["s"] == {"tasks": 2, "entries": 9} and res["pick"] == "select:t1"
     assert res["a"] == [{"task": "t1", "label": "stall", "severity": "error"},
                         {"task": "t1", "label": "odd", "severity": "warning"}]
+
+
+def _run_status_fact(task):
+    html = ui_html().decode()
+    fn = _functions(html, "statusFact")
+    script = f"""
+const isPlanTask = t => !!t.items, activePlanRuns = t => (t.plan_runs || []).map(role => ({{run: {{role}}}}));
+const workItemsOf = t => t.items || [], countItems = (its, s) => its.filter(i => i.state === s).length;
+{fn}
+console.log(JSON.stringify(statusFact({json.dumps(task)})));
+"""
+    return json.loads(subprocess.run([_node(), "-e", script], capture_output=True, text=True, check=True).stdout)
+
+
+def test_the_title_bar_shows_one_short_fact_beside_the_status():
+    items = [{"state": "done"}, {"state": "done"}, {"state": "blocked"}, {"state": "planned"}]
+    assert _run_status_fact({"status": "EXPLORING", "items": items}) == {"text": "2/4 done", "running": False}
+    assert _run_status_fact({"status": "EXPLORING", "items": items, "plan_runs": ["explorer", "reviewer"]}) == \
+        {"text": "explorer, reviewer working", "running": True}
+    assert _run_status_fact({"status": "EXPLORING", "active_run": {"role": "planner"}}) == {"text": "planner working", "running": True}
+    # no entry counts, and a resolved task needs no progress
+    assert _run_status_fact({"status": "RESOLVED", "items": items}) == {"text": "", "running": False}
+    assert _run_status_fact({"status": "EXPLORING", "total_entries": 9}) == {"text": "", "running": False}

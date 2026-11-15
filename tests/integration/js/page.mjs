@@ -138,16 +138,18 @@ if (spec) {
   assert.equal(thread().querySelector('details.sb-spec'), spec); assert.equal(spec.open, true);
 }
 
-// 6. a reply being typed is kept across a refresh, and cleared once it is sent
-const ta = thread().querySelector('.sb-actions textarea');
-assert.ok(ta, 'a waiting item shows an answer box');
-ta.value = 'my answer'; ta.dispatchEvent(new w.Event('input', { bubbles: true }));
-const draftKey = 't_plan:' + ta.closest('.sb-actions').dataset.actFor;
-await settle(); assert.equal(w.blastUI.store.drafts.peek(draftKey), 'my answer');
-w.loadLiveState(); await settle();
-assert.equal(thread().querySelector('.sb-actions textarea'), ta, 'same textarea'); assert.equal(ta.value, 'my answer');
-w.blastUI.store.drafts.delete(draftKey); await settle();
-assert.equal(ta.value, '', 'cleared after sending');
+// 6. an item that needs a person offers a button, not a box: Answer opens its thread with the cursor in the composer
+{
+  const btn = thread().querySelector('.sb-actions [data-act="reply"]');
+  assert.ok(btn, 'a waiting item shows an Answer / Reply button');
+  assert.equal(thread().querySelector('.sb-actions textarea'), null, 'no answer box on the timeline');
+  const k = btn.closest('.sb-actions').dataset.actFor;
+  btn.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
+  assert.equal(w.location.hash, '#t_plan/' + k, 'the item thread opens');
+  const dockBox = w.document.querySelector('#item-dock textarea');
+  assert.ok(dockBox && w.document.activeElement === dockBox, 'the cursor is in the thread composer');
+  w.closeItem(); await settle();
+}
 
 // 7. a listed file has no text until it is opened: the page asks /api/ref for it
 assert.ok(!asked.some(u => /api\/ref/.test(u)), 'the state load does not fetch ref text');
@@ -160,29 +162,30 @@ const early = asked.slice(0, 2).map(u => u.replace(/\?.*/, ''));
 assert.deepEqual(early.sort(), ['/api/projects', '/api/state'], 'both requests start together: ' + asked.slice(0, 4).join(' '));
 assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
 
-// 9. the inline quick reply on the main timeline: the link only where a reply is allowed, the messages come from the
-// thread, and sending posts /api/items/reply like the thread view's composer
+// 9. "Reply in thread" on the hover bar: only where the item takes a reply (never the planner's); it opens the
+// thread with the cursor in the composer, and sending posts /api/items/reply
 {
   w.selectTask('t_plan'); await settle();
   const posted = [];
   const realFetch = w.fetch;
   w.fetch = (url, opts) => /api\/items\/reply/.test(url) ? (posted.push([url, JSON.parse(opts.body)]), json({ ok: true })) : realFetch(url, opts);
-  const withLink = [...thread().querySelectorAll('.sb')].filter(e => e.querySelector('.sb-reply-link')).map(e => e.dataset.eid.replace('item:', ''));
-  const without = [...thread().querySelectorAll('.sb')].filter(e => !e.querySelector('.sb-reply-link')).map(e => e.dataset.eid.replace('item:', ''));
-  console.log('inline reply on:', withLink.join(','), '| not on:', without.join(','));
-  assert.ok(withLink.length && !withLink.includes('init'), 'some items take a reply');
-  for (const k of without) assert.ok(!thread().querySelector(`[data-eid="item:${k}"] .sb-actions`) || thread().querySelector(`[data-eid="item:${k}"] .sb-actions textarea`), k);
-  const k = withLink[0], at = () => thread().querySelector(`[data-eid="item:${k}"]`);
-  at().querySelector('.sb-reply-link').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
-  const box = at().querySelector('.sb-inline textarea'); assert.ok(box, 'the box opens under the item');
-  assert.equal(thread().querySelectorAll('.sb-inline .cmp').length, 1);
-  box.value = 'also check the edge case'; box.dispatchEvent(new w.Event('input', { bubbles: true })); await settle();  // the keystroke re-renders before Enter
-  box.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await settle();
+  const replyBtn = e => [...e.querySelectorAll('.sb-hover button')].find(b => /Reply in thread/.test(b.textContent));
+  const withReply = [...thread().querySelectorAll('.sb')].filter(e => replyBtn(e)).map(e => e.dataset.eid.replace('item:', ''));
+  console.log('reply in thread on:', withReply.join(','));
+  assert.ok(withReply.length && !withReply.includes('init'), 'some items take a reply, the planner item does not');
+  for (const e of thread().querySelectorAll('.sb')) assert.ok(!(replyBtn(e) && e.querySelector('.sb-actions')), 'an item with its own buttons has no hover bar');
+  const k = withReply[0];
+  replyBtn(thread().querySelector(`[data-eid="item:${k}"]`)).dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
+  assert.equal(w.location.hash, '#t_plan/' + k);
+  const box = w.document.querySelector('#item-dock textarea');
+  assert.ok(box && w.document.activeElement === box, 'the cursor is in the thread composer');
+  box.value = 'also check the edge case'; box.dispatchEvent(new w.Event('input', { bubbles: true })); await settle();
+  w.document.querySelector('#item-dock [data-act="reply"]').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
   assert.equal(posted.length, 1, 'one request');
   assert.ok(/api\/items\/reply$/.test(posted[0][0]));
-  assert.deepEqual(posted[0][1], { project: 'demo', task: 't_plan', item: k, author: 'human', summary: 'also check the edge case' });
-  assert.equal(thread().querySelectorAll('.sb-inline .cmp').length, 0, 'the box closes once the reply is taken');
+  assert.equal(posted[0][1].item, k); assert.equal(posted[0][1].summary, 'also check the edge case');
   w.fetch = realFetch;
+  w.closeItem(); await settle();
 }
 
 {

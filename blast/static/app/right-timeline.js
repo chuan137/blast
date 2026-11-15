@@ -36,7 +36,7 @@ function Row({ r, onOpen }) {
     <div class="rt-r1"><span class="rt-title">${r.title}</span><span class="sb-who">${r.role}</span>
       <span class=${cx('rt-meta', r.st === 'running' && 'is-blue')}>${r.meta}</span></div>
     ${r.preview ? html`<div class=${cx('rt-pv', r.tone && 'is-' + r.tone)}>${r.preview}</div>` : null}
-    ${r.count || r.open ? html`<div class="rt-cnt">${r.count ? r.count + (r.count === 1 ? ' message' : ' messages') : ''}${r.open ? (r.count ? ' · ' : '') + 'open' : ''}</div>` : null}
+    ${r.count || r.open ? html`<div class="rt-cnt">${r.count ? r.count + (r.count === 1 ? ' reply' : ' replies') : ''}${r.open ? (r.count ? ' · ' : '') + 'open' : ''}</div>` : null}
   </div>`;
 }
 

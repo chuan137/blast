@@ -4,12 +4,12 @@
 // that reaches the server.
 import { useEffect } from 'preact/hooks';
 import { html } from './html.js';
-import { expand, drafts, diffs, replying } from './store.js';
+import { expand, drafts, diffs } from './store.js';
 import { Icon } from './icons.js';
 import { FileLinks } from './file-link.js';
 import { Block } from './html-bridge.js';
-import { Composer } from './composer.js';
-import { fmtClock, plural } from './lib/index.js';
+import { useTick } from './hooks.js';
+import { relTime } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
@@ -54,54 +54,55 @@ function Changes({ changes: c, ctx }) {
     ${diff}</details>`;
 }
 
-// An answer box, or Approve / Reject, or Retry / Drop. What is typed survives a refresh.
+// What an item that needs a person offers, on its amber card. Replying, rejecting and dropping take words,
+// so they open the item's thread with the composer focused (the question sits above it); Approve and
+// Retry take none and act here.
 function Actions({ actions: a, ctx }) {
-  const value = drafts.get(a.id);
-  const onInput = (e) => drafts.set(a.id, e.currentTarget.value);
-  const field = a.input
-    ? html`<input class="sb-act-text" type="text" placeholder=${a.hint} value=${value} onInput=${onInput} />`
-    : html`<textarea class="sb-act-text" rows="2" placeholder=${a.hint} value=${value} onInput=${onInput}></textarea>`;
-  return html`<div class="sb-actions" data-act-for=${a.key}>${field}
-    <div class="sb-act-btns">${a.buttons.map((b, i) => html`<button type="button" key=${b.act}
-      class=${cx('sb-act-btn', i === 0 && 'is-primary')} data-act=${b.act}
-      onClick=${() => ctx.submitItemAction(a.taskId, a.key, b.act)}>${b.label}</button>`)}</div></div>`;
+  const has = (act) => a.buttons.some((b) => b.act === act);
+  const open = () => ctx.openItem(a.key, { focus: true });
+  const act = (name) => ctx.submitItemAction(a.taskId, a.key, name);
+  return html`<div class="sb-actions" data-act-for=${a.key}>
+    ${has('approve') ? html`<button type="button" class="sb-btn is-primary" data-act="approve" onClick=${() => act('approve')}>Approve</button>` : null}
+    ${has('reply') ? html`<button type="button" class=${cx('sb-btn', !has('approve') && 'is-primary')} data-act="reply" onClick=${open}>
+      <${Icon} name="reply" />${a.waitsFor === 'answer' ? 'Answer' : 'Reply'}</button>` : null}
+    ${has('reject') ? html`<button type="button" class="sb-btn" data-act="reject" onClick=${open}>Reject…</button>` : null}
+    ${has('retry') ? html`<button type="button" class="sb-btn" data-act="retry" onClick=${() => act('retry')}>Retry</button>` : null}
+    ${has('drop') ? html`<button type="button" class="sb-btn is-ghost" data-act="drop" onClick=${open}>Drop…</button>` : null}
+  </div>`;
 }
 
-// "↩ Reply" on the main timeline: a one-line composer under the item and its last messages, indented.
-// The composer is the thread view's, in compact form, on the same draft; one is open at a time.
-// reply: { taskId, key, draftKey } (lib/thread.js inlineReplyLink); the data comes from ctx.inlineReply(taskId, key).
-function InlineReply({ reply: r, ctx }) {
-  const open = replying.value === r.draftKey;
-  const shown = expand.get('inline:' + r.draftKey) === true;
-  const d = open || shown ? ctx.inlineReply(r.taskId, r.key) : null;
-  if (!d) return null;
-  const hide = () => { if (open) replying.value = null; expand.set('inline:' + r.draftKey, false); };
-  return html`<div class="sb-inline" data-inline-for=${r.key}>
-    ${d.earlier ? html`<div class="sb-im-more">${plural(d.earlier, 'earlier message')} in the thread</div>` : null}
-    ${d.messages.map((m) => html`<div key=${m.id} class=${cx('sb-im', 'is-' + m.kind)}>
-      <b class="sb-im-who">${m.who}</b>
-      <span class="sb-im-meta">${m.kind === 'turn' ? 'turn · ' + m.word + ' · ' : m.word ? m.word + ' · ' : ''}${fmtClock(m.ts)}</span>
-      ${m.note ? html`<span class="sb-im-note">${m.note}</span>` : null}
-      ${m.text ? html`<div class="sb-im-text">${m.text}</div>` : null}</div>`)}
-    ${open ? html`<${Composer} draftKey=${r.draftKey} compact=${true} autoFocus=${true} placeholder=${d.placeholder}
-      buttons=${[{ act: 'reply', label: 'Reply', kind: 'primary', title: d.title }]}
-      candidates=${(trigger, query) => ctx.candidates(r.taskId, trigger, query)}
-      onEscape=${() => { replying.value = null; }}
-      onAction=${(act, text) => {
-        const out = ctx.sendReply(r.taskId, r.key, text);
-        if (out && typeof out.then === 'function') out.then((ok) => { if (ok && replying.peek() === r.draftKey) replying.value = null; });
-        return out;
-      }} />` : null}
-    ${shown && !open ? html`<button type="button" class="sb-im-hide" onClick=${hide}>Hide</button>` : null}
+// Under an item whose thread has a conversation: "3 replies · you, implementer · last reply 12 min ago".
+// thread: lib/models.js threadLink
+function ThreadLine({ thread: t, ctx }) {
+  useTick(60000);
+  return html`<div class="sb-thread">
+    ${t.label ? html`<button type="button" class="sb-thread-link" title="Open this item's thread" onClick=${() => ctx.openItem(t.key)}>
+      <${Icon} name="reply" />${t.label}</button>` : null}
+    ${t.label && (t.people || []).length ? html`<span class="sb-thread-ppl">${t.people.map((p) => html`<b key=${p.name} class=${p.person ? 'is-person' : null}
+      style=${'--hue: ' + p.hue}>${p.name}</b>`)}</span>` : null}
+    ${t.label && t.lastTs ? html`<span class="sb-thread-last">last reply ${relTime(t.lastTs)}</span>` : null}
+    ${t.note ? html`<span class="sb-thread-note">${t.note}</span>` : null}
+  </div>`;
+}
+
+// The hover bar of an item: reply in its thread, copy its session's resume command. acts: { reply, session }
+function HoverActions({ m, ctx }) {
+  if (!m.acts || (!m.acts.reply && !m.acts.session)) return null;
+  return html`<div class="sb-hover" role="toolbar" aria-label="Item actions">
+    ${m.acts.reply ? html`<button type="button" onClick=${() => ctx.openItem(m.thread ? m.thread.key : m.key, { focus: true })}
+      title="Open the thread and reply"><${Icon} name="reply" />Reply in thread</button>` : null}
+    ${m.acts.session ? html`<button type="button" onClick=${() => ctx.copyText(m.acts.session)} title=${'Copy: ' + m.acts.session}>Copy session</button>` : null}
   </div>`;
 }
 
 export function StoryBlock({ model: m, ctx }) {
-  const cls = cx(m.isNew && 'is-new', 'sb', 'sb-' + m.st, m.ready && 'sb-ready', m.result && 'sb-result', m.logic && 'sb-logic');
+  const cls = cx(m.isNew && 'is-new', 'sb', 'sb-' + m.st, m.ready && 'sb-ready', m.result && 'sb-result', m.logic && 'sb-logic',
+    m.acts && 'has-hover');
   return html`<article class=${cls} style=${'--sb-hue: ' + m.hue} data-eid=${m.eid} title=${m.tip}>
     ${anchors(m.anchors)}
+    <${HoverActions} m=${m} ctx=${ctx} />
     <header class="sb-head">
-      <i class="sb-mark" title=${m.stateTip}>${m.running ? html`<${Icon} name="dots" />` : m.mark}</i>
+      <i class="sb-mark" title=${m.stateTip}>${m.mark || null}</i>
       <b class="sb-title">${m.title}</b>
       <span class="sb-who">${m.role}${m.model ? html`<span class="sb-model"> · ${m.model}</span>` : null}</span>
       ${m.tag ? html`<span class="sb-tag">${m.tag}</span>` : null}
@@ -111,18 +112,9 @@ export function StoryBlock({ model: m, ctx }) {
     ${m.bodyHtml ? html`<div class="sb-out" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
     ${m.spec ? html`<${Spec} spec=${m.spec} />` : null}
     ${m.changes ? html`<${Changes} changes=${m.changes} ctx=${ctx} />` : null}
-    ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
     <${FileLinks} files=${m.files} cls="sb-files" ctx=${ctx} />
-    ${m.thread ? html`<div class="sb-thread">
-      <button type="button" class="sb-thread-link" title="Open this item's thread" onClick=${() => ctx.openItem(m.thread.key)}>${m.thread.label}</button>
-      ${m.thread.note ? html`<span class="sb-thread-note">${m.thread.note}</span>` : null}
-      ${m.reply ? html`<button type="button" class="sb-reply-link" title="Reply without leaving the timeline"
-        onClick=${() => {
-          if (replying.peek() === m.reply.draftKey) { replying.value = null; return; }
-          expand.set('inline:' + m.reply.draftKey, true);
-          replying.value = m.reply.draftKey;
-        }}>↩ Reply</button>` : null}</div>
-    ${m.reply ? html`<${InlineReply} reply=${m.reply} ctx=${ctx} />` : null}` : null}
+    ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
+    ${m.thread ? html`<${ThreadLine} thread=${m.thread} ctx=${ctx} />` : null}
   </article>`;
 }
 

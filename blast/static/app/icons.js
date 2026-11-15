@@ -12,9 +12,12 @@ const PATHS = {
   plus: ['M12 5v14M5 12h14'],
   reopen: ['M4 5v5h5', 'M5 15a7.5 7.5 0 102-7.8L4 10'],
   chev: ['M7 10l5 5 5-5'],
+  person: ['M12 12a3.5 3.5 0 100-7 3.5 3.5 0 000 7z', 'M5.5 19.5a6.5 6.5 0 0113 0'],
+  reply: ['M9 14l-5-5 5-5', 'M4 9h10a6 6 0 016 6v4'],
 };
 
 export function Icon({ name, class: cls }) {
   if (name === 'dots') return html`<span class="dots"><i></i><i></i><i></i></span>`;
+  if (name === 'dot') return html`<span class="evt-dot"></span>`;
   return svg(cls || null, ...PATHS[name]);
 }

@@ -165,7 +165,7 @@ export function ItemView({ task, item, thread, header, composerReason, ctx }) {
   </div>`;
 }
 
-// "Tasks / t14 Title / Item title    ← Back to timeline  Esc", drawn in the center bar
+// " / Item title    ← Back to timeline  Esc" after the task title in the center bar: no "Tasks /", no t<n>
 export function ItemCrumb({ title, onBack }) {
   return html`<span class="th-crumb-sep">/</span><b class="th-crumb-item truncate" title=${title}>${title}</b>
     <button type="button" class="th-back" onClick=${onBack} title="Back to the timeline (Esc)">← Back to timeline <span class="kbd">Esc</span></button>`;

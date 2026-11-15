@@ -13,22 +13,25 @@ const calls = [];
 const base = (rows, extra = {}) => ({ rows, empty: '', toggle: null, onSelect: id => calls.push(['select', id]),
   onToggleAll: v => calls.push(['all', v]), shortAge: ts => ts + 's', ...extra });
 const row = (id, o = {}) => ({ id, number: 0, title: 'Title ' + id, tip: 'tip ' + id, dot: 'dot-x', active: false,
-  alert: false, waitsTitle: '', runningTitle: '', last: 0, ...o });
+  alert: false, waits: 0, waitsTitle: '', runningTitle: '', mode: '', items: 0, last: 0, ...o });
 const tick = () => new Promise(r => setTimeout(r, 0));
 
-// 1. renders rows with all the badges
-ui.renderTasksList(c, base([row('a', {number: 3, active: true, alert: true, waitsTitle: 'Waits for you: x', runningTitle: 'planner running', last: 42}), row('b')]));
+// 1. renders two-line rows with all the badges
+ui.renderTasksList(c, base([row('a', {number: 3, active: true, alert: true, waits: 2, waitsTitle: 'Waits for you: x, y',
+  runningTitle: 'planner working', mode: 'auto', items: 4, last: 42}), row('b', {number: 5, mode: 'resolved', items: 1, last: 7})]));
 await tick();
-const items = c.querySelectorAll('.nav-item');
+const items = c.querySelectorAll('.task-row');
 assert.equal(items.length, 2);
 assert.ok(items[0].classList.contains('is-active') && !items[1].classList.contains('is-active'));
 assert.equal(items[0].getAttribute('title'), 'tip a');
-assert.equal(items[0].querySelector('.mono').textContent, 't3');
-assert.equal(items[0].querySelector('.label').textContent, 'Title a');
-const asides = [...items[0].querySelectorAll('.aside')].map(e => e.textContent);
-assert.deepEqual(asides, ['t3', '!', '?', '●', '42s']);
-assert.match(items[0].querySelector('[title="Process alert"]').getAttribute('style'), /var\(--accent-amber\)/);
-assert.equal(items[1].querySelectorAll('.aside').length, 0);
+assert.equal(items[0].querySelector('.task-row-title').textContent, 'Title a');
+assert.equal(items[0].querySelector('.task-row-waits').textContent, '2');
+assert.equal(items[0].querySelector('.task-row-waits').getAttribute('title'), 'Waits for you: x, y');
+assert.equal(items[0].querySelector('.task-row-alert').getAttribute('title'), 'Process alert');
+assert.ok(items[0].querySelector('.task-row-dot').classList.contains('is-running'));
+assert.equal(items[0].querySelector('.task-row-meta').textContent.trim(), 't3 · auto · 4 items · planner working');
+assert.equal(items[1].querySelector('.task-row-meta').textContent.trim(), 't5 · resolved · 1 item · 7s');
+assert.equal(items[1].querySelectorAll('.task-row-waits, .task-row-alert, .is-running').length, 0);
 
 // 2. click calls back with the id
 items[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
@@ -37,16 +40,16 @@ assert.deepEqual(calls.pop(), ['select', 'b']);
 // 3. a refresh reuses the DOM nodes (this is what keeps scroll/selection/hover alive)
 ui.renderTasksList(c, base([row('a', {title: 'Renamed a', number: 3, last: 50}), row('b', {active: true})]));
 await tick();
-const after = c.querySelectorAll('.nav-item');
+const after = c.querySelectorAll('.task-row');
 assert.equal(after[0], items[0], 'row a keeps its DOM node');
 assert.equal(after[1], items[1], 'row b keeps its DOM node');
-assert.equal(after[0].querySelector('.label').textContent, 'Renamed a');
+assert.equal(after[0].querySelector('.task-row-title').textContent, 'Renamed a');
 assert.ok(after[1].classList.contains('is-active') && !after[0].classList.contains('is-active'));
 
 // 4. reordering moves nodes instead of recreating them (keys work)
 ui.renderTasksList(c, base([row('b', {active: true}), row('a', {title: 'Renamed a'})]));
 await tick();
-const re = c.querySelectorAll('.nav-item');
+const re = c.querySelectorAll('.task-row');
 assert.equal(re[0], items[1]); assert.equal(re[1], items[0]);
 
 // 5. show-all toggle
@@ -64,7 +67,7 @@ assert.equal(c.textContent.trim(), 'No matches');
 ui.renderTasksList(c, base([row('x', { title: '<img src=x onerror=alert(1)>', tip: '"><b>' })]));
 await tick();
 assert.equal(c.querySelector('img'), null);
-assert.equal(c.querySelector('.label').textContent, '<img src=x onerror=alert(1)>');
+assert.equal(c.querySelector('.task-row-title').textContent, '<img src=x onerror=alert(1)>');
 // --- files list
 const fc = document.createElement('div');
 const opened = [];
@@ -164,22 +167,67 @@ assert.equal(c.querySelector('.d-hunk').textContent, '@@ -1 +1 @@'); assert.ok(c
 ui.store.diffs.set('refs/T/fix.diff', { error: 'HTTP 404' }); await tick();
 assert.ok(c.querySelector('.sb-changes').textContent.includes('HTTP 404'));
 
-// reply box: what is typed is the store's, a render does not lose it, clearing it clears the box
-const acts = { taskId: 'T', key: 'ok', id: 'T:ok', input: false, hint: 'Your answer…',
+// an item that needs a person: Answer / Reject… / Drop… open its thread with the composer focused (words are
+// written there); Approve and Retry act here
+const openedItems = [];
+ctx.openItem = (k, o) => openedItems.push([k, o]);
+const acts = { taskId: 'T', key: 'ok', id: 'T:ok', input: false, hint: 'Your answer…', waitsFor: 'answer',
   buttons: [{ act: 'reply', label: 'Send answer' }, { act: 'reject', label: 'Reject' }] };
 stream([{ key: 's', kind: 'story', model: story({ st: 'you', actions: acts }) }]); await tick();
-const ta = c.querySelector('textarea.sb-act-text'); assert.ok(ta); assert.equal(ta.getAttribute('placeholder'), 'Your answer…');
-ta.value = 'hello'; ta.dispatchEvent(new dom.window.Event('input', { bubbles: true })); await tick();
-assert.equal(ui.store.drafts.peek('T:ok'), 'hello');
-stream([{ key: 's', kind: 'story', model: story({ st: 'you', actions: acts, tag: 'x' }) }]); await tick();
-assert.equal(c.querySelector('textarea'), ta); assert.equal(ta.value, 'hello');
-const bts = [...c.querySelectorAll('.sb-act-btn')];
-assert.deepEqual(bts.map(b => [b.dataset.act, b.className.includes('is-primary')]), [['reply', true], ['reject', false]]);
+assert.equal(c.querySelector('textarea'), null, 'no answer box on the timeline');
+let bts = [...c.querySelectorAll('.sb-actions .sb-btn')];
+assert.deepEqual(bts.map(b => [b.dataset.act, b.textContent.trim(), b.className.includes('is-primary')]),
+  [['reply', 'Answer', true], ['reject', 'Reject…', false]]);
+bts[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 bts[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
-assert.deepEqual(calls.pop(), ['act', 'T', 'ok', 'reject']);
-ui.store.drafts.delete('T:ok'); await tick(); assert.equal(ta.value, '');
-stream([{ key: 's', kind: 'story', model: story({ st: 'you', actions: { ...acts, input: true } }) }]); await tick();
-assert.ok(c.querySelector('input.sb-act-text[type=text]'));
+assert.deepEqual(openedItems.splice(0), [['ok', { focus: true }], ['ok', { focus: true }]]);
+const appr = { ...acts, input: true, waitsFor: 'approval', buttons: [{ act: 'approve', label: 'Approve' }, { act: 'reject', label: 'Reject' }] };
+stream([{ key: 's', kind: 'story', model: story({ st: 'you', actions: appr }) }]); await tick();
+bts = [...c.querySelectorAll('.sb-actions .sb-btn')];
+assert.deepEqual(bts.map(b => [b.dataset.act, b.className.includes('is-primary')]), [['approve', true], ['reject', false]]);
+bts[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+assert.deepEqual(calls.pop(), ['act', 'T', 'ok', 'approve'], 'Approve needs no words: it acts here');
+const blk = { ...acts, waitsFor: null, buttons: [{ act: 'reply', label: 'Reply' }, { act: 'drop', label: 'Drop' }] };
+stream([{ key: 's', kind: 'story', model: story({ st: 'blocked', actions: blk }) }]); await tick();
+assert.deepEqual([...c.querySelectorAll('.sb-actions .sb-btn')].map(b => [b.textContent.trim(), b.className.includes('is-ghost')]),
+  [['Reply', false], ['Drop…', true]]);
+
+// a thread with a conversation: one line under the item; none without one
+const th = { key: 'fix', label: '3 replies', people: [{ name: 'you', hue: 'c', person: true }, { name: 'implementer', hue: 'g', person: false }],
+  lastTs: Date.now() / 1000 - 600, note: '1 reply queued · runs after this turn' };
+stream([{ key: 's', kind: 'story', model: story({ thread: th }) }]); await tick();
+assert.equal(c.querySelector('.sb-thread-link').textContent.trim(), '3 replies');
+assert.deepEqual([...c.querySelectorAll('.sb-thread-ppl b')].map(e => [e.textContent, e.classList.contains('is-person')]), [['you', true], ['implementer', false]]);
+assert.equal(c.querySelector('.sb-thread-last').textContent, 'last reply 10 min ago');
+assert.equal(c.querySelector('.sb-thread-note').textContent, '1 reply queued · runs after this turn');
+c.querySelector('.sb-thread-link').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+assert.deepEqual(openedItems.pop(), ['fix', undefined], 'the link opens the thread without grabbing the cursor');
+stream([{ key: 's', kind: 'story', model: story({ thread: null }) }]); await tick();
+assert.equal(c.querySelector('.sb-thread'), null);
+
+// the hover bar: Reply in thread (composer focused) and Copy session; an item that shows its own buttons has none
+stream([{ key: 's', kind: 'story', model: story({ key: 'fix', acts: { reply: true, session: 'claude --resume s1' } }) }]); await tick();
+assert.ok(c.querySelector('.sb').classList.contains('has-hover'));
+const hb = [...c.querySelectorAll('.sb-hover button')];
+assert.deepEqual(hb.map(b => b.textContent.trim()), ['Reply in thread', 'Copy session']);
+hb[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(openedItems.pop(), ['fix', { focus: true }]);
+hb[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(calls.pop(), ['copy', 'claude --resume s1']);
+stream([{ key: 's', kind: 'story', model: story({ acts: null }) }]); await tick();
+assert.equal(c.querySelector('.sb-hover'), null); assert.ok(!c.querySelector('.sb').classList.contains('has-hover'));
+
+// messages: an agent is a role pill and a dot; a person a face, a name, who typed it, and a card
+const msgModel = (speaker) => ({ eid: 't1.5', cont: false, foldMeta: false, author: 'x', speaker, kind: { label: 'proposal' },
+  model: '', time: '09:03', timeTitle: '', leadHtml: '<p>hi</p>', facts: [], files: [], counts: '' });
+stream([{ key: 'm', kind: 'msg', model: msgModel({ person: false, name: 'explorer', hue: 'purple', via: '', title: 'claude-explorer' }) }]); await tick();
+let msg = c.querySelector('.msg');
+assert.ok(!msg.classList.contains('is-person') && msg.querySelector('.msg-dot') && !msg.querySelector('.face'));
+assert.equal(msg.querySelector('.msg-who').textContent, 'explorer'); assert.equal(msg.querySelector('.msg-who').getAttribute('title'), 'claude-explorer');
+stream([{ key: 'm', kind: 'msg', model: msgModel({ person: true, name: 'Chuan', initials: 'CH', via: 'claude', title: 'Chuan via claude' }) }]); await tick();
+msg = c.querySelector('.msg');
+assert.ok(msg.classList.contains('is-person')); assert.equal(msg.querySelector('.face').textContent, 'CH');
+assert.equal(msg.querySelector('.msg-author').textContent, 'Chuan'); assert.equal(msg.querySelector('.msg-via').textContent, 'via claude');
+stream([{ key: 'm', kind: 'msg', model: msgModel({ person: true, name: 'You', initials: '', via: '', title: 'human' }) }]); await tick();
+assert.ok(c.querySelector('.face svg'), '"You" gets a figure'); assert.equal(c.querySelector('.msg-via'), null);
 
 // a finished attempt folds to one line and opens on click
 const prior = { key: 'prior:T:bot:1', eid: 'prior:bot:1', attempt: 1, hue: 'x', anchors: [], mark: '✕', title: 'Bot', role: 'implementer',
@@ -206,9 +254,10 @@ assert.deepEqual([...tg.children].map(e => e.textContent), ['a', 'b<i>']);
 tg.children[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(pickedTags, ['b<i>']);
 ui.renderTags(tg, { tags: [], onPick() {} }); await tick(); assert.equal(tg.children.length, 0);
 
-const cs = box('div');
-ui.renderConstraints(cs, { list: [] }); await tick(); assert.equal(cs.textContent, 'No constraints recorded.');
-ui.renderConstraints(cs, { list: ['x < y', 'z'] }); await tick(); assert.equal(cs.textContent, '–x < y–z');
+const cs = box('ol');  // the goal card's numbered list: one <li> per constraint, none when empty
+ui.renderConstraints(cs, { list: [] }); await tick(); assert.equal(cs.children.length, 0);
+ui.renderConstraints(cs, { list: ['x < y', 'z'] }); await tick();
+assert.deepEqual([...cs.children].map(e => [e.localName, e.textContent]), [['li', 'x < y'], ['li', 'z']]);
 
 const sel = box('select');
 ui.renderOptions(sel, [{ value: '', label: 'Any tag' }, { value: 'a', label: 'a' }, { value: 'b', label: 'b', selected: true }]); await tick();
@@ -266,63 +315,6 @@ assert.equal(ui.store.drafts.peek('t1:fix'), '', 'a taken reply clears the draft
 assert.equal(cmp.querySelector('.cmp-quote'), null);
 ui.renderComposer(cmp, cprops({ disabled: true, note: 'not yet' })); await tick();
 assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act=reply]').disabled); assert.equal(cmp.querySelector('.cmp-note').textContent, 'not yet');
-
-// ---- the main timeline's inline quick reply (app/story.js): one box open at a time, Esc, send
-const st = box('div'); const inlineSent = []; let sendOk = true;
-const data = { placeholder: 'Reply: the next turn reads it…', title: 'Resume the session with this reply', earlier: 2,
-  messages: [{ id: 'r1', kind: 'reply', who: 'Chuan', ts: 1000, word: '', text: 'Use one lock', note: 'queued · runs after this turn' },
-             { id: 'turn:3', kind: 'turn', who: 'implementer', ts: 1100, word: 'report', text: 'Switched to shard locks', note: '' }] };
-const sctx = { openItem() {}, copyText() {}, openFile() {}, fetchDiff() {}, submitItemAction() {}, messagePlanner() {},
-  inlineReply: (taskId, key) => ({ ...data, key }), candidates: () => [],
-  sendReply: (taskId, key, text) => { inlineSent.push([taskId, key, text]); return Promise.resolve(sendOk); } };
-const storyBlock = (key, reply) => ({ key: 'item:' + key, kind: 'story', model: { st: 'done', ready: false, result: false, logic: false, hue: '#000',
-  eid: 'item:' + key, tip: '', anchors: [], running: false, mark: '●', stateTip: 'Done', title: 'Item ' + key, role: 'implementer', model: '', tag: '',
-  bad: '', meta: '', bodyHtml: '', spec: null, changes: null, actions: null, files: [], thread: { key, label: '2 messages', note: '' }, reply } });
-const rb = (key) => ({ taskId: 't1', key, draftKey: 't1:' + key });
-const drawStory = async () => {
-  ui.renderStream(st, { blocks: [storyBlock('a', rb('a')), storyBlock('b', rb('b')), storyBlock('c', null)], taskId: 't1', emptyHtml: '', ctx: sctx });
-  await tick();
-};
-await drawStory();
-const link = (key) => st.querySelector(`[data-eid="item:${key}"] .sb-reply-link`);
-assert.ok(link('a') && link('b'), 'an item with a reply model has the link');
-assert.equal(st.querySelector('[data-eid="item:c"] .sb-reply-link'), null, 'an item with none has no link');
-assert.equal(st.querySelector('.sb-inline'), null, 'nothing is open at first');
-link('a').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); await tick();
-const inl = () => st.querySelectorAll('.sb-inline');
-assert.equal(inl().length, 1); assert.ok(st.querySelector('[data-eid="item:a"] .sb-inline'));
-assert.deepEqual([...st.querySelectorAll('.sb-im')].map(e => e.querySelector('.sb-im-who').textContent + '|' + e.querySelector('.sb-im-text').textContent),
-  ['Chuan|Use one lock', 'implementer|Switched to shard locks']);
-assert.equal(st.querySelector('.sb-im-note').textContent, 'queued · runs after this turn');
-assert.match(st.querySelector('.sb-im-more').textContent, /2 earlier messages/);
-assert.ok(st.querySelector('.sb-inline .cmp.is-compact'), 'the thread composer in its compact form');
-assert.deepEqual([...st.querySelectorAll('.sb-inline .cmp-btn')].map(b => b.dataset.act), ['reply'], 'Reply only: no fresh, session, drop');
-assert.equal(st.querySelector('.sb-inline .cmp-quote'), null);
-assert.equal(st.querySelector('.sb-inline textarea').placeholder, 'Reply: the next turn reads it…');
-// one at a time: opening b closes a's box (its messages stay)
-link('b').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); await tick();
-assert.equal(st.querySelectorAll('.cmp').length, 1); assert.ok(st.querySelector('[data-eid="item:b"] .cmp'));
-assert.ok(st.querySelector('[data-eid="item:a"] .sb-im'), 'a keeps its messages');
-// Esc closes without sending; the draft stays
-let ta2 = st.querySelector('.cmp textarea');
-ta2.value = 'draft text'; ta2.dispatchEvent(new dom.window.Event('input', { bubbles: true })); await tick();
-ta2.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await tick();
-assert.equal(st.querySelectorAll('.cmp').length, 0); assert.equal(inlineSent.length, 0, 'Esc sends nothing');
-assert.equal(ui.store.drafts.peek('t1:b'), 'draft text');
-// reopen, send with Enter: the request goes to sendReply, the box closes, the draft clears
-link('b').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); await tick();
-ta2 = st.querySelector('.cmp textarea'); assert.equal(ta2.value, 'draft text');
-sendOk = false;
-ta2.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await tick(); await tick();
-assert.deepEqual(inlineSent.pop(), ['t1', 'b', 'draft text']); assert.equal(st.querySelectorAll('.cmp').length, 1, 'a refused reply keeps the box open');
-sendOk = true;
-st.querySelector('.cmp [data-act=reply]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); await tick(); await tick();
-assert.deepEqual(inlineSent.pop(), ['t1', 'b', 'draft text']);
-assert.equal(st.querySelectorAll('.cmp').length, 0, 'a taken reply closes the box'); assert.equal(ui.store.drafts.peek('t1:b'), '');
-assert.ok(st.querySelector('[data-eid="item:b"] .sb-im'), 'its messages stay');
-st.querySelector('[data-eid="item:b"] .sb-im-hide').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); await tick();
-assert.equal(st.querySelector('[data-eid="item:b"] .sb-inline'), null, 'Hide folds the messages');
-ui.renderStream(st, { blocks: [], taskId: 't1', emptyHtml: '', ctx: sctx });
 
 console.log('ALL OK');
 process.exit(0);

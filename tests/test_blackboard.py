@@ -792,6 +792,19 @@ def test_reply_task_settles_a_human_item(engine):
         engine.reply_task(tid, "Again.", item="q")
 
 
+def test_reply_and_task_record_who_typed_them_only_when_given(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("q", "human"), _it("a")], roles=ITEM_ROLES)
+    engine.reply_task(tid, "Plain.", item="a")
+    assert "via" not in engine.get_blackboard_state(tid)["entries"][-1]
+    engine.reply_task(tid, "Use port 9443.", item="q", author="Chuan", via="claude")
+    rec = engine.get_blackboard_state(tid)["entries"][-1]
+    assert (rec["author"], rec["via"]) == ("Chuan", "claude")
+    eid = engine.declare_task(None, "Typed for a person", author="Chuan", via="claude")
+    t2 = engine.get_blackboard_state()["entries"][eid]
+    assert t2["via"] == "claude"
+
+
 def _reply_state(engine, tid, key):
     return item_state(engine.get_blackboard_state(tid), key)
 

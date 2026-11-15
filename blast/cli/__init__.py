@@ -174,6 +174,18 @@ def _author(args: argparse.Namespace, default: Optional[str] = None) -> str:
     return args.author or os.environ.get("BLAST_AUTHOR") or default or "agent"
 
 
+def _via(args: argparse.Namespace, author: str) -> Optional[str]:
+    """Who typed a person's words for them: --via (empty: nobody), else "claude" when this runs inside an
+    interactive Claude Code session ($CLAUDECODE) writing as someone other than an agent. Agent runs set
+    $BLAST_AUTHOR and write as themselves, so they never get one."""
+    given = getattr(args, "via", None)
+    if given is not None:
+        return given.strip() or None
+    if os.environ.get("CLAUDECODE") and not os.environ.get("BLAST_AUTHOR") and author != "agent":
+        return "claude"
+    return None
+
+
 def _is_open(t: Dict[str, Any]) -> bool:
     return t["status"] == "EXPLORING"
 
@@ -984,6 +996,7 @@ def cmd_declare(args, eng: BlastEngine) -> None:
             author=_author(args), summary=_text(args.summary), refs=_split_ids(args.ref),
             tags=_tags(args.tag), auto=args.auto, max_cost_usd=args.max_cost,
             kind=args.kind, approve=args.approve, flow=args.flow, worktree=args.worktree,
+            via=_via(args, _author(args)),
         )
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
@@ -1348,8 +1361,9 @@ def cmd_reply(args, eng):
     tid, words = _item_target(args, eng, args.words, need=0, most=1)
     summary = _text(args.summary)
     key = _person_key(eng, tid, words[0] if words else None, "reply")
-    eid = eng.reply_task(tid, summary, author=_author(args, "human"), refs=_split_ids(args.ref), item=key,
-                         fresh=args.fresh, roles=default_role_traits())
+    author = _author(args, "human")
+    eid = eng.reply_task(tid, summary, author=author, refs=_split_ids(args.ref), item=key,
+                         fresh=args.fresh, roles=default_role_traits(), via=_via(args, author))
     _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
 
 
@@ -1366,7 +1380,9 @@ def cmd_reject(args, eng):
     if not reason.strip():
         raise CliError("blast bb reject needs --reason: why the item is refused")
     key = _person_key(eng, tid, words[0] if words else None, "reject")
-    eid = eng.reply_task(tid, reason, author=_author(args, "human"), refs=_split_ids(args.ref), item=key, reject=True)
+    author = _author(args, "human")
+    eid = eng.reply_task(tid, reason, author=author, refs=_split_ids(args.ref), item=key, reject=True,
+                         via=_via(args, author))
     _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
 
 
@@ -1429,7 +1445,8 @@ def _add_new(args, eng: BlastEngine) -> None:
     try:
         eid = eng.declare_task(None, title=title, target=_text(args.target) or title, author=author,
                                tags=_tags(args.tag), auto=False, max_cost_usd=args.max_cost,
-                               kind=MANUAL_KIND, approve=args.approve, worktree=args.worktree)
+                               kind=MANUAL_KIND, approve=args.approve, worktree=args.worktree,
+                               via=_via(args, author))
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
     tid = eng.get_blackboard_state()["entries"][eid]["task"]
@@ -1850,6 +1867,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("declare", parents=[common], help="declare a task")
     sp.add_argument("title")
+    sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session; '' for nobody)")
     sp.add_argument("--task", help="hand-written task id, no '.' '#' ':' '/' (default: the next number, t1, t2, ...)")
     sp.add_argument("--target", help="what counts as answered")
     sp.add_argument("--constraint", action="append", help="repeatable")
@@ -1940,9 +1958,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     item_cmds = argparse.RawDescriptionHelpFormatter
 
-    def person_opts(sp, words_help, nargs="*"):
+    def person_opts(sp, words_help, nargs="*", via=False):
         sp.add_argument("words", nargs=nargs, metavar="TASK|KEY", help=words_help)
         sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
+        if via:
+            sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session; '' for nobody)")
 
     sp = bb.add_parser("reply", parents=[common], formatter_class=item_cmds,
                        usage="blast bb reply [TASK] [KEY] --summary TEXT [--fresh]",
@@ -1953,7 +1973,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    "on dropped and planner items and on a closed task. @KEY and [[REF]] in "
                                    "the text are recorded as refs. Without KEY, the task's only item waiting "
                                    "on a person.\n\n" + ITEM_ARGS_RULE)
-    person_opts(sp, "[TASK] [KEY], or TASK/KEY")
+    person_opts(sp, "[TASK] [KEY], or TASK/KEY", via=True)
     sp.add_argument("--summary", required=True, help="the reply (text, -, or @file)")
     sp.add_argument("--fresh", action="store_true", help="start a new session instead of resuming the item's")
     sp.add_argument("--ref", action="append", help="message id, e_ id or refs/ path (repeat or comma-separate)")
@@ -1972,7 +1992,7 @@ def build_parser() -> argparse.ArgumentParser:
                        description="HUMAN_REPLY with reject: the item is blocked with the reason; the task "
                                    "goes stuck when idle. Without KEY, the task's only item waiting on a "
                                    "person.\n\n" + ITEM_ARGS_RULE)
-    person_opts(sp, "[TASK] [KEY], or TASK/KEY")
+    person_opts(sp, "[TASK] [KEY], or TASK/KEY", via=True)
     sp.add_argument("--reason", help="why (text, -, or @file)")
     sp.add_argument("--ref", action="append", help="message id, e_ id or refs/ path (repeat or comma-separate)")
     sp.set_defaults(fn=cmd_reject)
@@ -1986,7 +2006,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    "the title.\n\nThe first word is the TASK when it is written as one "
                                    "(t14, 14, #14 or a stored id) and a TITLE follows; without a TASK: "
                                    "$BLAST_TASK, else the only open task.")
-    person_opts(sp, "[TASK] TITLE (title words may be unquoted)", nargs="+")
+    person_opts(sp, "[TASK] TITLE (title words may be unquoted)", nargs="+", via=True)
     sp.add_argument("--role", required=True, help="explorer, implementer, reviewer, human, ...")
     sp.add_argument("--key", help="item key (default: from the title, made unique on the task)")
     sp.add_argument("--after", action="append", metavar="K[,K]", help="keys it waits for (repeat or comma-separate)")

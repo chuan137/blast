@@ -494,6 +494,7 @@ class BlackboardMixin:
         approve: str = "none",
         flow: Optional[str] = None,
         worktree: bool = False,
+        via: Optional[str] = None,
     ) -> str:
         """Initialize an exploration task. Task declaration is a bookend and does
         not consume a numbered turn. Rejects duplicates unless exist_ok=True (R4).
@@ -515,7 +516,10 @@ class BlackboardMixin:
 
         ``worktree=True`` runs every item of the task in its own git worktree,
         ``<root>/.worktrees/<task>`` on branch ``blast/<task>`` (``blast.harness.worktree``); the
-        board stores only the flag."""
+        board stores only the flag.
+
+        ``via`` names who typed the task for ``author`` (an agent session writing a person's words);
+        it is stored only when given."""
         if not isinstance(kind, str) or not TASK_KIND_RE.match(kind.strip()):
             raise ValueError(f"kind must be a lowercase word like planned or {FLOW_KIND}, got {kind!r}")
         kind = kind.strip()
@@ -573,6 +577,8 @@ class BlackboardMixin:
                     fields["flow"] = flow
                 if worktree:
                     fields["worktree"] = True
+                if via:
+                    fields["via"] = via
                 if summary:
                     fields["summary"] = summary
                 if refs:
@@ -1016,7 +1022,7 @@ class BlackboardMixin:
 
     def reply_task(self, task: str, summary: str, *, item: str, author: str = "human",
                    refs: Optional[List[str]] = None, reject: bool = False, fresh: bool = False,
-                   roles: Optional[Mapping[str, RoleTraits]] = None) -> str:
+                   roles: Optional[Mapping[str, RoleTraits]] = None, via: Optional[str] = None) -> str:
         """A person's HUMAN_REPLY on item ``item`` of ``task`` (docs/design/item-threads.md, Reply semantics).
 
         An accepting reply is taken on any item that is not dropped and not a director's (``roles``
@@ -1026,7 +1032,9 @@ class BlackboardMixin:
         a new session. The record's ``refs`` are ``refs`` plus the text's tokens: ``@KEY`` for an
         item of the task (kept as ``@KEY``) and ``[[REF]]`` (kept as ``REF``); tokens naming no item
         are ignored. ``reject=True`` (on a ``human`` item or an item waiting for approval) also writes
-        BLOCKED with the reply as its reason, in the same append. Returns the HUMAN_REPLY id."""
+        BLOCKED with the reply as its reason, in the same append. ``via`` (stored only when given) names
+        who typed the reply for ``author``, e.g. an agent session writing a person's words. Returns the
+        HUMAN_REPLY id."""
         summary = _require_summary(summary)
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1047,9 +1055,10 @@ class BlackboardMixin:
                     raise ItemRejected(f"item {item!r} is the planner's: send a task-level message instead "
                                        f"of replying to it")
             found = _reply_refs(summary, items_of(t["entries"]))
+            extra = {"via": via} if via else {}
             writes = [self._put(state, task, HUMAN_REPLY, author=author, item=item, text=summary,
                                 reject=bool(reject), fresh=bool(fresh), summary=summary,
-                                refs=list(refs or []) + [r for r in found if r not in (refs or [])])]
+                                refs=list(refs or []) + [r for r in found if r not in (refs or [])], **extra)]
             if reject:
                 writes.append(self._put(state, task, BLOCKED, author=author, item=item, reason=summary,
                                         summary=summary))

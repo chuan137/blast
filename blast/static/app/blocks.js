@@ -10,15 +10,29 @@ import { FileLinks } from './file-link.js';
 const raw = (markup) => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 
+// A day, or "Planned" above the work not started yet (cls: 'is-plan')
 export function DaySep({ model }) {
-  return html`<div class="day-sep"><span>${model.label}</span></div>`;
+  return html`<div class=${cx('day-sep', model.cls)}><span>${model.label}</span></div>`;
 }
 
-function Avatar({ avatar }) {
-  return html`<span class="avatar" style=${'--hue: ' + avatar.hue} aria-hidden="true">${avatar.initials}</span>`;
+// The rail marker of a message: a person's face (initials, or a figure for "You"), else a small dot in
+// the agent's role colour. speaker: lib/models.js speakerModel
+export function SpeakerMark({ speaker: sp }) {
+  if (sp.person) {
+    return html`<span class="face" title=${sp.title} aria-hidden="true">${sp.initials || html`<${Icon} name="person" />`}</span>`;
+  }
+  return html`<span class="msg-dot" style=${'--hue: ' + sp.hue} aria-hidden="true"></span>`;
 }
 
-// model: { eid, cont, author, avatar:{initials,hue}, kind:{label,tick}, model, time, timeTitle,
+// Who, on the head line: a person's name (and who typed it for them), else the agent's role pill
+export function SpeakerName({ speaker: sp }) {
+  if (sp.person) {
+    return html`<span class="msg-author" title=${sp.title}>${sp.name}</span>${sp.via ? html`<span class="msg-via">via ${sp.via}</span>` : null}`;
+  }
+  return html`<span class="msg-who" style=${'--hue: ' + sp.hue} title=${sp.title}>${sp.name}</span>`;
+}
+
+// model: { eid, cont, author, speaker (speakerModel), kind:{label,tick}, model, time, timeTitle,
 //          leadHtml, facts:[{k,v}], files, counts, foldMeta, isNew }
 export function Message({ model: m, ctx }) {
   const open = expand.get(m.eid) === true;
@@ -55,13 +69,13 @@ export function Message({ model: m, ctx }) {
   };
 
   const hasMore = open || clamped;
-  const cls = cx(m.isNew && 'is-new', 'msg', m.cont && 'is-cont', m.foldMeta && 'has-meta', open && 'is-open', hasMore && 'has-more');
+  const cls = cx(m.isNew && 'is-new', 'msg', m.cont && 'is-cont', m.speaker.person && 'is-person', m.foldMeta && 'has-meta', open && 'is-open', hasMore && 'has-more');
   return html`<article class=${cls} id=${'entry-' + m.eid} data-eid=${m.eid} ref=${root}>
-    <div class="msg-gutter">${m.cont ? null : html`<${Avatar} avatar=${m.avatar} />`}</div>
+    <div class="msg-gutter">${m.cont ? null : html`<${SpeakerMark} speaker=${m.speaker} />`}</div>
     <div class="msg-main">
       <header class="msg-head">
-        ${m.cont ? null : html`<span class="msg-author">${m.author}</span>`}
-        <span class="msg-kind" style=${m.kind.tick ? '--tick: ' + m.kind.tick : null}><span class="tick"></span>${m.kind.label}</span>
+        ${m.cont ? null : html`<${SpeakerName} speaker=${m.speaker} />`}
+        <span class="msg-kind">${m.kind.label}</span>
         ${m.model ? html`<span class="msg-model" title="Model that wrote this">${m.model}</span>` : null}
         <span class="msg-time" title=${m.timeTitle}>${m.time}</span>
         ${m.eid ? html`<button type="button" class="msg-id" onClick=${() => ctx.copyText(m.eid)} title="Copy entry id">${m.eid}</button>` : null}

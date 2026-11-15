@@ -151,23 +151,34 @@ export function pendingLabel(reply, it) {
 // Turns and replies on each item, for the "N messages" links: { key: { turns, replies, queued } }.
 // pending: accepting replies since the item's last run started (or ever, if it never ran);
 // queued: those of them written while that run is still open.
+// Per item: turns, replies (people's), answers (turns after the first reply: an agent answering), pending and
+// queued replies, the people who replied (in order), when the conversation last moved (lastTs), and
+// `count`: the thread's replies, people's plus agents' answers. The item's first run is not a reply,
+// so an item that only ran has no conversation (count 0).
 export function threadCounts(task) {
   const out = {}, last = {}, finished = {};
-  itemsOf(task).forEach(function(it) { out[it.key] = { turns: 0, replies: 0, pending: 0, queued: 0, count: 0 }; });
+  itemsOf(task).forEach(function(it) { out[it.key] = { turns: 0, replies: 0, answers: 0, pending: 0, queued: 0, count: 0, people: [], lastTs: 0 }; });
   eventsOf(task).forEach(function(e) { if (e.action === 'AGENT_FINISHED' && e.started) finished[e.started] = 1; });
   entriesOf(task).filter(function(e) { return e.action === 'HUMAN_REPLY' && out[e.item]; })
     .concat(eventsOf(task).filter(function(e) { return e.action === 'AGENT_STARTED' && out[e.item]; }))
     .sort(bySeq).forEach(function(r) {
       const c = out[r.item];
-      if (r.action === 'AGENT_STARTED') { c.turns++; c.queued = 0; c.pending = 0; last[r.item] = r; return; }
+      if (r.action === 'AGENT_STARTED') {
+        c.turns++; c.queued = 0; c.pending = 0; last[r.item] = r;
+        if (c.replies) { c.answers++; c.lastTs = Math.max(c.lastTs, r.timestamp || 0); }
+        return;
+      }
       c.replies++;
+      c.lastTs = Math.max(c.lastTs, r.timestamp || 0);
+      const who = r.author || 'human';
+      if (c.people.indexOf(who) === -1) c.people.push(who);
       if (r.reject) return;
       c.pending++;
       if (last[r.item] && !finished[last[r.item].id]) c.queued++;
     });
   Object.keys(out).forEach(function(k) {
     if (last[k] && finished[last[k].id]) out[k].queued = 0;  // that run ended: nothing waits on it any more
-    out[k].count = out[k].turns + out[k].replies;
+    out[k].count = out[k].replies + out[k].answers;
   });
   return out;
 }
@@ -180,6 +191,12 @@ export const STATE_LABEL = {
 };
 
 function shellArg(s) { return /^[A-Za-z0-9_\/.@%+=:,-]+$/.test(s) ? s : "'" + String(s).replace(/'/g, "'\\''") + "'"; }
+
+// `cd <cwd> && claude --resume <sid>` for a run record, or '' without a session.
+export function runResumeCommand(run) {
+  if (!run || !run.session_id) return '';
+  return (run.cwd ? 'cd ' + shellArg(run.cwd) + ' && ' : '') + 'claude --resume ' + run.session_id;
+}
 
 // `cd <cwd> && claude --resume <sid>` for the item's latest session, or '' without one.
 export function resumeCommand(thread) {
@@ -260,42 +277,8 @@ export function composerModel(task, it, thread) {
   return { visible: true, reason: '', placeholder: placeholder, buttons: b };
 }
 
-// ---- Inline quick reply -------------------------------------------------------------------------
-
-// How many of an item's last messages the main timeline shows under it.
-export const INLINE_LAST = 3;
-
 // How a turn's outcome reads in a thread.
 export const OUTCOME_WORD = { done: 'report', asked: 'asked', blocked: 'blocked', running: 'working', ran: 'ended without a report' };
-
-// The "↩ Reply" on an item of the main timeline: { key, draftKey, taskId }, or null where the item takes no
-// reply (the composer's rule) or its block already has a reply box (a blocked or asked item). The draft is the
-// thread view's, so what is typed in one shows in the other.
-export function inlineReplyLink(task, it) {
-  if (!composerModel(task, it, null).visible || itemActions(it).indexOf('reply') !== -1) return null;
-  return { taskId: task.id || '', key: it.key, draftKey: (task.id || '') + ':' + it.key };
-}
-
-// What shows under that item once the reply is opened: the thread's last turns and replies, taken from
-// the thread model. { placeholder, title, earlier, messages: [{ id, kind: 'turn' | 'reply', who, ts, word, text, note }] }
-export function inlineReplyModel(task, it) {
-  const thread = itemThread(task, it.key);
-  const comp = composerModel(task, it, thread);
-  if (!comp.visible) return null;
-  const all = thread.blocks.filter(function(b) { return b.kind === 'turn' || b.kind === 'reply'; });
-  const messages = all.slice(-INLINE_LAST).map(function(b) {
-    if (b.kind === 'reply') {
-      const text = b.parts.filter(function(p) { return p.kind === 'text'; }).map(function(p) { return p.text; }).join(' ');
-      return { id: b.e.id, kind: 'reply', who: b.e.author || 'human', ts: b.e.timestamp || 0, word: b.reject ? 'rejected' : '',
-        text: text || b.text, note: pendingLabel(b, it) };
-    }
-    const t = b.turn;
-    return { id: 'turn:' + t.n, kind: 'turn', who: t.role || t.author, ts: t.ts, word: t.failure && t.outcome === t.failure.outcome ? t.failure.outcome : OUTCOME_WORD[t.outcome] || t.outcome,
-      text: turnHeadline(t), note: '' };
-  });
-  return { placeholder: comp.placeholder, title: comp.buttons.find(function(b) { return b.act === 'reply'; }).title,
-    earlier: all.length - messages.length, messages: messages };
-}
 
 // The request for a composer button: { endpoint, body } for POST /api/items/<endpoint>, or null when
 // the button needs text it does not have. 'session' sends nothing.

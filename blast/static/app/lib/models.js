@@ -4,7 +4,7 @@
 import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
-import { threadCounts, inlineReplyLink } from './thread.js';
+import { threadCounts, composerModel, runResumeCommand } from './thread.js';
 const { FOLDED, FORCED_STOPS, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
 const { cleanLead, escapeHtml, renderInline, renderLead, renderRich, splitSummary } = T;
 const { fmtClock, fmtFull, plural, relTime, shortAge, statusLabel, statusDot, taskLabel } = F;
@@ -28,7 +28,7 @@ export var ICON_CHECK = 'check';
 
 export var ICON_HALT = 'halt';
 
-export var ICON_PLUS = 'plus';
+export var ICON_PLUS = 'dot';  // a plain board event: a faint dot on the rail
 
 export var ICON_REOPEN = 'reopen';
 
@@ -105,9 +105,14 @@ export function renderStoryBlock(task, b) {
   var isLogic = role === 'planner' && st === 'done' && !isResult;
   var isReady = st === 'planned' && it.state === 'ready';
   var text = function(s) { return renderLead(cleanLead(String(s || '').trim())); };
+  // planned work says what it waits for (or that it is ready); the rest says how it stands
+  var shorten = function(t) { t = String(t || ''); return t.length > 32 ? t.slice(0, 31) + '…' : t; };
+  var waitsOn = (it.after || []).filter(function(k) { var d = itemByKey(task, k); return !d || d.state !== 'done'; })
+    .map(function(k) { var d = itemByKey(task, k); return shorten(d ? d.title || k : k); });
+  var plannedTag = [attempt > 1 ? 'attempt ' + attempt : '', isReady ? 'ready' : waitsOn.length ? 'after ' + waitsOn.join(', ') : ''].filter(Boolean).join(' · ');
   var tag = { blocked: attempt > 1 ? 'blocked · attempt ' + attempt : 'blocked', dropped: 'dropped',
-    running: attempt > 1 ? 'attempt ' + attempt : '', done: attempt > 1 ? 'attempt ' + attempt : '',
-    planned: attempt > 1 ? 'attempt ' + attempt : '',
+    running: attempt > 1 ? 'working · attempt ' + attempt : 'working', done: attempt > 1 ? 'attempt ' + attempt : '',
+    planned: plannedTag,
     you: it.waits_for === 'answer' ? 'needs your answer' : 'needs your approval' }[st];
   var stateTip = { planned: isReady ? 'Ready' : 'Planned', running: 'Working', done: isResult ? 'Result' : 'Done',
     blocked: 'Blocked', dropped: 'Dropped',
@@ -155,29 +160,42 @@ export function renderStoryBlock(task, b) {
   var tip = [stateTip, it.key, (it.after || []).length ? 'after ' + it.after.join(', ') : '',
     appr ? 'approved by ' + (appr.author || 'a person') : '',
     run && run.session_id ? 'session ' + run.session_id : ''].filter(Boolean).join(' · ');
-  var mark = isResult ? '✓' : isLogic ? '◦' : isReady ? '◐' : (ITEM_MARK[st] || '○');
+  // the rail marker's glyph; its shape and colour come from the state (CSS)
+  var mark = isResult || st === 'done' ? (isLogic ? '' : '✓') : { blocked: '!', you: '?', dropped: '–' }[st] || '';
 
   return { kind: 'story', model: {
     st: st, ready: isReady, result: isResult, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
-    eid: 'item:' + it.key, tip: tip, anchors: b.entries.map(function(e) { return e.id || ''; }),
+    key: it.key, eid: 'item:' + it.key, tip: tip, anchors: b.entries.map(function(e) { return e.id || ''; }),
     running: st === 'running', mark: mark, stateTip: stateTip,
     title: isResult ? (role === 'planner' ? 'Result' : 'Result · ' + (it.title || it.key)) : (it.title || it.key),
     role: role, model: run ? runModelName(run) : (it.model || ''), tag: tag || '', bad: bad ? run.outcome : '',
     meta: meta.join(' · '), bodyHtml: body, spec: spec,
     changes: st === 'done' ? changesModel(task, it) : null, actions: itemActionsModel(task, it),
-    files: files.map(fileModel), thread: threadLink(task, it), reply: inlineReplyLink(task, it),
+    files: files.map(fileModel), thread: threadLink(task, it),
+    // the hover actions: reply in the item's thread (where its composer takes one) and copy the session's
+    // resume command; a block that already shows its own buttons (it needs you) gets none
+    acts: itemActionsModel(task, it) || isLogic ? null : {
+      reply: composerModel(task, it, null).visible, session: st !== 'running' ? runResumeCommand(run) : '',
+    },
   } };
 }
 
-// The "N messages" link under an item block, which opens its thread view; a reply not yet taken
-// says so. Counts are cached on the task object (a refresh brings new objects).
+export function replies(n) { return n + (n === 1 ? ' reply' : ' replies'); }
+
+// The line under an item once its thread has a conversation (Slack's rule: no replies, no link):
+// "3 replies · you, implementer · last reply 12 min ago", and a reply not yet taken says so.
+// Counts are cached on the task object (a refresh brings new objects). null: no conversation yet.
+// { key, label, people: [{ name, hue, person }], lastTs, note }
 export function threadLink(task, it) {
   if (!task._threadCounts) task._threadCounts = threadCounts(task);
   var c = task._threadCounts[it.key];
   if (!c) return null;
-  var note = c.queued ? plural(c.queued, 'reply') + ' queued · runs after this turn'
+  var note = c.queued ? replies(c.queued) + ' queued · runs after this turn'
     : c.pending && (it.state === 'ready' || it.state === 'waiting') ? 'reply waiting for its turn' : '';
-  return { key: it.key, label: c.count ? plural(c.count, 'message') : 'Open thread', note: note };
+  if (!c.count && !note) return null;
+  var people = c.people.map(function(a) { return { name: /^human$/i.test(a) ? 'you' : a, hue: 'var(--accent-cyan)', person: true }; });
+  if (c.answers) people.push({ name: it.role || 'agent', hue: ROLE_HUE[it.role] || 'var(--text-sub)', person: false });
+  return { key: it.key, label: c.count ? replies(c.count) : '', people: people, lastTs: c.lastTs, note: note };
 }
 
 export function itemActionsModel(task, it) {
@@ -185,7 +203,7 @@ export function itemActionsModel(task, it) {
   if (!acts.length) return null;
   var label = { reply: it.waits_for === 'answer' ? 'Send answer' : 'Reply', reject: 'Reject', approve: 'Approve', retry: 'Retry', drop: 'Drop' };
   return {
-    taskId: task.id || '', key: it.key, id: (task.id || '') + ':' + it.key, input: it.waits_for === 'approval',
+    taskId: task.id || '', key: it.key, id: (task.id || '') + ':' + it.key, input: it.waits_for === 'approval', waitsFor: it.waits_for || null,
     hint: it.waits_for === 'answer' ? 'Your answer…' : it.waits_for === 'approval' ? 'Reason (needed to reject)…' : 'Reply to clear the block (needed to drop: the reason)…',
     buttons: acts.map(function(a) { return { act: a, label: label[a] }; }),
   };
@@ -306,6 +324,22 @@ export function renderDaySep(ts) {
   return { kind: 'sep', model: { label: label } };
 }
 
+// Who wrote a record. Almost everything is an agent's, so an agent is named by its role pill (role
+// colour; an author with no known role gets a stable colour of its own) and gets no face. A person is
+// the exception and gets one: initials and a card. "human" reads as "You". ``via``: who typed it for them.
+export function speakerModel(entry) {
+  var author = String((entry && entry.author) || 'agent');
+  var via = (entry && typeof entry.via === 'string' && entry.via) || '';
+  var person = /^human$/i.test(author) || !!via || (entry && entry.action === 'HUMAN_REPLY');
+  if (person) {
+    var you = /^human$/i.test(author);
+    return { person: true, name: you ? 'You' : author, initials: you ? '' : avatarModel(author).initials,
+      via: via, title: author + (via ? ' via ' + via : '') };
+  }
+  var role = Object.keys(ROLE_HUE).filter(function(r) { return r !== 'human' && author.toLowerCase().indexOf(r) !== -1; })[0];
+  return { person: false, name: role || author, hue: role ? ROLE_HUE[role] : avatarModel(author).hue, via: '', title: author };
+}
+
 export function renderMessage(entry, cont, turnNum, opts) {
   opts = opts || {};
   var author = entry.author || 'agent';
@@ -329,8 +363,9 @@ export function renderMessage(entry, cont, turnNum, opts) {
 
   var text = cleanLead((entry.summary || '').trim());
   return { kind: 'msg', model: {
-    eid: eid, cont: !!cont, foldMeta: foldMeta, author: author, avatar: avatarModel(author), kind: kind,
-    model: opts.model || '', time: fmtClock(entry.timestamp), timeTitle: fmtFull(entry.timestamp),
+    eid: eid, cont: !!cont, foldMeta: foldMeta, author: author, speaker: speakerModel(entry), kind: kind,
+    // a person's words have no model
+    model: speakerModel(entry).person ? '' : opts.model || '', time: fmtClock(entry.timestamp), timeTitle: fmtFull(entry.timestamp),
     leadHtml: text ? renderLead(text) : '', facts: facts, files: files, counts: counts.join(' \u00b7 '),
   } };
 }
@@ -391,6 +426,26 @@ export function renderEventRow(entry) {
   return eventRow({
     eid: entry.id, title: (entry.id || '') + (entry.timestamp ? ' · ' + fmtFull(entry.timestamp) : ''),
     icon: icon, label: label + (text ? ' ·' : ''), text: text,
+  });
+}
+
+// Consecutive board events read as one faint line: "planner set tags auto · set budget 5", the author
+// named once while it repeats. One event is drawn as before; a group keeps every id in its tooltip.
+export function renderEventGroup(entries) {
+  if (entries.length === 1) return renderEventRow(entries[0]);
+  var parts = [], prev = null;
+  entries.forEach(function(e) {
+    var row = renderEventRow(e).model;
+    var who = '<b>' + escapeHtml(e.author || 'blast') + '</b> ';
+    var label = row.labelHtml.replace(/ ·$/, '');
+    if (prev === (e.author || 'blast') && label.indexOf(who) === 0) label = label.slice(who.length);
+    parts.push(label);
+    prev = e.author || 'blast';
+  });
+  var last = entries[entries.length - 1];
+  return eventRow({
+    eid: last.id, title: entries.map(function(e) { return (e.id || '') + (e.timestamp ? ' · ' + fmtFull(e.timestamp) : ''); }).join('\n'),
+    icon: ICON_PLUS, label: parts.join(' · '), text: '', expandable: false,
   });
 }
 

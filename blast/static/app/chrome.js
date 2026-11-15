@@ -8,9 +8,9 @@ export function TagChips({ tags, onPick }) {
     onClick=${(e) => { e.stopPropagation(); onPick(g); }}>${g}</button>`);
 }
 
+// The goal card's numbered list (drawn into an <ol>); the page hides the section when there are none
 export function Constraints({ list }) {
-  if (!list.length) return html`<div class="text-[var(--text-faint)]">No constraints recorded.</div>`;
-  return list.map((c, i) => html`<div key=${i} class="flex items-baseline gap-2"><span class="text-[var(--text-faint)]">–</span><span>${c}</span></div>`);
+  return list.map((c, i) => html`<li key=${i}>${c}</li>`);
 }
 
 // options: [{ value, label, selected?, disabled?, hidden? }]

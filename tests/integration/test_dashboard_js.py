@@ -121,7 +121,7 @@ console.log(JSON.stringify({{
     assert [f["path"] for f in b["audit"]["files"]] == ["refs/t4.4-handoff.md"]
     assert b["audit"]["meta"] == "12:00 AM · 10s · $0.020" and b["audit"]["title"] == "Audit calc.py"
     assert b["fix"]["st"] == "running" and b["fix"]["running"] and "diting calc.py" in b["fix"]["bodyHtml"]
-    assert b["fix"]["tag"] == ""
+    assert b["fix"]["tag"] == "working"
     assert b["check"]["st"] == "planned" and b["check"]["meta"] == ""
     assert "Run pytest" in b["check"]["spec"]["targetHtml"] and "0 failures" in b["check"]["spec"]["successHtml"]
     assert b["ok"]["st"] == "you" and b["ok"]["tag"] == "needs your approval"
@@ -589,8 +589,12 @@ console.log(JSON.stringify({{fix: view('fix'), flaky: view('flaky'), fresh: view
     assert f2["failure"]["outcome"] == "timeout" and f3["resumeFailed"] and not f1["resumeFailed"]
     assert flaky["header"]["meta"] == "3 turns · $0.030 · session sess-f2"  # a turn that resumed nothing names no session
     assert fresh["blocks"] == ["reply:pending:waiting for its turn"] and fresh["header"]["meta"] == "0 turns"
-    assert res["counts"]["fix"] == {"turns": 3, "replies": 3, "pending": 1, "queued": 1, "count": 6}
-    assert res["counts"]["fresh"] == {"turns": 0, "replies": 1, "pending": 1, "queued": 0, "count": 1}
+    # count: people's replies plus the turns that answer them; the first run (turn 1) is not a reply
+    pick = lambda c: {k: c[k] for k in ("turns", "replies", "answers", "pending", "queued", "count", "people")}
+    assert pick(res["counts"]["fix"]) == {"turns": 3, "replies": 3, "answers": 2, "pending": 1, "queued": 1, "count": 5, "people": ["Chuan"]}
+    assert res["counts"]["fix"]["lastTs"] == max(e["timestamp"] for e in task["turns"][0]["entries"] + task["events"]
+                                                if e.get("item") == "fix" and e["action"] in ("HUMAN_REPLY", "AGENT_STARTED"))
+    assert pick(res["counts"]["fresh"]) == {"turns": 0, "replies": 1, "answers": 0, "pending": 1, "queued": 0, "count": 1, "people": ["Chuan"]}
     assert res["counts"]["flaky"]["pending"] == 0 and res["counts"]["flaky"]["queued"] == 0
 
 
@@ -696,47 +700,41 @@ console.log(JSON.stringify({{
 }}));
 """)
     assert res["alone"] == "t1.900" and res["replied"] is None and res["rejected"] == "still"
-    assert res["links"] == [{"key": "fix", "label": "6 messages", "note": "1 reply queued · runs after this turn"},
-                            {"key": "flaky", "label": "4 messages", "note": ""},
-                            {"key": "fresh", "label": "1 message", "note": "reply waiting for its turn"}]
+    # the line under each item counts its conversation (people's replies and the turns answering them), names who
+    # took part, and says when a reply is not taken yet
+    assert [[l["key"], l["label"], [p["name"] for p in l["people"]], l["note"]] for l in res["links"]] == [
+        ["fix", "5 replies", ["Chuan", "implementer"], "1 reply queued · runs after this turn"],
+        ["flaky", "2 replies", ["Chuan", "implementer"], ""],
+        ["fresh", "1 reply", ["Chuan"], "reply waiting for its turn"]]
+    assert all(l["lastTs"] > 0 for l in res["links"])
 
 
-def test_inline_reply_shows_where_a_reply_is_allowed_and_the_last_messages_of_the_thread():
-    """"↩ Reply" on the main timeline follows the composer's rule (no director items, dropped items, closed tasks)
-    and is left out where the block already has a reply box (blocked, asked); under it show the thread's last
-    turns and replies, taken from the thread model."""
-    task = _thread_task()
-    res = _run_node(f"""
-const t = {json.dumps(task)};
-const open = {{id: 't1', status: 'EXPLORING'}}, closed = {{id: 't1', status: 'RESOLVED'}};
-const it = (state, o) => ({{key: 'k', role: 'implementer', state, waits_for: null, ...o}});
-const link = (task, item) => {{ const l = inlineReplyLink(task, item); return l ? l.draftKey : null; }};
-const msgs = (k) => {{ const m = inlineReplyModel(t, itemByKey(t, k)); return {{ earlier: m.earlier, placeholder: m.placeholder, title: m.title,
-  rows: m.messages.map(x => [x.kind, x.who, x.word, x.text, x.note]) }}; }};
-console.log(JSON.stringify({{
-  link: {{ ready: link(open, it('ready')), waiting: link(open, it('waiting')), running: link(open, it('running')), done: link(open, it('done')),
-    blocked: link(open, it('blocked')), asked: link(open, it('waiting', {{waits_for: 'answer'}})), approval: link(open, it('waiting', {{waits_for: 'approval'}})),
-    human: link(open, it('ready', {{role: 'human', waits_for: 'answer'}})), dropped: link(open, it('dropped')),
-    director: link(open, it('done', {{role: 'planner'}})), closed: link(closed, it('done')) }},
-  fix: msgs('fix'), flaky: msgs('flaky'), fresh: msgs('fresh'),
-  last: INLINE_LAST,
-}}));
+def test_main_timeline_speakers_event_groups_and_no_link_for_an_item_that_only_ran():
+    """Agents are named by their role pill and get no face; a person (human, a HUMAN_REPLY, anything typed via
+    someone) gets one, with "via" kept; consecutive events read as one line, the author named once; an item
+    whose only activity is its own run has no thread line (Slack: no replies, no link)."""
+    res = _run_node("""
+const sp = e => { const s = speakerModel(e); return [s.person, s.name, s.via, s.initials || '', !!s.hue]; };
+const t = { id: 't1', status: 'EXPLORING', items: [{ key: 'solo', role: 'implementer', state: 'done' }], turns: [{ entries: [] }],
+  events: [{ id: 't1#1', seq: 1, kind: 'event', action: 'AGENT_STARTED', item: 'solo', author: 'claude-implementer', timestamp: 5 }] };
+const grp = renderEventGroup([
+  { id: 't1#2', action: 'TASK_UPDATED', author: 'planner', changes: { tags: ['auto'] }, timestamp: 1 },
+  { id: 't1#3', action: 'TASK_UPDATED', author: 'planner', changes: { budget_max_turns: 5 }, timestamp: 2 },
+  { id: 't1#4', action: 'TASK_UPDATED', author: 'human', changes: { tags: ['auto', 'infra'] }, timestamp: 3 }]).model;
+console.log(JSON.stringify({
+  explorer: sp({ author: 'claude-explorer' }), agent: sp({ author: 'agent' }), human: sp({ author: 'human' }),
+  reply: sp({ author: 'Chuan', action: 'HUMAN_REPLY' }), via: sp({ author: 'Chuan', via: 'claude' }),
+  solo: threadLink(t, t.items[0]), one: renderEventGroup([{ id: 'x', action: 'TASK_UPDATED', author: 'planner', changes: { tags: ['a'] } }]).model.labelHtml,
+  grp: [grp.labelHtml, grp.eid, grp.title.split('\\n').length, grp.icon],
+}));
 """)
-    assert res["link"] == {"ready": "t1:k", "waiting": "t1:k", "running": "t1:k", "done": "t1:k", "blocked": None, "asked": None,
-                           "approval": "t1:k", "human": None, "dropped": None, "director": None, "closed": None}
-    assert res["last"] == 3
-    # fix: turns 1-3 and three replies; the last three in board order are the follow-up written after turn 2,
-    # turn 3 (still running) and the reply written while it runs (queued)
-    fix = res["fix"]
-    assert fix["earlier"] == 3 and fix["title"] == "Queued: runs after this turn"
-    assert fix["placeholder"] == "Reply: queued until this turn ends…"
-    assert [r[:3] for r in fix["rows"]] == [["reply", "Chuan", ""], ["turn", "implementer", "working"], ["reply", "Chuan", ""]]
-    assert [r[3] for r in fix["rows"]] == ["Also add a test", "", "and a doc line"]
-    assert [r[4] for r in fix["rows"]] == ["", "", "queued · runs after this turn"]
-    # fresh never ran: its one reply waits for its first turn
-    assert res["fresh"]["rows"] == [["reply", "Chuan", "", "Use the v2 API", "waiting for its turn"]] and res["fresh"]["earlier"] == 0
-    assert res["fresh"]["placeholder"] == "Add to the brief…"
-    # flaky: a failed run shows its outcome (not "report") and what it printed; four records, the first is folded into "earlier"
-    assert res["flaky"]["earlier"] == 1
-    assert res["flaky"]["rows"] == [["turn", "implementer", "timeout", "", ""], ["reply", "Chuan", "", "It is up now", ""],
-                                    ["turn", "implementer", "error", "no session to resume", ""]]
+    assert res["explorer"] == [False, "explorer", "", "", True]
+    assert res["agent"] == [False, "agent", "", "", True]
+    assert res["human"] == [True, "You", "", "", False]
+    assert res["reply"] == [True, "Chuan", "", "CH", False]
+    assert res["via"] == [True, "Chuan", "claude", "CH", False]
+    assert res["solo"] is None
+    label, eid, n, icon = res["grp"]
+    assert label.count("<b>planner</b>") == 1 and label.count("<b>human</b>") == 1 and label.count(" · ") == 2
+    assert eid == "t1#4" and n == 3 and icon == "dot"
+    assert res["one"].startswith("<b>planner</b> set")
