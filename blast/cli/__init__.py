@@ -186,6 +186,12 @@ def _via(args: argparse.Namespace, author: str) -> Optional[str]:
     return None
 
 
+def _typed_for_a_person() -> bool:
+    """True inside an interactive Claude Code session ($CLAUDECODE), not an agent run ($BLAST_AUTHOR):
+    what it declares is the person's goal, typed by Claude."""
+    return bool(os.environ.get("CLAUDECODE")) and not os.environ.get("BLAST_AUTHOR")
+
+
 def _is_open(t: Dict[str, Any]) -> bool:
     return t["status"] == "EXPLORING"
 
@@ -989,14 +995,15 @@ def _worktree_line(eng: BlastEngine, t: Dict[str, Any]) -> Optional[str]:
 def cmd_declare(args, eng: BlastEngine) -> None:
     _check_flow_arg(args)
     _check_worktree_arg(args, eng)
+    author = _author(args, "human" if _typed_for_a_person() else None)
     try:
         eid = eng.declare_task(
             args.task or None, title=args.title, target=_text(args.target) or "",
             constraints=args.constraint, budget_max_turns=args.budget,
-            author=_author(args), summary=_text(args.summary), refs=_split_ids(args.ref),
+            author=author, summary=_text(args.summary), refs=_split_ids(args.ref),
             tags=_tags(args.tag), auto=args.auto, max_cost_usd=args.max_cost,
             kind=args.kind, approve=args.approve, flow=args.flow, worktree=args.worktree,
-            via=_via(args, _author(args)),
+            via=_via(args, author),
         )
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
@@ -1868,6 +1875,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = bb.add_parser("declare", parents=[common], help="declare a task")
     sp.add_argument("title")
     sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session; '' for nobody)")
+    # inside a Claude Code session the author defaults to 'human': the goal is the person's, Claude typed it
     sp.add_argument("--task", help="hand-written task id, no '.' '#' ':' '/' (default: the next number, t1, t2, ...)")
     sp.add_argument("--target", help="what counts as answered")
     sp.add_argument("--constraint", action="append", help="repeatable")
