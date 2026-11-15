@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>
+:root{--bg-canvas:#fafafa;--bg-surface:#fff;--bg-elevated:#f4f4f5;--border-subtle:rgba(0,0,0,.07);--border-medium:rgba(0,0,0,.12);--text-main:#18181b;--text-body:#27272a;--text-sub:#52525b;--text-faint:#a1a1aa;
+--accent-green:#10b981;--accent-blue:#3b82f6;--accent-amber:#f59e0b;--red:#e5534b;--code-fg:#27272a;--code-bg:rgba(0,0,0,.045);--code-border:rgba(0,0,0,.08);
+--planner:#4f7cf5;--explorer:#8b5cf6;--implementer:#2fa36b;--reviewer:#d9528b;--human:#f59e0b;--me:#0891b2}
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1440px;height:1180px;background:var(--bg-canvas);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Helvetica,Arial,sans-serif;font-weight:450;font-size:13px;color:var(--text-body);display:flex;overflow:hidden}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:500;color:var(--code-fg);background:var(--code-bg);border:1px solid var(--code-border);border-radius:4px;padding:0 4px}
+.faint{color:var(--text-faint)}.sub{color:var(--text-sub)}
+.bar{height:52px;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid var(--border-subtle);flex-shrink:0}
+.dot{width:7px;height:7px;border-radius:50%;flex-shrink:0;display:inline-block}
+/* left */
+#left{width:248px;background:var(--bg-surface);border-right:1px solid var(--border-subtle);display:flex;flex-direction:column}
+.search{margin:12px 14px;height:30px;border-radius:7px;background:var(--bg-elevated);display:flex;align-items:center;padding:0 10px;color:var(--text-faint);font-size:12.5px}
+.section-label{display:flex;justify-content:space-between;padding:6px 16px;font-size:12px;color:var(--text-faint)}
+.trow{margin:1px 8px;padding:7px 10px;border-radius:7px}
+.trow.on{background:var(--bg-elevated)}
+.trow .t{display:flex;align-items:center;gap:7px;color:var(--text-main);font-weight:500;font-size:13px}
+.trow .m{font-size:11.5px;color:var(--text-faint);padding-left:14px;margin-top:2px}
+.nb{margin-left:auto;font-size:10.5px;font-weight:600;color:#b45309;background:rgba(245,158,11,.14);border-radius:999px;padding:1px 7px}
+/* center */
+#center{flex:1;display:flex;flex-direction:column;min-width:0}
+.crumb{font-size:15px;color:var(--text-sub)} .crumb b{color:var(--text-main);font-weight:600}
+.status{font-size:13px;color:var(--text-faint);display:flex;align-items:center;gap:6px;white-space:nowrap}
+.goal{padding:10px 20px 12px;border-bottom:1px solid var(--border-subtle);color:var(--text-body);font-size:13.5px;display:flex;align-items:center;gap:10px}
+.goal .tx{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tagp{font-size:12px;color:var(--text-sub);border:1px solid var(--border-medium);border-radius:999px;padding:1px 9px}
+#scroll{flex:1;overflow:hidden;padding:14px 0 16px}
+.stream{max-width:760px;margin:0 auto;padding:0 20px}
+.needs{position:sticky;top:0;z-index:3;box-shadow:0 0 0 8px var(--bg-canvas);background:#fdf6ea;display:flex;align-items:center;gap:10px;background:#fdf3e1;border:1px solid #f8d9a0;border-radius:9px;padding:9px 12px;color:#92400e;margin-bottom:6px;font-size:12.5px}
+.needs b{font-weight:600}.needs .go{margin-left:auto;color:#b45309;font-weight:500}
+.day-sep{display:flex;align-items:center;gap:12px;margin:16px 0 8px;font-size:11px;color:var(--text-faint)}
+.day-sep::before,.day-sep::after{content:'';flex:1;height:1px;background:var(--border-subtle)}
+/* agent msg (their style) */
+.msg{display:grid;grid-template-columns:28px minmax(0,1fr);gap:10px;padding:6px 0}
+.avatar{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:999px;font-size:11px;font-weight:600;letter-spacing:.02em;color:var(--hue);background:color-mix(in srgb,var(--hue) 16%,transparent)}
+.msg-head{display:flex;align-items:baseline;gap:8px;height:22px;line-height:22px}
+.msg-author{font-weight:600;color:var(--text-main)}
+.msg-kind{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-faint)}
+.msg-kind .tick{width:6px;height:6px;border-radius:999px;background:var(--tick)}
+.msg-time{font-size:12px;color:var(--text-faint)}
+.msg-text{font-size:14px;line-height:1.65;color:var(--text-body)}
+.file-link{display:inline-flex;align-items:center;gap:6px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--text-sub)}
+.file-link svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.6}
+.files{display:flex;gap:16px;margin-top:8px}
+/* storyline */
+.sb{position:relative;padding:12px 12px 16px 30px;border-radius:10px;border:1px solid transparent}
+.sb::before{content:'';position:absolute;left:11px;top:0;bottom:0;width:1.5px;background:var(--border-medium)}
+.sb.first::before{top:18px}
+.sb-head{display:flex;align-items:baseline;gap:8px;font-size:13px;line-height:20px}
+.sb-mark{position:absolute;left:4px;top:15px;width:16px;height:14px;line-height:14px;text-align:center;font-style:normal;font-size:11px;color:var(--sb-hue);background:var(--bg-canvas);z-index:1}
+.sb-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:600;color:var(--text-main)}
+.sb-who{flex-shrink:0;white-space:nowrap;font-size:11.5px;padding:0 6px;border-radius:999px;color:var(--sb-hue);background:color-mix(in srgb,var(--sb-hue) 12%,transparent)}
+.sb-tag{flex-shrink:0;white-space:nowrap;font-size:11px;color:var(--text-faint)}
+.sb-meta{flex-shrink:0;margin-left:auto;font-size:11.5px;color:var(--text-faint);white-space:nowrap}
+.sb-out{margin-top:5px;font-size:13.5px;line-height:1.65;color:var(--text-body)}
+.sb-spec{margin-top:4px;font-size:12.5px;color:var(--text-faint);display:flex;gap:6px;white-space:nowrap;overflow:hidden}
+.sb-spec::before{content:'▸';font-size:10px}
+.sb-spec span{overflow:hidden;text-overflow:ellipsis}
+.sb-done .sb-mark{color:var(--accent-green)}
+.sb-blocked{--sb-hue:var(--accent-amber)!important;margin:10px 0;padding:12px 14px 14px 30px;background:color-mix(in srgb,var(--accent-amber) 5%,var(--bg-surface));border-color:color-mix(in srgb,var(--accent-amber) 38%,transparent)}
+.sb-blocked::before,.sb-running::before{display:none}
+.sb-blocked .sb-tag{color:var(--accent-amber)}
+.sb-blocked .sb-mark,.sb-running .sb-mark{background:transparent}
+.sb-running{margin:10px 0;padding:12px 14px 14px 30px;background:color-mix(in srgb,var(--accent-blue) 5%,var(--bg-surface));border-color:color-mix(in srgb,var(--accent-blue) 35%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent-blue) 10%,transparent)}
+.sb-running .sb-tag{color:var(--accent-blue)}
+.dots{display:inline-flex;gap:3px;transform:translateY(-2px)}.dots i{width:4px;height:4px;border-radius:999px;background:var(--accent-blue)}
+.dots i:nth-child(1){opacity:.45}
+.sb-planned{padding-top:10px;padding-bottom:12px}
+.sb-planned::before{background:none;border-left:1.5px dashed color-mix(in srgb,var(--text-faint) 40%,transparent)}
+.sb-planned .sb-mark{top:13px;color:var(--text-faint)}
+.sb-planned .sb-title{font-size:13.5px;font-weight:500}
+/* thread footer (collapsed replies) */
+.tfoot{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px}
+.mini{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:5px;font-size:9px;font-weight:600;color:var(--hue);background:color-mix(in srgb,var(--hue) 16%,transparent)}
+.mini+.mini{margin-left:-4px;box-shadow:0 0 0 1.5px var(--bg-canvas)}
+.tfoot .n{color:var(--accent-blue);font-weight:600}
+.tfoot .last{color:var(--text-faint)}
+.tfoot .reply{margin-left:auto;color:var(--text-faint);display:inline-flex;align-items:center;gap:5px}
+/* expanded thread inside a card */
+.thread{margin-top:10px;border-top:1px solid color-mix(in srgb,var(--accent-amber) 22%,transparent);padding-top:4px}
+.tm{display:grid;grid-template-columns:22px minmax(0,1fr);gap:9px;padding:8px 0}
+.tm .avatar{width:22px;height:22px;font-size:9px}
+.tm .msg-head{height:20px;line-height:20px}
+.tm .msg-author{font-size:12.5px}
+.tm .msg-text{font-size:13.5px}
+.prior{display:flex;align-items:center;gap:8px;font-size:12.5px;white-space:nowrap}
+.prior .pv{color:var(--text-faint);overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
+.prior .chev{font-size:10px;color:var(--text-faint)}
+.quote{margin-top:6px;border-left:2px solid var(--border-medium);padding:2px 10px;color:var(--text-sub);font-size:12.5px}
+.quote .src{display:block;font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:var(--text-faint);margin-bottom:1px}
+.ref{font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:var(--accent-blue);background:color-mix(in srgb,var(--accent-blue) 8%,transparent);border-radius:4px;padding:0 4px}
+.sys{display:flex;align-items:center;gap:8px;padding:4px 0 4px 31px;font-size:11.5px;color:var(--text-faint)}
+.sys::before{content:'';width:12px;height:1px;background:var(--border-medium)}
+.ask{margin-top:6px;padding:8px 11px;border-radius:8px;background:var(--bg-surface);border:1px solid color-mix(in srgb,var(--accent-amber) 35%,transparent);font-size:13.5px;line-height:1.6}
+.ask .q{font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--accent-amber);display:block;margin-bottom:2px}
+.ch{font-size:12.5px;color:var(--text-faint);margin-top:6px;display:flex;gap:6px;align-items:center}
+.ch::before{content:'▸';font-size:10px}
+.ch .a{color:var(--accent-green)}.ch .d{color:var(--red)}
+.comp{margin:8px 0 0 31px;border:1px solid var(--border-medium);border-radius:10px;background:var(--bg-surface)}
+.comp-in{padding:9px 12px 6px;color:var(--text-body);font-size:13.5px;line-height:1.55;min-height:42px}
+.caret{display:inline-block;width:1.5px;height:15px;background:var(--text-main);vertical-align:-3px;margin-left:1px}
+.comp-foot{display:flex;align-items:center;gap:8px;padding:6px 8px 6px 10px;border-top:1px solid var(--border-subtle)}
+.qchip{display:inline-flex;align-items:center;gap:5px;font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--text-sub);background:var(--bg-elevated);border:1px solid var(--border-subtle);border-radius:6px;padding:2px 7px;white-space:nowrap}
+.ib{font-size:12.5px;color:var(--text-faint);padding:0 3px}
+.btn{font-size:12px;font-weight:500;border:1px solid var(--border-subtle);border-radius:6px;padding:4px 10px;color:var(--text-sub);background:var(--bg-elevated);display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.btn.pri{border-color:var(--accent-green);color:var(--accent-green);background:var(--bg-surface)}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--text-faint)}
+.term{width:14px;height:14px;border-radius:3px;background:#18181b;color:#a7f3d0;display:inline-flex;align-items:center;justify-content:center;font-family:ui-monospace,Menlo,monospace;font-size:8px}
+.queued{margin-top:9px;display:flex;align-items:flex-start;gap:9px;padding:7px 10px;border-radius:8px;background:var(--bg-surface);border:1px dashed color-mix(in srgb,var(--accent-blue) 35%,transparent);font-size:12.5px}
+.queued .k{font-size:11px;color:var(--accent-blue);white-space:nowrap;margin-left:auto}
+.next{display:flex;align-items:center;gap:12px;padding:14px 0 0 4px;font-size:13px}
+.next .dots i{background:var(--text-faint);opacity:1}
+.is-target{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent-amber) 20%,transparent)}
+.tgt{flex-shrink:0;font-size:11px;font-weight:600;color:#b45309;background:color-mix(in srgb,var(--accent-amber) 16%,transparent);border-radius:999px;padding:0 7px}
+.rp{flex-shrink:0;font-size:12px;color:var(--text-faint);margin-left:4px}
+.dock{flex-shrink:0;border-top:1px solid var(--border-subtle);background:var(--bg-canvas);padding:10px 0 14px}
+.dock-in{max-width:760px;margin:0 auto;padding:0 20px}
+.target{display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:7px}
+.tchip{display:inline-flex;align-items:center;gap:6px;padding:2px 6px 2px 8px;border-radius:7px;background:color-mix(in srgb,var(--accent-amber) 10%,var(--bg-surface));border:1px solid color-mix(in srgb,var(--accent-amber) 35%,transparent);color:var(--text-main);font-weight:500}
+.tchip .x{color:var(--text-faint);margin-left:2px}
+.hint{margin-left:auto;font-size:11.5px;color:var(--text-faint)}
+.comp2{border:1px solid var(--border-medium);border-radius:10px;background:var(--bg-surface);box-shadow:0 1px 3px rgba(0,0,0,.04)}
+/* right */
+#right{width:380px;background:var(--bg-surface);border-left:1px solid var(--border-subtle);display:flex;flex-direction:column}
+.tabs{display:flex;gap:16px;height:100%;align-items:stretch}
+.tab{display:flex;align-items:center;gap:5px;font-size:12.5px;color:var(--text-sub);border-bottom:2px solid transparent}
+.tab.on{color:var(--text-main);font-weight:600;border-bottom-color:var(--text-main)}
+.tab .c{font-size:10.5px;color:var(--text-faint);font-weight:500}
+.scope{display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--border-subtle);font-size:12px;color:var(--text-sub)}
+.seg{display:flex;background:var(--bg-elevated);border-radius:7px;padding:2px}
+.seg span{padding:3px 10px;border-radius:5px;font-size:11.5px}
+.seg span.on{background:var(--bg-surface);color:var(--text-main);font-weight:500;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.art{margin:10px 14px 0;border:1px solid var(--border-subtle);border-radius:9px}
+.art.open{border-color:var(--border-medium)}
+.art-h{display:flex;align-items:center;gap:8px;padding:8px 11px;font-size:12.5px}
+.art-h b{font-weight:600;color:var(--text-main);font-family:ui-monospace,Menlo,monospace;font-size:12px}
+.art-h .from{margin-left:auto;font-size:11px;color:var(--text-faint);display:flex;align-items:center;gap:5px}
+.doc{border-top:1px solid var(--border-subtle);padding:10px 12px;font-size:12.5px;line-height:1.6}
+.doc h4{font-size:13px;color:var(--text-main);font-weight:600;margin-bottom:4px}
+.doc p+p{margin-top:6px}
+.sel{background:rgba(59,130,246,.18);border-radius:2px}
+.qpop{display:inline-flex;align-items:center;gap:6px;margin:6px 0 2px;background:var(--text-main);color:#fff;border-radius:7px;padding:4px 10px;font-size:11.5px;font-weight:500;box-shadow:0 6px 16px rgba(0,0,0,.18)}
+.qpop .k{opacity:.6;font-family:ui-monospace,Menlo,monospace;font-size:10.5px}
+.diff{border-top:1px solid var(--border-subtle);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:1.65;padding:6px 0}
+.diff div{padding:0 12px;white-space:pre;color:var(--text-sub)}
+.diff .a{background:rgba(16,185,129,.09);color:#065f46}.diff .d{background:rgba(239,68,68,.08);color:#991b1b}.diff .h{color:var(--text-faint)}
+.session-cta{margin:12px 14px;border:1px solid var(--border-subtle);border-radius:9px;padding:10px 12px;display:flex;gap:10px;align-items:flex-start;background:var(--bg-canvas)}
+.term-lg{width:26px;height:26px;border-radius:6px;background:#18181b;color:#a7f3d0;display:flex;align-items:center;justify-content:center;font-family:ui-monospace,Menlo,monospace;font-size:11px;flex-shrink:0}
+</style>
+<style>
+body{height:1150px}
+.sb-mark.amber{color:var(--accent-amber)}
+.tag-amber{color:var(--accent-amber)!important}
+.sub-thread{margin:10px 0 0 2px;padding-left:16px;border-left:1.5px solid var(--border-medium)}
+.st{display:grid;grid-template-columns:20px minmax(0,1fr);gap:9px;padding:6px 0}
+.st .avatar{width:20px;height:20px;font-size:8.5px}
+.st .h{display:flex;align-items:baseline;gap:7px;font-size:12px;line-height:20px}
+.st .h b{font-weight:600;color:var(--text-main);font-size:12.5px}
+.st .h .t{color:var(--text-faint)}
+.st .x{font-size:13.5px;line-height:1.6;color:var(--text-body)}
+.st .one{display:flex;align-items:baseline;gap:7px;font-size:12.5px;line-height:20px;white-space:nowrap}
+.st .one .pv{color:var(--text-faint);overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
+.st .q{margin-top:5px;padding-left:10px;border-left:2px solid var(--accent-amber);font-size:13.5px;line-height:1.6}
+.st .q b{color:#b45309;font-weight:600}
+.st .quote{margin-top:4px}
+.st .files{margin-top:5px;gap:14px}
+.st .files .file-link{font-size:11.5px}
+.sys2{padding:2px 0 2px 29px;font-size:11.5px;color:var(--text-faint)}
+.mini-reply{display:grid;grid-template-columns:20px minmax(0,1fr);gap:9px;padding:6px 0 2px}
+.mini-reply .avatar{width:20px;height:20px;font-size:8.5px}
+.mr{display:flex;align-items:center;gap:8px;border:1px solid var(--border-medium);border-radius:8px;background:var(--bg-surface);padding:5px 6px 5px 10px;min-height:32px}
+.mr .in{flex:1;min-width:0;font-size:13px;line-height:1.5;color:var(--text-body)}
+.mr .ic{font-size:12px;color:var(--text-faint);padding:0 3px}
+.mr .send{font-size:12px;font-weight:500;color:var(--accent-green);padding:2px 8px;border-radius:6px}
+.mr-hint{padding:3px 0 0 29px;font-size:11px;color:var(--text-faint);display:flex;gap:12px}
+.toggle{font-size:12px;color:var(--accent-blue);font-weight:600}
+.reply-link{font-size:12px;color:var(--text-faint);margin-left:auto}
+</style></head>
+<body>
+<svg width="0" height="0" style="position:absolute"><symbol id="f" viewBox="0 0 16 16"><path d="M4 1.5h5l3.5 3.5v9.5h-8.5z M9 1.5V5h3.5"/></symbol></svg>
+
+<aside id="left">
+  <div class="bar"><span style="font-weight:600;color:var(--text-main)">blast</span><span class="faint">/</span><span class="sub">blast</span><span class="dot" style="background:var(--accent-green);width:6px;height:6px;margin-left:auto"></span></div>
+  <div class="search">⌕&nbsp; Search</div>
+  <div class="section-label"><span>Tasks 7</span><span>Open ▾</span></div>
+  <div class="trow on"><div class="t"><span class="dot" style="background:var(--accent-blue)"></span>Redesign cache eviction<span class="nb">1</span></div><div class="m">t14 · auto · 4 items · 2m</div></div>
+  <div class="trow"><div class="t"><span class="dot" style="background:var(--accent-blue)"></span>Retry a blocked item with…</div><div class="m">t3 · auto · 2 items · 12m</div></div>
+  <div class="trow"><div class="t"><span class="dot" style="background:var(--accent-amber)"></span>Wire the gb-fx bot<span class="nb">1</span></div><div class="m">t1 · auto · 5 items · 1h</div></div>
+  <div class="trow"><div class="t"><span class="dot" style="background:var(--text-faint)"></span>Bot deploy with compose</div><div class="m">t2 · proposal · 3h</div></div>
+  <div class="trow"><div class="t"><span class="dot" style="background:var(--accent-green)"></span>Planner cost cap per task</div><div class="m">t11 · resolved · 1d</div></div>
+  <div class="section-label" style="margin-top:12px"><span>Files 14</span></div>
+</aside>
+
+<main id="center">
+  <div class="bar">
+    <span class="crumb">Tasks <span class="faint" style="margin:0 6px">/</span><b>t14 Redesign cache eviction</b></span>
+    <span class="status"><span class="dot" style="background:var(--accent-blue);width:6px;height:6px"></span>Running · 1/4 done, 1 running, 1 blocked · $1.84 of $5.00</span>
+    <span style="margin-left:auto" class="faint">⋮</span>
+  </div>
+  <div class="goal"><span class="tx">Replace the FIFO evictor with a policy that keeps p99 flat under the 50 MB cap, without breaking HOLD/RELEASE ordering.</span><span class="tagp">auto</span><span class="faint" style="font-size:12.5px;white-space:nowrap">2 constraints ⌄</span></div>
+
+  <div id="scroll"><div class="stream">
+    <div class="needs"><span>⚑</span><span><b>Needs you</b> · Implement LRU policy is blocked and asks how to handle <code>held()</code> ordering</span><span class="go">Jump ↓</span></div>
+
+    <div class="day-sep">Today</div>
+
+    <div class="msg" style="--hue:var(--planner)"><span class="avatar">PL</span><div>
+      <div class="msg-head"><span class="msg-author">planner</span><span class="msg-kind" style="--tick:var(--planner)"><span class="tick"></span>plan</span><span class="msg-time">09:12 AM</span></div>
+      <div class="msg-text"><b style="color:var(--text-main)">Plan:</b> measure LRU memory first, then implement LRU behind the 50 MB cap, benchmark p99 under HOLD, and review the change.</div>
+    </div></div>
+
+    <div class="sb sb-done first" style="--sb-hue:var(--explorer);margin-top:6px">
+      <i class="sb-mark">●</i>
+      <div class="sb-head"><b class="sb-title">Measure LRU memory</b><span class="sb-who">explorer</span><span class="sb-meta">09:31 AM · 2 turns · $0.142</span></div>
+      <div class="sb-out">LRU holds 38 MB at 10k keys with a p99 lookup of 0.4 ms. Following up on the shard question: 8 shards keep contention at 4% at 200 rps; 16 gains nothing.</div>
+      <div class="files"><span class="file-link"><svg><use href="#f"/></svg>refs/t14.2-lock-notes.md</span></div>
+      <div class="tfoot"><span class="mini" style="--hue:var(--me)">CH</span><span class="mini" style="--hue:var(--explorer)">EX</span><span class="toggle">▸ 2 replies</span><span class="last">last reply 09:48 AM</span><span class="reply-link">↩ Reply</span></div>
+    </div>
+
+    <div class="sb" style="--sb-hue:var(--implementer)">
+      <i class="sb-mark amber">✕</i>
+      <div class="sb-head"><b class="sb-title">Implement LRU policy</b><span class="sb-who">implementer</span><span class="sb-tag tag-amber">blocked · needs your reply</span><span class="sb-meta">10:04 AM · 2 turns · $0.981</span></div>
+      <div class="sb-spec"><span>Replace the FIFO evictor in blast/core/memory.py with LRU, keeping the 50 MB cap; tests pass, p99 unchanged.</span></div>
+
+      <div class="sub-thread">
+        <div class="st" style="--hue:var(--implementer)"><span class="avatar">IM</span><div class="one"><b style="color:var(--text-sub);font-weight:600">implementer</b><span class="faint">turn 1 · blocked</span><span class="pv">test_concurrency fails under the new global lock</span><span class="faint" style="font-size:10px">▸</span></div></div>
+
+        <div class="st" style="--hue:var(--me)"><span class="avatar">CH</span><div>
+          <div class="h"><b>Chuan</b><span class="t">09:52 AM</span></div>
+          <div class="x">Use one lock per shard, like the bus does. The shard count from <span class="ref">@measure-lru</span> is fine.</div>
+          <div class="quote"><span class="src">blast/bus.py · L88–94</span>self._locks = [threading.Lock() for _ in range(shards)]</div>
+        </div></div>
+
+        <div class="sys2">— turn 2 · resumed session 7f3a9c21</div>
+
+        <div class="st" style="--hue:var(--implementer)"><span class="avatar">IM</span><div>
+          <div class="h"><b>implementer</b><span class="t">10:04 AM · 182s · $0.571</span></div>
+          <div class="x">Switched to 8 shard locks and <code>test_concurrency</code> passes. Nothing is committed yet.</div>
+          <div class="q"><b>Question</b> · Per-shard locks break the ordering <code>held()</code> relies on when a HOLD lands mid-eviction. Keep a global lock only for HOLD/RELEASE, or rework <code>held()</code> to read a snapshot?</div>
+          <div class="files"><span class="file-link"><svg><use href="#f"/></svg>refs/t14.3-handoff.md</span><span class="file-link" style="font-family:inherit;color:var(--text-faint)">▸ Changes · 4 files <span style="color:var(--accent-green)">+96</span> <span style="color:var(--red)">−31</span></span></div>
+        </div></div>
+
+        <div class="mini-reply" style="--hue:var(--me)"><span class="avatar">CH</span>
+          <div class="mr">
+            <span class="in">Keep the global lock only for HOLD/RELEASE; snapshot reads are out of scope.<span class="caret"></span></span>
+            <span class="qchip" style="font-size:10.5px">❝ lock-notes · L12</span>
+            <span class="ic" title="Start fresh">↺</span><span class="ic" title="Open session"><span class="term">&gt;_</span></span>
+            <span class="send">Reply ↵</span>
+          </div>
+        </div>
+        <div class="mr-hint"><span>@ item · # task · [[ ref</span><span>↺ start fresh</span><span>&gt;_ open session</span><span style="margin-left:auto">Drop item</span></div>
+      </div>
+    </div>
+
+    <div class="sb sb-running" style="--sb-hue:var(--explorer)">
+      <i class="sb-mark"><span class="dots"><i></i><i></i><i></i></span></i>
+      <div class="sb-head"><b class="sb-title">Benchmark p99 under HOLD</b><span class="sb-who">explorer</span><span class="sb-tag">working</span><span class="sb-meta">10:06 AM</span></div>
+      <div class="sb-spec"><span>Run the push benchmark with HOLD/RELEASE every 2 s and report p50/p99 against FIFO.</span></div>
+      <div class="sub-thread" style="margin-top:8px">
+        <div class="st" style="--hue:var(--me);padding:2px 0"><span class="avatar">CH</span><div class="one"><b>Chuan</b><span style="color:var(--text-body)">Also try 32 concurrent writers.</span><span class="pv"></span><span style="color:var(--accent-blue);font-size:11.5px">queued · runs after this turn</span></div></div>
+      </div>
+    </div>
+
+    <div class="sb sb-planned" style="--sb-hue:var(--reviewer)">
+      <i class="sb-mark">○</i>
+      <div class="sb-head"><b class="sb-title">Review the change</b><span class="sb-who">reviewer</span></div>
+      <div class="sb-spec"><span>Check the uncommitted diff from Implement LRU policy against t14: HOLD ordering, lock order, tests.</span></div>
+    </div>
+
+    <div class="next"><span class="dots"><i></i><i></i><i></i></span><span style="color:var(--text-main)">Next</span><span class="faint">waits for your reply on Implement LRU policy</span></div>
+  </div></div>
+
+  <div class="dock"><div class="dock-in">
+    <div class="comp2" style="display:flex;align-items:center;padding:8px 10px 8px 12px;gap:8px">
+      <span class="faint" style="flex:1;font-size:13.5px">Message the planner…</span>
+      <span class="ib">@</span><span class="ib">#</span><span class="btn">Send</span>
+    </div>
+  </div></div>
+</main>
+
+<aside id="right">
+  <div class="bar" style="padding-top:0;padding-bottom:0">
+    <div class="tabs"><span class="tab">Reports <span class="c">3</span></span><span class="tab on">Refs <span class="c">4</span></span><span class="tab">Changes <span class="c">1</span></span><span class="tab">Files <span class="c">6</span></span></div>
+  </div>
+  <div class="scope"><span>Scope</span><div class="seg"><span class="on">This thread</span><span>All</span></div><span class="faint" style="margin-left:auto">Implement LRU policy</span></div>
+
+  <div class="art open">
+    <div class="art-h"><svg width="13" height="13" style="fill:none;stroke:var(--text-sub);stroke-width:1.6"><use href="#f"/></svg><b>t14.2-lock-notes.md</b><span class="from"><span class="dot" style="background:var(--explorer)"></span>measure-lru</span></div>
+    <div class="doc">
+      <h4>Lock contention under HOLD</h4>
+      <p>The scheduler re-reads the board after every append, so <span class="sel">a HOLD written while an eviction holds a shard lock is only seen on the next pass; ordering is preserved only if HOLD takes every shard lock.</span></p>
+      <div class="qpop">❝ Quote in reply <span class="k">⌘⇧Q</span></div>
+      <p class="sub">With 8 shards, contention drops from 31% to 4% at 200 rps.</p>
+    </div>
+  </div>
+
+  <div class="art">
+    <div class="art-h"><span class="sub">±</span><b>t14.3-implement-lru.diff</b><span class="from">turn 2 · 4 files</span></div>
+    <div class="diff">
+      <div class="h">@@ blast/core/memory.py:212 @@</div>
+      <div class="d">-        with self._lock:</div>
+      <div class="a">+        with self._locks[self._shard(key)]:</div>
+      <div class="a">+            self._touch(key)</div>
+      <div>             self._evict_if_full()</div>
+    </div>
+  </div>
+
+  <div class="art"><div class="art-h"><svg width="13" height="13" style="fill:none;stroke:var(--text-sub);stroke-width:1.6"><use href="#f"/></svg><b>t14.3-handoff.md</b><span class="from"><span class="dot" style="background:var(--implementer)"></span>turn 2</span></div></div>
+
+  <div class="session-cta">
+    <span class="term-lg">&gt;_</span>
+    <div style="font-size:12px;line-height:1.5"><div style="font-weight:600;color:var(--text-main)">Open an interactive session</div>
+      <div class="sub">Resumes session 7f3a9c21 in .worktrees/t14. The item is held while it's open.</div>
+      <div class="mono faint" style="font-size:10.5px;margin-top:4px">blast session t14/implement-lru</div></div>
+  </div>
+</aside>
+</body></html>
