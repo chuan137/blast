@@ -681,9 +681,11 @@
     details > summary::-webkit-details-marker { display: none; }
     details > summary { list-style: none; }
     /* ---- Item thread view (#<task>/<item>; app/item-view.js, composer.js, right-timeline.js) ---- */
-    .item-crumb { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+    .item-crumb { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
+    body.item-open #task-title-text { flex-shrink: 0; cursor: pointer; }
+    body.item-open #task-title-text:hover { text-decoration: underline; text-underline-offset: 3px; }
     .th-crumb-sep { color: var(--text-faint); }
-    .th-crumb-item { font-size: 15px; font-weight: 600; color: var(--text-main); min-width: 0; }
+    .th-crumb-item { font-size: 15px; font-weight: 600; color: var(--text-main); min-width: 0; max-width: clamp(120px, 32cqw, 360px); }
     .th-back { margin-left: auto; flex-shrink: 0; font-size: 13px; color: var(--text-faint); white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
     .th-back:hover { color: var(--text-main); }
     .th-back .kbd, .item-crumb .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; border: 1px solid var(--border-medium); border-radius: 4px; padding: 0 4px; }
@@ -753,11 +755,15 @@
     .th-ref { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 8%, transparent); border-radius: 4px; padding: 0 4px; }
     .th-sys { display: flex; align-items: center; gap: 12px; margin: 8px 0; font-size: 11.5px; color: var(--text-faint); }
     .th-sys::before, .th-sys::after { content: ''; flex: 1; height: 1px; background: var(--border-subtle); }
+    .th-status { margin: 18px 0 4px; padding-top: 10px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-faint); }
+    .th-status.is-working { color: var(--text-sub); }
     .th-sys.is-warn { color: var(--accent-amber); }
     .th-empty { padding: 16px 0; color: var(--text-faint); font-size: 13px; }
     /* the docked composer */
     .item-dock { flex-shrink: 0; border-top: 1px solid var(--border-subtle); background: var(--bg-canvas); padding: 10px 24px 14px; }
-    .item-dock > .cmp { max-width: 760px; margin: 0 auto; }
+    .item-dock > .cmp, .item-dock > .cmp-status { max-width: 760px; margin: 0 auto; }
+    .cmp-status { padding: 0 2px 6px; font-size: 12px; color: var(--text-faint); }
+    .cmp-status.is-working { color: var(--text-sub); }
     .cmp { position: relative; border: 1px solid var(--border-medium); border-radius: 10px; background: var(--bg-surface); box-shadow: 0 1px 3px rgba(0, 0, 0, .04); }
     .cmp-in { display: block; width: 100%; resize: none; border: 0; outline: none; background: transparent; padding: 9px 12px 6px; color: var(--text-body); font: inherit; font-size: 13.5px; line-height: 1.55; min-height: 52px; user-select: text; }
     .cmp.is-compact .cmp-in { min-height: 36px; }
@@ -845,9 +851,9 @@
     .rt-r1 { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
     /* centred on the line (left 13px, 1.5px wide) and opaque, so the line stops at its edge */
     .rt-mark.rt-q { box-sizing: border-box; left: 6px; top: 9px; width: 16px; height: 16px; display: inline-flex; background: var(--bg-surface); align-items: center; justify-content: center;
-      border-radius: 999px; font-size: 9.5px; font-weight: 700; line-height: 1; color: var(--accent-amber); border: 1.5px solid var(--accent-amber); }
-    .rt-mark.rt-q.is-done { color: #fff; background: var(--text-faint); border-color: var(--text-faint); }
-    .rt-mark.rt-q.is-off { color: var(--text-faint); border-color: var(--border-subtle); }
+      font-size: 12px; font-weight: 700; line-height: 1; color: var(--accent-amber); }
+    .rt-mark.rt-q.is-done { color: var(--text-faint); }
+    .rt-mark.rt-q.is-off { color: var(--text-faint); }
     .rt-title { font-size: 13px; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
     .rt-item.is-planned .rt-title { font-weight: 500; }
     .rt-item .sb-who { font-size: 10.5px; }
@@ -857,8 +863,8 @@
     html.dark .rt-pv.is-amber { color: var(--accent-amber) !important; }
     .rt-cnt { margin-top: 3px; font-size: 11px; color: var(--accent-blue); font-weight: 600; }
     .rt-item.is-open { background: var(--bg-elevated); }
-    .rt-item.is-open .rt-mark { background: transparent; }
-    .rt-item.is-open .rt-mark.rt-q:not(.is-done), .rt-item:hover .rt-mark.rt-q:not(.is-done) { background: var(--bg-elevated); }
+    .rt-item.is-open .rt-mark { background: var(--bg-elevated); }
+    .rt-item.is-open .rt-mark.rt-q, .rt-item:hover .rt-mark.rt-q { background: var(--bg-elevated); }
     .rt-item.is-open .rt-cnt { color: var(--text-sub); }
     .rt-sec { margin: 14px 14px 0; padding-top: 12px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-faint); display: flex; justify-content: space-between; }
     .rt-arts { padding: 6px 14px 16px; }
@@ -934,7 +940,7 @@
           <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 4.5v15"/></svg>
         </button>
         <div class="flex items-center gap-2 min-w-0 flex-1 text-[14px]">
-          <span id="task-title-text" class="bar-title truncate"></span>
+          <span id="task-title-text" class="bar-title truncate" onclick="if (document.body.classList.contains('item-open')) closeItem();"></span>
           <!-- Task status lives inline with the title: no extra row -->
           <!-- status, plus one short fact: progress, or the agent at work (the rest is in the tooltip) -->
           <span id="task-status-pill" class="status-quiet"><span class="dot"></span><span id="task-status-text"></span><span class="sep hidden">·</span><span id="task-turns-badge" class="fact"></span></span>
@@ -1868,12 +1874,13 @@
       var grew = thread.blocks.length > itemViewState.blocks;
 
       window.blastUI.renderItemView(document.getElementById('view-item'), {
-        task: task, item: it, thread: thread, header: header, composerReason: comp.visible ? '' : comp.reason, ctx: ITEM_CTX });
+        task: task, item: it, thread: thread, header: header, composerReason: comp.visible ? '' : comp.reason, dockStatus: comp.visible, ctx: ITEM_CTX });
       var dock = document.getElementById('item-dock');
       dock.classList.toggle('hidden', !comp.visible);
       if (comp.visible) {
         window.blastUI.renderComposer(dock, {
           draftKey: task.id + ':' + it.key, buttons: comp.buttons, placeholder: comp.placeholder, autoFocus: focusComposerOnce,
+          status: it.role === 'human' ? questionStatus(it, thread) : null,
           candidates: function(trigger, query) { return completionCandidates(task, FILES_DATA, trigger, query); },
           onAction: function(act, text) { return itemComposerAction(task.id, it.key, act, text, comp); },
         });

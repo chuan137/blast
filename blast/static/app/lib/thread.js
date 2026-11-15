@@ -211,6 +211,20 @@ export function resumeCommand(thread) {
   return '';
 }
 
+// The status line under a question's thread: where the conversation with the agent stands.
+export function questionStatus(it, thread) {
+  if (it.state === 'done') return { tone: 'done', text: 'Resolved' };
+  if (it.state === 'dropped') return { tone: 'off', text: 'Dropped' };
+  const turns = (thread && thread.turns) || [], last = turns[turns.length - 1] || null;
+  if (last && !last.finish) return { tone: 'working', text: 'Unresolved · agent session working…' };
+  const replies = ((thread && thread.replies) || []).filter(function(r) { return !r.reject; });
+  const lastReply = replies[replies.length - 1] || null;
+  if (lastReply && (!last || lastReply.seq > last.start.seq)) {
+    return { tone: 'open', text: 'Unresolved · no agent is working on it · resume the session to answer your reply' };
+  }
+  return { tone: 'open', text: 'Unresolved · awaiting your reply' };
+}
+
 export function itemStateLabel(it) {
   if (it.waits_for === 'answer') return it.question ? 'asks you' : 'needs your answer';
   if (it.waits_for === 'approval') return 'needs your approval';

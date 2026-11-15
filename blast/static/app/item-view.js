@@ -11,7 +11,7 @@ import { FileLinks } from './file-link.js';
 import { SpeakerMark, SpeakerName } from './blocks.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, cleanLead, entryFiles, fmtClock, fmtFull, plural,
-  briefText, pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
+  briefText, pendingLabel, questionStatus, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
   speakerModel, askerOf, entriesOf,
 } from './lib/index.js';
 
@@ -160,12 +160,17 @@ function Question({ task, item }) {
   </article>`;
 }
 
-export function ItemView({ task, item, thread, header, composerReason, ctx }) {
+function QuestionStatus({ item, thread }) {
+  const st = questionStatus(item, thread);
+  return html`<div class=${cx('th-status', 'is-' + st.tone)}>${st.text}</div>`;
+}
+
+export function ItemView({ task, item, thread, header, composerReason, dockStatus, ctx }) {
   const keys = itemsOf(task).map((i) => i.key);
   const question = item.role === 'human';
   const brief = question ? null : briefText(item, thread.brief);
   return html`<div class="th-view" key=${task.id + '/' + item.key}>
-    <${ItemHeader} header=${header} brief=${brief} onCopy=${ctx.copyText} question=${question} />
+    ${question ? null : html`<${ItemHeader} header=${header} brief=${brief} onCopy=${ctx.copyText} />`}
     <div class="th-convo">
       ${question ? html`<${Question} task=${task} item=${item} />` : null}
       ${thread.blocks.length || question ? null : html`<div class="th-empty">Nothing has run yet${item.state === 'waiting' ? ': the item waits for its dependencies' : ''}.</div>`}
@@ -178,13 +183,22 @@ export function ItemView({ task, item, thread, header, composerReason, ctx }) {
         return html`<${Record} key=${b.e.id} e=${b.e} />`;
       })}
       ${composerReason ? html`<div class="th-sys">${composerReason}</div>` : null}
+      ${question && !dockStatus ? html`<${QuestionStatus} item=${item} thread=${thread} />` : null}
     </div>
   </div>`;
 }
 
+// The crumb gives the start of the title, cut after a whole word (the thread shows it in full)
+function crumbTitle(title, max = 32) {
+  const t = String(title || '');
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max + 1), at = cut.lastIndexOf(' ');
+  return (at > 12 ? cut.slice(0, at) : t.slice(0, max)).replace(/[\s,;:.\-–—]+$/, '') + '…';
+}
+
 // " / Item title    ← Back to timeline  Esc" after the task title in the center bar: no "Tasks /", no t<n>
 export function ItemCrumb({ title, onBack }) {
-  return html`<span class="th-crumb-sep">/</span><b class="th-crumb-item truncate" title=${title}>${title}</b>
+  return html`<span class="th-crumb-sep">/</span><b class="th-crumb-item truncate" title=${title}>${crumbTitle(title)}</b>
     <button type="button" class="th-back" onClick=${onBack} title="Back to the timeline (Esc)">← Back to timeline <span class="kbd">Esc</span></button>`;
 }
 

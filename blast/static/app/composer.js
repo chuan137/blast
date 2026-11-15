@@ -9,6 +9,7 @@
 //   onAction      (act, text) => Promise<boolean> | boolean: text is the quote block plus what was
 //                 typed (lib/thread.js composeText); true clears the draft and the quote
 //   candidates    (trigger, query) => [{ value, label, hint }], or null for no completion
+//   status        { tone, text }: a line above the box (a question's state)
 //   placeholder, compact (one line: Enter sends), disabled, note (a line under the box), autoFocus,
 //   onEscape      Esc in the box (with no completion list open) calls this instead of leaving the box
 import { useState, useRef, useEffect } from 'preact/hooks';
@@ -20,7 +21,7 @@ const cx = (...parts) => parts.filter(Boolean).join(' ');
 const TRIGGERS = ['@', '#', '[['];
 const TRIGGER_TIP = { '@': 'Mention an item', '#': 'Cite a record', '[[': 'Cite a ref' };
 
-export function Composer({ draftKey, buttons, onAction, candidates, placeholder, compact, disabled, note, autoFocus, onEscape }) {
+export function Composer({ status, draftKey, buttons, onAction, candidates, placeholder, compact, disabled, note, autoFocus, onEscape }) {
   const value = drafts.get(draftKey);
   const quote = quotes.get(draftKey);
   const [popState, setPop] = useState(null);   // { key, token, list, sel }: a list for another draft is not shown
@@ -92,7 +93,7 @@ export function Composer({ draftKey, buttons, onAction, candidates, placeholder,
     complete(text, caret);
   };
 
-  return html`<div class=${cx('cmp', compact && 'is-compact', disabled && 'is-disabled')} data-draft=${draftKey}>
+  return html`${status ? html`<div class=${cx('cmp-status', 'is-' + status.tone)}>${status.text}</div>` : null}<div class=${cx('cmp', compact && 'is-compact', disabled && 'is-disabled')} data-draft=${draftKey}>
     ${pop ? html`<div class="cmp-pop" role="listbox">${pop.list.map((c, i) => html`
       <div key=${c.value} role="option" aria-selected=${String(i === pop.sel)} class=${cx('cmp-opt', i === pop.sel && 'is-sel')}
         onMouseDown=${(e) => { e.preventDefault(); pick(c); }}>
