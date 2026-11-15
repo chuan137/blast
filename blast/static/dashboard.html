@@ -843,11 +843,10 @@
     .rt-mark { position: absolute; left: 6px; top: 10px; width: 16px; text-align: center; font-size: 10.5px; font-style: normal; background: var(--bg-surface); z-index: 1; line-height: 14px; color: var(--text-faint); }
     .rt-item:hover .rt-mark { background: var(--bg-elevated); }
     .rt-r1 { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
-    .rt-flag { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; height: 18px; padding: 0 6px;
-      border-radius: 5px; font-size: 11px; line-height: 1; color: #b45309; cursor: pointer;
-      background: color-mix(in srgb, var(--accent-amber) 18%, transparent); border: 1px solid color-mix(in srgb, var(--accent-amber) 45%, transparent); }
-    html.dark .rt-flag { color: var(--accent-amber); }
-    .rt-flag:hover { background: color-mix(in srgb, var(--accent-amber) 30%, transparent); }
+    .rt-mark.rt-q { left: 7px; top: 10px; width: 15px; height: 15px; display: inline-flex; align-items: center; justify-content: center;
+      border-radius: 999px; font-size: 9.5px; font-weight: 700; line-height: 1; color: var(--accent-amber); border: 1.5px solid var(--accent-amber); }
+    .rt-mark.rt-q.is-done { color: #fff; background: var(--text-faint); border-color: var(--text-faint); }
+    .rt-mark.rt-q.is-off { color: var(--text-faint); border-color: var(--border-subtle); }
     .rt-title { font-size: 13px; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
     .rt-item.is-planned .rt-title { font-weight: 500; }
     .rt-item .sb-who { font-size: 10.5px; }

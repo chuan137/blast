@@ -448,7 +448,7 @@ export function compactTimeline(task, openKey) {
       // a question is the agent's to the person: no 'human' role pill
       kind: 'item', key: it.key, title: it.title || it.key, role: it.role === 'human' ? '' : it.role || 'agent', st: st, meta: meta,
       preview: preview.replace(/`/g, ''), tone: tone, count: c.count, open: it.key === openKey,
-      flag: !!it.waits_for,  // waits for a person: a yellow flag that opens its thread to answer
+      question: it.role === 'human',  // its marker is the question badge: ? while open, ✓ once resolved
     };
   });
 }

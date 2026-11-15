@@ -32,10 +32,10 @@ function Row({ r, onOpen }) {
   return html`<div class=${cx('rt-item', r.open && 'is-open', r.st === 'planned' && 'is-planned')} role="button" tabindex="0"
       style=${'--sb-hue: ' + (ROLE_HUE[r.role] || 'var(--text-faint)')} data-key=${r.key}
       onClick=${() => onOpen(r.key)} onKeyDown=${(e) => { if (e.key === 'Enter') onOpen(r.key); }}>
-    <i class=${cx('rt-mark', tone && 'is-' + tone)}>${r.st === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[r.st] || '○'}</i>
+    ${r.question ? html`<i class=${cx('rt-mark', 'rt-q', 'is-' + (r.st === 'done' ? 'done' : r.st === 'dropped' || r.st === 'blocked' ? 'off' : 'open'))}
+        title=${r.st === 'done' ? 'Resolved' : 'Waits for your answer'}>${r.st === 'done' ? '✓' : r.st === 'dropped' ? '–' : r.st === 'blocked' ? '!' : '?'}</i>`
+      : html`<i class=${cx('rt-mark', tone && 'is-' + tone)}>${r.st === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[r.st] || '○'}</i>`}
     <div class="rt-r1"><span class="rt-title">${r.title}</span>${r.role ? html`<span class="sb-who">${r.role}</span>` : null}
-      ${r.flag ? html`<button type="button" class="rt-flag" title="Waits for you: open to answer"
-        onClick=${(e) => { e.stopPropagation(); onOpen(r.key, { focus: true }); }}>⚑</button>` : null}
       <span class=${cx('rt-meta', r.st === 'running' && 'is-blue')}>${r.meta}</span></div>
     ${r.preview ? html`<div class=${cx('rt-pv', r.tone && 'is-' + r.tone)}>${r.preview}</div>` : null}
     ${r.count || r.open ? html`<div class="rt-cnt">${r.count ? r.count + (r.count === 1 ? ' reply' : ' replies') : ''}${r.open ? (r.count ? ' · ' : '') + 'open' : ''}</div>` : null}
