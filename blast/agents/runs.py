@@ -74,7 +74,8 @@ def running_keys(entries: Sequence[Dict[str, Any]], now: Optional[float] = None,
 
 def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str], *,
                  max_age: Optional[float] = None, model: Optional[str] = None,
-                 item: Optional[str] = None, now: Optional[float] = None) -> Optional[Tuple[str, int]]:
+                 item: Optional[str] = None, failed: bool = False,
+                 now: Optional[float] = None) -> Optional[Tuple[str, int]]:
     """(session_id, runs in that session) to resume for ``role`` in ``cwd``, or None.
 
     Only a session whose latest run finished ``ok`` is resumed. After an error, timeout
@@ -84,15 +85,17 @@ def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str
     ``max_age``: resume only if that run finished at most this many seconds ago, so the
     resumed session still hits the prompt cache. ``model``: resume only a session that ran
     on this model (the cache is per model). ``item``: only runs of this work item count (the
-    session of an answered ASK).
+    session of a reply turn). ``failed``: resume the latest run's session whatever its outcome
+    (a reply turn: the item's thread is that session; docs/design/item-threads.md).
     """
     runs = pair_runs(entries)
     for run in reversed(runs):
         s, f = run["started"], run["finished"]
         if s.get("role") != role or s.get("cwd") != cwd or (item is not None and s.get("item") != item):
             continue
-        if f is None or f.get("outcome") != "ok":
+        if not failed and (f is None or f.get("outcome") != "ok"):
             return None
+        f = f or {}
         if max_age is not None:
             finished_at = f.get("timestamp")
             if not isinstance(finished_at, (int, float)) or (time.time() if now is None else now) - finished_at > max_age:

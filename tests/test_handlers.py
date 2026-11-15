@@ -4,7 +4,8 @@ import json
 import pytest
 
 from blast.core.common import AGENT_FINISHED
-from blast.core.items import DEFAULT_LIMITS, Blocked, Item, ItemRejected, RoleTraits, Why, validate_add, why_idle
+from blast.core.items import (DEFAULT_LIMITS, Blocked, Item, ItemRejected, RoleTraits, Why, idle, item_state,
+                              ready, validate_add, why_idle)
 from blast.harness.handlers import TASK_HANDLERS, Close, Planned, director_key, task_handler
 from fakes import FakeEmbedder, bound_engine
 
@@ -231,3 +232,24 @@ def test_manual_closes_budget_limited_over_budget():
 def test_manual_is_registered():
     from blast.harness.handlers import Manual
     assert isinstance(task_handler({"kind": "manual"}), Manual)
+
+
+# -- replies (docs/design/item-threads.md) ---------------------------------------------------
+
+def test_a_follow_up_reopens_only_its_item_not_its_done_dependants():
+    b = Board().item("a").item("b", after=["a"]).item("c", after=["b"]).report("a").report("b").report("c")
+    assert idle(b.task, frozenset())
+    b.add("HUMAN_REPLY", item="a", text="one more thing", reject=False)
+    assert [it.key for it in ready(b.task)] == ["a"] and not idle(b.task, frozenset())
+    assert item_state(b.task, "b") == "done" and item_state(b.task, "c") == "done"
+    b.report("a")  # the follow-up's REPORT supersedes the first; b and c stay done
+    assert [item_state(b.task, k) for k in "abc"] == ["done"] * 3 and ready(b.task) == []
+    [item] = fire(b)  # drained again: a new planner judges the new report
+    assert item.key == "planner@replan" and item.payload["why"]["basis_id"] == b.entries[-1]["id"]
+
+
+def test_a_reply_on_a_blocked_item_takes_it_out_of_stuck():
+    b = Board().item("a").item("b", after=["a"]).blocked("a", "Retries exhausted")
+    assert why_idle(b.task).kind == "stuck"
+    b.add("HUMAN_REPLY", item="a", text="the port is 8443", reject=False)
+    assert [it.key for it in ready(b.task)] == ["a"] and not idle(b.task, frozenset())

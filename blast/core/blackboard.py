@@ -87,6 +87,28 @@ SUMMARY_MAX_CHARS = 1500
 _SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
 
 
+_ITEM_TOKEN = re.compile(r"(?<![\w@])@([A-Za-z0-9][\w.-]*)")
+_REF_TOKEN = re.compile(r"\[\[([^\[\]\n]+?)\]\]")
+
+
+def _reply_refs(text: str, items: Mapping[str, Item]) -> List[str]:
+    """The tokens of a reply's text, in order of appearance, without repeats: ``@KEY`` for each
+    item of the task named (trailing ``.`` / ``-`` of the token dropped), ``REF`` for each ``[[REF]]``."""
+    found: List[Tuple[int, str]] = []
+    for m in _ITEM_TOKEN.finditer(text):
+        key = m.group(1).rstrip(".-")
+        if key in items:
+            found.append((m.start(), "@" + key))
+    for m in _REF_TOKEN.finditer(text):
+        if m.group(1).strip():
+            found.append((m.start(), m.group(1).strip()))
+    out: List[str] = []
+    for _, r in sorted(found):
+        if r not in out:
+            out.append(r)
+    return out
+
+
 def _require_summary(summary: Optional[str]) -> str:
     text = (summary or "").strip()
     if not text:
@@ -993,30 +1015,41 @@ class BlackboardMixin:
         state["entries"][entry["id"]] = entry
 
     def reply_task(self, task: str, summary: str, *, item: str, author: str = "human",
-                   refs: Optional[List[str]] = None, reject: bool = False) -> str:
-        """A person's HUMAN_REPLY on item ``item`` of ``task``.
+                   refs: Optional[List[str]] = None, reject: bool = False, fresh: bool = False,
+                   roles: Optional[Mapping[str, RoleTraits]] = None) -> str:
+        """A person's HUMAN_REPLY on item ``item`` of ``task`` (docs/design/item-threads.md, Reply semantics).
 
-        An accepting reply settles a ``human`` item; on an item that ASKed a question it answers
-        it, and the item runs again with the answer (``blast.agents.prompting``); ``reject=True`` (on a ``human`` item or an
-        item waiting for approval) also writes BLOCKED with the reply as its reason, in the
-        same append. Returns the HUMAN_REPLY id."""
+        An accepting reply is taken on any item that is not dropped and not a director's (``roles``
+        says which roles direct): it settles a ``human`` item, answers an asked item, clears a block,
+        reopens a done item, is queued on a running item and adds to the brief of a waiting or
+        ready one. A closed task refuses it. ``fresh`` is recorded on the record: the next run starts
+        a new session. The record's ``refs`` are ``refs`` plus the text's tokens: ``@KEY`` for an
+        item of the task (kept as ``@KEY``) and ``[[REF]]`` (kept as ``REF``); tokens naming no item
+        are ignored. ``reject=True`` (on a ``human`` item or an item waiting for approval) also writes
+        BLOCKED with the reply as its reason, in the same append. Returns the HUMAN_REPLY id."""
         summary = _require_summary(summary)
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             it = self._item_of(t, item)
             st = item_state(t, item)
-            if st in ("done", "dropped", "blocked"):
-                raise ItemRejected(f"item {item!r} is {st}: there is nothing to reply to")
-            asked = is_asked(t["entries"], item)
+            if st == "dropped":
+                raise ItemRejected(f"item {item!r} is dropped: there is nothing to reply to")
             if reject:
-                if it.role != HUMAN_ROLE and not asked and not self._awaits_approval(t, it):
+                if st in ("done", "blocked"):
+                    raise ItemRejected(f"item {item!r} is {st}: there is nothing to reply to")
+                if it.role != HUMAN_ROLE and not is_asked(t["entries"], item) and not self._awaits_approval(t, it):
                     raise ItemRejected(f"item {item!r} is neither a {HUMAN_ROLE!r} item, nor asking a question, "
                                        f"nor waiting for approval: drop it instead of rejecting it")
-            elif it.role != HUMAN_ROLE and not asked:
-                raise ItemRejected(f"item {item!r} is not a {HUMAN_ROLE!r} item and asked no question: approve "
-                                   f"it, or reply with reject to refuse it")
+            else:
+                if it.role == HUMAN_ROLE and st == "done":
+                    raise ItemRejected(f"item {item!r} is done: there is nothing to reply to")
+                if roles and it.role in roles and roles[it.role].directs:
+                    raise ItemRejected(f"item {item!r} is the planner's: send a task-level message instead "
+                                       f"of replying to it")
+            found = _reply_refs(summary, items_of(t["entries"]))
             writes = [self._put(state, task, HUMAN_REPLY, author=author, item=item, text=summary,
-                                reject=bool(reject), summary=summary, refs=list(refs or []))]
+                                reject=bool(reject), fresh=bool(fresh), summary=summary,
+                                refs=list(refs or []) + [r for r in found if r not in (refs or [])])]
             if reject:
                 writes.append(self._put(state, task, BLOCKED, author=author, item=item, reason=summary,
                                         summary=summary))

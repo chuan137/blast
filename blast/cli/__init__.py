@@ -18,7 +18,7 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb report   [TASK] [--item KEY] --summary ... [--items JSON|FILE|-] [--retry K,..] [--drop K,..]
                       [--close STATUS [--learning ...]]                   a director's (planner's) REPORT
     blast bb show     [TASK] --item KEY                 one work item: payload, the reports it waits for
-    blast bb reply    [TASK] [KEY] --summary ...           answer a human item or an agent's question
+    blast bb reply    [TASK] [KEY] --summary ...           reply to an item (answer, unblock, follow up)
     blast bb approve  [TASK] [KEY]                         approve an item waiting for approval
     blast bb reject   [TASK] [KEY] --reason ...            refuse it (it becomes blocked)
     blast bb add      [TASK] TITLE --role R [--key K] [--after K,..] [--model M] [--payload JSON|@FILE] [--group G]
@@ -1344,11 +1344,12 @@ def _wrote_item(args, eng: BlastEngine, tid: str, eid: Optional[str], hint, extr
 
 
 def cmd_reply(args, eng):
-    """Answer a ``human`` item (HUMAN_REPLY)."""
+    """Reply to an item (HUMAN_REPLY): answer a ``human`` item or a question, clear a block, follow up."""
     tid, words = _item_target(args, eng, args.words, need=0, most=1)
     summary = _text(args.summary)
     key = _person_key(eng, tid, words[0] if words else None, "reply")
-    eid = eng.reply_task(tid, summary, author=_author(args, "human"), refs=_split_ids(args.ref), item=key)
+    eid = eng.reply_task(tid, summary, author=_author(args, "human"), refs=_split_ids(args.ref), item=key,
+                         fresh=args.fresh, roles=default_role_traits())
     _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
 
 
@@ -1944,13 +1945,17 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
 
     sp = bb.add_parser("reply", parents=[common], formatter_class=item_cmds,
-                       usage="blast bb reply [TASK] [KEY] --summary TEXT",
-                       help="answer a human item or an agent's question",
-                       description="Answer an item waiting for an answer (a human item, or an item whose run "
-                                   "asked with report --ask: it runs again with the answer); without KEY, the "
-                                   "task's only item waiting on a person.\n\n" + ITEM_ARGS_RULE)
+                       usage="blast bb reply [TASK] [KEY] --summary TEXT [--fresh]",
+                       help="reply to an item: answer, clear a block, follow up",
+                       description="Reply to an item in any open state: it answers a human item or an agent's "
+                                   "question (report --ask), clears a block, reopens a done item, is queued "
+                                   "on a running one and adds to the brief of one that has not run. Refused "
+                                   "on dropped and planner items and on a closed task. @KEY and [[REF]] in "
+                                   "the text are recorded as refs. Without KEY, the task's only item waiting "
+                                   "on a person.\n\n" + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] [KEY], or TASK/KEY")
-    sp.add_argument("--summary", required=True, help="the answer (text, -, or @file)")
+    sp.add_argument("--summary", required=True, help="the reply (text, -, or @file)")
+    sp.add_argument("--fresh", action="store_true", help="start a new session instead of resuming the item's")
     sp.add_argument("--ref", action="append", help="message id, e_ id or refs/ path (repeat or comma-separate)")
     sp.set_defaults(fn=cmd_reply)
 

@@ -541,6 +541,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _item_action(self, action: str) -> None:
         """A person's item action: the same engine calls and refusals as the blast bb command."""
+        from .agents.traits import default_role_traits
         from .cli import _item_hint, next_step
         from .core import BlastEngine, TaskClosedError, TurnOrderError
         from .core.items import ItemRejected
@@ -563,7 +564,10 @@ class _Handler(BaseHTTPRequestHandler):
         tid = b["task"]
         try:
             if action == "reply":
-                eid = eng.reply_task(tid, text("summary", True), author=author, item=key)
+                if b.get("fresh") is not None and not isinstance(b["fresh"], bool):
+                    raise HTTPError(400, "fresh must be true or false")
+                eid = eng.reply_task(tid, text("summary", True), author=author, item=key,
+                                     fresh=bool(b.get("fresh")), roles=default_role_traits())
             elif action == "reject":
                 eid = eng.reply_task(tid, text("reason", True), author=author, item=key, reject=True)
             elif action == "approve":

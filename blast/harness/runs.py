@@ -9,16 +9,24 @@ from ..core.items import RETRY
 
 def attempts_for_item(entries: Sequence[Dict[str, Any]], key: str) -> int:
     """Runs started for work item ``key`` since its last RETRY record, excluding billing failures
-    (``data.billing_error`` runs are retriable once the account is topped up and burn no attempt). A run that ended with the item blocked still counts."""
+    (``data.billing_error`` runs are retriable once the account is topped up and burn no attempt)
+    and reply turns (``work.reply``, or ``work.answer`` on older boards: a person's reply, not a
+    restart). A run that ended with the item blocked still counts."""
     last = -1
     for i, rec in enumerate(entries):
         if rec.get("action") == RETRY and rec.get("item") == key:
             last = i
     window = entries[last + 1:]
-    # a run that resumes an answered question is the same attempt continuing, not a new one
     starts = [rec for rec in window if rec.get("action") == AGENT_STARTED and rec.get("item") == key
-              and not (rec.get("work") or {}).get("answer")]
+              and not is_reply_turn(rec)]
     return _count_non_billing_starts(window, starts)
+
+
+def is_reply_turn(started: Dict[str, Any]) -> bool:
+    """An AGENT_STARTED of a reply turn: ``work.reply`` (the HUMAN_REPLY id), or ``work.answer`` as
+    older boards wrote it for an answered ASK."""
+    work = started.get("work") or {}
+    return bool(work.get("reply") or work.get("answer"))
 
 
 def _count_non_billing_starts(entries: Sequence[Dict[str, Any]],

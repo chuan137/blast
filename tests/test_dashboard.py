@@ -506,13 +506,50 @@ def test_item_reply_settles_a_human_item(board):
     assert res["id"] == rec["id"]
 
 
-def test_item_reply_needs_text_and_a_waiting_item(board):
+def test_item_reply_needs_text(board):
     srv, eng = board
     n = len(eng.get_blackboard_state("t1")["entries"])
     assert _act(srv, "reply", item="ask", summary="  ")[0] == 400
-    code, res = _act(srv, "reply", item="ok", summary="hi")
-    assert code == 409 and "done" in res["error"] and res["next"]
+    assert _act(srv, "reply", item="ask", summary="x", fresh="yes")[0] == 400
     assert len(eng.get_blackboard_state("t1")["entries"]) == n
+
+
+def test_item_reply_is_accepted_on_blocked_done_waiting_and_ready_items_and_passes_fresh(board):
+    srv, eng = board
+    for key, fresh in (("bad", False), ("ok", True), ("later", False), ("gate", True)):
+        code, res = _act(srv, "reply", item=key, summary=f"More on {key}, see @ok and [[refs/a.md]].", fresh=fresh)
+        assert code == 200, res
+        rec = _last(eng)
+        assert (rec["action"], rec["item"], rec["fresh"], rec["id"]) == ("HUMAN_REPLY", key, fresh, res["id"])
+        assert rec["refs"] == ["@ok", "refs/a.md"]
+    assert _last(eng)["fresh"] is True
+    assert _act(srv, "reply", item="bad", summary="again")[0] == 200
+    assert _last(eng)["fresh"] is False
+
+
+def test_item_reply_refuses_a_settled_human_item_a_dropped_item_and_a_planner_item(board):
+    srv, eng = board
+    assert _act(srv, "reply", item="ask", summary="8080")[0] == 200
+    n = len(eng.get_blackboard_state("t1")["entries"])
+    code, res = _act(srv, "reply", item="ask", summary="again")
+    assert code == 409 and "done" in res["error"] and res["next"]
+    eng.add_items("t1", [Item(key="plan", title="Plan", role="planner")],
+                  roles={**_ROLES, "planner": RoleTraits(directs="planned")}, from_handler=True)
+    n += 1
+    code, res = _act(srv, "reply", item="plan", summary="hi")
+    assert code == 409 and "planner's" in res["error"]
+    eng.drop_items("t1", ["later"], "x")
+    n += 1
+    code, res = _act(srv, "reply", item="later", summary="hi")
+    assert code == 409 and "dropped" in res["error"]
+    assert len(eng.get_blackboard_state("t1")["entries"]) == n
+
+
+def test_item_reply_refuses_a_closed_task(board):
+    srv, eng = board
+    eng.resolve_task("t1", "over")
+    code, res = _act(srv, "reply", item="bad", summary="hi")
+    assert code == 409 and "closed" in res["error"]
 
 
 def test_item_approve_and_reject(board):

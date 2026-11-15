@@ -11,7 +11,7 @@ import pytest
 from blast import BlastEngine
 from blast.agents.prompting import item_work
 from blast.cli import _on_person, build_parser, main
-from blast.core.items import items_of, pending_answer
+from blast.core.items import items_of, pending_reply
 from fakes import FakeEmbedder, bound_engine
 
 
@@ -1146,8 +1146,39 @@ def test_ask_waits_on_a_person_and_reply_makes_the_item_ready_again(run, engine)
     assert code == 0, err
     assert _state(engine, "a") == "ready"
     t = engine.get_blackboard_state()["tasks"]["t1"]
-    assert pending_answer(t["entries"], "a")["text"] == "Use B."
-    assert item_work(items_of(t["entries"])["a"], t)["answer"]["question"] == "Use A or B?"
+    assert pending_reply(t["entries"], "a")["text"] == "Use B."
+    assert item_work(items_of(t["entries"])["a"], t)["reply"]["question"] == "Use A or B?"
+
+
+def test_reply_is_accepted_on_any_open_item_and_takes_fresh(run, engine):
+    _items_task(engine, Item("a", "A", "explorer"), Item("b", "B", "explorer", after=("a",)),
+                Item("c", "C", "explorer"))
+    code, out, err = run("bb", "reply", "t1/b", "--summary", "Mind @a and [[refs/n.md]].")   # waiting
+    assert code == 0, err
+    rec = _entries(engine)[-1]
+    assert rec["action"] == "HUMAN_REPLY" and rec["item"] == "b" and rec["fresh"] is False
+    assert rec["refs"] == ["@a", "refs/n.md"]
+    code, _, err = run("bb", "reply", "t1/a", "--summary", "Start over.", "--fresh")   # ready
+    assert code == 0, err
+    assert _entries(engine)[-1]["fresh"] is True
+    run("bb", "report", "--blocked", "--reason", "x", item="c")
+    assert run("bb", "reply", "t1/c", "--summary", "Try again.")[0] == 0   # blocked
+    assert _state(engine, "c") == "ready"
+    run("bb", "report", "--summary", "ok", "--handoff", "h", item="c")
+    assert run("bb", "reply", "t1/c", "--summary", "One more thing.")[0] == 0   # done
+    assert _state(engine, "c") == "ready"
+    engine.drop_items("t1", ["b"], "no")
+    code, _, err = run("bb", "reply", "t1/b", "--summary", "Hi.")
+    assert code == 3 and "dropped" in err
+
+
+def test_reply_refuses_the_planner_item_and_a_closed_task(run, engine):
+    _items_task(engine, Item("a", "A", "explorer"))
+    code, _, err = run("bb", "reply", f"t1/{PLANNER_KEY}", "--summary", "Hi.")
+    assert code == 3 and "planner's" in err
+    engine.resolve_task("t1", "over")
+    code, _, err = run("bb", "reply", "t1/a", "--summary", "Hi.")
+    assert code != 0 and "closed" in err
 
 
 def test_ask_refusals_and_blocked_flow_unchanged(run, engine):
@@ -1158,8 +1189,6 @@ def test_ask_refusals_and_blocked_flow_unchanged(run, engine):
     assert code != 0 and "--ask takes only" in err
     code, _, _ = run("bb", "report", "--ask", "Q?", item="h")
     assert code == 3
-    code, _, _ = run("bb", "reply", "t1/a", "--summary", "unasked")
-    assert code == 3  # no question to answer
     code, _, err = run("bb", "report", "--blocked", "--reason", "cannot", item="a")
     assert code == 0, err
     assert _state(engine, "a") == "blocked"
@@ -1172,4 +1201,4 @@ def test_retry_clears_an_unanswered_ask_and_a_stale_answer(run, engine):
     run("bb", "report", "--blocked", "--reason", "x", item="a")
     run("bb", "retry", "t1/a")
     t = engine.get_blackboard_state()["tasks"]["t1"]
-    assert pending_answer(t["entries"], "a") is None and _state(engine, "a") == "ready"
+    assert pending_reply(t["entries"], "a") is None and _state(engine, "a") == "ready"

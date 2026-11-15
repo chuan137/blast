@@ -247,14 +247,21 @@ def run(
     base = gitsnap.head(cwd)
 
     def launch(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-        answered = bool(work.get("answer") and assignment.item)
-        if answered:  # an ASK was answered: resume the session that asked, whatever the role's default
-            sess = last_session(t["entries"], spec.name, cwd, item=assignment.item)
+        reply = work.get("reply") if assignment.item else None
+        turn = bool(reply and reply.get("pending") and reply.get("ran"))
+        cannot_resume = None
+        if turn:  # a reply turn: resume the item's latest session whatever its outcome, unless fresh
+            sess = (None if reply.get("fresh")
+                    else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True))
+            if sess is None and not reply.get("fresh"):
+                cannot_resume = (f"item {assignment.item} has no session of {spec.name} in {cwd} to resume; "
+                                 f"reply with fresh to start a new session")
+            resume = sess is not None
         else:
             sess = (last_session(t["entries"], spec.name, cwd, max_age=spec.resume_within,
                                  model=(assignment.model or spec.model) if spec.resume_within is not None else None)
                     if spec.resume else None)
-        resume = sess is not None and sess[1] < spec.max_rounds_per_session
+            resume = sess is not None and sess[1] < spec.max_rounds_per_session
         sid = sess[0] if resume else str(uuid.uuid4())
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=spec.author,
                          cwd=cwd, work=work, session_id=sid, resume=resume, model=assignment.model,
@@ -263,13 +270,16 @@ def run(
                                   "work": {"kind": work.get("kind")}}
         if work.get("entry"):
             fields["work"]["id"] = work["entry"].get("id")
-        if work.get("answer"):
-            fields["work"]["answer"] = work["answer"].get("reply")
+        if turn:
+            fields["work"]["reply"] = reply.get("reply")
         if work.get("failed"):
             fields["work"]["failed"] = list(work["failed"])
         model = assignment.model or spec.model
         if model:
             fields["model"] = model
+        if cannot_resume is not None:  # fails fast: the turn lands in the thread as a failed run
+            box.update(ctx=ctx, spawn_error=SpawnFailed(cannot_resume), subtype="resume_failed")
+            return fields
         try:
             proc = _spawn(ctx, spec, popen)
         except SpawnFailed as exc:
@@ -301,11 +311,12 @@ def run(
 
     if "spawn_error" in box:
         error = box["spawn_error"]
+        subtype = box.get("subtype", "spawn_failed")
         finished = eng.finish_run(
             task, started["id"], "error",
-            data={"subtype": "spawn_failed", "result": str(error)},
+            data={"subtype": subtype, "result": str(error)},
         )
-        return {**out, "ok": False, "outcome": "error", "subtype": "spawn_failed",
+        return {**out, "ok": False, "outcome": "error", "subtype": subtype,
                 "result": str(error), "started": started["id"], "finished": finished,
                 "session_id": box["ctx"].session_id, "resumed": box["ctx"].resume}
 
@@ -455,7 +466,7 @@ def log_run(out: Dict[str, Any]) -> None:
     role = _who(out.get("role"), out.get("model"))
     topic = f"{out.get('project')}:{out.get('task')}"
     if not out.get("ran"):
-        if out.get("subtype") == "spawn_failed":
+        if out.get("subtype") in ("spawn_failed", "resume_failed"):
             log.error("could not start: %s", out.get("result"),
                       extra={"role": role, "topic": topic})
         elif out.get("skipped") and out["skipped"] != "nothing to do":

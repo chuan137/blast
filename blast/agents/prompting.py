@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from ..core import headline
-from ..core.items import BLOCKED, REPORT, RETRY, Item, item_state, items_of, pending_answer, run_cost
+from ..core.blackboard import _reply_refs
+from ..core.items import BLOCKED, REPORT, RETRY, Item, item_state, items_of, open_reply, run_cost
 from .runner import RunContext
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
@@ -28,7 +29,8 @@ ITEM_KIND = "item"  # ``work["kind"]`` of an item run (``harness.scheduler.item_
 def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) -> Dict[str, Any]:
     """What an item run is given for its first prompt: the item, the task it is on, the REPORTs
     (summary and refs) of the items it waits for, every item of the task with its state and a
-    one-line result, and the spend against the task budget. The task is read as it was when the
+    one-line result, the spend against the task budget, and ``reply``: the person's reply the run
+    answers (``_reply``), or None. The task is read as it was when the
     item was started; a director starts only when nothing else runs, so its states are current.
     ``running``: the running item keys, for the states (``blast bb show`` passes them)."""
     entries = task.get("entries") or []
@@ -56,8 +58,33 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
             "task": {"title": task.get("title"), "target": task.get("target"),
                      "description": task.get("description"),
                      "constraints": list(task.get("constraints") or [])},
-            "items": items, "retry_note": note, "answer": pending_answer(entries, item.key),
+            "items": items, "retry_note": note, "reply": _reply(entries, item.key, reports),
             "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")}}
+
+
+def _reply(entries: List[Mapping[str, Any]], key: str,
+           reports: Mapping[str, Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """``core.items.open_reply`` with its tokens resolved: ``expanded`` holds, for each ``@KEY``
+    and ``[[REF]]`` of the reply and the earlier replies (the records' ``refs``, plus the text's
+    tokens for records written without them), ``{"ref": "@KEY", "item", "report", "summary",
+    "refs"}`` (the item's latest REPORT, its fields None when it has none) or ``{"ref": REF}``."""
+    got = open_reply(entries, key)
+    if got is None:
+        return None
+    items = items_of(entries)
+    refs: List[str] = []
+    for r in list(got["refs"]) + [x for e in got["earlier"] + [got] for x in _reply_refs(e.get("text") or "", items)]:
+        if r not in refs:
+            refs.append(r)
+    expanded = []
+    for r in refs:
+        if r.startswith("@") and r[1:] in items:
+            rep = reports.get(r[1:]) or {}
+            expanded.append({"ref": r, "item": r[1:], "report": rep.get("id"), "summary": rep.get("summary"),
+                             "refs": [x for x in rep.get("refs") or [] if x != rep.get("id")]})
+        else:
+            expanded.append({"ref": r})
+    return {**got, "expanded": expanded}
 
 
 def retry_note(entries: Iterable[Mapping[str, Any]], key: str) -> Optional[Dict[str, Any]]:
@@ -151,32 +178,77 @@ def after_lines(after: Any) -> List[str]:
     return out
 
 
-def answer_lines(answer: Any, resumed: bool) -> List[str]:
-    """The person's answer to the item's question. A resumed session already knows the question."""
-    if not answer or not answer.get("text"):
+END_TURN = ("End this turn as before: `blast bb report` (a new REPORT supersedes your earlier one), "
+            "or `blast bb report --ask` / `--blocked`.")
+
+
+def expanded_lines(expanded: Any) -> List[str]:
+    """What the reply's tokens point at: an item's latest REPORT and handoff, a ref to read. A
+    ``[[ref]]`` that is not a ref (it has spaces) stays plain text in the reply: no line."""
+    out = []
+    for e in thaw(expanded) or []:
+        ref = str(e.get("ref") or "")
+        if e.get("item"):
+            if not e.get("report"):
+                out.append(f"- `{ref}`: item `{e['item']}` has no REPORT yet.")
+                continue
+            hand = f"; handoff: {', '.join(e['refs'])}" if e.get("refs") else ""
+            out.append(f"- `{ref}`: the latest REPORT of `{e['item']}` ({e['report']}{hand}):")
+            out.append(_indent(e.get("summary") or "(no summary)", "    "))
+        elif ref and not any(c.isspace() for c in ref):
+            out.append(f"- `{ref}`: read it with `blast bb ref {ref}`.")
+    return ["What the reply points at:"] + out if out else []
+
+
+def reply_lines(reply: Any, resumed: bool) -> List[str]:
+    """A person's reply on the item, for the run that answers it (``item_work``'s ``reply``):
+    replies written before it since the item's last run, the reply, what its tokens point at.
+    Resumed, the session knows the item and its question: only the reply and how to end the
+    turn. Fresh, a section of the worker prompt, with the question the reply answers."""
+    reply = thaw(reply)
+    if not reply or not reply.get("text"):
         return []
-    who = f" ({answer['author']})" if answer.get("author") else ""
+    who = f" ({reply['author']})" if reply.get("author") else ""
+    out: List[str] = []
+    earlier = reply.get("earlier") or []
+    if earlier:
+        out.append("Earlier replies on this item" + (" since its last run:" if reply.get("ran") else ":"))
+        for e in earlier:
+            by = f" ({e['author']})" if e.get("author") else ""
+            out.append(f"- {e.get('reply')}{by}:")
+            out.append(_indent(e.get("text") or "", "    "))
+        out.append("")
     if resumed:
-        return [f"A person answered your question{who}:", "", str(answer["text"]), "",
-                "Continue the item with this answer and end it as before (REPORT, or --ask / --blocked again)."]
-    return [f"You asked a person: {answer.get('question') or '(question not recorded)'}",
-            f"The answer{who}: {answer['text']}",
-            "Continue the item with this answer (the earlier session could not be resumed)."]
+        out.append(f"A person answered your question{who}:" if reply.get("ask") else f"A person replied on this item{who}:")
+    elif reply.get("ask"):
+        out.append(f"You asked a person: {reply.get('question') or '(question not recorded)'}")
+        out.append(f"The answer{who}:")
+    elif reply.get("ran"):
+        out.append(f"A person replied on this item after its earlier runs{who} (this is a new session):")
+    else:
+        out.append(f"A person added to the item's brief{who}:")
+    out += ["", str(reply["text"]), ""]
+    points = expanded_lines(reply.get("expanded"))
+    if points:
+        out += points + [""]
+    out.append(END_TURN if resumed else "Take this into account in the item's work.")
+    return out
 
 
 def worker_prompt(ctx: RunContext) -> str:
-    """The first prompt of a worker item's run, whatever its role. A run that resumes the session
-    of an answered ASK gets only the answer."""
+    """The first prompt of a worker item's run, whatever its role. A reply turn that resumes the
+    item's session gets only the reply (``reply_lines``)."""
     work = ctx.work or {}
-    if ctx.resume and work.get("answer"):
-        return "\n".join(answer_lines(work["answer"], True))
+    reply = work.get("reply")
+    if ctx.resume and reply and reply.get("pending") and reply.get("ran"):
+        return "\n".join(reply_lines(reply, True))
     lines = task_lines(ctx.task, work.get("task") or {})
     lines += ["", "The item's payload:"] + payload_lines(work.get("payload"))
     lines += [""] + after_lines(work.get("after"))
     guidance = retry_lines(work.get("retry_note"))
     if guidance:
         lines += [""] + guidance
-    given = answer_lines(work.get("answer"), False)
+    given = reply_lines(reply, False)
     if given:
         lines += [""] + given
     return read_prompt("step_task.md").format(task=ctx.task, role=ctx.role, item=ctx.item or work.get("item"),
@@ -246,4 +318,4 @@ def director_prompt(ctx: RunContext) -> str:
 
 
 __all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "director_prompt", "is_item_run", "item_line", "item_work",
-           "answer_lines", "payload_lines", "read_prompt", "retry_lines", "retry_note", "task_lines", "thaw", "worker_prompt"]
+           "expanded_lines", "payload_lines", "reply_lines", "read_prompt", "retry_lines", "retry_note", "task_lines", "thaw", "worker_prompt"]

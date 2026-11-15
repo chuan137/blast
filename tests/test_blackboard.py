@@ -1,3 +1,4 @@
+import os
 import json
 import time
 from pathlib import Path
@@ -780,16 +781,86 @@ def test_block_item_validate_callback_and_states(engine):
 def test_reply_task_settles_a_human_item(engine):
     tid = _items_task(engine)
     engine.add_items(tid, [_it("q", "human"), _it("a")], roles=ITEM_ROLES)
-    with pytest.raises(ItemRejected, match="not a 'human' item"):
-        engine.reply_task(tid, "Yes.", item="a")
     rid = engine.reply_task(tid, "Use port 9443.", item="q")
     t = engine.get_blackboard_state(tid)
     rec = t["entries"][-1]
     assert rec["id"] == rid and rec["action"] == "HUMAN_REPLY"
     assert (rec["item"], rec["text"], rec["reject"], rec["summary"]) == ("q", "Use port 9443.", False, "Use port 9443.")
+    assert rec["fresh"] is False and rec["refs"] == []
     assert item_state(t, "q") == "done"
     with pytest.raises(ItemRejected, match="done"):
         engine.reply_task(tid, "Again.", item="q")
+
+
+def _reply_state(engine, tid, key):
+    return item_state(engine.get_blackboard_state(tid), key)
+
+
+def _start(engine, tid, key):
+    engine.start_run(tid, "explorer", lambda t, ts: {"pid": os.getpid(), "session_id": "s"}, timeout=60, item=key)
+
+
+def test_reply_task_is_accepted_on_waiting_ready_blocked_and_done_items(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("w", after=("r",)), _it("r"), _it("blk"), _it("dn")], roles=ITEM_ROLES)
+    engine.block_item(tid, "blk", "no network")
+    _report(engine, tid, "dn")
+    for key in ("w", "r", "blk", "dn"):
+        rid = engine.reply_task(tid, f"note for {key}", item=key, roles=ITEM_ROLES)
+        rec = engine.get_blackboard_state(tid)["entries"][-1]
+        assert rec["id"] == rid and rec["action"] == "HUMAN_REPLY" and rec["item"] == key
+    assert _reply_state(engine, tid, "blk") == "ready"  # the reply cleared the block
+    assert _reply_state(engine, tid, "dn") == "ready"  # the reply reopened it
+    assert _reply_state(engine, tid, "w") == "waiting"
+
+
+def test_reply_task_on_a_running_item_is_queued(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
+    _start(engine, tid, "a")
+    engine.reply_task(tid, "Also do X.", item="a", roles=ITEM_ROLES)
+    _report(engine, tid, "a")
+    assert _reply_state(engine, tid, "a") != "done"  # the run's REPORT does not close the item
+
+
+def test_reply_task_answers_an_asked_item(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
+    engine.ask_item(tid, "a", "A or B?")
+    engine.reply_task(tid, "B.", item="a", roles=ITEM_ROLES)
+    assert _reply_state(engine, tid, "a") == "ready"
+
+
+def test_reply_task_refuses_dropped_director_and_closed_task(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a"), _it("p", "planner")], roles=ITEM_ROLES, from_handler=True)
+    with pytest.raises(ItemRejected, match="planner's"):
+        engine.reply_task(tid, "Plan B.", item="p", roles=ITEM_ROLES)
+    engine.drop_items(tid, ["a"], "not needed")
+    with pytest.raises(ItemRejected, match="dropped"):
+        engine.reply_task(tid, "Hi.", item="a", roles=ITEM_ROLES)
+    with pytest.raises(ItemRejected, match="no item"):
+        engine.reply_task(tid, "Hi.", item="ghost", roles=ITEM_ROLES)
+    engine.resolve_task(tid, "over")
+    with pytest.raises(TaskClosedError, match="closed"):
+        engine.reply_task(tid, "Hi.", item="p")
+
+
+def test_reply_task_writes_fresh(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
+    engine.reply_task(tid, "Start over.", item="a", fresh=True)
+    assert engine.get_blackboard_state(tid)["entries"][-1]["fresh"] is True
+
+
+def test_reply_task_refs_come_from_the_tokens(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a"), _it("lru"), _it("b")], roles=ITEM_ROLES)
+    text = ("See @lru, then @b. and @lru again; mail me@b, ignore @ghost. Read [[refs/notes.md]] and "
+            "[[ e_12 ]], [[]].")
+    engine.reply_task(tid, text, item="a", refs=["m_1"])
+    rec = engine.get_blackboard_state(tid)["entries"][-1]
+    assert rec["refs"] == ["m_1", "@lru", "@b", "refs/notes.md", "e_12"]
 
 
 @pytest.mark.parametrize("gated", [{"role": "human"}, {"approve": True}])

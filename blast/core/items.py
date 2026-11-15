@@ -10,11 +10,15 @@ Record fields used (all messages on the task):
   REPORT      item (the item key)
   BLOCKED     item, reason
   ASK         item, question          (a run asks a person; the item waits for a HUMAN_REPLY)
-  HUMAN_REPLY item, text, reject
+  HUMAN_REPLY item, text, reject, fresh
   APPROVE     item
   RETRY       item
   DROP        keys, reason
   HOLD / RELEASE
+  AGENT_STARTED item             (an event: a run of the item began)
+
+A reply is an accepting HUMAN_REPLY on an item; it is pending while no AGENT_STARTED of the
+item comes after it (docs/design/item-threads.md, Derived state). Order is board position.
 """
 from __future__ import annotations
 
@@ -22,7 +26,7 @@ import os
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, FrozenSet, Iterable, List, Literal, Mapping, Optional, Sequence, Set, Tuple
 
-from .common import AGENT_FINISHED
+from .common import AGENT_FINISHED, AGENT_STARTED
 
 ITEM = "ITEM"
 DROP = "DROP"
@@ -208,20 +212,46 @@ def _dropped(entries: Entries) -> Set[str]:
     return out
 
 
+def _last_reply(entries: Entries, key: str) -> int:
+    """The position of the item's last accepting HUMAN_REPLY, or -1."""
+    for i in range(len(entries) - 1, -1, -1):
+        r = entries[i]
+        if r.get("action") == HUMAN_REPLY and r.get("item") == key and not r.get("reject"):
+            return i
+    return -1
+
+
+def pending(entries: Entries, key: str) -> bool:
+    """The item's last reply has no AGENT_STARTED of the item after it."""
+    reply = _last_reply(entries, key)
+    return reply >= 0 and reply > _last_index(entries, AGENT_STARTED, key)
+
+
+def _queued(entries: Entries, key: str) -> bool:
+    """The item's pending reply was written while a run of the item was open (its AGENT_STARTED
+    before the reply, its AGENT_FINISHED not): that run's REPORT or BLOCKED does not settle it.
+    A REPORT or BLOCKED written outside a run (a person's own session) does."""
+    if not pending(entries, key):
+        return False
+    reply = _last_reply(entries, key)
+    start = _last_index(entries[:reply], AGENT_STARTED, key)
+    if start < 0:
+        return False
+    sid = entries[start].get("id")
+    return not any(r.get("action") == AGENT_FINISHED and r.get("started") == sid for r in entries[start + 1:reply])
+
+
 def _is_done(entries: Entries, item: Item) -> bool:
-    for r in entries:
-        if r.get("item") != item.key:
-            continue
-        act = r.get("action")
-        if act == REPORT:
-            return True
-        if act == HUMAN_REPLY and item.role == HUMAN_ROLE and not r.get("reject"):
-            return True
-    return False
+    if item.role == HUMAN_ROLE:
+        return _last_index(entries, REPORT, item.key) >= 0 or _last_reply(entries, item.key) >= 0
+    return (_last_index(entries, REPORT, item.key) > _last_reply(entries, item.key)
+            and not _queued(entries, item.key))
 
 
 def _is_blocked(entries: Entries, key: str) -> bool:
-    return _last_index(entries, BLOCKED, key) > _last_index(entries, RETRY, key)
+    last = _last_index(entries, BLOCKED, key)
+    return (last > _last_index(entries, RETRY, key) and last > _last_reply(entries, key)
+            and not _queued(entries, key))
 
 
 def is_asked(entries: Entries, key: str) -> bool:
@@ -235,25 +265,67 @@ def is_asked(entries: Entries, key: str) -> bool:
     return True
 
 
-def pending_answer(entries: Entries, key: str) -> Optional[Dict[str, Any]]:
-    """The answer to an item's question that its next run starts from: ``ask`` (question text),
-    ``text`` (the answer) and the ASK / HUMAN_REPLY ids. The latest ASK has an accepting
-    HUMAN_REPLY after it and no RETRY or later ASK; None otherwise."""
-    ask = _last_index(entries, ASK, key)
-    if ask < 0:
+def _settled(entries: Entries, key: str, i: int) -> bool:
+    """Reply ``i`` of the item is settled: a REPORT or BLOCKED of the item came after it, other
+    than one the run open at the reply wrote (a queued reply outlives that run's outcome)."""
+    end = i
+    start = _last_index(entries[:i], AGENT_STARTED, key)
+    if start >= 0:
+        sid = entries[start].get("id")
+        fin = next((j for j in range(start + 1, len(entries))
+                    if entries[j].get("action") == AGENT_FINISHED and entries[j].get("started") == sid), len(entries))
+        if fin > i:
+            end = fin
+    return any(r.get("item") == key and r.get("action") in (REPORT, BLOCKED) for r in entries[end + 1:])
+
+
+EARLIER_REPLIES = 5  # earlier replies handed to a run with the reply (open_reply)
+
+
+def open_reply(entries: Entries, key: str) -> Optional[Dict[str, Any]]:
+    """The item's last reply while no REPORT or BLOCKED has settled it, for the item's next run;
+    None otherwise. Fields: ``reply`` (the HUMAN_REPLY id), ``text``, ``author``, ``fresh``,
+    ``refs`` (the record's), ``ask`` / ``question`` when the reply answers the item's latest ASK
+    (no AGENT_STARTED or RETRY of the item between them), ``pending`` (no AGENT_STARTED of the
+    item after it: the next run is the reply's turn), ``ran`` (a run of the item came before the
+    reply) and ``earlier``: what people wrote before it since the item's last run, the replies
+    not settled yet (``reply``, ``author``, ``text``; the last ``EARLIER_REPLIES``).
+
+    A reply stays open after a run that failed, so the restart reads it too (as a RETRY note)."""
+    i = _last_reply(entries, key)
+    if i < 0 or _settled(entries, key, i):
         return None
-    reply = None
-    for r in entries[ask + 1:]:
+    reply = entries[i]
+    last_start = _last_index(entries, AGENT_STARTED, key)
+    out: Dict[str, Any] = {"ask": None, "question": None, "reply": reply.get("id"),
+                           "text": reply.get("text") or reply.get("summary"), "author": reply.get("author"),
+                           "fresh": bool(reply.get("fresh")), "refs": list(reply.get("refs") or []),
+                           "pending": i > last_start, "ran": _last_index(entries[:i], AGENT_STARTED, key) >= 0,
+                           "earlier": []}
+    earlier: List[Dict[str, Any]] = []
+    for j in range(i - 1, -1, -1):
+        r = entries[j]
         if r.get("item") != key:
             continue
-        if r.get("action") == RETRY:
-            return None
-        if r.get("action") == HUMAN_REPLY and not r.get("reject"):
-            reply = r
-    if reply is None:
-        return None
-    return {"ask": entries[ask].get("id"), "question": entries[ask].get("question") or entries[ask].get("summary"),
-            "reply": reply.get("id"), "text": reply.get("text") or reply.get("summary"), "author": reply.get("author")}
+        act = r.get("action")
+        if act == ASK:
+            if out["ask"] is None:
+                out["ask"], out["question"] = r.get("id"), r.get("question") or r.get("summary")
+            break
+        if act in (AGENT_STARTED, RETRY):
+            break
+        if act == HUMAN_REPLY and not r.get("reject") and not _settled(entries, key, j):
+            earlier.append({"reply": r.get("id"), "author": r.get("author"),
+                            "text": r.get("text") or r.get("summary")})
+    out["earlier"] = list(reversed(earlier[:EARLIER_REPLIES]))
+    return out
+
+
+def pending_reply(entries: Entries, key: str) -> Optional[Dict[str, Any]]:
+    """The item's pending reply: ``open_reply`` when no run of the item has started since the
+    reply (the next run is the reply's turn), None otherwise."""
+    got = open_reply(entries, key)
+    return got if got is not None and got["pending"] else None
 
 
 def _is_approved(entries: Entries, key: str) -> bool:
@@ -346,12 +418,14 @@ def ready(task: Mapping[str, Any], running: Iterable[str] = ()) -> List[Item]:
 
 
 def idle(task: Mapping[str, Any], running: Iterable[str] = ()) -> bool:
-    """No running items, no ready items, no items waiting on a person, and not held."""
+    """No running items, no ready items, no items waiting on a person, and not held. An item in
+    ``running`` counts even when its run already wrote its REPORT: until the run is finished its
+    cost is not on the board, and the task's idle kind (drained or over budget) could be wrong."""
     b = _Board(task, running)
     if b.held:
         return False
     keys = list(b.items)
-    return (not any(b.state(k) == "running" for k in keys) and not b.ready()
+    return (not any(b.state(k) == "running" or k in b.running for k in keys) and not b.ready()
             and not any(b.on_person(k) for k in keys))
 
 
@@ -487,5 +561,5 @@ __all__ = [
     "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "RELEASE", "REPORT", "RETRY",
     "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "held", "idle", "is_auto_task",
     "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
-    "is_asked", "pending_answer", "validate_add", "waits_on_person", "why_idle",
+    "is_asked", "open_reply", "pending", "pending_reply", "validate_add", "waits_on_person", "why_idle",
 ]

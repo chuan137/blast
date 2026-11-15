@@ -79,6 +79,17 @@ def test_retry_gate_uses_smaller_of_item_and_role_limit():
     assert item_retry_gate({"explorer": 4})(short, task, frozenset()).kind == DENY
 
 
+def test_retry_gate_lets_a_pending_reply_through_whatever_the_count():
+    entries = [_rec("w", "explorer", max_attempts=1), _start("w", 1, "explorer"), _finish(1),
+               {"action": "BLOCKED", "kind": "msg", "item": "w", "reason": "Retries exhausted"}]
+    assert _verdict(entries, "w").kind == SKIP  # blocked
+    entries.append({"action": "HUMAN_REPLY", "kind": "msg", "item": "w", "text": "go on", "id": "t1.9"})
+    assert _verdict(entries, "w").kind == ALLOW
+    started = {**_start("w", 2, "explorer"), "work": {"kind": "item", "reply": "t1.9"}}
+    entries += [started, _finish(2)]  # the reply turn failed: the count is still spent
+    assert _verdict(entries, "w").kind == DENY
+
+
 def test_retry_deny_reason_carries_last_output():
     entries = [_rec("w", "explorer", max_attempts=1), _start("w", 1, "explorer"), _finish(1, result="boom")]
     v = _verdict(entries, "w")

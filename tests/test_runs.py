@@ -9,6 +9,7 @@ import pytest
 
 from blast.agents import EXPLORER, REVIEWER
 from blast.agents import runner as agent_runner
+from blast.agents.limits import DEFAULT_MAX_ATTEMPTS
 from blast.agents.runner import LiveRuns, RoleSpec, RunAssignment
 from blast.agents.runs import (
     EXPIRY_GRACE,
@@ -690,12 +691,13 @@ print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
     assert resume is True and sid == first["session_id"]
     assert "Use B." in prompt and "answered your question" in prompt
     started = [e for e in _state(engine, tid)["entries"] if e["action"] == AGENT_STARTED][-1]
-    assert started["resumed"] is True and started["work"]["answer"]
+    reply = [e for e in _state(engine, tid)["entries"] if e["action"] == "HUMAN_REPLY"][-1]
+    assert started["resumed"] is True and started["work"] == {"kind": "item", "reply": reply["id"]}
     from blast.harness.runs import attempts_for_item
     assert attempts_for_item(_state(engine, tid)["entries"], "work") == 1  # the answered run is not a new attempt
 
 
-def test_answer_reaches_a_fresh_session_when_the_old_one_cannot_resume(tmp_path, engine, project_root):
+def test_reply_resumes_the_session_of_a_failed_run_and_fresh_starts_a_new_one(tmp_path, engine, project_root):
     from blast.agents.prompting import worker_prompt
     tid = _item_task(engine)
     s = _start(engine, tid, cwd=str(project_root.resolve()), item="work")
@@ -704,6 +706,226 @@ def test_answer_reaches_a_fresh_session_when_the_old_one_cannot_resume(tmp_path,
     engine.reply_task(tid, "The second.", item="work")
     seen = []
     spec = _spec("print('{}')", resume=False)
-    spec.command = lambda ctx: (seen.append((ctx.resume, worker_prompt(ctx))), [sys.executable, "-c", "print('{}')"])[1]
+    spec.command = lambda ctx: (seen.append((ctx.resume, ctx.session_id, worker_prompt(ctx))),
+                                [sys.executable, "-c", "print('{}')"])[1]
     Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
-    assert seen[0][0] is False and "Which?" in seen[0][1] and "The second." in seen[0][1]
+    assert seen[0][:2] == (True, "s-1") and "The second." in seen[0][2] and "Which?" not in seen[0][2]
+
+    engine.reply_task(tid, "Start over.", item="work", fresh=True)
+    Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
+    resume, sid, prompt = seen[1]
+    assert resume is False and sid != "s-1"
+    assert "Start over." in prompt and "new session" in prompt and "The item's payload" in prompt
+    started = [e for e in _state(engine, tid)["entries"] if e["action"] == AGENT_STARTED][-1]
+    assert started["resumed"] is False and started["work"]["reply"]
+
+
+def test_reply_turn_fails_fast_when_no_session_can_be_resumed(tmp_path, engine, project_root):
+    from blast.harness.runs import attempts_for_item
+    tid = _item_task(engine)
+    s = _start(engine, tid, cwd="/moved", item="work")  # ran in a directory the item no longer runs in
+    engine.finish_run(tid, s["id"], "ok")
+    engine.block_item(tid, "work", "stuck", author="claude-explorer")
+    engine.reply_task(tid, "Go on.", item="work")
+    spawned = []
+    spec = _spec("print('{}')")
+    spec.command = lambda ctx: spawned.append(ctx) or [sys.executable, "-c", "print('{}')"]
+    out = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
+    assert out["outcome"] == "error" and out["subtype"] == "resume_failed" and not spawned
+    assert "fresh" in out["result"]
+    t = _state(engine, tid)
+    started, finished = t["entries"][-2:]
+    assert started["action"] == AGENT_STARTED and started["work"]["reply"] and started["pid"] is None
+    assert finished["action"] == AGENT_FINISHED and finished["data"]["subtype"] == "resume_failed"
+    assert attempts_for_item(t["entries"], "work") == 1
+
+
+# -- reply turns end to end (docs/design/item-threads.md) ------------------------------------
+# A scripted agent: each run takes the next step from the plan file, writes it to the board as the
+# item's agent would, and keeps the sessions it created, so resuming an unknown one fails as
+# Claude Code's --resume does.
+
+TURN_AGENT = """
+import json, os, sys
+from blast import BlastEngine
+from blast.core.items import RoleTraits
+sid, resume, plan, known = sys.argv[1], sys.argv[2] == "1", sys.argv[3], sys.argv[4]
+steps = open(plan).read().split()
+open(plan, "w").write(" ".join(steps[1:]))
+step = steps[0]
+sessions = open(known).read().split() if os.path.exists(known) else []
+if resume and sid not in sessions:
+    print(f"No conversation found with session ID: {sid}", file=sys.stderr)
+    sys.exit(1)
+if not resume and step != "crash":
+    open(known, "a").write(sid + "\\n")
+eng = BlastEngine(os.environ["BLAST_HOME"], project=os.environ["BLAST_PROJECT"])
+task, item = os.environ["BLAST_TASK"], os.environ["BLAST_ITEM"]
+if step in ("fail", "crash"):
+    print("boom", file=sys.stderr)
+    sys.exit(1)
+if step == "reply-report":  # a person replies while the run is going
+    eng.reply_task(task, "and z", item=item)
+    step = "report"
+if step == "report":
+    n = sum(1 for e in eng.get_blackboard_state(task)["entries"] if e["action"] == "REPORT")
+    eng.report_item(task, item, f"report {n + 1}", roles={"explorer": RoleTraits()}, author="claude-explorer")
+elif step == "blocked":
+    eng.block_item(task, item, "which database?", author="claude-explorer")
+print(json.dumps({"session_id": sid, "total_cost_usd": 0.01}))
+"""
+
+
+@pytest.fixture
+def turns(tmp_path, engine, project_root):
+    """(run, seen): ``run(*steps)`` queues the agent's steps and runs the next ready item once;
+    ``seen`` holds (resume, session_id, first prompt) per spawned run."""
+    from blast.agents.prompting import worker_prompt
+    plan, known = tmp_path / "plan", tmp_path / "sessions"
+    plan.write_text("")
+    seen = []
+
+    def command(ctx):
+        seen.append((ctx.resume, ctx.session_id, worker_prompt(ctx)))
+        return [sys.executable, "-c", TURN_AGENT, ctx.session_id, "1" if ctx.resume else "0", str(plan), str(known)]
+
+    def env(ctx):
+        return {**os.environ, "BLAST_HOME": str(ctx.home), "BLAST_PROJECT": ctx.project, "BLAST_TASK": ctx.task,
+                "BLAST_ITEM": ctx.item or ""}
+
+    spec = RoleSpec(name=EXPLORER, author="claude-explorer", timeout=30.0, env=env, command=command, resume=False)
+
+    def run(*steps):
+        plan.write_text(" ".join([*plan.read_text().split(), *steps]))
+        return Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, "t_runs", spec)
+    return run, seen
+
+
+def _runs(engine, tid):
+    return [e for e in _state(engine, tid)["entries"] if e["action"] == AGENT_STARTED]
+
+
+def test_block_reply_report_follow_up_report_in_one_session(engine, turns):
+    from blast.harness.runs import attempts_for_item
+    run, seen = turns
+    tid = _item_task(engine)
+    first = run("blocked")
+    assert first["outcome"] == "ok" and item_state(_state(engine, tid), "work") == "blocked"
+    sid = first["session_id"]
+
+    r1 = engine.reply_task(tid, "Use @work's notes and [[refs/db.md]]; Postgres.", item="work")
+    assert item_state(_state(engine, tid), "work") == "ready"
+    second = run("report")
+    assert second["resumed"] is True and second["session_id"] == sid
+    resume, _, prompt = seen[1]
+    assert resume is True and prompt.startswith("A person replied on this item")
+    assert "Postgres." in prompt and "`refs/db.md`: read it with `blast bb ref refs/db.md`" in prompt
+    assert "`@work`: item `work` has no REPORT yet." in prompt and "blast bb report" in prompt
+    assert "The item's payload" not in prompt
+    assert item_state(_state(engine, tid), "work") == "done"
+
+    r2 = engine.reply_task(tid, "Also add an index.", item="work")
+    assert item_state(_state(engine, tid), "work") == "ready"
+    third = run("report")
+    assert third["resumed"] is True and third["session_id"] == sid
+    assert "Also add an index." in seen[2][2] and "the latest REPORT of `work`" not in seen[2][2]
+    t = _state(engine, tid)
+    assert item_state(t, "work") == "done"
+    reports = [e for e in t["entries"] if e["action"] == "REPORT"]
+    assert [r["summary"] for r in reports] == ["report 1", "report 2"]
+    assert [r.get("work") for r in _runs(engine, tid)] == [
+        {"kind": "item"}, {"kind": "item", "reply": r1}, {"kind": "item", "reply": r2}]
+    assert attempts_for_item(t["entries"], "work") == 1
+
+
+def test_failed_runs_exhaust_restarts_then_a_reply_resumes_the_last_session(engine, turns):
+    run, seen = turns
+    tid = _item_task(engine)
+    outs = [run("fail") for _ in range(DEFAULT_MAX_ATTEMPTS)]  # the role's limit
+    assert [o["outcome"] for o in outs] == ["error"] * DEFAULT_MAX_ATTEMPTS
+    assert len({o["session_id"] for o in outs}) == DEFAULT_MAX_ATTEMPTS  # each restart is a fresh session
+    denied = run()
+    assert not denied["ran"]
+    t = _state(engine, tid)
+    assert item_state(t, "work") == "blocked"
+    assert t["entries"][-1]["action"] == "BLOCKED" and "Retries exhausted" in t["entries"][-1]["reason"]
+
+    engine.reply_task(tid, "The port is 8443; carry on.", item="work")
+    out = run("report")
+    assert out["outcome"] == "ok" and out["resumed"] is True and out["session_id"] == outs[-1]["session_id"]
+    assert "The port is 8443" in seen[-1][2] and seen[-1][0] is True
+    assert item_state(_state(engine, tid), "work") == "done"
+
+
+def test_a_resume_that_fails_lands_as_a_failed_run_and_fresh_goes_on(engine, turns):
+    run, seen = turns
+    tid = _item_task(engine)
+    for _ in range(DEFAULT_MAX_ATTEMPTS):
+        run("crash")  # no session was ever created
+    run()
+    assert item_state(_state(engine, tid), "work") == "blocked"
+    engine.reply_task(tid, "Try again.", item="work")
+    out = run("report")
+    assert out["outcome"] == "error" and out["resumed"] is True and "No conversation found" in out["result"]
+    run()  # the failed reply turn is the last run: retries are still exhausted
+    t = _state(engine, tid)
+    assert item_state(t, "work") == "blocked" and t["entries"][-1]["action"] == "BLOCKED"
+
+    engine.reply_task(tid, "Start over.", item="work", fresh=True)
+    out = run("report")
+    assert out["outcome"] == "ok" and out["resumed"] is False
+    assert "Start over." in seen[-1][2] and "The item's payload" in seen[-1][2]
+    assert item_state(_state(engine, tid), "work") == "done"
+
+
+def test_a_reply_queued_during_a_run_starts_a_turn_when_it_ends(engine, turns):
+    run, seen = turns
+    tid = _item_task(engine)
+    first = run("reply-report")
+    t = _state(engine, tid)
+    assert first["outcome"] == "ok" and item_state(t, "work") == "ready"  # its REPORT did not close the item
+    reply = [e for e in t["entries"] if e["action"] == "HUMAN_REPLY"][-1]
+    second = run("report")
+    assert second["resumed"] is True and second["session_id"] == first["session_id"]
+    assert "and z" in seen[1][2]
+    assert _runs(engine, tid)[-1]["work"] == {"kind": "item", "reply": reply["id"]}
+    assert item_state(_state(engine, tid), "work") == "done"
+
+
+def test_a_failed_reply_turn_hands_the_reply_to_the_restart(engine, turns):
+    from blast.harness.runs import attempts_for_item
+    run, seen = turns
+    tid = _item_task(engine)
+    run("blocked")
+    engine.reply_task(tid, "Use SQLite.", item="work")
+    out = run("fail")
+    assert out["outcome"] == "error" and out["resumed"] is True
+    out = run("report")  # an automatic restart: a fresh session, an attempt, with the reply as a note
+    assert out["resumed"] is False and "Use SQLite." in seen[-1][2] and "The item's payload" in seen[-1][2]
+    t = _state(engine, tid)
+    assert "reply" not in _runs(engine, tid)[-1]["work"] and attempts_for_item(t["entries"], "work") == 2
+    assert item_state(t, "work") == "done"
+
+
+def test_old_board_answer_runs_are_not_attempts_and_a_follow_up_resumes(tmp_path, engine, project_root):
+    from blast.harness.runs import attempts_for_item
+    tid = _item_task(engine)
+    cwd = str(project_root.resolve())
+    s = _start(engine, tid, cwd=cwd, item="work", launch=_launch(session_id="s-old", work={"kind": "item"}))
+    engine.ask_item(tid, "work", "Q?")
+    engine.finish_run(tid, s["id"], "ok", session_id="s-old")
+    rid = engine.reply_task(tid, "A.", item="work")
+    s = _start(engine, tid, cwd=cwd, item="work",
+               launch=_launch(session_id="s-old", resumed=True, work={"kind": "item", "answer": rid}))
+    engine.report_item(tid, "work", "done", roles={EXPLORER: RoleTraits()})
+    engine.finish_run(tid, s["id"], "ok", session_id="s-old")
+    t = _state(engine, tid)
+    assert attempts_for_item(t["entries"], "work") == 1 and item_state(t, "work") == "done"
+
+    engine.reply_task(tid, "One more thing.", item="work")
+    seen = []
+    spec = _spec("print('{}')", resume=False)
+    spec.command = lambda ctx: seen.append((ctx.resume, ctx.session_id)) or [sys.executable, "-c", "print('{}')"]
+    Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
+    assert seen == [(True, "s-old")]
+    assert attempts_for_item(_state(engine, tid)["entries"], "work") == 1

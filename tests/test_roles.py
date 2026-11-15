@@ -21,7 +21,7 @@ from blast.agents.roles import (
     planner_spec,
 )
 from blast.agents.runner import RunContext
-from blast.agents.prompting import item_work
+from blast.agents.prompting import item_work, worker_prompt
 from blast.cli import main
 from blast.core.items import Item, PlanLimits, RoleTraits, StepRole, items_of
 from blast.core.projects import add_root
@@ -470,3 +470,29 @@ def test_scheduler_logs_run_lifecycle_without_board_readback(tmp_path, e, caplog
     assert finished is not None
     assert finished.role == "explorer[sonnet]" and finished.topic == "test:t1"  # type: ignore[attr-defined]
     assert finished.cost_usd == "$0.0200" and finished.elapsed == "0s"  # type: ignore[attr-defined]
+
+
+def test_worker_prompt_carries_a_reply_with_its_tokens_expanded(e):
+    from dataclasses import replace
+    e.declare_task(None, title="Pick a cache", auto=True)
+    e.add_items("t1", [Item("lru", "Measure LRU", EXPLORER), Item("check", "Check it", EXPLORER)], roles=ITEM_ROLES)
+    rep = e.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=["refs/lru.md"], roles=ITEM_ROLES)
+    rid = e.reply_task("t1", "Compare with @lru and [[refs/bench.md]]; [[not a ref]] stays.", item="check")
+    work = item_work(items_of(_board(e)["entries"])["check"], _board(e))
+    assert work["reply"]["reply"] == rid and work["reply"]["pending"] and not work["reply"]["ran"]
+    assert work["reply"]["expanded"] == [
+        {"ref": "@lru", "item": "lru", "report": rep, "summary": "LRU fits: 11.8 MB RSS.", "refs": ["refs/lru.md"]},
+        {"ref": "refs/bench.md"}, {"ref": "not a ref"}]
+    c = _item_ctx(e, "check", EXPLORER)
+    p = worker_prompt(c)  # never ran: the first run reads the reply with the brief
+    assert "The item's payload" in p and "A person added to the item's brief (human):" in p
+    assert f"- `@lru`: the latest REPORT of `lru` ({rep}; handoff: refs/lru.md):\n    LRU fits: 11.8 MB RSS." in p
+    assert "- `refs/bench.md`: read it with `blast bb ref refs/bench.md`." in p and "`not a ref`" not in p
+    # resumed with a pending reply on an item that ran: the reply alone
+    s = e.start_run("t1", EXPLORER, lambda t, ts: {"pid": None, "session_id": "s"}, timeout=60, cwd="/c", item="check")
+    e.finish_run("t1", s["id"], "ok")
+    e.block_item("t1", "check", "stuck")
+    e.reply_task("t1", "Go on.", item="check")
+    p = worker_prompt(replace(_item_ctx(e, "check", EXPLORER), resume=True))
+    assert p.startswith("A person replied on this item (human):") and "Go on." in p
+    assert "The item's payload" not in p and "blast bb report" in p

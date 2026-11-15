@@ -31,6 +31,7 @@ When invoked as `/blast $ARGUMENTS`:
      - A `human` item to answer (`blast bb reply <task>/<key> --summary "..."`)
      - An item awaiting approval (`blast bb approve <task>/<key>` or `reject --reason "..."`)
      - A blocked item to retry or drop (`blast bb retry|drop <task>/<key>`)
+     - Any open item to reply to: answer it, clear a block, or follow up on a done one (`blast bb reply <task>/<key> --summary "..." [--fresh]`)
 
 3. **`<task>/<key>` or `work <task>/<key>` (e.g. `/blast t12/audit`):**
    - Run `blast bb show <task> --item <key>` to load the item's payload (target, `Success:` criterion) and the reports of the items it waits for; open cited handoffs or attachments with `blast bb ref refs/<file>`.
@@ -71,7 +72,8 @@ blast bb declare "Title" --target "..." --auto [--max-cost 5] [--approve none|wr
 blast bb add <task> "Title" --role R [--key k] [--after k1,k2] [--payload JSON]
 blast bb tag <task> --add auto                       # hand a task to the agents
 blast bb hold|release <task>                         # pause / resume: nothing new starts
-blast bb approve|reject|reply <task>/<key>           # approve, refuse (--reason), answer (--summary)
+blast bb approve|reject <task>/<key>                 # approve, refuse (--reason)
+blast bb reply <task>/<key> --summary "..." [--fresh]   # reply to any open item (see below)
 blast bb drop|retry <task>/<key>                     # cancel with dependants / re-run a blocked item
 blast bb report [task] [--item k] --summary "..." --handoff "..."  # end an item ($BLAST_ITEM or --item); --ask "..." / --blocked --reason
 blast bb ref t12.3|e_...|refs/<file>                 # open cited evidence
@@ -160,6 +162,15 @@ passed via `--item <key>`):
   criterion cannot be met at all, end with
   `blast bb report [task] [--item <key>] --blocked --reason "..."` instead.
 - A `human` item, or an item that asked with `--ask`, is answered with `blast bb reply <task>/<key> --summary "..."`.
+- `blast bb reply` works on any item that is not dropped, a planner's, or on a closed task; the
+  item's state decides what it does. On a blocked item it clears the block, on a done item it is a
+  follow-up (the item reopens; its dependants that are done stay done), on a running item it waits
+  for the run to end, on an item that never ran it adds to the brief. The next run resumes the
+  item's latest session with the reply and does not count as an attempt; `--fresh` starts a new
+  session instead. In the text, `@key` points at another item's latest report and `[[refs/<file>]]`
+  at a ref to read.
+- A reply after your REPORT comes back to you in the same session: answer it and end with a new
+  `blast bb report` (it supersedes the earlier one), `--ask` or `--blocked`.
 
 ## Deliberation turns
 

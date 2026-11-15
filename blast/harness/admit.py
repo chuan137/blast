@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, FrozenSet, Mapping, Optional, Sequence
 
 from ..agents.limits import DEFAULT_MAX_ATTEMPTS
 from ..agents.runner import RUN_RESULT_MAX_CHARS
-from ..core.items import HUMAN_ROLE, Item, RoleTraits, items_of, ready
+from ..core.items import HUMAN_ROLE, Item, RoleTraits, items_of, pending_reply, ready
 from ..core.runs import pair_runs
 from .runs import attempts_for_item
 from .scheduling import Throttle
@@ -110,13 +110,14 @@ def writer_gate(roles: Mapping[str, Any]) -> ItemGate:
 
 def item_retry_gate(limits: Optional[Mapping[str, int]] = None) -> ItemGate:
     """Deny an item whose attempts since its last RETRY reached the smaller of its own
-    ``max_attempts`` and its role's limit in ``limits`` (role -> attempts; none: no role limit)."""
+    ``max_attempts`` and its role's limit in ``limits`` (role -> attempts; none: no role limit).
+    A pending reply is allowed whatever the count: its turn is not an attempt."""
     limits = limits or {}
 
     def gate(item: Item, t: Task, running: FrozenSet[str]) -> Verdict:
         entries = t.get("entries") or []
         limit = min(item.max_attempts, limits.get(item.role, item.max_attempts))
-        if attempts_for_item(entries, item.key) >= limit:
+        if attempts_for_item(entries, item.key) >= limit and pending_reply(entries, item.key) is None:
             return deny(failed_item_reason(entries, item.key))
         return ALLOWED
 
