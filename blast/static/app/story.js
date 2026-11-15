@@ -6,6 +6,7 @@ import { useEffect } from 'preact/hooks';
 import { html } from './html.js';
 import { expand, drafts, diffs } from './store.js';
 import { Icon } from './icons.js';
+import { SpeakerName } from './blocks.js';
 import { FileLinks } from './file-link.js';
 import { Block } from './html-bridge.js';
 import { useTick } from './hooks.js';
@@ -65,7 +66,9 @@ function Actions({ actions: a, ctx }) {
     ${has('approve') ? html`<button type="button" class="sb-btn is-primary" data-act="approve" onClick=${() => act('approve')}>Approve</button>` : null}
     ${has('reply') ? html`<button type="button" class=${cx('sb-btn', !has('approve') && 'is-primary')} data-act="reply" onClick=${open}>
       <${Icon} name="reply" />${a.waitsFor === 'answer' ? 'Answer' : 'Reply'}</button>` : null}
+    ${has('resolve') ? html`<button type="button" class="sb-btn" data-act="resolve" title="Close the question: the work after it may go on" onClick=${() => act('resolve')}>Resolve</button>` : null}
     ${has('reject') ? html`<button type="button" class="sb-btn" data-act="reject" onClick=${open}>Reject…</button>` : null}
+    ${a.session ? html`<button type="button" class="sb-btn is-ghost" data-act="session" title=${'Copy: ' + a.session} onClick=${() => ctx.copyText(a.session)}>Copy session</button>` : null}
     ${has('retry') ? html`<button type="button" class="sb-btn" data-act="retry" onClick=${() => act('retry')}>Retry</button>` : null}
     ${has('drop') ? html`<button type="button" class="sb-btn is-ghost" data-act="drop" onClick=${open}>Drop…</button>` : null}
   </div>`;
@@ -103,13 +106,15 @@ export function StoryBlock({ model: m, ctx }) {
     <${HoverActions} m=${m} ctx=${ctx} />
     <header class="sb-head">
       <i class="sb-mark" title=${m.stateTip}>${m.mark || null}</i>
+      ${m.ask ? html`<span class="sb-who sb-asker" style=${'--sb-hue: ' + m.ask.hue}>${m.ask.name ? m.ask.name + ' ' : ''}${m.ask.verb}</span>` : null}
       <b class="sb-title">${m.title}</b>
-      <span class="sb-who">${m.role}${m.model ? html`<span class="sb-model"> · ${m.model}</span>` : null}</span>
+      ${m.role ? html`<span class="sb-who">${m.role}${m.model ? html`<span class="sb-model"> · ${m.model}</span>` : null}</span>` : null}
       ${m.tag ? html`<span class="sb-tag">${m.tag}</span>` : null}
       ${m.bad ? html`<span class="ac-bad">${m.bad}</span>` : null}
       ${m.meta ? html`<span class="sb-meta">${m.meta}</span>` : null}
     </header>
     ${m.bodyHtml ? html`<div class="sb-out" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
+    ${m.answer ? html`<div class="sb-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="sb-out" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}
     ${m.spec ? html`<${Spec} spec=${m.spec} />` : null}
     ${m.changes ? html`<${Changes} changes=${m.changes} ctx=${ctx} />` : null}
     <${FileLinks} files=${m.files} cls="sb-files" ctx=${ctx} />

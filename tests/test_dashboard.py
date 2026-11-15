@@ -530,6 +530,10 @@ def test_item_reply_is_accepted_on_blocked_done_waiting_and_ready_items_and_pass
 def test_item_reply_refuses_a_settled_human_item_a_dropped_item_and_a_planner_item(board):
     srv, eng = board
     assert _act(srv, "reply", item="ask", summary="8080")[0] == 200
+    assert _act(srv, "reply", item="ask", summary="or 9090?")[0] == 200            # still open: the talk goes on
+    assert _act(srv, "resolve", item="gate")[0] in (400, 409)
+    code, res = _act(srv, "resolve", item="ask")
+    assert code == 200 and (_last(eng)["action"], _last(eng)["item"]) == ("RESOLVE", "ask")
     n = len(eng.get_blackboard_state("t1")["entries"])
     code, res = _act(srv, "reply", item="ask", summary="again")
     assert code == 409 and "done" in res["error"] and res["next"]

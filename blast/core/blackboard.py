@@ -51,6 +51,7 @@ from .errors import (
 )
 from .items import (
     APPROVE,
+    RESOLVE,
     ASK,
     AUTO_TAG,
     BLOCKED,
@@ -1026,7 +1027,8 @@ class BlackboardMixin:
         """A person's HUMAN_REPLY on item ``item`` of ``task`` (docs/design/item-threads.md, Reply semantics).
 
         An accepting reply is taken on any item that is not dropped and not a director's (``roles``
-        says which roles direct): it settles a ``human`` item, answers an asked item, clears a block,
+        says which roles direct): it goes on the conversation of a ``human`` item (which stays open until
+        ``resolve_item``), answers an asked item, clears a block,
         reopens a done item, is queued on a running item and adds to the brief of a waiting or
         ready one. A closed task refuses it. ``fresh`` is recorded on the record: the next run starts
         a new session. The record's ``refs`` are ``refs`` plus the text's tokens: ``@KEY`` for an
@@ -1056,6 +1058,8 @@ class BlackboardMixin:
                                        f"of replying to it")
             found = _reply_refs(summary, items_of(t["entries"]))
             extra = {"via": via} if via else {}
+            if it.role == HUMAN_ROLE and not reject:
+                extra["open"] = True  # the conversation goes on: only a RESOLVE closes a question
             writes = [self._put(state, task, HUMAN_REPLY, author=author, item=item, text=summary,
                                 reject=bool(reject), fresh=bool(fresh), summary=summary,
                                 refs=list(refs or []) + [r for r in found if r not in (refs or [])], **extra)]
@@ -1225,6 +1229,21 @@ class BlackboardMixin:
 
         return self._write_items(task, build)[0]["id"]
 
+    def resolve_item(self, task: str, key: str, *, author: str = "human", via: Optional[str] = None) -> str:
+        """RESOLVE a ``human`` item: a person is satisfied with the answer and the work after it may go on.
+        Refused for any other item, and for one that is done or dropped."""
+        def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
+            it = self._item_of(t, key)
+            if it.role != HUMAN_ROLE:
+                raise ItemRejected(f"item {key!r} is not a {HUMAN_ROLE!r} item: only a question for a person is resolved")
+            st = item_state(t, key)
+            if st in ("done", "dropped"):
+                raise ItemRejected(f"item {key!r} is already {st}")
+            extra = {"via": via} if via else {}
+            return [self._put(state, task, RESOLVE, author=author, item=key, summary=f"resolve {key}", **extra)]
+
+        return self._write_items(task, build)[0]["id"]
+
     def hold_task(self, task: str, reason: str, *, author: str = "human") -> str:
         """HOLD: nothing new starts on ``task`` and its task handler does not fire."""
         reason = _require_summary(reason)
@@ -1382,7 +1401,7 @@ class BlackboardMixin:
                 writes.append(self._put(state, task, RETRY, author=author, item=k, summary=f"retry {k}"))
             if batch:
                 mode = t.get("approve") or "none"
-                gated = [replace(it, approve=mode == "all" or (
+                gated = [replace(it, by=key, approve=mode == "all" or (
                     mode == "writes" and roles.get(it.role, RoleTraits()).writes)) for it in batch]
                 # Against the board as it is after the DROP: an item may not wait on a key dropped here.
                 for it in validate_add(t, gated, roles=roles, from_handler=False):

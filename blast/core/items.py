@@ -12,6 +12,7 @@ Record fields used (all messages on the task):
   ASK         item, question          (a run asks a person; the item waits for a HUMAN_REPLY)
   HUMAN_REPLY item, text, reject, fresh
   APPROVE     item
+  RESOLVE     item                    (a person closes a ``human`` item they were asking about)
   RETRY       item
   DROP        keys, reason
   HOLD / RELEASE
@@ -34,6 +35,7 @@ RETRY = "RETRY"
 HOLD = "HOLD"
 RELEASE = "RELEASE"
 APPROVE = "APPROVE"
+RESOLVE = "RESOLVE"
 REPORT = "REPORT"
 BLOCKED = "BLOCKED"
 ASK = "ASK"
@@ -70,6 +72,7 @@ class Item:
     approve: bool = False  # needs a person's approval before it starts (set by the harness)
     payload: Any = None  # role-specific, opaque to the harness
     group: Optional[str] = None  # display only
+    by: Optional[str] = None  # the director item whose REPORT proposed it (set by the engine)
 
     @classmethod
     def from_record(cls, rec: Mapping[str, Any]) -> "Item":
@@ -80,13 +83,16 @@ class Item:
             model=rec.get("model"), after=tuple(rec.get("after") or ()),
             max_attempts=DEFAULT_MAX_ATTEMPTS if mx is None else mx,
             final=bool(rec.get("final")), approve=bool(rec.get("approve")),
-            payload=rec.get("payload"), group=rec.get("group"))
+            payload=rec.get("payload"), group=rec.get("group"), by=rec.get("by") or None)
 
     def to_fields(self) -> Dict[str, Any]:
         """The item's fields as they are written on an ITEM record."""
-        return {"key": self.key, "title": self.title, "role": self.role, "model": self.model,
-                "after": list(self.after), "max_attempts": self.max_attempts, "final": self.final,
-                "approve": self.approve, "payload": self.payload, "group": self.group}
+        out = {"key": self.key, "title": self.title, "role": self.role, "model": self.model,
+               "after": list(self.after), "max_attempts": self.max_attempts, "final": self.final,
+               "approve": self.approve, "payload": self.payload, "group": self.group}
+        if self.by:
+            out["by"] = self.by
+        return out
 
 
 @dataclass(frozen=True)
@@ -243,7 +249,11 @@ def _queued(entries: Entries, key: str) -> bool:
 
 def _is_done(entries: Entries, item: Item) -> bool:
     if item.role == HUMAN_ROLE:
-        return _last_index(entries, REPORT, item.key) >= 0 or _last_reply(entries, item.key) >= 0
+        # a question stays open through the conversation (replies written ``open``) until a person
+        # resolves it; a reply without the flag (older boards) settled it by itself
+        return (_last_index(entries, REPORT, item.key) >= 0 or _last_index(entries, RESOLVE, item.key) >= 0
+                or any(r.get("action") == HUMAN_REPLY and r.get("item") == item.key and not r.get("reject")
+                       and not r.get("open") for r in entries))
     return (_last_index(entries, REPORT, item.key) > _last_reply(entries, item.key)
             and not _queued(entries, item.key))
 
@@ -555,7 +565,7 @@ def _check_acyclic(new: Mapping[str, Item]) -> None:
 
 
 __all__ = [
-    "APPROVE", "ASK", "AUTO_TAG", "BLOCKED", "Blocked", "CLOSED", "DEFAULT_HARNESS_AUTHOR", "DEFAULT_LIMITS",
+    "APPROVE", "RESOLVE", "ASK", "AUTO_TAG", "BLOCKED", "Blocked", "CLOSED", "DEFAULT_HARNESS_AUTHOR", "DEFAULT_LIMITS",
     "DEFAULT_MAX_ATTEMPTS", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR", "DEFAULT_PLAN_LIMITS",
     "DEFAULT_STEP_ROLES", "DROP", "HOLD", "HUMAN_REPLY", "HUMAN_ROLE", "ITEM", "Item", "ItemLimits",
     "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "RELEASE", "REPORT", "RETRY",

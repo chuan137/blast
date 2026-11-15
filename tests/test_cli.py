@@ -809,8 +809,14 @@ def test_person_answers_a_human_item_and_its_dependants_become_ready(run, engine
     assert code == 0, err
     rec = _last(engine, "HUMAN_REPLY")
     assert (rec["item"], rec["text"], rec["reject"], rec["author"]) == ("q", "10k entries.", False, "human")
+    assert _state(engine, "q") == "waiting" and _state(engine, "go") == "waiting"   # the conversation goes on
+    assert "blast bb settle t1/q closes it" in out
+    code, out, err = run("bb", "settle")
+    assert code == 0, err
+    assert _last(engine, "RESOLVE")["item"] == "q"
     assert _state(engine, "q") == "done" and _state(engine, "go") == "ready"
     assert "next: q is done. auto task, items: 1 ready, 2 done. The scheduler starts go on its next scan." in out
+    assert run("bb", "settle", "q")[0] != 0                                          # already done
 
 
 def test_person_rejects_a_human_item(run, engine):

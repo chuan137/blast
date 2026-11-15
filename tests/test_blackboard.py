@@ -778,7 +778,7 @@ def test_block_item_validate_callback_and_states(engine):
         engine.block_item(tid, "ghost", "x")
 
 
-def test_reply_task_settles_a_human_item(engine):
+def test_a_human_item_stays_open_through_its_replies_until_it_is_resolved(engine):
     tid = _items_task(engine)
     engine.add_items(tid, [_it("q", "human"), _it("a")], roles=ITEM_ROLES)
     rid = engine.reply_task(tid, "Use port 9443.", item="q")
@@ -786,10 +786,48 @@ def test_reply_task_settles_a_human_item(engine):
     rec = t["entries"][-1]
     assert rec["id"] == rid and rec["action"] == "HUMAN_REPLY"
     assert (rec["item"], rec["text"], rec["reject"], rec["summary"]) == ("q", "Use port 9443.", False, "Use port 9443.")
-    assert rec["fresh"] is False and rec["refs"] == []
+    assert rec["fresh"] is False and rec["refs"] == [] and rec["open"] is True
+    assert item_state(t, "q") == "waiting"                      # a reply is a turn of the conversation
+    engine.reply_task(tid, "And the pool size?", item="q")
+    assert item_state(engine.get_blackboard_state(tid), "q") == "waiting"
+    eid = engine.resolve_item(tid, "q", author="Chuan", via="claude")
+    t = engine.get_blackboard_state(tid)
+    rec = t["entries"][-1]
+    assert (rec["id"], rec["action"], rec["item"], rec["via"]) == (eid, "RESOLVE", "q", "claude")
     assert item_state(t, "q") == "done"
     with pytest.raises(ItemRejected, match="done"):
         engine.reply_task(tid, "Again.", item="q")
+    with pytest.raises(ItemRejected, match="already done"):
+        engine.resolve_item(tid, "q")
+
+
+def test_only_a_human_item_is_resolved(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("q", "human"), _it("a")], roles=ITEM_ROLES)
+    with pytest.raises(ItemRejected, match="not a 'human' item"):
+        engine.resolve_item(tid, "a")
+    engine.drop_items(tid, ["q"], "no longer needed")
+    with pytest.raises(ItemRejected, match="dropped"):
+        engine.resolve_item(tid, "q")
+
+
+def test_a_reply_written_before_replies_stayed_open_still_settles_a_human_item(engine):
+    """Boards written by older code: the reply has no ``open`` flag, and it settled the item."""
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("q", "human")], roles=ITEM_ROLES)
+    engine.reply_task(tid, "Use port 9443.", item="q")
+    path = engine.blackboard_file
+    path.write_text(path.read_text().replace('"open": true', '"open": false'))
+    assert item_state(engine.get_blackboard_state(tid), "q") == "done"
+
+
+def test_a_directors_report_records_which_item_proposed_each_item(engine):
+    tid = _items_task(engine)
+    roles = {**ITEM_ROLES, "planner": RoleTraits(directs="planned")}
+    engine.add_items(tid, [_it("p", "planner")], roles=roles, from_handler=True)
+    engine.report_item(tid, "p", "Ask first.", roles=roles, items=[{"key": "q", "title": "Which size?", "role": "human"}])
+    ent = [e for e in engine.get_blackboard_state(tid)["entries"] if e.get("action") == "ITEM"]
+    assert [(e["key"], e.get("by")) for e in ent] == [("p", None), ("q", "p")]
 
 
 def test_reply_and_task_record_who_typed_them_only_when_given(engine):

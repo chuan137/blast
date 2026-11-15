@@ -578,6 +578,8 @@ def test_a_human_item_waits_for_a_reply_and_a_reject_blocks_it(home, reject):
         _settle(d)
         assert not idle(_task(eng)) and len(agents.log) == 1 and len(_planner_items(eng)) == 1
         eng.reply_task("t1", "Not now." if reject else "10k entries.", item="q", reject=reject, author="human")
+        if not reject:
+            eng.resolve_item("t1", "q", author="human")     # the reply alone leaves the question open
         assert _scan_until(d, lambda: _status(eng) != "EXPLORING")
     finally:
         d.stop()

@@ -125,7 +125,7 @@ export function planItems(task) {
   return items;
 }
 
-export const FOLDED = { REPORT: 1, BLOCKED: 1, HUMAN_REPLY: 1, APPROVE: 1, RETRY: 1 };
+export const FOLDED = { REPORT: 1, BLOCKED: 1, HUMAN_REPLY: 1, APPROVE: 1, RESOLVE: 1, RETRY: 1 };
 
 export const QUIET = { DROP: 1, HOLD: 1, RELEASE: 1 };
 
@@ -224,7 +224,8 @@ export function lastOf(list, action) {
 // (waiting for approval), Reply / Drop (blocked: a reply clears the block and resumes the session;
 // the dashboard no longer writes RETRY). POST /api/items/<action>.
 export function itemActions(it) {
-  if (it.waits_for === 'answer') return ['reply', 'reject'];
+  // a question for a person: talk it over (reply), close it when it is good (resolve), or refuse it
+  if (it.waits_for === 'answer') return it.role === 'human' ? ['reply', 'resolve', 'reject'] : ['reply', 'reject'];
   if (it.waits_for === 'approval') return ['approve', 'reject'];
   if (it.state === 'blocked') return ['reply', 'drop'];
   return [];

@@ -118,7 +118,9 @@ export function renderStoryBlock(task, b) {
     blocked: 'Blocked', dropped: 'Dropped',
     you: it.waits_for === 'answer' ? 'Needs your answer' : 'Needs your approval' }[st] || st;
 
-  var body = '', files = [];
+  var question = role === 'human';
+  var asker = question ? askerOf(task, it) : null;
+  var body = '', files = [], answer = null;
   if (st === 'running') {
     var note = lastOf(b.entries.filter(function(e) { return !FOLDED[e.action]; }));
     body = note ? escapeHtml(splitSummary(cleanLead((note.summary || '').trim())).head) : '';
@@ -126,7 +128,9 @@ export function renderStoryBlock(task, b) {
     body = isLogic ? escapeHtml(splitSummary(cleanLead((rep.summary || '').trim())).head) : text(rep.summary);
     files = entryFiles(rep);
   } else if (st === 'done' && reply) {
-    body = text(reply.text || reply.summary);
+    // a person's answer to a question: said by them, not the item's own output
+    if (question) answer = { speaker: speakerModel(reply), bodyHtml: text(reply.text || reply.summary) };
+    else body = text(reply.text || reply.summary);
   } else if (st === 'blocked' && blk) {
     body = text(blk.reason || blk.summary);
   } else if (st === 'you' && it.question) {
@@ -163,21 +167,39 @@ export function renderStoryBlock(task, b) {
   // the rail marker's glyph; its shape and colour come from the state (CSS)
   var mark = isResult || st === 'done' ? (isLogic ? '' : '✓') : { blocked: '!', you: '?', dropped: '–' }[st] || '';
 
+  var actionsModel = itemActionsModel(task, it);
+  if (actionsModel && question) actionsModel.session = asker.session;   // the agent that asks, to talk it over
+
   return { kind: 'story', model: {
     st: st, ready: isReady, result: isResult, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
     key: it.key, eid: 'item:' + it.key, tip: tip, anchors: b.entries.map(function(e) { return e.id || ''; }),
     running: st === 'running', mark: mark, stateTip: stateTip,
     title: isResult ? (role === 'planner' ? 'Result' : 'Result · ' + (it.title || it.key)) : (it.title || it.key),
-    role: role, model: run ? runModelName(run) : (it.model || ''), tag: tag || '', bad: bad ? run.outcome : '',
-    meta: meta.join(' · '), bodyHtml: body, spec: spec,
-    changes: st === 'done' ? changesModel(task, it) : null, actions: itemActionsModel(task, it),
+    // a question is not an agent's work: its pill is the agent that asks, in front of the title
+    role: question ? '' : role, model: run ? runModelName(run) : (it.model || ''),
+    ask: question ? { name: asker.role || '', hue: asker.role && ROLE_HUE[asker.role] || 'var(--text-sub)',
+      verb: st === 'done' ? 'asked' : 'asks you' } : null,
+    tag: question ? '' : tag || '', bad: bad ? run.outcome : '',
+    meta: meta.join(' · '), bodyHtml: body, answer: answer, spec: spec,
+    changes: st === 'done' ? changesModel(task, it) : null, actions: actionsModel,
     files: files.map(fileModel), thread: threadLink(task, it),
     // the hover actions: reply in the item's thread (where its composer takes one) and copy the session's
     // resume command; a block that already shows its own buttons (it needs you) gets none
-    acts: itemActionsModel(task, it) || isLogic ? null : {
-      reply: composerModel(task, it, null).visible, session: st !== 'running' ? runResumeCommand(run) : '',
+    acts: actionsModel || isLogic ? null : {
+      reply: composerModel(task, it, null).visible,
+      session: question ? asker.session : st !== 'running' ? runResumeCommand(run) : '',
     },
   } };
+}
+
+// The agent behind a question item: the director item whose report proposed it (``by``), its role,
+// and the command to resume that agent's last session ('' when it left none).
+export function askerOf(task, it) {
+  var by = it.by || '';
+  var owner = by ? itemByKey(task, by) : null;
+  var role = owner ? owner.role : by ? by.split('@')[0] : '';
+  var runs = by ? (task.runs || []).filter(function(r) { return r.item === by; }) : [];
+  return { key: by, role: role, session: runs.length ? runResumeCommand(runs[runs.length - 1]) : '' };
 }
 
 export function replies(n) { return n + (n === 1 ? ' reply' : ' replies'); }
@@ -191,7 +213,7 @@ export function threadLink(task, it) {
   var c = task._threadCounts[it.key];
   if (!c) return null;
   var note = c.queued ? replies(c.queued) + ' queued · runs after this turn'
-    : c.pending && (it.state === 'ready' || it.state === 'waiting') ? 'reply waiting for its turn' : '';
+    : c.pending && it.role !== 'human' && (it.state === 'ready' || it.state === 'waiting') ? 'reply waiting for its turn' : '';
   if (!c.count && !note) return null;
   var people = c.people.map(function(a) { return { name: /^human$/i.test(a) ? 'you' : a, hue: 'var(--accent-cyan)', person: true }; });
   if (c.answers) people.push({ name: it.role || 'agent', hue: ROLE_HUE[it.role] || 'var(--text-sub)', person: false });
@@ -201,7 +223,7 @@ export function threadLink(task, it) {
 export function itemActionsModel(task, it) {
   var acts = itemActions(it);
   if (!acts.length) return null;
-  var label = { reply: it.waits_for === 'answer' ? 'Send answer' : 'Reply', reject: 'Reject', approve: 'Approve', retry: 'Retry', drop: 'Drop' };
+  var label = { reply: it.waits_for === 'answer' ? 'Send answer' : 'Reply', resolve: 'Resolve', reject: 'Reject', approve: 'Approve', retry: 'Retry', drop: 'Drop' };
   return {
     taskId: task.id || '', key: it.key, id: (task.id || '') + ':' + it.key, input: it.waits_for === 'approval', waitsFor: it.waits_for || null,
     hint: it.waits_for === 'answer' ? 'Your answer…' : it.waits_for === 'approval' ? 'Reason (needed to reject)…' : 'Reply to clear the block (needed to drop: the reason)…',

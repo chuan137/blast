@@ -392,7 +392,8 @@ def _item_hint(t: Dict[str, Any], key: str) -> str:
             return (f"{key} asked: {q} -- blast bb reply {tid}/{key} --summary \"...\" answers it; the item then "
                     f"runs again in the same session.")
         if it.role == HUMAN_ROLE:
-            return f"{key} waits for an answer: blast bb reply {tid}/{key} --summary \"...\" (or reject it)."
+            return (f"{key} waits for an answer: blast bb reply {tid}/{key} --summary \"...\" talks it over, "
+                    f"blast bb settle {tid}/{key} closes it (or reject it).")
         return f"{key} waits for approval: blast bb approve {tid}/{key}, or blast bb reject {tid}/{key} --reason \"...\"."
     if held(t):
         return f"{tid} is held: {key} can start after blast bb release {tid}."
@@ -1381,6 +1382,15 @@ def cmd_approve(args, eng):
     _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
 
 
+def cmd_settle(args, eng):
+    """Close a ``human`` item once its answer is good (RESOLVE): the work after it may go on."""
+    tid, words = _item_target(args, eng, args.words, need=0, most=1)
+    key = _person_key(eng, tid, words[0] if words else None, "settle")
+    author = _author(args, "human")
+    eid = eng.resolve_item(tid, key, author=author, via=_via(args, author))
+    _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
+
+
 def cmd_reject(args, eng):
     tid, words = _item_target(args, eng, args.words, need=0, most=1)
     reason = _text(args.reason) or ""
@@ -1994,6 +2004,15 @@ def build_parser() -> argparse.ArgumentParser:
     person_opts(sp, "[TASK] [KEY], or TASK/KEY")
     sp.set_defaults(fn=cmd_approve)
 
+    sp = bb.add_parser("settle", parents=[common], formatter_class=item_cmds,
+                       usage="blast bb settle [TASK] [KEY]", help="close a human item once its answer is good",
+                       description="RESOLVE a human item: you are satisfied with the answer, the work after it may "
+                                   "go on. Replies keep it open; without KEY, the task's only item waiting on a "
+                                   "person.\n\n" + ITEM_ARGS_RULE)
+    person_opts(sp, "[TASK] [KEY], or TASK/KEY")
+    sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session; '' for nobody)")
+    sp.set_defaults(fn=cmd_settle)
+
     sp = bb.add_parser("reject", parents=[common], formatter_class=item_cmds,
                        usage="blast bb reject [TASK] [KEY] --reason TEXT",
                        help="refuse a human item or an item waiting for approval (it becomes blocked)",
@@ -2212,7 +2231,7 @@ def _engine(args) -> BlastEngine:
 # Commands a person (or their interactive session) uses to change a task's plan or close it.
 # An agent the scheduler runs ($BLAST_ITEM set) changes the plan only through its REPORT, so only
 # a director decides what runs next and when the task ends.
-PEOPLE_COMMANDS = ("add", "approve", "reject", "reply", "drop", "retry", "hold", "release",
+PEOPLE_COMMANDS = ("add", "approve", "settle", "reject", "reply", "drop", "retry", "hold", "release",
                    "resolve", "extend")
 
 

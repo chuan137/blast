@@ -91,7 +91,7 @@ EVENT_ACTIONS = frozenset({TASK_CREATED, TASK_UPDATED, AGENT_STARTED, AGENT_FINI
 MESSAGE_ACTIONS = frozenset({
     "PROPOSE", "SPIKE_RESULT", "CRITIQUE", "DECIDER_CHECK", "CHECKPOINT", "COMPACT_SUMMARY",
     "REPORT", "BLOCKED", "ASK", "HUMAN_REPLY", "RESOLVE_TASK",
-    "ITEM", "DROP", "RETRY", "HOLD", "RELEASE", "APPROVE",
+    "ITEM", "DROP", "RETRY", "HOLD", "RELEASE", "APPROVE", "RESOLVE",
 })
 ACTIONS_BY_KIND = {MSG: MESSAGE_ACTIONS, EVENT: EVENT_ACTIONS}
 # Required fields per kind, beyond what new_record always sets (id, task, kind, action, timestamp).

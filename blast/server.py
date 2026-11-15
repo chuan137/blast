@@ -36,7 +36,7 @@ Dashboard (one server serves every project of the home):
                                     one of the project's roots (or absolute inside one); hidden
                                     paths, binaries and files over 512 KB are refused
     POST /api/tasks/extend-budget  {"project", "task", "additional_turns"?, "summary"?, "author"?}
-    POST /api/items/<reply|approve|reject|retry|drop>
+    POST /api/items/<reply|approve|resolve|reject|retry|drop>
                                    {"project", "task", "item", "summary"? (reply), "reason"? (reject, drop),
                                     "note"? (retry), "author"?}  -> same core calls and refusals as
                                    blast bb reply|approve|reject|retry|drop; a refusal is a 409 with "next"
@@ -249,6 +249,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/tasks/resolve": self._resolve,
             "/api/items/reply": lambda: self._item_action("reply"),
             "/api/items/approve": lambda: self._item_action("approve"),
+            "/api/items/resolve": lambda: self._item_action("resolve"),
             "/api/items/reject": lambda: self._item_action("reject"),
             "/api/items/retry": lambda: self._item_action("retry"),
             "/api/items/drop": lambda: self._item_action("drop"),
@@ -572,6 +573,8 @@ class _Handler(BaseHTTPRequestHandler):
                 eid = eng.reply_task(tid, text("reason", True), author=author, item=key, reject=True)
             elif action == "approve":
                 eid = eng.approve_item(tid, key, author=author)
+            elif action == "resolve":
+                eid = eng.resolve_item(tid, key, author=author)
             elif action == "retry":
                 eid = eng.retry_item(tid, key, author=author, prompt=text("note", False) or None)
             else:

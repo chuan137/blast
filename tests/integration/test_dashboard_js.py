@@ -620,7 +620,7 @@ const out = {
   placeholders: ['blocked', 'done', 'running'].map(s => composerModel(open, it(s), ran).placeholder),
   requests: [composerRequest('reply', ' hi '), composerRequest('reply', ' '), composerRequest('fresh', 'go'),
     composerRequest('fresh', ''), composerRequest('drop', ''), composerRequest('drop', 'dup'), composerRequest('reject', ''),
-    composerRequest('approve', ''), composerRequest('session', 'x')],
+    composerRequest('approve', ''), composerRequest('session', 'x'), composerRequest('resolve', '')],
 };
 console.log(JSON.stringify(out));
 """)
@@ -631,7 +631,7 @@ console.log(JSON.stringify(out));
     assert res["readyNever"] == ["drop", "reply*"] and res["waiting"] == ["drop", "reply*"]  # never ran: no session, nothing to start fresh from
     assert res["asked"] == ["drop", "fresh", "session", "reply*"]
     assert res["approval"] == ["drop", "reject", "reply", "approve*"]
-    assert res["human"] == ["drop", "reject", "reply*"]
+    assert res["human"] == ["drop", "resolve", "reject", "reply*"]
     assert res["humanDone"].startswith("hidden") and res["dropped"].startswith("hidden")
     assert res["director"].startswith("hidden") and "planner" in res["director"]
     assert res["closed"].startswith("hidden") and "closed" in res["closed"]
@@ -640,7 +640,7 @@ console.log(JSON.stringify(out));
     assert res["requests"] == [
         {"endpoint": "reply", "body": {"summary": "hi"}}, None, {"endpoint": "reply", "body": {"summary": "go", "fresh": True}},
         None, {"endpoint": "drop", "body": {"reason": "dropped from the dashboard"}}, {"endpoint": "drop", "body": {"reason": "dup"}},
-        None, {"endpoint": "approve", "body": {}}, None]
+        None, {"endpoint": "approve", "body": {}}, None, {"endpoint": "resolve", "body": {}}]
 
 
 def test_composer_completion_quotes_and_routes():
@@ -738,3 +738,38 @@ console.log(JSON.stringify({
     assert label.count("<b>planner</b>") == 1 and label.count("<b>human</b>") == 1 and label.count(" · ") == 2
     assert eid == "t1#4" and n == 3 and icon == "dot"
     assert res["one"].startswith("<b>planner</b> set")
+
+
+def test_a_question_item_names_the_agent_that_asks_and_opens_that_agents_session():
+    """A `human` item is a question from the director item that proposed it: its pill is that agent, a reply
+    does not close it (it counts as a thread reply), Resolve does, and the answer reads as the person's."""
+    reply = {"id": "t1.5", "seq": 5, "timestamp": 50, "kind": "msg", "action": "HUMAN_REPLY", "item": "q",
+             "author": "human", "text": "Use 10k.", "open": True}
+    task = {"id": "t1", "status": "EXPLORING", "events": [], "turns": [{"entries": [reply]}],
+            "runs": [{"item": "planner@init", "session_id": "s9", "cwd": "/r", "author": "claude-planner",
+                      "started_at": 1, "finished_at": 2}],
+            "items": [{"key": "planner@init", "title": "Plan", "role": "planner", "state": "done", "after": []},
+                      {"key": "q", "title": "Which size?", "role": "human", "state": "waiting",
+                       "waits_for": "answer", "by": "planner@init", "after": []}],
+            "entries": [reply]}
+    res = _run_node(STORY_STUBS + f"""
+const t = {json.dumps(task)};
+const q = itemByKey(t, 'q');
+const open = renderStoryBlock(t, {{kind: 'block', it: q, runs: [], entries: t.entries}}).model;
+const done = renderStoryBlock(t, {{kind: 'block', it: {{...q, state: 'done', waits_for: null}}, runs: [], entries: t.entries}}).model;
+console.log(JSON.stringify({{
+  open: {{ask: open.ask, role: open.role, tag: open.tag, buttons: open.actions.buttons.map(b => b.act),
+          session: open.actions.session, thread: open.thread && open.thread.label}},
+  done: {{ask: done.ask, answer: done.answer && done.answer.speaker.name, body: done.bodyHtml,
+          session: done.acts && done.acts.session}},
+  noBy: renderStoryBlock(t, {{kind: 'block', it: {{...q, by: undefined}}, runs: [], entries: []}}).model.ask,
+}}));
+""")
+    assert res["open"]["ask"]["name"] == "planner" and res["open"]["ask"]["verb"] == "asks you"
+    assert res["open"]["role"] == "" and res["open"]["tag"] == ""
+    assert res["open"]["buttons"] == ["reply", "resolve", "reject"]
+    assert res["open"]["session"] == "cd /r && claude --resume s9"
+    assert res["open"]["thread"] == "1 reply"                        # its reply is a turn of the conversation
+    assert res["done"]["ask"]["verb"] == "asked" and res["done"]["answer"] == "You" and res["done"]["body"] == ""
+    assert res["done"]["session"] == "cd /r && claude --resume s9"
+    assert res["noBy"]["name"] == ""                                 # an older board: no asker is named

@@ -380,6 +380,8 @@
     .sb-done .sb-mark { color: var(--accent-green); }
     .sb-meta { flex-shrink: 0; margin-left: auto; font-size: 11.5px; color: var(--text-faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
     .sb:hover .sb-model { display: inline; }
+    .sb-answer { margin-top: 6px; }
+    .sb-answer .msg-author { font-size: 12px; font-weight: 600; margin-right: 6px; }
     .sb-out { margin: 5px 0 0 0; font-size: 13.5px; font-weight: 450; line-height: 1.65; color: var(--text-body); user-select: text; }
     .sb-out p, .sb-out .rich p { margin: 0; }
     .sb-out .rich > p:first-child { color: inherit; }
@@ -1873,7 +1875,7 @@
       }).then(function(res) {
         return res.json().catch(function() { return {}; }).then(function(b) { return { ok: res.ok, b: b }; });
       }).then(function(r) {
-        var word = { reply: 'replied to', fresh: 'started fresh on', drop: 'dropped', approve: 'approved', reject: 'rejected' }[act] || act;
+        var word = { reply: 'replied to', fresh: 'started fresh on', drop: 'dropped', approve: 'approved', resolve: 'resolved', reject: 'rejected' }[act] || act;
         if (r.ok) showToast('✓ ' + word + ' ' + key);
         else showToast((r.b.error || 'Failed') + (r.b.next ? ' — next: ' + r.b.next : ''));
         loadLiveState();

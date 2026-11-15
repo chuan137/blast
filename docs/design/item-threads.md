@@ -36,7 +36,7 @@ inline quick reply added later ([png](item-threads-mock-v3.png)). v1 and v2 are 
 | blocked | clears the block | resumes the session |
 | running | queued | starts when the run ends; that run's REPORT does not close the item |
 | done | follow-up: the item reopens | resumes the session; the new REPORT supersedes the old one |
-| `human` item | settles it (as today) | - |
+| `human` item | a turn of the conversation with the director item that proposed it (`by`); the item stays open | `claude --resume` of that item's session; `blast bb settle` / Resolve closes it |
 | dropped, director item (any role that directs), closed task | refused | - |
 
 - `fresh: true` starts a new session instead of resuming. This is "Start fresh" in the UI.

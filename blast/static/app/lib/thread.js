@@ -157,6 +157,8 @@ export function pendingLabel(reply, it) {
 // so an item that only ran has no conversation (count 0).
 export function threadCounts(task) {
   const out = {}, last = {}, finished = {};
+  const roleOf = {};
+  itemsOf(task).forEach(function(it) { roleOf[it.key] = it.role; });
   itemsOf(task).forEach(function(it) { out[it.key] = { turns: 0, replies: 0, answers: 0, pending: 0, queued: 0, count: 0, people: [], lastTs: 0 }; });
   eventsOf(task).forEach(function(e) { if (e.action === 'AGENT_FINISHED' && e.started) finished[e.started] = 1; });
   entriesOf(task).filter(function(e) { return e.action === 'HUMAN_REPLY' && out[e.item]; })
@@ -169,6 +171,8 @@ export function threadCounts(task) {
         return;
       }
       c.replies++;
+      // a question's reply written before replies stayed open was its answer, not a turn of a conversation
+      if (roleOf[r.item] === 'human' && !r.open && !r.reject) c.answered = 1;
       c.lastTs = Math.max(c.lastTs, r.timestamp || 0);
       const who = r.author || 'human';
       if (c.people.indexOf(who) === -1) c.people.push(who);
@@ -178,7 +182,7 @@ export function threadCounts(task) {
     });
   Object.keys(out).forEach(function(k) {
     if (last[k] && finished[last[k].id]) out[k].queued = 0;  // that run ended: nothing waits on it any more
-    out[k].count = out[k].replies + out[k].answers;
+    out[k].count = out[k].replies + out[k].answers - (out[k].answered || 0);
   });
   return out;
 }
@@ -256,6 +260,7 @@ export function composerModel(task, it, thread) {
   const command = thread ? resumeCommand(thread) : '';
   const b = [];
   if (it.state !== 'done') b.push({ act: 'drop', label: 'Drop', kind: 'ghost', title: 'Drop the item (the text is the reason)' });
+  if (human && it.state !== 'done') b.push({ act: 'resolve', label: 'Resolve', kind: '', title: 'Close the question: the work after it may go on' });
   if (it.waits_for === 'approval' || human) b.push({ act: 'reject', label: 'Reject', kind: '', title: 'Block the item with the text as the reason' });
   if (ran && !human) b.push({ act: 'fresh', label: 'Start fresh', kind: '', title: 'Reply in a new session instead of resuming the last one' });
   if (command && it.state !== 'running' && it.state !== 'ready') b.push({ act: 'session', label: 'Open session', kind: '', title: 'Copy: ' + command, command: command });
@@ -289,6 +294,7 @@ export function composerRequest(act, text) {
   if (act === 'reject') return text ? { endpoint: 'reject', body: { reason: text } } : null;
   if (act === 'drop') return { endpoint: 'drop', body: { reason: text || 'dropped from the dashboard' } };
   if (act === 'approve') return { endpoint: 'approve', body: {} };
+  if (act === 'resolve') return { endpoint: 'resolve', body: {} };
   return null;
 }
 
