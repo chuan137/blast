@@ -17,7 +17,7 @@ const json = body => Promise.resolve({ ok: true, status: 200, json: () => Promis
 const page = htmlText.replace(/<script[\s\S]*?<\/script>/g, (m) => (/^<script>\s*\n\s*\/\/ Filled|JAVASCRIPT APPLICATION/.test(m) ? m : m)).trim();
 const appScript = [...htmlText.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).pop();
 const body = htmlText.replace(/<script[\s\S]*?<\/script>/g, '').replace('</body>', () => '<script>' + appScript.replace(/<\/script>/g, '<\\/script>') + '</script></body>');
-const dom = new JSDOM(body, { url: 'http://localhost/', runScripts: 'dangerously', pretendToBeVisual: true,
+const dom = new JSDOM(body, { url: 'http://localhost/?project=demo', runScripts: 'dangerously', pretendToBeVisual: true,
   beforeParse(w) {
     w.blastUI = blastUI;
     globalThis.window = w; globalThis.document = w.document;
@@ -148,5 +148,10 @@ assert.ok(!asked.some(u => /api\/ref/.test(u)), 'the state load does not fetch r
 w.openWorkspaceFile('refs/x.md'); await settle();
 assert.ok(asked.some(u => /api\/ref\?.*key=refs%2Fx\.md/.test(u)), 'asked for the ref: ' + asked.join(' '));
 assert.ok(w.document.getElementById('inspector-file-content').textContent.includes('Hello ref'), 'the ref is shown once it arrives');
+
+// 8. the page asks for the state with the project it already knows, in parallel with the project list
+const early = asked.slice(0, 2).map(u => u.replace(/\?.*/, ''));
+assert.deepEqual(early.sort(), ['/api/projects', '/api/state'], 'both requests start together: ' + asked.slice(0, 4).join(' '));
+assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
 
 console.log('PAGE OK'); process.exit(0);

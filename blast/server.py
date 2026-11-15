@@ -58,6 +58,7 @@ port can embed and write to the blackboard.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -183,10 +184,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- plumbing -------------------------------------------------------------
 
-    def _send(self, code: int, data: bytes, content_type: str) -> None:
+    def _send(self, code: int, data: bytes, content_type: str, headers: Optional[Dict[str, str]] = None) -> None:
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
 
@@ -315,7 +318,18 @@ class _Handler(BaseHTTPRequestHandler):
         asset = dashboard.static_asset(urlsplit(self.path).path[len("/static/"):])
         if asset is None:
             raise HTTPError(404, "not found")
-        self._send(200, asset[0], asset[1])
+        data, ctype = asset
+        # The browser may keep its copy but asks every time whether it is still current (a 304
+        # with no body), so an upgrade of blast never leaves it running old scripts.
+        etag = '"%s"' % hashlib.sha1(data).hexdigest()[:20]
+        headers = {"ETag": etag, "Cache-Control": "no-cache"}
+        if etag in (self.headers.get("If-None-Match") or ""):
+            self.send_response(304)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.end_headers()
+            return
+        self._send(200, data, ctype, headers)
 
     def _query(self, name: str) -> Optional[str]:
         vals = parse_qs(urlsplit(self.path).query).get(name)

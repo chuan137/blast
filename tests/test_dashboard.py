@@ -7,7 +7,7 @@ import urllib.request
 import pytest
 
 from blast import embeddings
-from blast.dashboard import replay_blackboard
+from blast.dashboard import replay_blackboard, ui_html
 from blast.core.projects import init_project
 from fakes import FakeEmbedder
 
@@ -621,3 +621,27 @@ def test_cached_replay_matches_a_fresh_one(home):
     import blast.dashboard as d
     d._fold_cache.clear()
     assert d.cached_fold(home / "blackboard.jsonl")[0] == d.replay_blackboard(home / "blackboard.jsonl")["tasks"]
+
+
+def test_static_scripts_can_be_revalidated_with_an_etag(server):
+    url = server.url + "/static/app/index.js"
+    with embeddings._DIRECT.open(urllib.request.Request(url), timeout=5) as r:
+        etag, body = r.headers["ETag"], r.read()
+        assert r.headers["Cache-Control"] == "no-cache" and body
+    req = urllib.request.Request(url, headers={"If-None-Match": etag})
+    with pytest.raises(urllib.error.HTTPError) as e:  # urllib reports a 304 as an error
+        embeddings._DIRECT.open(req, timeout=5)
+    assert e.value.code == 304 and e.value.read() == b"" and e.value.headers["ETag"] == etag
+    stale = urllib.request.Request(url, headers={"If-None-Match": '"old"'})
+    with embeddings._DIRECT.open(stale, timeout=5) as r:
+        assert r.status == 200 and r.read() == body
+
+
+def test_every_module_is_preloaded_so_the_import_chain_is_not_fetched_one_level_at_a_time():
+    import re
+    from importlib import resources
+    html = ui_html().decode()
+    preloaded = set(re.findall(r'<link rel="modulepreload" href="([^"]+)"', html))
+    static = resources.files("blast").joinpath("static")
+    shipped = {f"/static/{d}/{f.name}" for d in ("app", "vendor") for f in static.joinpath(d).iterdir() if f.name.endswith(".js")}
+    assert preloaded == shipped

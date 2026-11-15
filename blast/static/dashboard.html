@@ -9,7 +9,7 @@
       if (localStorage.getItem('blast-theme') === 'light') document.documentElement.classList.remove('dark');
     } catch (e) {}
   </script>
-  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <script async src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <script type="importmap">
   {"imports": {
     "preact": "/static/vendor/preact.js",
@@ -19,8 +19,29 @@
     "@preact/signals-core": "/static/vendor/signals-core.js"
   }}
   </script>
+  <!-- the module graph is six imports deep: ask for all of it at once instead of one level at a time -->
+  <link rel="modulepreload" href="/static/app/audit.js">
+  <link rel="modulepreload" href="/static/app/blocks.js">
+  <link rel="modulepreload" href="/static/app/chrome.js">
+  <link rel="modulepreload" href="/static/app/file-link.js">
+  <link rel="modulepreload" href="/static/app/files-list.js">
+  <link rel="modulepreload" href="/static/app/hooks.js">
+  <link rel="modulepreload" href="/static/app/html-bridge.js">
+  <link rel="modulepreload" href="/static/app/html.js">
+  <link rel="modulepreload" href="/static/app/icons.js">
+  <link rel="modulepreload" href="/static/app/index.js">
+  <link rel="modulepreload" href="/static/app/store.js">
+  <link rel="modulepreload" href="/static/app/story.js">
+  <link rel="modulepreload" href="/static/app/stream.js">
+  <link rel="modulepreload" href="/static/app/tasks-list.js">
+  <link rel="modulepreload" href="/static/app/timeline.js">
+  <link rel="modulepreload" href="/static/vendor/htm.js">
+  <link rel="modulepreload" href="/static/vendor/preact-hooks.js">
+  <link rel="modulepreload" href="/static/vendor/preact-signals.js">
+  <link rel="modulepreload" href="/static/vendor/preact.js">
+  <link rel="modulepreload" href="/static/vendor/signals-core.js">
   <script type="module" src="/static/app/index.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" async></script>
   <style>
     :root {
       --bg-canvas: #fafafa;
@@ -3263,8 +3284,12 @@
         pill.classList.remove('hidden');
       }
 
+      // Ask for the state at once with the project we already know (the URL or the last one used);
+      // the project list only confirms it. A different project after the list: load that one too.
+      const guess = currentProjectId;
+      if (guess) loadLiveState();
       loadProjects().then(function() {
-        loadLiveState();
+        if (!guess || currentProjectId !== guess) loadLiveState();
         connectLive();
       });
     }
