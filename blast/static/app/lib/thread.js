@@ -432,7 +432,7 @@ export function compactTimeline(task, openKey) {
     }
     const st = storyState(it);
     let preview = '', tone = '';
-    if (it.role === 'human' && it.waits_for) { preview = 'asks you'; tone = 'amber'; }
+    if (it.role === 'human' && it.waits_for) { /* flagged on the row: it asks you */ }
     else if (it.waits_for === 'answer' && it.question) { preview = 'Asks: ' + it.question; tone = 'amber'; }
     else if (it.waits_for === 'approval') { preview = 'Starts once a person approves it'; tone = 'amber'; }
     else if (c.queued) preview = plural(c.queued, 'reply') + ' queued · runs after this turn';
@@ -448,6 +448,7 @@ export function compactTimeline(task, openKey) {
       // a question is the agent's to the person: no 'human' role pill
       kind: 'item', key: it.key, title: it.title || it.key, role: it.role === 'human' ? '' : it.role || 'agent', st: st, meta: meta,
       preview: preview.replace(/`/g, ''), tone: tone, count: c.count, open: it.key === openKey,
+      flag: !!it.waits_for,  // waits for a person: a yellow flag that opens its thread to answer
     };
   });
 }
