@@ -6,7 +6,7 @@ import { useEffect } from 'preact/hooks';
 import { html } from './html.js';
 import { expand, drafts, diffs } from './store.js';
 import { Icon } from './icons.js';
-import { SpeakerName, Subthreads } from './blocks.js';
+import { SpeakerName } from './blocks.js';
 import { FileLinks } from './file-link.js';
 import { Block } from './html-bridge.js';
 import { useTick } from './hooks.js';
@@ -120,7 +120,35 @@ export function StoryBlock({ model: m, ctx }) {
     <${FileLinks} files=${m.files} cls="sb-files" ctx=${ctx} />
     ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
     ${m.thread ? html`<${ThreadLine} thread=${m.thread} ctx=${ctx} />` : null}
-    <${Subthreads} items=${m.questions} ctx=${ctx} />
+  </article>`;
+}
+
+// A question for the person: the agent's message "@you …", its marker on the rail (open ?, resolved ✓), and
+// the line that opens its thread to talk it over. model: lib/models.js questionModel
+export function QuestionBlock({ model: m, ctx }) {
+  useTick(60000);
+  const go = () => ctx.openItem(m.key, { focus: m.open });
+  const t = m.thread;
+  return html`<article class=${cx('msg', 'q-msg', 'is-' + m.st)} data-eid=${m.eid}>
+    <div class="msg-gutter"><i class="q-mark" title=${m.open ? 'Waits for your answer' : m.state}>${m.mark}</i></div>
+    <div class="msg-main">
+      ${anchors(m.anchors)}
+      <header class="msg-head">
+        <${SpeakerName} speaker=${m.speaker} /><span class="msg-kind">question</span>
+        ${m.time ? html`<span class="msg-time" title=${m.timeTitle}>${m.time}</span>` : null}
+        ${m.state ? html`<span class="q-state">${m.state}</span>` : null}
+      </header>
+      <div class="msg-text q-text"><span class="mention">@you</span> ${m.title}</div>
+      <div class="sb-thread">
+        <button type="button" class="sb-thread-link" title=${m.open ? 'Open the thread and answer' : 'Open the thread'} onClick=${go}>
+          <${Icon} name="reply" />${t && t.label ? t.label : m.open ? 'Reply' : 'Open thread'}</button>
+        ${t && t.label && (t.people || []).length ? html`<span class="sb-thread-ppl">${t.people.map((p) => html`<b key=${p.name}
+          class=${p.person ? 'is-person' : null} style=${'--hue: ' + p.hue}>${p.name}</b>`)}</span>` : null}
+        ${t && t.label && t.lastTs ? html`<span class="sb-thread-last">last reply ${relTime(t.lastTs)}</span>` : null}
+      </div>
+      ${m.answer ? html`<div class="st-answer"><${SpeakerName} speaker=${m.answer.speaker} />
+        <div class="st-answer-text" dangerouslySetInnerHTML=${raw(m.answer.html)}></div></div>` : null}
+    </div>
   </article>`;
 }
 

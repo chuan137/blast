@@ -32,19 +32,6 @@ export function SpeakerName({ speaker: sp }) {
   return html`<span class="msg-who" style=${'--hue: ' + sp.hue} title=${sp.title}>${sp.name}</span>`;
 }
 
-// The questions hanging under a message or an item, each a link into its thread (Slack's thread line):
-// "? Decide the deck's role… · waits for you · 1 reply". items: lib/models.js subthreadModel
-export function Subthreads({ items, ctx }) {
-  if (!items || !items.length) return null;
-  return html`<div class="subthreads">${items.map((q) => html`<button type="button" key=${q.key} class=${cx('subthread', 'is-' + q.st)}
-      data-item=${q.key} title=${q.open ? 'Open the question to answer it' : 'Open the question'}
-      onClick=${() => ctx.openItem(q.key, { focus: q.open })}>
-    <i class="st-mark">${q.mark}</i><span class="st-title">${q.title}</span><span class="st-state">${q.label}</span>
-    ${q.replies ? html`<span class="st-replies"><${Icon} name="reply" />${q.replies}</span>` : null}
-  </button>${q.answer ? html`<div class="st-answer" key=${q.key + ':a'}><${SpeakerName} speaker=${q.answer.speaker} />
-    <div class="st-answer-text" dangerouslySetInnerHTML=${raw(q.answer.html)}></div></div>` : null}`)}</div>`;
-}
-
 // model: { eid, cont, author, speaker (speakerModel), kind:{label,tick}, model, time, timeTitle,
 //          leadHtml, facts:[{k,v}], files, counts, foldMeta, isNew }
 export function Message({ model: m, ctx }) {
@@ -104,7 +91,6 @@ export function Message({ model: m, ctx }) {
         ${m.facts.length ? html`<div class="msg-facts">${m.facts.map((f, i) => html`<span key=${i}>${f.k} <b>${f.v}</b></span>`)}</div>` : null}
         <${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />
       </div>` : null}
-      <${Subthreads} items=${m.questions} ctx=${ctx} />
     </div>
   </article>`;
 }

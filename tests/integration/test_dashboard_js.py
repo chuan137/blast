@@ -775,7 +775,7 @@ console.log(JSON.stringify({{
     assert res["noBy"]["name"] == ""                                 # an older board: no asker is named
 
 
-def test_a_question_under_a_message_is_its_subthread_and_shows_its_answer_once_resolved():
+def test_a_question_under_a_message_is_the_agents_message_with_a_thread_and_its_answer_once_resolved():
     """A question item with ``under`` leaves the timeline and the Planned list: the message it hangs under
     carries a link into its thread. The conversation stays in that thread; a resolved question shows its answer."""
     prop = {"id": "t1.6", "seq": 6, "timestamp": 60, "kind": "msg", "action": "PROPOSE", "author": "agent", "summary": "Findings"}
@@ -793,15 +793,16 @@ const s = storyItems(open), d = storyItems(done), x = storyItems(stray);
 console.log(JSON.stringify({{
   past: s.past.map(b => b.kind === 'block' ? 'item:' + b.it.key : b.e && b.e.id),
   future: s.future.map(b => b.it.key), nested: Object.keys(s.nested),
-  open: subthreadModel(open, s.nested['msg:t1.6']),
-  done: subthreadModel(done, d.nested['msg:t1.6']),
+  open: questionModel(open, s.nested['msg:t1.6'][0], open.turns[0].entries[0]).model,
+  done: questionModel(done, d.nested['msg:t1.6'][0], done.turns[0].entries[0]).model,
   stray: [Object.keys(x.nested).length, x.future.map(b => b.it.key)],
 }}));
 """)
     assert res["nested"] == ["msg:t1.6"] and "item:q" not in res["past"] and res["future"] == ["go"]
-    o = res["open"][0]
-    assert (o["key"], o["st"], o["mark"], o["label"], o["replies"], o["answer"]) == ("q", "open", "?", "waits for you", "1 reply", None)
-    dn = res["done"][0]
-    assert (dn["st"], dn["mark"], dn["label"]) == ("done", "✓", "resolved")
+    o = res["open"]
+    assert (o["key"], o["st"], o["mark"], o["state"], o["thread"]["label"], o["answer"]) == ("q", "open", "?", "", "1 reply", None)
+    assert o["speaker"]["person"] is False and o["speaker"]["name"] == "agent"   # the agent asks: its pill in front
+    dn = res["done"]
+    assert (dn["st"], dn["mark"], dn["state"]) == ("done", "✓", "resolved")
     assert dn["answer"]["speaker"]["name"] == "You" and "Use komodo?" in dn["answer"]["html"]
     assert res["stray"] == [0, ["q", "go"]]       # under a message the task does not have: a block of its own

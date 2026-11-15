@@ -202,23 +202,26 @@ export function askerOf(task, it) {
   return { key: by, role: role, session: runs.length ? runResumeCommand(runs[runs.length - 1]) : '' };
 }
 
-// The subthread links under a message: one line per question item hanging under it, as a link into its
-// thread. Neither the question's conversation nor its answer shows on the main thread.
-// A resolved question also shows its answer, the last reply before it was resolved, nested under the line.
-// [{ key, title, st, open, mark, label, replies, answer: { speaker, html } | null }]
-export function subthreadModel(task, blocks) {
-  return blocks.map(function(b) {
-    var it = b.it, st = storyState(it), link = threadLink(task, it);
-    var open = st === 'you' || st === 'planned';
-    var last = st === 'done' ? lastOf((b.entries || []).filter(function(e) { return e.action === 'HUMAN_REPLY' && !e.reject; })) : null;
-    return {
-      answer: last ? { speaker: speakerModel(last), html: renderLead(cleanLead(String(last.text || last.summary || '').trim())) } : null,
-      key: it.key, title: it.title || it.key, st: open ? 'open' : st, open: open,
-      mark: open ? '?' : { done: '✓', blocked: '!', dropped: '–' }[st] || '?',
-      label: open ? (st === 'you' ? 'waits for you' : 'question') : { done: 'resolved', blocked: 'rejected', dropped: 'dropped' }[st] || st,
-      replies: link && link.label ? link.label : '',
-    };
-  });
+// A question item as the agent's message to the person: the asker's pill in front (the director item that
+// raised it, else the author of the message it hangs under), "@you" and the question, and under it the line
+// into its thread ("1 reply · you · last reply …", or "Reply" before anyone wrote). The conversation lives in
+// that thread; a resolved question also shows the answer, the last reply, nested under it.
+// { key, eid, st, open, mark, speaker, time, timeTitle, title, thread, answer }
+export function questionModel(task, b, parent) {
+  var it = b.it, st = storyState(it), open = st === 'you' || st === 'planned';
+  var ask = askerOf(task, it);
+  var author = ask.role ? (ask.role === 'planner' ? 'claude-planner' : ask.role) : (parent && parent.author) || 'agent';
+  var last = st === 'done' ? lastOf((b.entries || []).filter(function(e) { return e.action === 'HUMAN_REPLY' && !e.reject; })) : null;
+  var link = threadLink(task, it);
+  return { kind: 'question', model: {
+    key: it.key, eid: 'item:' + it.key, st: open ? 'open' : st, open: open,
+    mark: open ? '?' : { done: '✓', blocked: '!', dropped: '–' }[st] || '?',
+    state: open ? '' : { done: 'resolved', blocked: 'rejected', dropped: 'dropped' }[st] || st,
+    speaker: speakerModel({ author: author }), time: fmtClock(it.added_at), timeTitle: fmtFull(it.added_at),
+    title: it.title || it.key, thread: link,
+    answer: last ? { speaker: speakerModel(last), html: renderLead(cleanLead(String(last.text || last.summary || '').trim())) } : null,
+    anchors: (b.entries || []).map(function(e) { return e.id || ''; }),
+  } };
 }
 
 export function replies(n) { return n + (n === 1 ? ' reply' : ' replies'); }
