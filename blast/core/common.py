@@ -238,6 +238,65 @@ def next_record_id(label: str, records: Iterable[Dict[str, Any]], kind: str) -> 
     return f"{label}{ID_SEP[kind]}{max(taken, default=0) + 1}"
 
 
+# Each fact is written once (docs/design/board-messages-events.md). Readers get every record
+# whole: they read the board through iter_board_records, which puts back what a line leaves out.
+#
+# - A message whose action has its own text field (an ASK's question, a BLOCKED's reason, a
+#   reply's text, ...) does not repeat it as ``summary``; its ``summary`` is that field.
+# - AGENT_FINISHED does not repeat what its AGENT_STARTED says: ``role``, and ``author`` /
+#   ``session_id`` unless they changed during the run.
+TEXT_FIELD = {"ASK": "question", "BLOCKED": "reason", "HUMAN_REPLY": "text", "DROP": "reason",
+              "RESOLVE": "text", "APPROVE": "text"}
+FINISH_FROM_START = ("role", "author", "session_id")
+
+
+def record_text(rec: Dict[str, Any]) -> str:
+    """A message's text: its ``summary``, else its action's own text field."""
+    field = TEXT_FIELD.get(rec.get("action"))  # type: ignore[arg-type]
+    return str(rec.get("summary") or (rec.get(field) if field else "") or "")
+
+
+def compact_record(rec: Dict[str, Any], started: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The record as written to the board: without the fields a reader can put back
+    (see TEXT_FIELD; for AGENT_FINISHED, ``started`` is its AGENT_STARTED). ``rec`` is unchanged."""
+    out = dict(rec)
+    field = TEXT_FIELD.get(out.get("action"))  # type: ignore[arg-type]
+    if field and out.get("summary") and out.get("summary") == out.get(field):
+        del out["summary"]
+    if out.get("action") == AGENT_FINISHED and started is not None:
+        for k in FINISH_FROM_START:
+            if k in out and (out[k] is None or out[k] == started.get(k)):
+                del out[k]
+    return out
+
+
+def expand_record(rec: Dict[str, Any], starts: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """The record whole: ``rec`` with what compact_record left out put back (``starts``: the
+    AGENT_STARTED records read so far, by id). Returns ``rec`` itself when nothing is missing."""
+    action = rec.get("action")
+    field = TEXT_FIELD.get(action)  # type: ignore[arg-type]
+    if rec.get("kind") == MSG and field and not rec.get("summary") and rec.get(field):
+        rec = {**rec, "summary": rec[field]}
+    if action == AGENT_FINISHED and starts:
+        s = starts.get(rec.get("started"))  # type: ignore[arg-type]
+        missing = [k for k in FINISH_FROM_START if rec.get(k) is None and s and s.get(k) is not None]
+        if missing:
+            rec = {**rec, **{k: s[k] for k in missing}}  # type: ignore[index]
+    return rec
+
+
+def iter_board_records(f: IO[str], path: Path) -> Iterator[Dict[str, Any]]:
+    """iter_records for a board file: every record whole (expand_record)."""
+    starts: Dict[str, Dict[str, Any]] = {}
+    for rec in iter_records(f, path):
+        if not isinstance(rec, dict):
+            yield rec
+            continue
+        if rec.get("action") == AGENT_STARTED and isinstance(rec.get("id"), str):
+            starts[rec["id"]] = rec
+        yield expand_record(rec, starts)
+
+
 def new_record(kind: str, action: str, rid: str, task: str, **fields: Any) -> Dict[str, Any]:
     """A board record, validated: ``action`` must be an action of ``kind`` (a message cannot
     be written as an event or the other way round), and the kind's and action's required
@@ -258,7 +317,8 @@ def new_record(kind: str, action: str, rid: str, task: str, **fields: Any) -> Di
     rec.update(fields)
     rec.setdefault("timestamp", time.time())
     required = REQUIRED_FIELDS[kind] + (EVENT_FIELDS.get(action, ()) if kind == EVENT else ())
-    missing = [k for k in required if rec.get(k) in (None, "")]
+    missing = [k for k in required if rec.get(k) in (None, "")
+               and not (k == "summary" and kind == MSG and record_text(rec))]
     if missing:
         raise ValueError(f"{action} needs {', '.join(missing)}")
     if action == TASK_UPDATED:

@@ -1268,3 +1268,32 @@ def test_retry_comment_turn_on_a_root_writes_a_comment_retry(engine):
     t = engine.get_blackboard_state(tid)
     rec = t["entries"][-1]
     assert (rec["action"], rec["comment"]) == ("RETRY", True) and item_state(t, "a") == "waiting"
+
+
+def test_board_lines_hold_each_fact_once_and_reads_put_the_rest_back(engine):
+    """An ASK / BLOCKED / reply line does not repeat its text as summary, and AGENT_FINISHED does not
+    repeat its AGENT_STARTED's role, author and session; the engine and the dashboard read them whole."""
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a"), _it("b")], roles=ITEM_ROLES)
+    s = engine.start_run(tid, "explorer", lambda t, ts: {"pid": os.getpid(), "session_id": "s1"}, timeout=60, item="a")
+    engine.ask_item(tid, "a", "A or B?", author="claude-explorer")
+    engine.finish_run(tid, s["id"], "ok", cost_usd=0.1)
+    engine.block_item(tid, "b", "No access to the repo.")
+    engine.reply_task(tid, "B.", item="a", roles=ITEM_ROLES, open=False)
+
+    lines = {r["action"]: r for r in map(json.loads, Path(engine.blackboard_file).read_text().splitlines())
+             if r.get("task") == tid}
+    assert "summary" not in lines["ASK"] and lines["ASK"]["question"] == "A or B?"
+    assert "summary" not in lines["BLOCKED"] and lines["BLOCKED"]["reason"] == "No access to the repo."
+    assert "summary" not in lines["HUMAN_REPLY"] and lines["HUMAN_REPLY"]["text"] == "B."
+    fin = lines["AGENT_FINISHED"]
+    assert not {"role", "author", "session_id"} & set(fin) and fin["outcome"] == "ok" and fin["cost_usd"] == 0.1
+
+    whole = {r["action"]: r for r in engine.get_blackboard_state(tid)["entries"]}
+    assert whole["ASK"]["summary"] == "A or B?" and whole["BLOCKED"]["summary"] == "No access to the repo."
+    assert whole["HUMAN_REPLY"]["summary"] == "B."
+    assert (whole["AGENT_FINISHED"]["role"], whole["AGENT_FINISHED"]["session_id"]) == ("explorer", "s1")
+    assert whole["AGENT_FINISHED"]["author"] == whole["AGENT_STARTED"]["author"]
+    task = next(t for t in replay_blackboard(Path(engine.blackboard_file))["tasks"] if t["id"] == tid)
+    ev = {r["action"]: r for r in task["events"]}
+    assert ev["AGENT_FINISHED"]["session_id"] == "s1" and ev["AGENT_FINISHED"]["role"] == "explorer"

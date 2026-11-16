@@ -34,7 +34,9 @@ from .common import (
     apply_task_changes,
     deterministic_learning_id,
     fold_task_numbers,
+    iter_board_records,
     iter_records,
+    compact_record,
     match_task,
     new_record,
     new_task_id,
@@ -295,14 +297,19 @@ class BlackboardMixin:
         return self._load_blackboard(f)
 
     @staticmethod
-    def _commit(f: IO[str], state: Dict[str, Any], entry: Dict[str, Any]) -> None:
-        """Append ``entry`` (the caller holds LOCK_EX)."""
-        write_locked(f, entry)
+    def _compact(state: Dict[str, Any], entry: Dict[str, Any]) -> Dict[str, Any]:
+        """``entry`` as the board stores it (compact_record): ``state`` keeps the whole record."""
+        return compact_record(entry, state["entries"].get(entry.get("started")) if entry.get("started") else None)
 
-    @staticmethod
-    def _commit_many(f: IO[str], state: Dict[str, Any], entries: List[Dict[str, Any]]) -> None:
+    @classmethod
+    def _commit(cls, f: IO[str], state: Dict[str, Any], entry: Dict[str, Any]) -> None:
+        """Append ``entry`` (the caller holds LOCK_EX)."""
+        write_locked(f, cls._compact(state, entry))
+
+    @classmethod
+    def _commit_many(cls, f: IO[str], state: Dict[str, Any], entries: List[Dict[str, Any]]) -> None:
         """Append several records in one locked write."""
-        write_locked_many(f, entries)
+        write_locked_many(f, [cls._compact(state, e) for e in entries])
 
     def number_tasks(self) -> Dict[str, int]:
         """Every task is numbered when it is created, so there is nothing to number: always {}.
@@ -400,7 +407,7 @@ class BlackboardMixin:
         ideas: Dict[str, Dict[str, Any]] = {}
         created: List[Dict[str, Any]] = []
 
-        for rec in iter_records(f, self.blackboard_file):
+        for rec in iter_board_records(f, self.blackboard_file):
             if not isinstance(rec, dict):
                 continue
             kind, tid = rec.get("kind"), rec.get("task")

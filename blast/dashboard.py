@@ -12,7 +12,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .core import SUMMARY_MAX_CHARS, entry_text, iter_records, write_locked
+from .core import SUMMARY_MAX_CHARS, compact_record, entry_text, iter_board_records, write_locked
 from .core.common import (
     EVENT,
     MSG,
@@ -81,7 +81,7 @@ def _read_records(blackboard_file: Path) -> List[Dict[str, Any]]:
     with open(blackboard_file, "r", encoding="utf-8", errors="replace") as f:
         fcntl.flock(f, fcntl.LOCK_SH)
         try:
-            return list(iter_records(f, blackboard_file))
+            return list(iter_board_records(f, blackboard_file))
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
 
@@ -539,7 +539,7 @@ def _append_action(blackboard_file: Path, task: str, build: Any) -> Dict[str, An
             f.seek(0)
             records: List[Dict[str, Any]] = []
             meta: Optional[Dict[str, Any]] = None
-            for r in iter_records(f, blackboard_file):
+            for r in iter_board_records(f, blackboard_file):
                 if not isinstance(r, dict) or r.get("task") != task or r.get("kind") not in (MSG, EVENT):
                     continue
                 if meta is None and r.get("action") == TASK_CREATED:
@@ -554,7 +554,7 @@ def _append_action(blackboard_file: Path, task: str, build: Any) -> Dict[str, An
             label = task_label(task, fold_task_numbers(records).get(task))
             kind, action, fields = build(meta, label, records)
             entry = new_record(kind, action, next_record_id(label, records, kind), task, **fields)
-            write_locked(f, entry)
+            write_locked(f, compact_record(entry))
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
     return entry

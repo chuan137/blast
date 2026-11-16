@@ -30,6 +30,10 @@ Required: `id`, `task`, `kind`, `action`, `author`, `summary`, `timestamp`. Othe
 per action as before. REPORT, BLOCKED and PLAN/`next` carry `plan` (the plan message id,
 formerly `plan_entry`); links are `{"relation", "id"}`.
 
+A message whose action has its own text field does not repeat it as `summary` on the board:
+ASK (`question`), BLOCKED and DROP (`reason`), HUMAN_REPLY, RESOLVE and APPROVE (`text`). Records
+written before this may still carry both.
+
 ### Events (`kind: "event"`)
 
 | action          | meaning |
@@ -45,6 +49,14 @@ Required: `id`, `task`, `kind`, `action`, `timestamp`; per-action fields validat
 (`blast.core.common.new_record`, which also refuses a message written as an event and the
 other way round). Events have no `summary`: readers render them from their fields
 (`blast.core.event_text`).
+
+`AGENT_FINISHED` carries only what the run's end adds (`outcome`, `cost_usd`, `data`): it does not
+repeat its AGENT_STARTED's `role`, nor `author` / `session_id` unless they changed during the run.
+
+Each fact is written once. Every board reader goes through `blast.core.iter_board_records`,
+which puts the left-out fields back (a message's `summary`, a finish's `role` / `author` /
+`session_id` from its start), so the engine, the dashboard API and `bb` see every record whole.
+Writers write through `compact_record`.
 
 ### Rules
 
