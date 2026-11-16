@@ -209,6 +209,10 @@ blast-server --learn                # or run the pipeline inside the server
 skill, so run `blast setup claude` once if you want both. While wrapped,
 `BLAST_SESSION_ID` is set and `/blast status` reports LTM capture as active.
 
+Agents the scheduler starts (planner, explorer, implementer, reviewer, comment turns) run through
+`blast wrap` too, so their turns reach the same pipeline. Set `BLAST_NO_CAPTURE=1` in the server's
+environment to run them unwrapped.
+
 ## Troubleshooting
 
 | Symptom | Fix |

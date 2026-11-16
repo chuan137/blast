@@ -15,8 +15,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -213,9 +215,32 @@ def _reap(proc: subprocess.Popen) -> None:
                 stream.close()
 
 
+# Set to 1 (or true/yes) to run scheduled agents without the capture proxy (no LTM extraction).
+NO_CAPTURE_ENV = "BLAST_NO_CAPTURE"
+
+
+def captured(cmd: List[str], env: Mapping[str, str]) -> List[str]:
+    """``cmd`` run through ``blast wrap`` when it is Claude Code, so a scheduled session's turns reach
+    the bus and the LTM pipeline the same way an interactive ``blast wrap -- claude`` session's do.
+
+    wrap runs in the child's own process group (kill_group takes it and claude together), keeps
+    claude's stdout (the JSON result the runner reads) and exit code, writes only to stderr, and
+    publishes to the bus of the child's BLAST_HOME (or its BLAST_BUS_URL). Each run gets its own
+    capture session id; the extractor records claude's session id beside it. Other commands (test
+    fakes, codex) and ``BLAST_NO_CAPTURE=1`` run as given."""
+    if not cmd or Path(cmd[0]).name != "claude":
+        return list(cmd)
+    if shutil.which(cmd[0], path=env.get("PATH")) is None:
+        return list(cmd)  # no claude to run: spawning it unwrapped fails at once (SpawnFailed), as it should
+    if str(env.get(NO_CAPTURE_ENV, "")).strip().lower() in ("1", "true", "yes"):
+        return list(cmd)
+    return [sys.executable, "-m", "blast.cli", "wrap", "--", *cmd]
+
+
 def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Popen]) -> subprocess.Popen:
     try:
-        return popen(spec.command(ctx), cwd=ctx.cwd, env=spec.env(ctx), stdin=subprocess.DEVNULL,
+        env = spec.env(ctx)
+        return popen(captured(spec.command(ctx), env), cwd=ctx.cwd, env=env, stdin=subprocess.DEVNULL,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     except Exception as e:
         raise SpawnFailed(str(e)) from e
