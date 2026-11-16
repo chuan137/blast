@@ -720,7 +720,12 @@
     .th-head.is-question .th-state { flex-shrink: 0; white-space: nowrap; }
     .th-convo { --gutter: 28px; --gap: 12px; padding: 8px 0 12px; }
     .th-msg { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); column-gap: var(--gap); padding: 8px 0; }
-    .msg-ring { width: 10px; height: 10px; margin-top: 6px; border-radius: 999px; border: 2px solid var(--person); background: var(--bg-canvas); }
+    /* a person's marker: a small head-and-shoulders in the person colour on a soft disc (agents get a filled role dot) */
+    .msg-ring { position: relative; width: 18px; height: 18px; margin-top: 2px; border-radius: 999px;
+      background: color-mix(in srgb, var(--person) 16%, var(--bg-canvas)); box-shadow: 0 0 0 3px var(--bg-canvas); }
+    .msg-ring::after { content: ''; position: absolute; inset: 0; background: var(--person);
+      -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='8.6' r='3.9'/%3E%3Cpath d='M4.6 20.2c.5-3.9 3.5-6.1 7.4-6.1s6.9 2.2 7.4 6.1z'/%3E%3C/svg%3E") center / 13px no-repeat;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='8.6' r='3.9'/%3E%3Cpath d='M4.6 20.2c.5-3.9 3.5-6.1 7.4-6.1s6.9 2.2 7.4 6.1z'/%3E%3C/svg%3E") center / 13px no-repeat; }
     .th-gutter { display: flex; justify-content: center; padding-top: 0; }
     .th-msg .face { box-shadow: none; }
     .th-msg.is-question .th-text { font-weight: 500; }
@@ -870,10 +875,18 @@
     .planner-box { margin: 18px 0 4px; }
     .planner-box-l { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 6px; }
     /* right panel: Timeline tab */
-    .rt-tabs { display: flex; align-self: stretch; gap: 16px; padding: 0 12px 0 4px; flex-shrink: 0; }
+    .rt-tabs { display: flex; align-self: stretch; gap: 14px; padding: 0 12px 0 4px; flex-shrink: 0; }
     body.rt-on:not(.rt-on-timeline) .rt-tabs { border-right: 1px solid var(--border-subtle); margin-right: 4px; }
-    .rt-tab { display: flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--text-sub); border-bottom: 2px solid transparent; }
-    .rt-tab.is-active { color: var(--text-main); font-weight: 600; border-bottom-color: var(--text-main); }
+    /* The header's hairline anchors the tabs: the active tab's underline lies over it, rounded at the top, a little
+       wider than its label; an inactive tab shows a faint one on hover. */
+    #center-bar, #inspector-bar { border-bottom: 1px solid var(--border-subtle); }
+    .rt-tab { position: relative; display: flex; align-items: center; gap: 5px; padding: 0 3px; font-size: 12.5px; color: var(--text-sub); transition: color .15s; }
+    .rt-tab:hover { color: var(--text-main); }
+    .rt-tab::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px 2px 0 0;
+      background: transparent; transition: background .15s; }
+    .rt-tab:hover::after { background: color-mix(in srgb, var(--text-faint) 45%, transparent); }
+    .rt-tab.is-active { color: var(--text-main); font-weight: 600; }
+    .rt-tab.is-active::after { background: var(--text-main); }
     .rt-tab .c { font-size: 10.5px; color: var(--text-faint); font-weight: 500; }
     body.rt-on-timeline #file-tabs { opacity: 0; pointer-events: none; }
     .rt-list { padding: 6px 14px; }
