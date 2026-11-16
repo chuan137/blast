@@ -32,13 +32,14 @@ inline quick reply added later ([png](item-threads-mock-v3.png)). v1 and v2 are 
 | Item state | A reply | Next turn |
 |---|---|---|
 | waiting / ready (never ran) | adds to the brief | the first run reads it |
-| asked | answers (as today) | resumes the session |
+| asked, or reported and awaiting approval | discusses: an `open` reply, one headless comment turn from the item's session, no state change. Resolve answers (asked: the note is the answer) or approves | a comment turn per reply; on Resolve of an asked item, `claude --resume` of the session with the note as the answer |
 | blocked | clears the block | resumes the session |
 | running | queued | starts when the run ends; that run's REPORT does not close the item |
 | done | follow-up: the item reopens | resumes the session; the new REPORT supersedes the old one |
-| `human` item | a turn of the conversation with the director item that proposed it (`by`); the item stays open | `claude --resume` of that item's session; `blast bb settle` / Resolve closes it |
+| `human` item (legacy; nothing new creates it: a question is `--ask` on the item that needs the answer) | a turn of the conversation with the director item that proposed it (`by`); the item stays open | `claude --resume` of that item's session; `blast bb settle` / Resolve closes it |
 | dropped, director item (any role that directs), closed task | refused | - |
 
+- A comment turn never changes the board; only a person's Resolve does. See `question-thread-plan.md`.
 - `fresh: true` starts a new session instead of resuming. This is "Start fresh" in the UI.
 - Reply turns spend the task budget and do not count toward `max_attempts`.
 - A follow-up does not re-run dependants that are already done.

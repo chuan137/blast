@@ -3,8 +3,8 @@ import pytest
 
 from blast.core.common import AGENT_FINISHED, AGENT_STARTED, MESSAGE_ACTIONS
 from blast.core.items import (
-    Item, ItemLimits, ItemRejected, RoleTraits, dependants, held, idle, item_state, items_of,
-    open_reply, over_budget, pending, pending_reply, ready, run_cost, validate_add, waits_on_person, why_idle,
+    Item, ItemLimits, ItemRejected, RoleTraits, awaits_approval, is_asked, comment_due, comment_responder, comment_role, comment_work, root_kind, thread_comments, comments_due, dependants,
+    held, idle, item_state, items_of, open_reply, over_budget, pending, pending_reply, ready, run_cost, validate_add, waits_on_person, why_idle,
 )
 
 ROLES = {
@@ -294,6 +294,157 @@ def test_reply_then_drop():
 def test_rejecting_reply_is_not_a_reply():
     b = Board().item("a").start("a").report("a").finish("a").add("HUMAN_REPLY", item="a", text="no", reject=True)
     assert state(b, "a") == "done" and not pending(b.entries, "a")
+
+
+# -- comment turns on questions (docs/design/question-thread-plan.md) --------------------------
+
+def _question():
+    """Planner item ``p`` (done) asked question ``q``."""
+    return Board().item("p", role="planner").start("p").report("p").finish("p").item("q", role="human", by="p")
+
+
+def _comment(b, key="q", outcome=None):
+    """A comment turn on ``key`` starts (and finishes with ``outcome``, if given)."""
+    b.entries.append({"id": f"t1#{len(b.entries) + 1}", "kind": "event", "action": AGENT_STARTED, "item": key,
+                      "role": "planner", "work": {"kind": "comment"}})
+    return b.finish(key, outcome) if outcome else b
+
+
+def test_a_reply_on_a_question_makes_one_comment_turn_due():
+    b = _question()
+    assert comment_role(b.entries, "q") == "planner" and not comment_due(b.task, "q")
+    b.reply("q", "Use 9443.", open=True)
+    assert comment_due(b.task, "q") and [it.key for it in comments_due(b.task)] == ["q"]
+    assert not comment_due(b.task, "q", running={"q"})  # its turn is reserved or live
+    _comment(b)
+    assert not comment_due(b.task, "q") and not comment_due(b.task, "q", running={"q"})
+    b.finish("q", "ok")
+    assert not comment_due(b.task, "q") and comments_due(b.task) == []
+
+
+def test_a_failed_comment_turn_is_not_run_again_until_a_retry():
+    b = _question().reply("q", open=True)
+    _comment(b, outcome="error")
+    assert not comment_due(b.task, "q")  # the cursor is the last attempt
+    b.add("RETRY", item="q")
+    assert comment_due(b.task, "q")
+    _comment(b, outcome="ok")
+    assert not comment_due(b.task, "q")
+
+
+def test_replies_written_during_a_turn_are_the_next_turns_batch():
+    b = _question().reply("q", "one", open=True)
+    _comment(b)
+    b.reply("q", "two", open=True).reply("q", "three", open=True)
+    assert not comment_due(b.task, "q", running={"q"})
+    b.finish("q", "ok")
+    assert comment_due(b.task, "q")
+    work = comment_work(b.task, "q")
+    assert {k: work[k] for k in ("kind", "item", "question", "by")} == {
+        "kind": "comment", "item": "q", "question": "q", "by": "p"}
+    assert work["reply"]["text"] == "three" and [e["text"] for e in work["reply"]["earlier"]] == ["two"]
+
+
+def test_comment_turns_change_no_state_of_the_question():
+    b = _question().reply("q", open=True)
+    _comment(b, outcome="ok")
+    _comment(b.reply("q", open=True), outcome="error")
+    assert state(b, "q") == "waiting" and waits_on_person(b.task, "q") and not pending(b.entries, "q")
+    assert state(b, "q", running={"q"}) == "running"
+    b.add("RESOLVE", item="q")
+    assert state(b, "q") == "done" and not comment_due(b.task, "q")
+
+
+def test_no_comment_turn_on_a_done_dropped_blocked_or_unasked_question():
+    b = _question().reply("q", open=True)
+    assert not comment_due(Board().item("q", role="human").reply("q", open=True).task, "q")  # no asking item
+    assert not comment_due(_question().item("r", role="human", by="ghost").reply("r", open=True).task, "r")
+    assert not comment_due(b.task, "p")  # not a question
+    assert not comment_due(_question().reply("q", open=True).add("DROP", keys=["q"]).task, "q")
+    assert not comment_due(_question().reply("q", open=True).add("RESOLVE", item="q").task, "q")
+    rejected = _question().add("HUMAN_REPLY", item="q", text="no", reject=True).blocked("q")
+    assert state(rejected, "q") == "blocked" and not comment_due(rejected.task, "q")
+
+
+def test_a_question_no_item_asked_is_answered_by_the_default_role():
+    b = Board().add("PROPOSE", summary="findings", refs=["refs/t1.1.md"]).item("deck", role="human", under="t1.1")
+    b.reply("deck", "Short?", open=True)
+    assert comment_role(b.entries, "deck") is None and not comment_due(b.task, "deck")
+    assert comment_responder(b.entries, "deck", "planner") == "planner"
+    assert comment_due(b.task, "deck", default_role="planner")
+    assert [it.key for it in comments_due(b.task, default_role="planner")] == ["deck"]
+    work = comment_work(b.task, "deck")
+    assert (work["by"], work["under"], work["under_refs"]) == (None, "t1.1", ["refs/t1.1.md"])
+    asked = _question().item("r", role="human", by="ghost")  # ``by`` names no item: no asker either
+    assert comment_responder(asked.entries, "r", "planner") == "planner" and comment_work(asked.task, "r")["by"] is None
+    assert comment_responder(asked.entries, "q", "other") == "planner"   # an asker's role wins
+    assert comment_responder(asked.entries, "p", "other") == "planner"    # a runnable item answers in its own role
+    assert comment_responder(asked.entries, "ghost", "planner") is None
+
+
+# -- roots: items that wait for a person (asked, awaiting approval) -----------------------------
+
+def _root_comment(b, key, outcome=None, role="explorer"):
+    b.entries.append({"id": f"t1#{len(b.entries) + 1}", "kind": "event", "action": AGENT_STARTED, "item": key,
+                      "role": role, "author": f"claude-{role}", "work": {"kind": "comment"}})
+    if outcome:
+        sid = b.entries[-1]["id"]
+        b.entries.append({"id": f"t1#{len(b.entries) + 1}", "kind": "event", "action": AGENT_FINISHED,
+                          "started": sid, "outcome": outcome, "data": {"result": "Pick B: it is smaller."}})
+    return b
+
+
+def test_an_open_reply_discusses_an_asked_item_and_a_resolve_answers_it():
+    b = Board().item("a").start("a").add("ASK", item="a", question="A or B?").finish("a")
+    assert root_kind(b.task, "a") == "asked" and not comment_due(b.task, "a")
+    b.reply("a", "Why not C?", open=True)
+    assert state(b, "a") == "waiting" and waits_on_person(b.task, "a") and not pending(b.entries, "a")
+    assert comment_due(b.task, "a") and comment_responder(b.entries, "a") == "explorer"
+    work = comment_work(b.task, "a")
+    assert (work["root"], work["question"], work["reply"]["text"]) == ("asked", "A or B?", "Why not C?")
+    _root_comment(b, "a")
+    assert state(b, "a", running={"a"}) == "running" and not comment_due(b.task, "a", running={"a"})
+    b.finish("a", "ok")  # the comment turn ends: nothing changed
+    assert state(b, "a") == "waiting" and not comment_due(b.task, "a") and open_reply(b.entries, "a") is None
+    b.add("HUMAN_REPLY", item="a", text="B.", reject=False, resolve=True, author="me")
+    assert state(b, "a") == "ready" and pending(b.entries, "a") and root_kind(b.task, "a") is None
+    got = open_reply(b.entries, "a")
+    assert got["resolve"] and got["question"] == "A or B?" and got["ran"] and got["pending"]
+    assert [c["text"] for c in got["comments"]] == ["Why not C?"]
+
+
+def test_a_failed_comment_turn_on_a_root_waits_for_a_comment_retry_that_touches_nothing_else():
+    b = Board().item("a", max_attempts=1).start("a").add("ASK", item="a", question="Q?").finish("a")
+    b.reply("a", "Hm?", open=True)
+    _root_comment(b, "a", outcome="error")
+    assert not comment_due(b.task, "a")
+    b.add("RETRY", item="a", comment=True)
+    assert comment_due(b.task, "a") and state(b, "a") == "waiting"   # the ASK is still open
+    b.blocked("a")
+    b.add("RETRY", item="a", comment=True)
+    assert state(b, "a") == "blocked"                                # a comment RETRY clears no block
+
+
+def test_an_approve_item_that_reported_awaits_approval_and_may_ask():
+    b = Board().item("p", approve=True).item("next", after=["p"]).add("APPROVE", item="p")
+    assert state(b, "p") == "ready"                                  # approval before it starts, as before
+    b = Board().item("p", approve=True).item("next", after=["p"]).report("p")
+    assert awaits_approval(b.task, "p") and state(b, "p") == "waiting" and waits_on_person(b.task, "p")
+    assert root_kind(b.task, "p") == "approval" and state(b, "next") == "waiting"
+    b.add("ASK", item="p", question="Ship v1 or v2?")
+    assert is_asked(b.entries, "p") and state(b, "p") == "waiting" and root_kind(b.task, "p") == "approval"
+    b.reply("p", "What differs?", open=True)
+    assert comment_due(b.task, "p") and comment_work(b.task, "p")["question"] == "Ship v1 or v2?"
+    b.add("APPROVE", item="p", text="v2.")
+    assert state(b, "p") == "done" and not is_asked(b.entries, "p") and state(b, "next") == "ready"
+
+
+def test_thread_comments_lists_people_and_the_agents_good_comments():
+    b = Board().item("a").start("a").add("ASK", item="a", question="Q?").finish("a").reply("a", "Hm?", open=True)
+    _root_comment(b, "a", outcome="ok")
+    _root_comment(b.reply("a", "And?", open=True), "a", outcome="error")
+    assert [(c["agent"], c["text"]) for c in thread_comments(b.entries, "a")] == [
+        (False, "Hm?"), (True, "Pick B: it is smaller."), (False, "And?")]
 
 
 def test_unknown_key_is_a_key_error():

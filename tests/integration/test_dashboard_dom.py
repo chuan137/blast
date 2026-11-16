@@ -139,3 +139,23 @@ def test_the_html_bridge_draws_what_innerhtml_would_and_keeps_state(run):
 
 def test_the_page_draws_its_threads_through_the_bridge_and_keeps_what_the_reader_did(run):
     assert "PAGE OK" in run("page.mjs")
+
+
+def test_a_questions_thread_draws_comments_the_working_line_and_retry(node):
+    from test_dashboard_js import _question_task
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
+           "TASK": json.dumps(_question_task()), "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "question_thread.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "QUESTION OK" in res.stdout
+
+
+def test_a_thread_root_draws_its_ask_as_a_comment_and_the_resolved_line(node):
+    from test_dashboard_js import _root_task
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
+           "OPEN": json.dumps(_root_task()), "DONE": json.dumps(_root_task("approve")), "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "root_thread.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "ROOT OK" in res.stdout

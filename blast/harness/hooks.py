@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from ..agents import EXPLORER, PLANNER
 from ..agents.traits import default_role_traits
 from ..core import BlastEngine
-from ..core.items import RoleTraits, is_asked, item_state, items_of
+from ..core.items import HUMAN_ROLE, RoleTraits, awaits_approval, in_comment_turn, is_asked, item_state, items_of
 
 
 def _input(stdin) -> Dict[str, Any]:
@@ -46,12 +46,13 @@ def _owed(eng: BlastEngine, data: Dict[str, Any]) -> List[str]:
 def item_owed(t: Dict[str, Any], task: str, key: str,
               roles: Optional[Mapping[str, RoleTraits]] = None) -> Optional[str]:
     """Why the run of item ``key`` on ``task`` may not stop yet, or None: the task is open and
-    the item has neither a REPORT nor a BLOCKED (and was not dropped)."""
+    the item has neither a REPORT nor a BLOCKED (and was not dropped). A ``human`` item owes
+    nothing: it only ever runs comment turns, which answer a person and change nothing on the board."""
     if t["status"] != "EXPLORING":
         return None
     item = items_of(t.get("entries") or []).get(key)
-    if item is None or item_state(t, key) in ("done", "blocked", "dropped") or is_asked(t.get("entries") or [], key):
-        return None
+    if item is None or item.role == HUMAN_ROLE or item_state(t, key) in ("done", "blocked", "dropped") or is_asked(t.get("entries") or [], key) or awaits_approval(t, key):
+        return None  # done, blocked, asking, or reported and waiting for approval
     traits = (roles if roles is not None else default_role_traits()).get(item.role)
     if traits is not None and traits.directs:
         ends = ("`blast bb report --summary \"...\"` with `--items '[...]'`, `--retry KEY` or "
@@ -78,6 +79,8 @@ def hook_stop(role: str, stdin=None, env=None) -> Optional[str]:
         if t is None:
             return None
         item = env.get("BLAST_ITEM")
+        if in_comment_turn(env):  # a comment turn answers in its final message and owes the board nothing
+            return None
         if item:
             owed = item_owed(t, task, item)
             reasons = [owed] if owed else []

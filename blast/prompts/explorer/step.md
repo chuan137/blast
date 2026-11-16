@@ -56,7 +56,9 @@ blast bb report --blocked --reason "<what stops it, and what you found on the wa
 
 When a person's decision would unblock you (not more evidence), prefer
 `blast bb report --ask "<question, options, your recommendation>"` to
-`--blocked`: the item waits for the answer and your session resumes with it.
+`--blocked`: your question starts a thread on the item. The person may discuss it
+with you there (each comment gets one reply that changes nothing); when they
+resolve it, your session resumes with the resolution as the answer.
 
 Either command ends the item, and it matters which one you use: a report starts
 the items that wait for this one at once, on the strength of what you wrote,

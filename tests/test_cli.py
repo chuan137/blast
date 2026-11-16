@@ -33,7 +33,8 @@ def engine(tmp_path):
 
 @pytest.fixture
 def run(engine, capsys, monkeypatch):
-    for name in ("BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM", "BLAST_PLAN_ROLES", "BLAST_STEP", "CLAUDECODE"):
+    for name in ("BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM", "BLAST_PLAN_ROLES", "BLAST_STEP", "CLAUDECODE",
+                 "BLAST_TURN"):
         monkeypatch.delenv(name, raising=False)
 
     def _run(*argv, stdin=None, item=None):
@@ -498,6 +499,13 @@ def test_worker_report_ends_its_item(run, engine):
     assert code == 3 and "item 'a' is already done" in err
 
 
+def test_report_is_refused_in_a_questions_comment_turn(run, engine):
+    _items_task(engine, Item("a", "A", "explorer"), Item("q", "Which one?", "human"))
+    code, _, err = run("bb", "report", "--summary", "Answered.", item="q")  # $BLAST_ITEM is the question
+    assert code == 3 and "only a person resolves it" in err
+    assert _state(engine, "q") != "done"
+
+
 def test_report_takes_item_from_flag_and_needs_one(run, engine):
     _items_task(engine, Item("a", "A", "explorer"), Item("b", "B", "explorer"))
     code, _, err = run("bb", "report", "--summary", "Done.")
@@ -810,7 +818,7 @@ def test_person_answers_a_human_item_and_its_dependants_become_ready(run, engine
     rec = _last(engine, "HUMAN_REPLY")
     assert (rec["item"], rec["text"], rec["reject"], rec["author"]) == ("q", "10k entries.", False, "human")
     assert _state(engine, "q") == "waiting" and _state(engine, "go") == "waiting"   # the conversation goes on
-    assert "blast bb settle t1/q closes it" in out
+    assert "blast bb settle t1/q [--note \"...\"] closes it" in out
     code, out, err = run("bb", "settle")
     assert code == 0, err
     assert _last(engine, "RESOLVE")["item"] == "q"
@@ -1148,9 +1156,15 @@ def test_ask_waits_on_a_person_and_reply_makes_the_item_ready_again(run, engine)
     code, _, err = run("bb", "report", "--ask", "Again?", item="a")
     assert code == 3 and "already asked" in err
 
-    code, out, err = run("bb", "reply", "t1/a", "--summary", "Use B.")
+    code, out, err = run("bb", "reply", "t1/a", "--summary", "Why not C?")    # discusses only
     assert code == 0, err
-    assert _state(engine, "a") == "ready"
+    assert _entries(engine)[-1]["open"] is True and _state(engine, "a") == "waiting"
+    assert "blast bb settle t1/a --note" in out
+    code, _, err = run("bb", "settle", "t1/a")
+    assert code != 0 and "needs a note" in err
+    code, out, err = run("bb", "settle", "t1/a", "--note", "Use B.")
+    assert code == 0, err
+    assert _entries(engine)[-1]["resolve"] is True and _state(engine, "a") == "ready"
     t = engine.get_blackboard_state()["tasks"]["t1"]
     assert pending_reply(t["entries"], "a")["text"] == "Use B."
     assert item_work(items_of(t["entries"])["a"], t)["reply"]["question"] == "Use A or B?"
@@ -1258,3 +1272,37 @@ def test_add_under_hangs_a_question_under_a_message(run, engine):
     assert _last(engine, "ITEM")["under"] == msg                # 6 is read as t1.6
     code, _, err = run("bb", "add", "t1", "Other?", "--role", "human", "--key", "r", "--under", "t1.999")
     assert code != 0 and "no message of the task" in err
+
+
+# -- comment turns and roots (docs/design/question-thread-plan.md) --------------------------------
+
+def test_a_comment_turn_may_not_report_or_use_the_peoples_commands(run, engine, monkeypatch):
+    _items_task(engine, Item("a", "Pick", "explorer"))
+    engine.ask_item("t1", "a", "A or B?")
+    monkeypatch.setenv("BLAST_TURN", "comment")
+    before = len(_entries(engine))
+    for argv in (("bb", "report", "--summary", "Done."), ("bb", "report", "--ask", "Again?"),
+                 ("bb", "report", "--blocked", "--reason", "no")):
+        code, _, err = run(*argv, item="a")
+        assert code == 3 and "comment turn" in err
+    for argv in (("bb", "reply", "t1/a", "--summary", "x"), ("bb", "settle", "t1/a", "--note", "B"),
+                 ("bb", "drop", "t1", "a", "--reason", "x")):
+        code, _, err = run(*argv)                                     # even without $BLAST_ITEM
+        assert code == 3 and "comment turn" in err
+    assert len(_entries(engine)) == before
+    code, out, err = run("bb", "show", "t1", "--item", "a")
+    assert code == 0, err
+
+
+def test_settle_with_a_note_approves_a_reported_item_and_reply_discusses_it(run, engine):
+    _items_task(engine, Item("p", "Propose", "explorer", approve=True), Item("n", "Next", "explorer", after=("p",)))
+    engine.report_item("t1", "p", "Plan v2.", roles=ROLES)
+    code, out, err = run("bb", "reply", "t1/p", "--summary", "Why v2?")
+    assert code == 0, err
+    assert _entries(engine)[-1]["open"] is True and _state(engine, "p") == "waiting"
+    assert "waits for approval" in out and "settle" in out
+    code, out, err = run("bb", "settle", "t1/p", "--note", "Go with v2.")
+    assert code == 0, err
+    rec = _entries(engine)[-1]
+    assert (rec["action"], rec["text"]) == ("APPROVE", "Go with v2.")
+    assert _state(engine, "p") == "done" and _state(engine, "n") == "ready"

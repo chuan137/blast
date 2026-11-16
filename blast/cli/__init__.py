@@ -18,7 +18,10 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb report   [TASK] [--item KEY] --summary ... [--items JSON|FILE|-] [--retry K,..] [--drop K,..]
                       [--close STATUS [--learning ...]]                   a director's (planner's) REPORT
     blast bb show     [TASK] --item KEY                 one work item: payload, the reports it waits for
-    blast bb reply    [TASK] [KEY] --summary ...           reply to an item (answer, unblock, follow up)
+    blast bb reply    [TASK] [KEY] --summary ...           reply to an item (discuss one that waits for you;
+                                                           otherwise unblock, follow up)
+    blast bb settle   [TASK] [KEY] [--note TEXT]           resolve an item that waits for you (approve it,
+                                                           answer its question with the note, or close it)
     blast bb approve  [TASK] [KEY]                         approve an item waiting for approval
     blast bb reject   [TASK] [KEY] --reason ...            refuse it (it becomes blocked)
     blast bb add      [TASK] TITLE --role R [--key K] [--after K,..] [--model M] [--payload JSON|@FILE] [--group G]
@@ -88,6 +91,8 @@ from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
 from ..core.common import task_label
 from ..core.common import FLOW_KIND, TASK_APPROVE_MODES
 from ..core.items import (
+    awaits_approval,
+    in_comment_turn,
     AUTO_TAG,
     DEFAULT_HARNESS_AUTHOR,
     DROP,
@@ -301,6 +306,8 @@ def _state_counts(states: Dict[str, str]) -> str:
 
 def _waits_for(it: Item, t: Dict[str, Any]) -> str:
     """What an item waiting on a person waits for."""
+    if awaits_approval(t, it.key):
+        return "an approval"
     return "an answer" if it.role == HUMAN_ROLE or is_asked(t["entries"], it.key) else "an approval"
 
 
@@ -357,7 +364,7 @@ def _task_hint(t: Dict[str, Any]) -> str:
     person = _on_person(t)
     if person:
         out += " Waiting for you: " + "; ".join(f"{tid}/{it.key} ({_waits_for(it, t)})" for it in person) + \
-               " (blast bb approve|reject|reply)."
+               " (blast bb reply to discuss, blast bb settle --note to resolve, or reject)."
     if not auto:
         return out + f" {tid} is not tagged auto: the scheduler does not run it."
     ready_ = [k for k, s in states.items() if s == "ready"
@@ -387,14 +394,19 @@ def _item_hint(t: Dict[str, Any], key: str) -> str:
     if st == "running":
         return f"{key} is running."
     if waits_on_person(t, key):
+        discuss = f"blast bb reply {tid}/{key} --summary \"...\" discusses it (the agent answers with a comment)"
+        if awaits_approval(t, key):
+            return (f"{key} reported and waits for approval: {discuss}; blast bb settle {tid}/{key} [--note \"...\"] "
+                    f"approves it, or blast bb reject {tid}/{key} --reason \"...\".")
         if is_asked(t["entries"], key):
             q = headline(str((_last_of(t, "ASK", key) or {}).get("question") or ""))
-            return (f"{key} asked: {q} -- blast bb reply {tid}/{key} --summary \"...\" answers it; the item then "
-                    f"runs again in the same session.")
+            return (f"{key} asked: {q} -- {discuss}; blast bb settle {tid}/{key} --note \"...\" resolves it with "
+                    f"the note as the answer, and the item then runs again in the same session.")
         if it.role == HUMAN_ROLE:
-            return (f"{key} waits for an answer: blast bb reply {tid}/{key} --summary \"...\" talks it over, "
-                    f"blast bb settle {tid}/{key} closes it (or reject it).")
-        return f"{key} waits for approval: blast bb approve {tid}/{key}, or blast bb reject {tid}/{key} --reason \"...\"."
+            return (f"{key} waits for an answer: {discuss}; blast bb settle {tid}/{key} [--note \"...\"] closes it "
+                    f"(or reject it).")
+        return (f"{key} waits for approval: blast bb approve {tid}/{key} (or settle), or blast bb reject {tid}/{key} "
+                f"--reason \"...\".")
     if held(t):
         return f"{tid} is held: {key} can start after blast bb release {tid}."
     if not is_auto_task(t):
@@ -1233,8 +1245,16 @@ def cmd_report(args, eng):
     the task; the engine validates it and writes it in one append, or writes nothing."""
     tid = _resolve_task(eng, args.task)
     key = args.item or _env_item(eng, tid, args.task)
+    if in_comment_turn():
+        raise CliError("blast bb report is refused in a comment turn ($BLAST_TURN=comment): it answers in its "
+                       "final message and writes nothing to the board; only a person resolves the thread", code=3)
     if not key:
         raise CliError("blast bb report ends a work item: pass --item KEY (an item run has it in $BLAST_ITEM)")
+    if os.environ.get("BLAST_ITEM") == key:  # an agent's run: a question's comment turn only talks
+        it = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
+        if it is not None and it.role == HUMAN_ROLE:
+            raise CliError(f"item {key!r} is a question for a person: a comment turn answers in its final "
+                           f"message and writes nothing to the board; only a person resolves it", code=3)
     directing = [f for f, v in (("--items", args.items is not None), ("--drop", args.drop), ("--retry", args.retry),
                                 ("--close", args.close)) if v]
     learns = args.learning or args.learnings
@@ -1251,7 +1271,8 @@ def cmd_report(args, eng):
         if not question.strip():
             raise CliError("--ask needs the question for a person")
         eid = eng.ask_item(tid, key, question, author=_author(args))
-        _wrote(args, eng, tid, eid, ["the item waits for a person's answer (blast bb reply); end the run now."], item=key)
+        _wrote(args, eng, tid, eid, ["the item waits for a person: they discuss it (blast bb reply) and resolve it "
+                                     "(blast bb settle --note); end the run now."], item=key)
         return
     if args.blocked:
         others = directing + [f for f, v in (("--summary", args.summary), ("--handoff", args.handoff),
@@ -1365,13 +1386,17 @@ def _wrote_item(args, eng: BlastEngine, tid: str, eid: Optional[str], hint, extr
 
 
 def cmd_reply(args, eng):
-    """Reply to an item (HUMAN_REPLY): answer a ``human`` item or a question, clear a block, follow up."""
+    """Reply to an item (HUMAN_REPLY). On an item that waits for a person (asked, awaiting approval, a
+    ``human`` item) it discusses (``open``: the agent answers with a comment, nothing changes);
+    otherwise it clears a block, follows up or adds to the brief. ``--answer`` writes the old
+    answering reply on an asked item."""
     tid, words = _item_target(args, eng, args.words, need=0, most=1)
     summary = _text(args.summary)
     key = _person_key(eng, tid, words[0] if words else None, "reply")
     author = _author(args, "human")
     eid = eng.reply_task(tid, summary, author=author, refs=_split_ids(args.ref), item=key,
-                         fresh=args.fresh, roles=default_role_traits(), via=_via(args, author))
+                         fresh=args.fresh, roles=default_role_traits(), via=_via(args, author),
+                         open=False if getattr(args, "answer", False) else None)
     _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
 
 
@@ -1383,11 +1408,13 @@ def cmd_approve(args, eng):
 
 
 def cmd_settle(args, eng):
-    """Close a ``human`` item once its answer is good (RESOLVE): the work after it may go on."""
+    """Resolve an item that waits for a person (``resolve_item``): approve one awaiting approval,
+    answer an asked one with ``--note`` (required there), or close a ``human`` item."""
     tid, words = _item_target(args, eng, args.words, need=0, most=1)
     key = _person_key(eng, tid, words[0] if words else None, "settle")
     author = _author(args, "human")
-    eid = eng.resolve_item(tid, key, author=author, via=_via(args, author))
+    note = _text(args.note) if getattr(args, "note", None) else None
+    eid = eng.resolve_item(tid, key, author=author, via=_via(args, author), note=note)
     _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
 
 
@@ -1965,7 +1992,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--reason", help="with --blocked: why (text, -, or @file)")
     sp.add_argument("--ask", metavar="QUESTION",
                     help="a person's decision would unblock the item: write ASK instead of a REPORT; the item "
-                         "waits for `blast bb reply`, then runs again resuming this session (text, -, or @file)")
+                         "waits for a person, who may discuss it and resolves it (`blast bb settle --note`); it then "
+                         "runs again resuming this session with the note as the answer (text, -, or @file)")
     sp.add_argument("--items", metavar="JSON|FILE|-",
                     help="director only: a JSON array of items to add (inline, a file, or - for stdin); "
                          "fields key, title, role, model, after, max_attempts, payload, group")
@@ -1991,17 +2019,21 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session; '' for nobody)")
 
     sp = bb.add_parser("reply", parents=[common], formatter_class=item_cmds,
-                       usage="blast bb reply [TASK] [KEY] --summary TEXT [--fresh]",
-                       help="reply to an item: answer, clear a block, follow up",
-                       description="Reply to an item in any open state: it answers a human item or an agent's "
-                                   "question (report --ask), clears a block, reopens a done item, is queued "
-                                   "on a running one and adds to the brief of one that has not run. Refused "
-                                   "on dropped and planner items and on a closed task. @KEY and [[REF]] in "
-                                   "the text are recorded as refs. Without KEY, the task's only item waiting "
-                                   "on a person.\n\n" + ITEM_ARGS_RULE)
+                       usage="blast bb reply [TASK] [KEY] --summary TEXT [--fresh] [--answer]",
+                       help="reply to an item: discuss one that waits for you, clear a block, follow up",
+                       description="Reply to an item in any open state. On an item that waits for you (it asked "
+                                   "a question, reported and waits for approval, or is a human item) the reply "
+                                   "discusses: the agent answers with one comment and nothing changes; resolve "
+                                   "it with blast bb settle. Otherwise it clears a block, reopens a done item, is "
+                                   "queued on a running one and adds to the brief of one that has not run. "
+                                   "Refused on dropped items, on planner items that do not wait for you and on a "
+                                   "closed task. @KEY and [[REF]] in the text are recorded as refs. Without KEY, "
+                                   "the task's only item waiting on a person.\n\n" + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] [KEY], or TASK/KEY", via=True)
     sp.add_argument("--summary", required=True, help="the reply (text, -, or @file)")
     sp.add_argument("--fresh", action="store_true", help="start a new session instead of resuming the item's")
+    sp.add_argument("--answer", action="store_true",
+                    help="answer an asked item without discussing (older behaviour; prefer blast bb settle --note)")
     sp.add_argument("--ref", action="append", help="message id, e_ id or refs/ path (repeat or comma-separate)")
     sp.set_defaults(fn=cmd_reply)
 
@@ -2013,11 +2045,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_approve)
 
     sp = bb.add_parser("settle", parents=[common], formatter_class=item_cmds,
-                       usage="blast bb settle [TASK] [KEY]", help="close a human item once its answer is good",
-                       description="RESOLVE a human item: you are satisfied with the answer, the work after it may "
-                                   "go on. Replies keep it open; without KEY, the task's only item waiting on a "
-                                   "person.\n\n" + ITEM_ARGS_RULE)
+                       usage="blast bb settle [TASK] [KEY] [--note TEXT]",
+                       help="resolve an item that waits for you",
+                       description="Resolve an item that waits for you, with --note as your conclusion: an item "
+                                   "that reported and waits for approval is approved (APPROVE; the work after it "
+                                   "may go on); an item that asked a question gets the note as its answer (--note "
+                                   "required) and runs again in its session; a human item is closed (RESOLVE). "
+                                   "Replies only discuss; without KEY, the task's only item waiting on a person."
+                                   "\n\n" + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] [KEY], or TASK/KEY")
+    sp.add_argument("--note", help="your conclusion (text, -, or @file): the answer of an asked item")
     sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session; '' for nobody)")
     sp.set_defaults(fn=cmd_settle)
 
@@ -2247,6 +2284,9 @@ PEOPLE_COMMANDS = ("add", "approve", "settle", "reject", "reply", "drop", "retry
 
 def _refuse_in_item_run(args) -> None:
     fn = getattr(args, "fn", None)
+    if in_comment_turn() and getattr(fn, "__name__", "") in {f"cmd_{c}" for c in PEOPLE_COMMANDS}:
+        raise CliError(f"blast bb {args.cmd} is for people: a comment turn ($BLAST_TURN=comment) answers in its "
+                       f"final message and changes nothing on the board", code=3)
     if os.environ.get("BLAST_ITEM") and getattr(fn, "__name__", "") in {f"cmd_{c}" for c in PEOPLE_COMMANDS}:
         raise CliError(f"blast bb {args.cmd} is for people: an item run ($BLAST_ITEM={os.environ['BLAST_ITEM']}) "
                        f"changes the task only through blast bb report (a director's --items, --drop, --retry "

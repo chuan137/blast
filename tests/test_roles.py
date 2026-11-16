@@ -220,10 +220,12 @@ def test_planner_system_prompt_states_the_enforced_limits():
     limits = PlanLimits(roles={"explorer": StepRole(models=("haiku",), writes=False)})
     text = plan_rules(limits)
     assert "at most 50 items per task and 10 planner items" in text
-    assert "`explorer` (models: haiku; read-only)" in text and "`human`" in text
+    assert "`explorer` (models: haiku; read-only)" in text and "`human`" not in text
     assert "implementer" not in text and "stage" not in text
     system = flag(planner_spec(limits=limits).command(ctx()), "--append-system-prompt")
     assert "at most 50 items" in system and "blast bb report --summary" in system and "bb plan" not in system
+    # a question for a person is `--ask` on the planner's own item, never a `human` item
+    assert "blast bb report --ask" in system and "`human`" not in system
 
 
 def test_explorer_runs_on_the_steps_model_and_resumes_its_session():

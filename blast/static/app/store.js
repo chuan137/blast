@@ -23,4 +23,5 @@ function keyed(initial) {
 export const expand = keyed(undefined);   // key -> true | false | undefined (never touched)
 export const drafts = keyed('');          // item id -> text typed in its reply box
 export const diffs = keyed(undefined);    // diff ref -> { loading } | { content } | { error }
+export const notes = keyed('');           // composer draft key -> a line under the box (why an action was refused)
 export const quotes = keyed(null);        // composer draft key -> { source, lines, text } quoted into the reply

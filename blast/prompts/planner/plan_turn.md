@@ -69,10 +69,22 @@ dropped, with every item that waits for it, when the REPORT is written. To
 replace one, add the new item under a new key. `--drop KEY` also drops items
 that are not blocked (and their dependants), when the plan no longer needs them.
 
-When a person must act before work can continue (a trade-off only they can
-make, missing access, a step only a human can execute), add a `human` item: its
-title is the question or instruction. The task waits for the reply, and you run
-again after it.
+When a person must decide before you can plan (a trade-off only they can make,
+missing access, a step only a human can execute), do not add an item for it.
+End your run with a question instead of a REPORT:
+
+```bash
+blast bb report --ask "<the question, the options, your recommendation>"
+```
+
+`--ask` takes only the question. Your item then waits for a person and the task
+waits with it. The person may discuss it with you in your item's thread: each
+comment gets one short reply from this session that changes nothing on the
+board. When they resolve it, you run again in this same session with their
+resolution as the answer, and then end with your REPORT as usual. Ask when the
+answer changes the plan; do not ask what the board or the repo can tell you.
+Whether the items in your REPORT start at once or wait for a person's approval
+is set by the task, not by you.
 
 ## 3. Write the REPORT
 

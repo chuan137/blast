@@ -681,7 +681,9 @@ print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
     engine.ask_item(tid, "work", "Use A or B?", author="claude-explorer")
     assert item_state(_state(engine, tid), "work") == "waiting"
     assert Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)["skipped"] == "nothing to do"
-    engine.reply_task(tid, "Use B.", item="work")
+    engine.reply_task(tid, "Why B?", item="work")                  # a comment: the item still waits
+    assert item_state(_state(engine, tid), "work") == "waiting"
+    engine.resolve_item(tid, "work", note="Use B.")                 # Resolve answers it
     assert item_state(_state(engine, tid), "work") == "ready"
 
     second = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
@@ -689,7 +691,7 @@ print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
     assert second["session_id"] == first["session_id"]
     resume, sid, prompt = seen[1]
     assert resume is True and sid == first["session_id"]
-    assert "Use B." in prompt and "answered your question" in prompt
+    assert "Use B." in prompt and "resolved your question" in prompt
     started = [e for e in _state(engine, tid)["entries"] if e["action"] == AGENT_STARTED][-1]
     reply = [e for e in _state(engine, tid)["entries"] if e["action"] == "HUMAN_REPLY"][-1]
     assert started["resumed"] is True and started["work"] == {"kind": "item", "reply": reply["id"]}
@@ -703,7 +705,7 @@ def test_reply_resumes_the_session_of_a_failed_run_and_fresh_starts_a_new_one(tm
     s = _start(engine, tid, cwd=str(project_root.resolve()), item="work")
     engine.finish_run(tid, s["id"], "error")  # the asking run did not end ok
     engine.ask_item(tid, "work", "Which?")
-    engine.reply_task(tid, "The second.", item="work")
+    engine.resolve_item(tid, "work", note="The second.")
     seen = []
     spec = _spec("print('{}')", resume=False)
     spec.command = lambda ctx: (seen.append((ctx.resume, ctx.session_id, worker_prompt(ctx))),
@@ -929,3 +931,242 @@ def test_old_board_answer_runs_are_not_attempts_and_a_follow_up_resumes(tmp_path
     Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
     assert seen == [(True, "s-old")]
     assert attempts_for_item(_state(engine, tid)["entries"], "work") == 1
+
+
+# -- comment turns on questions (docs/design/question-thread-plan.md) ------------------------
+
+PLAN_ROLES = {"planner": RoleTraits(directs="planned"), "human": RoleTraits(), EXPLORER: RoleTraits()}
+
+
+def _question_task(engine, cwd, session="s-p", outcome="ok"):
+    """An auto task whose planner item ``p`` ran in ``cwd`` (session ``session``, ``outcome``) and asked
+    question ``q``, with one reply on it."""
+    from blast.core.items import comment_work
+    tid = "t_q"
+    engine.declare_task(tid, title="Questions", auto=True)
+    engine.add_items(tid, [Item("p", "Plan", "planner")], roles=PLAN_ROLES, from_handler=True)
+    if session:
+        s = _start(engine, tid, role="planner", cwd=cwd, item="p", launch=_launch(session_id=session))
+        engine.finish_run(tid, s["id"], outcome, session_id=session)
+    engine.report_item(tid, "p", "Ask.", roles=PLAN_ROLES, items=[{"key": "q", "title": "Which port?", "role": "human"}])
+    engine.reply_task(tid, "9443.", item="q")
+    return tid, comment_work(_state(engine, tid), "q")
+
+
+def _planner(script, seen):
+    def command(ctx):
+        seen.append(ctx)
+        return [sys.executable, "-c", script]
+    return RoleSpec(name="planner", author="claude-planner", timeout=30.0, command=command, resume=False)
+
+
+COMMENT_OK = 'import json; print(json.dumps({"subtype": "success", "is_error": False, "result": "Use 9443.", "session_id": "s-p"}))'
+
+
+def test_a_comment_turn_resumes_the_asking_items_session_and_is_no_attempt(tmp_path, engine, project_root):
+    from blast.harness.runs import attempts_for_item
+    cwd = str(project_root.resolve())
+    tid, work = _question_task(engine, cwd)
+    seen = []
+    out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="q"),
+                           _planner(COMMENT_OK, seen))
+    assert out["outcome"] == "ok" and out["resumed"] is True and out["session_id"] == "s-p"
+    ctx = seen[0]
+    assert ctx.item == "q" and ctx.resume is True and ctx.session_id == "s-p"
+    assert ctx.work["kind"] == "comment" and ctx.work["by"] == "p" and ctx.work["question"] == "Which port?"
+    assert ctx.work["reply"]["text"] == "9443."
+    t = _state(engine, tid)
+    started, finished = t["entries"][-2:]
+    assert started["item"] == "q" and started["role"] == "planner"
+    assert started["work"] == {"kind": "comment", "reply": work["reply"]["reply"]}
+    assert finished["data"]["result"] == "Use 9443." and finished["data"]["subtype"] == "success"
+    assert "git" not in finished["data"]
+    assert item_state(t, "q") == "waiting" and attempts_for_item(t["entries"], "q") == 0
+
+
+def test_a_comment_turn_resumes_a_failed_asking_run_and_fails_fast_without_one(tmp_path, engine, project_root):
+    cwd = str(project_root.resolve())
+    tid, work = _question_task(engine, cwd, outcome="error")
+    seen = []
+    out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="q"),
+                           _planner(COMMENT_OK, seen))
+    assert out["resumed"] is True and seen[0].session_id == "s-p"
+
+    engine2 = bound_engine(str(tmp_path / "other"), embedder=FakeEmbedder())
+    add_root(tmp_path / "other", TEST_PROJECT, cwd)
+    tid, work = _question_task(engine2, cwd, session=None)
+    seen = []
+    out = agent_runner.run(tmp_path / "other", TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="q"),
+                           _planner(COMMENT_OK, seen))
+    assert out["outcome"] == "error" and out["subtype"] == "resume_failed" and not seen
+    finished = _state(engine2, tid)["entries"][-1]
+    assert finished["data"]["subtype"] == "resume_failed"
+
+
+def test_a_fresh_reply_starts_the_comment_turn_in_a_new_session(tmp_path, engine, project_root):
+    from blast.core.items import comment_work
+    cwd = str(project_root.resolve())
+    tid, _ = _question_task(engine, cwd, session=None)
+    engine.reply_task(tid, "Start over.", item="q", fresh=True)
+    work = comment_work(_state(engine, tid), "q")
+    seen = []
+    out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="q"),
+                           _planner(COMMENT_OK, seen))
+    assert out["outcome"] == "ok" and seen[0].resume is False and seen[0].session_id != "s-p"
+
+
+@pytest.mark.parametrize(("result", "code", "outcome"), [
+    ({"subtype": "success", "result": "Use 9443."}, 0, "ok"),
+    ({"subtype": "success", "result": "Use 9443."}, 1, "error"),
+    ({"subtype": "success", "result": "  "}, 0, "error"),
+    ({"subtype": "success"}, 0, "error"),
+    ({"subtype": "error_max_budget_usd", "result": "Use 9443."}, 0, "error"),
+    ({"result": "Use 9443."}, 0, "error"),
+    ({"subtype": "success", "is_error": True, "result": "Use 9443."}, 0, "error"),
+    ("not JSON", 0, "error"),
+])
+def test_a_comment_turn_is_ok_only_with_a_successful_non_empty_result(tmp_path, engine, project_root,
+                                                                      result, code, outcome):
+    import json
+    cwd = str(project_root.resolve())
+    tid, work = _question_task(engine, cwd)
+    text = result if isinstance(result, str) else json.dumps(result)
+    script = f"import sys; print({text!r}); sys.exit({code})"
+    out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="q"),
+                           _planner(script, []))
+    assert out["outcome"] == outcome
+    assert _state(engine, tid)["entries"][-1]["outcome"] == outcome
+
+
+def test_comment_ok_rule_and_other_runs_keep_theirs():
+    assert agent_runner.comment_ok(0, {"subtype": "success", "result": "x"})
+    assert not agent_runner.comment_ok(0, {"subtype": "success", "result": ""})
+    assert not agent_runner.comment_ok(None, {"subtype": "success", "result": "x"})
+
+
+def test_last_session_without_an_item_passes_over_comment_turns(engine):
+    tid = _task(engine)
+    s = _start(engine, tid, role="planner", cwd="/repo", item="p", launch=_launch(session_id="s-p"))
+    engine.finish_run(tid, s["id"], "ok", session_id="s-p")
+    c = _start(engine, tid, role="planner", cwd="/repo", item="q",
+               launch=_launch(session_id="s-new", work={"kind": "comment", "reply": "t1.9"}))
+    engine.finish_run(tid, c["id"], "error", session_id="s-new")
+    entries = _state(engine, tid)["entries"]
+    assert last_session(entries, "planner", "/repo") == ("s-p", 1)               # the role's next run
+    assert last_session(entries, "planner", "/repo", item="q", failed=True) is None   # nor an item's
+    from blast.agents.runs import last_comment_session
+    assert last_comment_session(entries, "planner", "/repo", "q") == ("s-new", 1)
+
+
+def _persons_question(engine, cwd):
+    """A task driven by hand with question ``q`` a person added (no ``by``), hanging under a
+    PROPOSE, with one reply."""
+    from blast.core.items import comment_work
+    tid = "t_pq"
+    engine.declare_task(tid, title="By hand", kind="manual")
+    pid = engine.record_turn(tid, action="PROPOSE", summary="Findings.", author="claude-explorer")
+    engine.add_items(tid, [Item("q", "Which deck?", "human", under=pid)], roles=PLAN_ROLES, author="human")
+    engine.reply_task(tid, "The short one?", item="q")
+    return tid, pid, comment_work(_state(engine, tid), "q")
+
+
+def test_a_persons_question_starts_fresh_then_resumes_its_own_session(tmp_path, engine, project_root):
+    from blast.core.items import comment_work
+    cwd = str(project_root.resolve())
+    tid, pid, work = _persons_question(engine, cwd)
+    assert work["by"] is None and work["under"] == pid
+    seen = []
+    first = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="q"),
+                             _planner('import json; print(json.dumps({"subtype": "success", "result": "Short."}))',
+                                      seen))
+    assert first["outcome"] == "ok" and first["resumed"] is False and seen[0].resume is False
+    engine.reply_task(tid, "Why?", item="q")
+    work = comment_work(_state(engine, tid), "q")
+    fail = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="q"),
+                            _planner("import sys; sys.exit(1)", seen))
+    assert fail["outcome"] == "error" and fail["resumed"] is True and seen[1].session_id == seen[0].session_id
+    engine.retry_comment_turn(tid, "q")
+    second = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="q"),
+                              _planner(COMMENT_OK, seen))
+    assert second["resumed"] is True and seen[2].session_id == seen[0].session_id  # a failed turn's session
+
+
+def test_a_persons_question_does_not_resume_a_turn_that_started_no_process(tmp_path, engine, project_root):
+    from blast.agents.runs import last_comment_session
+    cwd = str(project_root.resolve())
+    tid, _, work = _persons_question(engine, cwd)
+    s = engine.claim_run(tid, "planner", lambda t, ts: {"pid": None, "session_id": "never",
+                                                        "work": {"kind": "comment", "reply": "x"}},
+                         timeout=60, cwd=cwd, validate=lambda t: True, item="q")
+    engine.finish_run(tid, s["id"], "error", data={"subtype": "spawn_failed"})
+    assert last_comment_session(_state(engine, tid)["entries"], "planner", cwd, "q") is None
+    engine.retry_comment_turn(tid, "q")
+    seen = []
+    out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="q"),
+                           _planner(COMMENT_OK, seen))
+    assert out["resumed"] is False and seen[0].session_id != "never"
+
+
+# -- comment turns on roots: items that wait for a person ---------------------------------------
+
+def _explorer(script, seen):
+    def command(ctx):
+        seen.append(ctx)
+        return [sys.executable, "-c", script]
+    return RoleSpec(name=EXPLORER, author="claude-explorer", timeout=30.0, command=command, resume=False)
+
+
+def test_a_comment_turn_on_an_asked_item_resumes_its_session_and_a_failed_one_does_not_derail_it(
+        tmp_path, engine, project_root):
+    from blast.agents.prompting import item_work, worker_prompt
+    from blast.core.items import comment_work, items_of
+    from blast.harness.runs import attempts_for_item
+    cwd = str(project_root.resolve())
+    tid = _item_task(engine)
+    s = _start(engine, tid, cwd=cwd, item="work", launch=_launch(session_id="s-w"))
+    engine.ask_item(tid, "work", "A or B?")
+    engine.finish_run(tid, s["id"], "ok", session_id="s-w")
+    engine.reply_task(tid, "Why B?", item="work")
+    work = comment_work(_state(engine, tid), "work")
+    seen = []
+    out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="work"),
+                           _explorer(COMMENT_OK, seen))
+    assert out["outcome"] == "ok" and seen[0].resume is True and seen[0].session_id == "s-w"
+    assert seen[0].work["root"] == "asked" and seen[0].work["question"] == "A or B?"
+    t = _state(engine, tid)
+    assert item_state(t, "work") == "waiting" and t["entries"][-2]["work"]["kind"] == "comment"
+
+    engine.reply_task(tid, "Start over?", item="work", fresh=True)        # a fresh comment turn that fails
+    work = comment_work(_state(engine, tid), "work")
+    out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="work"),
+                           _explorer("import sys; sys.exit(1)", seen))
+    assert out["outcome"] == "error" and seen[1].resume is False and seen[1].session_id != "s-w"
+
+    engine.resolve_item(tid, "work", note="Use B.")
+    t = _state(engine, tid)
+    assert item_state(t, "work") == "ready" and attempts_for_item(t["entries"], "work") == 1
+    assert last_session(t["entries"], EXPLORER, cwd, item="work", failed=True)[0] == "s-w"
+    reply = item_work(items_of(t["entries"])["work"], t)["reply"]
+    assert reply["resolve"] and reply["text"] == "Use B." and [c["text"] for c in reply["comments"]] == [
+        "Why B?", "Use 9443.", "Start over?"]
+    ctx = agent_runner.RunContext(home=tmp_path, project=TEST_PROJECT, task=tid, role=EXPLORER, author="e",
+                                  cwd=cwd, work=item_work(items_of(t["entries"])["work"], t), session_id="x",
+                                  resume=False, item="work")
+    prompt = worker_prompt(ctx)
+    assert "The discussion that followed" in prompt and "The resolution" in prompt and "Use B." in prompt
+
+
+def test_a_comment_turn_on_an_item_with_no_session_starts_fresh_then_resumes_its_own(tmp_path, engine, project_root):
+    from blast.core.items import comment_work
+    cwd = str(project_root.resolve())
+    tid = _item_task(engine)
+    engine.ask_item(tid, "work", "Which?")                                  # written by hand: no run
+    engine.reply_task(tid, "Hm?", item="work")
+    seen = []
+    ok = 'import json; print(json.dumps({"subtype": "success", "result": "Fine."}))'
+    agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=comment_work(_state(engine, tid), "work"),
+                                                           item="work"), _explorer(ok, seen))
+    engine.reply_task(tid, "And?", item="work")
+    agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=comment_work(_state(engine, tid), "work"),
+                                                           item="work"), _explorer(ok, seen))
+    assert (seen[0].resume, seen[1].resume) == (False, True) and seen[1].session_id == seen[0].session_id

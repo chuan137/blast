@@ -177,7 +177,7 @@ stream([{ key: 's', kind: 'story', model: story({ st: 'you', actions: acts }) }]
 assert.equal(c.querySelector('textarea'), null, 'no answer box on the timeline');
 let bts = [...c.querySelectorAll('.sb-actions .sb-btn')];
 assert.deepEqual(bts.map(b => [b.dataset.act, b.textContent.trim(), b.className.includes('is-primary')]),
-  [['reply', 'Answer', true], ['reject', 'Reject…', false]]);
+  [['reply', 'Reply', true], ['reject', 'Reject…', false]]);
 bts[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 bts[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(openedItems.splice(0), [['ok', { focus: true }], ['ok', { focus: true }]]);
@@ -187,10 +187,37 @@ bts = [...c.querySelectorAll('.sb-actions .sb-btn')];
 assert.deepEqual(bts.map(b => [b.dataset.act, b.className.includes('is-primary')]), [['approve', true], ['reject', false]]);
 bts[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(calls.pop(), ['act', 'T', 'ok', 'approve'], 'Approve needs no words: it acts here');
+// a thread root (waits for a person): Reply and Resolve open its thread; the note is written there. A legacy question keeps Answer.
+const root = { ...acts, human: false, waitsFor: 'approval', buttons: [{ act: 'reply', label: 'Reply' },
+  { act: 'resolve', label: 'Resolve · approve', title: 'Approve the item' }, { act: 'reject', label: 'Reject' }] };
+stream([{ key: 's', kind: 'story', model: story({ st: 'you', actions: root }) }]); await tick();
+bts = [...c.querySelectorAll('.sb-actions .sb-btn')];
+assert.deepEqual(bts.map(b => [b.dataset.act, b.textContent.trim()]), [['reply', 'Reply'], ['resolve', 'Resolve · approve'], ['reject', 'Reject…']]);
+const nCalls = calls.length;
+bts[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+assert.deepEqual(openedItems.splice(0), [['ok', { focus: true }]], 'Resolve needs a note: it opens the thread');
+assert.equal(calls.length, nCalls, 'and acts on nothing');
+const legacy = { ...root, human: true, waitsFor: 'answer', buttons: [{ act: 'reply', label: 'Reply' }, { act: 'resolve', label: 'Resolve' }] };
+stream([{ key: 's', kind: 'story', model: story({ st: 'you', actions: legacy }) }]); await tick();
+bts = [...c.querySelectorAll('.sb-actions .sb-btn')];
+assert.equal(bts[0].textContent.trim(), 'Answer');
+bts[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+assert.deepEqual(calls.pop(), ['act', 'T', 'ok', 'resolve'], 'a legacy question resolves here');
 const blk = { ...acts, waitsFor: null, buttons: [{ act: 'reply', label: 'Reply' }, { act: 'drop', label: 'Drop' }] };
 stream([{ key: 's', kind: 'story', model: story({ st: 'blocked', actions: blk }) }]); await tick();
 assert.deepEqual([...c.querySelectorAll('.sb-actions .sb-btn')].map(b => [b.textContent.trim(), b.className.includes('is-ghost')]),
   [['Reply', false], ['Drop…', true]]);
+
+// an item that waits for a person: before anyone wrote, its thread line is the Reply link (the cursor lands in the composer)
+stream([{ key: 's', kind: 'story', model: story({ st: 'you', thread: { key: 'ok', label: '', people: [], lastTs: 0, note: '', reply: true } }) }]); await tick();
+assert.equal(c.querySelector('.sb-actions'), null);
+assert.equal(c.querySelector('.sb-thread-link').textContent.trim(), 'Reply');
+c.querySelector('.sb-thread-link').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+assert.deepEqual(openedItems.splice(0), [['ok', { focus: true }]]);
+stream([{ key: 's', kind: 'story', model: story({ st: 'you', thread: { key: 'ok', label: '1 reply', people: [], lastTs: 0, note: '', reply: true } }) }]); await tick();
+assert.equal(c.querySelectorAll('.sb-thread-link').length, 1); assert.equal(c.querySelector('.sb-thread-link').textContent.trim(), '1 reply');
+c.querySelector('.sb-thread-link').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+assert.deepEqual(openedItems.splice(0), [['ok', { focus: false }]]);
 
 // a thread with a conversation: one line under the item; none without one
 const th = { key: 'fix', label: '3 replies', people: [{ name: 'you', hue: 'c', person: true }, { name: 'implementer', hue: 'g', person: false }],

@@ -9,17 +9,22 @@ Record fields used (all messages on the task):
   ITEM        key, title, role, model, after, max_attempts, final, approve, payload, group
   REPORT      item (the item key)
   BLOCKED     item, reason
-  ASK         item, question          (a run asks a person; the item waits for a HUMAN_REPLY)
-  HUMAN_REPLY item, text, reject, fresh
-  APPROVE     item
+  ASK         item, question          (a run asks a person; the item waits for an answer: Resolve)
+  HUMAN_REPLY item, text, reject, fresh, open, resolve
+                                      (``open``: a comment that only discusses; ``resolve``: a
+                                      person's Resolve of an asked item, the answer in ``text``)
+  APPROVE     item, text              (an ``approve`` item may start, or its REPORT stands)
   RESOLVE     item                    (a person closes a ``human`` item they were asking about)
   RETRY       item
   DROP        keys, reason
   HOLD / RELEASE
-  AGENT_STARTED item             (an event: a run of the item began)
+  AGENT_STARTED item             (an event: a run of the item began; on a ``human`` item, a comment
+                                 turn: ``work.kind == "comment"``, see ``comment_due``)
 
-A reply is an accepting HUMAN_REPLY on an item; it is pending while no AGENT_STARTED of the
-item comes after it (docs/design/item-threads.md, Derived state). Order is board position.
+A reply is an accepting HUMAN_REPLY on an item that is not ``open``; it is pending while no
+AGENT_STARTED of the item comes after it (docs/design/item-threads.md, Derived state). Comment turns
+(AGENT_STARTED ``work.kind == "comment"``), ``open`` replies and comment RETRYs (``comment: true``) are
+the item's thread, not its state (docs/design/question-thread-plan.md). Order is board position.
 """
 from __future__ import annotations
 
@@ -222,19 +227,64 @@ def _dropped(entries: Entries) -> Set[str]:
     return out
 
 
-def _last_reply(entries: Entries, key: str) -> int:
-    """The position of the item's last accepting HUMAN_REPLY, or -1."""
+def _is_comment_retry(r: Mapping[str, Any]) -> bool:
+    """A RETRY a person wrote to run a failed comment turn again (``comment: true``): it touches
+    nothing else (no block cleared, no ASK closed, no attempt count restarted)."""
+    return r.get("action") == RETRY and bool(r.get("comment"))
+
+
+def _last_retry(entries: Entries, key: str) -> int:
+    """The position of the item's last RETRY that is not a comment turn's, or -1."""
     for i in range(len(entries) - 1, -1, -1):
         r = entries[i]
-        if r.get("action") == HUMAN_REPLY and r.get("item") == key and not r.get("reject"):
+        if r.get("action") == RETRY and r.get("item") == key and not r.get("comment"):
+            return i
+    return -1
+
+
+def _last_reply(entries: Entries, key: str) -> int:
+    """The position of the item's last acting reply (an accepting HUMAN_REPLY that is not ``open``),
+    or -1. An ``open`` reply only discusses: it is a comment in the item's thread (``_last_comment``)."""
+    for i in range(len(entries) - 1, -1, -1):
+        r = entries[i]
+        if (r.get("action") == HUMAN_REPLY and r.get("item") == key and not r.get("reject")
+                and not r.get("open")):
+            return i
+    return -1
+
+
+def _last_comment(entries: Entries, key: str) -> int:
+    """The position of the item's last ``open`` accepting HUMAN_REPLY (a person's comment), or -1."""
+    for i in range(len(entries) - 1, -1, -1):
+        r = entries[i]
+        if r.get("action") == HUMAN_REPLY and r.get("item") == key and not r.get("reject") and r.get("open"):
+            return i
+    return -1
+
+
+def _last_start(entries: Entries, key: str) -> int:
+    """The position of the item's last AGENT_STARTED that is not a comment turn's, or -1: the runs
+    item state reads. A comment turn changes nothing (``comment_due``)."""
+    for i in range(len(entries) - 1, -1, -1):
+        r = entries[i]
+        if r.get("action") == AGENT_STARTED and r.get("item") == key and not is_comment_run(r):
+            return i
+    return -1
+
+
+def _last_comment_start(entries: Entries, key: str) -> int:
+    """The position of the item's last comment turn's AGENT_STARTED, or -1: the comment cursor."""
+    for i in range(len(entries) - 1, -1, -1):
+        r = entries[i]
+        if r.get("action") == AGENT_STARTED and r.get("item") == key and is_comment_run(r):
             return i
     return -1
 
 
 def pending(entries: Entries, key: str) -> bool:
-    """The item's last reply has no AGENT_STARTED of the item after it."""
+    """The item's last acting reply has no AGENT_STARTED of the item after it (comment turns aside)."""
     reply = _last_reply(entries, key)
-    return reply >= 0 and reply > _last_index(entries, AGENT_STARTED, key)
+    return reply >= 0 and reply > _last_start(entries, key)
 
 
 def _queued(entries: Entries, key: str) -> bool:
@@ -244,11 +294,16 @@ def _queued(entries: Entries, key: str) -> bool:
     if not pending(entries, key):
         return False
     reply = _last_reply(entries, key)
-    start = _last_index(entries[:reply], AGENT_STARTED, key)
+    start = _last_start(entries[:reply], key)
     if start < 0:
         return False
     sid = entries[start].get("id")
     return not any(r.get("action") == AGENT_FINISHED and r.get("started") == sid for r in entries[start + 1:reply])
+
+
+def _reported(entries: Entries, key: str) -> bool:
+    """A REPORT of the item came after its last acting reply, and no reply is queued on it."""
+    return _last_index(entries, REPORT, key) > _last_reply(entries, key) and not _queued(entries, key)
 
 
 def _is_done(entries: Entries, item: Item) -> bool:
@@ -258,23 +313,31 @@ def _is_done(entries: Entries, item: Item) -> bool:
         return (_last_index(entries, REPORT, item.key) >= 0 or _last_index(entries, RESOLVE, item.key) >= 0
                 or any(r.get("action") == HUMAN_REPLY and r.get("item") == item.key and not r.get("reject")
                        and not r.get("open") for r in entries))
-    return (_last_index(entries, REPORT, item.key) > _last_reply(entries, item.key)
-            and not _queued(entries, item.key))
+    # an ``approve`` item that reported without its APPROVE awaits approval (``awaits_approval``)
+    return _reported(entries, item.key) and (not item.approve or _is_approved(entries, item.key))
 
 
-def _is_blocked(entries: Entries, key: str) -> bool:
+def _is_blocked(entries: Entries, key: str, human: bool = False) -> bool:
+    """The last BLOCKED is after the last RETRY and the last acting reply (for a ``human`` item, any
+    accepting reply, as before replies were ``open``), and no reply is queued."""
     last = _last_index(entries, BLOCKED, key)
-    return (last > _last_index(entries, RETRY, key) and last > _last_reply(entries, key)
-            and not _queued(entries, key))
+    return (last > _last_retry(entries, key) and last > _last_reply(entries, key)
+            and (not human or last > _last_comment(entries, key)) and not _queued(entries, key))
 
 
 def is_asked(entries: Entries, key: str) -> bool:
-    """The item's latest ASK has no answer (an accepting HUMAN_REPLY) or RETRY after it."""
+    """The item's latest ASK has no answer after it: an acting reply (an accepting HUMAN_REPLY that is
+    not ``open``; Resolve writes one with ``resolve: true``), an APPROVE, or a RETRY (not a comment
+    turn's). A person's ``open`` reply only discusses the question."""
     ask = _last_index(entries, ASK, key)
     if ask < 0:
         return False
     for r in entries[ask + 1:]:
-        if r.get("item") == key and (r.get("action") == RETRY or (r.get("action") == HUMAN_REPLY and not r.get("reject"))):
+        if r.get("item") != key:
+            continue
+        act = r.get("action")
+        if (act == APPROVE or (act == RETRY and not r.get("comment"))
+                or (act == HUMAN_REPLY and not r.get("reject") and not r.get("open"))):
             return False
     return True
 
@@ -283,7 +346,7 @@ def _settled(entries: Entries, key: str, i: int) -> bool:
     """Reply ``i`` of the item is settled: a REPORT or BLOCKED of the item came after it, other
     than one the run open at the reply wrote (a queued reply outlives that run's outcome)."""
     end = i
-    start = _last_index(entries[:i], AGENT_STARTED, key)
+    start = _last_start(entries[:i], key)
     if start >= 0:
         sid = entries[start].get("id")
         fin = next((j for j in range(start + 1, len(entries))
@@ -294,28 +357,59 @@ def _settled(entries: Entries, key: str, i: int) -> bool:
 
 
 EARLIER_REPLIES = 5  # earlier replies handed to a run with the reply (open_reply)
+THREAD_COMMENTS = 12  # comments of a thread handed to the run after its Resolve (open_reply)
+
+
+def _comment_results(entries: Entries, key: str) -> Dict[str, Mapping[str, Any]]:
+    """The AGENT_FINISHED of each comment turn on ``key``, by its AGENT_STARTED id."""
+    starts = {r.get("id"): r for r in entries
+              if r.get("action") == AGENT_STARTED and r.get("item") == key and is_comment_run(r)}
+    return {r.get("started"): r for r in entries if r.get("action") == AGENT_FINISHED and r.get("started") in starts}
+
+
+def thread_comments(entries: Entries, key: str, start: int = 0, end: Optional[int] = None) -> List[Dict[str, Any]]:
+    """The comments in the item's thread between positions ``start`` and ``end``, in board order:
+    a person's ``open`` replies and the agent's comments (the ``result`` of each comment turn that
+    ended ``ok``). Each is ``{"id", "author", "text", "agent"}``."""
+    end = len(entries) if end is None else end
+    results = _comment_results(entries, key)
+    out: List[Dict[str, Any]] = []
+    for r in entries[start:end]:
+        if r.get("action") == HUMAN_REPLY and r.get("item") == key and r.get("open") and not r.get("reject"):
+            out.append({"id": r.get("id"), "author": r.get("author"), "text": r.get("text") or r.get("summary"),
+                        "agent": False})
+        elif r.get("action") == AGENT_STARTED and r.get("item") == key and is_comment_run(r):
+            fin = results.get(r.get("id")) or {}
+            text = (fin.get("data") or {}).get("result")
+            if fin.get("outcome") == "ok" and text:
+                out.append({"id": fin.get("id"), "author": r.get("author") or r.get("role"), "text": text,
+                            "agent": True})
+    return out
 
 
 def open_reply(entries: Entries, key: str) -> Optional[Dict[str, Any]]:
-    """The item's last reply while no REPORT or BLOCKED has settled it, for the item's next run;
+    """The item's last acting reply while no REPORT or BLOCKED has settled it, for the item's next run;
     None otherwise. Fields: ``reply`` (the HUMAN_REPLY id), ``text``, ``author``, ``fresh``,
     ``refs`` (the record's), ``ask`` / ``question`` when the reply answers the item's latest ASK
     (no AGENT_STARTED or RETRY of the item between them), ``pending`` (no AGENT_STARTED of the
     item after it: the next run is the reply's turn), ``ran`` (a run of the item came before the
-    reply) and ``earlier``: what people wrote before it since the item's last run, the replies
-    not settled yet (``reply``, ``author``, ``text``; the last ``EARLIER_REPLIES``).
+    reply), ``earlier``: what people wrote before it since the item's last run, the replies
+    not settled yet (``reply``, ``author``, ``text``; the last ``EARLIER_REPLIES``), ``resolve``
+    (the reply is a person's Resolve of the question, its text the resolution) and ``comments``:
+    the thread's comments since the ASK it answers (``thread_comments``; the last ``THREAD_COMMENTS``).
+    Comment turns and ``open`` replies are no runs and no replies here.
 
     A reply stays open after a run that failed, so the restart reads it too (as a RETRY note)."""
     i = _last_reply(entries, key)
     if i < 0 or _settled(entries, key, i):
         return None
     reply = entries[i]
-    last_start = _last_index(entries, AGENT_STARTED, key)
+    last_start = _last_start(entries, key)
     out: Dict[str, Any] = {"ask": None, "question": None, "reply": reply.get("id"),
                            "text": reply.get("text") or reply.get("summary"), "author": reply.get("author"),
                            "fresh": bool(reply.get("fresh")), "refs": list(reply.get("refs") or []),
-                           "pending": i > last_start, "ran": _last_index(entries[:i], AGENT_STARTED, key) >= 0,
-                           "earlier": []}
+                           "pending": i > last_start, "ran": _last_start(entries[:i], key) >= 0,
+                           "resolve": bool(reply.get("resolve")), "earlier": [], "comments": []}
     earlier: List[Dict[str, Any]] = []
     for j in range(i - 1, -1, -1):
         r = entries[j]
@@ -325,10 +419,11 @@ def open_reply(entries: Entries, key: str) -> Optional[Dict[str, Any]]:
         if act == ASK:
             if out["ask"] is None:
                 out["ask"], out["question"] = r.get("id"), r.get("question") or r.get("summary")
+                out["comments"] = thread_comments(entries, key, j + 1, i)[-THREAD_COMMENTS:]
             break
-        if act in (AGENT_STARTED, RETRY):
+        if (act == AGENT_STARTED and not is_comment_run(r)) or (act == RETRY and not r.get("comment")):
             break
-        if act == HUMAN_REPLY and not r.get("reject") and not _settled(entries, key, j):
+        if act == HUMAN_REPLY and not r.get("reject") and not r.get("open") and not _settled(entries, key, j):
             earlier.append({"reply": r.get("id"), "author": r.get("author"),
                             "text": r.get("text") or r.get("summary")})
     out["earlier"] = list(reversed(earlier[:EARLIER_REPLIES]))
@@ -340,6 +435,182 @@ def pending_reply(entries: Entries, key: str) -> Optional[Dict[str, Any]]:
     reply (the next run is the reply's turn), None otherwise."""
     got = open_reply(entries, key)
     return got if got is not None and got["pending"] else None
+
+
+# -- threads on items that wait for a person, and comment turns ------------------------------
+# docs/design/question-thread-plan.md. A root is an item that waits for a person: it is asked (an
+# unanswered ASK: the agent's question, shown as its comment), it awaits approval (an ``approve``
+# item that reported without its APPROVE), or it is a legacy ``human`` item. A person's ``open``
+# reply on a root is a comment; each gets one comment turn: a run whose AGENT_STARTED carries the
+# root's key and ``work: {"kind": "comment", "reply": <id>}``, in the root's role (a ``human``
+# item: its asker's). The agent's comment is that run's AGENT_FINISHED ``data.result``. A comment
+# turn changes no item state and is no attempt; only a person's Resolve (``resolve_item``) does.
+
+COMMENT = "comment"  # ``work.kind`` of a comment turn
+# Set to ``COMMENT`` in a comment turn's environment: the CLI then refuses every command that writes
+# (``blast bb report`` in all forms and the people's commands) and the Stop hook owes nothing.
+TURN_ENV = "BLAST_TURN"
+
+
+def in_comment_turn(env: Optional[Mapping[str, str]] = None) -> bool:
+    """The process runs in a comment turn (``$BLAST_TURN == "comment"``)."""
+    return (os.environ if env is None else env).get(TURN_ENV) == COMMENT
+
+
+def comment_role(entries: Entries, key: str) -> Optional[str]:
+    """The role of the item that asked ``human`` item ``key`` (``by``). None when ``key`` is no
+    ``human`` item, or it names no asking item on the task (a question a person added)."""
+    items = items_of(entries)
+    it = items.get(key)
+    if it is None or it.role != HUMAN_ROLE or not it.by or it.by not in items:
+        return None
+    return items[it.by].role
+
+
+def comment_responder(entries: Entries, key: str, default: Optional[str] = None) -> Optional[str]:
+    """The role that answers comments on item ``key``: its own role for a runnable item; for a
+    ``human`` item its asker's (``comment_role``), else ``default`` (the caller's directing role).
+    None for no such item, or a ``human`` item with no asker and no default."""
+    it = items_of(entries).get(key)
+    if it is None:
+        return None
+    if it.role != HUMAN_ROLE:
+        return it.role
+    return comment_role(entries, key) or default
+
+
+def is_comment_run(started: Mapping[str, Any]) -> bool:
+    """An AGENT_STARTED of a comment turn."""
+    return (started.get("work") or {}).get("kind") == COMMENT
+
+
+def awaits_approval(task: Mapping[str, Any], key: str) -> bool:
+    """Item ``key`` reported but its ``approve`` is not given: it waits for a person's Resolve (an
+    APPROVE), and is neither done nor runnable meanwhile."""
+    entries = _entries(task)
+    it = items_of(entries).get(key)
+    return (it is not None and it.role != HUMAN_ROLE and it.approve and not _is_approved(entries, key)
+            and key not in _dropped(entries) and _reported(entries, key))
+
+
+def root_kind(task: Mapping[str, Any], key: str) -> Optional[str]:
+    """How item ``key`` waits for a person, if it does: ``"question"`` (a legacy ``human`` item that
+    is not done), ``"approval"`` (``awaits_approval``) or ``"asked"`` (an unanswered ASK); None
+    otherwise. A dropped or blocked item is no root (blocked roots are a later phase)."""
+    b = _Board(task, ())
+    it = b.items.get(key)
+    if it is None:
+        return None
+    st = b.state(key)
+    if st in ("done", "dropped", "blocked"):
+        return None
+    if it.role == HUMAN_ROLE:
+        return "question"
+    if awaits_approval(task, key):
+        return "approval"
+    return "asked" if is_asked(b.entries, key) else None
+
+
+def _opened(entries: Entries, key: str, kind: str) -> int:
+    """Where the root's present wait began: its last ASK (asked) or REPORT (approval); -1 for a question."""
+    if kind == "asked":
+        return _last_index(entries, ASK, key)
+    if kind == "approval":
+        return max(_last_index(entries, REPORT, key), _last_index(entries, ASK, key))
+    return -1
+
+
+def comment_due(task: Mapping[str, Any], key: str, running: Iterable[str] = (),
+                default_role: Optional[str] = None) -> bool:
+    """Item ``key`` has a comment turn due: it is a root (``root_kind``) with a role to answer it
+    (``comment_responder``), not running, and a person's comment on it (an ``open`` reply written
+    since its present wait began) has no comment turn of the item after it, or a comment RETRY
+    (``retry_comment_turn``) came after the last one. The cursor is the last attempt, not the last
+    good comment: a failed turn is not run again until a person retries it. Comments written while a
+    turn runs come after its AGENT_STARTED, so the next turn answers them as one batch.
+
+    Neither a hold nor the task budget is checked here: the scheduler defers on them, and a page
+    can show such a turn as due but held back."""
+    entries = _entries(task)
+    kind = root_kind(task, key)
+    if kind is None or comment_responder(entries, key, default_role) is None:
+        return False
+    if key in set(running):
+        return False
+    reply = _last_comment(entries, key)
+    if reply < 0 or reply < _opened(entries, key, kind):
+        return False
+    last = _last_comment_start(entries, key)
+    human = kind == "question"  # on a legacy ``human`` item any RETRY retries its comment turn
+    retry = max((i for i, r in enumerate(entries) if r.get("item") == key
+                 and (_is_comment_retry(r) or (human and r.get("action") == RETRY))), default=-1)
+    return reply > last or retry > last
+
+
+def comments_due(task: Mapping[str, Any], running: Iterable[str] = (),
+                 default_role: Optional[str] = None) -> List[Item]:
+    """The roots with a comment turn due (``comment_due``), in board order."""
+    running = set(running)
+    return [it for k, it in items_of(_entries(task)).items() if comment_due(task, k, running, default_role)]
+
+
+def open_comment(entries: Entries, key: str) -> Optional[Dict[str, Any]]:
+    """The person's last comment on the item and the ones before it a comment turn has not seen,
+    for the item's next comment turn; None without one. Fields as ``open_reply``: ``reply`` (its
+    HUMAN_REPLY id), ``text``, ``author``, ``fresh``, ``refs``, ``ask`` / ``question`` (the ASK
+    it discusses, if any), and ``earlier``: the comments since the last comment turn (or ASK) before
+    it (the last ``EARLIER_REPLIES``)."""
+    i = _last_comment(entries, key)
+    if i < 0:
+        return None
+    reply = entries[i]
+    out: Dict[str, Any] = {"ask": None, "question": None, "reply": reply.get("id"),
+                           "text": reply.get("text") or reply.get("summary"), "author": reply.get("author"),
+                           "fresh": bool(reply.get("fresh")), "refs": list(reply.get("refs") or []),
+                           "earlier": []}
+    earlier: List[Dict[str, Any]] = []
+    for j in range(i - 1, -1, -1):
+        r = entries[j]
+        if r.get("item") != key:
+            continue
+        act = r.get("action")
+        if act == ASK:
+            out["ask"], out["question"] = r.get("id"), r.get("question") or r.get("summary")
+            break
+        if act in (AGENT_STARTED, REPORT) or (act == RETRY and not r.get("comment")):
+            break
+        if act == HUMAN_REPLY and not r.get("reject") and r.get("open"):
+            earlier.append({"reply": r.get("id"), "author": r.get("author"),
+                            "text": r.get("text") or r.get("summary")})
+    if out["ask"] is None:  # the ASK the thread discusses, when an earlier turn cut the walk short
+        a = _last_index(entries[:i], ASK, key)
+        if a >= 0 and a > _last_start(entries[:i], key):
+            out["ask"], out["question"] = entries[a].get("id"), entries[a].get("question") or entries[a].get("summary")
+    out["earlier"] = list(reversed(earlier[:EARLIER_REPLIES]))
+    return out
+
+
+def comment_work(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
+    """What a comment turn on root ``key`` is given (``RunContext.work``): ``kind``, ``item`` (the
+    root's key), ``root`` (``root_kind``), ``title`` (the item's), ``question`` (the ASK it
+    discusses, else the item's title), ``by`` (a ``human`` item's asking item; None otherwise, or
+    when it names none), ``under`` (the message the item hangs under, or None), ``under_refs`` (the
+    refs attached to that message), ``report`` / ``report_refs`` (the id of the item's last REPORT and
+    the refs attached to it, or None / empty) and ``reply`` (``open_comment``: the comment it answers
+    and the earlier ones since the last turn)."""
+    entries = _entries(task)
+    items = items_of(entries)
+    it = items[key]
+    under = next((r for r in entries if it.under and r.get("id") == it.under), {})
+    reply = open_comment(entries, key)
+    by = it.by if it.role == HUMAN_ROLE and it.by in items else None
+    i = _last_index(entries, REPORT, key)
+    report = entries[i] if i >= 0 else {}
+    return {"report": report.get("id"), "report_refs": [r for r in report.get("refs") or () if isinstance(r, str)],
+            "kind": COMMENT, "item": key, "root": root_kind(task, key), "title": it.title,
+            "question": (reply or {}).get("question") or it.title, "by": by,
+            "under": it.under, "under_refs": [r for r in under.get("refs") or () if isinstance(r, str)],
+            "reply": reply}
 
 
 def _is_approved(entries: Entries, key: str) -> bool:
@@ -380,7 +651,7 @@ class _Board:
             return "done"
         if key in self.dropped:
             return "dropped"
-        if _is_blocked(self.entries, key):
+        if _is_blocked(self.entries, key, item.role == HUMAN_ROLE):
             return "blocked"
         if key in self.running:
             return "running"
@@ -572,7 +843,9 @@ def _check_acyclic(new: Mapping[str, Item]) -> None:
 
 
 __all__ = [
-    "APPROVE", "RESOLVE", "ASK", "AUTO_TAG", "BLOCKED", "Blocked", "CLOSED", "DEFAULT_HARNESS_AUTHOR", "DEFAULT_LIMITS",
+    "APPROVE", "RESOLVE", "ASK", "AUTO_TAG", "BLOCKED", "Blocked", "CLOSED", "COMMENT", "DEFAULT_HARNESS_AUTHOR",
+    "DEFAULT_LIMITS", "awaits_approval", "comment_due", "comment_responder", "comment_role", "comment_work", "comments_due",
+    "in_comment_turn", "is_comment_run", "open_comment", "root_kind", "thread_comments", "TURN_ENV",
     "DEFAULT_MAX_ATTEMPTS", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR", "DEFAULT_PLAN_LIMITS",
     "DEFAULT_STEP_ROLES", "DROP", "HOLD", "HUMAN_REPLY", "HUMAN_ROLE", "ITEM", "Item", "ItemLimits",
     "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "RELEASE", "REPORT", "RETRY",

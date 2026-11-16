@@ -43,7 +43,7 @@ def hook_stop(stdin=None, env=None) -> Optional[str]:
     if not isinstance(data, dict) or data.get("stop_hook_active"):
         return None
     task = env.get("BLAST_TASK")
-    if not task:
+    if not task or env.get("BLAST_TURN") == "comment":  # a comment turn owes nothing
         return None
     try:
         from ..harness.hooks import item_owed

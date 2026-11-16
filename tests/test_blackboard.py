@@ -802,10 +802,72 @@ def test_a_human_item_stays_open_through_its_replies_until_it_is_resolved(engine
         engine.resolve_item(tid, "q")
 
 
-def test_only_a_human_item_is_resolved(engine):
+def _comment_turn(engine, tid, key, outcome=None):
+    """A comment turn on question ``key``, claimed like the runner does; finished with ``outcome``."""
+    s = engine.claim_run(tid, "planner", lambda t, ts: {"pid": None, "session_id": "s-p", "work": {"kind": "comment"}},
+                         timeout=60, validate=lambda t: True, item=key)
+    if outcome:
+        engine.finish_run(tid, s["id"], outcome)
+    return s
+
+
+def test_retry_comment_turn_makes_the_last_reply_due_again(engine):
+    from blast.core.items import comment_due
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("p", "planner")], roles=ITEM_ROLES, from_handler=True)
+    engine.report_item(tid, "p", "Ask.", roles=ITEM_ROLES, items=[{"key": "q", "title": "Which port?", "role": "human"}])
+    with pytest.raises(ItemRejected, match="no reply"):
+        engine.retry_comment_turn(tid, "q")
+    engine.reply_task(tid, "9443.", item="q")
+    with pytest.raises(ItemRejected, match="already due"):
+        engine.retry_comment_turn(tid, "q")
+    s = _comment_turn(engine, tid, "q")
+    with pytest.raises(ItemRejected, match="running"):
+        engine.retry_comment_turn(tid, "q")
+    engine.finish_run(tid, s["id"], "error", data={"subtype": "resume_failed"})
+    t = engine.get_blackboard_state(tid)
+    assert not comment_due(t, "q") and item_state(t, "q") == "waiting"
+    rid = engine.retry_comment_turn(tid, "q", author="Chuan")
+    t = engine.get_blackboard_state(tid)
+    rec = t["entries"][-1]
+    assert (rec["id"], rec["action"], rec["item"], rec["author"]) == (rid, "RETRY", "q", "Chuan")
+    assert comment_due(t, "q") and item_state(t, "q") == "waiting"
+    with pytest.raises(ItemRejected, match="does not wait for a person|is done"):
+        engine.retry_comment_turn(tid, "p")
+    engine.resolve_item(tid, "q")
+    with pytest.raises(ItemRejected, match="done"):
+        engine.retry_comment_turn(tid, "q")
+
+
+def test_a_comment_turn_finishes_after_its_question_is_resolved(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("p", "planner")], roles=ITEM_ROLES, from_handler=True)
+    engine.report_item(tid, "p", "Ask.", roles=ITEM_ROLES, items=[{"key": "q", "title": "Which?", "role": "human"}])
+    engine.reply_task(tid, "A.", item="q")
+    s = _comment_turn(engine, tid, "q")
+    engine.resolve_item(tid, "q")
+    fid = engine.finish_run(tid, s["id"], "ok", data={"result": "A it is.", "subtype": "success"})
+    t = engine.get_blackboard_state(tid)
+    assert t["entries"][-1]["id"] == fid and t["entries"][-1]["data"]["result"] == "A it is."
+    assert item_state(t, "q") == "done"
+
+
+def test_resolve_item_stores_the_persons_note(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("q", "human"), _it("r", "human")], roles=ITEM_ROLES)
+    engine.resolve_item(tid, "q", note="  Use 9443; keep the pool at 10.  ")
+    rec = engine.get_blackboard_state(tid)["entries"][-1]
+    assert (rec["action"], rec["text"], rec["summary"]) == ("RESOLVE", "Use 9443; keep the pool at 10.",
+                                                            "Use 9443; keep the pool at 10.")
+    engine.resolve_item(tid, "r", note="  ")
+    rec = engine.get_blackboard_state(tid)["entries"][-1]
+    assert rec["summary"] == "resolve r" and "text" not in rec
+
+
+def test_only_an_item_that_waits_for_a_person_is_resolved(engine):
     tid = _items_task(engine)
     engine.add_items(tid, [_it("q", "human"), _it("a")], roles=ITEM_ROLES)
-    with pytest.raises(ItemRejected, match="not a 'human' item"):
+    with pytest.raises(ItemRejected, match="does not wait for a person"):
         engine.resolve_item(tid, "a")
     engine.drop_items(tid, ["q"], "no longer needed")
     with pytest.raises(ItemRejected, match="dropped"):
@@ -887,11 +949,15 @@ def test_reply_task_on_a_running_item_is_queued(engine):
     assert _reply_state(engine, tid, "a") != "done"  # the run's REPORT does not close the item
 
 
-def test_reply_task_answers_an_asked_item(engine):
+def test_reply_task_discusses_an_asked_item_and_open_false_answers_it(engine):
     tid = _items_task(engine)
     engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
     engine.ask_item(tid, "a", "A or B?")
-    engine.reply_task(tid, "B.", item="a", roles=ITEM_ROLES)
+    engine.reply_task(tid, "Why not C?", item="a", roles=ITEM_ROLES)
+    assert engine.get_blackboard_state(tid)["entries"][-1]["open"] is True
+    assert _reply_state(engine, tid, "a") == "waiting"            # a comment answers nothing
+    engine.reply_task(tid, "B.", item="a", roles=ITEM_ROLES, open=False)
+    assert "open" not in engine.get_blackboard_state(tid)["entries"][-1]
     assert _reply_state(engine, tid, "a") == "ready"
 
 
@@ -1127,3 +1193,75 @@ def test_worktree_flag_round_trips(engine):
     engine.declare_task(None, title="P")
     assert engine.get_blackboard_state("t1")["worktree"] is True
     assert engine.get_blackboard_state("t2")["worktree"] is False
+
+
+# -- roots: items that wait for a person (docs/design/question-thread-plan.md) -------------------
+
+def test_a_reply_on_a_root_is_open_by_default_and_elsewhere_keeps_its_meaning(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a"), _it("b"), _it("p", approve=True)], roles=ITEM_ROLES)
+    engine.ask_item(tid, "a", "A or B?")
+    engine.reply_task(tid, "Why?", item="a")
+    assert engine.get_blackboard_state(tid)["entries"][-1]["open"] is True
+    engine.reply_task(tid, "Mind the cache.", item="b")                 # ready: adds to the brief
+    assert "open" not in engine.get_blackboard_state(tid)["entries"][-1]
+    engine.reply_task(tid, "Before you start...", item="p")              # approval before start: the brief
+    assert "open" not in engine.get_blackboard_state(tid)["entries"][-1]
+    _report(engine, tid, "p")
+    engine.reply_task(tid, "Looks thin.", item="p")                      # reported, awaits approval
+    t = engine.get_blackboard_state(tid)
+    assert t["entries"][-1]["open"] is True and item_state(t, "p") == "waiting"
+
+
+def test_resolve_approves_answers_or_closes_and_needs_a_note_to_answer(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a"), _it("p", approve=True), _it("n", after=("p",)), _it("q", "human")],
+                     roles=ITEM_ROLES)
+    _report(engine, tid, "p")
+    engine.ask_item(tid, "p", "v1 or v2?")                               # a proposal that ends with a question
+    t = engine.get_blackboard_state(tid)
+    assert item_state(t, "p") == "waiting" and item_state(t, "n") == "waiting"
+    engine.resolve_item(tid, "p", note="v2.", author="Chuan")
+    t = engine.get_blackboard_state(tid)
+    rec = t["entries"][-1]
+    assert (rec["action"], rec["item"], rec["text"], rec["summary"]) == ("APPROVE", "p", "v2.", "v2.")
+    assert item_state(t, "p") == "done" and item_state(t, "n") == "ready"
+
+    engine.ask_item(tid, "a", "Which port?")
+    with pytest.raises(ItemRejected, match="needs a note"):
+        engine.resolve_item(tid, "a")
+    engine.resolve_item(tid, "a", note="9443.")
+    t = engine.get_blackboard_state(tid)
+    rec = t["entries"][-1]
+    assert (rec["action"], rec["text"], rec["resolve"], rec.get("open")) == ("HUMAN_REPLY", "9443.", True, None)
+    assert item_state(t, "a") == "ready"
+    with pytest.raises(ItemRejected, match="does not wait for a person"):
+        engine.resolve_item(tid, "a", note="again")
+    assert engine.get_blackboard_state(tid)["entries"][-1]["id"] == rec["id"]
+    engine.resolve_item(tid, "q")
+    assert _acts(engine, tid, 1) == ["RESOLVE"]
+
+
+def test_a_planner_item_that_asks_is_a_root(engine):
+    tid, key = _with_planner(engine)
+    with pytest.raises(ItemRejected, match="planner's"):
+        engine.reply_task(tid, "Hi.", item=key, roles=ITEM_ROLES)        # not waiting for a person
+    engine.ask_item(tid, key, "Split the work by module?")
+    engine.reply_task(tid, "What are the modules?", item=key, roles=ITEM_ROLES)
+    assert engine.get_blackboard_state(tid)["entries"][-1]["open"] is True
+    engine.resolve_item(tid, key, note="Yes, by module.")
+    assert item_state(engine.get_blackboard_state(tid), key) == "ready"
+
+
+def test_retry_comment_turn_on_a_root_writes_a_comment_retry(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
+    engine.ask_item(tid, "a", "Q?")
+    engine.reply_task(tid, "Hm?", item="a")
+    s = engine.claim_run(tid, "explorer", lambda t, ts: {"pid": None, "session_id": "s", "work": {"kind": "comment"}},
+                         timeout=60, validate=lambda t: True, item="a")
+    engine.finish_run(tid, s["id"], "error")
+    engine.retry_comment_turn(tid, "a")
+    t = engine.get_blackboard_state(tid)
+    rec = t["entries"][-1]
+    assert (rec["action"], rec["comment"]) == ("RETRY", True) and item_state(t, "a") == "waiting"

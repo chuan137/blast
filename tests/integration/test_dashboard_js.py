@@ -124,7 +124,9 @@ console.log(JSON.stringify({{
     assert b["fix"]["tag"] == "working"
     assert b["check"]["st"] == "planned" and b["check"]["meta"] == ""
     assert "Run pytest" in b["check"]["spec"]["targetHtml"] and "0 failures" in b["check"]["spec"]["successHtml"]
-    assert b["ok"]["st"] == "you" and b["ok"]["tag"] == "needs your approval"
+    assert b["ok"]["st"] == "you" and b["ok"]["tag"] == ""   # the ? marker says it; no status text
+    assert b["ok"]["actions"] is None and b["ok"]["acts"] is None
+    assert b["ok"]["thread"]["reply"] and b["ok"]["thread"]["label"] == ""
     drop = json.dumps(res["drop"])
     assert "dropped <b>Old idea</b>" in drop and "superseded" in drop
     assert res["next"] == "you approve or reject <b>ok</b>"
@@ -403,11 +405,11 @@ out.body = [itemActionBody('reply', ' hi '), itemActionBody('reply', ' '), itemA
 console.log(JSON.stringify(out));
 """
     res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
-    assert res["human"] == ["reply", "reject"] and res["approval"] == ["approve", "reject"]
+    assert res["human"] == ["reply", "resolve", "reject"] and res["approval"] == ["reply", "resolve", "reject"]
     assert res["blocked"] == ["reply", "drop"]  # a reply clears a block: the dashboard no longer writes RETRY
     for quiet in ("done", "running", "dropped", "ready", "waiting"):
         assert res[quiet] == []
-    assert res["box"] and res["line"] and res["note"] and res["id"] == "t1:k" and res["labels"] == ["Reply", "Drop"]
+    assert res["box"] and not res["line"] and res["note"] and res["id"] == "t1:k" and res["labels"] == ["Reply", "Drop"]  # no box on the timeline: replies are written in the thread
     assert res["body"] == [{"summary": "hi"}, None, None, {}, {"note": "n"},
                            {"reason": "dropped from the dashboard"}, {}]
 
@@ -629,8 +631,8 @@ console.log(JSON.stringify(out));
     assert res["running"] == ["drop", "fresh", "reply*"]          # the session is busy: no Open session
     assert res["readyRan"] == ["drop", "fresh", "reply*"]         # about to run: no Open session either
     assert res["readyNever"] == ["drop", "reply*"] and res["waiting"] == ["drop", "reply*"]  # never ran: no session, nothing to start fresh from
-    assert res["asked"] == ["drop", "fresh", "session", "reply*"]
-    assert res["approval"] == ["drop", "reject", "reply", "approve*"]
+    assert res["asked"] == ["drop", "resolve", "session", "reply*"]       # a root: Reply is a comment, Resolve closes it with a note
+    assert res["approval"] == ["drop", "resolve", "reject", "reply*"]
     assert res["human"] == ["drop", "resolve", "reject", "reply*"]
     assert res["humanDone"].startswith("hidden") and res["dropped"].startswith("hidden")
     assert res["director"].startswith("hidden") and "planner" in res["director"]
@@ -758,8 +760,8 @@ const q = itemByKey(t, 'q');
 const open = renderStoryBlock(t, {{kind: 'block', it: q, runs: [], entries: t.entries}}).model;
 const done = renderStoryBlock(t, {{kind: 'block', it: {{...q, state: 'done', waits_for: null}}, runs: [], entries: t.entries}}).model;
 console.log(JSON.stringify({{
-  open: {{ask: open.ask, role: open.role, tag: open.tag, buttons: open.actions.buttons.map(b => b.act),
-          session: open.actions.session, thread: open.thread && open.thread.label}},
+  open: {{ask: open.ask, role: open.role, tag: open.tag, actions: open.actions, acts: open.acts,
+          reply: open.thread && open.thread.reply, thread: open.thread && open.thread.label}},
   done: {{ask: done.ask, answer: done.answer && done.answer.speaker.name, body: done.bodyHtml,
           session: done.acts && done.acts.session}},
   noBy: renderStoryBlock(t, {{kind: 'block', it: {{...q, by: undefined}}, runs: [], entries: []}}).model.ask,
@@ -767,9 +769,9 @@ console.log(JSON.stringify({{
 """)
     assert res["open"]["ask"]["name"] == "planner" and res["open"]["ask"]["verb"] == "asks you"
     assert res["open"]["role"] == "" and res["open"]["tag"] == ""
-    assert res["open"]["buttons"] == ["reply", "resolve", "reject"]
-    assert res["open"]["session"] == "cd /r && claude --resume s9"
-    assert res["open"]["thread"] == "1 reply"                        # its reply is a turn of the conversation
+    # no buttons on the timeline: the thread link is the one way in (Resolve and Reject are in the thread)
+    assert res["open"]["actions"] is None and res["open"]["acts"] is None and res["open"]["reply"] is True
+    assert res["open"]["thread"] == "1 comment"                      # its reply is a turn of the conversation
     assert res["done"]["ask"]["verb"] == "asked" and res["done"]["answer"] == "You" and res["done"]["body"] == ""
     assert res["done"]["session"] == "cd /r && claude --resume s9"
     assert res["noBy"]["name"] == ""                                 # an older board: no asker is named
@@ -800,9 +802,284 @@ console.log(JSON.stringify({{
 """)
     assert res["nested"] == ["msg:t1.6"] and "item:q" not in res["past"] and res["future"] == ["go"]
     o = res["open"]
-    assert (o["key"], o["st"], o["mark"], o["state"], o["thread"]["label"], o["answer"]) == ("q", "open", "?", "", "1 reply", None)
+    assert (o["key"], o["st"], o["mark"], o["state"], o["thread"]["label"], o["answer"]) == ("q", "open", "?", "", "1 comment", None)
     assert o["speaker"]["person"] is False and o["speaker"]["name"] == "agent"   # the agent asks: its pill in front
     dn = res["done"]
     assert (dn["st"], dn["mark"], dn["state"]) == ("done", "✓", "resolved")
     assert dn["answer"]["speaker"]["name"] == "You" and "Use komodo?" in dn["answer"]["html"]
     assert res["stray"] == [0, ["q", "go"]]       # under a message the task does not have: a block of its own
+
+
+def _question_task(finish_last=None, running=False):
+    """A question item with a person's reply and comment turns: an answer with a proposed conclusion, a failed
+    turn (timeout), a reply answered by a resume_failed turn, and (optionally) one turn still running."""
+    recs, n = [], [0]
+
+    def rec(kind, action, **f):
+        n[0] += 1
+        r = {"id": f"t1{'.' if kind == 'msg' else '#'}{n[0]}", "seq": n[0], "timestamp": 1000.0 + n[0] * 10,
+             "kind": kind, "action": action, "author": f.pop("author", "agent"), **f}
+        recs.append(r)
+        return r
+
+    def comment_turn(reply, outcome="ok", result="", subtype="success", running=False):
+        s = rec("event", "AGENT_STARTED", item="q", role="planner", author="claude-planner", session_id="sess-p",
+                work={"kind": "comment", "reply": reply["id"]})
+        if not running:
+            rec("event", "AGENT_FINISHED", started=s["id"], outcome=outcome, session_id="sess-p", cost_usd=0.2,
+                data={"result": result, "subtype": subtype})
+        return s
+
+    rec("msg", "ITEM", key="q", title="Which port?", role="human", author="claude-planner", payload={})
+    r1 = rec("msg", "HUMAN_REPLY", item="q", author="Chuan", text="Why 8080?", open=True)
+    comment_turn(r1, result="Because 80 needs root.\n\n<resolution>Use 8080.</resolution>")
+    r2 = rec("msg", "HUMAN_REPLY", item="q", author="Chuan", text="And TLS?", open=True)
+    comment_turn(r2, outcome="timeout", result="timed out after 300s\nsecond line")
+    r3 = rec("msg", "HUMAN_REPLY", item="q", author="Chuan", text="Hello?", open=True)
+    comment_turn(r3, outcome="error", result="no session to resume", subtype="resume_failed")
+    if running:
+        r4 = rec("msg", "HUMAN_REPLY", item="q", author="Chuan", text="Retry please", open=True)
+        comment_turn(r4, running=True)
+    item = {"key": "q", "title": "Which port?", "role": "human", "state": "waiting", "waits_for": "answer", "after": []}
+    return {"id": "t1", "status": "EXPLORING", "files": [], "events": [r for r in recs if r["kind"] == "event"],
+            "turns": [{"entries": [r for r in recs if r["kind"] == "msg"]}], "items": [item]}
+
+
+def test_resolution_is_taken_out_of_an_agents_comment():
+    res = _run_node("""
+console.log(JSON.stringify([
+  extractResolution('Because.\\n\\n<resolution>\\nUse 8080.\\n</resolution>'),
+  extractResolution('No tag here'),
+  extractResolution('<resolution>A</resolution> mid <resolution>B</resolution>'),
+  extractResolution('<resolution>unclosed'),
+  extractResolution(null),
+  firstLine('> quoted\\n\\n`Use` 8080\\nmore'),
+]));
+""")
+    assert res[0] == {"body": "Because.", "resolution": "Use 8080."}
+    assert res[1] == {"body": "No tag here", "resolution": ""}
+    assert res[2] == {"body": "mid", "resolution": "B"}
+    assert res[3] == {"body": "<resolution>unclosed", "resolution": ""}
+    assert res[4] == {"body": "", "resolution": ""} and res[5] == "Use 8080"
+
+
+def test_a_questions_comment_turns_are_comments_not_runs():
+    task = _question_task()
+    res = _run_node(f"""
+const t = {json.dumps(task)};
+const th = itemThread(t, 'q'), it = itemByKey(t, 'q');
+console.log(JSON.stringify({{
+  blocks: th.blocks.map(b => b.kind === 'comment' ? 'comment:' + (b.c.ok ? 'ok' : b.c.running ? 'running' : 'failed:' + b.c.failure.outcome + ':' + b.c.failure.subtype) : b.kind + (b.pending ? ':pending' : '')),
+  turns: th.turns.length, c: th.comments.map(c => ({{text: c.text, resolution: c.resolution, reason: c.failure && c.failure.reason, latest: c.latest, resumeFailed: c.resumeFailed}})),
+  proposal: th.proposal, failed: th.commentFailed && th.commentFailed.resumeFailed, running: !!th.commentRunning,
+  status: questionStatus(it, th), composer: composerModel(t, it, th).buttons.map(b => b.act + ':' + b.label),
+  link: threadLink(t, it),
+}}));
+""")
+    assert res["blocks"] == ["reply", "comment:ok", "reply", "comment:failed:timeout:success", "reply", "comment:failed:error:resume_failed"]
+    assert res["turns"] == 0                       # a comment turn is not a run: no session divider, no turn card
+    ok, f1, f2 = res["c"]
+    assert ok["text"] == "Because 80 needs root." and ok["resolution"] == "Use 8080."   # the tag is not in the body
+    assert f1["reason"] == "timed out after 300s" and not f1["latest"] and f2["latest"] and f2["resumeFailed"]
+    assert res["proposal"] == "Use 8080." and res["failed"] is True and res["running"] is False
+    assert res["status"]["text"] == "Unresolved · the agent could not answer · retry or write again"
+    assert "fresh:Start fresh" in res["composer"] and res["composer"][-1] == "reply:Reply"   # a lost session offers Start fresh
+    assert "resolve:Resolve…" in res["composer"]                                            # the note starts from the proposal
+    assert res["link"]["label"] == "4 comments"
+    assert res["link"]["last"] == {"who": "Chuan", "text": "Hello?"}
+
+
+def test_a_running_comment_turn_shows_a_counter_and_the_status_says_it_works():
+    task = _question_task(running=True)
+    res = _run_node(f"""
+const t = {json.dumps(task)};
+const th = itemThread(t, 'q'), it = itemByKey(t, 'q'), s = th.commentRunning.startTs;
+console.log(JSON.stringify({{
+  running: !!th.commentRunning, status: questionStatus(it, th), failed: th.commentFailed,
+  w18: workingLine(s, s + 18.4), w75: workingLine(s, s + 75), early: workingLine(s, s - 5),
+  reply: th.blocks.filter(b => b.kind === 'reply').pop().queued,
+  counts: threadCounts(t).q,
+}}));
+""")
+    assert res["running"] and res["failed"] is None
+    assert res["status"] == {"tone": "working", "text": "Unresolved · agent session working"}
+    assert res["w18"] == {"text": "working… 18s", "secs": 18, "slow": False, "hint": ""}
+    assert res["w75"]["text"] == "working… 1m 15s" and res["w75"]["slow"] and "taking long" in res["w75"]["hint"]
+    assert res["early"]["text"] == "working… 0s"
+    assert res["counts"]["turns"] == 0 and res["counts"]["answers"] == 1   # only the ok comment is an answer
+
+
+def test_status_line_of_a_question_by_state():
+    task = _question_task()
+    res = _run_node(f"""
+const t = {json.dumps(task)};
+const it = itemByKey(t, 'q');
+const bare = {{ ...t, events: [], turns: [{{ entries: t.turns[0].entries.filter(e => e.action === 'ITEM' || e.id === 't1.2') }}] }};
+const answered = {{ ...t, events: t.events.slice(0, 2), turns: [{{ entries: t.turns[0].entries.filter(e => e.seq <= 3) }}] }};
+const open = [bare, answered].map(x => questionStatus(itemByKey(x, 'q'), itemThread(x, 'q')).text);
+const spent = questionStatus(itemByKey(bare, 'q'), itemThread(bare, 'q'), {{ ...bare, max_cost_usd: 0 }}).text;
+console.log(JSON.stringify({{ open: open, spent: spent, resolved: questionStatus({{ ...it, state: 'done' }}, itemThread(t, 'q')).text }}));
+""")
+    assert res["open"] == ["Unresolved · your reply waits for the agent", "Unresolved · awaiting your reply"]
+    assert res["resolved"] == "Resolved"
+    assert res["spent"] == "Unresolved · budget spent: raise it and the agent answers"
+
+
+def test_resolve_note_and_retry_requests():
+    res = _run_node("""
+console.log(JSON.stringify([composerRequest('resolve', ' Use 8080. '), composerRequest('resolve', ''),
+  composerRequest('retry_comment', ''), composerRequest('fresh', 'again')]));
+""")
+    assert res == [{"endpoint": "resolve", "body": {"note": "Use 8080."}}, {"endpoint": "resolve", "body": {}},
+                   {"endpoint": "retry-comment", "body": {}}, {"endpoint": "reply", "body": {"summary": "again", "fresh": True}}]
+
+
+def test_main_timeline_question_counts_comments_and_shows_the_last_one():
+    task = _question_task()
+    ok_only = {**task, "events": task["events"][:2]}
+    res = _run_node(f"""
+const t = {json.dumps(ok_only)};
+const it = itemByKey(t, 'q');
+const c = threadCounts(t).q;
+console.log(JSON.stringify({{ c: {{count: c.count, answers: c.answers, last: c.last}}, link: threadLink(t, it),
+  row: compactTimeline(t, null)[0].count }}));
+""")
+    # 3 replies of the person (only the first has an answer) + 1 agent comment = 4 comments
+    assert res["c"]["count"] == 4 and res["c"]["answers"] == 1
+    assert res["link"]["label"] == "4 comments"
+    assert res["link"]["last"] == {"who": "Chuan", "text": "Hello?"} and res["row"] == 4
+
+
+def test_a_retry_makes_the_failed_comment_turn_due_again():
+    task = _question_task()
+    retry = {"id": "t1.90", "seq": 90, "timestamp": 2000.0, "kind": "msg", "action": "RETRY", "item": "q", "author": "human"}
+    task["turns"][0]["entries"].append(retry)
+    res = _run_node(f"""
+const t = {json.dumps(task)};
+const th = itemThread(t, 'q');
+console.log(JSON.stringify({{ failed: th.commentFailed, waiting: th.retryWaiting, latest: th.comments.map(c => c.latest),
+  status: questionStatus(itemByKey(t, 'q'), th).text, last: th.blocks[th.blocks.length - 1].label }}));
+""")
+    assert res["failed"] is None and res["waiting"] is True and res["latest"] == [False, False, False]
+    assert res["status"] == "Unresolved · retrying: the agent answers next" and res["last"] == "human retried the agent's answer"
+
+
+def _root_task(resolution=None, waits="approval"):
+    """A thread root that is not a `human` item: `p` reported its findings, asked "Decide the deck's role", the person
+    commented (open reply), the agent answered in a comment turn with a proposed conclusion. ``resolution`` adds the
+    record that closes it: 'approve' | 'reply' | 'resolve'."""
+    recs, n = [], [0]
+
+    def rec(kind, action, **f):
+        n[0] += 1
+        r = {"id": f"t1{'.' if kind == 'msg' else '#'}{n[0]}", "seq": n[0], "timestamp": 1000.0 + n[0] * 10,
+             "kind": kind, "action": action, "author": f.pop("author", "agent"), **f}
+        recs.append(r)
+        return r
+
+    rec("msg", "ITEM", key="p", title="Proposal", role="proposal", author="claude-planner", payload={"target": "Propose"})
+    s = rec("event", "AGENT_STARTED", item="p", role="proposal", author="claude-proposal", session_id="sess-p", work={"kind": "item"})
+    rec("msg", "REPORT", item="p", summary="Findings: komodo is out.", author="claude-proposal")
+    rec("msg", "ASK", item="p", question="Decide the deck's role", summary="Decide the deck's role", author="claude-proposal")
+    rec("event", "AGENT_FINISHED", started=s["id"], outcome="ok", session_id="sess-p", cost_usd=0.1, data={})
+    r1 = rec("msg", "HUMAN_REPLY", item="p", author="Chuan", text="what about Komodo?", open=True)
+    cs = rec("event", "AGENT_STARTED", item="p", role="proposal", author="claude-proposal", session_id="sess-p",
+             work={"kind": "comment", "reply": r1["id"]})
+    rec("event", "AGENT_FINISHED", started=cs["id"], outcome="ok", session_id="sess-p", cost_usd=0.2,
+        data={"result": "Komodo needs a license.\n\n<resolution>Use the plain deck.</resolution>", "subtype": "success"})
+    if resolution == "approve":
+        rec("msg", "APPROVE", item="p", author="Chuan", text="Go with the plain deck.")
+    elif resolution == "reply":
+        rec("msg", "HUMAN_REPLY", item="p", author="Chuan", text="Plain deck.", open=True, resolve=True)
+    elif resolution == "resolve":
+        rec("msg", "RESOLVE", item="p", author="Chuan", text="Closed.")
+    it = {"key": "p", "title": "Proposal", "role": "proposal", "state": "waiting" if not resolution else "ready", "after": [],
+          "waits_for": waits if not resolution else None, "question": "Decide the deck's role",
+          "payload": {"target": "Propose"}}
+    return {"id": "t1", "status": "EXPLORING", "files": [], "events": [r for r in recs if r["kind"] == "event"],
+            "turns": [{"entries": [r for r in recs if r["kind"] == "msg"]}], "items": [it]}
+
+
+def test_a_thread_root_reads_result_ask_comments_and_the_proposal():
+    res = _run_node(f"""
+const t = {json.dumps(_root_task())};
+const th = itemThread(t, 'p'), it = itemByKey(t, 'p');
+console.log(JSON.stringify({{
+  blocks: th.blocks.map(b => b.kind + (b.kind === 'comment' ? ':' + b.c.text : b.kind === 'ask' ? ':' + b.text + ':' + b.author : '')),
+  root: th.isRoot, resolved: th.resolved, proposal: th.proposal,
+  status: questionStatus(it, th), counts: threadCounts(t).p, link: threadLink(t, it),
+  row: compactTimeline(t, null)[0],
+}}));
+""")
+    # the result (a turn with its REPORT) heads the thread, then the agent's question, the person's comment, the agent's comment
+    assert res["blocks"] == ["turn", "ask:Decide the deck's role:proposal", "reply", "comment:Komodo needs a license."]
+    assert res["root"] and res["resolved"] is None and res["proposal"] == "Use the plain deck."
+    assert res["status"] == {"tone": "open", "text": "Unresolved · awaiting your reply"}
+    # reply rule: the person's comments plus the agent's ok comment turns (its ASK and REPORT are the root's head)
+    assert res["counts"]["count"] == 2 and res["counts"]["openReplies"] == 1 and res["counts"]["comments"] == 1
+    assert res["link"]["label"] == "2 replies" and res["link"]["note"] == ""
+    assert res["link"]["last"] == {"who": "proposal", "text": "Komodo needs a license."}
+    assert res["row"]["count"] == 2
+
+
+def test_a_root_with_one_person_comment_has_a_one_reply_link():
+    task = _root_task()
+    task["events"] = task["events"][:1]              # no comment turn yet: only the person's comment
+    res = _run_node(f"""
+const t = {json.dumps(task)};
+console.log(JSON.stringify(threadLink(t, itemByKey(t, 'p'))));
+""")
+    assert res["label"] == "1 reply" and res["last"] == {"who": "Chuan", "text": "what about Komodo?"}
+
+
+def test_a_thread_root_is_resolved_by_approve_resolve_reply_or_resolve_and_says_so():
+    res = {}
+    for how in ("approve", "reply", "resolve"):
+        res[how] = _run_node(f"""
+const t = {json.dumps(_root_task(how))};
+const th = itemThread(t, 'p'), it = itemByKey(t, 'p');
+console.log(JSON.stringify({{ blocks: th.blocks.map(b => b.kind), resolved: th.resolved && {{how: th.resolved.how, who: th.resolved.who, note: th.resolved.note}},
+  status: questionStatus(it, th), count: threadCounts(t).p.count }}));
+""")
+    assert res["approve"]["resolved"] == {"how": "approved", "who": "Chuan", "note": "Go with the plain deck."}
+    assert res["reply"]["resolved"] == {"how": "answered", "who": "Chuan", "note": "Plain deck."}
+    assert res["resolve"]["resolved"] == {"how": "resolved", "who": "Chuan", "note": "Closed."}
+    for r in res.values():
+        assert r["blocks"][-1] == "resolved" and r["status"] == {"tone": "done", "text": "Resolved"}
+        assert r["count"] == 2        # the resolving note is a conclusion, not a reply
+    assert "reply" not in res["reply"]["blocks"][3:]  # the resolving reply is not drawn as a comment
+
+
+def test_composer_of_a_thread_root_replies_with_a_comment_and_resolves_with_a_note():
+    res = _run_node(f"""
+const appr = {json.dumps(_root_task())}, asked = {json.dumps(_root_task(waits="answer"))};
+const m = (t) => composerModel(t, itemByKey(t, 'p'), itemThread(t, 'p'));
+const ma = m(appr), mq = m(asked);
+const lab = (x) => x.buttons.map(b => b.act + ':' + b.label + (b.kind === 'primary' ? '*' : ''));
+console.log(JSON.stringify({{ appr: lab(ma), asked: lab(mq), needA: ma.needNote, needQ: mq.needNote, root: ma.root,
+  proposal: ma.buttons.find(b => b.act === 'resolve').proposal,
+  req: [composerRequest('reply', ' hi ', {{open: true}}), composerRequest('fresh', 'x', {{open: true}}), composerRequest('reply', 'hi', {{}}),
+    composerRequest('resolve', '', {{needNote: false}}), composerRequest('resolve', '', {{needNote: true}}),
+    composerRequest('resolve', ' Use it. ', {{needNote: true}})] }}));
+""")
+    assert res["appr"][1] == "resolve:Resolve · approve…" and res["appr"][-1] == "reply:Reply*"
+    assert res["asked"][1] == "resolve:Resolve · answer…" and res["asked"][-1] == "reply:Reply*"
+    assert "approve:Approve" not in res["appr"] and not res["needA"] and res["needQ"] and res["root"]
+    assert res["proposal"] == "Use the plain deck."
+    assert res["req"] == [{"endpoint": "reply", "body": {"summary": "hi", "open": True}},
+                          {"endpoint": "reply", "body": {"summary": "x", "fresh": True, "open": True}},
+                          {"endpoint": "reply", "body": {"summary": "hi"}},
+                          {"endpoint": "resolve", "body": {}}, None,           # an asked item needs the note: none, no request
+                          {"endpoint": "resolve", "body": {"note": "Use it."}}]
+
+
+def test_a_legacy_human_thread_has_no_ask_block_and_keeps_its_comment_count():
+    task = _question_task()
+    res = _run_node(f"""
+const t = {json.dumps(task)};
+const th = itemThread(t, 'q');
+console.log(JSON.stringify({{ kinds: [...new Set(th.blocks.map(b => b.kind))].sort(), root: th.isRoot, link: threadLink(t, itemByKey(t, 'q')).label,
+  resolve: composerModel(t, itemByKey(t, 'q'), th).buttons.find(b => b.act === 'resolve').label }}));
+""")
+    assert res["kinds"] == ["comment", "reply"] and res["root"] and res["link"] == "4 comments"
+    assert res["resolve"] == "Resolve…"

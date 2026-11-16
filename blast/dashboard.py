@@ -29,6 +29,7 @@ from .core.projects import PROJECT_ID_RE
 from .agents.runs import run_summary, running_keys
 from .core.items import (
     HUMAN_ROLE,
+    awaits_approval,
     board,
     held,
     idle,
@@ -215,9 +216,11 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any]) -> Dict[str,
     with_runs, plain = board(task, running), board(task, ())  # one pass each, not one per item
     last: Dict[tuple, Dict[str, Any]] = {}
     added: Dict[str, Any] = {}  # when each item was planned (its first ITEM record)
+    added_by: Dict[str, Any] = {}  # and who wrote that record
     for r in records:
         if r.get("action") == "ITEM" and isinstance(r.get("key"), str):
             added.setdefault(r["key"], r.get("timestamp"))
+            added_by.setdefault(r["key"], r.get("author"))
         if r.get("action") in ("REPORT", "BLOCKED", "ASK") and isinstance(r.get("item"), str):
             last[(r["action"], r["item"])] = r
     git: Dict[str, Any] = {}  # each item's latest finished run's git snapshot
@@ -233,9 +236,11 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any]) -> Dict[str,
         rec = last.get(("REPORT", key)) if state == "done" else last.get(("BLOCKED", key)) if state == "blocked" else None
         text = str((rec or {}).get("reason") or (rec or {}).get("summary") or "").strip()
         out.append({"key": key, "title": it.title, "role": it.role, "model": it.model, "after": list(it.after),
-                    "group": it.group, "final": it.final, "added_at": added.get(key), "approve": it.approve, "by": it.by, "under": it.under,
+                    "group": it.group, "final": it.final, "added_at": added.get(key), "added_by": added_by.get(key), "approve": it.approve, "by": it.by, "under": it.under,
                     "payload": it.payload, "state": state,
-                    "waits_for": ("answer" if it.role == HUMAN_ROLE or asked else "approval") if person else None,
+                    # what Resolve does decides the label: a reported item that also asked is approved
+                    "waits_for": ("answer" if it.role == HUMAN_ROLE or (asked and not awaits_approval(task, key))
+                                  else "approval") if person else None,
                     "question": str((last.get(("ASK", key)) or {}).get("question") or "") if asked else None,
                     "result": text.splitlines()[0] if text else None,
                     "git": git.get(key)})

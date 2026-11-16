@@ -18,7 +18,8 @@ from typing import Any, Callable, Dict, FrozenSet, Mapping, Optional, Sequence
 
 from ..agents.limits import DEFAULT_MAX_ATTEMPTS
 from ..agents.runner import RUN_RESULT_MAX_CHARS
-from ..core.items import HUMAN_ROLE, Item, RoleTraits, items_of, pending_reply, ready
+from ..core.items import (HUMAN_ROLE, Item, RoleTraits, comment_due, comment_responder, held, items_of, over_budget,
+                          pending_reply, ready)
 from ..core.runs import pair_runs
 from .runs import attempts_for_item
 from .scheduling import Throttle
@@ -108,6 +109,71 @@ def writer_gate(roles: Mapping[str, Any]) -> ItemGate:
     return gate
 
 
+def _session_role(items: Mapping[str, Item], entries: Sequence[Mapping[str, Any]], key: str,
+                  default: Optional[str] = None) -> Optional[str]:
+    """The role whose session a run of item ``key`` resumes: a question's comment turn runs in the
+    role that answers it (``comment_responder``: the asker's, else ``default``), any other item in
+    its own."""
+    it = items.get(key)
+    if it is None:
+        return None
+    return comment_responder(entries, key, default) if it.role == HUMAN_ROLE else it.role
+
+
+def session_gate_for(default_role: Optional[str] = None) -> ItemGate:
+    """``session_gate`` with ``default_role`` answering questions that have no asking item (the
+    scheduler's directing role)."""
+    def gate(item: Item, t: Task, running: FrozenSet[str]) -> Verdict:
+        entries = t.get("entries") or []
+        items = items_of(entries)
+        comment = item.role == HUMAN_ROLE
+        role = _session_role(items, entries, item.key, default_role) if comment else item.role
+        if role is None:
+            return ALLOWED
+        for key in running:
+            other = items.get(key)
+            if key == item.key or other is None or (not comment and other.role != HUMAN_ROLE):
+                continue  # a normal run is held back only by a comment turn
+            if _session_role(items, entries, key, default_role) == role:
+                what = "comment turn" if other.role == HUMAN_ROLE else "run"
+                return defer(f"{role} {what} on {key} is running")
+        return ALLOWED
+
+    return gate
+
+
+session_gate = session_gate_for()
+session_gate.__doc__ = """Defer an item while a comment turn in its role is running on the task: the turn
+    resumes a session of that role (a planner's is shared by the task's planner items), and two
+    processes must never resume one session at once. For a question (a ``human`` item: its comment
+    turn), defer while any run in the answering role is running on the task, another comment turn
+    included. Runs with no item are the scheduler's concern (it checks the board)."""
+
+
+def comment_due_gate_for(default_role: Optional[str] = None) -> ItemGate:
+    """Skip a question with no comment turn due (``core.items.comment_due``)."""
+    def gate(item: Item, t: Task, running: FrozenSet[str]) -> Verdict:
+        return ALLOWED if comment_due(t, item.key, running, default_role) else skip("no comment turn due")
+    return gate
+
+
+def comment_task_gate(item: Item, t: Task, running: FrozenSet[str]) -> Verdict:
+    """Skip a comment turn while the task is held; defer it while the task's own budget is spent
+    (``core.items.over_budget``): a comment turn spends the task budget like any run."""
+    if held(t):
+        return skip("task is held")
+    if over_budget(t):
+        return defer("task budget spent")
+    return ALLOWED
+
+
+def comment_gates(default_role: Optional[str] = None) -> Sequence[ItemGate]:
+    """The deterministic gates of a comment turn on a question, in order: due, task, session.
+    ``default_role`` answers a question with no asking item. No retry gate: a comment turn is never
+    an attempt. The scheduler appends throttle and budget."""
+    return (comment_due_gate_for(default_role), comment_task_gate, session_gate_for(default_role))
+
+
 def item_retry_gate(limits: Optional[Mapping[str, int]] = None) -> ItemGate:
     """Deny an item whose attempts since its last RETRY reached the smaller of its own
     ``max_attempts`` and its role's limit in ``limits`` (role -> attempts; none: no role limit).
@@ -159,10 +225,12 @@ def run_item_gates(gates: Sequence[ItemGate], item: Item, t: Task, running: Froz
 
 
 def item_gates(roles: Mapping[str, Any], agents: Any = None,
-               limits: Optional[Mapping[str, int]] = None) -> Sequence[ItemGate]:
-    """The deterministic item gates in order: deps, roles, retry, writer. ``roles`` maps role
-    to RoleSpec/RoleTraits (for ``writes``); ``agents`` is the roles that have an agent
-    (default: the keys of ``roles``); ``limits`` maps role to its attempt limit. The scheduler
-    appends throttle and budget."""
+               limits: Optional[Mapping[str, int]] = None, default_role: Optional[str] = None) -> Sequence[ItemGate]:
+    """The deterministic item gates in order: deps, roles, retry, writer, session. ``roles`` maps
+    role to RoleSpec/RoleTraits (for ``writes``); ``agents`` is the roles that have an agent
+    (default: the keys of ``roles``); ``limits`` maps role to its attempt limit; ``default_role``
+    answers questions with no asking item (for the session gate). The scheduler appends throttle
+    and budget."""
+    gate = session_gate if default_role is None else session_gate_for(default_role)
     return (deps_gate, item_roles_gate(roles if agents is None else agents),
-            item_retry_gate(limits), writer_gate(roles))
+            item_retry_gate(limits), writer_gate(roles), gate)

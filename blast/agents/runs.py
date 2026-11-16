@@ -12,6 +12,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..core import BlastEngine
+from ..core.items import is_comment_run
 from ..core.runs import Run, pair_runs
 
 DEFAULT_TIMEOUT = 900.0
@@ -87,11 +88,18 @@ def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str
     on this model (the cache is per model). ``item``: only runs of this work item count (the
     session of a reply turn). ``failed``: resume the latest run's session whatever its outcome
     (a reply turn: the item's thread is that session; docs/design/item-threads.md).
+
+    Comment turns (``work.kind == "comment"``) are passed over: they answer a person in a session
+    they resume (the item's own when they resumed it), and a failed or fresh one must not make the
+    role's or the item's next run start fresh or resume another session (``last_comment_session``
+    finds theirs).
     """
     runs = pair_runs(entries)
     for run in reversed(runs):
         s, f = run["started"], run["finished"]
         if s.get("role") != role or s.get("cwd") != cwd or (item is not None and s.get("item") != item):
+            continue
+        if is_comment_run(s):
             continue
         if not failed and (f is None or f.get("outcome") != "ok"):
             return None
@@ -108,6 +116,29 @@ def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str
         rounds = sum(1 for r in runs
                      if sid in (r["started"].get("session_id"), (r["finished"] or {}).get("session_id")))
         return sid, rounds
+    return None
+
+
+NEVER_STARTED = ("spawn_failed", "resume_failed")  # AGENT_FINISHED subtypes of a run that started no process
+
+
+def last_comment_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str],
+                         key: str) -> Optional[Tuple[str, int]]:
+    """(session_id, runs in it) of the latest comment turn on question ``key`` by ``role`` in ``cwd``
+    that started a process, whatever its outcome, or None: the session of a question no item asked
+    (one a person added), which its first turn started fresh. A run that never started a process
+    (no pid, or finished ``spawn_failed`` / ``resume_failed``) never created a session to resume."""
+    runs = pair_runs(entries, item=key)
+    for run in reversed(runs):
+        s, f = run["started"], run["finished"] or {}
+        if s.get("role") != role or s.get("cwd") != cwd or not is_comment_run(s):
+            continue
+        if s.get("pid") is None or (f.get("data") or {}).get("subtype") in NEVER_STARTED:
+            continue
+        sid = f.get("session_id") or s.get("session_id")
+        if sid:
+            return sid, sum(1 for r in runs if sid in (r["started"].get("session_id"),
+                                                       (r["finished"] or {}).get("session_id")))
     return None
 
 

@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 from ..agents import REVIEWER, REVIEWER_AUTHOR
 from ..agents.prompting import is_item_run, worker_prompt
 from ..agents.runner import RoleSpec, RunContext
+from ..core.items import COMMENT, TURN_ENV
 
 INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "review_turn.md"
 STEP_INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "review_step.md"
@@ -33,7 +34,7 @@ PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT")
 # Set per run, never inherited: a run started from inside another run gets its own item (or none).
 # The second name is a retired variable, stripped only so a stale one in the caller's environment
 # is never passed on to a child.
-RUN_ENV = ("BLAST_ITEM", "BLAST_STEP")
+RUN_ENV = ("BLAST_ITEM", "BLAST_STEP", TURN_ENV)
 DEFAULT_TIMEOUT = 600.0
 
 
@@ -56,6 +57,8 @@ def reviewer_env(ctx: RunContext) -> Dict[str, str]:
     )
     if ctx.item:
         env["BLAST_ITEM"] = ctx.item
+    if (ctx.work or {}).get("kind") == COMMENT:
+        env[TURN_ENV] = COMMENT  # a comment turn: the CLI refuses writes, the Stop hook owes nothing
     bindir = _blast_bin_dir()
     if bindir:
         env["PATH"] = bindir + os.pathsep + env.get("PATH", "")

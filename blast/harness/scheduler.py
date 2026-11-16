@@ -11,11 +11,24 @@ auto task:
     stop runs whose item is dropped
     if idle(task, running): apply(task, task_handler(task).on_idle(task, why_idle(task)))
     for item in ready(task, running): start_item(task, item, running)   # adds the key it reserves
+    for question in comments_due(task, running): start_comment(task, question, running)
+
+and per open task that is not auto (driven by hand), only its questions: finish its dead runs, then
+start the comment turns due (``_tend_questions``). Its items are never started (an item a person
+resolves on such a task is left ready) and its task handler is never called.
 
 Nothing is queued in memory: ready items are a query over the board, and every run is
 revalidated against the board under its lock when it is claimed. Besides item runs, an explicit
 caller may run a role on a task with no item (``submit`` without ``item``; ``run_once`` on a task
 driven by hand): an ad hoc run, keyed ``adhoc:<role>`` so it never collides with an item key.
+
+A comment turn (docs/design/question-thread-plan.md) answers a person's comment (an ``open``
+reply) on an item that waits for a person (asked, awaiting approval, or a legacy ``human`` item), in
+that item's session: a run keyed by the item, in its role (a ``human`` item: its asker's; with no
+subscribed spec, the directing role), through the same reservation and claim as an item run. It
+resumes a session other runs of that role on the task may resume too, so it starts only while no
+run of the role is live on the task, and no run of the role starts while it is (``_role_live``,
+``_comment_live``).
 """
 from __future__ import annotations
 
@@ -36,7 +49,8 @@ from ..agents.runs import HOST, Alive, pid_alive, reconcile_runs, run_is_active,
 from ..agents.traits import default_role_traits
 from ..core import BlastEngine
 from ..core.common import MSG
-from ..core.items import (DEFAULT_HARNESS_AUTHOR, Item, RoleTraits, idle, is_auto_task, item_state, items_of,
+from ..core.items import (DEFAULT_HARNESS_AUTHOR, HUMAN_REPLY, HUMAN_ROLE, Item, RoleTraits, comment_responder,
+                          comment_work, comments_due, idle, is_auto_task, is_comment_run, item_state, items_of,
                           ready, why_idle)
 from ..core.projects import list_projects
 from ..core.runs import pair_runs
@@ -45,6 +59,7 @@ from .admit import (
     DENY,
     SKIP,
     ItemGate,
+    comment_gates,
     item_budget_gate,
     item_gates,
     item_throttle_gate,
@@ -144,6 +159,7 @@ class Candidate:
     item: Item
     state: Dict[str, Any] = field(repr=False)
     running: Set[str] = field(repr=False)
+    comment: bool = False  # a comment turn on ``item``, a question (``comments_due``)
 
 
 @dataclass(frozen=True)
@@ -225,6 +241,7 @@ class Scheduler:
         self._scan_lock = threading.Lock()
         self._scheduler_lock = SchedulerLock(self.home)
         self._leases: Dict[RunKey, Lease] = {}
+        self._comments: Set[RunKey] = set()  # the reserved runs that are comment turns (guarded by _lock)
         self._project_cursor: Optional[str] = None
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -274,10 +291,16 @@ class Scheduler:
         return out
 
     def _item_gates(self) -> Sequence[ItemGate]:
-        """The deterministic gates (deps, roles, retry, writer), re-run under the board lock."""
+        """The deterministic gates (deps, roles, retry, writer, session), re-run under the board lock."""
         agents = self._agent_roles if self._agent_roles is not None else frozenset(self.specs)
         limits = {name: spec.max_attempts for name, spec in self.specs.items()}
-        return item_gates(self.roles(), agents, limits)
+        return item_gates(self.roles(), agents, limits, default_role=self._director_role())
+
+    def _director_role(self) -> Optional[str]:
+        """The subscribed role that directs (``RoleSpec.directs``; the first by name if several): it
+        answers a question no item asked, such as one a person added. None when no such role is
+        subscribed: those questions are then never due."""
+        return next((name for name in sorted(self.specs) if self.specs[name].directs), None)
 
     def _gates(self) -> Tuple[ItemGate, ...]:
         return (*self._item_gates(), *self._limit_gates)
@@ -529,7 +552,7 @@ class Scheduler:
             if self._stop.is_set() or not self.throttle.is_open():
                 break
             call = self._try_start(candidate.project, candidate.state, candidate.item, candidate.running,
-                                   candidate.cwd)
+                                   candidate.cwd, comment=candidate.comment)
             if isinstance(call, AgentCall):
                 calls.append(call)
                 self._project_cursor = candidate.project
@@ -560,20 +583,28 @@ class Scheduler:
                 if self.is_owned(project.id, task):
                     continue
                 try:
-                    tended = self._tend(project.id, board, task, state)
+                    if is_auto_task(state):
+                        tended = self._tend(project.id, board, task, state)
+                        manual = False
+                    else:
+                        tended = self._tend_questions(project.id, board, task, state)
+                        manual = True
                 except Exception as exc:  # noqa: BLE001 - a broken task must not stop other projects
                     log.warning("project %s task %s: cannot reconcile: %s", project.id, task, exc)
                     continue
                 if tended is None:
                     continue
                 state, running = tended
-                items = ready(state, running)
-                if not items:
+                items = [] if manual else ready(state, running)   # a task not run by the planner: questions only
+                questions = comments_due(state, running, self._director_role())
+                if not items and not questions:
                     continue
                 where = self._task_cwd(project.id, task, state, cwd) if state.get("worktree") else cwd
                 if where is None:
                     continue
                 candidates.extend(Candidate(project.id, task, where, item, state, running) for item in items)
+                candidates.extend(Candidate(project.id, task, where, q, state, running, comment=True)
+                                  for q in questions)
         return candidates
 
     def _tend(self, project: str, board: BlastEngine, task: str,
@@ -599,6 +630,32 @@ class Scheduler:
                 return None
             running = self._running(project, task, state["entries"])
         return state, running
+
+    def _tend_questions(self, project: str, board: BlastEngine, task: str,
+                        state: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], Set[str]]]:
+        """The reconcile step of an open task that is not auto (driven by hand): only what its
+        threads need. Nothing else of the task is run, and its task handler is never called. Only
+        a task with a person's comment (an ``open`` reply, or any reply on a ``human`` item) is touched: its dead runs are finished (a crashed
+        comment turn gets its AGENT_FINISHED) and runs of dropped items stopped. Returns its fresh
+        state and running set, or None when there is nothing to do."""
+        entries = state.get("entries") or ()
+        humans = {k for k, it in items_of(entries).items() if it.role == HUMAN_ROLE}
+        if state.get("status") != "EXPLORING" or not any(
+                r.get("action") == HUMAN_REPLY and (r.get("open") or r.get("item") in humans) for r in entries):
+            return None
+
+        def reload() -> Optional[Dict[str, Any]]:
+            return board.get_blackboard_state()["tasks"].get(task)
+
+        if reconcile_runs(board, task, alive=self.alive):
+            state = reload()
+        if state is None or is_auto_task(state) or state["status"] != "EXPLORING":
+            return None
+        if self._stop_dropped(project, board, task, state):
+            state = reload()
+            if state is None:
+                return None
+        return state, self._running(project, task, state["entries"])
 
     def _stop_dropped(self, project: str, board: BlastEngine, task: str, state: Dict[str, Any]) -> int:
         """Stop every unfinished run whose item is dropped: kill its process group and finish the
@@ -643,15 +700,25 @@ class Scheduler:
         return self._try_start(project, state, item, self._running(project, task, state["entries"]), cwd)
 
     def _try_start(self, project: str, state: Dict[str, Any], item: Item, running: Set[str],
-                   cwd: str) -> Union[AgentCall, Refusal]:
-        """Start an item; return the call if an agent run was submitted, else why not."""
+                   cwd: str, *, comment: bool = False) -> Union[AgentCall, Refusal]:
+        """Start an item (``comment``: a comment turn on question ``item``); return the call if an
+        agent run was submitted, else why not."""
         try:
+            if comment:
+                return self._start_comment(project, state, item, running, cwd)
             return self._start_item(project, state, item, running, cwd)
         except Exception as exc:
             log.warning("project %s task %s: could not start item %s: %s",
                         project, state.get("task"), item.key, exc)
             self._wake.set()
             return Refusal("error", f"{type(exc).__name__}: {exc}")
+
+    def _defer(self, project: str, task: str, key: str, reason: str) -> Refusal:
+        """A deferral, logged only when its reason changed since the key was last deferred."""
+        if self._deferred.get((project, task, key)) != reason:
+            self._deferred[(project, task, key)] = reason
+            log.info("project %s task %s: item %s deferred (%s)", project, task, key, reason)
+        return Refusal(DEFERRED, reason)
 
     def _start_item(self, project: str, state: Dict[str, Any], item: Item, running: Set[str],
                     cwd: str) -> Union[AgentCall, Refusal]:
@@ -660,11 +727,7 @@ class Scheduler:
         if verdict.kind == SKIP:
             return Refusal(SKIPPED, f"item {item.key}: {verdict.reason or 'not ready'}")
         if verdict.kind == DEFER:
-            reason = verdict.reason or "deferred"
-            if self._deferred.get((project, task, item.key)) != reason:
-                self._deferred[(project, task, item.key)] = reason
-                log.info("project %s task %s: item %s deferred (%s)", project, task, item.key, reason)
-            return Refusal(DEFERRED, reason)
+            return self._defer(project, task, item.key, verdict.reason or "deferred")
         self._deferred.pop((project, task, item.key), None)
         if verdict.kind == DENY:
             self._block(project, task, item, verdict.reason or "denied")
@@ -672,6 +735,9 @@ class Scheduler:
         spec = self.specs.get(item.role)
         if spec is None:
             return Refusal(SKIPPED, f"no subscribed agent runs {item.role}")
+        live = self._comment_live(project, task, spec.name, state["entries"], but=item.key)
+        if live is not None:
+            return self._defer(project, task, item.key, f"{spec.name} comment turn on {live} is running")
         key: RunKey = (project, task, item.key)
         if not self._reserve(key, spec, cwd):
             return Refusal(DEFERRED, f"no capacity for {spec.name} (slots full, or this item is already running)")
@@ -685,7 +751,8 @@ class Scheduler:
                 if t.get("status") != "EXPLORING" or items_of(t["entries"]).get(item.key) != item:
                     return False
                 others = self._running(project, task, t["entries"], but=item.key)
-                return run_item_gates(self._item_gates(), item, t, frozenset(others)).allowed
+                return (run_item_gates(self._item_gates(), item, t, frozenset(others)).allowed
+                        and self._comment_live(project, task, spec.name, t["entries"], but=item.key) is None)
 
             assignment = RunAssignment(task=task, cwd=cwd, work=item_work(item, state), item=item.key,
                                        model=item.model)
@@ -696,6 +763,97 @@ class Scheduler:
             # After submission the worker owns cleanup; otherwise release here.
             if not submitted:
                 running.discard(item.key)
+                self._release_reservation(key)
+
+    # Single flight per session: a comment turn resumes a session that other runs of its role on the
+    # task may resume too (the planner's is shared by the task's planner items, and a root's is the
+    # item's own), and two processes must never resume one session at once. So a comment turn starts
+    # only while no run of its role is live on the task, and no run of that role starts on the task
+    # while a comment turn is live.
+
+    def _comment_live(self, project: str, task: str, role: str, entries: Sequence[Dict[str, Any]], *,
+                      but: Optional[str] = None) -> Optional[str]:
+        """The key of a comment turn of ``role`` live on the task (reserved here, or an active run on
+        the board), other than one on ``but``; None when there is none."""
+        with self._lock:
+            for key in self._comments:
+                lease = self._leases.get(key)
+                if key[:2] == (project, task) and key[2] != but and lease is not None and lease.role == role:
+                    return key[2]
+        for run in pair_runs(entries):
+            s = run["started"]
+            if (s.get("role") == role and is_comment_run(s) and s.get("item") != but
+                    and run_is_active(run, alive=self.alive)):
+                return s.get("item")
+        return None
+
+    def _role_live(self, project: str, task: str, role: str, entries: Sequence[Dict[str, Any]], *,
+                   but: Optional[str] = None) -> Optional[str]:
+        """What of ``role`` is live on the task (a reservation here, or an active run on the board),
+        other than on key ``but``: its item key, ``adhoc:<role>`` for a run with no item; None."""
+        with self._lock:
+            for key, lease in self._leases.items():
+                if key[:2] == (project, task) and key[2] != but and lease.role == role:
+                    return key[2] or adhoc_key(role)
+        for run in pair_runs(entries):
+            s = run["started"]
+            if s.get("role") == role and s.get("item") != but and run_is_active(run, alive=self.alive):
+                return s.get("item") or adhoc_key(role)
+        return None
+
+    def _comment_spec(self, entries: Sequence[Dict[str, Any]], key: str) -> Optional[RoleSpec]:
+        """The spec that answers comments on item ``key``: its role's (a ``human`` item: its asker's),
+        else the directing role's (``_director_role``)."""
+        director = self._director_role()
+        role = comment_responder(entries, key, director)
+        spec = self.specs.get(role) if role else None
+        return spec if spec is not None else self.specs.get(director) if director else None
+
+    def _start_comment(self, project: str, state: Dict[str, Any], root: Item, running: Set[str],
+                       cwd: str) -> Union[AgentCall, Refusal]:
+        """A comment turn on ``root``, an item that waits for a person: its comment gates (due, task,
+        session, then throttle and budget), single flight per session (``_role_live``), a reservation
+        keyed by the item in the answering role, and a claim that re-runs the deterministic checks
+        under the board lock. Never denied: a comment turn that cannot run waits for a later scan."""
+        task, entries = state["task"], state["entries"]
+        spec = self._comment_spec(entries, root.key)
+        if spec is None:
+            return Refusal(SKIPPED, f"item {root.key}: no subscribed agent answers its comments")
+        gates = comment_gates(self._director_role())
+        verdict = run_item_gates((*gates, *self._limit_gates), root, state, frozenset(running))
+        if verdict.kind == SKIP:
+            return Refusal(SKIPPED, f"item {root.key}: {verdict.reason or 'no comment turn due'}")
+        if verdict.kind != "allow":
+            return self._defer(project, task, root.key, verdict.reason or "deferred")
+        live = self._role_live(project, task, spec.name, entries, but=root.key)
+        if live is not None:
+            return self._defer(project, task, root.key, f"a {spec.name} run is live on {task} ({live})")
+        self._deferred.pop((project, task, root.key), None)
+        key: RunKey = (project, task, root.key)
+        if not self._reserve(key, spec, cwd):
+            return Refusal(DEFERRED, f"no capacity for {spec.name} (slots full, or this item is already running)")
+        with self._lock:
+            self._comments.add(key)
+        running.add(root.key)
+        submitted = False
+        try:
+            def validate_run(t: Dict[str, Any]) -> bool:
+                if t.get("status") != "EXPLORING" or items_of(t["entries"]).get(root.key) != root:
+                    return False
+                others = self._running(project, task, t["entries"], but=root.key)
+                return (run_item_gates(gates, root, t, frozenset(others)).allowed
+                        and self._role_live(project, task, spec.name, t["entries"], but=root.key) is None)
+
+            items = items_of(entries)
+            owner = items.get(root.by or "") if root.role == "human" else root
+            assignment = RunAssignment(task=task, cwd=cwd, work=comment_work(state, root.key),
+                                       item=root.key, model=owner.model if owner else None)
+            call = self._launch(project, spec, assignment, key, validate_run)
+            submitted = True
+            return call
+        finally:
+            if not submitted:
+                running.discard(root.key)
                 self._release_reservation(key)
 
     def _block(self, project: str, task: str, item: Item, reason: str) -> None:
@@ -731,7 +889,10 @@ class Scheduler:
             return Refusal(DEFERRED, verdict.reason or "deferred")
 
         def validate_run(t: Dict[str, Any]) -> bool:
-            return t.get("status") == "EXPLORING" and not any(
+            # one at a time per role and task, and never beside a comment turn in the role
+            if t.get("status") != "EXPLORING" or self._comment_live(project, task, spec.name, t["entries"]):
+                return False
+            return not any(
                 run["started"].get("role") == spec.name and run["started"].get("item") is None
                 and run_is_active(run, alive=self.alive) for run in pair_runs(t["entries"]))
 
@@ -839,6 +1000,7 @@ class Scheduler:
     def _release_reservation(self, key: RunKey) -> None:
         with self._lock:
             lease = self._leases.pop(key, None)
+            self._comments.discard(key)
         if lease is not None:
             self.slots.release(lease)
         self._wake.set()

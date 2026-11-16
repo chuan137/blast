@@ -55,9 +55,9 @@ function Changes({ changes: c, ctx }) {
     ${diff}</details>`;
 }
 
-// What an item that needs a person offers, on its amber card. Replying, rejecting and dropping take words,
-// so they open the item's thread with the composer focused (the question sits above it); Approve and
-// Retry take none and act here.
+// What a blocked item offers on its amber card. Replying and dropping take words, so they open the item's
+// thread with the composer focused; Retry takes none and acts here. An item that waits for a person has no
+// buttons here: its thread link is the way in (lib/models.js renderStoryBlock).
 function Actions({ actions: a, ctx }) {
   const has = (act) => a.buttons.some((b) => b.act === act);
   const open = () => ctx.openItem(a.key, { focus: true });
@@ -65,8 +65,9 @@ function Actions({ actions: a, ctx }) {
   return html`<div class="sb-actions" data-act-for=${a.key}>
     ${has('approve') ? html`<button type="button" class="sb-btn is-primary" data-act="approve" onClick=${() => act('approve')}>Approve</button>` : null}
     ${has('reply') ? html`<button type="button" class=${cx('sb-btn', !has('approve') && 'is-primary')} data-act="reply" onClick=${open}>
-      <${Icon} name="reply" />${a.waitsFor === 'answer' ? 'Answer' : 'Reply'}</button>` : null}
-    ${has('resolve') ? html`<button type="button" class="sb-btn" data-act="resolve" title="Close the question: the work after it may go on" onClick=${() => act('resolve')}>Resolve</button>` : null}
+      <${Icon} name="reply" />${a.human && a.waitsFor === 'answer' ? 'Answer' : 'Reply'}</button>` : null}
+    ${has('resolve') ? html`<button type="button" class="sb-btn" data-act="resolve" title=${a.buttons.find((b) => b.act === 'resolve').title}
+      onClick=${a.human ? () => act('resolve') : open}>${a.buttons.find((b) => b.act === 'resolve').label}</button>` : null}
     ${has('reject') ? html`<button type="button" class="sb-btn" data-act="reject" onClick=${open}>Reject…</button>` : null}
     ${a.session ? html`<button type="button" class="sb-btn is-ghost" data-act="session" title=${'Copy: ' + a.session} onClick=${() => ctx.copyText(a.session)}>Copy session</button>` : null}
     ${has('retry') ? html`<button type="button" class="sb-btn" data-act="retry" onClick=${() => act('retry')}>Retry</button>` : null}
@@ -79,13 +80,14 @@ function Actions({ actions: a, ctx }) {
 function ThreadLine({ thread: t, ctx }) {
   useTick(60000);
   return html`<div class="sb-thread">
-    ${t.label ? html`<button type="button" class="sb-thread-link" title="Open this item's thread" onClick=${() => ctx.openItem(t.key)}>
-      <${Icon} name="reply" />${t.label}</button>` : null}
+    ${t.label || t.reply ? html`<button type="button" class="sb-thread-link" title=${t.label ? "Open this item's thread" : 'Open the thread and reply'}
+      onClick=${() => ctx.openItem(t.key, t.reply ? { focus: !t.label } : undefined)}>
+      <${Icon} name="reply" />${t.label || 'Reply'}</button>` : null}
     ${t.label && (t.people || []).length ? html`<span class="sb-thread-ppl">${t.people.map((p) => html`<b key=${p.name} class=${p.person ? 'is-person' : null}
       style=${'--hue: ' + p.hue}>${p.name}</b>`)}</span>` : null}
     ${t.label && t.lastTs ? html`<span class="sb-thread-last">last reply ${relTime(t.lastTs)}</span>` : null}
     ${t.note ? html`<span class="sb-thread-note">${t.note}</span>` : null}
-  </div>`;
+  </div>${t.label && t.last ? html`<div class="q-last" title=${t.last.text}><b>${t.last.who}</b> ${t.last.text}</div>` : null}`;
 }
 
 // The hover bar of an item: reply in its thread, copy its session's resume command. acts: { reply, session }
@@ -144,8 +146,9 @@ export function QuestionBlock({ model: m, ctx }) {
           <${Icon} name="reply" />${t && t.label ? t.label : m.open ? 'Reply' : 'Open thread'}</button>
         ${t && t.label && (t.people || []).length ? html`<span class="sb-thread-ppl">${t.people.map((p) => html`<b key=${p.name}
           class=${p.person ? 'is-person' : null} style=${'--hue: ' + p.hue}>${p.name}</b>`)}</span>` : null}
-        ${t && t.label && t.lastTs ? html`<span class="sb-thread-last">last reply ${relTime(t.lastTs)}</span>` : null}
+        ${t && t.label && t.lastTs ? html`<span class="sb-thread-last">last comment ${relTime(t.lastTs)}</span>` : null}
       </div>
+      ${t && t.last ? html`<div class="q-last" title=${t.last.text}><b>${t.last.who}</b> ${t.last.text}</div>` : null}
       ${m.answer ? html`<div class="st-answer"><${SpeakerName} speaker=${m.answer.speaker} />
         <div class="st-answer-text" dangerouslySetInnerHTML=${raw(m.answer.html)}></div></div>` : null}
     </div>

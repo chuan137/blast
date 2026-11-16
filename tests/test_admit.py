@@ -2,8 +2,8 @@
 from blast.agents.runner import RoleSpec
 from blast.core.items import Item
 from blast.harness.admit import (
-    ALLOW, DEFER, DENY, SKIP, deps_gate, item_budget_gate, item_gates, item_retry_gate, item_roles_gate,
-    item_throttle_gate, role_traits, run_item_gates, writer_gate,
+    ALLOW, DEFER, DENY, SKIP, comment_gates, deps_gate, item_budget_gate, item_gates, item_retry_gate, item_roles_gate,
+    item_throttle_gate, role_traits, run_item_gates, session_gate, writer_gate,
 )
 from blast.harness.scheduling import Throttle
 
@@ -112,3 +112,40 @@ def test_item_gates_order_and_first_verdict_wins():
     entries = [_rec("a", "ghost", after=["zz"]), _rec("zz")]
     assert _verdict(entries, "a").kind == SKIP                       # deps before roles
     assert [g is deps_gate for g in _gates()][0]
+
+
+# -- comment turns on questions (docs/design/question-thread-plan.md) ------------------------
+
+def _question_board():
+    """Planner items ``p`` (done, asked ``q``) and ``p2``; question ``q`` with a reply; explorer ``x``."""
+    return [_rec("p", "planner"), {"action": "REPORT", "kind": "msg", "item": "p"}, _rec("p2", "planner"),
+            _rec("q", "human", by="p"), _rec("x", "explorer"),
+            {"action": "HUMAN_REPLY", "kind": "msg", "item": "q", "text": "9443", "open": True, "id": "t1.9"}]
+
+
+def test_session_gate_keeps_a_comment_turn_and_its_roles_runs_apart():
+    entries = _question_board()
+    comment = [*comment_gates()]
+    assert _verdict(entries, "q", gates=comment).kind == ALLOW
+    assert _verdict(entries, "q", running={"x"}, gates=comment).kind == ALLOW      # another role
+    v = _verdict(entries, "q", running={"p2"}, gates=comment)                      # a planner run is live
+    assert v.kind == DEFER and "p2" in v.reason
+    assert _verdict(entries, "p2", running={"q"}).kind == DEFER                    # a comment turn is live
+    assert _verdict(entries, "x", running={"q"}).kind == ALLOW
+    assert session_gate in _gates()
+    second = entries + [_rec("q2", "human", by="p2"),
+                        {"action": "HUMAN_REPLY", "kind": "msg", "item": "q2", "text": "y", "open": True}]
+    assert _verdict(second, "q2", running={"q"}, gates=comment).kind == DEFER      # one comment turn per role
+
+
+def test_comment_gates_skip_what_is_not_due_and_defer_on_the_task_budget():
+    entries = _question_board()
+    comment = [*comment_gates()]
+    assert _verdict(entries, "q", running={"q"}, gates=comment).kind == SKIP        # its turn is reserved
+    ran = entries + [{**_start("q", 1, "planner"), "work": {"kind": "comment", "reply": "t1.9"}}, _finish(1)]
+    assert _verdict(ran, "q", gates=comment).kind == SKIP                           # answered (or failed)
+    assert _verdict(entries + [{"action": "HOLD", "kind": "msg"}], "q", gates=comment).kind == SKIP
+    task = {"entries": entries + [{"action": "AGENT_FINISHED", "kind": "event", "started": "x", "cost_usd": 3}],
+            "max_cost_usd": 2}
+    item = Item.from_record(entries[3])
+    assert run_item_gates(comment, item, task, frozenset()).kind == DEFER

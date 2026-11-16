@@ -69,7 +69,11 @@ from .items import (
     ItemLimits,
     ItemRejected,
     RoleTraits,
+    awaits_approval,
+    comment_due,
     is_asked,
+    is_comment_run,
+    root_kind,
     dependants,
     held,
     is_auto_task,
@@ -1023,8 +1027,16 @@ class BlackboardMixin:
 
     def reply_task(self, task: str, summary: str, *, item: str, author: str = "human",
                    refs: Optional[List[str]] = None, reject: bool = False, fresh: bool = False,
-                   roles: Optional[Mapping[str, RoleTraits]] = None, via: Optional[str] = None) -> str:
+                   roles: Optional[Mapping[str, RoleTraits]] = None, via: Optional[str] = None,
+                   open: Optional[bool] = None) -> str:
         """A person's HUMAN_REPLY on item ``item`` of ``task`` (docs/design/item-threads.md, Reply semantics).
+
+        ``open``: the reply only discusses (docs/design/question-thread-plan.md): it is a comment in
+        the item's thread, gets one comment turn when the item waits for a person, and changes no
+        state: it does not answer an ASK, approve, clear a block or make the item runnable; only
+        ``resolve_item`` does. None (the default) means open when the item waits for a person (it is
+        asked, it reported and awaits approval, or it is a ``human`` item) and not otherwise, where the
+        reply keeps the meaning below. A rejecting reply is never open.
 
         An accepting reply is taken on any item that is not dropped and not a director's (``roles``
         says which roles direct): it goes on the conversation of a ``human`` item (which stays open until
@@ -1050,16 +1062,18 @@ class BlackboardMixin:
                 if it.role != HUMAN_ROLE and not is_asked(t["entries"], item) and not self._awaits_approval(t, it):
                     raise ItemRejected(f"item {item!r} is neither a {HUMAN_ROLE!r} item, nor asking a question, "
                                        f"nor waiting for approval: drop it instead of rejecting it")
-            else:
+            root = root_kind(t, item) is not None
+            discuss = (not reject) and (root if open is None else bool(open))
+            if not reject:
                 if it.role == HUMAN_ROLE and st == "done":
                     raise ItemRejected(f"item {item!r} is done: there is nothing to reply to")
-                if roles and it.role in roles and roles[it.role].directs:
+                if roles and it.role in roles and roles[it.role].directs and not (root and discuss):
                     raise ItemRejected(f"item {item!r} is the planner's: send a task-level message instead "
                                        f"of replying to it")
             found = _reply_refs(summary, items_of(t["entries"]))
             extra = {"via": via} if via else {}
-            if it.role == HUMAN_ROLE and not reject:
-                extra["open"] = True  # the conversation goes on: only a RESOLVE closes a question
+            if discuss:
+                extra["open"] = True  # the thread goes on: only Resolve changes the item
             writes = [self._put(state, task, HUMAN_REPLY, author=author, item=item, text=summary,
                                 reject=bool(reject), fresh=bool(fresh), summary=summary,
                                 refs=list(refs or []) + [r for r in found if r not in (refs or [])], **extra)]
@@ -1229,18 +1243,78 @@ class BlackboardMixin:
 
         return self._write_items(task, build)[0]["id"]
 
-    def resolve_item(self, task: str, key: str, *, author: str = "human", via: Optional[str] = None) -> str:
-        """RESOLVE a ``human`` item: a person is satisfied with the answer and the work after it may go on.
-        Refused for any other item, and for one that is done or dropped."""
+    def resolve_item(self, task: str, key: str, *, author: str = "human", via: Optional[str] = None,
+                     note: Optional[str] = None) -> str:
+        """Resolve item ``key``, which waits for a person: the one state change of its thread
+        (docs/design/question-thread-plan.md). ``note`` is the person's conclusion, stored as the
+        record's ``text`` and ``summary``. What is written depends on how the item waits:
+
+        - awaiting approval (an ``approve`` item without its APPROVE, reported or not): APPROVE. A
+          reported item becomes done and its dependants may start; one that has not run may start.
+          An unanswered ASK on it is closed by the APPROVE.
+        - asked (an unanswered ASK): the answer, a HUMAN_REPLY with ``resolve: true`` (not ``open``).
+          The item runs again, resuming its session, with the note as the answer. The note is
+          required: ItemRejected without one.
+        - a ``human`` item: RESOLVE (the note is optional).
+
+        ItemRejected for an item that is done, dropped or blocked, or waits for no person. A
+        comment turn running meanwhile finishes and changes nothing. Returns the record's id."""
+        note = note.strip() if isinstance(note, str) else ""
+        if note:
+            note = _require_summary(note)
+
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             it = self._item_of(t, key)
-            if it.role != HUMAN_ROLE:
-                raise ItemRejected(f"item {key!r} is not a {HUMAN_ROLE!r} item: only a question for a person is resolved")
             st = item_state(t, key)
-            if st in ("done", "dropped"):
+            if st in ("done", "dropped", "blocked"):
                 raise ItemRejected(f"item {key!r} is already {st}")
-            extra = {"via": via} if via else {}
-            return [self._put(state, task, RESOLVE, author=author, item=key, summary=f"resolve {key}", **extra)]
+            extra: Dict[str, Any] = {"via": via} if via else {}
+            if note:
+                extra["text"] = note
+            if it.role == HUMAN_ROLE:
+                return [self._put(state, task, RESOLVE, author=author, item=key, summary=note or f"resolve {key}",
+                                  **extra)]
+            reported = awaits_approval(t, key)
+            if reported or (not is_asked(t["entries"], key) and self._awaits_approval(t, it)):
+                return [self._put(state, task, APPROVE, author=author, item=key, summary=note or f"approve {key}",
+                                  **extra)]
+            if is_asked(t["entries"], key):
+                if not note:
+                    raise ItemRejected(f"item {key!r} asked a question: resolving it needs a note, which is the "
+                                       f"answer its next run reads")
+                return [self._put(state, task, HUMAN_REPLY, author=author, item=key, text=note, summary=note,
+                                  reject=False, fresh=False, refs=_reply_refs(note, items_of(t["entries"])),
+                                  resolve=True, **({"via": via} if via else {}))]
+            raise ItemRejected(f"item {key!r} does not wait for a person: there is nothing to resolve")
+
+        return self._write_items(task, build)[0]["id"]
+
+    def retry_comment_turn(self, task: str, key: str, *, author: str = "human") -> str:
+        """Run the last comment turn of item ``key`` again, after it failed: a RETRY with
+        ``comment: true`` on the item's key. A RETRY after the item's last comment turn makes the
+        turn due again (``core.items.comment_due``); with ``comment`` set it touches nothing else (no
+        block cleared, no ASK closed, no attempt count restarted). Works on any item that waits for a
+        person (``core.items.root_kind``), a legacy ``human`` item included.
+
+        Refused for an item that waits for no person (done, dropped, blocked, or not a root), one with
+        no comment turn yet, one whose turn is running (its last comment turn has no AGENT_FINISHED),
+        and one whose turn is already due. Returns the RETRY id."""
+        def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
+            self._item_of(t, key)
+            st = item_state(t, key)
+            if st in ("done", "dropped", "blocked"):
+                raise ItemRejected(f"item {key!r} is {st}: there is no comment turn to retry")
+            if root_kind(t, key) is None:
+                raise ItemRejected(f"item {key!r} does not wait for a person: it has no comment turns")
+            runs = [r for r in pair_runs(t["entries"], item=key) if is_comment_run(r["started"])]
+            if runs and runs[-1]["finished"] is None:
+                raise ItemRejected(f"item {key!r}: a comment turn is running")
+            if comment_due(t, key, default_role="*"):  # some role answers: which is the scheduler's concern
+                raise ItemRejected(f"item {key!r}: a comment turn is already due")
+            if not runs:
+                raise ItemRejected(f"item {key!r} has no reply for a comment turn to answer")
+            return [self._put(state, task, RETRY, author=author, item=key, comment=True,
+                              summary=f"retry comment on {key}")]
 
         return self._write_items(task, build)[0]["id"]
 

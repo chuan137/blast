@@ -24,6 +24,7 @@ from .runner import RunContext
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 ITEM_KIND = "item"  # ``work["kind"]`` of an item run (``harness.scheduler.item_work``)
+COMMENT_KIND = "comment"  # ``work["kind"]`` of a comment turn on a question (a ``human`` item)
 
 
 def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) -> Dict[str, Any]:
@@ -95,7 +96,7 @@ def retry_note(entries: Iterable[Mapping[str, Any]], key: str) -> Optional[Dict[
             continue
         if rec.get("action") == BLOCKED:
             return None
-        if rec.get("action") == RETRY:
+        if rec.get("action") == RETRY and not rec.get("comment"):  # a comment turn's RETRY is no note
             text = rec.get("prompt")
             if not isinstance(text, str) or not text.strip():
                 return None
@@ -120,6 +121,76 @@ def read_prompt(*parts: str) -> str:
 def is_item_run(ctx: RunContext) -> bool:
     """A run of a work item, as opposed to a turn of the turn loop on a task driven by hand."""
     return (ctx.work or {}).get("kind") == ITEM_KIND
+
+
+def is_comment_turn(ctx: RunContext) -> bool:
+    """A headless turn that answers a person's comment in an item's thread: ``ctx.item`` is the
+    item that waits for a person, ``ctx.work`` is ``core.items.comment_work``: ``{"kind": "comment",
+    "item", "root", "title", "question", "by", "under", "under_refs", "reply"}``."""
+    return (ctx.work or {}).get("kind") == COMMENT_KIND
+
+
+def comment_system(ctx: RunContext) -> str:
+    """The system prompt of a comment turn, for any role. It never asks for a REPORT: the turn's
+    final message is the comment and the board is not changed."""
+    return (f"You are {ctx.author}, answering a person's comment in the thread of item {ctx.item} of blast "
+            f"task {ctx.task}.\n\n{read_prompt('comment_turn.md')}")
+
+
+_WAITS = {"asked": "it asked a person a question and waits for their answer",
+          "approval": "it reported and waits for a person's approval"}
+
+
+def comment_prompt(ctx: RunContext) -> str:
+    """The first prompt of a comment turn: the new comment(s), oldest first. A resumed session
+    already knows the item and its question; a fresh one (``not ctx.resume``) is told what the
+    thread is about and how to read the rest from the board. ``work["root"]`` (``core.items.root_kind``)
+    says how the item waits: ``asked``, ``approval``, or ``question`` (a legacy ``human`` item)."""
+    work = thaw(ctx.work or {})
+    reply = work.get("reply") or {}
+    key, root = work.get("item"), work.get("root")
+    out: List[str] = []
+    if root in _WAITS:
+        if ctx.resume:
+            out += [f"A person commented on the thread of item `{key}` ({_WAITS[root]}). Answer the comment; "
+                    f"do not redo the item's work.", ""]
+        else:
+            out.append(f"You are starting a new session. The thread is on item `{key}` "
+                       f"({work.get('title') or key}) of the task: {_WAITS[root]}. Read what you need from the "
+                       f"board before you answer (`blast bb show` shows the item).")
+            if work.get("report"):
+                files = "".join(f", then `blast bb ref {r}`" for r in work.get("report_refs") or [])
+                out += ["", f"The item's result is board record `{work['report']}`: read it first with "
+                            f"`blast bb ref {work['report']}`{files}."]
+            if root == "asked" or reply.get("question"):
+                out += ["", "The question:", _indent(work.get("question") or "(no text)")]
+            out.append("")
+    elif not ctx.resume:
+        if work.get("by"):
+            out.append(f"You are starting without the earlier conversation. The question thread is "
+                       f"`{key}`, asked by item `{work['by']}`.")
+        else:
+            out.append(f"You are starting a new session. The question thread is `{key}`: a person "
+                       f"wrote this question; no item of the task asked it, and you have not worked on this task "
+                       f"in this session. Read what you need from the board before you answer.")
+        out += ["", "The question:", _indent(work.get("question") or "(no text)"), ""]
+    if not ctx.resume and work.get("under"):
+        out += [f"The item hangs under board message `{work['under']}`: read it first with "
+                f"`blast bb ref {work['under']}`."]
+        out += [f"Attached to it: `{r}`, read it with `blast bb ref {r}`." for r in work.get("under_refs") or ()]
+        out.append("")
+    unanswered = list(reply.get("earlier") or []) + [reply]
+    out.append("New comment:" if len(unanswered) == 1 else "New comments, oldest first:")
+    for c in unanswered:
+        out += ["", f"{c.get('author') or 'a person'} ({c.get('reply')}):", _indent(c.get("text") or "(empty)")]
+    refs = expanded_lines(reply.get("expanded"))
+    if refs:
+        out += [""] + refs
+    if not ctx.resume:
+        out += ["", "Run `blast bb show` to read this item, and `blast bb ref <id>` for any board "
+                    "record (an id such as `t12.3`) or attached file (`refs/...`), if you need more than this."]
+    out += ["", "Reply once, then stop. Your final message is posted as your comment."]
+    return "\n".join(out)
 
 
 def thaw(value: Any) -> Any:
@@ -218,11 +289,20 @@ def reply_lines(reply: Any, resumed: bool) -> List[str]:
             out.append(f"- {e.get('reply')}{by}:")
             out.append(_indent(e.get("text") or "", "    "))
         out.append("")
+    comments = [] if resumed else reply.get("comments") or []  # a resumed session took part in them
     if resumed:
-        out.append(f"A person answered your question{who}:" if reply.get("ask") else f"A person replied on this item{who}:")
+        out.append(f"A person resolved your question{who}; the resolution is the answer:" if reply.get("resolve")
+                   else f"A person answered your question{who}:" if reply.get("ask")
+                   else f"A person replied on this item{who}:")
     elif reply.get("ask"):
         out.append(f"You asked a person: {reply.get('question') or '(question not recorded)'}")
-        out.append(f"The answer{who}:")
+        if comments:
+            out += ["", "The discussion that followed, oldest first:"]
+            for c in comments:
+                out.append(f"- {c.get('author') or ('the agent' if c.get('agent') else 'a person')}:")
+                out.append(_indent(c.get("text") or "", "    "))
+            out.append("")
+        out.append(f"The resolution{who}:" if reply.get("resolve") else f"The answer{who}:")
     elif reply.get("ran"):
         out.append(f"A person replied on this item after its earlier runs{who} (this is a new session):")
     else:

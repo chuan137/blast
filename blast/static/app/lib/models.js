@@ -4,7 +4,7 @@
 import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
-import { threadCounts, composerModel, runResumeCommand } from './thread.js';
+import { threadCounts, composerModel, runResumeCommand, resolveKind } from './thread.js';
 const { FOLDED, FORCED_STOPS, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
 const { cleanLead, escapeHtml, renderInline, renderLead, renderRich, splitSummary } = T;
 const { fmtClock, fmtFull, plural, relTime, shortAge, statusLabel, statusDot, taskLabel } = F;
@@ -112,8 +112,7 @@ export function renderStoryBlock(task, b) {
   var plannedTag = [attempt > 1 ? 'attempt ' + attempt : '', isReady ? 'ready' : waitsOn.length ? 'after ' + waitsOn.join(', ') : ''].filter(Boolean).join(' · ');
   var tag = { blocked: attempt > 1 ? 'blocked · attempt ' + attempt : 'blocked', dropped: 'dropped',
     running: attempt > 1 ? 'working · attempt ' + attempt : 'working', done: attempt > 1 ? 'attempt ' + attempt : '',
-    planned: plannedTag,
-    you: it.waits_for === 'answer' ? 'needs your answer' : 'needs your approval' }[st];
+    planned: plannedTag }[st];   // an item that waits for a person says so with its ? marker alone
   var stateTip = { planned: isReady ? 'Ready' : 'Planned', running: 'Working', done: isResult ? 'Result' : 'Done',
     blocked: 'Blocked', dropped: 'Dropped',
     you: it.waits_for === 'answer' ? 'Needs your answer' : 'Needs your approval' }[st] || st;
@@ -133,8 +132,10 @@ export function renderStoryBlock(task, b) {
     else body = text(reply.text || reply.summary);
   } else if (st === 'blocked' && blk) {
     body = text(blk.reason || blk.summary);
-  } else if (st === 'you' && it.question) {
-    body = '<b>Asks:</b> ' + text(it.question);
+  } else if (st === 'you' && (rep || it.question)) {
+    // what it waits with: its result (a report that awaits approval), then what it asks
+    body = (rep ? text(rep.summary) : '') + (it.question ? '<div class="sb-asks"><b>Asks:</b> ' + text(it.question) + '</div>' : '');
+    if (rep) files = entryFiles(rep);
   } else if (st === 'you') {
     body = escapeHtml(it.waits_for === 'answer' ? 'Waiting for a person to answer.' : 'Starts once a person approves it.');
   }
@@ -167,8 +168,12 @@ export function renderStoryBlock(task, b) {
   // the rail marker's glyph; its shape and colour come from the state (CSS)
   var mark = isResult || st === 'done' ? (isLogic ? '' : '✓') : { blocked: '!', you: '?', dropped: '–' }[st] || '';
 
-  var actionsModel = itemActionsModel(task, it);
-  if (actionsModel && question) actionsModel.session = asker.session;   // the agent that asks, to talk it over
+  // An item that waits for a person shows no buttons here: its one way in is the thread link ("Reply", then
+  // "N replies"). Resolve and Reject sit in the thread, under what the agent wrote, and say what they do.
+  var actionsModel = st === 'you' ? null : itemActionsModel(task, it);
+  var link = threadLink(task, it);
+  if (!link && st === 'you') link = { key: it.key, label: '', people: [], lastTs: 0, note: '', last: null };
+  if (link && st === 'you') link.reply = true;
 
   return { kind: 'story', model: {
     st: st, ready: isReady, result: isResult, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
@@ -182,10 +187,10 @@ export function renderStoryBlock(task, b) {
     tag: question ? '' : tag || '', bad: bad ? run.outcome : '',
     meta: meta.join(' · '), bodyHtml: body, answer: answer, spec: spec,
     changes: st === 'done' ? changesModel(task, it) : null, actions: actionsModel,
-    files: files.map(fileModel), thread: threadLink(task, it),
+    files: files.map(fileModel), thread: link,
     // the hover actions: reply in the item's thread (where its composer takes one) and copy the session's
     // resume command; a block that already shows its own buttons (it needs you) gets none
-    acts: actionsModel || isLogic ? null : {
+    acts: actionsModel || isLogic || st === 'you' ? null : {
       reply: composerModel(task, it, null).visible,
       session: question ? asker.session : st !== 'running' ? runResumeCommand(run) : '',
     },
@@ -202,6 +207,13 @@ export function askerOf(task, it) {
   return { key: by, role: role, session: runs.length ? runResumeCommand(runs[runs.length - 1]) : '' };
 }
 
+// Who a question reads as written by: the asking agent (its role), else, for a question no item asked, the
+// person who added it (``added_by``), else the author of the message it hangs under.
+export function questionAuthor(it, ask, parent) {
+  if (ask.role) return ask.role === 'planner' ? 'claude-planner' : ask.role;
+  return it.added_by || (parent && parent.author) || 'agent';
+}
+
 // A question item as the agent's message to the person: the asker's pill in front (the director item that
 // raised it, else the author of the message it hangs under), "@you" and the question, and under it the line
 // into its thread ("1 reply · you · last reply …", or "Reply" before anyone wrote). The conversation lives in
@@ -210,7 +222,7 @@ export function askerOf(task, it) {
 export function questionModel(task, b, parent) {
   var it = b.it, st = storyState(it), open = st === 'you' || st === 'planned';
   var ask = askerOf(task, it);
-  var author = ask.role ? (ask.role === 'planner' ? 'claude-planner' : ask.role) : (parent && parent.author) || 'agent';
+  var author = questionAuthor(it, ask, parent);
   var last = st === 'done' ? lastOf((b.entries || []).filter(function(e) { return e.action === 'HUMAN_REPLY' && !e.reject; })) : null;
   var link = threadLink(task, it);
   return { kind: 'question', model: {
@@ -224,6 +236,8 @@ export function questionModel(task, b, parent) {
   } };
 }
 
+export function commentCount(n) { return n + (n === 1 ? ' comment' : ' comments'); }
+
 export function replies(n) { return n + (n === 1 ? ' reply' : ' replies'); }
 
 // The line under an item once its thread has a conversation (Slack's rule: no replies, no link):
@@ -234,22 +248,26 @@ export function threadLink(task, it) {
   if (!task._threadCounts) task._threadCounts = threadCounts(task);
   var c = task._threadCounts[it.key];
   if (!c) return null;
-  var note = c.queued ? replies(c.queued) + ' queued · runs after this turn'
+  var note = c.thread ? ''   // a root's replies wait for the agent's comment turn, not for a run of the item
+    : c.queued ? replies(c.queued) + ' queued · runs after this turn'
     : c.pending && it.role !== 'human' && (it.state === 'ready' || it.state === 'waiting') ? 'reply waiting for its turn' : '';
   if (!c.count && !note) return null;
   var people = c.people.map(function(a) { return { name: /^human$/i.test(a) ? 'you' : a, hue: 'var(--accent-cyan)', person: true }; });
   if (c.answers) people.push({ name: it.role || 'agent', hue: ROLE_HUE[it.role] || 'var(--text-sub)', person: false });
-  return { key: it.key, label: c.count ? replies(c.count) : '', people: people, lastTs: c.lastTs, note: note };
+  // a question's conversation is comments (the person's and the agent's); the line shows the last one's first line
+  var q = it.role === 'human';
+  return { key: it.key, label: c.count ? (q ? commentCount(c.count) : replies(c.count)) : '', people: people, lastTs: c.lastTs, note: note,
+    last: (q || c.thread) && c.count && c.last && c.last.text ? { who: c.last.person ? (/^human$/i.test(c.last.author) ? 'you' : c.last.author) : c.last.author, text: c.last.text } : null };
 }
 
 export function itemActionsModel(task, it) {
   var acts = itemActions(it);
   if (!acts.length) return null;
-  var label = { reply: it.waits_for === 'answer' ? 'Send answer' : 'Reply', resolve: 'Resolve', reject: 'Reject', approve: 'Approve', retry: 'Retry', drop: 'Drop' };
+  var label = { reply: 'Reply', resolve: resolveKind(it).label, reject: 'Reject', approve: 'Approve', retry: 'Retry', drop: 'Drop' };
   return {
-    taskId: task.id || '', key: it.key, id: (task.id || '') + ':' + it.key, input: it.waits_for === 'approval', waitsFor: it.waits_for || null,
-    hint: it.waits_for === 'answer' ? 'Your answer…' : it.waits_for === 'approval' ? 'Reason (needed to reject)…' : 'Reply to clear the block (needed to drop: the reason)…',
-    buttons: acts.map(function(a) { return { act: a, label: label[a] }; }),
+    taskId: task.id || '', key: it.key, id: (task.id || '') + ':' + it.key, input: false, human: it.role === 'human', waitsFor: it.waits_for || null,
+    hint: it.waits_for ? 'Reply to the agent…' : 'Reply to clear the block (needed to drop: the reason)…',
+    buttons: acts.map(function(a) { return { act: a, label: label[a], title: a === 'resolve' ? resolveKind(it).title : '' }; }),
   };
 }
 

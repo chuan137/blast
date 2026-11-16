@@ -55,7 +55,9 @@ blast bb report --blocked --reason "<what stops it, what you changed on the way>
 
 When you cannot go on until a person decides something (a choice between
 options, a missing credential, an unclear requirement), prefer asking over
-blocking: your session is kept and resumed with the answer.
+blocking: your question starts a thread on the item. The person may discuss it
+with you there (each comment gets one reply that changes nothing); when they
+resolve it, your session is resumed with the resolution as the answer.
 
 ```bash
 blast bb report --ask "<the question, with the options and your recommendation>"

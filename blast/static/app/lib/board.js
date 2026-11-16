@@ -239,8 +239,8 @@ export function lastOf(list, action) {
 // the dashboard no longer writes RETRY). POST /api/items/<action>.
 export function itemActions(it) {
   // a question for a person: talk it over (reply), close it when it is good (resolve), or refuse it
-  if (it.waits_for === 'answer') return it.role === 'human' ? ['reply', 'resolve', 'reject'] : ['reply', 'reject'];
-  if (it.waits_for === 'approval') return ['approve', 'reject'];
+  // an item that waits for a person is a thread root: Reply is a comment, Resolve closes it with a note
+  if (it.waits_for === 'answer' || it.waits_for === 'approval') return ['reply', 'resolve', 'reject'];
   if (it.state === 'blocked') return ['reply', 'drop'];
   return [];
 }

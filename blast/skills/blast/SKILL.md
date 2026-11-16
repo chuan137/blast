@@ -25,19 +25,20 @@ When invoked as `/blast $ARGUMENTS`:
 
 2. **`<task>` or `show <task>` (e.g. `/blast t12` or `/blast show t12`):**
    - Run `blast bb show <task>`.
-   - Summarize the task's target, status, and work items (done, ready/planned, blocked, or `human` items waiting for a person).
+   - Summarize the task's target, status, and work items (done, ready/planned, blocked, or items waiting for a person: asked a question or awaiting approval).
    - If the task has actionable items, call `AskUserQuestion` so the user can pick:
      - A planned/ready item to work on now (`<task>/<key>`)
-     - A `human` item to answer (`blast bb reply <task>/<key> --summary "..."`)
-     - An item awaiting approval (`blast bb approve <task>/<key>` or `reject --reason "..."`)
+     - An item that asked a question (`--ask`): discuss it (`blast bb reply <task>/<key> --summary "..."`; the item's session answers once, nothing changes) or resolve it with the answer (`blast bb settle <task>/<key> --note "..."`; the item then runs again with the note as the answer)
+     - An item awaiting approval (`blast bb approve <task>/<key>` or `reject --reason "..."`; a reply only discusses it)
+     - A legacy `human` item (old boards): `blast bb settle <task>/<key>` closes it
      - A blocked item to retry or drop (`blast bb retry|drop <task>/<key>`)
-     - Any open item to reply to: answer it, clear a block, or follow up on a done one (`blast bb reply <task>/<key> --summary "..." [--fresh]`)
+     - Any other open item to reply to: clear a block, or follow up on a done one (`blast bb reply <task>/<key> --summary "..." [--fresh]`)
 
 3. **`<task>/<key>` or `work <task>/<key>` (e.g. `/blast t12/audit`):**
    - Run `blast bb show <task> --item <key>` to load the item's payload (target, `Success:` criterion) and the reports of the items it waits for; open cited handoffs or attachments with `blast bb ref refs/<file>`.
    - If it prints a `worktree:` line, `cd` into that path before editing, so the item's changes land with the rest of the task. If the worktree is not made yet, create it with `git worktree add <path> -b blast/<task>` (or check out the existing branch).
-   - If the item's role is `human`, ask the user for their answer (if not already given) and run `blast bb reply <task>/<key> --summary "..."`.
-   - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "..." --handoff "..."` (or `--ask "..."` when a person's decision would unblock it: the item waits for `blast bb reply` and resumes with the answer; or `--blocked --reason "..."` when the success criterion cannot be met).
+   - If the item is waiting for a person (it asked, or awaits approval), ask the user what they decide (if not already given), then resolve it: `blast bb settle <task>/<key> --note "<answer>"`, or `blast bb approve <task>/<key>`. A `blast bb reply` only discusses it.
+   - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "..." --handoff "..."` (or `--ask "..."` when a person's decision would unblock it: the item waits for a person, who may discuss it with `blast bb reply` and resolves it with `blast bb settle --note`, and it then resumes with the note as the answer; or `--blocked --reason "..."` when the success criterion cannot be met).
 
 4. **`new [title]` or `declare ...`:**
    - Choose the right shape under **Putting work on the board** below (quick 1-item task via `blast bb add --new`, co-planned manual DAG, or planner-driven `--auto` task).
@@ -81,7 +82,7 @@ blast mem query "..." [--scope all]                  # search long-term memory
 ```
 
 Roles: `explorer` (reads and measures), `implementer` (writes code),
-`reviewer`, `human` (a question or task for a person). Agents
+`reviewer`, and legacy `human` items on old boards (nothing new creates them: a question for a person is `--ask` on the item that needs the answer). Agents
 (`blast-server`) only work on tasks tagged `auto`.
 
 ## Putting work on the board
@@ -158,12 +159,13 @@ passed via `--item <key>`):
   no `#` title banner, metadata header, horizontal rules, tables, or heavy bolding).
   When a person's decision would unblock the work, prefer
   `blast bb report [task] [--item <key>] --ask "..."`: the item waits for the
-  answer (`blast bb reply`) and the run resumes with it. When the success
+  answer: the person may discuss it with `blast bb reply`, and resolves it
+  with `blast bb settle --note "..."`; the run then resumes with the note as the answer. When the success
   criterion cannot be met at all, end with
   `blast bb report [task] [--item <key>] --blocked --reason "..."` instead.
-- A `human` item, or an item that asked with `--ask`, is answered with `blast bb reply <task>/<key> --summary "..."`.
+- An item that asked with `--ask` (or awaits approval) is a thread: `blast bb reply <task>/<key> --summary "..."` discusses (the item's session answers once and changes nothing), and only `blast bb settle <task>/<key> --note "..."` answers it (`approve` for an approval). Legacy `human` items are closed with `settle`.
 - `blast bb reply` works on any item that is not dropped, a planner's, or on a closed task; the
-  item's state decides what it does. On a blocked item it clears the block, on a done item it is a
+  item's state decides what it does. On an asked or approval-waiting item it only discusses; on a blocked item it clears the block, on a done item it is a
   follow-up (the item reopens; its dependants that are done stay done), on a running item it waits
   for the run to end, on an item that never ran it adds to the brief. The next run resumes the
   item's latest session with the reply and does not count as an attempt; `--fresh` starts a new

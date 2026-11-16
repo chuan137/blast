@@ -257,7 +257,7 @@
       width: 1.5px; background: var(--border-medium); }
     .stream > :first-child::before { top: 12px !important; }
     .stream .msg > *, .stream .evt > * { position: relative; z-index: 1; }
-    .stream :is(.msg.is-person, .sb-running, .sb-blocked, .sb-you, .sb-result) + :is(.msg, .evt, .sb)::before { top: 12px; }
+    .stream :is(.msg.is-person, .sb-running, .sb-blocked, .sb-result) + :is(.msg, .evt, .sb)::before { top: 12px; }
     .msg-dot { width: 8px; height: 8px; margin-top: 7px; border-radius: 999px; background: var(--hue); box-shadow: 0 0 0 3px var(--bg-canvas); }
     .face { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin-top: 0; border-radius: 999px;
       font-size: 9.5px; font-weight: 700; letter-spacing: .02em; color: var(--accent-cyan);
@@ -441,14 +441,17 @@
     .sb-planned .sb-title { font-size: 13.5px; font-weight: 500; color: var(--text-main); }
     .sb-running { margin: 10px 0; padding: 12px 14px 14px calc(var(--text-x) - 1px); background: color-mix(in srgb, var(--accent-blue) 5%, var(--bg-surface));
       border-color: color-mix(in srgb, var(--accent-blue) 35%, transparent); animation: sb-glow 2.4s ease-in-out infinite; }
-    .sb-running::before, .sb-blocked::before, .sb-you::before { display: none; }
+    .sb-running::before, .sb-blocked::before { display: none; }
     .sb-running .sb-mark { left: calc(var(--rail) - 10px); top: 15px; width: 18px; background: transparent; }
     .sb-running .sb-tag { color: var(--accent-blue); }
     .sb-running .dots i { background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
     .sb-running .dots i:nth-child(2) { animation-delay: .16s; }
     .sb-running .dots i:nth-child(3) { animation-delay: .32s; }
     @keyframes sb-glow { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-blue) 12%, transparent); } }
-    .sb-blocked, .sb-you { --sb-hue: var(--accent-amber) !important; margin: 10px 0; padding: 12px 14px 14px calc(var(--text-x) - 1px);
+    /* an item that waits for a person is a plain block: its amber ? marker is the whole signal */
+    .sb-you { --sb-hue: var(--accent-amber) !important; }
+    .sb-asks { margin-top: 6px; }
+    .sb-blocked { --sb-hue: var(--accent-amber) !important; margin: 10px 0; padding: 12px 14px 14px calc(var(--text-x) - 1px);
       background: color-mix(in srgb, var(--accent-amber) 5%, var(--bg-surface));
       border-color: color-mix(in srgb, var(--accent-amber) 38%, transparent); }
     .sb-blocked .sb-tag, .sb-you .sb-tag { color: var(--accent-amber); }
@@ -705,6 +708,7 @@
     .th-copy { font-size: 11px; color: var(--text-faint); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0 4px; margin-left: 2px; }
     .th-copy:hover { color: var(--text-main); }
     .th-brief { margin-top: 10px; font-size: 13px; line-height: 1.6; color: var(--text-sub); }
+    .th-brief.is-alone { margin: 0 0 4px; }
     .th-brief-l { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-right: 6px; }
     .th-faint { color: var(--text-faint); font-size: 12px; }
     /* The same left column as the main thread: speakers on one centre line, text from one edge */
@@ -757,6 +761,18 @@
     .th-sys::before, .th-sys::after { content: ''; flex: 1; height: 1px; background: var(--border-subtle); }
     .th-status { margin: 18px 0 4px; padding-top: 10px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-faint); }
     .th-status.is-working { color: var(--text-sub); }
+    .th-resolved { margin: 10px 0 4px calc(var(--gutter) + var(--gap)); padding-top: 8px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-faint); }
+    .th-resolved-note { margin-top: 2px; font-size: 13px; color: var(--text-sub); }
+    .cmp-err { font-size: 12px; color: var(--accent-amber); }
+    .th-wait { font-size: 12.5px; line-height: 22px; }
+    .th-cfail { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; margin: 4px 0 4px calc(var(--gutter) + var(--gap)); font-size: 12px; color: var(--text-faint); }
+    .th-cfail-why { max-width: 60ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .th-cfail-btn { color: var(--accent-blue); font-weight: 600; font-size: 12px; }
+    .th-cfail-btn:hover { text-decoration: underline; text-underline-offset: 2px; }
+    .th-concl { margin-top: 8px; padding-left: 12px; border-left: 2px solid var(--border-medium); font-size: 13.5px; line-height: 1.6; color: var(--text-sub); }
+    .th-concl-l { display: block; font-size: 11px; color: var(--text-faint); }
+    .q-last { margin-top: 3px; font-size: 12.5px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .q-last b { font-weight: 600; color: var(--text-sub); margin-right: 4px; }
     .th-sys.is-warn { color: var(--accent-amber); }
     .th-empty { padding: 16px 0; color: var(--text-faint); font-size: 13px; }
     /* the docked composer */
@@ -780,6 +796,9 @@
     .cmp-btn.is-primary { border-color: var(--accent-green); color: var(--accent-green); background: var(--bg-surface); }
     .cmp-btn.is-ghost { background: transparent; border-color: transparent; color: var(--text-faint); }
     .cmp-btn:disabled { opacity: .5; cursor: default; }
+    .cmp-confirm { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-sub); }
+    .cmp-confirm-t { flex: 1; min-width: 0; }
+    .cmp-confirm-t b { color: var(--text-main); font-weight: 600; }
     .cmp-term { width: 14px; height: 14px; border-radius: 3px; background: #18181b; color: #a7f3d0; display: inline-flex; align-items: center; justify-content: center; font-family: ui-monospace, Menlo, monospace; font-size: 8px; }
     .cmp-pop { position: absolute; left: 8px; bottom: calc(100% + 4px); z-index: 20; min-width: 260px; max-width: 520px; max-height: 240px; overflow-y: auto; background: var(--bg-surface); border: 1px solid var(--border-medium); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .14); padding: 4px; }
     .cmp-opt { display: flex; align-items: baseline; gap: 8px; padding: 4px 8px; border-radius: 5px; cursor: pointer; font-size: 12.5px; white-space: nowrap; overflow: hidden; }
@@ -1860,6 +1879,8 @@
       openFile: function(k) { openWorkspaceFile(k); },
       fileModel: function(f) { return fileModel(f); },
       copyText: function(t) { copyText(t); },
+      retryComment: function() { return itemComposerAction(currentTaskId, currentItemKey, 'retry_comment', ''); },
+      focusComposer: function() { var box = document.querySelector('#item-dock textarea'); if (box) box.focus(); },
     };
 
     function renderItemView(task) {
@@ -1880,7 +1901,7 @@
       if (comp.visible) {
         window.blastUI.renderComposer(dock, {
           draftKey: task.id + ':' + it.key, buttons: comp.buttons, placeholder: comp.placeholder, autoFocus: focusComposerOnce,
-          status: it.role === 'human' ? questionStatus(it, thread) : null,
+          status: thread.isRoot ? questionStatus(it, thread, task) : null,
           candidates: function(trigger, query) { return completionCandidates(task, FILES_DATA, trigger, query); },
           onAction: function(act, text) { return itemComposerAction(task.id, it.key, act, text, comp); },
         });
@@ -1917,16 +1938,30 @@
         if (b) copyText(b.command);
         return false;
       }
-      var req = composerRequest(act, text);
+      if (act === 'resolve' && !String(text || '').trim()) {
+        // the note starts from the agent's proposed conclusion: the first press fills it in, editable; the next resolves
+        var proposal = comp && comp.buttons.find(function(x) { return x.act === 'resolve'; });
+        if (proposal && proposal.proposal) {
+          window.blastUI.store.drafts.set(taskId + ':' + key, proposal.proposal);
+          var tb = document.querySelector('#item-dock textarea');
+          if (tb) tb.focus();
+          return false;
+        }
+      }
+      var draftKey = taskId + ':' + key, notes = window.blastUI.store.notes;
+      var req = composerRequest(act, text, { open: !!(comp && comp.root), needNote: !!(comp && comp.needNote) });
+      if (!req && act === 'resolve') { notes.set(draftKey, 'Write the note first: it is the answer the item runs with.'); return false; }
       if (!req) { showToast(act === 'reject' ? 'Write the reason first' : 'Write a reply first'); return false; }
+      notes.delete(draftKey);
       return fetch('/api/items/' + req.endpoint, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(Object.assign({ project: currentProjectId, task: taskId, item: key, author: 'human' }, req.body)),
       }).then(function(res) {
         return res.json().catch(function() { return {}; }).then(function(b) { return { ok: res.ok, b: b }; });
       }).then(function(r) {
-        var word = { reply: 'replied to', fresh: 'started fresh on', drop: 'dropped', approve: 'approved', resolve: 'resolved', reject: 'rejected' }[act] || act;
+        var word = { reply: 'replied to', fresh: 'started fresh on', drop: 'dropped', approve: 'approved', resolve: 'resolved', reject: 'rejected', retry_comment: 'retried the answer on' }[act] || act;
         if (r.ok) showToast('✓ ' + word + ' ' + key);
+        else if (act === 'resolve' && r.b.error) notes.set(draftKey, r.b.error);   // the refusal, inline under the box
         else showToast((r.b.error || 'Failed') + (r.b.next ? ' — next: ' + r.b.next : ''));
         loadLiveState();
         return r.ok;

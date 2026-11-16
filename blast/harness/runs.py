@@ -11,11 +11,11 @@ def attempts_for_item(entries: Sequence[Dict[str, Any]], key: str) -> int:
     """Runs started for work item ``key`` since its last RETRY record, excluding billing failures
     (``data.billing_error`` runs are retriable once the account is topped up and burn no attempt)
     and reply turns (``work.reply``, or ``work.answer`` on older boards: a person's reply, not a
-    restart). A run that ended with the item blocked still counts."""
+    restart; comment turns carry ``work.reply`` too). A run that ended with the item blocked still counts."""
     last = -1
     for i, rec in enumerate(entries):
-        if rec.get("action") == RETRY and rec.get("item") == key:
-            last = i
+        if rec.get("action") == RETRY and rec.get("item") == key and not rec.get("comment"):
+            last = i  # a comment turn's RETRY (``comment: true``) restarts no count
     window = entries[last + 1:]
     starts = [rec for rec in window if rec.get("action") == AGENT_STARTED and rec.get("item") == key
               and not is_reply_turn(rec)]

@@ -26,9 +26,10 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from ..core import BlastEngine
+from ..core.items import COMMENT
 from . import gitsnap
 from .limits import DEFAULT_MAX_ATTEMPTS
-from .runs import DEFAULT_TIMEOUT, last_session
+from .runs import DEFAULT_TIMEOUT, last_comment_session, last_session
 
 log = logging.getLogger("blast.agents")
 
@@ -248,9 +249,24 @@ def run(
 
     def launch(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
         reply = work.get("reply") if assignment.item else None
-        turn = bool(reply and reply.get("pending") and reply.get("ran"))
+        comment = is_comment(work) and reply is not None
+        turn = comment or bool(reply and reply.get("pending") and reply.get("ran"))
         cannot_resume = None
-        if turn:  # a reply turn: resume the item's latest session whatever its outcome, unless fresh
+        by = work.get("by")
+        if comment and not by:  # a root (or a question no item asked): the item's own latest session,
+            # else its last comment turn's that started a process; with neither, a fresh session
+            sess = (None if reply.get("fresh")
+                    else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True)
+                    or last_comment_session(t["entries"], spec.name, cwd, assignment.item))
+            resume = sess is not None
+        elif comment:  # a comment turn on a question: resume the asking item's latest session, unless fresh
+            sess = (None if reply.get("fresh")
+                    else last_session(t["entries"], spec.name, cwd, item=by, failed=True))
+            if sess is None and not reply.get("fresh"):
+                cannot_resume = (f"question {assignment.item}: the item that asked it ({by or 'none'}) has no "
+                                 f"session of {spec.name} in {cwd} to resume; reply with fresh to start a new session")
+            resume = sess is not None
+        elif turn:  # a reply turn: resume the item's latest session whatever its outcome, unless fresh
             sess = (None if reply.get("fresh")
                     else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True))
             if sess is None and not reply.get("fresh"):
@@ -364,6 +380,8 @@ def _execute(
         outcome = "timeout"
     elif live is not None and live.abandoning.is_set() and proc.returncode != 0:
         outcome = "abandoned"
+    elif is_comment(ctx.work):
+        outcome = "ok" if comment_ok(proc.returncode, res) else "error"
     elif proc.returncode == 0 and not res.get("is_error"):
         outcome = "ok"
     else:
@@ -374,7 +392,7 @@ def _execute(
     result_text = str(res.get("result") or "")
     billing = outcome == "error" and any(p in result_text.lower() for p in _BILLING_PHRASES)
     usage, models = _usage(res), _models(res)
-    git = _record_git(eng, ctx, started, base)
+    git = None if is_comment(ctx.work) else _record_git(eng, ctx, started, base)  # a comment turn writes nothing
     finished = eng.finish_run(task, started["id"], outcome, session_id=sid, cost_usd=cost,
                               data={"subtype": res.get("subtype"), "seconds": seconds,
                                     "returncode": proc.returncode,
@@ -394,6 +412,19 @@ def _execute(
             "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
             "usage": usage, "models": models, "result": res.get("result"),
             "billing_error": billing}
+
+
+def is_comment(work: Mapping[str, Any]) -> bool:
+    """The work of a comment turn on a question (``core.items.comment_work``)."""
+    return work.get("kind") == COMMENT
+
+
+def comment_ok(returncode: Optional[int], res: Mapping[str, Any]) -> bool:
+    """A comment turn succeeded: exit code 0, the JSON result parsed (``_wait`` marks one that did
+    not ``is_error``), not ``is_error``, ``subtype`` ``success``, and a non-empty ``result``: the
+    comment itself. Other runs only need the first three."""
+    return (returncode == 0 and not res.get("is_error") and res.get("subtype") == "success"
+            and bool(str(res.get("result") or "").strip()))
 
 
 def _record_git(eng: BlastEngine, ctx: RunContext, started: Dict[str, Any],
@@ -493,5 +524,5 @@ def log_run(out: Dict[str, Any]) -> None:
                   extra={"role": role, "topic": topic})
 
 
-__all__ = ["LiveRuns", "RoleSpec", "RunAssignment", "RunContext", "SpawnFailed", "kill_group", "log_run",
-           "run"]
+__all__ = ["LiveRuns", "RoleSpec", "RunAssignment", "RunContext", "SpawnFailed", "comment_ok", "is_comment",
+           "kill_group", "log_run", "run"]

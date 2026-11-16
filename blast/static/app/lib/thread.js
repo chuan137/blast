@@ -3,7 +3,7 @@
 // server sends: the item's state comes from the server (items_view); the rest is read off the
 // records that carry the item key.
 
-import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runModelName, itemActions } from './board.js';
+import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runModelName, itemActions, planCost } from './board.js';
 import { escapeHtml, splitSummary, cleanLead } from './text.js';
 import { fmtClock, plural } from './format.js';
 
@@ -11,7 +11,7 @@ import { fmtClock, plural } from './format.js';
 export const DIRECTOR_ROLES = { planner: 1 };
 
 // What a person writes on an item; never part of an agent's turn.
-const PERSON_ACTIONS = { HUMAN_REPLY: 1, RETRY: 1, APPROVE: 1, DROP: 1, HOLD: 1, RELEASE: 1 };
+const PERSON_ACTIONS = { HUMAN_REPLY: 1, RETRY: 1, APPROVE: 1, RESOLVE: 1, DROP: 1, HOLD: 1, RELEASE: 1 };
 
 const bySeq = (a, b) => (a.seq || 0) - (b.seq || 0);
 
@@ -37,6 +37,49 @@ export function itemRecords(task, key) {
 export function replyOfStart(start) {
   const w = (start && start.work) || {};
   return w.reply || w.answer || null;
+}
+
+// A comment turn (work.kind 'comment'): the agent answers a person's reply in a question's thread with one
+// comment. It is not a run of the item: its result is the comment.
+export function isCommentStart(start) {
+  return !!(start && start.work && start.work.kind === 'comment');
+}
+
+// The agent's comment text and the conclusion it proposes: `<resolution>…</resolution>` is taken out of the
+// body (the record is not changed). { body, resolution } ('' when it proposes none; the last tag wins).
+export function extractResolution(text) {
+  const src = String(text || '');
+  let resolution = '';
+  const body = src.replace(/<resolution>([\s\S]*?)<\/resolution>/gi, function(m, inner) { resolution = inner.trim(); return ''; });
+  return { body: body.replace(/\n{3,}/g, '\n\n').trim(), resolution: resolution };
+}
+
+// The first non-empty line of a comment, quotes skipped.
+export function firstLine(text) {
+  const lines = String(text || '').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i].trim();
+    if (l && l[0] !== '>') return l.replace(/`/g, '');
+  }
+  return '';
+}
+
+// A comment turn as a thread block: running, a comment (ok), or failed (outcome, subtype, short reason).
+function commentModel(start, finish, n) {
+  const data = (finish && finish.data) || {};
+  const result = typeof data.result === 'string' ? data.result.trim() : '';
+  const ok = !!finish && finish.outcome === 'ok' && !!result;
+  const x = ok ? extractResolution(result) : { body: '', resolution: '' };
+  const failed = !!finish && !ok;
+  return {
+    n: n, id: start.id, start: start, finish: finish, reply: replyOfStart(start),
+    author: start.role || start.author || 'agent', ts: finish && finish.timestamp ? finish.timestamp : start.timestamp || 0,
+    startTs: start.timestamp || 0, running: !finish, ok: ok, text: x.body, resolution: x.resolution,
+    failure: failed ? { outcome: finish.outcome === 'ok' ? 'empty' : finish.outcome || 'error', subtype: data.subtype || '',
+      reason: firstLine(result) || (finish.outcome === 'ok' ? 'the agent gave no comment' : '') } : null,
+    resumeFailed: failed && data.subtype === 'resume_failed',
+    cost: finish && typeof finish.cost_usd === 'number' ? finish.cost_usd : null, sid: (finish && finish.session_id) || start.session_id || '',
+  };
 }
 
 // "Retries exhausted" BLOCKED the scheduler writes once automatic restarts ran out.
@@ -78,14 +121,20 @@ function turnModel(start, finish, records, n) {
 //   { kind: 'exhausted', e }              restarts ran out (the harness BLOCKED)
 //   { kind: 'record', e }                 a REPORT / BLOCKED / ASK / note written outside a run
 //   { kind: 'event', e, label }           RETRY, APPROVE, DROP
+//   { kind: 'ask', e, text, author }      the agent's question to the person: a comment addressed to @you
+//   { kind: 'resolved', e, who, how, note }  a person closed the thread (APPROVE, RESOLVE, or a reply with resolve)
+//   { kind: 'comment', c }                a comment turn (running, ok = the agent's comment, or failed); not a turn
 // A record written while a run is open belongs to that turn, except what a person writes: a reply
 // written during a run is its own block after the turn (it is queued).
 export function itemThread(task, key) {
   const recs = itemRecords(task, key);
+  const human = (itemByKey(task, key) || {}).role === 'human';
   const brief = recs.find(function(r) { return r.action === 'ITEM'; }) || null;
   const finishes = {};
   recs.forEach(function(r) { if (r.action === 'AGENT_FINISHED' && typeof r.started === 'string' && !finishes[r.started]) finishes[r.started] = r; });
-  const runs = recs.filter(function(r) { return r.action === 'AGENT_STARTED'; })
+  const starts = recs.filter(function(r) { return r.action === 'AGENT_STARTED'; });
+  const comments = starts.filter(isCommentStart).map(function(s, i) { return commentModel(s, finishes[s.id] || null, i + 1); });
+  const runs = starts.filter(function(s) { return !isCommentStart(s); })
     .map(function(s) { return { start: s, finish: finishes[s.id] || null, records: [] }; });
   const loose = [];
   recs.forEach(function(r) {
@@ -98,6 +147,8 @@ export function itemThread(task, key) {
   });
   const turns = runs.map(function(x, i) { return turnModel(x.start, x.finish, x.records, i + 1); });
   const lastTurn = turns[turns.length - 1] || null;
+  // a reply waits for the next attempt of either kind: a run, or a comment turn (the cursor is the last attempt)
+  const lastAttempt = starts[starts.length - 1] ? { start: starts[starts.length - 1], finish: finishes[starts[starts.length - 1].id] || null } : null;
 
   const blocks = [];
   turns.forEach(function(t, i) {
@@ -113,10 +164,14 @@ export function itemThread(task, key) {
   });
   const replies = [];
   loose.forEach(function(e) {
-    if (e.action === 'HUMAN_REPLY') {
+    if (e.action === 'RESOLVE' || e.action === 'APPROVE' || (e.action === 'HUMAN_REPLY' && e.resolve)) {
+      // a person closes the thread: a small line with the note (the note is `text` on all three records)
+      blocks.push({ kind: 'resolved', seq: e.seq, e: e, who: e.author || 'a person', note: String(e.text || '').trim(),
+        how: e.action === 'APPROVE' ? 'approved' : e.action === 'HUMAN_REPLY' ? 'answered' : 'resolved' });
+    } else if (e.action === 'HUMAN_REPLY') {
       const accepting = !e.reject;
-      const pending = accepting && (!lastTurn || e.seq > lastTurn.start.seq);
-      const queued = pending && !!lastTurn && (!lastTurn.finish || lastTurn.finish.seq > e.seq);
+      const pending = accepting && (!lastAttempt || e.seq > lastAttempt.start.seq);
+      const queued = pending && !!lastAttempt && (!lastAttempt.finish || lastAttempt.finish.seq > e.seq);
       const b = { kind: 'reply', seq: e.seq, e: e, text: e.text || e.summary || '', parts: parseReply(e.text || e.summary || ''),
         fresh: !!e.fresh, refs: e.refs || [], reject: !!e.reject, pending: pending, queued: queued };
       replies.push(b);
@@ -125,24 +180,52 @@ export function itemThread(task, key) {
       blocks.push({ kind: 'exhausted', seq: e.seq, e: e });
     } else if (PERSON_ACTIONS[e.action]) {
       const who = e.author || 'a person';
-      const label = e.action === 'RETRY' ? who + ' retried the item'
-        : e.action === 'APPROVE' ? who + ' approved the item'
+      // a RETRY right after a comment turn retries that turn (the item itself is not blocked)
+      const before = starts.filter(function(x) { return x.seq < e.seq; }).pop();
+      const commentRetry = human || (before && isCommentStart(before));
+      const label = e.action === 'RETRY' ? who + (commentRetry ? " retried the agent's answer" : ' retried the item')
         : e.action === 'DROP' ? who + ' dropped the item' : who + ' ' + String(e.action).toLowerCase();
       blocks.push({ kind: 'event', seq: e.seq, e: e, label: label, text: String(e.prompt || e.reason || '').trim() });
-    } else {
+    } else if (e.action !== 'ASK') {   // an ASK is drawn once, as the comment to @you below
       blocks.push({ kind: 'record', seq: e.seq, e: e });
     }
+  });
+  // the agent's questions to the person are comments in the thread, addressed to @you
+  recs.forEach(function(r) {
+    if (r.action !== 'ASK') return;
+    const run = runs.find(function(x) { return r.seq > x.start.seq && (!x.finish || r.seq < x.finish.seq); });
+    blocks.push({ kind: 'ask', seq: r.seq, e: r, text: String(r.question || r.summary || '').trim(),
+      author: run ? run.start.role || run.start.author || r.author : r.author || 'agent' });
+  });
+  comments.forEach(function(c) {
+    // the one a person can still act on: the last, and not already retried
+    c.latest = c === comments[comments.length - 1] && !loose.some(function(r) { return r.action === 'RETRY' && r.seq > c.start.seq; });
+    blocks.push({ kind: 'comment', seq: c.finish ? c.finish.seq : c.start.seq, c: c });
   });
   // A turn's divider sits right before it; ties (same seq) keep that order
   blocks.forEach(function(b, i) { b.n = i; });
   blocks.sort(function(a, b) { return ((a.seq || 0) - (b.seq || 0)) || (a.n - b.n); });
-  return { key: key, brief: brief, turns: turns, replies: replies, blocks: blocks };
+  const lastComment = comments[comments.length - 1] || null;
+  // a RETRY after the last comment turn made it due again: the failure line has nothing left to offer
+  const retried = !!lastComment && loose.some(function(r) { return r.action === 'RETRY' && r.seq > lastComment.start.seq; });
+  const okComments = comments.filter(function(c) { return c.ok; });
+  const lastAsk = blocks.filter(function(b) { return b.kind === 'ask'; }).pop();
+  const resolved = blocks.filter(function(b) { return b.kind === 'resolved' && (!lastAsk || b.seq > lastAsk.seq); }).pop() || null;
+  const it = itemByKey(task, key);
+  // a thread root: an item that waits for a person, or one people and the agent have talked about
+  const isRoot = human || !!(it && it.waits_for) || comments.length > 0 || !!resolved || replies.some(function(r) { return r.e.open; });
+  return { isRoot: isRoot, resolved: resolved, key: key, brief: brief, turns: turns, replies: replies, blocks: blocks, comments: comments,
+    // the comment turn in flight, the failed one that is the latest attempt, the conclusion the last agent comment proposes
+    commentRunning: lastComment && lastComment.running ? lastComment : null,
+    commentFailed: lastComment && lastComment.failure && !retried ? lastComment : null,
+    retryWaiting: retried && !!lastComment.failure,
+    proposal: okComments.length ? okComments[okComments.length - 1].resolution : '' };
 }
 
 // A pending reply reads as "queued" while a run is open, else "waiting for its turn"; a reply a
 // REPORT or BLOCKED written outside a run settled reads as nothing.
 export function pendingLabel(reply, it) {
-  if (!reply.pending || !it || it.role === 'human') return '';
+  if (!reply.pending || !it || it.role === 'human' || reply.e.open) return '';
   if (reply.queued && it.state === 'running') return 'queued · runs after this turn';
   if (it.state === 'ready' || it.state === 'waiting' || it.state === 'running') return 'waiting for its turn';
   return '';
@@ -156,33 +239,53 @@ export function pendingLabel(reply, it) {
 // `count`: the thread's replies, people's plus agents' answers. The item's first run is not a reply,
 // so an item that only ran has no conversation (count 0).
 export function threadCounts(task) {
-  const out = {}, last = {}, finished = {};
+  const out = {}, last = {}, finished = {}, finishOf = {};
   const roleOf = {};
   itemsOf(task).forEach(function(it) { roleOf[it.key] = it.role; });
-  itemsOf(task).forEach(function(it) { out[it.key] = { turns: 0, replies: 0, answers: 0, pending: 0, queued: 0, count: 0, people: [], lastTs: 0 }; });
-  eventsOf(task).forEach(function(e) { if (e.action === 'AGENT_FINISHED' && e.started) finished[e.started] = 1; });
+  itemsOf(task).forEach(function(it) {
+    out[it.key] = { turns: 0, replies: 0, answers: 0, pending: 0, queued: 0, count: 0, people: [], lastTs: 0, last: null,
+      thread: roleOf[it.key] === 'human', openReplies: 0, comments: 0 };
+  });
+  eventsOf(task).forEach(function(e) { if (e.action === 'AGENT_FINISHED' && e.started) { finished[e.started] = 1; finishOf[e.started] = e; } });
   entriesOf(task).filter(function(e) { return e.action === 'HUMAN_REPLY' && out[e.item]; })
     .concat(eventsOf(task).filter(function(e) { return e.action === 'AGENT_STARTED' && out[e.item]; }))
     .sort(bySeq).forEach(function(r) {
       const c = out[r.item];
+      if (r.action === 'AGENT_STARTED' && isCommentStart(r)) {
+        // a comment turn is an answer once it gave a comment; running or failed it is not one
+        c.thread = true; c.queued = 0; c.pending = 0; last[r.item] = r;
+        const f = finishOf[r.id], res = f && f.outcome === 'ok' && f.data && typeof f.data.result === 'string' ? f.data.result : '';
+        if (res.trim()) {
+          c.answers++; c.comments++; c.lastTs = Math.max(c.lastTs, f.timestamp || 0);
+          c.last = { author: r.role || r.author || 'agent', person: false, text: firstLine(extractResolution(res).body) };
+        }
+        return;
+      }
       if (r.action === 'AGENT_STARTED') {
         c.turns++; c.queued = 0; c.pending = 0; last[r.item] = r;
         if (c.replies) { c.answers++; c.lastTs = Math.max(c.lastTs, r.timestamp || 0); }
         return;
       }
+      if (r.resolve) return;   // it closes the thread: its note is the conclusion, not a comment
       c.replies++;
       // a question's reply written before replies stayed open was its answer, not a turn of a conversation
       if (roleOf[r.item] === 'human' && !r.open && !r.reject) c.answered = 1;
+      if (r.open && !r.reject) { c.thread = true; c.openReplies++; }
       c.lastTs = Math.max(c.lastTs, r.timestamp || 0);
       const who = r.author || 'human';
       if (c.people.indexOf(who) === -1) c.people.push(who);
       if (r.reject) return;
+      c.last = { author: who, person: true, text: firstLine(r.text || r.summary || '') };
       c.pending++;
       if (last[r.item] && !finished[last[r.item].id]) c.queued++;
     });
   Object.keys(out).forEach(function(k) {
     if (last[k] && finished[last[k].id]) out[k].queued = 0;  // that run ended: nothing waits on it any more
-    out[k].count = out[k].replies + out[k].answers - (out[k].answered || 0);
+    const c = out[k];
+    // a thread root counts the conversation: the person's comments and the agent's answers to them (the
+    // agent's own question and result are the root's head, not replies). Other items: replies and the turns answering them.
+    c.count = roleOf[k] === 'human' ? c.replies + c.answers - (c.answered || 0)
+      : c.thread ? c.openReplies + c.comments : c.replies + c.answers;
   });
   return out;
 }
@@ -211,18 +314,37 @@ export function resumeCommand(thread) {
   return '';
 }
 
-// The status line under a question's thread: where the conversation with the agent stands.
-export function questionStatus(it, thread) {
-  if (it.state === 'done') return { tone: 'done', text: 'Resolved' };
+// The status line above a question's composer: where the conversation with the agent stands.
+// ``task`` (optional) lets a waiting reply say why no turn starts: the task's budget is spent
+export function questionStatus(it, thread, task) {
+  const th = thread || {};
   if (it.state === 'dropped') return { tone: 'off', text: 'Dropped' };
-  const turns = (thread && thread.turns) || [], last = turns[turns.length - 1] || null;
-  if (last && !last.finish) return { tone: 'working', text: 'Unresolved · agent session working…' };
-  const replies = ((thread && thread.replies) || []).filter(function(r) { return !r.reject; });
+  if (it.role === 'human' ? it.state === 'done' : !!th.resolved && !it.waits_for) return { tone: 'done', text: 'Resolved' };
+  if (it.role !== 'human' && !it.waits_for) return null;   // a root that stopped waiting without a resolution has no line
+  if (th.commentRunning) return { tone: 'working', text: 'Unresolved · agent session working' };
+  const turns = th.turns || [], last = turns[turns.length - 1] || null;
+  if (last && !last.finish) return { tone: 'working', text: 'Unresolved · agent session working' };
+  if (th.retryWaiting) return { tone: 'open', text: 'Unresolved · retrying: the agent answers next' };
+  if (th.commentFailed) return { tone: 'open', text: 'Unresolved · the agent could not answer · retry or write again' };
+  const attempt = [last && last.start, th.comments && th.comments.length ? th.comments[th.comments.length - 1].start : null]
+    .filter(Boolean).sort(bySeq).pop() || null;
+  const replies = (th.replies || []).filter(function(r) { return !r.reject; });
   const lastReply = replies[replies.length - 1] || null;
-  if (lastReply && (!last || lastReply.seq > last.start.seq)) {
-    return { tone: 'open', text: 'Unresolved · no agent is working on it · resume the session to answer your reply' };
+  if (lastReply && (!attempt || lastReply.seq > attempt.seq)) {
+    if (task && task.max_cost_usd != null && planCost(task) >= Number(task.max_cost_usd)) {
+      return { tone: 'open', text: 'Unresolved · budget spent: raise it and the agent answers' };
+    }
+    return { tone: 'open', text: 'Unresolved · your reply waits for the agent' };
   }
   return { tone: 'open', text: 'Unresolved · awaiting your reply' };
+}
+
+// "working… 18s", and after a minute a hint that it takes long. { text, hint, slow }
+export function workingLine(startTs, nowSecs) {
+  const secs = Math.max(0, Math.floor((nowSecs || 0) - (startTs || 0)));
+  const slow = secs >= 60;
+  return { text: 'working… ' + (secs >= 60 ? Math.floor(secs / 60) + 'm ' + (secs % 60) + 's' : secs + 's'), secs: secs, slow: slow,
+    hint: slow ? 'taking long: a cold session can be slow. You can wait, or open the session in a terminal.' : '' };
 }
 
 export function itemStateLabel(it) {
@@ -260,6 +382,30 @@ export function briefText(it, brief) {
 
 // ---- Composer -----------------------------------------------------------------------------------
 
+// What Resolve does on a thread root, said on its button: an approval item starts, an asked item takes the
+// note as its answer and runs again (so the note is required), a legacy question just closes.
+export function resolveKind(it) {
+  if (it.role === 'human') return { label: 'Resolve', needNote: false, title: 'Close the question: the work after it may go on' };
+  if (it.waits_for === 'approval') return { label: 'Resolve · approve', needNote: false, title: 'Approve the item: it starts and the work after it may go on (the note is optional)' };
+  return { label: 'Resolve · answer', needNote: true, title: 'Answer with the note: the item runs again with it (the note is required)' };
+}
+
+// What pressing Resolve or Reject on a thread root does, in words: the composer shows it and asks to confirm
+// before anything is written. { resolve, reject }
+export function rootConsequences(task, it) {
+  const next = itemsOf(task).filter(function(i) { return (i.after || []).indexOf(it.key) >= 0 && i.state !== 'done' && i.state !== 'dropped'; })
+    .map(function(i) { return i.key; });
+  const names = next.join(', '), one = next.length === 1;
+  const then = next.length ? ' ' + names + (one ? ' no longer waits' : ' no longer wait') + ' for it.' : '';
+  const held = next.length ? ' ' + names + (one ? ' stays' : ' stay') + ' waiting.' : '';
+  const reported = (task.turns ? entriesOf(task) : []).some(function(e) { return e.item === it.key && e.action === 'REPORT'; });
+  const resolve = it.role === 'human' ? 'Closes this question; the text in the box is kept as the conclusion.' + then
+    : it.waits_for === 'approval' ? (reported ? 'Approves this result and marks the item done; the text in the box is kept as your note.' + then
+      : 'Approves this item: it starts; the text in the box is kept as your note.')
+    : 'Sends the text in the box as your answer: the agent runs again with it.';
+  return { resolve: resolve + ' The thread closes.', reject: 'Blocks this item with the text in the box as the reason.' + held };
+}
+
 // Whether the item takes a reply here and which buttons its state allows, in the order they are
 // drawn (the primary one last). { visible, reason, placeholder, buttons: [{ act, label, kind, title }] }
 // act: reply | fresh | session | drop | approve | reject. 'session' copies `command`.
@@ -274,26 +420,27 @@ export function composerModel(task, it, thread) {
   const command = thread ? resumeCommand(thread) : '';
   const b = [];
   if (it.state !== 'done') b.push({ act: 'drop', label: 'Drop', kind: 'ghost', title: 'Drop the item (the text is the reason)' });
-  if (human && it.state !== 'done') b.push({ act: 'resolve', label: 'Resolve', kind: '', title: 'Close the question: the work after it may go on' });
-  if (it.waits_for === 'approval' || human) b.push({ act: 'reject', label: 'Reject', kind: '', title: 'Block the item with the text as the reason' });
-  if (ran && !human) b.push({ act: 'fresh', label: 'Start fresh', kind: '', title: 'Reply in a new session instead of resuming the last one' });
+  // a root waits for a person (or is a legacy question): Reply is a comment, Resolve closes it with a note
+  const root = human || !!it.waits_for;
+  const proposal = root && thread ? thread.proposal : '';
+  const kind = resolveKind(it);
+  const does = root ? rootConsequences(task, it) : null;
+  if (root && it.state !== 'done') b.push({ act: 'resolve', label: kind.label + (proposal ? '…' : ''), kind: '', proposal: proposal, confirm: does.resolve,
+    needNote: kind.needNote, title: kind.title + (proposal ? "; the note starts from the agent's proposed conclusion" : '') });
+  if (it.waits_for === 'approval' || human) b.push({ act: 'reject', label: 'Reject', kind: '', confirm: does.reject, title: 'Block the item with the text as the reason' });
+  const sessionLost = root && !!(thread && thread.commentFailed && thread.commentFailed.resumeFailed);
+  if ((ran && !root) || sessionLost) b.push({ act: 'fresh', label: 'Start fresh', kind: '', title: 'Reply in a new session instead of resuming the last one' });
   if (command && it.state !== 'running' && it.state !== 'ready') b.push({ act: 'session', label: 'Open session', kind: '', title: 'Copy: ' + command, command: command });
-  if (it.waits_for === 'approval') {
-    b.push({ act: 'reply', label: 'Reply', kind: '', title: 'Add to the brief' });
-    b.push({ act: 'approve', label: 'Approve', kind: 'primary', title: 'Let the item start' });
-  } else {
-    b.push({ act: 'reply', label: 'Reply', kind: 'primary',
-      title: it.state === 'running' ? 'Queued: runs after this turn' : ran ? 'Resume the session with this reply' : 'The first run reads it' });
-  }
+  b.push({ act: 'reply', label: 'Reply', kind: 'primary',
+    title: root ? 'Send a comment: the agent answers with a comment' : it.state === 'running' ? 'Queued: runs after this turn' : ran ? 'Resume the session with this reply' : 'The first run reads it' });
   const placeholder = human ? 'Your answer…'
-    : it.waits_for === 'approval' ? 'A note for the brief, or the reason to reject…'
-    : it.waits_for === 'answer' ? 'Answer the question…'
+    : root ? 'Reply to the agent…'
     : it.state === 'blocked' ? 'Reply to clear the block…'
     : it.state === 'done' ? 'Follow up: the item reopens…'
     : it.state === 'running' ? 'Reply: queued until this turn ends…'
     : ran ? 'Reply: the next turn reads it…'
     : 'Add to the brief…';
-  return { visible: true, reason: '', placeholder: placeholder, buttons: b };
+  return { visible: true, reason: '', placeholder: placeholder, buttons: b, root: root, needNote: root && kind.needNote };
 }
 
 // How a turn's outcome reads in a thread.
@@ -301,14 +448,17 @@ export const OUTCOME_WORD = { done: 'report', asked: 'asked', blocked: 'blocked'
 
 // The request for a composer button: { endpoint, body } for POST /api/items/<endpoint>, or null when
 // the button needs text it does not have. 'session' sends nothing.
-export function composerRequest(act, text) {
+export function composerRequest(act, text, opts) {
   text = String(text || '').trim();
-  if (act === 'reply') return text ? { endpoint: 'reply', body: { summary: text } } : null;
-  if (act === 'fresh') return text ? { endpoint: 'reply', body: { summary: text, fresh: true } } : null;
+  opts = opts || {};
+  // `open`: the item is a thread root, so a reply is a comment that leaves it waiting
+  if (act === 'reply') return text ? { endpoint: 'reply', body: opts.open ? { summary: text, open: true } : { summary: text } } : null;
+  if (act === 'fresh') return text ? { endpoint: 'reply', body: opts.open ? { summary: text, fresh: true, open: true } : { summary: text, fresh: true } } : null;
   if (act === 'reject') return text ? { endpoint: 'reject', body: { reason: text } } : null;
   if (act === 'drop') return { endpoint: 'drop', body: { reason: text || 'dropped from the dashboard' } };
   if (act === 'approve') return { endpoint: 'approve', body: {} };
-  if (act === 'resolve') return { endpoint: 'resolve', body: {} };
+  if (act === 'resolve') return opts.needNote && !text ? null : { endpoint: 'resolve', body: text ? { note: text } : {} };
+  if (act === 'retry_comment') return { endpoint: 'retry-comment', body: {} };
   return null;
 }
 

@@ -5,7 +5,8 @@
 //
 // props:
 //   draftKey      store key of the draft and the quote (e.g. 't14:fix')
-//   buttons       [{ act, label, kind: 'primary' | 'ghost' | '', title }] (lib/thread.js composerModel)
+//   buttons       [{ act, label, kind: 'primary' | 'ghost' | '', title, confirm }] (lib/thread.js composerModel);
+//                 a button with `confirm` (what it does, in words) first shows that line with Confirm / Cancel
 //   onAction      (act, text) => Promise<boolean> | boolean: text is the quote block plus what was
 //                 typed (lib/thread.js composeText); true clears the draft and the quote
 //   candidates    (trigger, query) => [{ value, label, hint }], or null for no completion
@@ -14,7 +15,7 @@
 //   onEscape      Esc in the box (with no completion list open) calls this instead of leaving the box
 import { useState, useRef, useEffect } from 'preact/hooks';
 import { html } from './html.js';
-import { drafts, quotes } from './store.js';
+import { drafts, quotes, notes } from './store.js';
 import { tokenAt, applyCompletion, composeText, quoteLabel } from './lib/thread.js';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
@@ -27,6 +28,8 @@ export function Composer({ status, draftKey, buttons, onAction, candidates, plac
   const [popState, setPop] = useState(null);   // { key, token, list, sel }: a list for another draft is not shown
   const pop = popState && popState.key === draftKey ? popState : null;
   const [busy, setBusy] = useState(false);
+  const [armedState, setArmed] = useState(null);   // { key, act }: the button whose consequence is shown, waiting for Confirm
+  const armed = armedState && armedState.key === draftKey ? (buttons || []).find((b) => b.act === armedState.act && b.confirm) || null : null;
   const box = useRef(null);
   const pendingCaret = useRef(null);
 
@@ -51,6 +54,7 @@ export function Composer({ status, draftKey, buttons, onAction, candidates, plac
   const onInput = (e) => {
     const el = e.currentTarget;
     drafts.set(draftKey, el.value);
+    notes.delete(draftKey);
     complete(el.value, el.selectionStart);
   };
   const pick = (c) => {
@@ -58,11 +62,14 @@ export function Composer({ status, draftKey, buttons, onAction, candidates, plac
     setPop(null);
     setText(r.text, r.caret);
   };
-  const run = (act) => {
+  const run = (act, confirmed) => {
     if (busy || disabled) return;
+    const btn = (buttons || []).find((b) => b.act === act);
+    if (btn && btn.confirm && !confirmed) { setArmed({ key: draftKey, act: act }); return; }
     const out = onAction(act, act === 'session' ? '' : composeText(value, quote));
     const done = (ok) => {
       setBusy(false);
+      if (ok) setArmed(null);   // a refusal (a note is missing, say) keeps the line up to confirm again
       if (ok && act !== 'session') { drafts.delete(draftKey); quotes.delete(draftKey); setPop(null); }  // copying the command keeps the draft
     };
     if (out && typeof out.then === 'function') { setBusy(true); out.then(done, () => setBusy(false)); }
@@ -101,11 +108,15 @@ export function Composer({ status, draftKey, buttons, onAction, candidates, plac
     <textarea ref=${box} class="cmp-in" rows=${compact ? 1 : 2} placeholder=${placeholder || 'Reply…'} value=${value}
       disabled=${!!disabled} onInput=${onInput} onKeyDown=${onKey} onBlur=${() => setTimeout(() => setPop(null), 100)}
       onClick=${(e) => complete(e.currentTarget.value, e.currentTarget.selectionStart)}></textarea>
+    ${armed ? html`<div class="cmp-confirm" role="alert"><span class="cmp-confirm-t"><b>${armed.label.replace(/…$/, '')}:</b> ${armed.confirm}</span>
+      <button type="button" class="cmp-btn is-ghost" data-act="cancel" onClick=${() => setArmed(null)}>Cancel</button>
+      <button type="button" class="cmp-btn is-primary" data-act="confirm" disabled=${busy || !!disabled} onClick=${() => run(armed.act, true)}>Confirm</button></div>` : null}
     <div class="cmp-foot">
       ${quote ? html`<span class="cmp-quote" title=${quote.text}>❝ ${quoteLabel(quote)}
         <button type="button" class="cmp-x" aria-label="Remove quote" onClick=${() => quotes.delete(draftKey)}>×</button></span>` : null}
       ${candidates ? TRIGGERS.map((t) => html`<button type="button" key=${t} class="cmp-trig" title=${TRIGGER_TIP[t]}
         disabled=${!!disabled} onClick=${() => insertTrigger(t)}>${t}</button>`) : null}
+      ${notes.get(draftKey) ? html`<span class="cmp-err" role="alert">${notes.get(draftKey)}</span>` : null}
       ${note ? html`<span class="cmp-note">${note}</span>` : null}
       <span class="cmp-gap"></span>
       ${(buttons || []).map((b) => html`<button type="button" key=${b.act} data-act=${b.act} title=${b.title || null}

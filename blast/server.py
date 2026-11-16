@@ -36,9 +36,9 @@ Dashboard (one server serves every project of the home):
                                     one of the project's roots (or absolute inside one); hidden
                                     paths, binaries and files over 512 KB are refused
     POST /api/tasks/extend-budget  {"project", "task", "additional_turns"?, "summary"?, "author"?}
-    POST /api/items/<reply|approve|resolve|reject|retry|drop>
+    POST /api/items/<reply|approve|resolve|reject|retry|retry-comment|drop>
                                    {"project", "task", "item", "summary"? (reply), "reason"? (reject, drop),
-                                    "note"? (retry), "author"?}  -> same core calls and refusals as
+                                    "note"? (retry, resolve), "open"? (reply: a comment on a thread root), "author"?}  -> same core calls and refusals as
                                    blast bb reply|approve|reject|retry|drop; a refusal is a 409 with "next"
     POST /api/tasks/resolve        {"project", "task", "status"?, "summary"?, "author"?}
 project may be omitted while the home has exactly one project.
@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -252,6 +253,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/items/resolve": lambda: self._item_action("resolve"),
             "/api/items/reject": lambda: self._item_action("reject"),
             "/api/items/retry": lambda: self._item_action("retry"),
+            "/api/items/retry-comment": lambda: self._item_action("retry_comment"),
             "/api/items/drop": lambda: self._item_action("drop"),
             "/api/bus/*": self._bus_publish,
         })
@@ -567,14 +569,27 @@ class _Handler(BaseHTTPRequestHandler):
             if action == "reply":
                 if b.get("fresh") is not None and not isinstance(b["fresh"], bool):
                     raise HTTPError(400, "fresh must be true or false")
+                if b.get("open") is not None and not isinstance(b["open"], bool):
+                    raise HTTPError(400, "open must be true or false")
+                # open: a comment on a thread root (an item that waits for a person): the item keeps waiting.
+                # Older engines take no `open` (they keep a question open on their own).
+                extra = {"open": True} if b.get("open") and "open" in inspect.signature(eng.reply_task).parameters else {}
                 eid = eng.reply_task(tid, text("summary", True), author=author, item=key,
-                                     fresh=bool(b.get("fresh")), roles=default_role_traits())
+                                     fresh=bool(b.get("fresh")), roles=default_role_traits(), **extra)
             elif action == "reject":
                 eid = eng.reply_task(tid, text("reason", True), author=author, item=key, reject=True)
             elif action == "approve":
                 eid = eng.approve_item(tid, key, author=author)
             elif action == "resolve":
-                eid = eng.resolve_item(tid, key, author=author)
+                note = text("note", False)
+                # the note is kept when the engine takes one (resolve_item(..., note=...)); older engines resolve without it
+                takes_note = "note" in inspect.signature(eng.resolve_item).parameters
+                eid = eng.resolve_item(tid, key, author=author, **({"note": note} if note and takes_note else {}))
+            elif action == "retry_comment":
+                retry = getattr(eng, "retry_comment_turn", None)
+                if retry is None:
+                    raise HTTPError(501, "this engine cannot retry a comment turn yet")
+                eid = retry(tid, key, author=author)
             elif action == "retry":
                 eid = eng.retry_item(tid, key, author=author, prompt=text("note", False) or None)
             else:

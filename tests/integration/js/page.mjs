@@ -138,12 +138,14 @@ if (spec) {
   assert.equal(thread().querySelector('details.sb-spec'), spec); assert.equal(spec.open, true);
 }
 
-// 6. an item that needs a person offers a button, not a box: Answer opens its thread with the cursor in the composer
+// 6. an item that needs a person offers one link, not a card of buttons: Reply opens its thread with the cursor in the composer
 {
-  const btn = thread().querySelector('.sb-actions [data-act="reply"]');
-  assert.ok(btn, 'a waiting item shows an Answer / Reply button');
-  assert.equal(thread().querySelector('.sb-actions textarea'), null, 'no answer box on the timeline');
-  const k = btn.closest('.sb-actions').dataset.actFor;
+  const you = thread().querySelector('.sb-you');
+  assert.equal(you.querySelector('.sb-actions'), null, 'no Resolve / Reject on the timeline');
+  assert.equal(you.querySelector('.sb-hover'), null, 'and no second reply button');
+  const btn = you.querySelector('.sb-thread-link');
+  assert.ok(btn && btn.textContent.trim() === 'Reply', 'a waiting item shows a Reply link');
+  const k = you.dataset.eid.replace('item:', '');
   btn.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
   assert.equal(w.location.hash, '#t_plan/' + k, 'the item thread opens');
   const dockBox = w.document.querySelector('#item-dock textarea');

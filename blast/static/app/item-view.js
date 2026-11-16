@@ -6,13 +6,14 @@
 // ctx: { openFile(key), fileModel(f), copyText(text) }
 import { html } from './html.js';
 import { expand } from './store.js';
+import { useTick } from './hooks.js';
 import { Icon } from './icons.js';
 import { FileLinks } from './file-link.js';
 import { SpeakerMark, SpeakerName } from './blocks.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   briefText, pendingLabel, questionStatus, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
-  speakerModel, askerOf, entriesOf,
+  speakerModel, askerOf, questionAuthor, entriesOf, workingLine,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -99,7 +100,6 @@ function Turn({ t, folded, itemKey, taskId, ctx }) {
         ${folded ? html`<button type="button" class="th-fold-btn" title="Fold this turn" onClick=${() => expand.set(key, false)}>▾</button>` : null}
       </div>
       ${rep ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(lead(rep.summary))}></div>` : null}
-      ${t.ask ? html`<div class="th-q"><b>Question</b> · <span dangerouslySetInnerHTML=${raw(renderInline(String(t.ask.question || t.ask.summary || '')))}></span></div>` : null}
       ${t.blocked ? html`<div class="th-q is-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderInline(String(t.blocked.reason || t.blocked.summary || '')))}></span></div>` : null}
       ${t.failure ? html`<${Failure} t=${t} />` : null}
       ${note ? html`<div class="th-text th-faint" dangerouslySetInnerHTML=${raw(renderInline(String(note.summary || '')))}></div>` : null}
@@ -130,6 +130,62 @@ function Reply({ r, item, keys }) {
   </article>`;
 }
 
+// The agent's answer to a person's reply: a comment like the person's (author, time, a filled dot), the
+// conclusion it proposes under it. While its turn runs: one quiet line with a counter. Failed: one muted line.
+function Comment({ c, keys, ctx }) {
+  useTick(c.running ? 1000 : 3600000);
+  const sp = speakerModel({ author: c.author });
+  if (c.running) {
+    const w = workingLine(c.startTs, Date.now() / 1000);
+    return html`<article class="th-msg is-comment-run" data-comment=${c.id}>
+      <${Gutter} speaker=${sp} />
+      <div class="th-body"><div class="th-wait"><${SpeakerName} speaker=${sp} /> <span class="th-faint">${w.text}</span>
+        ${w.hint ? html` <span class="th-faint">· ${w.hint}</span>` : null}</div></div>
+    </article>`;
+  }
+  if (c.failure) {
+    const f = c.failure, why = [f.outcome, f.subtype, f.reason].filter(Boolean).join(' · ');
+    return html`<div class="th-cfail" data-comment=${c.id} title=${why}>
+      <span>${c.resumeFailed ? 'agent session lost' : 'agent failed'}</span>
+      <span class="th-faint th-cfail-why">${c.resumeFailed ? 'no session could be resumed' : f.reason || f.outcome}</span>
+      ${c.latest && c.resumeFailed ? html`<button type="button" class="th-cfail-btn" data-act="fresh" onClick=${ctx.focusComposer}
+        title="Write your reply below and press Start fresh: it opens a new session">Start fresh</button>` : null}
+      ${c.latest && !c.resumeFailed ? html`<button type="button" class="th-cfail-btn" data-act="retry_comment" onClick=${() => ctx.retryComment()}
+        title="Run the agent's answer again">Retry</button>` : null}
+    </div>`;
+  }
+  return html`<article class="th-msg is-comment" data-comment=${c.id} title=${c.sid ? 'session ' + c.sid : null}>
+    <${Gutter} speaker=${sp} />
+    <div class="th-body">
+      <div class="th-msg-head"><${SpeakerName} speaker=${sp} />
+        <span class="th-faint" title=${fmtFull(c.ts)}>${fmtClock(c.ts)}</span></div>
+      <div class="th-text" dangerouslySetInnerHTML=${raw(renderReplyText(c.text, keys))}></div>
+      ${c.resolution ? html`<div class="th-concl"><span class="th-concl-l">Proposed conclusion</span>
+        <span dangerouslySetInnerHTML=${raw(renderReplyText(c.resolution, keys))}></span></div>` : null}
+    </div>
+  </article>`;
+}
+
+// The agent's question to the person, a comment addressed to @you (its result above it is the thread's head)
+function Ask({ b, keys }) {
+  const sp = speakerModel({ author: b.author === 'planner' ? 'claude-planner' : b.author });
+  return html`<article class="th-msg is-ask" data-ask=${b.e.id}>
+    <${Gutter} speaker=${sp} />
+    <div class="th-body">
+      <div class="th-msg-head"><${SpeakerName} speaker=${sp} /><span class="th-faint" title=${fmtFull(b.e.timestamp)}>asks · ${fmtClock(b.e.timestamp)}</span></div>
+      <div class="th-text"><span class="mention">@you</span> <span dangerouslySetInnerHTML=${raw(renderReplyText(b.text, keys))}></span></div>
+    </div>
+  </article>`;
+}
+
+// A person closed the thread: one small line, with the note they gave
+function Resolved({ b, keys }) {
+  return html`<div class="th-resolved" data-resolved=${b.e.id} title=${fmtFull(b.e.timestamp)}>
+    <span>Resolved · ${b.how} by ${b.who} · ${fmtClock(b.e.timestamp)}</span>
+    ${b.note ? html`<div class="th-resolved-note" dangerouslySetInnerHTML=${raw(renderReplyText(b.note, keys))}></div>` : null}
+  </div>`;
+}
+
 function Record({ e }) {
   const sp = speakerModel(e);
   const text = e.action === 'ASK' ? e.question || e.summary : e.reason || e.summary || e.text;
@@ -148,7 +204,7 @@ function Record({ e }) {
 function Question({ task, item }) {
   const ask = askerOf(task, item);
   const parent = item.under ? entriesOf(task).find((e) => e.id === item.under) : null;
-  const sp = speakerModel({ author: ask.role ? (ask.role === 'planner' ? 'claude-planner' : ask.role) : (parent && parent.author) || 'agent' });
+  const sp = speakerModel({ author: questionAuthor(item, ask, parent) });
   const p = item.payload, more = typeof p === 'string' ? p : p && typeof p === 'object' ? p.target || p.prompt || '' : '';
   return html`<article class="th-msg is-question">
     <${Gutter} speaker=${sp} />
@@ -160,30 +216,40 @@ function Question({ task, item }) {
   </article>`;
 }
 
-function QuestionStatus({ item, thread }) {
-  const st = questionStatus(item, thread);
-  return html`<div class=${cx('th-status', 'is-' + st.tone)}>${st.text}</div>`;
+function QuestionStatus({ item, thread, task }) {
+  const st = questionStatus(item, thread, task);
+  return st ? html`<div class=${cx('th-status', 'is-' + st.tone)}>${st.text}</div>` : null;
 }
 
 export function ItemView({ task, item, thread, header, composerReason, dockStatus, ctx }) {
   const keys = itemsOf(task).map((i) => i.key);
   const question = item.role === 'human';
+  // A thread root (the item waits for a person, or did) is a conversation: its result, what it asks, the
+  // replies. The crumb above already names it, so it has no header; its brief shows only while nothing else
+  // says what the item is (it has a target and nothing ran or reported yet).
+  const root = thread.isRoot && !question;
   const brief = question ? null : briefText(item, thread.brief);
+  const p = item.payload, hasTarget = !!(typeof p === 'string' ? p : p && (p.target || p.prompt || p.success));
+  const said = thread.blocks.some((b) => b.kind === 'turn' || b.kind === 'ask' || (b.e && b.e.action === 'REPORT'));
   return html`<div class="th-view" key=${task.id + '/' + item.key}>
-    ${question ? null : html`<${ItemHeader} header=${header} brief=${brief} onCopy=${ctx.copyText} />`}
+    ${question || root ? null : html`<${ItemHeader} header=${header} brief=${brief} onCopy=${ctx.copyText} />`}
+    ${root && hasTarget && !said ? html`<div class="th-brief is-alone"><span class="th-brief-l">Brief</span><span dangerouslySetInnerHTML=${raw(renderInline(brief.text))}></span></div>` : null}
     <div class="th-convo">
       ${question ? html`<${Question} task=${task} item=${item} />` : null}
       ${thread.blocks.length || question ? null : html`<div class="th-empty">Nothing has run yet${item.state === 'waiting' ? ': the item waits for its dependencies' : ''}.</div>`}
       ${thread.blocks.map((b) => {
         if (b.kind === 'session') return html`<div key=${'s' + b.turn.n} class="th-sys" title=${b.turn.sid}>${b.label}</div>`;
         if (b.kind === 'turn') return html`<${Turn} key=${'t' + b.turn.n} t=${b.turn} folded=${b.folded} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />`;
+        if (b.kind === 'comment') return html`<${Comment} key=${'c' + b.c.id} c=${b.c} keys=${keys} ctx=${ctx} />`;
+        if (b.kind === 'ask') return html`<${Ask} key=${b.e.id} b=${b} keys=${keys} />`;
+        if (b.kind === 'resolved') return html`<${Resolved} key=${b.e.id} b=${b} keys=${keys} />`;
         if (b.kind === 'reply') return html`<${Reply} key=${b.e.id} r=${b} item=${item} keys=${keys} />`;
         if (b.kind === 'exhausted') return html`<div key=${b.e.id} class="th-sys is-warn" title=${b.e.reason || ''}>restarts ran out · the item waits for your reply</div>`;
         if (b.kind === 'event') return html`<div key=${b.e.id} class="th-sys">${b.label}${b.text ? ' · ' + b.text.split('\n')[0] : ''}</div>`;
         return html`<${Record} key=${b.e.id} e=${b.e} />`;
       })}
       ${composerReason ? html`<div class="th-sys">${composerReason}</div>` : null}
-      ${question && !dockStatus ? html`<${QuestionStatus} item=${item} thread=${thread} />` : null}
+      ${thread.isRoot && !dockStatus ? html`<${QuestionStatus} item=${item} thread=${thread} task=${task} />` : null}
     </div>
   </div>`;
 }

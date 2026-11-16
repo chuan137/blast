@@ -29,11 +29,12 @@ import sys
 from typing import Callable, Dict, Iterable, List, Optional
 
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
-from ..core.items import (DEFAULT_PLAN_LIMITS, DEFAULT_PLANNER_AUTHOR, HUMAN_ROLE, PlanLimits,
+from ..core.items import (DEFAULT_PLAN_LIMITS, DEFAULT_PLANNER_AUTHOR, PlanLimits,
                           limits_for_roles)
 from ..reviewer.role import ISOLATION, reviewer_env
 from . import EXPLORER, IMPLEMENTER, PLANNER
-from .prompting import director_prompt, is_item_run, read_prompt, worker_prompt
+from .prompting import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
+                        read_prompt, worker_prompt)
 from .runner import RoleSpec, RunContext
 from .traits import AVAILABLE_ROLES_ENV
 
@@ -51,6 +52,12 @@ EXPLORER_ALLOWED = ["Bash", "Read", "Grep", "Glob"]
 # The implementer changes the working tree: file tools and any command (tests, builds).
 IMPLEMENTER_TOOLS = "Bash,Read,Grep,Glob,Edit,Write"
 IMPLEMENTER_ALLOWED = ["Bash", "Read", "Grep", "Glob", "Edit", "Write"]
+
+# A comment turn (a person's reply on a question) reads and answers once and never changes the
+# board: read-only board commands, no ``blast bb report``.
+COMMENT_ALLOWED = ["Bash(blast bb show:*)", "Bash(blast bb ref:*)", "Bash(blast bb ls:*)",
+                   "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
+COMMENT_BUDGET_USD = 1.00
 
 PLANNER_TIMEOUT = 600.0
 # The planner resumes its last session on a task only while the prompt cache is likely warm
@@ -86,7 +93,8 @@ def hook_settings(role: str) -> Dict[str, object]:
 
 def claude_command(ctx: RunContext, *, role: str, prompt: str, system: str, tools: str,
                    allowed: List[str], model: Optional[str], claude_bin: str = "claude",
-                   hook: Optional[Dict[str, object]] = None) -> List[str]:
+                   hook: Optional[Dict[str, object]] = None,
+                   max_budget_usd: Optional[float] = None) -> List[str]:
     cmd = [
         claude_bin, "-p", prompt,
         "--output-format", "json",
@@ -100,7 +108,21 @@ def claude_command(ctx: RunContext, *, role: str, prompt: str, system: str, tool
     cmd += ["--resume", ctx.session_id] if ctx.resume else ["--session-id", ctx.session_id]
     if model:
         cmd += ["--model", model]
+    if max_budget_usd:
+        cmd += ["--max-budget-usd", f"{max_budget_usd:g}"]
     return cmd
+
+
+def comment_command(ctx: RunContext, *, role: str, model: Optional[str], claude_bin: str = "claude",
+                    budget: float = COMMENT_BUDGET_USD) -> List[str]:
+    """The command of a comment turn (``ctx.work["kind"] == "comment"``) for any role whose item can
+    ask a question: ``claude -p`` resuming (or, fresh, starting) the asker's session, read-only
+    tools, only read-only board commands allowed (no REPORT), a cost cap, and a system prompt that
+    makes the final message the comment. The role's Stop hook is carried; it owes nothing here
+    (``item_owed`` lets a ``human`` item stop)."""
+    return claude_command(ctx, role=role, prompt=comment_prompt(ctx), system=comment_system(ctx),
+                          tools=READ_ONLY_TOOLS, allowed=COMMENT_ALLOWED, model=model, claude_bin=claude_bin,
+                          max_budget_usd=budget)
 
 
 # -- planner ----------------------------------------------------------------------------
@@ -115,9 +137,7 @@ def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS) -> str:
         for name, spec in limits.roles.items())
     if not roles:
         roles = ("- none: no worker role runs on this server, so an agent item would never start. "
-                 "You can only add `human` items or close the task.")
-    roles += (f"\n- `{HUMAN_ROLE}`: a question or instruction for a person, in its title. It never runs; the "
-              f"items after it start once a person replies.")
+                 "You can only close the task, or ask a person with `blast bb report --ask`.")
     return (f"Item roles:\n{roles}\n\n"
             f"Limits: at most {ITEM_LIMITS.items} items per task and {ITEM_LIMITS.directors} planner items; "
             f"one item with a writing role runs at a time.")
@@ -125,7 +145,8 @@ def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS) -> str:
 
 def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_PLAN_LIMITS) -> str:
     return (f"You are {ctx.author}, the planner for blast task {ctx.task}. You run headless: nobody will "
-            f"answer questions except through a `{HUMAN_ROLE}` item in your REPORT. Never modify files.\n\n"
+            f"answer questions except a person, through `blast bb report --ask \"...\"` instead of a REPORT. "
+            f"Never modify files.\n\n"
             f"{read_prompt('planner', 'plan_turn.md')}\n\n## Rules the board enforces\n\n{plan_rules(limits)}")
 
 
@@ -137,13 +158,17 @@ def planner_prompt(ctx: RunContext) -> str:
 
 def planner_spec(*, model: Optional[str] = PLANNER_MODEL, timeout: float = PLANNER_TIMEOUT,
                  claude_bin: str = "claude", limits: PlanLimits = DEFAULT_PLAN_LIMITS,
-                 step_roles: Optional[Iterable[str]] = None, **kw) -> RoleSpec:
+                 step_roles: Optional[Iterable[str]] = None, comment_budget: float = COMMENT_BUDGET_USD,
+                 **kw) -> RoleSpec:
     """``step_roles``: the worker roles that will actually run (the server passes the ones
     it subscribed). The planner is told only about those, and its ``blast bb report`` refuses
     items of any other (``$BLAST_PLAN_ROLES``), so it never adds an item nobody picks up."""
     limits = limits_for_roles(step_roles, limits)
 
     def command(ctx: RunContext) -> List[str]:
+        if is_comment_turn(ctx):
+            return comment_command(ctx, role=PLANNER, model=ctx.model or model, claude_bin=claude_bin,
+                                   budget=comment_budget)
         return claude_command(ctx, role=PLANNER, prompt=planner_prompt(ctx), system=planner_system(ctx, limits),
                               tools=PLANNER_TOOLS, allowed=PLANNER_ALLOWED, model=model, claude_bin=claude_bin)
 
@@ -179,6 +204,8 @@ def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXP
                   claude_bin: str = "claude", **kw) -> RoleSpec:
     """``model`` is the default; an item that names a model runs on that one."""
     def command(ctx: RunContext) -> List[str]:
+        if is_comment_turn(ctx):
+            return comment_command(ctx, role=EXPLORER, model=ctx.model or model, claude_bin=claude_bin)
         return claude_command(ctx, role=EXPLORER, prompt=explorer_prompt(ctx), system=explorer_system(ctx),
                               tools=EXPLORER_TOOLS, allowed=EXPLORER_ALLOWED, model=ctx.model or model,
                               claude_bin=claude_bin)
@@ -201,6 +228,8 @@ def implementer_spec(*, model: Optional[str] = IMPLEMENTER_MODEL, timeout: float
     ``--blocked``. Item runs only. ``writes``: the scheduler runs one writing item per task at a
     time, and (``max_per_cwd``) one implementer per working tree."""
     def command(ctx: RunContext) -> List[str]:
+        if is_comment_turn(ctx):
+            return comment_command(ctx, role=IMPLEMENTER, model=ctx.model or model, claude_bin=claude_bin)
         if not is_item_run(ctx):
             raise ValueError("the implementer runs work items only")
         return claude_command(ctx, role=IMPLEMENTER, prompt=worker_prompt(ctx), system=implementer_system(ctx),
@@ -216,5 +245,5 @@ def implementer_spec(*, model: Optional[str] = IMPLEMENTER_MODEL, timeout: float
 SPECS: Dict[str, Callable[..., RoleSpec]] = {PLANNER: planner_spec, EXPLORER: explorer_spec,
                                              IMPLEMENTER: implementer_spec}
 
-__all__ = ["EXPLORER_AUTHOR", "IMPLEMENTER_AUTHOR", "PLANNER_AUTHOR", "SPECS", "explorer_spec",
+__all__ = ["COMMENT_ALLOWED", "COMMENT_BUDGET_USD", "comment_command", "EXPLORER_AUTHOR", "IMPLEMENTER_AUTHOR", "PLANNER_AUTHOR", "SPECS", "explorer_spec",
            "implementer_spec", "plan_rules", "planner_spec", "role_env"]
