@@ -252,20 +252,7 @@
     .msg + .msg { margin-top: 12px; }
     .msg.is-cont { margin-top: 0; }
     .msg-gutter { display: flex; justify-content: center; padding-top: 1px; }
-    /* The rail: one line down the gutter through every block. Each block draws its stretch, reaching up
-       over the gap above it; a card (a person's words, work that needs you or is running, the result)
-       breaks it, and the block after a card picks it up at its marker. Markers sit on the canvas colour. */
     .stream .msg, .stream .evt, .stream .sb { position: relative; }
-    .stream .msg::before, .stream .evt::before { content: ''; position: absolute; left: calc(8px + var(--rail) - .75px); top: -14px; bottom: 0;
-      width: 1.5px; background: color-mix(in srgb, var(--text-main) 13%, var(--bg-canvas)); }
-    .stream > :first-child::before { top: 12px !important; }
-    .stream .msg > *, .stream .evt > * { position: relative; z-index: 1; }
-    .stream :is(.msg.is-person, .sb-running, .sb-result) + :is(.msg, .evt, .sb)::before { top: 12px; }
-    /* Segments must not double up: the line is opaque (a translucent one darkens where two overlap), a segment
-       reaches exactly across the gap above it (a turn-closing event leaves 26px, not 14), and consecutive
-       dashed segments of planned items meet end to end, so their dashes never lie over each other. */
-    .stream .evt.is-decider + :is(.msg, .evt, .sb)::before { top: -26px; }
-    .stream .sb-planned + .sb-planned::before { top: 0; }
     .msg-dot { width: 8px; height: 8px; margin-top: 7px; border-radius: 999px; background: var(--hue); box-shadow: 0 0 0 5px var(--bg-canvas); }
     .face { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin-top: 0; border-radius: 999px;
       font-size: 9.5px; font-weight: 700; letter-spacing: .02em; color: var(--person);
@@ -375,7 +362,6 @@
     .msg-model { flex-shrink: 0; font-size: 11.5px; color: var(--text-faint); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
     /* every .sb has a 1px border (transparent unless it is a card): offsets below allow for it */
     .sb { position: relative; margin: 0; padding: 12px 12px 16px calc(var(--text-x) - 1px); border-radius: 10px; border: 1px solid transparent; background: transparent; }
-    .sb::before { content: ''; position: absolute; left: calc(var(--rail) - 1.75px); top: -14px; bottom: 0; width: 1.5px; background: color-mix(in srgb, var(--text-main) 13%, var(--bg-canvas)); }
     .sb-head { display: flex; flex-wrap: nowrap; align-items: baseline; gap: 2px 8px; font-size: 13px; line-height: 20px; }
     .sb-mark { position: absolute; left: calc(var(--rail) - 9px); top: 15px; width: 16px; height: 14px; line-height: 14px; text-align: center;
       font-style: normal; font-size: 12px; color: var(--sb-hue); background: var(--bg-canvas); z-index: 1; }
@@ -443,13 +429,11 @@
     .sb-logic .sb-meta { order: 99; }
     /* Tier 2: Planned, Running, Needs-You, Blocked, Dropped */
     .sb-planned { padding-top: 10px; padding-bottom: 12px; }
-    .sb-planned::before { background: none; border-left: 1.5px dashed color-mix(in srgb, var(--text-faint) 40%, transparent); }
     .sb-planned .sb-mark { top: 13px; color: var(--text-faint); }
     .sb-planned.sb-ready .sb-mark { color: var(--accent-blue); }
     .sb-planned .sb-title { font-size: 13.5px; font-weight: 500; color: var(--text-main); }
     .sb-running { margin: 10px 0; padding: 12px 14px 14px calc(var(--text-x) - 1px); background: color-mix(in srgb, var(--accent-blue) 5%, var(--bg-surface));
       border-color: color-mix(in srgb, var(--accent-blue) 35%, transparent); animation: sb-glow 2.4s ease-in-out infinite; }
-    .sb-running::before { display: none; }
     .sb-running .sb-mark { left: calc(var(--rail) - 10px); top: 15px; width: 18px; background: transparent; }
     .sb-running .sb-tag { color: var(--accent-blue); }
     .sb-running .dots i { background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
@@ -486,7 +470,6 @@
       background: color-mix(in srgb, var(--accent-green) 6%, var(--bg-surface));
       border: 1.5px solid color-mix(in srgb, var(--accent-green) 45%, transparent);
       box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04); }
-    .sb-result::before { display: none; }
     .sb-result .sb-mark { left: calc(var(--rail) - 10.5px); top: 14px; width: 18px; height: 20px; line-height: 20px; font-size: 12px; background: transparent; font-weight: 700; color: var(--accent-green); }
     .sb-result .sb-title { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent-green); }
     .sb-result .sb-who { opacity: 0; transition: opacity .15s; }
