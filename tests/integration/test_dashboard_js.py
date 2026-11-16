@@ -424,7 +424,7 @@ def test_dashboard_task_filter_defaults_to_all_and_load_selects_top_task():
     script = _functions(html, "filteredTasks", "topTaskId") + """
 const els = {'search-input': {value: ''}, 'task-status-filter': {value: 'ALL'}};
 const document = {getElementById: id => els[id]};
-const syncTagFilter = () => '', taskMatchesSearch = () => true, taskHasAlert = () => false;
+const syncTagFilter = () => '', taskMatchesSearch = () => true;
 let TASKS_DATA = [{id: 'new', status: 'RESOLVED'}, {id: 'mid', status: 'EXPLORING'}, {id: 'old', status: 'EXPLORING'}];
 const out = {all: topTaskId()};
 els['task-status-filter'].value = 'ACTIVE'; out.active = topTaskId();

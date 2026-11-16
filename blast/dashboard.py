@@ -25,10 +25,13 @@ from .core.common import (
     next_record_id,
     task_label,
 )
+from .core.blackboard import apply_tag_change, normalize_tags
 from .core.projects import PROJECT_ID_RE
 from .agents.runs import run_summary, running_keys
 from .core.items import (
     HUMAN_ROLE,
+    AUTO_TAG,
+    DEFAULT_STEP_ROLES,
     awaits_approval,
     board,
     held,
@@ -86,6 +89,8 @@ def _new_task(r: Dict[str, Any]) -> Dict[str, Any]:
         "kind": r.get("task_kind") or "planned",
         "worktree": bool(r.get("worktree")),  # its items run in <root>/.worktrees/<task>
         "max_cost_usd": r.get("max_cost_usd"),  # an auto task's cap on what its runs may spend
+        "max_attempts": r.get("max_attempts"),  # runs per item, over each item's own limit (None: theirs)
+        "models": dict(r.get("models") or {}),  # role -> the model its items run on unless they name one
         "title": r.get("title", r["task"]),
         "target": r.get("target", ""),
         "constraints": list(r.get("constraints") or []),
@@ -188,15 +193,15 @@ def fold_blackboard(blackboard_file: Path) -> Tuple[List[Dict[str, Any]], set[st
         t["label"] = task_label(t["id"], t["number"])
         t.pop("current_turn", None)
         turns_map = t.pop("turns_map")
-        t["turns"] = [{"turn": n, "entries": turns_map[n], "anomalies": []} for n in sorted(turns_map)]
+        t["turns"] = [{"turn": n, "entries": turns_map[n]} for n in sorted(turns_map)]
         t["total_turns"] = len(t["turns"])
         t["total_entries"] = sum(len(e) for e in turns_map.values())
-        t["anomalies"] = []
         t["changed_files"] = []
         t["files"] = sorted(t["files"])
         t["runs"] = [run_summary(run) for run in pair_runs(t["events"])]
         t["active_run"] = next((r for r in reversed(t["runs"]) if r["active"]), None)
         t.update(items_view(t.pop("records"), t))
+        t["model_roles"] = {role: list(ms) for role, ms in _MODEL_ROLES.items()}  # the choices for t["models"]
         tasks_list.append(t)
 
     return tasks_list, referenced_files
@@ -556,6 +561,112 @@ def extend_budget(blackboard_file: Path, task: str, additional_turns: int = 1,
         {"author": author, "reason": reason,
          "changes": {"budget_max_turns": (meta["budget_max_turns"] or DEFAULT_BUDGET) + additional_turns,
                      "status": "EXPLORING"}}))
+
+
+TASK_STATES = ("start", "pause", "resume")
+_MODEL_ROLES = {**{name: tuple(r.models) for name, r in DEFAULT_STEP_ROLES.items()}, "planner": ("haiku", "sonnet", "opus")}
+
+
+def task_config(blackboard_file: Path, task: str, *, state: Optional[str] = None,
+                max_cost_usd: Any = None, max_attempts: Any = ..., models: Any = None,
+                add_tags: Any = None, remove_tags: Any = None, author: str = "human") -> Dict[str, Any]:
+    """A person's settings for one task, each change one record of the board.
+
+    ``state``: "start" makes it an auto task (the tag the scheduler looks for), "pause" holds it
+    (nothing new starts; runs in flight finish), "resume" releases the hold. ``max_cost_usd``: the
+    spend cap, a positive number. ``max_attempts``: runs per item, over each item's own limit
+    (None: each item's own). ``models``: {role: model} the task's roles run on unless an item names
+    one (a role left out or "" uses its default). ``add_tags`` / ``remove_tags``: tags to add and
+    remove (the auto tag is the task's start control, not a tag to edit). Everything is checked
+    before anything is written.
+    Returns the last record written; ValueError when a value is refused or nothing would change."""
+    if not task:
+        raise ValueError("missing task")
+    if state is not None and state not in TASK_STATES:
+        raise ValueError(f"state must be one of {', '.join(TASK_STATES)}")
+    changes: Dict[str, Any] = {}
+    if max_cost_usd is not None:
+        if isinstance(max_cost_usd, bool) or not isinstance(max_cost_usd, (int, float)) or not 0 < max_cost_usd < 1e6:
+            raise ValueError("max_cost_usd must be a positive number")
+        changes["max_cost_usd"] = float(max_cost_usd)
+    if max_attempts is not ...:
+        if max_attempts is not None and (isinstance(max_attempts, bool) or not isinstance(max_attempts, int)
+                                         or not 1 <= max_attempts <= 20):
+            raise ValueError("max_attempts must be a whole number from 1 to 20 (or null for each item's own)")
+        changes["max_attempts"] = max_attempts
+    if models is not None:
+        if not isinstance(models, dict):
+            raise ValueError("models must be an object of role -> model")
+        clean: Dict[str, str] = {}
+        for role, model in models.items():
+            if role not in _MODEL_ROLES:
+                raise ValueError(f"unknown role {role!r} (roles: {', '.join(sorted(_MODEL_ROLES))})")
+            if model in (None, ""):
+                continue
+            if model not in _MODEL_ROLES[role]:
+                raise ValueError(f"role {role!r} runs on {', '.join(_MODEL_ROLES[role])}, not {model!r}")
+            clean[role] = model
+        changes["models"] = clean
+    tags_add, tags_remove = [], []
+    if add_tags or remove_tags:
+        for name, given in (("add_tags", add_tags), ("remove_tags", remove_tags)):
+            if given is not None and (not isinstance(given, list) or not all(isinstance(t, str) for t in given)):
+                raise ValueError(f"{name} must be a list of tags")
+        tags_add, tags_remove = normalize_tags(add_tags), normalize_tags(remove_tags)
+        if AUTO_TAG in tags_add or AUTO_TAG in tags_remove:
+            raise ValueError(f"the {AUTO_TAG!r} tag is the task's start control: use start, not a tag")
+        both = sorted(set(tags_add) & set(tags_remove))
+        if both:
+            raise ValueError(f"tag(s) both added and removed: {', '.join(both)}")
+    if not changes and not tags_add and not tags_remove and state is None:
+        raise ValueError("nothing to change")
+
+    last: Dict[str, Any] = {}
+    if changes or tags_add or tags_remove:
+        def build_changes(meta, label, records):
+            # only what differs is a change (a save of an unchanged form writes nothing)
+            diff = {k: v for k, v in changes.items() if meta.get(k) != v}
+            have = list(meta.get("tags") or [])
+            tags = apply_tag_change(have, tags_add, tags_remove)
+            if tags != have:
+                diff["tags"] = tags
+            if not diff:
+                raise ValueError("nothing to change")
+            parts = []
+            if "tags" in diff:
+                went = [t for t in have if t not in tags]
+                came = [t for t in tags if t not in have]
+                parts.append("tags " + " ".join([f"+{t}" for t in came] + [f"-{t}" for t in went]))
+            if "max_cost_usd" in diff:
+                parts.append(f"cost cap ${diff['max_cost_usd']:g}")
+            if "max_attempts" in diff:
+                parts.append("attempts per item " + (str(diff["max_attempts"]) if diff["max_attempts"] else "as each item says"))
+            if "models" in diff:
+                parts.append("models " + (", ".join(f"{r}={m}" for r, m in sorted(diff["models"].items())) or "defaults"))
+            return EVENT, TASK_UPDATED, {"author": author, "reason": "Task settings: " + "; ".join(parts), "changes": diff}
+        try:
+            last = _append_action(blackboard_file, task, build_changes)
+        except ValueError:
+            if state is None:
+                raise
+    if state is not None:
+        def build_state(meta, label, records):
+            is_held = held({"entries": records})
+            if state == "start":
+                tags = list(meta.get("tags") or [])
+                if AUTO_TAG in tags:
+                    raise ValueError("the task already runs automatically")
+                return EVENT, TASK_UPDATED, {"author": author, "reason": "Started: the planner runs it",
+                                             "changes": {"tags": tags + [AUTO_TAG]}}
+            if state == "pause":
+                if is_held:
+                    raise ValueError("the task is already paused")
+                return MSG, "HOLD", {"author": author, "reason": "Paused", "summary": "Paused"}
+            if not is_held:
+                raise ValueError("the task is not paused")
+            return MSG, "RELEASE", {"author": author, "reason": "Resumed", "summary": "Resumed"}
+        last = _append_action(blackboard_file, task, build_state)
+    return last
 
 
 def resolve_task(blackboard_file: Path, task: str, status: str = "RESOLVED",

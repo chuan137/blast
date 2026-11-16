@@ -41,6 +41,9 @@ Dashboard (one server serves every project of the home):
                                     "note"? (retry, resolve), "open"? (reply: a comment on a thread root), "author"?}  -> same core calls and refusals as
                                    blast bb reply|approve|reject|retry|drop; a refusal is a 409 with "next"
     POST /api/tasks/resolve        {"project", "task", "status"?, "summary"?, "author"?}
+    POST /api/tasks/config         {"project", "task", "state"? ("start"|"pause"|"resume"), "max_cost_usd"?,
+                                    "max_attempts"? (number or null), "models"? ({role: model}),
+                                    "add_tags"?, "remove_tags"?, "author"?}  -> one board record per change
 project may be omitted while the home has exactly one project.
 
 Event bus (blast/bus.py; the extractor and the pipeline talk through it):
@@ -248,6 +251,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/embed": self._embed,
             "/api/tasks/extend-budget": self._extend_budget,
             "/api/tasks/resolve": self._resolve,
+            "/api/tasks/config": self._task_config,
             "/api/items/reply": lambda: self._item_action("reply"),
             "/api/items/approve": lambda: self._item_action("approve"),
             "/api/items/resolve": lambda: self._item_action("resolve"),
@@ -533,6 +537,13 @@ class _Handler(BaseHTTPRequestHandler):
             additional_turns=b.get("additional_turns", 1),
             summary=b.get("summary"), author=str(b.get("author", "human")),
         )
+
+    def _task_config(self) -> None:
+        b, p = self._task_body()
+        kw: Dict[str, Any] = {k: b[k] for k in ("state", "max_cost_usd", "models", "add_tags", "remove_tags") if k in b}
+        if "max_attempts" in b:
+            kw["max_attempts"] = b["max_attempts"]
+        self._task_action(p, dashboard.task_config, task=b["task"], author=str(b.get("author", "human")), **kw)
 
     def _resolve(self) -> None:
         b, p = self._task_body()

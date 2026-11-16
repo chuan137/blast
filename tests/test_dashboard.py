@@ -155,6 +155,33 @@ def test_resolve_task(server):
     assert (t["status"], t["conclusion"]) == ("RESOLVED", "Decision verified")
 
 
+def test_task_config_writes_settings_tags_and_state(server):
+    code, res = call(server, "POST", "/api/tasks/config", {
+        "task": "t_test1", "max_cost_usd": 7.5, "max_attempts": 2,
+        "models": {"implementer": "opus"}, "add_tags": ["ui", "Infra"], "state": "start"})
+    assert code == 200, res
+    t = task(server)
+    assert (t["max_cost_usd"], t["max_attempts"], t["models"]) == (7.5, 2, {"implementer": "opus"})
+    assert {"ui", "auto"} <= set(t["tags"])
+    code, res = call(server, "POST", "/api/tasks/config", {"task": "t_test1", "state": "pause"})
+    assert code == 200 and task(server)["held"]
+    assert call(server, "POST", "/api/tasks/config", {"task": "t_test1", "state": "pause"})[0] == 400  # already paused
+    assert call(server, "POST", "/api/tasks/config", {"task": "t_test1", "state": "resume"})[0] == 200
+    code, res = call(server, "POST", "/api/tasks/config", {"task": "t_test1", "remove_tags": ["ui"], "max_attempts": None})
+    assert code == 200 and "ui" not in task(server)["tags"] and task(server)["max_attempts"] is None
+
+
+@pytest.mark.parametrize("body", [
+    {"state": "dance"}, {"max_cost_usd": -1}, {"max_attempts": 0}, {"models": {"implementer": 3}},
+    {"add_tags": ["auto"]}, {"add_tags": "ui"}, {"add_tags": ["a"], "remove_tags": ["a"]}, {},
+])
+def test_task_config_rejects_bad_input_and_writes_nothing(server, home, body):
+    before = (home / "blackboard.jsonl").read_text()
+    code, res = call(server, "POST", "/api/tasks/config", {"task": "t_test1", **body})
+    assert code == 400 and "error" in res
+    assert (home / "blackboard.jsonl").read_text() == before
+
+
 @pytest.mark.parametrize("path,body,code", [
     ("/api/tasks/extend-budget", {"additional_turns": 1}, 400),
     ("/api/tasks/extend-budget", {"task": "t_test1", "additional_turns": "lots"}, 400),

@@ -4,10 +4,6 @@
 import { statusLabel } from './format.js';
 import { escapeHtml } from './text.js';
 
-export function taskHasAlert(t) {
-  return (t.anomalies && t.anomalies.length > 0) || t.turns.some(function(tn) { return tn.anomalies && tn.anomalies.length > 0; });
-}
-
 // The search box finds tasks the way `blast bb show` does (match_task in
 // blast/core/common.py): an id (t12 or hand-written), a number (12, #12, t12), else every word of the query in the title. A filter
 // shows all matches, so several title matches are simply listed.

@@ -29,7 +29,6 @@ export function TaskRow({ row, onSelect, shortAge }) {
       <div class="task-row-top">
         <span class=${'task-row-dot ' + row.dot + (row.runningTitle ? ' is-running' : '')}></span>
         <span class="task-row-title">${row.title}</span>
-        ${row.alert ? html`<span class="task-row-alert" title="Process alert">!</span>` : null}
         ${row.waits ? html`<span class="task-row-waits" title=${row.waitsTitle}>${row.waits}</span>` : null}
       </div>
       ${meta || row.runningTitle ? html`

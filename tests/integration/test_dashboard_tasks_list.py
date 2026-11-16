@@ -54,7 +54,7 @@ const els = {{'nav-view-tasks': {{}}, 'search-input': {{value: search}}, 'nav-co
 const document = {{getElementById: id => els[id]}};
 const filteredTasks = () => TASKS_DATA;
 const taskLastActivity = t => t.last || 0, taskLabel = t => 'label', statusDot = s => 'dot-' + s;
-const taskHasAlert = t => !!t.alert, fmtFull = ts => 'T' + ts, shortAge = ts => ts + 's';
+const fmtFull = ts => 'T' + ts, shortAge = ts => ts + 's';
 const selectTask = () => 'select', setTasksShowAll = () => 'all';
 let got = null;
 const window = {{blastUI: {{renderTasksList(container, props) {{ got = {{container, props}}; }}}}}};
@@ -71,14 +71,14 @@ console.log(JSON.stringify({{ok: got.container === els['nav-view-tasks'], rows: 
 
 def test_a_task_row_carries_what_the_sidebar_shows():
     t = {"id": "t_abc", "number": 7, "title": "Fix <b>it</b>", "status": "EXPLORING", "tags": ["x", "y"],
-         "last": 100, "alert": True, "waiting_on_person": ["review"], "active_run": {"role": "planner"}}
+         "last": 100, "waiting_on_person": ["review"], "active_run": {"role": "planner"}}
     res = _run_render([t], current="t_abc")
     row = res["rows"][0]
     assert res["ok"] and res["count"] == 1
     assert row == {
         "id": "t_abc", "number": 7, "title": "Fix <b>it</b>",  # plain text: the component escapes it
         "tip": "Fix <b>it</b> · label · t_abc\nTags: x, y\nLast activity T100",
-        "dot": "dot-EXPLORING", "active": True, "alert": True,
+        "dot": "dot-EXPLORING", "active": True,
         "waits": 1, "waitsTitle": "Waits for you: review", "runningTitle": "planner working",
         "mode": "", "items": 0, "last": 100}
     assert res["fns"] == ["select", "all", "5s"]
@@ -86,7 +86,7 @@ def test_a_task_row_carries_what_the_sidebar_shows():
 
 def test_a_quiet_task_has_no_badges_and_no_number():
     row = _run_render([{"id": "t_q", "title": "Quiet", "status": "RESOLVED"}])["rows"][0]
-    assert (row["number"], row["alert"], row["waitsTitle"], row["runningTitle"], row["active"]) == (0, False, "", "", False)
+    assert (row["number"], row["waitsTitle"], row["runningTitle"], row["active"]) == (0, "", "", False)
     assert row["tip"] == "Quiet · label"
     assert (row["mode"], row["waits"], row["items"]) == ("resolved", 0, 0)
 
@@ -215,18 +215,15 @@ def test_the_timeline_of_a_plan_task_is_titled_plan_and_an_empty_one_has_no_grou
 
 
 AUDIT_STATE = """
-const TASKS_DATA = [
-  {id: 't1', total_entries: 4, anomalies: [{type: 'stall', severity: 'error'}], turns: [{anomalies: [{label: 'odd'}]}]},
-  {id: 't2', total_entries: 5, turns: []}];
-const selectTask = id => 'select:' + id;
+const TASKS_DATA = [{id: 't1', total_entries: 4, turns: []}, {id: 't2', total_entries: 5, turns: []}];
+let currentTaskId = 't2';
+const configTask = c => 'config:' + JSON.stringify(c);
 """
 
 
-def test_the_audit_counts_the_board_and_lists_its_alerts():
-    res = _run_view("renderAudit", AUDIT_STATE, "renderAudit();", "{s: got.stats, a: got.alerts, pick: got.onSelect('t1')}")
-    assert res["s"] == {"tasks": 2, "entries": 9} and res["pick"] == "select:t1"
-    assert res["a"] == [{"task": "t1", "label": "stall", "severity": "error"},
-                        {"task": "t1", "label": "odd", "severity": "warning"}]
+def test_the_audit_page_gets_the_selected_task_and_a_way_to_change_it():
+    res = _run_view("renderAudit", AUDIT_STATE, "renderAudit();", "{id: got.task.id, cfg: got.onConfig({max_attempts: 2})}")
+    assert res == {"id": "t2", "cfg": 'config:{"max_attempts":2}'}
 
 
 def _run_status_fact(task):

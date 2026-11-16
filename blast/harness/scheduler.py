@@ -755,7 +755,7 @@ class Scheduler:
                         and self._comment_live(project, task, spec.name, t["entries"], but=item.key) is None)
 
             assignment = RunAssignment(task=task, cwd=cwd, work=item_work(item, state), item=item.key,
-                                       model=item.model)
+                                       model=item.model or (state.get("models") or {}).get(item.role))
             call = self._launch(project, spec, assignment, key, validate_run)
             submitted = True
             return call
@@ -847,7 +847,8 @@ class Scheduler:
             items = items_of(entries)
             owner = items.get(root.by or "") if root.role == "human" else root
             assignment = RunAssignment(task=task, cwd=cwd, work=comment_work(state, root.key),
-                                       item=root.key, model=owner.model if owner else None)
+                                       item=root.key,
+                                       model=(owner.model if owner else None) or (state.get("models") or {}).get(owner.role if owner else ""))
             call = self._launch(project, spec, assignment, key, validate_run)
             submitted = True
             return call

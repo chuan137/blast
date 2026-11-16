@@ -322,6 +322,8 @@ class BlackboardMixin:
             "status": "EXPLORING",
             "budget_max_turns": rec.get("budget_max_turns", 3),
             "max_cost_usd": rec.get("max_cost_usd"),
+            "max_attempts": rec.get("max_attempts"),  # set by TASK_UPDATED: runs per item, over each item's own
+            "models": dict(rec.get("models") or {}),  # set by TASK_UPDATED: role -> model, under an item's own
             "current_turn": 0,
             "turns_used": 0,
             "turns_map": {},

@@ -117,7 +117,10 @@ TASK_APPROVE_MODES = ("none", "writes", "all")
 TASK_KIND_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 FLOW_KIND = "fixed"
 # Task metadata a TASK_UPDATED event may change ({field: new value}).
-TASK_FIELDS = ("title", "target", "constraints", "tags", "budget_max_turns", "max_cost_usd", "status")
+# ``max_attempts`` (runs per item before giving up; replaces every item's own limit) and ``models``
+# ({role: model} a role runs on unless its item names one) are the task's run settings.
+TASK_FIELDS = ("title", "target", "constraints", "tags", "budget_max_turns", "max_cost_usd", "status",
+               "max_attempts", "models")
 
 _NUMBERED_TASK_RE = re.compile(rf"^{TASK_PREFIX}(\d+)$")
 _NUMBER_QUERY_RE = re.compile(rf"^(?:#|{TASK_PREFIX})?(\d+)$")
@@ -263,6 +266,13 @@ def new_record(kind: str, action: str, rid: str, task: str, **fields: Any) -> Di
         unknown = sorted(set(changes) - set(TASK_FIELDS))
         if unknown:
             raise ValueError(f"TASK_UPDATED cannot change {', '.join(unknown)} (fields: {', '.join(TASK_FIELDS)})")
+        mx = changes.get("max_attempts")
+        if mx is not None and (isinstance(mx, bool) or not isinstance(mx, int) or mx < 1):
+            raise ValueError("max_attempts must be a positive integer (or null to use each item's own)")
+        models = changes.get("models")
+        if models is not None and (not isinstance(models, dict) or not all(
+                isinstance(k, str) and k and isinstance(v, str) and v for k, v in models.items())):
+            raise ValueError("models must be an object of role -> model name")
     return rec
 
 
@@ -270,7 +280,7 @@ def apply_task_changes(meta: Dict[str, Any], changes: Dict[str, Any]) -> Dict[st
     """Fold a TASK_UPDATED ``changes`` object into task metadata ``meta`` (in place)."""
     for k, v in changes.items():
         if k in TASK_FIELDS:
-            meta[k] = list(v) if isinstance(v, list) else v
+            meta[k] = list(v) if isinstance(v, list) else dict(v) if isinstance(v, dict) else v
     return meta
 
 

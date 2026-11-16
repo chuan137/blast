@@ -21,6 +21,7 @@
   </script>
   <!-- the module graph is six imports deep: ask for all of it at once instead of one level at a time -->
   <link rel="modulepreload" href="/static/app/audit.js">
+  <link rel="modulepreload" href="/static/app/task-settings.js">
   <link rel="modulepreload" href="/static/app/blocks.js">
   <link rel="modulepreload" href="/static/app/chrome.js">
   <link rel="modulepreload" href="/static/app/composer.js">
@@ -212,7 +213,6 @@
     .task-row-waits { flex-shrink: 0; font-size: 10.5px; font-weight: 600; line-height: 16px; padding: 0 7px; border-radius: 999px;
       color: #b45309; background: color-mix(in srgb, var(--accent-amber) 14%, transparent); font-variant-numeric: tabular-nums; }
     html.dark .task-row-waits { color: var(--accent-amber); }
-    .task-row-alert { flex-shrink: 0; font-size: 12px; font-weight: 600; color: var(--accent-amber); }
     .task-row-meta { margin-top: 2px; padding-left: 14px; font-size: 11.5px; color: var(--text-faint);
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .task-row-running { color: var(--accent-blue); }
@@ -570,10 +570,56 @@
     .tl-head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 8px 4px; font-size: 12px; color: var(--text-faint); }
     .tl-head b { font-weight: 500; color: var(--text-main); font-size: 13px; }
     .tl-kind { flex-shrink: 0; width: 112px; font-size: 12px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .audit-stats { display: flex; flex-wrap: wrap; gap: 12px 48px; padding: 4px 0 8px; }
-    .audit-stats .num { margin-top: 2px; font-size: 22px; font-weight: 600; color: var(--text-main); font-variant-numeric: tabular-nums; }
-    .audit-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 32px; padding: 0 8px; border-radius: 8px; font-size: 12px; }
-    .audit-row:hover { background: var(--bg-elevated); }
+    .ts { padding: 4px 8px 24px; }
+    .ts-head { display: flex; align-items: center; justify-content: space-between; margin: 0 0 12px; }
+    .ts-head h2 { font-size: 15px; font-weight: 600; color: var(--text-main); }
+    .ts-state { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 10px 0 8px; border-radius: 11px; font-size: 11.5px; font-weight: 500;
+      color: var(--text-sub); background: var(--bg-elevated); border: 1px solid var(--border-subtle); }
+    .ts-state i { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); }
+    .ts-state.is-running { color: var(--accent-green); border-color: color-mix(in srgb, var(--accent-green) 35%, transparent); background: color-mix(in srgb, var(--accent-green) 10%, var(--bg-surface)); }
+    .ts-state.is-running i { background: var(--accent-green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-green) 25%, transparent); }
+    .ts-state.is-paused { color: var(--accent-amber); border-color: color-mix(in srgb, var(--accent-amber) 35%, transparent); background: color-mix(in srgb, var(--accent-amber) 10%, var(--bg-surface)); }
+    .ts-state.is-paused i { background: var(--accent-amber); }
+    .ts-card { border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--bg-surface); overflow: hidden; }
+    .ts-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px; padding: 14px 16px; }
+    .ts-info { flex: 1 1 220px; min-width: 0; }
+    .ts-row + .ts-row { border-top: 1px solid var(--border-subtle); }
+    .ts-row.is-wide .ts-info, .ts-row.is-wide .ts-ctl { flex-basis: 100%; }
+    .ts-label { font-size: 13px; font-weight: 500; color: var(--text-main); }
+    .ts-hint { margin-top: 2px; font-size: 12px; color: var(--text-faint); line-height: 1.4; }
+    .ts-ctl { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; }
+    .ts-row.is-wide .ts-ctl { align-items: stretch; }
+    .ts-input { height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border-subtle); background: var(--bg-canvas); color: var(--text-main);
+      font-size: 12.5px; min-width: 0; transition: border-color .12s, box-shadow .12s; }
+    .ts-input:hover { border-color: var(--text-faint); }
+    .ts-input:focus { outline: none; border-color: var(--person); box-shadow: 0 0 0 3px color-mix(in srgb, var(--person) 20%, transparent); }
+    .ts-num { width: 84px; text-align: right; font-variant-numeric: tabular-nums; }
+    .ts-cost { position: relative; }
+    .ts-cost .ts-input { width: 104px; padding-left: 22px; text-align: right; font-variant-numeric: tabular-nums; }
+    .ts-unit { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); font-size: 12.5px; color: var(--text-faint); pointer-events: none; }
+    .ts-seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: 9px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); }
+    .ts-seg button { height: 26px; padding: 0 12px; border-radius: 7px; font-size: 12px; color: var(--text-sub); background: transparent; transition: background .12s, color .12s; }
+    .ts-seg button:not(.is-on):not(:disabled):hover { color: var(--text-main); background: color-mix(in srgb, var(--text-faint) 14%, transparent); }
+    .ts-seg button.is-on { background: var(--bg-surface); color: var(--text-main); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.14), 0 0 0 1px var(--border-subtle); }
+    .ts-seg button.is-on.is-running { color: var(--accent-green); }
+    .ts-seg button.is-on.is-paused { color: var(--accent-amber); }
+    .ts-seg button:disabled:not(.is-on) { opacity: .4; cursor: not-allowed; }
+    .ts-bar { width: 168px; height: 5px; border-radius: 3px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); overflow: hidden; }
+    .ts-bar > div { height: 100%; background: var(--person); border-radius: 3px; transition: width .2s; }
+    .ts-bar > div.is-warn { background: var(--accent-amber); } .ts-bar > div.is-over { background: #ef4444; }
+    .ts-models { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px 12px; }
+    .ts-models label { display: grid; gap: 4px; }
+    .ts-models label > span { font-size: 11px; font-weight: 500; letter-spacing: .02em; text-transform: capitalize; color: var(--text-sub); }
+    .ts-models select { width: 100%; }
+    .ts-models select.is-set { border-color: color-mix(in srgb, var(--person) 55%, var(--border-subtle)); color: var(--person); font-weight: 500; }
+    .ts-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .ts-tag { display: inline-flex; align-items: center; gap: 2px; height: 26px; padding: 0 3px 0 10px; border-radius: 13px; font-size: 12px; color: var(--text-main);
+      background: color-mix(in srgb, var(--person) 10%, var(--bg-surface)); border: 1px solid color-mix(in srgb, var(--person) 28%, var(--border-subtle)); }
+    .ts-tag button { width: 18px; height: 18px; border-radius: 9px; font-size: 13px; line-height: 16px; color: var(--text-faint); }
+    .ts-tag button:hover { background: color-mix(in srgb, var(--person) 22%, transparent); color: var(--text-main); }
+    .ts-tag-in { width: 104px; height: 26px; border-radius: 13px; border-style: dashed; background: transparent; }
+    .ts-err { margin-top: 10px; padding: 8px 12px; border-radius: 8px; font-size: 12px; color: var(--accent-amber);
+      background: color-mix(in srgb, var(--accent-amber) 10%, var(--bg-surface)); border: 1px solid color-mix(in srgb, var(--accent-amber) 30%, transparent); }
 
     .file-link { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; color: var(--text-sub);
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -646,6 +692,7 @@
        full and its constraints folded. A rule under it sets it apart from the work that follows. */
     .brief { margin-bottom: 18px; padding-bottom: 14px; border-radius: 0; border-bottom: 1px solid var(--border-subtle); user-select: text; }
     .brief.hidden, .brief.is-item-hidden { display: none; }
+    body.view-audit #task-brief { display: none; }
     .goal-flag { margin-top: 3px; font-size: 13px; line-height: 16px; color: var(--text-sub); }
     .msg-head-who { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; }
     .brief-text { margin-top: 1px; font-size: 14px; line-height: 1.65; color: var(--text-body); }
@@ -968,7 +1015,6 @@
               <option value="ALL" selected>All</option>
               <option value="ACTIVE">Active</option>
               <option value="RESOLVED">Resolved</option>
-              <option value="ALERTS">Alerts</option>
             </select>
           </span>
         </div>
@@ -1001,9 +1047,6 @@
           <span id="item-crumb" class="item-crumb hidden"></span>
         </div>
 
-        <div id="task-anomaly-pill" class="hidden items-center gap-1 h-8 px-2.5 rounded-lg bg-amber-500/10 text-amber-500 text-[13px]">
-          <span id="task-anomaly-desc">Anomaly</span>
-        </div>
 
         <div id="view-menu-wrap" class="menu-wrap">
           <button id="view-menu-btn" onclick="toggleViewMenu(event)" class="icon-btn" title="View and task actions" aria-haspopup="menu" aria-expanded="false">
@@ -1017,7 +1060,6 @@
             <button id="mode-btn-logic" class="menu-item" role="menuitemcheckbox" onclick="toggleShowLogic(); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Planner steps</span><span class="kbd">P</span></button>
             <div class="menu-sep"></div>
             <div class="menu-label">Task</div>
-            <button id="menu-extend-budget" class="menu-item" role="menuitem" onclick="closeViewMenu(); openExtendBudgetModal()"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>Extend budget…</span></button>
             <button class="menu-item" role="menuitem" onclick="closeViewMenu(); openResolveModal()"><svg class="icon" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4" rx="1"/><path d="M5.5 8.5v10a1 1 0 001 1h11a1 1 0 001-1v-10M10 12.5h4"/></svg><span>Close task…</span></button>
             <button class="menu-item" role="menuitem" onclick="closeViewMenu(); copyTaskId()"><svg class="icon" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg><span>Copy task id</span><span id="task-id-text" class="kbd font-mono"></span></button>
           </div>
@@ -1100,46 +1142,7 @@
 
   </div>
 
-  <!-- MODAL: EXTEND BUDGET -->
-  <div id="modal-extend-budget" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-    <div class="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl max-w-sm w-full p-5 space-y-4">
-      <div class="flex items-center justify-between">
-        <h3 class="font-semibold text-sm text-[var(--text-main)]">Extend budget</h3>
-        <button onclick="closeModals()" class="text-[var(--text-faint)] hover:text-[var(--text-main)] text-xs p-1">✕</button>
-      </div>
-
-      <div class="text-xs text-[var(--text-sub)]">
-        Task <span id="modal-extend-tid" class="font-mono font-medium text-[var(--text-main)]">-</span>
-        <div id="modal-extend-current-budget" class="text-[11px] text-[var(--text-faint)] mt-0.5">Current limit: 3 turns</div>
-      </div>
-
-      <div class="space-y-1">
-        <label class="meta">Additional turns</label>
-        <div class="flex items-center gap-1.5">
-          <button type="button" onclick="setAdditionalTurns(1)" id="btn-turn-1" class="turn-chip flex-1 py-1 rounded bg-blue-500/10 text-blue-500 border border-blue-500/30 text-xs font-medium">+1 Turn</button>
-          <button type="button" onclick="setAdditionalTurns(2)" id="btn-turn-2" class="turn-chip flex-1 py-1 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-sub)] text-xs font-medium">+2 Turns</button>
-          <button type="button" onclick="setAdditionalTurns(3)" id="btn-turn-3" class="turn-chip flex-1 py-1 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-sub)] text-xs font-medium">+3 Turns</button>
-        </div>
-      </div>
-
-      <div class="space-y-1">
-        <label class="meta">Reason (optional)</label>
-        <input 
-          type="text" 
-          id="modal-extend-reason" 
-          placeholder="e.g. Need verification spike for benchmark..." 
-          class="w-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded px-2.5 py-1.5 text-xs text-[var(--text-main)] placeholder-[var(--text-faint)] focus:outline-none focus:ring-1 focus:ring-blue-500" 
-        />
-      </div>
-
-      <div class="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
-        <button onclick="closeModals()" class="px-3 py-1.5 rounded text-xs text-[var(--text-faint)] hover:text-[var(--text-main)]">Cancel</button>
-        <button onclick="submitExtendBudget()" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium shadow-sm transition-colors">Extend</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- MODAL: CLOSE / RESOLVE TASK -->
+<!-- MODAL: CLOSE / RESOLVE TASK -->
   <div id="modal-resolve-task" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
     <div class="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl max-w-sm w-full p-5 space-y-4">
       <div class="flex items-center justify-between">
@@ -1205,7 +1208,6 @@
     let isServerMode = window.location.protocol.startsWith('http');
 
     // Modal state
-    let chosenAdditionalTurns = 1;
     let chosenResolveStatus = 'RESOLVED';
 
     // Toast helper
@@ -1237,7 +1239,6 @@
           (last ? '\nLast activity ' + fmtFull(last) : ''),
         dot: statusDot(t.status),
         active: t.id === currentTaskId,
-        alert: taskHasAlert(t),
         waits: waits.length,
         waitsTitle: waits.length ? 'Waits for you: ' + waits.join(', ') : '',
         runningTitle: t.active_run ? t.active_run.role + ' working' : '',
@@ -1261,7 +1262,6 @@
         if (tag && tags.indexOf(tag) === -1) return false;
         if (filter === 'ACTIVE') return t.status === 'EXPLORING';
         if (filter === 'RESOLVED') return t.status === 'RESOLVED';
-        if (filter === 'ALERTS') return taskHasAlert(t);
         return true;
       }
       return TASKS_DATA.filter(matches);
@@ -1383,9 +1383,6 @@
       window.blastUI.clear(document.getElementById('task-tags'));
       window.blastUI.clear(document.getElementById('task-constraints-list'));
       document.getElementById('task-brief').classList.add('hidden');
-      const pill = document.getElementById('task-anomaly-pill');
-      pill.classList.add('hidden');
-      pill.classList.remove('flex');
       window.blastUI.renderHtml(document.getElementById('view-thread'),
         '<div class="p-8 text-[var(--text-faint)]">Nothing on this board yet. Agents declare tasks with ' +
         '<span class="font-mono">blast bb declare</span>.</div>');
@@ -1411,7 +1408,6 @@
       badge.innerText = fact.text;
       badge.className = 'fact' + (fact.running ? ' is-running' : '');
       document.querySelector('#task-status-pill .sep').classList.toggle('hidden', !fact.text);
-      document.getElementById('menu-extend-budget').classList.toggle('hidden', isPlanTask(task));  // plans have a cost cap, not turns
       document.getElementById('task-id-text').innerText = taskLabel(task);
       titleEl.title = task.title + (taskLabel(task) ? ' (' + taskLabel(task) + ')' : '');
 
@@ -1455,13 +1451,6 @@
       timeEl.title = openedAt ? fmtFull(openedAt) : '';
 
       window.blastUI.renderConstraints(document.getElementById('task-constraints-list'), { list: constraints });
-
-      var anomaly = (task.anomalies && task.anomalies[0]) || null;
-      task.turns.forEach(function(tn) { if (!anomaly && tn.anomalies && tn.anomalies.length) anomaly = tn.anomalies[0]; });
-      const pill = document.getElementById('task-anomaly-pill');
-      pill.classList.toggle('hidden', !anomaly);
-      pill.classList.toggle('flex', !!anomaly);
-      if (anomaly) document.getElementById('task-anomaly-desc').innerText = anomaly.label || anomaly.type;
     }
 
     // The one fact the title bar shows beside the status: who is working now, else a plan's
@@ -1499,6 +1488,8 @@
     function switchViewMode(mode) {
       if (currentItemKey) leaveItemRoute();
       currentViewMode = mode;
+      try { sessionStorage.setItem('blast-view-mode', mode); } catch (e) {}  // a reload stays on this page
+      document.body.classList.toggle('view-audit', mode === 'AUDIT');  // the settings page has no goal above it
       ['thread', 'timeline', 'audit'].forEach(function(m) {
         const on = m.toUpperCase() === mode;
         document.getElementById('mode-btn-' + m).classList.toggle('is-active', on);
@@ -1865,7 +1856,7 @@
 
     function overlayOpen() {
       return !document.getElementById('view-menu').classList.contains('hidden') ||
-        ['modal-extend-budget', 'modal-resolve-task'].some(function(id) { return !document.getElementById(id).classList.contains('hidden'); }) ||
+        ['modal-resolve-task'].some(function(id) { return !document.getElementById(id).classList.contains('hidden'); }) ||
         inspectorOverlay;
     }
 
@@ -2188,21 +2179,23 @@
 
     // VIEW 3: Audit overview
     function renderAudit() {
-      var totalEntries = 0, alerts = [];
-      TASKS_DATA.forEach(function(t) {
-        totalEntries += t.total_entries || 0;
-        if (t.anomalies) t.anomalies.forEach(function(a) { alerts.push(Object.assign({ task: t.id }, a)); });
-        t.turns.forEach(function(tn) {
-          if (tn.anomalies) tn.anomalies.forEach(function(a) { alerts.push(Object.assign({ task: t.id }, a)); });
-        });
-      });
-
       window.blastUI.renderAudit(document.getElementById('view-audit'), {
-        stats: { tasks: TASKS_DATA.length, entries: totalEntries },
-        alerts: alerts.map(function(a) {
-          return { task: a.task, label: a.label || a.type, severity: a.severity || 'warning' };
-        }),
-        onSelect: selectTask,
+        task: TASKS_DATA.find(function(t) { return t.id === currentTaskId; }) || null,
+        onConfig: configTask,
+      });
+    }
+
+    // Task settings: one change at a time to /api/tasks/config, then the board is read again
+    function configTask(change) {
+      if (!isServerMode) { showToast('Settings need the live server'); return Promise.resolve(); }
+      return fetch('/api/tasks/config', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.assign({ project: currentProjectId, task: currentTaskId, author: 'human' }, change))
+      }).then(function(res) {
+        return res.json().catch(function() { return {}; }).then(function(body) {
+          if (!res.ok) throw new Error(body.error || 'Could not save');
+          loadLiveState();
+        });
       });
     }
 
@@ -2675,18 +2668,6 @@
     // MODAL OPERATIONS: EXTEND BUDGET & CLOSE TASK
     // =========================================================================
 
-    function openExtendBudgetModal() {
-      const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
-      if (!task) return;
-
-      document.getElementById('modal-extend-tid').innerText = task.id;
-      document.getElementById('modal-extend-current-budget').innerText = 'Current limit: ' + (task.budget_max_turns || task.total_turns || 3) + ' turns';
-      document.getElementById('modal-extend-reason').value = '';
-      setAdditionalTurns(1);
-
-      document.getElementById('modal-extend-budget').classList.remove('hidden');
-    }
-
     function openResolveModal() {
       const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
@@ -2699,20 +2680,7 @@
     }
 
     function closeModals() {
-      document.getElementById('modal-extend-budget').classList.add('hidden');
       document.getElementById('modal-resolve-task').classList.add('hidden');
-    }
-
-    function setAdditionalTurns(turns) {
-      chosenAdditionalTurns = turns;
-      [1, 2, 3].forEach(function(n) {
-        const btn = document.getElementById('btn-turn-' + n);
-        if (n === turns) {
-          btn.className = 'turn-chip flex-1 py-1 rounded bg-blue-500/10 text-blue-500 border border-blue-500/30 text-xs font-medium';
-        } else {
-          btn.className = 'turn-chip flex-1 py-1 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-sub)] text-xs font-medium';
-        }
-      });
     }
 
     function setResolveStatus(status) {
@@ -2727,48 +2695,6 @@
           btn.className = 'status-chip py-1 px-1 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-sub)] font-medium';
         }
       });
-    }
-
-    function submitExtendBudget() {
-      const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
-      if (!task) return;
-
-      const reason = document.getElementById('modal-extend-reason').value || ('Budget extended by ' + chosenAdditionalTurns + ' turn(s)');
-      closeModals();
-
-      if (isServerMode) {
-        fetch('/api/tasks/extend-budget', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            project: currentProjectId,
-            task: task.id,
-            additional_turns: chosenAdditionalTurns,
-            summary: reason,
-            author: 'human'
-          })
-        }).then(function(res) {
-          if (res.ok) {
-            showToast('✓ Budget extended (+' + chosenAdditionalTurns + ' turns)');
-            loadLiveState();
-          } else {
-            showToast('Failed to extend budget');
-          }
-        }).catch(function(err) {
-          showToast('Server error: ' + err.message);
-        });
-      } else {
-        const oldBudget = task.budget_max_turns || task.total_turns || 3;
-        task.budget_max_turns = oldBudget + chosenAdditionalTurns;
-        task.status = 'EXPLORING';
-        renderTasksList();
-        renderTaskHeader();
-
-        const projFlag = currentProjectId ? ' --project ' + currentProjectId : '';
-        const cliCmd = 'blast' + projFlag + ' bb extend ' + task.id + ' --turns ' + chosenAdditionalTurns;
-        navigator.clipboard.writeText(cliCmd).catch(function() {});
-        showToast('✓ Extended in memory · Copied CLI command to clipboard');
-      }
     }
 
     function submitResolveTask() {
@@ -2974,6 +2900,10 @@
       renderTaskHeader();
       renderActiveView();
       populateInspectorFiles();
+      try {  // back to the page the tab was on (an item's own link, #task/item, opens its thread instead)
+        var savedMode = sessionStorage.getItem('blast-view-mode');
+        if ((savedMode === 'TIMELINE' || savedMode === 'AUDIT') && !/#[^/]+\//.test(location.hash)) switchViewMode(savedMode);
+      } catch (e) {}
       initRightSplitter();
       applyResponsiveLayout();
       window.addEventListener('resize', applyResponsiveLayout);

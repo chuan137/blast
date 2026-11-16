@@ -182,7 +182,8 @@ def item_retry_gate(limits: Optional[Mapping[str, int]] = None) -> ItemGate:
 
     def gate(item: Item, t: Task, running: FrozenSet[str]) -> Verdict:
         entries = t.get("entries") or []
-        limit = min(item.max_attempts, limits.get(item.role, item.max_attempts))
+        own = t.get("max_attempts") or item.max_attempts  # the task's setting overrides the item's own
+        limit = min(own, limits.get(item.role, own))
         if attempts_for_item(entries, item.key) >= limit and pending_reply(entries, item.key) is None:
             return deny(failed_item_reason(entries, item.key))
         return ALLOWED
