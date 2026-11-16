@@ -17,6 +17,7 @@ from .core.common import (
     EVENT,
     MSG,
     TASK_CREATED,
+    TASK_SETTINGS,
     TASK_UPDATED,
     apply_task_changes,
     fold_task_numbers,
@@ -26,6 +27,8 @@ from .core.common import (
     task_label,
 )
 from .core.blackboard import apply_tag_change, normalize_tags
+from .core.settings import (RUN_IDLE, RUN_PAUSED, RUN_RUNNING, apply_settings, merge_settings, read_settings,
+                            write_settings)
 from .core.projects import PROJECT_ID_RE
 from .agents.runs import run_summary, running_keys
 from .core.items import (
@@ -103,6 +106,16 @@ def _new_task(r: Dict[str, Any]) -> Dict[str, Any]:
         "files": set(),
         "records": [],  # every record of the task, in board order (dropped after replay)
     }
+
+
+def _run_of(meta: Dict[str, Any], records: List[Dict[str, Any]]) -> str:
+    """Whether the task runs now: its settings (``meta["run"]``, laid over by apply_settings), else the
+    old mechanism: the ``auto`` tag runs it, an unreleased HOLD pauses it."""
+    if meta.get("run"):
+        return meta["run"]
+    if AUTO_TAG not in (meta.get("tags") or ()):
+        return RUN_IDLE
+    return RUN_PAUSED if held({"entries": records}) else RUN_RUNNING
 
 
 def _modified_files(r: Dict[str, Any]) -> List[str]:
@@ -189,6 +202,10 @@ def fold_blackboard(blackboard_file: Path) -> Tuple[List[Dict[str, Any]], set[st
 
     tasks_list = []
     for t in tasks.values():
+        apply_settings(t, read_settings(blackboard_file, t["id"]))  # the file wins over the board
+        file_run = t.get("run")  # None: no settings file says; the old mechanism (tag, HOLD) does
+        t["run"] = _run_of(t, t["records"])
+        t["auto"] = t["run"] != RUN_IDLE
         t["number"] = numbers.get(t["id"])
         t["label"] = task_label(t["id"], t["number"])
         t.pop("current_turn", None)
@@ -200,20 +217,20 @@ def fold_blackboard(blackboard_file: Path) -> Tuple[List[Dict[str, Any]], set[st
         t["files"] = sorted(t["files"])
         t["runs"] = [run_summary(run) for run in pair_runs(t["events"])]
         t["active_run"] = next((r for r in reversed(t["runs"]) if r["active"]), None)
-        t.update(items_view(t.pop("records"), t))
+        t.update(items_view(t.pop("records"), t, file_run))
         t["model_roles"] = {role: list(ms) for role, ms in _MODEL_ROLES.items()}  # the choices for t["models"]
         tasks_list.append(t)
 
     return tasks_list, referenced_files
 
 
-def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any]) -> Dict[str, Any]:
+def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optional[str] = None) -> Dict[str, Any]:
     """A task's work items for the dashboard (docs/design/work-items.md, Reading the board):
     ``items`` in board order, each with its ``state`` (core.items), ``waits_for`` ("answer" or
     "approval" when it waits on a person, else None) and ``result`` (the REPORT or BLOCKED
     headline); ``waiting_on_person`` (keys); ``held`` (the HOLD reason, or None); ``idle``
     (why the open task is idle, or None)."""
-    task = {"entries": records, "max_cost_usd": meta.get("max_cost_usd")}
+    task = {"entries": records, "max_cost_usd": meta.get("max_cost_usd"), "run": run}
     items = items_of(records)
     if not items:
         return {"items": [], "waiting_on_person": [], "held": None, "idle": None}
@@ -249,10 +266,11 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any]) -> Dict[str,
                     "question": str((last.get(("ASK", key)) or {}).get("question") or "") if asked else None,
                     "result": text.splitlines()[0] if text else None,
                     "git": git.get(key)})
-    hold = next((r for r in reversed(records) if r.get("action") in ("HOLD", "RELEASE")), None)
+    hold = next((r for r in reversed(records) if r.get("action") in ("HOLD", "RELEASE")
+                 or (r.get("action") == "TASK_SETTINGS" and (r.get("changes") or {}).get("run"))), None)
     is_idle = meta.get("status") == "EXPLORING" and idle(task, running)
     return {"items": out, "waiting_on_person": [i["key"] for i in out if i["waits_for"]],
-            "held": (hold.get("reason") or hold.get("summary")) if held(task) and hold else None,
+            "held": (hold.get("reason") or hold.get("summary") or "Paused") if held(task) and hold else None,
             "idle": why_idle(task).kind if is_idle else None}
 
 
@@ -622,50 +640,48 @@ def task_config(blackboard_file: Path, task: str, *, state: Optional[str] = None
         raise ValueError("nothing to change")
 
     last: Dict[str, Any] = {}
-    if changes or tags_add or tags_remove:
-        def build_changes(meta, label, records):
-            # only what differs is a change (a save of an unchanged form writes nothing)
-            diff = {k: v for k, v in changes.items() if meta.get(k) != v}
+    if tags_add or tags_remove:
+        def build_tags(meta, label, records):
             have = list(meta.get("tags") or [])
             tags = apply_tag_change(have, tags_add, tags_remove)
-            if tags != have:
-                diff["tags"] = tags
+            if tags == have:
+                raise ValueError("nothing to change")
+            went, came = [t for t in have if t not in tags], [t for t in tags if t not in have]
+            return EVENT, TASK_UPDATED, {"author": author, "changes": {"tags": tags},
+                                         "reason": "Task settings: tags " + " ".join([f"+{t}" for t in came] + [f"-{t}" for t in went])}
+        try:
+            last = _append_action(blackboard_file, task, build_tags)
+        except ValueError:
+            if not changes and state is None:
+                raise
+    if changes or state is not None:
+        def build_settings(meta, label, records):
+            current = read_settings(blackboard_file, task)
+            apply_settings(meta, current)
+            now = {"run": _run_of(meta, records), "max_cost_usd": meta.get("max_cost_usd"),
+                   "max_attempts": meta.get("max_attempts"), "models": meta.get("models") or {}}
+            want = dict(changes)
+            if state is not None:
+                run = now["run"]
+                if state == "start" and run != RUN_IDLE:
+                    raise ValueError("the task already runs automatically" if run == RUN_RUNNING
+                                     else "the task is paused: resume it")
+                if state == "pause" and run != RUN_RUNNING:
+                    raise ValueError("the task is already paused" if run == RUN_PAUSED else "the task is not started")
+                if state == "resume" and run != RUN_PAUSED:
+                    raise ValueError("the task is not paused")
+                want["run"] = RUN_PAUSED if state == "pause" else RUN_RUNNING
+            # only what differs is a change (a save of an unchanged form writes nothing)
+            diff = {k: v for k, v in want.items() if now.get(k) != v and not (v is None and now.get(k) in (None, {}))}
             if not diff:
                 raise ValueError("nothing to change")
-            parts = []
-            if "tags" in diff:
-                went = [t for t in have if t not in tags]
-                came = [t for t in tags if t not in have]
-                parts.append("tags " + " ".join([f"+{t}" for t in came] + [f"-{t}" for t in went]))
-            if "max_cost_usd" in diff:
-                parts.append(f"cost cap ${diff['max_cost_usd']:g}")
-            if "max_attempts" in diff:
-                parts.append("attempts per item " + (str(diff["max_attempts"]) if diff["max_attempts"] else "as each item says"))
-            if "models" in diff:
-                parts.append("models " + (", ".join(f"{r}={m}" for r, m in sorted(diff["models"].items())) or "defaults"))
-            return EVENT, TASK_UPDATED, {"author": author, "reason": "Task settings: " + "; ".join(parts), "changes": diff}
-        try:
-            last = _append_action(blackboard_file, task, build_changes)
-        except ValueError:
-            if state is None:
-                raise
-    if state is not None:
-        def build_state(meta, label, records):
-            is_held = held({"entries": records})
-            if state == "start":
-                tags = list(meta.get("tags") or [])
-                if AUTO_TAG in tags:
-                    raise ValueError("the task already runs automatically")
-                return EVENT, TASK_UPDATED, {"author": author, "reason": "Started: the planner runs it",
-                                             "changes": {"tags": tags + [AUTO_TAG]}}
-            if state == "pause":
-                if is_held:
-                    raise ValueError("the task is already paused")
-                return MSG, "HOLD", {"author": author, "reason": "Paused", "summary": "Paused"}
-            if not is_held:
-                raise ValueError("the task is not paused")
-            return MSG, "RELEASE", {"author": author, "reason": "Resumed", "summary": "Resumed"}
-        last = _append_action(blackboard_file, task, build_state)
+            write_settings(blackboard_file, task, merge_settings(current, diff))
+            fields = {"author": author, "changes": diff}
+            note = {"start": "Started: the planner runs it", "pause": "Paused", "resume": "Resumed"}.get(state)
+            if note:
+                fields["reason"] = note
+            return EVENT, TASK_SETTINGS, fields
+        last = _append_action(blackboard_file, task, build_settings)
     return last
 
 

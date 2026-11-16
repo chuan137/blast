@@ -963,7 +963,7 @@ def test_person_holds_and_releases_a_task(run, engine):
     _gated(engine, approve="none")
     code, out, err = run("bb", "hold", "--reason", "Lunch.")
     assert code == 0, err
-    assert _last(engine, "HOLD")["reason"] == "Lunch." and "t1 is held: nothing new starts" in out
+    assert _last(engine, "TASK_SETTINGS")["reason"] == "Lunch." and "t1 is held: nothing new starts" in out
     assert _state(engine, "lru") == "waiting"
     before = engine.blackboard_file.read_bytes()
     code, _, err = run("bb", "hold", "--reason", "Again.")
@@ -973,7 +973,7 @@ def test_person_holds_and_releases_a_task(run, engine):
     assert engine.blackboard_file.read_bytes() == before
     code, out, err = run("bb", "release")
     assert code == 0, err
-    assert _last(engine, "RELEASE")["reason"] == "released" and _state(engine, "lru") == "ready"
+    assert _last(engine, "TASK_SETTINGS")["reason"] == "released" and _state(engine, "lru") == "ready"
     assert "The scheduler starts lru, compact on its next scan." in out
     code, _, err = run("bb", "release")
     assert code == 3 and "is not held" in err
@@ -1090,13 +1090,13 @@ def test_add_new_files_a_one_item_manual_task_and_tags_it_auto_last(run, engine)
     code, out, err = run("bb", "add", "--new", "Fix typo in README", "--role", "implementer", "--auto")
     assert code == 0, err
     t = engine.get_blackboard_state("t1")
-    assert t["kind"] == "manual" and "auto" in t["tags"] and t["target"] == "Fix typo in README"
+    assert t["kind"] == "manual" and t["auto"] and "auto" not in t["tags"] and t["target"] == "Fix typo in README"
     actions = [e.get("action") for e in t["entries"]]
-    assert actions.index("ITEM") < actions.index("TASK_UPDATED")   # the item is on before auto
+    assert actions.index("ITEM") < actions.index("TASK_SETTINGS")   # the item is on before it starts
     assert "task t1: Fix typo in README" in out and "added item fix-typo-in-readme" in out
     code, _, err = run("bb", "add", "--new", "Look around", "--role", "explorer")
     assert code == 0, err
-    assert "auto" not in engine.get_blackboard_state("t2")["tags"]
+    assert not engine.get_blackboard_state("t2")["auto"]
 
 
 def test_add_task_flags_need_new(run, engine):

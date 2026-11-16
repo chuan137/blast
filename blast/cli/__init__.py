@@ -316,6 +316,20 @@ def _on_person(t: Dict[str, Any]) -> List[Item]:
     return [it for k, it in items_of(t["entries"]).items() if waits_on_person(t, k)]
 
 
+def _last_hold(t: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The record that paused the task: a HOLD, or a TASK_SETTINGS event that set ``run`` to paused."""
+    for e in reversed(t["entries"]):
+        if e.get("action") == HOLD or (e.get("action") == "TASK_SETTINGS" and (e.get("changes") or {}).get("run") == "paused"):
+            return e
+    return None
+
+
+def _task_tags(t: Dict[str, Any]) -> List[str]:
+    """The task's tags, led by ``auto`` while it runs: that is how people still say it."""
+    tags = list(t.get("tags") or [])
+    return ["auto"] + tags if is_auto_task(t) and AUTO_TAG not in tags else tags
+
+
 def _last_of(t: Dict[str, Any], action: str, key: Optional[str] = None) -> Optional[Dict[str, Any]]:
     for e in reversed(t["entries"]):
         if e.get("action") == action and (key is None or e.get("item") == key):
@@ -577,7 +591,7 @@ def cmd_ls(args, eng: BlastEngine) -> None:
         tasks = [t for t in tasks if _is_open(t)]
     want = _tags(getattr(args, "tag", None))
     if want:  # every given tag must be on the task
-        tasks = [t for t in tasks if set(want) <= set(t["tags"])]
+        tasks = [t for t in tasks if set(want) <= set(_task_tags(t))]
     if args.json:
         print(json.dumps([{k: t[k] for k in ("task", "number", "title", "status", "current_turn", "turns_used",
                                                "budget_max_turns", "awaiting_decider", "halted_by_decider", "tags")}
@@ -702,8 +716,9 @@ def cmd_show(args, eng: BlastEngine) -> None:
     status = f"status {style.status(_flag(t) if _is_open(t) else ctx['status'])}"
     if not with_items:  # a task driven by hand has turns; an item task runs items
         status += f", turns used {ctx['turns_used']}/{ctx['budget_max_turns']}, {ctx['turns_remaining']} remaining"
-    if ctx["tags"]:
-        status += style.paint(f"  [{', '.join(ctx['tags'])}]", "dim")
+    tags = _task_tags(t)
+    if tags:
+        status += style.paint(f"  [{', '.join(tags)}]", "dim")
     out = [
         style.paint(f"# {_label(t)}: {ctx['title']}" + (f" ({tid})" if _label(t) != tid else ""), "bold"),
         status,
@@ -805,7 +820,7 @@ def _items_json(t: Dict[str, Any]) -> Dict[str, Any]:
     and why the task is idle."""
     states = _item_states(t)
     person = {it.key: _waits_for(it, t) for it in _on_person(t)}
-    hold = _last_of(t, HOLD) if held(t) else None
+    hold = _last_hold(t) if held(t) else None
     running = running_keys(t["entries"])
     is_idle = _is_open(t) and idle(t, running)
     return {"kind": t.get("kind"), "flow": t.get("flow"), "approve": t.get("approve"), "held": hold.get("reason") if hold else None,

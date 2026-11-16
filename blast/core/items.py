@@ -618,7 +618,11 @@ def _is_approved(entries: Entries, key: str) -> bool:
 
 
 def held(task: Mapping[str, Any]) -> bool:
-    """Whether the last HOLD has no RELEASE after it."""
+    """Whether the task is paused: its settings file says so (``run``), else the last HOLD has no
+    RELEASE after it (a board from before the settings file)."""
+    run = task.get("run")
+    if run:
+        return run == "paused"
     for r in reversed(_entries(task)):
         if r.get("action") == RELEASE:
             return False

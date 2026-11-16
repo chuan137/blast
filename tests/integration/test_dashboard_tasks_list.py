@@ -94,8 +94,8 @@ def test_a_quiet_task_has_no_badges_and_no_number():
 def test_the_meta_line_names_the_mode_and_counts_the_items():
     base = {"title": "T", "status": "EXPLORING"}
     rows = _run_render([
-        dict(base, id="a", tags=["auto"], items=[{}, {}]),
-        dict(base, id="b", held="waiting on CI", tags=["auto"]),
+        dict(base, id="a", auto=True, items=[{}, {}]),
+        dict(base, id="b", held="waiting on CI", auto=True),
         dict(base, id="c", status="BUDGET_LIMITED"),
         dict(base, id="d", tags=["backlog"], items=[{}]),
     ])["rows"]

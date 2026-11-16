@@ -141,7 +141,7 @@ def test_bb_show_hides_events_and_all_shows_them(run, engine):
     assert any(line.startswith("t1#1 ") and "TASK_CREATED" in line and "created: Auto" in line for line in lines)
     assert any(line.startswith("t1#2 ") and "AGENT_STARTED" in line and "explorer run started" in line
                and "item look" in line for line in lines)
-    assert any(line.startswith("t1#3 ") and "TASK_UPDATED" in line and "tags=[auto, x]" in line for line in lines)
+    assert any(line.startswith("t1#3 ") and "TASK_UPDATED" in line and "tags=[x]" in line for line in lines)
     order = [line.split()[0] for line in lines if line.startswith("t1")]
     assert order == ["t1#1", "t1.1", "t1#2", "t1#3"]  # board order
 

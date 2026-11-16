@@ -102,8 +102,23 @@ EOF
 
 ## 3. Auto mode: background agents
 
-Tasks tagged `auto` are run by the agents inside `blast-server`. Tasks without
-the tag are never touched.
+Tasks that are *running* are run by the agents inside `blast-server`. Tasks that are
+not started are never touched.
+
+Running is a setting of the task, not a tag. It lives in the task's settings file,
+`<project>/tasks/<task>/settings.json`, together with the cost cap, attempts per
+item and models per role (the dashboard's Audit page edits all of them):
+
+```json
+{"run": "running", "max_cost_usd": 5, "max_attempts": 3, "models": {"implementer": "opus"}}
+```
+
+`run` is `idle`, `running` or `paused`; the file wins over the board. A change
+also leaves one informational `TASK_SETTINGS` event, which the thread shows as a
+line ("planner started the task"). `--auto` and `blast bb tag --add auto` start a
+task, `bb hold` / `bb release` pause and resume it, `bb tag --remove auto` stops
+it. A board from before the file still works: its `auto` tag runs a task and an
+unreleased `HOLD` pauses it, until the task's settings are first changed.
 
 ```bash
 blast-server                        # dashboard + planner/explorer/reviewer agents

@@ -29,6 +29,7 @@ from .common import (
     TASK_CREATED,
     TASK_CREATED_OPTIONAL,
     TASK_PREFIX,
+    TASK_SETTINGS,
     TASK_UPDATED,
     apply_task_changes,
     deterministic_learning_id,
@@ -49,6 +50,7 @@ from .errors import (
     TaskExistsError,
     TurnOrderError,
 )
+from .settings import RUN_IDLE, RUN_PAUSED, RUN_RUNNING, apply_settings, describe, merge_settings, read_settings, write_settings
 from .items import (
     APPROVE,
     RESOLVE,
@@ -169,6 +171,9 @@ def event_text(rec: Dict[str, Any]) -> str:
     if act == TASK_UPDATED:
         changes = rec.get("changes") or {}
         text = "updated: " + ", ".join(_fmt_change(k, v) for k, v in changes.items())
+        return text + (f" ({rec['reason']})" if rec.get("reason") else "")
+    if act == TASK_SETTINGS:
+        text = "settings: " + (describe(rec.get("changes") or {}) or "changed")
         return text + (f" ({rec['reason']})" if rec.get("reason") else "")
     if act == AGENT_STARTED:
         text = f"{rec.get('role')} run started (pid {rec.get('pid')}"
@@ -420,6 +425,7 @@ class BlackboardMixin:
         numbers = fold_task_numbers(created)
         for tid, t in tasks.items():
             self._derive_turns(t)
+            apply_settings(t, read_settings(self.blackboard_file, tid))  # the file wins over the board
             t["number"] = numbers.get(tid)
         return {
             "tasks": tasks,
@@ -509,11 +515,11 @@ class BlackboardMixin:
         ``task=None`` takes the project's next task number (t1, t2, ...) under the lock.
         Writes a TASK_CREATED event and returns its id (``tN#1`` for a new task).
 
-        ``auto=True`` tags it ``auto``, which hands it to the planner and the scheduler
+        ``auto=True`` starts it (``run: running`` in its settings), which hands it to the planner and the scheduler
         (docs/design/work-items.md): its work is done by work items (entries on this task),
         with ``max_cost_usd`` (default DEFAULT_MAX_COST_USD) capping total spend. A task of another
-        kind than ``planned`` (``manual``, ``fixed``) gets the same cap without ``auto``, so tagging it
-        auto later still runs it under a budget; ``max_cost_usd`` may be given for any task.
+        kind than ``planned`` (``manual``, ``fixed``) gets the same cap without ``auto``, so starting it
+        later still runs it under a budget; ``max_cost_usd`` may be given for any task.
 
         ``kind`` selects the task handler and ``approve`` (none | writes | all) which items a
         director emits wait for a person's approval (docs/design/work-items.md). A ``fixed`` task
@@ -545,9 +551,7 @@ class BlackboardMixin:
             raise ValueError("task must be a non-empty string")
         if isinstance(budget_max_turns, bool) or not isinstance(budget_max_turns, int) or budget_max_turns < 1:
             raise ValueError("budget_max_turns must be an integer >= 1")
-        tags = normalize_tags(tags)
-        if auto and AUTO_TAG not in tags:
-            tags.append(AUTO_TAG)
+        tags = [g for g in normalize_tags(tags) if g != AUTO_TAG]  # running is a setting, not a tag
 
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -599,6 +603,9 @@ class BlackboardMixin:
                 if auto or max_cost_usd is not None or kind != "planned":
                     fields["max_cost_usd"] = float(max_cost_usd if max_cost_usd is not None else DEFAULT_MAX_COST_USD)
                 entry = new_record(EVENT, TASK_CREATED, eid, task, **fields)
+                if auto:  # the planner runs it: its settings start it (the file first: the record makes the task visible)
+                    write_settings(self.blackboard_file, task, merge_settings(read_settings(self.blackboard_file, task),
+                                                                              {"run": RUN_RUNNING}))
                 self._commit(f, state, entry)
                 return eid
             finally:
@@ -904,6 +911,14 @@ class BlackboardMixin:
             raise ValueError(f"tag(s) both added and removed: {', '.join(both)}")
         if not add and not remove:
             raise ValueError("pass at least one tag to add or remove")
+        if AUTO_TAG in add or AUTO_TAG in remove:
+            # running a task is a setting, not a tag (core/settings.py): `--add auto` starts it
+            start = AUTO_TAG in add
+            add, remove = [g for g in add if g != AUTO_TAG], [g for g in remove if g != AUTO_TAG]
+            eid = self.set_task_settings(task, {"run": RUN_RUNNING if start else RUN_IDLE}, author=author,
+                                         note=(summary or "").strip())
+            if not add and not remove:
+                return eid
 
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -1320,27 +1335,62 @@ class BlackboardMixin:
 
         return self._write_items(task, build)[0]["id"]
 
+    def set_task_settings(self, task: str, changes: Dict[str, Any], *, author: str = "human",
+                          note: str = "", event: bool = True) -> Optional[str]:
+        """Change ``task``'s settings file (core/settings.py) and tell the thread with one
+        TASK_SETTINGS event. ``changes`` maps a field to its new value; ``None`` removes it. Only
+        what differs from the task as it runs now is written: when nothing does, nothing is
+        written and None comes back. The board's lock covers both, so a replay never sees one
+        without the other. ``event=False`` writes the file only (declaring a task already says it
+        starts). Returns the event's id (None: nothing changed, or no event asked for)."""
+        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                state = self._load_for_write(f)
+                if task not in state["tasks"]:
+                    raise ValueError(f"unknown task {task!r}")
+                t = state["tasks"][task]
+                current = read_settings(self.blackboard_file, task)
+                now = {"run": self.run_state(t), "max_cost_usd": t.get("max_cost_usd"),
+                       "max_attempts": t.get("max_attempts"), "models": t.get("models") or {}}
+                diff = {k: v for k, v in changes.items() if now.get(k) != v and not (v is None and now.get(k) in (None, {}))}
+                if not diff:
+                    return None
+                write_settings(self.blackboard_file, task, merge_settings(current, diff))
+                if not event:
+                    return None
+                fields: Dict[str, Any] = {"author": author, "changes": diff}
+                if note:
+                    fields["reason"] = note
+                entry = self._event(state, task, TASK_SETTINGS, **fields)
+                self._commit(f, state, entry)
+                return entry["id"]
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    @staticmethod
+    def run_state(t: Dict[str, Any]) -> str:
+        """Whether the task runs now: the settings file's ``run``, else the old mechanism (the
+        ``auto`` tag runs it, an unreleased HOLD pauses it)."""
+        if t.get("run"):
+            return t["run"]
+        if AUTO_TAG not in t.get("tags", ()):
+            return RUN_IDLE
+        return RUN_PAUSED if held(t) else RUN_RUNNING
+
     def hold_task(self, task: str, reason: str, *, author: str = "human") -> str:
-        """HOLD: nothing new starts on ``task`` and its task handler does not fire."""
+        """Pause ``task``: nothing new starts on it and its task handler does not fire."""
         reason = _require_summary(reason)
-
-        def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            if held(t):
-                raise ItemRejected(f"task {task!r} is already held")
-            return [self._put(state, task, HOLD, author=author, reason=reason, summary=reason)]
-
-        return self._write_items(task, build)[0]["id"]
+        if self.run_state(self.get_blackboard_state(task)) == RUN_PAUSED:
+            raise ItemRejected(f"task {task!r} is already held")
+        return self.set_task_settings(task, {"run": RUN_PAUSED}, author=author, note=reason)
 
     def release_task(self, task: str, reason: str = "released", *, author: str = "human") -> str:
-        """RELEASE a held task."""
+        """Resume a paused task."""
         reason = _require_summary(reason)
-
-        def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            if not held(t):
-                raise ItemRejected(f"task {task!r} is not held")
-            return [self._put(state, task, RELEASE, author=author, reason=reason, summary=reason)]
-
-        return self._write_items(task, build)[0]["id"]
+        if self.run_state(self.get_blackboard_state(task)) != RUN_PAUSED:
+            raise ItemRejected(f"task {task!r} is not held")
+        return self.set_task_settings(task, {"run": RUN_RUNNING}, author=author, note=reason)
 
     def block_item(
         self,

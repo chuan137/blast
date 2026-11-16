@@ -44,9 +44,9 @@ export function planNext(task) {
     return (i.waits_for === 'answer' ? 'answer ' : 'approve or reject ') + '<b>' + escapeHtml(i.key) + '</b>';
   }).join(', ');
   if ((task.runs || []).some(function(r) { return r.active; })) return '';
-  if (Array.isArray(task.tags) && task.tags.indexOf('auto') === -1) {
+  if (task.run === 'idle') {
     var tid = escapeHtml(task.label || task.id || 'TASK');
-    return 'not tagged <code>auto</code> yet — run <code>blast bb tag ' + tid + ' --add auto</code> to start execution';
+    return 'not started yet — set Run to Running in the Audit settings, or run <code>blast bb tag ' + tid + ' --add auto</code>';
   }
   var ready = its.filter(function(i) { return i.state === 'ready'; });
   if (ready.length) return 'the scheduler starts ' + ready.map(function(i) { return escapeHtml(i.key); }).join(', ');
@@ -60,7 +60,7 @@ export function renderPlanTail(task) {
   if (activePlanRuns(task).length || task.status !== 'EXPLORING') return '';
   var next = planNext(task);
   var items = planItems(task), lastTs = items.length ? items[items.length - 1].ts : 0;
-  var untagged = Array.isArray(task.tags) && task.tags.indexOf('auto') === -1;
+  var untagged = task.run === 'idle';
   var label = (task.waiting_on_person || []).length ? 'Waiting for you' : task.held ? 'Held' : untagged ? 'Not started' : next ? 'Next' : 'Idle';
   return eventRow({
     cls: 'is-live', icon: 'dots', label: label, expandable: false,
@@ -362,7 +362,7 @@ export function planBadge(task) {
     parts.push(summary);
   }
   if (task.held) parts.push('held');
-  else if (task.status === 'EXPLORING' && Array.isArray(task.tags) && task.tags.indexOf('auto') === -1) parts.push('not started');
+  else if (task.status === 'EXPLORING' && task.run === 'idle') parts.push('not started');
   parts.push('$' + planCost(task).toFixed(2) + (task.max_cost_usd ? ' of $' + Number(task.max_cost_usd).toFixed(2) : ''));
   if (act.length) {
     parts.push(act.map(function(x) { return runWho(x.run); }).join(', ') + ' running');
@@ -478,6 +478,22 @@ export function renderDeciderRow(entry, closedNext) {
   });
 }
 
+// "started the task · set cost cap $7.5": what a TASK_SETTINGS event changed. A run that goes to running
+// is a start, or a resume when its note says so.
+function settingsText(entry, note) {
+  var c = entry.changes || {}, parts = [];
+  if (c.run === 'running') parts.push(/^Resumed/i.test(note) ? 'resumed the task' : 'started the task');
+  else if (c.run === 'paused') parts.push('paused the task');
+  else if (c.run === 'idle') parts.push('stopped the task');
+  if ('max_cost_usd' in c) parts.push('set cost cap $' + Number(c.max_cost_usd));
+  if ('max_attempts' in c) parts.push(c.max_attempts ? 'set attempts per item ' + c.max_attempts : 'reset attempts per item');
+  if ('models' in c) {
+    var ms = Object.keys(c.models || {}).sort().map(function(r) { return r + '=' + c.models[r]; });
+    parts.push(ms.length ? 'set models ' + ms.join(', ') : 'reset models');
+  }
+  return parts.join(' · ') || 'changed the settings';
+}
+
 // Task updates (budget, tags, reopening): one line each
 export function renderEventRow(entry) {
   var who = '<b>' + escapeHtml(entry.author || 'blast') + '</b>';
@@ -488,6 +504,9 @@ export function renderEventRow(entry) {
     label = who + (reopened ? ' reopened the task' + (what ? ' · ' + escapeHtml(what) : '') : ' set ' + escapeHtml(what));
     if (reopened) icon = ICON_REOPEN;
     if (/^Budget extended by \d+ turn/i.test(text)) text = '';  // the default text repeats the label
+  } else if (entry.action === 'TASK_SETTINGS') {
+    label = who + ' ' + escapeHtml(settingsText(entry, text));
+    if (/^(Started: the planner runs it|Paused|Resumed)$/.test(text)) text = '';  // the label already says it
   } else {
     label = who + ' ' + escapeHtml(String(entry.action || '').toLowerCase().replace(/_/g, ' '));
   }

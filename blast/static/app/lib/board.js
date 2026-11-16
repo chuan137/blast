@@ -36,7 +36,7 @@ export function sortTasksByActivity(tasks) {
 }
 
 // ---- Item tasks: tasks with work items or auto/manual/fixed tasks (docs/design/work-items.md) --
-export function isAutoParent(t) { return (t.tags || []).indexOf('auto') !== -1 && !t.parent; }
+export function isAutoParent(t) { return !!t.auto && !t.parent; }
 
 export function isPlanTask(t) { return isAutoParent(t) || itemsOf(t).length > 0 || t.kind === 'manual' || t.kind === 'fixed'; }
 

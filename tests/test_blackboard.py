@@ -16,6 +16,7 @@ from blast.core import (
     headline,
 )
 from blast.core.items import Item, ItemRejected, RoleTraits, item_state, items_of
+from blast.core.settings import read_settings
 from blast.dashboard import replay_blackboard
 from fakes import FakeEmbedder, bound_engine
 
@@ -753,11 +754,13 @@ def test_hold_and_release(engine):
         engine.release_task(tid)
     engine.hold_task(tid, "Looking at the plan.")
     rec = engine.get_blackboard_state(tid)["entries"][-1]
-    assert (rec["action"], rec["reason"], rec["summary"]) == ("HOLD", "Looking at the plan.", "Looking at the plan.")
+    # pausing is a setting: the file says so, the thread gets one informational event
+    assert (rec["action"], rec["reason"], rec["changes"]) == ("TASK_SETTINGS", "Looking at the plan.", {"run": "paused"})
+    assert read_settings(engine.blackboard_file, tid)["run"] == "paused" and engine.get_blackboard_state(tid)["run"] == "paused"
     with pytest.raises(ItemRejected, match="already held"):
         engine.hold_task(tid, "Again.")
     engine.release_task(tid, "Go on.")
-    assert _acts(engine, tid, 1) == ["RELEASE"]
+    assert _acts(engine, tid, 1) == ["TASK_SETTINGS"] and engine.get_blackboard_state(tid)["run"] == "running"
 
 
 def test_block_item_validate_callback_and_states(engine):

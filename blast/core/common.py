@@ -85,9 +85,10 @@ TASK_UPDATED = "TASK_UPDATED"
 AGENT_STARTED = "AGENT_STARTED"
 AGENT_FINISHED = "AGENT_FINISHED"
 HARNESS_STEP = "HARNESS_STEP"
+TASK_SETTINGS = "TASK_SETTINGS"  # a person changed a task's settings file (core/settings.py); informational
 TURN_ACTIONS = ("PROPOSE", "SPIKE_RESULT", "CRITIQUE")
 EVENT_ACTIONS = frozenset({TASK_CREATED, TASK_UPDATED, AGENT_STARTED, AGENT_FINISHED,
-                           HARNESS_STEP})
+                           HARNESS_STEP, TASK_SETTINGS})
 MESSAGE_ACTIONS = frozenset({
     "PROPOSE", "SPIKE_RESULT", "CRITIQUE", "DECIDER_CHECK", "CHECKPOINT", "COMPACT_SUMMARY",
     "REPORT", "BLOCKED", "ASK", "HUMAN_REPLY", "RESOLVE_TASK",
@@ -103,6 +104,7 @@ EVENT_FIELDS = {
     AGENT_STARTED: ("role",),
     AGENT_FINISHED: ("started", "outcome"),
     HARNESS_STEP: ("name", "outcome"),
+    TASK_SETTINGS: ("changes",),
 }
 # Optional fields of TASK_CREATED with their defaults (docs/design/work-items.md): the task kind
 # selects the task handler, ``approve`` says which director items wait for a person. The record

@@ -149,3 +149,10 @@ def test_comment_gates_skip_what_is_not_due_and_defer_on_the_task_budget():
             "max_cost_usd": 2}
     item = Item.from_record(entries[3])
     assert run_item_gates(comment, item, task, frozenset()).kind == DEFER
+
+
+def test_retry_gate_takes_the_tasks_attempts_over_the_items_own():
+    entries = [_rec("w", "explorer", max_attempts=5), _start("w", 1, "explorer"), _finish(1)]
+    item = Item.from_record(entries[0])
+    assert item_retry_gate({})(item, {"entries": entries, "max_attempts": 1}, frozenset()).kind == DENY
+    assert item_retry_gate({})(item, {"entries": entries, "max_attempts": 3}, frozenset()).kind == ALLOW

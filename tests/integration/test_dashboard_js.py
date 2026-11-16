@@ -210,7 +210,7 @@ def test_untagged_manual_task_uses_plan_view_and_messages_omit_turn_tag():
     html = ui_html().decode()
     assert "Turn ' + turnNum" not in html and "working on turn " not in html and " in progress'" not in html
     script = PRELUDE + (
-        "function isAutoParent(t) { return (t.tags || []).indexOf('auto') !== -1 && !t.parent; }\n"
+        "function isAutoParent(t) { return !!t.auto && !t.parent; }\n"
         "function isPlanTask(t) { return isAutoParent(t) || itemsOf(t).length > 0 || t.kind === 'manual' || t.kind === 'fixed'; }\n"
     ) + _functions(html, "itemsOf", "planNext") + """
 const manualTask = {id: 't1', label: 't1', status: 'EXPLORING', kind: 'manual', tags: [],

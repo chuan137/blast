@@ -1243,7 +1243,7 @@
         waitsTitle: waits.length ? 'Waits for you: ' + waits.join(', ') : '',
         runningTitle: t.active_run ? t.active_run.role + ' working' : '',
         mode: t.status === 'RESOLVED' ? 'resolved' : t.status === 'BUDGET_LIMITED' ? 'budget limited' :
-          t.held ? 'held' : (t.tags || []).indexOf('auto') !== -1 ? 'auto' : '',
+          t.held ? 'held' : t.auto ? 'auto' : '',
         items: (t.items || []).length,
         last: last,
       };
