@@ -114,6 +114,11 @@ function turnModel(start, finish, records, n) {
   };
 }
 
+// A finished turn that only asked (no report, block or failure): the ask is its whole outcome.
+function askOnly(t) {
+  return t.outcome === 'asked' && !t.report && !t.blocked && !t.failure;
+}
+
 // The thread, grouped: { brief, turns, replies, blocks } where blocks are in board order:
 //   { kind: 'session', turn, label }      before every turn after the first: resumed or new session
 //   { kind: 'turn', turn, folded }        one run; all but the latest fold to one line
@@ -121,7 +126,8 @@ function turnModel(start, finish, records, n) {
 //   { kind: 'exhausted', e }              restarts ran out (the harness BLOCKED)
 //   { kind: 'record', e }                 a REPORT / BLOCKED / ASK / note written outside a run
 //   { kind: 'event', e, label }           RETRY, APPROVE, DROP
-//   { kind: 'ask', e, text, author }      the agent's question to the person: a comment addressed to @you
+//   { kind: 'ask', e, text, author, turn } the agent's question to the person: a comment addressed to @you;
+//                                         turn: the run it ended, when asking was all that run did (no turn block then)
 //   { kind: 'resolved', e, who, how, note }  a person closed the thread (APPROVE, RESOLVE, or a reply with resolve)
 //   { kind: 'comment', c }                a comment turn (running, ok = the agent's comment, or failed); not a turn
 // A record written while a run is open belongs to that turn, except what a person writes: a reply
@@ -160,7 +166,8 @@ export function itemThread(task, key) {
       blocks.push({ kind: 'session', seq: t.start.seq, turn: t,
         label: 'turn ' + t.n + ' · ' + what + (t.kind === 'restart' ? ' · automatic restart' : '') });
     }
-    blocks.push({ kind: 'turn', seq: t.start.seq, turn: t, folded: i < turns.length - 1 });
+    // a turn whose only outcome is a question is drawn as that question (the ask carries the turn's meta)
+    if (!askOnly(t)) blocks.push({ kind: 'turn', seq: t.start.seq, turn: t, folded: i < turns.length - 1 });
   });
   const replies = [];
   loose.forEach(function(e) {
@@ -193,9 +200,13 @@ export function itemThread(task, key) {
   // the agent's questions to the person are comments in the thread, addressed to @you
   recs.forEach(function(r) {
     if (r.action !== 'ASK') return;
-    const run = runs.find(function(x) { return r.seq > x.start.seq && (!x.finish || r.seq < x.finish.seq); });
+    const ri = runs.findIndex(function(x) { return r.seq > x.start.seq && (!x.finish || r.seq < x.finish.seq); });
+    const run = ri >= 0 ? runs[ri] : null, turn = ri >= 0 ? turns[ri] : null;
     blocks.push({ kind: 'ask', seq: r.seq, e: r, text: String(r.question || r.summary || '').trim(),
-      author: run ? run.start.role || run.start.author || r.author : r.author || 'agent' });
+      author: run ? run.start.role || run.start.author || r.author : r.author || 'agent',
+      turn: turn && askOnly(turn) && turn.ask === r ? turn : null,
+      // the item's diff is one file each run rewrites: a later turn that shows it shows the newer version
+      git: turn && turn.git && !turns.some(function(u) { return u.n > turn.n && u.git && u.git.diff_ref === turn.git.diff_ref; }) ? turn.git : null });
   });
   comments.forEach(function(c) {
     // the one a person can still act on: the last, and not already retried

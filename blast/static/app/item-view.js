@@ -168,13 +168,20 @@ function Comment({ c, keys, ctx }) {
 }
 
 // The agent's question to the person, a comment addressed to @you (its result above it is the thread's head)
-function Ask({ b, keys }) {
+// When asking was all its run did, the ask stands for that turn: the turn's meta in the head, its files below.
+function Ask({ b, keys, ctx }) {
   const sp = speakerModel({ author: b.author === 'planner' ? 'claude-planner' : b.author });
-  return html`<article class="th-msg is-ask" data-ask=${b.e.id}>
+  const t = b.turn;
+  const files = t ? entryFiles(b.e).map(ctx.fileModel) : [];
+  return html`<article class="th-msg is-ask" data-ask=${b.e.id} data-turn=${t ? t.n : null} title=${t && t.sid ? 'session ' + t.sid : null}>
     <${Gutter} speaker=${sp} />
     <div class="th-body">
-      <div class="th-msg-head"><${SpeakerName} speaker=${sp} /><span class="th-faint" title=${fmtFull(b.e.timestamp)}>asks · ${fmtClock(b.e.timestamp)}</span></div>
+      <div class="th-msg-head"><${SpeakerName} speaker=${sp} />
+        ${t && t.model ? html`<span class="th-faint">${t.model}</span>` : null}
+        <span class="th-faint" title=${fmtFull(b.e.timestamp)}>${t ? 'turn ' + t.n + ' · asks · ' + turnMeta(t) : 'asks · ' + fmtClock(b.e.timestamp)}</span></div>
       <div class="th-text"><span class="mention">@you</span> <span dangerouslySetInnerHTML=${raw(renderReplyText(b.text, keys))}></span></div>
+      ${files.length || (t && b.git && (b.git.files || []).length) ? html`<div class="th-files">
+        <${FileLinks} files=${files} cls="th-file-links" ctx=${ctx} /><${Changes} git=${t && b.git} ctx=${ctx} /></div>` : null}
     </div>
   </article>`;
 }
@@ -263,7 +270,7 @@ export function ItemView({ task, item, thread, header, composerReason, dockStatu
         if (b.kind === 'session') return html`<div key=${'s' + b.turn.n} class="th-sys" title=${b.turn.sid}>${b.label}</div>`;
         if (b.kind === 'turn') return html`<${Turn} key=${'t' + b.turn.n} t=${b.turn} folded=${b.folded} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />`;
         if (b.kind === 'comment') return html`<${Comment} key=${'c' + b.c.id} c=${b.c} keys=${keys} ctx=${ctx} />`;
-        if (b.kind === 'ask') return html`<${Ask} key=${b.e.id} b=${b} keys=${keys} />`;
+        if (b.kind === 'ask') return html`<${Ask} key=${b.e.id} b=${b} keys=${keys} ctx=${ctx} />`;
         if (b.kind === 'resolved') return html`<${Resolved} key=${b.e.id} b=${b} keys=${keys} />`;
         if (b.kind === 'reply') return html`<${Reply} key=${b.e.id} r=${b} item=${item} keys=${keys} />`;
         if (b.kind === 'exhausted') return html`<div key=${b.e.id} class="th-sys is-warn" title=${b.e.reason || ''}>restarts ran out · the item waits for your reply</div>`;
