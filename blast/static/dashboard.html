@@ -69,6 +69,7 @@
       --accent-purple: #8b5cf6;
       --accent-pink: #db2777;
       --accent-cyan: #0891b2;
+      --person: #d97706;  /* you: not one of the agents' blue, purple, green or pink */
       --code-fg: #27272a;
       --code-bg: rgba(0, 0, 0, 0.045);
       --code-border: rgba(0, 0, 0, 0.08);
@@ -90,6 +91,7 @@
       --accent-purple: #a78bfa;
       --accent-pink: #f472b6;
       --accent-cyan: #22d3ee;
+      --person: #fbbf24;
       --code-fg: #e4e4e7;
       --code-bg: rgba(255, 255, 255, 0.06);
       --code-border: rgba(255, 255, 255, 0.1);
@@ -120,6 +122,7 @@
     .prose-minimal .doc-head { margin-bottom: 0.9rem; padding-bottom: 0.7rem; border-bottom: 1px solid var(--border-subtle); }
     .prose-minimal .doc-head h1.doc-title { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
     .prose-minimal .doc-kicker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 11.5px; color: var(--text-faint); }
+    .prose-minimal .doc-kicker .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-sub); }
     .prose-minimal h2 { font-size: 13.5px; font-weight: 650; letter-spacing: -0.005em;
       margin-top: 1.25rem; margin-bottom: 0.45rem; color: var(--text-main); }
     .prose-minimal > h2:first-child, .prose-minimal .doc-head + h2 { margin-top: 0.2rem; }
@@ -254,21 +257,26 @@
        breaks it, and the block after a card picks it up at its marker. Markers sit on the canvas colour. */
     .stream .msg, .stream .evt, .stream .sb { position: relative; }
     .stream .msg::before, .stream .evt::before { content: ''; position: absolute; left: calc(8px + var(--rail) - .75px); top: -14px; bottom: 0;
-      width: 1.5px; background: var(--border-medium); }
+      width: 1.5px; background: color-mix(in srgb, var(--text-main) 13%, var(--bg-canvas)); }
     .stream > :first-child::before { top: 12px !important; }
     .stream .msg > *, .stream .evt > * { position: relative; z-index: 1; }
     .stream :is(.msg.is-person, .sb-running, .sb-blocked, .sb-result) + :is(.msg, .evt, .sb)::before { top: 12px; }
-    .msg-dot { width: 8px; height: 8px; margin-top: 7px; border-radius: 999px; background: var(--hue); box-shadow: 0 0 0 3px var(--bg-canvas); }
+    /* Segments must not double up: the line is opaque (a translucent one darkens where two overlap), a segment
+       reaches exactly across the gap above it (a turn-closing event leaves 26px, not 14), and consecutive
+       dashed segments of planned items meet end to end, so their dashes never lie over each other. */
+    .stream .evt.is-decider + :is(.msg, .evt, .sb)::before { top: -26px; }
+    .stream .sb-planned + .sb-planned::before { top: 0; }
+    .msg-dot { width: 8px; height: 8px; margin-top: 7px; border-radius: 999px; background: var(--hue); box-shadow: 0 0 0 5px var(--bg-canvas); }
     .face { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin-top: 0; border-radius: 999px;
-      font-size: 9.5px; font-weight: 700; letter-spacing: .02em; color: var(--accent-cyan);
-      background: color-mix(in srgb, var(--accent-cyan) 15%, var(--bg-canvas)); box-shadow: 0 0 0 3px var(--bg-canvas); }
+      font-size: 9.5px; font-weight: 700; letter-spacing: .02em; color: var(--person);
+      background: color-mix(in srgb, var(--person) 15%, var(--bg-canvas)); box-shadow: 0 0 0 4px var(--bg-canvas); }
     .face svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
     /* A person's words: the only faces on the page, on a light card */
     /* same edges as the other cards: no bleed, the 1px border taken off the gutter so the face stays on the rail */
     .msg.is-person { margin: 10px 0; padding: 9px 11px 9px 0; border-radius: 11px;
       grid-template-columns: calc(var(--gutter) - 2px) minmax(0, 1fr); column-gap: calc(var(--gap) + 1px);
-      border: 1px solid color-mix(in srgb, var(--accent-cyan) 24%, transparent);
-      background: color-mix(in srgb, var(--accent-cyan) 5%, var(--bg-surface)); }
+      border: 1px solid color-mix(in srgb, var(--person) 24%, transparent);
+      background: color-mix(in srgb, var(--person) 5%, var(--bg-surface)); }
     .msg.is-person::before { display: none; }
     .msg.is-person .face { box-shadow: none; }
     .msg-who { flex-shrink: 0; white-space: nowrap; font-size: 11.5px; line-height: 18px; padding: 0 7px; border-radius: 999px;
@@ -328,7 +336,7 @@
     .evt-icon { grid-row: 1; display: flex; align-items: center; justify-content: center; height: 20px; color: var(--evt, var(--text-faint)); }
     .evt-icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
       background: var(--bg-canvas); box-shadow: 0 0 0 2px var(--bg-canvas); border-radius: 4px; }
-    .evt-dot { width: 5px; height: 5px; border-radius: 999px; background: var(--evt, var(--text-faint)); opacity: .7; box-shadow: 0 0 0 3px var(--bg-canvas); }
+    .evt-dot { width: 5px; height: 5px; border-radius: 999px; background: var(--evt, var(--text-faint)); opacity: .7; box-shadow: 0 0 0 5px var(--bg-canvas); }
     .evt-line { grid-column: 2; display: flex; align-items: baseline; gap: 8px; min-width: 0; height: 20px; line-height: 20px; }
     .evt-label { flex-shrink: 0; white-space: nowrap; color: var(--text-sub); }
     .evt-label b { font-weight: 500; color: var(--text-main); }
@@ -367,7 +375,7 @@
     .msg-model { flex-shrink: 0; font-size: 11.5px; color: var(--text-faint); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
     /* every .sb has a 1px border (transparent unless it is a card): offsets below allow for it */
     .sb { position: relative; margin: 0; padding: 12px 12px 16px calc(var(--text-x) - 1px); border-radius: 10px; border: 1px solid transparent; background: transparent; }
-    .sb::before { content: ''; position: absolute; left: calc(var(--rail) - 1.75px); top: -14px; bottom: 0; width: 1.5px; background: var(--border-medium); }
+    .sb::before { content: ''; position: absolute; left: calc(var(--rail) - 1.75px); top: -14px; bottom: 0; width: 1.5px; background: color-mix(in srgb, var(--text-main) 13%, var(--bg-canvas)); }
     .sb-head { display: flex; flex-wrap: nowrap; align-items: baseline; gap: 2px 8px; font-size: 13px; line-height: 20px; }
     .sb-mark { position: absolute; left: calc(var(--rail) - 9px); top: 15px; width: 16px; height: 14px; line-height: 14px; text-align: center;
       font-style: normal; font-size: 12px; color: var(--sb-hue); background: var(--bg-canvas); z-index: 1; }
@@ -378,7 +386,7 @@
     .sb-model { display: none; }
     .sb-tag { flex-shrink: 0; white-space: nowrap; font-size: 11px; color: var(--text-faint); }
     .sb-done .sb-mark { color: var(--accent-green); }
-    .sb-meta { flex-shrink: 0; margin-left: auto; font-size: 11.5px; color: var(--text-faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .sb-meta { flex-shrink: 0; font-size: 11.5px; color: var(--text-faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
     .sb:hover .sb-model { display: inline; }
     .sb-answer { margin-top: 6px; }
     .sb-answer .msg-author { font-size: 12px; font-weight: 600; margin-right: 6px; }
@@ -467,6 +475,7 @@
     .sb-prior.is-open .sb-prior-preview { display: none; }
     .sb-prior-chev { display: inline-block; margin-left: 5px; font-size: 10px; color: var(--text-faint); transition: transform .15s; }
     .sb-prior.is-open .sb-prior-chev { transform: rotate(90deg); }
+    .sb-prior .sb-meta { margin-left: auto; }  /* earlier attempts keep theirs at the right, by the chevron */
     .sb-prior .sb-out { display: none; margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); font-size: 13px; }
     .sb-prior.is-open .sb-out { display: block; }
     .sb-prior-retry { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--border-subtle); }
@@ -493,7 +502,7 @@
        (.sb has a 1px border: left = rail - 1px border - 7px half width.) */
     .sb .sb-mark { left: calc(var(--rail) - 8px); top: 15px; width: 14px; height: 14px; border-radius: 999px; display: flex; align-items: center;
       justify-content: center; font-size: 9px; font-weight: 700; line-height: 1; color: #fff; background: var(--text-faint);
-      box-shadow: 0 0 0 3px var(--bg-canvas); }
+      box-shadow: 0 0 0 5px var(--bg-canvas); }
     .sb-planned .sb-mark { top: 9px; background: var(--bg-canvas); border: 1.5px dashed color-mix(in srgb, var(--text-faint) 80%, transparent); }
     .sb-planned.sb-ready .sb-mark { border: 1.5px solid var(--accent-blue); background: conic-gradient(var(--accent-blue) 0 50%, var(--bg-canvas) 50% 100%); }
     .sb-running .sb-mark { border: 1.5px solid var(--accent-blue); background: var(--bg-surface); box-shadow: none; }
@@ -617,6 +626,7 @@
     .project-pick.is-single svg, .project-pick.is-single select { display: none; }
     .bar-title { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--text-main); }
     .pane-sub { flex-shrink: 0; padding: 0 18px 10px; }
+    #inspector-meta-row.is-merged { display: none; }
     .file-meta { display: block; min-width: 0; height: 20px; font-size: 13px; line-height: 20px; color: var(--text-faint);
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .file-meta.is-clipped { cursor: pointer; }
@@ -624,14 +634,6 @@
     .file-meta .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--text-sub); }
     .file-meta .dot-sep { margin: 0 2px; }
 
-    /* Task banner, second line: quiet facts about the task ("Opened by … · main · 6 dirty"), the same
-       height as the file panel's meta row so both dividers sit on one line across the window */
-    .task-meta { display: flex; align-items: center; min-width: 0; height: 20px; padding: 0 12px; margin-bottom: 10px;
-      font-size: 12.5px; line-height: 20px; color: var(--text-faint); white-space: nowrap; overflow: hidden; }
-    #task-head.sidebar-closed .task-meta { padding-left: 50px; }  /* line up with the title */
-    .task-meta > * { flex-shrink: 0; }
-    .task-meta > #task-opened { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-    .task-meta > :not(.hidden) ~ :not(.hidden)::before { content: '·'; margin: 0 6px; }
     /* Task tags: plain "#tag" words; a click filters the task list by that tag */
     .task-tags { display: flex; gap: 8px; flex-shrink: 0; max-width: 35%; margin-left: 4px; overflow: hidden; }
     .task-tags:empty { display: none; }
@@ -692,7 +694,7 @@
     .th-back { margin-left: auto; flex-shrink: 0; font-size: 13px; color: var(--text-faint); white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
     .th-back:hover { color: var(--text-main); }
     .th-back .kbd, .item-crumb .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; border: 1px solid var(--border-medium); border-radius: 4px; padding: 0 4px; }
-    body.item-open #task-status-pill, body.item-open #task-worktree-badge { display: none; }
+    body.item-open #task-status-pill { display: none; }
     .th-view { max-width: 760px; margin: 0 auto; user-select: text; }
     .th-head { padding: 0 0 12px; border-bottom: 1px solid var(--border-subtle); }
     .th-head-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 9px; }
@@ -718,12 +720,15 @@
     .th-head.is-question .th-state { flex-shrink: 0; white-space: nowrap; }
     .th-convo { --gutter: 28px; --gap: 12px; padding: 8px 0 12px; }
     .th-msg { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); column-gap: var(--gap); padding: 8px 0; }
-    .msg-ring { width: 10px; height: 10px; margin-top: 6px; border-radius: 999px; border: 2px solid var(--accent-cyan); background: var(--bg-canvas); }
+    .msg-ring { width: 10px; height: 10px; margin-top: 6px; border-radius: 999px; border: 2px solid var(--person); background: var(--bg-canvas); }
     .th-gutter { display: flex; justify-content: center; padding-top: 0; }
     .th-msg .face { box-shadow: none; }
     .th-msg.is-question .th-text { font-weight: 500; }
     .th-msg.is-question .th-sub { font-weight: 400; margin-top: 4px; color: var(--text-sub); font-size: 13.5px; }
     .th-msg-head .msg-who { align-self: center; }
+    /* a person's name in the thread: the same cyan pill as "you" under an item in the main thread */
+    .th-msg-head .msg-author, .th-wait .msg-author, .th-resolved-note .msg-author { align-self: center; flex-shrink: 0; padding: 0 7px; border-radius: 999px; font-size: 11.5px; line-height: 18px;
+      font-weight: 600; color: var(--person); background: color-mix(in srgb, var(--person) 13%, transparent); }
     .th-msg + .th-msg { margin-top: 4px; }
     .th-msg-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; min-height: 22px; line-height: 22px; }
     .th-author { font-weight: 600; color: var(--text-main); }
@@ -754,6 +759,7 @@
     .th-working .dots i { background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
     .th-tag { font-size: 11px; color: var(--text-faint); border: 1px solid var(--border-subtle); border-radius: 999px; padding: 0 7px; line-height: 17px; }
     .th-tag.is-blue { border-style: dashed; border-color: color-mix(in srgb, var(--accent-blue) 40%, transparent); }
+    .th-tag.is-green { color: var(--accent-green); border-color: color-mix(in srgb, var(--accent-green) 40%, transparent); }
     .th-quote { margin-top: 6px; border-left: 2px solid var(--border-medium); padding: 2px 10px; color: var(--text-sub); font-size: 12.5px; white-space: pre-wrap; }
     .th-quote .src { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: var(--text-faint); margin-bottom: 1px; white-space: normal; }
     .th-ref { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 8%, transparent); border-radius: 4px; padding: 0 4px; }
@@ -763,6 +769,9 @@
     .th-status.is-working { color: var(--text-sub); }
     .th-resolved { margin: 10px 0 4px calc(var(--gutter) + var(--gap)); padding-top: 8px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-faint); }
     .th-resolved-note { margin-top: 2px; font-size: 13px; color: var(--text-sub); }
+    /* Slack's "N replies" line under the thread's first message: the count, then a rule */
+    .th-count { display: flex; align-items: center; gap: 12px; margin: 10px 0 4px; font-size: 12.5px; color: var(--text-faint); }
+    .th-count::after { content: ''; flex: 1; height: 1px; background: var(--border-subtle); }
     .cmp-err { font-size: 12px; color: var(--accent-amber); }
     .th-wait { font-size: 12.5px; line-height: 22px; }
     .th-cfail { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; margin: 4px 0 4px calc(var(--gutter) + var(--gap)); font-size: 12px; color: var(--text-faint); }
@@ -771,8 +780,6 @@
     .th-cfail-btn:hover { text-decoration: underline; text-underline-offset: 2px; }
     .th-concl { margin-top: 8px; padding-left: 12px; border-left: 2px solid var(--border-medium); font-size: 13.5px; line-height: 1.6; color: var(--text-sub); }
     .th-concl-l { display: block; font-size: 11px; color: var(--text-faint); }
-    .q-last { margin-top: 3px; font-size: 12.5px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .q-last b { font-weight: 600; color: var(--text-sub); margin-right: 4px; }
     .th-sys.is-warn { color: var(--accent-amber); }
     .th-empty { padding: 16px 0; color: var(--text-faint); font-size: 13px; }
     /* the docked composer */
@@ -812,17 +819,29 @@
       color: var(--accent-amber); border: 1.5px solid var(--accent-amber); background: var(--bg-main, var(--bg-surface)); }
     .q-msg.is-done .q-mark { color: #fff; background: var(--text-faint); border-color: var(--text-faint); }
     .q-msg.is-blocked .q-mark, .q-msg.is-dropped .q-mark { color: var(--text-faint); border-color: var(--border-subtle); }
+    /* "needs you": a warning triangle with ! (an item that waits for a person, an open question). The mark keeps the
+       canvas-coloured ring that holds the rail off it; the triangle is a clipped layer inside, so the clip leaves the ring alone. */
+    .sb-you .sb-mark, .q-msg.is-open .q-mark { isolation: isolate; width: 16px; height: 15px; padding-top: 4px; border: 0; border-radius: 6px;
+      background: var(--bg-canvas); box-shadow: 0 0 0 4px var(--bg-canvas); color: #fff; font-size: 9.5px; }
+    .sb-you .sb-mark::after, .q-msg.is-open .q-mark::after { content: ''; position: absolute; inset: 0; z-index: -1; background: var(--accent-amber);
+      clip-path: polygon(50% 4%, 98% 94%, 2% 94%); }
+    .sb-you .sb-mark { left: calc(var(--rail) - 9px); top: 14px; }
+    .q-msg.is-open .q-mark { position: relative; }
     .q-msg .q-state { font-size: 12px; color: var(--text-faint); }
     .q-msg .q-text { max-height: none; -webkit-mask-image: none; mask-image: none; cursor: auto; }
     .q-msg.is-open .q-text { font-weight: 500; }
-    .mention { font-weight: 600; color: var(--accent-amber); padding: 0 3px; margin-right: 1px; border-radius: 4px;
-      background: color-mix(in srgb, var(--accent-amber) 13%, transparent); }
+    .mention { font-weight: 600; color: var(--person); padding: 0 3px; margin-right: 1px; border-radius: 4px;
+      background: color-mix(in srgb, var(--person) 13%, transparent); }
     .q-msg .sb-thread { margin-top: 4px; }
     .st-answer { display: flex; gap: 6px; align-items: baseline; max-width: 100%; margin: 6px 0 2px 0; padding-left: 8px;
       border-left: 2px solid var(--border-subtle); font-size: 12.5px; color: var(--text-body); }
     .st-answer .msg-author { flex-shrink: 0; font-size: 12px; }
     .st-answer-text { min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .st-answer-text p { margin: 0; }
+    /* an item's attached files: bare icons at the far right of its first line (the path is the tooltip) */
+    .sb-head .sb-files { margin: 0 0 0 auto; gap: 2px; flex-wrap: nowrap; flex-shrink: 0; }
+    .sb-head .file-link { padding: 0 4px; }
+    .sb-head .file-link .truncate { display: none; }
     .sb-thread { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: 7px; font-size: 12.5px; }
     .sb-thread-link { display: inline-flex; align-items: center; gap: 6px; color: var(--accent-blue); font-weight: 600; }
     .sb-thread-link:hover { text-decoration: underline; text-underline-offset: 2px; }
@@ -836,7 +855,7 @@
     .sb-hover { position: absolute; top: -13px; right: 8px; z-index: 4; display: none; gap: 2px; padding: 2px; border-radius: 8px;
       background: var(--bg-surface); border: 1px solid var(--border-subtle); box-shadow: 0 4px 14px rgba(0, 0, 0, .1); }
     .sb.has-hover:hover .sb-hover, .sb-hover:focus-within { display: flex; }
-    .sb.has-hover:hover:not(.sb-running):not(.sb-result) .sb-mark { box-shadow: 0 0 0 3px var(--bg-elevated); }
+    .sb.has-hover:hover:not(.sb-running):not(.sb-result) .sb-mark { box-shadow: 0 0 0 5px var(--bg-elevated); }
     .sb-hover button { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border-radius: 6px; font-size: 12px; color: var(--text-sub); }
     .sb-hover button:hover { background: var(--bg-elevated); color: var(--text-main); }
     .needs-wrap { position: sticky; top: 0; z-index: 3; padding-bottom: 6px; background: var(--bg-canvas); }
@@ -852,11 +871,11 @@
     .planner-box-l { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 6px; }
     /* right panel: Timeline tab */
     .rt-tabs { display: flex; align-self: stretch; gap: 16px; padding: 0 12px 0 4px; flex-shrink: 0; }
-    body.item-open:not(.rt-on-timeline) .rt-tabs { border-right: 1px solid var(--border-subtle); margin-right: 4px; }
+    body.rt-on:not(.rt-on-timeline) .rt-tabs { border-right: 1px solid var(--border-subtle); margin-right: 4px; }
     .rt-tab { display: flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--text-sub); border-bottom: 2px solid transparent; }
     .rt-tab.is-active { color: var(--text-main); font-weight: 600; border-bottom-color: var(--text-main); }
     .rt-tab .c { font-size: 10.5px; color: var(--text-faint); font-weight: 500; }
-    body.item-open.rt-on-timeline #file-tabs { opacity: 0; pointer-events: none; }
+    body.rt-on-timeline #file-tabs { opacity: 0; pointer-events: none; }
     .rt-list { padding: 6px 14px; }
     .rt-plan { display: flex; gap: 9px; padding: 8px 6px; font-size: 12.5px; color: var(--text-sub); line-height: 1.5; }
     .rt-plan .avatar { width: 20px; height: 20px; font-size: 8.5px; flex-shrink: 0; }
@@ -1002,14 +1021,6 @@
           </button>
         </div>
       </div>
-
-      <!-- Task banner, second line: quiet facts (who opened it, the branch). The goal opens the thread below. -->
-      <section id="task-head" class="flex-shrink-0 border-b border-[var(--border-subtle)]">
-        <div id="task-meta" class="task-meta">
-          <span id="task-opened" class="hidden"></span>
-          <span id="task-worktree-badge" class="wt-badge hidden"></span>
-        </div>
-      </section>
 
       <div id="center-scroll" class="flex-1 overflow-y-auto">
         <div class="max-w-4xl mx-auto px-6 pt-5 pb-10">
@@ -1359,7 +1370,6 @@
       window.blastUI.clear(document.getElementById('task-tags'));
       window.blastUI.clear(document.getElementById('task-constraints-list'));
       document.getElementById('task-brief').classList.add('hidden');
-      document.getElementById('task-opened').classList.add('hidden');
       const pill = document.getElementById('task-anomaly-pill');
       pill.classList.add('hidden');
       pill.classList.remove('flex');
@@ -1408,7 +1418,7 @@
       const fmtWhen = function(ts) {
         return ts ? new Date(ts * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
       };
-      // Who opened the task: in the status tooltip and on the banner's second line
+      // Who opened the task: in the status tooltip
       var tip = [statusLabel(task.status)];
       var opened = [];
       if (declares.length) {
@@ -1430,10 +1440,6 @@
       const timeEl = document.getElementById('task-brief-time');
       timeEl.innerText = openedAt ? fmtWhen(openedAt) : '';
       timeEl.title = openedAt ? fmtFull(openedAt) : '';
-      document.getElementById('task-opened').innerText = opened.join(', ');
-      // the goal message already says who opened the task and when: the banner repeats it only when that is hidden
-      document.getElementById('task-opened').classList.toggle('hidden',
-        !opened.length || !document.getElementById('task-brief').classList.contains('hidden'));
 
       window.blastUI.renderConstraints(document.getElementById('task-constraints-list'), { list: constraints });
 
@@ -1525,6 +1531,7 @@
       if (currentViewMode === 'THREAD') renderThread();
       else if (currentViewMode === 'TIMELINE') renderTimeline();
       else if (currentViewMode === 'AUDIT') renderAudit();
+      renderRightPanel(TASKS_DATA.find(function(t) { return t.id === currentTaskId; }), null, null);
       syncJumpLatest();
     }
 
@@ -1796,7 +1803,7 @@
     // Opening an item switches the center to its thread (app/item-view.js) with the composer docked
     // under it (app/composer.js), and the right panel to a Timeline tab (app/right-timeline.js).
     let currentItemKey = null;
-    let rightTab = 'timeline';   // 'timeline' | 'files', while an item is open
+    let rightTab = 'timeline';   // 'timeline' | 'files': the right panel's tab, on the main thread and on an item's
     var itemViewState = { key: null, blocks: 0 };
 
     function findTaskByRef(ref) {
@@ -1811,7 +1818,6 @@
       var task = findTaskByRef(r.task);
       if (!task) return;  // not loaded yet: the first load reads the route itself
       currentItemKey = r.item && itemByKey(task, r.item) ? r.item : null;
-      if (currentItemKey) rightTab = 'timeline';
       if (task.id !== currentTaskId) selectTask(task.id, true);
       else renderActiveView();
     }
@@ -1852,24 +1858,28 @@
 
     // Show the item view or the task's view: which regions are shown, the crumb, the right panel's tabs.
     function syncItemMode(on) {
+      // The right panel looks the same on the main thread and on an item's thread: Timeline | Files for a
+      // planned task (the Timeline tab is the compact timeline; an item's thread adds its artifacts).
+      var rtTask = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      var rtOn = !!(rtTask && isPlanTask(rtTask));
       document.body.classList.toggle('item-open', on);
-      document.body.classList.toggle('rt-on-timeline', on && rightTab === 'timeline');
+      document.body.classList.toggle('rt-on', rtOn);
+      document.body.classList.toggle('rt-on-timeline', rtOn && rightTab === 'timeline');
       ['thread', 'timeline', 'audit'].forEach(function(m) {
         document.getElementById('view-' + m).classList.toggle('hidden', on || m.toUpperCase() !== currentViewMode);
       });
       document.getElementById('view-item').classList.toggle('hidden', !on);
-      document.getElementById('task-head').classList.toggle('hidden', on);
       document.getElementById('task-brief').classList.toggle('is-item-hidden', on);
       document.getElementById('item-crumb').classList.toggle('hidden', !on);
-      document.getElementById('right-tabs').classList.toggle('hidden', !on);
-      var timeline = on && rightTab === 'timeline';
+      document.getElementById('right-tabs').classList.toggle('hidden', !rtOn);
+      var timeline = rtOn && rightTab === 'timeline';
       ['inspector-picker', 'inspector-copy-btn', 'inspector-meta-row', 'inspector-scroll'].forEach(function(id) {
         document.getElementById(id).classList.toggle('hidden', timeline);
       });
       document.getElementById('right-timeline').classList.toggle('hidden', !timeline);
       if (!on) {
         itemViewState.key = null;
-        ['view-item', 'item-dock', 'item-crumb', 'right-tabs', 'right-timeline'].forEach(function(id) { window.blastUI.clear(document.getElementById(id)); });
+        ['view-item', 'item-dock', 'item-crumb'].concat(rtOn ? [] : ['right-tabs', 'right-timeline']).forEach(function(id) { window.blastUI.clear(document.getElementById(id)); });
         document.getElementById('item-dock').classList.add('hidden');
         hideQuotePop();
       }
@@ -1882,6 +1892,23 @@
       retryComment: function() { return itemComposerAction(currentTaskId, currentItemKey, 'retry_comment', ''); },
       focusComposer: function() { var box = document.querySelector('#item-dock textarea'); if (box) box.focus(); },
     };
+
+    // The right panel's tab row and Timeline tab: the same on the main thread (openKey null) and on an item's thread.
+    function renderRightPanel(task, openKey, thread) {
+      var tabs = document.getElementById('right-tabs');
+      if (!task || !isPlanTask(task)) return;
+      window.blastUI.renderRightTabs(tabs, {
+        active: rightTab, timelineCount: workItemsOf(task).length, filesCount: openTabs.length,
+        onPick: function(tab) { rightTab = tab; renderActiveView(); } });
+      if (rightTab === 'timeline') {
+        var it = openKey ? itemByKey(task, openKey) : null;
+        window.blastUI.renderRightTimeline(document.getElementById('right-timeline'), {
+          needs: needsYouModel(task), rows: compactTimeline(task, openKey), artifacts: it && thread ? threadArtifacts(it, thread) : [],
+          onOpen: openItem, onOpenFile: openWorkspaceFile });
+      } else {
+        window.blastUI.clear(document.getElementById('right-timeline'));
+      }
+    }
 
     function renderItemView(task) {
       var it = itemByKey(task, currentItemKey);
@@ -1914,14 +1941,7 @@
         if (box) box.focus();  // the composer was already drawn (same draft): focus it here
       }
       window.blastUI.renderItemCrumb(document.getElementById('item-crumb'), { title: header.title, onBack: closeItem });
-      window.blastUI.renderRightTabs(document.getElementById('right-tabs'), {
-        active: rightTab, timelineCount: workItemsOf(task).length, filesCount: openTabs.length,
-        onPick: function(tab) { rightTab = tab; renderActiveView(); } });
-      if (rightTab === 'timeline') {
-        window.blastUI.renderRightTimeline(document.getElementById('right-timeline'), {
-          needs: needsYouModel(task), rows: compactTimeline(task, it.key), artifacts: threadArtifacts(it, thread),
-          onOpen: openItem, onOpenFile: openWorkspaceFile });
-      }
+      renderRightPanel(task, it.key, thread);
       document.title = header.title + ' · ' + task.title + ' · BLAST';
 
       itemViewState.key = id;
@@ -2297,6 +2317,7 @@
       const meta = document.getElementById('inspector-file-meta');
       window.blastUI.clear(meta);
       meta.classList.remove('is-open', 'is-clipped');
+      document.getElementById('inspector-meta-row').classList.remove('is-merged');
     }
 
     // The picker lists the current task's files; switching tasks switches to the new task's file.
@@ -2333,7 +2354,7 @@
     function openWorkspaceFile(filepath) {
       var key = resolveFileKey(filepath) || filepath;
       tabsClosedForTask = null;
-      if (currentItemKey && rightTab !== 'files') { rightTab = 'files'; renderActiveView(); }
+      if (document.body.classList.contains('rt-on') && rightTab !== 'files') { rightTab = 'files'; renderActiveView(); }
 
       if (!rightInspectorOpen) toggleRightInspector();
 
@@ -2362,6 +2383,8 @@
       const viewer = document.getElementById('inspector-file-content');
       const meta = document.getElementById('inspector-file-meta');
       const lazy = !!(file && file.lazy);  // listed without its text
+      const metaRow = document.getElementById('inspector-meta-row');
+      metaRow.classList.remove('is-merged');  // set below only when the document's own head carries the metadata
       if ((!file || lazy) && key && isServerMode) {
         const pf = PROJECT_FILES[key];
         // Workspace files change while agents work: refetch when reopened or on a live refresh.
@@ -2394,7 +2417,7 @@
       // A document's own title (its opening H1) stays at the top of its text; the
       // tab shows the file name. Agents put a provenance line under the H1
       // ("Task: … · Entry: … · Turn 3"); that moves into the metadata row.
-      var provenance = null, doc = null;
+      var provenance = null, doc = null, metaInDoc = false;
       if (file.lang === 'markdown') {
         // Edited on a detached element and drawn once, so Preact owns the viewer's nodes
         doc = document.createElement('div');
@@ -2415,15 +2438,15 @@
             const docTitle = refItem ? (refItem.title || refItem.key) : splitSummary(cleanLead((refEntry && refEntry.summary) || '')).head;
             const headEl = document.createElement('div');
             headEl.className = 'doc-head';
+            // the one metadata line, essentials only: file, who wrote it, when (the file panel's meta row is hidden)
+            const kick = ['<span class="mono">' + escapeHtml(file.path || key) + '</span>'];
+            kick.push('<span class="sb-who" style="--sb-hue: ' + hue + '">' + escapeHtml(role) + '</span>');
+            if (refEntry && refEntry.timestamp) kick.push('<span>' + escapeHtml(fmtClock(refEntry.timestamp)) + '</span>');
             headEl.innerHTML =
-              '<div class="doc-kicker">' +
-                '<span class="hl-k">ref</span>' +
-                (refItem ? '<span>·</span><code>' + escapeHtml(refItem.key) + '</code>' : '') +
-                '<span>·</span><span class="sb-who" style="--sb-hue: ' + hue + '">' + escapeHtml(role) + '</span>' +
-                (refEntry && refEntry.author && refEntry.author !== role ? '<span>·</span><span>' + escapeHtml(refEntry.author) + '</span>' : '') +
-              '</div>' +
+              '<div class="doc-kicker">' + kick.join('<span>·</span>') + '</div>' +
               (docTitle ? '<h1 class="doc-title">' + escapeHtml(docTitle) + '</h1>' : '');
             prose.insertBefore(headEl, prose.firstChild);
+            metaInDoc = true;
           }
         }
       } else {
@@ -2456,12 +2479,12 @@
       } else if (!segs.length) {
         segs.push('<span class="mono">' + escapeHtml(file.path || key) + '</span>');
         if (refEntry) {
-          segs.push('<span>entry <span class="mono">' + escapeHtml(refEntry.id) + '</span></span>');
           if (refEntry.author) segs.push('<span>by <span class="mono">' + escapeHtml(refEntry.author) + '</span></span>');
           if (refEntry.timestamp) segs.push('<span>' + escapeHtml(fmtClock(refEntry.timestamp)) + '</span>');
         }
       }
       window.blastUI.renderHtml(meta, segs.join(' <span class="dot-sep">·</span> '));
+      metaRow.classList.toggle('is-merged', metaInDoc && !file.project_file);
       meta.classList.remove('is-open');
       requestAnimationFrame(function() { meta.classList.toggle('is-clipped', meta.scrollWidth > meta.clientWidth + 1); });
       const scroller = viewer.parentElement;
@@ -2487,7 +2510,6 @@
       leftSidebarOpen = open;
       document.getElementById('left-sidebar').classList.toggle('-ml-72', !open);
       document.getElementById('sidebar-open-btn').classList.toggle('hidden', open);
-      document.getElementById('task-head').classList.toggle('sidebar-closed', !open);
     }
 
     function toggleLeftSidebar() {

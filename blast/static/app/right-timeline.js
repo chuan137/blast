@@ -33,7 +33,7 @@ function Row({ r, onOpen }) {
       style=${'--sb-hue: ' + (ROLE_HUE[r.role] || 'var(--text-faint)')} data-key=${r.key}
       onClick=${() => onOpen(r.key)} onKeyDown=${(e) => { if (e.key === 'Enter') onOpen(r.key); }}>
     ${r.question ? html`<i class=${cx('rt-mark', 'rt-q', 'is-' + (r.st === 'done' ? 'done' : r.st === 'dropped' || r.st === 'blocked' ? 'off' : 'open'))}
-        title=${r.st === 'done' ? 'Resolved' : 'Waits for your answer'}>${r.st === 'done' ? '✓' : r.st === 'dropped' ? '–' : r.st === 'blocked' ? '!' : '?'}</i>`
+        title=${r.st === 'done' ? 'Resolved' : 'Waits for your answer'}>${r.st === 'done' ? '✓' : r.st === 'dropped' ? '–' : r.st === 'blocked' ? '!' : '!'}</i>`
       : html`<i class=${cx('rt-mark', tone && 'is-' + tone)}>${r.st === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[r.st] || '○'}</i>`}
     <div class="rt-r1"><span class="rt-title">${r.title}</span>${r.role ? html`<span class="sb-who">${r.role}</span>` : null}
       <span class=${cx('rt-meta', r.st === 'running' && 'is-blue')}>${r.meta}</span></div>

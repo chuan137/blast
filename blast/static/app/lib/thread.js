@@ -222,6 +222,22 @@ export function itemThread(task, key) {
     proposal: okComments.length ? okComments[okComments.length - 1].resolution : '' };
 }
 
+// The messages of a thread, as its blocks show them: a run's report (or block), the agent's ask and answers, the
+// people's replies, and the note that closes it. A comment still running or failed is no message yet.
+export function isMessageBlock(b) {
+  if (b.kind === 'turn') return !!(b.turn && (b.turn.report || b.turn.blocked));
+  if (b.kind === 'comment') return !!b.c && !b.c.running && !b.c.failure;
+  if (b.kind === 'resolved') return !!b.note;
+  return b.kind === 'ask' || b.kind === 'reply' || b.kind === 'record';   // a record: a report written outside a run
+}
+
+// What the "N replies" counts: every message after the thread's first. A question has no message of its own
+// among the blocks (it is the head), so all of them are replies there.
+export function replyCount(thread, question) {
+  const n = thread.blocks.filter(isMessageBlock).length;
+  return question ? n : Math.max(0, n - 1);
+}
+
 // A pending reply reads as "queued" while a run is open, else "waiting for its turn"; a reply a
 // REPORT or BLOCKED written outside a run settled reads as nothing.
 export function pendingLabel(reply, it) {
@@ -244,10 +260,13 @@ export function threadCounts(task) {
   itemsOf(task).forEach(function(it) { roleOf[it.key] = it.role; });
   itemsOf(task).forEach(function(it) {
     out[it.key] = { turns: 0, replies: 0, answers: 0, pending: 0, queued: 0, count: 0, people: [], lastTs: 0, last: null,
-      thread: roleOf[it.key] === 'human', openReplies: 0, comments: 0 };
+      thread: roleOf[it.key] === 'human', openReplies: 0, comments: 0, closing: 0 };
   });
   eventsOf(task).forEach(function(e) { if (e.action === 'AGENT_FINISHED' && e.started) { finished[e.started] = 1; finishOf[e.started] = e; } });
-  entriesOf(task).filter(function(e) { return e.action === 'HUMAN_REPLY' && out[e.item]; })
+  // every message of the conversation counts: the person's replies, the agent's answers, and the note that closes it
+  entriesOf(task).filter(function(e) {
+    return out[e.item] && (e.action === 'HUMAN_REPLY' || ((e.action === 'APPROVE' || e.action === 'RESOLVE') && String(e.text || e.summary || '').trim()));
+  })
     .concat(eventsOf(task).filter(function(e) { return e.action === 'AGENT_STARTED' && out[e.item]; }))
     .sort(bySeq).forEach(function(r) {
       const c = out[r.item];
@@ -266,7 +285,16 @@ export function threadCounts(task) {
         if (c.replies) { c.answers++; c.lastTs = Math.max(c.lastTs, r.timestamp || 0); }
         return;
       }
-      if (r.resolve) return;   // it closes the thread: its note is the conclusion, not a comment
+      if (r.resolve || r.action === 'APPROVE' || r.action === 'RESOLVE') {
+        // it closes the thread: its note is the person's last message there (a close without a note is no message)
+        if (String(r.text || r.summary || '').trim()) {
+          c.closing++; c.lastTs = Math.max(c.lastTs, r.timestamp || 0);
+          const by = r.author || 'human';
+          if (c.people.indexOf(by) === -1) c.people.push(by);
+          c.last = { author: by, person: true, text: firstLine(r.text || r.summary || '') };
+        }
+        return;
+      }
       c.replies++;
       // a question's reply written before replies stayed open was its answer, not a turn of a conversation
       if (roleOf[r.item] === 'human' && !r.open && !r.reject) c.answered = 1;
@@ -284,8 +312,9 @@ export function threadCounts(task) {
     const c = out[k];
     // a thread root counts the conversation: the person's comments and the agent's answers to them (the
     // agent's own question and result are the root's head, not replies). Other items: replies and the turns answering them.
-    c.count = roleOf[k] === 'human' ? c.replies + c.answers - (c.answered || 0)
-      : c.thread ? c.openReplies + c.comments : c.replies + c.answers;
+    // the thread's messages after its first, the same ones its divider counts (a question's single early reply
+    // that only answered it still counts as the answer, not as a conversation)
+    c.count = replyCount(itemThread(task, k), roleOf[k] === 'human') - (roleOf[k] === 'human' ? (c.answered || 0) : 0);
   });
   return out;
 }

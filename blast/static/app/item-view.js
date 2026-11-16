@@ -4,6 +4,7 @@
 //
 // props: { task, item, thread (lib/thread.js itemThread), header (itemHeader), composerReason, ctx }
 // ctx: { openFile(key), fileModel(f), copyText(text) }
+import { Fragment } from 'preact';
 import { html } from './html.js';
 import { expand } from './store.js';
 import { useTick } from './hooks.js';
@@ -13,7 +14,7 @@ import { SpeakerMark, SpeakerName } from './blocks.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   briefText, pendingLabel, questionStatus, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
-  speakerModel, askerOf, questionAuthor, entriesOf, workingLine,
+  speakerModel, isMessageBlock, replyCount, askerOf, questionAuthor, entriesOf, workingLine,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -178,12 +179,30 @@ function Ask({ b, keys }) {
   </article>`;
 }
 
-// A person closed the thread: one small line, with the note they gave
+// A person closed the thread. Their note is a message like any other (name pill, time, text); a close
+// without a note is one small line.
 function Resolved({ b, keys }) {
-  return html`<div class="th-resolved" data-resolved=${b.e.id} title=${fmtFull(b.e.timestamp)}>
-    <span>Resolved · ${b.how} by ${b.who} · ${fmtClock(b.e.timestamp)}</span>
-    ${b.note ? html`<div class="th-resolved-note" dangerouslySetInnerHTML=${raw(renderReplyText(b.note, keys))}></div>` : null}
-  </div>`;
+  const sp = speakerModel(b.e);
+  if (!b.note) {
+    return html`<div class="th-resolved" data-resolved=${b.e.id} title=${fmtFull(b.e.timestamp)}>
+      <span>Resolved · ${b.how} by ${sp.person ? 'you' : sp.name} · ${fmtClock(b.e.timestamp)}</span></div>`;
+  }
+  return html`<article class="th-msg is-resolved" data-resolved=${b.e.id}>
+    <${Gutter} speaker=${sp} />
+    <div class="th-body">
+      <div class="th-msg-head">
+        <${SpeakerName} speaker=${sp} />
+        <span class="th-faint" title=${fmtFull(b.e.timestamp)}>${fmtClock(b.e.timestamp)}</span>
+        <span class="th-tag is-green" title="Closed the thread">${b.how}</span>
+      </div>
+      <div class="th-text" dangerouslySetInnerHTML=${raw(renderReplyText(b.note, keys))}></div>
+    </div>
+  </article>`;
+}
+
+// Slack's line under a thread's first message: "4 replies" and a rule
+function ReplyCount({ n }) {
+  return html`<div class="th-count"><span>${n + (n === 1 ? ' reply' : ' replies')}</span></div>`;
 }
 
 function Record({ e }) {
@@ -230,14 +249,17 @@ export function ItemView({ task, item, thread, header, composerReason, dockStatu
   const root = thread.isRoot && !question;
   const brief = question ? null : briefText(item, thread.brief);
   const p = item.payload, hasTarget = !!(typeof p === 'string' ? p : p && (p.target || p.prompt || p.success));
+  const n = replyCount(thread, question);
+  const first = question ? -1 : thread.blocks.findIndex(isMessageBlock);   // the divider follows the first message
   const said = thread.blocks.some((b) => b.kind === 'turn' || b.kind === 'ask' || (b.e && b.e.action === 'REPORT'));
   return html`<div class="th-view" key=${task.id + '/' + item.key}>
     ${question || root ? null : html`<${ItemHeader} header=${header} brief=${brief} onCopy=${ctx.copyText} />`}
     ${root && hasTarget && !said ? html`<div class="th-brief is-alone"><span class="th-brief-l">Brief</span><span dangerouslySetInnerHTML=${raw(renderInline(brief.text))}></span></div>` : null}
     <div class="th-convo">
       ${question ? html`<${Question} task=${task} item=${item} />` : null}
+      ${question && n ? html`<${ReplyCount} n=${n} />` : null}
       ${thread.blocks.length || question ? null : html`<div class="th-empty">Nothing has run yet${item.state === 'waiting' ? ': the item waits for its dependencies' : ''}.</div>`}
-      ${thread.blocks.map((b) => {
+      ${thread.blocks.map((b, bi) => html`<${Fragment} key=${b.kind + ':' + (b.e ? b.e.id : b.turn ? b.turn.n : b.c ? b.c.id : bi)}>${(() => {
         if (b.kind === 'session') return html`<div key=${'s' + b.turn.n} class="th-sys" title=${b.turn.sid}>${b.label}</div>`;
         if (b.kind === 'turn') return html`<${Turn} key=${'t' + b.turn.n} t=${b.turn} folded=${b.folded} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />`;
         if (b.kind === 'comment') return html`<${Comment} key=${'c' + b.c.id} c=${b.c} keys=${keys} ctx=${ctx} />`;
@@ -247,7 +269,7 @@ export function ItemView({ task, item, thread, header, composerReason, dockStatu
         if (b.kind === 'exhausted') return html`<div key=${b.e.id} class="th-sys is-warn" title=${b.e.reason || ''}>restarts ran out · the item waits for your reply</div>`;
         if (b.kind === 'event') return html`<div key=${b.e.id} class="th-sys">${b.label}${b.text ? ' · ' + b.text.split('\n')[0] : ''}</div>`;
         return html`<${Record} key=${b.e.id} e=${b.e} />`;
-      })}
+      })()}${bi === first && n ? html`<${ReplyCount} n=${n} />` : null}<//>`)}
       ${composerReason ? html`<div class="th-sys">${composerReason}</div>` : null}
       ${thread.isRoot && !dockStatus ? html`<${QuestionStatus} item=${item} thread=${thread} task=${task} />` : null}
     </div>

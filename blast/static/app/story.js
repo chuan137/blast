@@ -87,7 +87,7 @@ function ThreadLine({ thread: t, ctx }) {
       style=${'--hue: ' + p.hue}>${p.name}</b>`)}</span>` : null}
     ${t.label && t.lastTs ? html`<span class="sb-thread-last">last reply ${relTime(t.lastTs)}</span>` : null}
     ${t.note ? html`<span class="sb-thread-note">${t.note}</span>` : null}
-  </div>${t.label && t.last ? html`<div class="q-last" title=${t.last.text}><b>${t.last.who}</b> ${t.last.text}</div>` : null}`;
+  </div>`;
 }
 
 // The hover bar of an item: reply in its thread, copy its session's resume command. acts: { reply, session }
@@ -109,17 +109,17 @@ export function StoryBlock({ model: m, ctx }) {
     <header class="sb-head">
       <i class="sb-mark" title=${m.stateTip}>${m.mark || null}</i>
       ${m.ask ? html`<span class="sb-who sb-asker" style=${'--sb-hue: ' + m.ask.hue}>${m.ask.name ? m.ask.name + ' ' : ''}${m.ask.verb}</span>` : null}
-      <b class="sb-title">${m.title}</b>
-      ${m.role ? html`<span class="sb-who">${m.role}${m.model ? html`<span class="sb-model"> · ${m.model}</span>` : null}</span>` : null}
+      ${m.hideTitle ? null : html`<b class="sb-title">${m.title}</b>`}
+      ${m.role ? html`<span class="sb-who" style=${'--sb-hue: ' + m.hue}>${m.role}${m.model ? html`<span class="sb-model"> · ${m.model}</span>` : null}</span>` : null}
       ${m.tag ? html`<span class="sb-tag">${m.tag}</span>` : null}
       ${m.bad ? html`<span class="ac-bad">${m.bad}</span>` : null}
       ${m.meta ? html`<span class="sb-meta">${m.meta}</span>` : null}
+      <${FileLinks} files=${m.files} cls="sb-files" ctx=${ctx} />
     </header>
     ${m.bodyHtml ? html`<div class="sb-out" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
     ${m.answer ? html`<div class="sb-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="sb-out" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}
     ${m.spec ? html`<${Spec} spec=${m.spec} />` : null}
     ${m.changes ? html`<${Changes} changes=${m.changes} ctx=${ctx} />` : null}
-    <${FileLinks} files=${m.files} cls="sb-files" ctx=${ctx} />
     ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
     ${m.thread ? html`<${ThreadLine} thread=${m.thread} ctx=${ctx} />` : null}
   </article>`;
@@ -148,7 +148,6 @@ export function QuestionBlock({ model: m, ctx }) {
           class=${p.person ? 'is-person' : null} style=${'--hue: ' + p.hue}>${p.name}</b>`)}</span>` : null}
         ${t && t.label && t.lastTs ? html`<span class="sb-thread-last">last comment ${relTime(t.lastTs)}</span>` : null}
       </div>
-      ${t && t.last ? html`<div class="q-last" title=${t.last.text}><b>${t.last.who}</b> ${t.last.text}</div>` : null}
       ${m.answer ? html`<div class="st-answer"><${SpeakerName} speaker=${m.answer.speaker} />
         <div class="st-answer-text" dangerouslySetInnerHTML=${raw(m.answer.html)}></div></div>` : null}
     </div>

@@ -20,7 +20,7 @@ export function setModelHost(host) { if (host.fileModel) fileModel = host.fileMo
 export var ROLE_HUE = { planner: '#4f7cf5', explorer: '#8b5cf6', implementer: '#2fa36b', reviewer: '#d9528b', human: '#f59e0b' };
 
 // A run not tied to an item: one card with its report (or its last note).
-export var ITEM_MARK = { planned: '○', waiting: '○', ready: '◐', you: '?', running: '◐', done: '●', blocked: '✕', dropped: '–' };
+export var ITEM_MARK = { planned: '○', waiting: '○', ready: '◐', you: '!', running: '◐', done: '●', blocked: '✕', dropped: '–' };
 
 export var ICON_NEXT = 'next';
 
@@ -140,6 +140,12 @@ export function renderStoryBlock(task, b) {
     body = escapeHtml(it.waits_for === 'answer' ? 'Waiting for a person to answer.' : 'Starts once a person approves it.');
   }
 
+  // the message already opens with the item's title (a report whose first words are its heading): show it once
+  var plainOf = function(h) { return String(h || '').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/\s+/g, ' ').trim().toLowerCase(); };
+  var ownTitle = plainOf(escapeHtml(it.title || ''));
+  var hideTitle = !isResult && !!ownTitle && plainOf(body).indexOf(ownTitle) === 0;
+
   var spec = null;
   if (!isLogic && it.payload) {
     var pTarget = typeof it.payload === 'string' ? it.payload : (it.payload.target || it.payload.prompt || '');
@@ -166,7 +172,7 @@ export function renderStoryBlock(task, b) {
     appr ? 'approved by ' + (appr.author || 'a person') : '',
     run && run.session_id ? 'session ' + run.session_id : ''].filter(Boolean).join(' · ');
   // the rail marker's glyph; its shape and colour come from the state (CSS)
-  var mark = isResult || st === 'done' ? (isLogic ? '' : '✓') : { blocked: '!', you: '?', dropped: '–' }[st] || '';
+  var mark = isResult || st === 'done' ? (isLogic ? '' : '✓') : { blocked: '!', you: '!', dropped: '–' }[st] || '';
 
   // An item that waits for a person shows no buttons here: its one way in is the thread link ("Reply", then
   // "N replies"). Resolve and Reject sit in the thread, under what the agent wrote, and say what they do.
@@ -178,7 +184,7 @@ export function renderStoryBlock(task, b) {
   return { kind: 'story', model: {
     st: st, ready: isReady, result: isResult, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
     key: it.key, eid: 'item:' + it.key, tip: tip, anchors: b.entries.map(function(e) { return e.id || ''; }),
-    running: st === 'running', mark: mark, stateTip: stateTip,
+    running: st === 'running', mark: mark, stateTip: stateTip, hideTitle: hideTitle,
     title: isResult ? (role === 'planner' ? 'Result' : 'Result · ' + (it.title || it.key)) : (it.title || it.key),
     // a question is not an agent's work: its pill is the agent that asks, in front of the title
     role: question ? '' : role, model: run ? runModelName(run) : (it.model || ''),
@@ -227,7 +233,7 @@ export function questionModel(task, b, parent) {
   var link = threadLink(task, it);
   return { kind: 'question', model: {
     key: it.key, eid: 'item:' + it.key, st: open ? 'open' : st, open: open,
-    mark: open ? '?' : { done: '✓', blocked: '!', dropped: '–' }[st] || '?',
+    mark: open ? '!' : { done: '✓', blocked: '!', dropped: '–' }[st] || '?',
     state: open ? '' : { done: 'resolved', blocked: 'rejected', dropped: 'dropped' }[st] || st,
     speaker: speakerModel({ author: author }), time: fmtClock(it.added_at), timeTitle: fmtFull(it.added_at),
     title: it.title || it.key, thread: link,
@@ -252,7 +258,7 @@ export function threadLink(task, it) {
     : c.queued ? replies(c.queued) + ' queued · runs after this turn'
     : c.pending && it.role !== 'human' && (it.state === 'ready' || it.state === 'waiting') ? 'reply waiting for its turn' : '';
   if (!c.count && !note) return null;
-  var people = c.people.map(function(a) { return { name: /^human$/i.test(a) ? 'you' : a, hue: 'var(--accent-cyan)', person: true }; });
+  var people = c.people.map(function(a) { return { name: /^human$/i.test(a) ? 'you' : a, hue: 'var(--person)', person: true }; });
   if (c.answers) people.push({ name: it.role || 'agent', hue: ROLE_HUE[it.role] || 'var(--text-sub)', person: false });
   // a question's conversation is comments (the person's and the agent's); the line shows the last one's first line
   var q = it.role === 'human';
