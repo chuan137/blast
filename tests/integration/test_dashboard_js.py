@@ -118,12 +118,12 @@ console.log(JSON.stringify({{
     assert b["planner@init"]["st"] == "done" and "Explorer audits calc.py" in b["planner@init"]["bodyHtml"]
     assert "why" not in b["planner@init"]["bodyHtml"]
     assert b["audit"]["st"] == "done" and "subtracts &lt;b&gt;" in b["audit"]["bodyHtml"]
-    assert [f["path"] for f in b["audit"]["files"]] == ["refs/t4.4-handoff.md"]
+    assert b["audit"]["files"] == []   # an item's files are in its thread; the main timeline is one line per item
     assert b["audit"]["meta"] == "12:00 AM · 10s · $0.020" and b["audit"]["title"] == "Audit calc.py"
     assert b["fix"]["st"] == "running" and b["fix"]["running"] and "diting calc.py" in b["fix"]["bodyHtml"]
     assert b["fix"]["tag"] == "working"
     assert b["check"]["st"] == "planned" and b["check"]["meta"] == ""
-    assert "Run pytest" in b["check"]["spec"]["targetHtml"] and "0 failures" in b["check"]["spec"]["successHtml"]
+    assert b["check"]["spec"] is None   # its brief heads its thread
     assert b["ok"]["st"] == "you" and b["ok"]["tag"] == ""   # the ? marker says it; no status text
     assert b["ok"]["actions"] is None and b["ok"]["acts"] is None
     assert b["ok"]["thread"]["reply"] and b["ok"]["thread"]["label"] == ""
@@ -180,7 +180,7 @@ console.log(JSON.stringify({{
     assert res["future"] == ["threads", "bot", "gitpull", "verify"]
 
 
-def test_story_block_gives_its_spec_a_stable_key_for_the_open_state():
+def test_story_block_leaves_its_spec_to_the_thread():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
@@ -199,8 +199,8 @@ const b = storyItems(task).future[0];
 console.log(JSON.stringify(renderStoryBlock(task, b).model.spec));
 """
     res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
-    # whether it is open is the reader's choice, kept in the store under this key
-    assert res["key"] == "spec:t1:check" and res["preview"] == "Run pytest"
+    # the brief (target, success criteria) heads the item's thread, not the main timeline
+    assert res is None
 
 
 def test_untagged_manual_task_uses_plan_view_and_messages_omit_turn_tag():
@@ -834,7 +834,7 @@ console.log(JSON.stringify({{
     # no buttons on the timeline: the thread link is the one way in (Resolve and Reject are in the thread)
     assert res["open"]["actions"] is None and res["open"]["acts"] is None and res["open"]["reply"] is True
     assert res["open"]["thread"] == "1 comment"                      # its reply is a turn of the conversation
-    assert res["done"]["ask"]["verb"] == "asked" and res["done"]["answer"] == "You" and res["done"]["body"] == ""
+    assert res["done"]["ask"]["verb"] == "asked" and res["done"]["answer"] is None and res["done"]["body"] == ""   # the answer is in the thread
     assert res["done"]["session"] == "cd /r && claude --resume s9"
     assert res["noBy"]["name"] == ""                                 # an older board: no asker is named
 

@@ -260,7 +260,7 @@
       width: 1.5px; background: color-mix(in srgb, var(--text-main) 13%, var(--bg-canvas)); }
     .stream > :first-child::before { top: 12px !important; }
     .stream .msg > *, .stream .evt > * { position: relative; z-index: 1; }
-    .stream :is(.msg.is-person, .sb-running, .sb-blocked, .sb-result) + :is(.msg, .evt, .sb)::before { top: 12px; }
+    .stream :is(.msg.is-person, .sb-running, .sb-result) + :is(.msg, .evt, .sb)::before { top: 12px; }
     /* Segments must not double up: the line is opaque (a translucent one darkens where two overlap), a segment
        reaches exactly across the gap above it (a turn-closing event leaves 26px, not 14), and consecutive
        dashed segments of planned items meet end to end, so their dashes never lie over each other. */
@@ -449,7 +449,7 @@
     .sb-planned .sb-title { font-size: 13.5px; font-weight: 500; color: var(--text-main); }
     .sb-running { margin: 10px 0; padding: 12px 14px 14px calc(var(--text-x) - 1px); background: color-mix(in srgb, var(--accent-blue) 5%, var(--bg-surface));
       border-color: color-mix(in srgb, var(--accent-blue) 35%, transparent); animation: sb-glow 2.4s ease-in-out infinite; }
-    .sb-running::before, .sb-blocked::before { display: none; }
+    .sb-running::before { display: none; }
     .sb-running .sb-mark { left: calc(var(--rail) - 10px); top: 15px; width: 18px; background: transparent; }
     .sb-running .sb-tag { color: var(--accent-blue); }
     .sb-running .dots i { background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
@@ -459,9 +459,8 @@
     /* an item that waits for a person is a plain block: its amber ? marker is the whole signal */
     .sb-you { --sb-hue: var(--accent-amber) !important; }
     .sb-asks { margin-top: 6px; }
-    .sb-blocked { --sb-hue: var(--accent-amber) !important; margin: 10px 0; padding: 12px 14px 14px calc(var(--text-x) - 1px);
-      background: color-mix(in srgb, var(--accent-amber) 5%, var(--bg-surface));
-      border-color: color-mix(in srgb, var(--accent-amber) 38%, transparent); }
+    /* a blocked item is a plain block too (no card, no tint): its amber ! marker and tag say it */
+    .sb-blocked { --sb-hue: var(--accent-amber) !important; }
     .sb-blocked .sb-tag, .sb-you .sb-tag { color: var(--accent-amber); }
     .sb-blocked .sb-mark, .sb-you .sb-mark { left: calc(var(--rail) - 9px); top: 15px; background: transparent; }
     .sb-prior { padding-top: 6px; padding-bottom: 8px; }

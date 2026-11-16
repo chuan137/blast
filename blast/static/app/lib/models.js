@@ -121,23 +121,24 @@ export function renderStoryBlock(task, b) {
 
   var question = role === 'human';
   var asker = question ? askerOf(task, it) : null;
+  // The main timeline is a clean line of what happened: one line per item (the head of its latest outcome) and
+  // the link into its thread. Everything else that belongs to the item (the full report or block, earlier
+  // attempts, the brief, changes, files, the conversation) lives in that thread. A task's result is the
+  // exception: it is the answer, shown whole with its files.
+  var head = function(s) { return text(splitSummary(cleanLead(String(s || '').trim())).head); };
   var body = '', files = [], answer = null;
   if (st === 'running') {
     var note = lastOf(b.entries.filter(function(e) { return !FOLDED[e.action]; }));
     body = note ? escapeHtml(splitSummary(cleanLead((note.summary || '').trim())).head) : '';
   } else if (st === 'done' && rep) {
-    body = isLogic ? escapeHtml(splitSummary(cleanLead((rep.summary || '').trim())).head) : text(rep.summary);
-    files = entryFiles(rep);
-  } else if (st === 'done' && reply) {
-    // a person's answer to a question: said by them, not the item's own output
-    if (question) answer = { speaker: speakerModel(reply), bodyHtml: text(reply.text || reply.summary) };
-    else body = text(reply.text || reply.summary);
+    if (isResult) { body = text(rep.summary); files = entryFiles(rep); }
+    else body = isLogic ? escapeHtml(splitSummary(cleanLead((rep.summary || '').trim())).head) : head(rep.summary);
   } else if (st === 'blocked' && blk) {
-    body = text(blk.reason || blk.summary);
-  } else if (st === 'you' && (rep || it.question)) {
-    // what it waits with: its result (a report that awaits approval), then what it asks
-    body = (rep ? text(rep.summary) : '') + (it.question ? '<div class="sb-asks"><b>Asks:</b> ' + text(it.question) + '</div>' : '');
-    if (rep) files = entryFiles(rep);
+    body = head(blk.reason || blk.summary);
+  } else if (st === 'you' && it.question) {
+    body = '<span class="sb-asks"><b>Asks:</b> ' + head(it.question) + '</span>';
+  } else if (st === 'you' && rep) {
+    body = head(rep.summary);
   } else if (st === 'you') {
     body = escapeHtml(it.waits_for === 'answer' ? 'Waiting for a person to answer.' : 'Starts once a person approves it.');
   }
@@ -148,15 +149,7 @@ export function renderStoryBlock(task, b) {
   var ownTitle = plainOf(escapeHtml(it.title || ''));
   var hideTitle = !isResult && !!ownTitle && plainOf(body).indexOf(ownTitle) === 0;
 
-  var spec = null;
-  if (!isLogic && it.payload) {
-    var pTarget = typeof it.payload === 'string' ? it.payload : (it.payload.target || it.payload.prompt || '');
-    var pSuccess = typeof it.payload === 'object' ? (it.payload.success || '') : '';
-    if (pTarget || pSuccess) {
-      spec = { key: 'spec:' + (task.id || '') + ':' + it.key, preview: splitSummary(String(pTarget || pSuccess).trim()).head,
-        targetHtml: pTarget ? text(pTarget) : '', successHtml: pSuccess ? text(pSuccess) : '' };
-    }
-  }
+  var spec = null;   // the brief heads the item's thread, not the timeline
 
   var meta = [];
   if (runs.length) {
@@ -198,7 +191,7 @@ export function renderStoryBlock(task, b) {
       verb: st === 'done' ? 'asked' : 'asks you' } : null,
     tag: question ? '' : tag || '', bad: bad ? run.outcome : '',
     meta: meta.join(' · '), bodyHtml: body, answer: answer, spec: spec,
-    changes: st === 'done' ? changesModel(task, it) : null, actions: actionsModel,
+    changes: null, actions: actionsModel,   // the item's changes are in its thread
     files: files.map(fileModel), thread: link,
     // the hover actions: reply in the item's thread (where its composer takes one) and copy the session's
     // resume command; a block that already shows its own buttons (it needs you) gets none
