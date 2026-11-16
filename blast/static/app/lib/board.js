@@ -202,7 +202,9 @@ export function storyItems(task) {
           if (e.author === 'blast' && e.action === 'BLOCKED' && ets < (pr.started_at || 0)) return false;
           return ets >= fromTs && ets <= toTs;
         });
-        past.push({ kind: 'prior', ts: pr.started_at || 0, it: b.it, attempt: i + 1, run: pr, entries: pEntries });
+        // earlier attempts live in the item's thread (each run is a turn there with what it hit); the main
+        // timeline keeps one block per item and only notes the attempt number
+        b.priorEntries = (b.priorEntries || []).concat(pEntries);
       }
       if (priorCount > 0) {
         b.attempt = priorCount + 1;

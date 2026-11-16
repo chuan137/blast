@@ -178,16 +178,18 @@ export function renderStoryBlock(task, b) {
   // the rail marker's glyph; its shape and colour come from the state (CSS)
   var mark = isResult || st === 'done' ? (isLogic ? '' : '✓') : { blocked: '!', you: '!', dropped: '–' }[st] || '';
 
-  // An item that waits for a person shows no buttons here: its one way in is the thread link ("Reply", then
-  // "N replies"). Resolve and Reject sit in the thread, under what the agent wrote, and say what they do.
-  var actionsModel = st === 'you' ? null : itemActionsModel(task, it);
+  // The main timeline shows what happened, not what to do: no buttons here. An item that waits for a person
+  // or is blocked has one way in, its thread link ("Reply" before anyone wrote, then "N replies"); the
+  // thread's composer holds Reply, Resolve, Reject and Drop.
+  var actionsModel = null;
+  var needsYou = st === 'you' || st === 'blocked';
   var link = threadLink(task, it);
-  if (!link && st === 'you') link = { key: it.key, label: '', people: [], lastTs: 0, note: '', last: null };
-  if (link && st === 'you') link.reply = true;
+  if (!link && needsYou && itemActions(it).length) link = { key: it.key, label: '', people: [], lastTs: 0, note: '', last: null };
+  if (link && needsYou) link.reply = true;
 
   return { kind: 'story', model: {
     st: st, ready: isReady, result: isResult, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
-    key: it.key, eid: 'item:' + it.key, tip: tip, anchors: b.entries.map(function(e) { return e.id || ''; }),
+    key: it.key, eid: 'item:' + it.key, tip: tip, anchors: (b.priorEntries || []).concat(b.entries).map(function(e) { return e.id || ''; }),
     running: st === 'running', mark: mark, stateTip: stateTip, hideTitle: hideTitle,
     title: isResult ? (role === 'planner' ? 'Result' : 'Result · ' + (it.title || it.key)) : (it.title || it.key),
     // a question is not an agent's work: its pill is the agent that asks, in front of the title
@@ -200,8 +202,8 @@ export function renderStoryBlock(task, b) {
     files: files.map(fileModel), thread: link,
     // the hover actions: reply in the item's thread (where its composer takes one) and copy the session's
     // resume command; a block that already shows its own buttons (it needs you) gets none
-    acts: actionsModel || isLogic || st === 'you' ? null : {
-      reply: composerModel(task, it, null).visible,
+    acts: isLogic || needsYou ? null : {
+      reply: false,   // replying happens in the thread, through its link
       session: question ? asker.session : st !== 'running' ? runResumeCommand(run) : '',
     },
   } };

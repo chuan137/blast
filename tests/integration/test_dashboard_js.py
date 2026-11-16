@@ -259,8 +259,9 @@ console.log(renderMarkdown(doc));
 
 
 def test_retried_item_with_second_run_moves_to_latest_attempt_and_folds_prior_attempt():
-    """An item that ran once, blocked, and ran again after another item finished leaves a collapsed
-    Attempt 1 row on the main spine at its original timestamp and puts Attempt 2 at the latest timestamp."""
+    """An item that ran once, blocked, and ran again after another item finished is one block on the main
+    spine, at its latest attempt: the earlier attempt and what it hit live in the item's thread, and the
+    block keeps their anchors so links to them still land on it."""
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
@@ -301,23 +302,21 @@ def test_retried_item_with_second_run_moves_to_latest_attempt_and_folds_prior_at
     script += f"""
 const t = {json.dumps(task)};
 const s = storyItems(t);
-const priorBlock = renderPriorBlock(t, s.past.find(b => b.kind === 'prior')).model;
 const botBlock = renderStoryBlock(t, s.past.find(b => b.kind === 'block' && b.it.key === 'bot')).model;
 console.log(JSON.stringify({{
   past: s.past.map(x => x.kind === 'prior' ? x.it.key + '#' + x.attempt : x.kind === 'block' ? x.it.key : x.kind),
   future: s.future.map(b => b.it.key),
-  priorBlock,
   botBlock,
 }}));
 """
     res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
-    assert res["past"] == ["bot#1", "gitpull", "bot"]
+    assert res["past"] == ["gitpull", "bot"]
     assert res["future"] == ["verify"]
-    prior = res["priorBlock"]
-    assert prior["key"] == "prior:t1:bot:1" and prior["tag"] == "attempt 1 · blocked"
-    assert prior["meta"] == "12:01 AM · 13s · $0.080"
-    assert "Cannot reach <code>/home/chuan/bot</code> on lake01: ssh lands as uid ubuntu." in prior["bodyHtml"]
-    assert "ssh to chuan@lake01 and retry." in prior["retryHtml"]
+    assert "Cannot reach" not in res["botBlock"]["bodyHtml"] and "Not done." in res["botBlock"]["bodyHtml"]
+    assert {"t1.22", "t1.24", "t1.25"} <= set(res["botBlock"]["anchors"])
+    # no buttons on the main timeline: the blocked item's way in is its thread link
+    assert res["botBlock"]["actions"] is None and res["botBlock"]["acts"] is None
+    assert res["botBlock"]["thread"]["reply"] is True
     assert res["botBlock"]["tag"] == "blocked · attempt 2"
     assert res["botBlock"]["meta"] == "12:08 AM · 38s · $0.101"
 
@@ -371,21 +370,16 @@ def test_comment_turns_are_no_attempts_and_asks_fold_into_their_item():
     script += f"""
 const t = {json.dumps(task)};
 const s = storyItems(t);
-const priors = s.past.filter(b => b.kind === 'prior').map(b => renderPriorBlock(t, b).model);
 const ci = renderStoryBlock(t, s.past.find(b => b.kind === 'block' && b.it.key === 'ci')).model;
 console.log(JSON.stringify({{
   past: s.past.map(x => x.kind === 'prior' ? x.it.key + '#' + x.attempt : x.kind === 'block' ? x.it.key : x.kind + ':' + (x.e ? x.e.id : '')),
-  priors: priors.map(p => ({{ tag: p.tag, mark: p.mark, body: p.bodyHtml }})),
   ci: {{ tag: ci.tag, meta: ci.meta }},
 }}));
 """
     res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
     # the migrated ASK is no message of its own; the proposal sits where it reported, not at its comment turn
-    assert res["past"] == ["proposal", "ci#1", "ci"]
-    # attempt 1 asked; the comment turn at 600 is no attempt, so the block is attempt 2, not 3
-    assert res["priors"] == [{"tag": "attempt 1 · asked you", "mark": "?",
-                              "body": res["priors"][0]["body"]}]
-    assert "has to live in chuan137/tg-bot-default" in res["priors"][0]["body"]
+    assert res["past"] == ["proposal", "ci"]
+    # the comment turn at 600 is no attempt, so the block is attempt 2, not 3 (attempt 1 is in the thread)
     assert res["ci"]["tag"] == "blocked · attempt 2"
     assert res["ci"]["meta"] == "12:11 AM · 12s · $0.050"
 

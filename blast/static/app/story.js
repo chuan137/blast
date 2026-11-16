@@ -1,4 +1,4 @@
-// The plan thread's blocks: one per work item (and per earlier attempt), plus the card for
+// The plan thread's blocks: one per work item (earlier attempts live in its thread), plus the card for
 // a run that belongs to no item. The page script builds each model; these draw it, keep the
 // open/closed choices and the reply being typed in the store, and call back for anything
 // that reaches the server.
