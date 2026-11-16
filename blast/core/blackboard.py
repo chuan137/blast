@@ -50,7 +50,7 @@ from .errors import (
     TaskExistsError,
     TurnOrderError,
 )
-from .settings import RUN_IDLE, RUN_PAUSED, RUN_RUNNING, apply_settings, describe, merge_settings, read_settings, write_settings
+from .settings import RUN_IDLE, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, describe, merge_settings, read_settings, write_settings
 from .items import (
     APPROVE,
     RESOLVE,
@@ -148,7 +148,7 @@ def normalize_tags(tags: Optional[List[str]]) -> List[str]:
 def apply_tag_change(tags: List[str], add: Optional[List[str]] = None,
                      remove: Optional[List[str]] = None) -> List[str]:
     """Tags after adding and removing some: removals first, then additions, both idempotent.
-    ``blast bb tag`` records the result as a TASK_UPDATED event's new ``tags``."""
+    ``blast set --tag`` records the result as a TASK_UPDATED event's new ``tags``."""
     gone = set(remove or [])
     out = [t for t in tags if t not in gone]
     return out + [t for t in (add or []) if t not in out]
@@ -912,13 +912,7 @@ class BlackboardMixin:
         if not add and not remove:
             raise ValueError("pass at least one tag to add or remove")
         if AUTO_TAG in add or AUTO_TAG in remove:
-            # running a task is a setting, not a tag (core/settings.py): `--add auto` starts it
-            start = AUTO_TAG in add
-            add, remove = [g for g in add if g != AUTO_TAG], [g for g in remove if g != AUTO_TAG]
-            eid = self.set_task_settings(task, {"run": RUN_RUNNING if start else RUN_IDLE}, author=author,
-                                         note=(summary or "").strip())
-            if not add and not remove:
-                return eid
+            raise ValueError(f"{AUTO_TAG!r} is not a tag: running a task is a setting (blast set TASK --run running)")
 
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -1343,6 +1337,7 @@ class BlackboardMixin:
         written and None comes back. The board's lock covers both, so a replay never sees one
         without the other. ``event=False`` writes the file only (declaring a task already says it
         starts). Returns the event's id (None: nothing changed, or no event asked for)."""
+        changes = check_changes(changes)
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:

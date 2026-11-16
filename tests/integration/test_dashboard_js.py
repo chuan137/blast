@@ -219,7 +219,7 @@ console.log(JSON.stringify({isPlan: isPlanTask(manualTask), next: planNext(manua
 """
     res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
     assert res["isPlan"] is True
-    assert "blast bb tag t1 --add auto" in res["next"]
+    assert "blast set t1 --run running" in res["next"]
 
 
 def test_render_markdown_highlights_headings_subtitles_paths_urls_and_kv():

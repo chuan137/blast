@@ -85,7 +85,8 @@ Both `blast` and `python -m blast.cli` run the same entry point.
 
 ```bash
 blast bb ls [--tag backlog]                   # this project's open tasks, optionally filtered by tag
-blast bb tag t12 --add backlog,ui             # tags are labels: no turn, no reopening; also set with declare --tag
+blast set t12 --tag backlog,ui                 # tags are labels: no turn, no reopening; also set with declare --tag
+blast set t12 --run running --max-cost 5       # how a task runs: run state, cost cap, attempts, models (no option shows them)
 blast bb show t12                             # bounded turn context + a "next:" line
 blast bb record t12 --kind spike --link tests=t12.1 --summary "16/16 repros pass" --attach report.md
 blast bb check t12                            # optional preview of mechanical stop rules

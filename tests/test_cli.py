@@ -224,14 +224,16 @@ def test_tags_declare_tag_ls_and_show(run, engine):
     other = _declare(run)
     assert engine.get_blackboard_state(tagged)["tags"] == ["perf", "cli", "ux"]
 
-    code, out, _ = run("bb", "tag", tagged, "--add", "Docs", "--remove", "ux")
-    assert code == 0 and "TASK_UPDATED" in out and "tags=[perf, cli, docs]" in out and "tags: perf, cli, docs" in out
-    code, out, _ = run("bb", "tag", tagged, "--add", "docs")
+    code, out, _ = run("set", tagged, "--tag", "Docs", "--untag", "ux")
+    assert code == 0 and "TASK_UPDATED" in out and "tags=[perf, cli, docs]" in out and "tags      perf, cli, docs" in out
+    code, out, _ = run("set", tagged, "--tag", "docs")
     assert code == 0 and out.startswith("no change")
-    code, _, err = run("bb", "tag", tagged, "--add", " ")
+    code, _, err = run("set", tagged, "--tag", " ")
     assert code == 2 and "non-empty" in err
-    code, _, err = run("bb", "tag", tagged)
-    assert code == 2 and "--add and/or --remove" in err
+    code, out, _ = run("set", tagged)  # no option: the settings
+    assert code == 0 and out.startswith(f"settings of {tagged}") and "tags      perf, cli, docs" in out
+    code, _, err = run("set", tagged, "--tag", "auto")
+    assert code == 2 and "not a tag" in err
 
     # --tag filters with AND semantics; ls shows tags
     code, out, _ = run("bb", "ls")
@@ -959,24 +961,39 @@ def test_dropping_a_running_item_says_the_run_is_stopped(run, engine):
     assert "the scheduler stops the run of lru on its next scan" in out
 
 
-def test_person_holds_and_releases_a_task(run, engine):
+def test_person_pauses_and_resumes_a_task_with_set(run, engine):
     _gated(engine, approve="none")
-    code, out, err = run("bb", "hold", "--reason", "Lunch.")
+    code, out, err = run("set", "--run", "paused", "--reason", "Lunch.")
     assert code == 0, err
     assert _last(engine, "TASK_SETTINGS")["reason"] == "Lunch." and "t1 is held: nothing new starts" in out
     assert _state(engine, "lru") == "waiting"
     before = engine.blackboard_file.read_bytes()
-    code, _, err = run("bb", "hold", "--reason", "Again.")
-    assert code == 3 and "already held" in err
-    code, _, err = run("bb", "hold")
-    assert code == 2 and "needs --reason" in err
+    code, out, _ = run("set", "--run", "pause")  # already paused: nothing to write
+    assert code == 0 and out.startswith("no change")
     assert engine.blackboard_file.read_bytes() == before
-    code, out, err = run("bb", "release")
+    code, out, err = run("set", "--run", "resume")
     assert code == 0, err
-    assert _last(engine, "TASK_SETTINGS")["reason"] == "released" and _state(engine, "lru") == "ready"
+    assert _last(engine, "TASK_SETTINGS")["changes"] == {"run": "running"} and _state(engine, "lru") == "ready"
     assert "The scheduler starts lru, compact on its next scan." in out
-    code, _, err = run("bb", "release")
-    assert code == 3 and "is not held" in err
+
+
+def test_set_changes_cost_attempts_and_models_and_refuses_bad_values(run, engine):
+    _gated(engine, approve="none")
+    code, out, err = run("set", "--max-cost", "9.5", "--max-attempts", "2", "--model", "implementer=opus",
+                         "--model", "explorer=haiku")
+    assert code == 0, err
+    assert "max-cost  $9.50" in out and "attempts  2" in out and "explorer=haiku, implementer=opus" in out
+    t = engine.get_blackboard_state("t1")
+    assert (t["max_cost_usd"], t["max_attempts"], t["models"]) == (9.5, 2, {"explorer": "haiku", "implementer": "opus"})
+    code, out, _ = run("set", "--model", "explorer=", "--max-attempts", "each")  # back to the defaults
+    assert code == 0 and engine.get_blackboard_state("t1")["models"] == {"implementer": "opus"}
+    assert engine.get_blackboard_state("t1")["max_attempts"] is None
+    before = engine.blackboard_file.read_bytes()
+    for bad in (("--max-cost", "-1"), ("--max-attempts", "0"), ("--max-attempts", "many"), ("--model", "implementer=gpt"),
+                ("--model", "nobody=opus"), ("--model", "implementer")):
+        code, _, err = run("set", *bad)
+        assert code == 2 and err, bad
+    assert engine.blackboard_file.read_bytes() == before
 
 
 def _every_state(engine):
@@ -1039,7 +1056,7 @@ def test_show_says_held_and_idle(run, engine):
     _gated(engine, approve="none", items=[{"key": "a", "title": "A", "role": "explorer"}])
     engine.hold_task("t1", "Lunch.")
     code, out, _ = run("bb", "show")
-    assert "status HELD" in out and "held: Lunch. (blast bb release t1)" in out and "idle:" not in out
+    assert "status HELD" in out and "held: Lunch. (blast set t1 --run running)" in out and "idle:" not in out
     engine.release_task("t1")
     engine.block_item("t1", "a", "dead end")
     code, out, _ = run("bb", "show")
@@ -1070,7 +1087,6 @@ def test_declare_auto_and_show_lists_items(run, engine):
 @pytest.mark.parametrize("argv", [
     ("bb", "add", "t1", "Extra work", "--role", "explorer"),
     ("bb", "resolve", "t1", "--summary", "done"),
-    ("bb", "hold", "t1", "--reason", "pause"),
     ("bb", "drop", "t1", "a"),
 ])
 def test_people_commands_refuse_in_an_item_run(run, engine, argv):

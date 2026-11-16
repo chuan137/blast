@@ -211,8 +211,8 @@ Goal: a person steers a task with the same records.
   - `blast bb add TITLE --role R [--key K] [--after K,..] [--model M]` on a task.
   - `blast bb approve [KEY]`, `blast bb reject [KEY] --reason`, `blast bb reply [KEY]`: without a
     key, use the only item waiting on a person, else list them and fail.
-  - `blast bb drop KEY.. --reason`, `blast bb retry KEY`, `blast bb hold --reason`,
-    `blast bb release`.
+  - `blast bb drop KEY.. --reason`, `blast bb retry KEY`, `blast set --run paused`,
+    `blast set --run running` (these were `bb hold` / `bb release`).
   - `blast bb declare`: `--kind`, `--approve none|writes|all`.
   - `blast bb ls` / `show`: item states; list items that are blocked or waiting on a person first.
 - `blast/dashboard.py`, `blast/static/dashboard.html`: items by state, grouped by `group`; drop the

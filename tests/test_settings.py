@@ -54,13 +54,16 @@ def test_pause_and_resume_write_the_file_and_one_thread_line_each(engine):
     assert engine.set_task_settings(tid, {"run": "running"}) is None  # nothing differs: nothing written
 
 
-def test_tag_auto_still_starts_a_task_and_stays_out_of_its_tags(engine):
+def test_auto_is_a_setting_and_no_longer_a_tag(engine):
     tid = _task(engine)
-    eid = engine.tag_task(tid, add=["auto", "ui"], author="human")
-    t = engine.get_blackboard_state(tid)
-    assert (t["run"], t["tags"]) == ("running", ["ui"]) and eid.startswith("t1#")
-    engine.tag_task(tid, remove=["auto"])
+    with pytest.raises(ValueError, match="not a tag"):
+        engine.tag_task(tid, add=["auto", "ui"])
+    assert engine.get_blackboard_state(tid)["tags"] == []
+    engine.set_task_settings(tid, {"run": "running"})
+    engine.set_task_settings(tid, {"run": "idle"})
     assert engine.get_blackboard_state(tid)["run"] == "idle"
+    with pytest.raises(ValueError, match="run must be"):
+        engine.set_task_settings(tid, {"run": "dancing"})
 
 
 def test_a_board_from_before_the_file_runs_by_its_tag_and_its_holds(engine):

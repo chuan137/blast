@@ -71,8 +71,9 @@ blast bb add --new "Title" --role R [--auto] [--worktree]   # a new 1-item task,
 blast bb declare "Title" --target "..." --kind manual [--worktree]   # a task whose items you add
 blast bb declare "Title" --target "..." --auto [--max-cost 5] [--approve none|writes|all]  # the planner plans it
 blast bb add <task> "Title" --role R [--key k] [--after k1,k2] [--payload JSON]
-blast bb tag <task> --add auto                       # hand a task to the agents
-blast bb hold|release <task>                         # pause / resume: nothing new starts
+blast set <task> --run running                       # hand a task to the agents
+blast set <task> --run paused|running                # pause / resume: nothing new starts
+blast set <task> [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL] [--tag T] [--untag T]   # how it runs; no option shows it
 blast bb approve|reject <task>/<key>                 # approve, refuse (--reason)
 blast bb reply <task>/<key> --summary "..." [--fresh]   # reply to any open item (see below)
 blast bb drop|retry <task>/<key>                     # cancel with dependants / re-run a blocked item
@@ -106,7 +107,7 @@ blast bb add t15 "Map current token handling" --role explorer --key map
 blast bb add t15 "Add token parser" --role implementer --key parser --after map
 blast bb add t15 "Move verification behind parser" --role implementer --key verify --after parser
 blast bb add t15 "Review the refactor" --role reviewer --key review --after verify
-blast bb tag t15 --add auto
+blast set t15 --run running
 ```
 
 Give each item a payload when the title alone is ambiguous:

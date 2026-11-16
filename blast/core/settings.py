@@ -78,6 +78,50 @@ def write_settings(blackboard_file: Path, task: str, settings: Mapping[str, Any]
     os.replace(tmp, path)
 
 
+def model_roles() -> Dict[str, tuple]:
+    """role -> the models a task may set for it: the harness roles' own lists, and the planner's."""
+    from .items import DEFAULT_STEP_ROLES  # the board's role table; imported late, this module stands alone otherwise
+    return {**{name: tuple(r.models) for name, r in DEFAULT_STEP_ROLES.items()}, "planner": ("haiku", "sonnet", "opus")}
+
+
+def check_changes(changes: Mapping[str, Any]) -> Dict[str, Any]:
+    """``changes`` checked and normalised, or ValueError saying what is wrong. ``max_attempts`` and
+    ``models`` entries of None/"" mean "back to the default"."""
+    out: Dict[str, Any] = {}
+    for k, v in changes.items():
+        if k == "run":
+            if v not in RUN_STATES:
+                raise ValueError(f"run must be one of {', '.join(RUN_STATES)}")
+            out[k] = v
+        elif k == "max_cost_usd":
+            if v is None:
+                out[k] = None
+            elif not _number(v) or not 0 < v < 1e6:
+                raise ValueError("max_cost_usd must be a positive number")
+            else:
+                out[k] = float(v)
+        elif k == "max_attempts":
+            if v is not None and (isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 20):
+                raise ValueError("max_attempts must be a whole number from 1 to 20 (or none for each item's own)")
+            out[k] = v
+        elif k == "models":
+            if not isinstance(v, dict):
+                raise ValueError("models must be an object of role -> model")
+            roles, clean = model_roles(), {}
+            for role, model in v.items():
+                if role not in roles:
+                    raise ValueError(f"unknown role {role!r} (roles: {', '.join(sorted(roles))})")
+                if model in (None, ""):
+                    continue
+                if model not in roles[role]:
+                    raise ValueError(f"role {role!r} runs on {', '.join(roles[role])}, not {model!r}")
+                clean[role] = model
+            out[k] = clean
+        else:
+            raise ValueError(f"unknown setting {k!r} (settings: {', '.join(SETTINGS_FIELDS)})")
+    return out
+
+
 def merge_settings(current: Mapping[str, Any], changes: Mapping[str, Any]) -> Dict[str, Any]:
     """``current`` with ``changes`` on it. A ``None`` removes a field (max_attempts: each item's own)."""
     out = dict(current)
@@ -119,4 +163,4 @@ def describe(diff: Mapping[str, Any]) -> str:
 
 
 __all__ = ["RUN_IDLE", "RUN_PAUSED", "RUN_RUNNING", "RUN_STATES", "SETTINGS_FIELDS", "apply_settings",
-           "clean_settings", "describe", "merge_settings", "read_settings", "settings_path", "write_settings"]
+           "check_changes", "clean_settings", "describe", "model_roles", "merge_settings", "read_settings", "settings_path", "write_settings"]

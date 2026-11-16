@@ -7,10 +7,11 @@ serves the dashboard, so short-lived agents don't each pay the model load.
     uv run blast-server --no-agents              # no agent runs: dashboard and embeddings only
 
 By default the server also runs the agents (blast/agents, docs/design/work-items.md) on every
-project's tasks tagged `auto`: the planner item the task handler adds, and the explorer and
-reviewer on the work items it emits. Tasks without the tag are never touched; removing the tag
-(blast bb tag TASK --remove auto) pauses a task, adding it back resumes it (blast bb hold and
-release pause one task without untagging it).
+project's running tasks (`blast set TASK --run running`, or the dashboard's Audit page): the
+planner item the task handler adds, and the explorer and reviewer on the work items it emits.
+Tasks that are not started are never touched; `--run paused` stops new items from starting and
+`--run idle` takes a task out. A task's run state, cost cap, attempts and models live in
+<project>/tasks/<task>/settings.json (blast/core/settings.py).
 
 The dashboard is up as soon as the port is bound; the model loads in a
 background thread. /embed requests that arrive meanwhile wait for that load

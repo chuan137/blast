@@ -27,8 +27,8 @@ from .core.common import (
     task_label,
 )
 from .core.blackboard import apply_tag_change, normalize_tags
-from .core.settings import (RUN_IDLE, RUN_PAUSED, RUN_RUNNING, apply_settings, merge_settings, read_settings,
-                            write_settings)
+from .core.settings import (RUN_IDLE, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings,
+                            model_roles, read_settings, write_settings)
 from .core.projects import PROJECT_ID_RE
 from .agents.runs import run_summary, running_keys
 from .core.items import (
@@ -218,7 +218,7 @@ def fold_blackboard(blackboard_file: Path) -> Tuple[List[Dict[str, Any]], set[st
         t["runs"] = [run_summary(run) for run in pair_runs(t["events"])]
         t["active_run"] = next((r for r in reversed(t["runs"]) if r["active"]), None)
         t.update(items_view(t.pop("records"), t, file_run))
-        t["model_roles"] = {role: list(ms) for role, ms in _MODEL_ROLES.items()}  # the choices for t["models"]
+        t["model_roles"] = {role: list(ms) for role, ms in model_roles().items()}  # the choices for t["models"]
         tasks_list.append(t)
 
     return tasks_list, referenced_files
@@ -582,7 +582,6 @@ def extend_budget(blackboard_file: Path, task: str, additional_turns: int = 1,
 
 
 TASK_STATES = ("start", "pause", "resume")
-_MODEL_ROLES = {**{name: tuple(r.models) for name, r in DEFAULT_STEP_ROLES.items()}, "planner": ("haiku", "sonnet", "opus")}
 
 
 def task_config(blackboard_file: Path, task: str, *, state: Optional[str] = None,
@@ -602,29 +601,14 @@ def task_config(blackboard_file: Path, task: str, *, state: Optional[str] = None
         raise ValueError("missing task")
     if state is not None and state not in TASK_STATES:
         raise ValueError(f"state must be one of {', '.join(TASK_STATES)}")
-    changes: Dict[str, Any] = {}
+    raw: Dict[str, Any] = {}
     if max_cost_usd is not None:
-        if isinstance(max_cost_usd, bool) or not isinstance(max_cost_usd, (int, float)) or not 0 < max_cost_usd < 1e6:
-            raise ValueError("max_cost_usd must be a positive number")
-        changes["max_cost_usd"] = float(max_cost_usd)
+        raw["max_cost_usd"] = max_cost_usd
     if max_attempts is not ...:
-        if max_attempts is not None and (isinstance(max_attempts, bool) or not isinstance(max_attempts, int)
-                                         or not 1 <= max_attempts <= 20):
-            raise ValueError("max_attempts must be a whole number from 1 to 20 (or null for each item's own)")
-        changes["max_attempts"] = max_attempts
+        raw["max_attempts"] = max_attempts
     if models is not None:
-        if not isinstance(models, dict):
-            raise ValueError("models must be an object of role -> model")
-        clean: Dict[str, str] = {}
-        for role, model in models.items():
-            if role not in _MODEL_ROLES:
-                raise ValueError(f"unknown role {role!r} (roles: {', '.join(sorted(_MODEL_ROLES))})")
-            if model in (None, ""):
-                continue
-            if model not in _MODEL_ROLES[role]:
-                raise ValueError(f"role {role!r} runs on {', '.join(_MODEL_ROLES[role])}, not {model!r}")
-            clean[role] = model
-        changes["models"] = clean
+        raw["models"] = models
+    changes = check_changes(raw)
     tags_add, tags_remove = [], []
     if add_tags or remove_tags:
         for name, given in (("add_tags", add_tags), ("remove_tags", remove_tags)):

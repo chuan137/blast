@@ -27,10 +27,10 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb add      [TASK] TITLE --role R [--key K] [--after K,..] [--model M] [--payload JSON|@FILE] [--group G]
     blast bb drop     [TASK] KEY.. --reason ...            cancel items and their dependants
     blast bb retry    [TASK] KEY                           run a blocked item again
-    blast bb hold     [TASK] --reason ... / blast bb release [TASK]   pause / resume a task
+    blast set         [TASK] [--run running|paused|idle] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL]
+                      [--tag T] [--untag T] [--reason ...]   how a task runs (no option: show it); also blast bb set
     blast bb checkpoint [TASK] --summary ...
     blast bb extend   [TASK] --turns 1 --summary ...     (humans only)
-    blast bb tag      [TASK] --add T ... --remove T ...  change a task's tags (no turn)
     blast bb ref      t12.3 | t12#2 | e_... | refs/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast project init ID [--root DIR] [--repo R ...]
@@ -90,6 +90,7 @@ from ..agents.runs import running_keys
 from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
 from ..core.common import task_label
 from ..core.common import FLOW_KIND, TASK_APPROVE_MODES
+from ..core.settings import RUN_IDLE, RUN_PAUSED, RUN_RUNNING
 from ..core.items import (
     awaits_approval,
     in_comment_turn,
@@ -365,7 +366,7 @@ def _task_hint(t: Dict[str, Any]) -> str:
     auto = is_auto_task(t)
     if held(t):
         return (f"{tid} is held: nothing new starts and no planner is added; running items finish. "
-                f"blast bb release {tid} resumes it.")
+                f"blast set {tid} --run running resumes it.")
     if not items and auto and t.get("kind") == "manual":
         return f"manual task with no items yet: no planner runs; add them with blast bb add {tid} \"Title\" --role R."
     if not items:
@@ -422,9 +423,9 @@ def _item_hint(t: Dict[str, Any], key: str) -> str:
         return (f"{key} waits for approval: blast bb approve {tid}/{key} (or settle), or blast bb reject {tid}/{key} "
                 f"--reason \"...\".")
     if held(t):
-        return f"{tid} is held: {key} can start after blast bb release {tid}."
+        return f"{tid} is held: {key} can start after blast set {tid} --run running."
     if not is_auto_task(t):
-        return f"{tid} is not tagged auto: the scheduler does not start {key} (blast bb tag {tid} --add auto)."
+        return f"{tid} is not started: the scheduler does not start {key} (blast set {tid} --run running)."
     pending = [a for a in it.after if item_state(t, a) != "done"]
     if st == "waiting" and pending:
         return f"{key} starts when {', '.join(pending)} {'is' if len(pending) == 1 else 'are'} done."
@@ -450,8 +451,8 @@ def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = No
     if t.get("kind") == "manual":
         n = len(items_of(t["entries"]))
         return (f"add items: blast bb add {tid} \"Title\" --role R [--key k] [--after k]; "
-                f"then blast bb tag {tid} --add auto to run them" if n == 0 else
-                f"{n} item(s) on {tid}; blast bb tag {tid} --add auto runs them")
+                f"then blast set {tid} --run running to run them" if n == 0 else
+                f"{n} item(s) on {tid}; blast set {tid} --run running runs them")
     if t["awaiting_decider"]:
         return (f"turn {t['current_turn']} has its action. End the turn with "
                 f"blast bb decide {tid} continue|stop --summary \"...\" "
@@ -843,7 +844,7 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
         spend = style.paint(spend + ", over budget", "red")
     out = [f"{style.paint('items', 'bold')} (kind {data['kind']}, approve {data['approve']}): {spend}"]
     if data["held"] is not None:
-        out.append(f"held: {data['held']} (blast bb release {_label(t)})")
+        out.append(f"held: {data['held']} (blast set {_label(t)} --run running)")
     if data["idle"]:
         blocked = [b.key for b in why_idle(t).blocked]
         out.append(f"idle: {data['idle']}" + (f", blocked {', '.join(blocked)}" if blocked else "")
@@ -1521,8 +1522,8 @@ def _add_new(args, eng: BlastEngine) -> None:
     eng.add_items(tid, [item], roles=roles, author=author)
     extra = [f"task {tid}: {title}", f"added item {key}"]
     if args.auto:
-        eng.tag_task(tid, add=[AUTO_TAG], remove=[], summary="", author=author)
-        extra.append("tagged auto: the scheduler runs it")
+        eng.set_task_settings(tid, {"run": RUN_RUNNING}, author=author)
+        extra.append("started: the scheduler runs it")
     rec = next(e for e in reversed(eng.get_blackboard_state()["tasks"][tid]["entries"]) if e.get("key") == key)
     _wrote_item(args, eng, tid, rec["id"], lambda t: _item_hint(t, key), extra)
 
@@ -1560,21 +1561,6 @@ def cmd_retry(args, eng):
     _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key), extra)
 
 
-def cmd_hold(args, eng):
-    tid = _resolve_task(eng, args.task)
-    reason = _text(args.reason) or ""
-    if not reason.strip():
-        raise CliError("blast bb hold needs --reason")
-    eid = eng.hold_task(tid, reason, author=_author(args, "human"))
-    _wrote_item(args, eng, tid, eid, _task_hint)
-
-
-def cmd_release(args, eng):
-    tid = _resolve_task(eng, args.task)
-    eid = eng.release_task(tid, _text(args.reason) or "released", author=_author(args, "human"))
-    _wrote_item(args, eng, tid, eid, _task_hint)
-
-
 def cmd_checkpoint(args, eng):
     tid = _resolve_task(eng, args.task)
     eid = eng.checkpoint_task(tid, summary=_text(args.summary) or "",
@@ -1592,18 +1578,76 @@ def cmd_extend(args, eng):
     _wrote(args, eng, tid, eid)
 
 
-def cmd_tag(args, eng):
+_RUN_WORDS = {"running": RUN_RUNNING, "start": RUN_RUNNING, "resume": RUN_RUNNING,
+              "paused": RUN_PAUSED, "pause": RUN_PAUSED, "hold": RUN_PAUSED,
+              "idle": RUN_IDLE, "stop": RUN_IDLE}
+
+
+def _settings_view(eng: BlastEngine, tid: str) -> Dict[str, Any]:
+    t = eng.get_blackboard_state()["tasks"][tid]
+    return {"run": eng.run_state(t), "max_cost_usd": t.get("max_cost_usd"), "spent_usd": round(run_cost(t["entries"]), 4),
+            "max_attempts": t.get("max_attempts"), "models": dict(t.get("models") or {}),
+            "tags": [g for g in t["tags"] if g != AUTO_TAG]}
+
+
+def _settings_lines(tid: str, v: Dict[str, Any]) -> List[str]:
+    cap = f"${v['max_cost_usd']:.2f}" if v["max_cost_usd"] else "none"
+    attempts = v["max_attempts"] or "each item's own"
+    models = ", ".join(f"{r}={m}" for r, m in sorted(v["models"].items())) or "the roles' defaults"
+    return [f"settings of {tid}:",
+            f"  run       {v['run']}",
+            f"  max-cost  {cap}  (spent ${v['spent_usd']:.2f})",
+            f"  attempts  {attempts}",
+            f"  models    {models}",
+            f"  tags      {', '.join(v['tags']) or '(none)'}"]
+
+
+def cmd_set(args, eng):
+    """blast set: one place for how a task runs. Settings go to the task's file (core/settings.py) and
+    one TASK_SETTINGS line to the thread; tags are board metadata (TASK_UPDATED). No option: show them."""
     tid = _resolve_task(eng, args.task)
-    add, remove = _tags(args.add), _tags(args.remove)
-    if not add and not remove:
-        raise CliError("pass --add and/or --remove")
-    eid = eng.tag_task(tid, add=add, remove=remove, summary=_text(args.summary) or "", author=_author(args))
-    if eid is None:
-        tags = eng.get_blackboard_state(tid)["tags"]
-        _emit(args, {"id": None, "task": tid, "tags": tags},
-              [f"no change: {tid} tags are {', '.join(tags) or '(none)'}"])
+    author = _author(args, "human")
+    changes: Dict[str, Any] = {}
+    if args.run:
+        changes["run"] = _RUN_WORDS[args.run]
+    if args.max_cost is not None:
+        changes["max_cost_usd"] = args.max_cost
+    if args.max_attempts is not None:
+        if args.max_attempts.lower() in ("each", "none", "item", "default"):
+            changes["max_attempts"] = None
+        else:
+            try:
+                changes["max_attempts"] = int(args.max_attempts)
+            except ValueError:
+                raise CliError("--max-attempts takes a whole number, or 'each' for each item's own")
+    if args.model:
+        models = dict(eng.get_blackboard_state()["tasks"][tid].get("models") or {})
+        for spec in args.model:
+            role, eq, model = spec.partition("=")
+            if not eq or not role:
+                raise CliError(f"--model takes ROLE=MODEL (ROLE= for the default), got {spec!r}")
+            models[role.strip()] = model.strip()
+        changes["models"] = models
+    add, remove = _tags(args.tag), _tags(args.untag)
+    if not (changes or add or remove):
+        view = _settings_view(eng, tid)
+        _emit(args, {"task": tid, "settings": view}, _settings_lines(tid, view))
         return
-    _wrote(args, eng, tid, eid, [f"tags: {', '.join(eng.get_blackboard_state(tid)['tags']) or '(none)'}"])
+    ids: List[str] = []
+    try:
+        if changes:
+            eid = eng.set_task_settings(tid, changes, author=author, note=(_text(args.reason) or "").strip())
+            ids += [eid] if eid else []
+        if add or remove:
+            eid = eng.tag_task(tid, add=add, remove=remove, summary=_text(args.reason) or "", author=author)
+            ids += [eid] if eid else []
+    except ValueError as e:  # a refused value: nothing of it was written
+        raise CliError(str(e))
+    view = _settings_view(eng, tid)
+    if not ids:
+        _emit(args, {"id": None, "task": tid, "settings": view}, ["no change: " + _settings_lines(tid, view)[0]] + _settings_lines(tid, view)[1:])
+        return
+    _wrote(args, eng, tid, ids[-1], _settings_lines(tid, view), {"settings": view})
 
 
 def cmd_ref(args, eng):
@@ -2134,20 +2178,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--prompt", help="a note for the next attempt (text, -, or @file)")
     sp.set_defaults(fn=cmd_retry)
 
-    sp = bb.add_parser("hold", parents=[common], usage="blast bb hold [TASK] --reason TEXT",
-                       help="pause a task: nothing new starts, no planner is added; running items finish")
-    sp.add_argument("task", nargs="?", help="t12, 12, #12, a hand-written id, or title words (default: $BLAST_TASK or the only open task)")
-    sp.add_argument("--reason", help="why (text, -, or @file)")
-    sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
-    sp.set_defaults(fn=cmd_hold)
-
-    sp = bb.add_parser("release", parents=[common], usage="blast bb release [TASK] [--reason TEXT]",
-                       help="resume a held task")
-    sp.add_argument("task", nargs="?", help="t12, 12, #12, a hand-written id, or title words (default: $BLAST_TASK or the only open task)")
-    sp.add_argument("--reason", help="why (default 'released')")
-    sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
-    sp.set_defaults(fn=cmd_release)
-
     sp = bb.add_parser("checkpoint", parents=[common], help="replace prior turn context with a cumulative summary")
     write_opts(sp)
     sp.set_defaults(fn=cmd_checkpoint)
@@ -2159,13 +2189,24 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--author", help="must be 'human' (the default): only people extend a budget")
     sp.set_defaults(fn=cmd_extend)
 
-    sp = bb.add_parser("tag", parents=[common], help="add or remove task tags (takes no turn)")
-    sp.add_argument("task", nargs="?")
-    sp.add_argument("--add", action="append", help="tag to add (repeatable or comma-separated)")
-    sp.add_argument("--remove", action="append", help="tag to remove (repeatable or comma-separated)")
-    sp.add_argument("--summary", default="", help="why (text, -, or @file; default lists the change)")
-    sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
-    sp.set_defaults(fn=cmd_tag)
+    def add_set(parent, usage_prefix):
+        sp = parent.add_parser("set", parents=[common], usage=f"{usage_prefix} set [TASK] [--run R] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL] [--tag T] [--untag T] [--reason TEXT]",
+                               help="how a task runs: run state, cost cap, attempts, models, tags (no option: show them)")
+        sp.add_argument("task", nargs="?", help="t12, 12, #12, a hand-written id, or title words (default: $BLAST_TASK or the only open task)")
+        sp.add_argument("--run", choices=sorted(_RUN_WORDS), metavar="{running,paused,idle}",
+                        help="running: the scheduler runs it; paused: nothing new starts, running items finish; idle: not started")
+        sp.add_argument("--max-cost", type=float, metavar="USD", help="cap on what its runs may spend")
+        sp.add_argument("--max-attempts", metavar="N", help="runs per item, over each item's own limit ('each': back to theirs)")
+        sp.add_argument("--model", action="append", metavar="ROLE=MODEL",
+                        help="model a role runs on unless its item names one (repeatable; ROLE= for the default)")
+        sp.add_argument("--tag", action="append", help="tag to add (repeatable or comma-separated)")
+        sp.add_argument("--untag", action="append", help="tag to remove (repeatable or comma-separated)")
+        sp.add_argument("--reason", help="why (text, -, or @file); the thread shows it")
+        sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
+        sp.set_defaults(fn=cmd_set)
+
+    add_set(bb, "blast bb")
+    add_set(sub, "blast")
 
     sp = bb.add_parser("ref", parents=[common], help="resolve board ids (t12.3, t12#2), e_ ids, refs/ files, or <project>:<ref>")
     sp.add_argument("ref")
@@ -2293,7 +2334,7 @@ def _engine(args) -> BlastEngine:
 # Commands a person (or their interactive session) uses to change a task's plan or close it.
 # An agent the scheduler runs ($BLAST_ITEM set) changes the plan only through its REPORT, so only
 # a director decides what runs next and when the task ends.
-PEOPLE_COMMANDS = ("add", "approve", "settle", "reject", "reply", "drop", "retry", "hold", "release",
+PEOPLE_COMMANDS = ("add", "approve", "settle", "reject", "reply", "drop", "retry",
                    "resolve", "extend")
 
 

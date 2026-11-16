@@ -266,9 +266,9 @@ def test_a_tag_change_that_changes_nothing_writes_nothing(engine):
 
 def test_cli_tag_accepts_numbers_and_titles(run, engine):
     engine.declare_task("hand", title="Hand-written")
-    code, out, _ = run("bb", "tag", "#1", "--add", "mine")
+    code, out, _ = run("bb", "set", "#1", "--tag", "mine")
     assert code == 0 and "recorded t1#2 " in out
-    code, out, _ = run("bb", "tag", "hand-written", "--add", "other")
+    code, out, _ = run("bb", "set", "hand-written", "--tag", "other")
     assert code == 0 and "recorded t1#3 " in out
     code, out, _ = run("bb", "ls", "--tag", "mine")
     assert code == 0 and "t1  hand" in out and "[mine, other]" in out

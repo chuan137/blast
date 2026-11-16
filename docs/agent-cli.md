@@ -3,7 +3,7 @@
 This guide covers three ways to work with the Blast board:
 
 - **Native**: the `/blast` skill inside Claude Code.
-- **Auto mode**: background agents in `blast-server` run tasks tagged `auto`.
+- **Auto mode**: background agents in `blast-server` run tasks that are running (`blast set TASK --run running`).
 - **Wrapped**: `blast wrap -- claude` captures turns for long-term memory.
 
 You can combine them. A common setup has `blast-server` running in one
@@ -115,10 +115,20 @@ item and models per role (the dashboard's Audit page edits all of them):
 
 `run` is `idle`, `running` or `paused`; the file wins over the board. A change
 also leaves one informational `TASK_SETTINGS` event, which the thread shows as a
-line ("planner started the task"). `--auto` and `blast bb tag --add auto` start a
-task, `bb hold` / `bb release` pause and resume it, `bb tag --remove auto` stops
-it. A board from before the file still works: its `auto` tag runs a task and an
-unreleased `HOLD` pauses it, until the task's settings are first changed.
+line ("planner started the task"). `blast set` is the one command for all of it:
+
+```bash
+blast set t15                                   # show the task's settings
+blast set t15 --run running                     # start it (also: declare --auto, add --new --auto)
+blast set t15 --run paused --reason "lunch"     # nothing new starts; running items finish
+blast set t15 --max-cost 8 --max-attempts 2     # cost cap, runs per item ('each': each item's own)
+blast set t15 --model implementer=opus          # a role's model unless an item names one (ROLE= resets)
+blast set t15 --tag backlog --untag ui          # tags are board metadata, not settings
+```
+
+A board from before the file still works: its `auto` tag runs a task and an
+unreleased `HOLD` pauses it, until the task's settings are first changed. `auto`
+is no longer a tag to add or remove.
 
 ```bash
 blast-server                        # dashboard + planner/explorer/reviewer agents
@@ -146,7 +156,7 @@ blast bb declare "Add retry to uploads" --target "Uploads survive one 503" --aut
 blast bb declare "Auth refactor" --target "Tokens parsed in one module" --kind manual
 blast bb add t15 "Map token handling" --role explorer --key map
 blast bb add t15 "Add parser" --role implementer --key parser --after map
-blast bb tag t15 --add auto
+blast set t15 --run running
 ```
 
 Add `--worktree` to `declare` or `add --new` so the task's items run in
@@ -165,9 +175,9 @@ blast bb reject t15/parser --reason "..."
 blast bb reply t15/question --summary "..."   # answer a `human` item, or an agent's `report --ask` question (it resumes with the answer)
 blast bb retry t15/parser           # re-run a blocked item
 blast bb drop t15/parser --reason "..."       # cancel it and its dependants
-blast bb hold t15 --reason "..."    # pause: nothing new starts
-blast bb release t15
-blast bb tag t15 --remove auto      # take it out of auto mode
+blast set t15 --run paused --reason "..."   # pause: nothing new starts
+blast set t15 --run running                 # resume
+blast set t15 --run idle                    # take it out of auto mode
 ```
 
 When a worktree task finishes, its changes are left uncommitted. Merge them
