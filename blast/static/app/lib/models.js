@@ -71,9 +71,11 @@ export function renderPlanTail(task) {
 export function renderPriorBlock(task, b) {
   var it = b.it, role = it.role || 'agent', run = b.run, attempt = b.attempt || 1;
   var rep = lastOf(b.entries, 'REPORT'), blk = lastOf(b.entries, 'BLOCKED'), retry = lastOf(b.entries, 'RETRY');
-  var state = blk ? 'blocked' : rep ? 'done' : (run && run.outcome && run.outcome !== 'ok' ? run.outcome : 'ran');
-  var mark = blk ? '✕' : rep ? '●' : '◦';
-  var raw = (blk && (blk.reason || blk.summary)) || (rep && rep.summary) || '';
+  // an attempt that stopped to ask a person: what it asked (the answer lives in the item's thread)
+  var ask = !blk && !rep ? lastOf(b.entries, 'ASK') : null;
+  var state = blk ? 'blocked' : rep ? 'done' : ask ? 'asked you' : (run && run.outcome && run.outcome !== 'ok' ? run.outcome : 'ran');
+  var mark = blk ? '✕' : rep ? '●' : ask ? '?' : '◦';
+  var raw = (blk && (blk.reason || blk.summary)) || (rep && rep.summary) || (ask && (ask.question || ask.summary)) || '';
   var head = splitSummary(cleanLead(String(raw).trim())).head;
   var text = function(s) { return renderLead(cleanLead(String(s || '').trim())); };
   var files = blk ? entryFiles(blk) : rep ? entryFiles(rep) : [];
@@ -166,6 +168,8 @@ export function renderStoryBlock(task, b) {
     meta.push(fmtClock(run.started_at));
     if (timed) meta.push(Math.round(secs) + 's');
     if (priced) meta.push('$' + cost.toFixed(3));
+  } else if (b.ts && st !== 'planned' && st !== 'you') {
+    meta.push(fmtClock(b.ts));   // no run of its own (a report written outside a run): when it said it
   }
   var bad = run && run.outcome && run.outcome !== 'ok' && st !== 'done';
   var tip = [stateTip, it.key, (it.after || []).length ? 'after ' + it.after.join(', ') : '',

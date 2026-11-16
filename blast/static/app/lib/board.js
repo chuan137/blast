@@ -121,7 +121,8 @@ export function planItems(task) {
   return items;
 }
 
-export const FOLDED = { REPORT: 1, BLOCKED: 1, HUMAN_REPLY: 1, APPROVE: 1, RESOLVE: 1, RETRY: 1 };
+// An ASK folds too: the question belongs to its item (a run's question, or one a migration wrote outside a run)
+export const FOLDED = { REPORT: 1, BLOCKED: 1, HUMAN_REPLY: 1, APPROVE: 1, RESOLVE: 1, RETRY: 1, ASK: 1 };
 
 export const QUIET = { DROP: 1, HOLD: 1, RELEASE: 1 };
 
@@ -141,20 +142,33 @@ export function subthreadOf(task, it) {
   return null;
 }
 
+// A comment turn (work.kind 'comment'): the agent answers a person's comment in the item's thread. It is not
+// an attempt at the item; the thread line counts it as a reply.
+export function isCommentRun(r, startWork) {
+  var w = (r && r.work) || (startWork && r && startWork[r.started]) || null;
+  return !!(w && w.kind === 'comment');
+}
+
 export function storyItems(task) {
   var byKey = {}, used = {}, past = [], future = [], nested = {}, n = 0;
-  itemsOf(task).forEach(function(it) { byKey[it.key] = { kind: 'block', it: it, runs: [], entries: [] }; });
+  // turns: the item's comment turns; they own the entries they write but are no attempt and date nothing
+  itemsOf(task).forEach(function(it) { byKey[it.key] = { kind: 'block', it: it, runs: [], turns: [], entries: [] }; });
   var runs = (task.runs || []).slice().sort(function(a, b) { return (a.started_at || 0) - (b.started_at || 0); });
   var within = function(r, e) {
     var ts = e.timestamp || 0;
     return e.author === r.author && ts >= (r.started_at || 0) - 1 && ts <= (r.finished_at ? r.finished_at + 1 : Infinity);
   };
-  var cards = [], startItem = {};  // a server older than run.item: read it off AGENT_STARTED
-  eventsOf(task).forEach(function(e) { if (e.action === 'AGENT_STARTED' && e.item) startItem[e.id] = e.item; });
+  var cards = [], startItem = {}, startWork = {};  // a server older than run.item / run.work: read AGENT_STARTED
+  eventsOf(task).forEach(function(e) {
+    if (e.action !== 'AGENT_STARTED') return;
+    if (e.item) startItem[e.id] = e.item;
+    if (e.work) startWork[e.id] = e.work;
+  });
   runs.forEach(function(r) {
     var key = r.item || startItem[r.started];
     var b = key && byKey[key];
-    if (b) b.runs.push(r);
+    if (b && isCommentRun(r, startWork)) b.turns.push(r);
+    else if (b) b.runs.push(r);
     else cards.push({ kind: 'card', ts: r.started_at || 0, run: r, owner: task, rows: [] });
   });
   entriesOf(task).forEach(function(e) {
@@ -162,7 +176,9 @@ export function storyItems(task) {
     var b = typeof e.item === 'string' && byKey[e.item];
     if (b && FOLDED[e.action]) { b.entries.push(e); used[e.id] = 1; return; }
     var owner = null;
-    Object.keys(byKey).some(function(k) { return byKey[k].runs.some(function(r) { if (within(r, e)) { owner = byKey[k]; return true; } }); });
+    Object.keys(byKey).some(function(k) {
+      return byKey[k].runs.concat(byKey[k].turns).some(function(r) { if (within(r, e)) { owner = byKey[k]; return true; } });
+    });
     if (owner) { owner.entries.push(e); used[e.id] = 1; return; }
     cards.some(function(c) { if (within(c.run, e)) { c.rows.push({ e: e, t: task }); used[e.id] = 1; return true; } });
   });
@@ -199,7 +215,12 @@ export function storyItems(task) {
     }
     else if (st === 'planned' || st === 'you') { future.push(b); return; }
     else if (st === 'dropped' && !blk) return;  // dropped before it ran: the DROP line says so
-    else if (b.entries.length) b.ts = b.entries[b.entries.length - 1].timestamp || 0;  // a person answered or blocked it
+    else if (b.entries.length) {
+      // what it said with no run of its own (a report or question written outside a run) dates it; else a
+      // person answered or blocked it
+      var said = b.entries.filter(function(e) { return e.action === 'REPORT' || e.action === 'BLOCKED' || e.action === 'ASK'; })[0];
+      b.ts = (said || b.entries[b.entries.length - 1]).timestamp || 0;
+    }
     else { future.push(b); return; }
     past.push(b);
   });

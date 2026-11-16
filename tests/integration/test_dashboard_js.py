@@ -322,6 +322,74 @@ console.log(JSON.stringify({{
     assert res["botBlock"]["meta"] == "12:08 AM · 38s · $0.101"
 
 
+def test_comment_turns_are_no_attempts_and_asks_fold_into_their_item():
+    """Like task t2 on a real board: a comment turn (work.kind 'comment') answers a person in the item's thread
+    and is not an attempt, and an ASK belongs to its item: one written outside a run (a migrated question) does
+    not stand alone as an "agent · ask" message, and an attempt that asked says so instead of "ran"."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    html = ui_html().decode()
+    script = PRELUDE + STORY_STUBS + _vars(
+        html, "ROLE_HUE", "FOLDED", "QUIET", "ITEM_MARK", "streamState") + _functions(
+        html, "entriesOf", "eventsOf", "isRunEvent", "timelineOf", "itemsOf", "itemByKey", "itemStateKey",
+        "runModelName", "entryFiles", "storyState", "storyItems", "lastOf",
+        "renderPriorBlock", "renderStoryBlock")
+    item = lambda key, title, role, state, **kw: {"key": key, "title": title, "role": role, "model": None,
+                                                  "after": [], "group": None, "final": False, "state": state,
+                                                  "waits_for": None, "result": None, **kw}
+    msg = lambda n, ts, action, author="claude-implementer", **kw: {
+        "id": f"t2.{n}", "seq": n, "timestamp": ts, "action": action, "author": author, "kind": "msg", **kw}
+    run = lambda started, key, role, t0, t1, **kw: {"item": key, "role": role, "author": "claude-" + role,
+                                                    "started": started, "started_at": t0, "finished_at": t1,
+                                                    "cost_usd": 0.05, "outcome": "ok", "active": False, **kw}
+    task = {
+        "id": "t2", "status": "EXPLORING", "held": None, "idle": None,
+        # an older server: the ci comment turn's work is only on its AGENT_STARTED
+        "events": [{"id": "t2#11", "kind": "event", "action": "AGENT_STARTED", "item": "ci", "timestamp": 600,
+                    "work": {"kind": "comment", "reply": "t2.14"}}],
+        "items": [
+            item("proposal", "Findings behind t2", "explorer", "done"),
+            item("ci", "CI builds the tg-bot-default image", "implementer", "blocked"),
+        ],
+        "runs": [
+            run("t2#2", "proposal", "explorer", 400, 412, work={"kind": "comment", "reply": "t2.8"}),
+            run("t2#7", "ci", "implementer", 500, 525),
+            run("t2#11", "ci", "implementer", 600, 605),
+            run("t2#13", "ci", "implementer", 700, 712),
+        ],
+        "turns": [{"entries": [
+            msg(6, 10, "REPORT", author="agent", item="proposal", summary="Findings behind t2: compose plus a pull timer."),
+            msg(7, 11, "ASK", author="agent", item="proposal", question="Decide the deck's role once compose owns the bots"),
+            msg(8, 300, "HUMAN_REPLY", author="human", item="proposal", text="Would Komodo be easier?", open=True),
+            msg(9, 450, "APPROVE", author="human", item="proposal", summary="Use compose as you suggested."),
+            msg(11, 520, "ASK", item="ci", question="The workflow has to live in chuan137/tg-bot-default."),
+            msg(14, 599, "HUMAN_REPLY", author="human", item="ci", text="Ok, take option 1.", open=True),
+            msg(16, 710, "BLOCKED", item="ci", reason="Workflow written but not pushed, so no tags exist yet."),
+        ]}],
+    }
+    script += f"""
+const t = {json.dumps(task)};
+const s = storyItems(t);
+const priors = s.past.filter(b => b.kind === 'prior').map(b => renderPriorBlock(t, b).model);
+const ci = renderStoryBlock(t, s.past.find(b => b.kind === 'block' && b.it.key === 'ci')).model;
+console.log(JSON.stringify({{
+  past: s.past.map(x => x.kind === 'prior' ? x.it.key + '#' + x.attempt : x.kind === 'block' ? x.it.key : x.kind + ':' + (x.e ? x.e.id : '')),
+  priors: priors.map(p => ({{ tag: p.tag, mark: p.mark, body: p.bodyHtml }})),
+  ci: {{ tag: ci.tag, meta: ci.meta }},
+}}));
+"""
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
+    # the migrated ASK is no message of its own; the proposal sits where it reported, not at its comment turn
+    assert res["past"] == ["proposal", "ci#1", "ci"]
+    # attempt 1 asked; the comment turn at 600 is no attempt, so the block is attempt 2, not 3
+    assert res["priors"] == [{"tag": "attempt 1 · asked you", "mark": "?",
+                              "body": res["priors"][0]["body"]}]
+    assert "has to live in chuan137/tg-bot-default" in res["priors"][0]["body"]
+    assert res["ci"]["tag"] == "blocked · attempt 2"
+    assert res["ci"]["meta"] == "12:11 AM · 12s · $0.050"
+
+
 def test_render_lead_splits_inline_clauses_and_avoids_false_positive_slash_paths():
     node = shutil.which("node")
     if not node:
