@@ -120,7 +120,7 @@ function askOnly(t) {
 }
 
 // The thread, grouped: { brief, turns, replies, blocks } where blocks are in board order:
-//   { kind: 'session', turn, label }      before every turn after the first: resumed or new session
+//   { kind: 'session', turn, label }      before a turn after the first that did not just resume the same session
 //   { kind: 'turn', turn, folded }        one run; all but the latest fold to one line
 //   { kind: 'reply', e, parts, pending, queued }
 //   { kind: 'exhausted', e }              restarts ran out (the harness BLOCKED)
@@ -158,9 +158,10 @@ export function itemThread(task, key) {
 
   const blocks = [];
   turns.forEach(function(t, i) {
-    if (i > 0) {
-      const prev = turns[i - 1];
-      const same = t.resumed && t.sid && t.sid === prev.sid;
+    const prev = i > 0 ? turns[i - 1] : null;
+    const same = !!prev && t.resumed && !!t.sid && t.sid === prev.sid;
+    // the usual case, a turn that resumed the same session, needs no divider: its head says "turn N"
+    if (prev && !(same && !t.resumeFailed && t.kind !== 'restart')) {
       const what = t.resumeFailed || !t.sid ? 'no session could be resumed'
         : (same ? 'resumed session ' : 'new session ') + shortSession(t.sid);
       blocks.push({ kind: 'session', seq: t.start.seq, turn: t,
@@ -430,8 +431,8 @@ export function resolveKind(it) {
   return { label: 'Resolve · answer', needNote: true, title: 'Answer with the note: the item runs again with it (the note is required)' };
 }
 
-// What pressing Resolve or Reject on a thread root does, in words: the composer shows it and asks to confirm
-// before anything is written. { resolve, reject }
+// What pressing Reply & resolve or Reject on a thread root does, in words: Reply & resolve's tooltip; Reject's
+// confirm line, shown before anything is written. { resolve, reject }
 export function rootConsequences(task, it) {
   const next = itemsOf(task).filter(function(i) { return (i.after || []).indexOf(it.key) >= 0 && i.state !== 'done' && i.state !== 'dropped'; })
     .map(function(i) { return i.key; });
@@ -465,12 +466,15 @@ export function composerModel(task, it, thread) {
   const proposal = root && thread ? thread.proposal : '';
   const kind = resolveKind(it);
   const does = root ? rootConsequences(task, it) : null;
-  if (root && it.state !== 'done') b.push({ act: 'resolve', label: kind.label + (proposal ? '…' : ''), kind: '', proposal: proposal, confirm: does.resolve,
-    needNote: kind.needNote, title: kind.title + (proposal ? "; the note starts from the agent's proposed conclusion" : '') });
+  // Reply & resolve sends at once (no confirm): the text is the closing note, or the agent's proposed conclusion
+  // when the box is empty; it sits next to Reply, after the other buttons
+  const resolveBtn = root && it.state !== 'done' ? { act: 'resolve', label: 'Reply & resolve', kind: '', proposal: proposal,
+    needNote: kind.needNote, title: does.resolve + (proposal ? " With an empty box the note is the agent's proposed conclusion." : '') } : null;
   if (it.waits_for === 'approval' || human) b.push({ act: 'reject', label: 'Reject', kind: '', confirm: does.reject, title: 'Block the item with the text as the reason' });
   const sessionLost = root && !!(thread && thread.commentFailed && thread.commentFailed.resumeFailed);
   if ((ran && !root) || sessionLost) b.push({ act: 'fresh', label: 'Start fresh', kind: '', title: 'Reply in a new session instead of resuming the last one' });
   if (command && it.state !== 'running' && it.state !== 'ready') b.push({ act: 'session', label: 'Open session', kind: '', title: 'Copy: ' + command, command: command });
+  if (resolveBtn) b.push(resolveBtn);
   b.push({ act: 'reply', label: 'Reply', kind: 'primary',
     title: root ? 'Send a comment: the agent answers with a comment' : it.state === 'running' ? 'Queued: runs after this turn' : ran ? 'Resume the session with this reply' : 'The first run reads it' });
   const placeholder = human ? 'Your answer…'
