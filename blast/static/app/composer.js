@@ -10,17 +10,21 @@
 //   onAction      (act, text) => Promise<boolean> | boolean: text is the quote block plus what was
 //                 typed (lib/thread.js composeText); true clears the draft and the quote
 //   candidates    (trigger, query) => [{ value, label, hint }], or null for no completion
-//   status        { tone, text }: a line above the box (a question's state)
+//   status        { tone, text }: a line above the box (a question's state); Start fresh and Open session
+//                 sit on its right as icon buttons whose label shows on hover
 //   placeholder, compact (one line: Enter sends), disabled, note (a line under the box), autoFocus,
 //   onEscape      Esc in the box (with no completion list open) calls this instead of leaving the box
 import { useState, useRef, useEffect } from 'preact/hooks';
 import { html } from './html.js';
+import { Icon } from './icons.js';
 import { drafts, quotes, notes } from './store.js';
 import { tokenAt, applyCompletion, composeText, quoteLabel } from './lib/thread.js';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const TRIGGERS = ['@', '#', '[['];
 const TRIGGER_TIP = { '@': 'Mention an item', '#': 'Cite a record', '[[': 'Cite a ref' };
+// Session tools sit above the box on the right, as icons; the label slides out on hover / focus
+const TOOL_ACTS = { fresh: true, session: true };
 
 export function Composer({ status, draftKey, buttons, onAction, candidates, placeholder, compact, disabled, note, autoFocus, onEscape }) {
   const value = drafts.get(draftKey);
@@ -100,7 +104,18 @@ export function Composer({ status, draftKey, buttons, onAction, candidates, plac
     complete(text, caret);
   };
 
-  return html`${status ? html`<div class=${cx('cmp-status', 'is-' + status.tone)}>${status.text}</div>` : null}<div class=${cx('cmp', compact && 'is-compact', disabled && 'is-disabled')} data-draft=${draftKey}>
+  const tools = (buttons || []).filter((b) => TOOL_ACTS[b.act]);
+  const actions = (buttons || []).filter((b) => !TOOL_ACTS[b.act]);
+  const top = status || tools.length ? html`<div class="cmp-top">
+    ${status ? html`<div class=${cx('cmp-status', 'is-' + status.tone)}>${status.text}</div>` : null}
+    <span class="cmp-gap"></span>
+    ${tools.map((b) => html`<button type="button" key=${b.act} data-act=${b.act} class="cmp-tool" aria-label=${b.label}
+      disabled=${busy || !!disabled} onClick=${() => run(b.act)}>
+      ${b.act === 'session' ? html`<span class="cmp-term">>_</span>` : html`<${Icon} name="reopen" class="cmp-tool-i" />`}
+      <span class="cmp-tool-l">${b.act === 'session' ? b.label + ' · copy command' : b.label}</span></button>`)}
+  </div>` : null;
+
+  return html`${top}<div class=${cx('cmp', compact && 'is-compact', disabled && 'is-disabled')} data-draft=${draftKey}>
     ${pop ? html`<div class="cmp-pop" role="listbox">${pop.list.map((c, i) => html`
       <div key=${c.value} role="option" aria-selected=${String(i === pop.sel)} class=${cx('cmp-opt', i === pop.sel && 'is-sel')}
         onMouseDown=${(e) => { e.preventDefault(); pick(c); }}>
@@ -119,10 +134,10 @@ export function Composer({ status, draftKey, buttons, onAction, candidates, plac
       ${notes.get(draftKey) ? html`<span class="cmp-err" role="alert">${notes.get(draftKey)}</span>` : null}
       ${note ? html`<span class="cmp-note">${note}</span>` : null}
       <span class="cmp-gap"></span>
-      ${(buttons || []).map((b) => html`<button type="button" key=${b.act} data-act=${b.act} title=${b.title || null}
+      ${actions.map((b) => html`<button type="button" key=${b.act} data-act=${b.act} title=${b.title || null}
         class=${cx('cmp-btn', b.kind === 'primary' && 'is-primary', b.kind === 'ghost' && 'is-ghost')}
         disabled=${busy || !!disabled} onClick=${() => run(b.act)}>
-        ${b.act === 'fresh' ? '↺ ' : null}${b.act === 'session' ? html`<span class="cmp-term">>_</span>` : null}${b.label}${b.kind === 'primary' ? ' ↵' : null}</button>`)}
+        ${b.label}${b.kind === 'primary' ? ' ↵' : null}</button>`)}
     </div>
   </div>`;
 }

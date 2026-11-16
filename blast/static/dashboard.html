@@ -835,8 +835,20 @@
     .th-empty { padding: 16px 0; color: var(--text-faint); font-size: 13px; }
     /* the docked composer */
     .item-dock { flex-shrink: 0; border-top: 1px solid var(--border-subtle); background: var(--bg-canvas); padding: 10px 24px 14px; }
-    .item-dock > .cmp, .item-dock > .cmp-status { max-width: 760px; margin: 0 auto; }
+    .item-dock > .cmp, .item-dock > .cmp-status, .item-dock > .cmp-top { max-width: 760px; margin: 0 auto; }
+    .cmp-top { display: flex; align-items: center; gap: 4px; padding-bottom: 6px; min-height: 26px; }
+    .cmp-top .cmp-status { padding: 0 2px; }
     .cmp-status { padding: 0 2px 6px; font-size: 12px; color: var(--text-faint); }
+    .cmp-tool { display: inline-flex; align-items: center; height: 24px; padding: 0 6px; border: 1px solid transparent; border-radius: 6px; color: var(--text-faint); font-size: 12px; white-space: nowrap; background: transparent;
+      transition: color .15s ease, background-color .15s ease, border-color .15s ease; }
+    .cmp-tool-i { width: 14px; height: 14px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform .3s ease; }
+    .cmp-tool-l { display: inline-block; max-width: 0; overflow: hidden; opacity: 0; margin-left: 0;
+      transition: max-width .25s ease, opacity .2s ease, margin-left .25s ease; }
+    .cmp-tool:hover:not(:disabled), .cmp-tool:focus-visible { color: var(--text-main); background: var(--bg-elevated); border-color: var(--border-subtle); }
+    .cmp-tool:hover:not(:disabled) .cmp-tool-l, .cmp-tool:focus-visible .cmp-tool-l { max-width: 200px; opacity: 1; margin-left: 6px; }
+    .cmp-tool:hover:not(:disabled) .cmp-tool-i { transform: rotate(-180deg); }
+    .cmp-tool:disabled { opacity: .5; cursor: default; }
+    @media (prefers-reduced-motion: reduce) { .cmp-tool, .cmp-tool-i, .cmp-tool-l { transition: none; } }
     .cmp-status.is-working { color: var(--text-sub); }
     .cmp { position: relative; border: 1px solid var(--border-medium); border-radius: 10px; background: var(--bg-surface); box-shadow: 0 1px 3px rgba(0, 0, 0, .04); }
     .cmp-in { display: block; width: 100%; resize: none; border: 0; outline: none; background: transparent; padding: 9px 12px 6px; color: var(--text-body); font: inherit; font-size: 13.5px; line-height: 1.55; min-height: 52px; user-select: text; }
@@ -1962,18 +1974,13 @@
         return false;
       }
       if (act === 'resolve' && !String(text || '').trim()) {
-        // the note starts from the agent's proposed conclusion: the first press fills it in, editable; the next resolves
-        var proposal = comp && comp.buttons.find(function(x) { return x.act === 'resolve'; });
-        if (proposal && proposal.proposal) {
-          window.blastUI.store.drafts.set(taskId + ':' + key, proposal.proposal);
-          var tb = document.querySelector('#item-dock textarea');
-          if (tb) tb.focus();
-          return false;
-        }
+        // Reply & resolve with an empty box: the note is the agent's proposed conclusion, if it made one
+        var rb = comp && comp.buttons.find(function(x) { return x.act === 'resolve'; });
+        if (rb && rb.proposal) text = rb.proposal;
       }
       var draftKey = taskId + ':' + key, notes = window.blastUI.store.notes;
       var req = composerRequest(act, text, { open: !!(comp && comp.root), needNote: !!(comp && comp.needNote) });
-      if (!req && act === 'resolve') { notes.set(draftKey, 'Write the note first: it is the answer the item runs with.'); return false; }
+      if (!req && act === 'resolve') { notes.set(draftKey, 'Write your answer first: the item runs again with it.'); return false; }
       if (!req) { showToast(act === 'reject' ? 'Write the reason first' : 'Write a reply first'); return false; }
       notes.delete(draftKey);
       return fetch('/api/items/' + req.endpoint, {
