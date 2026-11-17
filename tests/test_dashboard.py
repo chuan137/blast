@@ -68,6 +68,13 @@ def task(srv):
     return call(srv, "GET", "/api/state")[1]["tasks"][0]
 
 
+def test_state_names_each_roles_default_model(server):
+    assert task(server)["model_defaults"] == {}  # no agents run in this server
+    from blast.agents.roles import explorer_spec
+    server.scheduler = type("S", (), {"specs": {"explorer": explorer_spec(model="sonnet")}})()
+    assert task(server)["model_defaults"] == {"explorer": "sonnet"}
+
+
 def test_replay_initial_state(home):
     state = replay_blackboard(home / "blackboard.jsonl", home / "refs")
     [t] = state["tasks"]
