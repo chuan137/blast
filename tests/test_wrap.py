@@ -179,3 +179,20 @@ def test_forward_capture_is_the_default_only_for_claude_on_the_real_api(monkeypa
     assert not forward_by_default(["claude"], plain, {"ANTHROPIC_BASE_URL": "https://gw.example"})
     monkeypatch.setattr("blast.cli.wrap.shutil.which", lambda name: None)
     assert not forward_by_default(["claude"], plain, {})
+
+
+def test_failed_item_reason_carries_the_error_line_past_the_banner():
+    from blast.harness.admit import RUN_RESULT_MAX_CHARS, failed_item_reason
+    from blast.core.items import AGENT_FINISHED  # noqa: F401
+    banner = "╭─ blast wrap\n" + "│ line\n" * (RUN_RESULT_MAX_CHARS // 5)
+    err = "API Error: 502 blast learn proxy: upstream: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED]>"
+    from blast.harness import admit
+    entries = [{"kind": "x"}]
+    orig = admit.pair_runs
+    admit.pair_runs = lambda e, item=None: [{"finish_idx": 1, "finished": {"outcome": "error",
+                                             "data": {"result": banner + err}}}]
+    try:
+        reason = failed_item_reason(entries, "k")
+    finally:
+        admit.pair_runs = orig
+    assert "API Error: 502" in reason.splitlines()[0]

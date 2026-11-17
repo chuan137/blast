@@ -26,6 +26,12 @@ def test_cli_module_entry_point(tmp_path):
     assert "agent" not in result.stdout and "copilot" not in result.stdout
 
 
+@pytest.fixture(autouse=True)
+def healthy_server(monkeypatch):
+    """Most tests are about the board, not the server: pretend a healthy one runs."""
+    monkeypatch.setattr("blast.cli._server_problem", lambda: None)
+
+
 @pytest.fixture
 def engine(tmp_path):
     return bound_engine(str(tmp_path), embedder=FakeEmbedder())
@@ -1029,6 +1035,25 @@ def test_ls_lists_what_needs_a_person_first_and_counts_items(run, engine):
     assert data["t1"]["items"]["waiting"] == 2 and data["t1"]["flag"] == "NEEDS PERSON" and "items" not in data["t2"]
 
 
+def test_ls_items_prints_a_line_per_item_but_not_dropped_ones(run, engine):
+    _every_state(engine)
+    code, out, err = run("bb", "ls", "--items")
+    assert code == 0, err
+    lines = out.splitlines()
+    i = next(n for n, line in enumerate(lines) if line.startswith("t1 "))
+    block = [line for line in lines[i + 1:] if line.startswith("    ")]
+    assert any(re.match(r"    running +explorer +run +Running item +\d+s +\$0\.00$", l) for l in block)
+    assert any(re.match(r"    blocked +explorer +blk +Blocked item +\$0\.00 +blocked: no benchmark exists$", l) for l in block)
+    assert any(re.match(r"    done +planner +planner@t1\.0 +Plan the task +\$0\.00$", l) for l in block)
+    assert any(" fix " in l and "waiting" in l for l in block)
+    assert not any("Dropped item" in l for l in block) and "Dropped item" not in "\n".join(lines[:i])
+    assert "    running" not in run("bb", "ls")[1]
+    rows = {r["key"]: r for r in json.loads(run("bb", "ls", "--json")[1])[0]["item_list"]}
+    assert "drp" not in rows and rows["run"]["state"] == "running" and rows["run"]["elapsed"] >= 0
+    assert rows["blk"]["reason"] == "no benchmark exists" and rows["blk"]["elapsed"] is None
+    assert rows["planner@t1.0"]["state"] == "done"
+
+
 def test_show_prints_the_items_of_a_task(run, engine):
     _every_state(engine)
     code, out, err = run("bb", "show", "t1")
@@ -1322,3 +1347,156 @@ def test_settle_with_a_note_approves_a_reported_item_and_reply_discusses_it(run,
     rec = _entries(engine)[-1]
     assert (rec["action"], rec["text"]) == ("APPROVE", "Go with v2.")
     assert _state(engine, "p") == "done" and _state(engine, "n") == "ready"
+
+
+def _start(engine, key, role="explorer"):
+    engine.start_run("t1", role, lambda t, ts: {"pid": os.getpid(), "session_id": "s"}, timeout=60,
+                     author=f"claude-{role}", item=key)
+
+
+def _sleeping(monkeypatch, *steps):
+    """Replace the poll sleep by ``steps``, one per poll; after the last, the supervisor stops watching."""
+    script = iter(steps)
+
+    def sleep(_):
+        try:
+            next(script)()
+        except StopIteration:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("blast.cli.time.sleep", sleep)
+
+
+def _two_items(engine):
+    _gated(engine, approve="none", items=[{"key": "a", "title": "Measure A", "role": "explorer"},
+                                          {"key": "b", "title": "Measure B", "role": "explorer"}])
+
+
+def test_watch_follows_items_open_running_done_blocked(run, engine, monkeypatch):
+    _two_items(engine)
+    _sleeping(monkeypatch, lambda: _start(engine, "a"),
+              lambda: engine.report_item("t1", "a", "A uses 12 MB.", roles=ROLES),
+              lambda: _start(engine, "b"),
+              lambda: engine.block_item("t1", "b", "no benchmark exists"))
+    code, out, err = run("bb", "watch", "--interval", "0")
+    assert code == 0, err
+    lines = out.splitlines()
+    assert lines[:2] == ["t1/a explorer new->ready $0.00", "t1/b explorer new->ready $0.00"]
+    assert "t1/a explorer ready->running $0.00" in lines
+    i = next(n for n, l in enumerate(lines) if l.startswith("t1/a explorer running->done"))
+    assert lines[i + 1].startswith("t1/a report ") and lines[i + 1].endswith(": A uses 12 MB.")
+    j = next(n for n, l in enumerate(lines) if l.startswith("t1/b explorer running->blocked"))
+    assert lines[j + 1] == "t1/b blocked: no benchmark exists"
+    assert len(lines) == len(set(lines))  # nothing printed twice
+
+
+def test_watch_until_idle_exits_4_when_an_item_is_blocked(run, engine, monkeypatch):
+    _two_items(engine)
+    _sleeping(monkeypatch, lambda: _start(engine, "a"), lambda: _start(engine, "b"),
+              lambda: engine.report_item("t1", "a", "A uses 12 MB.", roles=ROLES),
+              lambda: engine.block_item("t1", "b", "no benchmark exists"))
+    code, out, err = run("bb", "watch", "--until-idle", "--interval", "0")
+    assert code == 4 and "t1/b" in err, (out, err)
+    assert "t1/b blocked: no benchmark exists" in out.splitlines()
+
+
+def test_watch_until_idle_exits_0_when_all_done_and_stays_quiet_meanwhile(run, engine, monkeypatch):
+    _two_items(engine)
+    _sleeping(monkeypatch, lambda: _start(engine, "a"), lambda: None,
+              lambda: engine.report_item("t1", "a", "A.", roles=ROLES),
+              lambda: engine.start_run("t1", "explorer", lambda t, ts: {"pid": os.getpid(), "session_id": "s"},
+                                       timeout=60, author="claude-explorer", item="b"),
+              lambda: engine.report_item("t1", "b", "B.", roles=ROLES))
+    code, out, err = run("bb", "watch", "t1", "--until-idle", "--interval", "0")
+    assert code == 0, (out, err)
+    assert out.splitlines().count("t1/a explorer ready->running $0.00") == 1
+    assert run("bb", "watch", "--until-idle")[1] == ""  # all done on first sight: quiet, exits 0
+
+
+def test_watch_waiting_for_a_person_exits_4_and_json_lines(run, engine):
+    _gated(engine, approve="writes", items=[{"key": "fix", "title": "Fix the cache", "role": "implementer"}])
+    code, out, err = run("bb", "watch", "--json", "--until-idle", "--interval", "0")
+    assert code == 4 and "t1/fix" in err, (out, err)
+    events = [json.loads(l) for l in out.splitlines()]
+    assert {"event": "waiting", "task": "t1", "key": "fix", "for": "an approval", "title": "Fix the cache"} in events
+    assert any(e["event"] == "state" and e["key"] == "fix" and e["to"] == "waiting" for e in events)
+
+
+def test_watch_reports_a_resolved_task(run, engine, monkeypatch):
+    _two_items(engine)
+    _sleeping(monkeypatch, lambda: engine.resolve_task("t1", "All measured."))
+    code, out, err = run("bb", "watch", "--interval", "0")
+    assert code == 0, err
+    assert out.splitlines()[-1] == "t1 RESOLVED"
+
+
+# -- liveness: no server will run an auto task -------------------------------------------------
+
+def test_liveness_no_server_file(tmp_path):
+    from blast.core import liveness
+    msg = liveness.problem(tmp_path)
+    assert "start blast-server" in msg
+
+
+def test_liveness_dead_pid(tmp_path):
+    import time
+    from blast.core import liveness
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    liveness.path(tmp_path).write_text(json.dumps(
+        {"pid": child.pid, "started": time.time(), "heartbeat": time.time(), "agents": True}))
+    assert "start blast-server" in liveness.problem(tmp_path)
+
+
+def test_liveness_old_heartbeat_and_no_agents(tmp_path):
+    import time
+    from blast.core import liveness
+    now = time.time()
+    base = {"pid": os.getpid(), "started": now, "heartbeat": now, "agents": True}
+    liveness.path(tmp_path).write_text(json.dumps(base | {"heartbeat": now - 600}))
+    assert "restart blast-server" in liveness.problem(tmp_path)
+    liveness.path(tmp_path).write_text(json.dumps(base | {"agents": False}))
+    assert "restart blast-server" in liveness.problem(tmp_path)
+
+
+def test_liveness_stale_code(tmp_path):
+    import time
+    from blast.core import liveness
+    now = time.time()
+    liveness.path(tmp_path).write_text(json.dumps(
+        {"pid": os.getpid(), "started": liveness.source_mtime() - 100, "heartbeat": now, "agents": True}))
+    assert "older code" in liveness.problem(tmp_path) and "restart blast-server" in liveness.problem(tmp_path)
+
+
+def test_liveness_healthy_and_beat(tmp_path):
+    import time
+    from blast.core import liveness
+    liveness.write(tmp_path, agents=True, started=time.time() + 1)
+    assert liveness.problem(tmp_path) is None
+    old = json.loads(liveness.path(tmp_path).read_text())
+    time.sleep(0.01)
+    liveness.beat(tmp_path)
+    assert json.loads(liveness.path(tmp_path).read_text())["heartbeat"] > old["heartbeat"]
+    liveness.clear(tmp_path)
+    assert not liveness.path(tmp_path).exists()
+
+
+def test_cli_replaces_scheduler_hint_with_server_warning(engine, capsys, monkeypatch):
+    from blast.core import liveness
+    monkeypatch.undo()  # the real server check, not the autouse stub
+    for name in ("BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM", "CLAUDECODE", "BLAST_TURN"):
+        monkeypatch.delenv(name, raising=False)
+
+    def go(*argv):
+        capsys.readouterr()
+        assert main(list(argv), engine=engine) == 0
+        return capsys.readouterr().out
+
+    go("bb", "declare", "Audit", "--target", "x", "--kind", "manual", "--auto")
+    out = go("bb", "add", "t1", "go", "--role", "explorer")
+    assert "start blast-server" in out and "on its next scan" not in out
+    assert "warning: no blast-server is running" in go("bb", "ls")
+    assert "warning: no blast-server is running" in go("bb", "show", "t1")
+    liveness.write(Path(engine.root), agents=True, started=liveness.source_mtime() + 1000)
+    assert "warning" not in go("bb", "ls")
+    assert "The scheduler starts go on its next scan." in go("bb", "show", "t1")

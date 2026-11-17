@@ -169,6 +169,11 @@ From Claude Code, `/blast new ...` chooses these flags for you.
 
 ```bash
 blast bb ls                         # blocked items and items waiting on you come first
+blast bb ls --items                 # under each task, one line per live item: state, role, key, title, elapsed (running), cost, reason (blocked); --json has item_list
+blast bb watch [TASK ...]            # follow open auto tasks: one flushed line per change (state old->new + cost, report headline, blocked reason, waits for a person, task resolved); quiet when nothing changes
+blast bb watch --until-idle       # exit 0 when nothing runs or is ready, 4 if an item is blocked or waits for a person; --interval SECONDS (default 2), --json one object per line
+# bb ls, bb show, bb watch and blast set print `warning:` / the next-step hint "no blast-server ...: start (or restart) blast-server" when
+# $BLAST_HOME/server.json says no live server with agents runs (no file, dead pid, no scan for 60s, --no-agents) or it runs older code than the installed source
 blast bb show t15                   # item states, report headlines, spend
 blast bb approve t15/parser         # with --approve writes|all
 blast bb reject t15/parser --reason "..."

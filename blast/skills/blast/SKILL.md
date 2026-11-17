@@ -66,6 +66,9 @@ its title (`t12 "Rename topics to tasks"`).
 
 ```bash
 blast bb ls [--all] [--tag t]                        # tasks; blocked and waiting-on-you first
+blast bb ls --items                                   # + one line per item (not dropped): state, role, key, title, elapsed, cost, blocked reason
+blast bb watch [TASK ..] [--until-idle] [--interval S] [--json]   # follow auto tasks: one line per item change/report/block/ask; --until-idle exits 0 idle, 4 if blocked or waiting on a person
+# ls/show/watch/set say 'start (or restart) blast-server' instead of 'the scheduler starts ...' when no live, current server runs auto tasks
 blast bb show <task> [--item k] [--full] [--all]     # items, states, reports, spend
 blast bb add --new "Title" --role R [--auto] [--worktree]   # a new 1-item task, no planner
 blast bb declare "Title" --target "..." --kind manual [--worktree]   # a task whose items you add

@@ -203,6 +203,7 @@ class Scheduler:
             raise TypeError("runner must be callable and execute a run assignment")
         self.home = Path(home).expanduser().resolve()
         self.interval = interval
+        self.on_scan: Optional[Callable[[], None]] = None  # called after every scan (the server's heartbeat)
         self.alive = alive
         self.live = LiveRuns()
         self.specs: Dict[str, RoleSpec] = {}
@@ -1016,6 +1017,11 @@ class Scheduler:
                     self.scan()
                 except Exception:  # noqa: BLE001
                     log.exception("scan failed")
+                if self.on_scan is not None:
+                    try:
+                        self.on_scan()
+                    except Exception:  # noqa: BLE001
+                        log.exception("on_scan failed")
                 self._wake.wait(self.interval)
         finally:
             self._release_scheduler_lock_if_idle()

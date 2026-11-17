@@ -4,6 +4,7 @@ Agents drive the turn loop with plain shell commands; every write goes through
 BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
 
     blast bb ls [--tag T ...]                    open tasks (with every given tag)
+    blast bb watch [TASK ..] [--until-idle]      follow items: one line per change
     blast bb number                              no-op: every task is numbered when created
     blast bb show [TASK]                        bounded context for the next turn + what to do next
     blast bb declare TITLE --target ... --constraint ... --tag ... --budget 3 [--auto [--max-cost 5]]
@@ -72,6 +73,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -88,7 +90,9 @@ from . import style
 from ..agents.prompting import after_lines, item_line, item_work, payload_lines, retry_lines
 from ..agents.runs import running_keys
 from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
+from ..core import liveness
 from ..core.common import task_label
+from ..core.runs import pair_runs
 from ..core.common import FLOW_KIND, TASK_APPROVE_MODES
 from ..core.settings import RUN_IDLE, RUN_PAUSED, RUN_RUNNING
 from ..core.items import (
@@ -359,6 +363,22 @@ def _handler_word(t: Dict[str, Any]) -> str:
     return "adds a planner item" if kind == "planned" else "calls the task handler"
 
 
+_HOME: Optional[Path] = None  # the blast home of this command, set by main(); None skips the server check
+
+
+def _server_problem() -> Optional[str]:
+    """One line saying no live, current blast-server will run auto tasks (and the fix), else None."""
+    return liveness.problem(_HOME) if _HOME is not None else None
+
+
+def _warn_unserved(tasks) -> None:
+    """Print the server warning once when one of ``tasks`` is an open, unheld auto task."""
+    if any(_is_open(t) and is_auto_task(t) and not held(t) for t in tasks):
+        why = _server_problem()
+        if why:
+            print(f"warning: {why}", flush=True)
+
+
 def _task_hint(t: Dict[str, Any]) -> str:
     """What happens next on an open item task, or what a person can do."""
     tid = _label(t)
@@ -370,7 +390,8 @@ def _task_hint(t: Dict[str, Any]) -> str:
     if not items and auto and t.get("kind") == "manual":
         return f"manual task with no items yet: no planner runs; add them with blast bb add {tid} \"Title\" --role R."
     if not items:
-        return (f"auto task with no items yet: the scheduler {_handler_word(t)} on its next scan." if auto
+        return (f"auto task with no items yet: "
+                + (_server_problem() or f"the scheduler {_handler_word(t)} on its next scan.") if auto
                 else f"{tid} has no items.")
     states = _item_states(t)
     where = ", ".join(f"{sum(1 for s in states.values() if s == st)} {st}" for st in STATE_ORDER
@@ -385,9 +406,10 @@ def _task_hint(t: Dict[str, Any]) -> str:
     ready_ = [k for k, s in states.items() if s == "ready"
               and (items[k].role != HUMAN_ROLE) and (items[k].final or not over_budget(t))]
     if ready_:
-        out += f" The scheduler starts {', '.join(ready_)} on its next scan."
+        out += " " + (_server_problem() or f"The scheduler starts {', '.join(ready_)} on its next scan.")
     elif idle(t, running_keys(t["entries"])):
-        out += f" The task is idle ({why_idle(t).kind}): the scheduler {_handler_word(t)} on its next scan."
+        out += f" The task is idle ({why_idle(t).kind}): " + (
+            _server_problem() or f"the scheduler {_handler_word(t)} on its next scan.")
     return out
 
 
@@ -431,7 +453,7 @@ def _item_hint(t: Dict[str, Any], key: str) -> str:
         return f"{key} starts when {', '.join(pending)} {'is' if len(pending) == 1 else 'are'} done."
     if st == "ready" and over_budget(t) and not it.final:
         return f"{tid} is over budget: {key} does not start."
-    return f"the scheduler starts {key} on its next scan."
+    return _server_problem() or f"the scheduler starts {key} on its next scan."
 
 
 def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = None,
@@ -607,6 +629,7 @@ def cmd_ls(args, eng: BlastEngine) -> None:
         attention = _attention_lines([t for t in tasks if _is_open(t)])
         if attention:
             print("\n".join([style.paint("blocked or waiting on a person:", "yellow", "bold")] + attention + [""]))
+    _warn_unserved(tasks)
     rows = [_ls_row(t) for t in tasks]
     widths = [max(len(r[i]) for r in rows) for i in range(4)]
     for (ident, flag, progress, cost, title, tags), t in zip(rows, tasks):
@@ -616,6 +639,8 @@ def cmd_ls(args, eng: BlastEngine) -> None:
         pad = " " * (sum(widths) + 8)
         text = title + (f"  {style.paint(tags.strip(), 'dim')}" if tags else "")
         print("\n".join(style.wrap(text, pad, head)))
+        if getattr(args, "items", False):
+            print("\n".join(_item_lines(t)))
 
 
 def _ls_row(t: Dict[str, Any]) -> tuple:
@@ -636,7 +661,66 @@ def _ls_items_json(t: Dict[str, Any]) -> Dict[str, Any]:
     states = _item_states(t)
     return {"items": {st: sum(1 for s in states.values() if s == st) for st in STATE_ORDER if st in states.values()},
             "held": held(t), "waiting_on_person": [it.key for it in _on_person(t)],
-            "blocked": [k for k, s in states.items() if s == "blocked"]}
+            "blocked": [k for k, s in states.items() if s == "blocked"],
+            "item_list": _item_rows(t)}
+
+
+def _item_rows(t: Dict[str, Any], now: Optional[float] = None) -> List[Dict[str, Any]]:
+    """One dict per item of ``t`` that is not dropped, in board order: state, role, key, title,
+    ``elapsed`` seconds since the active run started (running items, else None), ``cost_usd`` of the
+    item's finished runs, and ``reason`` (blocked items, else None)."""
+    now = time.time() if now is None else now
+    entries = t["entries"]
+    runs = pair_runs(entries)
+    active = running_keys(entries)
+    rows = []
+    for k, it in items_of(entries).items():
+        st = item_state(t, k, active)
+        if st == "dropped":
+            continue
+        mine = [r for r in runs if r["started"].get("item") == k]
+        cost = sum(float(r["finished"].get("cost_usd") or 0) for r in mine
+                   if r["finished"] and isinstance(r["finished"].get("cost_usd"), (int, float)))
+        elapsed = None
+        if st == "running":
+            stamps = [r["started"].get("timestamp") for r in mine if r["finished"] is None]
+            stamps = [x for x in stamps if isinstance(x, (int, float))]
+            elapsed = max(0.0, now - max(stamps)) if stamps else None
+        reason = None
+        if st == "blocked":
+            rec = _last_of(t, "BLOCKED", k) or {}
+            reason = headline(str(rec.get("reason") or rec.get("summary") or "")) or None
+        rows.append({"key": k, "state": st, "role": it.role, "title": it.title,
+                     "elapsed": elapsed, "cost_usd": round(cost, 4), "reason": reason})
+    return rows
+
+
+def _duration(seconds: float) -> str:
+    s = int(seconds)
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m{s % 60:02d}s"
+    return f"{s // 3600}h{s % 3600 // 60:02d}m"
+
+
+def _item_lines(t: Dict[str, Any]) -> List[str]:
+    """`  running  implementer  parser  Fix it  3m05s  $0.42`: the lines `bb ls --items` prints under a task."""
+    rows = _item_rows(t)
+    if not rows:
+        return []
+    sw = max(len(r["state"]) for r in rows)
+    rw = max(len(r["role"]) for r in rows)
+    kw = max(len(r["key"]) for r in rows)
+    out = []
+    for r in rows:
+        extra = [_duration(r["elapsed"])] if r["elapsed"] is not None else []
+        extra.append(f"${r['cost_usd']:.2f}")
+        if r["reason"]:
+            extra.append(f"blocked: {r['reason'] if len(r['reason']) <= 60 else r['reason'][:57] + '...'}")
+        out.append(f"    {style.state(r['state'], sw)}  {r['role']:<{rw}}  {style.paint(r['key'].ljust(kw), 'bold')}  "
+                   f"{r['title']}  {style.paint('  '.join(extra), 'dim')}")
+    return out
 
 
 def _attention_lines(tasks: List[Dict[str, Any]]) -> List[str]:
@@ -660,6 +744,104 @@ def _attention_lines(tasks: List[Dict[str, Any]]) -> List[str]:
     ww = max(len(r[2]) for r in rows)
     return [f"  {style.paint(f'{r[1]:<{kw}}', 'bold')}  {style.paint(f'{r[2]:<{ww}}', 'yellow' if r[0] == 0 else 'red')}"
             f"  {r[3]}" for r in sorted(rows, key=lambda r: r[0])]
+
+
+# -- bb watch -----------------------------------------------------------------------------------
+
+def _watch_view(t: Dict[str, Any]) -> Dict[str, Any]:
+    """What `bb watch` compares between two polls: the task's status and, per live item, its
+    state, role, cost, what it waits on a person for, and its report headline or blocked reason."""
+    rows = {r["key"]: r for r in _item_rows(t)}
+    people = {it.key: it for it in _on_person(t)}
+    items = {}
+    for k, r in rows.items():
+        line = _result_line(t, k, r["state"]) if r["state"] == "done" else None
+        items[k] = {"state": r["state"], "role": r["role"], "title": r["title"], "cost": r["cost_usd"],
+                    "reason": r["reason"], "result": line.split(": ", 1)[1] if line else None,
+                    "result_id": line.split(" ")[1].rstrip(":") if line else None,
+                    "waits": f"waits for {_waits_for(people[k], t)}" if k in people else None}
+    return {"label": _label(t), "status": t["status"], "held": held(t), "items": items}
+
+
+def _watch_events(before: Optional[Dict[str, Any]], now: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The changes from view ``before`` (None: not seen yet) to ``now``, as event dicts, in order.
+    On the first sight, items that are done are not announced."""
+    out: List[Dict[str, Any]] = []
+    task = now["label"]
+    old_items = before["items"] if before else {}
+    for k, it in now["items"].items():
+        old = old_items.get(k)
+        was = old["state"] if old else None
+        if was != it["state"] and not (old is None and before is None and it["state"] == "done"):
+            out.append({"event": "state", "task": task, "key": k, "role": it["role"], "from": was,
+                        "to": it["state"], "cost_usd": it["cost"]})
+            if it["state"] == "done" and it["result"]:
+                out.append({"event": "report", "task": task, "key": k, "id": it["result_id"], "headline": it["result"]})
+            if it["state"] == "blocked":
+                out.append({"event": "blocked", "task": task, "key": k, "reason": it["reason"] or ""})
+        if it["waits"] and not (old and old["waits"]):
+            out.append({"event": "waiting", "task": task, "key": k, "for": it["waits"][len("waits for "):],
+                        "title": it["title"]})
+    if now["status"] != "EXPLORING" and (before is None or before["status"] == "EXPLORING"):
+        out.append({"event": "resolved", "task": task, "status": now["status"]})
+    return out
+
+
+def _watch_line(ev: Dict[str, Any]) -> str:
+    e, who = ev["event"], f"{ev['task']}/{ev.get('key')}"
+    if e == "state":
+        return f"{who} {ev['role']} {ev['from'] or 'new'}->{ev['to']} ${ev['cost_usd']:.2f}"
+    if e == "report":
+        return f"{who} report {ev['id']}: {ev['headline']}"
+    if e == "blocked":
+        return f"{who} blocked: {ev['reason']}"
+    if e == "waiting":
+        return f"{who} waits for {ev['for']}: {ev['title']}"
+    return f"{ev['task']} {ev['status']}"
+
+
+def _watch_idle(views: Dict[str, Dict[str, Any]]) -> tuple:
+    """(idle, blocked or waiting 'task/key' list): nothing of the open tasks runs or is ready
+    (ready items of a held task do not count, nor do items waiting on a person)."""
+    busy, attention = False, []
+    for v in views.values():
+        for k, it in v["items"].items():
+            if it["state"] == "blocked" or it["waits"]:
+                attention.append(f"{v['label']}/{k}")
+            elif v["status"] == "EXPLORING" and (it["state"] == "running" or (it["state"] == "ready" and not v["held"])):
+                busy = True
+    return not busy, attention
+
+
+def cmd_watch(args, eng: BlastEngine) -> None:
+    """Poll the board and print one flushed line per change (see build_parser for the flags)."""
+    state = eng.get_blackboard_state()["tasks"]
+    if args.tasks:
+        ids = [_resolve_task(eng, g) for g in args.tasks]
+    else:
+        ids = [k for k, t in state.items() if _is_open(t) and is_auto_task(t)]
+        if not ids:
+            raise CliError(f"no open auto task in project {eng.project_id}; pass TASK (blast bb ls --all)")
+    seen: Dict[str, Dict[str, Any]] = {}
+    if not args.json:
+        _warn_unserved([state[i] for i in ids if i in state])
+    try:
+        while True:
+            tasks = eng.get_blackboard_state()["tasks"]
+            views = {tid: _watch_view(tasks[tid]) for tid in ids if tid in tasks}
+            for tid, v in views.items():
+                for ev in _watch_events(seen.get(tid), v):
+                    print(json.dumps(ev) if args.json else _watch_line(ev), flush=True)
+            seen = views
+            if args.until_idle:
+                idle, attention = _watch_idle(views)
+                if idle:
+                    if attention:
+                        raise CliError("blocked or waiting for a person: " + ", ".join(attention), code=4)
+                    return
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        return
 
 
 def _next_label() -> str:
@@ -729,6 +911,7 @@ def cmd_show(args, eng: BlastEngine) -> None:
         extra = {"items": _items_json(t)} if with_items else {}
         print(json.dumps(ctx | {"next": next_step(t, board)} | extra, indent=2, default=str))
         return
+    _warn_unserved([t])
     status = f"status {style.status(_flag(t) if _is_open(t) else ctx['status'])}"
     if not with_items:  # a task driven by hand has turns; an item task runs items
         status += f", turns used {ctx['turns_used']}/{ctx['budget_max_turns']}, {ctx['turns_remaining']} remaining"
@@ -863,7 +1046,8 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
     if data["idle"]:
         blocked = [b.key for b in why_idle(t).blocked]
         out.append(f"idle: {data['idle']}" + (f", blocked {', '.join(blocked)}" if blocked else "")
-                   + (f"; the scheduler {_handler_word(t)} on its next scan" if is_auto_task(t) else ""))
+                   + ("; " + (_server_problem() or f"the scheduler {_handler_word(t)} on its next scan")
+                      if is_auto_task(t) else ""))
     items = data["items"]
     if not items:
         return out + ["  (no items yet)"]
@@ -1973,7 +2157,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp = bb.add_parser("ls", parents=[common], help="list tasks")
     sp.add_argument("--all", action="store_true", help="include closed tasks")
     sp.add_argument("--tag", action="append", help="only tasks with this tag (repeatable: all must match)")
+    sp.add_argument("--items", action="store_true",
+                    help="under each task, one line per item that is not dropped: state, role, key, title, "
+                         "elapsed time (running), cost so far, the reason (blocked)")
     sp.set_defaults(fn=cmd_ls)
+
+    sp = bb.add_parser("watch", parents=[common],
+                       help="follow tasks: one line per item state change, report, blocked reason, ask")
+    sp.add_argument("tasks", nargs="*", metavar="TASK", help="tasks to follow (default: every open auto task)")
+    sp.add_argument("--until-idle", action="store_true",
+                    help="exit 0 once no watched item is running or ready; exit 4 if any is blocked or waits for a person")
+    sp.add_argument("--interval", type=float, default=2.0, metavar="SECONDS", help="poll period (default 2)")
+    sp.set_defaults(fn=cmd_watch)
 
     sp = bb.add_parser("number", parents=[common],
                        help="no-op kept for scripts: every task is numbered when it is created")
@@ -2393,6 +2588,8 @@ def main(argv: Optional[List[str]] = None, engine: Optional[BlastEngine] = None)
             args.fn(args)
             return 0
         eng = engine or _engine(args)
+        global _HOME
+        _HOME = Path(eng.root)
         args.fn(args, eng)
         return 0
     except CliError as e:
