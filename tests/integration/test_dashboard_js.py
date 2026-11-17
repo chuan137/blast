@@ -811,6 +811,19 @@ console.log(JSON.stringify({{ open: open, spent: spent, resolved: questionStatus
     assert res["spent"] == "Unresolved · budget spent: raise it and the agent answers"
 
 
+def test_status_line_of_an_answered_ask_says_it_resumed():
+    res = _run_node("""
+const it = { key: 'a', role: 'implementer', waits_for: null, state: 'ready' };
+const th = { resolved: { how: 'answered' }, turns: [] };
+console.log(JSON.stringify([
+  questionStatus(it, th).text, questionStatus({ ...it, state: 'running' }, th).text,
+  questionStatus({ ...it, state: 'done' }, th).text,
+  questionStatus({ ...it, waits_for: 'answer', state: 'asked' }, { turns: [] }).text]));
+""")
+    assert res == ["Resumed · the item runs again next", "Resumed · the item runs again with your answer",
+                   "Resolved", "Unresolved · awaiting your reply"]
+
+
 def test_resolve_note_and_retry_requests():
     res = _run_node("""
 console.log(JSON.stringify([composerRequest('resolve', ' Use 8080. '), composerRequest('resolve', ''),

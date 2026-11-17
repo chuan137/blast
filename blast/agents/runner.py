@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -28,7 +29,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from ..core import BlastEngine
-from ..core.items import COMMENT
+from ..core.items import COMMENT, ItemRejected, root_kind
 from . import gitsnap, proxycost
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, last_comment_session, last_session
@@ -436,6 +437,8 @@ def _execute(
                                     **({"billing_error": True} if billing else {}),
                                     **(proxycost.recovered_fields(recovered) if recovered else {}),
                                     **({"git": git} if git else {})})
+    if outcome == "ok" and is_comment(ctx.work) and ctx.item:
+        _resolve_if_answered(eng, task, ctx.item, result_text, spec.name)
     return {"project": project, "task": task, "role": spec.name,
             "ran": True, "ok": outcome == "ok", "outcome": outcome, "work": started.get("work"),
             "model": started.get("model"),
@@ -443,6 +446,33 @@ def _execute(
             "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
             "usage": usage, "models": models, "result": res.get("result"),
             "billing_error": billing}
+
+
+_RESOLUTION = re.compile(r"<resolution>([\s\S]*?)</resolution>", re.I)
+
+
+def comment_resolution(text: str) -> str:
+    """The note of the last ``<resolution>`` tag in a comment turn's text: the agent's judgement that
+    the person's reply answered the question. '' when there is none."""
+    found = _RESOLUTION.findall(text or "")
+    return found[-1].strip() if found else ""
+
+
+def _resolve_if_answered(eng: BlastEngine, task: str, key: str, text: str, role: str) -> None:
+    """A comment turn that ends with ``<resolution>`` answers the ASK it was asked on: the same write
+    as the Resolve button (``resolve_item``), so the item runs again with the note. Only an item that
+    still waits on an unanswered ASK (never an approval, never a ``human`` item); a Resolve that raced
+    in, or any refusal, is left alone."""
+    note = comment_resolution(text)
+    if not note:
+        return
+    try:
+        t = eng.get_blackboard_state(task)
+        if root_kind(t, key) != "asked":
+            return
+        eng.resolve_item(task, key, author=f"claude-{role}", via=role, note=note)
+    except (ItemRejected, ValueError):
+        log.warning("comment turn on %s/%s: resolution not applied", task, key, exc_info=True)
 
 
 def is_comment(work: Mapping[str, Any]) -> bool:
