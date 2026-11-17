@@ -423,6 +423,12 @@ def _execute(
         recovered = proxycost.recover(eng.root, sid, started.get("timestamp") or time.time() - seconds, time.time())
         if recovered:
             cost, usage, models = recovered["cost_usd"], recovered["usage"], recovered["models"]
+    proxy_usage = None
+    if recovered is None and usage:  # the result may undercount what the session spent
+        seen = proxycost.recover(eng.root, sid, started.get("timestamp") or time.time() - seconds, time.time())
+        proxy_usage = proxycost.fuller_usage(usage, seen)
+        if proxy_usage:
+            usage = proxy_usage
     git = None if is_comment(ctx.work) else _record_git(eng, ctx, started, base)  # a comment turn writes nothing
     finished = eng.finish_run(task, started["id"], outcome, session_id=sid, cost_usd=cost,
                               data={"subtype": res.get("subtype"), "seconds": seconds,
@@ -436,6 +442,7 @@ def _execute(
                                     **({"models": models} if models else {}),
                                     **({"billing_error": True} if billing else {}),
                                     **(proxycost.recovered_fields(recovered) if recovered else {}),
+                                    **({"usage_from": "proxy", "api_calls": seen["calls"]} if proxy_usage else {}),
                                     **({"git": git} if git else {})})
     if outcome == "ok" and is_comment(ctx.work) and ctx.item:
         _resolve_if_answered(eng, task, ctx.item, result_text, spec.name)

@@ -72,3 +72,43 @@ def test_reconcile_gives_an_orphaned_run_its_recovered_cost(tmp_path):
     assert fin["cost_usd"] == pytest.approx(500_000 * 0.208e-6 + 1000 * 10.4e-6)
     assert fin["data"]["cost_estimated"] is True and fin["data"]["recovered_from"] == "proxy"
     assert fin["data"]["usage"]["cache_read"] == 500_000
+
+
+def test_fuller_usage_takes_the_proxy_when_the_result_undercounts(tmp_path):
+    _exchange(tmp_path, "s-1", 10.0, cache_read_input_tokens=379_061, output_tokens=5083)
+    rec = recover(tmp_path, "s-1", 0.0)
+    from blast.agents.proxycost import fuller_usage
+    short = {"in": 4, "cache_write": 0, "cache_read": 42_502, "out": 66}
+    assert fuller_usage(short, rec) == rec["usage"]
+    assert fuller_usage(rec["usage"], rec) is None  # equal: keep Claude's
+    assert fuller_usage(short, None) is None
+
+
+def test_live_spend_of_a_running_run(tmp_path):
+    from blast.agents.proxycost import live
+    _exchange(tmp_path, "s-1", 101.0, output_tokens=1000)
+    _exchange(tmp_path, "s-1", 50.0, output_tokens=1000)  # before it started
+    lv = live(tmp_path, {"session_id": "s-1", "started_at": 100.0})
+    assert lv["calls"] == 1 and lv["usage"]["out"] == 1000 and lv["cost_usd"] == pytest.approx(0.0104)
+    assert live(tmp_path, {"session_id": "s-1", "started_at": None}) is None
+
+
+def test_backfill_handles_null_timestamp_and_zero_cost(tmp_path):
+    import subprocess, sys
+    _exchange(tmp_path, "s-1", 101.0, output_tokens=1000)
+    pdir = tmp_path / "projects" / "blast"
+    pdir.mkdir(parents=True)
+    recs = [
+        {"id": "a1", "action": "AGENT_STARTED", "task": "t", "session_id": "s-1", "timestamp": 100.0},
+        {"id": "f1", "action": "AGENT_FINISHED", "task": "t", "started": "a1", "outcome": "abandoned",
+         "cost_usd": None, "timestamp": None},
+        {"id": "a2", "action": "AGENT_STARTED", "task": "t", "session_id": "s-1", "timestamp": 100.0},
+        {"id": "f2", "action": "AGENT_FINISHED", "task": "t", "started": "a2", "outcome": "abandoned",
+         "cost_usd": 0.0, "timestamp": 200.0},
+    ]
+    (pdir / "blackboard.jsonl").write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+    out = subprocess.run([sys.executable, "scripts/backfill_run_cost.py", "--home", str(tmp_path), "--apply"],
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    lines = [json.loads(x) for x in (pdir / "blackboard.jsonl").read_text().splitlines()]
+    assert lines[1]["cost_usd"] is not None and lines[3]["cost_usd"] == 0.0
