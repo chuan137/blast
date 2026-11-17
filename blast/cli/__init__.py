@@ -2168,7 +2168,7 @@ def build_parser() -> argparse.ArgumentParser:
                     "for a person hangs under the proposal that raised it")
     sp.add_argument("--new", action="store_true",
                     help="create a new manual task (no planner) holding just this item; all words are the title")
-    sp.add_argument("--auto", action="store_true", help="with --new: tag the new task auto so agents run it")
+    sp.add_argument("--auto", action="store_true", help="with --new: start the new task so agents run it")
     sp.add_argument("--target", help="with --new: what counts as done (default: the title)")
     sp.add_argument("--max-cost", type=float, metavar="USD", help="with --new: what its runs may spend")
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
@@ -2282,21 +2282,21 @@ def build_parser() -> argparse.ArgumentParser:
     hook.add_parser("stop", parents=[common]).set_defaults(fn=hook_stop, is_hook=True)
 
     setup = sub.add_parser("setup", help="configure agent environment").add_subparsers(dest="cmd", required=True)
-    sp = setup.add_parser("claude", help="configure /blast skill, hooks, and BLAST environment for Claude Code")
+    sp = setup.add_parser("claude", help="configure /blast skill, permissions, and BLAST environment for Claude Code")
     sp.add_argument("--dir", help="project directory (default: $CLAUDE_PROJECT_DIR, else the git root, else cwd)")
     sp.add_argument("--user", action="store_true", help="configure ~/.claude instead")
     sp.add_argument("--blast-home", help="set env.BLAST_HOME in settings.local.json")
     sp.add_argument("--project", dest="pin_project", metavar="ID",
                     help="pin BLAST_PROJECT (settings.local.json); otherwise pinned if dir belongs to a project")
     sp.add_argument("--skill", action=argparse.BooleanOptionalAction, default=True,
-                    help="install the /blast skill, permissions and Stop hook (default on; --no-skill for env only)")
+                    help="install the /blast skill and permissions (default on; --no-skill for env only)")
     sp.add_argument("--off", action="store_true",
-                    help="remove the /blast skill, hooks, permissions, and BLAST_* env from .claude (or ~/.claude)")
+                    help="remove the /blast skill, permissions, legacy hooks, and BLAST_* env from .claude (or ~/.claude)")
     sp.add_argument("--status", action="store_true",
-                    help="show whether /blast, hooks, env, and LTM capture are enabled")
+                    help="show whether /blast, env, and LTM capture are enabled")
     sp.set_defaults(fn=cmd_setup_claude, no_engine=True)
 
-    sp_status = setup.add_parser("status", help="show whether /blast, hooks, env, and LTM capture are enabled")
+    sp_status = setup.add_parser("status", help="show whether /blast, env, and LTM capture are enabled")
     sp_status.add_argument("--dir", help="project directory (default: $CLAUDE_PROJECT_DIR, else the git root, else cwd)")
     sp_status.add_argument("--user", action="store_true", help="check ~/.claude instead")
     sp_status.add_argument("--blast-home", help="BLAST_HOME to check against")

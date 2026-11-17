@@ -2,7 +2,7 @@
 name: blast
 description: Plan and run work on the Blast board — list open tasks, inspect a task (`show`), pick an item to work on or reply to, file a quick item, break a feature into work items with dependencies that background agents run, or take a deliberation turn. Invoke with `/blast`, `/blast show <task>`, `/blast <task>/<item>`, or `/blast new ...`.
 argument-hint: "[show <task> | <task>/<item> | new <title> | status]"
-allowed-tools: Bash(blast bb:*), Bash(blast mem query:*), Bash(blast project:*), Bash(blast setup:*), Bash(uv run blast:*)
+allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bash(blast project:*), Bash(blast setup:*), Bash(uv run blast:*)
 ---
 
 # Blast board (`/blast`)
@@ -83,8 +83,8 @@ blast mem query "..." [--scope all]                  # search long-term memory
 ```
 
 Roles: `explorer` (reads and measures), `implementer` (writes code),
-`reviewer`, and legacy `human` items on old boards (nothing new creates them: a question for a person is `--ask` on the item that needs the answer). Agents
-(`blast-server`) only work on tasks tagged `auto`.
+`reviewer`, and legacy `human` items (not recommended: a question for a person is `--ask` on the item that needs the answer). Agents
+(`blast-server`) only work on tasks whose run state is `running` (`blast set <task> --run running`); implementer items run only when `blast-server` was started with `--implementer`, otherwise they sit ready.
 
 ## Putting work on the board
 
@@ -97,7 +97,7 @@ blast bb add --new "Fix typo in README" --role implementer --auto
 ```
 
 **A plan you design with the user** (kind `manual`): declare it without
-`--auto`, add the items with their dependencies, and tag it `auto` **last**.
+`--auto`, add the items with their dependencies, and set `blast set <task> --run running` **last**.
 Agents start the ready items; the task resolves when every item is done or
 dropped. A blocked item waits for a person to `retry` or `drop` it.
 
@@ -117,7 +117,7 @@ Give each item a payload when the title alone is ambiguous:
 The planner adds items, re-plans when they drain, and handles blocked items.
 To seed items yourself and still keep the planner's review, declare without
 `--auto` but with `--max-cost` (so the task keeps a budget), add the items,
-then tag `auto`. Never tag `auto` before your items
+then run `blast set <task> --run running`. Never start the task before your items
 are on, or the planner starts from an empty task.
 
 ### Where it runs
