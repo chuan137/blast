@@ -9,8 +9,6 @@ import { Icon } from './icons.js';
 import { SpeakerName } from './blocks.js';
 import { FileLinks } from './file-link.js';
 import { Block } from './html-bridge.js';
-import { useTick } from './hooks.js';
-import { relTime } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
@@ -75,28 +73,25 @@ function Actions({ actions: a, ctx }) {
   </div>`;
 }
 
-// Under an item whose thread has a conversation: "3 replies · you, implementer · last reply 12 min ago".
+// Under an item whose thread has a conversation: "3 replies · you, implementer".
 // thread: lib/models.js threadLink
 function ThreadLine({ thread: t, ctx }) {
-  useTick(60000);
   return html`<div class="sb-thread">
     ${t.label || t.reply ? html`<button type="button" class="sb-thread-link" title=${t.label ? "Open this item's thread" : 'Open the thread and reply'}
       onClick=${() => ctx.openItem(t.key, t.reply ? { focus: !t.label } : undefined)}>
       <${Icon} name="reply" />${t.label || 'Reply'}</button>` : null}
     ${t.label && (t.people || []).length ? html`<span class="sb-thread-ppl">${t.people.map((p) => html`<b key=${p.name} class=${p.person ? 'is-person' : null}
       style=${'--hue: ' + p.hue}>${p.name}</b>`)}</span>` : null}
-    ${t.label && t.lastTs ? html`<span class="sb-thread-last">last reply ${relTime(t.lastTs)}</span>` : null}
     ${t.note ? html`<span class="sb-thread-note">${t.note}</span>` : null}
   </div>`;
 }
 
-// The hover bar of an item: reply in its thread, copy its session's resume command. acts: { reply, session }
+// The hover bar of an item: reply in its thread. (The session's resume command is the quiet copy icon on its first line.)
 function HoverActions({ m, ctx }) {
-  if (!m.acts || (!m.acts.reply && !m.acts.session)) return null;
+  if (!m.acts || !m.acts.reply) return null;
   return html`<div class="sb-hover" role="toolbar" aria-label="Item actions">
     ${m.acts.reply ? html`<button type="button" onClick=${() => ctx.openItem(m.thread ? m.thread.key : m.key, { focus: true })}
       title="Open the thread and reply"><${Icon} name="reply" />Reply in thread</button>` : null}
-    ${m.acts.session ? html`<button type="button" onClick=${() => ctx.copyText(m.acts.session)} title=${'Copy: ' + m.acts.session}>Copy session</button>` : null}
   </div>`;
 }
 
@@ -109,12 +104,16 @@ export function StoryBlock({ model: m, ctx }) {
     <header class="sb-head">
       <i class="sb-mark" title=${m.stateTip}>${m.mark || null}</i>
       ${m.ask ? html`<span class="sb-who sb-asker" style=${'--sb-hue: ' + m.ask.hue}>${m.ask.name ? m.ask.name + ' ' : ''}${m.ask.verb}</span>` : null}
-      ${m.hideTitle ? null : html`<b class="sb-title">${m.title}</b>`}
-      ${m.role ? html`<span class="sb-who" style=${'--sb-hue: ' + m.hue}>${m.role}${m.model ? html`<span class="sb-model"> · ${m.model}</span>` : null}</span>` : null}
+      ${m.role ? html`<span class="sb-who" style=${'--sb-hue: ' + m.hue} title=${m.model || null}>${m.role}</span>` : null}
+      <b class="sb-title">${m.title}</b>
       ${m.tag ? html`<span class="sb-tag">${m.tag}</span>` : null}
       ${m.bad ? html`<span class="ac-bad">${m.bad}</span>` : null}
       ${m.meta ? html`<span class="sb-meta">${m.meta}</span>` : null}
-      <${FileLinks} files=${m.files} cls="sb-files" ctx=${ctx} />
+      <span class="sb-end">
+        <${FileLinks} files=${m.files} cls="sb-files" ctx=${ctx} />
+        ${m.acts && m.acts.session ? html`<button type="button" class="sb-copy" onClick=${() => ctx.copyText(m.acts.session)}
+          title=${'Copy session: ' + m.acts.session} aria-label="Copy session"><${Icon} name="copy" /></button>` : null}
+      </span>
     </header>
     ${m.bodyHtml ? html`<div class="sb-out" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
     ${m.answer ? html`<div class="sb-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="sb-out" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}
@@ -128,7 +127,6 @@ export function StoryBlock({ model: m, ctx }) {
 // A question for the person: the agent's message "@you …", its marker on the rail (open ?, resolved ✓), and
 // the line that opens its thread to talk it over. model: lib/models.js questionModel
 export function QuestionBlock({ model: m, ctx }) {
-  useTick(60000);
   const go = () => ctx.openItem(m.key, { focus: m.open });
   const t = m.thread;
   return html`<article class=${cx('msg', 'q-msg', 'is-' + m.st)} data-eid=${m.eid}>
@@ -146,7 +144,6 @@ export function QuestionBlock({ model: m, ctx }) {
           <${Icon} name="reply" />${t && t.label ? t.label : m.open ? 'Reply' : 'Open thread'}</button>
         ${t && t.label && (t.people || []).length ? html`<span class="sb-thread-ppl">${t.people.map((p) => html`<b key=${p.name}
           class=${p.person ? 'is-person' : null} style=${'--hue: ' + p.hue}>${p.name}</b>`)}</span>` : null}
-        ${t && t.label && t.lastTs ? html`<span class="sb-thread-last">last comment ${relTime(t.lastTs)}</span>` : null}
       </div>
       ${m.answer ? html`<div class="st-answer"><${SpeakerName} speaker=${m.answer.speaker} />
         <div class="st-answer-text" dangerouslySetInnerHTML=${raw(m.answer.html)}></div></div>` : null}
@@ -162,7 +159,7 @@ export function PriorBlock({ model: m, ctx }) {
     <header class="sb-head" onClick=${() => expand.set(m.key, !open)} title=${'Click to ' + (open ? 'collapse' : 'expand') + ' attempt ' + m.attempt}>
       <i class="sb-mark">${m.mark}</i>
       <b class="sb-title">${m.title}</b>
-      <span class="sb-who">${m.role}${m.model ? html`<span class="sb-model"> · ${m.model}</span>` : null}</span>
+      <span class="sb-who" title=${m.model || null}>${m.role}</span>
       <span class="sb-tag">${m.tag}</span>
       ${m.head ? html`<span class="sb-prior-preview">${m.head}</span>` : null}
       <span class="sb-meta">${m.meta}<span class="sb-prior-chev">▸</span></span>

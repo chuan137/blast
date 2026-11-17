@@ -111,7 +111,7 @@ export function Composer({ status, draftKey, buttons, onAction, candidates, plac
     <span class="cmp-gap"></span>
     ${tools.map((b) => html`<button type="button" key=${b.act} data-act=${b.act} class="cmp-tool" aria-label=${b.label}
       disabled=${busy || !!disabled} onClick=${() => run(b.act)}>
-      ${b.act === 'session' ? html`<span class="cmp-term">>_</span>` : html`<${Icon} name="reopen" class="cmp-tool-i" />`}
+      <${Icon} name=${b.act === 'session' ? 'copy' : 'reopen'} class=${cx('cmp-tool-i', b.act === 'session' && 'is-static')} />
       <span class="cmp-tool-l">${b.act === 'session' ? b.label + ' · copy command' : b.label}</span></button>`)}
   </div>` : null;
 

@@ -216,22 +216,24 @@ const th = { key: 'fix', label: '3 replies', people: [{ name: 'you', hue: 'c', p
 stream([{ key: 's', kind: 'story', model: story({ thread: th }) }]); await tick();
 assert.equal(c.querySelector('.sb-thread-link').textContent.trim(), '3 replies');
 assert.deepEqual([...c.querySelectorAll('.sb-thread-ppl b')].map(e => [e.textContent, e.classList.contains('is-person')]), [['you', true], ['implementer', false]]);
-assert.equal(c.querySelector('.sb-thread-last').textContent, 'last reply 10 min ago');
+assert.equal(c.querySelector('.sb-thread-last'), null, 'no "last reply" text on the line');
 assert.equal(c.querySelector('.sb-thread-note').textContent, '1 reply queued · runs after this turn');
 c.querySelector('.sb-thread-link').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(openedItems.pop(), ['fix', undefined], 'the link opens the thread without grabbing the cursor');
 stream([{ key: 's', kind: 'story', model: story({ thread: null }) }]); await tick();
 assert.equal(c.querySelector('.sb-thread'), null);
 
-// the hover bar: Reply in thread (composer focused) and Copy session; an item that shows its own buttons has none
+// the hover bar: Reply in thread (composer focused); the session's command is a quiet copy icon on the first line
 stream([{ key: 's', kind: 'story', model: story({ key: 'fix', acts: { reply: true, session: 'claude --resume s1' } }) }]); await tick();
 assert.ok(c.querySelector('.sb').classList.contains('has-hover'));
 const hb = [...c.querySelectorAll('.sb-hover button')];
-assert.deepEqual(hb.map(b => b.textContent.trim()), ['Reply in thread', 'Copy session']);
+assert.deepEqual(hb.map(b => b.textContent.trim()), ['Reply in thread']);
 hb[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(openedItems.pop(), ['fix', { focus: true }]);
-hb[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(calls.pop(), ['copy', 'claude --resume s1']);
+const cp = c.querySelector('.sb-head .sb-copy');
+assert.equal(cp.getAttribute('aria-label'), 'Copy session'); assert.ok(cp.querySelector('svg'), 'an icon, not text');
+cp.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(calls.pop(), ['copy', 'claude --resume s1']);
 stream([{ key: 's', kind: 'story', model: story({ acts: null }) }]); await tick();
-assert.equal(c.querySelector('.sb-hover'), null); assert.ok(!c.querySelector('.sb').classList.contains('has-hover'));
+assert.equal(c.querySelector('.sb-hover'), null); assert.equal(c.querySelector('.sb-copy'), null); assert.ok(!c.querySelector('.sb').classList.contains('has-hover'));
 
 // messages: an agent is a role pill and a dot; a person a face, a name, who typed it, and a card
 const msgModel = (speaker) => ({ eid: 't1.5', cont: false, foldMeta: false, author: 'x', speaker, kind: { label: 'proposal' },

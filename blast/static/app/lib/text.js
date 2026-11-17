@@ -297,6 +297,31 @@ export function cleanLead(text) {
   return t.charAt(0).toUpperCase() + t.slice(1);
 }
 
+// An item's header already shows its title, so a message that opens with that same title says it once: this
+// returns the text without that opening ("" when the title was all of it). It matches by words, not characters,
+// so markdown, quotes, punctuation, case and spacing between the two cannot make it miss. The title must end
+// where a clause ends (end of text, or punctuation, or a bracket next): "Fix" does not eat "Fix the bug". A
+// title that was cut short ("Findings behind t2: how the bo…") matches as a prefix and the rest of its last word goes too.
+export function dropTitleLead(text, title) {
+  text = String(text || '');
+  var WORD = /[\p{L}\p{N}]+/gu;
+  var cut = /(?:\u2026|\.{3})\s*$/.test(String(title || ''));
+  var want = String(title || '').toLowerCase().match(WORD) || [];
+  if (!want.length) return text;
+  var low = text.toLowerCase(), have = [], m;
+  while (have.length < want.length && (m = WORD.exec(low))) have.push({ w: m[0], end: m.index + m[0].length });
+  if (have.length < want.length) return text;
+  for (var i = 0; i < want.length; i++) {
+    var last = i === want.length - 1;
+    if (have[i].w !== want[i] && !(cut && last && have[i].w.indexOf(want[i]) === 0)) return text;
+  }
+  var end = have[want.length - 1].end;
+  var rest = text.slice(end).replace(/^[\s*_`'"\u2026.:;,\u2013\u2014-]+/, '');
+  var next = text.slice(end).replace(/^[\s*_`'"]+/, '').charAt(0);
+  if (!cut && rest && /[\p{L}\p{N}]/u.test(next)) return text;   // the title is only the start of a longer sentence
+  return rest;
+}
+
 // Long messages show their first lines; "Show more" opens them in place
 // The headline (first line, or first sentence of a one-line text) runs into the rest
 // as one paragraph; it keeps its own line only when it is a Markdown heading or the

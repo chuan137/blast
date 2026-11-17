@@ -120,6 +120,8 @@ def run(node, tmp_path_factory):
            "STATIC": str(resources.files("blast").joinpath("static")),
            "GOLDEN": str(JS / "golden"),
            "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}  # dates in the markup depend on both
+    if os.environ.get("UPDATE_GOLDEN"):   # rewrite golden/*.json from the drawn thread; review the diff
+        env["UPDATE_GOLDEN"] = os.environ["UPDATE_GOLDEN"]
 
     def go(script):
         res = subprocess.run([node, "--import", "./register.mjs", script], cwd=JS, env=env,

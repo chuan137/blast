@@ -6,7 +6,7 @@ import * as T from './text.js';
 import * as F from './format.js';
 import { threadCounts, composerModel, runResumeCommand, resolveKind } from './thread.js';
 const { FOLDED, FORCED_STOPS, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
-const { cleanLead, escapeHtml, renderInline, renderLead, renderRich, splitSummary } = T;
+const { cleanLead, dropTitleLead, escapeHtml, renderInline, renderLead, renderRich, splitSummary } = T;
 const { fmtClock, fmtFull, plural, relTime, shortAge, statusLabel, statusDot, taskLabel } = F;
 
 let fileModel = (f) => f;
@@ -123,16 +123,19 @@ export function renderStoryBlock(task, b) {
   var asker = question ? askerOf(task, it) : null;
   // The main timeline is a clean line of what happened: one line per item (the head of its latest outcome) and
   // the link into its thread. Everything else that belongs to the item (the full report or block, earlier
-  // attempts, the brief, changes, files, the conversation) lives in that thread. A task's result is the
-  // exception: it is the answer, shown whole with its files.
-  var head = function(s) { return text(splitSummary(cleanLead(String(s || '').trim())).head); };
+  // attempts, the brief, changes, the conversation) lives in that thread. A task's result is the
+  // exception: it is the answer, shown whole. A done step keeps only its file icons, bare, on its first line.
+  // the header shows the title, so a report that opens with it drops it (text.js dropTitleLead)
+  var noTitle = function(s) { return dropTitleLead(cleanLead(String(s || '').trim()), it.title); };
+  var head = function(s) { return text(splitSummary(noTitle(s)).head); };
   var body = '', files = [], answer = null;
   if (st === 'running') {
     var note = lastOf(b.entries.filter(function(e) { return !FOLDED[e.action]; }));
-    body = note ? escapeHtml(splitSummary(cleanLead((note.summary || '').trim())).head) : '';
+    body = note ? escapeHtml(splitSummary(noTitle(note.summary)).head) : '';
   } else if (st === 'done' && rep) {
     if (isResult) { body = text(rep.summary); files = entryFiles(rep); }
-    else body = isLogic ? escapeHtml(splitSummary(cleanLead((rep.summary || '').trim())).head) : head(rep.summary);
+    else if (!isLogic) files = entryFiles(rep);   // a step that wrote a file (a ref .md, say) shows its icon
+    if (!isResult) body = isLogic ? escapeHtml(splitSummary(noTitle(rep.summary)).head) : head(rep.summary);
   } else if (st === 'blocked' && blk) {
     body = head(blk.reason || blk.summary);
   } else if (st === 'you' && it.question) {
@@ -143,11 +146,6 @@ export function renderStoryBlock(task, b) {
     body = escapeHtml(it.waits_for === 'answer' ? 'Waiting for a person to answer.' : 'Starts once a person approves it.');
   }
 
-  // the message already opens with the item's title (a report whose first words are its heading): show it once
-  var plainOf = function(h) { return String(h || '').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/\s+/g, ' ').trim().toLowerCase(); };
-  var ownTitle = plainOf(escapeHtml(it.title || ''));
-  var hideTitle = !isResult && !!ownTitle && plainOf(body).indexOf(ownTitle) === 0;
 
   var spec = null;   // the brief heads the item's thread, not the timeline
 
@@ -183,7 +181,7 @@ export function renderStoryBlock(task, b) {
   return { kind: 'story', model: {
     st: st, ready: isReady, result: isResult, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
     key: it.key, eid: 'item:' + it.key, tip: tip, anchors: (b.priorEntries || []).concat(b.entries).map(function(e) { return e.id || ''; }),
-    running: st === 'running', mark: mark, stateTip: stateTip, hideTitle: hideTitle,
+    running: st === 'running', mark: mark, stateTip: stateTip,
     title: isResult ? (role === 'planner' ? 'Result' : 'Result · ' + (it.title || it.key)) : (it.title || it.key),
     // a question is not an agent's work: its pill is the agent that asks, in front of the title
     role: question ? '' : role, model: run ? runModelName(run) : (it.model || ''),

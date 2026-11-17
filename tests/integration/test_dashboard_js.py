@@ -119,7 +119,7 @@ console.log(JSON.stringify({{
     assert b["planner@init"]["st"] == "done" and "Explorer audits calc.py" in b["planner@init"]["bodyHtml"]
     assert "why" not in b["planner@init"]["bodyHtml"]
     assert b["audit"]["st"] == "done" and "subtracts &lt;b&gt;" in b["audit"]["bodyHtml"]
-    assert b["audit"]["files"] == []   # an item's files are in its thread; the main timeline is one line per item
+    assert [f["path"] for f in b["audit"]["files"]] == ["refs/t4.4-handoff.md"]   # a done step shows its file icons, bare, on its first line
     assert b["audit"]["meta"] == "12:00 AM · 10s · $0.020" and b["audit"]["title"] == "Audit calc.py"
     assert b["fix"]["st"] == "running" and b["fix"]["running"] and "diting calc.py" in b["fix"]["bodyHtml"]
     assert b["fix"]["tag"] == "working"
@@ -915,3 +915,27 @@ console.log(JSON.stringify({{ kinds: [...new Set(th.blocks.map(b => b.kind))].so
 """)
     assert res["kinds"] == ["comment", "reply"] and res["root"] and res["link"] == "4 comments"
     assert res["resolve"] == "Reply & resolve"
+
+
+def test_a_message_that_opens_with_the_items_title_says_it_once():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    cases = [
+        # [text, title, expected]
+        ["Findings behind t2: how the bots deploy (full text attached)", "Findings behind t2: how the bots deploy", "(full text attached)"],
+        ["**Findings behind t2:** how the bots deploy.", "findings behind T2 how the bots deploy", ""],           # markdown, case, punctuation
+        ["Findings behind t2: how the bots deploy", "Findings behind t2: how the bots deploy", ""],            # all of it
+        ["Fix the flaky test", "Fix", "Fix the flaky test"],                                                  # only the start of a sentence
+        ["Rename topics. Then update docs.", "Rename topics", "Then update docs."],
+        ["Findings behind t2: how the bots deploy today (full text attached)", "Findings behind t2: how the bo…", "deploy today (full text attached)"],  # cut title: the rest of its last word goes too
+        ["Something else entirely", "Rename topics", "Something else entirely"],
+        ["Anything", "", "Anything"],
+        ["", "Rename topics", ""],
+    ]
+    script = PRELUDE + f"""
+const cases = {json.dumps(cases)};
+console.log(JSON.stringify(cases.map(([t, title]) => dropTitleLead(t, title))));
+"""
+    out = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert out == [c[2] for c in cases]
