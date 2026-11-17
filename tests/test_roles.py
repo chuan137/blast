@@ -399,7 +399,7 @@ def _server_specs(*argv):
 
 def test_server_runs_every_role_unless_told_not_to():
     assert _server_specs("--no-agents") == {}
-    specs = _server_specs("--explorer-max", "3", "--planner-model", "sonnet")
+    specs = _server_specs("--explorer-max", "3", "--planner-model", "sonnet", "--no-implementer")
     assert set(specs) == {"planner", "explorer", "reviewer"}
     assert specs["planner"].model == "sonnet"
     assert specs["explorer"].max_running == 3 and specs["planner"].resume is True
@@ -410,8 +410,11 @@ def test_server_runs_every_role_unless_told_not_to():
     assert specs["planner"].env(ctx())["BLAST_PLAN_ROLES"] == "explorer,reviewer"
 
 
-def test_server_runs_the_implementer_only_when_asked():
-    specs = _server_specs("--implementer", "--implementer-model", "opus")
+def test_server_runs_the_implementer_by_default():
+    assert "implementer" in _server_specs()
+    assert "implementer" not in _server_specs("--no-implementer")
+    assert set(_server_specs("--implementer")) == set(_server_specs())  # accepted no-op
+    specs = _server_specs("--implementer-model", "opus")
     assert set(specs) == {"planner", "explorer", "reviewer", "implementer"}
     assert specs["implementer"].model == "opus" and specs["implementer"].writes
     assert specs["planner"].env(ctx())["BLAST_PLAN_ROLES"] == "explorer,implementer,reviewer"
