@@ -42,7 +42,7 @@ BLAST consists of two complementary components:
 1. **Blackboard (`blackboard.jsonl`)**: Shared conceptual whiteboard (working memory) for exploring ambiguous tasks, proposing ideas, running empirical spikes, recording decisions across turns, and recording agent runs.
 2. **Long-Term Memory (`events.jsonl` + `events.vecs.f32` + `MEMORY.md`)**: Append-only log of `MEMORY` and `SUPERSEDE` records folded into active knowledge per `repo` scope, backed by a binary `float32` vector sidecar, hybrid dense + code-aware BM25 IDF search, and a generated `MEMORY.md` view.
 
-### 2.1 Projects: Partitioned Working Memory, Shared LTM (Implemented in `blast/projects.py`)
+### 2.1 Projects: Partitioned Working Memory, Shared LTM (Implemented in `blast/core/projects.py`)
 
 One `$BLAST_HOME` serves many repos. Component 1 belongs to a project; component 2 is shared (full rationale, alternatives and limitations: [`docs/design/projects.md`](docs/design/projects.md)):
 

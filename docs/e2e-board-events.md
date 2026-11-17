@@ -1,8 +1,8 @@
 # Board events: end-to-end test
 
-> **Out of date (2026-10-31).** `blast-server` now runs every role by default (`--no-agents` turns them off; there is no `--reviewer` flag), and agents only work on tasks tagged `auto`, so the hand-declared tasks below are never picked up. This walkthrough will be replaced by the planner end-to-end run (docs/design/planner.md, step 7).
+> **Out of date (2026-10-31).** `blast-server` now runs every role by default (`--no-agents` turns them off; there is no `--reviewer` flag), and agents only work on tasks tagged `auto`, so the hand-declared tasks below are never picked up. This walkthrough will be replaced by an end-to-end run on work items (see docs/design/work-items.md).
 
-Manual checks for [blackboard events](design/blackboard-events.md) with real `claude -p`
+Manual checks for [board events](design/board-messages-events.md) with real `claude -p`
 reviewer runs. Each reviewer round costs about $0.20–0.30 and takes 20–60s.
 
 Run everything from the `board-events-v2` worktree with `uv run`. It uses the worktree's own

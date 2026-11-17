@@ -1,10 +1,10 @@
 # Design: Projects — partitioned working memory, shared long-term memory
 
-**Status:** Implemented (2026-10-18) · **Code:** [`blast/projects.py`](../../blast/projects.py), [`blast/core.py`](../../blast/core.py), [`blast/cli/__init__.py`](../../blast/cli/__init__.py), [`blast/server.py`](../../blast/server.py) · **Tests:** [`tests/test_projects.py`](../../tests/test_projects.py), [`tests/test_dashboard.py`](../../tests/test_dashboard.py) · **Summary in:** [`ARCHITECTURE.md` §2.1](../../ARCHITECTURE.md)
+**Status:** Implemented (2026-10-18) · **Code:** [`blast/core/projects.py`](../../blast/core/projects.py), [`blast/core/engine.py`](../../blast/core/engine.py), [`blast/cli/__init__.py`](../../blast/cli/__init__.py), [`blast/server.py`](../../blast/server.py) · **Tests:** [`tests/test_projects.py`](../../tests/test_projects.py), [`tests/test_dashboard.py`](../../tests/test_dashboard.py) · **Summary in:** [`ARCHITECTURE.md` §2.1](../../ARCHITECTURE.md)
 
 ## 1. Problem
 
-Before this change one `$BLAST_HOME` held exactly one blackboard, one task queue, one `refs/` directory and the long-term memory (LTM). Separating work by repo or project left two options, both bad:
+Before this change one `$BLAST_HOME` held exactly one blackboard, one `refs/` directory and the long-term memory (LTM). Separating work by repo or project left two options, both bad:
 
 | Option | What breaks |
 |---|---|
@@ -17,7 +17,7 @@ LTM already has a `repo` scope; the blackboard had none. `ARCHITECTURE.md` liste
 
 **Goals**
 
-1. Each project's blackboard, task queue and companion files are isolated from every other project's.
+1. Each project's blackboard and companion files are isolated from every other project's.
 2. LTM stays one store, so learnings carry across projects, and a project can read narrowly (its own repo(s)) or broadly (everything).
 3. Agents get the right board without configuration in the common case: work in a repo, get that repo's board.
 4. It is never ambiguous which board a write goes to. A wrong guess is worse than a refusal.
@@ -41,7 +41,6 @@ $BLAST_HOME/
     <id>/
       project.json                             registration (the only mutable file)
       blackboard.jsonl                         this project's board (append-only, schema unchanged)
-      tasks.jsonl                              this project's task queue (append-only, schema unchanged)
       refs/                                    this project's companion files
 ```
 
@@ -64,7 +63,7 @@ A project carries `repos` (and `repo`, its primary/first entry), which is its de
 
 ### 4.2 Physical partition, not a `project` field in one log
 
-Each project has its own `blackboard.jsonl` and `tasks.jsonl`.
+Each project has its own `blackboard.jsonl`.
 
 *Why:*
 - **Isolation by construction.** A record can't land on the wrong board because of a missing or wrong field, and a filter bug can't leak another project's tasks into a turn's context.
@@ -96,13 +95,6 @@ Roots are resolved absolute paths. A root belongs to one project, but nested roo
 
 *Why the library ignores the cwd:* Python callers already pass state explicitly, and the cwd of a long-running worker is incidental. Env vars are the shared mechanism, just as `BLAST_HOME` already was.
 
-### 4.5 The task queue is partitioned too
-
-`tasks.jsonl` lives in the project, next to the board.
-
-*Why:* tasks are spawned from tasks (spikes) and carry project-local ids. A shared queue would need a project filter on every claim, which is the same problem as §4.2.
-
-*Consequence:* a worker claims from one project. A pool of workers serving several projects runs one claim loop per project (or one engine per project via `for_project`).
 
 ### 4.6 LTM stays shared; the project supplies the default scope (single or multi-repo)
 
@@ -165,7 +157,7 @@ The dashboard has a project picker next to the wordmark (open-task counts per pr
 
 ### 4.11 Migration
 
-`blast project migrate <id> [--root DIR]` moves a pre-project home's root `blackboard.jsonl`, `tasks.jsonl` and `refs/*` into `projects/<id>/`:
+`blast project migrate <id> [--root DIR]` moves a pre-project home's root `blackboard.jsonl` and `refs/*` into `projects/<id>/`:
 
 - **Rename, never rewrite** (`os.replace`), so records are byte-identical and `refs/...` paths stay valid.
 - The board and queue are renamed while holding the old file's `LOCK_EX`, so no writer is mid-append. A writer that already opened the old path appends to the same inode, which is now the project's file.
@@ -188,10 +180,10 @@ eng = BlastEngine(project="infra")        # or $BLAST_PROJECT; project="" = LTM 
 eng.declare_task(...)                    # writes projects/infra/blackboard.jsonl
 other = eng.for_project("blast")          # sibling engine, same home and embedder
 eng.resolve_ref("blast:b_16733e7a")       # cross-project read
-eng.blackboard_file, eng.tasks_file, eng.refs_dir, eng.project_dir   # raise NoProjectError when unbound
+eng.blackboard_file, eng.refs_dir, eng.project_dir   # raise NoProjectError when unbound
 ```
 
-CLI additions: `blast project init | ls | show | add-root | migrate`, a global `--project`, `mem query --scope`, and `setup claude --project` (pins `BLAST_PROJECT` in `settings.local.json`). `setup claude` now warns when no project claims the repo.
+CLI additions: `blast project init | ls | show | add-root | add-repo | migrate`, a global `--project`, `mem query --scope`, and `setup claude --project` (pins `BLAST_PROJECT` in `settings.local.json`). `setup claude` now warns when no project claims the repo.
 
 ## 6. Concurrency and crash safety
 
@@ -204,8 +196,8 @@ CLI additions: `blast project init | ls | show | add-root | migrate`, a global `
 
 | Area | Change |
 |---|---|
-| Python | **Breaking:** blackboard and task calls need `project=` or `$BLAST_PROJECT`; an unbound engine raises `NoProjectError`. LTM calls are unchanged. `blackboard_file`, `tasks_file` and `refs_dir` are now properties. |
-| On disk | Pre-project homes need `blast project migrate` once. `BlastEngine` no longer creates `blackboard.jsonl` or `tasks.jsonl` at the home root. |
+| Python | **Breaking:** blackboard calls need `project=` or `$BLAST_PROJECT`; an unbound engine raises `NoProjectError`. LTM calls are unchanged. `blackboard_file` and `refs_dir` are now properties. |
+| On disk | Pre-project homes need `blast project migrate` once. `BlastEngine` no longer creates `blackboard.jsonl` at the home root. |
 | CLI | `bb` commands require a project. Output gained the project id in a few places (`bb ls` empty message, hook text). |
 | HTTP | `project` param or body field; required when a home has more than one project. |
 | Learning ids | Now seeded with the project. Only a Phase-1 crash that straddles the upgrade could re-push a learning under a new id. |
@@ -213,7 +205,7 @@ CLI additions: `blast project init | ls | show | add-root | migrate`, a global `
 
 ## 8. Testing
 
-183 passed, 4 skipped (157 before). Existing board and task tests run against a registered `test` project via `fakes.bound_engine`. New coverage:
+(count at 2026-10-18: 183 passed, 4 skipped.) Existing board and task tests run against a registered `test` project via `fakes.bound_engine`. New coverage:
 
 - **Registry:** id validation, root ownership, nested roots, deepest-root-wins, component-wise parent matching, resolution order flag > env > cwd, unbound engine semantics (including rejection of relative file refs), `project=""`.
 - **Isolation:** same task id on two boards, tasks not claimable across projects, refs and path traversal confined to the project.

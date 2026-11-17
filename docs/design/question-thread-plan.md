@@ -1,7 +1,7 @@
 # 子线程方案：Reply / Retry / Resolve
 
 状态：问题根（等待人的 item）已实现；阻塞或失败的 item 尚未做。
-相关文档：`item-threads.md`（本方案改写其中的 "Reply semantics" 表，见第 9 节）。
+相关文档：`item-threads.md`（其中的 "Reply semantics" 表已按本方案改写）。线程视图还有「Open session」复制命令按钮；`bb attach`、软轮数上限未实现。
 
 ## 1. 目标
 - 一个 item 需要人介入时，人可以直接在 dashboard 里和 agent 来回讨论，不必跳到终端。

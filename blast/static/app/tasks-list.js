@@ -3,7 +3,7 @@
 //
 // row: { id, number, title, tip, dot, active, alert, waits, waitsTitle, runningTitle, mode, items, last }
 //
-// Two lines per task (docs/design/item-threads-mock-v4.html): the status dot, the title and an
+// Two lines per task: the status dot, the title and an
 // amber count of the items that wait for you; under it a faint meta line
 // "t14 · auto · 4 items · 2m", where a running agent takes the place of the age.
 import { html } from './html.js';

@@ -4,7 +4,7 @@ Status: accepted 2026-11-07. Alpha: no backward compatibility, old boards are no
 
 ## Problem
 
-`blackboard.jsonl` mixes what agents and people *say* (PLAN, REPORT, ...) with runtime
+`blackboard.jsonl` mixes what agents and people *say* (REPORT, ...) with runtime
 bookkeeping (AGENT_STARTED/FINISHED, STEP_START) and task metadata changes (TAG_TASK,
 EXTEND_BUDGET). All share one id counter, so `bb show` (which hides bookkeeping) shows
 gaps (t1.2, t1.4, t1.6 ...), STEP_START prints as an empty message, and readers filter
@@ -24,11 +24,12 @@ Both series are per task and independent. The id field is `id` (replaces `entry_
 
 ### Messages (`kind: "msg"`)
 
-PROPOSE, SPIKE_RESULT, CRITIQUE, DECIDER_CHECK, PLAN, REPORT, BLOCKED, HUMAN_REPLY, CHECKPOINT
-(and COMPACT_SUMMARY, still read), RESOLVE_TASK (carries the conclusion text).
+PROPOSE, SPIKE_RESULT, CRITIQUE, DECIDER_CHECK, REPORT, BLOCKED, ASK, HUMAN_REPLY, CHECKPOINT
+(and COMPACT_SUMMARY, still read), RESOLVE_TASK (carries the conclusion text), and the work-item
+messages ITEM, DROP, RETRY, HOLD, RELEASE, APPROVE, RESOLVE (the set is `MESSAGE_ACTIONS` in
+`blast/core/common.py`).
 Required: `id`, `task`, `kind`, `action`, `author`, `summary`, `timestamp`. Other fields
-per action as before. REPORT, BLOCKED and PLAN/`next` carry `plan` (the plan message id,
-formerly `plan_entry`); links are `{"relation", "id"}`.
+per action as before. Links are `{"relation", "id"}`.
 
 A message whose action has its own text field does not repeat it as `summary` on the board:
 ASK (`question`), BLOCKED and DROP (`reason`), HUMAN_REPLY, RESOLVE and APPROVE (`text`). Records
@@ -40,8 +41,8 @@ written before this may still carry both.
 |-----------------|---------|
 | `TASK_CREATED`  | replaces DECLARE_TASK: title, target, constraints, tags, budget_max_turns, max_cost_usd, author; `number` for a hand-written task id; optional summary, refs, metadata |
 | `TASK_UPDATED`  | metadata change: `changes` = {field: new value} over title, target, constraints, tags, budget_max_turns, max_cost_usd, status. Replaces TAG_TASK (`changes.tags` = the new full list) and EXTEND_BUDGET (`changes` = new `budget_max_turns` + `status: EXPLORING`); the person's text is kept as optional `reason` |
-| `STEP_START`    | a plan step started (`step`, `stage`, `stage_index`, `plan` = msg id, `role`, `model`) |
-| `AGENT_STARTED` | runner started a process (`role`, `pid`, `cwd`, `session_id`, ...; `step` and `plan` for a plan step) |
+| `TASK_SETTINGS` | task settings changed (see `EVENT_FIELDS` in `blast/core/common.py`) |
+| `AGENT_STARTED` | runner started a process (`role`, `pid`, `cwd`, `session_id`, ...) |
 | `AGENT_FINISHED`| runner process ended (`started` = event id of its AGENT_STARTED, `outcome`) |
 | `HARNESS_STEP`  | an in-process step of a flow acted on the task (`name`, `outcome`, optional `detail`) |
 | `ITEM_UPDATED`  | where a work item is now: `item`, `changes` = {field: new value, `null` clears}, `author`, optional `cause` = the record that caused it ([item-state.md](item-state.md)). Not shown in the thread or by `bb show --all` |
@@ -61,7 +62,7 @@ Writers write through `compact_record`.
 
 ### Rules
 
-- Events may reference messages (e.g. STEP_START.plan, AGENT_STARTED.plan); messages never
+- Events may reference messages; messages never
   reference events.
 - Task metadata (title, target, constraints, tags, budgets, status) is derived by replaying
   TASK_CREATED/TASK_UPDATED (and status transitions implied by messages, as today). There is
@@ -93,8 +94,8 @@ Choices made while implementing, beyond the design above:
   pre-`summary` text fields in `entry_text`, REPORT/BLOCKED without `plan`, and step runs
   without a `step` tag are no longer read. `pair_runs(step_id=, plan=)` and
   `attempts_for_step` keep only runs tagged with that step and plan.
-- **Retry counting.** Attempts are counted since the last progress record: any message, or a
-  TASK_CREATED / TASK_UPDATED event (`blast.harness.runs.is_progress`).
+- **Retry counting.** (Superseded.) Retries are now per item, capped by `max_attempts`; there is
+  no `is_progress` any more.
 - **Renames in the API.** `plan_entry_id` parameters are `plan_id`; `finish_run(task, started,
   ...)`; run summaries say `started`; an AGENT_STARTED's `work` names its message as `work.id`.
   `record_turn`, `decide_turn` and `resolve_task` no longer take a caller-fixed id.

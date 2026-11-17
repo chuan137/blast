@@ -4,7 +4,7 @@ Oct 20, 2026 · @Chuan Miao
 
 ## Context
 
-`proxy/logger_proxy.py` + `wrap_agent.sh` showed that an agent's whole session can be captured
+An early logging proxy showed that an agent's whole session can be captured
 at the model-API boundary, with no hooks and for any agent that honours a base-URL variable
 (Claude Code, Codex). This turns that capture into a memory source inside the blast lib:
 
@@ -12,8 +12,7 @@ at the model-API boundary, with no hooks and for any agent that honours a base-U
 - **Pipeline**: stage 1, a light model's yes/no gate. Stage 2, a real model writing memories.
 - **Event bus**: the interface between them (and anyone else). Append-only channels, served over SSE.
 
-Related: [`ltm-writes-v3.draft.md`](ltm-writes-v3.draft.md) (rubric, categories, `origin="curator"`),
-[`blackboard-events.md`](blackboard-events.md) (the server's existing SSE `/api/live`).
+Related: [`board-messages-events.md`](board-messages-events.md) (board records and the server's SSE `/api/live`).
 
 ## Flow
 
@@ -85,8 +84,8 @@ flowchart LR
 
 ## Open questions
 
-- [ ] **Per-turn LLM tax.** ltm-writes-v3 invariant 2 says no LLM call on ordinary turns; the gate is
-  exactly that, one light call per turn. Options: put the v3 mechanical signal scan (error->fix,
+- [ ] **Per-turn LLM tax.** An earlier (removed) LTM-writes draft wanted no LLM call on ordinary turns; the gate is
+  exactly that, one light call per turn. Options: put a mechanical signal scan (error->fix,
   revert, user correction) in front of the gate as a stage 0, or gate per session checkpoint
   instead of per turn. Proposed: a cheap rules prefilter as stage 0, measured on replayed logs.
 - [ ] **Bus retention.** Channels grow without bound (a turn event is up to ~40 KB). Rotate by size

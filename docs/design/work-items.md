@@ -1,11 +1,10 @@
 # Work items
 
-Status: built on branch `work-items` (tasks T1 to T9 of the implementation plan). It replaced the
-plan/stage/planner machinery in `blast/core/plans.py`, `blast/harness/decision.py`,
-`blast/harness/plan_harness.py` and `blast/flows/plan.py`, all deleted. Not yet run with real
-agents. Where the code differs from this text, see *As built* at the end.
-Implementation plan: [work-items-implementation.md](work-items-implementation.md). Follow-up:
-[nested-work-items.md](nested-work-items.md).
+Status: built. It replaced the plan/stage/planner machinery in `blast/core/plans.py`,
+`blast/harness/decision.py`, `blast/harness/plan_harness.py` and `blast/flows/plan.py`, all deleted.
+Where the code differs from this text, see *As built* at the end. The item state is now stored
+rather than derived: see [item-state.md](item-state.md), which supersedes the state table below.
+Follow-up: [nested-work-items.md](nested-work-items.md).
 
 ## Goal
 
@@ -16,19 +15,11 @@ dependencies. Nothing in admission, the scanner or the scheduler knows what a pl
 planner is. The planner stays as an agent role; its special-case code in the harness goes. A person
 uses the same records as the agents: they can add, approve, reject, drop, retry and hold work.
 
-## Today
+## Before
 
-- `decision.next_steps` turns plan state into `RunIntent`s with `step: StepRef` or
-  `planner: PlannerReason`. Seven planner triggers (`plan`, `reply`, `over_budget`, `finish`,
-  `escalated`, `stage_done`, `failed`) and a priority rule decide which comes first.
-- Gates read `intent.step.step_id` / `.plan` (`retry_gate`), a denied step becomes a
-  `BlockIntent` (`admit_decision`), and the scheduler reads `intent.step` for run keys, active-run
-  checks, `submit(step=...)` and blocks.
-- Plans are stages run in order, each a set of parallel steps; `next` moves between stages.
-- `flows/run_plan` drives one task as a loop over `decision_for`, alongside the scan loop.
-- A person can only answer a planner's `ask`.
-
-Any new kind of work therefore touches `decision`, `admit` and the scheduler.
+The old design (deleted) ran plans as stages of parallel steps, driven by `decision.next_steps`
+and `flows/run_plan`, with seven planner triggers. A person could only answer a planner's `ask`.
+See git history before the `work-items` merge.
 
 ## Principles
 
@@ -48,7 +39,8 @@ Any new kind of work therefore touches `decision`, `admit` and the scheduler.
   (it needs a person's approval before it starts; set by the harness, see *People*),
   `payload` (role-specific, opaque to the harness). Stored as an `ITEM` message. Whether an item
   writes the working tree comes from its role, not from the item.
-- **item state**, derived from the board. The first matching row wins:
+- **item state**. Now stored as `ITEM_UPDATED` and read with `fold` / `stored_state` in
+  `blast/core/items.py` ([item-state.md](item-state.md)). The original derivation, first matching row wins:
 
   | state | meaning |
   |---|---|
@@ -452,7 +444,7 @@ schedulers across machines.
 
 ## Build order
 
-Tasks and steps are in [work-items-implementation.md](work-items-implementation.md). In short:
+The order it was built in (history):
 
 1. Records and item state as pure functions in `blast/core/items.py`.
 2. Engine writes: `add`, `drop`, the item REPORT, runs keyed by item.
@@ -491,7 +483,7 @@ Differences between this document and the code on branch `work-items`:
 | Fields a director may set | `key`, `title`, `role`, `model`, `after`, `max_attempts`, `payload`, `group`. Not `final` or `approve`. |
 | Exit codes of `blast bb` writes | 3 when a rule refuses the write (nothing is written), 2 for bad input. |
 | Ad hoc runs | `submit(role)` without an item runs the role once on the task, under key `adhoc:<role>`. It is how a task driven by hand gets a turn. |
-| `blast bb reply` | Only answers a `human` item. The old path for a planner's `ask` went with `PLAN`. |
+| `blast bb reply` | Settles a `human` item, answers an item's `ask`, rejects, or (with `open`) adds a comment. |
 | Handler result that adds nothing | A task handler error, so an idle task cannot fire its handler on every scan. |
 | `fixed` task that is stuck | Closes ABANDONED even when the flow has items left. A person who wants to retry must hold the task first. |
 | `approve` and `fixed` tasks | Not applied: only a director REPORT sets `approve`. Still the open question below. |
