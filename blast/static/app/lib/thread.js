@@ -363,6 +363,10 @@ export function resumeCommand(thread) {
 export function questionStatus(it, thread, task) {
   const th = thread || {};
   if (it.state === 'dropped') return { tone: 'off', text: 'Dropped' };
+  // an answered ask resumes on its own: say so while the item runs again (no Resolve press is needed)
+  if (it.role !== 'human' && !!th.resolved && !it.waits_for && th.resolved.how !== 'approved' && (it.state === 'ready' || it.state === 'running')) {
+    return { tone: 'working', text: it.state === 'running' ? 'Resumed · the item runs again with your answer' : 'Resumed · the item runs again next' };
+  }
   if (it.role === 'human' ? it.state === 'done' : !!th.resolved && !it.waits_for) return { tone: 'done', text: 'Resolved' };
   if (it.role !== 'human' && !it.waits_for) return null;   // a root that stopped waiting without a resolution has no line
   if (th.commentRunning) return { tone: 'working', text: 'Unresolved · agent session working' };
@@ -470,7 +474,7 @@ export function composerModel(task, it, thread) {
   // Reply & resolve sends at once (no confirm): the text is the closing note, or the agent's proposed conclusion
   // when the box is empty; it sits next to Reply, after the other buttons
   const resolveBtn = root && it.state !== 'done' ? { act: 'resolve', label: 'Reply & resolve', kind: '', proposal: proposal,
-    needNote: kind.needNote, title: does.resolve + (proposal ? " With an empty box the note is the agent's proposed conclusion." : '') } : null;
+    needNote: kind.needNote, title: 'Manual override: ' + does.resolve + (proposal ? " With an empty box the note is the agent's proposed conclusion." : '') } : null;
   if (it.waits_for === 'approval' || human) b.push({ act: 'reject', label: 'Reject', kind: '', confirm: does.reject, title: 'Block the item with the text as the reason' });
   const sessionLost = root && !!(thread && thread.commentFailed && thread.commentFailed.resumeFailed);
   if ((ran && !root) || sessionLost) b.push({ act: 'fresh', label: 'Start fresh', kind: '', title: 'Reply in a new session instead of resuming the last one' });

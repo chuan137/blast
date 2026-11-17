@@ -1170,3 +1170,61 @@ def test_a_comment_turn_on_an_item_with_no_session_starts_fresh_then_resumes_its
     agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=comment_work(_state(engine, tid), "work"),
                                                            item="work"), _explorer(ok, seen))
     assert (seen[0].resume, seen[1].resume) == (False, True) and seen[1].session_id == seen[0].session_id
+
+
+# -- a comment turn that judges the reply an answer resumes the asked item ---------------------
+
+def _asked_task(engine, cwd):
+    """Item ``w`` ran (session ``s-w``) and asked; a person replied (open: the dashboard's default)."""
+    tid = "t_a"
+    engine.declare_task(tid, title="Asked", auto=True)
+    engine.add_items(tid, [Item("w", "Work", "explorer")], roles=PLAN_ROLES, from_handler=True)
+    s = _start(engine, tid, role="explorer", cwd=cwd, item="w", launch=_launch(session_id="s-w"))
+    engine.finish_run(tid, s["id"], "ok", session_id="s-w")
+    engine.ask_item(tid, "w", "Who owns the containers?")
+    return tid
+
+
+def _comment_turn(tmp_path, engine, cwd, tid, text, result):
+    from blast.core.items import comment_work
+    engine.reply_task(tid, text, item="w")
+    work = comment_work(_state(engine, tid), "w")
+    script = ("import json; print(json.dumps({'subtype': 'success', 'is_error': False, 'session_id': 's-w', "
+              f"'result': {result!r}}}))")
+    spec = RoleSpec(name="explorer", author="claude-explorer", timeout=30.0, resume=False,
+                    command=lambda ctx: [sys.executable, "-c", script])
+    return agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="w"), spec)
+
+
+def test_a_question_back_gets_an_answer_and_the_item_keeps_waiting(tmp_path, engine, project_root):
+    from blast.core.items import is_asked
+    cwd = str(project_root.resolve())
+    tid = _asked_task(engine, cwd)
+    out = _comment_turn(tmp_path, engine, cwd, tid, "why is .env root-owned?", "The installer ran as root.")
+    assert out["outcome"] == "ok"
+    t = _state(engine, tid)
+    assert is_asked(t["entries"], "w") and item_state(t, "w") == "waiting"
+    assert not any(e.get("resolve") for e in t["entries"])
+
+
+def test_an_answering_reply_resumes_the_item_without_a_resolve(tmp_path, engine, project_root):
+    from blast.core.items import is_asked
+    cwd = str(project_root.resolve())
+    tid = _asked_task(engine, cwd)
+    _comment_turn(tmp_path, engine, cwd, tid, "why is .env root-owned?", "The installer ran as root.")
+    _comment_turn(tmp_path, engine, cwd, tid, "go with recommendations",
+                  "Understood.\n<resolution>Use compose, as recommended.</resolution>")
+    t = _state(engine, tid)
+    resolved = [e for e in t["entries"] if e.get("resolve")]
+    assert len(resolved) == 1 and resolved[0]["text"] == "Use compose, as recommended."
+    assert resolved[0]["via"] == "explorer" and resolved[0]["action"] == "HUMAN_REPLY"
+    assert not is_asked(t["entries"], "w") and item_state(t, "w") == "ready"
+
+
+def test_a_resolution_on_an_item_that_is_not_asked_changes_nothing(tmp_path, engine, project_root):
+    cwd = str(project_root.resolve())
+    tid, work = _question_task(engine, cwd)  # a `human` item: only a person resolves it
+    spec = RoleSpec(name="planner", author="claude-planner", timeout=30.0, resume=False,
+                    command=lambda ctx: [sys.executable, "-c", COMMENT_OK.replace("Use 9443.", "<resolution>ok</resolution>")])
+    agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="q"), spec)
+    assert not any(e.get("resolve") or e.get("action") == "RESOLVE" for e in _state(engine, tid)["entries"])

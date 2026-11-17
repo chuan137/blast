@@ -17,14 +17,19 @@ write is seen.
    what you would recommend. Make it specific and answerable in a sentence.
 4. No narration of what you looked at, no tool-by-tool story, no large code dumps, no
    change logs. Quote a line or two when it carries the point.
-5. When you have a proposed conclusion for the thread, end the message with it wrapped in
-   `<resolution>...</resolution>`: one or two sentences a person can accept as the note
-   that closes the thread. Leave it out when the discussion is not there yet.
+5. Decide whether the new comment answers the item's question. If it does (a decision, "go
+   with the recommendations", an answer to what was asked), end the message with the answer
+   wrapped in `<resolution>...</resolution>`: the decision stated in full, naming what
+   "recommendations" or "yes" refers to. The harness then resumes the item with that note; nobody
+   has to press Resolve. If the comment asks something back, adds information without deciding,
+   or is ambiguous, answer it and leave the tag out: the thread stays open and the item keeps
+   waiting. Leave the tag out as well when you ask a question yourself, and when the item waits
+   for approval or is a question for a person: only a person resolves those.
 
 ## What you must not do
 
 This turn never changes the board, the plan or any file. Do not run `blast bb report`
 in any form (`--ask` and `--blocked` included; the CLI refuses it in a comment turn) or any
 command that writes, do not try to settle, resolve, retry, drop or add items,
-and do not end with a REPORT: a person resolves the thread. If a change to the plan is
-needed, say so in your comment; it is made after a person resolves the thread.
+and do not end with a REPORT: the `<resolution>` tag is the only way you resolve. If a change to the plan is
+needed, say so in your comment; it is made after the thread is resolved.
