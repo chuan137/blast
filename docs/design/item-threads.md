@@ -1,8 +1,6 @@
 # Item threads: reply to any item, a thread view, a session later
 
-Status: phases 1, 2 and 3 are built (branch `item-threads`); phase 4 is not started. Follows [work-items.md](work-items.md) (*People*). Mocks: v4 is the
-thread view built first ([png](item-threads-mock-v4.png), [html](item-threads-mock-v4.html)); v3 is the
-inline quick reply added later ([png](item-threads-mock-v3.png)). v1 and v2 are kept for reference.
+Status: phases 1, 2 and 3 are built; phase 4 is not started. Follows [work-items.md](work-items.md) (*People*). The design mocks (v1 to v4) were removed once the page was built; the dashboard under `blast/static` is the reference. Item state now lives on the board as `ITEM_UPDATED` events ([item-state.md](item-state.md)), so the "derived state" rules below describe what that state means, not how it is computed. Later changes: the main timeline shows one plain line per item (so the "main timeline: unchanged" and inline quick reply notes below are stale), and the thread view also has a "Reply & resolve" button. The "Message the planner" box is drawn but disabled (no endpoint).
 
 ## Problem
 

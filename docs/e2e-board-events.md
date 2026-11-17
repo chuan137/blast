@@ -1,8 +1,8 @@
 # Board events: end-to-end test
 
-> **Out of date (2026-11-17).** Agents only work on tasks whose run state is `running` (`blast set <task> --run running`), not tasks tagged `auto`, so the hand-declared tasks below are never picked up. `blast-server` has no `--reviewer` flag (it has `--no-agents`, `--reviewer-model`, `--reviewer-timeout`), and the implementer runs only with `--implementer`. The helper `scripts/e2e_board_events.py` no longer imports (it needs `blast.harness.decision`, which is gone). The doc and script should be rewritten or deleted together; see docs/design/planner.md.
+> **Out of date (2026-11-17).** Agents only work on tasks whose run state is `running` (`blast set <task> --run running`), not tasks tagged `auto`, so the hand-declared tasks below are never picked up. `blast-server` has no `--reviewer` flag (it has `--no-agents`, `--reviewer-model`, `--reviewer-timeout`), and the implementer runs only with `--implementer`. The helper `scripts/e2e_board_events.py` no longer imports (it needs `blast.harness.decision`, which is gone). The doc and script should be rewritten or deleted together.
 
-Manual checks for [blackboard events](design/blackboard-events.md) with real `claude -p`
+Manual checks for [board events](design/board-messages-events.md) with real `claude -p`
 reviewer runs. Each reviewer round costs about $0.20–0.30 and takes 20–60s.
 
 Run everything from the `board-events-v2` worktree with `uv run`. It uses the worktree's own
