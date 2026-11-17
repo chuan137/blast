@@ -361,6 +361,9 @@ class _Handler(BaseHTTPRequestHandler):
         tasks, referenced = dashboard.cached_fold(p.blackboard_file)
         # the file list without the files: a file's text is asked for when it is opened (/api/ref)
         files = dashboard.ref_listing(p.refs_dir, srv.home / "MEMORY.md", referenced)
+        # what each role's "default" is on this server (the cached tasks are shared: copy, don't edit)
+        defaults = dashboard.model_defaults(getattr(srv.scheduler, "specs", None))
+        tasks = [{**t, "model_defaults": defaults} for t in tasks]
         self._json(200, {"project": p.id, "tasks": tasks, "files": files})
 
     def _ref(self) -> None:
@@ -715,7 +718,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-v", "--verbose", action="store_true", help="log every request")
     parser.add_argument("--no-agents", action="store_true",
                         help="run no agents (planner, explorer, reviewer): dashboard and embeddings only")
-    parser.add_argument("--reviewer-model", help="model for reviewer rounds (default: Claude Code's)")
+    parser.add_argument("--reviewer-model", default="opus", help="model for reviewer rounds when the item names none (default opus)")
     parser.add_argument("--reviewer-timeout", type=float, default=600.0, help="seconds per round (default 600)")
     parser.add_argument("--planner-model", default="opus", help="model for planner runs (default opus)")
     parser.add_argument("--planner-timeout", type=float, default=600.0, help="seconds per run (default 600)")

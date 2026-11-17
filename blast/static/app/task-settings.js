@@ -1,7 +1,7 @@
 // Task settings, on the Audit page: how the selected task runs. Every control saves at once
 // (POST /api/tasks/config through onConfig) and the board comes back with the new state.
 //
-// task: { id, tags, held, max_cost_usd, max_attempts, models, model_roles, runs, items }
+// task: { id, tags, held, max_cost_usd, max_attempts, models, model_roles, model_defaults, runs, items }
 // onConfig(change) -> Promise: change is the endpoint's body without project/task
 import { useState } from 'preact/hooks';
 import { html } from './html.js';
@@ -47,6 +47,7 @@ export function TaskSettings({ task, onConfig }) {
   };
   const tags = (task.tags || []).filter((t) => t !== AUTO);
   const roles = task.model_roles || {};
+  const defaults = task.model_defaults || {};
   const stateHint = { idle: 'Nothing starts until you run it', running: 'The planner starts items as they become ready',
                       paused: 'Runs in flight finish; no new items start' }[state];
   const pct = cap ? Math.min(100, (spent / cap) * 100) : 0;
@@ -83,7 +84,7 @@ export function TaskSettings({ task, onConfig }) {
               <label key=${role}><span>${role}</span>
                 <select class=${'ts-input' + ((task.models || {})[role] ? ' is-set' : '')} disabled=${busy} value=${(task.models || {})[role] || ''}
                   onChange=${(e) => save({ models: { ...(task.models || {}), [role]: e.target.value } })}>
-                  <option value="">default</option>
+                  <option value="">${defaults[role] ? `default (${defaults[role]})` : 'default'}</option>
                   ${roles[role].map((m) => html`<option key=${m} value=${m}>${m}</option>`)}
                 </select></label>`)}
           </div>

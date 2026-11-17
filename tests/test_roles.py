@@ -410,6 +410,15 @@ def test_server_runs_every_role_unless_told_not_to():
     assert specs["planner"].env(ctx())["BLAST_PLAN_ROLES"] == "explorer,reviewer"
 
 
+def test_server_default_models_follow_the_flags():
+    from blast.dashboard import model_defaults
+    specs = _server_specs("--implementer")
+    assert model_defaults(specs) == {"planner": "opus", "explorer": "sonnet", "implementer": "sonnet", "reviewer": "opus"}
+    specs = _server_specs("--reviewer-model", "haiku", "--explorer-model", "opus")
+    assert model_defaults(specs) == {"planner": "opus", "explorer": "opus", "reviewer": "haiku"}
+    assert model_defaults(None) == {}
+
+
 def test_server_runs_the_implementer_only_when_asked():
     specs = _server_specs("--implementer", "--implementer-model", "opus")
     assert set(specs) == {"planner", "explorer", "reviewer", "implementer"}

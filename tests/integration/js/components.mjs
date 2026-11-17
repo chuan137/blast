@@ -124,6 +124,14 @@ ui.renderAudit(ac, { task: { id: 't_1', tags: [], runs: [], items: [] }, onConfi
 await tick();
 assert.ok(ac.querySelector('.ts-row'), 'a selected task draws its settings rows');
 
+const defaultOption = (role) => [...ac.querySelectorAll('.ts-models label')].find(l => l.querySelector('span').textContent === role).querySelector('option[value=""]').textContent;
+ui.renderAudit(ac, { task: { id: 't_1', tags: [], runs: [], items: [], model_roles: { planner: ['sonnet', 'opus'], reviewer: ['sonnet', 'opus'] },
+  model_defaults: { planner: 'opus' }, models: { reviewer: 'sonnet' } }, onConfig() {} });
+await tick();
+assert.equal(defaultOption('planner'), 'default (opus)');
+assert.equal(defaultOption('reviewer'), 'default', 'no known default: plain default');
+assert.equal(ac.querySelectorAll('.ts-models select')[1].value, 'sonnet', 'an override still shows its own model');
+
 // --- clear
 ui.clear(ac);
 assert.equal(ac.innerHTML, '');

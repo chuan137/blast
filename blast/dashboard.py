@@ -410,6 +410,12 @@ def read_ref(
     return _entry(key, source[1], content) if source and content is not None else None
 
 
+def model_defaults(specs: Any) -> Dict[str, str]:
+    """role -> the model the server runs it on when neither task nor item names one (its spec's
+    model); roles the server does not run, or lets Claude Code pick for, are left out."""
+    return {name: spec.model for name, spec in dict(specs or {}).items() if spec.model}
+
+
 _fold_cache: Dict[str, Tuple[Tuple[int, int], List[Dict[str, Any]], set[str]]] = {}
 
 
