@@ -361,19 +361,14 @@ def _bad(tmp_path):
 
 
 def test_malformed_exchanges_are_skipped_and_counted_not_fatal(tmp_path, caplog):
+    import logging
     from blast.extract import textstream
     log = _bad(tmp_path)
     stats = {}
-    got = textstream.extract(log.path, stats=stats)
-    assert {"before", "after"} <= {t["user"] for t in got}
-    assert stats["skipped"] >= 6 and "skipped" in caplog.text.lower() or stats["skipped"] >= 6
-
-
-def test_malformed_exchange_logs_a_warning(tmp_path, caplog):
-    import logging
-    log = _bad(tmp_path)
     with caplog.at_level(logging.WARNING, logger="blast.extract"):
-        extract(log.path)
+        got = textstream.extract(log.path, stats=stats)
+    assert {"before", "after"} <= {t["user"] for t in got}
+    assert stats["skipped"] >= 6
     assert "skipped" in caplog.text
 
 
@@ -548,12 +543,6 @@ def test_list_of_bare_strings_as_tool_result_content_keeps_the_exchange(tmp_path
     assert st["skipped"] == 0 and "after" in got[0]["transcript"] and "plain" in got[0]["transcript"]
 
 
-def test_short_bearer_tokens_are_redacted():
-    from blast.extract.textstream import _redact
-    assert "abc.def.ghi" not in _redact("Authorization: Bearer abc.def.ghi") and "abc.def.ghi" not in _redact("curl -H 'bearer abc.def.ghi'")
-    assert _redact("the bearer of bad news") == "the bearer of bad news"
-
-
 # -- structural identity: no conversation is "main" (T17, review b_e43cae7b) ----------------------
 
 def _score(log, subs, typed):
@@ -641,12 +630,13 @@ def test_tool_result_content_with_none_and_numbers_keeps_the_exchange(tmp_path):
 
 
 @pytest.mark.parametrize("t,secret", [("Authorization: Bearer abcdefgh", "abcdefgh"), ("curl -H 'Authorization: Bearer: abc123def456'", "abc123def456"),
-                                      ("header is \"Bearer abcdefghij\"", "abcdefghij")])
+                                      ("header is \"Bearer abcdefghij\"", "abcdefghij"),
+                                      ("Authorization: Bearer abc.def.ghi", "abc.def.ghi"), ("curl -H 'bearer abc.def.ghi'", "abc.def.ghi")])
 def test_short_bearer_tokens_are_hidden(t, secret):
     assert secret not in _redact(t) and "[REDACTED]" in _redact(t)
 
 
-@pytest.mark.parametrize("t", ["the Bearer authentication scheme is used", "bearer token missing", "a bearer of news"])
+@pytest.mark.parametrize("t", ["the Bearer authentication scheme is used", "bearer token missing", "a bearer of news", "the bearer of bad news"])
 def test_bearer_prose_is_kept(t):
     assert _redact(t) == t
 

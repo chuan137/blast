@@ -124,15 +124,6 @@ class FakeEmbedder:
         return out
 
 
-class ExplodingEmbedder:
-    """Fails on use: proves a code path never embeds."""
-
-    model_id = "exploding"
-
-    def encode(self, texts):
-        raise AssertionError("embedder should not have been used")
-
-
 class SlowEmbedder(FakeEmbedder):
     """Blocks its first encode (the server's warmup load) until release() is called."""
 

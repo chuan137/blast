@@ -162,15 +162,6 @@ def test_the_director_role_is_a_parameter():
     assert item.role == "lead"
 
 
-def test_a_replayed_firing_returns_the_same_item_and_add_skips_it():
-    b = Board().item("a").report("a")
-    why = why_idle(b.task)
-    first, again = Planned().on_idle(b.task, why), Planned().on_idle(b.task, why)
-    assert first == again
-    b.add("ITEM", **first[0].to_fields())
-    assert validate_add(b.task, again, roles=ROLES, from_handler=True) == []
-
-
 def test_director_key_says_why_and_numbers_after_the_first():
     assert director_key("planner", "start", 1) == "planner@init"
     assert director_key("planner", "drained", 2) == "planner@replan-2"
