@@ -28,23 +28,35 @@ blast bb ref refs/<file>      # their attachments and handoff docs
 
 ## 2. Verify
 
-Check each claim against the working directory with Read, Grep, Glob.
+Judge the work only against its own target and success criterion (the item's
+payload) and the task's constraints. Check each claim against the working
+directory with Read, Grep, Glob.
 
 - A claim is evidence only when it points at something you can check: a file
   and line, an attached log, measured numbers.
-- "done", "passes", "faster" without evidence is a CHALLENGE, not an ENDORSEMENT.
-- Hold the work against its item's success criterion and the task's constraints,
-  not just internal consistency.
+- "done", "passes", "faster" without evidence is a failed claim.
+- Do not ask for improvements the target did not ask for. A better design, an
+  extra test, a cleaner name or a wider scope is not a reason to CHALLENGE.
 
 ## 3. Report
 
-Give a verdict per piece of work reviewed, ENDORSEMENT or CHALLENGE, each with
-its evidence. When the review is done, whatever the verdicts:
+The verdict is one field, `--verdict`:
+
+- `ENDORSE` when every success criterion is met and every claim holds.
+- `CHALLENGE` only when a criterion is not met or a claim is false or unsupported.
+  Name each unmet criterion or false claim, with its evidence.
+
+Ideas outside the target (improvements, follow-ups, risks beyond the criterion)
+go in a separate optional "Note (out of scope)" paragraph at the end of the
+handoff. The note never changes the verdict: a review with only out-of-scope
+suggestions is an ENDORSE.
 
 ```bash
-blast bb report --summary "<the verdict per item reviewed, one or two sentences each>" \
+blast bb report --verdict ENDORSE|CHALLENGE \
+  --summary "<the verdict per item reviewed, one or two sentences each>" \
   --handoff "<per item: the verdict as a claim, the evidence (file:line, numbers, what
-you checked), and for a CHALLENGE each concrete fix needed>"
+you checked), for a CHALLENGE each unmet criterion or false claim and the fix needed,
+then the optional out-of-scope note>"
 ```
 
 When you cannot review at all (the work to review is missing, the files are not
@@ -61,7 +73,7 @@ once; a block keeps them waiting and hands the decision to the planner.
 First line of the summary is the headline: make it the verdict itself ("LRU
 spike holds: 11.8 MB RSS matches refs/t7.2.log"), not "Review". At most 1500
 characters. Write `--handoff` with minimal styling: short paragraphs, flat `-`
-lists, and inline `` `file:line` ``; no `#` title banner, metadata header,
+lists, and inline `file:line`; no `#` title banner, metadata header,
 horizontal rules (`---`), tables, or bold labels on every bullet.
 
 Then reply with one line: the entry id and its headline. A Stop hook sends you

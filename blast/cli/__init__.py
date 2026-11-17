@@ -87,6 +87,7 @@ from ..core import (
     normalize_tags,
 )
 from . import style
+from ..agents import REVIEWER
 from ..agents.prompting import after_lines, item_line, item_work, payload_lines, retry_lines
 from ..agents.runs import running_keys
 from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
@@ -1507,6 +1508,14 @@ def cmd_report(args, eng):
         raise CliError("blast bb report needs --summary (or --blocked --reason ... when the item cannot be met)")
     if learns and not args.close:
         raise CliError("--learning and --learnings go with --close")
+    verdict = (args.verdict or "").upper() or None
+    cur = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
+    if cur is not None and cur.role == REVIEWER and not verdict:
+        raise CliError("a reviewer's REPORT needs --verdict ENDORSE (every criterion met, every claim true) or "
+                       "CHALLENGE (a criterion is not met or a claim is false); ideas beyond the target go in "
+                       "the handoff as a note and never change the verdict")
+    if verdict and cur is not None and cur.role != REVIEWER:
+        raise CliError("--verdict is only for a reviewer item's REPORT")
     roles = _roles()
     items = _items_arg(args.items) if args.items is not None else None
     if items:
@@ -1516,7 +1525,7 @@ def cmd_report(args, eng):
     try:
         eid = eng.report_item(tid, key, summary, roles=roles, items=items, drop=_split_ids(args.drop),
                               retry=_split_ids(args.retry), close=close, refs=_split_ids(args.ref),
-                              author=_author(args), before_write=attach)
+                              verdict=verdict, author=_author(args), before_write=attach)
     except BaseException:
         _unattach(eng, copied)
         raise
@@ -2261,6 +2270,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--item", help="the item key (default $BLAST_ITEM)")
     sp.add_argument("--attach", action="append", help="attach a project file in place, or copy an external file into refs/")
     sp.add_argument("--handoff", help="handoff doc text (text, -, or @file), saved as refs/<entry>-handoff.md")
+    sp.add_argument("--verdict", type=str.upper, choices=["ENDORSE", "CHALLENGE"],
+                    help="reviewer items: ENDORSE when the target and success criterion are met, CHALLENGE only "
+                         "when a criterion is not met or a claim is false")
     sp.add_argument("--blocked", action="store_true",
                     help="the success criterion cannot be met: write BLOCKED with --reason instead of a REPORT")
     sp.add_argument("--reason", help="with --blocked: why (text, -, or @file)")

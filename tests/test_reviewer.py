@@ -2,6 +2,7 @@
 import io
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -9,7 +10,7 @@ from blast.agents import REVIEWER, REVIEWER_AUTHOR
 from blast.agents.prompting import item_work
 from blast.agents.runner import RunAssignment, RunContext
 from blast.reviewer import INSTRUCTIONS, build_command, reviewer_env, reviewer_spec
-from blast.core.items import Item, RoleTraits, items_of
+from blast.core.items import Item, ItemRejected, RoleTraits, items_of
 from blast.reviewer.hook import hook_stop, reviewer_due
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
@@ -186,3 +187,20 @@ def test_hook_on_an_item_run_waits_for_its_report_or_block(engine, tmp_path):
     assert json.loads(hook_stop(io.StringIO("{}"), env))["decision"] == "block"
     engine.report_item("t1", "check", "Holds.", roles=ROLES)
     assert hook_stop(io.StringIO("{}"), env) is None
+
+
+def test_reviewer_verdict_is_a_parsed_field_and_out_of_scope_notes_do_not_change_it(engine):
+    _item_task(engine)
+    with pytest.raises(ItemRejected):
+        engine.report_item("t1", "check", "Holds.", roles=ROLES, verdict="MAYBE")
+    handoff_note = "Holds. Note (out of scope): a cache benchmark would be nice."
+    engine.report_item("t1", "check", handoff_note, roles=ROLES, verdict="endorse")
+    rec = [e for e in engine.get_blackboard_state()["tasks"]["t1"]["entries"] if e.get("item") == "check"][-1]
+    assert rec["action"] == "REPORT" and rec["verdict"] == "ENDORSE"
+
+
+def test_reviewer_prompts_judge_only_against_the_target():
+    for name in ("review_step.md", "review_turn.md"):
+        text = (Path(__file__).parent.parent / "blast" / "prompts" / "reviewer" / name).read_text()
+        assert "only against" in text and "never changes the verdict" in text
+        assert "CHALLENGE" in text and "out-of-scope" in text or "out of scope" in text

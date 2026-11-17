@@ -61,6 +61,7 @@ from .items import (
     AUTO_TAG,
     BLOCKED,
     CLOSED,
+    REVIEW_VERDICTS,
     DEFAULT_HARNESS_AUTHOR,
     DEFAULT_MAX_COST_USD,
     DROP,
@@ -1510,6 +1511,7 @@ class BlackboardMixin:
         retry: Optional[Sequence[str]] = None,
         close: Union[None, str, Mapping[str, Any]] = None,
         refs: Optional[List[str]] = None,
+        verdict: Optional[str] = None,
         author: str = "agent",
         before_write: Optional[Callable[[str], List[str]]] = None,
     ) -> str:
@@ -1524,6 +1526,10 @@ class BlackboardMixin:
         append, as resolve_task does. ItemRejected, writing nothing, when any rule is broken.
         ``before_write(id)`` may attach files: it gets the REPORT id and returns refs. Returns the REPORT id."""
         summary = _require_summary(summary)
+        if verdict is not None:
+            verdict = str(verdict).strip().upper()
+            if verdict not in REVIEW_VERDICTS:
+                raise ItemRejected(f"verdict must be one of {REVIEW_VERDICTS}, got {verdict!r}")
         batch = self._as_items(items)
         drop_keys = self._keys(drop, "drop")
         retry_keys = self._keys(retry, "retry")
@@ -1554,6 +1560,8 @@ class BlackboardMixin:
                 "author": author, "item": key, "summary": summary,
                 "refs": list(refs or []) + [r for r in (extra or []) if r not in (refs or [])],
             }
+            if verdict:
+                fields["verdict"] = verdict
             if batch:
                 fields["items"] = [it.key for it in batch]
             if drop_keys:

@@ -28,13 +28,17 @@ round, so stay consistent, and say so explicitly if new evidence changes your mi
 
 ## 2. Verify
 
+Judge only against the task's target and constraints and the entry's own claims.
+Do not CHALLENGE for improvements nobody asked for; put such ideas in a separate
+optional out-of-scope note line in the critique, which never changes the verdict.
+
 Check the entry's claims against the working directory with Read, Grep, Glob.
 
 - A claim is evidence only when it points at something you can check: a file
   and line, an attached log, measured numbers in `data`.
 - "done", "passes", "faster" without evidence is a CHALLENGE, not an ENDORSEMENT.
-- Hold it against the task's target and every constraint, not just internal
-  consistency.
+- ENDORSEMENT when the target is met and every claim holds; CHALLENGE only when
+  a criterion is not met or a claim is false.
 
 ## 3. Critique
 
