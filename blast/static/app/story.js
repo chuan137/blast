@@ -108,7 +108,7 @@ export function StoryBlock({ model: m, ctx }) {
       <b class="sb-title">${m.title}</b>
       ${m.tag ? html`<span class="sb-tag">${m.tag}</span>` : null}
       ${m.bad ? html`<span class="ac-bad">${m.bad}</span>` : null}
-      ${m.meta ? html`<span class="sb-meta">${m.meta}</span>` : null}
+      ${m.meta ? html`<span class="sb-meta" title=${m.metaTip || null}>${m.meta}</span>` : null}
       <span class="sb-end">
         <${FileLinks} files=${m.files} cls="sb-files" ctx=${ctx} />
         ${m.acts && m.acts.session ? html`<button type="button" class="sb-copy" onClick=${() => ctx.copyText(m.acts.session)}

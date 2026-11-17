@@ -149,16 +149,18 @@ export function renderStoryBlock(task, b) {
 
   var spec = null;   // the brief heads the item's thread, not the timeline
 
-  var meta = [];
+  var meta = [], metaTip = [];
   if (runs.length) {
     var secs = 0, timed = false;
     runs.forEach(function(r) {
       if (r.finished_at && r.started_at) { secs += r.finished_at - r.started_at; timed = true; }
     });
-    meta.push(fmtClock(run.started_at));
-    if (timed) meta.push(Math.round(secs) + 's');
+    meta.push(fmtClock(run.started_at));   // the row shows only the time; the rest is its hover
+    if (timed) metaTip.push(Math.round(secs) + 's');
     // the item's cost comes from the stored fold (the total across its attempts), not summed from runs here
-    if (typeof it.cost_usd === 'number' && it.cost_usd > 0) meta.push('$' + it.cost_usd.toFixed(3));
+    if (typeof it.cost_usd === 'number' && it.cost_usd > 0) metaTip.push('$' + it.cost_usd.toFixed(3));
+    if (runs.length > 1) metaTip.push(runs.length + ' attempts');
+    if (run && runModelName(run)) metaTip.push(runModelName(run));
   } else if (b.ts && st !== 'planned' && st !== 'you') {
     meta.push(fmtClock(b.ts));   // no run of its own (a report written outside a run): when it said it
   }
@@ -188,7 +190,7 @@ export function renderStoryBlock(task, b) {
     ask: question ? { name: asker.role || '', hue: asker.role && ROLE_HUE[asker.role] || 'var(--text-sub)',
       verb: st === 'done' ? 'asked' : 'asks you' } : null,
     tag: question ? '' : tag || '', bad: bad ? run.outcome : '',
-    meta: meta.join(' · '), bodyHtml: body, answer: answer, spec: spec,
+    meta: meta.join(' · '), metaTip: metaTip.join(' · '), bodyHtml: body, answer: answer, spec: spec,
     changes: null, actions: actionsModel,   // the item's changes are in its thread
     files: files.map(fileModel), thread: link,
     // the hover actions: reply in the item's thread (where its composer takes one) and copy the session's
