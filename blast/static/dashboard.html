@@ -2099,6 +2099,7 @@
     // Workspace files (anything outside refs/) are fetched read-only from /api/file
     // when opened, and cached per project. An entry is a file or {error}.
     var PROJECT_FILES = {};
+    var WORKTREE_PREFIX = 'worktree:';
     var projectFileFetches = {};
 
     function getFile(key) {
@@ -2112,8 +2113,9 @@
       if (projectFileFetches[key]) return projectFileFetches[key];
       // refs and MEMORY.md are listed without their text (/api/state): their text comes from /api/ref
       var listed = FILES_DATA[key] && FILES_DATA[key].lazy;
-      var url = (listed ? '/api/ref?' : '/api/file?') + (currentProjectId ? 'project=' + encodeURIComponent(currentProjectId) + '&' : '') +
-        (listed ? 'key=' : 'path=') + encodeURIComponent(key);
+      var wt = key.indexOf(WORKTREE_PREFIX) === 0;  // a worktree task's output: its state, files and diff
+      var url = (wt ? '/api/worktree?' : listed ? '/api/ref?' : '/api/file?') + (currentProjectId ? 'project=' + encodeURIComponent(currentProjectId) + '&' : '') +
+        (wt ? 'task=' + encodeURIComponent(key.slice(WORKTREE_PREFIX.length)) : (listed ? 'key=' : 'path=') + encodeURIComponent(key));
       var project = currentProjectId;
       var req = fetch(url)
         .then(function(r) {
@@ -2367,6 +2369,7 @@
       const select = document.getElementById('inspector-file-selector');
       const taskFiles = task ? (task.files || []).concat((task.changed_files || []).map(function(c) { return c.path; })) : [];
       const allUnique = Array.from(new Set(taskFiles.map(function(f) { return resolveFileKey(f) || f; })));
+      if (task && task.worktree && isServerMode) allUnique.unshift(WORKTREE_PREFIX + task.id);  // beside the handoffs
       const switchedTask = tabsTaskId !== currentTaskId;
       tabsTaskId = currentTaskId;
 

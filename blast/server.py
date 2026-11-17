@@ -32,6 +32,9 @@ Dashboard (one server serves every project of the home):
                                     "held", "idle"; blast.dashboard.items_view)
     GET  /api/git?project=ID&task=T  the task's worktree (or checkout) now: path, exists, branch, dirty
                                     files, commits ahead/behind the root branch, merged; read-only
+    GET  /api/worktree?project=ID&task=T  a worktree task's output: the state of /api/git plus state
+                                    (active|merged|removed|absent), merge_commit, files (+/- lines),
+                                    diff, and content (the same as a markdown document)
     GET  /api/live?project=ID       server-sent events: "refresh" on that blackboard's change
     GET  /api/file?project=ID&path=P  a workspace file a task cites, read-only: P is relative to
                                     one of the project's roots (or absolute inside one); hidden
@@ -243,6 +246,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/file": self._file,
             "/api/ref": self._ref,
             "/api/git": self._git,
+            "/api/worktree": self._worktree,
             "/api/bus": self._bus_channels,
             "/api/bus/*": self._bus_stream,
             "/static/*": self._static,
@@ -401,6 +405,18 @@ class _Handler(BaseHTTPRequestHandler):
         if t is None:
             raise HTTPError(404, f"unknown task {ident!r}")
         self._json(200, gitstate.task_git_state(p.roots, t["id"], bool(t.get("worktree"))))
+
+    def _worktree(self) -> None:
+        """A worktree task's output (state, changed files, diff), read-only."""
+        p = self.server.project(self._query("project"))
+        ident = self._query("task") or ""
+        tasks, _ = dashboard.cached_fold(p.blackboard_file)
+        t = next((t for t in tasks if ident in (t["id"], t.get("label"))), None)
+        if t is None:
+            raise HTTPError(404, f"unknown task {ident!r}")
+        if not t.get("worktree"):
+            raise HTTPError(404, f"task {t['id']} has no worktree")
+        self._json(200, gitstate.task_worktree_output(p.roots, t["id"]))
 
     def _live(self) -> None:
         """Push a refresh event whenever the project's blackboard.jsonl changes."""

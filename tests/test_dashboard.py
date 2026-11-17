@@ -792,3 +792,51 @@ def test_item_resolve_refusal_reaches_the_page_with_its_message(board, monkeypat
     monkeypatch.setattr(BlastEngine, "resolve_item", refuse)
     code, res = _act(srv, "resolve", item="bad")
     assert code == 409 and "with a note" in res["error"]
+
+
+def test_worktree_output_endpoint(git_project):
+    srv, root = git_project
+    q = "/api/worktree?project=demo&task=t_test1"
+    assert call(srv, "GET", "/api/worktree?project=demo&task=t_plain")[0] == 404  # no worktree: no output
+    code, res = call(srv, "GET", q)  # declared, not made yet
+    assert code == 200 and res["state"] == "absent" and res["files"] == []
+
+    wt = root / ".worktrees" / "t_test1"
+    _sh(root, "worktree", "add", "-b", "blast/t_test1", str(wt), "HEAD")
+    (wt / "b.txt").write_text("b\n")
+    _sh(wt, "add", "."), _sh(wt, "commit", "-m", "work")
+    (wt / "new.txt").write_text("n\n")
+    code, res = call(srv, "GET", q)
+    assert code == 200 and res["state"] == "active" and res["branch"] == "blast/t_test1"
+    assert res["path"] == str(wt.resolve()) and res["merge_commit"] is None
+    assert {f["path"] for f in res["files"]} == {"b.txt", "new.txt"}
+    assert "+++ b/b.txt" in res["diff"] and "```diff" in res["content"]
+    assert "blast/t_test1" in res["content"] and "`b.txt`" in res["content"]
+
+    (wt / "new.txt").unlink()
+    _sh(root, "merge", "--no-ff", "-m", "Merge branch 'blast/t_test1'", "blast/t_test1")
+    merge = subprocess_out(root, "rev-parse", "HEAD")
+    _sh(root, "worktree", "remove", "--force", str(wt))
+    code, res = call(srv, "GET", q)  # branch kept: merge found by ancestry
+    assert res["state"] == "merged" and res["merge_commit"] == merge
+    assert [f["path"] for f in res["files"]] == ["b.txt"] and "merge commit" in res["content"]
+    _sh(root, "branch", "-d", "blast/t_test1")
+    code, res = call(srv, "GET", q)  # branch deleted too: merge found by its message
+    assert res["state"] == "merged" and res["merge_commit"] == merge
+
+
+def subprocess_out(cwd, *args):
+    import subprocess
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_worktree_removed_without_merge(git_project):
+    srv, root = git_project
+    wt = root / ".worktrees" / "t_test1"
+    _sh(root, "worktree", "add", "-b", "blast/t_test1", str(wt), "HEAD")
+    (wt / "b.txt").write_text("b\n")
+    _sh(wt, "add", "."), _sh(wt, "commit", "-m", "work")
+    _sh(root, "worktree", "remove", "--force", str(wt))
+    code, res = call(srv, "GET", "/api/worktree?project=demo&task=t_test1")
+    assert res["state"] == "removed" and res["merge_commit"] is None
+    assert [f["path"] for f in res["files"]] == ["b.txt"]

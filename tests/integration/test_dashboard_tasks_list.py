@@ -266,3 +266,9 @@ def test_the_title_bar_shows_what_the_task_has_cost_against_its_cap():
     assert _run_cost_fact({"runs": runs}) == {"text": "$1.25", "over": False}
     assert _run_cost_fact({"runs": runs, "max_cost_usd": 5}) == {"text": "$1.25 / $5.00", "over": False}
     assert _run_cost_fact({"runs": runs, "max_cost_usd": 1.25}) == {"text": "$1.25 / $1.25", "over": True}
+
+
+def test_the_file_picker_offers_a_worktree_task_its_worktree_output():
+    html = ui_html().decode()
+    assert "WORKTREE_PREFIX + task.id" in html and "task && task.worktree && isServerMode" in html
+    assert "'/api/worktree?'" in html
