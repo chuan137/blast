@@ -14,7 +14,8 @@ export function taskState(task) {
 }
 
 export function spentUsd(task) {
-  return (task.runs || []).reduce((n, r) => n + (typeof r.cost_usd === 'number' ? r.cost_usd : 0), 0);
+  return (task.runs || []).reduce((n, r) => n + (typeof r.cost_usd === 'number' ? r.cost_usd
+    : r.live && typeof r.live.cost_usd === 'number' ? r.live.cost_usd : 0), 0);
 }
 
 function stateChange(from, to) {

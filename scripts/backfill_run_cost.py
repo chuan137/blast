@@ -48,20 +48,23 @@ def main() -> int:
         for i, r in enumerate(recs):
             if not (r and r.get("action") == "AGENT_FINISHED" and r.get("started") in started):
                 continue
-            if r.get("outcome") != "abandoned" or r.get("cost_usd") or (r.get("data") or {}).get("recovered_from"):
+            if r.get("outcome") != "abandoned" or r.get("cost_usd") is not None or (r.get("data") or {}).get("recovered_from"):
                 continue
-            if r.get("timestamp", 0) < since:
+            if (r.get("timestamp") or 0) < since:
                 continue
             s = started[r["started"]]
             sid, t0 = s.get("session_id"), s.get("timestamp")
             if not sid or not isinstance(t0, (int, float)):
                 continue
             later = [x["timestamp"] for x in started.values()
-                     if x is not s and x.get("session_id") == sid and x.get("timestamp", 0) > t0]
-            rec = recover(home, sid, t0, min([r["timestamp"]] + later))
+                     if x is not s and x.get("session_id") == sid
+                     and isinstance(x.get("timestamp"), (int, float)) and x["timestamp"] > t0]
+            end = r.get("timestamp")
+            rec = recover(home, sid, t0, min(([end] if isinstance(end, (int, float)) else []) + later, default=None))
             if not rec:
                 continue
-            when = datetime.fromtimestamp(r["timestamp"]).strftime("%m-%d %H:%M")
+            when = (datetime.fromtimestamp(r["timestamp"]).strftime("%m-%d %H:%M")
+                    if isinstance(r.get("timestamp"), (int, float)) else "??-?? ??:??")
             print(f"{when} {r.get('task')} {r['id']} session {sid[:8]}: {rec['calls']} calls, "
                   f"out {rec['usage']['out']}, cost {rec['cost_usd']}")
             if rec["cost_usd"] is None:

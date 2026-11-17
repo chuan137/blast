@@ -107,3 +107,22 @@ def recovered_fields(rec: Dict[str, Any]) -> Dict[str, Any]:
     """The AGENT_FINISHED ``data`` fields a recovery adds (the cost itself goes in ``cost_usd``)."""
     return {"usage": rec["usage"], **({"models": rec["models"]} if rec["models"] else {}),
             "cost_estimated": True, "recovered_from": "proxy", "api_calls": rec["calls"]}
+
+
+def fuller_usage(usage: Optional[Dict[str, Any]], rec: Optional[Dict[str, Any]]) -> Optional[Dict[str, int]]:
+    """The proxy's usage when it saw more tokens than the result's ``usage`` (Claude's result can cover
+    only its last turn), else None. The cost stays Claude's own ``total_cost_usd``."""
+    if not rec:
+        return None
+    mine = sum(v for v in (usage or {}).values() if isinstance(v, (int, float)) and not isinstance(v, bool))
+    return dict(rec["usage"]) if sum(rec["usage"].values()) > mine else None
+
+
+def live(home: Path, run: Dict[str, Any], now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """Spend so far of a run still in flight (a ``run_summary``): ``{"calls", "usage", "cost_usd"}`` from
+    the proxy, or None."""
+    t0 = run.get("started_at")
+    if not isinstance(t0, (int, float)):
+        return None
+    rec = recover(home, run.get("session_id"), t0, now)
+    return {"calls": rec["calls"], "usage": rec["usage"], "cost_usd": rec["cost_usd"]} if rec else None

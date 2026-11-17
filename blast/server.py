@@ -81,6 +81,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from . import dashboard
+from .agents import proxycost
 from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
 from .core import liveness
@@ -368,6 +369,12 @@ class _Handler(BaseHTTPRequestHandler):
         # what each role's "default" is on this server (the cached tasks are shared: copy, don't edit)
         defaults = dashboard.model_defaults(getattr(srv.scheduler, "specs", None))
         tasks = [{**t, "model_defaults": defaults} for t in tasks]
+        for t in tasks:  # a run in flight: what the proxy has seen it spend so far
+            run = t.get("active_run")
+            lv = proxycost.live(srv.home, run) if run else None
+            if lv:
+                t["active_run"] = {**run, "live": lv}
+                t["runs"] = [{**r, "live": lv} if r["started"] == run["started"] else r for r in t["runs"]]
         self._json(200, {"project": p.id, "tasks": tasks, "files": files})
 
     def _ref(self) -> None:
