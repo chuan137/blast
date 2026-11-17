@@ -381,7 +381,7 @@
     .sb:hover .sb-model { display: inline; }
     .sb-answer { margin-top: 6px; }
     .sb-answer .msg-author { font-size: 12px; font-weight: 600; margin-right: 6px; }
-    .sb-out { margin: 5px 0 0 0; font-size: 13.5px; font-weight: 450; line-height: 1.65; color: var(--text-body); user-select: text; }
+    .sb-out { margin: 5px 0 0 0; font-size: 12.5px; font-weight: 450; line-height: 1.65; color: var(--text-body); user-select: text; }
     .sb-out p, .sb-out .rich p { margin: 0; }
     .sb-out .rich > p:first-child { color: inherit; }
     .sb-out .rich > * + * { margin-top: 5px; }
@@ -400,7 +400,7 @@
     .sb-btn { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px; border-radius: 7px; font-size: 12.5px; font-weight: 500;
       border: 1px solid var(--border-medium); background: var(--bg-surface); color: var(--text-main); cursor: pointer; }
     .sb-btn:hover { border-color: var(--text-faint); }
-    .sb-btn svg, .sb-thread-link svg, .sb-hover svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .sb-btn svg, .sb-thread-link svg, .sb-hover svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .sb-btn.is-primary { background: var(--text-main); border-color: var(--text-main); color: var(--bg-canvas); }
     .sb-btn.is-ghost { border-color: transparent; background: transparent; color: var(--text-faint); }
     .sb-btn.is-ghost:hover { color: var(--text-main); }
@@ -424,6 +424,7 @@
     /* Tier 1: Logic / planner routing steps — hidden by default once real steps exist; toggled via View menu (P) */
     .sb-logic { padding-top: 3px; padding-bottom: 5px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
     body:not(.show-logic) .stream:has(.sb:not(.sb-logic)) .sb-logic { display: none; }
+    body.hide-logic .sb-logic, body.hide-logic .stream .evt { display: none; }  /* P pressed off: hide planner steps and event lines outright */
     .sb-logic .sb-mark { top: 6px; font-size: 10px; color: var(--text-faint); }
     .sb-logic .sb-head { display: contents; font-size: 12px; }
     .sb-logic .sb-title { font-size: 12px; font-weight: 400; color: var(--text-faint); }
@@ -480,7 +481,7 @@
     .sb-result .sb-who { opacity: 0; transition: opacity .15s; }
     .sb-result:hover .sb-who { opacity: 1; }
     .sb-result .sb-tag { display: none; }
-    .sb-result .sb-out { margin-top: 6px; font-size: 14.5px; line-height: 1.65; color: var(--text-main); }
+    .sb-result .sb-out { margin-top: 6px; font-size: 13px; line-height: 1.65; color: var(--text-main); }
     .sb-result .sb-out p, .sb-result .sb-out .rich p { color: var(--text-main); }
     .sb-sep { display: flex; align-items: center; gap: 12px; margin: 14px 0 4px var(--text-x); font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); }
     .sb-sep::after { content: ''; flex: 1; height: 1px; border-top: 1px dashed color-mix(in srgb, var(--text-faint) 35%, transparent); }
@@ -743,7 +744,7 @@
     .th-meta { margin-left: auto; font-size: 12px; color: var(--text-faint); white-space: nowrap; }
     .th-copy { font-size: 11px; color: var(--text-faint); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0 4px; margin-left: 2px; }
     .th-copy:hover { color: var(--text-main); }
-    .th-brief { margin-top: 10px; font-size: 13px; line-height: 1.6; color: var(--text-sub); }
+    .th-brief { margin-top: 10px; font-size: 12px; line-height: 1.55; color: var(--text-sub); }
     .th-brief.is-alone { margin: 0 0 4px; }
     .th-brief-l { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-right: 6px; }
     .th-faint { color: var(--text-faint); font-size: 12px; }
@@ -772,7 +773,7 @@
     .th-msg-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; min-height: 22px; line-height: 22px; }
     .th-author { font-weight: 600; color: var(--text-main); }
     .th-body { min-width: 0; }
-    .th-text { font-size: 14px; line-height: 1.65; color: var(--text-body); }
+    .th-text { font-size: 13px; line-height: 1.65; color: var(--text-body); }
     .th-text .rich p { margin: 0; }
     .th-text .rich p + p { margin-top: 6px; }
     .th-fold { display: flex; align-items: center; gap: 8px; font-size: 13px; white-space: nowrap; height: 28px; cursor: pointer; min-width: 0; }
@@ -893,11 +894,11 @@
     .sb-head .sb-files { margin: 0 0 0 auto; gap: 2px; flex-wrap: nowrap; flex-shrink: 0; }
     .sb-head .file-link { padding: 0 4px; }
     .sb-head .file-link .truncate { display: none; }
-    .sb-thread { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: 7px; font-size: 12.5px; }
-    .sb-thread-link { display: inline-flex; align-items: center; gap: 6px; color: var(--accent-blue); font-weight: 600; }
-    .sb-thread-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+    .sb-thread { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: 7px; font-size: 11.5px; }
+    .sb-thread-link { display: inline-flex; align-items: center; gap: 6px; color: var(--text-sub); font-weight: 500; }
+    .sb-thread-link:hover { color: var(--accent-blue); text-decoration: underline; text-underline-offset: 2px; }
     .sb-thread-ppl { display: inline-flex; gap: 3px; }
-    .sb-thread-ppl b { font-size: 10.5px; font-weight: 600; line-height: 16px; padding: 0 6px; border-radius: 999px; color: var(--hue);
+    .sb-thread-ppl b { font-size: 10px; font-weight: 600; line-height: 16px; padding: 0 6px; border-radius: 999px; color: var(--hue);
       background: color-mix(in srgb, var(--hue) 13%, transparent); }
     .sb-thread-last { color: var(--text-faint); }
     .sb-thread-note { color: var(--accent-blue); }
@@ -1497,15 +1498,16 @@
       renderActiveView();
     }
 
-    function syncShowLogic(on) {
+    function syncShowLogic(on, explicitOff) {
       document.body.classList.toggle('show-logic', on);
+      document.body.classList.toggle('hide-logic', !on && explicitOff);
       const btn = document.getElementById('mode-btn-logic');
       if (btn) btn.classList.toggle('is-active', on);
     }
 
     function toggleShowLogic() {
-      const on = !document.body.classList.contains('show-logic');
-      syncShowLogic(on);
+      const on = document.body.classList.contains('hide-logic');  // from the default view the first press hides
+      syncShowLogic(on, !on);
       try { localStorage.setItem('blast-show-logic', on ? '1' : '0'); } catch (e) {}
     }
 
@@ -2887,7 +2889,7 @@
     document.addEventListener('DOMContentLoaded', function() {
       setModelHost({ fileModel: fileModel });  // app/lib/models.js builds file links through the page's resolver
       syncThemeIcon();
-      try { syncShowLogic(localStorage.getItem('blast-show-logic') === '1'); } catch (e) {}
+      try { { const v = localStorage.getItem('blast-show-logic'); syncShowLogic(v === '1', v === '0'); } } catch (e) {}
       restoreTaskFilter();
       renderTasksList();
       renderFilesList();
