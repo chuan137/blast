@@ -684,8 +684,8 @@ def start_pipeline(server: BlastServer, gate: Optional[str] = None, writer: Opti
 
 
 def agent_specs(args: argparse.Namespace) -> List[Any]:
-    """The roles the server runs (explorer, reviewer, planner, and the implementer with
-    --implementer), unless --no-agents."""
+    """The roles the server runs (explorer, reviewer, planner and implementer; --no-implementer
+    leaves out the implementer), unless --no-agents."""
     if args.no_agents:
         return []
     from .agents.roles import explorer_spec, implementer_spec, planner_spec
@@ -696,7 +696,7 @@ def agent_specs(args: argparse.Namespace) -> List[Any]:
         explorer_spec(model=args.explorer_model, timeout=args.explorer_timeout, max_running=args.explorer_max),
         reviewer_spec(model=args.reviewer_model, timeout=args.reviewer_timeout),
     ]
-    if getattr(args, "implementer", False):  # opt in: it edits the project's working tree
+    if not getattr(args, "no_implementer", False):  # on by default; it edits the project's working tree
         specs.append(implementer_spec(model=args.implementer_model, timeout=args.implementer_timeout,
                                       max_running=args.implementer_max))
     workers = [s.name for s in specs if s.name in DEFAULT_STEP_ROLES]
@@ -724,8 +724,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--explorer-timeout", type=float, default=900.0, help="seconds per turn (default 900)")
     parser.add_argument("--explorer-max", type=int, default=2, help="explorer turns at a time (default 2)")
     parser.add_argument("--implementer", action="store_true",
-                        help="also run the implementer: it edits the project's working tree (never commits), "
-                             "one item at a time per tree; off by default")
+                        help="accepted for older launch commands; the implementer runs by default")
+    parser.add_argument("--no-implementer", action="store_true",
+                        help="do not run the implementer (it edits the project's working tree, never commits, "
+                             "one item at a time per tree)")
     parser.add_argument("--implementer-model", default="sonnet",
                         help="model for implementer items when the item names none (default sonnet)")
     parser.add_argument("--implementer-timeout", type=float, default=1800.0,

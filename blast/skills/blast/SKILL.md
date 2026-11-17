@@ -87,7 +87,7 @@ blast mem query "..." [--scope all]                  # search long-term memory
 
 Roles: `explorer` (reads and measures), `implementer` (writes code),
 `reviewer`, and legacy `human` items (not recommended: a question for a person is `--ask` on the item that needs the answer). Agents
-(`blast-server`) only work on tasks whose run state is `running` (`blast set <task> --run running`); implementer items run only when `blast-server` was started with `--implementer`, otherwise they sit ready.
+(`blast-server`) only work on tasks whose run state is `running` (`blast set <task> --run running`); implementer items run by default; with `blast-server --no-implementer` they sit ready.
 
 ## Putting work on the board
 

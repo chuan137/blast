@@ -132,8 +132,8 @@ is no longer a tag to add or remove.
 
 ```bash
 blast-server                        # dashboard + planner/explorer/reviewer agents
-blast-server --implementer          # also lets agents write code
-blast-server --implementer --implementer-max 3   # up to 3 writers, each in its own worktree
+blast-server --no-implementer       # agents may not write code (the implementer runs by default)
+blast-server --implementer-max 3   # up to 3 writers, each in its own worktree
 blast-server --no-agents            # dashboard and embeddings only
 ```
 
@@ -225,5 +225,5 @@ environment to run them unwrapped.
 | `no blast project for <dir>` | `blast project init <id> --root .` |
 | Exit code 3 | The board rules refused the write. Read the error and its `next:` line |
 | Agents ignore a task | Check `blast set TASK` shows run `running` (not paused or idle), and `blast-server` runs without `--no-agents` |
-| Implementer items never start | Start the server with `--implementer` |
+| Implementer items never start | Start the server without `--no-implementer` |
 | `/blast` asks for permission on every command | Re-run `blast setup claude` and restart Claude Code |
