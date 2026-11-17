@@ -180,7 +180,7 @@ assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
   const you = thread().querySelector('.sb-you');
   const k = you.dataset.eid.replace('item:', '');
   you.querySelector('.sb-thread-link').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
-  assert.equal(w.location.hash, '#t_plan/' + k, 'the thread link opens the item');
+  assert.equal(w.location.hash.split('?')[0], '#t_plan/' + k, 'the thread link opens the item');
   const box = w.document.querySelector('#item-dock textarea');
   assert.ok(box, 'the thread docks a composer');
   box.value = 'also check the edge case'; box.dispatchEvent(new w.Event('input', { bubbles: true })); await settle();

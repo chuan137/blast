@@ -1201,6 +1201,7 @@
     let currentFileKey = null;
     let initialTaskPicked = false;  // set once the first load has selected the top task
     let currentViewMode = 'THREAD';
+    let bootViewMode = 'THREAD';  // the page the URL named at load
     let currentFilter = 'ALL';
     let leftSidebarOpen = true;
     let rightInspectorOpen = true;
@@ -1364,8 +1365,8 @@
 
     // Select Active Task. keepItem: the route chose the task and the item to open in it.
     function selectTask(tid, keepItem) {
-      if (!keepItem && currentItemKey) leaveItemRoute();
       currentTaskId = tid;
+      if (!keepItem) { currentItemKey = null; writeRoute(routeFor(tid, null)); }
       renderTasksList();
       renderTaskHeader();
       renderActiveView();
@@ -1507,7 +1508,7 @@
     function switchViewMode(mode) {
       if (currentItemKey) leaveItemRoute();
       currentViewMode = mode;
-      try { sessionStorage.setItem('blast-view-mode', mode); } catch (e) {}  // a reload stays on this page
+      syncRoute();  // a reload or a shared URL stays on this page
       document.body.classList.toggle('view-audit', mode === 'AUDIT');  // the settings page has no goal above it
       ['thread', 'timeline', 'audit'].forEach(function(m) {
         const on = m.toUpperCase() === mode;
@@ -1838,6 +1839,10 @@
     // The route changed (the "N messages" link, Back, a pasted URL): show what it names.
     function applyItemRoute() {
       var r = parseItemRoute(window.location.hash);
+      if (r && !r.item) {
+        var mode = readRouteView();
+        if (mode !== currentViewMode) { currentItemKey = null; switchViewMode(mode); }
+      } else if (r) rightTab = parseRouteView(window.location.hash).tab === 'files' ? 'files' : 'timeline';
       if (!r) { if (currentItemKey) { currentItemKey = null; renderActiveView(); } return; }
       var task = findTaskByRef(r.task);
       if (!task) return;  // not loaded yet: the first load reads the route itself
@@ -1851,17 +1856,31 @@
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
       focusComposerOnce = !!(opts && opts.focus);
-      var h = itemRoute(task.id, key);
+      var h = routeFor(task.id, key);
       if (window.location.hash === h) applyItemRoute();
       else window.location.hash = h;  // hashchange applies it, and Back returns here
     }
 
-    // Leave the item route without rendering (the caller renders).
+    // The URL for a task/item, with the page and right-panel tab that are showing (`?view=audit&tab=files`).
+    function routeFor(tid, key) { return itemRoute(tid, key) + routeQuery(key ? 'THREAD' : currentViewMode, rightTab); }
+    function syncRoute() { if (currentTaskId) writeRoute(routeFor(currentTaskId, currentItemKey), true); }
+    // Take the page and right-panel tab the URL names (no render).
+    function readRouteView() {
+      var v = parseRouteView(window.location.hash);
+      rightTab = v.tab === 'files' ? 'files' : 'timeline';
+      return v.view === 'audit' ? 'AUDIT' : v.view === 'timeline' ? 'TIMELINE' : 'THREAD';
+    }
+
+    // Write the route into the URL without a hashchange (the caller renders); replace: no history entry.
+    function writeRoute(h, replace) {
+      if (window.location.hash === h) return;
+      try { history[replace ? 'replaceState' : 'pushState'](null, '', window.location.pathname + window.location.search + h); } catch (e) {}
+    }
+
+    // Leave the item route, back to the task's own (the caller renders).
     function leaveItemRoute() {
       currentItemKey = null;
-      if (window.location.hash) {
-        try { history.pushState(null, '', window.location.pathname + window.location.search); } catch (e) {}
-      }
+      if (currentTaskId) writeRoute(routeFor(currentTaskId, null));
     }
 
     function closeItem() {
@@ -1923,7 +1942,7 @@
       if (!task || !isPlanTask(task)) return;
       window.blastUI.renderRightTabs(tabs, {
         active: rightTab, timelineCount: workItemsOf(task).length, filesCount: openTabs.length,
-        onPick: function(tab) { rightTab = tab; renderActiveView(); } });
+        onPick: function(tab) { rightTab = tab; syncRoute(); renderActiveView(); } });
       if (rightTab === 'timeline') {
         var it = openKey ? itemByKey(task, openKey) : null;
         window.blastUI.renderRightTimeline(document.getElementById('right-timeline'), {
@@ -2375,7 +2394,7 @@
     function openWorkspaceFile(filepath) {
       var key = resolveFileKey(filepath) || filepath;
       tabsClosedForTask = null;
-      if (document.body.classList.contains('rt-on') && rightTab !== 'files') { rightTab = 'files'; renderActiveView(); }
+      if (document.body.classList.contains('rt-on') && rightTab !== 'files') { rightTab = 'files'; syncRoute(); renderActiveView(); }
 
       if (!rightInspectorOpen) toggleRightInspector();
 
@@ -2839,13 +2858,15 @@
         .then(function(data) {
           if (req !== stateRequest || !data || !data.tasks) return;  // a newer request (or project) won
           TASKS_DATA = sortTasksByActivity(data.tasks);  // newest activity first
+          var firstLoad = !initialTaskPicked;
           if (!initialTaskPicked) {
             // first load (page load or refresh): the top task of the list as filtered
             initialTaskPicked = true;
             restoreTaskFilter();
             currentTaskId = topTaskId() || defaultTaskId();
-            var route = parseItemRoute(window.location.hash), rtask = route && findTaskByRef(route.task);
+            var route = parseItemRoute(window.location.hash); bootViewMode = readRouteView(); var rtask = route && findTaskByRef(route.task);
             if (rtask) { currentTaskId = rtask.id; currentItemKey = route.item && itemByKey(rtask, route.item) ? route.item : null; }
+            if (currentTaskId) writeRoute(routeFor(currentTaskId, currentItemKey), true);  // an unknown or missing task: the URL names the one shown
           } else if (!TASKS_DATA.some(function(t) { return t.id === currentTaskId; })) {
             currentTaskId = topTaskId() || defaultTaskId();
           }
@@ -2855,6 +2876,7 @@
           renderTaskHeader();
           renderActiveView();
           populateInspectorFiles();
+          if (firstLoad && bootViewMode !== 'THREAD' && !currentItemKey) switchViewMode(bootViewMode);  // the page the URL named
           loadGitState();
         })
         .catch(function(e) { console.error("loadLiveState", e); });
@@ -2915,10 +2937,6 @@
       renderTaskHeader();
       renderActiveView();
       populateInspectorFiles();
-      try {  // back to the page the tab was on (an item's own link, #task/item, opens its thread instead)
-        var savedMode = sessionStorage.getItem('blast-view-mode');
-        if ((savedMode === 'TIMELINE' || savedMode === 'AUDIT') && !/#[^/]+\//.test(location.hash)) switchViewMode(savedMode);
-      } catch (e) {}
       initRightSplitter();
       applyResponsiveLayout();
       window.addEventListener('resize', applyResponsiveLayout);
