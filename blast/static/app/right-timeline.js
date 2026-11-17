@@ -3,7 +3,7 @@
 // "Needs you" banner, which the main timeline shows too.
 //
 // RightTimeline props: { needs (lib/thread.js needsYouModel), rows (compactTimeline), artifacts
-//   (threadArtifacts), onOpen(key), onOpenFile(path) }
+//   (threadArtifacts / taskArtifacts), title, onOpen(key), onOpenFile(path), onOpenDiff(item) }
 import { html } from './html.js';
 import { Icon } from './icons.js';
 import { ROLE_HUE, ITEM_MARK } from './lib/index.js';
@@ -42,19 +42,21 @@ function Row({ r, onOpen }) {
   </div>`;
 }
 
-export function RightTimeline({ needs, rows, artifacts, onOpen, onOpenFile }) {
+export function RightTimeline({ needs, rows, artifacts, title, onOpen, onOpenFile, onOpenDiff }) {
   return html`<div class="rt">
     <div class="rt-list">${rows.map((r) => html`<${Row} key=${r.key} r=${r} onOpen=${onOpen} />`)}</div>
-    ${artifacts.length ? html`<div class="rt-sec"><span>This thread's artifacts</span><span>${artifacts.length}</span></div>
-      <div class="rt-arts">${artifacts.map((a) => html`<button type="button" key=${a.path} class="rt-art" title=${a.path} onClick=${() => onOpenFile(a.path)}>
+    ${artifacts.length ? html`<div class="rt-sec"><span>${title || 'Artifacts'}</span><span>${artifacts.length}</span></div>
+      <div class="rt-arts">${artifacts.map((a) => html`<button type="button" key=${a.path} class=${cx('rt-art', a.diff && 'is-diff')} title=${a.path}
+        data-diff=${a.diff ? a.item : null} onClick=${() => (a.diff && onOpenDiff ? onOpenDiff(a.item) : onOpenFile(a.path))}>
         ${a.diff ? html`<span class="rt-art-i">±</span>` : html`<${Icon} name="file" />`}
         <b>${a.path.split('/').pop()}</b><span class="rt-art-from">${a.from}</span></button>`)}</div>` : null}
   </div>`;
 }
 
 // The right panel's tab row while an item is open: Timeline beside the file panel.
-export function RightTabs({ active, timelineCount, filesCount, onPick }) {
+export function RightTabs({ active, timelineCount, filesCount, changesCount, onPick }) {
   const tab = (key, label, n) => html`<button type="button" role="tab" aria-selected=${String(active === key)}
     class=${cx('rt-tab', active === key && 'is-active')} onClick=${() => onPick(key)}>${label}${n ? html` <span class="c">${n}</span>` : null}</button>`;
-  return [tab('timeline', 'Timeline', timelineCount), tab('files', 'Files', filesCount)];
+  return [tab('timeline', 'Timeline', timelineCount), tab('files', 'Files', filesCount),
+    ...(changesCount == null ? [] : [tab('changes', 'Changes', changesCount)])];
 }

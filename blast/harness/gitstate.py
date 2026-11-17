@@ -1,6 +1,7 @@
 """Live git state of a task's working tree for the dashboard: read-only, no git writes."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -101,52 +102,107 @@ def _merge_commit(root: str, branch: str, base) -> "str | None":
     return out or None
 
 
-def task_worktree_output(roots: List[str], task: str) -> Dict[str, Any]:
-    """A worktree task's output for the dashboard: its live state plus what it changed against the
-    base (files with line counts and the unified diff), whether the worktree is still there, merged
-    or gone. ``content`` is the same as a markdown document for the file viewer."""
-    st = task_git_state(roots, task, True)
-    root, branch, base, merge = st.get("root"), st["branch"], st.get("base"), st.get("merge_commit")
+_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$")
+
+
+def parse_diff(diff: str) -> List[Dict[str, Any]]:
+    """A unified ``git diff`` as files: ``path``, ``old_path``, ``status`` (added, deleted, renamed,
+    modified), ``binary``, ``added``, ``deleted`` and ``hunks``. A hunk is its ``header`` and
+    ``lines``: ``{"type": "add"|"del"|"ctx"|"note", "text", "old", "new"}`` with line numbers
+    (None where a side has none)."""
     files: List[Dict[str, Any]] = []
-    diff = ""
-    if st["exists"]:
-        mb = (_git(st["path"], "merge-base", base, "HEAD") or "").strip() if base else ""
-        snap = snapshot(st["path"], mb or None)
-        if snap:
-            files, diff = snap[0]["files"], snap[1]
-    elif root and merge:
-        diff = _git(root, "diff", f"{merge}^1", merge) or ""
-        files = _numstat(root, f"{merge}^1", merge)
-    elif root and base and st["state"] == "removed":
-        diff = _git(root, "diff", f"{base}...{branch}") or ""
-        files = _numstat(root, f"{base}...{branch}")
-    st.update(files=files, diff=diff, added=sum(f["added"] for f in files),
-              deleted=sum(f["deleted"] for f in files), filename=f"worktree-{task}.md", lang="markdown")
-    st["content"] = _render(st)
-    return st
-
-
-def _numstat(root: str, *rev: str) -> List[Dict[str, Any]]:
-    files = []
-    for line in (_git(root, "diff", "--numstat", *rev) or "").splitlines():
-        parts = line.split("\t", 2)
-        if len(parts) == 3:
-            a, d, path = parts
-            files.append({"path": path, "added": int(a) if a.isdigit() else 0,
-                          "deleted": int(d) if d.isdigit() else 0})
+    cur = hunk = None
+    old = new = 0
+    for raw in diff.split("\n"):
+        if raw.startswith("diff --git "):
+            m = re.match(r"^diff --git a/(.*) b/(.*)$", raw)
+            cur = {"path": m.group(2) if m else raw[11:], "old_path": m.group(1) if m else None,
+                   "status": "modified", "binary": False, "added": 0, "deleted": 0, "hunks": []}
+            files.append(cur)
+            hunk = None
+        elif cur is None:
+            continue
+        elif hunk is None and raw.startswith("new file mode"):
+            cur["status"] = "added"
+        elif hunk is None and raw.startswith("deleted file mode"):
+            cur["status"] = "deleted"
+        elif hunk is None and raw.startswith("rename from "):
+            cur["status"], cur["old_path"] = "renamed", raw[12:]
+        elif hunk is None and raw.startswith("Binary files "):
+            cur["binary"] = True
+        elif raw.startswith("@@"):
+            m = _HUNK_RE.match(raw)
+            if m:
+                old, new = int(m.group(1)), int(m.group(2))
+                hunk = {"header": raw, "lines": []}
+                cur["hunks"].append(hunk)
+        elif hunk is not None and raw[:1] in ("+", "-", " ", "\\"):
+            c = raw[:1]
+            if c == "+":
+                hunk["lines"].append({"type": "add", "text": raw[1:], "old": None, "new": new})
+                new += 1
+                cur["added"] += 1
+            elif c == "-":
+                hunk["lines"].append({"type": "del", "text": raw[1:], "old": old, "new": None})
+                old += 1
+                cur["deleted"] += 1
+            elif c == " ":
+                hunk["lines"].append({"type": "ctx", "text": raw[1:], "old": old, "new": new})
+                old += 1
+                new += 1
+            else:
+                hunk["lines"].append({"type": "note", "text": raw[1:].strip(), "old": None, "new": None})
     return files
 
 
-def _render(st: Dict[str, Any]) -> str:
-    state = st["state"]
-    status = {"active": "active", "merged": "merged and removed", "removed": "worktree removed, branch kept",
-              "absent": "not created yet, or removed without a merge"}[state]
-    lines = [f"# Worktree of {st['task']}", "", f"- path: `{st['path']}`", f"- branch: `{st['branch']}`",
-             f"- status: {status}"]
-    if st.get("merge_commit"):
-        lines.append(f"- merge commit: `{st['merge_commit']}`")
-    lines += ["", f"## Changed files ({len(st['files'])}, +{st['added']} −{st['deleted']})", ""]
-    lines += [f"- `{f['path']}` +{f['added']} −{f['deleted']}" for f in st["files"]] or ["none"]
-    if st["diff"]:
-        lines += ["", "## Diff", "", "```diff", st["diff"].rstrip("\n"), "```"]
-    return "\n".join(lines) + "\n"
+def _diff_result(task: str, source: str, diff: str, **extra: Any) -> Dict[str, Any]:
+    files = parse_diff(diff)
+    return {"task": task, "source": source, "files": files, "diff": diff,
+            "added": sum(f["added"] for f in files), "deleted": sum(f["deleted"] for f in files), **extra}
+
+
+def task_diff(roots: List[str], task: str, recorded: "Dict[str, Any] | None" = None) -> Dict[str, Any]:
+    """The task total diff of a worktree task, with per-file ``+``/``-`` and hunks. ``source`` says
+    where it was read: ``worktree`` (base..the live working tree, uncommitted and untracked files
+    included), ``commit`` (the merge commit, from git: the ``recorded`` one from the board, else the
+    one found by ancestry), ``branch`` (worktree gone, branch kept, never merged) or ``none``.
+    Read-only: it never writes the board (``bb merged`` records the merge)."""
+    st = task_git_state(roots, task, True)
+    root, branch, base = st.get("root"), st["branch"], st.get("base")
+    commit = None
+    rec = (recorded or {}).get("commit")
+    if root and rec and _git(root, "rev-parse", "--verify", "--quiet", f"{rec}^{{commit}}") is not None:
+        commit = rec
+    commit = commit or st.get("merge_commit")
+    extra = {"state": st["state"], "branch": branch, "base": base, "path": st["path"], "commit": commit}
+    if commit and root:
+        has_parent = _git(root, "rev-parse", "--verify", "--quiet", f"{commit}^1") is not None
+        diff = _git(root, "diff", f"{commit}^1", commit) if has_parent else _git(root, "show", "--format=", commit)
+        return _diff_result(task, "commit", diff or "", **extra)
+    if st["exists"]:
+        mb = (_git(st["path"], "merge-base", base, "HEAD") or "").strip() if base else ""
+        snap = snapshot(st["path"], mb or None)
+        return _diff_result(task, "worktree", snap[1] if snap else "", **extra)
+    if root and base and st["state"] == "removed":
+        return _diff_result(task, "branch", _git(root, "diff", f"{base}...{branch}") or "", **extra)
+    return _diff_result(task, "none", "", **extra)
+
+
+def merge_record(roots: List[str], task: str, commit: "str | None" = None) -> Dict[str, Any]:
+    """What ``blast bb merged`` writes for ``task``: ``commit`` (the given one, else the merge found
+    by ancestry), ``from`` (the base before it: the commit's first parent, when it has one), ``base``
+    (the checkout's branch) and ``branch``. Raises ValueError when no merge commit can be found."""
+    st = task_git_state(roots, task, True)
+    root, base, branch = st.get("root"), st.get("base"), st["branch"]
+    if not root:
+        raise ValueError("no git checkout among the project's roots")
+    if commit:
+        full = (_git(root, "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}") or "").strip()
+        if not full:
+            raise ValueError(f"{commit!r} is not a commit in {root}")
+    else:
+        full = st.get("merge_commit")
+        if not full:
+            raise ValueError(f"no merge of {branch} into {base} found in {root}; pass --commit SHA")
+    parent = (_git(root, "rev-parse", "--verify", "--quiet", f"{full}^1") or "").strip()
+    return {"commit": full, "from": parent or None, "base": base, "branch": branch}

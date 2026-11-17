@@ -32,6 +32,7 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
                       [--tag T] [--untag T] [--reason ...]   how a task runs (no option: show it); also blast bb set
     blast bb checkpoint [TASK] --summary ...
     blast bb extend   [TASK] --turns 1 --summary ...     (humans only)
+    blast bb merged   [TASK] [--commit SHA]              record the merge of the task's branch (after a hand merge)
     blast bb ref      t12.3 | t12#2 | e_... | refs/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast project init ID [--root DIR] [--repo R ...]
@@ -1786,6 +1787,23 @@ def cmd_extend(args, eng):
     _wrote(args, eng, tid, eid)
 
 
+def cmd_merged(args, eng):
+    """Record where the task's branch was merged, so its diff stays reviewable after the worktree is gone."""
+    from ..harness.gitstate import merge_record
+    tid = _resolve_task(eng, args.task)
+    roots = list(eng.project.roots) if eng.project is not None else []
+    try:
+        rec = merge_record(roots, tid, args.commit)
+    except ValueError as e:
+        raise CliError(str(e))
+    eid = eng.record_merge(tid, rec["commit"], base=rec["base"] or "", branch=rec["branch"] or "",
+                           from_sha=rec["from"] or "", author=args.author or "human")
+    if eid is None:
+        raise CliError(f"task {tid} already has a merge recorded")
+    _wrote(args, eng, tid, eid, [f"merge {rec['commit'][:10]} (from {(rec['from'] or '-')[:10]}) "
+                                 f"of {rec['branch']} into {rec['base']}"], payload={"merge": rec})
+
+
 _RUN_WORDS = {"running": RUN_RUNNING, "start": RUN_RUNNING, "resume": RUN_RUNNING,
               "paused": RUN_PAUSED, "pause": RUN_PAUSED, "hold": RUN_PAUSED,
               "idle": RUN_IDLE, "stop": RUN_IDLE}
@@ -2416,6 +2434,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--author", help="must be 'human' (the default): only people extend a budget")
     sp.set_defaults(fn=cmd_extend)
 
+    sp = bb.add_parser("merged", parents=[common], help="record the merge of a task's branch (people; after a hand merge)")
+    sp.add_argument("task", nargs="?")
+    sp.add_argument("--commit", help="the merge commit (default: found in the checkout by ancestry)")
+    sp.add_argument("--author", help="default 'human'")
+    sp.set_defaults(fn=cmd_merged)
+
     def add_set(parent, usage_prefix):
         sp = parent.add_parser("set", parents=[common], usage=f"{usage_prefix} set [TASK] [--run R] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL] [--tag T] [--untag T] [--reason TEXT]",
                                help="how a task runs: run state, cost cap, attempts, models, tags (no option: show them)")
@@ -2562,7 +2586,7 @@ def _engine(args) -> BlastEngine:
 # An agent the scheduler runs ($BLAST_ITEM set) changes the plan only through its REPORT, so only
 # a director decides what runs next and when the task ends.
 PEOPLE_COMMANDS = ("add", "approve", "settle", "reject", "reply", "drop", "retry",
-                   "resolve", "extend")
+                   "resolve", "extend", "merged")
 
 
 def _refuse_in_item_run(args) -> None:

@@ -673,7 +673,7 @@ export function threadArtifacts(it, thread) {
   const add = function(path, from, diff) {
     if (!path || seen[path]) return;
     seen[path] = 1;
-    out.push({ path: path, from: from, diff: !!diff });
+    out.push({ path: path, from: from, diff: !!diff, item: diff ? it.key : '' });
   };
   thread.turns.slice().reverse().forEach(function(t) {
     [t.report, t.blocked, t.ask].forEach(function(e) {

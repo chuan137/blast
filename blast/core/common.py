@@ -124,7 +124,8 @@ FLOW_KIND = "fixed"
 # ``max_attempts`` (runs per item before giving up; replaces every item's own limit) and ``models``
 # ({role: model} a role runs on unless its item names one) are the task's run settings.
 TASK_FIELDS = ("title", "target", "constraints", "tags", "budget_max_turns", "max_cost_usd", "status",
-               "max_attempts", "models")
+               "max_attempts", "models", "merge")
+# ``merge``: where the task's branch went, {"commit", "from" (the base before the merge), "base", "branch"}; recorded once (blast.harness.gitstate)
 
 _NUMBERED_TASK_RE = re.compile(rf"^{TASK_PREFIX}(\d+)$")
 _NUMBER_QUERY_RE = re.compile(rf"^(?:#|{TASK_PREFIX})?(\d+)$")
@@ -337,6 +338,9 @@ def new_record(kind: str, action: str, rid: str, task: str, **fields: Any) -> Di
         if models is not None and (not isinstance(models, dict) or not all(
                 isinstance(k, str) and k and isinstance(v, str) and v for k, v in models.items())):
             raise ValueError("models must be an object of role -> model name")
+        mg = changes.get("merge")
+        if mg is not None and not (isinstance(mg, dict) and isinstance(mg.get("commit"), str) and mg["commit"]):
+            raise ValueError("merge must be an object with a commit")
     if action == ITEM_UPDATED and not (isinstance(rec["changes"], dict) and rec["changes"]):
         raise ValueError("ITEM_UPDATED needs a non-empty changes object")
     return rec
