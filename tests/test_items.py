@@ -3,8 +3,8 @@ import pytest
 
 from blast.core.common import AGENT_FINISHED, AGENT_STARTED, MESSAGE_ACTIONS
 from blast.core.items import (
-    Item, ItemLimits, ItemRejected, RoleTraits, awaits_approval, is_asked, comment_due, comment_responder, comment_role, comment_work, root_kind, thread_comments, comments_due, dependants,
-    held, idle, item_state, items_of, open_reply, over_budget, pending, pending_reply, ready, run_cost, validate_add, waits_on_person, why_idle,
+    Item, ItemLimits, ItemRejected, RoleTraits, comment_due, comment_responder, comment_role, comment_work, thread_comments, comments_due, dependants,
+    held, idle, item_state, items_of, open_reply, over_budget, ready, validate_add, waits_on_person, why_idle,
 )
 
 ROLES = {
@@ -94,38 +94,6 @@ def test_items_of_reads_fields_in_board_order():
 
 # -- item state: one test per row -------------------------------------------------------------
 
-def test_state_done_by_report():
-    assert state(Board().item("a").report("a"), "a") == "done"
-
-
-def test_state_done_by_accepting_human_reply_only_for_human_items():
-    b = Board().item("q", role="human").add("HUMAN_REPLY", item="q", text="yes", reject=False)
-    assert state(b, "q") == "done"
-    b = Board().item("q").add("HUMAN_REPLY", item="q", text="yes", reject=False)
-    assert state(b, "q") == "ready"
-    b = Board().item("q", role="human").add("HUMAN_REPLY", item="q", text="no", reject=True)
-    assert state(b, "q") == "waiting"
-
-
-def test_state_dropped():
-    assert state(Board().item("a").add("DROP", keys=["a"], reason="r"), "a") == "dropped"
-
-
-def test_state_blocked_until_retry():
-    b = Board().item("a").blocked("a")
-    assert state(b, "a") == "blocked"
-    b.add("RETRY", item="a")
-    assert state(b, "a") == "ready"
-    b.blocked("a")
-    assert state(b, "a") == "blocked"
-
-
-def test_state_running_from_the_running_set():
-    b = Board().item("a")
-    assert state(b, "a", {"a"}) == "running"
-    assert state(b, "a", set()) == "ready"
-
-
 def test_state_ready_and_waiting_on_dependencies():
     b = Board().item("a").item("b", after=["a"])
     assert state(b, "a") == "ready" and state(b, "b") == "waiting"
@@ -153,65 +121,7 @@ def test_state_held_task_has_no_ready_items():
     assert state(b, "a") == "ready"
 
 
-def test_state_first_match_wins():
-    # done beats dropped, dropped beats blocked, blocked beats running, running beats ready
-    b = Board().item("a").report("a").add("DROP", keys=["a"], reason="r")
-    assert state(b, "a") == "done"
-    b = Board().item("a").blocked("a").add("DROP", keys=["a"], reason="r")
-    assert state(b, "a") == "dropped"
-    b = Board().item("a").blocked("a")
-    assert state(b, "a", {"a"}) == "blocked"
-    b = Board().item("a").blocked("a").report("a")
-    assert state(b, "a") == "done"
-    b = Board().item("a", role="human").add("HUMAN_REPLY", item="a", text="x", reject=False).blocked("a")
-    assert state(b, "a") == "done"
-
-
 # -- replies (docs/design/item-threads.md, Derived state) ------------------------------------
-
-def test_reply_on_a_never_ran_item_is_pending_until_a_run_starts():
-    b = Board().item("a").reply("a", "also check x")
-    assert state(b, "a") == "ready" and pending(b.entries, "a")
-    got = pending_reply(b.entries, "a")
-    assert got["text"] == "also check x" and got["reply"] == "t1.2" and got["ask"] is None and got["fresh"] is False
-    b.start("a")
-    assert not pending(b.entries, "a") and pending_reply(b.entries, "a") is None
-    b.report("a").finish("a")
-    assert state(b, "a") == "done"
-
-
-def test_reply_clears_a_block():
-    b = Board().item("a").start("a").blocked("a").finish("a")
-    assert state(b, "a") == "blocked" and not pending(b.entries, "a")
-    b.reply("a", "try y", fresh=True)
-    assert state(b, "a") == "ready" and pending_reply(b.entries, "a")["fresh"] is True
-    b.start("a")
-    assert state(b, "a", {"a"}) == "running" and not pending(b.entries, "a")
-    b.blocked("a").finish("a")
-    assert state(b, "a") == "blocked"
-
-
-def test_reply_answers_an_ask():
-    b = Board().item("a").start("a").add("ASK", item="a", question="Q?").finish("a")
-    assert state(b, "a") == "waiting" and waits_on_person(b.task, "a")
-    b.reply("a", "yes")
-    assert state(b, "a") == "ready"
-    got = pending_reply(b.entries, "a")
-    assert got["question"] == "Q?" and got["ask"] == "t1.3" and got["text"] == "yes"
-    b.start("a").report("a").finish("a")
-    assert state(b, "a") == "done"
-
-
-def test_reply_on_a_done_item_reopens_it_until_a_new_report():
-    b = Board().item("a").start("a").report("a").finish("a")
-    assert state(b, "a") == "done"
-    b.reply("a", "follow-up")
-    assert state(b, "a") == "ready" and pending_reply(b.entries, "a")["ask"] is None
-    b.start("a")
-    assert state(b, "a", {"a"}) == "running"
-    b.report("a").finish("a")
-    assert state(b, "a") == "done"
-
 
 def test_reply_on_a_done_item_waits_for_its_dependencies():
     b = Board().item("a").item("b", after=["a"]).start("b").report("b").finish("b")
@@ -219,81 +129,18 @@ def test_reply_on_a_done_item_waits_for_its_dependencies():
     assert state(b, "b") == "waiting"
 
 
-def test_reply_queued_during_a_run_keeps_its_report_from_closing_the_item():
-    b = Board().item("a").start("a").reply("a", "and z")
-    assert state(b, "a", {"a"}) == "running" and pending(b.entries, "a")
-    b.report("a")
-    assert state(b, "a", {"a"}) == "running"
-    b.finish("a")
-    assert state(b, "a") == "ready" and pending_reply(b.entries, "a")["text"] == "and z"
-    b.start("a").report("a").finish("a")
-    assert state(b, "a") == "done"
-
-
-def test_reply_queued_during_a_run_keeps_its_block_from_holding_the_item():
-    b = Board().item("a").start("a").reply("a").blocked("a").finish("a")
-    assert state(b, "a") == "ready"
-
-
-def test_report_outside_a_run_settles_a_pending_reply():
-    # a person's own session reports without an AGENT_STARTED; no run was open at the reply
-    b = Board().item("a").reply("a").report("a")
-    assert state(b, "a") == "done"
-    b = Board().item("a").start("a").report("a").finish("a").reply("a").blocked("a")
-    assert state(b, "a") == "blocked"
-
-
-def test_reply_then_retry():
-    b = Board().item("a").start("a").blocked("a").finish("a").reply("a", "hint").add("RETRY", item="a")
-    assert state(b, "a") == "ready" and pending_reply(b.entries, "a")["text"] == "hint"
-    b.start("a").blocked("a").finish("a")
-    assert state(b, "a") == "blocked"
-
-
-def test_open_reply_outlives_a_failed_run_until_a_report_or_block_settles_it():
-    b = Board().item("a").start("a").blocked("a").finish("a").reply("a", "hint")
-    got = open_reply(b.entries, "a")
-    assert got["pending"] is True and got["ran"] is True
-    b.start("a").finish("a", "error")  # the reply turn failed
-    got = open_reply(b.entries, "a")
-    assert got["text"] == "hint" and got["pending"] is False and pending_reply(b.entries, "a") is None
-    b.start("a").report("a").finish("a")
-    assert open_reply(b.entries, "a") is None and state(b, "a") == "done"
-
-
-def test_a_settled_reply_is_not_handed_to_a_later_run():
-    # a person's own session blocked the item after the reply, then it was retried
-    b = Board().item("a").start("a").finish("a").reply("a", "x").blocked("a").add("RETRY", item="a")
-    assert state(b, "a") == "ready" and pending(b.entries, "a") and pending_reply(b.entries, "a") is None
-    # a queued reply is not settled by the REPORT of the run it was written during
-    b = Board().item("a").start("a").reply("a", "and z").report("a").finish("a")
-    assert open_reply(b.entries, "a")["text"] == "and z"
-
-
 def test_open_reply_lists_the_earlier_unsettled_replies_since_the_last_run():
     b = Board().item("a").reply("a", "one").reply("a", "two").report("a").reply("a", "three").reply("a", "four")
-    got = open_reply(b.entries, "a")  # "one" and "two" were settled by the REPORT written outside a run
+    got = open_reply(b.task, "a")  # "one" and "two" were settled by the REPORT written outside a run
     assert got["ran"] is False and [e["text"] for e in got["earlier"]] == ["three"] and got["text"] == "four"
     b = Board().item("a").start("a").add("ASK", item="a", question="Q?").finish("a").reply("a", "x").reply("a", "y")
-    got = open_reply(b.entries, "a")
+    got = open_reply(b.task, "a")
     assert got["question"] == "Q?" and [e["text"] for e in got["earlier"]] == ["x"]
     b = Board().item("a").start("a").finish("a")
     for i in range(7):
         b.reply("a", f"r{i}", refs=["@a"] if i == 6 else [])
-    got = open_reply(b.entries, "a")
+    got = open_reply(b.task, "a")
     assert [e["text"] for e in got["earlier"]] == ["r1", "r2", "r3", "r4", "r5"] and got["refs"] == ["@a"]
-
-
-def test_reply_then_drop():
-    b = Board().item("a").start("a").report("a").finish("a").reply("a").add("DROP", keys=["a"], reason="r")
-    assert state(b, "a") == "dropped"
-    b = Board().item("a").start("a").blocked("a").finish("a").reply("a").add("DROP", keys=["a"], reason="r")
-    assert state(b, "a") == "dropped"
-
-
-def test_rejecting_reply_is_not_a_reply():
-    b = Board().item("a").start("a").report("a").finish("a").add("HUMAN_REPLY", item="a", text="no", reject=True)
-    assert state(b, "a") == "done" and not pending(b.entries, "a")
 
 
 # -- comment turns on questions (docs/design/question-thread-plan.md) --------------------------
@@ -322,16 +169,6 @@ def test_a_reply_on_a_question_makes_one_comment_turn_due():
     assert not comment_due(b.task, "q") and comments_due(b.task) == []
 
 
-def test_a_failed_comment_turn_is_not_run_again_until_a_retry():
-    b = _question().reply("q", open=True)
-    _comment(b, outcome="error")
-    assert not comment_due(b.task, "q")  # the cursor is the last attempt
-    b.add("RETRY", item="q")
-    assert comment_due(b.task, "q")
-    _comment(b, outcome="ok")
-    assert not comment_due(b.task, "q")
-
-
 def test_replies_written_during_a_turn_are_the_next_turns_batch():
     b = _question().reply("q", "one", open=True)
     _comment(b)
@@ -343,16 +180,6 @@ def test_replies_written_during_a_turn_are_the_next_turns_batch():
     assert {k: work[k] for k in ("kind", "item", "question", "by")} == {
         "kind": "comment", "item": "q", "question": "q", "by": "p"}
     assert work["reply"]["text"] == "three" and [e["text"] for e in work["reply"]["earlier"]] == ["two"]
-
-
-def test_comment_turns_change_no_state_of_the_question():
-    b = _question().reply("q", open=True)
-    _comment(b, outcome="ok")
-    _comment(b.reply("q", open=True), outcome="error")
-    assert state(b, "q") == "waiting" and waits_on_person(b.task, "q") and not pending(b.entries, "q")
-    assert state(b, "q", running={"q"}) == "running"
-    b.add("RESOLVE", item="q")
-    assert state(b, "q") == "done" and not comment_due(b.task, "q")
 
 
 def test_no_comment_turn_on_a_done_dropped_blocked_or_unasked_question():
@@ -394,25 +221,6 @@ def _root_comment(b, key, outcome=None, role="explorer"):
     return b
 
 
-def test_an_open_reply_discusses_an_asked_item_and_a_resolve_answers_it():
-    b = Board().item("a").start("a").add("ASK", item="a", question="A or B?").finish("a")
-    assert root_kind(b.task, "a") == "asked" and not comment_due(b.task, "a")
-    b.reply("a", "Why not C?", open=True)
-    assert state(b, "a") == "waiting" and waits_on_person(b.task, "a") and not pending(b.entries, "a")
-    assert comment_due(b.task, "a") and comment_responder(b.entries, "a") == "explorer"
-    work = comment_work(b.task, "a")
-    assert (work["root"], work["question"], work["reply"]["text"]) == ("asked", "A or B?", "Why not C?")
-    _root_comment(b, "a")
-    assert state(b, "a", running={"a"}) == "running" and not comment_due(b.task, "a", running={"a"})
-    b.finish("a", "ok")  # the comment turn ends: nothing changed
-    assert state(b, "a") == "waiting" and not comment_due(b.task, "a") and open_reply(b.entries, "a") is None
-    b.add("HUMAN_REPLY", item="a", text="B.", reject=False, resolve=True, author="me")
-    assert state(b, "a") == "ready" and pending(b.entries, "a") and root_kind(b.task, "a") is None
-    got = open_reply(b.entries, "a")
-    assert got["resolve"] and got["question"] == "A or B?" and got["ran"] and got["pending"]
-    assert [c["text"] for c in got["comments"]] == ["Why not C?"]
-
-
 def test_a_failed_comment_turn_on_a_root_waits_for_a_comment_retry_that_touches_nothing_else():
     b = Board().item("a", max_attempts=1).start("a").add("ASK", item="a", question="Q?").finish("a")
     b.reply("a", "Hm?", open=True)
@@ -423,20 +231,6 @@ def test_a_failed_comment_turn_on_a_root_waits_for_a_comment_retry_that_touches_
     b.blocked("a")
     b.add("RETRY", item="a", comment=True)
     assert state(b, "a") == "blocked"                                # a comment RETRY clears no block
-
-
-def test_an_approve_item_that_reported_awaits_approval_and_may_ask():
-    b = Board().item("p", approve=True).item("next", after=["p"]).add("APPROVE", item="p")
-    assert state(b, "p") == "ready"                                  # approval before it starts, as before
-    b = Board().item("p", approve=True).item("next", after=["p"]).report("p")
-    assert awaits_approval(b.task, "p") and state(b, "p") == "waiting" and waits_on_person(b.task, "p")
-    assert root_kind(b.task, "p") == "approval" and state(b, "next") == "waiting"
-    b.add("ASK", item="p", question="Ship v1 or v2?")
-    assert is_asked(b.entries, "p") and state(b, "p") == "waiting" and root_kind(b.task, "p") == "approval"
-    b.reply("p", "What differs?", open=True)
-    assert comment_due(b.task, "p") and comment_work(b.task, "p")["question"] == "Ship v1 or v2?"
-    b.add("APPROVE", item="p", text="v2.")
-    assert state(b, "p") == "done" and not is_asked(b.entries, "p") and state(b, "next") == "ready"
 
 
 def test_thread_comments_lists_people_and_the_agents_good_comments():
@@ -471,13 +265,6 @@ def test_over_budget_reuses_run_cost():
     assert not over_budget(b.task)
     b.cost(3)
     assert over_budget(b.task)
-
-
-def test_run_cost_sums_only_numeric_costs_of_finished_runs():
-    entries = [{"action": AGENT_FINISHED, "cost_usd": cost} for cost in (True, None, "1.5", 0.25, 0.5)]
-    entries.append({"action": "AGENT_STARTED", "cost_usd": 9})
-    assert run_cost(entries) == 0.75
-    assert not over_budget({"entries": entries, "max_cost_usd": True})  # a bool cap is no cap
 
 
 def test_over_budget_task_readies_only_final_items():

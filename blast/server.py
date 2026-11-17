@@ -742,6 +742,28 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def migrate_old_items(home: Path) -> None:
+    """Write stored item state for any project whose board predates patches
+    (docs/design/item-state.md, Migration). Cheap and idempotent: the per-task ``unmigrated``
+    check short-circuits before any write, so a migrated board is read and left alone."""
+    from .core import BlastEngine
+    from .core.items import unmigrated
+
+    for p in list_projects(home):
+        try:
+            eng = BlastEngine(str(home), project=p.id)
+            if not any(unmigrated(t) for t in eng.get_blackboard_state()["tasks"].values()):
+                continue
+            written = eng.migrate_items()
+        except Exception:
+            log.exception("could not migrate item state for project %s", p.id)
+            continue
+        total = sum(len(patches) for patches in written.values())
+        if total:
+            log.info("migrated item state for project %s: %d item patch(es) across %d task(s)",
+                     p.id, total, len(written))
+
+
 def main(argv=None) -> None:
     args = build_parser().parse_args(argv)
 
@@ -770,6 +792,7 @@ def main(argv=None) -> None:
     if legacy:
         log.warning("%s is a pre-project board and is not shown; move it into a project with "
                     "`blast project migrate <id> --root <repo dir>`", legacy)
+    migrate_old_items(server.home)
     if args.host in ("0.0.0.0", "::", ""):
         ip = lan_address()
         log.warning("reachable from your local network%s; there is no auth, so anyone on it can "

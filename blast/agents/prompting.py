@@ -59,20 +59,20 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
             "task": {"title": task.get("title"), "target": task.get("target"),
                      "description": task.get("description"),
                      "constraints": list(task.get("constraints") or [])},
-            "items": items, "retry_note": note, "reply": _reply(entries, item.key, reports),
+            "items": items, "retry_note": note, "reply": _reply(task, item.key, reports),
             "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")}}
 
 
-def _reply(entries: List[Mapping[str, Any]], key: str,
+def _reply(task: Mapping[str, Any], key: str,
            reports: Mapping[str, Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
     """``core.items.open_reply`` with its tokens resolved: ``expanded`` holds, for each ``@KEY``
     and ``[[REF]]`` of the reply and the earlier replies (the records' ``refs``, plus the text's
     tokens for records written without them), ``{"ref": "@KEY", "item", "report", "summary",
     "refs"}`` (the item's latest REPORT, its fields None when it has none) or ``{"ref": REF}``."""
-    got = open_reply(entries, key)
+    got = open_reply(task, key)
     if got is None:
         return None
-    items = items_of(entries)
+    items = items_of(task.get("entries") or [])
     refs: List[str] = []
     for r in list(got["refs"]) + [x for e in got["earlier"] + [got] for x in _reply_refs(e.get("text") or "", items)]:
         if r not in refs:

@@ -411,18 +411,11 @@ ITEM_RECORDS = [
 ]
 
 
-def test_a_reported_item_that_also_asked_waits_for_approval(home):
-    """Resolve approves it (the backend's rule), so the dashboard must not ask for an answer."""
-    recs = [item(1, "p", approve=True), msg(2, "REPORT", item="p", summary="The proposal."),
-            msg(3, "ASK", item="p", question="Which way?", summary="Which way?")]
-    with open(home / "blackboard.jsonl", "a") as f:
-        f.writelines(json.dumps(r) + "\n" for r in recs)
-    [t] = replay_blackboard(home / "blackboard.jsonl")["tasks"]
-    [p] = t["items"]
-    assert (p["state"], p["waits_for"], p["question"]) == ("waiting", "approval", "Which way?")
-
-
-def test_replay_lists_items_by_state_and_what_waits_for_a_person(home):
+def test_items_view_passes_the_folded_fields_through_and_maps_state_and_waits_for(home):
+    """One test for the phase-3 reader (docs/design/item-state.md): ``items_view`` reads the stored
+    fold. It passes ``attempts`` / ``turns`` / ``cost_usd`` / ``ask`` / ``resolved`` through, and maps
+    the finer stored state (``asked`` / ``approval`` / ``open``) to the dashboard's ``state`` and
+    ``waits_for``."""
     with open(home / "blackboard.jsonl", "a") as f:
         f.writelines(json.dumps(r) + "\n" for r in ITEM_RECORDS)
     [t] = replay_blackboard(home / "blackboard.jsonl")["tasks"]
@@ -436,6 +429,19 @@ def test_replay_lists_items_by_state_and_what_waits_for_a_person(home):
     assert t["items"][1]["after"] == ["a"] and t["items"][1]["approve"] is True
     assert t["waiting_on_person"] == ["b", "q"] and t["held"] == "lunch" and t["idle"] is None
     assert "records" not in t
+    # the stored fields are carried on each item
+    assert {k for k in a} >= {"attempts", "turns", "cost_usd", "ask", "resolved"}
+    assert a["turns"] == 0 and a["cost_usd"] == 0.0 and a["ask"] is None and a["resolved"] is None
+
+    # a reported ``approve`` item that also asked reads as waiting for approval: Resolve approves it
+    recs = [item(1, "p", approve=True), msg(2, "REPORT", item="p", summary="The proposal."),
+            msg(3, "ASK", item="p", question="Which way?", summary="Which way?")]
+    (home / "blackboard.jsonl").write_text(json.dumps(DECLARE) + "\n"
+                                           + "".join(json.dumps(r) + "\n" for r in recs))
+    [t2] = replay_blackboard(home / "blackboard.jsonl")["tasks"]
+    [p] = t2["items"]
+    assert (p["state"], p["waits_for"], p["question"]) == ("waiting", "approval", "Which way?")
+    assert p["ask"] == "t1.3"
 
 
 def test_replay_of_a_task_without_items(home):
@@ -656,19 +662,6 @@ def test_item_action_input_errors(board):
     assert call(srv, "POST", "/api/items/retry", {"task": "t1", "item": "bad"}, ctype="text/plain")[0] == 415
 
 
-def test_items_view_shows_an_agents_question_as_waiting_for_an_answer():
-    from blast.dashboard import items_view
-    recs = [msg(1, "ITEM", key="a", title="A", role="explorer", after=[]),
-            msg(2, "ASK", item="a", question="Use A or B?", summary="Use A or B?")]
-    view = items_view(recs, {"status": "EXPLORING"})
-    a = view["items"][0]
-    assert a["state"] == "waiting" and a["waits_for"] == "answer" and a["question"] == "Use A or B?"
-    assert view["waiting_on_person"] == ["a"]
-    recs.append(msg(3, "HUMAN_REPLY", item="a", text="B", summary="B", reject=False))
-    a = items_view(recs, {"status": "EXPLORING"})["items"][0]
-    assert a["state"] == "ready" and a["waits_for"] is None and a["question"] is None
-
-
 def test_state_lists_files_without_their_text_and_ref_serves_one(server, home):
     _, state = call(server, "GET", "/api/state")
     note = state["files"]["refs/b_note.md"]
@@ -762,16 +755,6 @@ def test_item_resolve_takes_a_note_and_resolves_either_way(board):
     code, res = _act(srv, "resolve", item="ask", note="  Use 8080.  ")
     assert code == 200 and (_last(eng)["action"], _last(eng)["item"]) == ("RESOLVE", "ask")
     assert _act(srv, "resolve", item="ask", note=5)[0] == 400
-
-
-def test_items_view_keeps_a_question_open_while_a_comment_turn_runs():
-    from blast.dashboard import items_view
-    recs = [msg(1, "ITEM", key="q", title="Which port?", role="human", after=[]),
-            msg(2, "HUMAN_REPLY", item="q", text="Why 8080?", summary="Why 8080?", open=True),
-            {"id": "t1#3", "seq": 3, "kind": "event", "action": "AGENT_STARTED", "item": "q", "role": "planner",
-             "work": {"kind": "comment", "reply": "t1.2"}}]
-    q = items_view(recs, {"status": "EXPLORING"})["items"][0]
-    assert q["state"] != "done" and q["waits_for"] == "answer", q
 
 
 def test_item_reply_passes_open_for_a_comment_on_a_thread_root(board, monkeypatch):

@@ -86,9 +86,10 @@ AGENT_STARTED = "AGENT_STARTED"
 AGENT_FINISHED = "AGENT_FINISHED"
 HARNESS_STEP = "HARNESS_STEP"
 TASK_SETTINGS = "TASK_SETTINGS"  # a person changed a task's settings file (core/settings.py); informational
+ITEM_UPDATED = "ITEM_UPDATED"  # where a work item is now: a patch of its stored state (core/items.py, fold)
 TURN_ACTIONS = ("PROPOSE", "SPIKE_RESULT", "CRITIQUE")
 EVENT_ACTIONS = frozenset({TASK_CREATED, TASK_UPDATED, AGENT_STARTED, AGENT_FINISHED,
-                           HARNESS_STEP, TASK_SETTINGS})
+                           HARNESS_STEP, TASK_SETTINGS, ITEM_UPDATED})
 MESSAGE_ACTIONS = frozenset({
     "PROPOSE", "SPIKE_RESULT", "CRITIQUE", "DECIDER_CHECK", "CHECKPOINT", "COMPACT_SUMMARY",
     "REPORT", "BLOCKED", "ASK", "HUMAN_REPLY", "RESOLVE_TASK",
@@ -105,6 +106,7 @@ EVENT_FIELDS = {
     AGENT_FINISHED: ("started", "outcome"),
     HARNESS_STEP: ("name", "outcome"),
     TASK_SETTINGS: ("changes",),
+    ITEM_UPDATED: ("item", "changes", "author"),  # optional ``cause``: the record that caused the change
 }
 # Optional fields of TASK_CREATED with their defaults (docs/design/work-items.md): the task kind
 # selects the task handler, ``approve`` says which director items wait for a person. The record
@@ -335,6 +337,8 @@ def new_record(kind: str, action: str, rid: str, task: str, **fields: Any) -> Di
         if models is not None and (not isinstance(models, dict) or not all(
                 isinstance(k, str) and k and isinstance(v, str) and v for k, v in models.items())):
             raise ValueError("models must be an object of role -> model name")
+    if action == ITEM_UPDATED and not (isinstance(rec["changes"], dict) and rec["changes"]):
+        raise ValueError("ITEM_UPDATED needs a non-empty changes object")
     return rec
 
 

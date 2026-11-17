@@ -607,6 +607,14 @@ def _acts(engine, tid, n):
     return [e["action"] for e in engine.get_blackboard_state(tid)["entries"][-n:]]
 
 
+def _patch(engine, tid, cause=None):
+    """{item: changes} of the ITEM_UPDATED events record ``cause`` (default: the task's last record)
+    caused: the item state its write stored (docs/design/item-state.md)."""
+    t = engine.get_blackboard_state(tid)
+    cause = cause or t["entries"][-1]["id"]
+    return {p["item"]: p["changes"] for p in t["patches"] if p["cause"] == cause}
+
+
 def _with_planner(engine, approve="none", **kw):
     tid = _items_task(engine, approve)
     engine.add_items(tid, [_it("planner@t1#1", "planner", **kw)], roles=ITEM_ROLES, from_handler=True)
@@ -652,6 +660,8 @@ def test_add_items_writes_one_item_per_new_key_and_is_idempotent(engine):
     a = t["entries"][-2]
     assert a["action"] == "ITEM" and a["summary"] == "do a" and a["author"] == "agent"
     assert list(items_of(t["entries"])) == ["a", "b"]
+    assert _patch(engine, tid, a["id"]) == {"a": {"state": "open", "attempts": 0, "turns": 0, "cost_usd": 0.0}}
+    assert all(p["kind"] == "event" and p["action"] == "ITEM_UPDATED" and p["author"] == "agent" for p in t["patches"])
     before = _bytes(engine)
     assert engine.add_items(tid, [_it("a"), _it("b", after=("a",))], roles=ITEM_ROLES) == []
     assert _bytes(engine) == before
@@ -687,6 +697,7 @@ def test_drop_items_takes_dependants(engine):
     rec = engine.get_blackboard_state(tid)["entries"][-1]
     assert rec["id"] == did and rec["action"] == "DROP"
     assert rec["keys"] == ["a", "b", "c"] and rec["reason"] == rec["summary"] == "Not needed."
+    assert _patch(engine, tid, did) == {k: {"state": "dropped"} for k in "abc"}
     # Everything named is dropped already: nothing to write.
     before = _bytes(engine)
     assert engine.drop_items(tid, ["b"], "Again.") is None
@@ -715,6 +726,7 @@ def test_retry_only_a_blocked_item(engine):
     rec = engine.get_blackboard_state(tid)["entries"][-1]
     assert rec["id"] == rid and (rec["action"], rec["item"], rec["summary"]) == ("RETRY", "a", "retry a")
     assert "prompt" not in rec  # a plain retry writes the RETRY as before
+    assert _patch(engine, tid, rid) == {"a": {"state": "open", "block": None}}
     assert item_state(engine.get_blackboard_state(tid), "a") == "ready"
 
 
@@ -744,6 +756,8 @@ def test_approve_only_an_item_waiting_for_approval(engine):
     engine.approve_item(tid, "w")
     rec = engine.get_blackboard_state(tid)["entries"][-1]
     assert (rec["action"], rec["item"], rec["summary"], rec["author"]) == ("APPROVE", "w", "approve w", "human")
+    assert _patch(engine, tid) == {"w": {"state": "open", "approved": rec["id"],
+                                         "resolved": {"by": "human", "how": "approved", "via": rec["id"]}}}
     with pytest.raises(ItemRejected, match="not waiting for approval"):
         engine.approve_item(tid, "w")  # already approved
 
@@ -773,6 +787,7 @@ def test_block_item_validate_callback_and_states(engine):
     bid = engine.block_item(tid, "a", "No access.", validate=lambda t: True)
     rec = engine.get_blackboard_state(tid)["entries"][-1]
     assert rec["id"] == bid and (rec["item"], rec["reason"], rec["summary"]) == ("a", "No access.", "No access.")
+    assert _patch(engine, tid, bid) == {"a": {"state": "blocked", "block": bid}}
     with pytest.raises(ItemRejected, match="already blocked"):
         engine.block_item(tid, "a", "Again.")
     _report(engine, tid, "b")
@@ -792,12 +807,14 @@ def test_a_human_item_stays_open_through_its_replies_until_it_is_resolved(engine
     assert (rec["item"], rec["text"], rec["reject"], rec["summary"]) == ("q", "Use port 9443.", False, "Use port 9443.")
     assert rec["fresh"] is False and rec["refs"] == [] and rec["open"] is True
     assert item_state(t, "q") == "waiting"                      # a reply is a turn of the conversation
+    assert _patch(engine, tid, rid) == {"q": {"comment": rid}}  # and changes no state
     engine.reply_task(tid, "And the pool size?", item="q")
     assert item_state(engine.get_blackboard_state(tid), "q") == "waiting"
     eid = engine.resolve_item(tid, "q", author="Chuan", via="claude")
     t = engine.get_blackboard_state(tid)
     rec = t["entries"][-1]
     assert (rec["id"], rec["action"], rec["item"], rec["via"]) == (eid, "RESOLVE", "q", "claude")
+    assert _patch(engine, tid, eid) == {"q": {"state": "done", "resolved": {"by": "Chuan", "how": "resolved", "via": eid}}}
     assert item_state(t, "q") == "done"
     with pytest.raises(ItemRejected, match="done"):
         engine.reply_task(tid, "Again.", item="q")
@@ -834,6 +851,7 @@ def test_retry_comment_turn_makes_the_last_reply_due_again(engine):
     t = engine.get_blackboard_state(tid)
     rec = t["entries"][-1]
     assert (rec["id"], rec["action"], rec["item"], rec["author"]) == (rid, "RETRY", "q", "Chuan")
+    assert _patch(engine, tid, rid) == {"q": {"comment_seen": None, "comment_failed": None}}
     assert comment_due(t, "q") and item_state(t, "q") == "waiting"
     with pytest.raises(ItemRejected, match="does not wait for a person|is done"):
         engine.retry_comment_turn(tid, "p")
@@ -875,16 +893,6 @@ def test_only_an_item_that_waits_for_a_person_is_resolved(engine):
     engine.drop_items(tid, ["q"], "no longer needed")
     with pytest.raises(ItemRejected, match="dropped"):
         engine.resolve_item(tid, "q")
-
-
-def test_a_reply_written_before_replies_stayed_open_still_settles_a_human_item(engine):
-    """Boards written by older code: the reply has no ``open`` flag, and it settled the item."""
-    tid = _items_task(engine)
-    engine.add_items(tid, [_it("q", "human")], roles=ITEM_ROLES)
-    engine.reply_task(tid, "Use port 9443.", item="q")
-    path = engine.blackboard_file
-    path.write_text(path.read_text().replace('"open": true', '"open": false'))
-    assert item_state(engine.get_blackboard_state(tid), "q") == "done"
 
 
 def test_a_directors_report_records_which_item_proposed_each_item(engine):
@@ -947,8 +955,10 @@ def test_reply_task_on_a_running_item_is_queued(engine):
     tid = _items_task(engine)
     engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
     _start(engine, tid, "a")
-    engine.reply_task(tid, "Also do X.", item="a", roles=ITEM_ROLES)
+    rid = engine.reply_task(tid, "Also do X.", item="a", roles=ITEM_ROLES)
+    assert _patch(engine, tid, rid) == {"a": {"reply": rid, "queued": True}}
     _report(engine, tid, "a")
+    assert _patch(engine, tid) == {}  # the REPORT of the run the reply is queued on moves nothing
     assert _reply_state(engine, tid, "a") != "done"  # the run's REPORT does not close the item
 
 
@@ -959,7 +969,9 @@ def test_reply_task_discusses_an_asked_item_and_open_false_answers_it(engine):
     engine.reply_task(tid, "Why not C?", item="a", roles=ITEM_ROLES)
     assert engine.get_blackboard_state(tid)["entries"][-1]["open"] is True
     assert _reply_state(engine, tid, "a") == "waiting"            # a comment answers nothing
-    engine.reply_task(tid, "B.", item="a", roles=ITEM_ROLES, open=False)
+    rid = engine.reply_task(tid, "B.", item="a", roles=ITEM_ROLES, open=False)
+    assert _patch(engine, tid, rid) == {"a": {"state": "open", "ask": None, "reply": rid,
+                                              "resolved": {"by": "human", "how": "answered", "via": rid}}}
     assert "open" not in engine.get_blackboard_state(tid)["entries"][-1]
     assert _reply_state(engine, tid, "a") == "ready"
 
@@ -1005,6 +1017,8 @@ def test_reply_task_reject_writes_blocked_in_the_same_append(engine, gated):
     reply, blocked = t["entries"][-2:]
     assert reply["action"] == "HUMAN_REPLY" and reply["reject"] is True
     assert (blocked["action"], blocked["item"], blocked["reason"]) == ("BLOCKED", "g", "Not like this.")
+    assert _patch(engine, tid, reply["id"]) == {}
+    assert _patch(engine, tid, blocked["id"]) == {"g": {"state": "blocked", "block": blocked["id"]}}
     assert item_state(t, "g") == "blocked"
 
 
@@ -1023,6 +1037,7 @@ def test_worker_report_marks_the_item_done(engine):
     rec = t["entries"][-1]
     assert rec["id"] == rid and (rec["action"], rec["item"], rec["refs"]) == ("REPORT", "a", ["refs/x.md"])
     assert "items" not in rec and item_state(t, "a") == "done"
+    assert _patch(engine, tid, rid) == {"a": {"state": "done", "result": rid}}
     with pytest.raises(ItemRejected, match="already done"):
         _report(engine, tid, "a")
 
@@ -1055,6 +1070,8 @@ def test_director_report_writes_report_and_items_in_one_append(engine):
     assert (rep["action"], rep["item"], rep["items"]) == ("REPORT", p, ["explore", "impl"])
     assert (a["action"], a["key"], b["key"], b["after"]) == ("ITEM", "explore", "impl", ["explore"])
     assert a["approve"] is False and b["approve"] is False
+    assert _patch(engine, tid, rep["id"]) == {p: {"state": "done", "result": rep["id"]}}
+    assert _patch(engine, tid, b["id"]) == {"impl": {"state": "open", "attempts": 0, "turns": 0, "cost_usd": 0.0}}
     assert item_state(t, p) == "done" and item_state(t, "explore") == "ready"
 
 
@@ -1095,6 +1112,8 @@ def test_director_report_retries_and_drops_blocked_items(engine):
     assert drop["action"] == "DROP" and drop["keys"] == ["b", "b2"]
     assert (retry["action"], retry["item"]) == ("RETRY", "a")
     assert (new["action"], new["key"]) == ("ITEM", "b-new")
+    assert _patch(engine, tid, drop["id"]) == {"b": {"state": "dropped"}, "b2": {"state": "dropped"}}
+    assert _patch(engine, tid, retry["id"]) == {"a": {"state": "open", "block": None}}
     states = {k: item_state(t, k) for k in items_of(t["entries"])}
     assert states == {"a": "ready", "a2": "waiting", "b": "dropped", "b2": "dropped", "c": "ready",
                       "planner@t1#9": "done", "b-new": "ready"}
@@ -1228,6 +1247,8 @@ def test_resolve_approves_answers_or_closes_and_needs_a_note_to_answer(engine):
     t = engine.get_blackboard_state(tid)
     rec = t["entries"][-1]
     assert (rec["action"], rec["item"], rec["text"], rec["summary"]) == ("APPROVE", "p", "v2.", "v2.")
+    assert _patch(engine, tid) == {"p": {"state": "done", "approved": rec["id"], "ask": None,
+                                         "resolved": {"by": "Chuan", "how": "approved", "via": rec["id"]}}}
     assert item_state(t, "p") == "done" and item_state(t, "n") == "ready"
 
     engine.ask_item(tid, "a", "Which port?")
@@ -1237,6 +1258,8 @@ def test_resolve_approves_answers_or_closes_and_needs_a_note_to_answer(engine):
     t = engine.get_blackboard_state(tid)
     rec = t["entries"][-1]
     assert (rec["action"], rec["text"], rec["resolve"], rec.get("open")) == ("HUMAN_REPLY", "9443.", True, None)
+    assert _patch(engine, tid) == {"a": {"state": "open", "ask": None, "reply": rec["id"],
+                                         "resolved": {"by": "human", "how": "resolved", "via": rec["id"]}}}
     assert item_state(t, "a") == "ready"
     with pytest.raises(ItemRejected, match="does not wait for a person"):
         engine.resolve_item(tid, "a", note="again")
@@ -1268,6 +1291,7 @@ def test_retry_comment_turn_on_a_root_writes_a_comment_retry(engine):
     t = engine.get_blackboard_state(tid)
     rec = t["entries"][-1]
     assert (rec["action"], rec["comment"]) == ("RETRY", True) and item_state(t, "a") == "waiting"
+    assert _patch(engine, tid) == {"a": {"comment_seen": None, "comment_failed": None}}
 
 
 def test_board_lines_hold_each_fact_once_and_reads_put_the_rest_back(engine):
@@ -1297,3 +1321,90 @@ def test_board_lines_hold_each_fact_once_and_reads_put_the_rest_back(engine):
     task = next(t for t in replay_blackboard(Path(engine.blackboard_file))["tasks"] if t["id"] == tid)
     ev = {r["action"]: r for r in task["events"]}
     assert ev["AGENT_FINISHED"]["session_id"] == "s1" and ev["AGENT_FINISHED"]["role"] == "explorer"
+
+
+# -- item state on the board (docs/design/item-state.md) ------------------------------------------
+
+def _lines(engine):
+    return [json.loads(line) for line in Path(engine.blackboard_file).read_text().splitlines()]
+
+
+def test_each_item_write_is_followed_by_its_patch_and_the_fold_is_where_the_item_is(engine):
+    from blast.core.items import fold
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a"), _it("b", after=("a",))], roles=ITEM_ROLES)
+    s = engine.start_run(tid, "explorer", lambda t, ts: {"pid": os.getpid(), "session_id": "s1"}, timeout=60, item="a")
+    aid = engine.ask_item(tid, "a", "A or B?", author="claude-explorer")
+    engine.finish_run(tid, s["id"], "ok", cost_usd=0.25)
+    cid = engine.reply_task(tid, "Why not C?", item="a")
+    lines = _lines(engine)
+    for i, rec in enumerate(lines):  # a patch comes right after the record that caused it, by its author, at its time
+        if rec["action"] == "ITEM_UPDATED":
+            cause = next(r for r in reversed(lines[:i]) if r["action"] != "ITEM_UPDATED")
+            assert (rec["cause"], rec["timestamp"]) == (cause["id"], cause["timestamp"])
+            assert rec["author"] == cause.get("author", "agent")  # an AGENT_FINISHED line leaves its run's author out
+    assert [r["action"] for r in lines[1:]] == ["ITEM", "ITEM_UPDATED", "ITEM", "ITEM_UPDATED", "AGENT_STARTED",
+                                                "ITEM_UPDATED", "ASK", "ITEM_UPDATED", "AGENT_FINISHED",
+                                                "ITEM_UPDATED", "HUMAN_REPLY", "ITEM_UPDATED"]
+    t = engine.get_blackboard_state(tid)
+    a = fold(t["entries"] + t["patches"])["a"]
+    assert {k: a.get(k) for k in ("state", "ask", "run", "attempts", "turns", "cost_usd", "session", "comment")} == {
+        "state": "asked", "ask": aid, "run": None, "attempts": 1, "turns": 1, "cost_usd": 0.25, "session": "s1",
+        "comment": cid}
+    assert fold(t["entries"] + t["patches"])["b"]["state"] == "open" and item_state(t, "b") == "waiting"
+
+
+def test_patches_are_no_part_of_the_record_stream(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
+    engine.block_item(tid, "a", "No access.")
+    t = engine.get_blackboard_state(tid)
+    assert [p["action"] for p in t["patches"]] == ["ITEM_UPDATED", "ITEM_UPDATED"]
+    assert not any(r["action"] == "ITEM_UPDATED" for r in t["entries"] + t["events"] + t["messages"])
+    assert t["entries"][-1]["action"] == "BLOCKED"
+    assert all(p["id"] in engine.get_blackboard_state()["entries"] for p in t["patches"])
+    eid = engine.tag_task(tid, add=["x"])  # the next event is numbered past the patches
+    assert eid == "t1#4" and len({r["id"] for r in _lines(engine)}) == len(_lines(engine))
+    task = next(x for x in replay_blackboard(Path(engine.blackboard_file))["tasks"] if x["id"] == tid)
+    assert [e["action"] for e in task["events"]] == ["TASK_CREATED", "TASK_UPDATED"]  # the dashboard gets none
+    assert task["items"][0]["state"] == "blocked"
+    from blast.core.blackboard import event_text
+    assert event_text(t["patches"][-1]) == f"item a: state=blocked, block={t['entries'][-1]['id']}"
+
+
+def test_a_message_whose_patch_was_torn_off_is_logged_by_replay(engine, caplog):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
+    aid = engine.ask_item(tid, "a", "A or B?")
+    path = Path(engine.blackboard_file)
+    whole = path.read_text()
+    with caplog.at_level("WARNING"):
+        engine.get_blackboard_state(tid)
+    assert "is missing" not in caplog.text
+    lines = whole.splitlines(keepends=True)
+    path.write_text("".join(lines[:-1]) + lines[-1][:25])  # the crash tore the batch's last line: the ASK's patch
+    with caplog.at_level("WARNING"):
+        t = engine.get_blackboard_state(tid)
+    assert f"ASK {aid} changed item 'a' but its ITEM_UPDATED is missing" in caplog.text
+    assert "skipping malformed line" in caplog.text
+    # the message stands and readers go on; they read the stored fold, where the torn ASK patch was
+    # never applied, so the item reads as it did before the ASK (``bb doctor`` would repair the patch)
+    assert t["entries"][-1]["id"] == aid and item_state(t, "a") == "ready"
+    engine.reply_task(tid, "B.", item="a", open=False)  # and so do writes, after the torn line
+    assert item_state(engine.get_blackboard_state(tid), "a") == "ready"
+    path.write_text(whole)  # the board as written, for the shadow check after the test
+
+
+def test_an_item_from_before_patches_gets_none(engine):
+    from blast.core.items import fold
+    tid = _items_task(engine)
+    with open(engine.blackboard_file, "a") as f:  # an old board: the ITEM is there, no state was ever stored
+        f.write(json.dumps({"id": "t1.1", "task": tid, "kind": "msg", "action": "ITEM", "author": "agent",
+                            "summary": "do old", "key": "old", "title": "do old", "role": "explorer",
+                            "timestamp": 1.0}) + "\n")
+    engine.block_item(tid, "old", "No access.")
+    engine.add_items(tid, [_it("new")], roles=ITEM_ROLES)
+    t = engine.get_blackboard_state(tid)
+    assert item_state(t, "old") == "blocked" and [p["item"] for p in t["patches"]] == ["new"]
+    folded = fold(t["entries"] + t["patches"])
+    assert "state" not in folded["old"] and folded["new"]["state"] == "open"

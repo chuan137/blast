@@ -69,7 +69,7 @@ from types import MappingProxyType
 from typing import (Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Optional, Sequence, Set, Tuple,
                     Union)
 
-from ..core.items import DEFAULT_MAX_ATTEMPTS, HUMAN_ROLE, HUMAN_REPLY, REPORT, Item, item_state, items_of
+from ..core.items import DEFAULT_MAX_ATTEMPTS, HUMAN_ROLE, HUMAN_REPLY, REPORT, Item, folded, items_of, stored_state
 
 FLOWS_ENV = "BLAST_FLOWS"
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -242,7 +242,8 @@ def reports_of(task: Mapping[str, Any]) -> Reports:
     """The ``Reports`` of a task as the board has it."""
     entries = task.get("entries") or ()
     items = items_of(entries)
-    states = {k: item_state(task, k) for k in items}
+    folded_items = folded(task)
+    states = {k: stored_state(folded_items.get(k, {})) for k in items}
     records: Dict[str, Mapping[str, Any]] = {}
     for rec in entries:
         key = rec.get("item")

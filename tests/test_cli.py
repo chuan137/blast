@@ -924,7 +924,7 @@ def test_person_drops_and_retries_items(run, engine):
     assert "attempt count restarts" in out
     before = engine.blackboard_file.read_bytes()
     code, _, err = run("bb", "retry", "c")
-    assert code == 3 and "is ready, not blocked" in err
+    assert code == 3 and "is open, not blocked" in err  # the table refuses it, speaking the stored state
     code, _, err = run("bb", "drop", "t1/zz", "--reason", "x")
     assert code == 3 and "has no item 'zz'" in err
     code, _, err = run("bb", "drop", "c")
@@ -1182,7 +1182,7 @@ def test_ask_waits_on_a_person_and_reply_makes_the_item_ready_again(run, engine)
     assert code == 0, err
     assert _entries(engine)[-1]["resolve"] is True and _state(engine, "a") == "ready"
     t = engine.get_blackboard_state()["tasks"]["t1"]
-    assert pending_reply(t["entries"], "a")["text"] == "Use B."
+    assert pending_reply(t, "a")["text"] == "Use B."
     assert item_work(items_of(t["entries"])["a"], t)["reply"]["question"] == "Use A or B?"
 
 
@@ -1276,7 +1276,7 @@ def test_retry_clears_an_unanswered_ask_and_a_stale_answer(run, engine):
     run("bb", "report", "--blocked", "--reason", "x", item="a")
     run("bb", "retry", "t1/a")
     t = engine.get_blackboard_state()["tasks"]["t1"]
-    assert pending_reply(t["entries"], "a") is None and _state(engine, "a") == "ready"
+    assert pending_reply(t, "a") is None and _state(engine, "a") == "ready"
 
 
 def test_add_under_hangs_a_question_under_a_message(run, engine):

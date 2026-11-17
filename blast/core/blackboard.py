@@ -23,6 +23,7 @@ from .common import (
     EVENT,
     FLOW_KIND,
     HARNESS_STEP,
+    ITEM_UPDATED,
     MSG,
     TASK_APPROVE_MODES,
     TASK_KIND_RE,
@@ -60,6 +61,7 @@ from .items import (
     AUTO_TAG,
     BLOCKED,
     CLOSED,
+    DEFAULT_HARNESS_AUTHOR,
     DEFAULT_MAX_COST_USD,
     DROP,
     HOLD,
@@ -73,16 +75,22 @@ from .items import (
     ItemLimits,
     ItemRejected,
     RoleTraits,
-    awaits_approval,
     comment_due,
-    is_asked,
     is_comment_run,
     root_kind,
     dependants,
+    fold,
+    folded,
     held,
     is_auto_task,
+    item_changes,
     item_state,
     items_of,
+    replay,
+    stored_state,
+    unmigrated,
+    unpatched,
+    whole_state,
     validate_add,
 )
 from .items import DEFAULT_LIMITS as DEFAULT_ITEM_LIMITS
@@ -188,6 +196,8 @@ def event_text(rec: Dict[str, Any]) -> str:
     if act == HARNESS_STEP:
         return f"harness step {rec.get('name')}: {rec.get('outcome')}" + (
             f" ({rec['detail']})" if rec.get("detail") else "")
+    if act == ITEM_UPDATED:
+        return f"item {rec.get('item')}: " + ", ".join(_fmt_change(k, v) for k, v in (rec.get("changes") or {}).items())
     return str(rec.get("summary") or act or "")
 
 
@@ -235,6 +245,10 @@ class Task(TypedDict):
     entries: List[Dict[str, Any]]
     messages: List[Dict[str, Any]]
     events: List[Dict[str, Any]]
+    # Item state (ITEM_UPDATED events, docs/design/item-state.md), in board order. Kept out of
+    # ``entries`` and ``events``: they say where an item is, not what happened, and no reader of the
+    # record stream looks at them. ``items.fold(entries + patches)`` gives the items they add up to.
+    patches: List[Dict[str, Any]]
     # Turn-based discussion (PROPOSE / SPIKE_RESULT / CRITIQUE, judged by the decider).
     budget_max_turns: int
     budget_remaining: int
@@ -271,7 +285,8 @@ class BlackboardMixin:
         """The id for the next ``kind`` record of ``task``: tN.<k> for a message, tN#<k> for
         an event. Callers hold the board's LOCK_EX, so two writers never take the same id."""
         t = state["tasks"][task]
-        rid = next_record_id(task_label(task, t.get("number")), t["entries"], kind)
+        taken = t["entries"] + t["patches"] if kind == EVENT else t["entries"]  # patches are events too
+        rid = next_record_id(task_label(task, t.get("number")), taken, kind)
         if rid in state["entries"]:
             raise ValueError(f"record id {rid!r} already exists")
         return rid
@@ -349,6 +364,7 @@ class BlackboardMixin:
             "entries": [],
             "messages": [],
             "events": [],
+            "patches": [],
             "resolve_count": 0,
         }
 
@@ -400,12 +416,15 @@ class BlackboardMixin:
         Caller holds the lock on f.
 
         A task starts at its TASK_CREATED event; records of a task before it, records
-        without a task and records of an unknown kind are ignored."""
+        without a task and records of an unknown kind are ignored. ITEM_UPDATED events (item
+        state) go to the task's ``patches``, not its ``entries``; a record whose patch is missing
+        is logged (``items.unpatched``)."""
         f.seek(0)
         tasks: Dict[str, Dict[str, Any]] = {}
         by_id: Dict[str, Dict[str, Any]] = {}
         ideas: Dict[str, Dict[str, Any]] = {}
         created: List[Dict[str, Any]] = []
+        stream: Dict[str, List[Dict[str, Any]]] = {}  # tasks with item state: every record, in board order
 
         for rec in iter_board_records(f, self.blackboard_file):
             if not isinstance(rec, dict):
@@ -421,6 +440,14 @@ class BlackboardMixin:
                 continue
             if isinstance(rec.get("id"), str):
                 by_id[rec["id"]] = rec
+            if rec.get("action") == ITEM_UPDATED:  # item state, not part of the record stream
+                if tid not in stream:
+                    stream[tid] = list(t["entries"])
+                stream[tid].append(rec)
+                t["patches"].append(rec)
+                continue
+            if tid in stream:
+                stream[tid].append(rec)
             t["entries"].append(rec)
             if kind == EVENT:
                 t["events"].append(rec)
@@ -429,6 +456,10 @@ class BlackboardMixin:
                 t["messages"].append(rec)
                 self._fold_message(t, rec, ideas)
 
+        for tid, records in stream.items():  # a batch a crash tore: the message is there, its patch is not
+            for rec, key, _ in unpatched(records):
+                log.warning("%s: %s %s changed item %r but its %s is missing", self.blackboard_file,
+                            rec.get("action"), rec.get("id"), key, ITEM_UPDATED)
         numbers = fold_task_numbers(created)
         for tid, t in tasks.items():
             self._derive_turns(t)
@@ -1033,7 +1064,9 @@ class BlackboardMixin:
         """Fold a record about to be written into ``state``, so later checks (and ids) in
         the same locked write see it."""
         t = state["tasks"].get(entry.get("task"))
-        if t is not None:
+        if t is not None and entry.get("action") == ITEM_UPDATED:
+            t["patches"].append(entry)
+        elif t is not None:
             t["entries"].append(entry)
             if entry.get("kind") == EVENT:
                 t["events"].append(entry)
@@ -1071,20 +1104,9 @@ class BlackboardMixin:
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             it = self._item_of(t, item)
-            st = item_state(t, item)
-            if st == "dropped":
-                raise ItemRejected(f"item {item!r} is dropped: there is nothing to reply to")
-            if reject:
-                if st in ("done", "blocked"):
-                    raise ItemRejected(f"item {item!r} is {st}: there is nothing to reply to")
-                if it.role != HUMAN_ROLE and not is_asked(t["entries"], item) and not self._awaits_approval(t, it):
-                    raise ItemRejected(f"item {item!r} is neither a {HUMAN_ROLE!r} item, nor asking a question, "
-                                       f"nor waiting for approval: drop it instead of rejecting it")
             root = root_kind(t, item) is not None
             discuss = (not reject) and (root if open is None else bool(open))
             if not reject:
-                if it.role == HUMAN_ROLE and st == "done":
-                    raise ItemRejected(f"item {item!r} is done: there is nothing to reply to")
                 if roles and it.role in roles and roles[it.role].directs and not (root and discuss):
                     raise ItemRejected(f"item {item!r} is the planner's: send a task-level message instead "
                                        f"of replying to it")
@@ -1115,8 +1137,9 @@ class BlackboardMixin:
         validate: Optional[Callable[[Dict[str, Any]], bool]] = None,
     ) -> List[Dict[str, Any]]:
         """Load under LOCK_EX, check the task is open, append what ``build(state, task_state)``
-        returns (records made with ``_put``) in one write. Nothing is written when ``build``
-        raises, returns nothing, or ``validate(task_state)`` is False."""
+        returns (records made with ``_put``) in one write, each followed by the ITEM_UPDATED it
+        causes (``_set_item``). Nothing is written when ``build`` raises, returns nothing, or
+        ``validate(task_state)`` is False. Returns the records ``build`` made."""
         with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
@@ -1129,8 +1152,8 @@ class BlackboardMixin:
                 if t["status"] != "EXPLORING":
                     raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
                 writes = build(state, t)
-                if writes:
-                    self._commit_many(f, state, writes)
+                if writes:  # each message, then the item state it changes
+                    self._commit_many(f, state, [e for w in writes for e in [w] + self._set_item(state, task, w)])
                 return writes
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -1143,19 +1166,45 @@ class BlackboardMixin:
         cls._apply(state, entry)
         return entry
 
+    @classmethod
+    def _set_item(cls, state: Dict[str, Any], task: str, entry: Dict[str, Any],
+                  started: Optional[Dict[str, Any]] = None, *, guard: bool = True) -> List[Dict[str, Any]]:
+        """The item state record ``entry`` changes (docs/design/item-state.md): one ITEM_UPDATED
+        per item the transition table (``items.next_state``) moves, with ``entry`` as its ``cause``,
+        to append right after ``entry`` in the same write. ``entry`` is already folded into
+        ``state`` and each patch is too, so later records of the write see it. ``started`` is an
+        AGENT_FINISHED's AGENT_STARTED. ``guard`` on (message writes): the table refuses an illegal
+        move with ``ItemRejected``, replacing the write paths' own derivation-based guards. ``guard``
+        off (run events: ``start_run`` / ``finish_run`` check nothing, docs/design/item-state.md)."""
+        t = state["tasks"][task]
+        patches = []
+        for key, changes in item_changes(fold(t["entries"] + t["patches"]), entry, started, guard=guard).items():
+            patch = cls._event(state, task, ITEM_UPDATED, item=key, changes=changes, cause=entry["id"],
+                               author=entry.get("author") or DEFAULT_HARNESS_AUTHOR,
+                               timestamp=entry.get("timestamp"))
+            cls._apply(state, patch)
+            patches.append(patch)
+        return patches
+
+    @classmethod
+    def _commit_run(cls, f: IO[str], state: Dict[str, Any], task: str, entry: Dict[str, Any],
+                    started: Optional[Dict[str, Any]] = None) -> None:
+        """Append a run event and, for a run of an item, the item state it changes, in one write.
+        A run event is applied from any state (``guard=False``): ``start_run`` and ``finish_run``
+        check nothing (docs/design/item-state.md, Transitions)."""
+        cls._apply(state, entry)
+        patches = cls._set_item(state, task, entry, started, guard=False)
+        if patches:
+            cls._commit_many(f, state, [entry] + patches)
+        else:
+            cls._commit(f, state, entry)
+
     @staticmethod
     def _item_of(t: Dict[str, Any], key: str) -> Item:
         it = items_of(t["entries"]).get(key) if isinstance(key, str) else None
         if it is None:
             raise ItemRejected(f"task {t['task']!r} has no item {key!r}")
         return it
-
-    @staticmethod
-    def _awaits_approval(t: Dict[str, Any], it: Item) -> bool:
-        """``approve`` is set, no APPROVE yet, and the item is not done, dropped or blocked."""
-        if not it.approve or item_state(t, it.key) in ("done", "dropped", "blocked"):
-            return False
-        return not any(r.get("action") == APPROVE and r.get("item") == it.key for r in t["entries"])
 
     @classmethod
     def _put_item(cls, state: Dict[str, Any], task: str, it: Item, author: str) -> Dict[str, Any]:
@@ -1218,6 +1267,8 @@ class BlackboardMixin:
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             for k in keys:
+                # the table refuses a DROP record, but ``_drop_set`` skips a done key, so one named
+                # on its own would write nothing silently: refuse it here (a reader, not a guard)
                 if item_state(t, self._item_of(t, k).key) == "done":
                     raise ItemRejected(f"item {k!r} is done and cannot be dropped")
             names = self._drop_set(t, keys)
@@ -1243,9 +1294,7 @@ class BlackboardMixin:
         note = prompt.strip() if isinstance(prompt, str) else ""
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            st = item_state(t, self._item_of(t, key).key)
-            if st != "blocked":
-                raise ItemRejected(f"item {key!r} is {st}, not blocked: only a blocked item can be retried")
+            self._item_of(t, key)  # ItemRejected for an unknown key; the table refuses a non-blocked one
             extra = {"prompt": note} if note else {}
             return [self._put(state, task, RETRY, author=author, item=key, summary=f"retry {key}", **extra)]
 
@@ -1255,8 +1304,7 @@ class BlackboardMixin:
         """APPROVE an item waiting for approval (``approve`` set, not approved yet, and not
         done, dropped or blocked)."""
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            if not self._awaits_approval(t, self._item_of(t, key)):
-                raise ItemRejected(f"item {key!r} is not waiting for approval")
+            self._item_of(t, key)  # ItemRejected for an unknown key; the table refuses one not awaiting approval
             return [self._put(state, task, APPROVE, author=author, item=key, summary=f"approve {key}")]
 
         return self._write_items(task, build)[0]["id"]
@@ -1283,6 +1331,7 @@ class BlackboardMixin:
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             it = self._item_of(t, key)
+            fit = folded(t).get(key, {})
             st = item_state(t, key)
             if st in ("done", "dropped", "blocked"):
                 raise ItemRejected(f"item {key!r} is already {st}")
@@ -1292,11 +1341,14 @@ class BlackboardMixin:
             if it.role == HUMAN_ROLE:
                 return [self._put(state, task, RESOLVE, author=author, item=key, summary=note or f"resolve {key}",
                                   **extra)]
-            reported = awaits_approval(t, key)
-            if reported or (not is_asked(t["entries"], key) and self._awaits_approval(t, it)):
+            asked = bool(fit.get("ask"))
+            # an ``approve`` item waits for an APPROVE whether it has reported (``approval`` state) or
+            # not yet run (unapproved, no ASK outstanding): both close with an APPROVE, not an answer
+            unapproved = bool(fit.get("approve")) and not fit.get("approved")
+            if (stored_state(fit) == "approval") or (unapproved and not asked):
                 return [self._put(state, task, APPROVE, author=author, item=key, summary=note or f"approve {key}",
                                   **extra)]
-            if is_asked(t["entries"], key):
+            if asked:
                 if not note:
                     raise ItemRejected(f"item {key!r} asked a question: resolving it needs a note, which is the "
                                        f"answer its next run reads")
@@ -1411,9 +1463,7 @@ class BlackboardMixin:
         reason = _require_summary(reason)
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            st = item_state(t, self._item_of(t, key).key)
-            if st in ("done", "dropped", "blocked"):
-                raise ItemRejected(f"item {key!r} is already {st}")
+            self._item_of(t, key)  # ItemRejected for an unknown key; the table refuses an already-ended one
             return [self._put(state, task, BLOCKED, author=author, item=key, reason=reason, summary=reason)]
 
         writes = self._write_items(task, build, validate=validate)
@@ -1427,14 +1477,7 @@ class BlackboardMixin:
         question = _require_summary(question)
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            it = self._item_of(t, key)
-            st = item_state(t, key)
-            if st in ("done", "dropped", "blocked"):
-                raise ItemRejected(f"item {key!r} is already {st}")
-            if it.role == HUMAN_ROLE:
-                raise ItemRejected(f"item {key!r} is a {HUMAN_ROLE!r} item: it is already a question for a person")
-            if is_asked(t["entries"], key):
-                raise ItemRejected(f"item {key!r} already asked a question and waits for the answer")
+            self._item_of(t, key)  # ItemRejected for an unknown key; the table refuses the rest
             return [self._put(state, task, ASK, author=author, item=key, question=question, summary=question)]
 
         return self._write_items(task, build)[0]["id"]
@@ -1642,7 +1685,7 @@ class BlackboardMixin:
                     run_fields["item"] = item
                 run_fields["timestamp"] = time.time()
                 entry = self._event(state, task, AGENT_STARTED, **run_fields)
-                self._commit(f, state, entry)
+                self._commit_run(f, state, task, entry)
                 return entry
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -1690,7 +1733,7 @@ class BlackboardMixin:
                     run_fields["item"] = item
                 run_fields["timestamp"] = now
                 entry = self._event(state, task, AGENT_STARTED, **run_fields)
-                self._commit(f, state, entry)
+                self._commit_run(f, state, task, entry)
                 return entry
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -1759,8 +1802,40 @@ class BlackboardMixin:
                 if data:
                     fields["data"] = data
                 entry = self._event(state, task, AGENT_FINISHED, **fields)
-                self._commit(f, state, entry)
+                self._commit_run(f, state, task, entry, s)
                 return entry["id"]
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    def migrate_items(self, *, dry_run: bool = False) -> Dict[str, List[Dict[str, Any]]]:
+        """Give every item without stored state its state (docs/design/item-state.md, Migration):
+        one ITEM_UPDATED per such item with its whole current state, as the transition table gives
+        it from the task's records (``items.replay``), written by ``blast`` with no ``cause``. From
+        then on the write paths patch the item. Per item, not per task: a task of an old board may
+        hold newer items that have their patches. Closed tasks are migrated too. Returns
+        {task: the patches written}; empty on a migrated board and on one without items, which is
+        left untouched. ``dry_run`` writes nothing and returns what would be written."""
+        with open(self.blackboard_file, "r" if dry_run else "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_SH if dry_run else fcntl.LOCK_EX)
+            try:
+                state = self._load_for_write(f)
+                out: Dict[str, List[Dict[str, Any]]] = {}
+                now = time.time()
+                for tid, t in state["tasks"].items():
+                    keys = unmigrated(t)
+                    if not keys:
+                        continue
+                    items = replay(t["entries"])
+                    out[tid] = []
+                    for key in keys:
+                        patch = self._event(state, tid, ITEM_UPDATED, item=key, changes=whole_state(items[key]),
+                                            author=DEFAULT_HARNESS_AUTHOR, timestamp=now)
+                        self._apply(state, patch)
+                        out[tid].append(patch)
+                writes = [p for patches in out.values() for p in patches]
+                if writes and not dry_run:
+                    self._commit_many(f, state, writes)
+                return out
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 

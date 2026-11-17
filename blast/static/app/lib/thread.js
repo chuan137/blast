@@ -222,8 +222,11 @@ export function itemThread(task, key) {
   const retried = !!lastComment && loose.some(function(r) { return r.action === 'RETRY' && r.seq > lastComment.start.seq; });
   const okComments = comments.filter(function(c) { return c.ok; });
   const lastAsk = blocks.filter(function(b) { return b.kind === 'ask'; }).pop();
-  const resolved = blocks.filter(function(b) { return b.kind === 'resolved' && (!lastAsk || b.seq > lastAsk.seq); }).pop() || null;
+  // the closing record is grouped into the thread for display (the Resolved line); whether the thread
+  // is resolved comes from the stored fold (item.resolved), not from re-reading the records
+  const resolvedBlock = blocks.filter(function(b) { return b.kind === 'resolved' && (!lastAsk || b.seq > lastAsk.seq); }).pop() || null;
   const it = itemByKey(task, key);
+  const resolved = (it && it.resolved) ? resolvedBlock : null;
   // a thread root: an item that waits for a person, or one people and the agent have talked about
   const isRoot = human || !!(it && it.waits_for) || comments.length > 0 || !!resolved || replies.some(function(r) { return r.e.open; });
   return { isRoot: isRoot, resolved: resolved, key: key, brief: brief, turns: turns, replies: replies, blocks: blocks, comments: comments,
@@ -396,11 +399,9 @@ export function itemStateLabel(it) {
 
 // The item header: { title, role, state, label, mark, meta: '2 turns · $0.981 · session 7f3a9c21', session, command }
 export function itemHeader(task, it, thread) {
-  let cost = 0, priced = false, session = '';
-  thread.turns.forEach(function(t) {
-    if (t.cost !== null) { cost += t.cost; priced = true; }
-    if (t.sid && !t.resumeFailed) session = t.sid;
-  });
+  let session = '';
+  thread.turns.forEach(function(t) { if (t.sid && !t.resumeFailed) session = t.sid; });
+  const priced = typeof it.cost_usd === 'number' && it.cost_usd > 0, cost = priced ? it.cost_usd : 0;
   const meta = [plural(thread.turns.length, 'turn')];
   if (priced) meta.push('$' + cost.toFixed(3));
   if (session) meta.push('session ' + shortSession(session));

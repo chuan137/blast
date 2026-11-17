@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from ..agents import EXPLORER, PLANNER
 from ..agents.traits import default_role_traits
 from ..core import BlastEngine
-from ..core.items import HUMAN_ROLE, RoleTraits, awaits_approval, in_comment_turn, is_asked, item_state, items_of
+from ..core.items import HUMAN_ROLE, RoleTraits, folded, in_comment_turn, items_of, stored_state, waits_how
 
 
 def _input(stdin) -> Dict[str, Any]:
@@ -51,7 +51,9 @@ def item_owed(t: Dict[str, Any], task: str, key: str,
     if t["status"] != "EXPLORING":
         return None
     item = items_of(t.get("entries") or []).get(key)
-    if item is None or item.role == HUMAN_ROLE or item_state(t, key) in ("done", "blocked", "dropped") or is_asked(t.get("entries") or [], key) or awaits_approval(t, key):
+    fit = folded(t).get(key) or {}
+    if (item is None or item.role == HUMAN_ROLE or stored_state(fit) in ("done", "blocked", "dropped")
+            or fit.get("ask") or waits_how(fit) == "approval"):
         return None  # done, blocked, asking, or reported and waiting for approval
     traits = (roles if roles is not None else default_role_traits()).get(item.role)
     if traits is not None and traits.directs:

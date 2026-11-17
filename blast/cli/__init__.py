@@ -106,12 +106,13 @@ from ..core.items import (
     RoleTraits,
     held,
     idle,
-    is_asked,
     is_auto_task,
     item_state,
     items_of,
+    folded,
     over_budget,
     run_cost,
+    waits_how,
     waits_on_person,
     why_idle,
 )
@@ -276,7 +277,7 @@ def _item_next(t: Dict[str, Any], key: Optional[str]) -> str:
         st = item_state(t, key, running_keys(t["entries"]))
         if st in ("done", "blocked", "dropped"):
             return f"item {key} is {st}: its run is over. Reply with one line and stop."
-        if is_asked(t["entries"], key):
+        if folded(t).get(key, {}).get("ask"):
             return f"item {key} asked a question: its run is over until a person answers. Reply with one line and stop."
         if _directs(t, key):
             return (f"end item {key} with one REPORT: blast bb report --summary \"...\" and --items '[...]', "
@@ -307,9 +308,8 @@ def _state_counts(states: Dict[str, str]) -> str:
 
 def _waits_for(it: Item, t: Dict[str, Any]) -> str:
     """What an item waiting on a person waits for."""
-    if awaits_approval(t, it.key):
-        return "an approval"
-    return "an answer" if it.role == HUMAN_ROLE or is_asked(t["entries"], it.key) else "an approval"
+    fit = folded(t).get(it.key, {})
+    return "an answer" if it.role == HUMAN_ROLE or waits_how(fit) == "asked" else "an approval"
 
 
 def _on_person(t: Dict[str, Any]) -> List[Item]:
@@ -413,7 +413,7 @@ def _item_hint(t: Dict[str, Any], key: str) -> str:
         if awaits_approval(t, key):
             return (f"{key} reported and waits for approval: {discuss}; blast bb settle {tid}/{key} [--note \"...\"] "
                     f"approves it, or blast bb reject {tid}/{key} --reason \"...\".")
-        if is_asked(t["entries"], key):
+        if folded(t).get(key, {}).get("ask"):
             q = headline(str((_last_of(t, "ASK", key) or {}).get("question") or ""))
             return (f"{key} asked: {q} -- {discuss}; blast bb settle {tid}/{key} --note \"...\" resolves it with "
                     f"the note as the answer, and the item then runs again in the same session.")
@@ -679,6 +679,21 @@ def cmd_number(args, eng: BlastEngine) -> None:
     print(f"numbered {len(assigned)} task(s) in project {eng.project_id}:")
     for tid, n in assigned.items():
         print(f"{_ident(titles[tid])}  {titles[tid]['title']}")
+
+
+def cmd_migrate_items(args, eng: BlastEngine) -> None:
+    """Give every item of an old board (no stored state) its state, once per project
+    (docs/design/item-state.md, Migration)."""
+    written = eng.migrate_items(dry_run=args.dry_run)
+    if not written:
+        print(f"nothing to migrate in project {eng.project_id}")
+        return
+    verb = "would write" if args.dry_run else "wrote"
+    titles = eng.get_blackboard_state()["tasks"]
+    total = sum(len(patches) for patches in written.values())
+    print(f"{verb} {total} item patch(es) in project {eng.project_id}:")
+    for tid, patches in written.items():
+        print(f"{_ident(titles[tid])}  {verb} {len(patches)} patch(es)")
 
 
 def _env_item(eng: BlastEngine, tid: str, given_task: Optional[str]) -> Optional[str]:
@@ -1963,6 +1978,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp = bb.add_parser("number", parents=[common],
                        help="no-op kept for scripts: every task is numbered when it is created")
     sp.set_defaults(fn=cmd_number)
+
+    sp = bb.add_parser("migrate-items", parents=[common],
+                       help="write stored item state on an old board, once per project")
+    sp.add_argument("--dry-run", action="store_true", help="report what would be written, write nothing")
+    sp.set_defaults(fn=cmd_migrate_items)
 
     sp = bb.add_parser("show", parents=[common], help="bounded context for the next turn, or one work item")
     sp.add_argument("task", nargs="?")

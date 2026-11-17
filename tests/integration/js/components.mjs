@@ -27,7 +27,6 @@ assert.equal(items[0].getAttribute('title'), 'tip a');
 assert.equal(items[0].querySelector('.task-row-title').textContent, 'Title a');
 assert.equal(items[0].querySelector('.task-row-waits').textContent, '2');
 assert.equal(items[0].querySelector('.task-row-waits').getAttribute('title'), 'Waits for you: x, y');
-assert.equal(items[0].querySelector('.task-row-alert').getAttribute('title'), 'Process alert');
 assert.ok(items[0].querySelector('.task-row-dot').classList.contains('is-running'));
 assert.equal(items[0].querySelector('.task-row-meta').textContent.trim(), 't3 · auto · 4 items · planner working');
 assert.equal(items[1].querySelector('.task-row-meta').textContent.trim(), 't5 · resolved · 1 item · 7s');
@@ -115,30 +114,22 @@ ui.renderTimeline(tc, { groups: [], onJump() {} });
 await tick();
 assert.equal(tc.innerHTML, '');
 
-// --- audit
+// --- audit (the task-settings panel: Audit({ task, onConfig }) -> TaskSettings)
 const ac = document.createElement('div');
-const picked = [];
-ui.renderAudit(ac, { stats: { tasks: 3, entries: 9 }, alerts: [], onSelect: t => picked.push(t) });
+ui.renderAudit(ac, { task: null, onConfig() {} });
 await tick();
-assert.deepEqual([...ac.querySelectorAll('.num')].map(e => e.textContent), ['3', '9', '0']);
-assert.equal(ac.querySelector('.num[style]'), null);
-assert.equal(ac.querySelector('.audit-row'), null);
-assert.match(ac.textContent, /None detected\./);
-ui.renderAudit(ac, { stats: { tasks: 3, entries: 9 }, onSelect: t => picked.push(t),
-  alerts: [{ task: 't_1', label: '<i>stalled</i>', severity: 'warning' }] });
+assert.match(ac.textContent, /No task selected\./);
+assert.equal(ac.querySelector('.ts-row'), null);
+ui.renderAudit(ac, { task: { id: 't_1', tags: [], runs: [], items: [] }, onConfig() {} });
 await tick();
-assert.equal(ac.querySelector('.num[style]').textContent, '1');
-assert.equal(ac.querySelectorAll('.audit-row').length, 1);
-assert.equal(ac.querySelector('.audit-row i'), null, 'labels are text, not HTML');
-ac.querySelector('.audit-row button').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
-assert.deepEqual(picked, ['t_1']);
+assert.ok(ac.querySelector('.ts-row'), 'a selected task draws its settings rows');
 
 // --- clear
 ui.clear(ac);
 assert.equal(ac.innerHTML, '');
-ui.renderAudit(ac, { stats: { tasks: 1, entries: 1 }, alerts: [], onSelect() {} });
+ui.renderAudit(ac, { task: { id: 't_1', tags: [], runs: [], items: [] }, onConfig() {} });
 await tick();
-assert.equal(ac.querySelectorAll('.num').length, 3, 'renders again after clear');
+assert.ok(ac.querySelector('.ts-row'), 'renders again after clear');
 
 // ---- thread blocks drawn from models ----
 const ctx = { copyText: t => calls.push(['copy', t]), openFile: k => calls.push(['open', k]),
@@ -320,7 +311,8 @@ const cprops = (extra = {}) => ({ draftKey: 't1:fix',
   onAction: (act, text) => { sent.push([act, text]); return Promise.resolve(answer); }, placeholder: 'Reply…', ...extra });
 ui.renderComposer(cmp, cprops()); await tick();
 const area = cmp.querySelector('textarea');
-assert.deepEqual([...cmp.querySelectorAll('.cmp-btn')].map(b => b.dataset.act), ['drop', 'session', 'reply']);
+assert.deepEqual([...cmp.querySelectorAll('.cmp-btn')].map(b => b.dataset.act), ['drop', 'reply'], 'session is a tool, not a cmp-btn');
+assert.deepEqual([...cmp.querySelectorAll('.cmp-tool')].map(b => b.dataset.act), ['session'], 'session sits above the box as a tool');
 assert.ok(cmp.querySelector('[data-act=reply]').classList.contains('is-primary'));
 area.value = 'ask @f'; area.setSelectionRange(6, 6); area.dispatchEvent(new dom.window.Event('input', { bubbles: true })); await tick();
 assert.deepEqual([...cmp.querySelectorAll('.cmp-opt-l')].map(e => e.textContent), ['fix', 'flaky'], 'completion lists the items');

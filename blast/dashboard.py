@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from .core import SUMMARY_MAX_CHARS, compact_record, entry_text, iter_board_records, write_locked
 from .core.common import (
     EVENT,
+    ITEM_UPDATED,
     MSG,
     TASK_CREATED,
     TASK_SETTINGS,
@@ -35,12 +36,12 @@ from .core.items import (
     HUMAN_ROLE,
     AUTO_TAG,
     DEFAULT_STEP_ROLES,
-    awaits_approval,
     board,
+    folded,
     held,
     idle,
     items_of,
-    is_asked,
+    waits_how,
     why_idle,
 )
 from .core.runs import pair_runs
@@ -175,6 +176,8 @@ def fold_blackboard(blackboard_file: Path) -> Tuple[List[Dict[str, Any]], set[st
         r = {**r, "seq": seq}
         t["records"].append(r)
         if kind == EVENT:
+            if action == ITEM_UPDATED:  # item state (docs/design/item-state.md): not a thread event
+                continue
             t["events"].append(r)
             if action == TASK_UPDATED:
                 changes = r.get("changes") or {}
@@ -229,44 +232,55 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
     ``items`` in board order, each with its ``state`` (core.items), ``waits_for`` ("answer" or
     "approval" when it waits on a person, else None) and ``result`` (the REPORT or BLOCKED
     headline); ``waiting_on_person`` (keys); ``held`` (the HOLD reason, or None); ``idle``
-    (why the open task is idle, or None)."""
-    task = {"entries": records, "max_cost_usd": meta.get("max_cost_usd"), "run": run}
-    items = items_of(records)
+    (why the open task is idle, or None).
+
+    The stored state is passed through: each item also carries ``attempts``, ``turns``,
+    ``cost_usd``, ``ask`` and ``resolved`` from the fold (docs/design/item-state.md, Reading).
+    ``records`` holds the task's ITEM_UPDATED patches; ``entries`` leaves them out."""
+    patches = [r for r in records if r.get("action") == "ITEM_UPDATED"]
+    entries = [r for r in records if r.get("action") != "ITEM_UPDATED"]
+    task = {"entries": entries, "patches": patches, "max_cost_usd": meta.get("max_cost_usd"), "run": run}
+    items = items_of(entries)
     if not items:
         return {"items": [], "waiting_on_person": [], "held": None, "idle": None}
-    running = running_keys(records)
+    running = running_keys(entries)
     with_runs, plain = board(task, running), board(task, ())  # one pass each, not one per item
+    stored = folded(task)
     last: Dict[tuple, Dict[str, Any]] = {}
     added: Dict[str, Any] = {}  # when each item was planned (its first ITEM record)
     added_by: Dict[str, Any] = {}  # and who wrote that record
-    for r in records:
+    for r in entries:
         if r.get("action") == "ITEM" and isinstance(r.get("key"), str):
             added.setdefault(r["key"], r.get("timestamp"))
             added_by.setdefault(r["key"], r.get("author"))
         if r.get("action") in ("REPORT", "BLOCKED", "ASK") and isinstance(r.get("item"), str):
             last[(r["action"], r["item"])] = r
     git: Dict[str, Any] = {}  # each item's latest finished run's git snapshot
-    for run in pair_runs(records):
+    for run in pair_runs(entries):
         k, g = run["started"].get("item"), ((run["finished"] or {}).get("data") or {}).get("git")
         if isinstance(k, str) and g:
             git[k] = g
     out = []
     for key, it in items.items():
+        fit = stored.get(key, {})
         state = with_runs.state(key)
         person = plain.on_person(key)
-        asked = is_asked(records, key)
+        asked = bool(fit.get("ask"))
         rec = last.get(("REPORT", key)) if state == "done" else last.get(("BLOCKED", key)) if state == "blocked" else None
         text = str((rec or {}).get("reason") or (rec or {}).get("summary") or "").strip()
         out.append({"key": key, "title": it.title, "role": it.role, "model": it.model, "after": list(it.after),
                     "group": it.group, "final": it.final, "added_at": added.get(key), "added_by": added_by.get(key), "approve": it.approve, "by": it.by, "under": it.under,
                     "payload": it.payload, "state": state,
                     # what Resolve does decides the label: a reported item that also asked is approved
-                    "waits_for": ("answer" if it.role == HUMAN_ROLE or (asked and not awaits_approval(task, key))
+                    "waits_for": ("answer" if it.role == HUMAN_ROLE or waits_how(fit) == "asked"
                                   else "approval") if person else None,
                     "question": str((last.get(("ASK", key)) or {}).get("question") or "") if asked else None,
                     "result": text.splitlines()[0] if text else None,
+                    "attempts": int(fit.get("attempts") or 0), "turns": int(fit.get("turns") or 0),
+                    "cost_usd": float(fit.get("cost_usd") or 0.0), "ask": fit.get("ask"),
+                    "resolved": fit.get("resolved"),
                     "git": git.get(key)})
-    hold = next((r for r in reversed(records) if r.get("action") in ("HOLD", "RELEASE")
+    hold = next((r for r in reversed(entries) if r.get("action") in ("HOLD", "RELEASE")
                  or (r.get("action") == "TASK_SETTINGS" and (r.get("changes") or {}).get("run"))), None)
     is_idle = meta.get("status") == "EXPLORING" and idle(task, running)
     return {"items": out, "waiting_on_person": [i["key"] for i in out if i["waits_for"]],

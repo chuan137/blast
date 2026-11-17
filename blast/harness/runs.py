@@ -1,4 +1,9 @@
-"""Retry accounting derived from board run records."""
+"""Retry accounting derived from board run records.
+
+Since phase 3 of docs/design/item-state.md the harness reads ``attempts`` from the stored fold, not
+from here. ``attempts_for_item`` is kept as the migration oracle: ``tests/shadow.py`` and
+``tests/test_migration.py`` cross-check the stored ``attempts`` against this derivation. Nothing in
+``blast/`` calls it."""
 from __future__ import annotations
 
 from typing import Any, Dict, Sequence

@@ -2,9 +2,36 @@ import threading
 
 import pytest
 
+import shadow
 from blast import BlastEngine
+from blast.core import items
 from blast.server import make_server
 from fakes import FakeAPI, FakeEmbedder, bound_engine
+
+# Tests the shadow check leaves out, and why.
+SHADOW_SKIPS = {}
+
+@pytest.fixture(autouse=True)
+def shadow_check(request, tmp_path, monkeypatch):
+    """The shadow test of docs/design/item-state.md: after every test, each board it left under
+    ``tmp_path`` (and, in test_items.py, each board it built in memory) is replayed with the stored
+    item state and with today's derivation, after every record; they must agree."""
+    built = {}
+    if request.module.__name__ == "test_items":
+        init = items._Board.__init__
+
+        def seen(self, task, running):
+            init(self, task, running)
+            if isinstance(task.get("entries"), list):
+                built[id(task["entries"])] = task
+        monkeypatch.setattr(items._Board, "__init__", seen)
+    yield
+    if request.node.name in SHADOW_SKIPS:
+        return
+    found = [line for path in sorted(tmp_path.rglob("blackboard.jsonl")) for line in shadow.check_board(path)]
+    for task in list(built.values()):  # the check itself builds more
+        found += shadow.shadow(task["entries"], max_cost_usd=task.get("max_cost_usd"), run=task.get("run"))
+    assert not found, "stored item state and today's derivation disagree:\n" + "\n".join(found[:20])
 
 
 @pytest.fixture

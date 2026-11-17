@@ -52,19 +52,24 @@ def test_every_record_has_a_kind_and_ids_follow_it(engine):
     assert [(r["kind"], r["action"], r["id"]) for r in recs] == [
         ("event", "TASK_CREATED", "t1#1"),
         ("msg", "ITEM", "t1.1"),
-        ("event", "AGENT_STARTED", "t1#2"),
-        ("event", "TASK_UPDATED", "t1#3"),
+        ("event", "ITEM_UPDATED", "t1#2"),  # item state: each record that changes an item is followed by its patch
+        ("event", "AGENT_STARTED", "t1#3"),
+        ("event", "ITEM_UPDATED", "t1#4"),
+        ("event", "TASK_UPDATED", "t1#5"),
     ]
-    assert recs[2]["item"] == "look" and recs[2]["role"] == "explorer"
+    assert recs[3]["item"] == "look" and recs[3]["role"] == "explorer"
+    assert (recs[2]["cause"], recs[2]["changes"]["state"]) == ("t1.1", "open")
+    assert (recs[4]["cause"], recs[4]["changes"]["state"], recs[4]["changes"]["run"]) == ("t1#3", "running", "t1#3")
     assert all("entry_id" not in r and "plan_entry" not in r for r in recs)
 
 
 def test_agent_finished_references_its_start_by_event_id(engine):
     _auto_task_with_a_running_item(engine)
-    fid = engine.finish_run("t1", "t1#2", "error")
-    assert fid == "t1#3"
-    finished = _board(engine)[-1]
-    assert finished["kind"] == "event" and finished["started"] == "t1#2" and "started_id" not in finished
+    fid = engine.finish_run("t1", "t1#3", "error")  # t1#2 and t1#4 are the item's state (ITEM_UPDATED)
+    assert fid == "t1#5"
+    finished = _board(engine)[-2]
+    assert finished["kind"] == "event" and finished["started"] == "t1#3" and "started_id" not in finished
+    assert _board(engine)[-1]["changes"] == {"state": "open", "run": None}
 
 
 def test_messages_and_events_cannot_be_written_as_the_other_kind():
@@ -139,11 +144,11 @@ def test_bb_show_hides_events_and_all_shows_them(run, engine):
     assert code == 0
     lines = out.splitlines()
     assert any(line.startswith("t1#1 ") and "TASK_CREATED" in line and "created: Auto" in line for line in lines)
-    assert any(line.startswith("t1#2 ") and "AGENT_STARTED" in line and "explorer run started" in line
+    assert any(line.startswith("t1#3 ") and "AGENT_STARTED" in line and "explorer run started" in line
                and "item look" in line for line in lines)
-    assert any(line.startswith("t1#3 ") and "TASK_UPDATED" in line and "tags=[x]" in line for line in lines)
+    assert any(line.startswith("t1#5 ") and "TASK_UPDATED" in line and "tags=[x]" in line for line in lines)
     order = [line.split()[0] for line in lines if line.startswith("t1")]
-    assert order == ["t1#1", "t1.1", "t1#2", "t1#3"]  # board order
+    assert order == ["t1#1", "t1.1", "t1#3", "t1#5"]  # board order; item state (t1#2, t1#4) is not shown
 
 
 def test_bb_show_json_all_includes_events(run, engine):

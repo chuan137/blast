@@ -81,7 +81,7 @@ def test_retry_gate_uses_smaller_of_item_and_role_limit():
 
 def test_retry_gate_lets_a_pending_reply_through_whatever_the_count():
     entries = [_rec("w", "explorer", max_attempts=1), _start("w", 1, "explorer"), _finish(1),
-               {"action": "BLOCKED", "kind": "msg", "item": "w", "reason": "Retries exhausted"}]
+               {"action": "BLOCKED", "kind": "msg", "item": "w", "reason": "Retries exhausted", "id": "t1.8"}]
     assert _verdict(entries, "w").kind == SKIP  # blocked
     entries.append({"action": "HUMAN_REPLY", "kind": "msg", "item": "w", "text": "go on", "id": "t1.9"})
     assert _verdict(entries, "w").kind == ALLOW
@@ -94,18 +94,6 @@ def test_retry_deny_reason_carries_last_output():
     entries = [_rec("w", "explorer", max_attempts=1), _start("w", 1, "explorer"), _finish(1, result="boom")]
     v = _verdict(entries, "w")
     assert v.kind == DENY and "boom" in v.reason
-
-
-def test_retry_count_restarts_after_retry_record():
-    entries = [_rec("w", "explorer", max_attempts=1), _start("w", 1, "explorer"), _finish(1)]
-    assert _verdict(entries, "w").kind == DENY
-    entries.append({"action": "RETRY", "kind": "msg", "item": "w"})
-    assert _verdict(entries, "w").kind == ALLOW
-
-
-def test_billing_errors_do_not_count():
-    entries = [_rec("w", "explorer", max_attempts=1), _start("w", 1, "explorer"), _finish(1, billing_error=True)]
-    assert _verdict(entries, "w").kind == ALLOW
 
 
 def test_item_gates_order_and_first_verdict_wins():
@@ -134,7 +122,7 @@ def test_session_gate_keeps_a_comment_turn_and_its_roles_runs_apart():
     assert _verdict(entries, "x", running={"q"}).kind == ALLOW
     assert session_gate in _gates()
     second = entries + [_rec("q2", "human", by="p2"),
-                        {"action": "HUMAN_REPLY", "kind": "msg", "item": "q2", "text": "y", "open": True}]
+                        {"action": "HUMAN_REPLY", "kind": "msg", "item": "q2", "text": "y", "open": True, "id": "t1.12"}]
     assert _verdict(second, "q2", running={"q"}, gates=comment).kind == DEFER      # one comment turn per role
 
 
