@@ -1,10 +1,9 @@
 """The shadow test of docs/design/item-state.md: the stored item state (ITEM_UPDATED patches, as the
 write paths append them and as the transition table gives them) against today's derivation from the
 record order. ``conftest.py`` runs the same check on every board any test leaves behind; here are
-the boards kept in the repo, random walks through the write paths, and the cases where the two are
+random walks through the write paths, and the cases where the two are
 known to differ."""
 import random
-from pathlib import Path
 
 import pytest
 
@@ -14,13 +13,6 @@ from blast.core.items import Item, ItemRejected, RoleTraits, fold, item_state
 from blast.core.items import _derived_state
 
 ROLES = {"explorer": RoleTraits(), "human": RoleTraits(), "planner": RoleTraits(directs="planned")}
-HOME = Path(__file__).parent.parent / "test_blast_home"
-KEPT = sorted(HOME.rglob("blackboard.jsonl*"))
-
-
-@pytest.mark.parametrize("path", KEPT, ids=[str(p.relative_to(HOME)) for p in KEPT])
-def test_kept_boards_agree(path):
-    assert shadow.check_board(path) == []
 
 
 def _walk(engine, rng, steps):

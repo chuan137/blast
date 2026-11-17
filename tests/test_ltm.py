@@ -515,7 +515,7 @@ def _raiser(p, q):
 def test_L5_raise_toctou(tmp_path):
     """L5: on_conflict='raise' check runs under LOCK_EX preventing concurrent duplicates."""
     import multiprocessing as mp
-    from tests import fakes
+    import fakes
     orig = fakes.FakeEmbedder.encode
     ctx = mp.get_context("fork")
 
