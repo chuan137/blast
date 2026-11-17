@@ -715,7 +715,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-v", "--verbose", action="store_true", help="log every request")
     parser.add_argument("--no-agents", action="store_true",
                         help="run no agents (planner, explorer, reviewer): dashboard and embeddings only")
-    parser.add_argument("--reviewer-model", help="model for reviewer rounds (default: Claude Code's)")
+    parser.add_argument("--reviewer-model", help="model for reviewer rounds (default: opus)")
     parser.add_argument("--reviewer-timeout", type=float, default=600.0, help="seconds per round (default 600)")
     parser.add_argument("--planner-model", default="opus", help="model for planner runs (default opus)")
     parser.add_argument("--planner-timeout", type=float, default=600.0, help="seconds per run (default 600)")

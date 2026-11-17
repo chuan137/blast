@@ -36,6 +36,7 @@ PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT")
 # is never passed on to a child.
 RUN_ENV = ("BLAST_ITEM", "BLAST_STEP", TURN_ENV)
 DEFAULT_TIMEOUT = 600.0
+DEFAULT_MODEL = "opus"
 
 
 def _blast_bin_dir() -> Optional[str]:
@@ -115,8 +116,9 @@ def build_command(ctx: RunContext, model: Optional[str] = None, claude_bin: str 
     return cmd
 
 
-def reviewer_spec(*, model: Optional[str] = None, timeout: float = DEFAULT_TIMEOUT,
+def reviewer_spec(*, model: Optional[str] = DEFAULT_MODEL, timeout: float = DEFAULT_TIMEOUT,
                   claude_bin: str = "claude", **limits) -> RoleSpec:
     """The reviewer as a RoleSpec for the scheduler and agent runner."""
+    model = model or DEFAULT_MODEL
     return RoleSpec(name=REVIEWER, author=REVIEWER_AUTHOR, timeout=timeout, env=reviewer_env, model=model,
                     command=lambda ctx: build_command(ctx, model, claude_bin), **limits)
