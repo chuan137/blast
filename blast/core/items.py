@@ -53,6 +53,7 @@ DEFAULT_MAX_ATTEMPTS = 3
 
 AUTO_TAG = "auto"  # the tag of a task the planner runs (``blast bb declare --auto``)
 CLOSED = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")  # the statuses that close a task
+REVIEW_VERDICTS = ("ENDORSE", "CHALLENGE")  # a reviewer item's verdict on the work it reviewed
 DEFAULT_PLANNER_AUTHOR = "claude-planner"
 DEFAULT_HARNESS_AUTHOR = "blast"
 DEFAULT_MAX_COST_USD = 5.0  # a task's spend cap unless it is declared with another

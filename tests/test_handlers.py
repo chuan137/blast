@@ -31,6 +31,9 @@ class Board:
     def report(self, key):
         return self.add("REPORT", item=key, summary="done")
 
+    def verdict(self, key, verdict, summary="review"):
+        return self.add("REPORT", item=key, summary=summary, verdict=verdict)
+
     def blocked(self, key, reason="no way"):
         return self.add("BLOCKED", item=key, reason=reason)
 
@@ -244,3 +247,39 @@ def test_a_reply_on_a_blocked_item_takes_it_out_of_stuck():
     assert why_idle(b.task).kind == "stuck"
     b.add("HUMAN_REPLY", item="a", text="the port is 8443", reject=False)
     assert [it.key for it in ready(b.task)] == ["a"] and not idle(b.task, frozenset())
+
+
+def test_manual_waits_for_a_person_on_a_challenge_instead_of_resolving():
+    from blast.harness.handlers import Manual, Wait
+    board = Board().item("a").item("review", role="reviewer", after=["a"]).report("a")
+    board.verdict("review", "CHALLENGE", "criterion not met")
+    res = fire(board, Manual())
+    assert isinstance(res, Wait) and "review: criterion not met" in res.reason
+
+
+def test_manual_resolves_after_an_endorse_and_after_a_challenge_was_answered():
+    from blast.harness.handlers import Manual
+    ok = Board().item("a").item("review", role="reviewer", after=["a"]).report("a").verdict("review", "ENDORSE")
+    assert fire(ok, Manual()).status == "RESOLVED"
+    fixed = (Board().item("a").item("review", role="reviewer", after=["a"]).report("a")
+             .verdict("review", "CHALLENGE").item("fix").report("fix"))
+    assert fire(fixed, Manual()).status == "RESOLVED"
+
+
+def test_manual_resolves_when_a_retried_review_endorses():
+    from blast.harness.handlers import Manual, challenges
+    board = (Board().item("a").item("review", role="reviewer", after=["a"]).report("a")
+             .verdict("review", "CHALLENGE", "criterion not met"))
+    board.add("RETRY", item="review", summary="retry review")
+    assert challenges(board.entries) == []  # the retry answers it: a re-review is pending
+    board.verdict("review", "ENDORSE")
+    assert fire(board, Manual()).status == "RESOLVED"
+
+
+def test_planned_payload_carries_the_unanswered_challenge():
+    board = Board().item("a").item("review", role="reviewer", after=["a"]).report("a")
+    board.verdict("review", "CHALLENGE", "claim is false")
+    [item] = fire(board)
+    assert item.payload["why"]["challenged"] == [{"item": "review", "summary": "claim is false"}]
+    ok = Board().item("a").report("a")
+    assert "challenged" not in fire(ok)[0].payload["why"]

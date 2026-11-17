@@ -66,6 +66,29 @@ def director_key(role: str, kind: str, n: int) -> str:
     return f"{role}@{word}" if n <= 1 else f"{role}@{word}-{n}"
 
 
+def challenges(entries: Sequence[Mapping[str, Any]]) -> List[Dict[str, str]]:
+    """The CHALLENGE verdicts still standing, each as ``{"item", "summary"}`` (the summary's first
+    line). A challenge is answered by a later ITEM (fix work was added), by a RETRY of the item that
+    made it, or by that item's next REPORT (a re-review that ENDORSEs replaces it)."""
+    standing: Dict[str, Mapping[str, Any]] = {}
+    for e in entries:
+        action, key = e.get("action"), str(e.get("item"))
+        if action == "ITEM":
+            standing.clear()
+        elif action == "RETRY":
+            standing.pop(key, None)
+        elif action == "REPORT":
+            if str(e.get("verdict") or "").upper() == "CHALLENGE":
+                standing[key] = e
+            else:
+                standing.pop(key, None)
+    out: List[Dict[str, str]] = []
+    for key, e in standing.items():
+        text = str(e.get("summary") or "").strip()
+        out.append({"item": key, "summary": text.splitlines()[0][:200] if text else ""})
+    return out
+
+
 @dataclass(frozen=True)
 class Planned:
     """The ``planned`` task handler: on idle, one director item (``role``, default ``planner``)
@@ -105,6 +128,9 @@ class Planned:
             "blocked": [{"key": b.key, "reason": b.reason, "role": b.role} for b in why.blocked],
             "basis_id": why.basis_id,
         }}
+        challenged = challenges(task.get("entries") or ())
+        if challenged:
+            payload["why"]["challenged"] = challenged
         title = _TITLES[why.kind]
         if why.kind == "stuck" and why.blocked:
             title += ": " + ", ".join(b.key for b in why.blocked)
@@ -159,7 +185,8 @@ def _headline(entries: Sequence[Mapping[str, Any]], key: str) -> str:
 class Manual:
     """The ``manual`` task handler: a person (or an interactive session) adds the items; no
     director runs. With no items yet it waits for them; once every item is done or dropped it
-    closes RESOLVED; a blocked item waits for a person to ``retry`` or ``drop`` it; over budget
+    closes RESOLVED, unless a reviewer's CHALLENGE stands unanswered (no item added since), when it
+    waits for a person; a blocked item waits for a person to ``retry`` or ``drop`` it; over budget
     it closes BUDGET_LIMITED."""
 
     def on_idle(self, task: Mapping[str, Any], why: Why) -> Result:
@@ -170,6 +197,10 @@ class Manual:
         if why.kind == "stuck":
             return Wait(f"blocked, waiting for a person to retry or drop: {_blocked_line(why)}")
         entries = task.get("entries") or ()
+        challenged = challenges(entries)
+        if challenged:
+            return Wait("a review CHALLENGEd the work, waiting for a person to add fix items or resolve: "
+                        + "; ".join(f"{c['item']}: {c['summary']}" for c in challenged))
         items = items_of(entries)
         lines = []
         for key in items:

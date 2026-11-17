@@ -63,6 +63,9 @@ Your REPORT carries one of:
   since fixed); replace it when the item itself was wrong.
 - **close**: the task is finished: `RESOLVED` when the target is met,
   `ABANDONED` when it cannot be met, `BUDGET_LIMITED` when the money ran out.
+  When `why.challenged` lists a reviewer's CHALLENGE, answer it with fix items
+  or a retry; do not close `RESOLVED` over it unless you state why the
+  challenge does not apply.
 
 Blocked items do not outlive your REPORT: every blocked item you do not retry is
 dropped, with every item that waits for it, when the REPORT is written. To
