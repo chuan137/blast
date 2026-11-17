@@ -345,5 +345,63 @@ assert.equal(cmp.querySelector('.cmp-quote'), null);
 ui.renderComposer(cmp, cprops({ disabled: true, note: 'not yet' })); await tick();
 assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act=reply]').disabled); assert.equal(cmp.querySelector('.cmp-note').textContent, 'not yet');
 
+// Changes tab: header, picker, compact file list (no hunks); picking calls back, a file click opens its diff tab
+{
+  const cc = document.createElement('div'); document.body.appendChild(cc);
+  const picks = [], opened = [];
+  const files = [
+    { path: 'a.py', status: 'modified', binary: false, added: 2, deleted: 1, hunks: [{ header: '@@ -1,2 +1,3 @@', lines: [
+      { type: 'ctx', text: 'x', old: 1, new: 1 }, { type: 'del', text: 'y', old: 2, new: null }, { type: 'add', text: 'z', old: null, new: 2 }] }] },
+    { path: 'b.py', status: 'added', binary: false, added: 1, deleted: 0, hunks: [] }];
+  const data = { source: 'worktree', added: 3, deleted: 1, commit: null, files };
+  ui.renderChanges(cc, { data, items: [{ item: 'k', title: 'Do k', added: 1, deleted: 0 }], source: '', onPick: s => picks.push(s), onOpenFile: p => opened.push(p) });
+  await tick();
+  assert.equal(cc.querySelector('.ch-head b').textContent, '2 files changed');
+  assert.equal(cc.querySelectorAll('.ch-list li').length, 2);
+  assert.equal(cc.querySelectorAll('.ch-line').length, 0, 'the right tab shows no hunks');
+  assert.equal(cc.querySelectorAll('.ch-hunk').length, 0);
+  const sel = cc.querySelector('select');
+  assert.equal(sel.options.length, 2);
+  sel.value = 'k'; sel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  assert.deepEqual(picks, ['k']);
+  cc.querySelectorAll('.ch-list a')[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.deepEqual(opened, ['b.py'], 'clicking a file asks for its diff tab');
+  // the centre-panel tab: hunks with line numbers and add/delete colouring
+  const dv = document.createElement('div'); document.body.appendChild(dv);
+  ui.renderDiffFile(dv, { file: files[0] }); await tick();
+  assert.equal(dv.querySelectorAll('.ch-line.is-add').length, 1);
+  assert.equal(dv.querySelectorAll('.ch-line.is-del').length, 1);
+  assert.equal(dv.querySelector('.ch-line.is-del .ch-n').textContent, '2');
+  assert.equal(dv.querySelector('.ch-hh').textContent, '@@ -1,2 +1,3 @@');
+}
+
+// Artifacts under the timeline: a handoff opens the file, a diff opens the Changes tab on its item
+{
+  const rt = document.createElement('div'); document.body.appendChild(rt);
+  const calls = [];
+  ui.renderRightTimeline(rt, { needs: null, rows: [], title: 'Artifacts', artifacts: [
+    { path: 'refs/t1-handoff.md', from: 'turn 1', diff: false, item: '' },
+    { path: 'refs/t1/impl.diff', from: '+96 −31', diff: true, item: 'impl' }],
+    onOpen() {}, onOpenFile: p => calls.push('file:' + p), onOpenDiff: k => calls.push('diff:' + k) });
+  await tick();
+  const arts = rt.querySelectorAll('.rt-art');
+  assert.equal(arts.length, 2);
+  assert.equal(arts[1].querySelector('.rt-art-from').textContent, '+96 −31');
+  arts[0].click(); arts[1].click();
+  assert.deepEqual(calls, ['file:refs/t1-handoff.md', 'diff:impl']);
+}
+// Story block: item diff metadata that opens the Changes tab
+{
+  const sb = document.createElement('div'); document.body.appendChild(sb);
+  const calls = [];
+  ui.renderStream(sb, { taskId: 't', blocks: [{ key: 'impl', kind: 'story', model: { st: 'done', hue: 'red', key: 'impl', eid: 'item:impl', anchors: [],
+    title: 'Implement', files: [], thread: null, acts: null, diff: { item: 'impl', files: '3 files', added: 96, deleted: 31 } } }],
+    ctx: { openDiff: k => calls.push(k), openFile() {}, copyText() {}, openItem() {} } });
+  await tick();
+  const b = sb.querySelector('.sb-diff');
+  assert.ok(b, 'diff metadata shown');
+  assert.match(b.textContent, /3 files.*\+96.*31/);
+  b.click();
+  assert.deepEqual(calls, ['impl']);
+}
 console.log('ALL OK');
-process.exit(0);

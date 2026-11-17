@@ -15,6 +15,7 @@ import { TagChips, Constraints, Options, FileTabs, ThemeIcon } from './chrome.js
 import { ItemView, ItemCrumb } from './item-view.js';
 import { Composer } from './composer.js';
 import { RightTimeline, RightTabs } from './right-timeline.js';
+import { Changes, DiffFile } from './changes.js';
 
 // The page's script still calls these by bare name: put them where it looks
 Object.assign(window, lib);
@@ -48,6 +49,8 @@ window.blastUI = {
   renderComposer(container, props) { render(html`<${Composer} ...${props} />`, container); },
   renderItemCrumb(container, props) { render(html`<${ItemCrumb} ...${props} />`, container); },
   renderRightTimeline(container, props) { render(html`<${RightTimeline} ...${props} />`, container); },
+  renderDiffFile(container, props) { render(html`<${DiffFile} ...${props} />`, container); },
+  renderChanges(container, props) { render(html`<${Changes} ...${props} />`, container); },
   renderRightTabs(container, props) { render(html`<${RightTabs} ...${props} />`, container); },
   // A region that is just one piece of markup (a notice)
   renderHtml(container, markup) {

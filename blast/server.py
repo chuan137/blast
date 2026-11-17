@@ -32,9 +32,12 @@ Dashboard (one server serves every project of the home):
                                     "held", "idle"; blast.dashboard.items_view)
     GET  /api/git?project=ID&task=T  the task's worktree (or checkout) now: path, exists, branch, dirty
                                     files, commits ahead/behind the root branch, merged; read-only
-    GET  /api/worktree?project=ID&task=T  a worktree task's output: the state of /api/git plus state
-                                    (active|merged|removed|absent), merge_commit, files (+/- lines),
-                                    diff, and content (the same as a markdown document)
+    GET  /api/diff?project=ID&task=T[&item=K]  what a task changed, reviewable: the task total (the worktree
+                                    against its base while it exists, the recorded merge commit after the
+                                    merge; read-only, it never writes the board) or, with item, that item's last run diff; each with files
+                                    (+/-, status, hunks with line numbers), added, deleted, diff, source
+                                    (worktree|commit|branch|none) and "items": the per-item totals to pick
+                                    from. A merge found in git is recorded on the board (task "merge").
     GET  /api/live?project=ID       server-sent events: "refresh" on that blackboard's change
     GET  /api/file?project=ID&path=P  a workspace file a task cites, read-only: P is relative to
                                     one of the project's roots (or absolute inside one); hidden
@@ -247,7 +250,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/file": self._file,
             "/api/ref": self._ref,
             "/api/git": self._git,
-            "/api/worktree": self._worktree,
+            "/api/diff": self._diff,
             "/api/bus": self._bus_channels,
             "/api/bus/*": self._bus_stream,
             "/static/*": self._static,
@@ -413,17 +416,36 @@ class _Handler(BaseHTTPRequestHandler):
             raise HTTPError(404, f"unknown task {ident!r}")
         self._json(200, gitstate.task_git_state(p.roots, t["id"], bool(t.get("worktree"))))
 
-    def _worktree(self) -> None:
-        """A worktree task's output (state, changed files, diff), read-only."""
-        p = self.server.project(self._query("project"))
-        ident = self._query("task") or ""
+    def _diff(self) -> None:
+        """A task's total diff, or one item's run diff, read from git and refs/ (see the module doc)."""
+        srv = self.server
+        p = srv.project(self._query("project"))
+        ident, key = self._query("task") or "", self._query("item")
         tasks, _ = dashboard.cached_fold(p.blackboard_file)
         t = next((t for t in tasks if ident in (t["id"], t.get("label"))), None)
         if t is None:
             raise HTTPError(404, f"unknown task {ident!r}")
+        items = [{"item": i["key"], "title": i["title"], "files": len(g.get("files") or []),
+                  "added": g.get("added", 0), "deleted": g.get("deleted", 0), "diff_ref": g.get("diff_ref")}
+                 for i in t.get("items") or [] for g in [i.get("git") or {}] if g.get("diff_ref")]
+        if key:
+            it = next((i for i in items if i["item"] == key), None)
+            if it is None:
+                if not any(i["key"] == key for i in t.get("items") or []):
+                    raise HTTPError(404, f"task {t['id']} has no item {key!r}")
+                self._json(200, gitstate._diff_result(t["id"], "none", "", item=key, items=items))
+                return
+            try:
+                text = dashboard.read_ref_diff(p.refs_dir, it["diff_ref"])["content"]
+            except dashboard.ProjectFileError as e:
+                raise HTTPError(e.code, str(e))
+            self._json(200, gitstate._diff_result(t["id"], "run", text, item=key, items=items))
+            return
         if not t.get("worktree"):
             raise HTTPError(404, f"task {t['id']} has no worktree")
-        self._json(200, gitstate.task_worktree_output(p.roots, t["id"]))
+        res = gitstate.task_diff(p.roots, t["id"], t.get("merge"))
+        res["items"] = items
+        self._json(200, res)
 
     def _live(self) -> None:
         """Push a refresh event whenever the project's blackboard.jsonl changes."""

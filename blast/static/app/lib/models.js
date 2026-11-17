@@ -192,6 +192,8 @@ export function renderStoryBlock(task, b) {
     tag: question ? '' : tag || '', bad: bad ? run.outcome : '',
     meta: meta.join(' · '), metaTip: metaTip.join(' · '), bodyHtml: body, answer: answer, spec: spec,
     changes: null, actions: actionsModel,   // the item's changes are in its thread
+    diff: it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
+      item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
     files: files.map(fileModel), thread: link,
     // the hover actions: reply in the item's thread (where its composer takes one) and copy the session's
     // resume command; a block that already shows its own buttons (it needs you) gets none
@@ -286,17 +288,6 @@ export function changesModel(task, it) {
     commitCount: plural((g.commits || []).length, 'commit'),
     files: (g.files || []).map(function(f) { return { path: f.path, added: f.added || 0, deleted: f.deleted || 0 }; }),
   };
-}
-
-export function renderWorktreeBadge(g) {
-  if (!g || !g.path) return '';
-  if (!g.exists) return 'no worktree';
-  var parts = [escapeHtml(g.branch || 'detached')];
-  var n = (g.files || []).length;
-  if (n) parts.push(n + ' dirty');
-  if (g.ahead) parts.push(g.ahead + ' ahead');
-  if (g.merged) parts.push('merged');
-  return parts.join(' · ');
 }
 
 // DROP / HOLD / RELEASE: harness bookkeeping, one faint line

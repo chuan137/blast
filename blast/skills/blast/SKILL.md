@@ -190,6 +190,7 @@ blast bb check <task>                               # preview stop rules (read-o
 blast bb decide <task> continue|stop --summary "..."
 blast bb checkpoint <task> --summary "..."          # cumulative context for a cold reader
 blast bb extend <task> --turns 1                    # humans only
+blast bb merged <task> [--commit SHA]               # humans only: record the hand merge of its branch {commit, from, base, branch}
 ```
 
 1. **Read**: `blast bb show <task>` (`--ltm` on turn 1, `--full` for bodies).

@@ -188,7 +188,7 @@ Creates a task (`budget_max_turns` is the standard field name).
 ```
 
 #### `TASK_UPDATED` (event)
-Changes task metadata: `changes` maps each changed field to its new value (`blast bb set --tag/--untag` writes the new `tags`; `blast bb extend` the new `budget_max_turns` and `status: EXPLORING`, which reopens the task). An optional `reason` keeps the person's note.
+Changes task metadata: `changes` maps each changed field to its new value (`blast bb set --tag/--untag` writes the new `tags`; `blast bb extend` the new `budget_max_turns` and `status: EXPLORING`, which reopens the task; `blast bb merged` the `merge` record `{commit, from, base, branch}`). An optional `reason` keeps the person's note.
 
 ```json
 {"id": "t3#2", "task": "t3", "kind": "event", "action": "TASK_UPDATED", "author": "human",

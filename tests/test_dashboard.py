@@ -1,4 +1,5 @@
 import json
+import os
 import socket
 import urllib.error
 import urllib.parse
@@ -794,49 +795,140 @@ def test_item_resolve_refusal_reaches_the_page_with_its_message(board, monkeypat
     assert code == 409 and "with a note" in res["error"]
 
 
-def test_worktree_output_endpoint(git_project):
-    srv, root = git_project
-    q = "/api/worktree?project=demo&task=t_test1"
-    assert call(srv, "GET", "/api/worktree?project=demo&task=t_plain")[0] == 404  # no worktree: no output
-    code, res = call(srv, "GET", q)  # declared, not made yet
-    assert code == 200 and res["state"] == "absent" and res["files"] == []
-
-    wt = root / ".worktrees" / "t_test1"
-    _sh(root, "worktree", "add", "-b", "blast/t_test1", str(wt), "HEAD")
-    (wt / "b.txt").write_text("b\n")
-    _sh(wt, "add", "."), _sh(wt, "commit", "-m", "work")
-    (wt / "new.txt").write_text("n\n")
-    code, res = call(srv, "GET", q)
-    assert code == 200 and res["state"] == "active" and res["branch"] == "blast/t_test1"
-    assert res["path"] == str(wt.resolve()) and res["merge_commit"] is None
-    assert {f["path"] for f in res["files"]} == {"b.txt", "new.txt"}
-    assert "+++ b/b.txt" in res["diff"] and "```diff" in res["content"]
-    assert "blast/t_test1" in res["content"] and "`b.txt`" in res["content"]
-
-    (wt / "new.txt").unlink()
-    _sh(root, "merge", "--no-ff", "-m", "Merge branch 'blast/t_test1'", "blast/t_test1")
-    merge = subprocess_out(root, "rev-parse", "HEAD")
-    _sh(root, "worktree", "remove", "--force", str(wt))
-    code, res = call(srv, "GET", q)  # branch kept: merge found by ancestry
-    assert res["state"] == "merged" and res["merge_commit"] == merge
-    assert [f["path"] for f in res["files"]] == ["b.txt"] and "merge commit" in res["content"]
-    _sh(root, "branch", "-d", "blast/t_test1")
-    code, res = call(srv, "GET", q)  # branch deleted too: merge found by its message
-    assert res["state"] == "merged" and res["merge_commit"] == merge
-
-
 def subprocess_out(cwd, *args):
     import subprocess
     return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def test_worktree_removed_without_merge(git_project):
-    srv, root = git_project
+def _worktree_with_work(root):
     wt = root / ".worktrees" / "t_test1"
     _sh(root, "worktree", "add", "-b", "blast/t_test1", str(wt), "HEAD")
+    (wt / "a.txt").write_text("a\nmore\n")
     (wt / "b.txt").write_text("b\n")
     _sh(wt, "add", "."), _sh(wt, "commit", "-m", "work")
+    (wt / "new.txt").write_text("n1\nn2\n")  # uncommitted, untracked
+    return wt
+
+
+def _board(srv):
+    return [json.loads(x) for x in (srv.home / "projects" / "demo" / "blackboard.jsonl").read_text().splitlines()]
+
+
+def test_diff_api_live_worktree(git_project):
+    srv, root = git_project
+    q = "/api/diff?project=demo&task=t_test1"
+    assert call(srv, "GET", "/api/diff?project=demo&task=t_plain")[0] == 404  # no worktree
+    code, res = call(srv, "GET", q)  # declared, not made yet: no changes
+    assert code == 200 and res["source"] == "none" and res["files"] == [] and res["added"] == res["deleted"] == 0
+
+    wt = _worktree_with_work(root)
+    code, res = call(srv, "GET", q)
+    assert code == 200 and res["source"] == "worktree" and res["state"] == "active" and res["commit"] is None
+    by = {f["path"]: f for f in res["files"]}
+    assert set(by) == {"a.txt", "b.txt", "new.txt"}
+    assert (by["a.txt"]["added"], by["a.txt"]["deleted"], by["a.txt"]["status"]) == (1, 0, "modified")
+    assert by["new.txt"]["status"] == "added" and by["new.txt"]["added"] == 2
+    assert res["added"] == 4 and res["deleted"] == 0
+    hunk = by["a.txt"]["hunks"][0]
+    assert hunk["lines"][0] == {"type": "ctx", "text": "a", "old": 1, "new": 1}
+    assert hunk["lines"][1] == {"type": "add", "text": "more", "old": None, "new": 2}
+    assert "+++ b/b.txt" in res["diff"] and res["items"] == []
+    assert not any(e.get("changes", {}).get("merge") for e in _board(srv))  # nothing merged, nothing recorded
+
+
+def _merged_cli(srv, *argv):
+    from blast.cli import main
+    from unittest import mock
+    env = {k: v for k, v in os.environ.items() if k not in ("BLAST_ITEM", "BLAST_TURN", "BLAST_TASK")}
+    with mock.patch.dict(os.environ, env, clear=True):
+        return main(["--home", str(srv.home), "--project", "demo", "bb", "merged", *argv])
+
+
+def test_diff_api_merged_task_reads_the_recorded_commit(git_project, capsys):
+    srv, root = git_project
+    wt = _worktree_with_work(root)
+    (wt / "new.txt").unlink()
+    before = subprocess_out(root, "rev-parse", "HEAD")
+    _sh(root, "merge", "--no-ff", "-m", "Merge branch 'blast/t_test1'", "blast/t_test1")
+    merge = subprocess_out(root, "rev-parse", "HEAD")
+    q = "/api/diff?project=demo&task=t_test1"
+    code, res = call(srv, "GET", q)  # merged, worktree still there: read from the commit, nothing written
+    assert res["source"] == "commit" and res["commit"] == merge
+    assert {f["path"] for f in res["files"]} == {"a.txt", "b.txt"} and res["added"] == 2
+    assert "new_merge" not in res
+    assert not [e for e in _board(srv) if (e.get("changes") or {}).get("merge")]
+
+    # bb merged without --commit finds the merge by ancestry and writes {commit, from, base, branch}
+    assert _merged_cli(srv, "t_test1") == 0
+    recs = [e for e in _board(srv) if (e.get("changes") or {}).get("merge")]
+    assert len(recs) == 1
+    assert recs[0]["changes"]["merge"] == {"commit": merge, "from": before, "base": "main", "branch": "blast/t_test1"}
+    assert _merged_cli(srv, "t_test1") != 0  # recorded once
+
+    # the worktree and the branch go, a later commit lands on main: the recorded commit still answers
     _sh(root, "worktree", "remove", "--force", str(wt))
-    code, res = call(srv, "GET", "/api/worktree?project=demo&task=t_test1")
-    assert res["state"] == "removed" and res["merge_commit"] is None
-    assert [f["path"] for f in res["files"]] == ["b.txt"]
+    _sh(root, "branch", "-d", "blast/t_test1")
+    (root / "later.txt").write_text("x\n")
+    _sh(root, "add", "."), _sh(root, "commit", "-m", "Merge branch 'other'")
+    code, res = call(srv, "GET", q)
+    assert res["source"] == "commit" and res["commit"] == merge and res["state"] == "merged"
+    assert {f["path"] for f in res["files"]} == {"a.txt", "b.txt"} and res["added"] == 2
+    assert len([e for e in _board(srv) if (e.get("changes") or {}).get("merge")]) == 1
+    state = call(srv, "GET", "/api/state?project=demo")[1]
+    assert state["tasks"][0]["merge"]["commit"] == merge and state["tasks"][0]["merge"]["from"] == before
+
+
+def test_bb_merged_with_commit(git_project):
+    srv, root = git_project
+    wt = _worktree_with_work(root)
+    before = subprocess_out(root, "rev-parse", "HEAD")
+    _sh(root, "merge", "--no-ff", "-m", "hand merge", "blast/t_test1")
+    merge = subprocess_out(root, "rev-parse", "HEAD")
+    assert _merged_cli(srv, "t_test1", "--commit", "HEAD") == 0
+    rec = [e for e in _board(srv) if (e.get("changes") or {}).get("merge")][0]["changes"]["merge"]
+    assert rec == {"commit": merge, "from": before, "base": "main", "branch": "blast/t_test1"}
+    assert _merged_cli(srv, "t_plain", "--commit", "nope") != 0  # not a commit: nothing written
+    assert len([e for e in _board(srv) if (e.get("changes") or {}).get("merge")]) == 1
+
+
+def test_bb_merged_without_a_merge_fails(git_project):
+    srv, root = git_project
+    _worktree_with_work(root)
+    assert _merged_cli(srv, "t_test1") != 0
+    assert not [e for e in _board(srv) if (e.get("changes") or {}).get("merge")]
+
+
+def test_diff_api_per_item_run_diff(git_project):
+    srv, root = git_project
+    refs = srv.home / "projects" / "demo" / "refs" / "t_test1"
+    refs.mkdir(parents=True)
+    (refs / "work.diff").write_text("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n a\n+two\n")
+    git = {"files": [{"path": "a.txt", "added": 1, "deleted": 0}], "added": 1, "deleted": 0,
+           "diff_ref": "refs/t_test1/work.diff"}
+    with open(srv.home / "projects" / "demo" / "blackboard.jsonl", "a") as f:
+        f.writelines(json.dumps(r) + "\n" for r in [
+            item(1, "work", role="implementer"), item(2, "idle", role="implementer"),
+            event(2, "AGENT_STARTED", role="implementer", item="work", pid=1, session_id="s", model="m"),
+            event(3, "AGENT_FINISHED", started="t1#2", outcome="ok", cost_usd=0.1, data={"git": git})])
+    base = "/api/diff?project=demo&task=t_test1"
+    code, res = call(srv, "GET", base + "&item=work")
+    assert code == 200 and res["source"] == "run" and res["item"] == "work"
+    assert [(f["path"], f["added"]) for f in res["files"]] == [("a.txt", 1)]
+    assert res["items"] == [{"item": "work", "title": "Do work", "files": 1, "added": 1, "deleted": 0,
+                             "diff_ref": "refs/t_test1/work.diff"}]
+    code, res = call(srv, "GET", base + "&item=idle")  # an item that changed nothing
+    assert code == 200 and res["source"] == "none" and res["files"] == []
+    assert call(srv, "GET", base + "&item=nope")[0] == 404
+    code, res = call(srv, "GET", base)  # the total lists the items to pick from
+    assert [i["item"] for i in res["items"]] == ["work"]
+
+
+def test_parse_diff_status_rename_binary_delete():
+    from blast.harness.gitstate import parse_diff
+    d = ("diff --git a/x b/y\nsimilarity index 90%\nrename from x\nrename to y\n--- a/x\n+++ b/y\n@@ -1,2 +1,2 @@\n k\n-o\n+n\n"
+         "diff --git a/g b/g\ndeleted file mode 100644\n--- a/g\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n"
+         "diff --git a/p.bin b/p.bin\nBinary files a/p.bin and b/p.bin differ\n")
+    x, g, b = parse_diff(d)
+    assert (x["status"], x["old_path"], x["path"], x["added"], x["deleted"]) == ("renamed", "x", "y", 1, 1)
+    assert x["hunks"][0]["lines"][1] == {"type": "del", "text": "o", "old": 2, "new": None}
+    assert (g["status"], g["deleted"]) == ("deleted", 1) and b["binary"] and not b["hunks"]

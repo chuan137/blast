@@ -119,6 +119,8 @@ export function StoryBlock({ model: m, ctx }) {
     ${m.answer ? html`<div class="sb-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="sb-out" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}
     ${m.spec ? html`<${Spec} spec=${m.spec} />` : null}
     ${m.changes ? html`<${Changes} changes=${m.changes} ctx=${ctx} />` : null}
+    ${m.diff ? html`<button type="button" class="sb-diff" data-diff=${m.diff.item} title="Open this diff in the Changes tab"
+      onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="ch-add">+${m.diff.added}</span> <span class="ch-del">−${m.diff.deleted}</span></button>` : null}
     ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
     ${m.thread ? html`<${ThreadLine} thread=${m.thread} ctx=${ctx} />` : null}
   </article>`;

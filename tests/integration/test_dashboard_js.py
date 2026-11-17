@@ -289,22 +289,19 @@ console.log(JSON.stringify({r1, r2, r3}));
     assert "#0" not in r3
 
 
-def test_dashboard_models_changes_and_worktree_badge():
+def test_dashboard_models_changes():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
     html = ui_html().decode()
     script = PRELUDE + _functions(
-        html, "plural", "changesModel", "renderWorktreeBadge")
+        html, "plural", "changesModel")
     git = {"files": [{"path": "calc.py", "added": 3, "deleted": 1}, {"path": "t<x>.py", "added": 2}],
            "commits": [{"sha": "a" * 40, "subject": "fix"}], "added": 5, "deleted": 1, "diff_ref": "refs/t1/fix.diff"}
     script += f"""
 const task = {{id: 't1'}};
 console.log(JSON.stringify({{model: changesModel(task, {{key: 'fix', git: {json.dumps(git)}}}),
-  none: changesModel(task, {{key: 'x', git: null}}), empty: changesModel(task, {{key: 'x', git: {{files: [], commits: []}}}}),
-  wt: renderWorktreeBadge({{path: '/r', exists: true, branch: 'blast/t1', files: [1, 2], ahead: 3, merged: false}}),
-  merged: renderWorktreeBadge({{path: '/r', exists: true, branch: 'blast/t1', files: [], ahead: 0, merged: true}}),
-  gone: renderWorktreeBadge({{path: '/r', exists: false}})}}));
+  none: changesModel(task, {{key: 'x', git: null}}), empty: changesModel(task, {{key: 'x', git: {{files: [], commits: []}}}})}}));
 """
     res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
     m = res["model"]
@@ -312,7 +309,6 @@ console.log(JSON.stringify({{model: changesModel(task, {{key: 'fix', git: {json.
     assert (m["fileCount"], m["commitCount"], m["added"], m["deleted"]) == ("2 files", "1 commit", 5, 1)
     assert m["files"] == [{"path": "calc.py", "added": 3, "deleted": 1}, {"path": "t<x>.py", "added": 2, "deleted": 0}]
     assert res["none"] is None and res["empty"] is None
-    assert res["wt"] == "blast/t1 · 2 dirty · 3 ahead" and res["merged"] == "blast/t1 · merged" and res["gone"] == "no worktree"
 
 
 def test_dashboard_item_action_models_by_state():
@@ -516,9 +512,9 @@ console.log(JSON.stringify({{fix: view('fix'), flaky: view('flaky'), fresh: view
     assert h["meta"] == "3 turns · $0.900 · session sess-aaa" and h["label"] == "working"
     assert h["command"] == "cd '/repo/my tree' && claude --resume sess-aaaaaaaa-1"
     assert fix["brief"]["text"] == "Make fix work Success: tests pass" and fix["brief"]["author"] == "claude-planner"
-    assert fix["arts"] == [{"path": "refs/t1-fix-handoff.md", "from": "turn 2", "diff": False},
-                           {"path": "refs/t1/fix.diff", "from": "+9 −2", "diff": True},
-                           {"path": "refs/notes.md", "from": "quoted", "diff": False}]
+    assert fix["arts"] == [{"path": "refs/t1-fix-handoff.md", "from": "turn 2", "diff": False, "item": ""},
+                           {"path": "refs/t1/fix.diff", "from": "+9 −2", "diff": True, "item": "fix"},
+                           {"path": "refs/notes.md", "from": "quoted", "diff": False, "item": ""}]
     assert fix["headline"][:2] == ["test_concurrency fails under the global lock", "Switched to shard locks"]
 
     assert flaky["blocks"] == [

@@ -352,6 +352,7 @@ class BlackboardMixin:
             "max_cost_usd": rec.get("max_cost_usd"),
             "max_attempts": rec.get("max_attempts"),  # set by TASK_UPDATED: runs per item, over each item's own
             "models": dict(rec.get("models") or {}),  # set by TASK_UPDATED: role -> model, under an item's own
+            "merge": None,  # set by TASK_UPDATED: {"commit", "from", "base", "branch"} once the branch is merged
             "current_turn": 0,
             "turns_used": 0,
             "turns_map": {},
@@ -927,6 +928,30 @@ class BlackboardMixin:
                 if refs:
                     fields["refs"] = list(refs)
                 entry = self._event(state, task, TASK_UPDATED, **fields)
+                self._commit(f, state, entry)
+                return entry["id"]
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    def record_merge(self, task: str, commit: str, *, base: str = "", branch: str = "",
+                     from_sha: str = "", author: str = "harness") -> Optional[str]:
+        """Record the commit that merged ``task``'s branch (a TASK_UPDATED event with ``merge``),
+        so its diff stays readable from git after the worktree is gone. Written once: None, and
+        nothing written, when a merge is already recorded. Takes no turn, never reopens the task."""
+        if not isinstance(commit, str) or not commit.strip():
+            raise ValueError("commit must be a non-empty string")
+        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                state = self._load_for_write(f)
+                if task not in state["tasks"]:
+                    raise ValueError(f"unknown task {task!r}")
+                if state["tasks"][task].get("merge"):
+                    return None
+                merge = {"commit": commit.strip(), "from": from_sha or None, "base": base or None,
+                         "branch": branch or None}
+                entry = self._event(state, task, TASK_UPDATED, author=author, changes={"merge": merge},
+                                    reason=f"merged as {commit.strip()[:10]}")
                 self._commit(f, state, entry)
                 return entry["id"]
             finally:

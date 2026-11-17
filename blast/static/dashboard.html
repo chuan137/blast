@@ -34,6 +34,7 @@
   <link rel="modulepreload" href="/static/app/index.js">
   <link rel="modulepreload" href="/static/app/item-view.js">
   <link rel="modulepreload" href="/static/app/right-timeline.js">
+  <link rel="modulepreload" href="/static/app/changes.js">
   <link rel="modulepreload" href="/static/app/store.js">
   <link rel="modulepreload" href="/static/app/story.js">
   <link rel="modulepreload" href="/static/app/stream.js">
@@ -937,6 +938,27 @@
     .rt-tab:hover::after { background: color-mix(in srgb, var(--text-faint) 45%, transparent); }
     .rt-tab.is-active { color: var(--text-main); font-weight: 600; }
     .rt-tab.is-active::after { background: var(--text-main); }
+    .ch { padding: 10px 14px 20px; font-size: 12px; }
+    .ch-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-bottom: 8px; }
+    .ch-src { color: var(--text-faint); font-size: 11px; }
+    .ch-stat { font-variant-numeric: tabular-nums; font-family: ui-monospace, Menlo, monospace; }
+    .ch-add { color: #1a7f37; } .ch-del { color: #cf222e; }
+    .ch-pick { width: 100%; margin-bottom: 8px; font-size: 12px; padding: 3px 4px; background: var(--bg-elevated); color: var(--text-main); border: 1px solid var(--border-medium); border-radius: 6px; }
+    .ch-list { list-style: none; margin: 0 0 12px; padding: 0; }
+    .ch-list li { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
+    .ch-list a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
+    .ch-file { border: 1px solid var(--border-subtle); border-radius: 6px; margin-bottom: 12px; overflow: hidden; }
+    .ch-file-h { display: flex; gap: 8px; align-items: center; padding: 5px 8px; background: var(--bg-elevated); }
+    .ch-file-h b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; font-weight: 500; }
+    .ch-st, .ch-note { color: var(--text-faint); font-size: 11px; padding: 0 2px; }
+    .ch-hh { padding: 2px 8px; color: var(--text-faint); background: color-mix(in srgb, var(--accent-blue, #0969da) 8%, transparent); font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
+    .ch-hunk { overflow-x: auto; }
+    .ch-line { display: flex; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; white-space: pre; min-width: max-content; }
+    .ch-line code { font: inherit; }
+    .ch-n { width: 36px; flex-shrink: 0; text-align: right; padding-right: 6px; color: var(--text-faint); user-select: none; }
+    .ch-sg { width: 14px; flex-shrink: 0; text-align: center; }
+    .ch-line.is-add { background: color-mix(in srgb, #2da44e 16%, transparent); }
+    .ch-line.is-del { background: color-mix(in srgb, #cf222e 14%, transparent); }
     .rt-tab .c { font-size: 10.5px; color: var(--text-faint); font-weight: 500; }
     body.rt-on-timeline #file-tabs { opacity: 0; pointer-events: none; }
     .rt-list { padding: 6px 14px; }
@@ -970,6 +992,10 @@
     .rt-sec { margin: 14px 14px 0; padding-top: 12px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-faint); display: flex; justify-content: space-between; }
     .rt-arts { padding: 6px 14px 16px; }
     .rt-art { display: flex; width: 100%; align-items: center; gap: 8px; padding: 6px 4px; font-size: 12px; text-align: left; border-radius: 6px; }
+    .rt-art.is-diff .rt-art-from { color: var(--accent-green); }
+    .sb-diff { margin-top: 4px; font-size: 12.5px; color: var(--text-faint); cursor: pointer; }
+    .sb-diff:hover { color: var(--text-main); }
+    .sb-diff .ch-add { color: var(--accent-green); } .sb-diff .ch-del { color: #e5534b; }
     .rt-art:hover { background: var(--bg-elevated); }
     .rt-art svg { width: 13px; height: 13px; fill: none; stroke: var(--text-sub); stroke-width: 1.6; flex-shrink: 0; }
     .rt-art-i { width: 13px; text-align: center; color: var(--text-sub); }
@@ -1141,6 +1167,8 @@
       </div>
       <!-- while an item is open: the main timeline, compact, and the thread's artifacts -->
       <div id="right-timeline" class="flex-1 overflow-y-auto hidden"></div>
+      <!-- the Changes tab: the task's diff (app/changes.js) -->
+      <div id="right-changes" class="flex-1 overflow-y-auto hidden"></div>
     </aside>
 
   </div>
@@ -1596,6 +1624,7 @@
 
     // What thread components call back into
     var STREAM_CTX = {
+      openDiff: function(k) { openDiff(k); },
       copyText: function(t) { copyText(t); },
       openFile: function(k) { openWorkspaceFile(k); },
       fetchDiff: function(ref) { fetchDiff(ref); },
@@ -1707,9 +1736,6 @@
 
     // Git changes of an item's latest run: a compact line that opens to files + the unified diff
     // (refs/<task>/<item>.diff, fetched when opened and cached).
-    var GIT_STATE = {};
-
-
     function fetchDiff(ref) {
       var diffs = window.blastUI.store.diffs;
       if (diffs.peek(ref) !== undefined) return;
@@ -1721,20 +1747,31 @@
     }
 
 
-    function loadGitState() {
-      var tid = currentTaskId, el = document.getElementById('task-worktree-badge');
-      if (!isServerMode || !tid || !el) return;
-      fetch('/api/git?' + (currentProjectId ? 'project=' + encodeURIComponent(currentProjectId) + '&' : '') + 'task=' + encodeURIComponent(tid))
-        .then(function(r) { return r.json(); })
-        .then(function(g) {
-          if (tid !== currentTaskId || !g || g.error) return;
-          GIT_STATE[tid] = g;
-          var h = renderWorktreeBadge(g);
-          window.blastUI.renderHtml(el, h);
-          el.title = g.path || '';
-          el.classList.toggle('hidden', !h);
-        })
-        .catch(function() {});
+    // The Changes tab's data (/api/diff): per task { total, runs: {item: diff}, source: '' | item key }, fetched
+    // when the task is shown or the tab opened and again on each refresh.
+    var CHANGES = {};
+    function hasChanges(task) { return !!(task && isServerMode && (task.worktree || task.merge)); }
+    function fetchChanges(tid, item) {
+      var c = CHANGES[tid] || (CHANGES[tid] = { total: null, runs: {}, source: '' });
+      var slot = item ? c.runs : c, k = item || 'total';
+      if (slot[k] && slot[k].loading) return;
+      fetch('/api/diff?' + (currentProjectId ? 'project=' + encodeURIComponent(currentProjectId) + '&' : '') + 'task=' + encodeURIComponent(tid) +
+          (item ? '&item=' + encodeURIComponent(item) : ''))
+        .then(function(r) { return r.json().then(function(b) { return r.ok ? b : { error: (b && b.error) || 'HTTP ' + r.status }; }); })
+        .catch(function() { return { error: 'Could not reach blast-server' }; })
+        .then(function(d) {
+          slot[k] = d;
+          if (tid === currentTaskId && String(currentFileKey).indexOf('diff:') === 0) displayFileContent(currentFileKey);
+          if (tid === currentTaskId && rightTab === 'changes') renderActiveView();
+          else if (tid === currentTaskId && !item) renderActiveView();
+        });
+    }
+    function loadChanges() {
+      var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      if (!hasChanges(task)) return;
+      fetchChanges(task.id);
+      var c = CHANGES[task.id];
+      if (c && c.source) fetchChanges(task.id, c.source);
     }
 
 
@@ -1828,8 +1865,10 @@
     // Opening an item switches the center to its thread (app/item-view.js) with the composer docked
     // under it (app/composer.js), and the right panel to a Timeline tab (app/right-timeline.js).
     let currentItemKey = null;
-    let rightTab = 'timeline';   // 'timeline' | 'files': the right panel's tab, on the main thread and on an item's
+    let rightTab = 'timeline';   // 'timeline' | 'files' | 'changes': the right panel's tab, on the main thread and on an item's
     var itemViewState = { key: null, blocks: 0 };
+
+    function routeTab(t) { return t === 'files' || t === 'changes' ? t : 'timeline'; }
 
     function findTaskByRef(ref) {
       return TASKS_DATA.find(function(t) { return t.id === ref; }) ||
@@ -1842,7 +1881,7 @@
       if (r && !r.item) {
         var mode = readRouteView();
         if (mode !== currentViewMode) { currentItemKey = null; switchViewMode(mode); }
-      } else if (r) rightTab = parseRouteView(window.location.hash).tab === 'files' ? 'files' : 'timeline';
+      } else if (r) rightTab = routeTab(parseRouteView(window.location.hash).tab);
       if (!r) { if (currentItemKey) { currentItemKey = null; renderActiveView(); } return; }
       var task = findTaskByRef(r.task);
       if (!task) return;  // not loaded yet: the first load reads the route itself
@@ -1867,7 +1906,7 @@
     // Take the page and right-panel tab the URL names (no render).
     function readRouteView() {
       var v = parseRouteView(window.location.hash);
-      rightTab = v.tab === 'files' ? 'files' : 'timeline';
+      rightTab = routeTab(v.tab);
       return v.view === 'audit' ? 'AUDIT' : v.view === 'timeline' ? 'TIMELINE' : 'THREAD';
     }
 
@@ -1907,7 +1946,7 @@
       var rtOn = !!(rtTask && isPlanTask(rtTask));
       document.body.classList.toggle('item-open', on);
       document.body.classList.toggle('rt-on', rtOn);
-      document.body.classList.toggle('rt-on-timeline', rtOn && rightTab === 'timeline');
+      document.body.classList.toggle('rt-on-timeline', rtOn && rightTab !== 'files');
       ['thread', 'timeline', 'audit'].forEach(function(m) {
         document.getElementById('view-' + m).classList.toggle('hidden', on || m.toUpperCase() !== currentViewMode);
       });
@@ -1917,18 +1956,21 @@
       document.getElementById('right-tabs').classList.toggle('hidden', !rtOn);
       var timeline = rtOn && rightTab === 'timeline';
       ['inspector-picker', 'inspector-copy-btn', 'inspector-meta-row', 'inspector-scroll'].forEach(function(id) {
-        document.getElementById(id).classList.toggle('hidden', timeline);
+        document.getElementById(id).classList.toggle('hidden', timeline || changes);
       });
       document.getElementById('right-timeline').classList.toggle('hidden', !timeline);
+      var changes = rtOn && rightTab === 'changes';
+      document.getElementById('right-changes').classList.toggle('hidden', !changes);
       if (!on) {
         itemViewState.key = null;
-        ['view-item', 'item-dock', 'item-crumb'].concat(rtOn ? [] : ['right-tabs', 'right-timeline']).forEach(function(id) { window.blastUI.clear(document.getElementById(id)); });
+        ['view-item', 'item-dock', 'item-crumb'].concat(rtOn ? [] : ['right-tabs', 'right-timeline', 'right-changes']).forEach(function(id) { window.blastUI.clear(document.getElementById(id)); });
         document.getElementById('item-dock').classList.add('hidden');
         hideQuotePop();
       }
     }
 
     var ITEM_CTX = {
+      openDiff: function(k) { openDiff(k); },
       openFile: function(k) { openWorkspaceFile(k); },
       fileModel: function(f) { return fileModel(f); },
       copyText: function(t) { copyText(t); },
@@ -1936,20 +1978,72 @@
       focusComposer: function() { var box = document.querySelector('#item-dock textarea'); if (box) box.focus(); },
     };
 
+    // The task's artifacts, the handoff docs and item diffs of every item (the open item's first).
+    function taskArtifacts(task, openKey) {
+      var out = [], seen = {};
+      workItemsOf(task).slice().sort(function(a, b) { return (b.key === openKey) - (a.key === openKey); }).forEach(function(it) {
+        threadArtifacts(it, itemThread(task, it.key)).forEach(function(a) { if (!seen[a.path]) { seen[a.path] = 1; out.push(a); } });
+      });
+      return out;
+    }
+    // A file of the Changes list opens its hunks as a file tab: key 'diff:<source>|<path>' (source '' = task total).
+    function diffKey(source, path) { return 'diff:' + (source || '') + '|' + path; }
+    function diffOfKey(key) {
+      var m = /^diff:([^|]*)\|(.*)$/.exec(key || '');
+      if (!m) return null;
+      var c = CHANGES[currentTaskId], d = c && (m[1] ? c.runs[m[1]] : c.total);
+      return { source: m[1], path: m[2], data: d || null, file: d && (d.files || []).find(function(f) { return f.path === m[2]; }) };
+    }
+    function openDiffFile(source, path) {
+      var key = diffKey(source, path);
+      tabsClosedForTask = null;
+      if (document.body.classList.contains('rt-on') && rightTab !== 'files') { rightTab = 'files'; syncRoute(); renderActiveView(); }
+      if (!rightInspectorOpen) toggleRightInspector();
+      if (openTabs.indexOf(key) === -1) {
+        var at = openTabs.indexOf(currentFileKey);
+        openTabs.splice(at === -1 ? openTabs.length : at + 1, 0, key);
+      }
+      currentFileKey = key;
+      renderTabs(); saveTabs(); populateInspectorFilesPicker();
+      displayFileContent(key, false, true);
+    }
+    // A diff entry opens the Changes tab on that item's run diff.
+    function openDiff(item) {
+      var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      if (!hasChanges(task)) return;
+      var c = CHANGES[task.id] || (CHANGES[task.id] = { total: null, runs: {}, source: '' });
+      c.source = item || '';
+      rightTab = 'changes'; syncRoute(); renderActiveView();
+    }
+
     // The right panel's tab row and Timeline tab: the same on the main thread (openKey null) and on an item's thread.
     function renderRightPanel(task, openKey, thread) {
       var tabs = document.getElementById('right-tabs');
       if (!task || !isPlanTask(task)) return;
+      var ch = hasChanges(task) ? (CHANGES[task.id] || (CHANGES[task.id] = { total: null, runs: {}, source: '' })) : null;
+      if (!ch && rightTab === 'changes') rightTab = 'timeline';
       window.blastUI.renderRightTabs(tabs, {
         active: rightTab, timelineCount: workItemsOf(task).length, filesCount: openTabs.length,
+        changesCount: ch ? (ch.total && ch.total.files ? ch.total.files.length : 0) : null,
         onPick: function(tab) { rightTab = tab; syncRoute(); renderActiveView(); } });
       if (rightTab === 'timeline') {
         var it = openKey ? itemByKey(task, openKey) : null;
         window.blastUI.renderRightTimeline(document.getElementById('right-timeline'), {
-          needs: needsYouModel(task), rows: compactTimeline(task, openKey), artifacts: it && thread ? threadArtifacts(it, thread) : [],
-          onOpen: openItem, onOpenFile: openWorkspaceFile });
+          needs: needsYouModel(task), rows: compactTimeline(task, openKey), artifacts: taskArtifacts(task, openKey), title: 'Artifacts',
+          onOpen: openItem, onOpenFile: openWorkspaceFile, onOpenDiff: openDiff });
       } else {
         window.blastUI.clear(document.getElementById('right-timeline'));
+      }
+      if (rightTab === 'changes' && ch) {
+        if (!ch.total) fetchChanges(task.id);
+        var run = ch.source ? ch.runs[ch.source] : null;
+        if (ch.source && !run) fetchChanges(task.id, ch.source);
+        window.blastUI.renderChanges(document.getElementById('right-changes'), {
+          data: ch.source ? run : ch.total, items: ch.total && ch.total.items || [], source: ch.source,
+          onPick: function(src) { ch.source = src; renderActiveView(); },
+          onOpenFile: function(path) { openDiffFile(ch.source, path); } });
+      } else {
+        window.blastUI.clear(document.getElementById('right-changes'));
       }
     }
 
@@ -2099,7 +2193,6 @@
     // Workspace files (anything outside refs/) are fetched read-only from /api/file
     // when opened, and cached per project. An entry is a file or {error}.
     var PROJECT_FILES = {};
-    var WORKTREE_PREFIX = 'worktree:';
     var projectFileFetches = {};
 
     function getFile(key) {
@@ -2113,9 +2206,8 @@
       if (projectFileFetches[key]) return projectFileFetches[key];
       // refs and MEMORY.md are listed without their text (/api/state): their text comes from /api/ref
       var listed = FILES_DATA[key] && FILES_DATA[key].lazy;
-      var wt = key.indexOf(WORKTREE_PREFIX) === 0;  // a worktree task's output: its state, files and diff
-      var url = (wt ? '/api/worktree?' : listed ? '/api/ref?' : '/api/file?') + (currentProjectId ? 'project=' + encodeURIComponent(currentProjectId) + '&' : '') +
-        (wt ? 'task=' + encodeURIComponent(key.slice(WORKTREE_PREFIX.length)) : (listed ? 'key=' : 'path=') + encodeURIComponent(key));
+      var url = (listed ? '/api/ref?' : '/api/file?') + (currentProjectId ? 'project=' + encodeURIComponent(currentProjectId) + '&' : '') +
+        (listed ? 'key=' : 'path=') + encodeURIComponent(key);
       var project = currentProjectId;
       var req = fetch(url)
         .then(function(r) {
@@ -2271,7 +2363,7 @@
       if (saved.closed && saved.task) tabsClosedForTask = saved.task;
       // Refs that are gone are dropped; workspace files are checked when shown.
       openTabs = saved.tabs.filter(function(k) {
-        return typeof k === 'string' && (FILES_DATA[k] || (isServerMode && resolveFileKey(k) === null && k.indexOf('refs/') !== 0));
+        return typeof k === 'string' && k.indexOf('diff:') !== 0 && (FILES_DATA[k] || (isServerMode && resolveFileKey(k) === null && k.indexOf('refs/') !== 0));
       });
       currentFileKey = openTabs.indexOf(saved.active) !== -1 ? saved.active : (openTabs[0] || null);
     }
@@ -2369,7 +2461,6 @@
       const select = document.getElementById('inspector-file-selector');
       const taskFiles = task ? (task.files || []).concat((task.changed_files || []).map(function(c) { return c.path; })) : [];
       const allUnique = Array.from(new Set(taskFiles.map(function(f) { return resolveFileKey(f) || f; })));
-      if (task && task.worktree && isServerMode) allUnique.unshift(WORKTREE_PREFIX + task.id);  // beside the handoffs
       const switchedTask = tabsTaskId !== currentTaskId;
       tabsTaskId = currentTaskId;
 
@@ -2422,6 +2513,7 @@
     // fromFetch: re-render after /api/file answered; opened: the user just opened it
     // (scroll to the cited line). Live refreshes call it with neither.
     function displayFileContent(key, fromFetch, opened) {
+      if (String(key).indexOf('diff:') === 0) { displayDiffTab(key); return; }
       let file = FILES_DATA[key];
       const viewer = document.getElementById('inspector-file-content');
       const meta = document.getElementById('inspector-file-meta');
@@ -2538,6 +2630,22 @@
         });
         else if (!fromFetch || file.project_file) scroller.scrollTop = 0;
       }
+    }
+
+    // A diff tab: one file's hunks from /api/diff (fetched when the Changes list was not loaded yet).
+    function displayDiffTab(key) {
+      var d = diffOfKey(key), viewer = document.getElementById('inspector-file-content');
+      var meta = document.getElementById('inspector-file-meta');
+      document.getElementById('inspector-meta-row').classList.remove('is-merged');
+      meta.classList.remove('is-open', 'is-clipped');
+      var note = function(t) { window.blastUI.renderHtml(viewer, '<div class="p-4 text-center text-xs text-[var(--text-faint)]">' + escapeHtml(t) + '</div>'); };
+      window.blastUI.renderHtml(meta, '<span class="mono">' + escapeHtml(d ? d.path : key) + '</span><span class="dot-sep">·</span><span>diff</span>');
+      if (!d) { note('Diff not available.'); return; }
+      if (!d.data) { fetchChanges(currentTaskId, d.source || null); note('Loading…'); return; }
+      if (d.data.loading) { note('Loading…'); return; }
+      if (d.data.error) { note(d.data.error); return; }
+      if (!d.file) { note('This file is not in that diff.'); return; }
+      window.blastUI.renderDiffFile(viewer, { file: d.file });
     }
 
     function copyActiveFileContent() {
@@ -2880,7 +2988,7 @@
           renderActiveView();
           populateInspectorFiles();
           if (firstLoad && bootViewMode !== 'THREAD' && !currentItemKey) switchViewMode(bootViewMode);  // the page the URL named
-          loadGitState();
+          loadChanges();
         })
         .catch(function(e) { console.error("loadLiveState", e); });
     }
