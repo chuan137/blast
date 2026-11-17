@@ -247,3 +247,22 @@ def test_the_title_bar_shows_one_short_fact_beside_the_status():
     # no entry counts, and a resolved task needs no progress
     assert _run_status_fact({"status": "RESOLVED", "items": items}) == {"text": "", "running": False}
     assert _run_status_fact({"status": "EXPLORING", "total_entries": 9}) == {"text": "", "running": False}
+
+
+def _run_cost_fact(task):
+    html = ui_html().decode()
+    fn = _functions(html, "costFact")
+    script = f"""
+const planCost = t => (t.runs || []).reduce((n, r) => n + (r.cost_usd || 0), 0);
+{fn}
+console.log(JSON.stringify(costFact({json.dumps(task)})));
+"""
+    return json.loads(subprocess.run([_node(), "-e", script], capture_output=True, text=True, check=True).stdout)
+
+
+def test_the_title_bar_shows_what_the_task_has_cost_against_its_cap():
+    runs = [{"cost_usd": 0.5}, {"cost_usd": 0.75}, {"cost_usd": None}]
+    assert _run_cost_fact({"runs": []}) == {"text": "", "over": False}
+    assert _run_cost_fact({"runs": runs}) == {"text": "$1.25", "over": False}
+    assert _run_cost_fact({"runs": runs, "max_cost_usd": 5}) == {"text": "$1.25 / $5.00", "over": False}
+    assert _run_cost_fact({"runs": runs, "max_cost_usd": 1.25}) == {"text": "$1.25 / $1.25", "over": True}

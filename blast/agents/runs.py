@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 from ..core import BlastEngine
 from ..core.items import is_comment_run
 from ..core.runs import Run, pair_runs
+from . import proxycost
 
 DEFAULT_TIMEOUT = 900.0
 # The runner needs time to kill/reap the process and append AGENT_FINISHED.
@@ -144,18 +145,27 @@ def last_comment_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Opti
 
 def reconcile_runs(board: BlastEngine, task: str, *, now: Optional[float] = None,
                    alive: Alive = pid_alive) -> int:
-    """Finish unmatched runs whose process exited or whose timeout expired."""
+    """Finish unmatched runs whose process exited or whose timeout expired. Their cost is recovered
+    from the capture proxy (estimated, see ``proxycost``): the process never printed a result."""
     task_state = board.get_blackboard_state(task)
-    stale_runs = [
-        run["started"]
-        for run in pair_runs(task_state["entries"])
-        if run["finished"] is None and not run_is_active(run, now, alive)
-    ]
+    runs = pair_runs(task_state["entries"])
+    stale_runs = [run["started"] for run in runs if run["finished"] is None and not run_is_active(run, now, alive)]
     for started in stale_runs:
+        sid = started.get("session_id")
+        t0 = started.get("timestamp")
+        # a later run resuming the same session owns the calls after its start
+        later = [r["started"].get("timestamp") for r in runs
+                 if r["started"] is not started and r["started"].get("session_id") == sid
+                 and isinstance(r["started"].get("timestamp"), (int, float))
+                 and isinstance(t0, (int, float)) and r["started"]["timestamp"] > t0]
+        rec = (proxycost.recover(board.root, sid, t0, min(later) if later else (time.time() if now is None else now))
+               if isinstance(t0, (int, float)) else None)
         board.finish_run(
             task, started["id"], "abandoned",
+            cost_usd=rec["cost_usd"] if rec else None,
             data={"subtype": "orphaned_run",
-                  "result": "Reconciled after the process exited or its timeout expired."},
+                  "result": "Reconciled after the process exited or its timeout expired.",
+                  **(proxycost.recovered_fields(rec) if rec else {})},
         )
     return len(stale_runs)
 

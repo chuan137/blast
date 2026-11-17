@@ -29,7 +29,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from ..core import BlastEngine
 from ..core.items import COMMENT
-from . import gitsnap
+from . import gitsnap, proxycost
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, last_comment_session, last_session
 
@@ -417,6 +417,11 @@ def _execute(
     result_text = str(res.get("result") or "")
     billing = outcome == "error" and any(p in result_text.lower() for p in _BILLING_PHRASES)
     usage, models = _usage(res), _models(res)
+    recovered = None
+    if cost is None and not usage:  # killed before Claude Code printed its result: ask the capture proxy
+        recovered = proxycost.recover(eng.root, sid, started.get("timestamp") or time.time() - seconds, time.time())
+        if recovered:
+            cost, usage, models = recovered["cost_usd"], recovered["usage"], recovered["models"]
     git = None if is_comment(ctx.work) else _record_git(eng, ctx, started, base)  # a comment turn writes nothing
     finished = eng.finish_run(task, started["id"], outcome, session_id=sid, cost_usd=cost,
                               data={"subtype": res.get("subtype"), "seconds": seconds,
@@ -429,6 +434,7 @@ def _execute(
                                     **({"usage": usage} if usage else {}),
                                     **({"models": models} if models else {}),
                                     **({"billing_error": True} if billing else {}),
+                                    **(proxycost.recovered_fields(recovered) if recovered else {}),
                                     **({"git": git} if git else {})})
     return {"project": project, "task": task, "role": spec.name,
             "ran": True, "ok": outcome == "ok", "outcome": outcome, "work": started.get("work"),

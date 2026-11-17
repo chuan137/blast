@@ -625,7 +625,8 @@
     .status-quiet.s-resolved { --dot: var(--accent-green); }
     .status-quiet.s-exploring { --dot: var(--accent-blue); }
     .status-quiet.s-budget { --dot: var(--accent-amber); }
-    @container centerbar (max-width: 460px) { #center-bar .status-quiet .sep, #task-turns-badge { display: none; } }
+    @container centerbar (max-width: 460px) { #center-bar .status-quiet .sep, #task-turns-badge, #task-cost-badge { display: none; } }
+    #center-bar .status-quiet .fact.is-over { color: var(--accent-amber); }
     .pane-title { flex: 1; min-width: 0; padding-left: 6px; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .file-picker { position: relative; cursor: pointer; }
     .file-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
@@ -1042,7 +1043,7 @@
           <span id="task-title-text" class="bar-title truncate" onclick="if (document.body.classList.contains('item-open')) closeItem();"></span>
           <!-- Task status lives inline with the title: no extra row -->
           <!-- status, plus one short fact: progress, or the agent at work (the rest is in the tooltip) -->
-          <span id="task-status-pill" class="status-quiet"><span class="dot"></span><span id="task-status-text"></span><span class="sep hidden">·</span><span id="task-turns-badge" class="fact"></span></span>
+          <span id="task-status-pill" class="status-quiet"><span class="dot"></span><span id="task-status-text"></span><span class="sep hidden">·</span><span id="task-turns-badge" class="fact"></span><span class="sep hidden" id="task-cost-sep">·</span><span id="task-cost-badge" class="fact"></span></span>
           <!-- tags: plain "#tag" words after the status; a click filters the task list -->
           <div id="task-tags" class="task-tags"></div>
           <!-- the open item (#<task>/<item>): " / Item title  ← Back to timeline" -->
@@ -1379,6 +1380,7 @@
       document.title = 'BLAST';
       document.getElementById('task-status-text').innerText = '';
       window.blastUI.clear(document.getElementById('task-turns-badge'));
+      window.blastUI.clear(document.getElementById('task-cost-badge'));
       document.getElementById('task-status-pill').className = 'status-quiet hidden';
       document.getElementById('task-id-text').innerText = '';
       document.getElementById('task-brief-text').innerText = '';
@@ -1410,6 +1412,12 @@
       badge.innerText = fact.text;
       badge.className = 'fact' + (fact.running ? ' is-running' : '');
       document.querySelector('#task-status-pill .sep').classList.toggle('hidden', !fact.text);
+      // what the task's runs have cost, beside the status ("$1.23 / $5.00" against its cap); amber at the cap
+      const cost = costFact(task);
+      const costEl = document.getElementById('task-cost-badge');
+      costEl.innerText = cost.text;
+      costEl.className = 'fact' + (cost.over ? ' is-over' : '');
+      document.getElementById('task-cost-sep').classList.toggle('hidden', !cost.text);
       document.getElementById('task-id-text').innerText = taskLabel(task);
       titleEl.title = task.title + (taskLabel(task) ? ' (' + taskLabel(task) + ')' : '');
 
@@ -1464,6 +1472,15 @@
       var its = workItemsOf(task);
       if (task.status !== 'RESOLVED' && its.length) return { text: countItems(its, 'done') + '/' + its.length + ' done', running: false };
       return { text: '', running: false };
+    }
+
+    // The task's spend for the title bar: "$1.23", or "$1.23 / $5.00" when it has a cap; '' before any run cost.
+    function costFact(task) {
+      var spent = planCost(task);
+      if (!(spent > 0)) return { text: '', over: false };
+      var cap = Number(task.max_cost_usd);
+      var has = task.max_cost_usd != null && cap > 0;
+      return { text: '$' + spent.toFixed(2) + (has ? ' / $' + cap.toFixed(2) : ''), over: has && spent >= cap };
     }
 
     function htmlToText(h) {
