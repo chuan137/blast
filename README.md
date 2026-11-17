@@ -5,8 +5,8 @@ File-backed shared memory and blackboard for multi-agent workflows.
 - **Events**: append-only JSONL log of observations with metadata
   (repo, task, author) and a sentence embedding. Queries filter on
   metadata, then rank by cosine similarity.
-- **Blackboard**: per-project append-only log of tasks, turns and decider
-  verdicts; agent runs are recorded on it as `AGENT_STARTED` / `AGENT_FINISHED`.
+- **Blackboard**: per-project append-only log of tasks, turns, decider
+  verdicts, work items, reports and task settings; agent runs are recorded on it as `AGENT_STARTED` / `AGENT_FINISHED`.
 
 All state lives in `$BLAST_HOME` (default `~/.blast`). Long-term memory sits at
 the home root and is shared; each project gets its own blackboard and
@@ -18,6 +18,7 @@ $BLAST_HOME/
   projects/<id>/
     project.json                               id, repo, repos, roots
     blackboard.jsonl  refs/       this project's working memory
+    tasks/<task>/settings.json                 per-task run settings
 ```
 
 ## Projects
@@ -107,44 +108,35 @@ blast project init blast                      # once per repo, unless already re
 blast wrap -- claude
 ```
 
-When blackboard injection is enabled (the default) and the working directory
-resolves to a Blast project, `blast wrap` appends the Blast session context to
-Claude's system prompt, and injects the `blast-blackboard` skill, `Stop` and
-`SubagentStop` hooks, and the needed permissions for that run only. The skill
-and settings live in a temporary plugin directory;
-existing agent settings and installed skills are not changed. Other agents run
-through the traffic-capturing proxy, but do not receive this Claude Code
-injection. Use `--no-blackboard` to disable injection.
-Standing instructions for wrapped sessions go in `instructions.md`: the one in
-`BLAST_HOME` (`~/.blast/instructions.md`) applies to every project, and the one in
-a project's dir (`~/.blast/projects/<id>/instructions.md`) to that project only.
-Both are appended after the session context, global first, when they exist.
+`blast wrap` starts the traffic-capturing proxy and sets the bus and session
+environment for the wrapped command. It does not inject session context, skills,
+hooks or permissions; install the `/blast` skill and permissions with
+`blast setup claude`. Other agents run through the same proxy.
 Claude is captured as its `HTTPS_PROXY`, with a CA made for each run that it
-trusts through `NODE_EXTRA_CA_CERTS` (this needs `openssl` on PATH). Its base URL
+trusts through `NODE_EXTRA_CA_CERTS` (this needs `openssl` on PATH; without it `blast wrap` falls back to
+base-URL capture, which turns Remote Control off). Its base URL
 stays `api.anthropic.com`, so Remote Control keeps working. Only traffic to the
 API host is intercepted; other connections pass through a plain tunnel. With an
 `ANTHROPIC_BASE_URL` already set (or `--upstream`), `ANTHROPIC_BASE_URL` is pointed at the
 proxy instead, which relays to the original URL and turns Remote Control off.
-By default, `blast wrap` writes each run's structured events to
-`$BLAST_HOME/sessions/<session-id>/events.jsonl` (`~/.blast/sessions/` by
-default) and continues publishing them to the shared bus for `blast learn run`.
-Raw capture logging is off by default. Pass `--log` to write replayable raw
-traffic to `$BLAST_HOME/sessions/<session-id>/capture.jsonl`, or pass
-`--log-file FILE` to enable it at a custom path. Session events remain
-available regardless of raw logging. Raw captures
+`blast wrap` publishes each run's events to the shared bus
+(`$BLAST_HOME/bus/sessions/<session-id>/`) for `blast learn run`. Pass `--log` to
+also write `events.jsonl` and `proxy.log` there, or `--log-file FILE` to log to a
+custom path; without either, no log files are written. Logs
 contain the API requests and responses sent through the proxy, which may include
 prompts and model output; they are separate from Claude Code's own transcript.
-The event path and raw capture status/path are printed when the run starts.
 
-`blast setup claude` is still available to configure the effective `BLAST_HOME`
-and `BLAST_PROJECT` in Claude's local settings when needed, for example:
+`blast setup claude` configures the effective `BLAST_HOME` and `BLAST_PROJECT` in
+Claude's local settings, and installs the `/blast` skill and permissions, for example:
 
 ```bash
 blast setup claude --blast-home ./test_blast_home   # add --project ID to pin one explicitly
+blast setup claude --no-skill                       # environment only
+blast setup claude --status                         # show what is configured
+blast setup claude --off                            # remove skill and permissions
 ```
 
-This command only configures environment variables; it does not install a skill
-or write hooks/permissions. It preserves unrelated settings. Without an explicit
+It does not write hooks, and preserves unrelated settings. Without an explicit
 project pin, it uses the project registered for the target directory when one
 matches, otherwise Claude resolves the project from its working directory.
 Restart Claude Code to load changed environment settings.
@@ -223,7 +215,7 @@ finished agent turn on an **event bus**; a **pipeline** follows the bus, asks a 
 memories into LTM. Design: `docs/design/extract-pipeline.md`.
 
 ```bash
-blast wrap -- claude                        # claude with Blast context + skill injected and traffic captured
+blast wrap -- claude                        # claude with traffic captured
 blast learn run                            # gate claude:haiku, writer claude:sonnet -> long-term memory
 uv run blast-server --learn                   # or: the server runs the pipeline in-process
 blast bus tail pipeline -f                    # watch decisions and writes

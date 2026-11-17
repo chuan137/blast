@@ -36,7 +36,7 @@ blast setup claude --off            # removes the skill, perms and BLAST_* env a
 - It copies `blast/skills/blast/SKILL.md` to `.claude/skills/blast/SKILL.md`.
 - It allows `blast bb`, `blast mem query`, `blast project ls|show` (and the
   `uv run` forms) in `settings.json`, so board commands don't ask for permission.
-- It optionally pins the environment in `settings.local.json`:
+- It optionally pins the environment in `settings.local.json` (`~/.claude/settings.json` with `--user`):
   `--blast-home DIR`, `--project ID`.
 
 Restart Claude Code after setup so it loads the skill and settings.
@@ -152,7 +152,7 @@ blast bb add --new "Fix typo in README" --role implementer --auto
 # A task the planner breaks down (budget in USD, optional approvals)
 blast bb declare "Add retry to uploads" --target "Uploads survive one 503" --auto --max-cost 5 --approve writes
 
-# A plan you design: add the items first, then tag the task auto last
+# A plan you design: add the items first, then start the task last
 blast bb declare "Auth refactor" --target "Tokens parsed in one module" --kind manual
 blast bb add t15 "Map token handling" --role explorer --key map
 blast bb add t15 "Add parser" --role implementer --key parser --after map
@@ -224,6 +224,6 @@ environment to run them unwrapped.
 |---|---|
 | `no blast project for <dir>` | `blast project init <id> --root .` |
 | Exit code 3 | The board rules refused the write. Read the error and its `next:` line |
-| Agents ignore a task | Check that it has the `auto` tag, isn't on hold, and `blast-server` runs without `--no-agents` |
+| Agents ignore a task | Check `blast set TASK` shows run `running` (not paused or idle), and `blast-server` runs without `--no-agents` |
 | Implementer items never start | Start the server with `--implementer` |
 | `/blast` asks for permission on every command | Re-run `blast setup claude` and restart Claude Code |

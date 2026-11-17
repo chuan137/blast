@@ -15,4 +15,4 @@ v = m.encode("hello", normalize_embeddings=True)
 print(f"model ok: dim={len(v)} norm={float((v**2).sum())**0.5:.3f}")
 PY
 
-echo "Done. Run things with: uv run python tests/test_blast.py   (or: uv run pytest)"
+echo "Done. Run things with: uv run pytest"

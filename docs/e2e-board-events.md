@@ -1,6 +1,6 @@
 # Board events: end-to-end test
 
-> **Out of date (2026-10-31).** `blast-server` now runs every role by default (`--no-agents` turns them off; there is no `--reviewer` flag), and agents only work on tasks tagged `auto`, so the hand-declared tasks below are never picked up. This walkthrough will be replaced by the planner end-to-end run (docs/design/planner.md, step 7).
+> **Out of date (2026-11-17).** Agents only work on tasks whose run state is `running` (`blast set <task> --run running`), not tasks tagged `auto`, so the hand-declared tasks below are never picked up. `blast-server` has no `--reviewer` flag (it has `--no-agents`, `--reviewer-model`, `--reviewer-timeout`), and the implementer runs only with `--implementer`. The helper `scripts/e2e_board_events.py` no longer imports (it needs `blast.harness.decision`, which is gone). The doc and script should be rewritten or deleted together; see docs/design/planner.md.
 
 Manual checks for [blackboard events](design/blackboard-events.md) with real `claude -p`
 reviewer runs. Each reviewer round costs about $0.20–0.30 and takes 20–60s.

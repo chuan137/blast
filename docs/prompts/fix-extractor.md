@@ -4,7 +4,7 @@ Run this prompt repeatedly in **one Claude Code session**, with the built-in sel
 (`/loop` without an interval) or a Ralph loop. Each run is **exactly one iteration = one blast turn**: fix one thing (or build what the fixing needs), then run a spike that
 collects and analyses data, record the result on the board, run the decider, stop.
 
-Don't rely on what you remember from earlier iterations: the state lives on the board topic and in git.
+Don't rely on what you remember from earlier iterations: the state lives on the board task and in git.
 Each spike attaches that iteration's full JSON audit report, so the board preserves a consistent evidence history.
 Read the latest attachment at the start of every iteration.
 
@@ -29,21 +29,21 @@ and any `user` that starts with an XML-like tag.
 
 ## Board
 
-- Topic: **"Extractor: user prompts and noise"** in project `blast`. If `blast bb ls` doesn't show it,
+- Task: **"Extractor: user prompts and noise"** in project `blast`. If `blast bb ls` doesn't show it,
   declare it in iteration 1:
-  `blast bb declare "Extractor: user prompts and noise" --target "Audit over all replayed raw captures meets every target in docs/prompts/fix-extractor.md" --constraint "One fix per iteration, each followed by a data spike" --constraint "Never resolve or extend; the user closes the topic" --budget 8`
+  `blast bb declare "Extractor: user prompts and noise" --target "Audit over all replayed raw captures meets every target in docs/prompts/fix-extractor.md" --constraint "One fix per iteration, each followed by a data spike" --constraint "Never resolve or extend; the user closes the task" --budget 8`
   and cite `t_bfe96178` / `b_d32f6acb` in its first entry. Use `BLAST_AUTHOR=claude-extractor-loop`.
 - Every iteration ends with exactly one action and one decider:
   - the action is `blast bb record --kind spike` (for iterations that only analyse, too), first line = the result
     ("Side calls no longer become turns: empty user 11 -> 0 over 212 replayed turns"), the JSON audit report and full analysis in `--attach`, `--ref` to the previous iteration's entry;
-  - then `blast bb decide <topic> continue --summary "..."` naming the next iteration's question.
-- **Never resolve the topic and never extend its budget.** When the targets are met (see Done), or when the
+  - then `blast bb decide <task> continue --summary "..."` naming the next iteration's question.
+- **Never resolve the task and never extend its budget.** When the targets are met (see Done), or when the
   budget is used up, say so and stop the loop.
 
 ## Each iteration
 
 ### 1. Read the state
-- `blast bb show <topic> --full` and the attachment of the latest spike (`blast bb ref b_...`)
+- `blast bb show <task> --full` and the attachment of the latest spike (`blast bb ref b_...`)
 - the attached JSON reports of the baseline spike and the last two spikes (`blast bb ref b_...`),
   `git log --oneline -8`, `git status`
 - First iteration only, also read: `docs/design/extract-pipeline.md`; `blast/extract/turns.py`
@@ -78,7 +78,7 @@ and any `user` that starts with an XML-like tag.
 - `uv run pytest` green, then **one commit for the fix** with its tests, in the repo's commit style.
 
 ### 4. Spike: collect data and analyse (every iteration)
-1. **Collect.** Raw captures: `$BLAST_HOME/sessions/*/capture.jsonl` (enable with `blast wrap --log`; each capture grows every
+1. **Collect.** Raw captures: `$BLAST_HOME/bus/sessions/*/capture.jsonl` (enable with `blast wrap --log`; each capture grows every
    iteration) and `~/.agent_transcripts/session_*.jsonl` if present. List what's new since the last
    iteration, and record the list of files with their sizes in the spike. If a file listed in an earlier
    spike is gone (macOS empties `/tmp` on reboot and cleans old files), say so in the spike, compare only
@@ -127,7 +127,7 @@ building on it:
   skill bodies and reminders.
 If the captures don't cover suggestion mode, a recap, a SessionStart hook, a skill and a mid-turn message,
 say which are missing in the spike and ask the user to trigger them in this session or another
-`blast wrap --log` session (it writes `$BLAST_HOME/sessions/<session-id>/capture.jsonl`). Side calls can't be produced with `claude -p`.
+`blast wrap --log` session (it writes `$BLAST_HOME/bus/sessions/<session-id>/capture.jsonl`). Side calls can't be produced with `claude -p`.
 
 ## Evidence so far (`~/.blast/bus/extract.jsonl`, 30 `turn.extracted`)
 
@@ -148,7 +148,7 @@ say which are missing in the spike and ask the user to trigger them in this sess
 
 ## Ground rules
 
-- The real home (`~/.blast`) is **read-only** except the board topic above; replays and experiments go to
+- The real home (`~/.blast`) is **read-only** except the board task above; replays and experiments go to
   scratch homes. Never write to long-term memory.
 - The proxy stays transparent; capture never raises.
 - Raw captures are private: never commit them; fixtures are minimal and scrubbed.
@@ -171,4 +171,4 @@ don't schedule another run; under a Ralph loop, print `<promise>EXTRACTOR-DONE</
 - A fix needs a change to pipeline-consumed `turn.extracted` fields or to the proxy's pass-through.
 - `capture()` latency gets noticeably worse.
 - The captures lack a needed case that only the user can trigger.
-- The topic's budget is used up before Done.
+- The task's budget is used up before Done.
