@@ -598,3 +598,40 @@ def test_wrap_chains_through_the_base_url_but_not_in_forward_mode(tmp_path, monk
         with pytest.raises(RuntimeError):
             px.wrap(["claude"], None, env=env, **kwargs)
     assert seen == ["http://localhost:6655", px.ANTHROPIC_URL, "https://u.example"]
+
+
+def _nested_env(monkeypatch, port=45555):
+    for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{port}")
+    monkeypatch.setenv("BLAST_SESSION_ID", "session_1_abcd")
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "/tmp/outer/ca.pem")
+
+
+def _opener_proxies(opener):
+    from urllib.request import ProxyHandler
+    return [h.proxies for h in opener.handlers if isinstance(h, ProxyHandler)]
+
+
+def test_upstream_ignores_an_inherited_wrap_proxy(monkeypatch, caplog):
+    from blast.extract import proxy as px
+    _nested_env(monkeypatch)
+    with caplog.at_level("WARNING", logger="blast.extract.proxy"):
+        srv = px.CaptureProxy(("127.0.0.1", 0), "https://api.anthropic.com", None)
+    srv.server_close()
+    assert not any("https" in p for p in _opener_proxies(srv.opener))  # goes direct
+    lines = [r.getMessage() for r in caplog.records if "another blast wrap" in r.getMessage()]
+    assert len(lines) == 1 and "ignores it" in lines[0]
+
+
+def test_upstream_keeps_a_real_proxy_and_a_non_wrap_environment(monkeypatch):
+    from blast.extract import proxy as px
+    _nested_env(monkeypatch)
+    monkeypatch.delenv("BLAST_SESSION_ID")  # a plain loopback proxy of the user's own
+    assert px.inherited_wrap_proxy() is None
+    monkeypatch.setenv("BLAST_SESSION_ID", "s")
+    monkeypatch.setenv("HTTPS_PROXY", "http://corp-proxy.example:3128")  # remote proxy, kept
+    assert px.inherited_wrap_proxy() is None
+    srv = px.CaptureProxy(("127.0.0.1", 0), "https://api.anthropic.com", None)
+    srv.server_close()
+    assert _opener_proxies(srv.opener) == [{"https": "http://corp-proxy.example:3128"}]

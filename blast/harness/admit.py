@@ -69,6 +69,16 @@ def role_traits(specs: Mapping[str, Any]) -> Dict[str, RoleTraits]:
     return out
 
 
+def _error_line(result: str) -> str:
+    """The line of a run's output that names the failure ("API Error: 502 ..."), so a reason cut
+    to its head (a banner) still carries it; the last non-empty line when none says "error"."""
+    lines = [ln.strip() for ln in result.splitlines() if ln.strip()]
+    for ln in reversed(lines):
+        if "error" in ln.lower():
+            return ln[:300]
+    return lines[-1][:300] if lines else ""
+
+
 def failed_item_reason(entries: Sequence[Mapping[str, Any]], key: str) -> str:
     """Why an item ran out of retries: the last run's output, if it recorded any."""
     for run in reversed(pair_runs(entries, item=key)):
@@ -77,7 +87,9 @@ def failed_item_reason(entries: Sequence[Mapping[str, Any]], key: str) -> str:
         finished = run["finished"] or {}
         result = (finished.get("data") or {}).get("result")
         if isinstance(result, str) and result.strip():
-            return f"Retries exhausted; last run output:\n{result[:RUN_RESULT_MAX_CHARS]}"
+            detail = _error_line(result)
+            head = f"Retries exhausted ({detail}); " if detail else "Retries exhausted; "
+            return f"{head}last run output:\n{result[:RUN_RESULT_MAX_CHARS]}"
         return f"Retries exhausted; last run ended {finished.get('outcome') or 'without an outcome'} with no recorded output"
     return "Retries exhausted; no AGENT_FINISHED output was recorded."
 

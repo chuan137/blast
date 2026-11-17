@@ -80,6 +80,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import dashboard
 from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
+from .core import liveness
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder
 from .core.projects import Project, ProjectError, UnknownProjectError, legacy_board, list_projects, load_project
 
@@ -808,6 +809,8 @@ def main(argv=None) -> None:
         server.scheduler = Scheduler(server.home)
         for spec in specs:
             server.scheduler.subscribe(spec)
+        server.scheduler.on_scan = lambda: liveness.beat(server.home)
+        liveness.write(server.home, agents=True)
         server.scheduler.start()
         log.info("agents: %s, watching every project's board", ", ".join(s.name for s in specs))
 
@@ -824,6 +827,7 @@ def main(argv=None) -> None:
             server.pipeline.stop()
         if server.scheduler is not None:
             server.scheduler.stop()  # kills live rounds, records them abandoned
+        liveness.clear(server.home)
         server.server_close()
         log.info("stopped")
 

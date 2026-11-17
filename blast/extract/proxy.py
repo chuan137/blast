@@ -60,6 +60,32 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def inherited_wrap_proxy(env: Optional[Dict[str, str]] = None) -> Optional[str]:
+    """The HTTPS_PROXY of ``env`` (default: the process') when it is an outer ``blast wrap``'s
+    capture proxy: BLAST_SESSION_ID set and the proxy a loopback address. Else None."""
+    env = os.environ if env is None else env
+    if not env.get("BLAST_SESSION_ID"):
+        return None
+    for var in ("HTTPS_PROXY", "https_proxy"):
+        url = env.get(var)
+        if url and (urlsplit(url if "//" in url else "//" + url).hostname
+                    in ("127.0.0.1", "localhost", "::1")):
+            return url
+    return None
+
+
+def _upstream_proxy_handlers() -> list:
+    """Opener handlers for the upstream connection: the environment's proxies, minus an inherited
+    outer wrap proxy (whose throwaway CA Python does not trust), with one log line saying so."""
+    outer = inherited_wrap_proxy()
+    if outer is None:
+        return []
+    log.warning("HTTPS_PROXY %s is another blast wrap's capture proxy (session %s): the upstream "
+                "connection ignores it and goes direct", outer, os.environ.get("BLAST_SESSION_ID"))
+    proxies = {k: v for k, v in urllib.request.getproxies_environment().items() if v != outer}
+    return [urllib.request.ProxyHandler(proxies)]
+
+
 class CaptureProxy(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
@@ -68,7 +94,8 @@ class CaptureProxy(ThreadingHTTPServer):
         self.upstream = upstream.rstrip("/")
         self.extractor = extractor
         self.upstream_timeout = timeout
-        self.opener = urllib.request.build_opener(_NoRedirect())  # env proxies still apply
+        # env proxies still apply, except one that is an outer blast wrap's capture proxy
+        self.opener = urllib.request.build_opener(_NoRedirect(), *_upstream_proxy_handlers())
         self.tls: Optional[ssl.SSLContext] = None  # set by enable_forward(): CONNECT to upstream is intercepted
         self.ca_path: Optional[Path] = None
         self._stop = threading.Event()
