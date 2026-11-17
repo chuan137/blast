@@ -143,6 +143,10 @@ def test_the_page_draws_its_threads_through_the_bridge_and_keeps_what_the_reader
     assert "PAGE OK" in run("page.mjs")
 
 
+def test_the_url_names_the_task_and_item_and_follows_back_and_forward(run):
+    assert "ROUTE OK" in run("route.mjs")
+
+
 def test_a_questions_thread_draws_comments_the_working_line_and_retry(node):
     from test_dashboard_js import _question_task
     env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),

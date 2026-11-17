@@ -696,7 +696,7 @@ export function turnHeadline(t) {
 
 // `#<task>/<item>` opens an item's thread view; `#<task>` names a task. { task, item } or null.
 export function parseItemRoute(hash) {
-  const h = String(hash || '').replace(/^#/, '');
+  const h = String(hash || '').replace(/^#/, '').split('?')[0];
   if (!h) return null;
   const i = h.indexOf('/');
   try {
@@ -710,4 +710,18 @@ export function parseItemRoute(hash) {
 
 export function itemRoute(taskId, key) {
   return '#' + encodeURIComponent(taskId) + (key ? '/' + encodeURIComponent(key) : '');
+}
+
+// `#<task>?view=audit&tab=files`: the page and right-panel tab ride after a `?`. { view, tab } (each '' when absent).
+export function parseRouteView(hash) {
+  const q = String(hash || '').split('?')[1] || '';
+  const p = new URLSearchParams(q);
+  return { view: p.get('view') || '', tab: p.get('tab') || '' };
+}
+
+export function routeQuery(view, tab) {
+  const p = [];
+  if (view && view !== 'THREAD') p.push('view=' + encodeURIComponent(view.toLowerCase()));
+  if (tab && tab !== 'timeline') p.push('tab=' + encodeURIComponent(tab));
+  return p.length ? '?' + p.join('&') : '';
 }
