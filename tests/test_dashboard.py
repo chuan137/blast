@@ -97,6 +97,21 @@ def test_missing_blackboard(tmp_path):
     assert replay_blackboard(tmp_path / "nope.jsonl") == {"tasks": [], "files": {}}
 
 
+def test_replay_derives_incoming_links_and_unresolved_blockers(home):
+    from blast.core import BlastEngine
+    eng = BlastEngine(str(home.parent.parent), project="demo")
+    eng.declare_task("t2", "Second", author="human")
+    eng.declare_task("t3", "Third", author="human")
+    eng.link_task("t_test1", add=[{"type": "blocks", "task": "t2"}, {"type": "part-of", "task": "t3"}])
+    eng.link_task("t3", add=[{"type": "blocks", "task": "t2"}])
+    eng.resolve_task("t3", "Done", author="human")
+    by_id = {t["id"]: t for t in replay_blackboard(home / "blackboard.jsonl")["tasks"]}
+    assert by_id["t2"]["linked_from"] == [{"type": "blocks", "task": "t_test1"}, {"type": "blocks", "task": "t3"}]
+    assert by_id["t2"]["blocked_by"] == ["t_test1"]  # t3 is RESOLVED, so only t_test1 still blocks t2
+    assert by_id["t3"]["linked_from"] == [{"type": "part-of", "task": "t_test1"}]
+    assert by_id["t3"]["blocked_by"] == []
+
+
 def test_ui_is_served(server):
     code, html = call(server, "GET", "/")
     assert code == 200 and b"/api/state" in html and b"TASKS_DATA = [];" in html

@@ -30,7 +30,7 @@ assert.equal(items[0].querySelector('.task-row-waits').getAttribute('title'), 'W
 assert.ok(items[0].querySelector('.task-row-dot').classList.contains('is-running'));
 assert.equal(items[0].querySelector('.task-row-meta').textContent.trim(), 't3 · auto · 4 items · planner working');
 assert.equal(items[1].querySelector('.task-row-meta').textContent.trim(), 't5 · resolved · 1 item · 7s');
-assert.equal(items[1].querySelectorAll('.task-row-waits, .task-row-alert, .is-running').length, 0);
+assert.equal(items[1].querySelectorAll('.task-row-waits, .task-row-alert, .is-running, .task-row-links').length, 0);
 
 // 2. click calls back with the id
 items[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
@@ -67,6 +67,18 @@ ui.renderTasksList(c, base([row('x', { title: '<img src=x onerror=alert(1)>', ti
 await tick();
 assert.equal(c.querySelector('img'), null);
 assert.equal(c.querySelector('.task-row-title').textContent, '<img src=x onerror=alert(1)>');
+
+// 6b. task link chips: held-back blockers get .is-held and the explanatory title
+ui.renderTasksList(c, base([row('a', {links: [{type: 'blocks', label: 'blocked by', task: 't1', held: true},
+  {type: 'part-of', label: 'part-of', task: 't0', held: false}]})]));
+await tick();
+const chips = c.querySelectorAll('.task-row-links .link-chip');
+assert.equal(chips.length, 2);
+assert.ok(chips[0].classList.contains('link-blocks') && chips[0].classList.contains('is-held'));
+assert.equal(chips[0].textContent.trim(), 'blocked by t1');
+assert.equal(chips[0].getAttribute('title'), 'Held back until t1 is resolved');
+assert.ok(chips[1].classList.contains('link-part-of') && !chips[1].classList.contains('is-held'));
+assert.equal(chips[1].getAttribute('title'), 'part-of t0');
 // --- files list
 const fc = document.createElement('div');
 const opened = [];
@@ -389,6 +401,16 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   assert.equal(arts[1].querySelector('.rt-art-from').textContent, '+96 −31');
   arts[0].click(); arts[1].click();
   assert.deepEqual(calls, ['file:refs/t1-handoff.md', 'diff:impl']);
+
+  // Feature group header rows and item acceptance lines in the right timeline
+  ui.renderRightTimeline(rt, { needs: null, rows: [
+    { kind: 'group', key: 'group:auth', name: 'auth', count: 2 },
+    { kind: 'item', key: 'a', title: 'Audit', role: 'explorer', st: 'done', meta: '1m', accept: 'Verify token expiry', preview: '', tone: '', count: 0, open: false, question: false }
+  ], title: '', artifacts: [], onOpen() {}, onOpenFile() {}, onOpenDiff() {} });
+  await tick();
+  assert.equal(rt.querySelector('.rt-group-n').textContent, 'auth');
+  assert.equal(rt.querySelector('.rt-group-c').textContent, '2');
+  assert.equal(rt.querySelector('.rt-acc').textContent, 'Verify token expiry');
 }
 // Story block: item diff metadata that opens the Changes tab
 {

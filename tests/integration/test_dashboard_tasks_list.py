@@ -43,7 +43,7 @@ def test_the_page_loads_the_component_modules_through_an_import_map():
 def _run_render(tasks, **state):
     """Run renderTasksList over `tasks` with the page's helpers stubbed; return what the component got."""
     html = ui_html().decode()
-    fns = _functions(html, "taskRowModel", "renderTasksList")
+    fns = _functions(html, "taskLinkChips", "taskRowModel", "renderTasksList")
     script = f"""
 const TASKS_DATA = {json.dumps(tasks)};
 const TASKS_LIMIT = {state.get("limit", 10)};
@@ -80,8 +80,22 @@ def test_a_task_row_carries_what_the_sidebar_shows():
         "tip": "Fix <b>it</b> · label · t_abc\nTags: x, y\nLast activity T100",
         "dot": "dot-EXPLORING", "active": True,
         "waits": 1, "waitsTitle": "Waits for you: review", "runningTitle": "planner working",
-        "mode": "", "items": 0, "last": 100}
+        "mode": "", "items": 0, "links": [], "last": 100}
     assert res["fns"] == ["select", "all", "5s"]
+
+
+def test_a_task_row_carries_its_own_links_and_incoming_links_and_flags_unresolved_blockers():
+    t = {"id": "t2", "title": "Target", "status": "EXPLORING",
+         "links": [{"type": "part-of", "task": "t0"}, {"type": "relates", "task": "t3"}],
+         "linked_from": [{"type": "blocks", "task": "t1"}, {"type": "blocks", "task": "t4"}],
+         "blocked_by": ["t1"]}
+    row = _run_render([t])["rows"][0]
+    assert row["links"] == [
+        {"type": "part-of", "label": "part-of", "task": "t0", "held": False},
+        {"type": "relates", "label": "relates", "task": "t3", "held": False},
+        {"type": "blocks", "label": "blocked by", "task": "t1", "held": True},
+        {"type": "blocks", "label": "blocked by", "task": "t4", "held": False},
+    ]
 
 
 def test_a_quiet_task_has_no_badges_and_no_number():

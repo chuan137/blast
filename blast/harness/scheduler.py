@@ -49,7 +49,7 @@ from ..agents.runs import HOST, Alive, pid_alive, reconcile_runs, run_is_active,
 from ..agents.traits import default_role_traits
 from ..core import BlastEngine
 from ..core.common import MSG
-from ..core.items import (DEFAULT_HARNESS_AUTHOR, HUMAN_REPLY, HUMAN_ROLE, Item, RoleTraits, comment_responder,
+from ..core.items import (DEFAULT_HARNESS_AUTHOR, blocked_by_tasks, HUMAN_REPLY, HUMAN_ROLE, Item, RoleTraits, comment_responder,
                           comment_work, comments_due, idle, is_auto_task, is_comment_run, item_state, items_of,
                           ready, why_idle)
 from ..core.projects import list_projects
@@ -583,6 +583,8 @@ class Scheduler:
                     continue
                 if self.is_owned(project.id, task):
                     continue
+                if is_auto_task(state) and state.get("status") == "EXPLORING" and blocked_by_tasks(task, tasks):
+                    continue  # a task that blocks this one is not resolved yet: nothing of it starts
                 try:
                     if is_auto_task(state):
                         tended = self._tend(project.id, board, task, state)

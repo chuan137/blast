@@ -214,6 +214,10 @@
     .task-row-waits { flex-shrink: 0; font-size: 10.5px; font-weight: 600; line-height: 16px; padding: 0 7px; border-radius: 999px;
       color: #b45309; background: color-mix(in srgb, var(--accent-amber) 14%, transparent); font-variant-numeric: tabular-nums; }
     html.dark .task-row-waits { color: var(--accent-amber); }
+    .task-row-links { margin-top: 3px; padding-left: 14px; display: flex; flex-wrap: wrap; gap: 4px; }
+    .link-chip { font-size: 10.5px; line-height: 1.5; padding: 0 6px; border-radius: 8px; color: var(--text-faint);
+      border: 1px solid var(--border, rgba(128,128,128,.35)); }
+    .link-chip.link-blocks.is-held { color: #b45309; border-color: #b45309; }
     .task-row-meta { margin-top: 2px; padding-left: 14px; font-size: 11.5px; color: var(--text-faint);
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .task-row-running { color: var(--accent-blue); }
@@ -977,6 +981,9 @@
       font-size: 12px; font-weight: 700; line-height: 1; color: var(--accent-amber); }
     .rt-mark.rt-q.is-done { color: var(--text-faint); }
     .rt-mark.rt-q.is-off { color: var(--text-faint); }
+    .rt-group { display: flex; align-items: baseline; gap: 6px; margin: 10px 0 2px; padding: 0 6px; font-size: 11px; color: var(--text-faint); text-transform: uppercase; letter-spacing: .04em; }
+    .rt-group-n { font-weight: 600; color: var(--text-sub); }
+    .rt-acc { margin-top: 2px; font-size: 12px; color: var(--text-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .rt-title { font-size: 13px; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
     .rt-item.is-planned .rt-title { font-weight: 500; }
     .rt-item .sb-who { font-size: 10.5px; }
@@ -1258,6 +1265,20 @@
       }, 2500);
     }
 
+    // Link chips of a task row: its own links and the ones pointing at it, as { type, label, task, held }.
+    // Only "blocks" holds a task back; a task blocked right now has held: true on its "blocked by" chip.
+    function taskLinkChips(t) {
+      const open = new Set(t.blocked_by || []);
+      const own = (t.links || []).map(function(l) {
+        return { type: l.type, label: l.type, task: l.task, held: false };
+      });
+      const back = (t.linked_from || []).map(function(l) {
+        const label = l.type === 'blocks' ? 'blocked by' : l.type === 'part-of' ? 'has part' : 'relates';
+        return { type: l.type, label: label, task: l.task, held: l.type === 'blocks' && open.has(l.task) };
+      });
+      return own.concat(back);
+    }
+
     // What the sidebar needs to draw one task, as plain data (app/tasks-list.js draws it).
     function taskRowModel(t) {
       const last = taskLastActivity(t);
@@ -1277,6 +1298,7 @@
         mode: t.status === 'RESOLVED' ? 'resolved' : t.status === 'BUDGET_LIMITED' ? 'budget limited' :
           t.held ? 'held' : t.auto ? 'auto' : '',
         items: (t.items || []).length,
+        links: taskLinkChips(t),
         last: last,
       };
     }

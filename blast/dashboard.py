@@ -99,6 +99,7 @@ def _new_task(r: Dict[str, Any]) -> Dict[str, Any]:
         "target": r.get("target", ""),
         "constraints": list(r.get("constraints") or []),
         "tags": list(r.get("tags") or []),
+        "links": [],
         "status": "EXPLORING",
         "budget_max_turns": r.get("budget_max_turns", DEFAULT_BUDGET),
         "current_turn": 1,
@@ -224,6 +225,13 @@ def fold_blackboard(blackboard_file: Path) -> Tuple[List[Dict[str, Any]], set[st
         t["model_roles"] = {role: list(ms) for role, ms in model_roles().items()}  # the choices for t["models"]
         tasks_list.append(t)
 
+    # Links are stored on the task they start from; every task also shows the ones that point at it.
+    by_id = {t["id"]: t for t in tasks_list}
+    for t in tasks_list:
+        t["linked_from"] = [{"type": x["type"], "task": o["id"]} for o in tasks_list for x in o.get("links") or []
+                            if x.get("task") == t["id"]]
+        t["blocked_by"] = [x["task"] for x in t["linked_from"]
+                           if x["type"] == "blocks" and by_id[x["task"]].get("status") != "RESOLVED"]
     return tasks_list, referenced_files
 
 

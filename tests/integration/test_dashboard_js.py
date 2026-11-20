@@ -948,3 +948,23 @@ console.log(JSON.stringify(cases.map(([t, title]) => dropTitleLead(t, title))));
 """
     out = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
     assert out == [c[2] for c in cases]
+
+
+def test_compact_timeline_clusters_grouped_items_and_extracts_acceptance_lines():
+    res = _run_node("""
+const t = {
+  status: 'EXPLORING', events: [], turns: [{ entries: [] }],
+  items: [
+    { key: 'a', title: 'Audit', role: 'explorer', state: 'done', group: 'auth', payload: { target: 'Check `jwt.py`\\nDetails' } },
+    { key: 'u', title: 'Ungrouped', role: 'explorer', state: 'ready', group: '', payload: 'Plain line' },
+    { key: 'b', title: 'Fix', role: 'implementer', state: 'waiting', group: 'auth', payload: { prompt: '\\n  Pass tests  ' } },
+  ]
+};
+console.log(JSON.stringify(compactTimeline(t, null).map(r => [r.kind, r.key, r.name || r.accept || '', r.count || 0])));
+""")
+    assert res == [
+        ["group", "group:auth", "auth", 2],
+        ["item", "a", "Check jwt.py", 0],
+        ["item", "b", "Pass tests", 0],
+        ["item", "u", "Plain line", 0],
+    ]

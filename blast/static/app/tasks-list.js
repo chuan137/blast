@@ -1,7 +1,8 @@
 // Sidebar list of tasks. Purely presentational: the page computes which rows to show
 // (filters, search, limit) and hands them over as plain data.
 //
-// row: { id, number, title, tip, dot, active, alert, waits, waitsTitle, runningTitle, mode, items, last }
+// row: { id, number, title, tip, dot, active, alert, waits, waitsTitle, runningTitle, mode, items, links, last }
+// links: [{ type, label, task, held }] drawn as chips under the meta line (blocks, part-of, relates)
 //
 // Two lines per task: the status dot, the title and an
 // amber count of the items that wait for you; under it a faint meta line
@@ -35,6 +36,11 @@ export function TaskRow({ row, onSelect, shortAge }) {
         <div class="task-row-meta">
           ${meta}
           ${row.runningTitle ? html`<span class="task-row-running">${meta ? ' · ' : ''}${row.runningTitle}</span>` : null}
+        </div>` : null}
+      ${row.links && row.links.length ? html`
+        <div class="task-row-links">
+          ${row.links.map((l) => html`<span key=${l.label + l.task} class=${'link-chip link-' + l.type + (l.held ? ' is-held' : '')}
+              title=${l.held ? 'Held back until ' + l.task + ' is resolved' : l.label + ' ' + l.task}>${l.label} ${l.task}</span>`)}
         </div>` : null}
     </div>`;
 }

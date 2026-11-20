@@ -37,6 +37,7 @@ export function ItemHeader({ header: h, brief, onCopy, question }) {
       <i class=${cx('th-mark', tone && 'is-' + tone)} aria-hidden="true">${h.state === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[h.state] || '○'}</i>
       ${question ? html`<b class="th-title">Question</b>` : html`<b class="th-title">${h.title}</b>`}
       ${question ? null : html`<span class="sb-who" style=${'--sb-hue: ' + (ROLE_HUE[h.role] || 'var(--text-faint)')}>${h.role}</span>`}
+      ${!question && h.group ? html`<span class="sb-who" title="Feature group">${h.group}</span>` : null}
       <span class=${cx('th-state', tone && 'is-' + tone)}>${h.label}</span>
       <span class="th-meta">${question ? '' : h.meta}${h.command ? html` <button type="button" class="th-copy" title=${'Copy: ' + h.command}
         onClick=${() => onCopy(h.command)}>copy</button>` : null}</span>

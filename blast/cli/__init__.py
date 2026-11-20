@@ -7,6 +7,7 @@ BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
     blast bb watch [TASK ..] [--until-idle]      follow items: one line per change
     blast bb number                              no-op: every task is numbered when created
     blast bb show [TASK]                        bounded context for the next turn + what to do next
+    blast bb link [TASK] [--blocks T] [--part-of T] [--relates T] [--unlink TYPE=T]   typed task links
     blast bb declare TITLE --target ... --constraint ... --tag ... --budget 3 [--auto [--max-cost 5]]
                      [--kind planned | --kind fixed --flow NAME] [--approve none|writes|all]
     blast bb record [TASK] --kind propose|spike|critique --summary ...
@@ -466,6 +467,14 @@ def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = No
     if is_auto_task(t) and _is_open(t):
         return _item_next(t, item)
     if not _is_open(t):
+        mg = t.get("merge")
+        if mg and mg.get("commit"):
+            msg = f"task is {t['status']}, merged as {str(mg['commit'])[:10]}"
+            if t.get("worktree"):
+                from ..harness.worktree import WORKTREES_DIR
+                path = f"{WORKTREES_DIR}/{t['task']}"
+                return f"{msg}; remove the worktree if it still exists: git worktree remove {path}."
+            return f"{msg}; nothing to do."
         if t.get("worktree"):
             from ..harness.worktree import WORKTREES_DIR, branch_name
             path, branch = f"{WORKTREES_DIR}/{t['task']}", branch_name(t["task"])
@@ -1787,6 +1796,47 @@ def cmd_extend(args, eng):
     _wrote(args, eng, tid, eid)
 
 
+def _links(args) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
+    """(add, remove) link specs from --blocks/--part-of/--relates and --unlink TYPE=TASK."""
+    add = [{"type": t, "task": v} for t, vals in (("blocks", args.blocks), ("part-of", args.part_of),
+                                                  ("relates", args.relates)) for v in vals or []]
+    remove = []
+    for spec in args.unlink or []:
+        typ, eq, other = spec.partition("=")
+        if not eq or not other:
+            raise CliError(f"--unlink takes TYPE=TASK (e.g. blocks=t5), got {spec!r}")
+        remove.append({"type": typ.strip(), "task": other.strip()})
+    return add, remove
+
+
+def cmd_link(args, eng):
+    """blast bb link: typed links from a task to others (TASK_UPDATED links). Only blocks holds a task back."""
+    tid = _resolve_task(eng, args.task)
+    author = _author(args, "human")
+    add, remove = _links(args)
+    tasks = eng.get_blackboard_state()["tasks"]
+    try:
+        for ln in add + remove:
+            ln["task"] = eng.find_task(ln["task"])
+    except LookupError as e:
+        raise CliError(str(e))
+    if not (add or remove):
+        mine = tasks[tid].get("links") or []
+        back = [{"type": x["type"], "task": k} for k, t in tasks.items() for x in t.get("links") or []
+                if x["task"] == tid]
+        lines = [f"{tid} {x['type']} {x['task']}" for x in mine] + [f"{x['task']} {x['type']} {tid}" for x in back]
+        _emit(args, {"task": tid, "links": mine, "linked_from": back}, lines or [f"{tid}: no links"])
+        return
+    try:
+        eid = eng.link_task(tid, add=add, remove=remove, summary=_text(args.reason) or "", author=author)
+    except ValueError as e:
+        raise CliError(str(e))
+    if eid is None:
+        _emit(args, {"id": None, "task": tid}, [f"no change: {tid} already has these links"])
+        return
+    _wrote(args, eng, tid, eid)
+
+
 def cmd_merged(args, eng):
     """Record where the task's branch was merged, so its diff stays reviewable after the worktree is gone."""
     from ..harness.gitstate import merge_record
@@ -2439,6 +2489,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--commit", help="the merge commit (default: found in the checkout by ancestry)")
     sp.add_argument("--author", help="default 'human'")
     sp.set_defaults(fn=cmd_merged)
+
+    sp = bb.add_parser("link", parents=[common], help="typed links to other tasks: blocks (holds the other back), part-of, relates")
+    sp.add_argument("task", nargs="?", help="the task the link starts from (default: $BLAST_TASK or the only open task); no option: show its links")
+    sp.add_argument("--blocks", action="append", metavar="TASK", help="this task blocks TASK: TASK does not start until this one is RESOLVED")
+    sp.add_argument("--part-of", action="append", metavar="TASK", dest="part_of", help="this task is part of TASK (display only)")
+    sp.add_argument("--relates", action="append", metavar="TASK", help="this task relates to TASK (display only)")
+    sp.add_argument("--unlink", action="append", metavar="TYPE=TASK", help="remove a link, e.g. blocks=t5")
+    sp.add_argument("--reason", help="why (text, -, or @file)")
+    sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
+    sp.set_defaults(fn=cmd_link)
 
     def add_set(parent, usage_prefix):
         sp = parent.add_parser("set", parents=[common], usage=f"{usage_prefix} set [TASK] [--run R] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL] [--tag T] [--untag T] [--reason TEXT]",

@@ -24,6 +24,9 @@ export function NeedsYou({ needs, onOpen, compact }) {
 }
 
 function Row({ r, onOpen }) {
+  if (r.kind === 'group') {
+    return html`<div class="rt-group" title="Feature group"><span class="rt-group-n">${r.name}</span><span class="rt-group-c">${r.count}</span></div>`;
+  }
   if (r.kind === 'plan') {
     return html`<div class="rt-plan" style=${'--hue: ' + ROLE_HUE.planner}>
       <span class="avatar" aria-hidden="true">PL</span><span><b>Plan</b> · ${r.text}</span></div>`;
@@ -37,6 +40,7 @@ function Row({ r, onOpen }) {
       : html`<i class=${cx('rt-mark', tone && 'is-' + tone)}>${r.st === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[r.st] || '○'}</i>`}
     <div class="rt-r1"><span class="rt-title">${r.title}</span>${r.role ? html`<span class="sb-who">${r.role}</span>` : null}
       <span class=${cx('rt-meta', r.st === 'running' && 'is-blue')}>${r.meta}</span></div>
+    ${r.accept ? html`<div class="rt-acc" title="Acceptance line: first line of the payload">${r.accept}</div>` : null}
     ${r.preview ? html`<div class=${cx('rt-pv', r.tone && 'is-' + r.tone)}>${r.preview}</div>` : null}
     ${r.count || r.open ? html`<div class="rt-cnt">${r.count ? r.count + (r.count === 1 ? ' reply' : ' replies') : ''}${r.open ? (r.count ? ' · ' : '') + 'open' : ''}</div>` : null}
   </div>`;

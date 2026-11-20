@@ -411,7 +411,7 @@ export function itemHeader(task, it, thread) {
   if (session) meta.push('session ' + shortSession(session));
   const st = storyState(it);
   return {
-    key: it.key, title: it.title || it.key, role: it.role || 'agent', state: st, label: itemStateLabel(it),
+    key: it.key, title: it.title || it.key, role: it.role || 'agent', group: it.group || '', state: st, label: itemStateLabel(it),
     meta: meta.join(' · '), cost: priced ? cost : null, session: session, command: resumeCommand(thread),
   };
 }
@@ -638,7 +638,7 @@ export function compactTimeline(task, openKey) {
     if (typeof e.item === 'string' && typeof e.timestamp === 'number') lastTs[e.item] = Math.max(lastTs[e.item] || 0, e.timestamp);
   });
   const title = function(k) { const i = itemByKey(task, k); return i ? i.title || k : k; };
-  return its.filter(function(it) { return it.state !== 'dropped' || it.key === openKey; }).map(function(it) {
+  const rows = its.filter(function(it) { return it.state !== 'dropped' || it.key === openKey; }).map(function(it) {
     const c = counts[it.key] || { count: 0, queued: 0 };
     if (DIRECTOR_ROLES[it.role] && it.key !== openKey) {
       return { kind: 'plan', key: it.key, text: it.result || it.title || it.key, st: storyState(it) };
@@ -662,8 +662,35 @@ export function compactTimeline(task, openKey) {
       kind: 'item', key: it.key, title: it.title || it.key, role: it.role === 'human' ? '' : it.role || 'agent', st: st, meta: meta,
       preview: preview.replace(/`/g, ''), tone: tone, count: c.count, open: it.key === openKey,
       question: it.role === 'human',  // its marker is the question badge: ? while open, ✓ once resolved
+      group: it.group || '', accept: acceptLine(it),
     };
   });
+  return groupRows(rows);
+}
+
+// The first non-empty line of an item's payload (its target or prompt; the string itself): the acceptance line.
+export function acceptLine(it) {
+  const p = it.payload;
+  const text = typeof p === 'string' ? p : p && typeof p === 'object' ? p.target || p.prompt || '' : '';
+  const line = String(text).split('\n').map(function(l) { return l.trim(); }).filter(Boolean)[0] || '';
+  return line.replace(/`/g, '');
+}
+
+// Cluster work items of one group next to its first member and put a header row before each cluster:
+// { kind: 'group', key, name, count }. Ungrouped and plan rows keep their place.
+export function groupRows(rows) {
+  const members = {};
+  rows.forEach(function(r) { if (r.kind === 'item' && r.group) (members[r.group] = members[r.group] || []).push(r); });
+  const out = [], done = {};
+  rows.forEach(function(r) {
+    if (r.kind !== 'item' || !r.group) { out.push(r); return; }
+    if (done[r.group]) return;
+    done[r.group] = true;
+    const m = members[r.group];
+    out.push({ kind: 'group', key: 'group:' + r.group, name: r.group, count: m.length });
+    m.forEach(function(x) { out.push(x); });
+  });
+  return out;
 }
 
 // Files the thread produced or cites: each turn's report refs, the item's diff, the refs its

@@ -1002,6 +1002,25 @@ def test_set_changes_cost_attempts_and_models_and_refuses_bad_values(run, engine
     assert engine.blackboard_file.read_bytes() == before
 
 
+def test_link_adds_typed_links_and_refuses_bad_ones(run, engine):
+    _gated(engine, approve="none")
+    engine.declare_task("t2", "Other", author="human")
+    code, out, err = run("bb", "link", "t1", "--blocks", "t2", "--relates", "t2")
+    assert code == 0, err
+    assert engine.get_blackboard_state("t1")["links"] == [{"type": "blocks", "task": "t2"}, {"type": "relates", "task": "t2"}]
+    assert _last(engine, "TASK_UPDATED")["changes"]["links"][0] == {"type": "blocks", "task": "t2"}
+    code, out, _ = run("bb", "link", "t1", "--blocks", "t2")
+    assert code == 0 and out.startswith("no change")
+    code, out, _ = run("bb", "link", "t1")
+    assert "t1 blocks t2" in out
+    code, _, err = run("bb", "link", "t1", "--blocks", "t1")
+    assert code == 2 and "itself" in err
+    code, _, err = run("bb", "link", "t1", "--unlink", "blocks")
+    assert code == 2
+    code, _, _ = run("bb", "link", "t1", "--unlink", "relates=t2")
+    assert code == 0 and engine.get_blackboard_state("t1")["links"] == [{"type": "blocks", "task": "t2"}]
+
+
 def _every_state(engine):
     """t1 with an item in every state, and one waiting on a person."""
     _gated(engine, approve="writes", items=[
@@ -1500,3 +1519,13 @@ def test_cli_replaces_scheduler_hint_with_server_warning(engine, capsys, monkeyp
     liveness.write(Path(engine.root), agents=True, started=liveness.source_mtime() + 1000)
     assert "warning" not in go("bb", "ls")
     assert "The scheduler starts go on its next scan." in go("bb", "show", "t1")
+
+
+def test_next_step_on_a_resolved_worktree_task_depends_on_the_merge_record():
+    from blast.cli import next_step
+    t = {"id": "t9", "task": "t9", "status": "RESOLVED", "worktree": True, "kind": "auto", "merge": None, "entries": []}
+    hint = next_step(t)
+    assert "uncommitted in .worktrees/t9" in hint and "commit there" in hint
+    hint = next_step({**t, "merge": {"commit": "abcdef1234567890", "base": "main", "branch": "blast/t9"}})
+    assert "merged as abcdef1234" in hint and "remove the worktree" in hint
+    assert "uncommitted" not in hint and "commit there" not in hint

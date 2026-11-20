@@ -488,6 +488,19 @@ def test_project_without_root_is_skipped(tmp_path):
     assert d.scan() == []
 
 
+def test_only_a_blocks_link_holds_a_task_back_until_the_blocker_is_resolved(home):
+    eng = _eng(home, "alpha")
+    _item_task(eng, "t_a", title="A")
+    _item_task(eng, "t_b", title="B")
+    _item_task(eng, "t_c", title="C")
+    eng.link_task("t_a", add=[{"type": "blocks", "task": "t_b"}, {"type": "relates", "task": "t_c"}])
+    d = Scheduler(home, runner=FakeRunner(), alive=DEAD).subscribe(_spec(max_running=3, max_per_cwd=3))
+    try:
+        assert sorted(t for _, t in d.scan()) == ["t_a", "t_c"]  # t_b waits; relates holds nothing
+    finally:
+        d.stop()
+
+
 def test_hand_driven_tasks_are_not_scanned(home):
     eng = _eng(home, "alpha")
     eng.declare_task("t_manual", "Manual")

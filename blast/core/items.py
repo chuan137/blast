@@ -163,6 +163,18 @@ def is_auto_task(t: Dict[str, Any]) -> bool:
     return bool(t.get("auto"))
 
 
+def blocked_by_tasks(task_id: str, tasks: Mapping[str, Any]) -> List[str]:
+    """Ids of the tasks holding ``task_id`` back: those with a ``blocks`` link to it that are not RESOLVED.
+    part-of and relates links never hold a task back. Only tasks of ``tasks`` (one project) count."""
+    out = []
+    for k, t in tasks.items():
+        if k == task_id or t.get("status") == "RESOLVED":
+            continue
+        if any(x.get("type") == "blocks" and x.get("task") == task_id for x in t.get("links") or []):
+            out.append(k)
+    return out
+
+
 def run_cost(entries: Entries) -> float:
     """What the task's agent runs cost so far: the sum of ``cost_usd`` over AGENT_FINISHED."""
     total = 0.0
@@ -1325,7 +1337,7 @@ __all__ = [
     "DEFAULT_MAX_ATTEMPTS", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR", "DEFAULT_PLAN_LIMITS",
     "DEFAULT_STEP_ROLES", "DROP", "HOLD", "HUMAN_REPLY", "HUMAN_ROLE", "ITEM", "Item", "ItemLimits",
     "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "RELEASE", "REPORT", "RETRY",
-    "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "held", "idle", "is_auto_task",
+    "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "held", "idle", "is_auto_task", "blocked_by_tasks",
     "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
     "is_asked", "open_reply", "pending", "pending_reply", "validate_add", "waits_on_person", "why_idle",
     "ITEM_UPDATED", "ItemFields", "STATE_FIELDS", "STORED_STATES", "fold", "item_changes", "next_state",

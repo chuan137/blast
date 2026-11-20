@@ -32,6 +32,7 @@ from .common import (
     TASK_PREFIX,
     TASK_SETTINGS,
     TASK_UPDATED,
+    LINK_TYPES,
     apply_task_changes,
     deterministic_learning_id,
     fold_task_numbers,
@@ -343,6 +344,7 @@ class BlackboardMixin:
             "constraints": list(rec.get("constraints") or []),
             "description": (rec.get("summary") or "").strip(),
             "tags": list(rec.get("tags") or []),
+            "links": [],
             "kind": rec.get("task_kind") or TASK_CREATED_OPTIONAL[TASK_CREATED]["task_kind"],
             "approve": rec.get("approve") or TASK_CREATED_OPTIONAL[TASK_CREATED]["approve"],
             "flow": rec.get("flow") or TASK_CREATED_OPTIONAL[TASK_CREATED]["flow"],
@@ -952,6 +954,51 @@ class BlackboardMixin:
                          "branch": branch or None}
                 entry = self._event(state, task, TASK_UPDATED, author=author, changes={"merge": merge},
                                     reason=f"merged as {commit.strip()[:10]}")
+                self._commit(f, state, entry)
+                return entry["id"]
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    def link_task(self, task: str, add: Optional[List[Dict[str, str]]] = None,
+                  remove: Optional[List[Dict[str, str]]] = None, summary: str = "",
+                  author: str = "agent") -> Optional[str]:
+        """Add and remove typed links from ``task`` to other tasks: a TASK_UPDATED event with the new
+        ``links`` ({type, task}; type blocks, part-of or relates). Metadata like tags: no turn, works
+        on closed tasks. ``a`` links ``blocks`` ``b``: b does not start until a is RESOLVED. None when
+        nothing changes."""
+        add, remove = list(add or []), list(remove or [])
+        if not add and not remove:
+            raise ValueError("pass at least one link to add or remove")
+        for ln in add + remove:
+            if ln.get("type") not in LINK_TYPES:
+                raise ValueError(f"link type must be one of {', '.join(LINK_TYPES)}, got {ln.get('type')!r}")
+            validate_task_id(ln.get("task"))
+        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                state = self._load_for_write(f)
+                if task not in state["tasks"]:
+                    raise ValueError(f"unknown task {task!r}")
+                for ln in add:
+                    if ln["task"] == task:
+                        raise ValueError("a task cannot link to itself")
+                    if ln["task"] not in state["tasks"]:
+                        raise ValueError(f"unknown task {ln['task']!r}")
+                current = [dict(x) for x in state["tasks"][task].get("links") or []]
+                key = lambda x: (x["type"], x["task"])  # noqa: E731
+                gone = {key(x) for x in remove}
+                new = [x for x in current if key(x) not in gone]
+                have = {key(x) for x in new}
+                for ln in add:
+                    if key(ln) not in have:
+                        new.append({"type": ln["type"], "task": ln["task"]})
+                        have.add(key(ln))
+                if new == current:
+                    return None
+                fields: Dict[str, Any] = {"author": author, "changes": {"links": new}}
+                if (summary or "").strip():
+                    fields["reason"] = _require_summary(summary)
+                entry = self._event(state, task, TASK_UPDATED, **fields)
                 self._commit(f, state, entry)
                 return entry["id"]
             finally:
