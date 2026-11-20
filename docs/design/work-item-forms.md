@@ -1,0 +1,177 @@
+# Blast 行为模型：工作项表单与 harness 驱动
+
+Nov 20, 2026 · @Chuan Miao
+
+## 1. 为什么要重写这套模型
+
+过去 Blast 里，“谁来推进流程、什么时候改计划、怎么让人介入”散落在好几套机制里：任务类型（`planned` / `manual` / `fixed`）、`ASK`、`APPROVE`、`RESOLVE`、`GOAL_PROPOSAL`，以及各种自由文本。
+
+t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却没动——因为它是 manual 任务，没有 planner，但评论回合却承诺过“resolve 后 planner 会补项”。与此同时，同一个事实在多个字段里重复写，UI 为了去重已经修了 7 次。
+
+这份设计把这些零散机制收进一套统一、简洁的模型：**每个工作项是一张表单，整个执行由 harness 像协程一样驱动，planner 只在路线断掉时被唤醒。**
+
+---
+
+## 2. 核心模型：表单 + 两个流转原语
+
+整个系统分成严格独立的两层：
+- **数据层（表单 Form）**：工作项的业务输入和输出。创建者先填好锁定的输入字段（如 `goal`、`files`），执行者填完剩下的输出字段（如 `findings`、`verdict`、`pr`、`summary`）。
+- **控制层（信封 Envelope）**：harness 调度唯一关心的图结构字段——`key`、`parent`、`after`、`next`、`role`、`state`。harness 对表单里的业务内容完全无感知。
+
+一个工作项在运行时，只面对一个问题：**“我的表填完了吗？”** 由此导出全部的三个动作：
+
+| 动作 | 适用场景 | 做了什么 |
+| --- | --- | --- |
+| **`yield`**（挂起） | **表还没填完**，需要先拿到别的结果（向人提问、等人审批、先试几个方案、主持一轮讨论） | 创建一组带 `parent = 当前项` 的子项；当前项退回等待并保留 session。等子项走完，带着子项填好的表恢复（`--resume`）当前项继续干。 |
+| **`report`**（交棒） | **表已经填完** | 提交填好的表单字段，并确定同级的 `next` 指针。当前项变为 `done`。 |
+| **`block`**（阻断） | **跑不下去**（重试耗尽或主动报错） | 标记为 `blocked`，整条路线停下，由 harness 唤醒 planner（或 flow 停下等人）。 |
+
+用一句话概括：**表没填完就 `yield` 往下钻，表填完了就 `report` 沿 `next` 往前传，走不通就 `block`。**
+
+---
+
+## 3. 流转规则
+
+### 3.1 `next` 与 `after` 的分工
+
+- **`next` 负责激活（往前走）**：取值是同级工作项的 key（可多个，表示并行）、`done` 或空。
+  - **严格同级**：`after` 和 `next` 只能指向同一任务、同一 `parent` 下的兄弟项（或 `done`），不得跨容器或跨任务引用。（跨任务依赖继续走任务级的 `links: blocks`。）
+  - **预填默认 `next`**：创建者建项时预填默认 `next`——可以是单个目标（如 `implement` 预填 `review`，单步项和 `yield` 子项默认 `done`），也可以是按表单 `choice` 字段查表的映射（如 `review` 预填 `{pass: merge, fail: null}`，审批卡预填 `{yes: done, no: null}`）。提交 `report` 时未显式改写就按预填值或映射生效；agent 也可以改指同级尚未跑过的 `staged` 项、顺手新建的同级项（可多个，表示并行），或留空。
+  - **受控的 `done` 权**：只有创建者预填的 `next`（单值或映射的某个值）包含 `done` 时，才允许填 `done`；中间项及其顺手新建的后续项不能私自填 `done` 提前结项。
+  - **只往前指**：不能指回已经跑过的项；要再来一轮就新建一个步骤（如 `review-2`）。
+  - **空表示需要兜底**：普通任务唤醒 planner，flow 任务停下等人。人只在卡片上输入了文字、没选 `next` 时，用 Haiku 判断一次，判断不了就当空。
+- **`after` 负责汇合（等多项完成）**：一个工作项真正开始跑，必须同时满足三个条件：**已被激活** + **`after` 全部 `done`** + **名下已激活的子项全部 `done` 或 `dropped`**。
+
+### 3.2 五个存储状态
+
+去掉了寄生的 `asked` 和 `approval` 状态后，每个工作项在 `ITEM_UPDATED` 里只有 5 个状态：
+
+| 状态 | 含义 | 何时就绪（`ready`） |
+| --- | --- | --- |
+| `staged` | 预建的分支项，尚未被上游 `next` 激活 | 不参与调度；被 `next` 指中后变为 `open` |
+| `open` | 已激活（入口项创建即 `open`，父项 `yield` 后退回 `open`） | 当 `after` 全 `done` 且名下已激活子项（`state != staged`）全 `done`/`dropped` 时：有 `role` 则变为 `ready`；无 `role` 的纯结构容器直接由 harness 机械收尾 |
+| `running` | 正在执行 | — |
+| `done` | 已 `report` 填完表 | — |
+| `blocked` / `dropped` | 错误阻断 / 收尾时被清理的未激活分支 | — |
+
+**为什么 `yield` 不需要新状态？** 父项 `yield` 出子项后退回 `open`，只要名下还有未 `done`/`dropped` 的已激活子项，它自然处于 `waiting`；一旦所有已激活子项都 `done` 或 `dropped`，父项零状态转换直接重新变成 `ready`。
+
+**未选中的分支怎么清理？** 运行中不做动态清理（避免在动态补项前误删预建的汇合点）。`staged` 项本来就不阻塞完成，等容器收尾或任务关闭时，把该作用域下剩余的 `staged` 项统一标为 `dropped`。
+
+### 3.3 推进与收尾：`yield` 返回值与 session 选择
+
+推进分两处，各管一件事：
+
+- **写入时只做激活**：`report` 写入时，把 `next` 选中的同级项从 `staged` 改成 `open`；`yield` 写入时子项直接以 `open` 建出。这一步只看当前这一项自己的记录，不检查兄弟项，所以并行子项同时 `report` 也不会冲突。
+- **调度器扫描时做恢复和收尾**：父项恢复、容器收尾都不在写入时做，而是由调度器每轮扫描时按 3.2 的就绪规则判断。并行子项谁最后完成都无所谓，下一轮扫描发现父项就绪就处理一次，不会漏，也不会恢复两次。
+
+下一步跑谁、开新 session 还是恢复老 session：
+
+- **新项（`session` 为空）就绪** $\to$ **启动新 session**。
+- **父项就绪（名下已激活子项全部 `done` 或 `dropped`）**：调度器收集名下走到 `done` 的终点项所填好的表单字典 `{child_key: form_fields}`（中间过渡项和 `dropped` 项不返回），作为本次 `yield` 的返回值交回给 `parent`：
+  - **若 `parent` 有 `role`（agent 自己 `yield` 开的分支）**：`parent.session` 已存在，直接 **`--resume` 唤醒父项的老 session**，把返回值喂给它接着填自己的表（这次恢复不扣 `attempts`，由 `max_yields` 防止无限循环）。
+  - **若 `parent` 无 `role`（planner/flow 建的纯结构分组容器）**：不跑 agent，harness 直接把返回值作为容器的输出，把容器标为 `done` 并继续沿容器的 `next` 往前走。
+  - **若 `parent` 为空（顶层路线走到 `done`）**：这条顶层路线结束，等整个任务空闲时由 `on_idle` 收尾关闭。
+
+### 3.4 提问、审批与评论回合
+
+有了 `yield` 和表单，“让人介入”不再需要特殊机制——**提问、审批、外部手工操作，全部是一个 `role: human` 的工作项（一张 `fill: person` 的表单卡片）**：
+
+- **提问 / 审批**：agent 做到一半需要人拍板，就 `yield` 一个 `role: human, next: done` 的子项（CLI 保留 `blast bb ask` 作为语法糖）。人填完卡片提交（即对该 `human` 项执行 `report`），子项 `done`，父项自动恢复老 session 接着干。任务级的 `approve` 设置（`writes` / `all`）沿用同一机制：由 harness 自动为对应项挂载一个 `role: human` 审批项。
+- **子线程讨论与单飞约束（Comment Turn）**：人如果还没想好、只在卡片下方的子线程里发评论（`REPLY, mode: comment`），`human` 项保持 `open`；harness 复用父项 session 跑一次只读的评论回合答疑。因为评论回合与父项恢复共用同一个 session，调度器保证**同一 session 同一时刻只跑一个（single-flight）**，避免两者撞车。
+- **一个角色只填自己的表**：子项不替父项填表，评论回合的 agent 也绝不替人填 `fill: person` 的表。评论回合可以输出 `<resolution>...</resolution>` 作为建议预填到卡片输入框，但必须由人点确认才真正提交。评论回合也不再承诺“resolve 后 planner 会补项”，只说明结果会交给 harness。
+
+---
+
+## 4. 表单设计
+
+表模板（通用表 + 角色扩展）放在 config 或项目配置里，换 workspace 或任务性质只需换模板。每个工作项只有一张表：创建者（planner 或父 agent）建项时可以直接在模板基础上增删改字段，并固化所用的模板版本（如 `review@3`）与修改记录（作为后续统计与强化学习的轨迹）；执行的 agent 只填表、不改表结构。
+
+- **4 种字段类型**：`text`、`choice`（带 `options` / `recommended`）、`number`、`ref`（`file` / `record` / `url` / `pr` / `commit`），支持 `multi`。
+- **字段权限与约束**：`label`（提示语）、`required`（提交必填）、`fill`（`creator` / `agent` / `person`）、`locked`（锁定后不可改，`fill: creator` 默认锁定）。
+- **版本与校验**：
+  - 每次 `report` 产出该表的一个不可变快照；重试或追问后重跑，追加新版本，下游默认读取最新版。
+  - 看板在写入时做统一 schema 校验：检查 `key` 合法性、角色与模型、同级作用域、无环、`next` 合法性、表单类型与必填项（核心字段缺了直接拒写，扩展字段缺了只警告）、以及任务总项数、嵌套深度、`max_yields` 和单次 `yield` 数量上限。
+
+### 标准字段与角色扩展
+
+- **通用字段**：`goal`（`text`, `locked`，第一行即标题，不再单独存 `title`）、`summary`（`text`, `required`，上限 1500 字）、`refs`（`ref`, `multi`）。
+- **角色默认扩展**：
+  - `explorer`：`findings`（必填）、可选 `recommendation`（`choice`）。
+  - `implementer`：`files`（创建者指定的目标文件）、交付 PR 时加 `pr`（`ref: pr`，必填）。
+  - `reviewer`：`verdict`（`choice: pass/fail`，必填）、`findings`（通常配合 `next: {pass: merge, fail: null}` 映射，选 `fail` 时自动不会误推给 `merge`）。
+  - `chair` / `discussant`：分别记录会议议题/结论/分歧，与发言立场/论据/`changed_mind`。
+  - `human`：全为 `fill: person` 字段，统一渲染成问题卡。
+
+---
+
+## 5. 四个典型场景
+
+这四个场景共享同一套「表单 + `yield` / `next`」规则，没有任何特例状态。
+
+**1. 线性流水线与返工（`explore → implement → review`）**
+- `explore`（预填 `next=implement`） $\to$ `implement`（预填 `next=review`） $\to$ `review`（预填 `next={pass: merge, fail: null}`）。
+- `review` 发现漏了并发，有三种自然走法：
+  - **走 `yield`（就地返工）**：`review` 直接 `yield` 一个 `review/fix` 子项（`role=implementer, next=done`）；修完后自动唤醒同一个 `review` 的老 session 复查，通过后再 `report` 填 `verdict=pass` 自动激活 `merge`。
+  - **走 `next`（同级往后）**：`review` 在 `report` 时填 `verdict=fail`，并顺手新建同级 `fix`（预填 `next=review-2`）和 `review-2`（预填 `next={pass: merge, fail: null}`），覆盖 `next=fix`。预建的 `merge` 一直处于 `staged`，等 `review-2` 通过后激活。
+  - **交回 planner**：`review` 只填 `verdict=fail` 不改 `next`，映射自动得出 `next=null`，交由 harness 唤醒 planner 处理。
+
+**2. 交付 PR 与外部人工操作**
+- `implement` 表单里有必填的 `pr` 字段，预填 `next=merge-pr`。
+- `merge-pr` 是主线上的 `human` 项（含 `merged: choice [yes, no]`、可选 `commit`，预填 `next={yes: done, no: null}`）。人去 GitHub 合并完回到看板填 `merged=yes` 提交，任务自动关闭；选 `no` 则留空交回 planner。
+
+**3. 做到一半卡住**
+- **需要人决定、批准或手工配环境** $\to$ `yield` 一个 `human` 子项，人填完卡片后原 session 自动恢复。
+- **需要先试几种方案** $\to$ `yield` 几个并行的 `explorer` 子项，全部 `done` 后带着方案表恢复原 session 做决定。
+- **发现表本身不对（如目标变了）** $\to$ 直接 `report` 且 `next` 留空，在 `summary` 里说明原因，交给 harness 唤醒 planner 调整。
+
+**4. 多 Agent 圆桌会议（`chair` 的多轮 `yield`）**
+- 主持人 `meet`（`role=chair`）第 1 次运行：`yield` 第 1 轮并行子项 `meet/schema-1`、`meet/ux-1`（`role=discussant, next=done`），互相不可见避免锚定。
+- 第 1 轮结束，harness 带着两张表唤醒 `chair` 老 session。未收敛则再 `yield` 第 2 轮（把第 1 轮表作为输入）；随时也可顺便 `yield` 一个 `human` 子项让人参会。
+- 收敛后（如 `changed_mind` 全为 `no`），`chair` 填完自己的 `decision` / `rationale` / `dissent` 表，`report` 走主线 `next`。
+
+---
+
+## 6. 落盘简化与代码收口
+
+### 6.1 记录唯一（消灭重复）
+- **文字只放 `summary`**：删掉 `question`、`reason`、`text` 别名，删掉 `TEXT_FIELD` 和文字相关的 `compact_record` / `expand_record`（旧记录只读兼容，不迁移）。
+- **不再单独存 `title`**：直接取 `goal` 的第一行。
+- **运行日志不进 UI**：`AGENT_FINISHED.data.result` 仅作底层日志；评论回合结束时由 runner 正式写一条 agent 的 `REPLY (mode: comment)` 消息到看板。
+- **写入端拦截重复**：prompt 里明示哪些元数据会自动展示，CLI 发现 `summary` 重复标题或 ID 时给警告，随后删掉 UI 里的 `dropTitleLead` 等去重补丁。
+
+### 6.2 合并与删除
+
+- **统一问题卡**：原 `ASK`、`APPROVE`、`RESOLVE`、`GOAL_PROPOSAL` / `GOAL_DECISION` 全部收成 `role: human` 的表单项，只保留一个卡片渲染器。
+- **合并记录与类型**：
+  - 提交表单统一走 `REPORT`；子线程讨论与打回统一成一个 `REPLY (mode: comment / reject)`。
+  - `TASK_SETTINGS` 并入 `TASK_UPDATED`。
+  - `manual` 与 `planned` 合并为同一种普通任务，去掉任务的 `kind` 字段（是否为 flow 任务直接看有无 `flow` 字段）。
+- **直接删除**：`ASK` / `APPROVE` / `RESOLVE`、`HOLD` / `RELEASE`、`COMPACT_SUMMARY`、`HARNESS_STEP`、旧辩论记录（`PROPOSE` / `SPIKE_RESULT` / `CRITIQUE` / `DECIDER_CHECK`）、CLI 的 `number` / `migrate-items`、scheduler 的 `_tend_questions`、以及 `validate_add` 的“仅 director 可加项”限制。
+
+### 6.3 任务级调度：`on_idle(task)`
+
+第 3 节的写入激活和扫描收尾负责工作项层面的流转；当整个任务没有 `running`、`ready` 或等人的项而进入空闲时，由调度器调用任务级的 `on_idle(task)` 决定下一步（收尾关单、推进 flow，或在冷启动 / `blocked` / `next` 为空时按需加一个 planner 项）。
+
+删掉 `TaskHandler` 协议、`TASK_HANDLERS` 注册表和 `Planned` / `Fixed` / `Manual` 三个类，收成单个 `on_idle(task)`（内部自己调 `why_idle(task)`，保留 `max_directors` 和 `basis_id` 防重）：
+
+| `idle` 原因 | 普通任务 | flow 任务 |
+| --- | --- | --- |
+| 超预算 | 加 `final` planner 项收尾（达上限则关闭为 `BUDGET_LIMITED`） | 关闭（`BUDGET_LIMITED`） |
+| 有项 `blocked`，或有已完成项 `next` 为空 | 加 planner 项（`unblock` / `replan`） | 停下等人（`Wait`，不再关成 `ABANDONED`） |
+| 所有激活路线走到 `next = done` | 直接关闭（`RESOLVED`） | 推进 flow 下一步；走完则关闭（`RESOLVED`） |
+| 尚无任何项 | 加 `planner@init` | 生成 flow 初始项 |
+
+*(因为只有创建者预填的 `next` 包含 `done` 的终点项才能结项，中间项及其顺手新建的后续项都不能私自选 `done`，这里不再需要特判 `reviewer` 角色。)*
+
+---
+
+## 7. 远期预留与暂不做
+
+- **为强化学习留好轨迹**：看板天然记录了状态（目标与上游表）、动作（选用的模板版本与创建者的字段修改）、以及结果信号（一次通过率、重试次数、`yield` 次数、`next` 为空次数、花费与 `verdict`）。后续按“指标统计 $\to$ 模板 Bandit 挑选 $\to$ 完整 RL”分阶段演进。
+- **这次暂不做**：
+  - agent 之间动态协商表结构（由创建者定好，执行者只填不改）。
+  - 同工作区多 writer 并行（保持现有 `writer_gate` 互斥，未来需要并行写时按子项开独立 worktree）。
+  - `fill: harness` 自动轮询检查（如自动查 `gh pr view`）。
+  - 字段级 `from` 精确映射（先用整张表快照传递）。
+- **兼容性**：t21 暂不合并，等本设计实现时复用其卡片 UI 与表单校验；旧看板记录只读展示，不做数据迁移。
