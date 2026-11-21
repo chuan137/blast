@@ -87,7 +87,7 @@ from .agents import proxycost
 from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
 from .core import liveness
-from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder
+from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmbedder
 from .core.projects import Project, ProjectError, UnknownProjectError, legacy_board, list_projects, load_project
 
 log = logging.getLogger("blast.server")
@@ -141,20 +141,33 @@ class BlastServer(ThreadingHTTPServer):
         super().serve_forever(*args, **kwargs)
 
     def _load_model(self) -> None:
-        log.info("loading %s in the background ...", self.embedder.model_id)
-        started = time.perf_counter()
-        try:
-            self.dim = int(self.embedder.encode(["warmup"]).shape[1])
-        except Exception as e:  # EmbeddingUnavailable, or anything torch throws
-            self.model_error = str(e)
-            self.model_state = "failed"
-            log.error("cannot load model %s: %s (dashboard still serving)", self.embedder.model_id, e)
-        else:
+        """Warm the embedder. A local model that fails to load stays failed; a remote
+        one (--embed-url) is retried, since its server may simply not be up yet."""
+        remote = isinstance(self.embedder, RemoteEmbedder)
+        what = f"embed service {self.embedder.url}" if remote else "model"
+        while not self.stopping.is_set():
+            started = time.perf_counter()
+            try:
+                # model_id can itself fail (a RemoteEmbedder asks its server), so read it inside the try
+                model = self.embedder.model_id
+                what = f"embed service {self.embedder.url} (model {model})" if remote else f"model {model}"
+                log.info("%s: %s ...", what, "connecting" if remote else "loading in the background")
+                self.dim = int(self.embedder.encode(["warmup"]).shape[1])
+            except Exception as e:  # EmbeddingUnavailable, or anything torch throws
+                self.model_error = str(e)
+                self.model_state = "failed"
+                log.error("%s unavailable: %s (dashboard still serving)%s", what, e,
+                          "; retrying in 5s" if remote else "")
+                self.model_settled.set()  # /health reports 503 and /embed fails fast meanwhile
+                if not remote:
+                    return
+                self.stopping.wait(5)
+                continue
+            self.model_error = None
             self.model_state = "ready"
-            log.info("model %s ready in %.1fs (dim=%d)",
-                     self.embedder.model_id, time.perf_counter() - started, self.dim)
-        finally:
+            log.info("%s ready in %.1fs (dim=%d)", what, time.perf_counter() - started, self.dim)
             self.model_settled.set()
+            return
 
     def wait_for_model(self, timeout: Optional[float] = None) -> bool:
         """Block until the model is loaded; False if it failed, is off, or timed out."""
@@ -782,6 +795,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--home", help="blast home (default: $BLAST_HOME or ~/.blast)")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--no-embed", action="store_true", help="don't load a model; dashboard only")
+    parser.add_argument("--embed-url", metavar="URL",
+                        help="don't load a model here; forward /embed to another blast-server that has one")
     parser.add_argument("-v", "--verbose", action="store_true", help="log every request")
     parser.add_argument("--no-agents", action="store_true",
                         help="run no agents (planner, explorer, reviewer): dashboard and embeddings only")
@@ -834,7 +849,12 @@ def main(argv=None) -> None:
     agents_log = logging.getLogger("blast.agents")
     agents_log.addHandler(agents_handler)
     agents_log.propagate = False
-    embedder = None if args.no_embed else LocalEmbedder(args.model)
+    if args.no_embed:
+        embedder = None
+    elif args.embed_url:
+        embedder = RemoteEmbedder(args.embed_url)
+    else:
+        embedder = LocalEmbedder(args.model)
     try:
         server = make_server(embedder, args.host, args.port, blast_home(args.home))
     except OSError as e:
