@@ -24,7 +24,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb add      [TASK] TITLE --role R [--key K] [--after K,..] [--model M] [--payload JSON|@FILE] [--group G]
     blast bb drop     [TASK] KEY.. --reason ...            cancel items and their dependants
     blast bb retry    [TASK] KEY                           run a blocked item again
-    blast set         [TASK] [--run running|paused|idle] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL]
+    blast set         [TASK] [--run running|paused|idle] [--director planner|chair|none] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL]
                       [--tag T] [--untag T] [--reason ...]   how a task runs (no option: show it); also blast bb set
     blast bb checkpoint [TASK] --summary ...
     blast bb merged   [TASK] [--commit SHA]              record the merge of the task's branch (after a hand merge)
@@ -1800,7 +1800,7 @@ _RUN_WORDS = {"running": RUN_RUNNING, "start": RUN_RUNNING, "resume": RUN_RUNNIN
 def _settings_view(eng: BlastEngine, tid: str) -> Dict[str, Any]:
     t = eng.get_blackboard_state()["tasks"][tid]
     return {"run": eng.run_state(t), "max_cost_usd": t.get("max_cost_usd"), "spent_usd": round(run_cost(t["entries"]), 4),
-            "max_attempts": t.get("max_attempts"), "models": dict(t.get("models") or {}),
+            "max_attempts": t.get("max_attempts"), "director": t.get("director"), "models": dict(t.get("models") or {}),
             "tags": [g for g in t["tags"] if g != AUTO_TAG]}
 
 
@@ -1812,6 +1812,7 @@ def _settings_lines(tid: str, v: Dict[str, Any]) -> List[str]:
             f"  run       {v['run']}",
             f"  max-cost  {cap}  (spent ${v['spent_usd']:.2f})",
             f"  attempts  {attempts}",
+            f"  director  {v.get('director') or 'none (a person)'}",
             f"  models    {models}",
             f"  tags      {', '.join(v['tags']) or '(none)'}"]
 
@@ -1824,6 +1825,8 @@ def cmd_set(args, eng):
     changes: Dict[str, Any] = {}
     if args.run:
         changes["run"] = _RUN_WORDS[args.run]
+    if args.director:
+        changes["director"] = None if args.director == "none" else args.director
     if args.max_cost is not None:
         changes["max_cost_usd"] = args.max_cost
     if args.max_attempts is not None:
@@ -2369,11 +2372,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_link)
 
     def add_set(parent, usage_prefix):
-        sp = parent.add_parser("set", parents=[common], usage=f"{usage_prefix} set [TASK] [--run R] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL] [--tag T] [--untag T] [--reason TEXT]",
+        sp = parent.add_parser("set", parents=[common], usage=f"{usage_prefix} set [TASK] [--run R] [--director D] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL] [--tag T] [--untag T] [--reason TEXT]",
                                help="how a task runs: run state, cost cap, attempts, models, tags (no option: show them)")
         sp.add_argument("task", nargs="?", help="t12, 12, #12, a hand-written id, or title words (default: $BLAST_TASK or the only open task)")
         sp.add_argument("--run", choices=sorted(_RUN_WORDS), metavar="{running,paused,idle}",
                         help="running: the scheduler runs it; paused: nothing new starts, running items finish; idle: not started")
+        sp.add_argument("--director", choices=["planner", "chair", "none"],
+                        help="the role that directs the task when it idles (none: a person does)")
         sp.add_argument("--max-cost", type=float, metavar="USD", help="cap on what its runs may spend")
         sp.add_argument("--max-attempts", metavar="N", help="runs per item, over each item's own limit ('each': back to theirs)")
         sp.add_argument("--model", action="append", metavar="ROLE=MODEL",

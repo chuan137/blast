@@ -116,7 +116,7 @@ TASK_APPROVE_MODES = ("none", "writes", "all")
 # ``max_attempts`` (runs per item before giving up; replaces every item's own limit) and ``models``
 # ({role: model} a role runs on unless its item names one) are the task's run settings.
 TASK_FIELDS = ("title", "target", "constraints", "tags", "budget_max_turns", "max_cost_usd", "status",
-               "max_attempts", "models", "merge", "links", "run")
+               "max_attempts", "models", "merge", "links", "run", "director")
 # ``links``: [{"type": one of LINK_TYPES, "task": id}] from this task to another. Only ``blocks`` holds a
 # task back (the target does not start until this task is RESOLVED); part-of and relates are display only.
 LINK_TYPES = ("blocks", "part-of", "relates")

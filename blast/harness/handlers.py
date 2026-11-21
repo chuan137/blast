@@ -144,13 +144,18 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     if name:
         return _flow_idle(task, why, name, FLOWS if flows is None else flows)
     status = BUDGET_LIMITED if why.kind == "over_budget" else ABANDONED
+    entries = task.get("entries") or ()
+    roles = {it.role for it in items_of(entries).values()}
+    if task.get("director") in ("planner", "chair"):
+        role = task["director"]
+    elif "chair" in roles and "planner" not in roles:
+        role = "chair"
     failed = next((b for b in why.blocked if b.role == role), None)
     if failed is not None:
         reason = failed.reason or "no reason given"
         return Close(status, f"Director item {failed.key} ({role}) is blocked: {reason}")
-    entries = task.get("entries") or ()
     mine = [it for it in items_of(entries).values() if it.role == role]
-    if why.kind != "start" and not mine:
+    if why.kind != "start" and not mine and not task.get("director"):
         return _human_idle(task, why)
     if why.kind == "drained" and not dead_ends(task) and not challenges(entries) and routes_done(task):
         return Close(RESOLVED, "Every route reached done.")

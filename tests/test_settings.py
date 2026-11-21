@@ -92,3 +92,17 @@ def test_the_file_overrides_cost_cap_attempts_and_models_of_the_board(engine):
     assert (t["max_cost_usd"], t["max_attempts"], t["models"]) == (9.5, 2, {"implementer": "opus"})
     engine.set_task_settings(tid, {"max_attempts": None})
     assert engine.get_blackboard_state(tid)["max_attempts"] is None
+
+
+def test_director_is_a_setting_that_none_clears(engine):
+    from blast.core.settings import check_changes
+    assert clean_settings({"director": "chair"}) == {"director": "chair"}
+    assert clean_settings({"director": "boss"}) == {}
+    assert check_changes({"director": "none"}) == {"director": None}
+    with pytest.raises(ValueError):
+        check_changes({"director": "boss"})
+    _task(engine)
+    engine.set_task_settings("t1", {"director": "chair"})
+    assert engine.get_blackboard_state()["tasks"]["t1"]["director"] == "chair"
+    engine.set_task_settings("t1", {"director": None})
+    assert not engine.get_blackboard_state()["tasks"]["t1"]["director"]

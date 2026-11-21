@@ -582,7 +582,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _task_config(self) -> None:
         b, p = self._task_body()
-        kw: Dict[str, Any] = {k: b[k] for k in ("state", "max_cost_usd", "models", "add_tags", "remove_tags") if k in b}
+        kw: Dict[str, Any] = {k: b[k] for k in ("state", "max_cost_usd", "models", "director", "add_tags", "remove_tags") if k in b}
         if "max_attempts" in b:
             kw["max_attempts"] = b["max_attempts"]
         self._task_action(p, dashboard.task_config, task=b["task"], author=str(b.get("author", "human")), **kw)
@@ -756,7 +756,7 @@ def agent_specs(args: argparse.Namespace) -> List[Any]:
     leaves out the implementer), unless --no-agents."""
     if args.no_agents:
         return []
-    from .agents.roles import explorer_spec, implementer_spec, planner_spec
+    from .agents.roles import chair_spec, discussant_spec, explorer_spec, implementer_spec, planner_spec
     from .core.items import DEFAULT_STEP_ROLES
     from .reviewer import reviewer_spec
 
@@ -769,6 +769,8 @@ def agent_specs(args: argparse.Namespace) -> List[Any]:
                                       max_running=args.implementer_max))
     workers = [s.name for s in specs if s.name in DEFAULT_STEP_ROLES]
     specs.append(planner_spec(model=args.planner_model, timeout=args.planner_timeout, step_roles=workers))
+    specs.append(chair_spec())
+    specs.append(discussant_spec())
     return specs
 
 

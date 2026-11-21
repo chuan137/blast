@@ -954,6 +954,8 @@
     .needs-you.is-compact { margin: 12px 14px 4px; padding: 6px 10px; font-size: 12px; }
     .needs-you.is-compact .needs-go { margin-left: auto; }
     .planner-box { margin: 18px 0 4px; }
+    .planner-box-bar { display: flex; align-items: center; gap: 8px; }
+    .planner-box-s { font-size: 13px; color: var(--text-dim, inherit); }
     .planner-box-l { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 6px; }
     /* right panel: Timeline tab */
     .rt-tabs { display: flex; align-self: stretch; gap: 14px; padding: 0 12px 0 4px; flex-shrink: 0; }
@@ -1681,7 +1683,7 @@
       submitItemAction: function(t, k, a) { submitItemAction(t, k, a); },
       // opts.focus: put the cursor in the thread's composer (Reply in thread, Answer, Reject…, Drop…)
       openItem: function(k, opts) { openItem(k, opts); },
-      messagePlanner: function(text) { return messagePlanner(text); },
+      configTask: function(change) { return configTask(change); },
     };
 
     function drawStream(container, task, blocks) {
@@ -2182,15 +2184,12 @@
       }).catch(function(err) { showToast('Server error: ' + err.message); return false; });
     }
 
-    // "Message the planner" (a task-level message). The server has no endpoint that writes one yet:
-    // reply_task refuses the planner's item and no other route takes a person's free text on a task.
-    var PLANNER_MESSAGE_NOTE = 'not available yet: the server takes no task-level message';
+    // The Director bar: run state and who directs the task (planner / chair), from the settings file.
     function plannerBoxModel(task) {
-      return { draftKey: task.id + ':@planner', disabled: true, note: PLANNER_MESSAGE_NOTE };
-    }
-    function messagePlanner() {
-      showToast('Message the planner is ' + PLANNER_MESSAGE_NOTE);
-      return false;
+      var run = task.run || (task.auto ? 'running' : 'idle');
+      var roles = (task.items || []).map(function(i) { return i.role; });
+      var hasDirector = !!task.director || roles.indexOf('planner') >= 0 || roles.indexOf('chair') >= 0;
+      return { run: run, director: task.director || null, hasDirector: hasDirector };
     }
 
     // ---- Quote in reply: text selected in a ref while an item is open --------------------------------

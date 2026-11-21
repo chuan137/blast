@@ -94,6 +94,7 @@ def _new_task(r: Dict[str, Any]) -> Dict[str, Any]:
         "worktree": bool(r.get("worktree")),  # its items run in <root>/.worktrees/<task>
         "max_cost_usd": r.get("max_cost_usd"),  # an auto task's cap on what its runs may spend
         "max_attempts": r.get("max_attempts"),  # runs per item, over each item's own limit (None: theirs)
+        "director": None,  # "planner" | "chair" (settings file): the role that directs the task
         "models": dict(r.get("models") or {}),  # role -> the model its items run on unless they name one
         "title": r.get("title", r["task"]),
         "target": r.get("target", ""),
@@ -610,7 +611,7 @@ TASK_STATES = ("start", "pause", "resume")
 
 
 def task_config(blackboard_file: Path, task: str, *, state: Optional[str] = None,
-                max_cost_usd: Any = None, max_attempts: Any = ..., models: Any = None,
+                max_cost_usd: Any = None, max_attempts: Any = ..., models: Any = None, director: Any = ...,
                 add_tags: Any = None, remove_tags: Any = None, author: str = "human") -> Dict[str, Any]:
     """A person's settings for one task, each change one record of the board.
 
@@ -633,6 +634,8 @@ def task_config(blackboard_file: Path, task: str, *, state: Optional[str] = None
         raw["max_attempts"] = max_attempts
     if models is not None:
         raw["models"] = models
+    if director is not ...:
+        raw["director"] = director
     changes = check_changes(raw)
     tags_add, tags_remove = [], []
     if add_tags or remove_tags:
@@ -668,11 +671,12 @@ def task_config(blackboard_file: Path, task: str, *, state: Optional[str] = None
             current = read_settings(blackboard_file, task)
             apply_settings(meta, current)
             now = {"run": _run_of(meta, records), "max_cost_usd": meta.get("max_cost_usd"),
-                   "max_attempts": meta.get("max_attempts"), "models": meta.get("models") or {}}
+                   "max_attempts": meta.get("max_attempts"), "models": meta.get("models") or {},
+                   "director": meta.get("director")}
             want = dict(changes)
             if state is not None:
                 run = now["run"]
-                if state == "start" and run != RUN_IDLE:
+                if state == "start" and (run == RUN_PAUSED or (run == RUN_RUNNING and now["director"])):
                     raise ValueError("the task already runs automatically" if run == RUN_RUNNING
                                      else "the task is paused: resume it")
                 if state == "pause" and run != RUN_RUNNING:
@@ -680,6 +684,8 @@ def task_config(blackboard_file: Path, task: str, *, state: Optional[str] = None
                 if state == "resume" and run != RUN_PAUSED:
                     raise ValueError("the task is not paused")
                 want["run"] = RUN_PAUSED if state == "pause" else RUN_RUNNING
+                if state == "start":
+                    want["director"] = changes.get("director") or now["director"] or "planner"
             # only what differs is a change (a save of an unchanged form writes nothing)
             diff = {k: v for k, v in want.items() if now.get(k) != v and not (v is None and now.get(k) in (None, {}))}
             if not diff:
