@@ -235,9 +235,38 @@ export function itemThread(task, key) {
   const resolvedBlock = blocks.filter(function(b) { return b.kind === 'resolved' && (!lastAsk || b.seq > lastAsk.seq); }).pop() || null;
   const it = itemByKey(task, key);
   const resolved = (it && it.resolved) ? resolvedBlock : null;
-  // a thread root: an item that waits for a person, or one people and the agent have talked about
-  const isRoot = human || !!(it && it.waits_for) || comments.length > 0 || !!resolved || replies.some(function(r) { return r.e.open; });
-  return { isRoot: isRoot, resolved: resolved, key: key, brief: brief, turns: turns, replies: replies, blocks: blocks, comments: comments,
+  // The card (what the item itself produced) and the discussion (what people and the agent said after).
+  // Primary turns: the runs before any person's reply; the last of them is the card's output, the earlier
+  // ones are its prior attempts. A turn after a reply is part of the discussion.
+  const personReplies = replies.filter(function(r) { return !r.e.agent; });
+  // an old board's question was closed by one plain (not open) reply: that is the card's answer, not a comment
+  const legacyAnswer = human ? personReplies.filter(function(r) { return !r.e.open && !r.reject && !r.e.resolve; }).pop() || null : null;
+  const firstReply = personReplies.filter(function(r) { return r !== legacyAnswer; })[0] || null;
+  const primary = turns.filter(function(t) { return !askOnly(t) && (!firstReply || t.start.seq < firstReply.seq); });
+  const primaryTurn = primary[primary.length - 1] || null;
+  const priorAttempts = primary.slice(0, -1);
+  const inCard = {};
+  primary.forEach(function(t) { inCard[t.n] = 1; });
+  // a human item's report written outside a run (the form's Submit) is its output too
+  const reportRec = human ? blocks.filter(function(b) { return b.kind === 'record' && b.e.action === 'REPORT'; }).pop()
+    || null : !primaryTurn ? blocks.filter(function(b) { return b.kind === 'record' && b.e.action === 'REPORT' && (!firstReply || b.seq < firstReply.seq); }).pop() || null : null;
+  // a REPORT / BLOCKED written outside a run before any person's reply is the item's own result, not a message
+  const ownRecord = function(b) {
+    return b.kind === 'record' && (b.e.action === 'REPORT' || b.e.action === 'BLOCKED') && (!firstReply || b.seq < firstReply.seq);
+  };
+  const discussionBlocks = blocks.filter(function(b) {
+    if (b === legacyAnswer || b === reportRec || ownRecord(b)) return false;
+    if (b.kind === 'turn') return !inCard[b.turn.n];
+    if (b.kind === 'session') return !inCard[b.turn.n];
+    return true;
+  });
+  const card = { primaryTurn: primaryTurn, priorAttempts: priorAttempts,
+    output: primaryTurn ? { kind: 'turn', turn: primaryTurn }
+      : legacyAnswer ? { kind: 'reply', e: legacyAnswer.e, text: legacyAnswer.text, author: legacyAnswer.e.author || '' }
+      : reportRec ? { kind: 'report', e: reportRec.e, text: String(reportRec.e.summary || reportRec.e.text || '').trim(), author: reportRec.e.author || '' }
+      : null };
+  return { resolved: resolved, key: key, brief: brief, turns: turns, replies: replies, blocks: blocks, comments: comments,
+    card: card, discussionBlocks: discussionBlocks, messageCount: discussionBlocks.filter(isMessageBlock).length,
     // the comment turn in flight, the failed one that is the latest attempt, the conclusion the last agent comment proposes
     commentRunning: lastComment && lastComment.running ? lastComment : null,
     commentFailed: lastComment && lastComment.failure && !retried ? lastComment : null,
@@ -252,13 +281,6 @@ export function isMessageBlock(b) {
   if (b.kind === 'comment') return !!b.c && !b.c.running && !b.c.failure;
   if (b.kind === 'resolved') return !!b.note;
   return b.kind === 'ask' || b.kind === 'reply' || b.kind === 'record';   // a record: a report written outside a run
-}
-
-// What the "N replies" counts: every message after the thread's first. A question has no message of its own
-// among the blocks (it is the head), so all of them are replies there.
-export function replyCount(thread, question) {
-  const n = thread.blocks.filter(isMessageBlock).length;
-  return question ? n : Math.max(0, n - 1);
 }
 
 // A pending reply reads as "queued" while a run is open, else "waiting for its turn"; a reply a
@@ -321,8 +343,6 @@ export function threadCounts(task) {
         return;
       }
       c.replies++;
-      // a question's reply written before replies stayed open was its answer, not a turn of a conversation
-      if (roleOf[r.item] === 'human' && !r.open && !r.reject) c.answered = 1;
       if (r.open && !r.reject) { c.thread = true; c.openReplies++; }
       c.lastTs = Math.max(c.lastTs, r.timestamp || 0);
       const who = r.author || 'human';
@@ -335,11 +355,8 @@ export function threadCounts(task) {
   Object.keys(out).forEach(function(k) {
     if (last[k] && finished[last[k].id]) out[k].queued = 0;  // that run ended: nothing waits on it any more
     const c = out[k];
-    // a thread root counts the conversation: the person's comments and the agent's answers to them (the
-    // agent's own question and result are the root's head, not replies). Other items: replies and the turns answering them.
-    // the thread's messages after its first, the same ones its divider counts (a question's single early reply
-    // that only answered it still counts as the answer, not as a conversation)
-    c.count = replyCount(itemThread(task, k), roleOf[k] === 'human') - (roleOf[k] === 'human' ? (c.answered || 0) : 0);
+    // the count is the thread's own: the messages of its discussion (itemThread is the single source)
+    c.count = itemThread(task, k).messageCount;
   });
   return out;
 }
@@ -395,6 +412,37 @@ export function questionStatus(it, thread, task) {
     return { tone: 'open', text: 'Unresolved · your reply waits for the agent' };
   }
   return { tone: 'open', text: 'Unresolved · awaiting your reply' };
+}
+
+// The live reply-pipeline state above the composer: only what a person can act on right now, else null.
+// Static states (Resolved, Dropped, awaiting your reply) are the item card's. { tone, text } | null
+// ``task`` (optional) lets a waiting reply say why no turn starts: the task's budget is spent.
+export function composerStatus(it, thread, task) {
+  const th = thread || {};
+  if (!it || it.state === 'dropped') return null;
+  // an answered ask resumes on its own: say so while the item runs again (no Resolve press is needed)
+  if (it.role !== 'human' && !!th.resolved && !it.waits_for && th.resolved.how !== 'approved' && (it.state === 'ready' || it.state === 'running')) {
+    return { tone: 'working', text: it.state === 'running' ? 'Resumed · the item runs again with your answer' : 'Resumed · the item runs again next' };
+  }
+  if (it.role === 'human' && it.state === 'done') return null;
+  const comments = th.comments || [];
+  const root = it.role === 'human' || !!it.waits_for || comments.length > 0;
+  if (!root) return null;
+  const turns = th.turns || [], last = turns[turns.length - 1] || null;
+  if (th.commentRunning || (last && !last.finish)) return null;   // the running turn shows its own timer
+  if (th.retryWaiting) return { tone: 'open', text: 'retrying: the agent answers next' };
+  if (th.commentFailed) return { tone: 'open', text: 'comment failed · retry or write again' };
+  const attempt = [last && last.start, comments.length ? comments[comments.length - 1].start : null]
+    .filter(Boolean).sort(bySeq).pop() || null;
+  const replies = (th.replies || []).filter(function(r) { return !r.reject; });
+  const lastReply = replies[replies.length - 1] || null;
+  if (lastReply && (!attempt || lastReply.seq > attempt.seq)) {
+    if (task && task.max_cost_usd != null && planCost(task) >= Number(task.max_cost_usd)) {
+      return { tone: 'open', text: 'budget spent: raise it and the agent answers' };
+    }
+    return { tone: 'open', text: 'reply waiting for agent' };
+  }
+  return null;
 }
 
 // "working… 18s", and after a minute a hint that it takes long. { text, hint, slow }
@@ -491,9 +539,10 @@ export function composerModel(task, it, thread) {
   if ((ran && !root) || sessionLost) b.push({ act: 'fresh', label: 'Start fresh', kind: '', title: 'Reply in a new session instead of resuming the last one' });
   if (command && it.state !== 'running' && it.state !== 'ready') b.push({ act: 'session', label: 'Open session', kind: '', title: 'Copy: ' + command, command: command });
   if (resolveBtn) b.push(resolveBtn);
-  b.push({ act: 'reply', label: 'Reply', kind: 'primary',
+  b.push({ act: 'reply', label: card ? 'Comment' : 'Reply', kind: 'primary',
     title: root ? 'Send a comment: the agent answers with a comment' : it.state === 'running' ? 'Queued: runs after this turn' : ran ? 'Resume the session with this reply' : 'The first run reads it' });
-  const placeholder = human ? 'Your answer…'
+  const placeholder = card ? 'Discuss with the agent before submitting…'
+    : human ? 'Your answer…'
     : root ? 'Reply to the agent…'
     : it.state === 'blocked' ? 'Reply to clear the block…'
     : it.state === 'done' ? 'Follow up: the item reopens…'

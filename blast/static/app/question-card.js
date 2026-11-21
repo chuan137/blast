@@ -1,7 +1,6 @@
 // The form card of an open `role: human` item (docs/design/work-item-forms.md §3.4): its goal, then one input
 // per field the person fills (text, choice, number, ref), a Submit that writes the REPORT. The agent's proposed
-// conclusion prefills the free-text field; the person confirms it by submitting. Once submitted the card shows
-// what was filed, read-only.
+// conclusion prefills the free-text field; the person confirms it by submitting. 
 //
 // props: { task, item, thread, ctx }; ctx.submitForm(itemKey, body) => Promise<boolean> | boolean
 import { useState } from 'preact/hooks';
@@ -36,13 +35,15 @@ function Input({ f, set }) {
     onInput=${(e) => set(e.target.value)}></textarea>`;
 }
 
-export function HumanCard({ task, item, thread, ctx }) {
+// inThread: the card sits in the item's own thread (no [Discuss]); hideGoal: an enclosing card already shows the title.
+// Only an open card is drawn: a submitted one is the enclosing card's `↳` output.
+export function HumanCard({ task, item, thread, ctx, inThread = false, hideGoal = false }) {
   const id = task.id + ':' + item.key;
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState('');
   const edits = forms.get(id) || {};
   const model = cardModel(item, thread && thread.proposal, edits);
-  if (!model) return null;
+  if (!model || !model.open) return null;
   const set = (name) => (v) => forms.set(id, Object.assign({}, forms.peek(id) || {}, { [name]: v }));
   const body = submitBody(model);
   const submit = async () => {
@@ -54,17 +55,17 @@ export function HumanCard({ task, item, thread, ctx }) {
       else if (typeof r === 'string') setRefused(r);
     } finally { setBusy(false); }
   };
-  return html`<section class=${cx('qc', model.submitted && 'is-submitted')} data-card=${item.key}>
-    <div class="qc-goal">${model.goal}</div>
+  return html`<section class=${'qc'} data-card=${item.key}>
+    ${hideGoal ? null : html`<div class="qc-goal">${model.goal}</div>`}
     ${model.fields.map((f) => html`<div key=${f.name} class=${cx('qc-f', f.error && 'has-error')} data-field=${f.name} data-type=${f.type}>
       <label class="qc-l">${f.label || f.name}${f.required ? html`<span class="qc-req" title="Required">*</span>` : null}
         ${f.prefilled ? html`<span class="qc-pre" title="The agent proposed this: edit it, then submit">proposed by the agent</span>` : null}</label>
       <${Input} f=${f} set=${set(f.name)} />
       ${f.error && model.open && edits[f.name] !== undefined ? html`<div class="qc-err">${f.error}</div>` : null}
     </div>`)}
-    ${model.open ? html`<div class="qc-foot">
+    <div class="qc-foot">
       <button type="button" class="qc-submit" disabled=${!body || busy} onClick=${submit}>Submit</button>
-      ${refused ? html`<span class="qc-err">${refused}</span>` : null}</div>`
-      : html`<div class="qc-done">Submitted</div>`}
+      ${inThread ? null : html`<button type="button" class="qc-discuss" onClick=${() => ctx.openItem(item.key, { focus: true })}>Discuss</button>`}
+      ${refused ? html`<span class="qc-err">${refused}</span>` : null}</div>
   </section>`;
 }

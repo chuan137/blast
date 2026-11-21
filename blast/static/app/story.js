@@ -9,6 +9,7 @@ import { Icon } from './icons.js';
 import { SpeakerName } from './blocks.js';
 import { FileLinks } from './file-link.js';
 import { Block } from './html-bridge.js';
+import { HumanCard } from './question-card.js';
 
 const raw = (markup) => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
@@ -105,7 +106,7 @@ export function StoryBlock({ model: m, ctx }) {
       <i class="sb-mark" title=${m.stateTip}>${m.mark || null}</i>
       ${m.ask ? html`<span class="sb-who sb-asker" style=${'--sb-hue: ' + m.ask.hue}>${m.ask.name ? m.ask.name + ' ' : ''}${m.ask.verb}</span>` : null}
       ${m.role ? html`<span class="sb-who" style=${'--sb-hue: ' + m.hue} title=${m.model || null}>${m.role}</span>` : null}
-      <b class="sb-title">${m.title}</b>
+      <b class="sb-title is-link" role="link" onClick=${() => ctx.openItem(m.key)} title="Open this item's thread">${m.title}</b>
       ${m.tag ? html`<span class="sb-tag">${m.tag}</span>` : null}
       ${m.bad ? html`<span class="ac-bad">${m.bad}</span>` : null}
       ${m.meta ? html`<span class="sb-meta" title=${m.metaTip || null}>${m.meta}</span>` : null}
@@ -115,6 +116,7 @@ export function StoryBlock({ model: m, ctx }) {
           title=${'Copy session: ' + m.acts.session} aria-label="Copy session"><${Icon} name="copy" /></button>` : null}
       </span>
     </header>
+    ${m.card ? html`<div class="sb-out sb-card"><${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${true} /></div>` : null}
     ${m.bodyHtml ? html`<div class="sb-out" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
     ${m.answer ? html`<div class="sb-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="sb-out" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}
     ${m.spec ? html`<${Spec} spec=${m.spec} />` : null}
@@ -123,54 +125,6 @@ export function StoryBlock({ model: m, ctx }) {
       onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="ch-add">+${m.diff.added}</span> <span class="ch-del">−${m.diff.deleted}</span></button>` : null}
     ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
     ${m.thread ? html`<${ThreadLine} thread=${m.thread} ctx=${ctx} />` : null}
-  </article>`;
-}
-
-// A question for the person: the agent's message "@you …", its marker on the rail (open ?, resolved ✓), and
-// the line that opens its thread to talk it over. model: lib/models.js questionModel
-export function QuestionBlock({ model: m, ctx }) {
-  const go = () => ctx.openItem(m.key, { focus: m.open });
-  const t = m.thread;
-  return html`<article class=${cx('msg', 'q-msg', 'is-' + m.st)} data-eid=${m.eid}>
-    <div class="msg-gutter"><i class="q-mark" title=${m.open ? 'Waits for your answer' : m.state}>${m.mark}</i></div>
-    <div class="msg-main">
-      ${anchors(m.anchors)}
-      <header class="msg-head">
-        <${SpeakerName} speaker=${m.speaker} /><span class="msg-kind">question</span>
-        ${m.time ? html`<span class="msg-time" title=${m.timeTitle}>${m.time}</span>` : null}
-        ${m.state ? html`<span class="q-state">${m.state}</span>` : null}
-      </header>
-      <div class="msg-text q-text"><span class="mention">@you</span> ${m.title}</div>
-      <div class="sb-thread">
-        <button type="button" class="sb-thread-link" title=${m.open ? 'Open the thread and answer' : 'Open the thread'} onClick=${go}>
-          <${Icon} name="reply" />${t && t.label ? t.label : m.open ? 'Reply' : 'Open thread'}</button>
-        ${t && t.label && (t.people || []).length ? html`<span class="sb-thread-ppl">${t.people.map((p) => html`<b key=${p.name}
-          class=${p.person ? 'is-person' : null} style=${'--hue: ' + p.hue}>${p.name}</b>`)}</span>` : null}
-      </div>
-      ${m.answer ? html`<div class="st-answer"><${SpeakerName} speaker=${m.answer.speaker} />
-        <div class="st-answer-text" dangerouslySetInnerHTML=${raw(m.answer.html)}></div></div>` : null}
-    </div>
-  </article>`;
-}
-
-// An earlier attempt at an item: one line that opens to what it said
-export function PriorBlock({ model: m, ctx }) {
-  const open = expand.get(m.key) === true;
-  return html`<article class=${cx(m.isNew && 'is-new', 'sb', 'sb-prior', open && 'is-open')} style=${'--sb-hue: ' + m.hue} data-eid=${m.eid}>
-    ${anchors(m.anchors)}
-    <header class="sb-head" onClick=${() => expand.set(m.key, !open)} title=${'Click to ' + (open ? 'collapse' : 'expand') + ' attempt ' + m.attempt}>
-      <i class="sb-mark">${m.mark}</i>
-      <b class="sb-title">${m.title}</b>
-      <span class="sb-who" title=${m.model || null}>${m.role}</span>
-      <span class="sb-tag">${m.tag}</span>
-      ${m.head ? html`<span class="sb-prior-preview">${m.head}</span>` : null}
-      <span class="sb-meta">${m.meta}<span class="sb-prior-chev">▸</span></span>
-    </header>
-    <div class="sb-out">
-      ${m.bodyHtml ? html`<${Block} html=${m.bodyHtml} />` : null}
-      <${FileLinks} files=${m.files} cls="sb-files" ctx=${ctx} />
-      ${m.retryHtml ? html`<div class="sb-prior-retry"><div class="sb-spec-label">Retry prompt</div><${Block} html=${m.retryHtml} /></div>` : null}
-    </div>
   </article>`;
 }
 

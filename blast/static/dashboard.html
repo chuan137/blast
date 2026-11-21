@@ -752,6 +752,25 @@
     .th-meta { margin-left: auto; font-size: 12px; color: var(--text-faint); white-space: nowrap; }
     .th-copy { font-size: 11px; color: var(--text-faint); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0 4px; margin-left: 2px; }
     .th-copy:hover { color: var(--text-main); }
+    /* ItemFullCard: the item as one card above its discussion (work-item-ui-unification.md §4.1) */
+    .th-card { padding: 0 0 14px; border-bottom: 1px solid var(--border-subtle); }
+    .th-card-head { padding: 0 0 6px; }
+    .th-card-decl { margin: 3px 0 0 23px; }
+    .th-card-decl a { color: var(--text-sub); text-decoration: none; }
+    .th-card-in { margin: 6px 0 0 23px; font-size: 13px; line-height: 1.65; color: var(--text-body); }
+    .th-card-kv { display: flex; gap: 8px; font-size: 12.5px; }
+    .th-card-k { color: var(--text-faint); flex-shrink: 0; }
+    .th-card-v { color: var(--text-body); min-width: 0; white-space: pre-wrap; }
+    .th-priors { margin: 8px 0 0 23px; }
+    .th-prior .th-fold { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
+    .th-prior-body { margin: 4px 0 6px 14px; }
+    .th-card-out { margin: 8px 0 0 23px; position: relative; font-size: 13px; line-height: 1.65; color: var(--text-body); }
+    .th-card-out::before { content: '↳'; position: absolute; left: -16px; color: var(--text-faint); }
+    .th-card-tags { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 6px; font-size: 12px; color: var(--text-sub); }
+    .th-card-foot { margin-top: 8px; font-size: 11.5px; color: var(--text-faint); }
+    .th-card-foot .th-next { color: var(--text-sub); text-decoration: none; }
+    .th-card-out .qc { margin-top: 2px; }
+    .qc-foot .qc-discuss { padding: 6px 14px; border-radius: 6px; border: 1px solid var(--border-medium); background: transparent; color: var(--text-sub); font-size: 13px; cursor: pointer; }
     .th-brief { margin-top: 10px; font-size: 12px; line-height: 1.55; color: var(--text-sub); }
     .th-brief.is-alone { margin: 0 0 4px; }
     .th-brief-l { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-right: 6px; }
@@ -832,6 +851,10 @@
     .qc-foot { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
     .qc-submit { padding: 6px 16px; border-radius: 6px; border: 1px solid var(--accent-blue); background: var(--accent-blue); color: #fff; font-size: 13px; cursor: pointer; }
     .qc-submit:disabled { opacity: .45; cursor: default; }
+    .qc-foot .qc-discuss:hover { color: var(--text-main); border-color: var(--text-faint); }
+    .sb-title.is-link { cursor: pointer; }
+    .sb-title.is-link:hover { text-decoration: underline; }
+    .sb-card .qc { margin: 2px 0 0; }
     .qc-done { margin-top: 8px; font-size: 12px; color: var(--text-faint); }
     .th-nest { margin: 0 0 10px; font-size: 12px; color: var(--text-faint); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
     .th-nest-i { color: var(--text-sub); text-decoration: none; margin-right: 8px; }
@@ -1674,8 +1697,23 @@
       };
     }
 
+    // A form card's Submit (main timeline and item thread alike): one REPORT of the item's form.
+    // true: filed; a string: why the server refused it
+    function submitForm(key, body) {
+      return fetch('/api/items/report', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.assign({ project: currentProjectId, task: currentTaskId, item: key, author: 'human' }, body)),
+      }).then(function(res) {
+        return res.json().catch(function() { return {}; }).then(function(b) {
+          if (res.ok) { showToast('✓ submitted ' + key); loadLiveState(); return true; }
+          return (b.error || 'Failed') + (b.next ? ' — next: ' + b.next : '');
+        });
+      }).catch(function(err) { return 'Server error: ' + err.message; });
+    }
+
     // What thread components call back into
     var STREAM_CTX = {
+      submitForm: submitForm,
       openDiff: function(k) { openDiff(k); },
       copyText: function(t) { copyText(t); },
       openFile: function(k) { openWorkspaceFile(k); },
@@ -1860,8 +1898,6 @@
         flush();
         if (it.kind === 'block') {
           out = renderStoryBlock(task, it); key = 'item:' + it.it.key;
-        } else if (it.kind === 'prior') {
-          out = renderPriorBlock(task, it); key = 'prior:' + it.it.key + ':' + it.attempt;
         } else if (it.kind === 'card') {
           out = renderAgentCard(task, it); key = it.run.started;
         } else if (it.kind === 'quiet') {
@@ -1874,13 +1910,13 @@
           else out = renderMessage(e, false, null, { model: entryModel(task, e) });
         }
         blocks.add(key ? 'p:' + key : 'x', key ? mark(out, key) : out);
-        // the questions this message (or the director item's folded report) raised: the agent's own messages to
-        // the person, right after it, each opening its thread
+        // the questions this message (or the director item's folded report) raised: story blocks like any item,
+        // right after it, each opening its thread
         var under = it.kind === 'block' ? 'item:' + it.it.key : it.kind === 'entry' ? 'msg:' + it.e.id : '';
         if (under && story.nested[under]) {
           placed[under] = 1;
           story.nested[under].forEach(function(qb) {
-            blocks.add('q:' + qb.it.key, mark(questionModel(task, qb, it.kind === 'entry' ? it.e : null), 'item:' + qb.it.key));
+            blocks.add('q:' + qb.it.key, mark(renderStoryBlock(task, qb), 'item:' + qb.it.key));
           });
         }
       });
@@ -2028,18 +2064,7 @@
       copyText: function(t) { copyText(t); },
       retryComment: function() { return itemComposerAction(currentTaskId, currentItemKey, 'retry_comment', ''); },
       focusComposer: function() { var box = document.querySelector('#item-dock textarea'); if (box) box.focus(); },
-      // a form card's Submit: one REPORT of the item's form. true: filed; a string: why the server refused it
-      submitForm: function(key, body) {
-        return fetch('/api/items/report', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(Object.assign({ project: currentProjectId, task: currentTaskId, item: key, author: 'human' }, body)),
-        }).then(function(res) {
-          return res.json().catch(function() { return {}; }).then(function(b) {
-            if (res.ok) { showToast('✓ submitted ' + key); loadLiveState(); return true; }
-            return (b.error || 'Failed') + (b.next ? ' — next: ' + b.next : '');
-          });
-        }).catch(function(err) { return 'Server error: ' + err.message; });
-      },
+      submitForm: submitForm,
     };
 
     // The task's artifacts, the handoff docs and item diffs of every item (the open item's first).
@@ -2114,7 +2139,6 @@
     function renderItemView(task) {
       var it = itemByKey(task, currentItemKey);
       var thread = itemThread(task, it.key);
-      var header = itemHeader(task, it, thread);
       var comp = composerModel(task, it, thread);
       var scroller = document.getElementById('center-scroll');
       var id = task.id + '/' + it.key;
@@ -2122,14 +2146,15 @@
       var nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
       var grew = thread.blocks.length > itemViewState.blocks;
 
+      var header = itemHeader(task, it, thread);
       window.blastUI.renderItemView(document.getElementById('view-item'), {
-        task: task, item: it, thread: thread, header: header, composerReason: comp.visible ? '' : comp.reason, dockStatus: comp.visible, ctx: ITEM_CTX });
+        task: task, item: it, thread: thread, composerReason: comp.visible ? '' : comp.reason, ctx: ITEM_CTX });
       var dock = document.getElementById('item-dock');
       dock.classList.toggle('hidden', !comp.visible);
       if (comp.visible) {
         window.blastUI.renderComposer(dock, {
           draftKey: task.id + ':' + it.key, buttons: comp.buttons, placeholder: comp.placeholder, autoFocus: focusComposerOnce,
-          status: thread.isRoot ? questionStatus(it, thread, task) : null,
+          status: composerStatus(it, thread, task),
           candidates: function(trigger, query) { return completionCandidates(task, FILES_DATA, trigger, query); },
           onAction: function(act, text) { return itemComposerAction(task.id, it.key, act, text, comp); },
         });

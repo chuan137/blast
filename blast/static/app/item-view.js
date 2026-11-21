@@ -1,8 +1,7 @@
-// The thread view of one item (docs/design/item-threads.md, Dashboard): its header, its brief, and its
-// thread — turns (older ones folded to one line), replies with their quotes, a divider per session,
-// failed runs with their outcome and output. The page docks the composer under it.
+// The thread view of one item (docs/design/work-item-ui-unification.md §4): the item as one card (ItemFullCard),
+// then its discussion — replies with their quotes, the agent's comments, a divider per session. The page docks the composer under it.
 //
-// props: { task, item, thread (lib/thread.js itemThread), header (itemHeader), composerReason, ctx }
+// props: { task, item, thread (lib/thread.js itemThread), composerReason, ctx }
 // ctx: { openFile(key), fileModel(f), copyText(text) }
 import { Fragment } from 'preact';
 import { html } from './html.js';
@@ -14,8 +13,8 @@ import { HumanCard } from './question-card.js';
 import { SpeakerMark, SpeakerName } from './blocks.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, cleanLead, entryFiles, fmtClock, fmtFull, plural,
-  briefText, pendingLabel, questionStatus, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
-  speakerModel, isMessageBlock, replyCount, askerOf, questionAuthor, entriesOf, workingLine,
+  pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
+  speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -29,23 +28,6 @@ function Gutter({ speaker }) {
   // an agent's message has a filled dot in its role colour; a person's a hollow ring: no face here
   if (speaker.person) return html`<div class="th-gutter"><span class="msg-ring" title=${speaker.title} aria-hidden="true"></span></div>`;
   return html`<div class="th-gutter"><${SpeakerMark} speaker=${speaker} /></div>`;
-}
-
-export function ItemHeader({ header: h, brief, onCopy, question }) {
-  const tone = STATE_TONE[h.state] || '';
-  return html`<header class=${cx('th-head', question && 'is-question')}>
-    <div class="th-head-row">
-      <i class=${cx('th-mark', tone && 'is-' + tone)} aria-hidden="true">${h.state === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[h.state] || '○'}</i>
-      ${question ? html`<b class="th-title">Question</b>` : html`<b class="th-title">${h.title}</b>`}
-      ${question ? null : html`<span class="sb-who" style=${'--sb-hue: ' + (ROLE_HUE[h.role] || 'var(--text-faint)')}>${h.role}</span>`}
-      ${!question && h.group ? html`<span class="sb-who" title="Feature group">${h.group}</span>` : null}
-      <span class=${cx('th-state', tone && 'is-' + tone)}>${h.label}</span>
-      <span class="th-meta">${question ? '' : h.meta}${h.command ? html` <button type="button" class="th-copy" title=${'Copy: ' + h.command}
-        onClick=${() => onCopy(h.command)}>copy</button>` : null}</span>
-    </div>
-    ${brief ? html`<div class="th-brief"><span class="th-brief-l">Brief</span><span dangerouslySetInnerHTML=${raw(renderInline(brief.text))}></span>
-      ${brief.author ? html`<span class="th-faint"> — ${brief.author}${brief.ts ? ', ' + fmtClock(brief.ts) : ''}</span>` : null}</div>` : null}
-  </header>`;
 }
 
 function Changes({ git, ctx }) {
@@ -209,8 +191,9 @@ function Resolved({ b, keys }) {
 }
 
 // Slack's line under a thread's first message: "4 replies" and a rule
-function ReplyCount({ n }) {
-  return html`<div class="th-count"><span>${n + (n === 1 ? ' reply' : ' replies')}</span></div>`;
+function ReplyCount({ n, human }) {
+  const w = human ? (n === 1 ? 'comment' : 'comments') : n === 1 ? 'reply' : 'replies';
+  return html`<div class="th-count"><span>${n + ' ' + w}</span></div>`;
 }
 
 function Record({ e }) {
@@ -224,28 +207,6 @@ function Record({ e }) {
       <div class="th-text" dangerouslySetInnerHTML=${raw(lead(text))}></div>
     </div>
   </article>`;
-}
-
-// A question's thread opens with the question itself: the asking agent's message "@you …" (the director item
-// that raised it, else the author of the message it hangs under), as on the main thread.
-function Question({ task, item }) {
-  const ask = askerOf(task, item);
-  const parent = item.under ? entriesOf(task).find((e) => e.id === item.under) : null;
-  const sp = speakerModel({ author: questionAuthor(item, ask, parent) });
-  const p = item.payload, more = typeof p === 'string' ? p : p && typeof p === 'object' ? p.target || p.prompt || '' : '';
-  return html`<article class="th-msg is-question">
-    <${Gutter} speaker=${sp} />
-    <div class="th-body">
-      <div class="th-msg-head"><${SpeakerName} speaker=${sp} /><span class="th-faint">question${item.added_at ? ' · ' + fmtClock(item.added_at) : ''}</span></div>
-      <div class="th-text"><span class="mention">@you</span> ${item.title || item.key}</div>
-      ${more ? html`<div class="th-text th-sub" dangerouslySetInnerHTML=${raw(lead(more))}></div>` : null}
-    </div>
-  </article>`;
-}
-
-function QuestionStatus({ item, thread, task }) {
-  const st = questionStatus(item, thread, task);
-  return st ? html`<div class=${cx('th-status', 'is-' + st.tone)}>${st.text}</div>` : null;
 }
 
 // Where the item sits (work-item-forms.md §3.1): the container it is inside, and the items a container holds,
@@ -262,27 +223,186 @@ function Nest({ task, item }) {
   </div>`;
 }
 
-export function ItemView({ task, item, thread, header, composerReason, dockStatus, ctx }) {
+const goalOf = (item) => {
+  const f = item.form && (item.form.fields || []).find((x) => x.name === 'goal');
+  return String((f && f.value) || item.title || item.key);
+};
+
+// The declared input of the item: the goal after its first line, else the payload's target and success
+// criterion, then the creator-locked fields other than the goal.
+function inputOf(item) {
+  const first = goalOf(item).split('\n')[0].trim();
+  const goal = goalOf(item).split('\n').slice(1).join('\n').trim();
+  const p = item.payload;
+  const target = typeof p === 'string' ? p : p && typeof p === 'object' ? p.target || p.prompt || '' : '';
+  const success = p && typeof p === 'object' ? p.success || '' : '';
+  const body = goal || (String(target).trim() !== first ? String(target).trim() : '');
+  const values = (item.form && item.form.values) || {};
+  const locked = ((item.form && item.form.fields) || []).filter((f) => f.locked && f.name !== 'goal' && f.fill !== 'person')
+    .map((f) => ({ name: f.label || f.name, value: f.value !== undefined && f.value !== null && f.value !== '' ? f.value : values[f.name] }))
+    .filter((f) => !(f.value === undefined || f.value === null || f.value === '' || (Array.isArray(f.value) && !f.value.length)));
+  return { first, body, success: String(success).trim(), locked };
+}
+
+const showVal = (v) => (Array.isArray(v) ? v.join(', ') : typeof v === 'object' && v ? JSON.stringify(v) : String(v));
+
+// The filled output fields of the form (not goal / summary / refs): short values as tags, long text as rows.
+function FormValues({ item }) {
+  const vals = (item.form && item.form.values) || {};
+  const rows = Object.keys(vals).filter((k) => k !== 'goal' && k !== 'summary' && k !== 'refs')
+    .filter((k) => { const v = vals[k]; return !(v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)); })
+    .map((k) => [k, showVal(vals[k])]);
+  if (!rows.length) return null;
+  const short = rows.filter(([, v]) => v.length <= 40 && v.indexOf('\n') < 0), long = rows.filter(([, v]) => !(v.length <= 40 && v.indexOf('\n') < 0));
+  return html`<div class="th-card-fields">
+    ${short.length ? html`<div class="th-card-tags">${short.map(([k, v]) => html`<span key=${k} class="th-card-tag" data-field=${k}>[${k}: ${v}]</span>`)}</div>` : null}
+    ${long.map(([k, v]) => html`<div key=${k} class="th-card-kv" data-field=${k}><span class="th-card-k">${k}</span><span class="th-card-v">${v}</span></div>`)}
+  </div>`;
+}
+
+function PriorAttempt({ t, itemKey, taskId }) {
+  const key = 'prior:' + taskId + ':' + itemKey + ':' + t.n;
+  const open = !!expand.get(key);
+  const word = t.failure && t.outcome === t.failure.outcome ? t.failure.outcome : OUTCOME_WORD[t.outcome] || t.outcome;
+  const e = t.report || t.blocked;
+  return html`<div class=${cx('th-prior', open && 'is-open')} data-prior=${t.n}>
+    <div class="th-fold" role="button" tabindex="0" title=${open ? 'Fold this attempt' : 'Show this attempt'} onClick=${() => expand.set(key, !open)}
+      onKeyDown=${(ev) => { if (ev.key === 'Enter') expand.set(key, !open); }}>
+      <span class="th-chev">${open ? '▾' : '▸'}</span>
+      <span class="th-faint">turn ${t.n} · ${word} · ${fmtClock(t.ts)}</span>
+      ${turnHeadline(t) ? html`<span class="th-fold-pv">— ${turnHeadline(t)}</span>` : null}
+    </div>
+    ${open ? html`<div class="th-prior-body">
+      ${e ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(lead(e.reason || e.summary))}></div>` : null}
+      ${t.failure ? html`<${Failure} t=${t} />` : null}
+      ${!e && !t.failure ? html`<div class="th-faint">The run ended without a report.</div>` : null}
+    </div>` : null}
+  </div>`;
+}
+
+// One line of execution facts under the output. parts: strings or vnodes.
+function Foot({ parts }) {
+  const ps = parts.filter(Boolean);
+  return ps.length ? html`<div class="th-card-foot">${ps.map((p, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${p}<//>`)}</div>` : null;
+}
+
+function nextTarget(task, item, ctx) {
+  const n = item.next_chosen;
+  const key = Array.isArray(n) ? n[0] : n;
+  if (!key) return html`<span class="th-next" data-next="planner">next → planner</span>`;
+  if (key === 'done') return html`<span class="th-next" data-next="done">next → done</span>`;
+  return html`<a class="th-next" data-next=${key} href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(key)}>next → ${key}</a>`;
+}
+
+function CopySid({ sid, ctx }) {
+  return html`<${Fragment}>session ${shortSid(sid)} <button type="button" class="th-copy" title=${'Copy ' + sid} onClick=${() => ctx.copyText(sid)}>copy</button><//>`;
+}
+const shortSid = (sid) => String(sid || '').slice(0, 8);
+
+// The item as one card (docs/design/work-item-ui-unification.md §4.1): what was declared at creation (header and
+// input), then, under `↳`, what came of it: the report, its form fields, files and changes, and the run facts.
+function ItemFullCard({ task, item, thread, ctx }) {
   const keys = itemsOf(task).map((i) => i.key);
-  const question = item.role === 'human';
-  // A thread root (the item waits for a person, or did) is a conversation: its result, what it asks, the
-  // replies. The crumb above already names it, so it has no header; its brief shows only while nothing else
-  // says what the item is (it has a target and nothing ran or reported yet).
-  const root = thread.isRoot && !question;
-  const brief = question ? null : briefText(item, thread.brief);
-  const p = item.payload, hasTarget = !!(typeof p === 'string' ? p : p && (p.target || p.prompt || p.success));
-  const n = replyCount(thread, question);
-  const first = question ? -1 : thread.blocks.findIndex(isMessageBlock);   // the divider follows the first message
-  const said = thread.blocks.some((b) => b.kind === 'turn' || b.kind === 'ask' || (b.e && b.e.action === 'REPORT'));
-  return html`<div class="th-view" key=${task.id + '/' + item.key}>
+  const human = item.role === 'human';
+  const st = item.state === 'done' ? 'done' : storyState(item);
+  const tone = STATE_TONE[st] || '';
+  const inp = inputOf(item);
+  const card = thread.card || {}, pt = card.primaryTurn, out = card.output;
+  const asker = human ? askerOf(task, item) : null;
+  const who = human ? (item.state === 'done' ? (asker.role || item.added_by || 'agent') + ' asked' : (asker.role || item.added_by || 'agent') + ' asks you') : item.role || 'agent';
+  const hue = ROLE_HUE[human ? asker.role : item.role] || 'var(--text-faint)';
+  const hasForm = hasCard(item), open = human && item.state !== 'done' && item.state !== 'dropped';
+  const after = item.after || [];
+  const decl = [];
+  if (after.length) decl.push(html`<span key="after">after ${after.map((k, i) => html`<${Fragment} key=${k}>${i ? ', ' : ''}<a class="th-after" href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(k)}>${k}</a><//>`)}</span>`);
+  if (item.template) decl.push(html`<span key="template">template ${item.template}</span>`);
+  if (item.added_at) decl.push(html`<span key="added" title=${fmtFull(item.added_at)}>${fmtClock(item.added_at)}</span>`);
+  const rep = pt && pt.report;
+  const files = rep ? entryFiles(rep).map(ctx.fileModel) : out && out.e ? entryFiles(out.e).map(ctx.fileModel) : [];
+  const git = (pt && pt.git) || item.git;
+  const sid = pt ? pt.sid : '';
+  const rid = (rep && rep.id) || (out && out.e && out.e.id) || '';
+  const finishTs = pt && pt.finish && pt.finish.timestamp ? pt.finish.timestamp : (out && out.e && out.e.timestamp) || (rep && rep.timestamp) || 0;
+  const model = pt && pt.model;
+  const turns = item.turns || thread.turns.length;
+  const cost = typeof item.cost_usd === 'number' && item.cost_usd > 0 ? '$' + item.cost_usd.toFixed(3) : pt && pt.cost !== null && pt.cost !== undefined ? '$' + pt.cost.toFixed(3) : '';
+  const files_ = files.length || (git && (git.files || []).length) ? html`<div class="th-files">
+    <${FileLinks} files=${files} cls="th-file-links" ctx=${ctx} /><${Changes} git=${git} ctx=${ctx} /></div>` : null;
+  let output = null;
+  if (st === 'done') {
+    const text = out ? (out.kind === 'turn' ? (out.turn.report && out.turn.report.summary) : out.text) : (item.form && item.form.values && item.form.values.summary) || item.result;
+    const foot = human
+      ? [finishTs ? fmtClock(finishTs) : '', out && out.author ? 'answered by ' + out.author : '', rid, nextTarget(task, item, ctx)]
+      : [finishTs ? fmtClock(finishTs) : '', model, plural(turns, 'turn'), pt && pt.secs !== null ? pt.secs + 's' : '', cost,
+        item.yields > 0 ? plural(item.yields, 'yield') : '', sid ? html`<${CopySid} sid=${sid} ctx=${ctx} />` : '', rid, nextTarget(task, item, ctx)];
+    output = html`<div class="th-card-out is-done">
+      ${text ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(lead(text))}></div>` : html`<div class="th-faint">Done.</div>`}
+      <${FormValues} item=${item} />${files_}<${Foot} parts=${foot} />
+    </div>`;
+  } else if (st === 'blocked') {
+    const b = pt && pt.blocked;
+    const reason = (b && (b.reason || b.summary)) || item.result || '';
+    output = html`<div class="th-card-out is-blocked">
+      <div class="th-q is-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderInline(String(reason)))}></span></div>
+      ${pt && pt.failure ? html`<${Failure} t=${pt} />` : null}${files_}
+      <${Foot} parts=${[finishTs ? fmtClock(finishTs) : '', model, plural(turns, 'turn'), pt && pt.secs !== null ? pt.secs + 's' : '', cost,
+        sid ? html`<${CopySid} sid=${sid} ctx=${ctx} />` : '', rid]} />
+    </div>`;
+  } else if (st === 'running') {
+    const run = thread.turns[thread.turns.length - 1] || null;
+    output = html`<${RunningOut} t=${run} item=${item} ctx=${ctx} />`;
+  } else if (open && hasForm) {
+    output = html`<div class="th-card-out is-open"><${HumanCard} task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${true} hideGoal=${true} /></div>`;
+  } else if (open || item.waits_for) {
+    const approval = item.waits_for === 'approval';
+    output = html`<div class="th-card-out is-waiting th-faint">${approval ? 'Waiting for your approval…' : 'Waiting for your answer…'}</div>`;
+  } else if (item.state === 'dropped') {
+    output = html`<div class="th-card-out is-dropped th-faint">Dropped</div>`;
+  } else {
+    output = html`<div class="th-card-out is-waiting th-faint">${st === 'waiting' || (item.after || []).length && st === 'planned' ? 'Waiting for dependencies…' : 'Waiting to start…'}</div>`;
+  }
+  return html`<section class=${cx('th-card', 'is-' + st)} data-card-item=${item.key}>
     <${Nest} task=${task} item=${item} />
-    ${question || root ? null : html`<${ItemHeader} header=${header} brief=${brief} onCopy=${ctx.copyText} />`}
-    ${root && hasTarget && !said ? html`<div class="th-brief is-alone"><span class="th-brief-l">Brief</span><span dangerouslySetInnerHTML=${raw(renderInline(brief.text))}></span></div>` : null}
+    <header class="th-card-head">
+      <div class="th-head-row">
+        <i class=${cx('th-mark', tone && 'is-' + tone)} aria-hidden="true">${st === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[st] || '○'}</i>
+        <span class="sb-who" style=${'--sb-hue: ' + hue}>${who}</span>
+        <b class="th-title">${inp.first}</b>
+        ${item.group ? html`<span class="sb-who" title="Feature group">${item.group}</span>` : null}
+      </div>
+      ${decl.length ? html`<div class="th-card-decl th-faint">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</div>` : null}
+    </header>
+    ${inp.body || inp.success || inp.locked.length ? html`<div class="th-card-in">
+      ${inp.body ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(lead(inp.body))}></div>` : null}
+      ${inp.success ? html`<div class="th-text th-sub"><b>Success:</b> <span dangerouslySetInnerHTML=${raw(renderInline(inp.success))}></span></div>` : null}
+      ${inp.locked.map((f) => html`<div key=${f.name} class="th-card-kv"><span class="th-card-k">${f.name}</span><span class="th-card-v">${showVal(f.value)}</span></div>`)}
+    </div>` : null}
+    ${(card.priorAttempts || []).length ? html`<div class="th-priors">${card.priorAttempts.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
+    ${output}
+  </section>`;
+}
+
+function RunningOut({ t, item, ctx }) {
+  useTick(1000);
+  const w = t && t.ts ? workingLine(t.ts, Date.now() / 1000) : { text: 'working…' };
+  const note = t && t.notes && t.notes.length ? t.notes[t.notes.length - 1] : null;
+  return html`<div class="th-card-out is-running">
+    <div class="th-wait"><${Icon} name="dots" /> <span class="th-faint">${w.text}</span></div>
+    ${note ? html`<div class="th-text th-faint" dangerouslySetInnerHTML=${raw(renderInline(String(note.summary || '')))}></div>` : null}
+    <${Foot} parts=${[t && t.model, t ? 'turn ' + t.n : '', t && t.sid ? html`<${CopySid} sid=${t.sid} ctx=${ctx} />` : '']} />
+  </div>`;
+}
+
+// Below the card only the discussion: replies, the agent's comments, turns a reply started, closing notes.
+export function ItemView({ task, item, thread, composerReason, ctx }) {
+  const keys = itemsOf(task).map((i) => i.key);
+  const n = thread.messageCount;
+  const blocks = thread.discussionBlocks;
+  return html`<div class="th-view" key=${task.id + '/' + item.key}>
+    <${ItemFullCard} task=${task} item=${item} thread=${thread} ctx=${ctx} />
     <div class="th-convo">
-      ${question ? html`<${Question} task=${task} item=${item} />` : null}
-      ${question && n ? html`<${ReplyCount} n=${n} />` : null}
-      ${thread.blocks.length || question ? null : html`<div class="th-empty">Nothing has run yet${item.state === 'waiting' ? ': the item waits for its dependencies' : ''}.</div>`}
-      ${thread.blocks.map((b, bi) => html`<${Fragment} key=${b.kind + ':' + (b.e ? b.e.id : b.turn ? b.turn.n : b.c ? b.c.id : bi)}>${(() => {
+      ${n > 0 ? html`<${ReplyCount} n=${n} human=${item.role === 'human'} />` : null}
+      ${blocks.map((b, bi) => html`<${Fragment} key=${b.kind + ':' + (b.e ? b.e.id : b.turn ? b.turn.n : b.c ? b.c.id : bi)}>${(() => {
         if (b.kind === 'session') return html`<div key=${'s' + b.turn.n} class="th-sys" title=${b.turn.sid}>${b.label}</div>`;
         if (b.kind === 'turn') return html`<${Turn} key=${'t' + b.turn.n} t=${b.turn} folded=${b.folded} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />`;
         if (b.kind === 'comment') return html`<${Comment} key=${'c' + b.c.id} c=${b.c} keys=${keys} ctx=${ctx} />`;
@@ -292,10 +412,8 @@ export function ItemView({ task, item, thread, header, composerReason, dockStatu
         if (b.kind === 'exhausted') return html`<div key=${b.e.id} class="th-sys is-warn" title=${b.e.reason || ''}>restarts ran out · the item waits for your reply</div>`;
         if (b.kind === 'event') return html`<div key=${b.e.id} class="th-sys">${b.label}${b.text ? ' · ' + b.text.split('\n')[0] : ''}</div>`;
         return html`<${Record} key=${b.e.id} e=${b.e} />`;
-      })()}${bi === first && n ? html`<${ReplyCount} n=${n} />` : null}<//>`)}
-      ${item.role === 'human' && item.form ? html`<${HumanCard} task=${task} item=${item} thread=${thread} ctx=${ctx} />` : null}
+      })()}<//>`)}
       ${composerReason ? html`<div class="th-sys">${composerReason}</div>` : null}
-      ${thread.isRoot && !dockStatus ? html`<${QuestionStatus} item=${item} thread=${thread} task=${task} />` : null}
     </div>
   </div>`;
 }

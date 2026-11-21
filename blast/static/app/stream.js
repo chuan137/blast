@@ -4,7 +4,7 @@ import { h } from 'preact';
 import { html } from './html.js';
 import { Block } from './html-bridge.js';
 import { DaySep, Message, EventRow } from './blocks.js';
-import { StoryBlock, PriorBlock, AgentCard, QuestionBlock } from './story.js';
+import { StoryBlock, AgentCard } from './story.js';
 import { NeedsYou } from './right-timeline.js';
 import { useState } from 'preact/hooks';
 
@@ -36,7 +36,7 @@ function PlannerBox({ model: m, ctx }) {
   return html`<div class="planner-box"><div class="planner-box-l">Director</div><div class="planner-box-bar">${body}</div></div>`;
 }
 
-const KINDS = { sep: DaySep, msg: Message, evt: EventRow, story: StoryBlock, prior: PriorBlock, card: AgentCard, question: QuestionBlock,
+const KINDS = { sep: DaySep, msg: Message, evt: EventRow, story: StoryBlock, card: AgentCard,
   needs: NeedsBlock, planner: PlannerBox };
 
 export function Stream({ blocks, taskId, emptyHtml, ctx }) {

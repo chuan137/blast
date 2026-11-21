@@ -294,16 +294,6 @@ assert.equal(msg.querySelector('.msg-author').textContent, 'Chuan'); assert.equa
 stream([{ key: 'm', kind: 'msg', model: msgModel({ person: true, name: 'You', initials: '', via: '', title: 'human' }) }]); await tick();
 assert.ok(c.querySelector('.face svg'), '"You" gets a figure'); assert.equal(c.querySelector('.msg-via'), null);
 
-// a finished attempt folds to one line and opens on click
-const prior = { key: 'prior:T:bot:1', eid: 'prior:bot:1', attempt: 1, hue: 'x', anchors: [], mark: '✕', title: 'Bot', role: 'implementer',
-  model: '', tag: 'attempt 1 · blocked', head: 'Cannot reach', meta: '@1', bodyHtml: '<p>why</p>', files: [], retryHtml: '<p>again</p>' };
-stream([{ key: 'p', kind: 'prior', model: prior }]); await tick();
-const pb = c.querySelector('.sb-prior'); assert.ok(!pb.classList.contains('is-open'));
-assert.equal(pb.querySelector('.sb-head').getAttribute('title'), 'Click to expand attempt 1');
-pb.querySelector('.sb-head').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); await tick();
-assert.ok(pb.classList.contains('is-open')); assert.equal(pb.querySelector('.sb-head').getAttribute('title'), 'Click to collapse attempt 1');
-assert.ok(pb.querySelector('.sb-prior-retry').textContent.includes('again'));
-
 // a file link opens the file; one with nothing to open is plain text
 stream([{ key: 's', kind: 'story', model: story({ files: [{ path: 'a.py', key: 'a.py', modified: true, interactive: true }, { path: 'b.py', key: 'b.py', modified: false, interactive: false }] }) }]); await tick();
 const fl = c.querySelectorAll('.sb-files .file-link');
