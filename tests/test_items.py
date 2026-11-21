@@ -80,7 +80,7 @@ def add(b, *items, **kw):
 # -- records --------------------------------------------------------------------------------
 
 def test_new_actions_are_message_actions():
-    assert {"ITEM", "DROP", "RETRY", "HOLD", "RELEASE", "APPROVE"} <= MESSAGE_ACTIONS
+    assert {"ITEM", "DROP", "RETRY"} <= MESSAGE_ACTIONS and not {"ASK", "APPROVE", "RESOLVE"} & MESSAGE_ACTIONS
 
 
 def test_items_of_reads_fields_in_board_order():
@@ -89,7 +89,7 @@ def test_items_of_reads_fields_in_board_order():
     assert list(got) == ["b", "a"]
     assert got["b"] == Item(key="b", title="b", role="explorer", model="opus", after=("a",), final=True,
                             payload={"x": 1}, group="g")
-    assert got["a"].after == () and got["a"].max_attempts == 3 and got["a"].approve is False
+    assert got["a"].after == () and got["a"].max_attempts == 3
 
 
 # -- item state: one test per row -------------------------------------------------------------
@@ -105,13 +105,6 @@ def test_state_human_item_is_never_ready():
     b = Board().item("q", role="human")
     assert state(b, "q") == "waiting"
     assert ready(b.task) == []
-
-
-def test_state_approve_item_needs_approval():
-    b = Board().item("w", approve=True)
-    assert state(b, "w") == "waiting"
-    b.add("APPROVE", item="w")
-    assert state(b, "w") == "ready"
 
 
 def test_state_held_task_has_no_ready_items():
@@ -133,9 +126,6 @@ def test_open_reply_lists_the_earlier_unsettled_replies_since_the_last_run():
     b = Board().item("a").reply("a", "one").reply("a", "two").report("a").reply("a", "three").reply("a", "four")
     got = open_reply(b.task, "a")  # "one" and "two" were settled by the REPORT written outside a run
     assert got["ran"] is False and [e["text"] for e in got["earlier"]] == ["three"] and got["text"] == "four"
-    b = Board().item("a").start("a").add("ASK", item="a", question="Q?").finish("a").reply("a", "x").reply("a", "y")
-    got = open_reply(b.task, "a")
-    assert got["question"] == "Q?" and [e["text"] for e in got["earlier"]] == ["x"]
     b = Board().item("a").start("a").finish("a")
     for i in range(7):
         b.reply("a", f"r{i}", refs=["@a"] if i == 6 else [])
@@ -188,7 +178,6 @@ def test_no_comment_turn_on_a_done_dropped_blocked_or_unasked_question():
     assert not comment_due(_question().item("r", role="human", by="ghost").reply("r", open=True).task, "r")
     assert not comment_due(b.task, "p")  # not a question
     assert not comment_due(_question().reply("q", open=True).add("DROP", keys=["q"]).task, "q")
-    assert not comment_due(_question().reply("q", open=True).add("RESOLVE", item="q").task, "q")
     rejected = _question().add("HUMAN_REPLY", item="q", text="no", reject=True).blocked("q")
     assert state(rejected, "q") == "blocked" and not comment_due(rejected.task, "q")
 
@@ -219,26 +208,6 @@ def _root_comment(b, key, outcome=None, role="explorer"):
         b.entries.append({"id": f"t1#{len(b.entries) + 1}", "kind": "event", "action": AGENT_FINISHED,
                           "started": sid, "outcome": outcome, "data": {"result": "Pick B: it is smaller."}})
     return b
-
-
-def test_a_failed_comment_turn_on_a_root_waits_for_a_comment_retry_that_touches_nothing_else():
-    b = Board().item("a", max_attempts=1).start("a").add("ASK", item="a", question="Q?").finish("a")
-    b.reply("a", "Hm?", open=True)
-    _root_comment(b, "a", outcome="error")
-    assert not comment_due(b.task, "a")
-    b.add("RETRY", item="a", comment=True)
-    assert comment_due(b.task, "a") and state(b, "a") == "waiting"   # the ASK is still open
-    b.blocked("a")
-    b.add("RETRY", item="a", comment=True)
-    assert state(b, "a") == "blocked"                                # a comment RETRY clears no block
-
-
-def test_thread_comments_lists_people_and_the_agents_good_comments():
-    b = Board().item("a").start("a").add("ASK", item="a", question="Q?").finish("a").reply("a", "Hm?", open=True)
-    _root_comment(b, "a", outcome="ok")
-    _root_comment(b.reply("a", "And?", open=True), "a", outcome="error")
-    assert [(c["agent"], c["text"]) for c in thread_comments(b.entries, "a")] == [
-        (False, "Hm?"), (True, "Pick B: it is smaller."), (False, "And?")]
 
 
 def test_unknown_key_is_a_key_error():
@@ -281,12 +250,12 @@ def test_ready_skips_running_items():
 # -- waiting on a person, idle ----------------------------------------------------------------
 
 def test_waits_on_person_needs_dependencies_done():
-    b = Board().item("a").item("q", role="human", after=["a"]).item("w", approve=True, after=["a"])
-    assert not waits_on_person(b.task, "q") and not waits_on_person(b.task, "w")
+    b = Board().item("a").item("q", role="human", after=["a"])
+    assert not waits_on_person(b.task, "q")
     b.report("a")
-    assert waits_on_person(b.task, "q") and waits_on_person(b.task, "w")
-    b.add("APPROVE", item="w").add("HUMAN_REPLY", item="q", text="ok", reject=False)
-    assert not waits_on_person(b.task, "q") and not waits_on_person(b.task, "w")
+    assert waits_on_person(b.task, "q")
+    b.add("HUMAN_REPLY", item="q", text="ok", reject=False)
+    assert not waits_on_person(b.task, "q")
 
 
 def test_idle_empty_task_and_busy_tasks():
@@ -304,11 +273,9 @@ def test_idle_when_everything_is_finished():
 def test_person_item_keeps_task_from_idle_once_dependencies_are_done():
     b = Board().item("a").report("a").item("q", role="human", after=["a"])
     assert not idle(b.task)
-    b = Board().item("a").report("a").item("w", approve=True, after=["a"])
-    assert not idle(b.task)
 
 
-@pytest.mark.parametrize("gated", [{"role": "human"}, {"approve": True}])
+@pytest.mark.parametrize("gated", [{"role": "human"}])
 def test_person_item_with_blocked_dependency_does_not_keep_task_from_idle(gated):
     b = Board().item("a").blocked("a").item("g", after=["a"], **{"role": "explorer", **gated})
     assert state(b, "g") == "waiting" and not waits_on_person(b.task, "g")
@@ -485,7 +452,7 @@ def test_add_rejects_nothing_partially():
 
 
 def test_item_round_trips_through_to_fields():
-    it = mk("a", model="opus", after=("x",), final=True, approve=True, payload=[1], group="g", max_attempts=2)
+    it = mk("a", model="opus", after=("x",), final=True, payload=[1], group="g", max_attempts=2)
     assert Item.from_record(it.to_fields()) == it
 
 

@@ -1,0 +1,346 @@
+"""Work-item forms: field model, built-in templates, validation and ``next`` resolution
+(docs/design/work-item-forms.md section 4).
+
+Every work item carries one form. A creator (planner or parent agent) fills the locked input
+fields (``goal``, ``files``) when it adds the item, optionally edits the template's fields
+(recorded by ``diff_template``), and the executing agent fills the rest and reports it. This module
+is pure data: it does not read the board and the scheduler does not look inside a form.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field, fields as dc_fields, replace
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+
+FIELD_TYPES = ("text", "choice", "number", "ref")
+REF_KINDS = ("file", "record", "url", "pr", "commit")
+FILLERS = ("creator", "agent", "person")
+SUMMARY_MAX_CHARS = 1500
+DONE = "done"
+
+_URL_RE = re.compile(r"^https?://\S+$")
+_PR_RE = re.compile(r"^(?:#?\d+|https?://\S+)$")
+
+
+class FormRejected(ValueError):
+    """A form that breaks its schema; the message lists every problem."""
+
+    def __init__(self, errors: Sequence[str]):
+        self.errors = list(errors)
+        super().__init__("; ".join(self.errors))
+
+
+@dataclass(frozen=True)
+class Field:
+    """One field of a form. ``core`` fields are essential: a missing one rejects the write,
+    a missing extension field only warns. ``value`` is what the creator prefilled."""
+    name: str
+    type: str = "text"
+    label: str = ""
+    multi: bool = False
+    kind: Optional[str] = None  # ref fields: one of REF_KINDS
+    options: Tuple[str, ...] = ()  # choice fields
+    recommended: Optional[str] = None
+    required: bool = False
+    fill: str = "agent"
+    locked: Optional[bool] = None  # None: locked when ``fill`` is creator
+    core: bool = False
+    value: Any = None
+
+    def __post_init__(self) -> None:
+        if not re.match(r"^[a-z][a-z0-9_]*$", self.name or ""):
+            raise ValueError(f"invalid field name {self.name!r}")
+        if self.type not in FIELD_TYPES:
+            raise ValueError(f"field {self.name!r}: type must be one of {', '.join(FIELD_TYPES)}, got {self.type!r}")
+        if self.fill not in FILLERS:
+            raise ValueError(f"field {self.name!r}: fill must be one of {', '.join(FILLERS)}, got {self.fill!r}")
+        if self.type == "choice":
+            if not self.options:
+                raise ValueError(f"choice field {self.name!r} needs options")
+            if self.recommended is not None and self.recommended not in self.options:
+                raise ValueError(f"field {self.name!r}: recommended {self.recommended!r} is not an option")
+        elif self.options:
+            raise ValueError(f"field {self.name!r}: only choice fields have options")
+        if self.type == "ref":
+            if self.kind is not None and self.kind not in REF_KINDS:
+                raise ValueError(f"field {self.name!r}: kind must be one of {', '.join(REF_KINDS)}, got {self.kind!r}")
+        elif self.kind is not None:
+            raise ValueError(f"field {self.name!r}: only ref fields have a kind")
+
+    @property
+    def is_locked(self) -> bool:
+        return self.fill == "creator" if self.locked is None else self.locked
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> "Field":
+        known = {f.name for f in dc_fields(cls)}
+        unknown = sorted(set(d) - known)
+        if unknown:
+            raise ValueError(f"unknown field attributes: {', '.join(unknown)}")
+        kw = dict(d)
+        kw["options"] = tuple(kw.get("options") or ())
+        return cls(**kw)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Only what differs from the defaults (plus name and type), so records stay small."""
+        out: Dict[str, Any] = {"name": self.name, "type": self.type}
+        for f in dc_fields(self):
+            v = getattr(self, f.name)
+            if f.name in out or v == f.default:
+                continue
+            out[f.name] = list(v) if isinstance(v, tuple) else v
+        return out
+
+
+@dataclass(frozen=True)
+class Template:
+    """A named, versioned list of fields: ``reviewer@1``."""
+    name: str
+    version: int
+    fields: Tuple[Field, ...]
+
+    @property
+    def id(self) -> str:
+        return f"{self.name}@{self.version}"
+
+    def field(self, name: str) -> Optional[Field]:
+        return next((f for f in self.fields if f.name == name), None)
+
+
+def _common() -> List[Field]:
+    return [
+        Field("goal", "text", "What this item is for; the first line is its title.", required=True,
+              fill="creator", core=True),
+        Field("summary", "text", f"What happened and what comes next, at most {SUMMARY_MAX_CHARS} characters.",
+              required=True, core=True),
+        Field("refs", "ref", "Records, files or links the reader should look at.", multi=True),
+    ]
+
+
+def _role(name: str, *extra: Field) -> Template:
+    return Template(name, 1, tuple(_common() + list(extra)))
+
+
+BUILTIN_TEMPLATES: Dict[str, Template] = {t.name: t for t in (
+    _role("explorer",
+          Field("findings", "text", "What you found out.", required=True),
+          Field("recommendation", "choice", "Which way to go.", options=("proceed", "rework", "stop"))),
+    _role("implementer",
+          Field("files", "ref", "Files to change.", multi=True, kind="file", fill="creator"),
+          Field("pr", "ref", "The pull request, when the item delivers one.", kind="pr")),
+    _role("reviewer",
+          Field("verdict", "choice", "Does the work pass?", options=("pass", "fail"), required=True, core=True),
+          Field("findings", "text", "What you found wrong or worth keeping.")),
+    _role("chair",
+          Field("topic", "text", "What the meeting decides.", fill="creator"),
+          Field("decision", "text", "What was decided.", required=True),
+          Field("rationale", "text", "Why."),
+          Field("dissent", "text", "Positions that did not carry.")),
+    _role("discussant",
+          Field("stance", "text", "Your position.", required=True),
+          Field("arguments", "text", "Why you hold it."),
+          Field("changed_mind", "choice", "Did the others change your mind?", options=("yes", "no"))),
+    Template("human", 1, tuple(
+        Field(f.name, f.type, f.label, fill="person", required=f.required, core=f.core,
+              multi=f.multi) if f.name != "goal" else f for f in _common())),
+)}
+
+
+def parse_template_id(ref: str) -> Tuple[str, Optional[int]]:
+    """``reviewer@2`` -> ("reviewer", 2); ``reviewer`` -> ("reviewer", None)."""
+    name, sep, ver = (ref or "").partition("@")
+    if not name or (sep and not ver.isdigit()):
+        raise ValueError(f"invalid template id {ref!r}: use name or name@version")
+    return name, int(ver) if sep else None
+
+
+def load_templates(config: Optional[Mapping[str, Any]] = None) -> Dict[str, Template]:
+    """The built-in templates with the project's overrides applied.
+
+    ``config`` maps a template name to ``{"version": int, "fields": [field, ...]}``; a field of an
+    existing name replaces it, a new one is added, ``{"name": x, "remove": true}`` drops one. Without
+    ``version`` the override bumps the built-in one by one. A name not built in defines a new template
+    on top of the common fields."""
+    out = dict(BUILTIN_TEMPLATES)
+    for name, spec in (config or {}).items():
+        base = out.get(name) or Template(name, 0, tuple(_common()))
+        by_name = {f.name: f for f in base.fields}
+        for raw in spec.get("fields") or ():
+            if raw.get("remove"):
+                by_name.pop(raw.get("name"), None)
+                continue
+            f = Field.from_dict(raw)
+            by_name[f.name] = f
+        version = spec.get("version", base.version + 1)
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ValueError(f"template {name!r}: version must be a positive integer")
+        out[name] = Template(name, version, tuple(by_name.values()))
+    return out
+
+
+def get_template(ref: str, templates: Optional[Mapping[str, Template]] = None) -> Template:
+    """The template ``ref`` names. A version other than the loaded one is an error: old versions
+    are not kept, the item's recorded ``template_diff`` and ``template`` id say what it used."""
+    name, ver = parse_template_id(ref)
+    t = (templates or BUILTIN_TEMPLATES).get(name)
+    if t is None:
+        raise ValueError(f"unknown template {name!r}")
+    if ver is not None and ver != t.version:
+        raise ValueError(f"template {name!r} is at version {t.version}, not {ver}")
+    return t
+
+
+def _as_field(f: Union[Field, Mapping[str, Any]]) -> Field:
+    return f if isinstance(f, Field) else Field.from_dict(f)
+
+
+def diff_template(base: Template, custom_fields: Sequence[Union[Field, Mapping[str, Any]]]) -> Dict[str, Any]:
+    """What a creator changed against ``base``: ``{"added": [field dict], "removed": [name],
+    "changed": {name: {attr: [old, new]}}}``; empty keys are left out, ``{}`` means no change."""
+    custom = {f.name: f for f in map(_as_field, custom_fields)}
+    mine = {f.name: f for f in base.fields}
+    out: Dict[str, Any] = {}
+    added = [f.to_dict() for n, f in custom.items() if n not in mine]
+    removed = [n for n in mine if n not in custom]
+    changed: Dict[str, Dict[str, List[Any]]] = {}
+    for n, f in custom.items():
+        if n in mine and f != mine[n]:
+            changed[n] = {a.name: [getattr(mine[n], a.name), getattr(f, a.name)] for a in dc_fields(Field)
+                          if getattr(mine[n], a.name) != getattr(f, a.name)}
+    for k, v in (("added", added), ("removed", removed), ("changed", changed)):
+        if v:
+            out[k] = v
+    return out
+
+
+def apply_template_diff(base: Template, diff: Mapping[str, Any]) -> Tuple[Field, ...]:
+    """The fields ``diff_template`` described: ``base`` with the diff applied."""
+    gone = set(diff.get("removed") or ())
+    changed = diff.get("changed") or {}
+    out: List[Field] = []
+    for f in base.fields:
+        if f.name in gone:
+            continue
+        if f.name in changed:
+            f = replace(f, **{a: (tuple(v[1]) if a == "options" else v[1]) for a, v in changed[f.name].items()})
+        out.append(f)
+    out.extend(Field.from_dict(d) for d in diff.get("added") or ())
+    return tuple(out)
+
+
+def goal_title(goal: Any) -> str:
+    """An item's title: the first non-empty line of its goal."""
+    for line in str(goal or "").splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def _empty(v: Any) -> bool:
+    return v is None or v == "" or v == []
+
+
+def _check_scalar(f: Field, v: Any, errors: List[str]) -> None:
+    if f.type == "text":
+        if not isinstance(v, str):
+            errors.append(f"{f.name}: expected text")
+        elif f.name == "summary" and len(v.strip()) > SUMMARY_MAX_CHARS:
+            errors.append(f"{f.name}: longer than {SUMMARY_MAX_CHARS} chars; move the detail to an attachment")
+    elif f.type == "choice":
+        if v not in f.options:
+            errors.append(f"{f.name}: {v!r} is not one of {', '.join(f.options)}")
+    elif f.type == "number":
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            errors.append(f"{f.name}: expected a number")
+    elif f.type == "ref":
+        if not isinstance(v, str) or not v.strip():
+            errors.append(f"{f.name}: expected a {f.kind or 'reference'} as text")
+        elif f.kind == "url" and not _URL_RE.match(v):
+            errors.append(f"{f.name}: {v!r} is not an http(s) url")
+        elif f.kind == "pr" and not _PR_RE.match(v):
+            errors.append(f"{f.name}: {v!r} is not a pull request url or number")
+
+
+def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str, Any], *, filler: str,
+                  complete: bool = True) -> Tuple[Dict[str, Any], List[str]]:
+    """Check ``values`` as written by ``filler`` against ``schema``; returns ``(form, warnings)`` where
+    ``form`` is the schema's prefilled values overlaid with ``values``.
+
+    - unknown fields, wrong types, values outside a choice's options: error;
+    - a field the filler may not fill (``fill`` is another role; a creator may prefill any field) or a
+      locked field changed from its prefilled value: error;
+    - when ``complete`` (a report, not a creator's draft), a ``required`` field the filler is to fill and
+      nobody filled: error if it is ``core``, else a warning.
+    Raises FormRejected listing every error."""
+    if filler not in FILLERS:
+        raise ValueError(f"filler must be one of {', '.join(FILLERS)}, got {filler!r}")
+    flds = schema.fields if isinstance(schema, Template) else tuple(schema)
+    by_name = {f.name: f for f in flds}
+    errors: List[str] = []
+    warnings: List[str] = []
+    form: Dict[str, Any] = {f.name: f.value for f in flds if f.value is not None}
+    bad: set = set()
+    for name, v in values.items():
+        f = by_name.get(name)
+        bad.add(name)
+        if f is None:
+            errors.append(f"{name}: not a field of this form")
+            continue
+        if _empty(v):
+            bad.discard(name)
+            continue
+        if f.is_locked and name in form and form[name] != v:
+            errors.append(f"{name}: locked, it was set to {form[name]!r}")
+            continue
+        if filler != "creator" and f.fill != filler and not (name in form and form[name] == v):
+            errors.append(f"{name}: filled by {f.fill}, not by {filler}")
+            continue
+        items = v if f.multi else [v]
+        if f.multi and not isinstance(v, list):
+            errors.append(f"{name}: expected a list")
+            continue
+        n_before = len(errors)
+        for one in items:
+            _check_scalar(f, one, errors)
+        if len(errors) == n_before:
+            form[name] = v
+            bad.discard(name)
+    if complete:
+        for f in flds:
+            if f.required and f.fill == filler and f.name not in bad and _empty(form.get(f.name)):
+                (errors if f.core else warnings).append(f"{f.name}: required, missing")
+    if errors:
+        raise FormRejected(errors)
+    return form, warnings
+
+
+Next = Union[None, str, List[str]]
+
+
+def _norm_next(n: Any) -> Next:
+    if n is None or n == "" or n == []:
+        return None
+    if isinstance(n, str):
+        return [n]
+    if isinstance(n, (list, tuple)) and all(isinstance(x, str) and x for x in n):
+        return list(n)
+    raise ValueError(f"next must be a key, a list of keys or empty, got {n!r}")
+
+
+def resolve_next_value(default_next: Any, form_values: Mapping[str, Any], explicit_next: Any = None) -> Next:
+    """The ``next`` a report takes effect with: a list of sibling keys (or ``["done"]``), or None for
+    empty (the harness wakes the planner, or a flow waits for a person).
+
+    ``explicit_next`` wins when given; None means not given, while ``""`` or ``[]`` says empty on
+    purpose. Otherwise the creator's ``default_next``: a key or list of keys, or a mapping
+    ``{choice value: next}`` looked up by the form's choice answer (``{pass: merge, fail: null}``).
+    A mapping is read against the form's values: the first one equal to a key of the mapping picks
+    the entry; no match is empty."""
+    if explicit_next is not None:
+        return _norm_next(explicit_next)
+    if isinstance(default_next, Mapping):
+        for v in form_values.values():
+            if isinstance(v, str) and v in default_next:
+                return _norm_next(default_next[v])
+        return None
+    return _norm_next(default_next)

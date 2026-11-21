@@ -9,18 +9,18 @@ auto task:
 
     running = running item keys on the board | item keys this scheduler reserved
     stop runs whose item is dropped
-    if idle(task, running): apply(task, task_handler(task).on_idle(task, why_idle(task)))
-    for item in ready(task, running): start_item(task, item, running)   # adds the key it reserves
+    close the ready containers (role-less items: report them with what their branch returned)
+    if idle(task, running): apply(task, on_idle(task, why_idle(task)))
+    for item in ready(task, running): start_item(task, item, running)   # a parent that yielded resumes
     for question in comments_due(task, running): start_comment(task, question, running)
 
-and per open task that is not auto (driven by hand), only its questions: finish its dead runs, then
-start the comment turns due (``_tend_questions``). Its items are never started (an item a person
-resolves on such a task is left ready) and its task handler is never called.
+A task that is not auto is left alone. A parent whose yielded children have all settled is ready again
+and starts with its session resumed and ``{child_key: form}`` as the yield's return (``yield_return``);
+that start is no attempt. A task that closes drops the items still ``staged``.
 
 Nothing is queued in memory: ready items are a query over the board, and every run is
 revalidated against the board under its lock when it is claimed. Besides item runs, an explicit
-caller may run a role on a task with no item (``submit`` without ``item``; ``run_once`` on a task
-driven by hand): an ad hoc run, keyed ``adhoc:<role>`` so it never collides with an item key.
+caller may run one item (``submit``, ``run_once``); there is no item-less run.
 
 A comment turn (docs/design/question-thread-plan.md) answers a person's comment (an ``open``
 reply) on an item that waits for a person (asked, awaiting approval, or a legacy ``human`` item), in
@@ -38,7 +38,7 @@ import os
 import signal
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
@@ -49,9 +49,9 @@ from ..agents.runs import HOST, Alive, pid_alive, reconcile_runs, run_is_active,
 from ..agents.traits import default_role_traits
 from ..core import BlastEngine
 from ..core.common import MSG
-from ..core.items import (DEFAULT_HARNESS_AUTHOR, blocked_by_tasks, HUMAN_REPLY, HUMAN_ROLE, Item, RoleTraits, comment_responder,
-                          comment_work, comments_due, idle, is_auto_task, is_comment_run, item_state, items_of,
-                          ready, why_idle)
+from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks, Item, RoleTraits, branch_returns,
+                          comment_responder, comment_work, comments_due, idle, is_auto_task, is_comment_run,
+                          item_state, items_of, ready, ready_containers, why_idle)
 from ..core.projects import list_projects
 from ..core.runs import pair_runs
 from .admit import (
@@ -67,7 +67,7 @@ from .admit import (
     run_item_gates,
 )
 from .calls import DEFERRED, DENIED, SKIPPED, AgentCall, Effect, run_entries
-from .handlers import Close, TaskHandler, Wait, task_handler
+from .handlers import Close, Result, Wait, on_idle as default_on_idle
 from .worktree import WorktreeError, task_cwd
 from .scheduling import (
     BILLING_BACKOFF_INITIAL,
@@ -82,18 +82,13 @@ from .scheduling import (
 log = logging.getLogger("blast.agents")
 
 Key = Tuple[str, str]  # (project_id, task_id)
-RunKey = Tuple[str, str, Optional[str]]  # (project_id, task_id, item key); "adhoc:<role>" for an ad hoc run
+RunKey = Tuple[str, str, Optional[str]]  # (project_id, task_id, item key)
 Handler = Callable[[Dict[str, Any]], None]
 AssignmentRunner = Callable[..., Dict[str, Any]]
 
-ADHOC = "adhoc:"  # item keys never contain ':', so an ad hoc run key never collides with one
-HANDLER_STEP = "task_handler"  # HARNESS_STEP name of a task handler error
-WORKTREE_STEP = "worktree"     # HARNESS_STEP name of a task worktree that could not be made
+HANDLER_STEP = "task_handler"  # failure key of a task handler error
+WORKTREE_STEP = "worktree"     # failure key of a task worktree that could not be made
 DROPPED = "dropped"  # AGENT_FINISHED outcome of a run whose item was dropped while it ran
-
-
-def adhoc_key(role: str) -> str:
-    return f"{ADHOC}{role}"
 
 
 def is_item_key(key: Any) -> bool:
@@ -128,13 +123,14 @@ def check_batch(result: Any) -> Union[List[Item], Close]:
     return items
 
 
+def _same_item(on_board: Optional[Item], item: Item) -> bool:
+    """``item`` (as the fold reads it) is the item the ITEM record wrote. ``staged`` is the record's
+    state at creation: a ``next`` that activated the item cleared it in the fold only."""
+    return on_board is not None and replace(on_board, staged=False) == replace(item, staged=False)
+
+
 def _last_message(entries: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return next((r for r in reversed(entries) if r.get("kind") == MSG), None)
-
-
-def turn_work(task: Mapping[str, Any]) -> Dict[str, Any]:
-    """What an ad hoc run is given: one turn on the task, about its latest message."""
-    return {"kind": "turn", "entry": _last_message(task.get("entries") or [])}
 
 
 def _kill_group_of(pid: Any) -> None:
@@ -177,7 +173,7 @@ class Refusal:
 
 def _refused(refusal: Refusal, project: str, task: str, role: str, item: Optional[str] = None) -> AgentCall:
     """A call that is already resolved to the effect of a request that did not start."""
-    call = AgentCall((project, task, item if item is not None else adhoc_key(role)))
+    call = AgentCall((project, task, item))
     call.set_result(refusal.effect(role, item))
     return call
 
@@ -193,10 +189,10 @@ class Scheduler:
                  throttle: Optional[Throttle] = None,
                  agent_roles: Optional[Iterable[str]] = None,
                  budget_usd: Optional[float] = None,
-                 handlers: Optional[Mapping[str, TaskHandler]] = None) -> None:
+                 on_idle: Optional[Callable[[Mapping[str, Any], Why], Result]] = None) -> None:
         """``agent_roles``: the roles that count as having an agent for the roles gate (default:
-        the subscribed ones). ``handlers``: task kind -> TaskHandler (default: the registry
-        ``blast.harness.handlers.TASK_HANDLERS``, read at each call)."""
+        the subscribed ones). ``on_idle``: what an idle task needs, ``(task, why) -> Result`` (default:
+        ``blast.harness.handlers.on_idle``)."""
         if not callable(alive):
             raise TypeError("alive must be callable and accept a process ID")
         if not callable(runner):
@@ -208,7 +204,10 @@ class Scheduler:
         self.live = LiveRuns()
         self.specs: Dict[str, RoleSpec] = {}
         self.handlers: Dict[str, Optional[Handler]] = {}
-        self.task_handlers = handlers
+        self._on_idle_fn = on_idle or default_on_idle
+        # (project, task, step) -> id of the task's last record when that step failed: the scan skips the
+        # task until a newer record lands. In memory only; nothing is written to the board for it.
+        self._failed: Dict[Tuple[str, str, str], Optional[str]] = {}
         self.slots = Slots()
         self.throttle = throttle or Throttle()
         self._agent_roles = frozenset(agent_roles) if agent_roles is not None else None
@@ -325,8 +324,7 @@ class Scheduler:
         """Run ``spec`` once on ``task`` and return the runner's result.
 
         ``item`` names the work item to run. Without it, on an auto task the first ready item of
-        the role runs ("nothing to do" when there is none); on a task driven by hand the role
-        takes one ad hoc turn."""
+        the role runs ("nothing to do" when there is none); a task driven by hand has nothing to run."""
         self.subscribe(spec)
         self._ensure_scheduler_lock()
         try:
@@ -346,6 +344,10 @@ class Scheduler:
                         return {"project": project, "task": task, "role": spec.name, "ran": False,
                                 "skipped": "nothing to do", "outcome": SKIPPED,
                                 "reason": f"no ready {spec.name} item on {task}"}
+            if item is None:
+                return {"project": project, "task": task, "role": spec.name, "ran": False,
+                        "skipped": "nothing to do", "outcome": SKIPPED,
+                        "reason": f"{task} is not an auto task: there is no item to run"}
             effect = self.submit(project, task, spec.name, cwd=cwd, item=item).result()
             if effect.refused or not effect.raw:
                 return {"project": project, "task": task, "role": spec.name, "ran": False,
@@ -356,8 +358,8 @@ class Scheduler:
 
     def submit(self, project: str, task: str, role: str, *, item: Optional[str] = None,
                cwd: Optional[str] = None, model: Optional[str] = None) -> AgentCall:
-        """Start work item ``item`` of ``task`` (its role must be ``role``), or without ``item``
-        an ad hoc run of ``role`` on the task (``model``: its model; an item runs on its own).
+        """Start work item ``item`` of ``task`` (its role must be ``role``), (``model`` is
+        unused: an item runs on its own).
 
         The call resolves to an ``Effect`` when the run ends; a failed run is an Effect, not
         an exception. A request that cannot start is also an Effect, already resolved, with
@@ -392,10 +394,10 @@ class Scheduler:
                                     project, task, role, item)
             cwd = str(Path(cwd).expanduser().resolve())
             try:
-                if item is not None:
-                    started = self._submit_item(project, task, role, item, cwd)
+                if item is None:
+                    started = Refusal(SKIPPED, "no item named: a run is always of a work item")
                 else:
-                    started = self._start_adhoc(project, task, self.specs[role], cwd, model)
+                    started = self._submit_item(project, task, role, item, cwd)
             except Exception as exc:  # noqa: BLE001 - a refusal, not a crash of the caller
                 log.warning("project %s task %s: could not start %s: %s", project, task, role, exc)
                 started = Refusal("error", f"{type(exc).__name__}: {exc}")
@@ -427,8 +429,8 @@ class Scheduler:
     def apply(self, project: str, task: str, result: Any) -> bool:
         """Write a task handler's result: items go to ``add_items`` (as the task handler), a
         ``Close`` resolves the task. A result that breaks the batch rules, or that the board
-        rejects, or that adds nothing new (the task would stay idle), writes one HARNESS_STEP
-        error instead, and the scan skips the task until a newer record lands. True when the
+        rejects, or that adds nothing new (the task would stay idle), is logged as a handler error
+        instead, and the scan skips the task until a newer record lands. True when the
         result was written."""
         eng = BlastEngine(str(self.home), project=project)
         try:
@@ -437,6 +439,7 @@ class Scheduler:
                 return False
             checked = check_batch(result)
             if isinstance(checked, Close):
+                self._drop_staged(eng, task, "the task closes")
                 eng.resolve_task(task, checked.summary, status=checked.status, learnings=checked.learnings,
                                  author=DEFAULT_HARNESS_AUTHOR)
                 log.info("project %s task %s: task handler closed it %s", project, task, checked.status)
@@ -448,54 +451,50 @@ class Scheduler:
             log.info("project %s task %s: task handler added %s", project, task, ", ".join(written))
             return True
         except Exception as exc:  # noqa: BLE001 - recorded on the board, the scan goes on
-            self._handler_error(eng, task, f"{type(exc).__name__}: {exc}")
+            self._handler_error(eng, project, task, f"{type(exc).__name__}: {exc}")
             return False
 
-    def _handler_error(self, eng: BlastEngine, task: str, detail: str) -> None:
-        log.warning("task %s: task handler error: %s", task, detail)
+    def _fail(self, eng: BlastEngine, project: str, task: str, step: str) -> None:
+        """Remember that ``step`` failed on ``task`` as the board stands (its last record)."""
         try:
-            eng.record_harness_step(task, HANDLER_STEP, "error", author=DEFAULT_HARNESS_AUTHOR, detail=detail)
+            entries = eng.get_blackboard_state(task).get("entries") or []
         except Exception:  # noqa: BLE001
-            log.exception("task %s: could not record the task handler error", task)
+            entries = []
+        self._failed[(project, task, step)] = entries[-1].get("id") if entries else None
+
+    def _handler_error(self, eng: BlastEngine, project: str, task: str, detail: str) -> None:
+        log.warning("task %s: task handler error: %s", task, detail)
+        self._fail(eng, project, task, HANDLER_STEP)
 
     def _task_cwd(self, project: str, task: str, state: Mapping[str, Any], root: str) -> Optional[str]:
         """Where the task's items run (``worktree.task_cwd``), or None when its worktree cannot be
-        made: one HARNESS_STEP error is recorded, and the scan skips the task until a newer record."""
+        made: the error is logged once per board state."""
         try:
             return task_cwd(root, task, state)
         except (WorktreeError, OSError) as exc:
             entries = state.get("entries") or []
-            last = entries[-1] if entries else {}
-            if not (last.get("action") == "HARNESS_STEP" and last.get("name") == WORKTREE_STEP):
+            last = entries[-1].get("id") if entries else None
+            key = (project, task, WORKTREE_STEP)
+            if not (key in self._failed and self._failed[key] == last):
                 log.warning("project %s task %s: %s", project, task, exc)
-                try:
-                    BlastEngine(str(self.home), project=project).record_harness_step(
-                        task, WORKTREE_STEP, "error", author=DEFAULT_HARNESS_AUTHOR, detail=str(exc))
-                except Exception:  # noqa: BLE001
-                    log.exception("task %s: could not record the worktree error", task)
+                self._failed[key] = last
             return None
 
-    @staticmethod
-    def _handler_failed(state: Mapping[str, Any]) -> bool:
-        """The task's latest record is a task handler error: skip it until something newer lands."""
+    def _handler_failed(self, project: str, task: str, state: Mapping[str, Any]) -> bool:
+        """The task handler failed on the board as it stands: skip the task until something newer lands."""
+        key = (project, task, HANDLER_STEP)
+        if key not in self._failed:
+            return False
         entries = state.get("entries") or []
-        last = entries[-1] if entries else {}
-        return (last.get("action") == "HARNESS_STEP" and last.get("name") == HANDLER_STEP
-                and last.get("outcome") == "error")
+        return self._failed[key] == (entries[-1].get("id") if entries else None)
 
     def _on_idle(self, project: str, task: str, state: Dict[str, Any]) -> None:
         """Call the task's handler and apply its result; a missing or raising handler is a
         handler error."""
         try:
-            handler = task_handler(state, self.task_handlers)
-        except KeyError:
-            self._handler_error(BlastEngine(str(self.home), project=project), task,
-                                f"no task handler for kind {state.get('kind')!r}")
-            return
-        try:
-            result = handler.on_idle(state, why_idle(state))
+            result = self._on_idle_fn(state, why_idle(state))
         except Exception as exc:  # noqa: BLE001
-            self._handler_error(BlastEngine(str(self.home), project=project), task,
+            self._handler_error(BlastEngine(str(self.home), project=project), project, task,
                                 f"{type(exc).__name__}: {exc}")
             return
         if isinstance(result, Wait):
@@ -585,20 +584,17 @@ class Scheduler:
                     continue
                 if is_auto_task(state) and state.get("status") == "EXPLORING" and blocked_by_tasks(task, tasks):
                     continue  # a task that blocks this one is not resolved yet: nothing of it starts
+                if not is_auto_task(state):
+                    continue  # a task nobody started: nothing of it runs, its threads included
                 try:
-                    if is_auto_task(state):
-                        tended = self._tend(project.id, board, task, state)
-                        manual = False
-                    else:
-                        tended = self._tend_questions(project.id, board, task, state)
-                        manual = True
+                    tended = self._tend(project.id, board, task, state)
                 except Exception as exc:  # noqa: BLE001 - a broken task must not stop other projects
                     log.warning("project %s task %s: cannot reconcile: %s", project.id, task, exc)
                     continue
                 if tended is None:
                     continue
                 state, running = tended
-                items = [] if manual else ready(state, running)   # a task not run by the planner: questions only
+                items = ready(state, running)
                 questions = comments_due(state, running, self._director_role())
                 if not items and not questions:
                     continue
@@ -625,8 +621,12 @@ class Scheduler:
             state = reload()
             if state is None:
                 return None
+        if self._close_containers(project, board, task, state):
+            state = reload()
+            if state is None or state["status"] != "EXPLORING":
+                return None
         running = self._running(project, task, state["entries"])
-        if idle(state, running) and not self._handler_failed(state) and not self._is_waiting(project, task, state):
+        if idle(state, running) and not self._handler_failed(project, task, state) and not self._is_waiting(project, task, state):
             self._on_idle(project, task, state)
             state = reload()
             if state is None or state["status"] != "EXPLORING":
@@ -634,31 +634,46 @@ class Scheduler:
             running = self._running(project, task, state["entries"])
         return state, running
 
-    def _tend_questions(self, project: str, board: BlastEngine, task: str,
-                        state: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], Set[str]]]:
-        """The reconcile step of an open task that is not auto (driven by hand): only what its
-        threads need. Nothing else of the task is run, and its task handler is never called. Only
-        a task with a person's comment (an ``open`` reply, or any reply on a ``human`` item) is touched: its dead runs are finished (a crashed
-        comment turn gets its AGENT_FINISHED) and runs of dropped items stopped. Returns its fresh
-        state and running set, or None when there is nothing to do."""
-        entries = state.get("entries") or ()
-        humans = {k for k, it in items_of(entries).items() if it.role == HUMAN_ROLE}
-        if state.get("status") != "EXPLORING" or not any(
-                r.get("action") == HUMAN_REPLY and (r.get("open") or r.get("item") in humans) for r in entries):
-            return None
+    def _drop_staged(self, eng: BlastEngine, task: str, why: str, *, scope: bool = False,
+                     parent: Optional[str] = None) -> List[str]:
+        """DROP the ``staged`` items nothing activated: of the whole task (it closes), or with ``scope`` of
+        the container ``parent`` (``None``: the top level) that closed. Returns the keys dropped."""
+        state = eng.get_blackboard_state()["tasks"].get(task) or {}
+        entries = state.get("entries") or []
+        keys = [k for k, it in items_of(entries).items()
+                if item_state(state, k) == STAGED and (not scope or it.parent == parent)]
+        if keys and eng.drop_items(task, keys, f"never activated: {why}", author=DEFAULT_HARNESS_AUTHOR):
+            return keys
+        return []
 
-        def reload() -> Optional[Dict[str, Any]]:
-            return board.get_blackboard_state()["tasks"].get(task)
-
-        if reconcile_runs(board, task, alive=self.alive):
-            state = reload()
-        if state is None or is_auto_task(state) or state["status"] != "EXPLORING":
-            return None
-        if self._stop_dropped(project, board, task, state):
-            state = reload()
-            if state is None:
-                return None
-        return state, self._running(project, task, state["entries"])
+    def _close_containers(self, project: str, board: BlastEngine, task: str, state: Dict[str, Any]) -> int:
+        """Close the ready containers (items with no role: no agent runs them): everything they hold
+        is done or dropped, so the harness reports each one with what its branch returned (the filled
+        forms of the children that ended it, ``branch_returns``), drops the staged items left in it
+        and so activates its ``next``. Closing one may ready its own container, so repeats until none
+        is left. Returns how many were closed."""
+        closed = 0
+        for _ in range(32):  # nesting is bounded (ItemLimits.depth)
+            running = self._running(project, task, state["entries"])
+            found = [it for it in ready_containers(state, running)]
+            if not found:
+                break
+            done_here = 0
+            for it in found:
+                try:
+                    self._drop_staged(board, task, f"{it.key} is complete", scope=True, parent=it.key)
+                    fresh = board.get_blackboard_state()["tasks"][task]
+                    rets = branch_returns(fresh, it.key)
+                    board.report_item(task, it.key, f"{it.key} is complete: {len(rets)} branch(es) returned.",
+                                      roles=self.roles(), author=DEFAULT_HARNESS_AUTHOR, returns=rets)
+                    done_here += 1
+                except Exception as exc:  # noqa: BLE001 - a broken container must not stop the task's scan
+                    log.warning("project %s task %s: cannot close container %s: %s", project, task, it.key, exc)
+            if not done_here:
+                break
+            closed += done_here
+            state = board.get_blackboard_state()["tasks"][task]
+        return closed
 
     def _stop_dropped(self, project: str, board: BlastEngine, task: str, state: Dict[str, Any]) -> int:
         """Stop every unfinished run whose item is dropped: kill its process group and finish the
@@ -751,7 +766,7 @@ class Scheduler:
             # creates the child process: the item must still be ready, and pass the
             # deterministic gates, given what runs then (excluding its own reservation).
             def validate_run(t: Dict[str, Any]) -> bool:
-                if t.get("status") != "EXPLORING" or items_of(t["entries"]).get(item.key) != item:
+                if t.get("status") != "EXPLORING" or not _same_item(items_of(t["entries"]).get(item.key), item):
                     return False
                 others = self._running(project, task, t["entries"], but=item.key)
                 return (run_item_gates(self._item_gates(), item, t, frozenset(others)).allowed
@@ -793,15 +808,15 @@ class Scheduler:
     def _role_live(self, project: str, task: str, role: str, entries: Sequence[Dict[str, Any]], *,
                    but: Optional[str] = None) -> Optional[str]:
         """What of ``role`` is live on the task (a reservation here, or an active run on the board),
-        other than on key ``but``: its item key, ``adhoc:<role>`` for a run with no item; None."""
+        other than on key ``but``: its item key (the role for a run with no item, on an old board); None."""
         with self._lock:
             for key, lease in self._leases.items():
                 if key[:2] == (project, task) and key[2] != but and lease.role == role:
-                    return key[2] or adhoc_key(role)
+                    return key[2] or role
         for run in pair_runs(entries):
             s = run["started"]
             if s.get("role") == role and s.get("item") != but and run_is_active(run, alive=self.alive):
-                return s.get("item") or adhoc_key(role)
+                return s.get("item") or role
         return None
 
     def _comment_spec(self, entries: Sequence[Dict[str, Any]], key: str) -> Optional[RoleSpec]:
@@ -841,7 +856,7 @@ class Scheduler:
         submitted = False
         try:
             def validate_run(t: Dict[str, Any]) -> bool:
-                if t.get("status") != "EXPLORING" or items_of(t["entries"]).get(root.key) != root:
+                if t.get("status") != "EXPLORING" or not _same_item(items_of(t["entries"]).get(root.key), root):
                     return False
                 others = self._running(project, task, t["entries"], but=root.key)
                 return (run_item_gates(gates, root, t, frozenset(others)).allowed
@@ -875,47 +890,6 @@ class Scheduler:
         if blocked_id is not None:
             log.info("task %s: wrote BLOCKED %s for item %s", task, blocked_id, item.key)
             self._wake.set()
-
-    def _start_adhoc(self, project: str, task: str, spec: RoleSpec, cwd: str,
-                     model: Optional[str]) -> Union[AgentCall, Refusal]:
-        """An ad hoc run of ``spec`` on ``task``: no item, only the deferring gates, one at a time
-        per role and task."""
-        board = BlastEngine(str(self.home), project=project)
-        if board.get_blackboard_state()["tasks"].get(task) is None:
-            return Refusal(SKIPPED, f"task {task} not found")
-        try:
-            reconcile_runs(board, task, alive=self.alive)   # dead runs must not count as active
-        except Exception as exc:  # noqa: BLE001
-            log.warning("project %s task %s: cannot reconcile runs: %s", project, task, exc)
-        state = board.get_blackboard_state()["tasks"][task]
-        verdict = run_item_gates(self._limit_gates, None, state, frozenset())  # type: ignore[arg-type]
-        if not verdict.allowed:
-            return Refusal(DEFERRED, verdict.reason or "deferred")
-
-        def validate_run(t: Dict[str, Any]) -> bool:
-            # one at a time per role and task, and never beside a comment turn in the role
-            if t.get("status") != "EXPLORING" or self._comment_live(project, task, spec.name, t["entries"]):
-                return False
-            return not any(
-                run["started"].get("role") == spec.name and run["started"].get("item") is None
-                and run_is_active(run, alive=self.alive) for run in pair_runs(t["entries"]))
-
-        if state.get("status") != "EXPLORING":
-            return Refusal(SKIPPED, f"task {task} is {state.get('status')}")
-        if not validate_run(state):
-            return Refusal(SKIPPED, f"{spec.name} is already running on {task}")
-        key: RunKey = (project, task, adhoc_key(spec.name))
-        if not self._reserve(key, spec, cwd):
-            return Refusal(DEFERRED, f"no capacity for {spec.name} (slots full, or it is already running on {task})")
-        submitted = False
-        try:
-            assignment = RunAssignment(task=task, cwd=cwd, work=turn_work(state), model=model)
-            call = self._launch(project, spec, assignment, key, validate_run)
-            submitted = True
-            return call
-        finally:
-            if not submitted:
-                self._release_reservation(key)
 
     def _reserve(self, key: RunKey, spec: RoleSpec, cwd: str) -> bool:
         lease = self.slots.try_acquire(key, spec.name, cwd, spec.max_running, spec.max_per_cwd)
@@ -1067,7 +1041,7 @@ class Scheduler:
 
 
 __all__ = [
-    "ADHOC", "BILLING_BACKOFF_INITIAL", "BILLING_BACKOFF_MAX", "Candidate", "DROPPED", "HANDLER_STEP",
-    "WORKTREE_STEP", "HandlerError", "Refusal", "RunKey", "Scheduler", "SchedulerAlreadyRunning", "adhoc_key",
-    "check_batch", "is_item_key", "item_work", "turn_work",
+    "BILLING_BACKOFF_INITIAL", "BILLING_BACKOFF_MAX", "Candidate", "DROPPED", "HANDLER_STEP",
+    "WORKTREE_STEP", "HandlerError", "Refusal", "RunKey", "Scheduler", "SchedulerAlreadyRunning",
+    "check_batch", "is_item_key", "item_work",
 ]

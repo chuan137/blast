@@ -30,7 +30,7 @@ REFUSALS = (DEFERRED, DENIED, SKIPPED)
 class Effect:
     """What one step did. ``outcome`` is ok | error | timeout | abandoned | dropped, or a refusal:
     deferred | denied | skipped (the step never started; see ``refused`` and ``reason``).
-    ``item`` is the work item key of an item run (None for an ad hoc run or a harness step)."""
+    ``item`` is the work item key of an item run (None for a harness step)."""
     outcome: str
     run_id: Optional[str] = None
     entries: Tuple[Mapping[str, Any], ...] = ()
@@ -95,8 +95,7 @@ def run_entries(board_entries: Sequence[Mapping[str, Any]], run_id: Optional[str
 
 class AgentCall(Future):
     """A scheduled agent run. Resolves to an ``Effect`` and never raises for a failed run.
-    ``key`` is (project, task, item key), or ``adhoc:<role>`` in place of the item key for an
-    ad hoc run."""
+    ``key`` is (project, task, item key)."""
 
     def __init__(self, key: Tuple[str, str, Optional[str]], assignment: Any = None) -> None:
         super().__init__()

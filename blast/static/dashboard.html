@@ -33,6 +33,7 @@
   <link rel="modulepreload" href="/static/app/icons.js">
   <link rel="modulepreload" href="/static/app/index.js">
   <link rel="modulepreload" href="/static/app/item-view.js">
+  <link rel="modulepreload" href="/static/app/question-card.js">
   <link rel="modulepreload" href="/static/app/right-timeline.js">
   <link rel="modulepreload" href="/static/app/changes.js">
   <link rel="modulepreload" href="/static/app/store.js">
@@ -41,6 +42,7 @@
   <link rel="modulepreload" href="/static/app/tasks-list.js">
   <link rel="modulepreload" href="/static/app/timeline.js">
   <link rel="modulepreload" href="/static/app/lib/board.js">
+  <link rel="modulepreload" href="/static/app/lib/cards.js">
   <link rel="modulepreload" href="/static/app/lib/models.js">
   <link rel="modulepreload" href="/static/app/lib/format.js">
   <link rel="modulepreload" href="/static/app/lib/layout.js">
@@ -811,6 +813,30 @@
     .th-ref { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 8%, transparent); border-radius: 4px; padding: 0 4px; }
     .th-sys { display: flex; align-items: center; gap: 12px; margin: 8px 0; font-size: 11.5px; color: var(--text-faint); }
     .th-sys::before, .th-sys::after { content: ''; flex: 1; height: 1px; background: var(--border-subtle); }
+    /* the form card of an open human item (app/question-card.js) */
+    .qc { margin: 14px 0 6px; padding: 14px 16px; border: 1px solid var(--border-medium); border-radius: 10px; background: var(--surface-1, transparent); }
+    .qc.is-submitted { opacity: .85; }
+    .qc-goal { font-size: 14px; font-weight: 600; line-height: 1.5; margin-bottom: 10px; color: var(--text); }
+    .qc-f { margin: 10px 0; }
+    .qc-l { display: block; font-size: 12px; color: var(--text-sub); margin-bottom: 4px; }
+    .qc-req { color: var(--accent-amber, #b7791f); margin-left: 3px; }
+    .qc-pre { margin-left: 8px; font-size: 11px; color: var(--accent-blue); }
+    .qc-in { width: 100%; box-sizing: border-box; padding: 7px 9px; font: inherit; font-size: 13.5px; color: var(--text); background: transparent; border: 1px solid var(--border-medium); border-radius: 6px; }
+    .qc-text { resize: vertical; min-height: 64px; }
+    .qc-opts { display: flex; flex-direction: column; gap: 4px; }
+    .qc-opt { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid var(--border-subtle); border-radius: 6px; font-size: 13.5px; cursor: pointer; }
+    .qc-opt.is-on { border-color: var(--accent-blue); }
+    .qc-opt.is-off { cursor: default; }
+    .qc-rec { margin-left: auto; font-size: 11px; color: var(--accent-blue); }
+    .qc-err { font-size: 12px; color: var(--accent-red, #c53030); margin-top: 3px; }
+    .qc-foot { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+    .qc-submit { padding: 6px 16px; border-radius: 6px; border: 1px solid var(--accent-blue); background: var(--accent-blue); color: #fff; font-size: 13px; cursor: pointer; }
+    .qc-submit:disabled { opacity: .45; cursor: default; }
+    .qc-done { margin-top: 8px; font-size: 12px; color: var(--text-faint); }
+    .th-nest { margin: 0 0 10px; font-size: 12px; color: var(--text-faint); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+    .th-nest-i { color: var(--text-sub); text-decoration: none; margin-right: 8px; }
+    .th-nest-i.is-done { text-decoration: line-through; }
+    .th-nest-kids summary { cursor: pointer; }
     .th-status { margin: 18px 0 4px; padding-top: 10px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-faint); }
     .th-status.is-working { color: var(--text-sub); }
     .th-resolved { margin: 10px 0 4px calc(var(--gutter) + var(--gap)); padding-top: 8px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-faint); }
@@ -972,6 +998,8 @@
     .rt-item { position: relative; padding: 8px 8px 9px 28px; border-radius: 8px; cursor: pointer; }
     .rt-item::before { content: ''; position: absolute; left: 13px; top: 0; bottom: 0; width: 1.5px; background: var(--border-medium); }
     .rt-item.is-planned::before { background: none; border-left: 1.5px dashed color-mix(in srgb, var(--text-faint) 40%, transparent); }
+    .rt-item.is-nested { margin-left: calc(var(--depth, 0) * 14px); }
+    .rt-fold { border: 0; background: none; color: var(--text-faint); cursor: pointer; padding: 0 4px 0 0; font-size: 11px; }
     .rt-item:hover { background: var(--bg-elevated); }
     .rt-mark { position: absolute; left: 6px; top: 10px; width: 16px; text-align: center; font-size: 10.5px; font-style: normal; background: var(--bg-surface); z-index: 1; line-height: 14px; color: var(--text-faint); }
     .rt-item:hover .rt-mark { background: var(--bg-elevated); }
@@ -1998,6 +2026,18 @@
       copyText: function(t) { copyText(t); },
       retryComment: function() { return itemComposerAction(currentTaskId, currentItemKey, 'retry_comment', ''); },
       focusComposer: function() { var box = document.querySelector('#item-dock textarea'); if (box) box.focus(); },
+      // a form card's Submit: one REPORT of the item's form. true: filed; a string: why the server refused it
+      submitForm: function(key, body) {
+        return fetch('/api/items/report', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(Object.assign({ project: currentProjectId, task: currentTaskId, item: key, author: 'human' }, body)),
+        }).then(function(res) {
+          return res.json().catch(function() { return {}; }).then(function(b) {
+            if (res.ok) { showToast('✓ submitted ' + key); loadLiveState(); return true; }
+            return (b.error || 'Failed') + (b.next ? ' — next: ' + b.next : '');
+          });
+        }).catch(function(err) { return 'Server error: ' + err.message; });
+      },
     };
 
     // The task's artifacts, the handoff docs and item diffs of every item (the open item's first).
@@ -2051,7 +2091,7 @@
       if (rightTab === 'timeline') {
         var it = openKey ? itemByKey(task, openKey) : null;
         window.blastUI.renderRightTimeline(document.getElementById('right-timeline'), {
-          needs: needsYouModel(task), rows: compactTimeline(task, openKey), artifacts: taskArtifacts(task, openKey), title: 'Artifacts',
+          needs: needsYouModel(task), rows: compactTimeline(task, openKey), taskId: task.id, artifacts: taskArtifacts(task, openKey), title: 'Artifacts',
           onOpen: openItem, onOpenFile: openWorkspaceFile, onOpenDiff: openDiff });
       } else {
         window.blastUI.clear(document.getElementById('right-timeline'));

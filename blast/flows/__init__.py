@@ -4,7 +4,7 @@
 ``seq``, ``par``, ``retry``, ``when``, ``switch``. ``seq``, ``par`` and ``retry`` compile to work
 items (``compile``) with ``after`` and ``max_attempts`` set, and keys taken from the flow's
 structure, so adding a flow twice is a no-op. ``when`` and ``switch`` are branch points: a
-``fixed`` task names a flow ``register``-ed under a stable name (``blast bb declare --kind fixed
+task with a flow names a flow ``register``-ed under a stable name (``blast bb declare
 --flow NAME``), and its task handler walks the flow on every idle, decides the next branch point on
 the reports so far and adds the items up to the following one. Everything lives on the board, so a
 compiled flow survives a scheduler restart. The scanner never sees a flow, only its items.

@@ -24,7 +24,7 @@ def _walk(engine, rng, steps):
         key = f"k{len(keys)}"
         role = rng.choice(["explorer", "explorer", "explorer", "human"])
         after = tuple(rng.sample(keys, min(len(keys), rng.choice([0, 0, 1]))))
-        engine.add_items(tid, [Item(key, key, role, after=after, approve=rng.random() < 0.25)], roles=ROLES)
+        engine.add_items(tid, [Item(key, key, role, after=after)], roles=ROLES)
         keys.append(key)
 
     def start(key):
@@ -50,9 +50,8 @@ def _walk(engine, rng, steps):
                           fresh=rng.random() < 0.2, reject=rng.random() < 0.15, roles=ROLES)
 
     ops = [add, start, start, finish, finish, finish, reply, reply,
-           lambda k: engine.ask_item(tid, k, "Q?"), lambda k: engine.block_item(tid, k, "no"),
-           lambda k: engine.report_item(tid, k, "done", roles=ROLES), lambda k: engine.resolve_item(tid, k, note="yes"),
-           lambda k: engine.approve_item(tid, k), lambda k: engine.retry_item(tid, k),
+           lambda k: engine.block_item(tid, k, "no"),
+           lambda k: engine.report_item(tid, k, "done", roles=ROLES), lambda k: engine.retry_item(tid, k),
            lambda k: engine.retry_comment_turn(tid, k), lambda k: engine.drop_items(tid, [k], "no")]
     add()
     for _ in range(steps):
@@ -158,15 +157,15 @@ def test_a_reply_written_outside_a_run_is_no_known_case():
 def test_the_check_reports_a_wrong_a_missing_and_a_disagreeing_patch(engine):
     engine.declare_task(None, title="T")
     engine.add_items("t1", [Item("a", "A", "explorer")], roles=ROLES)
-    engine.ask_item("t1", "a", "Q?")
+    engine.block_item("t1", "a", "Q?")
     path = engine.blackboard_file
     good = path.read_text()
     assert shadow.check_board(path) == []
-    path.write_text(good.replace('"state": "asked"', '"state": "blocked"'))
+    path.write_text(good.replace('"state": "blocked"', '"state": "done"'))
     assert any("the table gives" in line for line in shadow.check_board(path))
-    assert any("state: stored 'blocked', derived 'waiting'" in line for line in shadow.check_board(path))
-    path.write_text("".join(good.splitlines(keepends=True)[:-1]))  # the ASK without its patch
-    assert any("ASK t1.2 changed item 'a' and wrote no patch" in line for line in shadow.check_board(path))
+    assert any("state: stored 'done', derived 'blocked'" in line for line in shadow.check_board(path))
+    path.write_text("".join(good.splitlines(keepends=True)[:-1]))  # the BLOCKED without its patch
+    assert any("BLOCKED t1.2 changed item 'a' and wrote no patch" in line for line in shadow.check_board(path))
     path.write_text(good)  # the board as written, for the check after the test
 
 

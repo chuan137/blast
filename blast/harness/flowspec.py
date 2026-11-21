@@ -14,7 +14,7 @@ and ``c`` after ``a``, then ``d`` after ``b`` and ``c``. The innermost ``max_att
 ``item``'s own, then the closest ``retry`` around it, else the default.
 
 ``when`` and ``switch`` are not items and are not decided when the flow is built: the ``fixed``
-task handler (``blast.harness.handlers.Fixed``) decides them on idle, one branch point per idle,
+idle step (``blast.harness.handlers.on_idle``, for a task with a ``flow``) decides them on idle, one branch point per idle,
 with ``next_items``. A static flow (no branch point) also compiles in one go with ``compile``, for
 adding it to any task through ``add``.
 

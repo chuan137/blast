@@ -63,7 +63,7 @@ def resolved(effect: Effect) -> "Future[Effect]":
 def agent(role: str, *, task: Optional[str] = None, model: Optional[str] = None,
           item: Optional[str] = None) -> Step:
     """A step that asks the scheduler to run ``role`` on the flow's task (or ``task``): work item
-    ``item`` (whose role must be ``role``), or without ``item`` an ad hoc run of the role.
+    ``item`` (whose role must be ``role``); without ``item`` nothing runs (``skipped``).
 
     An item run is admitted only if the scheduler's gates allow it; otherwise the effect says why:
     ``deferred`` (not now), ``denied`` (a gate refused it; the item is blocked) or ``skipped``
@@ -78,8 +78,7 @@ def harness(fn: Callable[[Ctx], Any], *, name: Optional[str] = None, record: boo
     """A step that runs ``fn(ctx)`` in-process. Its return value is ``effect.data["value"]``;
     an exception becomes an ``error`` effect.
 
-    ``record=True`` writes a HARNESS_STEP event on the flow's task, so the step shows up in
-    board history like a run does. Pass ``record=False`` for pure reads and checks.
+    ``record`` is kept for callers and does nothing: a step writes nothing to the board.
     """
     label = name or getattr(fn, "__name__", "harness")
 
@@ -88,12 +87,6 @@ def harness(fn: Callable[[Ctx], Any], *, name: Optional[str] = None, record: boo
             effect = Effect.of(fn(ctx), name=label)
         except Exception as exc:  # noqa: BLE001 - a failed step is an effect
             effect = Effect(outcome="error", name=label, data={"error": f"{type(exc).__name__}: {exc}"})
-        if record:
-            try:
-                ctx.engine().record_harness_step(ctx.task, label, effect.outcome,
-                                                 detail=effect.data.get("error"))
-            except Exception:  # noqa: BLE001 - bookkeeping must not change the step's effect
-                pass
         return effect
 
     def step(ctx: Ctx) -> "Future[Effect]":

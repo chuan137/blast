@@ -6,14 +6,13 @@ or a file. Which roles direct or write, and which models a role allows, is not k
 core: callers pass it as ``roles`` (see ``RoleTraits``).
 
 Record fields used (all messages on the task):
-  ITEM        key, title, role, model, after, max_attempts, final, approve, payload, group
+  ITEM        key, goal (its first line is the title), role, model, after, max_attempts, final, payload, group
   REPORT      item (the item key)
   BLOCKED     item, reason
   ASK         item, question          (a run asks a person; the item waits for an answer: Resolve)
   HUMAN_REPLY item, text, reject, fresh, open, resolve
                                       (``open``: a comment that only discusses; ``resolve``: a
                                       person's Resolve of an asked item, the answer in ``text``)
-  APPROVE     item, text              (an ``approve`` item may start, or its REPORT stands)
   RESOLVE     item                    (a person closes a ``human`` item they were asking about)
   RETRY       item
   DROP        keys, reason
@@ -35,6 +34,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, FrozenSet, Iterable, List, Literal, Mapping, Optional, Sequence, Set, Tuple
 
 from .common import AGENT_FINISHED, AGENT_STARTED, ITEM_UPDATED
+from .forms import Field, apply_template_diff, get_template, goal_title
 
 ITEM = "ITEM"
 DROP = "DROP"
@@ -46,6 +46,7 @@ RESOLVE = "RESOLVE"
 REPORT = "REPORT"
 BLOCKED = "BLOCKED"
 ASK = "ASK"
+YIELD = "YIELD"  # a running item hands sub-items to the harness and waits for them (work-item-forms.md §3.3)
 HUMAN_REPLY = "HUMAN_REPLY"
 
 HUMAN_ROLE = "human"
@@ -58,7 +59,7 @@ DEFAULT_PLANNER_AUTHOR = "claude-planner"
 DEFAULT_HARNESS_AUTHOR = "blast"
 DEFAULT_MAX_COST_USD = 5.0  # a task's spend cap unless it is declared with another
 
-ItemState = Literal["done", "dropped", "blocked", "running", "ready", "waiting"]
+ItemState = Literal["done", "dropped", "blocked", "running", "ready", "waiting", "staged"]
 WhyKind = Literal["over_budget", "stuck", "drained", "start"]
 Entries = Sequence[Dict[str, Any]]
 
@@ -72,39 +73,62 @@ class Item:
     """One unit of work on a task, as stored in an ITEM message."""
     key: str
     title: str
-    role: str
+    role: Optional[str]  # None: a pure structure container (no agent runs it; the harness closes it)
     model: Optional[str] = None
     after: Tuple[str, ...] = ()
     max_attempts: int = DEFAULT_MAX_ATTEMPTS
     final: bool = False
-    approve: bool = False  # needs a person's approval before it starts (set by the harness)
     payload: Any = None  # role-specific, opaque to the harness
     group: Optional[str] = None  # display only
     by: Optional[str] = None  # the director item whose REPORT proposed it (set by the engine)
     under: Optional[str] = None  # the message it is a subthread of: a question hangs under the proposal that raised it
+    # The control-flow envelope (docs/design/work-item-forms.md §3, §4): the container it sits in,
+    # the creator's prefilled ``next`` (a key, a list of keys, ``done`` or a {choice: next} mapping),
+    # the form (``template`` id + ``template_diff``, or a whole ``form`` schema {"fields": [...]}),
+    # and ``staged``: a prebuilt branch item no ``next`` activated yet.
+    parent: Optional[str] = None
+    next: Any = None
+    template: Optional[str] = None
+    template_diff: Optional[Dict[str, Any]] = None
+    form: Optional[Dict[str, Any]] = None
+    staged: bool = False
+    goal: Optional[str] = field(default=None, compare=False)  # the item's goal, several lines allowed; ``title`` is its first line (docs/design/work-item-forms.md §4)
 
     @classmethod
     def from_record(cls, rec: Mapping[str, Any]) -> "Item":
         """Build an Item from an ITEM record or from a plain dict of its fields."""
         mx = rec.get("max_attempts")
         return cls(
-            key=rec.get("key"), title=rec.get("title") or "", role=rec.get("role"),
+            key=rec.get("key"), title=rec.get("title") or goal_title(rec.get("goal")), role=rec.get("role"),
             model=rec.get("model"), after=tuple(rec.get("after") or ()),
             max_attempts=DEFAULT_MAX_ATTEMPTS if mx is None else mx,
-            final=bool(rec.get("final")), approve=bool(rec.get("approve")),
+            final=bool(rec.get("final")),
             payload=rec.get("payload"), group=rec.get("group"), by=rec.get("by") or None,
-            under=rec.get("under") or None)
+            under=rec.get("under") or None, goal=rec.get("goal") or None,
+            parent=rec.get("parent") or None, next=rec.get("next"), template=rec.get("template") or None,
+            template_diff=rec.get("template_diff") or None, form=rec.get("form") or None,
+            staged=bool(rec.get("staged")))
 
     def to_fields(self) -> Dict[str, Any]:
         """The item's fields as they are written on an ITEM record."""
-        out = {"key": self.key, "title": self.title, "role": self.role, "model": self.model,
+        out = {"key": self.key, "goal": self.goal or self.title, "role": self.role, "model": self.model,
                "after": list(self.after), "max_attempts": self.max_attempts, "final": self.final,
-               "approve": self.approve, "payload": self.payload, "group": self.group}
+               "payload": self.payload, "group": self.group}
         if self.by:
             out["by"] = self.by
         if self.under:
             out["under"] = self.under
+        for name in ("parent", "next", "template", "template_diff", "form"):
+            if getattr(self, name) not in (None, "", {}):
+                out[name] = getattr(self, name)
+        if self.staged:
+            out["staged"] = True
         return out
+
+
+    def to_state(self) -> Dict[str, Any]:
+        """``to_fields`` plus the ``title`` (the goal's first line): the item as readers of the fold see it."""
+        return {**self.to_fields(), "title": self.title}
 
 
 @dataclass(frozen=True)
@@ -112,6 +136,9 @@ class ItemLimits:
     """Per-task caps on ``add``."""
     items: int = 50  # all items on the task
     directors: int = 10  # items with a director role
+    depth: int = 4  # nesting of ``parent`` containers (a top-level item has depth 1)
+    yields: int = 5  # ``max_yields``: times one item may yield
+    yield_children: int = 8  # items one yield may create
 
 
 DEFAULT_LIMITS = ItemLimits()
@@ -128,6 +155,8 @@ DEFAULT_STEP_ROLES: Dict[str, StepRole] = {
     "explorer": StepRole(models=("haiku", "sonnet", "opus"), writes=False),
     "implementer": StepRole(models=("sonnet", "opus"), writes=True),
     "reviewer": StepRole(models=("haiku", "sonnet", "opus"), writes=False),
+    "chair": StepRole(models=("sonnet", "opus"), writes=False),
+    "discussant": StepRole(models=("haiku", "sonnet", "opus"), writes=False),
 }
 
 
@@ -272,7 +301,8 @@ def _last_comment(entries: Entries, key: str) -> int:
     """The position of the item's last ``open`` accepting HUMAN_REPLY (a person's comment), or -1."""
     for i in range(len(entries) - 1, -1, -1):
         r = entries[i]
-        if r.get("action") == HUMAN_REPLY and r.get("item") == key and not r.get("reject") and r.get("open"):
+        if (r.get("action") == HUMAN_REPLY and r.get("item") == key and not r.get("reject") and r.get("open")
+                and not r.get("agent")):
             return i
     return -1
 
@@ -328,8 +358,7 @@ def _is_done(entries: Entries, item: Item) -> bool:
         return (_last_index(entries, REPORT, item.key) >= 0 or _last_index(entries, RESOLVE, item.key) >= 0
                 or any(r.get("action") == HUMAN_REPLY and r.get("item") == item.key and not r.get("reject")
                        and not r.get("open") for r in entries))
-    # an ``approve`` item that reported without its APPROVE awaits approval (``awaits_approval``)
-    return _reported(entries, item.key) and (not item.approve or _is_approved(entries, item.key))
+    return _reported(entries, item.key)
 
 
 def _is_blocked(entries: Entries, key: str, human: bool = False) -> bool:
@@ -388,12 +417,19 @@ def thread_comments(entries: Entries, key: str, start: int = 0, end: Optional[in
     ended ``ok``). Each is ``{"id", "author", "text", "agent"}``."""
     end = len(entries) if end is None else end
     results = _comment_results(entries, key)
+    written = {r.get("started") for r in entries[start:end]
+               if r.get("action") == HUMAN_REPLY and r.get("item") == key and r.get("agent") and r.get("started")}
     out: List[Dict[str, Any]] = []
     for r in entries[start:end]:
         if r.get("action") == HUMAN_REPLY and r.get("item") == key and r.get("open") and not r.get("reject"):
-            out.append({"id": r.get("id"), "author": r.get("author"), "text": r.get("text") or r.get("summary"),
-                        "agent": False})
+            c = {"id": r.get("id"), "author": r.get("author"), "text": r.get("text") or r.get("summary"),
+                 "agent": bool(r.get("agent"))}
+            if r.get("resolution"):
+                c["resolution"] = r["resolution"]
+            out.append(c)
         elif r.get("action") == AGENT_STARTED and r.get("item") == key and is_comment_run(r):
+            if r.get("id") in written:  # the agent's REPLY (mode: comment) is the comment
+                continue
             fin = results.get(r.get("id")) or {}
             text = (fin.get("data") or {}).get("result")
             if fin.get("outcome") == "ok" and text:
@@ -516,21 +552,6 @@ def is_comment_run(started: Mapping[str, Any]) -> bool:
     return (started.get("work") or {}).get("kind") == COMMENT
 
 
-def awaits_approval(task: Mapping[str, Any], key: str) -> bool:
-    """Item ``key`` reported but its ``approve`` is not given: it waits for a person's Resolve (an
-    APPROVE), and is neither done nor runnable meanwhile. From the stored fields (``waits_how``)."""
-    it = folded(task).get(key)
-    return it is not None and waits_how(it) == "approval"
-
-
-def _derived_awaits_approval(task: Mapping[str, Any], key: str) -> bool:
-    """The old derivation of ``awaits_approval``, for the migration oracle only."""
-    entries = _entries(task)
-    it = items_of(entries).get(key)
-    return (it is not None and it.role != HUMAN_ROLE and it.approve and not _is_approved(entries, key)
-            and key not in _dropped(entries) and _reported(entries, key))
-
-
 def root_kind(task: Mapping[str, Any], key: str) -> Optional[str]:
     """How item ``key`` waits for a person, if it does: ``"question"`` (a legacy ``human`` item that
     is not done), ``"approval"`` (``awaits_approval``) or ``"asked"`` (an unanswered ASK); None
@@ -550,8 +571,6 @@ def _derived_root_kind(task: Mapping[str, Any], key: str) -> Optional[str]:
         return None
     if it.role == HUMAN_ROLE:
         return "question"
-    if _derived_awaits_approval(task, key):
-        return "approval"
     return "asked" if is_asked(b.entries, key) else None
 
 
@@ -635,7 +654,7 @@ def open_comment(entries: Entries, key: str) -> Optional[Dict[str, Any]]:
             break
         if act in (AGENT_STARTED, REPORT) or (act == RETRY and not r.get("comment")):
             break
-        if act == HUMAN_REPLY and not r.get("reject") and r.get("open"):
+        if act == HUMAN_REPLY and not r.get("reject") and r.get("open") and not r.get("agent"):
             earlier.append({"reply": r.get("id"), "author": r.get("author"),
                             "text": r.get("text") or r.get("summary")})
     if out["ask"] is None:  # the ASK the thread discusses, when an earlier turn cut the walk short
@@ -667,10 +686,6 @@ def comment_work(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
             "question": (reply or {}).get("question") or it.title, "by": by,
             "under": it.under, "under_refs": [r for r in under.get("refs") or () if isinstance(r, str)],
             "reply": reply}
-
-
-def _is_approved(entries: Entries, key: str) -> bool:
-    return _last_index(entries, APPROVE, key) >= 0
 
 
 def held(task: Mapping[str, Any]) -> bool:
@@ -721,7 +736,7 @@ class _DerivedBoard:
         if is_asked(self.entries, key):
             return "waiting"
         if (self._deps_done(item) and item.role != HUMAN_ROLE and not self.held
-                and (not item.approve or _is_approved(self.entries, key))):
+                ):
             return "ready"
         return "waiting"
 
@@ -731,7 +746,7 @@ class _DerivedBoard:
     def on_person(self, key: str) -> bool:
         item = self.items[key]
         return (self.state(key) == "waiting" and self._deps_done(item)
-                and (item.role == HUMAN_ROLE or is_asked(self.entries, key) or (item.approve and not _is_approved(self.entries, key))))
+                and (item.role == HUMAN_ROLE or is_asked(self.entries, key)))
 
     def ready(self) -> List[Item]:
         return [it for k, it in self.items.items()
@@ -779,20 +794,19 @@ def dependants(task: Mapping[str, Any], keys: Iterable[str]) -> Set[str]:
 
 ItemFields = Dict[str, Any]  # an item as ``fold`` gives it: its ITEM fields and its stored state
 
+STAGED = "staged"
 OPEN = "open"
 RUNNING = "running"
-ASKED = "asked"
-APPROVAL = "approval"
 BLOCKED_STATE = "blocked"
 DONE = "done"
 DROPPED = "dropped"
-STORED_STATES = (OPEN, RUNNING, ASKED, APPROVAL, BLOCKED_STATE, DONE, DROPPED)
+STORED_STATES = (STAGED, OPEN, RUNNING, DONE, BLOCKED_STATE, DROPPED)
 # The stored fields of an item (ItemFields has them next to the ITEM's own).
 STATE_FIELDS = ("state", "attempts", "turns", "cost_usd", "session", "run", "ask", "reply", "queued",
                 "result", "block", "resolved", "approved", "comment", "comment_seen", "comment_run",
-                "comment_failed")
-ITEM_ACTIONS = frozenset({ITEM, REPORT, BLOCKED, ASK, HUMAN_REPLY, RESOLVE, APPROVE, RETRY, DROP,
-                          AGENT_STARTED, AGENT_FINISHED})  # the records that can change an item
+                "comment_failed", "staged", "yields", "form_values", "next_chosen")
+ITEM_ACTIONS = frozenset({ITEM, REPORT, YIELD, BLOCKED, ASK, HUMAN_REPLY, RESOLVE, APPROVE, RETRY, DROP,
+                          AGENT_STARTED, AGENT_FINISHED})  # ASK / RESOLVE / APPROVE: read-only, old boards only  # the records that can change an item
 
 
 def _merge(item: ItemFields, changes: Mapping[str, Any]) -> None:
@@ -807,7 +821,7 @@ def _merge(item: ItemFields, changes: Mapping[str, Any]) -> None:
 def _fold_into(items: Dict[str, ItemFields], rec: Mapping[str, Any]) -> None:
     act = rec.get("action")
     if act == ITEM and isinstance(rec.get("key"), str) and rec["key"] not in items:
-        items[rec["key"]] = Item.from_record(rec).to_fields()
+        items[rec["key"]] = Item.from_record(rec).to_state()
     elif act == ITEM_UPDATED and rec.get("item") in items and isinstance(rec.get("changes"), dict):
         _merge(items[rec["item"]], rec["changes"])
 
@@ -830,42 +844,33 @@ def stored_state(item: Mapping[str, Any], *, running: bool = True) -> str:
     ``waits_on_person``)."""
     human = item.get("role") == HUMAN_ROLE
     dropped = item.get("state") == DROPPED
-    unapproved = bool(item.get("approve")) and not item.get("approved") and not human
-    if (item.get("result") or item.get("resolved")) if human else (item.get("result") and not unapproved):
+    if (item.get("result") or item.get("resolved")) if human else item.get("result"):
         return DONE
     if dropped:
         return DROPPED
+    if item.get("staged"):
+        return STAGED
     if item.get("block"):
         return BLOCKED_STATE
     if running and item.get("run"):
         return RUNNING
-    if human:
-        return OPEN
-    if unapproved and item.get("result"):
-        return APPROVAL  # reported: its REPORT stands once approved, whatever it also asked
-    if item.get("ask"):
-        return ASKED
-    return APPROVAL if unapproved else OPEN
+    return OPEN
 
 
 def waits_how(item: Mapping[str, Any]) -> Optional[str]:
-    """``root_kind`` from the stored fields: ``"question"`` (an open ``human`` item), ``"approval"``
-    (a reported ``approve`` item without its APPROVE) or ``"asked"``; None for an item that waits
-    for no person."""
+    """``root_kind`` from the stored fields: ``"question"`` (an open ``human`` item: a question or an
+    approval card); None for an item that waits for no person."""
     state = stored_state(item, running=False)
     if state in (DONE, DROPPED, BLOCKED_STATE):
         return None
-    if item.get("role") == HUMAN_ROLE:
-        return "question"
-    if state == APPROVAL and item.get("result"):
-        return "approval"
-    return "asked" if state == ASKED else None
+    return "question" if item.get("role") == HUMAN_ROLE else None
 
 
 def _is_reply_turn(started: Mapping[str, Any]) -> bool:
-    """An AGENT_STARTED of a reply turn (``work.reply``; ``work.answer`` on older boards): no attempt."""
+    """An AGENT_STARTED of a reply turn (``work.reply``; ``work.answer`` on older boards) or of the
+    resume of an item that yielded (``work.yielded``, even with nothing to return): no attempt."""
     work = started.get("work") or {}
-    return bool(work.get("reply") or work.get("answer"))
+    return bool(work.get("reply") or work.get("answer")) or work.get("yielded") is not None
 
 
 def _number(v: Any) -> float:
@@ -877,29 +882,20 @@ def _refuse(item: Mapping[str, Any], event: Mapping[str, Any], state: str) -> No
     what the write paths' own guards refuse today."""
     key, act = item.get("key"), event.get("action")
     human = item.get("role") == HUMAN_ROLE
-    unapproved = bool(item.get("approve")) and not item.get("approved")
+    if act in (REPORT, YIELD, BLOCKED) and state == STAGED:
+        raise ItemRejected(f"item {key!r} is staged: no next has activated it yet")
+    if act == YIELD and state not in (OPEN, RUNNING):
+        raise ItemRejected(f"item {key!r} is {state}: only an open or running item may yield")
     if act == REPORT and state in (DONE, DROPPED):
         raise ItemRejected(f"item {key!r} is already {state}")
-    if act in (BLOCKED, ASK) and state in (DONE, DROPPED, BLOCKED_STATE):
+    if act == BLOCKED and state in (DONE, DROPPED, BLOCKED_STATE):
         raise ItemRejected(f"item {key!r} is already {state}")
-    if act == ASK and human:
-        raise ItemRejected(f"item {key!r} is a {HUMAN_ROLE!r} item: it is already a question for a person")
-    if act == ASK and item.get("ask"):
-        raise ItemRejected(f"item {key!r} already asked a question and waits for the answer")
     if act == HUMAN_REPLY:
         if state == DROPPED or (state == DONE and (human or event.get("reject"))) or (
                 state == BLOCKED_STATE and event.get("reject")):
             raise ItemRejected(f"item {key!r} is {state}: there is nothing to reply to")
-        if event.get("reject") and not human and not item.get("ask") and not unapproved:
-            raise ItemRejected(f"item {key!r} is neither a {HUMAN_ROLE!r} item, nor asking a question, "
-                               f"nor waiting for approval: drop it instead of rejecting it")
-    if act == RESOLVE:
-        if state in (DONE, DROPPED, BLOCKED_STATE):
-            raise ItemRejected(f"item {key!r} is already {state}")
-        if not human:
-            raise ItemRejected(f"item {key!r} is no {HUMAN_ROLE!r} item: a RESOLVE closes only those")
-    if act == APPROVE and (not unapproved or state in (DONE, DROPPED, BLOCKED_STATE)):
-        raise ItemRejected(f"item {key!r} is not waiting for approval")
+        if event.get("reject") and not human:
+            raise ItemRejected(f"item {key!r} is not a {HUMAN_ROLE!r} item: drop it instead of rejecting it")
     if act == RETRY and event.get("comment"):
         if state in (DONE, DROPPED, BLOCKED_STATE):
             raise ItemRejected(f"item {key!r} is {state}: there is no comment turn to retry")
@@ -928,16 +924,23 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
     record whatever the state, as replay must for a record that is already on the board."""
     act, rid = event.get("action"), event.get("id")
     if act == ITEM:
-        new = Item.from_record(event).to_fields()
+        new = Item.from_record(event).to_state()
         return {"state": stored_state(new), "attempts": 0, "turns": 0, "cost_usd": 0.0}
     cur: ItemFields = dict(item or {})
     if guard:
         _refuse(cur, event, cur.get("state") or stored_state(cur))
     new = dict(cur)
     human = cur.get("role") == HUMAN_ROLE
-    if act == REPORT:
+    if act == YIELD:
+        new["yields"] = int(cur.get("yields") or 0) + 1
+    elif act == REPORT:
         if human or not cur.get("queued"):
             new["result"] = rid
+            if "form" in event or "next" in event:
+                new["form_values"] = event.get("form")
+                new["next_chosen"] = event.get("next")
+            if event.get("returns") is not None:  # a container closed by the harness: what its branch returned
+                new["form_values"] = event["returns"]
         if not cur.get("queued"):
             new["reply"] = None
             if not human:  # a reported ``approve`` item waits anew: comments before it are not its thread's
@@ -949,6 +952,8 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
         new["ask"], new["resolved"] = rid, None
         new["comment"] = new["comment_seen"] = None
     elif act == HUMAN_REPLY and not event.get("reject"):
+        if event.get("agent"):  # an agent's comment-turn answer: a record of the thread, no state
+            return {}
         if event.get("open"):  # a comment: it changes no state (on a ``human`` item it lifts a block)
             new["comment"] = rid
             if human:
@@ -1028,6 +1033,12 @@ def item_changes(items: Mapping[str, Mapping[str, Any]], rec: Mapping[str, Any],
         key = rec.get("key")
         new = isinstance(key, str) and not (items.get(key) or {}).get("state")
         return {key: next_state(None, rec)} if new else {}
+    activated: Dict[str, Dict[str, Any]] = {}
+    if act == REPORT:  # write-time activation: the staged siblings its ``next`` points at open
+        for k in rec.get("activates") or ():
+            it = items.get(k)
+            if it is not None and it.get("staged") and it.get("state") != DROPPED:
+                activated[k] = {"staged": None, "state": stored_state({**it, "staged": None})}
     keys = rec.get("keys") if act == DROP else [(started or {}).get("item") if act == AGENT_FINISHED else rec.get("item")]
     out: Dict[str, Dict[str, Any]] = {}
     for key in keys if isinstance(keys, (list, tuple)) else ():
@@ -1037,6 +1048,8 @@ def item_changes(items: Mapping[str, Mapping[str, Any]], rec: Mapping[str, Any],
         changes = next_state(item, rec, started, guard=guard)
         if changes:
             out[key] = changes
+    for k, changes in activated.items():
+        out.setdefault(k, changes)
     return out
 
 
@@ -1088,7 +1101,7 @@ class Replay:
         for key, changes in item_changes(self.items, rec, started, guard=False).items():
             self.patches.append({"cause": rec.get("id"), "item": key, "changes": changes})
             if key not in self.items:
-                self.items[key] = Item.from_record(rec).to_fields()
+                self.items[key] = Item.from_record(rec).to_state()
             _merge(self.items[key], changes)
 
 
@@ -1147,7 +1160,7 @@ class _Board:
     def state(self, key: str) -> ItemState:
         it = self.items[key]
         st = stored_state(it, running=key in self.running or bool(it.get("run")))
-        if st in (DONE, DROPPED, BLOCKED_STATE):
+        if st in (DONE, DROPPED, BLOCKED_STATE, STAGED):
             return st
         if key in self.running or it.get("run"):
             return "running"
@@ -1156,22 +1169,35 @@ class _Board:
         return "waiting"
 
     def _ready(self, it: ItemFields) -> bool:
-        return (self._deps_done(it) and it.get("role") != HUMAN_ROLE and not self.held
-                and not (it.get("approve") and not it.get("approved")))
+        return (self._deps_done(it) and self._children_settled(it) and it.get("role") != HUMAN_ROLE
+                and not self.held)
 
     def _deps_done(self, it: ItemFields) -> bool:
         return all(a in self.done for a in it.get("after") or ())
 
+    def _children_settled(self, it: ItemFields) -> bool:
+        """Every activated item under ``it`` (``parent`` is its key, not ``staged``) is done or dropped
+        (docs/design/work-item-forms.md §3.2): a parent that yielded waits here, and is ready again, with
+        no state change, once the last of them settles."""
+        return all(stored_state(c) in (DONE, DROPPED) for c in self.items.values()
+                   if c.get("parent") == it.get("key") and stored_state(c) != STAGED)
+
     def on_person(self, key: str) -> bool:
         it = self.items[key]
-        if self.state(key) != "waiting" or not self._deps_done(it):
+        if self.state(key) != "waiting" or not self._deps_done(it) or not self._children_settled(it):
             return False
-        waits = stored_state(it, running=False)
-        return waits in (ASKED, APPROVAL) or (waits == OPEN and it.get("role") == HUMAN_ROLE)
+        return stored_state(it, running=False) == OPEN and it.get("role") == HUMAN_ROLE
 
     def ready(self) -> List[Item]:
+        """The items an agent starts now: ready and with a role. A ``human`` item is never ready."""
         return [Item.from_record(it) for k, it in self.items.items()
-                if self.state(k) == "ready" and (it.get("final") or not self.over_budget)]
+                if self.state(k) == "ready" and it.get("role") and (it.get("final") or not self.over_budget)]
+
+    def ready_containers(self) -> List[Item]:
+        """The ready items without a role: pure structure containers, which no agent runs; the
+        harness closes them once everything under them is done or dropped."""
+        return [Item.from_record(it) for k, it in self.items.items()
+                if self.state(k) == "ready" and not it.get("role")]
 
 
 def board(task: Mapping[str, Any], running: Iterable[str] = ()) -> _Board:
@@ -1192,13 +1218,45 @@ def item_state(task: Mapping[str, Any], key: str, running: Iterable[str] = ()) -
 
 def waits_on_person(task: Mapping[str, Any], key: str) -> bool:
     """A waiting item whose ``after`` keys are all done and which waits for a person
-    (``waits_how``: a ``human`` item, an asked item, or an unapproved reported ``approve`` item)."""
+    (``waits_how``: an open ``human`` item: a question or an approval card)."""
     return _Board(task, ()).on_person(key)
+
+
+def branch_returns(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
+    """What the branch under ``key`` returns (docs/design/work-item-forms.md §3.3): ``{child_key: form}``
+    of its done children that ended the branch (their chosen ``next`` has ``done``); transitional and
+    dropped children are left out. The form is what the child's REPORT kept (``{}`` for a child
+    without one)."""
+    out: Dict[str, Any] = {}
+    for k, it in folded(task).items():
+        if it.get("parent") != key or stored_state(it) != DONE:
+            continue
+        chosen = it.get("next_chosen")
+        ends = [chosen] if isinstance(chosen, str) else list(chosen or ())
+        if DONE in ends:
+            out[k] = dict(it.get("form_values") or {})
+    return out
+
+
+def yield_return(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:
+    """The ``yield`` return handed to item ``key`` when it resumes, or None when it is not a resume:
+    its latest run yielded (a YIELD of ``key`` after its last non-comment AGENT_STARTED) and no run
+    of it has started since. ``{}`` is a resume with nothing to return (every child was dropped, or none
+    ended the branch). Such a start is no attempt (``next_state``, ``item_retry_gate``)."""
+    entries = _entries(task)
+    if _last_index(entries, YIELD, key) <= _last_start(entries, key):
+        return None
+    return branch_returns(task, key)
 
 
 def ready(task: Mapping[str, Any], running: Iterable[str] = ()) -> List[Item]:
     """Items to start now, in board order. An over-budget task has only its ``final`` items."""
     return _Board(task, running).ready()
+
+
+def ready_containers(task: Mapping[str, Any], running: Iterable[str] = ()) -> List[Item]:
+    """Role-less container items whose branch is complete: the harness closes them mechanically."""
+    return _Board(task, running).ready_containers()
 
 
 def idle(task: Mapping[str, Any], running: Iterable[str] = ()) -> bool:
@@ -1210,6 +1268,7 @@ def idle(task: Mapping[str, Any], running: Iterable[str] = ()) -> bool:
         return False
     keys = list(b.items)
     return (not any(b.state(k) == "running" or k in b.running for k in keys) and not b.ready()
+            and not b.ready_containers()
             and not any(b.on_person(k) for k in keys))
 
 
@@ -1230,7 +1289,7 @@ def why_idle(task: Mapping[str, Any]) -> Why:
         kind = "stuck"
     elif not b.items:
         kind = "start"
-    elif all(b.state(k) in ("done", "dropped") for k in b.items):
+    elif all(b.state(k) in ("done", "dropped", "staged") for k in b.items):
         kind = "drained"
     else:
         kind = "stuck"
@@ -1246,19 +1305,72 @@ def _block_reason(rec: Optional[Mapping[str, Any]]) -> str:
 
 # -- validation of ``add`` ------------------------------------------------------------------
 
+def item_schema(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Optional[Tuple[Field, ...]]:
+    """The form an item carries as its fields: its own ``form`` schema, or its ``template`` with the
+    creator's ``template_diff`` applied (the goal prefilled); None for an item without a form."""
+    if item.form and item.form.get("fields"):
+        return tuple(Field.from_dict(f) for f in item.form["fields"])
+    if item.template:
+        try:
+            base = get_template(item.template, templates)
+        except ValueError as e:
+            raise ItemRejected(f"item {item.key!r}: {e}")
+        fields = apply_template_diff(base, item.template_diff or {})
+        goal = item.goal or item.title
+        return tuple(replace(f, value=goal) if f.name == "goal" and f.value is None and goal else f for f in fields)
+    return None
+
+
+def next_targets(nxt: Any) -> List[str]:
+    """Every key (or ``done``) a prefilled ``next`` can lead to: a key, a list, or a {choice: next} mapping."""
+    if nxt is None or nxt == "":
+        return []
+    if isinstance(nxt, str):
+        return [nxt]
+    if isinstance(nxt, Mapping):
+        return [t for v in nxt.values() for t in next_targets(v)]
+    if isinstance(nxt, (list, tuple)):
+        return [t for v in nxt for t in next_targets(v)]
+    raise ItemRejected(f"next must be a key, a list of keys, done or a mapping of choice -> next, got {nxt!r}")
+
+
+def depth_of(parents: Mapping[str, Optional[str]], key: str) -> int:
+    """Nesting depth of ``key`` given {key: parent}: a top-level item is 1."""
+    n, seen = 1, {key}
+    while parents.get(key):
+        key = parents[key]
+        if key in seen:
+            raise ItemRejected(f"parent cycle at {key!r}")
+        seen.add(key)
+        n += 1
+    return n
+
+
 def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mapping[str, RoleTraits],
-                 from_handler: bool = False, limits: ItemLimits = DEFAULT_LIMITS) -> List[Item]:
-    """The items of a batch that are new, or ItemRejected.
+                 from_handler: bool = False, limits: ItemLimits = DEFAULT_LIMITS,
+                 creator: Optional[Item] = None, yielding: bool = False) -> List[Item]:
+    """The items of a batch that are new, or ItemRejected: the schema check of every write that
+    creates items (docs/design/work-item-forms.md §3, §4).
 
     Rejects: a key that is empty or has ``:`` (or ``@``, unless ``from_handler``); an unknown
-    role or a model the role does not allow; an ``after`` key that is neither on the board nor
-    in the batch, or is dropped; a cycle; a director role unless ``from_handler``; more items
-    than ``limits`` allow; the same key with different content. An item identical to one
-    already on the board (or earlier in the batch) is skipped, so adding twice is safe.
+    role or a model the role does not allow (a role-less container is fine); a ``parent`` that
+    is no item of the board or batch, or a parent cycle; an ``after`` or ``next`` key outside the
+    item's own scope (same task, same ``parent``; ``next`` may also be ``done``), unknown,
+    dropped, or already run (forward only); a cycle through ``after`` / ``next``; ``done`` in a
+    ``next`` nobody gave the right to (see below); a director role unless ``from_handler``; more
+    items, nesting or director items than ``limits`` allow; the same key with different content.
+    An item identical to one already on the board (or earlier in the batch) is skipped, so
+    adding twice is safe.
+
+    ``creator`` is the item whose report (or yield) creates the batch: only its own prefilled
+    ``next`` containing ``done`` lets a new item say ``next: done`` (the new items' scope is the
+    creator's own, so they are its siblings), except for ``yielding``: the children of a yield
+    are the creator's own, and ``done`` is how a branch ends.
     ``roles`` maps every known role to its ``RoleTraits``."""
     entries = _entries(task)
     board = items_of(entries)
     dropped = _dropped(entries)
+    states = {k: stored_state(v) for k, v in folded(task).items()}
     new: Dict[str, Item] = {}
     for it in items:
         _check_item(it, roles, from_handler)
@@ -1269,17 +1381,47 @@ def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mappi
             continue
         new[it.key] = it
     ids = {r.get("id") for r in entries}
+    every: Dict[str, Item] = {**board, **new}
+    scope = lambda k: every[k].parent  # noqa: E731
+    may_done = yielding or creator is None or DONE in next_targets(creator.next)
     for it in new.values():
         if it.under and it.under not in ids:
             raise ItemRejected(f"item {it.key!r} is under {it.under!r}, which is no message of the task")
+        if it.parent is not None and it.parent not in every:
+            raise ItemRejected(f"item {it.key!r} has parent {it.parent!r}, which is no item of the task")
+        if it.parent is not None and states.get(it.parent) in (DONE, DROPPED):
+            raise ItemRejected(f"item {it.key!r}: its parent {it.parent!r} is {states[it.parent]}")
         for a in it.after:
             if a in dropped:
                 raise ItemRejected(f"item {it.key!r} waits for {a!r}, which was dropped")
-            if a not in board and a not in new:
+            if a not in every:
                 raise ItemRejected(f"item {it.key!r} waits for unknown item {a!r}")
-    _check_acyclic(new)
+            if scope(a) != it.parent:
+                raise ItemRejected(f"item {it.key!r} waits for {a!r}, which is not a sibling "
+                                   f"(parent {scope(a)!r}, not {it.parent!r}): after stays in one container")
+        for t in next_targets(it.next):
+            if t == DONE:
+                if not may_done:
+                    raise ItemRejected(f"item {it.key!r}: only a next its creator prefilled with done may say done")
+                continue
+            if t == it.key:
+                raise ItemRejected(f"item {it.key!r} has itself as next")
+            if t in dropped:
+                raise ItemRejected(f"item {it.key!r} has next {t!r}, which was dropped")
+            if t not in every:
+                raise ItemRejected(f"item {it.key!r} has unknown next {t!r}")
+            if scope(t) != it.parent:
+                raise ItemRejected(f"item {it.key!r} has next {t!r}, which is not a sibling "
+                                   f"(parent {scope(t)!r}, not {it.parent!r}): next stays in one container")
+            if t in board and states.get(t) not in (STAGED, OPEN):
+                raise ItemRejected(f"item {it.key!r} has next {t!r}, which is already {states.get(t)}: next only points forward")
+    _check_acyclic(new, every)
+    parents = {k: v.parent for k, v in every.items()}
+    deepest = max((depth_of(parents, k) for k in new), default=0)
+    if deepest > limits.depth:
+        raise ItemRejected(f"items nest at most {limits.depth} deep")
     def is_director(it: Item) -> bool:
-        return bool(roles[it.role].directs)
+        return bool(it.role and roles[it.role].directs)
     if len(board) + len(new) > limits.items:
         raise ItemRejected(f"a task holds at most {limits.items} items")
     directors = sum(1 for it in board.values() if it.role in roles and is_director(it))
@@ -1296,7 +1438,12 @@ def _check_item(it: Item, roles: Mapping[str, RoleTraits], from_handler: bool) -
         raise ItemRejected(f"item key {it.key!r} may not contain ':'")
     if "@" in it.key and not from_handler:
         raise ItemRejected(f"item key {it.key!r} may not contain '@' (reserved for director items)")
-    traits = roles.get(it.role) if isinstance(it.role, str) else None
+    if it.role is None:  # a container: nothing runs it
+        if it.model is not None:
+            raise ItemRejected(f"item {it.key!r} has no role, so it has no model")
+        traits = RoleTraits()
+    else:
+        traits = roles.get(it.role) if isinstance(it.role, str) else None
     if traits is None:
         raise ItemRejected(f"item {it.key!r} has unknown role {it.role!r}")
     if it.model is not None and traits.models is not None and it.model not in traits.models:
@@ -1309,14 +1456,23 @@ def _check_item(it: Item, roles: Mapping[str, RoleTraits], from_handler: bool) -
         raise ItemRejected(f"item {it.key!r} waits for itself")
 
 
-def _check_acyclic(new: Mapping[str, Item]) -> None:
-    """Only items of the batch can form a cycle: items on the board never name a new key."""
+def _check_acyclic(new: Mapping[str, Item], every: Optional[Mapping[str, Item]] = None) -> None:
+    """The batch's ``after`` / ``next`` edges (a -> item for ``after``, item -> t for ``next``) form no
+    cycle. Items on the board never name a new key, so only edges touching the batch can close one."""
+    every = every or new
+    edges: Dict[str, List[str]] = {}
+    for it in every.values():
+        for a in it.after:
+            edges.setdefault(a, []).append(it.key)
+        for t in next_targets(it.next):
+            if t != DONE:
+                edges.setdefault(it.key, []).append(t)
     state: Dict[str, int] = {}  # 1 on the current path, 2 finished
 
     def visit(key: str, path: List[str]) -> None:
         state[key] = 1
-        for a in new[key].after:
-            if a not in new:
+        for a in edges.get(key, ()):
+            if a not in every:
                 continue
             if state.get(a) == 1:
                 cycle = path[path.index(a):] + [a] if a in path else [key, a]
@@ -1331,15 +1487,15 @@ def _check_acyclic(new: Mapping[str, Item]) -> None:
 
 
 __all__ = [
-    "APPROVE", "RESOLVE", "ASK", "AUTO_TAG", "BLOCKED", "Blocked", "CLOSED", "COMMENT", "DEFAULT_HARNESS_AUTHOR",
-    "DEFAULT_LIMITS", "awaits_approval", "comment_due", "comment_responder", "comment_role", "comment_work", "comments_due",
+    "APPROVE", "RESOLVE", "ASK", "YIELD", "STAGED", "ready_containers", "AUTO_TAG", "BLOCKED", "Blocked", "CLOSED", "COMMENT", "DEFAULT_HARNESS_AUTHOR",
+    "DEFAULT_LIMITS", "comment_due", "comment_responder", "comment_role", "comment_work", "comments_due",
     "in_comment_turn", "is_comment_run", "open_comment", "root_kind", "thread_comments", "TURN_ENV",
     "DEFAULT_MAX_ATTEMPTS", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR", "DEFAULT_PLAN_LIMITS",
     "DEFAULT_STEP_ROLES", "DROP", "HOLD", "HUMAN_REPLY", "HUMAN_ROLE", "ITEM", "Item", "ItemLimits",
     "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "RELEASE", "REPORT", "RETRY",
     "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "held", "idle", "is_auto_task", "blocked_by_tasks",
     "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
-    "is_asked", "open_reply", "pending", "pending_reply", "validate_add", "waits_on_person", "why_idle",
+    "is_asked", "open_reply", "item_schema", "next_targets", "depth_of", "pending", "pending_reply", "validate_add", "waits_on_person", "why_idle",
     "ITEM_UPDATED", "ItemFields", "STATE_FIELDS", "STORED_STATES", "fold", "item_changes", "next_state",
-    "stored_state", "unpatched", "waits_how", "Replay", "folded", "replay", "unmigrated", "whole_state",
+    "branch_returns", "yield_return", "stored_state", "unpatched", "waits_how", "Replay", "folded", "replay", "unmigrated", "whole_state",
 ]

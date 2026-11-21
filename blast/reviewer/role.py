@@ -22,10 +22,7 @@ from ..agents.prompting import is_item_run, worker_prompt
 from ..agents.runner import RoleSpec, RunContext
 from ..core.items import COMMENT, TURN_ENV
 
-INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "review_turn.md"
 STEP_INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "review_step.md"
-REVIEW_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "review_task.md"
-FINISH_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "finish_task.md"
 TOOLS = "Bash,Read,Grep,Glob"
 ALLOWED = ["Bash(blast bb:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
 ISOLATION = ["--strict-mcp-config", "--setting-sources", "project", "--disable-slash-commands"]
@@ -73,29 +70,16 @@ def hook_settings() -> Dict[str, Any]:
 
 
 def system_prompt(ctx: RunContext) -> str:
-    """The review procedure: a work item's (review the items it waits for, then report), or
-    the turn loop's (review one entry, then decide)."""
-    procedure = STEP_INSTRUCTIONS if is_item_run(ctx) else INSTRUCTIONS
+    """The review procedure: review the items the item waits for, then report."""
     return (f"You are {ctx.author}, the reviewer for blast task {ctx.task}. You run headless: "
-            f"nobody will answer questions. Never modify files.\n\n{procedure.read_text(encoding='utf-8')}")
+            f"nobody will answer questions. Never modify files.\n\n{STEP_INSTRUCTIONS.read_text(encoding='utf-8')}")
 
 
 def reviewer_prompt(ctx: RunContext) -> str:
-    """An item run's first prompt is built from the item (title, payload, the reports of the
-    items under review); a turn on a task driven by hand names the entry to review."""
-    if is_item_run(ctx):
-        return worker_prompt(ctx)
-    entry = ctx.work.get("entry") or {}
-    if ctx.work.get("kind") == "finish":
-        template = FINISH_PROMPT
-    else:
-        template = REVIEW_PROMPT
-    return template.read_text(encoding="utf-8").rstrip("\n").format(
-        task=ctx.task,
-        action=entry.get("action"),
-        id=entry.get("id"),
-        turn=entry.get("turn"),
-    )
+    """The first prompt, built from the item (title, payload, the reports of the items under review)."""
+    if not is_item_run(ctx):
+        raise ValueError("the reviewer runs work items only")
+    return worker_prompt(ctx)
 
 
 def build_command(ctx: RunContext, model: Optional[str] = None, claude_bin: str = "claude") -> List[str]:

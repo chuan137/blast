@@ -1,5 +1,7 @@
 # Extractor fix loop: one iteration per run
 
+> **Out of date (2026-11-21).** This loop drives a deliberation task (`declare --budget`, `bb record --kind spike`, `bb decide`); those commands are removed. Rewrite it as a task with one item per iteration before using it again.
+
 Run this prompt repeatedly in **one Claude Code session**, with the built-in self-paced loop
 (`/loop` without an interval) or a Ralph loop. Each run is **exactly one iteration = one blast turn**: fix one thing (or build what the fixing needs), then run a spike that
 collects and analyses data, record the result on the board, run the decider, stop.

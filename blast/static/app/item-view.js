@@ -10,6 +10,7 @@ import { expand } from './store.js';
 import { useTick } from './hooks.js';
 import { Icon } from './icons.js';
 import { FileLinks } from './file-link.js';
+import { HumanCard } from './question-card.js';
 import { SpeakerMark, SpeakerName } from './blocks.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, cleanLead, entryFiles, fmtClock, fmtFull, plural,
@@ -60,7 +61,6 @@ function Failure({ t }) {
   return html`<div class="th-fail">
     <div class="th-fail-h"><b>${f.outcome}</b>${f.subtype ? html` · <span class="mono">${f.subtype}</span>` : null}
       ${t.resumeFailed ? html` · no session could be resumed and no agent started` : null}</div>
-    ${f.result ? html`<pre class="th-fail-out">${f.result}</pre>` : null}
     ${t.resumeFailed ? html`<div class="th-fail-hint">Start fresh opens a new session with your reply.</div>` : null}
   </div>`;
 }
@@ -248,6 +248,20 @@ function QuestionStatus({ item, thread, task }) {
   return st ? html`<div class=${cx('th-status', 'is-' + st.tone)}>${st.text}</div>` : null;
 }
 
+// Where the item sits (work-item-forms.md §3.1): the container it is inside, and the items a container holds,
+// each a link to its thread. Folded by default only when it holds more than a few.
+function Nest({ task, item }) {
+  const all = itemsOf(task);
+  const parent = item.parent ? all.find((i) => i.key === item.parent) : null;
+  const kids = all.filter((i) => i.parent === item.key);
+  if (!parent && !kids.length) return null;
+  const link = (i) => html`<a key=${i.key} class=${cx('th-nest-i', 'is-' + i.state)} href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(i.key)}>${i.title || i.key}</a>`;
+  return html`<div class="th-nest" data-nest=${item.key}>
+    ${parent ? html`<span class="th-nest-l">Inside</span> ${link(parent)}` : null}
+    ${kids.length ? html`<details class="th-nest-kids" open=${kids.length <= 5}><summary>${plural(kids.length, 'item')} inside</summary>${kids.map(link)}</details>` : null}
+  </div>`;
+}
+
 export function ItemView({ task, item, thread, header, composerReason, dockStatus, ctx }) {
   const keys = itemsOf(task).map((i) => i.key);
   const question = item.role === 'human';
@@ -261,6 +275,7 @@ export function ItemView({ task, item, thread, header, composerReason, dockStatu
   const first = question ? -1 : thread.blocks.findIndex(isMessageBlock);   // the divider follows the first message
   const said = thread.blocks.some((b) => b.kind === 'turn' || b.kind === 'ask' || (b.e && b.e.action === 'REPORT'));
   return html`<div class="th-view" key=${task.id + '/' + item.key}>
+    <${Nest} task=${task} item=${item} />
     ${question || root ? null : html`<${ItemHeader} header=${header} brief=${brief} onCopy=${ctx.copyText} />`}
     ${root && hasTarget && !said ? html`<div class="th-brief is-alone"><span class="th-brief-l">Brief</span><span dangerouslySetInnerHTML=${raw(renderInline(brief.text))}></span></div>` : null}
     <div class="th-convo">
@@ -278,6 +293,7 @@ export function ItemView({ task, item, thread, header, composerReason, dockStatu
         if (b.kind === 'event') return html`<div key=${b.e.id} class="th-sys">${b.label}${b.text ? ' · ' + b.text.split('\n')[0] : ''}</div>`;
         return html`<${Record} key=${b.e.id} e=${b.e} />`;
       })()}${bi === first && n ? html`<${ReplyCount} n=${n} />` : null}<//>`)}
+      ${item.role === 'human' && item.form ? html`<${HumanCard} task=${task} item=${item} thread=${thread} ctx=${ctx} />` : null}
       ${composerReason ? html`<div class="th-sys">${composerReason}</div>` : null}
       ${thread.isRoot && !dockStatus ? html`<${QuestionStatus} item=${item} thread=${thread} task=${task} />` : null}
     </div>

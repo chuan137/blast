@@ -1,5 +1,5 @@
 """Dashboard logic: replay blackboard.jsonl into tasks for the inspector UI,
-and append the human actions it offers (extend a task's budget, resolve it).
+and append the human actions it offers (resolve a task).
 
 HTTP lives in ``blast.server``; the UI page is ``blast/static/dashboard.html``.
 """
@@ -18,7 +18,6 @@ from .core.common import (
     ITEM_UPDATED,
     MSG,
     TASK_CREATED,
-    TASK_SETTINGS,
     TASK_UPDATED,
     apply_task_changes,
     fold_task_numbers,
@@ -40,7 +39,9 @@ from .core.items import (
     folded,
     held,
     idle,
+    item_schema,
     items_of,
+    stored_state,
     waits_how,
     why_idle,
 )
@@ -90,7 +91,6 @@ def _read_records(blackboard_file: Path) -> List[Dict[str, Any]]:
 def _new_task(r: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": r["task"],
-        "kind": r.get("task_kind") or "planned",
         "worktree": bool(r.get("worktree")),  # its items run in <root>/.worktrees/<task>
         "max_cost_usd": r.get("max_cost_usd"),  # an auto task's cap on what its runs may spend
         "max_attempts": r.get("max_attempts"),  # runs per item, over each item's own limit (None: theirs)
@@ -235,10 +235,22 @@ def fold_blackboard(blackboard_file: Path) -> Tuple[List[Dict[str, Any]], set[st
     return tasks_list, referenced_files
 
 
+def _form_view(it: Any, fit: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The item's form for the card (docs/design/work-item-forms.md §4): its schema (``fields``, each as
+    ``Field.to_dict``) and the latest REPORT's ``values``; None for an item without a form."""
+    try:
+        schema = item_schema(it)
+    except ValueError:
+        return None
+    if schema is None:
+        return None
+    return {"fields": [f.to_dict() for f in schema], "values": dict(fit.get("form_values") or {})}
+
+
 def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optional[str] = None) -> Dict[str, Any]:
     """A task's work items for the dashboard (docs/design/work-items.md, Reading the board):
-    ``items`` in board order, each with its ``state`` (core.items), ``waits_for`` ("answer" or
-    "approval" when it waits on a person, else None) and ``result`` (the REPORT or BLOCKED
+    ``items`` in board order, each with its ``state`` (core.items), ``waits_for`` ("answer"
+    when it waits on a person, else None) and ``result`` (the REPORT or BLOCKED
     headline); ``waiting_on_person`` (keys); ``held`` (the HOLD reason, or None); ``idle``
     (why the open task is idle, or None).
 
@@ -261,7 +273,7 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
         if r.get("action") == "ITEM" and isinstance(r.get("key"), str):
             added.setdefault(r["key"], r.get("timestamp"))
             added_by.setdefault(r["key"], r.get("author"))
-        if r.get("action") in ("REPORT", "BLOCKED", "ASK") and isinstance(r.get("item"), str):
+        if r.get("action") in ("REPORT", "BLOCKED") and isinstance(r.get("item"), str):
             last[(r["action"], r["item"])] = r
     git: Dict[str, Any] = {}  # each item's latest finished run's git snapshot
     for run in pair_runs(entries):
@@ -273,23 +285,22 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
         fit = stored.get(key, {})
         state = with_runs.state(key)
         person = plain.on_person(key)
-        asked = bool(fit.get("ask"))
         rec = last.get(("REPORT", key)) if state == "done" else last.get(("BLOCKED", key)) if state == "blocked" else None
         text = str((rec or {}).get("reason") or (rec or {}).get("summary") or "").strip()
         out.append({"key": key, "title": it.title, "role": it.role, "model": it.model, "after": list(it.after),
-                    "group": it.group, "final": it.final, "added_at": added.get(key), "added_by": added_by.get(key), "approve": it.approve, "by": it.by, "under": it.under,
+                    "group": it.group, "final": it.final, "added_at": added.get(key), "added_by": added_by.get(key), "by": it.by, "under": it.under,
                     "payload": it.payload, "state": state,
-                    # what Resolve does decides the label: a reported item that also asked is approved
-                    "waits_for": ("answer" if it.role == HUMAN_ROLE or waits_how(fit) == "asked"
-                                  else "approval") if person else None,
-                    "question": str((last.get(("ASK", key)) or {}).get("question") or "") if asked else None,
+                    "waits_for": "answer" if person else None,  # only a ``human`` item waits for a person
                     "result": text.splitlines()[0] if text else None,
                     "attempts": int(fit.get("attempts") or 0), "turns": int(fit.get("turns") or 0),
                     "cost_usd": float(fit.get("cost_usd") or 0.0), "ask": fit.get("ask"),
                     "resolved": fit.get("resolved"),
+                    "parent": it.parent, "next": it.next, "next_chosen": fit.get("next_chosen"),
+                    "yields": int(fit.get("yields") or 0), "stored": stored_state(fit),
+                    "template": it.template, "form": _form_view(it, fit),
                     "git": git.get(key)})
     hold = next((r for r in reversed(entries) if r.get("action") in ("HOLD", "RELEASE")
-                 or (r.get("action") == "TASK_SETTINGS" and (r.get("changes") or {}).get("run"))), None)
+                 or (r.get("action") in ("TASK_SETTINGS", TASK_UPDATED) and (r.get("changes") or {}).get("run"))), None)
     is_idle = meta.get("status") == "EXPLORING" and idle(task, running)
     return {"items": out, "waiting_on_person": [i["key"] for i in out if i["waits_for"]],
             "held": (hold.get("reason") or hold.get("summary") or "Paused") if held(task) and hold else None,
@@ -595,20 +606,6 @@ def _human_summary(summary: Optional[str], default: str) -> str:
     return text
 
 
-def extend_budget(blackboard_file: Path, task: str, additional_turns: int = 1,
-                  summary: Optional[str] = None, author: str = "human") -> Dict[str, Any]:
-    if not task:
-        raise ValueError("missing task")
-    if isinstance(additional_turns, bool) or not isinstance(additional_turns, int) or additional_turns < 1:
-        raise ValueError("additional_turns must be a positive integer")
-    reason = _human_summary(summary, f"Budget extended by {additional_turns} turn(s)")
-    return _append_action(blackboard_file, task, lambda meta, label, records: (
-        EVENT, TASK_UPDATED,
-        {"author": author, "reason": reason,
-         "changes": {"budget_max_turns": (meta["budget_max_turns"] or DEFAULT_BUDGET) + additional_turns,
-                     "status": "EXPLORING"}}))
-
-
 TASK_STATES = ("start", "pause", "resume")
 
 
@@ -692,7 +689,7 @@ def task_config(blackboard_file: Path, task: str, *, state: Optional[str] = None
             note = {"start": "Started: the planner runs it", "pause": "Paused", "resume": "Resumed"}.get(state)
             if note:
                 fields["reason"] = note
-            return EVENT, TASK_SETTINGS, fields
+            return EVENT, TASK_UPDATED, fields
         last = _append_action(blackboard_file, task, build_settings)
     return last
 

@@ -1,3 +1,4 @@
+import time
 """The ``fixed`` task handler: walks a registered flow against the board, one branch point per idle.
 Pure handler tests on hand-built boards, then end to end under the scheduler with fake agents."""
 import pytest
@@ -6,7 +7,7 @@ from blast.agents import EXPLORER
 from blast.core.items import Item, why_idle
 from blast.flows import item, par, retry, seq, switch, when
 from blast.harness.flowspec import FLOWS, next_items, reports_of
-from blast.harness.handlers import TASK_HANDLERS, Close, Fixed, task_handler
+from blast.harness.handlers import Close, Wait, on_idle
 from test_handlers import Board
 from test_planned import _actions, _eng, _no_handler_errors, _scheduler, _status, _wait, home  # noqa: F401
 
@@ -30,7 +31,7 @@ class FlowBoard(Board):
 
     @property
     def task(self):
-        return {"entries": self.entries, "max_cost_usd": self.max_cost_usd, "kind": "fixed", "flow": self.flow}
+        return {"entries": self.entries, "max_cost_usd": self.max_cost_usd, "flow": self.flow}
 
     def add_items(self, items):
         for it in items:
@@ -41,9 +42,10 @@ class FlowBoard(Board):
         return self.add("REPORT", item=key, summary=summary)
 
 
-def idle(handler, board):
+def idle(flows, board):
+    """What ``on_idle`` makes of the board, with ``flows`` as the flow registry (None: the module's)."""
     task = board.task
-    return handler.on_idle(task, why_idle(task))
+    return on_idle(task, why_idle(task), flows=flows)
 
 
 def items_on(board):
@@ -55,16 +57,14 @@ def graph(items):
 
 
 def fixed(flow):
-    return Fixed({"f": flow})
+    return {"f": flow}
 
 
 # -- pure handler ------------------------------------------------------------------------------
 
-def test_fixed_is_the_registered_handler_of_its_kind_and_reads_the_module_registry(monkeypatch):
-    assert isinstance(TASK_HANDLERS["fixed"], Fixed)
-    assert task_handler({"kind": "fixed"}) is TASK_HANDLERS["fixed"]
+def test_a_flow_task_reads_the_module_registry_by_default(monkeypatch):
     monkeypatch.setitem(FLOWS, "f", BRANCHY)
-    assert [it.key for it in idle(TASK_HANDLERS["fixed"], FlowBoard())] == ["a"]
+    assert [it.key for it in idle(None, FlowBoard())] == ["a"]
 
 
 def test_start_returns_the_items_up_to_the_first_branch_point():
@@ -171,22 +171,21 @@ def test_the_handler_is_a_function_of_the_board():
     (lambda b: b.done("a", "yes").add_items([Item(key=THEN_B, title="do b", role=EXPLORER),
                                              Item(key="d", title="do d", role=EXPLORER, after=(THEN_B,))])
      .done(THEN_B).done("d"), "RESOLVED"),
-    (lambda b: b.blocked("a", "no access"), "ABANDONED"),
+    (lambda b: b.blocked("a", "no access"), "WAIT"),
     (lambda b: b.done("a", "yes").cost(2.0), "BUDGET_LIMITED"),
 ])
 def test_close_status_follows_why(make, status):
     board = make(FlowBoard(max_cost_usd=1.0).add_items(idle(fixed(BRANCHY), FlowBoard())))
     result = idle(fixed(BRANCHY), board)
-    assert isinstance(result, Close) and result.status == status
-    if status == "ABANDONED":
-        assert "a: no access" in result.summary
+    if status == "WAIT":    # a blocked item stops the flow for a person, it no longer closes the task
+        assert isinstance(result, Wait) and "a: no access" in result.reason
+    else:
+        assert isinstance(result, Close) and result.status == status
 
 
-def test_unknown_flow_missing_flow_and_raising_predicate_raise():
+def test_unknown_flow_and_raising_predicate_raise():
     with pytest.raises(KeyError, match="nope"):
-        idle(Fixed({}), FlowBoard(flow="nope"))
-    with pytest.raises(ValueError, match="needs a flow"):
-        idle(fixed(BRANCHY), FlowBoard(flow=None))
+        idle({}, FlowBoard(flow="nope"))
     h = fixed(seq(A, when(lambda r: 1 / 0, B)))
     with pytest.raises(ZeroDivisionError):
         idle(h, FlowBoard().add_items(idle(h, FlowBoard())).done("a"))
@@ -211,7 +210,7 @@ def test_next_items_is_empty_when_the_flow_is_behind_the_board():
 # -- end to end under the scheduler -----------------------------------------------------------
 
 def _declare(eng, flow="branchy", **kw):
-    eng.declare_task(None, title="Fixed flow", auto=True, kind="fixed", flow=flow, **kw)
+    eng.declare_task(None, title="Fixed flow", auto=True, flow=flow, **kw)
 
 
 @pytest.fixture
@@ -228,7 +227,7 @@ def test_a_fixed_task_runs_its_flow_to_resolved(home, branchy, says, branch):
     def act(run):
         run.report(says if run.item == "a" else f"{run.item} done")
 
-    d, agents = _scheduler(home, act)       # the registered handler: TASK_HANDLERS["fixed"]
+    d, agents = _scheduler(home, act)       # the default idle step reads the registry
     d.start()
     try:
         assert _wait(lambda: _status(eng) == "RESOLVED")
@@ -241,7 +240,7 @@ def test_a_fixed_task_runs_its_flow_to_resolved(home, branchy, says, branch):
     assert _no_handler_errors(eng)
 
 
-def test_a_blocked_item_closes_the_fixed_task_abandoned(home, branchy):
+def test_a_blocked_item_stops_the_fixed_task_for_a_person(home, branchy):
     eng = _eng(home)
     _declare(eng)
 
@@ -251,11 +250,12 @@ def test_a_blocked_item_closes_the_fixed_task_abandoned(home, branchy):
     d, agents = _scheduler(home, act)
     d.start()
     try:
-        assert _wait(lambda: _status(eng) == "ABANDONED")
+        assert _wait(lambda: len(_actions(eng, "t1", "BLOCKED")) == 1)
+        time.sleep(0.3)
     finally:
         d.stop()
     assert agents.log == ["a"]
-    assert "the API is down" in _actions(eng, "t1", "RESOLVE_TASK")[0]["summary"]
+    assert _status(eng) == "EXPLORING" and not _actions(eng, "t1", "RESOLVE_TASK")   # it waits, nothing closes it
     assert _no_handler_errors(eng)
 
 
@@ -285,8 +285,8 @@ def test_an_unknown_flow_is_a_handler_error(home):
         assert d.scan() == []
     finally:
         d.stop()
-    [error] = _actions(eng, "t1", "HARNESS_STEP")
-    assert "not_registered" in error["detail"] and _status(eng) == "EXPLORING"
+    assert _actions(eng, "t1", "HARNESS_STEP") == [] and _status(eng) == "EXPLORING"  # logged, not written
+    assert d.scan() == []  # and skipped until a newer record lands
 
 
 def test_a_scheduler_restarted_mid_flow_continues_to_resolved(home, branchy):

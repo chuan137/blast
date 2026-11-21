@@ -25,3 +25,4 @@ export const drafts = keyed('');          // item id -> text typed in its reply 
 export const diffs = keyed(undefined);    // diff ref -> { loading } | { content } | { error }
 export const notes = keyed('');           // composer draft key -> a line under the box (why an action was refused)
 export const quotes = keyed(null);        // composer draft key -> { source, lines, text } quoted into the reply
+export const forms = keyed(null);         // item id -> { name: value } a person edited in the item's form card

@@ -6,7 +6,7 @@ import * as T from './text.js';
 import * as F from './format.js';
 import { threadCounts, composerModel, runResumeCommand, resolveKind } from './thread.js';
 const { FOLDED, FORCED_STOPS, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
-const { cleanLead, dropTitleLead, escapeHtml, renderInline, renderLead, renderRich, splitSummary } = T;
+const { cleanLead, escapeHtml, renderInline, renderLead, renderRich, splitSummary } = T;
 const { fmtClock, fmtFull, plural, relTime, shortAge, statusLabel, statusDot, taskLabel } = F;
 
 let fileModel = (f) => f;
@@ -98,7 +98,7 @@ export function renderPriorBlock(task, b) {
 export function renderStoryBlock(task, b) {
   var it = b.it, st = storyState(it), role = it.role || 'agent', runs = b.runs, run = runs[runs.length - 1];
   var attempt = b.attempt || 1;
-  var rep = lastOf(b.entries, 'REPORT'), blk = currentBlock(b.entries), reply = lastOf(b.entries, 'HUMAN_REPLY');
+  var rep = lastOf(b.entries, 'REPORT'), blk = currentBlock(b.entries), reply = lastOf(b.entries.filter(function(e) { return !e.agent; }), 'HUMAN_REPLY');
   var appr = lastOf(b.entries, 'APPROVE');
   // An item that ran and wrote BLOCKED is auto-dropped when a director closes the task;
   // keep it as 'blocked' so the story shows what it hit instead of striking it through.
@@ -125,8 +125,8 @@ export function renderStoryBlock(task, b) {
   // the link into its thread. Everything else that belongs to the item (the full report or block, earlier
   // attempts, the brief, changes, the conversation) lives in that thread. A task's result is the
   // exception: it is the answer, shown whole. A done step keeps only its file icons, bare, on its first line.
-  // the header shows the title, so a report that opens with it drops it (text.js dropTitleLead)
-  var noTitle = function(s) { return dropTitleLead(cleanLead(String(s || '').trim()), it.title); };
+  // a report no longer repeats the title: the CLI warns when it does, so the line shows the text as written
+  var noTitle = function(s) { return cleanLead(String(s || '').trim()); };
   var head = function(s) { return text(splitSummary(noTitle(s)).head); };
   var body = '', files = [], answer = null;
   if (st === 'running') {
@@ -230,7 +230,7 @@ export function questionModel(task, b, parent) {
   var it = b.it, st = storyState(it), open = st === 'you' || st === 'planned';
   var ask = askerOf(task, it);
   var author = questionAuthor(it, ask, parent);
-  var last = st === 'done' ? lastOf((b.entries || []).filter(function(e) { return e.action === 'HUMAN_REPLY' && !e.reject; })) : null;
+  var last = st === 'done' ? lastOf((b.entries || []).filter(function(e) { return e.action === 'HUMAN_REPLY' && !e.reject && !e.agent; })) : null;
   var link = threadLink(task, it);
   return { kind: 'question', model: {
     key: it.key, eid: 'item:' + it.key, st: open ? 'open' : st, open: open,

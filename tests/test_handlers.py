@@ -1,4 +1,4 @@
-"""The ``planned`` task handler: a pure function from (task, why) to one planner item or Close."""
+"""``on_idle(task)``: a pure function from the idle task to one planner item, Close or Wait (design §6.3)."""
 import json
 
 import pytest
@@ -6,7 +6,7 @@ import pytest
 from blast.core.common import AGENT_FINISHED
 from blast.core.items import (DEFAULT_LIMITS, Blocked, Item, ItemRejected, RoleTraits, Why, idle, item_state,
                               ready, validate_add, why_idle)
-from blast.harness.handlers import TASK_HANDLERS, Close, Planned, director_key, task_handler
+from blast.harness.handlers import Close, Wait, director_key, on_idle
 from fakes import FakeEmbedder, bound_engine
 
 ROLES = {"explorer": RoleTraits(), "implementer": RoleTraits(writes=True),
@@ -48,15 +48,9 @@ class Board:
         return {"task": "t1", "entries": self.entries, "max_cost_usd": self.max_cost_usd}
 
 
-def fire(board, handler=None):
+def fire(board, **kw):
     task = board.task
-    return (handler or Planned()).on_idle(task, why_idle(task))
-
-
-def test_planned_is_the_registered_handler_of_the_default_kind():
-    assert isinstance(TASK_HANDLERS["planned"], Planned)
-    assert task_handler({"kind": None}) is TASK_HANDLERS["planned"]
-    assert Planned() == Planned(role="planner", max_directors=DEFAULT_LIMITS.directors)
+    return on_idle(task, why_idle(task), **kw)
 
 
 def test_start_adds_one_planner_item_keyed_init():
@@ -108,7 +102,7 @@ def test_a_blocked_planner_closes_the_task_whatever_the_kind():
     # The handler reads why.blocked, not the board: any kind with a planner in it closes.
     for kind in ("start", "drained", "stuck"):
         why = Why(kind, (Blocked("planner@t1.9", "no", "planner"),), "t1.10")
-        assert Planned().on_idle(b.task, why).status == "ABANDONED"
+        assert on_idle(b.task, why).status == "ABANDONED"
 
 
 def test_a_blocked_final_planner_closes_budget_limited_instead_of_adding_another():
@@ -130,38 +124,38 @@ def test_the_planner_limit_closes_the_task():
     with pytest.raises(ItemRejected, match="at most"):
         validate_add(b.task, [Item("planner@next", "next", "planner")], roles=ROLES, from_handler=True)
     over = Board(max_cost_usd=0.5).item("planner@p", role="planner").report("planner@p").cost(1.0)
-    assert fire(over, Planned(max_directors=1)).status == "BUDGET_LIMITED"
+    assert fire(over, max_directors=1).status == "BUDGET_LIMITED"
 
 
 def test_one_below_the_limit_still_adds_a_planner():
     b = Board()
     for n in range(2):
         b.item(f"planner@p{n}", role="planner").report(f"planner@p{n}")
-    assert isinstance(fire(b, Planned(max_directors=3)), list)
-    assert isinstance(fire(b, Planned(max_directors=2)), Close)
+    assert isinstance(fire(b, max_directors=3), list)
+    assert isinstance(fire(b, max_directors=2), Close)
 
 
 def test_the_limit_counts_only_items_of_the_handlers_role():
     b = Board().item("decider@x", role="decider").report("decider@x").item("a").report("a")
-    [item] = fire(b, Planned(max_directors=1))
+    [item] = fire(b, max_directors=1)
     assert item.role == "planner"
 
 
 @pytest.mark.parametrize("limit", [0, DEFAULT_LIMITS.directors + 1])
 def test_the_planner_limit_may_not_exceed_what_add_allows(limit):
     with pytest.raises(ValueError, match="max_directors"):
-        Planned(max_directors=limit)
+        fire(Board(), max_directors=limit)
 
 
 def test_the_director_role_is_a_parameter():
-    handler = Planned(role="lead", max_directors=1)
-    [item] = handler.on_idle(Board().task, why_idle(Board().task))
+    lead = {"role": "lead", "max_directors": 1}
+    [item] = fire(Board(), **lead)
     assert (item.key, item.role) == ("lead@init", "lead")
     b = Board().item("lead@t1#1", role="lead").blocked("lead@t1#1", "stuck")
-    assert handler.on_idle(b.task, why_idle(b.task)).status == "ABANDONED"
+    assert fire(b, **lead).status == "ABANDONED"
     # A blocked `planner` is just a worker to a handler whose director is `lead`.
     b = Board().item("planner@x", role="planner").item("w").report("w").blocked("planner@x")
-    [item] = Planned(role="lead").on_idle(b.task, why_idle(b.task))
+    [item] = fire(b, role="lead")
     assert item.role == "lead"
 
 
@@ -181,9 +175,9 @@ def test_later_planners_are_numbered_and_unique():
 def test_a_firing_replayed_after_the_add_returns_the_added_item():
     b = Board().item("a").report("a")
     why = why_idle(b.task)
-    [first] = Planned().on_idle(b.task, why)
+    [first] = on_idle(b.task, why)
     b.add("ITEM", **first.to_fields())
-    assert Planned().on_idle(b.task, why) == [first]
+    assert on_idle(b.task, why) == [first]
     assert validate_add(b.task, [first], roles=ROLES, from_handler=True) == []
 
 
@@ -194,38 +188,46 @@ def test_a_new_task_with_only_its_creation_record_yields_a_valid_key(tmp_path):
     assert [e["action"] for e in state["entries"]] == ["TASK_CREATED"]
     why = why_idle(state)
     assert why.kind == "start" and why.basis_id == task
-    [item] = Planned().on_idle(state, why)
+    [item] = on_idle(state, why)
     assert item.key == "planner@init"
     assert validate_add(state, [item], roles=ROLES, from_handler=True) == [item]
     assert eng.add_items("t1", [item], roles=ROLES, author="blast", from_handler=True) == [item.key]
 
 
-# -- the manual handler ---------------------------------------------------------------------
+# -- the routes: next = done closes, an empty next calls the planner --------------------------
 
-def test_manual_waits_for_items_and_for_a_person_on_a_blocked_item():
-    from blast.harness.handlers import Manual, Wait
-    assert isinstance(fire(Board(), Manual()), Wait)
-    stuck = fire(Board().item("a").blocked("a", "no access"), Manual())
-    assert isinstance(stuck, Wait) and "a: no access" in stuck.reason
-
-
-def test_manual_resolves_when_drained_and_lists_report_headlines():
-    from blast.harness.handlers import Manual
-    board = Board().item("a").item("b", after=["a"]).report("a").report("b")
-    res = fire(board, Manual())
+def test_every_route_at_done_closes_resolved_and_staged_items_do_not_count():
+    b = Board().item("a", next="b").item("b", after=["a"], next="done").item("spare", staged=True)
+    b.add("REPORT", item="a", summary="ok", next=["b"]).add("REPORT", item="b", summary="ok", next=["done"])
+    res = fire(b)
     assert isinstance(res, Close) and res.status == "RESOLVED"
-    assert "- a: done" in res.summary and "- b: done" in res.summary
 
 
-def test_manual_closes_budget_limited_over_budget():
-    from blast.harness.handlers import Manual
-    res = fire(Board(max_cost_usd=1.0).item("a").cost(2.0), Manual())
-    assert isinstance(res, Close) and res.status == "BUDGET_LIMITED"
+def test_a_done_item_whose_next_came_out_empty_calls_the_planner():
+    b = Board().item("review", role="reviewer", next={"pass": "merge", "fail": None}).item("merge", staged=True)
+    b.add("REPORT", item="review", summary="fails", next=None, form={"verdict": "fail"})
+    [item] = fire(b)
+    assert item.key == "planner@unblock" and item.payload["why"]["dead_ends"] == ["review"]
+    assert item.title == "Handle blocked items: review"
 
 
-def test_manual_is_registered():
-    from blast.harness.handlers import Manual
-    assert isinstance(task_handler({"kind": "manual"}), Manual)
+def test_a_done_item_that_never_had_a_next_is_no_dead_end():
+    b = Board().item("a").report("a")
+    [item] = fire(b)
+    assert item.key == "planner@replan"      # older boards: the planner judges the reports
+
+
+def test_a_flow_task_waits_instead_of_closing_abandoned_on_a_blocked_item():
+    b = Board().item("a").blocked("a", "no access")
+    task = {**b.task, "flow": "f"}
+    res = on_idle(task, why_idle(task), flows={"f": object()})
+    assert isinstance(res, Wait) and "a: no access" in res.reason
+
+
+def test_a_flow_task_over_budget_closes_budget_limited():
+    b = Board(max_cost_usd=1.0).item("a").cost(2.0)
+    task = {**b.task, "flow": "f"}
+    assert on_idle(task, why_idle(task), flows={"f": object()}).status == "BUDGET_LIMITED"
 
 
 # -- replies (docs/design/item-threads.md) ---------------------------------------------------
@@ -249,31 +251,12 @@ def test_a_reply_on_a_blocked_item_takes_it_out_of_stuck():
     assert [it.key for it in ready(b.task)] == ["a"] and not idle(b.task, frozenset())
 
 
-def test_manual_waits_for_a_person_on_a_challenge_instead_of_resolving():
-    from blast.harness.handlers import Manual, Wait
-    board = Board().item("a").item("review", role="reviewer", after=["a"]).report("a")
-    board.verdict("review", "CHALLENGE", "criterion not met")
-    res = fire(board, Manual())
-    assert isinstance(res, Wait) and "review: criterion not met" in res.reason
-
-
-def test_manual_resolves_after_an_endorse_and_after_a_challenge_was_answered():
-    from blast.harness.handlers import Manual
-    ok = Board().item("a").item("review", role="reviewer", after=["a"]).report("a").verdict("review", "ENDORSE")
-    assert fire(ok, Manual()).status == "RESOLVED"
-    fixed = (Board().item("a").item("review", role="reviewer", after=["a"]).report("a")
-             .verdict("review", "CHALLENGE").item("fix").report("fix"))
-    assert fire(fixed, Manual()).status == "RESOLVED"
-
-
-def test_manual_resolves_when_a_retried_review_endorses():
-    from blast.harness.handlers import Manual, challenges
+def test_a_retried_review_answers_its_challenge():
+    from blast.harness.handlers import challenges
     board = (Board().item("a").item("review", role="reviewer", after=["a"]).report("a")
              .verdict("review", "CHALLENGE", "criterion not met"))
     board.add("RETRY", item="review", summary="retry review")
     assert challenges(board.entries) == []  # the retry answers it: a re-review is pending
-    board.verdict("review", "ENDORSE")
-    assert fire(board, Manual()).status == "RESOLVED"
 
 
 def test_planned_payload_carries_the_unanswered_challenge():

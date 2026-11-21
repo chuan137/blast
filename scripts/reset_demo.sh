@@ -72,7 +72,7 @@ fi
 "${BLAST[@]}" bb declare "$TITLE" \
   --project "$PROJECT" \
   --target "$TARGET" \
-  --budget 3 --tag auto --auto --max-cost 2 >/dev/null
+  --tag auto --auto --max-cost 2 >/dev/null
 
 echo "== done. task board:"
 "${BLAST[@]}" bb ls --project "$PROJECT" 2>/dev/null || true

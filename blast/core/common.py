@@ -84,17 +84,18 @@ TASK_CREATED = "TASK_CREATED"
 TASK_UPDATED = "TASK_UPDATED"
 AGENT_STARTED = "AGENT_STARTED"
 AGENT_FINISHED = "AGENT_FINISHED"
+# Read-only names: old boards hold these records, nothing writes them any more. HARNESS_STEP was a
+# flow step or handler error; TASK_SETTINGS a settings change (now a TASK_UPDATED with ``run`` etc.).
 HARNESS_STEP = "HARNESS_STEP"
-TASK_SETTINGS = "TASK_SETTINGS"  # a person changed a task's settings file (core/settings.py); informational
+TASK_SETTINGS = "TASK_SETTINGS"
 ITEM_UPDATED = "ITEM_UPDATED"  # where a work item is now: a patch of its stored state (core/items.py, fold)
-TURN_ACTIONS = ("PROPOSE", "SPIKE_RESULT", "CRITIQUE")
-EVENT_ACTIONS = frozenset({TASK_CREATED, TASK_UPDATED, AGENT_STARTED, AGENT_FINISHED,
-                           HARNESS_STEP, TASK_SETTINGS, ITEM_UPDATED})
+EVENT_ACTIONS = frozenset({TASK_CREATED, TASK_UPDATED, AGENT_STARTED, AGENT_FINISHED, ITEM_UPDATED})
 MESSAGE_ACTIONS = frozenset({
-    "PROPOSE", "SPIKE_RESULT", "CRITIQUE", "DECIDER_CHECK", "CHECKPOINT", "COMPACT_SUMMARY",
-    "REPORT", "BLOCKED", "ASK", "HUMAN_REPLY", "RESOLVE_TASK",
-    "ITEM", "DROP", "RETRY", "HOLD", "RELEASE", "APPROVE", "RESOLVE",
+    "CHECKPOINT", "REPORT", "YIELD", "BLOCKED", "HUMAN_REPLY", "RESOLVE_TASK",
+    "ITEM", "DROP", "RETRY",
 })
+# Old boards also hold ASK / APPROVE / RESOLVE (now a yield of a human item, and REPORT on it), PROPOSE / SPIKE_RESULT / CRITIQUE / DECIDER_CHECK, HOLD / RELEASE, COMPACT_SUMMARY, HARNESS_STEP
+# and TASK_SETTINGS records: they load and render, ``new_record`` refuses to write them.
 ACTIONS_BY_KIND = {MSG: MESSAGE_ACTIONS, EVENT: EVENT_ACTIONS}
 # Required fields per kind, beyond what new_record always sets (id, task, kind, action, timestamp).
 REQUIRED_FIELDS = {MSG: ("author", "summary"), EVENT: ()}
@@ -104,27 +105,18 @@ EVENT_FIELDS = {
     TASK_UPDATED: ("changes",),
     AGENT_STARTED: ("role",),
     AGENT_FINISHED: ("started", "outcome"),
-    HARNESS_STEP: ("name", "outcome"),
-    TASK_SETTINGS: ("changes",),
     ITEM_UPDATED: ("item", "changes", "author"),  # optional ``cause``: the record that caused the change
 }
-# Optional fields of TASK_CREATED with their defaults (docs/design/work-items.md): the task kind
-# selects the task handler, ``approve`` says which director items wait for a person. The record
-# field is ``task_kind`` because ``kind`` is the record's own kind (msg / event); the task state
-# shows it as ``kind``.
-# ``flow`` names the registered flow a ``fixed`` task runs (FLOW_KIND); absent on other kinds.
-TASK_CREATED_OPTIONAL = {TASK_CREATED: {"task_kind": "planned", "approve": "none", "flow": None, "worktree": False}}
+# Optional fields of TASK_CREATED with their defaults (docs/design/work-items.md): ``approve`` says
+# which director items wait for a person. There is no task kind; a task with a ``flow`` runs that
+# registered flow, and ``flow`` is absent on other tasks.
+TASK_CREATED_OPTIONAL = {TASK_CREATED: {"approve": "none", "flow": None, "worktree": False}}
 TASK_APPROVE_MODES = ("none", "writes", "all")
-# A task kind is a handler name: a word, like ``planned`` or ``fixed``. Which kinds have a handler
-# is the harness's business (an unknown kind is a task handler error on the first scan); the board
-# only knows that FLOW_KIND tasks name a flow and no other kind does.
-TASK_KIND_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
-FLOW_KIND = "fixed"
 # Task metadata a TASK_UPDATED event may change ({field: new value}).
 # ``max_attempts`` (runs per item before giving up; replaces every item's own limit) and ``models``
 # ({role: model} a role runs on unless its item names one) are the task's run settings.
 TASK_FIELDS = ("title", "target", "constraints", "tags", "budget_max_turns", "max_cost_usd", "status",
-               "max_attempts", "models", "merge", "links")
+               "max_attempts", "models", "merge", "links", "run")
 # ``links``: [{"type": one of LINK_TYPES, "task": id}] from this task to another. Only ``blocks`` holds a
 # task back (the target does not start until this task is RESOLVED); part-of and relates are display only.
 LINK_TYPES = ("blocks", "part-of", "relates")
@@ -247,8 +239,9 @@ def next_record_id(label: str, records: Iterable[Dict[str, Any]], kind: str) -> 
 # Each fact is written once (docs/design/board-messages-events.md). Readers get every record
 # whole: they read the board through iter_board_records, which puts back what a line leaves out.
 #
-# - A message whose action has its own text field (an ASK's question, a BLOCKED's reason, a
-#   reply's text, ...) does not repeat it as ``summary``; its ``summary`` is that field.
+# - A message's text is its ``summary`` and nothing else is written. Old boards hold records whose
+#   text sits in an action-specific field (TEXT_FIELD): expand_record puts it back as ``summary``
+#   on read; nothing writes it any more.
 # - AGENT_FINISHED does not repeat what its AGENT_STARTED says: ``role``, and ``author`` /
 #   ``session_id`` unless they changed during the run.
 TEXT_FIELD = {"ASK": "question", "BLOCKED": "reason", "HUMAN_REPLY": "text", "DROP": "reason",
@@ -266,9 +259,6 @@ def compact_record(rec: Dict[str, Any], started: Optional[Dict[str, Any]] = None
     """The record as written to the board: without the fields a reader can put back
     (see TEXT_FIELD; for AGENT_FINISHED, ``started`` is its AGENT_STARTED). ``rec`` is unchanged."""
     out = dict(rec)
-    field = TEXT_FIELD.get(out.get("action"))  # type: ignore[arg-type]
-    if field and out.get("summary") and out.get("summary") == out.get(field):
-        del out["summary"]
     if out.get("action") == AGENT_FINISHED and started is not None:
         for k in FINISH_FROM_START:
             if k in out and (out[k] is None or out[k] == started.get(k)):
@@ -280,6 +270,9 @@ def expand_record(rec: Dict[str, Any], starts: Optional[Dict[str, Dict[str, Any]
     """The record whole: ``rec`` with what compact_record left out put back (``starts``: the
     AGENT_STARTED records read so far, by id). Returns ``rec`` itself when nothing is missing."""
     action = rec.get("action")
+    if action == "ITEM" and not rec.get("title") and rec.get("goal"):
+        # a new ITEM stores its ``goal`` only; its title is the goal's first line
+        rec = {**rec, "title": next((ln.strip() for ln in str(rec["goal"]).splitlines() if ln.strip()), "")}
     field = TEXT_FIELD.get(action)  # type: ignore[arg-type]
     if rec.get("kind") == MSG and field and not rec.get("summary") and rec.get(field):
         rec = {**rec, "summary": rec[field]}
@@ -334,6 +327,8 @@ def new_record(kind: str, action: str, rid: str, task: str, **fields: Any) -> Di
         unknown = sorted(set(changes) - set(TASK_FIELDS))
         if unknown:
             raise ValueError(f"TASK_UPDATED cannot change {', '.join(unknown)} (fields: {', '.join(TASK_FIELDS)})")
+        if changes.get("run") not in (None, "idle", "running", "paused"):
+            raise ValueError("run must be idle, running or paused")
         mx = changes.get("max_attempts")
         if mx is not None and (isinstance(mx, bool) or not isinstance(mx, int) or mx < 1):
             raise ValueError("max_attempts must be a positive integer (or null to use each item's own)")

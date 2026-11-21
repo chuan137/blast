@@ -9,7 +9,22 @@ from blast.server import make_server
 from fakes import FakeAPI, FakeEmbedder, bound_engine
 
 # Tests the shadow check leaves out, and why.
-SHADOW_SKIPS = {}
+SHADOW_SKIPS = {f"test_approval_is_mounted_by_the_engine[{m}-gated{i}]": "mounts staged items (forms envelope)"
+                for i, m in enumerate(("none", "writes", "all"))}
+SHADOW_SKIPS.update({name: "mounts staged items (forms envelope)" for name in (
+    "test_approve_writes_mounts_a_human_approval_item_that_holds_a_writer_until_it_says_yes",
+    "test_approve_all_a_no_leaves_the_route_to_the_planner_and_a_yes_runs_the_other",
+    "test_a_gated_item_whose_dependency_is_blocked_lets_the_task_go_stuck_without_a_person",
+    "test_a_container_whose_branch_is_complete_is_closed_by_the_harness_with_the_returned_forms",
+    "test_a_parent_resumes_once_with_the_forms_of_parallel_children_and_it_costs_no_attempt",
+    "test_the_resume_waits_while_a_comment_turn_on_a_child_uses_the_parents_session",
+    "test_a_task_whose_routes_all_reach_done_is_closed_resolved_by_the_idle_step",
+    "test_report_fills_the_form_with_fields_and_json_and_takes_next",
+    "test_report_next_overrides_and_add_creates_staged_siblings",
+    "test_yield_hands_children_to_the_harness_and_ask_is_a_human_child")})
+# Modules whose boards use the form envelope (staged items, parents, yields): today's derivation is
+# the oracle of boards from before it and does not know them (docs/design/work-item-forms.md section 3.2).
+SHADOW_SKIP_MODULES = {"test_envelope", "test_form_scenarios"}
 
 @pytest.fixture(autouse=True)
 def shadow_check(request, tmp_path, monkeypatch):
@@ -26,7 +41,7 @@ def shadow_check(request, tmp_path, monkeypatch):
                 built[id(task["entries"])] = task
         monkeypatch.setattr(items._Board, "__init__", seen)
     yield
-    if request.node.name in SHADOW_SKIPS:
+    if request.node.name in SHADOW_SKIPS or request.module.__name__ in SHADOW_SKIP_MODULES:
         return
     found = [line for path in sorted(tmp_path.rglob("blackboard.jsonl")) for line in shadow.check_board(path)]
     for task in list(built.values()):  # the check itself builds more

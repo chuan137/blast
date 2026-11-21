@@ -22,7 +22,7 @@ from blast.agents import EXPLORER, IMPLEMENTER, PLANNER, REVIEWER, REVIEWER_AUTH
 from blast.agents.runner import RoleSpec
 from blast.agents.runs import pid_alive
 from blast.core.items import Item, RoleTraits, item_state
-from blast.harness.handlers import Close
+from blast.harness.handlers import Close, Wait
 from blast.harness.scheduling import Throttle
 from blast.dashboard import replay_blackboard
 from blast.core import BlastEngine
@@ -122,9 +122,16 @@ class FakeRunner:
 
 def _work_fields(work):
     """AGENT_STARTED ``work`` as the runner writes it for a comment turn; nothing for other runs."""
+    if work.get("yielded") is not None:    # the resume of an item that yielded: no attempt
+        return {"work": {"kind": "item", "yielded": sorted(work["yielded"])}}
     if work.get("kind") != "comment":
         return {}
     return {"work": {"kind": "comment", "reply": work["reply"]["reply"]}}
+
+
+def NO_IDLE(task, why):
+    """The idle step of a scheduler that must not touch the board: it waits."""
+    return Wait("test: nothing to do")
 
 
 class Stub:
@@ -187,7 +194,7 @@ def test_spawn_failures_are_recorded_and_retry_budget_stops_hot_loop(home):
     _item_task(eng, None)
     spec = RoleSpec(name=EXPLORER, author="claude-explorer",
                     command=lambda ctx: ["/nonexistent/claude"], max_attempts=2)
-    scheduler = Scheduler(home, interval=0.02, alive=DEAD, handlers={}).subscribe(spec).start()
+    scheduler = Scheduler(home, interval=0.02, alive=DEAD, on_idle=NO_IDLE).subscribe(spec).start()
     try:
         assert _wait(lambda: len(_actions(eng, "t1", "BLOCKED")) == 1)
         time.sleep(0.1)
@@ -196,8 +203,8 @@ def test_spawn_failures_are_recorded_and_retry_budget_stops_hot_loop(home):
         assert len(starts) == len(finishes) == 2
         assert all(start["item"] == "a" for start in starts)
         assert all(finish.get("data", {}).get("subtype") == "spawn_failed" for finish in finishes)
-        # The task went idle (stuck) with no handler for its kind: one error, then left alone.
-        assert len([e for e in _actions(eng, "t1", "HARNESS_STEP") if e["name"] == HANDLER_STEP]) == 1
+        # The task went idle (stuck) with no handler for its kind: logged, nothing written, then left alone.
+        assert _actions(eng, "t1", "HARNESS_STEP") == []
     finally:
         scheduler.stop()
 
@@ -354,7 +361,7 @@ def test_stale_deny_writes_nothing(home, monkeypatch):
         return real_block(self, task, key, reason, **kw)
 
     monkeypatch.setattr(BlastEngine, "block_item", report_first)
-    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, handlers={"planned": Stub(Close("RESOLVED", "Done."))})
+    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, on_idle=Stub(Close("RESOLVED", "Done.")).on_idle)
     d.subscribe(_spec())
     try:
         assert d.scan() == []
@@ -456,7 +463,7 @@ def test_finished_run_frees_a_slot_and_triggers_rescan(home):
     _item_task(_eng(home, "alpha"), "t_a1", title="A1")
     _item_task(_eng(home, "alpha"), "t_a2", "b", title="A2")
     runner = FakeRunner()
-    d = Scheduler(home, runner=runner, alive=DEAD, interval=0.05, handlers={}).subscribe(_spec())
+    d = Scheduler(home, runner=runner, alive=DEAD, interval=0.05, on_idle=NO_IDLE).subscribe(_spec())
     d.start()
     assert _wait(lambda: len(runner.calls) == 1)
     runner.release.set()
@@ -506,7 +513,7 @@ def test_hand_driven_tasks_are_not_scanned(home):
     eng.declare_task("t_manual", "Manual")
     eng.add_items("t_manual", [_item("a")], roles=ROLES, author="human")
     handler = Stub(Close("RESOLVED", "Done."))
-    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, handlers={"planned": handler}).subscribe(_spec())
+    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, on_idle=handler.on_idle).subscribe(_spec())
     try:
         assert d.scan() == [] and handler.calls == []
     finally:
@@ -523,7 +530,7 @@ def test_exhausted_retries_write_blocked_once_with_last_output(home):
                                 timeout=60, author="claude-explorer", item="a")
         eng.finish_run("t1", started["id"], "error", data={"result": f"failure output {attempt}"})
 
-    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, handlers={}).subscribe(_spec())
+    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, on_idle=NO_IDLE).subscribe(_spec())
     assert d.scan() == []
     assert d.scan() == []
 
@@ -549,7 +556,7 @@ def test_failed_run_is_retried_then_blocked_with_its_last_output(home):
         eng.finish_run(assignment.task, started["id"], "error", data={"result": f"failure {len(runs)}"})
         return {"ran": True, "outcome": "error", "role": spec.name, "started": started["id"]}
 
-    d = Scheduler(home, runner=failing, alive=DEAD, interval=0.02, handlers={}).subscribe(_spec(max_attempts=2))
+    d = Scheduler(home, runner=failing, alive=DEAD, interval=0.02, on_idle=NO_IDLE).subscribe(_spec(max_attempts=2))
     d.start()
     try:
         assert _wait(lambda: _actions(eng, "t1", "BLOCKED"))
@@ -557,7 +564,7 @@ def test_failed_run_is_retried_then_blocked_with_its_last_output(home):
         assert runs == ["a", "a"]                                  # retried once, then denied
         blocked = _actions(eng, "t1", "BLOCKED")
         assert len(blocked) == 1 and blocked[0]["item"] == "a"
-        assert "last run output:\nfailure 2" in blocked[0]["reason"]
+        assert "last run output:\nfailure 2" in blocked[0]["summary"]
     finally:
         d.stop()
 
@@ -569,7 +576,7 @@ def test_a_handler_item_starts_in_the_same_scan_that_found_the_task_idle(home):
     eng.declare_task(None, title="Auto", auto=True)
     handler = Stub([_item("a")])
     runner = FakeRunner()
-    d = Scheduler(home, runner=runner, alive=DEAD, handlers={"planned": handler}).subscribe(_spec())
+    d = Scheduler(home, runner=runner, alive=DEAD, on_idle=handler.on_idle).subscribe(_spec())
     try:
         assert d.scan() == [("alpha", "t1")]
         assert [why.kind for why in handler.calls] == ["start"]
@@ -586,17 +593,17 @@ def test_the_handler_fires_once_per_idle_period_and_never_while_running_or_held(
     eng.declare_task(None, title="Auto", auto=True)
     handler = Stub([_item("a")], Close("RESOLVED", "All done."))
     runner = FakeRunner(report=True)
-    d = Scheduler(home, runner=runner, alive=DEAD, handlers={"planned": handler}).subscribe(_spec())
+    d = Scheduler(home, runner=runner, alive=DEAD, on_idle=handler.on_idle).subscribe(_spec())
     try:
         assert d.scan() == [("alpha", "t1")]
         assert d.scan() == [] and d.scan() == []                 # a is running
         assert len(handler.calls) == 1
-        eng.hold_task("t1", "a person looks first")
+        eng.set_task_settings("t1", {"run": "paused"}, note="a person looks first")
         runner.release.set()
         assert _wait(lambda: not d.running())
         assert d.scan() == []                                     # drained, but held
         assert len(handler.calls) == 1
-        eng.release_task("t1")
+        eng.set_task_settings("t1", {"run": "running"})
         assert d.scan() == []
         assert [why.kind for why in handler.calls] == ["start", "drained"]
         state = eng.get_blackboard_state("t1")
@@ -608,20 +615,18 @@ def test_the_handler_fires_once_per_idle_period_and_never_while_running_or_held(
         d.stop()
 
 
-def test_a_raising_handler_writes_one_error_and_the_task_waits_for_a_new_record(home):
+def test_a_raising_handler_is_logged_and_the_task_waits_for_a_new_record(home, caplog):
     eng = _eng(home, "alpha")
     eng.declare_task(None, title="Auto", auto=True)
     handler = Stub(RuntimeError("handler bug"), [_item("a")])
     runner = FakeRunner()
-    d = Scheduler(home, runner=runner, alive=DEAD, handlers={"planned": handler}).subscribe(_spec())
+    d = Scheduler(home, runner=runner, alive=DEAD, on_idle=handler.on_idle).subscribe(_spec())
     try:
         assert d.scan() == [] and d.scan() == []
-        errors = _actions(eng, "t1", "HARNESS_STEP")
-        assert len(errors) == 1 and len(handler.calls) == 1
-        assert errors[0]["name"] == HANDLER_STEP and errors[0]["outcome"] == "error"
-        assert "handler bug" in errors[0]["detail"]
-        eng.hold_task("t1", "look")                               # a newer record
-        eng.release_task("t1")
+        assert _actions(eng, "t1", "HARNESS_STEP") == [] and len(handler.calls) == 1
+        assert caplog.text.count("task handler error") == 1 and "handler bug" in caplog.text
+        eng.set_task_settings("t1", {"run": "paused"}, note="look")                               # a newer record
+        eng.set_task_settings("t1", {"run": "running"})
         assert d.scan() == [("alpha", "t1")]
         assert len(handler.calls) == 2
     finally:
@@ -636,30 +641,16 @@ def test_a_raising_handler_writes_one_error_and_the_task_waits_for_a_new_record(
     ([_item("a", role="nobody")], "unknown role"),
     ("a", "not str"),
 ])
-def test_a_handler_result_that_breaks_the_rules_is_one_error(home, result, why):
+def test_a_handler_result_that_breaks_the_rules_is_one_error(home, result, why, caplog):
     eng = _eng(home, "alpha")
     eng.declare_task(None, title="Auto", auto=True)
     handler = Stub(result)
-    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, handlers={"planned": handler}).subscribe(_spec())
+    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, on_idle=handler.on_idle).subscribe(_spec())
     try:
         assert d.scan() == [] and d.scan() == []
-        errors = _actions(eng, "t1", "HARNESS_STEP")
-        assert len(errors) == 1 and errors[0]["name"] == HANDLER_STEP and len(handler.calls) == 1
-        assert why in errors[0]["detail"]
+        assert _actions(eng, "t1", "HARNESS_STEP") == [] and len(handler.calls) == 1
+        assert caplog.text.count("task handler error") == 1 and why in caplog.text
         assert _actions(eng, "t1", "ITEM") == []
-    finally:
-        d.stop()
-
-
-def test_a_task_kind_without_a_handler_is_one_error(home):
-    eng = _eng(home, "alpha")
-    eng.declare_task(None, title="Auto", auto=True, kind="custom")
-    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, handlers={"planned": Stub([_item("a")])})
-    d.subscribe(_spec())
-    try:
-        assert d.scan() == [] and d.scan() == []
-        errors = _actions(eng, "t1", "HARNESS_STEP")
-        assert len(errors) == 1 and "no task handler for kind 'custom'" in errors[0]["detail"]
     finally:
         d.stop()
 
@@ -670,7 +661,7 @@ def test_hand_added_items_run_to_completion_under_the_scanner(home):
     handler = Stub(Close("RESOLVED", "Every item reported."))
     runner = FakeRunner(report=True)
     runner.release.set()
-    d = Scheduler(home, runner=runner, alive=DEAD, interval=0.02, handlers={"planned": handler})
+    d = Scheduler(home, runner=runner, alive=DEAD, interval=0.02, on_idle=handler.on_idle)
     d.subscribe(_spec(max_running=2, max_per_cwd=2)).subscribe(_spec(IMPLEMENTER))
     d.start()
     try:
@@ -695,7 +686,7 @@ def test_check_batch_rules():
 def test_crash_recovery_starts_what_a_previous_scheduler_added(home):
     eng = _eng(home, "alpha")
     eng.declare_task(None, title="Auto", auto=True)
-    first = Scheduler(home, runner=FakeRunner(), alive=DEAD, handlers={"planned": Stub([_item("a")])})
+    first = Scheduler(home, runner=FakeRunner(), alive=DEAD, on_idle=Stub([_item("a")]).on_idle)
     first.subscribe(_spec())
     first.throttle.observe(billing_error=True, outcome="error")  # added, but nothing may start
     assert first.scan() == []
@@ -703,7 +694,7 @@ def test_crash_recovery_starts_what_a_previous_scheduler_added(home):
     first.stop()
 
     runner = FakeRunner()
-    second = Scheduler(home, runner=runner, alive=DEAD, handlers={}).subscribe(_spec())
+    second = Scheduler(home, runner=runner, alive=DEAD, on_idle=NO_IDLE).subscribe(_spec())
     try:
         assert second.scan() == [("alpha", "t1")]
         assert _wait(lambda: [c[4].item for c in runner.calls] == ["a"])
@@ -722,7 +713,7 @@ def test_a_dropped_running_item_is_stopped_and_its_run_finished(home):
     _item_task(eng, None, "a", "b")
     spec = RoleSpec(name=EXPLORER, author="claude-explorer", timeout=60, max_running=2, max_per_cwd=2,
                     command=lambda ctx: [sys.executable, "-c", HANG])
-    d = Scheduler(home, handlers={"planned": Stub(Close("ABANDONED", "Dropped."))}).subscribe(spec)
+    d = Scheduler(home, on_idle=Stub(Close("ABANDONED", "Dropped.")).on_idle).subscribe(spec)
     try:
         assert len(d.scan()) == 2
         assert _wait(lambda: len(d.live) == 2)
@@ -747,7 +738,7 @@ def test_a_dropped_run_started_elsewhere_is_killed_and_finished(home):
         eng.start_run("t1", EXPLORER, lambda t, ts: {"pid": proc.pid, "session_id": "s"}, timeout=60,
                       author="claude-explorer", item="a")
         eng.drop_items("t1", ["a"], "not needed")
-        d = Scheduler(home, handlers={"planned": Stub(Close("ABANDONED", "Dropped."))}).subscribe(_spec())
+        d = Scheduler(home, on_idle=Stub(Close("ABANDONED", "Dropped.")).on_idle).subscribe(_spec())
         try:
             d.scan()
             assert proc.wait(5) is not None
@@ -806,40 +797,26 @@ def test_run_once_releases_scheduler_after_result_or_runner_error(home, fails):
         replacement.stop()
 
 
-def test_run_once_on_a_hand_driven_task_is_an_ad_hoc_turn(home):
+def test_run_once_on_a_hand_driven_task_has_nothing_to_run(home):
     eng = _eng(home, "alpha")
     eng.declare_task("t_manual", "Manual")
     runner = FakeRunner()
     runner.release.set()
 
     result = Scheduler(home, runner=runner, alive=DEAD).run_once("alpha", "t_manual", _spec(REVIEWER))
-    assert result["ran"] and result["outcome"] == "ok"
-    [(_, task, role, _, assignment)] = runner.calls
-    assert (task, role, assignment.item) == ("t_manual", REVIEWER, None)
-    assert assignment.work["kind"] == "turn"
-    [started] = _actions(eng, "t_manual", "AGENT_STARTED")
-    assert "item" not in started and started["role"] == REVIEWER
+    assert not result["ran"] and result["outcome"] == "skipped"
+    assert runner.calls == [] and not _actions(eng, "t_manual", "AGENT_STARTED")
 
 
-def test_an_ad_hoc_run_does_not_collide_with_item_runs(home):
+def test_a_submit_without_an_item_is_skipped(home):
     eng = _eng(home, "alpha")
     _item_task(eng, None)
-    runner = FakeRunner()
-    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=2))
+    d = Scheduler(home, runner=FakeRunner(), alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=2))
     try:
-        item_call = d.submit("alpha", "t1", EXPLORER, item="a")
-        adhoc_call = d.submit("alpha", "t1", EXPLORER)
-        assert item_call.key == ("alpha", "t1", "a")
-        assert adhoc_call.key == ("alpha", "t1", "adhoc:explorer")
-        again = d.submit("alpha", "t1", EXPLORER).result(1)
-        assert again.outcome == "deferred" and "already running" in again.reason
-        assert d.scan() == []                                    # the ad hoc run does not make a ready
-        runner.release.set()
-        assert item_call.result(5).ok and adhoc_call.result(5).ok
-        assert (item_call.result().item, adhoc_call.result().item) == ("a", None)
-        assert sorted(str(s.get("item")) for s in _actions(eng, "t1", "AGENT_STARTED")) == ["None", "a"]
+        effect = d.submit("alpha", "t1", EXPLORER).result(1)
+        assert effect.outcome == "skipped" and "no item" in effect.reason
+        assert not _actions(eng, "t1", "AGENT_STARTED")
     finally:
-        runner.release.set()
         d.stop()
 
 
@@ -989,18 +966,34 @@ def test_stop_waits_for_completion_handler_and_then_releases_lock(home):
         replacement.stop()
 
 
-def test_a_manual_task_waits_quietly_then_runs_its_items_and_resolves(home):
+def test_a_task_that_is_not_auto_is_left_alone_with_its_threads(home):
     eng = _eng(home, "alpha")
-    eng.declare_task(None, title="Manual", auto=True, kind="manual")
+    eng.declare_task(None, title="By hand")
+    eng.add_items("t1", [_item("impl", IMPLEMENTER), _item("deck", "human", title="Which deck?")],
+                  roles=ROLES, author="human")
+    eng.reply_task("t1", "Use the short one?", item="deck")
+    runner = FakeRunner()
+    runner.release.set()
+    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(PLANNER, directs="planned")).subscribe(
+        _spec(IMPLEMENTER))
+    try:
+        assert d.scan() == [] and d.scan() == []
+        assert not _actions(eng, "t1", "AGENT_STARTED") and runner.calls == []
+        assert item_state(eng.get_blackboard_state("t1"), "impl") == "ready"
+    finally:
+        d.stop()
+
+
+def test_a_task_whose_routes_all_reach_done_is_closed_resolved_by_the_idle_step(home):
+    eng = _eng(home, "alpha")
+    eng.declare_task(None, title="Route", auto=True)
     runner = FakeRunner(report=True)
     runner.release.set()
     d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec())
     try:
-        assert d.scan() == [] and d.scan() == []                 # no items yet: waits, writes nothing
-        assert _actions(eng, "t1", "HARNESS_STEP") == [] and _actions(eng, "t1", "ITEM") == []
-        eng.add_items("t1", [_item("a"), _item("b", after=("a",))], roles=ROLES, author="human")
-        assert d.scan() == [("alpha", "t1")]                       # a starts; b waits for it
-        _wait(lambda: (d.scan() or True) and eng.get_blackboard_state("t1")["status"] != "EXPLORING")
+        eng.add_items("t1", [Item("a", "A", EXPLORER, next="b"), Item("b", "B", EXPLORER, after=("a",), next="done")],
+                      roles=ROLES, author="human")
+        assert _wait(lambda: (d.scan() or True) and eng.get_blackboard_state("t1")["status"] != "EXPLORING")
         assert [c[4].item for c in runner.calls] == ["a", "b"]
         state = eng.get_blackboard_state("t1")
         assert state["status"] == "RESOLVED"
@@ -1038,15 +1031,15 @@ def test_a_worktree_task_runs_in_its_worktree_and_a_plain_task_in_the_root(home)
         d.stop()
 
 
-def test_a_worktree_task_on_a_non_git_root_writes_one_error_and_waits(home):
+def test_a_worktree_task_on_a_non_git_root_logs_one_error_and_waits(home, caplog):
     eng = _eng(home, "alpha")
     _item_task(eng, None, "a", worktree=True)
     runner = FakeRunner()
     d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec())
     try:
         assert d.scan() == [] and d.scan() == []
-        errors = _actions(eng, "t1", "HARNESS_STEP")
-        assert len(errors) == 1 and errors[0]["name"] == WORKTREE_STEP and "not a git work tree" in errors[0]["detail"]
+        assert _actions(eng, "t1", "HARNESS_STEP") == []
+        assert caplog.text.count("not a git work tree") == 1
         assert runner.calls == []
     finally:
         runner.release.set()
@@ -1147,203 +1140,123 @@ def test_comment_turns_wait_for_the_budget_and_the_hold(home):
     try:
         assert d.scan() == []                                   # budget spent
         d.budget_usd = None
-        eng.hold_task(task, "Wait.")
+        eng.set_task_settings(task, {"run": "paused"}, note="Wait.")
         assert d.scan() == []
-        eng.release_task(task)
+        eng.set_task_settings(task, {"run": "running"})
         assert d.scan() == [("alpha", task)]
     finally:
         d.stop()
-
-
-def test_a_question_resolved_during_its_comment_turn_stays_done(home):
-    eng = _eng(home, "alpha")
-    task = _question_task(eng)
-    runner = FakeRunner()
-    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec())
-    try:
-        assert d.scan() == [("alpha", task)]
-        assert _wait(lambda: runner.calls)
-        eng.resolve_item(task, "q")
-        runner.release.set()
-        assert _wait(lambda: not d.running())
-        state = eng.get_blackboard_state(task)
-        assert state["entries"][-1]["action"] == "AGENT_FINISHED" and item_state(state, "q") == "done"
-    finally:
-        runner.release.set()
-        d.stop()
-
-
-# -- questions a person added, on a task driven by hand ------------------------------------------
-
-def _manual_question_task(eng):
-    """A task not run by the planner (no ``auto``): implementer item ``impl`` is ready, and question
-    ``deck``, which a person added (no ``by``), has one reply."""
-    eng.declare_task(None, title="By hand", kind="manual", max_cost_usd=5.0)
-    eng.add_items("t1", [_item("impl", IMPLEMENTER), _item("deck", "human", title="Which deck?")],
-                  roles=ROLES, author="human")
-    eng.reply_task("t1", "Use the short one?", item="deck")
-    return "t1"
 
 
 def _director():
     return _spec(PLANNER, directs="planned")
 
 
-def test_a_persons_question_on_a_manual_task_gets_a_comment_turn_in_the_directing_role(home):
-    eng = _eng(home, "alpha")
-    task = _manual_question_task(eng)
-    runner = FakeRunner()
-    stub = Stub(Close("RESOLVED", "no"))
-    d = Scheduler(home, runner=runner, alive=DEAD, handlers={"manual": stub, "planned": stub})
-    d.subscribe(_director()).subscribe(_spec(IMPLEMENTER))
-    try:
-        assert d.scan() == [("alpha", task)]
-        assert set(d.running()) == {("alpha", task, "deck")}       # the question only, never impl
-        assert _wait(lambda: runner.calls)
-        _, _, role, _, assignment = runner.calls[0]
-        assert role == PLANNER and assignment.item == "deck"
-        assert assignment.work["by"] is None and assignment.work["question"] == "Which deck?"
-        runner.release.set()
-        assert _wait(lambda: not d.running())
-        assert d.scan() == []
-        eng.reply_task(task, "Or the long one?", item="deck")
-        assert d.scan() == [("alpha", task)]
-        assert _wait(lambda: len(_actions(eng, task, "AGENT_FINISHED")) == 2 and not d.running())
-        assert d.scan() == []
-        state = eng.get_blackboard_state(task)
-        assert [s["item"] for s in _actions(eng, task, "AGENT_STARTED")] == ["deck", "deck"]
-        assert [e["key"] for e in _actions(eng, task, "ITEM")] == ["impl", "deck"]   # no planner item
-        assert stub.calls == [] and state["status"] == "EXPLORING"                  # no handler, no replanning
-        assert item_state(state, "impl") == "ready"
-    finally:
-        runner.release.set()
-        d.stop()
-
-
-def test_without_a_directing_role_a_persons_question_is_never_due(home):
-    eng = _eng(home, "alpha")
-    task = _manual_question_task(eng)
-    runner = FakeRunner()
-    runner.release.set()
-    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(IMPLEMENTER)).subscribe(_spec(EXPLORER))
-    try:
-        assert d.scan() == [] and d.scan() == []
-        assert not _actions(eng, task, "AGENT_STARTED") and not _actions(eng, task, "HARNESS_STEP")
-    finally:
-        d.stop()
-
-
-def test_a_persons_question_waits_for_the_hold_and_the_task_budget(home):
-    eng = _eng(home, "alpha")
-    task = _manual_question_task(eng)
-    runner = FakeRunner()
-    runner.release.set()
-    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_director())
-    try:
-        eng.hold_task(task, "Wait.")
-        assert d.scan() == []
-        eng.release_task(task)
-        s = eng.claim_run(task, EXPLORER, lambda t, ts: {"pid": None, "session_id": "x"}, timeout=60,
-                          validate=lambda t: True)
-        eng.finish_run(task, s["id"], "ok", cost_usd=6.0)                         # over its $5 cap
-        assert d.scan() == []
-        assert not [r for r in _actions(eng, task, "AGENT_STARTED") if r.get("item") == "deck"]
-    finally:
-        d.stop()
-
-
-def test_a_dead_comment_turn_on_a_manual_task_is_finished_and_not_rerun(home):
-    eng = _eng(home, "alpha")
-    task = _manual_question_task(eng)
-    s = eng.claim_run(task, PLANNER, lambda t, ts: {"pid": 999999, "session_id": "s",
-                                                    "work": {"kind": "comment", "reply": "x"}},
-                      timeout=60, validate=lambda t: True, item="deck")
-    runner = FakeRunner()
-    runner.release.set()
-    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_director())
-    try:
-        assert d.scan() == []                                                      # the attempt was made
-        finished = _actions(eng, task, "AGENT_FINISHED")
-        assert [f["started"] for f in finished] == [s["id"]] and finished[0]["outcome"] == "abandoned"
-    finally:
-        d.stop()
-
-
 # -- roots: items that wait for a person -----------------------------------------------------------
 
-def test_a_planner_item_that_asks_gets_comment_turns_and_runs_again_after_resolve(home):
+# -- containers, yield returns, single flight (docs/design/work-item-forms.md §3.3) --------------------
+
+ANSWER = {"fields": [{"name": "answer", "type": "text", "fill": "agent", "required": True}]}
+
+
+def _fold(eng, task, key):
+    from blast.core.items import folded
+    return folded(eng.get_blackboard_state(task))[key]
+
+
+def _scan_wait(d, cond, timeout=5.0):
+    return _wait(lambda: (d.scan() or True) and cond(), timeout)
+
+
+def test_a_container_whose_branch_is_complete_is_closed_by_the_harness_with_the_returned_forms(home):
     eng = _eng(home, "alpha")
-    eng.declare_task(None, title="Auto", auto=True)
-    eng.add_items("t1", [_item("planner@1", PLANNER)], roles=ROLES, author="blast", from_handler=True)
-    eng.ask_item("t1", "planner@1", "Split by module?", author="claude-planner")
-    eng.reply_task("t1", "Which modules?", item="planner@1", roles=ROLES)
-    runner = FakeRunner()
+    eng.declare_task(None, title="Group", auto=True)
+    eng.add_items("t1", [
+        Item("grp", "A group", None, next="done"),
+        Item("c1", "C1", EXPLORER, parent="grp", next="done", form=ANSWER),
+        Item("c2", "C2", EXPLORER, parent="grp", next="done", form=ANSWER),
+        Item("spare", "Spare", EXPLORER, parent="grp", staged=True)], roles=ROLES, author="human")
+
+    def work(home, project, assignment, spec):
+        BlastEngine(str(home), project=project).report_item(
+            "t1", assignment.item, "ok.", roles=ROLES, author=spec.author, form={"answer": f"from {assignment.item}"})
+
+    runner = FakeRunner(before_run=work)
     runner.release.set()
-    d = Scheduler(home, runner=runner, alive=DEAD, handlers={}).subscribe(_director())
+    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=2))
     try:
-        assert d.scan() == [("alpha", "t1")]
-        assert _wait(lambda: runner.calls and not d.running())
-        _, _, role, _, assignment = runner.calls[0]
-        assert role == PLANNER and assignment.item == "planner@1"
-        assert (assignment.work["kind"], assignment.work["root"], assignment.work["question"]) == (
-            "comment", "asked", "Split by module?")
-        assert d.scan() == []                                           # answered; the item still waits
-        assert item_state(eng.get_blackboard_state("t1"), "planner@1") == "waiting"
-        eng.resolve_item("t1", "planner@1", note="Yes, by module.")
-        assert d.scan() == [("alpha", "t1")]
-        assert _wait(lambda: len(runner.calls) == 2)
-        work = runner.calls[1][4].work
-        assert work["kind"] == "item" and work["reply"]["resolve"] and work["reply"]["text"] == "Yes, by module."
-        assert [c["text"] for c in work["reply"]["comments"]] == ["Which modules?"]
+        assert _scan_wait(d, lambda: eng.get_blackboard_state("t1")["status"] == "RESOLVED")
     finally:
         d.stop()
+    state = eng.get_blackboard_state("t1")
+    assert sorted(c[4].item for c in runner.calls) == ["c1", "c2"]          # no agent ran the container
+    grp = _fold(eng, "t1", "grp")
+    assert grp["form_values"] == {"c1": {"answer": "from c1"}, "c2": {"answer": "from c2"}}
+    assert grp["next_chosen"] == ["done"]
+    [rep] = [e for e in _actions(eng, "t1", "REPORT") if e["item"] == "grp"]
+    assert rep["author"] == "blast" and rep["returns"] == grp["form_values"]
+    assert item_state(state, "spare") == "dropped"                          # the staged leftover goes with the container
 
 
-def test_a_comment_turn_on_a_root_and_its_roles_runs_never_overlap(home):
+def test_a_parent_resumes_once_with_the_forms_of_parallel_children_and_it_costs_no_attempt(home):
     eng = _eng(home, "alpha")
-    task = _item_task(eng, None, "a", "b")
-    eng.ask_item(task, "a", "A or B?", author="claude-explorer")
-    eng.reply_task(task, "Why?", item="a")
-    runner = FakeRunner(report=True)
-    d = Scheduler(home, runner=runner, alive=DEAD, handlers={}).subscribe(_spec(max_running=3, max_per_cwd=3))
-    try:
-        assert d.scan() == [("alpha", task)]                            # b; the comment on a waits
-        assert set(d.running()) == {("alpha", task, "b")}
-        runner.release.set()
-        assert _wait(lambda: not d.running())
-        runner.release.clear()
-        assert d.scan() == [("alpha", task)]
-        assert set(d.running()) == {("alpha", task, "a")}
-        eng.add_items(task, [_item("c")], roles=ROLES, author="human")
-        assert d.scan() == []
-        effect = d.submit("alpha", task, EXPLORER, item="c").result(1)
-        assert effect.outcome == "deferred" and "comment turn on a" in effect.reason
-        runner.release.set()
-        assert _wait(lambda: not d.running())
-        state = eng.get_blackboard_state(task)
-        assert item_state(state, "a") == "waiting" and not [r for r in _actions(eng, task, "REPORT") if r["item"] == "a"]
-    finally:
-        runner.release.set()
-        d.stop()
+    eng.declare_task(None, title="Yield", auto=True)
+    eng.add_items("t1", [Item("p", "Parent", EXPLORER, next="done", max_attempts=1)], roles=ROLES, author="human")
+    seen = []
 
+    def work(home, project, assignment, spec):
+        e = BlastEngine(str(home), project=project)
+        key = assignment.item
+        if key == "p" and assignment.work.get("yielded") is None:
+            e.yield_items("t1", "p", [Item("c1", "C1", EXPLORER, form=ANSWER), Item("c2", "C2", EXPLORER, form=ANSWER)],
+                          roles=ROLES, author=spec.author)
+        elif key == "p":
+            seen.append(dict(assignment.work["yielded"]))
+            e.report_item("t1", "p", "Decided.", roles=ROLES, author=spec.author)
+        else:
+            e.report_item("t1", key, "ok.", roles=ROLES, author=spec.author, form={"answer": f"from {key}"})
 
-def test_a_root_on_a_manual_task_gets_comment_turns_and_is_left_ready_after_resolve(home):
-    eng = _eng(home, "alpha")
-    eng.declare_task(None, title="By hand", kind="manual")
-    eng.add_items("t1", [_item("a"), _item("impl", IMPLEMENTER)], roles=ROLES, author="human")
-    eng.ask_item("t1", "a", "Which host?", author="claude-explorer")
-    eng.reply_task("t1", "Why not staging?", item="a")
-    runner = FakeRunner()
+    runner = FakeRunner(before_run=work)
     runner.release.set()
-    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(PLANNER, directs="planned"))  # no explorer spec
-    d.subscribe(_spec(IMPLEMENTER))
+    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=3, max_per_cwd=3))
+    try:
+        assert _scan_wait(d, lambda: _fold(eng, "t1", "p").get("result") is not None)
+        for _ in range(5):                                                   # more scans: nothing runs twice
+            d.scan()
+            time.sleep(0.02)
+    finally:
+        d.stop()
+    assert [c[4].item for c in runner.calls].count("p") == 2 and len(runner.calls) == 4
+    assert seen == [{"c1": {"answer": "from c1"}, "c2": {"answer": "from c2"}}]
+    p = _fold(eng, "t1", "p")
+    assert p["attempts"] == 1 and p["yields"] == 1                           # max_attempts is 1: the resume is no attempt
+    starts = [s for s in _actions(eng, "t1", "AGENT_STARTED") if s["item"] == "p"]
+    assert [(s.get("work") or {}).get("yielded") for s in starts] == [None, ["c1", "c2"]]
+    assert not _actions(eng, "t1", "BLOCKED")
+
+
+def test_the_resume_waits_while_a_comment_turn_on_a_child_uses_the_parents_session(home):
+    eng = _eng(home, "alpha")
+    eng.declare_task(None, title="Single flight", auto=True)
+    eng.add_items("t1", [Item("p", "Parent", EXPLORER, next="done")], roles=ROLES, author="human")
+    s = eng.claim_run("t1", EXPLORER, lambda t, ts: {"pid": os.getpid(), "session_id": "sp"}, timeout=60,
+                      validate=lambda t: True, item="p")
+    eng.yield_items("t1", "p", [Item("q", "Which deck?", "human")], roles=ROLES, author="claude-explorer")
+    eng.finish_run("t1", s["id"], "ok", session_id="sp")
+    eng.reply_task("t1", "Why that one?", item="q")                           # a comment: q stays open
+    runner = FakeRunner()                                                    # holds its runs until released
+    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=3, max_per_cwd=3))
     try:
         assert d.scan() == [("alpha", "t1")]
-        assert _wait(lambda: runner.calls and not d.running())
-        assert runner.calls[0][2] == PLANNER and runner.calls[0][4].item == "a"   # the directing role answers
-        eng.resolve_item("t1", "a", note="Staging.")
-        assert d.scan() == [] and len(runner.calls) == 1
-        state = eng.get_blackboard_state("t1")
-        assert item_state(state, "a") == "ready" and item_state(state, "impl") == "ready"
+        assert _wait(lambda: len(runner.calls) == 1)
+        assert runner.calls[0][4].item == "q" and runner.calls[0][4].work["kind"] == "comment"
+        eng.report_item("t1", "q", "The short one.", roles=ROLES, author="human")   # the person fills q's card
+        assert item_state(eng.get_blackboard_state("t1"), "p") == "ready"
+        assert d.scan() == [] and len(runner.calls) == 1                     # p must wait for the live turn
+        runner.release.set()
+        assert _wait(lambda: not d.running())
+        assert _scan_wait(d, lambda: any(c[4].item == "p" for c in runner.calls))
+        assert runner.calls[-1][4].work["yielded"] is not None
     finally:
+        runner.release.set()
         d.stop()

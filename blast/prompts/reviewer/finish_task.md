@@ -1,1 +1,0 @@
-Finish your open reviewer turn on blast task {task}: {action} {id} is on the board but the turn is not closed. Run the decider (steps 4-5 of the reviewer turn), and resolve on STOP.

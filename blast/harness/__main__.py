@@ -6,7 +6,7 @@
 
 The server runs these roles continuously on the work items of auto tasks (blast-server);
 ``round`` runs one ready item of the role on an auto task, through the scheduler's gates.
-On a task driven by hand it runs one ad hoc turn of the role. A request is rejected while
+A task driven by hand has nothing to run. A request is rejected while
 another scheduler owns BLAST_HOME.
 """
 from __future__ import annotations
@@ -29,7 +29,7 @@ def main(argv=None, *, prog: str = "python -m blast.harness") -> int:
     p = argparse.ArgumentParser(prog=prog, description="planner and explorer runs")
     p.add_argument("--home", help="blast home (default $BLAST_HOME, else ~/.blast)")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sp = sub.add_parser("round", help="run one ready item of ROLE on an auto task (an ad hoc turn on a task driven by hand)")
+    sp = sub.add_parser("round", help="run one ready item of ROLE on an auto task")
     sp.add_argument("role", choices=sorted(SPECS))
     sp.add_argument("task")
     sp.add_argument("--project", help="project id (default $BLAST_PROJECT, else the project whose root holds cwd)")

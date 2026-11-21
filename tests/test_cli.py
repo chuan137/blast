@@ -12,7 +12,7 @@ from blast import BlastEngine
 from blast.agents.prompting import item_work
 from blast.cli import _on_person, build_parser, main
 from blast.core.items import items_of, pending_reply
-from fakes import FakeEmbedder, bound_engine
+from fakes import FakeEmbedder, bound_engine, legacy_decide, legacy_turn
 
 
 def test_cli_module_entry_point(tmp_path):
@@ -59,67 +59,9 @@ def run(engine, capsys, monkeypatch):
 
 def _declare(run, budget=3):
     code, out, _ = run("bb", "declare", "Cache policy", "--target", "pick one",
-                       "--constraint", "16MB", "--budget", str(budget), "--json")
+                       "--constraint", "16MB", "--json")
     assert code == 0
     return json.loads(out)["task"]
-
-
-def test_full_turn_loop(run, engine, tmp_path):
-    tid = _declare(run)
-
-    code, out, _ = run("bb", "show")  # only open task is picked implicitly
-    assert code == 0 and tid in out and "turn 1/3 is open" in out
-
-    code, out, _ = run("bb", "record", "--kind", "propose", "--summary", "OrderedDict LRU", "--author", "perf")
-    assert code == 0 and "PROPOSE" in out and "End the turn" in out
-    assert "optional preview" in out
-    idea = engine.get_blackboard_state(tid)["entries"][-1]["id"]
-
-    # A second action in the same turn is refused with exit 3 and a next: hint
-    code, _, err = run("bb", "record", "--kind", "spike", "--summary", "x")
-    assert code == 3 and "refused" in err and "next:" in err
-
-    code, out, _ = run("bb", "check")
-    assert code == 0 and out.startswith("CONTINUE")
-    code, out, _ = run("bb", "decide", "continue", "--summary", "need RSS spike")
-    assert code == 0 and "[CONTINUE]" in out
-
-    report = tmp_path / "bench.md"
-    report.write_text("# bench\n11.8MB\n")
-    code, out, _ = run("bb", "record", tid, "--kind", "spike", "--link", f"tests={idea}",
-                       "--summary", "11.8MB RSS", "--attach", str(report))
-    assert code == 0
-    spike = engine.get_blackboard_state(tid)["entries"][-1]
-    assert spike["links"] == [{"relation": "tests", "id": idea}]
-    rel = f"refs/{spike['id']}.md"
-    assert rel in spike["refs"] and (engine.project_dir / rel).read_text() == "# bench\n11.8MB\n"
-
-    code, out, _ = run("bb", "decide", "stop", "--summary", "target and constraints are met")
-    assert code == 0 and "[STOP]" in out and "resolve" in out
-
-    code, out, _ = run("bb", "resolve", "--summary", "Adopt LRU", "--chosen", idea,
-                       "--learning", "OrderedDict LRU fits 16MB at 100k items", "--repo", "rt")
-    assert code == 0 and "learnings -> long-term memory: 1" in out
-    t = engine.get_blackboard_state(tid)
-    assert t["status"] == "RESOLVED" and len(t["learning_ids"]) == 1
-
-    code, out, _ = run("bb", "ls")
-    assert "no open tasks" in out
-    code, out, _ = run("bb", "ref", rel)
-    assert "11.8MB" in out
-
-
-def test_stdin_and_file_text(run, engine, tmp_path):
-    tid = _declare(run)
-    code, _, _ = run("bb", "record", tid, "--kind", "propose", "--summary", "-", stdin="from stdin\n")
-    assert code == 0
-    assert engine.get_blackboard_state(tid)["entries"][-1]["summary"] == "from stdin"
-    run("bb", "decide", tid, "continue", "--summary", "r")
-    f = tmp_path / "c.txt"
-    f.write_text("from file")
-    code, _, _ = run("bb", "record", tid, "--kind", "critique", "--verdict", "endorsement", "--summary", f"@{f}")
-    rec = engine.get_blackboard_state(tid)["entries"][-1]
-    assert code == 0 and rec["summary"] == "from file" and rec["critique_type"] == "ENDORSEMENT"
 
 
 def test_task_required_when_ambiguous(run):
@@ -127,100 +69,6 @@ def test_task_required_when_ambiguous(run):
     _declare(run)
     code, _, err = run("bb", "show")
     assert code == 2 and "several open tasks" in err
-
-
-def test_record_dispatches_by_kind(run, engine):
-    tid = _declare(run)
-    code, _, _ = run("bb", "record", tid, "--kind", "propose", "--summary", "A", "--confidence", "0.7",
-                     "--link", "refines=b_parent")
-    assert code == 0
-    proposal = engine.get_blackboard_state(tid)["entries"][-1]
-    assert proposal["action"] == "PROPOSE" and proposal["confidence"] == 0.7
-    assert proposal["links"] == [{"relation": "refines", "id": "b_parent"}]
-
-    run("bb", "decide", tid, "continue", "--summary", "test spike")
-    code, _, _ = run("bb", "record", tid, "--kind", "spike", "--summary", "Measured", "--link",
-                     f"tests={proposal['id']}")
-    assert code == 0
-    spike = engine.get_blackboard_state(tid)["entries"][-1]
-    assert spike["action"] == "SPIKE_RESULT"
-    assert spike["links"] == [{"relation": "tests", "id": proposal["id"]}]
-    assert "changed_files" not in spike
-
-    run("bb", "decide", tid, "continue", "--summary", "review result")
-    code, _, _ = run("bb", "record", tid, "--kind", "critique", "--summary", "Accepted", "--link",
-                     f"reviews={proposal['id']}", "--verdict", "endorsement")
-    assert code == 0
-    critique = engine.get_blackboard_state(tid)["entries"][-1]
-    assert critique["action"] == "CRITIQUE" and critique["critique_type"] == "ENDORSEMENT"
-    assert critique["links"] == [{"relation": "reviews", "id": proposal["id"]}]
-
-
-def test_old_action_commands_are_removed():
-    parser = build_parser()
-    for command in ("act", "propose", "spike", "critique", "compact"):
-        with pytest.raises(SystemExit) as exc:
-            parser.parse_args(["bb", command, "--summary", "legacy"])
-        assert exc.value.code == 2
-    with pytest.raises(SystemExit) as exc:
-        parser.parse_args(["bb", "record", "--kind", "spike", "--summary", "x", "--data", "{}"])
-    assert exc.value.code == 2
-    with pytest.raises(SystemExit) as exc:
-        parser.parse_args(["bb", "record", "--kind", "spike", "--summary", "x", "--turn", "1"])
-    assert exc.value.code == 2
-    with pytest.raises(SystemExit) as exc:
-        parser.parse_args(["bb", "record", "--kind", "spike", "--summary", "x", "--changed-file", "src/a.py"])
-    assert exc.value.code == 2
-    for command in ("check", "decide"):
-        argv = ["bb", command, "--target-answered"]
-        if command == "decide":
-            argv.insert(2, "stop")
-            argv += ["--summary", "done"]
-        with pytest.raises(SystemExit) as exc:
-            parser.parse_args(argv)
-        assert exc.value.code == 2
-
-
-def test_failed_record_removes_attachment(run, engine, tmp_path):
-    tid = _declare(run)
-    run("bb", "record", tid, "--kind", "propose", "--summary", "A")
-    f = tmp_path / "x.md"
-    f.write_text("x")
-    code, _, _ = run("bb", "record", tid, "--kind", "spike", "--summary", "y", "--attach", str(f))
-    assert code == 3
-    assert list(engine.refs_dir.iterdir()) == []
-
-
-def test_project_ref_attachment_is_not_copied(run, engine):
-    tid = _declare(run)
-    run("bb", "record", tid, "--kind", "propose", "--summary", "A")
-    run("bb", "decide", tid, "continue", "--summary", "more")
-    attachment = engine.refs_dir / "shared-report.md"
-    attachment.write_text("central artifact")
-
-    code, _, _ = run("bb", "record", tid, "--kind", "spike", "--summary", "B", "--attach", str(attachment))
-    assert code == 0
-    spike = engine.get_blackboard_state(tid)["entries"][-1]
-    assert spike["refs"] == ["refs/shared-report.md"]
-    assert list(engine.refs_dir.iterdir()) == [attachment]
-
-    code, out, _ = run("bb", "ref", "refs/shared-report.md")
-    assert code == 0 and "central artifact" in out
-
-
-def test_mechanical_stop_is_reported(run, engine):
-    tid = _declare(run, budget=1)
-    run("bb", "record", tid, "--kind", "propose", "--summary", "A")
-    code, out, _ = run("bb", "decide", tid, "continue", "--summary", "more")
-    assert code == 0 and "forced to STOP" in out
-
-
-def test_extend_is_human_only(run):
-    tid = _declare(run)
-    code, _, err = run("bb", "extend", tid, "--author", "architect-agent")
-    assert code == 2 and "only a person ('human')" in err
-    code, _, _ = run("bb", "extend", tid, "--turns", "2")
-    assert code == 0
 
 
 def test_tags_declare_tag_ls_and_show(run, engine):
@@ -257,8 +105,6 @@ def test_tags_declare_tag_ls_and_show(run, engine):
 
 def test_checkpoint_updates_bounded_context(run, engine):
     tid = _declare(run)
-    run("bb", "record", tid, "--kind", "propose", "--summary", "A")
-    run("bb", "decide", tid, "continue", "--summary", "r")
     code, out, _ = run("bb", "checkpoint", tid, "--summary", "T1: proposed A")
     assert code == 0 and "CHECKPOINT" in out
     code, out, _ = run("bb", "show", tid)
@@ -299,55 +145,29 @@ def test_session_start_debug_logs_only_to_stderr(run, monkeypatch):
     assert "session context emitted" in err and tid in err
 
 
-def test_stop_hook_blocks_only_this_sessions_unfinished_turn(run, tmp_path):
+def test_the_stop_hook_command_is_gone():
+    with pytest.raises(SystemExit) as exc:
+        build_parser().parse_args(["hook", "stop"])
+    assert exc.value.code == 2
+
+
+def test_the_debate_and_housekeeping_commands_are_gone():
+    parser = build_parser()
+    for command in ("act", "propose", "spike", "critique", "compact", "record", "decide", "check", "extend",
+                    "number", "migrate-items"):
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args(["bb", command, "--summary", "legacy"])
+        assert exc.value.code == 2
+
+
+def test_the_summary_comes_from_stdin_or_a_file(run, engine, tmp_path):
     tid = _declare(run)
-    _, out, _ = run("bb", "record", tid, "--kind", "propose", "--summary", "A")
-    transcript = tmp_path / "t.jsonl"
-
-    transcript.write_text("unrelated session\n")
-    _, out_other, _ = _hook(run, "stop", {"transcript_path": str(transcript)})
-    assert out_other == ""  # someone else's pending turn: don't block
-
-    _, shown, _ = run("bb", "show", tid)
-    transcript.write_text(json.dumps({"tool_result": shown}) + "\n")
-    _, out_read, _ = _hook(run, "stop", {"transcript_path": str(transcript)})
-    assert out_read == ""  # only read the pending entry: still not this session's turn
-
-    transcript.write_text(json.dumps({"tool_result": out}) + "\n")
-    _, hook_out, _ = _hook(run, "stop", {"transcript_path": str(transcript)})
-    decision = json.loads(hook_out)
-    assert decision["decision"] == "block" and "blast bb decide" in decision["reason"]
-
-    # never loops
-    _, again, _ = _hook(run, "stop", {"transcript_path": str(transcript), "stop_hook_active": True})
-    assert again == ""
-
-    # decider STOP without resolve also blocks
-    _, out2, _ = run("bb", "decide", tid, "stop", "--summary", "done")
-    transcript.write_text(out + out2)
-    _, hook_out, _ = _hook(run, "stop", {"transcript_path": str(transcript)})
-    assert "not resolved" in json.loads(hook_out)["reason"]
-
-    run("bb", "resolve", tid, "--summary", "done")
-    _, hook_out, _ = _hook(run, "stop", {"transcript_path": str(transcript)})
-    assert hook_out == ""
-
-
-def test_subagent_stop_uses_agent_transcript(run, tmp_path):
-    tid = _declare(run)
-    _, out, _ = run("bb", "record", tid, "--kind", "propose", "--summary", "A")
-    main_t, agent_t = tmp_path / "main.jsonl", tmp_path / "agent.jsonl"
-    main_t.write_text(out)
-    agent_t.write_text("nothing")
-    _, hook_out, _ = _hook(run, "stop", {"hook_event_name": "SubagentStop",
-                                         "transcript_path": str(main_t),
-                                         "agent_transcript_path": str(agent_t)})
-    assert hook_out == ""
-
-
-def test_hooks_fail_open(run):
-    code, out, _ = run("hook", "stop", stdin="not json")
-    assert code == 0 and out == ""
+    code, _, _ = run("bb", "checkpoint", tid, "--summary", "-", stdin="from stdin\n")
+    assert code == 0 and engine.get_blackboard_state(tid)["entries"][-1]["summary"] == "from stdin"
+    f = tmp_path / "c.txt"
+    f.write_text("from file")
+    code, _, _ = run("bb", "checkpoint", tid, "--summary", f"@{f}")
+    assert code == 0 and engine.get_blackboard_state(tid)["entries"][-1]["summary"] == "from file"
 
 
 # ---------------------------------------------------------------- setup
@@ -446,19 +266,6 @@ def test_declare_reads_summary_from_file(run, tmp_path):
     assert "Headline from a file" in entry and f"@{note}" not in entry
 
 
-def test_decide_and_resolve_are_signed_by_the_agent(run, engine, monkeypatch):
-    tid = _declare(run)
-    monkeypatch.setenv("BLAST_AUTHOR", "claude-explorer")
-    run("bb", "record", tid, "--kind", "spike", "--summary", "Measured.")
-    assert run("bb", "decide", tid, "stop", "--summary", "Answered.")[0] == 0
-    assert run("bb", "resolve", tid, "--summary", "Done.")[0] == 0
-    authors = [(r["action"], r["author"]) for r in engine.get_blackboard_state(tid)["entries"][1:]]
-    assert authors == [("SPIKE_RESULT", "claude-explorer"), ("DECIDER_CHECK", "claude-explorer"),
-                       ("RESOLVE_TASK", "claude-explorer")]
-    code, _, err = run("bb", "extend", tid, "--author", "decider")
-    assert code == 2 and "only a person" in err
-
-
 # ---------------------------------------------------------------- work items: blast bb report / show
 
 from blast.agents.traits import default_role_traits  # noqa: E402
@@ -540,7 +347,7 @@ def test_worker_blocked_is_a_valid_end(run, engine):
     code, out, err = run("bb", "report", "--blocked", "--reason", "No benchmark exists.", item="a")
     assert code == 0, err
     blk = _entries(engine)[-1]
-    assert blk["action"] == "BLOCKED" and blk["item"] == "a" and blk["reason"] == "No benchmark exists."
+    assert blk["action"] == "BLOCKED" and blk["item"] == "a" and blk["summary"] == "No benchmark exists."
     assert "next: item a is blocked" in out
     assert _state(engine, "a") == "blocked" and _state(engine, "b") == "waiting"
 
@@ -568,7 +375,7 @@ def test_director_report_round_trip(run, engine, tmp_path):
     rep = next(e for e in _entries(engine) if e["action"] == "REPORT")
     assert rep["item"] == PLANNER_KEY and rep["items"] == ["lru", "check"]
     check = next(e for e in _entries(engine) if e.get("key") == "check")
-    assert check["after"] == ["lru"] and check["group"] == "review" and not check["approve"]
+    assert check["after"] == ["lru"] and check["group"] == "review"
     assert _state(engine, "lru") == "ready" and _state(engine, PLANNER_KEY) == "done"
 
     # Round two (stuck): lru blocked; the next planner retries it, and adds an item from stdin.
@@ -723,14 +530,15 @@ def test_show_without_an_item_on_an_auto_task_points_at_items(run, engine):
 # drop, retry, hold, release; ls and show (docs/design/work-items.md, People)
 
 def _gated(engine, approve="all", items=None):
-    """An auto task declared with ``approve``, whose planner REPORT emitted ``items``."""
+    """An auto task whose planner REPORT emitted ``items``; under ``approve`` the harness mounts a ``human``
+    ``approve-<key>`` item beside each item it holds back."""
     engine.declare_task(None, title="Pick a cache", target="land one", auto=True, approve=approve)
     why = {"kind": "start", "blocked": [], "basis_id": "t1.0"}
     engine.add_items("t1", [Item(PLANNER_KEY, "Plan the task", "planner", payload={"why": why})],
                      roles=ROLES, author="blast", from_handler=True)
-    engine.report_item("t1", PLANNER_KEY, "Plan.", roles=ROLES, author="claude-planner", items=items or [
-        {"key": "lru", "title": "Measure LRU", "role": "explorer"},
-        {"key": "compact", "title": "Measure compaction", "role": "explorer"}])
+    rows = items or [{"key": "lru", "title": "Measure LRU", "role": "explorer"},
+                     {"key": "compact", "title": "Measure compaction", "role": "explorer"}]
+    engine.report_item("t1", PLANNER_KEY, "Plan.", roles=ROLES, author="claude-planner", items=rows)
     return "t1"
 
 
@@ -738,14 +546,13 @@ def _last(engine, action, tid="t1"):
     return [e for e in _entries(engine, tid) if e["action"] == action][-1]
 
 
-def test_declare_takes_kind_and_approve(run, engine):
+def test_declare_takes_approve_and_no_kind(run, engine):
     code, out, err = run("bb", "declare", "Gated", "--auto", "--approve", "writes", "--json")
     assert code == 0, err
     t = engine.get_blackboard_state(json.loads(out)["task"])
-    assert (t["kind"], t["approve"]) == ("planned", "writes")
-    code, out, err = run("bb", "declare", "Custom", "--auto", "--kind", "custom", "--json")
-    t = engine.get_blackboard_state(json.loads(out)["task"])
-    assert code == 0 and (t["kind"], t["approve"], t["flow"]) == ("custom", "none", None)
+    assert t["approve"] == "writes" and "kind" not in t
+    with pytest.raises(SystemExit):
+        run("bb", "declare", "Custom", "--auto", "--kind", "custom")
     with pytest.raises(SystemExit):
         run("bb", "declare", "Bad", "--approve", "some")
 
@@ -760,25 +567,22 @@ def review_flow(monkeypatch):
 
 
 def test_declare_fixed_names_a_registered_flow_and_show_prints_it(run, engine, review_flow):
-    code, out, err = run("bb", "declare", "Fixed", "--auto", "--kind", "fixed", "--flow", "review", "--json")
+    code, out, err = run("bb", "declare", "Fixed", "--auto", "--flow", "review", "--json")
     assert code == 0, err
     tid = json.loads(out)["task"]
     t = engine.get_blackboard_state(tid)
-    assert (t["kind"], t["flow"]) == ("fixed", "review")
+    assert t["flow"] == "review"
     code, out, err = run("bb", "show", tid)
     assert code == 0, err
-    assert "flow: review (kind fixed)" in out
+    assert "flow: review" in out
     code, out, _ = run("bb", "show", tid, "--json")
     assert json.loads(out)["items"]["flow"] == "review"
 
 
 @pytest.mark.parametrize("argv,match", [
-    (["--kind", "fixed"], "--kind fixed needs --flow NAME"),
-    (["--flow", "review"], "--flow goes with --kind fixed"),
-    (["--kind", "custom", "--flow", "review"], "--flow goes with --kind fixed"),
-    (["--kind", "fixed", "--flow", "nope"], "no flow is registered as 'nope'"),
+    (["--flow", "nope"], "no flow is registered as 'nope'"),
 ])
-def test_declare_refuses_a_flow_without_fixed_fixed_without_a_flow_and_an_unknown_flow(run, engine, review_flow,
+def test_declare_refuses_an_unknown_flow(run, engine, review_flow,
                                                                                        argv, match):
     code, _, err = run("bb", "declare", "Bad", "--auto", *argv)
     assert code != 0 and match in err
@@ -794,27 +598,10 @@ def test_declare_sees_flows_registered_by_the_modules_in_blast_flows(run, engine
     monkeypatch.syspath_prepend(str(mod.parent))
     monkeypatch.setenv("BLAST_FLOWS", "my_cli_flows")
     monkeypatch.setattr("blast.harness.flowspec.FLOWS", dict(FLOWS))   # the module registers here
-    code, out, err = run("bb", "declare", "Mine", "--auto", "--kind", "fixed", "--flow", "mine", "--json")
+    code, out, err = run("bb", "declare", "Mine", "--auto", "--flow", "mine", "--json")
     assert code == 0, err
     assert "mine" not in FLOWS
     assert engine.get_blackboard_state(json.loads(out)["task"])["flow"] == "mine"
-
-
-def test_person_approves_and_rejects_items_of_one_batch(run, engine):
-    _gated(engine)
-    assert _state(engine, "lru") == _state(engine, "compact") == "waiting"
-    code, out, err = run("bb", "approve", "t1/lru")
-    assert code == 0, err
-    rec = _last(engine, "APPROVE")
-    assert (rec["item"], rec["author"], rec["summary"]) == ("lru", "human", "approve lru")
-    assert "next: the scheduler starts lru on its next scan." in out
-    assert _state(engine, "lru") == "ready"
-    code, out, err = run("bb", "reject", "t1", "compact", "--reason", "Not worth it.")
-    assert code == 0, err
-    reply, blocked = _entries(engine)[-2:]
-    assert reply["action"] == "HUMAN_REPLY" and reply["reject"] and reply["item"] == "compact"
-    assert blocked["action"] == "BLOCKED" and blocked["reason"] == "Not worth it."
-    assert _state(engine, "compact") == "blocked" and "blast bb retry t1/compact" in out
 
 
 def test_person_answers_a_human_item_and_its_dependants_become_ready(run, engine):
@@ -824,15 +611,15 @@ def test_person_answers_a_human_item_and_its_dependants_become_ready(run, engine
     code, out, err = run("bb", "reply", "--summary", "10k entries.")   # the only item waiting on a person
     assert code == 0, err
     rec = _last(engine, "HUMAN_REPLY")
-    assert (rec["item"], rec["text"], rec["reject"], rec["author"]) == ("q", "10k entries.", False, "human")
+    assert (rec["item"], rec["summary"], rec["reject"], rec["author"]) == ("q", "10k entries.", False, "human")
     assert _state(engine, "q") == "waiting" and _state(engine, "go") == "waiting"   # the conversation goes on
-    assert "blast bb settle t1/q [--note \"...\"] closes it" in out
-    code, out, err = run("bb", "settle")
+    assert "blast bb report t1 --item q --summary" in out and "closes it" in out
+    code, out, err = run("bb", "report", "t1", "--item", "q", "--summary", "10k entries.")
     assert code == 0, err
-    assert _last(engine, "RESOLVE")["item"] == "q"
+    assert _last(engine, "REPORT")["item"] == "q"
     assert _state(engine, "q") == "done" and _state(engine, "go") == "ready"
     assert "next: q is done. auto task, items: 1 ready, 2 done. The scheduler starts go on its next scan." in out
-    assert run("bb", "settle", "q")[0] != 0                                          # already done
+    assert run("bb", "report", "t1", "--item", "q", "--summary", "again")[0] != 0                  # already done
 
 
 def test_person_rejects_a_human_item(run, engine):
@@ -842,40 +629,13 @@ def test_person_rejects_a_human_item(run, engine):
     assert _state(engine, "q") == "blocked"
 
 
-def test_without_key_reply_approve_reject_need_exactly_one_item_waiting_on_a_person(run, engine):
-    _gated(engine)
-    before = engine.blackboard_file.read_bytes()
-    for argv in (["approve"], ["approve", "t1"], ["reject", "--reason", "no"], ["reply", "--summary", "x"]):
-        code, _, err = run("bb", *argv)
-        assert code == 2, argv
-        assert "2 items of t1 wait on a person; pass one" in err
-        assert "t1/lru      waits for an approval  Measure LRU" in err
-        assert "t1/compact  waits for an approval  Measure compaction" in err
-    assert engine.blackboard_file.read_bytes() == before
-    assert run("bb", "approve", "lru")[0] == 0
-    code, _, err = run("bb", "approve", "t1")                  # one left: compact
-    assert code == 0, err
-    assert _state(engine, "compact") == "ready"
-    assert _last(engine, "APPROVE")["item"] == "compact"
-    code, _, err = run("bb", "approve")                        # none left
-    assert code == 2 and "nothing on t1 waits on a person; pass KEY" in err
-
-
-def test_a_human_item_waiting_alone_refuses_approve_and_takes_reply(run, engine):
-    _gated(engine, approve="none", items=[{"key": "q", "title": "Which size?", "role": "human"}])
-    before = engine.blackboard_file.read_bytes()
-    code, _, err = run("bb", "approve")
-    assert code == 3 and "item 'q' is not waiting for approval" in err and "nothing was written" in err
-    assert engine.blackboard_file.read_bytes() == before
-
-
 def test_task_and_key_forms(run, engine):
     _gated(engine)
     engine.declare_task(None, title="Other", auto=True)          # t2: several open tasks now
-    code, _, err = run("bb", "approve", "lru")
+    code, _, err = run("bb", "reply", "approve-lru", "--summary", "x")
     assert code == 2 and "several open tasks" in err
-    assert run("bb", "approve", "t1", "lru")[0] == 0               # TASK KEY
-    assert run("bb", "approve", "#1/compact")[0] == 0              # TASK/KEY, any task form
+    assert run("bb", "approve", "t1", "approve-lru")[0] == 0       # TASK KEY: a yes on the mounted approval item
+    assert run("bb", "approve", "#1/approve-compact")[0] == 0      # TASK/KEY, any task form
     assert _state(engine, "lru") == _state(engine, "compact") == "ready"
     code, _, err = run("bb", "retry", "t1/lru", "t2/compact")
     assert code == 2 and "names another task" in err
@@ -889,7 +649,7 @@ def test_person_adds_items_with_and_without_a_key(run, engine):
                          "--payload", '{"success": "a table"}', "--group", "review", "--model", "sonnet")
     assert code == 0, err
     rec = _last(engine, "ITEM")
-    assert rec["key"] == "check-the-lru-numbers" and rec["author"] == "human" and not rec["approve"]
+    assert rec["key"] == "check-the-lru-numbers" and rec["author"] == "human"
     assert (rec["after"], rec["payload"], rec["group"], rec["model"]) == (["lru"], {"success": "a table"}, "review",
                                                                             "sonnet")
     assert "added item check-the-lru-numbers" in out and "next: check-the-lru-numbers starts when lru is done." in out
@@ -971,7 +731,7 @@ def test_person_pauses_and_resumes_a_task_with_set(run, engine):
     _gated(engine, approve="none")
     code, out, err = run("set", "--run", "paused", "--reason", "Lunch.")
     assert code == 0, err
-    assert _last(engine, "TASK_SETTINGS")["reason"] == "Lunch." and "t1 is held: nothing new starts" in out
+    assert _last(engine, "TASK_UPDATED")["reason"] == "Lunch." and "t1 is held: nothing new starts" in out
     assert _state(engine, "lru") == "waiting"
     before = engine.blackboard_file.read_bytes()
     code, out, _ = run("set", "--run", "pause")  # already paused: nothing to write
@@ -979,7 +739,7 @@ def test_person_pauses_and_resumes_a_task_with_set(run, engine):
     assert engine.blackboard_file.read_bytes() == before
     code, out, err = run("set", "--run", "resume")
     assert code == 0, err
-    assert _last(engine, "TASK_SETTINGS")["changes"] == {"run": "running"} and _state(engine, "lru") == "ready"
+    assert _last(engine, "TASK_UPDATED")["changes"] == {"run": "running"} and _state(engine, "lru") == "ready"
     assert "The scheduler starts lru, compact on its next scan." in out
 
 
@@ -1043,14 +803,14 @@ def test_ls_lists_what_needs_a_person_first_and_counts_items(run, engine):
     assert code == 0, err
     lines = out.splitlines()
     assert lines[:3] == ["blocked or waiting on a person:",
-                         "  t1/fix  waits for an approval         Fix the cache",
-                         "  t1/blk  blocked: no benchmark exists  Blocked item"]
+                         "  t1/approve-fix  waits for an answer           Approve fix: Fix the cache",
+                         "  t1/blk          blocked: no benchmark exists  Blocked item"]
     row = next(line for line in lines if line.startswith("t1 "))
-    assert "NEEDS PERSON  running 1/7, ready 1/7, waiting 2/7, blocked 1/7, done 1/7, dropped 1/7  $0.00/$5.00" in row
+    assert "NEEDS PERSON  running 1/8, ready 1/8, waiting 2/8, blocked 1/8, done 1/8, dropped 1/8  $0.00/$5.00" in row
     assert "NEEDS PERSON" in row and "Pick a cache" in row
-    assert any(line.startswith("t2 ") and "0/3 turns" in line for line in lines)
+    assert any(line.startswith("t2 ") and "OPEN" in line for line in lines)
     data = {t["label"]: t for t in json.loads(run("bb", "ls", "--json")[1])}
-    assert data["t1"]["waiting_on_person"] == ["fix"] and data["t1"]["blocked"] == ["blk"]
+    assert data["t1"]["waiting_on_person"] == ["approve-fix"] and data["t1"]["blocked"] == ["blk"]
     assert data["t1"]["items"]["waiting"] == 2 and data["t1"]["flag"] == "NEEDS PERSON" and "items" not in data["t2"]
 
 
@@ -1064,7 +824,7 @@ def test_ls_items_prints_a_line_per_item_but_not_dropped_ones(run, engine):
     assert any(re.match(r"    running +explorer +run +Running item +\d+s +\$0\.00$", l) for l in block)
     assert any(re.match(r"    blocked +explorer +blk +Blocked item +\$0\.00 +blocked: no benchmark exists$", l) for l in block)
     assert any(re.match(r"    done +planner +planner@t1\.0 +Plan the task +\$0\.00$", l) for l in block)
-    assert any(" fix " in l and "waiting" in l for l in block)
+    assert any(" approve-fix " in l and "waiting" in l for l in block)
     assert not any("Dropped item" in l for l in block) and "Dropped item" not in "\n".join(lines[:i])
     assert "    running" not in run("bb", "ls")[1]
     rows = {r["key"]: r for r in json.loads(run("bb", "ls", "--json")[1])[0]["item_list"]}
@@ -1079,7 +839,7 @@ def test_show_prints_the_items_of_a_task(run, engine):
     assert code == 0, err
     assert "status NEEDS PERSON  [auto]\n" in out and "turns used" not in out
     assert "target: land one" in out
-    assert "items (kind planned, approve writes): spent $0.00 of $5.00" in out
+    assert "items (approve writes): spent $0.00 of $5.00" in out
     # `role  state  [key] title`, each item's records under it as `who  label  [id] text`
     assert "  planner      done     [planner@t1.0] Plan the task\n" in out
     assert re.search(r"^ +\[t1\.\d+\] Plan\.$", out, re.M)  # its report
@@ -1089,19 +849,20 @@ def test_show_prints_the_items_of_a_task(run, engine):
     assert "  explorer     blocked  [blk] Blocked item\n" in out
     assert re.search(r"^ +blocked +\[t1\.\d+\] no benchmark exists", out, re.M)
     assert "  explorer     dropped  [drp] Dropped item\n" in out
-    assert "  implementer  waiting  [fix] Fix the cache  (waits for an approval)\n" in out
+    assert "  implementer  staged   [fix] Fix the cache" in out
+    assert "  human        waiting  [approve-fix] Approve fix: Fix the cache" in out
     assert "next: auto task, items: 1 running, 1 ready, 2 waiting, 1 blocked, 1 done, 1 dropped. " \
-           "Waiting for you: t1/fix (an approval)" in out
+           "Waiting for you: t1/approve-fix (an answer)" in out
     data = json.loads(run("bb", "show", "t1", "--json")[1])["items"]
-    assert {i["key"]: i["state"] for i in data["items"]}["fix"] == "waiting" and data["approve"] == "writes"
+    assert {i["key"]: i["state"] for i in data["items"]}["approve-fix"] == "waiting" and data["approve"] == "writes"
 
 
 def test_show_says_held_and_idle(run, engine):
     _gated(engine, approve="none", items=[{"key": "a", "title": "A", "role": "explorer"}])
-    engine.hold_task("t1", "Lunch.")
+    engine.set_task_settings("t1", {"run": "paused"}, note="Lunch.")
     code, out, _ = run("bb", "show")
     assert "status HELD" in out and "held: Lunch. (blast set t1 --run running)" in out and "idle:" not in out
-    engine.release_task("t1")
+    engine.set_task_settings("t1", {"run": "running"})
     engine.block_item("t1", "a", "dead end")
     code, out, _ = run("bb", "show")
     assert "idle: stuck, blocked a; the scheduler adds a planner item on its next scan" in out
@@ -1112,7 +873,7 @@ def test_show_on_a_task_driven_by_hand_without_items(run, engine):
     tid = _declare(run)
     code, out, err = run("bb", "show", tid)
     assert code == 0, err
-    assert "turns used 0/3" in out and "items (" not in out
+    assert "turns used" not in out and "items (" not in out
 
 
 def test_declare_auto_and_show_lists_items(run, engine):
@@ -1122,10 +883,8 @@ def test_declare_auto_and_show_lists_items(run, engine):
     tid = json.loads(out)["task"]
     assert engine.get_blackboard_state(tid)["max_cost_usd"] == 2.0
     code, out, _ = run("bb", "show", tid)
-    assert code == 0 and "items (kind planned, approve none): spent $0.00 of $2.00" in out and "(no items yet)" in out
+    assert code == 0 and "items (approve none): spent $0.00 of $2.00" in out and "(no items yet)" in out
     assert "next: auto task with no items yet" in out
-    code, _, err = run("bb", "record", tid, "--kind", "propose", "--summary", "idea")
-    assert code == 3 and "planner" in err
 
 
 @pytest.mark.parametrize("argv", [
@@ -1146,13 +905,13 @@ def test_people_commands_work_outside_an_item_run(run, engine):
     assert code == 0, err
 
 
-def test_add_new_files_a_one_item_manual_task_and_tags_it_auto_last(run, engine):
+def test_add_new_files_a_one_item_task_and_tags_it_auto_last(run, engine):
     code, out, err = run("bb", "add", "--new", "Fix typo in README", "--role", "implementer", "--auto")
     assert code == 0, err
     t = engine.get_blackboard_state("t1")
-    assert t["kind"] == "manual" and t["auto"] and "auto" not in t["tags"] and t["target"] == "Fix typo in README"
+    assert t["auto"] and "auto" not in t["tags"] and t["target"] == "Fix typo in README"
     actions = [e.get("action") for e in t["entries"]]
-    assert actions.index("ITEM") < actions.index("TASK_SETTINGS")   # the item is on before it starts
+    assert actions.index("ITEM") < actions.index("TASK_UPDATED")   # the item is on before it starts
     assert "task t1: Fix typo in README" in out and "added item fix-typo-in-readme" in out
     code, _, err = run("bb", "add", "--new", "Look around", "--role", "explorer")
     assert code == 0, err
@@ -1187,7 +946,7 @@ def test_worktree_flag_needs_a_git_root_and_shows_its_path(run, engine, tmp_path
         out = capsys.readouterr()
         return code, out.out, out.err
 
-    code, _, err = cli("bb", "declare", "X", "--target", "y", "--kind", "manual", "--worktree")
+    code, _, err = cli("bb", "declare", "X", "--target", "y", "--worktree")
     assert code == 2 and "not a git work tree" in err
     _git_root(plain)
     code, out, err = cli("bb", "add", "--new", "Fix it", "--role", "implementer", "--worktree")
@@ -1197,37 +956,6 @@ def test_worktree_flag_needs_a_git_root_and_shows_its_path(run, engine, tmp_path
     assert code == 0 and "worktree: .worktrees/t1 (branch blast/t1, made on its first run)" in out
     code, _, err = cli("bb", "add", "t1", "More", "--role", "explorer", "--worktree")
     assert code == 2 and "goes with --new" in err
-
-
-def test_ask_waits_on_a_person_and_reply_makes_the_item_ready_again(run, engine):
-    _items_task(engine, Item("a", "Pick a library", "explorer"))
-    code, out, err = run("bb", "report", "--ask", "Use A or B?", item="a")
-    assert code == 0, err
-    ask = _entries(engine)[-1]
-    assert ask["action"] == "ASK" and ask["item"] == "a" and ask["question"] == "Use A or B?"
-    assert "its run is over until a person answers" in out
-    assert _state(engine, "a") == "waiting"  # not blocked
-    t = engine.get_blackboard_state()["tasks"]["t1"]
-    assert [it.key for it in _on_person(t)] == ["a"]
-    code, out, _ = run("bb", "ls")
-    assert "t1/a" in out and "waits for an answer" in out
-    code, out, _ = run("bb", "show", "t1", "--item", "a")
-    assert "state waiting" in out and "asked a question" in out
-    code, _, err = run("bb", "report", "--ask", "Again?", item="a")
-    assert code == 3 and "already asked" in err
-
-    code, out, err = run("bb", "reply", "t1/a", "--summary", "Why not C?")    # discusses only
-    assert code == 0, err
-    assert _entries(engine)[-1]["open"] is True and _state(engine, "a") == "waiting"
-    assert "blast bb settle t1/a --note" in out
-    code, _, err = run("bb", "settle", "t1/a")
-    assert code != 0 and "needs a note" in err
-    code, out, err = run("bb", "settle", "t1/a", "--note", "Use B.")
-    assert code == 0, err
-    assert _entries(engine)[-1]["resolve"] is True and _state(engine, "a") == "ready"
-    t = engine.get_blackboard_state()["tasks"]["t1"]
-    assert pending_reply(t, "a")["text"] == "Use B."
-    assert item_work(items_of(t["entries"])["a"], t)["reply"]["question"] == "Use A or B?"
 
 
 def test_reply_is_accepted_on_any_open_item_and_takes_fresh(run, engine):
@@ -1313,16 +1041,6 @@ def test_ask_refusals_and_blocked_flow_unchanged(run, engine):
     assert _state(engine, "a") == "blocked"
 
 
-def test_retry_clears_an_unanswered_ask_and_a_stale_answer(run, engine):
-    _items_task(engine, Item("a", "A", "explorer"))
-    run("bb", "report", "--ask", "Q?", item="a")
-    run("bb", "reply", "t1/a", "--summary", "A.")
-    run("bb", "report", "--blocked", "--reason", "x", item="a")
-    run("bb", "retry", "t1/a")
-    t = engine.get_blackboard_state()["tasks"]["t1"]
-    assert pending_reply(t, "a") is None and _state(engine, "a") == "ready"
-
-
 def test_add_under_hangs_a_question_under_a_message(run, engine):
     _gated(engine, approve="none", items=[{"key": "a", "title": "A", "role": "explorer"}])
     msg = next(e["id"] for e in engine.get_blackboard_state("t1")["entries"] if e.get("action") == "ITEM")
@@ -1338,7 +1056,7 @@ def test_add_under_hangs_a_question_under_a_message(run, engine):
 
 def test_a_comment_turn_may_not_report_or_use_the_peoples_commands(run, engine, monkeypatch):
     _items_task(engine, Item("a", "Pick", "explorer"))
-    engine.ask_item("t1", "a", "A or B?")
+    engine.yield_items("t1", "a", [Item("q", "A or B?", "human")], roles=ROLES)
     monkeypatch.setenv("BLAST_TURN", "comment")
     before = len(_entries(engine))
     for argv in (("bb", "report", "--summary", "Done."), ("bb", "report", "--ask", "Again?"),
@@ -1352,20 +1070,6 @@ def test_a_comment_turn_may_not_report_or_use_the_peoples_commands(run, engine, 
     assert len(_entries(engine)) == before
     code, out, err = run("bb", "show", "t1", "--item", "a")
     assert code == 0, err
-
-
-def test_settle_with_a_note_approves_a_reported_item_and_reply_discusses_it(run, engine):
-    _items_task(engine, Item("p", "Propose", "explorer", approve=True), Item("n", "Next", "explorer", after=("p",)))
-    engine.report_item("t1", "p", "Plan v2.", roles=ROLES)
-    code, out, err = run("bb", "reply", "t1/p", "--summary", "Why v2?")
-    assert code == 0, err
-    assert _entries(engine)[-1]["open"] is True and _state(engine, "p") == "waiting"
-    assert "waits for approval" in out and "settle" in out
-    code, out, err = run("bb", "settle", "t1/p", "--note", "Go with v2.")
-    assert code == 0, err
-    rec = _entries(engine)[-1]
-    assert (rec["action"], rec["text"]) == ("APPROVE", "Go with v2.")
-    assert _state(engine, "p") == "done" and _state(engine, "n") == "ready"
 
 
 def _start(engine, key, role="explorer"):
@@ -1435,10 +1139,11 @@ def test_watch_until_idle_exits_0_when_all_done_and_stays_quiet_meanwhile(run, e
 def test_watch_waiting_for_a_person_exits_4_and_json_lines(run, engine):
     _gated(engine, approve="writes", items=[{"key": "fix", "title": "Fix the cache", "role": "implementer"}])
     code, out, err = run("bb", "watch", "--json", "--until-idle", "--interval", "0")
-    assert code == 4 and "t1/fix" in err, (out, err)
+    assert code == 4 and "t1/approve-fix" in err, (out, err)
     events = [json.loads(l) for l in out.splitlines()]
-    assert {"event": "waiting", "task": "t1", "key": "fix", "for": "an approval", "title": "Fix the cache"} in events
-    assert any(e["event"] == "state" and e["key"] == "fix" and e["to"] == "waiting" for e in events)
+    assert {"event": "waiting", "task": "t1", "key": "approve-fix", "for": "an answer",
+                                                          "title": "Approve fix: Fix the cache"} in events
+    assert any(e["event"] == "state" and e["key"] == "approve-fix" and e["to"] == "waiting" for e in events)
 
 
 def test_watch_reports_a_resolved_task(run, engine, monkeypatch):
@@ -1511,7 +1216,7 @@ def test_cli_replaces_scheduler_hint_with_server_warning(engine, capsys, monkeyp
         assert main(list(argv), engine=engine) == 0
         return capsys.readouterr().out
 
-    go("bb", "declare", "Audit", "--target", "x", "--kind", "manual", "--auto")
+    go("bb", "declare", "Audit", "--target", "x", "--auto")
     out = go("bb", "add", "t1", "go", "--role", "explorer")
     assert "start blast-server" in out and "on its next scan" not in out
     assert "warning: no blast-server is running" in go("bb", "ls")
@@ -1529,3 +1234,64 @@ def test_next_step_on_a_resolved_worktree_task_depends_on_the_merge_record():
     hint = next_step({**t, "merge": {"commit": "abcdef1234567890", "base": "main", "branch": "blast/t9"}})
     assert "merged as abcdef1234" in hint and "remove the worktree" in hint
     assert "uncommitted" not in hint and "commit there" not in hint
+
+
+# -- forms: report --field/--next/--add, yield, ask, reply --mode (docs/design/work-item-forms.md) ---------
+
+def _form_task(engine, *items):
+    engine.declare_task(None, title="Forms", auto=True)
+    engine.add_items("t1", list(items), roles=ROLES)
+    return "t1"
+
+
+def test_report_fills_the_form_with_fields_and_json_and_takes_next(run, engine):
+    _form_task(engine, Item("rev", "Review", "reviewer", template="reviewer", next={"pass": "merge", "fail": None}),
+               Item("merge", "Merge", "explorer", staged=True, next="done"))
+    code, _, err = run("bb", "report", "--summary", "Fine.", "--field", "verdict=pass",
+                       "--form-json", '{"findings": "none"}', item="rev")
+    assert code == 0, err
+    assert _state(engine, "merge") == "ready"
+    rep = [e for e in _entries(engine) if e.get("action") == "REPORT"][-1]
+    assert rep["form"]["verdict"] == "pass" and rep["form"]["findings"] == "none"
+
+
+def test_report_next_overrides_and_add_creates_staged_siblings(run, engine):
+    _form_task(engine, Item("rev", "Review", "reviewer", template="reviewer", next={"pass": "merge", "fail": None}),
+               Item("merge", "Merge", "explorer", staged=True, next="done"))
+    add = json.dumps([{"key": "fix", "goal": "Fix the lock", "role": "explorer"}])
+    code, _, err = run("bb", "report", "--summary", "Needs a fix.", "--field", "verdict=fail", "--add", add,
+                       "--next", "fix", item="rev")
+    assert code == 0, err
+    assert _state(engine, "fix") == "ready" and _state(engine, "merge") == "staged"
+
+
+def test_report_warns_when_the_summary_repeats_the_title(run, engine):
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    code, _, err = run("bb", "report", "--summary", "Measure the cache", item="a")
+    assert code == 0 and "warning" in err and "repeats" in err
+    _items_task_b = None  # the record is written all the same
+    assert _state(engine, "a") == "done"
+
+
+def test_yield_hands_children_to_the_harness_and_ask_is_a_human_child(run, engine):
+    _form_task(engine, Item("w", "Work", "explorer", next="done"))
+    code, out, err = run("bb", "yield", "--items", json.dumps([{"key": "c", "goal": "Try B", "role": "explorer"}]), item="w")
+    assert code == 0, err
+    assert "yielded: c" in out and _state(engine, "c") == "ready" and _state(engine, "w") == "waiting"
+    code, out, err = run("bb", "ask", "Which port?", item="w")
+    assert code == 0, err
+    [q] = [k for k, v in items_of(_entries(engine)).items() if v.role == "human"]
+    assert items_of(_entries(engine))[q].parent == "w" and items_of(_entries(engine))[q].next == "done"
+    code, _, err = run("bb", "ask", item="w")
+    assert code == 2 and "needs the question" in err
+
+
+def test_reply_mode_comment_discusses_and_reject_blocks(run, engine):
+    _form_task(engine, Item("q", "Which one?", "human"))
+    code, _, err = run("bb", "reply", "t1/q", "--mode", "comment", "--summary", "why?")
+    assert code == 0, err
+    rec = _entries(engine)[-1]
+    assert rec["mode"] == "comment" and rec["open"] and _state(engine, "q") != "blocked"
+    code, _, err = run("bb", "reply", "t1/q", "--mode", "reject", "--summary", "no")
+    assert code == 0, err
+    assert _state(engine, "q") == "blocked"

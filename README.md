@@ -5,8 +5,7 @@ File-backed shared memory and blackboard for multi-agent workflows.
 - **Events**: append-only JSONL log of observations with metadata
   (repo, task, author) and a sentence embedding. Queries filter on
   metadata, then rank by cosine similarity.
-- **Blackboard**: per-project append-only log of tasks, turns, decider
-  verdicts, work items, reports and task settings; agent runs are recorded on it as `AGENT_STARTED` / `AGENT_FINISHED`.
+- **Blackboard**: per-project append-only log of tasks, work items, reports and task settings; agent runs are recorded on it as `AGENT_STARTED` / `AGENT_FINISHED`.
 
 All state lives in `$BLAST_HOME` (default `~/.blast`). Long-term memory sits at
 the home root and is shared; each project gets its own blackboard and
@@ -77,9 +76,9 @@ For a task-oriented guide (the `/blast` skill in Claude Code, auto mode with
 background agents, wrapped sessions, autocompletion) see
 [`docs/agent-cli.md`](docs/agent-cli.md).
 
-Agents drive the blackboard turn loop through the `blast` CLI (a bash tool), so
+Agents drive the blackboard through the `blast` CLI (a bash tool), so
 they need no Python glue. Every write goes through `BlastEngine`, which enforces
-one action per turn, the decider step, the budget and the mechanical stop rules.
+the item state machine and the cost cap.
 
 The CLI and wrap integrations live in the `blast.cli` package.
 Both `blast` and `python -m blast.cli` run the same entry point.
@@ -88,17 +87,13 @@ Both `blast` and `python -m blast.cli` run the same entry point.
 blast bb ls [--tag backlog]                   # this project's open tasks, optionally filtered by tag
 blast set t12 --tag backlog,ui                 # tags are labels: no turn, no reopening; also set with declare --tag
 blast set t12 --run running --max-cost 5       # how a task runs: run state, cost cap, attempts, models (no option shows them)
-blast bb show t12                             # bounded turn context + a "next:" line
-blast bb record t12 --kind spike --link tests=t12.1 --summary "16/16 repros pass" --attach report.md
-blast bb check t12                            # optional preview of mechanical stop rules
-blast bb decide t12 stop --summary "target and constraints are met"
+blast bb show t12                             # the task, its items and a "next:" line
+blast bb report t12 --item audit --summary "16/16 repros pass" --handoff @report.md   # end a work item
 blast bb resolve t12 --summary "..." --learning "reusable fact"   # scoped to the project
 ```
 
 `blast --help` and `blast bb <cmd> --help` list every option. Text options take a
-literal, `-` (stdin) or `@file`. Exit code 3 means the turn rules refused the write.
-Use `blast bb decide` to end a turn; `blast bb check` is an optional read-only
-preview, while `decide` enforces the mechanical stop rules when recording the verdict.
+literal, `-` (stdin) or `@file`. Exit code 3 means a board rule refused the write.
 
 For a wrapped Claude Code run, setup is not needed:
 
@@ -160,7 +155,7 @@ the load to finish, so agents started early share it instead of each loading
 their own copy. If the model fails to load, the dashboard keeps running and
 `/health` returns 503.
 
-Open http://127.0.0.1:8765/ for the deliberation inspector: one server shows
+Open http://127.0.0.1:8765/ for the board inspector: one server shows
 every project of the home, picked from the header (`?project=ID` links to one).
 Tasks are replayed from that project's `blackboard.jsonl`, live-refreshed as
 agents write, with buttons to extend a task's budget or resolve it. The page is
@@ -189,7 +184,6 @@ GET  /api/file?project=ID&path=blast/core.py
                                 -> {"path", "filename", "content", "lang", "line", ...}: a workspace file,
                                    read-only, from inside the project's roots (no hidden paths, binaries
                                    or files over 512 KB)
-POST /api/tasks/extend-budget  {"project": "ID", "task": "t12", "additional_turns": 2, "summary": "..."}
 POST /api/tasks/resolve        {"project": "ID", "task": "t12", "status": "RESOLVED|ABANDONED|BUDGET_LIMITED", "summary": "..."}
 GET  /api/bus                   -> {"channels": [{"name", "bytes"}, ...]}
 GET  /api/bus/CHANNEL           server-sent events, one per bus event (?since=ID|end, ?types=a,b, ?follow=0;

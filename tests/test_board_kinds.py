@@ -10,7 +10,7 @@ import pytest
 from blast.cli import main
 from blast.core.common import new_record
 from blast.core.items import Item, RoleTraits
-from fakes import FakeEmbedder, bound_engine
+from fakes import FakeEmbedder, bound_engine, legacy_decide, legacy_turn, reopen_task
 
 
 @pytest.fixture
@@ -73,8 +73,15 @@ def test_agent_finished_references_its_start_by_event_id(engine):
 
 
 def test_messages_and_events_cannot_be_written_as_the_other_kind():
-    with pytest.raises(ValueError, match="PROPOSE is a msg, not a event"):
-        new_record("event", "PROPOSE", "t1#1", "t1", author="a", summary="s")
+    with pytest.raises(ValueError, match="CHECKPOINT is a msg, not a event"):
+        new_record("event", "CHECKPOINT", "t1#1", "t1", author="a", summary="s")
+    # old boards hold these; nothing writes them any more
+    for gone in ("PROPOSE", "DECIDER_CHECK", "HOLD", "COMPACT_SUMMARY"):
+        with pytest.raises(ValueError, match="unknown action"):
+            new_record("msg", gone, "t1.1", "t1", author="a", summary="s")
+    for gone in ("HARNESS_STEP", "TASK_SETTINGS"):
+        with pytest.raises(ValueError, match="unknown action"):
+            new_record("event", gone, "t1#1", "t1", name="n", outcome="ok", changes={"run": "paused"})
     with pytest.raises(ValueError, match="AGENT_STARTED is a event, not a msg"):
         new_record("msg", "AGENT_STARTED", "t1.1", "t1", author="a", summary="s")
     with pytest.raises(ValueError, match="unknown action"):
@@ -82,11 +89,11 @@ def test_messages_and_events_cannot_be_written_as_the_other_kind():
     with pytest.raises(ValueError, match="form tN#k"):  # an event id uses '#'
         new_record("event", "TASK_UPDATED", "t1.1", "t1", changes={"tags": []})
     with pytest.raises(ValueError, match="needs summary"):
-        new_record("msg", "PROPOSE", "t1.1", "t1", author="a")
+        new_record("msg", "CHECKPOINT", "t1.1", "t1", author="a")
     with pytest.raises(ValueError, match="cannot change"):
         new_record("event", "TASK_UPDATED", "t1#2", "t1", changes={"entries": []})
     with pytest.raises(ValueError, match="set by the board"):
-        new_record("msg", "PROPOSE", "t1.1", "t1", author="a", summary="s", id="t1.9")
+        new_record("msg", "CHECKPOINT", "t1.1", "t1", author="a", summary="s", id="t1.9")
     rec = new_record("event", "AGENT_STARTED", "t1#2", "t1", item="a", role="explorer")
     assert (rec["id"], rec["kind"], rec["action"]) == ("t1#2", "event", "AGENT_STARTED")
 
@@ -103,25 +110,25 @@ def test_tags_and_budget_are_replayed_from_task_updated(engine):
     assert t["messages"] == [] and t["turns_used"] == 0
     # The CLI's writes are TASK_UPDATED events with the new values
     engine.tag_task("hand", add=["c"])
-    engine.extend_task_budget("hand", 2, author="human", summary="more room")
+    reopen_task(engine, "hand", 2)
     t = engine.get_blackboard_state("hand")
     assert (t["tags"], t["budget_max_turns"]) == (["b", "c"], 6)
     last = _board(engine)[-1]
-    assert last["changes"] == {"budget_max_turns": 6, "status": "EXPLORING"} and last["reason"] == "more room"
+    assert last["changes"] == {"budget_max_turns": 6, "status": "EXPLORING"}
 
 
 def test_turn_context_for_prompts_has_messages_only(engine):
     engine.declare_task(None, title="Turns", budget_max_turns=3)
     engine.tag_task("t1", add=["x"])
     engine.start_run("t1", "explorer", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60)
-    engine.record_turn("t1", "PROPOSE", "Use an LRU.")
-    engine.extend_task_budget("t1", 1, author="human")
+    legacy_turn(engine, "t1", "PROPOSE", "Use an LRU.")
+    reopen_task(engine, "t1")
     ctx = engine.get_task_turn_context("t1")
     assert [e["id"] for e in ctx["subsequent_entries"]] == ["t1.1"]
     assert all(e["kind"] == "msg" for e in ctx["subsequent_entries"])
     assert ctx["checkpoint"] == {} and ctx["latest_summary"] == ctx["target"]
     assert (ctx["turns_used"], ctx["budget_max_turns"], ctx["tags"]) == (1, 4, ["x"])
-    engine.decide_turn("t1", "CONTINUE", "go on")
+    legacy_decide(engine, "t1", "CONTINUE", "go on")
     engine.checkpoint_task("t1", "So far: LRU.")
     engine.tag_task("t1", add=["y"])
     ctx = engine.get_task_turn_context("t1")
