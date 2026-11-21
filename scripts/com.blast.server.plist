@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- launchd agent: the whole blast server on the Mac: dashboard, the embedding model (Apple GPU / MPS)
+     and the agents (planner, explorer, implementer, reviewer need the host's `claude` CLI and repos).
+     watchfiles restarts it when a .py file under blast/ changes; launchd restarts it if it dies.
+     Static files (dashboard.html, app/*.js) are read per request, so editing them needs no restart.
+     Install / stop / logs: make install | make uninstall (logs: /tmp/blast-server.log).
+     Binds 127.0.0.1 only; there is no auth. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.blast.server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/uv</string>
+    <string>run</string>
+    <string>--with</string><string>watchfiles</string>
+    <string>watchfiles</string>
+    <string>--filter</string><string>python</string>
+    <string>blast-server --host 127.0.0.1 --port 8765</string>
+    <string>blast</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/D067954/Claude/blast</string>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/Users/D067954/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/tmp/blast-server.log</string>
+  <key>StandardErrorPath</key><string>/tmp/blast-server.log</string>
+</dict>
+</plist>

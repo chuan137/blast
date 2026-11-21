@@ -16,7 +16,8 @@ File-backed shared memory and blackboard for multi-agent workflows.
 uv tool install --editable .        # puts `blast` on PATH (inside this repo: uv run blast)
 blast project init blast            # register the repo (once)
 blast setup claude                  # /blast skill, permissions, BLAST_HOME / BLAST_PROJECT
-uv run blast-server                 # dashboard at http://127.0.0.1:8765
+make install                        # the server as a launchd service: dashboard at http://127.0.0.1:8765
+                                    # (or in a terminal: uv run blast-server)
 ```
 
 ```bash
@@ -196,33 +197,28 @@ GET  /api/bus/CHANNEL           SSE, one per event (?since=ID|end, ?types=a,b, ?
 POST /api/bus/CHANNEL           {"type": "turn.extracted", "data": {...}, "source": "..."} -> {"event": {...}}
 ```
 
-## Docker
+## Run it as a service (macOS)
 
-`docker compose up -d --build` runs the dashboard/API on `127.0.0.1:8765` with
-`$BLAST_HOME` mounted at `/data`. It runs with `--no-agents` (the planner, reviewer and
-implementer need the host's `claude` CLI and repos; run `uv run blast-server` on the host
-for those) and holds no model: it forwards `/embed` to an embed service, `$EMBED_URL`
-(default `http://host.docker.internal:8766`).
-
-Docker on macOS cannot reach the GPU, so the embed service runs natively as a
-launchd agent (starts at login, restarts on crash):
+`make install` runs the whole server on the host as a launchd agent: dashboard and API on
+`127.0.0.1:8765`, the embedding model on the Apple GPU, and the agents (planner, explorer,
+implementer, reviewer), which need the host's `claude` CLI and repos. It starts at login,
+launchd restarts it if it dies, and `watchfiles` restarts it whenever a `.py` file under
+`blast/` changes. Static files (`dashboard.html`, `app/*.js`) are read per request: edit
+and reload, no restart.
 
 ```bash
-cp scripts/com.blast.embed.plist ~/Library/LaunchAgents/
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.blast.embed.plist
-docker compose up -d --build
-
-launchctl kickstart -k gui/$(id -u)/com.blast.embed   # restart
-launchctl bootout gui/$(id -u)/com.blast.embed        # stop and unload
-tail -f /tmp/blast-embed.log                          # logs
+make install      # copy scripts/com.blast.server.plist to ~/Library/LaunchAgents and start it; safe to re-run
+make uninstall    # stop and remove it
+tail -f /tmp/blast-server.log
 ```
 
-The plist runs `/opt/homebrew/bin/uv run blast-server --no-agents --host 0.0.0.0
---port 8766` from the repo directory; edit those paths if `uv` or the repo lives
-elsewhere. It binds `0.0.0.0` so the container can reach it, with no auth: keep the
-macOS firewall on. While it is down, the container's `/health` returns 503 and recovers
-on its own. For live edits, use `docker compose watch` (syncs `./blast`, restarts the
-server; rebuilds on `pyproject.toml` changes).
+The plist runs `/opt/homebrew/bin/uv run` from `/Users/D067954/Claude/blast`; edit those
+paths if `uv` or the repo lives elsewhere. It binds `127.0.0.1` only and there is no auth.
+
+A restart kills the agent runs in flight (they end `abandoned` and the harness retries them),
+so avoid saving `blast/*.py` or running `make install` while an agent is working. Items that
+run in a task's own worktree (`--worktree`) edit `.worktrees/<task>/`, outside the watched
+`blast/` directory, so they do not trigger restarts.
 
 ## Capture -> gate -> write (extractor, pipeline, event bus)
 
