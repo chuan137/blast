@@ -162,6 +162,26 @@ w.openWorkspaceFile('refs/x.md'); await settle();
 assert.ok(asked.some(u => /api\/ref\?.*key=refs%2Fx\.md/.test(u)), 'asked for the ref: ' + asked.join(' '));
 assert.ok(w.document.getElementById('inspector-file-content').textContent.includes('Hello ref'), 'the ref is shown once it arrives');
 
+// 7b. a live refresh while the file is open leaves the file itself alone (it used to flip the picker, the
+// meta row and the text area hidden and shown on every refresh) and does not ask for the ref again
+{
+  const ids = ['inspector-picker', 'inspector-copy-btn', 'inspector-meta-row', 'inspector-scroll', 'inspector-file-content'];
+  const seen = [];
+  const mo = new w.MutationObserver(rs => rs.forEach(r => seen.push(r.type + ' ' + r.target.nodeName + '#' + (r.target.id || r.target.parentNode.id || r.target.parentNode.className) + ' ' + JSON.stringify(r.target.data || '').slice(0, 40) + ' ' + (r.attributeName || ''))));
+  for (const id of ids) mo.observe(w.document.getElementById(id), id === 'inspector-picker' ? { attributes: true }  // its options are redrawn with the same text
+    : { subtree: true, childList: true, characterData: true, attributes: true });
+  const before = asked.splice(0);
+  for (let i = 0; i < 3; i++) {
+    const pf = w.eval('PROJECT_FILES["refs/x.md"]'); if (pf) pf.fetchedAt -= 5000;  // stale
+    w.loadLiveState(); await settle();
+  }
+  await new Promise(r => setTimeout(r, 30));
+  const again = asked.splice(0); asked.push(...before);
+  assert.ok(!again.some(u => /api\/ref/.test(u)), 'a ref never changes: not fetched again on a refresh');
+  assert.deepEqual(seen, [], 'a refresh does not touch the file view: ' + seen.join(' | '));
+  mo.disconnect();
+}
+
 // 8. the page asks for the state with the project it already knows, in parallel with the project list
 const early = asked.slice(0, 2).map(u => u.replace(/\?.*/, ''));
 assert.deepEqual(early.sort(), ['/api/projects', '/api/state'], 'both requests start together: ' + asked.slice(0, 4).join(' '));

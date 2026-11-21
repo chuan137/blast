@@ -2060,11 +2060,11 @@
       document.getElementById('item-crumb').classList.toggle('hidden', !on);
       document.getElementById('right-tabs').classList.toggle('hidden', !rtOn);
       var timeline = rtOn && rightTab === 'timeline';
+      var changes = rtOn && rightTab === 'changes';  // before its use below: toggle(name, undefined) flips instead of setting
       ['inspector-picker', 'inspector-copy-btn', 'inspector-meta-row', 'inspector-scroll'].forEach(function(id) {
-        document.getElementById(id).classList.toggle('hidden', timeline || changes);
+        document.getElementById(id).classList.toggle('hidden', !!(timeline || changes));
       });
       document.getElementById('right-timeline').classList.toggle('hidden', !timeline);
-      var changes = rtOn && rightTab === 'changes';
       document.getElementById('right-changes').classList.toggle('hidden', !changes);
       if (!on) {
         itemViewState.key = null;
@@ -2557,6 +2557,7 @@
     }
 
     function showNoFile() {
+      shownSig = null;
       window.blastUI.renderHtml(document.getElementById('inspector-file-content'),
         '<div class="p-4 text-center text-xs text-[var(--text-faint)]">Open a file from an entry, or pick one of this task\'s files above.</div>');
       const meta = document.getElementById('inspector-file-meta');
@@ -2621,21 +2622,27 @@
           inspectorFileList.map(function(f) { return { value: f, label: f + (openTabs.indexOf(f) !== -1 ? '  (open)' : '') }; })));
     }
 
+    // What the file viewer last drew (see displayFileContent): a live refresh that would draw the same
+    // thing leaves the DOM alone, so the viewer does not flicker every few seconds while agents write.
+    var shownSig = null;
+
     // fromFetch: re-render after /api/file answered; opened: the user just opened it
     // (scroll to the cited line). Live refreshes call it with neither.
     function displayFileContent(key, fromFetch, opened) {
+      const prevSig = shownSig;
+      shownSig = null;  // set again once the file itself is drawn: any other view (diff, loading, none) clears it
       if (String(key).indexOf('diff:') === 0) { displayDiffTab(key); return; }
       let file = FILES_DATA[key];
       const viewer = document.getElementById('inspector-file-content');
       const meta = document.getElementById('inspector-file-meta');
       const lazy = !!(file && file.lazy);  // listed without its text
       const metaRow = document.getElementById('inspector-meta-row');
-      metaRow.classList.remove('is-merged');  // set below only when the document's own head carries the metadata
       if ((!file || lazy) && key && isServerMode) {
         const pf = PROJECT_FILES[key];
-        // Workspace files change while agents work: refetch when reopened or on a live refresh.
-        if (!fromFetch && (!pf || opened || Date.now() - pf.fetchedAt > 2000)) fetchProjectFile(key);
+        // Workspace files change while agents work: refetch when reopened or on a live refresh (refs/ never change).
+        if (!fromFetch && (!pf || opened || (String(key).indexOf('refs/') !== 0 && Date.now() - pf.fetchedAt > 2000))) fetchProjectFile(key);
         if (!pf || pf.error) {
+          metaRow.classList.remove('is-merged');
           window.blastUI.renderHtml(viewer, '<div class="p-4 text-center text-xs text-[var(--text-faint)]">' +
             (pf ? escapeHtml(pf.error) : 'Loading…') + '</div>');
           window.blastUI.renderHtml(meta, '<span class="mono">' + escapeHtml(key) + '</span>');
@@ -2646,6 +2653,7 @@
         if (fromFetch) opened = true;  // first content for this open: go to the cited line
       }
       if (!file) {
+        metaRow.classList.remove('is-merged');
         window.blastUI.renderHtml(viewer, '<div class="p-4 text-center text-xs text-[var(--text-faint)]">File content not inlined.</div>');
         window.blastUI.renderHtml(meta, '<span>' + escapeHtml(key || '') + '</span><span>·</span><span>Not inlined</span>');
         return;
@@ -2659,6 +2667,11 @@
         return e.id === selfId || e.id === entryPrefix || (e.refs || []).indexOf(key) !== -1 || (e.refs || []).indexOf(file.path) !== -1;
       }) : null;
       const refItem = (curTask && refEntry && refEntry.item) ? itemByKey(curTask, refEntry.item) : null;
+
+      const sig = JSON.stringify([key, currentTaskId, file.content, file.line, file.lang, file.rel, file.project_file,
+        refEntry && [refEntry.id, refEntry.author, refEntry.timestamp], refItem && [refItem.role, refItem.title], !!window.hljs]);
+      if (!opened && !fromFetch && sig === prevSig) { shownSig = sig; return; }
+      metaRow.classList.remove('is-merged');  // set below only when the document's own head carries the metadata
 
       // A document's own title (its opening H1) stays at the top of its text; the
       // tab shows the file name. Agents put a provenance line under the H1
@@ -2733,6 +2746,7 @@
       metaRow.classList.toggle('is-merged', metaInDoc && !file.project_file);
       meta.classList.remove('is-open');
       requestAnimationFrame(function() { meta.classList.toggle('is-clipped', meta.scrollWidth > meta.clientWidth + 1); });
+      shownSig = sig;
       const scroller = viewer.parentElement;
       if (opened) {
         const target = file.line && viewer.querySelector('#code-L' + file.line);
