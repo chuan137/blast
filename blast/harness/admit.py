@@ -19,7 +19,7 @@ from typing import Any, Callable, Dict, FrozenSet, Mapping, Optional, Sequence
 from ..agents.limits import DEFAULT_MAX_ATTEMPTS
 from ..agents.runner import RUN_RESULT_MAX_CHARS
 from ..core.items import (HUMAN_ROLE, Item, RoleTraits, comment_due, comment_responder, folded, held, items_of,
-                          over_budget, pending_reply, ready)
+                          over_budget, pending_reply, ready, yield_return)
 from ..core.runs import pair_runs
 from .scheduling import Throttle
 
@@ -198,7 +198,9 @@ def item_retry_gate(limits: Optional[Mapping[str, int]] = None) -> ItemGate:
         fit = folded(t).get(item.key) or {}
         # a reply the next run must read is its turn, not an attempt: allow it whatever the count, until a
         # run of the item has started since (``pending_reply``: the stored ``reply`` with no run after it)
-        if int(fit.get("attempts") or 0) >= limit and pending_reply(t, item.key) is None:
+        # a resume after a yield is no attempt either (``yield_return``)
+        if (int(fit.get("attempts") or 0) >= limit and pending_reply(t, item.key) is None
+                and yield_return(t, item.key) is None):
             return deny(failed_item_reason(entries, item.key))
         return ALLOWED
 

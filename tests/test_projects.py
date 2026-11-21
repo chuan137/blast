@@ -17,7 +17,7 @@ from blast.core.projects import (
     project_for_path,
     resolve_project,
 )
-from fakes import FakeEmbedder
+from fakes import FakeEmbedder, legacy_decide, legacy_turn
 
 
 @pytest.fixture(autouse=True)
@@ -39,8 +39,8 @@ def eng(home, pid=None):
 
 def _turn(e, tid, title="T"):
     e.declare_task(tid, title=title)
-    e.record_turn(tid, "PROPOSE", "idea")
-    e.decide_turn(tid, "STOP", "done")
+    legacy_turn(e, tid, "PROPOSE", "idea")
+    legacy_decide(e, tid, "STOP", "done")
 
 
 # ---------------------------------------------------------------- registry & resolution
@@ -318,7 +318,8 @@ def test_session_start_points_at_migration_for_a_legacy_home(cli, home, tmp_path
     assert "blast project migrate" in out
 
 
-def test_copilot_session_start_uses_session_cwd_and_json(cli, home, tmp_path):
+def test_copilot_session_start_uses_session_cwd_and_json(cli, home, tmp_path, monkeypatch):
+    monkeypatch.setenv("BLAST_HOOK_DEBUG", "1")  # the diagnostics on stderr are what the test looks for
     repo = tmp_path / "repo"
     repo.mkdir()
     init_project(home, "copilot", roots=[repo])
@@ -328,21 +329,6 @@ def test_copilot_session_start_uses_session_cwd_and_json(cli, home, tmp_path):
     assert "t_copilot" in json.loads(out)["additionalContext"]
     _, out, _ = cli("hook", "copilot-session-start", stdin=json.dumps({"cwd": str(tmp_path)}))
     assert out == ""
-
-
-def test_stop_hook_checks_every_project(cli, home, tmp_path):
-    init_project(home, "a", roots=[tmp_path / "a"])
-    init_project(home, "b")
-    b = eng(home, "b")
-    b.declare_task("t_b", title="x")
-    pending = b.record_turn("t_b", "PROPOSE", "idea")
-    transcript = tmp_path / "t.jsonl"
-    transcript.write_text(f"recorded {pending}  T1 PROPOSE\n")
-    (tmp_path / "a").mkdir()
-    _, out, _ = cli("hook", "stop", stdin=json.dumps({"transcript_path": str(transcript),
-                                                       "cwd": str(tmp_path / "a")}))
-    reason = json.loads(out)["reason"]
-    assert "b:t_b" in reason and "--project b" in reason
 
 
 def test_multi_repo_workdir_ltm_scope(cli, home, tmp_path):

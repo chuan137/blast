@@ -32,7 +32,7 @@ from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.items import (DEFAULT_PLAN_LIMITS, DEFAULT_PLANNER_AUTHOR, PlanLimits,
                           limits_for_roles)
 from ..reviewer.role import ISOLATION, reviewer_env
-from . import EXPLORER, IMPLEMENTER, PLANNER
+from . import CHAIR, DISCUSSANT, EXPLORER, IMPLEMENTER, PLANNER
 from .prompting import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
                         read_prompt, worker_prompt)
 from .runner import RoleSpec, RunContext
@@ -74,6 +74,9 @@ ROLE_NOTES = {
                 "tracked files. Writes what it finds and a handoff.",
     "implementer": "changes code in the working tree and can run its tests; leaves the changes uncommitted "
                    "for a person to review. One writing item runs at a time on a task.",
+    "chair": "chairs a meeting: yields rounds of discussant items, reads their forms and reports the decision; "
+             "never changes files.",
+    "discussant": "takes part in one round of a meeting and fills its stance form; never changes files.",
     "reviewer": "checks earlier items' results against the code and their claims; never changes files. "
                 "Put it `after` the items to review.",
 }
@@ -137,7 +140,7 @@ def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS) -> str:
         for name, spec in limits.roles.items())
     if not roles:
         roles = ("- none: no worker role runs on this server, so an agent item would never start. "
-                 "You can only close the task, or ask a person with `blast bb report --ask`.")
+                 "You can only close the task, or ask a person with `blast bb ask`.")
     return (f"Item roles:\n{roles}\n\n"
             f"Limits: at most {ITEM_LIMITS.items} items per task and {ITEM_LIMITS.directors} planner items; "
             f"one item with a writing role runs at a time.")
@@ -182,22 +185,18 @@ def planner_spec(*, model: Optional[str] = PLANNER_MODEL, timeout: float = PLANN
                     model=model, **kw)
 
 
+def _item_prompt(ctx: RunContext, role: str) -> str:
+    if not is_item_run(ctx):
+        raise ValueError(f"the {role} runs work items only")
+    return worker_prompt(ctx)
+
+
 # -- explorer ---------------------------------------------------------------------------
 
 def explorer_system(ctx: RunContext) -> str:
-    procedure = read_prompt("explorer", "step.md" if is_item_run(ctx) else "explore_turn.md")
+    procedure = read_prompt("explorer", "step.md")
     return (f"You are {ctx.author}, the explorer for blast task {ctx.task}. You run headless: nobody answers "
-            f"in this session, so a question goes to a person with `blast bb report --ask`.\n\n{procedure}")
-
-
-def explorer_prompt(ctx: RunContext) -> str:
-    work = ctx.work or {}
-    if is_item_run(ctx):
-        return worker_prompt(ctx)
-    entry = work.get("entry") or {}
-    name = "finish_task.md" if work.get("kind") == "finish" else "work_task.md"
-    return read_prompt("explorer", name).format(task=ctx.task, action=entry.get("action"),
-                                                id=entry.get("id"), turn=entry.get("turn"))
+            f"in this session, so a question goes to a person with `blast bb ask`.\n\n{procedure}")
 
 
 def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXPLORER_TIMEOUT,
@@ -206,7 +205,7 @@ def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXP
     def command(ctx: RunContext) -> List[str]:
         if is_comment_turn(ctx):
             return comment_command(ctx, role=EXPLORER, model=ctx.model or model, claude_bin=claude_bin)
-        return claude_command(ctx, role=EXPLORER, prompt=explorer_prompt(ctx), system=explorer_system(ctx),
+        return claude_command(ctx, role=EXPLORER, prompt=_item_prompt(ctx, EXPLORER), system=explorer_system(ctx),
                               tools=EXPLORER_TOOLS, allowed=EXPLORER_ALLOWED, model=ctx.model or model,
                               claude_bin=claude_bin)
     kw.setdefault("max_running", 2)
@@ -219,7 +218,7 @@ def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXP
 
 def implementer_system(ctx: RunContext) -> str:
     return (f"You are {ctx.author}, the implementer for blast task {ctx.task}. You run headless: nobody answers "
-            f"in this session, so a question goes to a person with `blast bb report --ask`.\n\n{read_prompt('implementer', 'step.md')}")
+            f"in this session, so a question goes to a person with `blast bb ask`.\n\n{read_prompt('implementer', 'step.md')}")
 
 
 def implementer_spec(*, model: Optional[str] = IMPLEMENTER_MODEL, timeout: float = IMPLEMENTER_TIMEOUT,
@@ -242,8 +241,43 @@ def implementer_spec(*, model: Optional[str] = IMPLEMENTER_MODEL, timeout: float
                     model=model, writes=True, **kw)
 
 
-SPECS: Dict[str, Callable[..., RoleSpec]] = {PLANNER: planner_spec, EXPLORER: explorer_spec,
+# -- chair and discussant ---------------------------------------------------------------
+
+def _meeting_spec(role: str, model: Optional[str], timeout: float, claude_bin: str, **kw) -> RoleSpec:
+    def system(ctx: RunContext) -> str:
+        return (f"You are {ctx.author}, the {role} for blast task {ctx.task}. You run headless: nobody answers "
+                f"in this session, so a question goes to a person with `blast bb ask`.\n\n"
+                f"{read_prompt(role, 'step.md')}")
+
+    def command(ctx: RunContext) -> List[str]:
+        if is_comment_turn(ctx):
+            return comment_command(ctx, role=role, model=ctx.model or model, claude_bin=claude_bin)
+        if not is_item_run(ctx):
+            raise ValueError(f"the {role} runs work items only")
+        return claude_command(ctx, role=role, prompt=worker_prompt(ctx), system=system(ctx),
+                              tools=EXPLORER_TOOLS, allowed=EXPLORER_ALLOWED, model=ctx.model or model,
+                              claude_bin=claude_bin)
+    kw.setdefault("max_running", 2)
+    kw.setdefault("max_per_cwd", 4)
+    return RoleSpec(name=role, author=f"claude-{role}", command=command, env=role_env, timeout=timeout,
+                    model=model, **kw)
+
+
+def chair_spec(*, model: Optional[str] = "opus", timeout: float = EXPLORER_TIMEOUT,
+               claude_bin: str = "claude", **kw) -> RoleSpec:
+    """Chairs a meeting: yields rounds of ``discussant`` items and resumes with their forms."""
+    return _meeting_spec(CHAIR, model, timeout, claude_bin, **kw)
+
+
+def discussant_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXPLORER_TIMEOUT,
+                    claude_bin: str = "claude", **kw) -> RoleSpec:
+    """Takes part in one round of a meeting and fills a stance form."""
+    return _meeting_spec(DISCUSSANT, model, timeout, claude_bin, **kw)
+
+
+SPECS: Dict[str, Callable[..., RoleSpec]] = {CHAIR: chair_spec, DISCUSSANT: discussant_spec,
+                                             PLANNER: planner_spec, EXPLORER: explorer_spec,
                                              IMPLEMENTER: implementer_spec}
 
-__all__ = ["COMMENT_ALLOWED", "COMMENT_BUDGET_USD", "comment_command", "EXPLORER_AUTHOR", "IMPLEMENTER_AUTHOR", "PLANNER_AUTHOR", "SPECS", "explorer_spec",
+__all__ = ["COMMENT_ALLOWED", "COMMENT_BUDGET_USD", "comment_command", "EXPLORER_AUTHOR", "IMPLEMENTER_AUTHOR", "PLANNER_AUTHOR", "SPECS", "explorer_spec", "chair_spec", "discussant_spec",
            "implementer_spec", "plan_rules", "planner_spec", "role_env"]

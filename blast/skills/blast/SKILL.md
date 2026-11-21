@@ -28,9 +28,8 @@ When invoked as `/blast $ARGUMENTS`:
    - Summarize the task's target, status, and work items (done, ready/planned, blocked, or items waiting for a person: asked a question or awaiting approval).
    - If the task has actionable items, call `AskUserQuestion` so the user can pick:
      - A planned/ready item to work on now (`<task>/<key>`)
-     - An item that asked a question (`--ask`): discuss it (`blast bb reply <task>/<key> --summary "..."`; the item's session answers once, nothing changes) or resolve it with the answer (`blast bb settle <task>/<key> --note "..."`; the item then runs again with the note as the answer)
-     - An item awaiting approval (`blast bb approve <task>/<key>` or `reject --reason "..."`; a reply only discusses it)
-     - A legacy `human` item (old boards): `blast bb settle <task>/<key>` closes it
+     - A `human` question card (an agent ran `blast bb ask`): discuss it (`blast bb reply <task>/<key> --summary "..."`; the session answers once, nothing changes) or answer it (`blast bb report <task> --item <card-key> --summary "..."`; the asking item then resumes with the answer)
+     - An approval card (`blast bb report <task> --item <card-key> --summary "approved" --field <choice>=yes`, or refuse with `blast bb reply <task>/<card-key> --mode reject --summary "..."`; a plain reply only discusses it)
      - A blocked item to retry or drop (`blast bb retry|drop <task>/<key>`)
      - Any other open item to reply to: clear a block, or follow up on a done one (`blast bb reply <task>/<key> --summary "..." [--fresh]`)
 
@@ -38,10 +37,10 @@ When invoked as `/blast $ARGUMENTS`:
    - Run `blast bb show <task> --item <key>` to load the item's payload (target, `Success:` criterion) and the reports of the items it waits for; open cited handoffs or attachments with `blast bb ref refs/<file>`.
    - If it prints a `worktree:` line, `cd` into that path before editing, so the item's changes land with the rest of the task. If the worktree is not made yet, create it with `git worktree add <path> -b blast/<task>` (or check out the existing branch).
    - If the item is waiting for a person (it asked, or awaits approval), ask the user what they decide (if not already given), then resolve it: `blast bb settle <task>/<key> --note "<answer>"`, or `blast bb approve <task>/<key>`. A `blast bb reply` only discusses it.
-   - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "..." --handoff "..."` (or `--ask "..."` when a person's decision would unblock it: the item waits for a person, who may discuss it with `blast bb reply` and resolves it with `blast bb settle --note`, and it then resumes with the note as the answer; or `--blocked --reason "..."` when the success criterion cannot be met).
+   - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "..." --handoff "..."` (or `blast bb ask "..."` when a person's decision would unblock it: it yields a `human` question card, the person may discuss it with `blast bb reply` and answers by reporting the card, and your item then resumes in this session with the answer; or `--blocked --reason "..."` when the success criterion cannot be met).
 
 4. **`new [title]` or `declare ...`:**
-   - Choose the right shape under **Putting work on the board** below (quick 1-item task via `blast bb add --new`, co-planned manual DAG, or planner-driven `--auto` task).
+   - Choose the right shape under **Putting work on the board** below (quick 1-item task via `blast bb add --new`, co-planned DAG, or planner-driven `--auto` task).
    - Choose where it runs (**Where it runs** below): add `--worktree` or not. You decide this when filing; the planner never does.
    - Ask with one `AskUserQuestion` if the target, the shape or the place is unclear.
 
@@ -71,22 +70,23 @@ blast bb watch [TASK ..] [--until-idle] [--interval S] [--json]   # follow auto 
 # ls/show/watch/set say 'start (or restart) blast-server' instead of 'the scheduler starts ...' when no live, current server runs auto tasks
 blast bb show <task> [--item k] [--full] [--all]     # items, states, reports, spend
 blast bb add --new "Title" --role R [--auto] [--worktree]   # a new 1-item task, no planner
-blast bb declare "Title" --target "..." --kind manual [--worktree]   # a task whose items you add
+blast bb declare "Title" --target "..." [--worktree]   # a task whose items you add
 blast bb declare "Title" --target "..." --auto [--max-cost 5] [--approve none|writes|all]  # the planner plans it
 blast bb add <task> "Title" --role R [--key k] [--after k1,k2] [--payload JSON]
 blast set <task> --run running                       # hand a task to the agents
 blast set <task> --run paused|running                # pause / resume: nothing new starts
 blast set <task> [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL] [--tag T] [--untag T]   # how it runs; no option shows it
-blast bb approve|reject <task>/<key>                 # approve, refuse (--reason)
+blast bb report <task> --item <card-key> --summary "..."   # a person answers a question / approval card
+blast bb reply <task>/<key> --mode reject --summary "..."   # refuse (approve|settle|reject remain as aliases)
 blast bb reply <task>/<key> --summary "..." [--fresh]   # reply to any open item (see below)
 blast bb drop|retry <task>/<key>                     # cancel with dependants / re-run a blocked item
-blast bb report [task] [--item k] --summary "..." --handoff "..."  # end an item ($BLAST_ITEM or --item); --ask "..." / --blocked --reason
+blast bb report [task] [--item k] --summary "..." --handoff "..."  # end an item ($BLAST_ITEM or --item); --blocked --reason; `blast bb ask "..."` yields a question for a person
 blast bb ref t12.3|e_...|refs/<file>                 # open cited evidence
 blast mem query "..." [--scope all]                  # search long-term memory
 ```
 
 Roles: `explorer` (reads and measures), `implementer` (writes code),
-`reviewer`, and legacy `human` items (not recommended: a question for a person is `--ask` on the item that needs the answer). Agents
+`reviewer`, and legacy `human` items (not recommended: a question for a person is `blast bb ask` from the item that needs the answer). Agents
 (`blast-server`) only work on tasks whose run state is `running` (`blast set <task> --run running`); implementer items run by default; with `blast-server --no-implementer` they sit ready.
 
 ## Putting work on the board
@@ -99,13 +99,13 @@ Choose the shape by who designs the plan:
 blast bb add --new "Fix typo in README" --role implementer --auto
 ```
 
-**A plan you design with the user** (kind `manual`): declare it without
+**A plan you design with the user**: declare it without
 `--auto`, add the items with their dependencies, and set `blast set <task> --run running` **last**.
 Agents start the ready items; the task resolves when every item is done or
 dropped. A blocked item waits for a person to `retry` or `drop` it.
 
 ```bash
-blast bb declare "Auth refactor" --target "Tokens parsed and verified in one module" --kind manual
+blast bb declare "Auth refactor" --target "Tokens parsed and verified in one module"
 blast bb add t15 "Map current token handling" --role explorer --key map
 blast bb add t15 "Add token parser" --role implementer --key parser --after map
 blast bb add t15 "Move verification behind parser" --role implementer --key verify --after parser
@@ -162,12 +162,11 @@ passed via `--item <key>`):
   minimal styling (short paragraphs, flat `-` lists, inline `` `file:line` ``;
   no `#` title banner, metadata header, horizontal rules, tables, or heavy bolding).
   When a person's decision would unblock the work, prefer
-  `blast bb report [task] [--item <key>] --ask "..."`: the item waits for the
-  answer: the person may discuss it with `blast bb reply`, and resolves it
-  with `blast bb settle --note "..."`; the run then resumes with the note as the answer. When the success
+  `blast bb ask "..."`: it yields a `human` question card; the person may discuss
+  it with `blast bb reply` and answers by reporting the card; the run then resumes with the answer. When the success
   criterion cannot be met at all, end with
   `blast bb report [task] [--item <key>] --blocked --reason "..."` instead.
-- An item that asked with `--ask` (or awaits approval) is a thread: `blast bb reply <task>/<key> --summary "..."` discusses (the item's session answers once and changes nothing), and only `blast bb settle <task>/<key> --note "..."` answers it (`approve` for an approval). Legacy `human` items are closed with `settle`.
+- A `human` card (a question, or an approval) is a thread: `blast bb reply <task>/<key> --summary "..."` discusses (the session answers once and changes nothing), and only `blast bb report <task> --item <key> --summary "..."` answers it (`--mode reject` on a reply refuses). `settle`, `approve` and `reject` remain as aliases.
 - `blast bb reply` works on any item that is not dropped, a planner's, or on a closed task; the
   item's state decides what it does. On an asked or approval-waiting item it only discusses; on a blocked item it clears the block, on a done item it is a
   follow-up (the item reopens; its dependants that are done stay done), on a running item it waits
@@ -176,35 +175,21 @@ passed via `--item <key>`):
   session instead. In the text, `@key` points at another item's latest report and `[[refs/<file>]]`
   at a ref to read.
 - A reply after your REPORT comes back to you in the same session: answer it and end with a new
-  `blast bb report` (it supersedes the earlier one), `--ask` or `--blocked`.
+  `blast bb report` (it supersedes the earlier one), `blast bb ask` or `--blocked`.
 
-## Deliberation turns
+## Checkpoints and merges
 
-A task without items can be deliberated one budget-bounded turn at a time.
-Use this only when asked to take a turn or decide.
+Turn-based deliberation (`record`, `check`, `decide`, `extend`) is gone: work goes through items.
+Two commands remain for a task you drive by hand:
 
 ```bash
-blast bb declare "Title" --target "..." --constraint "..." --budget 3
-blast bb record <task> --kind propose|spike|critique --summary "..." [--attach f] [--ref t12.3]
-blast bb check <task>                               # preview stop rules (read-only)
-blast bb decide <task> continue|stop --summary "..."
 blast bb checkpoint <task> --summary "..."          # cumulative context for a cold reader
-blast bb extend <task> --turns 1                    # humans only
 blast bb merged <task> [--commit SHA]               # humans only: record the hand merge of its branch {commit, from, base, branch}
 ```
 
-1. **Read**: `blast bb show <task>` (`--ltm` on turn 1, `--full` for bodies).
-2. **Record** the contribution that most reduces uncertainty. Link it:
-   `propose --link refines=t12.3`, `spike --link tests=t12.3`,
-   `critique --link reviews=t12.3 --verdict CHALLENGE|ENDORSEMENT`. The summary
-   is at most 1500 characters; put plans, logs and diffs in `--attach` files
-   (copied into `refs/`; cite them by their `refs/<path>`).
-3. **Decide**: default to CONTINUE; STOP only when the target and constraints
-   are met, with the evidence cited. A mechanical stop may override the
-   verdict; if work remains, say so and ask a person to `extend` the budget.
-4. **Checkpoint** when a settled decision or learning should carry forward.
-
-A Stop hook blocks session end while a turn lacks its decider check.
+Old boards still show their earlier PROPOSE / SPIKE_RESULT / CRITIQUE / DECIDER_CHECK records; read them
+with `blast bb show <task>`. The summary is at most 1500 characters; put plans, logs and diffs in files
+under `refs/` and cite them by their `refs/<path>`.
 
 ## Writing style
 

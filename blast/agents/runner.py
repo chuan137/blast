@@ -29,7 +29,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from ..core import BlastEngine
-from ..core.items import COMMENT, ItemRejected, root_kind
+from ..core.items import COMMENT, ItemRejected
 from . import gitsnap, proxycost
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, last_comment_session, last_session
@@ -70,7 +70,7 @@ class RunContext:
     session_id: str
     resume: bool
     model: Optional[str] = None  # the work item's model, if the item names one
-    item: Optional[str] = None   # the work item key (``BLAST_ITEM``); None for an ad hoc run
+    item: Optional[str] = None   # the work item key (``BLAST_ITEM``)
 
 
 @dataclass(frozen=True)
@@ -79,7 +79,7 @@ class RunAssignment:
     task: str
     cwd: str
     work: Mapping[str, Any]
-    item: Optional[str] = None  # the work item key; None for an ad hoc run of a role on the task
+    item: Optional[str] = None  # the work item key
     model: Optional[str] = None
 
     def __post_init__(self) -> None:
@@ -292,6 +292,9 @@ def run(
                 cannot_resume = (f"question {assignment.item}: the item that asked it ({by or 'none'}) has no "
                                  f"session of {spec.name} in {cwd} to resume; reply with fresh to start a new session")
             resume = sess is not None
+        elif work.get("yielded") is not None:  # resumes after a yield: the item's own latest session
+            sess = last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True)
+            resume = sess is not None   # none (a lost session): a fresh run that is handed the return
         elif turn:  # a reply turn: resume the item's latest session whatever its outcome, unless fresh
             sess = (None if reply.get("fresh")
                     else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True))
@@ -314,6 +317,8 @@ def run(
             fields["work"]["id"] = work["entry"].get("id")
         if turn:
             fields["work"]["reply"] = reply.get("reply")
+        if work.get("yielded") is not None:
+            fields["work"]["yielded"] = sorted(work["yielded"])
         if work.get("failed"):
             fields["work"]["failed"] = list(work["failed"])
         model = assignment.model or spec.model
@@ -445,7 +450,7 @@ def _execute(
                                     **({"usage_from": "proxy", "api_calls": seen["calls"]} if proxy_usage else {}),
                                     **({"git": git} if git else {})})
     if outcome == "ok" and is_comment(ctx.work) and ctx.item:
-        _resolve_if_answered(eng, task, ctx.item, result_text, spec.name)
+        _write_comment_reply(eng, task, ctx.item, started["id"], result_text, spec.name)
     return {"project": project, "task": task, "role": spec.name,
             "ran": True, "ok": outcome == "ok", "outcome": outcome, "work": started.get("work"),
             "model": started.get("model"),
@@ -465,21 +470,18 @@ def comment_resolution(text: str) -> str:
     return found[-1].strip() if found else ""
 
 
-def _resolve_if_answered(eng: BlastEngine, task: str, key: str, text: str, role: str) -> None:
-    """A comment turn that ends with ``<resolution>`` answers the ASK it was asked on: the same write
-    as the Resolve button (``resolve_item``), so the item runs again with the note. Only an item that
-    still waits on an unanswered ASK (never an approval, never a ``human`` item); a Resolve that raced
-    in, or any refusal, is left alone."""
+def _write_comment_reply(eng: BlastEngine, task: str, key: str, started: str, text: str, role: str) -> None:
+    """The comment turn's answer as an agent REPLY (``mode: comment``) on the board. A ``<resolution>``
+    tag is cut out of the text and kept as the record's ``resolution``, a suggestion for the person's
+    form: nothing is resolved or submitted for them. A refusal (the item was settled meanwhile) is
+    logged and leaves the run's own result as the comment."""
     note = comment_resolution(text)
-    if not note:
-        return
+    body = _RESOLUTION.sub("", text).strip() or note
     try:
-        t = eng.get_blackboard_state(task)
-        if root_kind(t, key) != "asked":
-            return
-        eng.resolve_item(task, key, author=f"claude-{role}", via=role, note=note)
+        eng.agent_comment(task, key, body, author=f"claude-{role}", started=started,
+                          resolution=note or None, via=role)
     except (ItemRejected, ValueError):
-        log.warning("comment turn on %s/%s: resolution not applied", task, key, exc_info=True)
+        log.warning("comment turn on %s/%s: reply not written", task, key, exc_info=True)
 
 
 def is_comment(work: Mapping[str, Any]) -> bool:

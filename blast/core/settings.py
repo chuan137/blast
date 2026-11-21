@@ -9,7 +9,7 @@
   models        {role: model} a role runs on unless its item names one
 
 The board is the record of what happened, the file is the current setting. A change writes the
-file and, for the thread, one informational TASK_SETTINGS event that nothing reads back. Replay lays
+file and, for the thread, one TASK_UPDATED event (old boards hold TASK_SETTINGS) that nothing reads back. Replay lays
 the file over the task (``apply_settings``). A task without a ``run`` in its file keeps the old
 mechanism: the ``auto`` tag runs it and an unreleased HOLD pauses it.
 

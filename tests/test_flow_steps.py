@@ -29,15 +29,15 @@ def test_agent_and_harness_steps_gather_together(home):
     sched = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=2))
     try:
         with Ctx(sched, "alpha", "t_a1") as ctx:
-            effects = gather([agent(EXPLORER, item="a")(ctx), agent(EXPLORER)(ctx),   # an item, an ad hoc run
+            effects = gather([agent(EXPLORER, item="a")(ctx), agent(EXPLORER)(ctx),   # an item, then no item
                               harness(lambda c: 41 + 1, name="answer")(ctx)])
-        assert [e.outcome for e in effects] == ["ok", "ok", "ok"]
+        assert [e.outcome for e in effects] == ["ok", "skipped", "ok"]
         assert effects[2].data["value"] == 42 and effects[2].name == "answer"
     finally:
         sched.stop()
 
 
-def test_harness_failure_is_an_error_effect_and_is_recorded(home):
+def test_harness_failure_is_an_error_effect_and_writes_nothing(home):
     eng = _eng(home, "alpha")
     _item_task(eng, "t_a1")
 
@@ -48,9 +48,7 @@ def test_harness_failure_is_an_error_effect_and_is_recorded(home):
     with Ctx(sched, "alpha", "t_a1") as ctx:
         effect = harness(boom, name="check")(ctx).result(5)
     assert effect.outcome == "error" and "ValueError: nope" in effect.data["error"]
-    recs = [r for r in eng.get_blackboard_state("t_a1")["entries"] if r["action"] == "HARNESS_STEP"]
-    assert len(recs) == 1 and recs[0]["kind"] == "event"
-    assert recs[0]["name"] == "check" and recs[0]["outcome"] == "error"
+    assert _actions(eng, "t_a1") == []  # nothing is written to the board for a step
 
 
 def test_pure_harness_step_is_not_recorded(home):

@@ -144,3 +144,15 @@ def test_retry_gate_takes_the_tasks_attempts_over_the_items_own():
     item = Item.from_record(entries[0])
     assert item_retry_gate({})(item, {"entries": entries, "max_attempts": 1}, frozenset()).kind == DENY
     assert item_retry_gate({})(item, {"entries": entries, "max_attempts": 3}, frozenset()).kind == ALLOW
+
+
+def test_a_resume_after_a_yield_is_no_attempt_even_at_the_limit():
+    entries = [_rec("w", "explorer", max_attempts=1), _start("w", 1, "explorer"),
+               {"action": "YIELD", "kind": "msg", "item": "w", "children": ["c"], "id": "t1.2"},
+               _rec("c", "explorer", parent="w", next="done"),
+               {"action": "REPORT", "kind": "msg", "item": "c", "summary": "ok", "next": ["done"], "id": "t1.4"},
+               {"action": "AGENT_FINISHED", "kind": "event", "started": "r1", "outcome": "ok"}]
+    assert _verdict(entries, "w").kind == ALLOW                      # attempts 1 of 1, but this run is the resume
+    again = entries + [_start("w", 2, "explorer"), {"action": "AGENT_FINISHED", "kind": "event",
+                                                    "started": "r2", "outcome": "error", "data": {}}]
+    assert _verdict(again, "w").kind == DENY                         # a run that did not yield again is an attempt

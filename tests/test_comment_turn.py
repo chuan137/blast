@@ -131,21 +131,3 @@ def test_a_comment_turns_environment_marks_it_and_the_stop_hook_then_owes_nothin
     assert reviewer_hook(io.StringIO("{}"), {**hook_env, "BLAST_TURN": "comment"}) is None
 
 
-def test_an_item_that_reported_and_awaits_approval_owes_nothing(e):
-    e.add_items("t1", [Item("p", "Propose", EXPLORER, approve=True)], roles=ROLES)
-    e.report_item("t1", "p", "v2.", roles=ROLES)
-    e.ask_item("t1", "p", "v1 or v2?")
-    assert item_owed(e.get_blackboard_state()["tasks"]["t1"], "t1", "p") is None
-
-
-def test_fresh_prompt_on_an_asked_item_says_what_the_thread_is_about():
-    ctx = comment_ctx(resume=False)
-    ctx = RunContext(**{**ctx.__dict__, "item": "a", "work": {**ctx.work, "item": "a", "root": "asked",
-                                                              "title": "Pick a db", "by": None,
-                                                              "question": "Sqlite or postgres?"}})
-    prompt = flag(planner_spec().command(ctx), "-p")
-    assert "item `a` (Pick a db)" in prompt and "asked a person a question" in prompt
-    assert "Sqlite or postgres?" in prompt and "Why not sqlite?" in prompt
-    resumed = RunContext(**{**ctx.__dict__, "resume": True})
-    prompt = flag(planner_spec().command(resumed), "-p")
-    assert "commented on the thread of item `a`" in prompt and "Sqlite or postgres?" not in prompt

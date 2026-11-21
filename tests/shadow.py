@@ -19,7 +19,7 @@ from blast.core.items import (
     item_changes, replay, stored_state, unpatched, waits_how, whole_state,
 )
 from blast.core.items import (
-    _derived_awaits_approval as awaits_approval, _derived_board as board,
+    _derived_board as board,
     _derived_comment_due as comment_due, _derived_open_reply as open_reply,
     _derived_root_kind as root_kind, _derived_state as item_state, is_asked,
 )
@@ -106,9 +106,6 @@ def disagreements(entries: Entries, items: Optional[Dict[str, Dict[str, Any]]] =
         differ("waits on a person", (waits in ("asked", "approval") or (waits == "open" and human)) and deps,
                plain.on_person(key))
         differ("root", waits_how(it), root_kind(task, key))
-        differ("awaits approval", bool(not human and it.get("approve") and not it.get("approved")
-                                       and it.get("result") and it["state"] != "dropped"),
-               awaits_approval(task, key))
         differ("comment turn due", bool(waits_how(it) and it.get("comment")
                                         and it.get("comment") != it.get("comment_seen")),
                comment_due(task, key, default_role="*"))
@@ -166,6 +163,9 @@ def check_board(path: Path) -> List[str]:
     written by hand in part (a test appending records): its stored state is not looked at."""
     out: List[str] = []
     for tid, records in read_tasks(path).items():
+        if any(r.get("action") in ("ITEM", "YIELD") and (r.get("staged") or r.get("parent") or r.get("action") == "YIELD")
+               for r in records):
+            continue  # a board with the form envelope (staged items, parents, yields): today's derivation does not know it
         out += [f"{tid}: {line}" for line in shadow(records)]
         patches = [r for r in records if r.get("action") == ITEM_UPDATED]
         if not patches:

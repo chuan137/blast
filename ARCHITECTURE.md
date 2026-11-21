@@ -94,6 +94,8 @@ scheduling behavior changes.
 
 ## 3. Core Philosophy: Budget-Bounded Turn Deliberation
 
+> **Superseded (2026-11-21).** Item-less deliberation turns, the decider check and turn budgets (`bb record`, `bb decide`, `bb extend`, `declare --budget`) are removed. Work runs as items driven by the harness; see [work-item forms](docs/design/work-item-forms.md). This section, the `budget_max_turns` / `EXTEND_BUDGET` notes in section 4 and the turn rules in 7.1 describe old boards, which still load read-only.
+
 ### 3.1 Why Conversational Agent Loops Fail
 
 Traditional multi-agent frameworks often enforce conversational rounds or master-slave routing:
@@ -188,7 +190,7 @@ Creates a task (`budget_max_turns` is the standard field name).
 ```
 
 #### `TASK_UPDATED` (event)
-Changes task metadata: `changes` maps each changed field to its new value (`blast bb set --tag/--untag` writes the new `tags`; `blast bb extend` the new `budget_max_turns` and `status: EXPLORING`, which reopens the task; `blast bb merged` the `merge` record `{commit, from, base, branch}`). An optional `reason` keeps the person's note.
+Changes task metadata: `changes` maps each changed field to its new value (`blast bb set --tag/--untag` writes the new `tags`; on old boards, the removed `blast bb extend` wrote the new `budget_max_turns` and `status: EXPLORING`; `blast bb merged` the `merge` record `{commit, from, base, branch}`). An optional `reason` keeps the person's note.
 
 ```json
 {"id": "t3#2", "task": "t3", "kind": "event", "action": "TASK_UPDATED", "author": "human",

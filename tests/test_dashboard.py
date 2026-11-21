@@ -143,16 +143,6 @@ def test_state_ignores_query_string(server):
     assert code == 200 and state["tasks"][0]["id"] == "t_test1"
 
 
-def test_extend_budget(server):
-    code, res = call(server, "POST", "/api/tasks/extend-budget",
-                     {"task": "t_test1", "additional_turns": 2, "summary": "Deep spike required"})
-    entry = res["entry"]
-    assert code == 200 and (entry["kind"], entry["action"], entry["id"]) == ("event", "TASK_UPDATED", "t1#2")
-    assert entry["changes"] == {"budget_max_turns": 5, "status": "EXPLORING"}
-    assert entry["reason"] == "Deep spike required"
-    assert task(server)["budget_max_turns"] == 5
-
-
 def test_state_exposes_tags(server, home):
     entries = [
         event(2, "TASK_UPDATED", author="agent", changes={"tags": ["ui", "infra"]}),
@@ -193,7 +183,7 @@ def test_task_config_writes_settings_tags_and_state(server, home):
     assert call(server, "POST", "/api/tasks/config", {"task": "t_test1", "state": "pause"})[0] == 400  # already paused
     assert call(server, "POST", "/api/tasks/config", {"task": "t_test1", "state": "resume"})[0] == 200
     assert task(server)["run"] == "running"
-    log = [e for e in task(server)["events"] if e["action"] == "TASK_SETTINGS"]
+    log = [e for e in task(server)["events"] if e["action"] == "TASK_UPDATED" and "run" in e["changes"]]
     assert [e["changes"].get("run") for e in log] == ["running", "paused", "running"]  # the thread's lines
     code, res = call(server, "POST", "/api/tasks/config", {"task": "t_test1", "remove_tags": ["ui"], "max_attempts": None})
     assert code == 200 and "ui" not in task(server)["tags"] and task(server)["max_attempts"] is None
@@ -211,10 +201,6 @@ def test_task_config_rejects_bad_input_and_writes_nothing(server, home, body):
 
 
 @pytest.mark.parametrize("path,body,code", [
-    ("/api/tasks/extend-budget", {"additional_turns": 1}, 400),
-    ("/api/tasks/extend-budget", {"task": "t_test1", "additional_turns": "lots"}, 400),
-    ("/api/tasks/extend-budget", {"task": "t_test1", "additional_turns": 0}, 400),
-    ("/api/tasks/extend-budget", {"task": "t_nope"}, 404),
     ("/api/tasks/resolve", {"task": "t_test1", "status": "MAYBE"}, 400),
     ("/api/tasks/resolve", ["not", "an", "object"], 400),
     ("/api/tasks/resolve", b"not json", 400),
@@ -424,47 +410,14 @@ def item(n, key, role="explorer", **fields):
 
 ITEM_RECORDS = [
     item(1, "a", group="measure"),
-    item(2, "b", role="implementer", after=["a"], approve=True),
+    item(2, "b", role="implementer", after=["a"]),
     item(3, "q", role="human"),
     item(4, "c", group="measure"),
-    item(5, "d", after=["c"], approve=True),
+    item(5, "d", after=["c"]),
     msg(6, "REPORT", item="a", summary="A uses 12 MB.\n\nDetails."),
     msg(7, "BLOCKED", item="c", reason="no benchmark", summary="no benchmark"),
     msg(8, "HOLD", reason="lunch", summary="lunch"),
 ]
-
-
-def test_items_view_passes_the_folded_fields_through_and_maps_state_and_waits_for(home):
-    """One test for the phase-3 reader (docs/design/item-state.md): ``items_view`` reads the stored
-    fold. It passes ``attempts`` / ``turns`` / ``cost_usd`` / ``ask`` / ``resolved`` through, and maps
-    the finer stored state (``asked`` / ``approval`` / ``open``) to the dashboard's ``state`` and
-    ``waits_for``."""
-    with open(home / "blackboard.jsonl", "a") as f:
-        f.writelines(json.dumps(r) + "\n" for r in ITEM_RECORDS)
-    [t] = replay_blackboard(home / "blackboard.jsonl")["tasks"]
-    view = {i["key"]: (i["state"], i["waits_for"], i["result"]) for i in t["items"]}
-    assert view == {"a": ("done", None, "A uses 12 MB."), "b": ("waiting", "approval", None),
-                    "q": ("waiting", "answer", None), "c": ("blocked", None, "no benchmark"),
-                    "d": ("waiting", None, None)}      # d waits on c, not on a person
-    a = t["items"][0]
-    assert a["added_at"] == ITEM_RECORDS[0]["timestamp"]
-    assert (a["title"], a["role"], a["after"], a["group"]) == ("Do a", "explorer", [], "measure")
-    assert t["items"][1]["after"] == ["a"] and t["items"][1]["approve"] is True
-    assert t["waiting_on_person"] == ["b", "q"] and t["held"] == "lunch" and t["idle"] is None
-    assert "records" not in t
-    # the stored fields are carried on each item
-    assert {k for k in a} >= {"attempts", "turns", "cost_usd", "ask", "resolved"}
-    assert a["turns"] == 0 and a["cost_usd"] == 0.0 and a["ask"] is None and a["resolved"] is None
-
-    # a reported ``approve`` item that also asked reads as waiting for approval: Resolve approves it
-    recs = [item(1, "p", approve=True), msg(2, "REPORT", item="p", summary="The proposal."),
-            msg(3, "ASK", item="p", question="Which way?", summary="Which way?")]
-    (home / "blackboard.jsonl").write_text(json.dumps(DECLARE) + "\n"
-                                           + "".join(json.dumps(r) + "\n" for r in recs))
-    [t2] = replay_blackboard(home / "blackboard.jsonl")["tasks"]
-    [p] = t2["items"]
-    assert (p["state"], p["waits_for"], p["question"]) == ("waiting", "approval", "Which way?")
-    assert p["ask"] == "t1.3"
 
 
 def test_replay_of_a_task_without_items(home):
@@ -480,7 +433,7 @@ def test_state_exposes_items_and_idle(server, home):
     t = task(server)
     assert [(i["key"], i["state"], i["result"], i["payload"]) for i in t["items"]] == [
         ("a", "blocked", "dead end", {"target": "map repo", "success": "report path"})]
-    assert t["kind"] == "planned" and t["idle"] == "stuck" and t["held"] is None and t["waiting_on_person"] == []
+    assert "kind" not in t and t["idle"] == "stuck" and t["held"] is None and t["waiting_on_person"] == []
 
 
 def _sh(cwd, *args):
@@ -551,7 +504,7 @@ def board(tmp_path, start_server):
     eng = bound_engine(str(tmp_path))
     eng.declare_task(None, title="Acts")
     items = [Item(key="ask", title="Which port?", role="human"),
-             Item(key="gate", title="Needs a nod", role="explorer", approve=True),
+             Item(key="gate", title="Needs a nod", role="explorer"),
              Item(key="bad", title="Fails", role="explorer"),
              Item(key="ok", title="Fine", role="explorer"),
              Item(key="later", title="After bad", role="explorer", after=("bad",))]
@@ -605,7 +558,7 @@ def test_item_reply_refuses_a_settled_human_item_a_dropped_item_and_a_planner_it
     assert _act(srv, "reply", item="ask", summary="or 9090?")[0] == 200            # still open: the talk goes on
     assert _act(srv, "resolve", item="ok")[0] in (400, 409)                        # done: nothing waits for a person
     code, res = _act(srv, "resolve", item="ask")
-    assert code == 200 and (_last(eng)["action"], _last(eng)["item"]) == ("RESOLVE", "ask")
+    assert code == 200 and (_last(eng)["action"], _last(eng)["item"]) == ("REPORT", "ask")
     n = len(eng.get_blackboard_state("t1")["entries"])
     code, res = _act(srv, "reply", item="ask", summary="again")
     assert code == 409 and "done" in res["error"] and res["next"]
@@ -630,10 +583,7 @@ def test_item_reply_refuses_a_closed_task(board):
 
 def test_item_approve_and_reject(board):
     srv, eng = board
-    code, res = _act(srv, "approve", item="gate")
-    assert code == 200 and (_last(eng)["action"], _last(eng)["item"], _last(eng)["author"]) == ("APPROVE", "gate", "human")
-    assert _act(srv, "approve", item="gate")[0] == 409  # already approved
-    assert _act(srv, "approve", item="ok")[0] == 409
+    assert _act(srv, "approve", item="ok")[0] == 409  # done: nothing waits for a person
     # reject needs a reason, and writes HUMAN_REPLY + BLOCKED
     assert _act(srv, "reject", item="ask")[0] == 400
     code, res = _act(srv, "reject", item="ask", reason="wrong question")
@@ -776,7 +726,7 @@ def test_item_retry_comment_calls_the_engine_and_passes_its_refusals(board, monk
 def test_item_resolve_takes_a_note_and_resolves_either_way(board):
     srv, eng = board
     code, res = _act(srv, "resolve", item="ask", note="  Use 8080.  ")
-    assert code == 200 and (_last(eng)["action"], _last(eng)["item"]) == ("RESOLVE", "ask")
+    assert code == 200 and (_last(eng)["action"], _last(eng)["item"]) == ("REPORT", "ask")
     assert _act(srv, "resolve", item="ask", note=5)[0] == 400
 
 
@@ -795,19 +745,6 @@ def test_item_reply_passes_open_for_a_comment_on_a_thread_root(board, monkeypatc
     assert _act(srv, "reply", item="bad", summary="plain")[0] == 200
     assert seen == [("gate", True), ("bad", False)]
     assert _act(srv, "reply", item="gate", summary="x", open="yes")[0] == 400
-
-
-def test_item_resolve_refusal_reaches_the_page_with_its_message(board, monkeypatch):
-    from blast.core import BlastEngine
-    from blast.core.items import ItemRejected
-    srv, _ = board
-
-    def refuse(self, task, key, *, author="human", via=None, note=None):
-        raise ItemRejected(f"item {key!r} asked a question: resolve it with a note, the answer")
-
-    monkeypatch.setattr(BlastEngine, "resolve_item", refuse)
-    code, res = _act(srv, "resolve", item="bad")
-    assert code == 409 and "with a note" in res["error"]
 
 
 def subprocess_out(cwd, *args):
@@ -947,3 +884,90 @@ def test_parse_diff_status_rename_binary_delete():
     assert (x["status"], x["old_path"], x["path"], x["added"], x["deleted"]) == ("renamed", "x", "y", 1, 1)
     assert x["hunks"][0]["lines"][1] == {"type": "del", "text": "o", "old": 2, "new": None}
     assert (g["status"], g["deleted"]) == ("deleted", 1) and b["binary"] and not b["hunks"]
+
+
+# -- the work-item envelope and the form submit (docs/design/work-item-forms.md) --------------
+
+def _form_board(tmp_path, start_server):
+    eng = bound_engine(str(tmp_path))
+    eng.declare_task(None, title="Forms")
+    eng.add_items("t1", [Item(key="box", title="Container", role=None),
+                         Item(key="pick", title="Which port?", role="human", parent="box", next="done",
+                              template="human@1")], roles=_ROLES)
+    return start_server(None, home=tmp_path), eng
+
+
+def test_items_view_carries_parent_next_form_yields_and_the_stored_state(tmp_path, start_server):
+    srv, eng = _form_board(tmp_path, start_server)
+    code, state = call(srv, "GET", "/api/state")
+    items = {i["key"]: i for i in state["tasks"][0]["items"]}
+    pick = items["pick"]
+    assert (pick["parent"], pick["next"], pick["yields"], pick["stored"]) == ("box", "done", 0, "open")
+    assert items["box"]["parent"] is None
+    names = [f["name"] for f in pick["form"]["fields"]]
+    assert "summary" in names and pick["form"]["values"] == {}
+
+
+def test_item_report_submits_a_person_form_and_refuses_a_bad_one(tmp_path, start_server):
+    srv, eng = _form_board(tmp_path, start_server)
+    assert _act(srv, "report", item="pick", form="x")[0] == 400
+    assert _act(srv, "report", item="pick")[0] == 400                      # no summary
+    code, res = _act(srv, "report", item="pick", form={"summary": "Use 8080."})
+    assert code == 200, res
+    rec = _last(eng)
+    assert (rec["action"], rec["item"], rec["summary"]) == ("REPORT", "pick", "Use 8080.")
+    code, state = call(srv, "GET", "/api/state")
+    pick = next(i for i in state["tasks"][0]["items"] if i["key"] == "pick")
+    assert pick["state"] == "done" and pick["form"]["values"]["summary"] == "Use 8080."
+    assert _act(srv, "report", item="pick", form={"summary": "again"})[0] == 409
+
+
+def test_item_reply_takes_a_mode(tmp_path, start_server):
+    srv, eng = _form_board(tmp_path, start_server)
+    assert _act(srv, "reply", item="pick", summary="why?", mode="shout")[0] == 400
+    code, res = _act(srv, "reply", item="pick", summary="why?", mode="comment")
+    assert code == 200, res
+    assert _last(eng)["mode"] == "comment"
+
+
+# -- a card submitted with free text and no next: one light-model guess ----------------------
+
+class _FakeModel:
+    name = "fake"
+
+    def __init__(self, answer=None, error=None):
+        self.answer, self.error, self.calls = answer, error, []
+
+    def complete(self, system, prompt, *, max_tokens=1024):
+        self.calls.append(prompt)
+        if self.error:
+            raise self.error
+        return self.answer
+
+
+def _report_next(board, model, **body):
+    srv, eng = board
+    srv.next_engine = model
+    code, res = _act(srv, "report", item="ask", summary="Use 8080, then run gate.", **body)
+    assert code == 200, res
+    rec = next(e for e in eng.get_blackboard_state("t1")["entries"] if e["id"] == res["id"])
+    return rec.get("next")
+
+
+def test_free_text_without_next_asks_the_model_once(board):
+    model = _FakeModel('```json\n["gate"]\n```')
+    assert _report_next(board, model) == ["gate"]
+    assert len(model.calls) == 1 and "gate: Needs a nod" in model.calls[0] and "ok:" not in model.calls[0]
+
+
+@pytest.mark.parametrize("model", [
+    _FakeModel(error=RuntimeError("no network")), _FakeModel("not json"), _FakeModel('["nope"]'), _FakeModel("[]"),
+    None])
+def test_a_failed_or_unsure_guess_leaves_next_empty(board, model):
+    assert not _report_next(board, model)
+
+
+def test_an_explicit_next_is_not_guessed(board):
+    model = _FakeModel('["gate"]')
+    assert not _report_next(board, model, next="")
+    assert model.calls == []

@@ -522,7 +522,7 @@ console.log(JSON.stringify({{fix: view('fix'), flaky: view('flaky'), fresh: view
         "exhausted", "reply:", "session:turn 3 · no session could be resumed", "turn3:reply:error",
         "event:human retried the item:try once more"]
     f1, f2, f3 = flaky["turns"]
-    assert f1["failure"] == {"outcome": "error", "subtype": "error_during_execution", "result": "connection refused"}
+    assert f1["failure"] == {"outcome": "error", "subtype": "error_during_execution"}
     assert f2["failure"]["outcome"] == "timeout" and f3["resumeFailed"] and not f1["resumeFailed"]
     assert flaky["header"]["meta"] == "3 turns · $0.030 · session sess-f2"  # a turn that resumed nothing names no session
     assert fresh["blocks"] == ["reply:pending:waiting for its turn"] and fresh["header"]["meta"] == "0 turns"
@@ -762,7 +762,7 @@ console.log(JSON.stringify({{
     assert res["turns"] == 0                       # a comment turn is not a run: no session divider, no turn card
     ok, f1, f2 = res["c"]
     assert ok["text"] == "Because 80 needs root." and ok["resolution"] == "Use 8080."   # the tag is not in the body
-    assert f1["reason"] == "timed out after 300s" and not f1["latest"] and f2["latest"] and f2["resumeFailed"]
+    assert f1["reason"] == "" and not f1["latest"] and f2["latest"] and f2["resumeFailed"]
     assert res["proposal"] == "Use 8080." and res["failed"] is True and res["running"] is False
     assert res["status"]["text"] == "Unresolved · the agent could not answer · retry or write again"
     assert "fresh:Start fresh" in res["composer"] and res["composer"][-1] == "reply:Reply"   # a lost session offers Start fresh
@@ -926,30 +926,6 @@ console.log(JSON.stringify({{ kinds: [...new Set(th.blocks.map(b => b.kind))].so
     assert res["resolve"] == "Reply & resolve"
 
 
-def test_a_message_that_opens_with_the_items_title_says_it_once():
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node is not installed")
-    cases = [
-        # [text, title, expected]
-        ["Findings behind t2: how the bots deploy (full text attached)", "Findings behind t2: how the bots deploy", "(full text attached)"],
-        ["**Findings behind t2:** how the bots deploy.", "findings behind T2 how the bots deploy", ""],           # markdown, case, punctuation
-        ["Findings behind t2: how the bots deploy", "Findings behind t2: how the bots deploy", ""],            # all of it
-        ["Fix the flaky test", "Fix", "Fix the flaky test"],                                                  # only the start of a sentence
-        ["Rename topics. Then update docs.", "Rename topics", "Then update docs."],
-        ["Findings behind t2: how the bots deploy today (full text attached)", "Findings behind t2: how the bo…", "deploy today (full text attached)"],  # cut title: the rest of its last word goes too
-        ["Something else entirely", "Rename topics", "Something else entirely"],
-        ["Anything", "", "Anything"],
-        ["", "Rename topics", ""],
-    ]
-    script = PRELUDE + f"""
-const cases = {json.dumps(cases)};
-console.log(JSON.stringify(cases.map(([t, title]) => dropTitleLead(t, title))));
-"""
-    out = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
-    assert out == [c[2] for c in cases]
-
-
 def test_compact_timeline_clusters_grouped_items_and_extracts_acceptance_lines():
     res = _run_node("""
 const t = {
@@ -968,3 +944,76 @@ console.log(JSON.stringify(compactTimeline(t, null).map(r => [r.kind, r.key, r.n
         ["item", "b", "Pass tests", 0],
         ["item", "u", "Plain line", 0],
     ]
+
+
+def _card_task():
+    """An open human item with a form of the four field types, and an agent's comment (a REPLY record the
+    runner wrote) proposing a conclusion."""
+    recs = [
+        {"id": "t1.1", "seq": 1, "timestamp": 1010.0, "kind": "msg", "action": "ITEM", "author": "claude-planner",
+         "key": "q", "title": "Which port?", "role": "human"},
+        {"id": "t1.2", "seq": 2, "timestamp": 1020.0, "kind": "msg", "action": "HUMAN_REPLY", "author": "Chuan",
+         "item": "q", "text": "Why 8080?", "open": True},
+        {"id": "t1#3", "seq": 3, "timestamp": 1030.0, "kind": "event", "action": "AGENT_STARTED", "item": "q",
+         "role": "planner", "author": "claude-planner", "work": {"kind": "comment", "reply": "t1.2"}},
+        {"id": "t1.4", "seq": 4, "timestamp": 1040.0, "kind": "msg", "action": "HUMAN_REPLY", "author": "claude-planner",
+         "item": "q", "summary": "Because 80 needs root.", "open": True, "agent": True, "mode": "comment",
+         "started": "t1#3", "resolution": "Use 8080."},
+        {"id": "t1#5", "seq": 5, "timestamp": 1041.0, "kind": "event", "action": "AGENT_FINISHED", "started": "t1#3",
+         "outcome": "ok", "data": {"result": "Because 80 needs root. <resolution>IGNORED</resolution>", "subtype": "success"}},
+    ]
+    fields = [
+        {"name": "goal", "type": "text", "label": "Goal", "value": "Which port?", "fill": "creator", "core": True},
+        {"name": "summary", "type": "text", "label": "Your answer", "fill": "person", "required": True, "core": True},
+        {"name": "proto", "type": "choice", "label": "Protocol", "options": ["tcp", "udp"], "recommended": "tcp", "fill": "person"},
+        {"name": "port", "type": "number", "label": "Port", "fill": "person", "required": True},
+        {"name": "doc", "type": "ref", "label": "Where it is written", "kind": "file", "fill": "person"},
+    ]
+    item = {"key": "q", "title": "Which port?", "role": "human", "state": "waiting", "stored": "open", "waits_for": "answer",
+            "after": [], "ask": None, "resolved": None, "attempts": 0, "turns": 0, "cost_usd": 0.0,
+            "parent": None, "next": "done", "yields": 0, "form": {"fields": fields, "values": {}}}
+    return {"id": "t1", "status": "EXPLORING", "files": [], "events": [r for r in recs if r["kind"] == "event"],
+            "turns": [{"entries": [r for r in recs if r["kind"] == "msg"]}], "items": [item]}
+
+
+def test_an_agents_comment_record_is_the_comment_and_carries_the_proposal_not_the_run_result():
+    res = _run_node(f"""
+const t = {json.dumps(_card_task())};
+const th = itemThread(t, 'q');
+console.log(JSON.stringify({{ kinds: th.blocks.map(b => b.kind), c: th.comments.map(c => [c.text, c.resolution, c.ok]),
+  proposal: th.proposal, count: threadCounts(t).q.count, replies: th.replies.length }}));
+""")
+    assert res["kinds"] == ["reply", "comment"]            # the agent's REPLY is not drawn as a person's reply
+    assert res["c"] == [["Because 80 needs root.", "Use 8080.", True]]
+    assert res["proposal"] == "Use 8080." and res["replies"] == 1 and res["count"] == 2
+
+
+def test_the_form_card_model_prefills_validates_and_builds_the_submit_body():
+    res = _run_node(f"""
+const t = {json.dumps(_card_task())};
+const it = itemByKey(t, 'q'), th = itemThread(t, 'q');
+const m = cardModel(it, th.proposal, {{}});
+const names = m.fields.map(f => f.name);
+const body0 = submitBody(m);
+const m2 = cardModel(it, th.proposal, {{ port: '8080', summary: 'Mine', doc: 'a.md' }});
+const bad = cardModel(it, th.proposal, {{ port: 'x' }});
+console.log(JSON.stringify({{ names, summary: m.fields[0].value, prefilled: m.fields[0].prefilled, proto: m.fields[1].value, valid: m.valid,
+  body0, body: submitBody(m2), badErr: bad.fields.find(f => f.name === 'port').error, card: hasCard(it),
+  legacy: hasCard({{ role: 'human', state: 'waiting' }}), composer: composerModel(t, it, th).buttons.map(b => b.act) }}));
+""")
+    assert res["names"] == ["summary", "proto", "port", "doc"]
+    assert (res["summary"], res["prefilled"], res["proto"], res["valid"]) == ("Use 8080.", True, "tcp", False)
+    assert res["body0"] is None                                   # port is required
+    assert res["body"] == {"form": {"summary": "Mine", "proto": "tcp", "port": 8080, "doc": "a.md"}, "summary": "Mine"}
+    assert res["badErr"] == "A number" and res["card"] and not res["legacy"]
+    assert "resolve" not in res["composer"] and "reject" not in res["composer"]   # the card submits
+
+
+def test_the_compact_timeline_nests_items_under_their_container():
+    res = _run_node("""
+const it = (key, parent, state) => ({ key, title: key, role: parent === undefined ? null : 'explorer', state: state || 'ready', parent: parent || null, after: [] });
+const t = { status: 'EXPLORING', events: [], turns: [{ entries: [] }],
+  items: [it('c1'), it('x', 'c1'), it('y', 'c1'), it('z', 'x'), it('solo', null)] };
+console.log(JSON.stringify(compactTimeline(t, null).map(r => [r.key, r.depth, r.kids])));
+""")
+    assert res == [["c1", 0, 3], ["x", 1, 1], ["z", 2, 0], ["y", 1, 0], ["solo", 0, 0]]

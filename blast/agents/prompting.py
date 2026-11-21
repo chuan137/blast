@@ -19,7 +19,8 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from ..core import headline
 from ..core.blackboard import _reply_refs
-from ..core.items import BLOCKED, REPORT, RETRY, Item, item_state, items_of, open_reply, run_cost
+from ..core.items import (BLOCKED, REPORT, RETRY, Item, folded, item_schema, item_state, items_of, open_reply,
+                          run_cost, yield_return)
 from .runner import RunContext
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
@@ -40,14 +41,17 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
 
     def report(key: str) -> Dict[str, Any]:
         rep = reports.get(key) or {}
+        form = dict((folded(task).get(key) or {}).get("form_values") or {})
+        form.pop("summary", None)  # shown as the summary already
         return {"item": key, "report": rep.get("id"), "summary": rep.get("summary"),
-                "refs": list(rep.get("refs") or [])}
+                "refs": list(rep.get("refs") or []), **({"form": form} if form else {})}
 
     def line(key: str, state: str) -> Optional[str]:
         rec = reports.get(key) if state == "done" else blocks.get(key) if state == "blocked" else None
         return headline(rec.get("reason") or rec.get("summary") or "") if rec else None
 
     running = set(running)
+    yielded = yield_return(task, item.key)  # {child: form} when the item resumes after a yield, else None
     note = retry_note(entries, item.key)
     items = []
     for key, it in items_of(entries).items():
@@ -60,7 +64,17 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
                      "description": task.get("description"),
                      "constraints": list(task.get("constraints") or [])},
             "items": items, "retry_note": note, "reply": _reply(task, item.key, reports),
-            "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")}}
+            "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")},
+            "yielded": yielded, "form": _own_form(item), "next": item.next}
+
+
+def _own_form(item: Item) -> List[Dict[str, Any]]:
+    """The fields this item's run fills (not the creator's or a person's), with what the creator prefilled."""
+    try:
+        schema = item_schema(item)
+    except ValueError:
+        return []
+    return [f.to_dict() for f in schema or () if f.fill == "agent" and f.name != "refs"]
 
 
 def _reply(task: Mapping[str, Any], key: str,
@@ -137,35 +151,16 @@ def comment_system(ctx: RunContext) -> str:
             f"task {ctx.task}.\n\n{read_prompt('comment_turn.md')}")
 
 
-_WAITS = {"asked": "it asked a person a question and waits for their answer",
-          "approval": "it reported and waits for a person's approval"}
-
-
 def comment_prompt(ctx: RunContext) -> str:
     """The first prompt of a comment turn: the new comment(s), oldest first. A resumed session
     already knows the item and its question; a fresh one (``not ctx.resume``) is told what the
     thread is about and how to read the rest from the board. ``work["root"]`` (``core.items.root_kind``)
-    says how the item waits: ``asked``, ``approval``, or ``question`` (a legacy ``human`` item)."""
+    is ``question``: every item with a comment thread is a ``human`` item."""
     work = thaw(ctx.work or {})
     reply = work.get("reply") or {}
-    key, root = work.get("item"), work.get("root")
+    key = work.get("item")
     out: List[str] = []
-    if root in _WAITS:
-        if ctx.resume:
-            out += [f"A person commented on the thread of item `{key}` ({_WAITS[root]}). Answer the comment; "
-                    f"do not redo the item's work.", ""]
-        else:
-            out.append(f"You are starting a new session. The thread is on item `{key}` "
-                       f"({work.get('title') or key}) of the task: {_WAITS[root]}. Read what you need from the "
-                       f"board before you answer (`blast bb show` shows the item).")
-            if work.get("report"):
-                files = "".join(f", then `blast bb ref {r}`" for r in work.get("report_refs") or [])
-                out += ["", f"The item's result is board record `{work['report']}`: read it first with "
-                            f"`blast bb ref {work['report']}`{files}."]
-            if root == "asked" or reply.get("question"):
-                out += ["", "The question:", _indent(work.get("question") or "(no text)")]
-            out.append("")
-    elif not ctx.resume:
+    if not ctx.resume:
         if work.get("by"):
             out.append(f"You are starting without the earlier conversation. The question thread is "
                        f"`{key}`, asked by item `{work['by']}`.")
@@ -246,11 +241,32 @@ def after_lines(after: Any) -> List[str]:
             where += f"; refs: {', '.join(refs)}"
         out.append(f"- `{a.get('item')}` ({where}):")
         out.append(_indent(a.get("summary") or "(no summary)", "    "))
+        for name, value in (a.get("form") or {}).items():  # the latest snapshot of its form
+            out.append(_indent(f"{name}: {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}", "    "))
+    return out
+
+
+def form_lines(form: Any, nxt: Any) -> List[str]:
+    """The form this run fills and how its ``next`` is set (docs/design/work-item-forms.md §3.1, §4), and what
+    the board shows by itself (so a summary does not repeat it)."""
+    form, out = thaw(form) or [], []
+    if form:
+        out.append("The form you fill (`--field NAME=VALUE` on `blast bb report`; `summary` is `--summary`):")
+        for f in form:
+            bits = [f.get("type", "text")] + (["required"] if f.get("required") else [])
+            if f.get("options"):
+                bits.append("one of " + "/".join(f["options"]))
+            out.append(f"- `{f['name']}` ({', '.join(bits)}){': ' + f['label'] if f.get('label') else ''}")
+    if nxt not in (None, "", {}):
+        out.append(f"The creator prefilled next = {json.dumps(thaw(nxt), ensure_ascii=False)}: it applies unless "
+                   f"you pass `--next` (a sibling that has not run yet; `done` only where the prefill has it).")
+    if out:
+        out.append("The board shows the item's title, role, state, record id and author by itself: leave them out of the summary.")
     return out
 
 
 END_TURN = ("End this turn as before: `blast bb report` (a new REPORT supersedes your earlier one), "
-            "or `blast bb report --ask` / `--blocked`.")
+            "`blast bb yield` for more children (`blast bb ask` for a person), or `blast bb report --blocked`.")
 
 
 def expanded_lines(expanded: Any) -> List[str]:
@@ -315,6 +331,19 @@ def reply_lines(reply: Any, resumed: bool) -> List[str]:
     return out
 
 
+def yield_lines(yielded: Mapping[str, Any], resumed: bool) -> List[str]:
+    """The return of a ``yield`` (``core.items.yield_return``): the filled forms of the children that
+    ended the branch, ``{child_key: form}``, for the item that yielded them. Resumed, the session knows
+    the item and what it asked for; fresh, it is told it yielded earlier."""
+    out = ["The items you yielded are finished." if resumed else
+           "You yielded sub-items earlier in this item and they are finished; you have not worked on it in this session.",
+           "What the branch returned, as {child key: its filled form} (only the children that ended the branch; "
+           "its intermediate and dropped items are left out):", "",
+           json.dumps(yielded, indent=2, ensure_ascii=False) if yielded else "(nothing: no child ended the branch)", ""]
+    out.append(END_TURN if resumed else "Take this into account in the item's work.")
+    return out
+
+
 def worker_prompt(ctx: RunContext) -> str:
     """The first prompt of a worker item's run, whatever its role. A reply turn that resumes the
     item's session gets only the reply (``reply_lines``)."""
@@ -322,15 +351,23 @@ def worker_prompt(ctx: RunContext) -> str:
     reply = work.get("reply")
     if ctx.resume and reply and reply.get("pending") and reply.get("ran"):
         return "\n".join(reply_lines(reply, True))
+    yielded = thaw(work.get("yielded"))
+    if ctx.resume and yielded is not None:
+        return "\n".join(yield_lines(yielded, True))
     lines = task_lines(ctx.task, work.get("task") or {})
     lines += ["", "The item's payload:"] + payload_lines(work.get("payload"))
     lines += [""] + after_lines(work.get("after"))
+    mine = form_lines(work.get("form"), work.get("next"))
+    if mine:
+        lines += [""] + mine
     guidance = retry_lines(work.get("retry_note"))
     if guidance:
         lines += [""] + guidance
     given = reply_lines(reply, False)
     if given:
         lines += [""] + given
+    if yielded is not None:
+        lines += [""] + yield_lines(yielded, False)
     return read_prompt("step_task.md").format(task=ctx.task, role=ctx.role, item=ctx.item or work.get("item"),
                                               title=work.get("title") or "", details="\n".join(lines))
 

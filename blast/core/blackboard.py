@@ -21,16 +21,12 @@ from .common import (
     AGENT_FINISHED,
     AGENT_STARTED,
     EVENT,
-    FLOW_KIND,
-    HARNESS_STEP,
     ITEM_UPDATED,
     MSG,
     TASK_APPROVE_MODES,
-    TASK_KIND_RE,
     TASK_CREATED,
     TASK_CREATED_OPTIONAL,
     TASK_PREFIX,
-    TASK_SETTINGS,
     TASK_UPDATED,
     LINK_TYPES,
     apply_task_changes,
@@ -56,9 +52,6 @@ from .errors import (
 )
 from .settings import RUN_IDLE, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, describe, merge_settings, read_settings, write_settings
 from .items import (
-    APPROVE,
-    RESOLVE,
-    ASK,
     AUTO_TAG,
     BLOCKED,
     CLOSED,
@@ -73,6 +66,7 @@ from .items import (
     RELEASE,
     REPORT,
     RETRY,
+    YIELD,
     Item,
     ItemLimits,
     ItemRejected,
@@ -85,6 +79,9 @@ from .items import (
     folded,
     held,
     is_auto_task,
+    item_schema,
+    next_targets,
+    depth_of,
     item_changes,
     item_state,
     items_of,
@@ -96,6 +93,8 @@ from .items import (
     validate_add,
 )
 from .items import DEFAULT_LIMITS as DEFAULT_ITEM_LIMITS
+from .items import DONE as DONE_KEY, OPEN, RUNNING, STAGED
+from .forms import FormRejected, resolve_next_value, validate_form
 
 log = logging.getLogger(__name__)
 
@@ -184,7 +183,7 @@ def event_text(rec: Dict[str, Any]) -> str:
         changes = rec.get("changes") or {}
         text = "updated: " + ", ".join(_fmt_change(k, v) for k, v in changes.items())
         return text + (f" ({rec['reason']})" if rec.get("reason") else "")
-    if act == TASK_SETTINGS:
+    if act == "TASK_SETTINGS":  # read only: boards from before settings changes were TASK_UPDATED
         text = "settings: " + (describe(rec.get("changes") or {}) or "changed")
         return text + (f" ({rec['reason']})" if rec.get("reason") else "")
     if act == AGENT_STARTED:
@@ -195,7 +194,7 @@ def event_text(rec: Dict[str, Any]) -> str:
         text = f"{rec.get('role')} run {rec.get('started')} finished: {rec.get('outcome')}"
         cost = rec.get("cost_usd")
         return text + (f" (${cost:.4f})" if isinstance(cost, (int, float)) and not isinstance(cost, bool) else "")
-    if act == HARNESS_STEP:
+    if act == "HARNESS_STEP":  # read only: nothing writes it any more
         return f"harness step {rec.get('name')}: {rec.get('outcome')}" + (
             f" ({rec['detail']})" if rec.get("detail") else "")
     if act == ITEM_UPDATED:
@@ -235,9 +234,8 @@ class Task(TypedDict):
     constraints: List[str]
     tags: List[str]
     auto: bool  # AUTO_TAG is in tags: the planner runs it
-    kind: str  # selects the task handler (docs/design/work-items.md); default planned
     approve: str  # none | writes | all: which director items wait for a person
-    flow: Optional[str]  # the registered flow a ``fixed`` task runs; None for other kinds
+    flow: Optional[str]  # the registered flow the task runs; None for a task whose items are added by a planner or a person
     worktree: bool  # its items run in <root>/.worktrees/<task> (blast.harness.worktree)
     status: str  # EXPLORING, or one of CLOSED
     max_cost_usd: Optional[float]  # tasks that run items (see declare_task)
@@ -262,6 +260,21 @@ class Task(TypedDict):
     last_decider_check: Optional[Dict[str, Any]]
     latest_checkpoint: Optional[Dict[str, Any]]
     chosen_idea_id: Optional[str]
+
+
+def mount_approval(it: Item) -> List[Item]:
+    """``it`` held back for a person (the task's ``approve`` setting; docs/design/work-item-forms.md §3.4):
+    the item itself, staged, and the ``human`` approval item ``approve-<key>`` beside it, which waits for
+    what ``it`` waits for and whose ``next`` is ``{yes: <it>, no: empty}``. Answering ``yes`` activates
+    ``it``; ``no`` leaves the route without a successor, which wakes the planner."""
+    ask = Item(key=f"approve-{it.key}", title=f"Approve {it.key}: {it.title}", role=HUMAN_ROLE,
+               after=it.after, parent=it.parent, by=it.by, under=it.under, group=it.group,
+               next={"yes": it.key, "no": None},
+               form={"fields": [
+                   {"name": "approved", "type": "choice", "label": f"Run {it.key}?", "options": ["yes", "no"],
+                    "required": True, "fill": "person", "core": True},
+                   {"name": "summary", "type": "text", "label": "Why, if it helps.", "fill": "person"}]})
+    return [replace(it, staged=True), ask]
 
 
 class BlackboardMixin:
@@ -328,11 +341,6 @@ class BlackboardMixin:
         """Append several records in one locked write."""
         write_locked_many(f, [cls._compact(state, e) for e in entries])
 
-    def number_tasks(self) -> Dict[str, int]:
-        """Every task is numbered when it is created, so there is nothing to number: always {}.
-        Kept for ``blast bb number``."""
-        return {}
-
     @staticmethod
     def _new_task_state(rec: Dict[str, Any]) -> Dict[str, Any]:
         tid = rec["task"]
@@ -345,7 +353,6 @@ class BlackboardMixin:
             "description": (rec.get("summary") or "").strip(),
             "tags": list(rec.get("tags") or []),
             "links": [],
-            "kind": rec.get("task_kind") or TASK_CREATED_OPTIONAL[TASK_CREATED]["task_kind"],
             "approve": rec.get("approve") or TASK_CREATED_OPTIONAL[TASK_CREATED]["approve"],
             "flow": rec.get("flow") or TASK_CREATED_OPTIONAL[TASK_CREATED]["flow"],
             "worktree": bool(rec.get("worktree", TASK_CREATED_OPTIONAL[TASK_CREATED]["worktree"])),
@@ -487,49 +494,6 @@ class BlackboardMixin:
         t["budget_remaining"] = max(0, t["budget_max_turns"] - t["turns_used"])
         t["auto"] = AUTO_TAG in t["tags"]
 
-    @staticmethod
-    def _compute_stagnant_turns(entries: List[Dict[str, Any]]) -> int:
-        """Count trailing consecutive turns that produced neither fresh spike findings/data
-        nor distinct proposals (G1 stagnation rule)."""
-        turn_actions: Dict[int, List[Dict[str, Any]]] = {}
-        for r in entries:
-            t_num = r.get("turn")
-            act = r.get("action")
-            if t_num and isinstance(t_num, int) and act in ("PROPOSE", "SPIKE_RESULT", "CRITIQUE"):
-                turn_actions.setdefault(t_num, []).append(r)
-
-        if not turn_actions:
-            return 0
-
-        sorted_turns = sorted(turn_actions.keys())
-        seen_proposals: Set[str] = set()
-        seen_spikes: Set[str] = set()
-        turn_productive: Dict[int, bool] = {}
-
-        for tn in sorted_turns:
-            is_prod = False
-            for r in turn_actions[tn]:
-                act = r.get("action")
-                if act == "PROPOSE":
-                    txt = " ".join(entry_text(r).lower().split())
-                    if txt and txt not in seen_proposals:
-                        seen_proposals.add(txt)
-                        is_prod = True
-                elif act == "SPIKE_RESULT":
-                    txt = " ".join(entry_text(r).lower().split())
-                    if txt and txt not in seen_spikes:
-                        seen_spikes.add(txt)
-                        is_prod = True
-            turn_productive[tn] = is_prod
-
-        stagnant_count = 0
-        for tn in reversed(sorted_turns):
-            if not turn_productive[tn]:
-                stagnant_count += 1
-            else:
-                break
-        return stagnant_count
-
     def declare_task(
         self,
         task: Optional[str],
@@ -545,7 +509,6 @@ class BlackboardMixin:
         tags: Optional[List[str]] = None,
         auto: bool = False,
         max_cost_usd: Optional[float] = None,
-        kind: str = "planned",
         approve: str = "none",
         flow: Optional[str] = None,
         worktree: bool = False,
@@ -559,13 +522,12 @@ class BlackboardMixin:
 
         ``auto=True`` starts it (``run: running`` in its settings), which hands it to the planner and the scheduler
         (docs/design/work-items.md): its work is done by work items (entries on this task),
-        with ``max_cost_usd`` (default DEFAULT_MAX_COST_USD) capping total spend. A task of another
-        kind than ``planned`` (``manual``, ``fixed``) gets the same cap without ``auto``, so starting it
+        with ``max_cost_usd`` (default DEFAULT_MAX_COST_USD) capping total spend. A task with a ``flow`` gets the same cap without ``auto``, so starting it
         later still runs it under a budget; ``max_cost_usd`` may be given for any task.
 
-        ``kind`` selects the task handler and ``approve`` (none | writes | all) which items a
-        director emits wait for a person's approval (docs/design/work-items.md). A ``fixed`` task
-        (FLOW_KIND) names the registered flow it runs in ``flow``; no other kind takes one. Whether
+        ``approve`` (none | writes | all) says which items a
+        director emits wait for a person's approval (docs/design/work-items.md). A flow task
+        names the registered flow it runs in ``flow``; there is no task kind. Whether
         the flow is registered is checked by the caller that can see the registry (the CLI), and
         again by the task handler.
 
@@ -575,15 +537,8 @@ class BlackboardMixin:
 
         ``via`` names who typed the task for ``author`` (an agent session writing a person's words);
         it is stored only when given."""
-        if not isinstance(kind, str) or not TASK_KIND_RE.match(kind.strip()):
-            raise ValueError(f"kind must be a lowercase word like planned or {FLOW_KIND}, got {kind!r}")
-        kind = kind.strip()
         if flow is not None and (not isinstance(flow, str) or not flow.strip() or any(c.isspace() for c in flow)):
             raise ValueError(f"flow must be a flow name without spaces, got {flow!r}")
-        if kind == FLOW_KIND and flow is None:
-            raise ValueError(f"a {FLOW_KIND} task needs a flow: the name of a registered flow")
-        if kind != FLOW_KIND and flow is not None:
-            raise ValueError(f"only a {FLOW_KIND} task takes a flow (kind is {kind!r})")
         if approve not in TASK_APPROVE_MODES:
             raise ValueError(f"approve must be one of {TASK_APPROVE_MODES}, got {approve!r}")
         if max_cost_usd is not None and (isinstance(max_cost_usd, bool) or not isinstance(max_cost_usd, (int, float))
@@ -623,7 +578,6 @@ class BlackboardMixin:
                     "constraints": list(constraints or []),
                     "tags": tags,
                     "budget_max_turns": budget_max_turns,
-                    "task_kind": kind,
                     "approve": approve,
                 }
                 if flow is not None:
@@ -641,8 +595,8 @@ class BlackboardMixin:
                 if metadata:
                     fields["metadata"] = metadata
                 # A task that runs items is capped even when it is tagged auto later (a person adds
-                # the items first): auto tasks, and kinds other than planned, which only run items.
-                if auto or max_cost_usd is not None or kind != "planned":
+                # the items first): auto tasks and flow tasks.
+                if auto or max_cost_usd is not None or flow is not None:
                     fields["max_cost_usd"] = float(max_cost_usd if max_cost_usd is not None else DEFAULT_MAX_COST_USD)
                 entry = new_record(EVENT, TASK_CREATED, eid, task, **fields)
                 if auto:  # the planner runs it: its settings start it (the file first: the record makes the task visible)
@@ -650,288 +604,6 @@ class BlackboardMixin:
                                                                               {"run": RUN_RUNNING}))
                 self._commit(f, state, entry)
                 return eid
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
-
-    def record_turn(
-        self,
-        task: str,
-        action: str,  # 'PROPOSE' | 'SPIKE_RESULT' | 'CRITIQUE'
-        summary: str = "",
-        *,
-        links: Optional[List[Dict[str, str]]] = None,
-        critique_type: Optional[str] = None,
-        confidence: Optional[float] = None,
-        turn: Optional[int] = None,
-        refs: Optional[List[str]] = None,
-        author: str = "agent",
-        before_write: Optional[Callable[[str], List[str]]] = None,
-    ) -> str:
-        """Append exactly one agent contribution for the current turn (PROPOSE,
-        SPIKE_RESULT, or CRITIQUE). Enforces 1-action per turn gating (TurnOrderError).
-
-        ``before_write(id)`` runs under the lock once the turn rules pass and the message id
-        is assigned, and returns extra refs (the CLI copies attachments named after the id)."""
-        act = action.upper()
-        if act not in ("PROPOSE", "SPIKE_RESULT", "CRITIQUE"):
-            raise ValueError(f"action must be one of ('PROPOSE', 'SPIKE_RESULT', 'CRITIQUE'), got {action!r}")
-        summary = _require_summary(summary)
-        expected_relation = {"PROPOSE": "refines", "SPIKE_RESULT": "tests", "CRITIQUE": "reviews"}[act]
-        normalized_links = list(links or [])
-        for link in normalized_links:
-            if (not isinstance(link, dict) or link.get("relation") != expected_relation
-                    or not isinstance(link.get("id"), str) or not link["id"]):
-                raise ValueError(f"{act} links must use relation {expected_relation!r} and a non-empty message id")
-
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            try:
-                state = self._load_for_write(f)
-                if task not in state["tasks"]:
-                    raise ValueError(f"unknown task {task!r}")
-                t = state["tasks"][task]
-
-                if is_auto_task(t):
-                    raise TurnOrderError(
-                        f"task {task!r} is an auto task managed by the planner: "
-                        f"it takes items: blast bb add / report")
-                if t["status"] != "EXPLORING" or t["halted_by_decider"]:
-                    raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
-
-                if t["awaiting_decider"]:
-                    raise TurnOrderError(
-                        f"turn {t['current_turn']} on task {task!r} has already recorded an action "
-                        f"and is awaiting decide_turn()"
-                    )
-
-                next_turn = t["current_turn"] + 1
-                if next_turn > t["budget_max_turns"]:
-                    raise TaskClosedError(
-                        f"turn budget exhausted for task {task!r} ({t['turns_used']}/{t['budget_max_turns']} turns used)"
-                    )
-                if turn is not None and turn != next_turn:
-                    raise TurnOrderError(f"expected turn {next_turn}, got {turn}")
-
-                eid = self._next_id(state, task, MSG)
-                extra_refs = before_write(eid) if before_write else []
-                entry: Dict[str, Any] = {
-                    "author": author,
-                    "turn": next_turn,
-                    "summary": summary,
-                    "links": normalized_links,
-                    "refs": list(refs or []) + list(extra_refs or []),
-                }
-
-                if act == "PROPOSE":
-                    entry["status"] = "PROPOSED"
-                    if confidence is not None:
-                        entry["confidence"] = confidence
-                elif act == "SPIKE_RESULT":
-                    if confidence is not None:
-                        entry["confidence"] = confidence
-                elif act == "CRITIQUE":
-                    entry["critique_type"] = critique_type or "CRITIQUE"
-                self._commit(f, state, new_record(MSG, act, eid, task, **entry))
-                return eid
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
-
-    @classmethod
-    def _evaluate_stop_rules(
-        cls,
-        task_state: Dict[str, Any],
-        max_stagnant_turns: Optional[int] = 2,
-        target_answered: bool = False,
-    ) -> Dict[str, Any]:
-        """Evaluate the mechanical hard stops shared by preview and decision paths."""
-        current_turn = task_state["current_turn"]
-        turns_used = task_state["turns_used"]
-        budget_max = task_state["budget_max_turns"]
-        rem = task_state["budget_remaining"]
-        if target_answered:
-            return {
-                "should_stop": True,
-                "verdict": "STOP",
-                "rule": "TARGET_ANSWERED",
-                "reason": "Target problem answered and all constraints satisfied.",
-                "recommended_status": "RESOLVED",
-                "turn": current_turn,
-                "turns_used": turns_used,
-                "budget_remaining": rem,
-            }
-        if turns_used >= budget_max:
-            return {
-                "should_stop": True,
-                "verdict": "STOP",
-                "rule": "BUDGET_EXHAUSTED",
-                "reason": f"Turn budget exhausted ({turns_used}/{budget_max} turns used).",
-                "recommended_status": "BUDGET_LIMITED",
-                "turn": current_turn,
-                "turns_used": turns_used,
-                "budget_remaining": 0,
-            }
-        stagnant_turns = cls._compute_stagnant_turns(task_state["messages"])
-        if (
-            max_stagnant_turns is not None
-            and max_stagnant_turns > 0
-            and stagnant_turns >= max_stagnant_turns
-        ):
-            return {
-                "should_stop": True,
-                "verdict": "STOP",
-                "rule": "STAGNATION",
-                "reason": f"Stagnation guard: no new findings or distinct proposals in the last {stagnant_turns} turns.",
-                "recommended_status": "BUDGET_LIMITED",
-                "turn": current_turn,
-                "turns_used": turns_used,
-                "stagnant_turns": stagnant_turns,
-                "budget_remaining": rem,
-            }
-
-        return {
-            "should_stop": False,
-            "verdict": "CONTINUE",
-            "rule": None,
-            "reason": f"Budget allows exploration ({rem} turn(s) remaining).",
-            "recommended_status": "EXPLORING",
-            "turn": current_turn,
-            "turns_used": turns_used,
-            "stagnant_turns": stagnant_turns,
-            "budget_remaining": rem,
-            "decider_prompt_hint": (
-                f"Default to STOP unless there is a specific, high-uncertainty empirical "
-                f"unknown that can be resolved within the remaining {rem} turns."
-            ),
-        }
-
-    def check_turn_stop_rules(
-        self,
-        task: str,
-        max_stagnant_turns: int = 2,
-        target_answered: bool = False,
-    ) -> Dict[str, Any]:
-        """Preview the mechanical hard stops used when deciding a turn."""
-        with open(self.blackboard_file, "r", encoding="utf-8", errors="replace") as f:
-            fcntl.flock(f, fcntl.LOCK_SH)
-            try:
-                state = self._load_blackboard(f)
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
-
-        if task not in state["tasks"]:
-            raise ValueError(f"unknown task {task!r}")
-        return self._evaluate_stop_rules(
-            state["tasks"][task],
-            max_stagnant_turns=max_stagnant_turns,
-            target_answered=target_answered,
-        )
-
-    def decide_turn(
-        self,
-        task: str,
-        verdict: str,  # 'CONTINUE' | 'STOP'
-        summary: str,
-        turn: Optional[int] = None,
-        budget_remaining: Optional[int] = None,
-        refs: Optional[List[str]] = None,
-        author: str = "agent",
-        target_answered: bool = False,
-        max_stagnant_turns: int = 2,
-    ) -> str:
-        """Append DECIDER_CHECK entry concluding turn t. Mechanical hard stops run
-        before judgment; forces STOP if budget is exhausted, stagnation triggered, or
-        target answered (G1)."""
-        ver = verdict.upper()
-        if ver not in ("CONTINUE", "STOP"):
-            raise ValueError(f"verdict must be 'CONTINUE' or 'STOP', got {verdict!r}")
-        summary = _require_summary(summary)
-        self._recover_once()
-
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            try:
-                state = self._load_for_write(f)
-                if task not in state["tasks"]:
-                    raise ValueError(f"unknown task {task!r}")
-                t = state["tasks"][task]
-
-                if is_auto_task(t):
-                    raise TurnOrderError(
-                        f"task {task!r} is an auto task managed by the planner: "
-                        f"it takes items: blast bb add / report")
-                if t["status"] != "EXPLORING" or t["halted_by_decider"]:
-                    raise TaskClosedError(f"task {task!r} is closed ({t['status']})")
-
-                if not t["awaiting_decider"]:
-                    raise TurnOrderError(
-                        f"no pending action awaiting decision on turn {t['current_turn']} for task {task!r}"
-                    )
-                if turn is not None and turn != t["current_turn"]:
-                    raise TurnOrderError(f"expected decision for turn {t['current_turn']}, got {turn}")
-
-                cur_turn = t["current_turn"]
-                effective_verdict = ver
-                effective_summary = summary
-
-                stop_rules = self._evaluate_stop_rules(
-                    t,
-                    max_stagnant_turns=max_stagnant_turns,
-                    target_answered=target_answered,
-                )
-                if stop_rules["should_stop"]:
-                    effective_verdict = "STOP"
-                    effective_summary = f"[Mechanical Stop: {stop_rules['rule']}] {summary}"
-
-                rem = (
-                    budget_remaining
-                    if budget_remaining is not None
-                    else max(0, t["budget_max_turns"] - t["turns_used"])
-                )
-                rem = max(0, min(rem, t["budget_max_turns"] - t["turns_used"]))
-                if effective_verdict == "STOP":
-                    rem = min(rem, t["budget_max_turns"] - t["turns_used"])
-
-                entry = self._msg(state, task, "DECIDER_CHECK", author=author, verdict=effective_verdict,
-                                  turn=cur_turn, budget_remaining=rem, summary=effective_summary,
-                                  refs=list(refs or []))
-                self._commit(f, state, entry)
-                return entry["id"]
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
-
-    def extend_task_budget(
-        self,
-        task: str,
-        additional_turns: int = 1,
-        summary: str = "",
-        author: str = "human",
-        refs: Optional[List[str]] = None,
-    ) -> str:
-        """Add turns and reopen deliberation (R4 governance): a TASK_UPDATED event with the new
-        ``budget_max_turns`` and ``status: EXPLORING``; ``summary`` is kept as its ``reason``.
-        Only a person ('human') can extend a budget: agents ask for one instead."""
-        if author != "human":
-            raise PermissionError(f"only a person ('human') may extend a task budget, got {author!r}")
-        if isinstance(additional_turns, bool) or not isinstance(additional_turns, int) or additional_turns < 1:
-            raise ValueError("additional_turns must be an integer >= 1")
-
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            try:
-                state = self._load_for_write(f)
-                if task not in state["tasks"]:
-                    raise ValueError(f"unknown task {task!r}")
-
-                t = state["tasks"][task]
-                changes = {"budget_max_turns": t["budget_max_turns"] + additional_turns, "status": "EXPLORING"}
-                fields: Dict[str, Any] = {"author": author, "changes": changes,
-                                          "reason": (summary or "").strip()
-                                          or f"Budget extended by {additional_turns} turn(s)"}
-                if refs:
-                    fields["refs"] = list(refs)
-                entry = self._event(state, task, TASK_UPDATED, **fields)
-                self._commit(f, state, entry)
-                return entry["id"]
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
@@ -1152,12 +824,12 @@ class BlackboardMixin:
     def reply_task(self, task: str, summary: str, *, item: str, author: str = "human",
                    refs: Optional[List[str]] = None, reject: bool = False, fresh: bool = False,
                    roles: Optional[Mapping[str, RoleTraits]] = None, via: Optional[str] = None,
-                   open: Optional[bool] = None) -> str:
+                   open: Optional[bool] = None, mode: Optional[str] = None) -> str:
         """A person's HUMAN_REPLY on item ``item`` of ``task`` (docs/design/item-threads.md, Reply semantics).
 
         ``open``: the reply only discusses (docs/design/question-thread-plan.md): it is a comment in
         the item's thread, gets one comment turn when the item waits for a person, and changes no
-        state: it does not answer an ASK, approve, clear a block or make the item runnable; only
+        state: it does not answer a question, clear a block or make the item runnable; only
         ``resolve_item`` does. None (the default) means open when the item waits for a person (it is
         asked, it reported and awaits approval, or it is a ``human`` item) and not otherwise, where the
         reply keeps the meaning below. A rejecting reply is never open.
@@ -1171,9 +843,17 @@ class BlackboardMixin:
         item of the task (kept as ``@KEY``) and ``[[REF]]`` (kept as ``REF``); tokens naming no item
         are ignored. ``reject=True`` (on a ``human`` item or an item waiting for approval) also writes
         BLOCKED with the reply as its reason, in the same append. ``via`` (stored only when given) names
-        who typed the reply for ``author``, e.g. an agent session writing a person's words. Returns the
-        HUMAN_REPLY id."""
+        who typed the reply for ``author``, e.g. an agent session writing a person's words. ``mode`` is
+        the one way to say what the reply does (docs/design/work-item-forms.md §3.4): ``"comment"``
+        (``open=True``: discuss, change nothing) or ``"reject"`` (``reject=True``); it is recorded as
+        ``mode`` on the record. Returns the HUMAN_REPLY id."""
         summary = _require_summary(summary)
+        if mode is not None:
+            if mode not in ("comment", "reject"):
+                raise ItemRejected(f"reply mode must be 'comment' or 'reject', got {mode!r}")
+            if (mode == "reject" and open) or (mode == "comment" and reject):
+                raise ItemRejected(f"reply mode {mode!r} contradicts reject={reject!r}, open={open!r}")
+            reject, open = mode == "reject", (True if mode == "comment" else open)
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             it = self._item_of(t, item)
@@ -1185,13 +865,15 @@ class BlackboardMixin:
                                        f"of replying to it")
             found = _reply_refs(summary, items_of(t["entries"]))
             extra = {"via": via} if via else {}
+            if mode:
+                extra["mode"] = mode
             if discuss:
                 extra["open"] = True  # the thread goes on: only Resolve changes the item
-            writes = [self._put(state, task, HUMAN_REPLY, author=author, item=item, text=summary,
+            writes = [self._put(state, task, HUMAN_REPLY, author=author, item=item,
                                 reject=bool(reject), fresh=bool(fresh), summary=summary,
                                 refs=list(refs or []) + [r for r in found if r not in (refs or [])], **extra)]
             if reject:
-                writes.append(self._put(state, task, BLOCKED, author=author, item=item, reason=summary,
+                writes.append(self._put(state, task, BLOCKED, author=author, item=item,
                                         summary=summary))
             return writes
 
@@ -1347,7 +1029,7 @@ class BlackboardMixin:
             names = self._drop_set(t, keys)
             if not names:
                 return []
-            return [self._put(state, task, DROP, author=author, keys=names, reason=reason, summary=reason)]
+            return [self._put(state, task, DROP, author=author, keys=names, summary=reason)]
 
         writes = self._write_items(task, build)
         return writes[0]["id"] if writes else None
@@ -1373,62 +1055,26 @@ class BlackboardMixin:
 
         return self._write_items(task, build)[0]["id"]
 
-    def approve_item(self, task: str, key: str, *, author: str = "human") -> str:
-        """APPROVE an item waiting for approval (``approve`` set, not approved yet, and not
-        done, dropped or blocked)."""
-        def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            self._item_of(t, key)  # ItemRejected for an unknown key; the table refuses one not awaiting approval
-            return [self._put(state, task, APPROVE, author=author, item=key, summary=f"approve {key}")]
-
-        return self._write_items(task, build)[0]["id"]
-
-    def resolve_item(self, task: str, key: str, *, author: str = "human", via: Optional[str] = None,
-                     note: Optional[str] = None) -> str:
-        """Resolve item ``key``, which waits for a person: the one state change of its thread
-        (docs/design/question-thread-plan.md). ``note`` is the person's conclusion, stored as the
-        record's ``text`` and ``summary``. What is written depends on how the item waits:
-
-        - awaiting approval (an ``approve`` item without its APPROVE, reported or not): APPROVE. A
-          reported item becomes done and its dependants may start; one that has not run may start.
-          An unanswered ASK on it is closed by the APPROVE.
-        - asked (an unanswered ASK): the answer, a HUMAN_REPLY with ``resolve: true`` (not ``open``).
-          The item runs again, resuming its session, with the note as the answer. The note is
-          required: ItemRejected without one.
-        - a ``human`` item: RESOLVE (the note is optional).
-
-        ItemRejected for an item that is done, dropped or blocked, or waits for no person. A
-        comment turn running meanwhile finishes and changes nothing. Returns the record's id."""
-        note = note.strip() if isinstance(note, str) else ""
-        if note:
-            note = _require_summary(note)
+    def agent_comment(self, task: str, item: str, text: str, *, author: str, started: Optional[str] = None,
+                      resolution: Optional[str] = None, via: Optional[str] = None) -> str:
+        """An agent's REPLY (``mode: comment``) in the thread of ``item``: the answer of a comment turn,
+        written by the runner (docs/design/work-item-forms.md §3.4). It changes no state and is never
+        a comment that makes another turn due. ``resolution`` is the agent's suggestion for the
+        person's form, kept on the record for the card to prefill: it never submits anything.
+        ItemRejected when the item cannot take a reply (done or dropped). Returns the record id."""
+        text = _require_summary(text)
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            it = self._item_of(t, key)
-            fit = folded(t).get(key, {})
-            st = item_state(t, key)
-            if st in ("done", "dropped", "blocked"):
-                raise ItemRejected(f"item {key!r} is already {st}")
-            extra: Dict[str, Any] = {"via": via} if via else {}
-            if note:
-                extra["text"] = note
-            if it.role == HUMAN_ROLE:
-                return [self._put(state, task, RESOLVE, author=author, item=key, summary=note or f"resolve {key}",
-                                  **extra)]
-            asked = bool(fit.get("ask"))
-            # an ``approve`` item waits for an APPROVE whether it has reported (``approval`` state) or
-            # not yet run (unapproved, no ASK outstanding): both close with an APPROVE, not an answer
-            unapproved = bool(fit.get("approve")) and not fit.get("approved")
-            if (stored_state(fit) == "approval") or (unapproved and not asked):
-                return [self._put(state, task, APPROVE, author=author, item=key, summary=note or f"approve {key}",
-                                  **extra)]
-            if asked:
-                if not note:
-                    raise ItemRejected(f"item {key!r} asked a question: resolving it needs a note, which is the "
-                                       f"answer its next run reads")
-                return [self._put(state, task, HUMAN_REPLY, author=author, item=key, text=note, summary=note,
-                                  reject=False, fresh=False, refs=_reply_refs(note, items_of(t["entries"])),
-                                  resolve=True, **({"via": via} if via else {}))]
-            raise ItemRejected(f"item {key!r} does not wait for a person: there is nothing to resolve")
+            self._item_of(t, item)
+            extra: Dict[str, Any] = {}
+            if started:
+                extra["started"] = started
+            if resolution:
+                extra["resolution"] = resolution
+            if via:
+                extra["via"] = via
+            return [self._put(state, task, HUMAN_REPLY, author=author, item=item, reject=False, fresh=False,
+                              summary=text, refs=[], open=True, mode="comment", agent=True, **extra)]
 
         return self._write_items(task, build)[0]["id"]
 
@@ -1436,7 +1082,7 @@ class BlackboardMixin:
         """Run the last comment turn of item ``key`` again, after it failed: a RETRY with
         ``comment: true`` on the item's key. A RETRY after the item's last comment turn makes the
         turn due again (``core.items.comment_due``); with ``comment`` set it touches nothing else (no
-        block cleared, no ASK closed, no attempt count restarted). Works on any item that waits for a
+        block cleared, no attempt count restarted). Works on any item that waits for a
         person (``core.items.root_kind``), a legacy ``human`` item included.
 
         Refused for an item that waits for no person (done, dropped, blocked, or not a root), one with
@@ -1464,7 +1110,7 @@ class BlackboardMixin:
     def set_task_settings(self, task: str, changes: Dict[str, Any], *, author: str = "human",
                           note: str = "", event: bool = True) -> Optional[str]:
         """Change ``task``'s settings file (core/settings.py) and tell the thread with one
-        TASK_SETTINGS event. ``changes`` maps a field to its new value; ``None`` removes it. Only
+        TASK_UPDATED event. ``changes`` maps a field to its new value; ``None`` removes it. Only
         what differs from the task as it runs now is written: when nothing does, nothing is
         written and None comes back. The board's lock covers both, so a replay never sees one
         without the other. ``event=False`` writes the file only (declaring a task already says it
@@ -1489,7 +1135,7 @@ class BlackboardMixin:
                 fields: Dict[str, Any] = {"author": author, "changes": diff}
                 if note:
                     fields["reason"] = note
-                entry = self._event(state, task, TASK_SETTINGS, **fields)
+                entry = self._event(state, task, TASK_UPDATED, **fields)
                 self._commit(f, state, entry)
                 return entry["id"]
             finally:
@@ -1504,20 +1150,6 @@ class BlackboardMixin:
         if AUTO_TAG not in t.get("tags", ()):
             return RUN_IDLE
         return RUN_PAUSED if held(t) else RUN_RUNNING
-
-    def hold_task(self, task: str, reason: str, *, author: str = "human") -> str:
-        """Pause ``task``: nothing new starts on it and its task handler does not fire."""
-        reason = _require_summary(reason)
-        if self.run_state(self.get_blackboard_state(task)) == RUN_PAUSED:
-            raise ItemRejected(f"task {task!r} is already held")
-        return self.set_task_settings(task, {"run": RUN_PAUSED}, author=author, note=reason)
-
-    def release_task(self, task: str, reason: str = "released", *, author: str = "human") -> str:
-        """Resume a paused task."""
-        reason = _require_summary(reason)
-        if self.run_state(self.get_blackboard_state(task)) != RUN_PAUSED:
-            raise ItemRejected(f"task {task!r} is not held")
-        return self.set_task_settings(task, {"run": RUN_RUNNING}, author=author, note=reason)
 
     def block_item(
         self,
@@ -1537,23 +1169,10 @@ class BlackboardMixin:
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             self._item_of(t, key)  # ItemRejected for an unknown key; the table refuses an already-ended one
-            return [self._put(state, task, BLOCKED, author=author, item=key, reason=reason, summary=reason)]
+            return [self._put(state, task, BLOCKED, author=author, item=key, summary=reason)]
 
         writes = self._write_items(task, build, validate=validate)
         return writes[0]["id"] if writes else None
-
-    def ask_item(self, task: str, key: str, question: str, *, author: str = "agent") -> str:
-        """ASK for item ``key``: a run ends with a question for a person. The item waits on a
-        person (not blocked) until a HUMAN_REPLY answers it, then runs again resuming its
-        session. ItemRejected for an item that is done, dropped, blocked, a ``human`` item, or
-        already asking. Returns the ASK id."""
-        question = _require_summary(question)
-
-        def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            self._item_of(t, key)  # ItemRejected for an unknown key; the table refuses the rest
-            return [self._put(state, task, ASK, author=author, item=key, question=question, summary=question)]
-
-        return self._write_items(task, build)[0]["id"]
 
     @staticmethod
     def _close_spec(close: Union[None, str, Mapping[str, Any]],
@@ -1586,8 +1205,26 @@ class BlackboardMixin:
         verdict: Optional[str] = None,
         author: str = "agent",
         before_write: Optional[Callable[[str], List[str]]] = None,
+        form: Optional[Mapping[str, Any]] = None,
+        next_: Any = None,
+        templates: Optional[Mapping[str, Any]] = None,
+        limits: ItemLimits = DEFAULT_ITEM_LIMITS,
+        returns: Optional[Mapping[str, Any]] = None,
     ) -> str:
         """End item ``key`` with a REPORT: its success criterion was met.
+
+        ``returns`` is for the harness closing a role-less container (docs/design/work-item-forms.md
+        §3.3): the ``{child_key: form}`` its branch returned, kept as the container's output.
+
+        The form envelope (docs/design/work-item-forms.md §3, §4), for an item that has a ``next``, a
+        template or a form, or a report that gives ``form`` / ``next_``: ``form`` (field -> value) is
+        checked against the item's schema (core fields missing: refused) and the REPORT keeps the
+        completed form; ``next_`` (a key, a list or ``done``; empty on purpose is ``""``) overrides
+        the creator's prefilled ``next``, which may be a {choice: next} mapping read against the form.
+        The resolved ``next`` may name only siblings that were not run yet (or new ones, from
+        ``items``), and ``done`` only when the creator's ``next`` has it. In the same append every
+        ``staged`` sibling it names becomes ``open`` (write-time activation) and ``items`` may be
+        new siblings of any role, staged until some ``next`` names them.
 
         A worker's REPORT carries only ``summary`` and ``refs``. A director's (its role has
         ``directs`` set) must carry ``items``, ``retry`` or ``close``, and in the same append
@@ -1613,18 +1250,30 @@ class BlackboardMixin:
             st = item_state(t, key)
             if st in ("done", "dropped"):
                 raise ItemRejected(f"item {key!r} is already {st}")
-            traits = roles.get(item.role)
+            if st == "staged":
+                raise ItemRejected(f"item {key!r} is staged: no next has activated it yet")
+            traits = roles.get(item.role) if item.role else RoleTraits()
             if traits is None:
                 raise ItemRejected(f"item {key!r} has unknown role {item.role!r}")
             directs = bool(traits.directs)
+            enveloped = (next_ is not None or form is not None or item.next is not None
+                         or bool(item.template) or bool(item.form))
             drop_names: List[str] = []
             if not directs:
-                if batch or drop_keys or retry_keys or closing:
+                if drop_keys or retry_keys or closing or (batch and not enveloped):
                     raise ItemRejected(
                         f"item {key!r} has role {item.role!r}, which does not direct: its report may not "
                         f"carry items, drop, retry or close")
             else:
                 drop_names = self._check_director_report(t, item, batch, drop_keys, retry_keys, closing, roles)
+
+            formd: Optional[Dict[str, Any]] = None
+            nxt: Optional[List[str]] = None
+            activates: List[str] = []
+            batch_ = list(batch)
+            if enveloped:
+                formd, nxt, activates, batch_ = self._check_envelope(
+                    t, item, batch, form, next_, summary, templates, directs)
 
             eid = self._next_id(state, task, MSG)
             extra = before_write(eid) if before_write else []
@@ -1634,6 +1283,8 @@ class BlackboardMixin:
             }
             if verdict:
                 fields["verdict"] = verdict
+            if returns is not None:
+                fields["returns"] = dict(returns)
             if batch:
                 fields["items"] = [it.key for it in batch]
             if drop_keys:
@@ -1642,22 +1293,43 @@ class BlackboardMixin:
                 fields["retry"] = retry_keys
             if closing:
                 fields["close"] = closing[0]
+            if enveloped:
+                fields["next"] = nxt
+                if formd is not None:
+                    fields["form"] = formd
+                if activates:
+                    fields["activates"] = activates
             report = self._put(state, task, REPORT, **fields)
             writes = [report]
             if drop_names:
                 reason = f"dropped by the report of {key}"
-                writes.append(self._put(state, task, DROP, author=author, keys=drop_names, reason=reason,
+                writes.append(self._put(state, task, DROP, author=author, keys=drop_names,
                                         summary=reason))
             for k in retry_keys:
                 writes.append(self._put(state, task, RETRY, author=author, item=k, summary=f"retry {k}"))
             if batch:
                 mode = t.get("approve") or "none"
-                gated = [replace(it, by=key, under=report["id"], approve=mode == "all" or (
-                    mode == "writes" and roles.get(it.role, RoleTraits()).writes)) for it in batch]
+                gated = []
+                for it in batch_:
+                    it = replace(it, by=key, under=report["id"])
+                    if it.role != HUMAN_ROLE and (mode == "all" or (
+                            mode == "writes" and roles.get(it.role, RoleTraits()).writes)):
+                        gated += mount_approval(it)
+                    else:
+                        gated.append(it)
                 # Against the board as it is after the DROP: an item may not wait on a key dropped here.
-                for it in validate_add(t, gated, roles=roles, from_handler=False):
+                creator = item if enveloped and not directs else None
+                for it in validate_add(t, gated, roles=roles, from_handler=False, limits=limits, creator=creator):
                     writes.append(self._put_item(state, task, it, author))
             if closing:
+                # a task that closes drops the staged branch items nothing activated (work-item-forms.md §3.2)
+                left = [k for k, v in folded(t).items() if stored_state(v) == STAGED and k not in activates]
+                left += [w["key"] for w in writes if w.get("action") == ITEM and w.get("staged")
+                         and w["key"] not in (nxt or ())]
+                left = [k for k in dict.fromkeys(left) if k not in drop_names]
+                if left:
+                    writes.append(self._put(state, task, DROP, author=author, keys=left,
+                                            summary="never activated: the task closes"))
                 status, text, learnings = closing
                 rid = self._next_id(state, task, MSG)
                 pushed[:] = self._plan_learnings(f"{task}:{rid}", learnings, author=author)
@@ -1672,6 +1344,120 @@ class BlackboardMixin:
         eid = self._write_items(task, build)[0]["id"]
         self._push_planned_learnings(pushed, task_id=task)
         return eid
+
+    @staticmethod
+    def _check_envelope(t: Dict[str, Any], item: Item, batch: List[Item], form: Optional[Mapping[str, Any]],
+                        explicit_next: Any, summary: str, templates: Optional[Mapping[str, Any]],
+                        directs: bool) -> Tuple[Optional[Dict[str, Any]], Optional[List[str]], List[str], List[Item]]:
+        """The form and ``next`` of a report (see ``report_item``): ``(completed form or None, resolved
+        next or None, staged siblings to activate, the batch with its parent and staging set)``.
+        ItemRejected when the form breaks its schema or ``next`` is not allowed."""
+        key = item.key
+        schema = item_schema(item, templates)
+        formd: Optional[Dict[str, Any]] = None
+        if schema is not None:
+            filler = "person" if item.role == HUMAN_ROLE else "agent"
+            values = dict(form or {})
+            summ = next((f for f in schema if f.name == "summary"), None)
+            if summ is not None and "summary" not in values and summ.fill == filler:
+                values["summary"] = summary
+            try:
+                formd, _warnings = validate_form(schema, values, filler=filler)
+            except FormRejected as e:
+                raise ItemRejected(f"item {key!r}: form refused: {e}")
+        elif form:
+            raise ItemRejected(f"item {key!r} has no form to fill")
+        try:
+            resolved = resolve_next_value(item.next, formd or dict(form or {}), explicit_next)
+        except ValueError as e:
+            raise ItemRejected(f"item {key!r}: {e}")
+        nxt = list(resolved) if resolved else None
+        board = items_of(t["entries"])
+        states = {k: stored_state(v) for k, v in folded(t).items()}
+        # new siblings of the report: they live in the reporter's container
+        out: List[Item] = []
+        for it in batch:
+            if it.parent not in (None, item.parent):
+                raise ItemRejected(f"item {it.key!r} must be a sibling of {key!r} (parent {item.parent!r}), "
+                                   f"not under {it.parent!r}")
+            out.append(replace(it, parent=item.parent))
+        batch_keys = {it.key for it in out}
+        activates: List[str] = []
+        may_done = DONE_KEY in next_targets(item.next)
+        for tgt in nxt or ():
+            if tgt == DONE_KEY:
+                if not may_done:
+                    raise ItemRejected(f"item {key!r}: next done is the creator's to prefill; "
+                                       f"this item's next does not have it")
+                continue
+            if tgt == key:
+                raise ItemRejected(f"item {key!r} cannot have itself as next")
+            if tgt in batch_keys:
+                continue
+            other = board.get(tgt)
+            if other is None:
+                raise ItemRejected(f"item {key!r}: next {tgt!r} is no item of the task")
+            if other.parent != item.parent:
+                raise ItemRejected(f"item {key!r}: next {tgt!r} is not a sibling "
+                                   f"(parent {other.parent!r}, not {item.parent!r})")
+            if states.get(tgt) == STAGED:
+                activates.append(tgt)
+            elif states.get(tgt) != OPEN:
+                raise ItemRejected(f"item {key!r}: next {tgt!r} is already {states.get(tgt)}: next only points forward")
+        if not directs:  # new siblings wait staged until some next names them
+            out = [replace(it, staged=it.key not in (nxt or ())) for it in out]
+        return formd, nxt, activates, out
+
+    def yield_items(
+        self,
+        task: str,
+        key: str,
+        children: Iterable[Union[Item, Mapping[str, Any]]],
+        *,
+        roles: Mapping[str, RoleTraits],
+        summary: Optional[str] = None,
+        author: str = "agent",
+        limits: ItemLimits = DEFAULT_ITEM_LIMITS,
+    ) -> List[str]:
+        """Item ``key`` hands ``children`` to the harness and waits for them (docs/design/work-item-forms.md
+        §3.3). One append: a YIELD of ``key`` (``yields`` + 1), then the children as ITEMs under ``key``,
+        ``open`` at once with ``next`` ``done`` unless the child says otherwise. ``key`` stays where it is
+        (it is not ready, with no state change, while an activated child is not done or dropped, and ready
+        again, with the same session, when the last one settles). ItemRejected, writing nothing, when ``key``
+        is not open or running, has yielded ``limits.yields`` times, or the children break
+        ``validate_add`` (siblings of one another only, depth, ``limits.yield_children``, ...).
+        Returns the child keys."""
+        batch = self._as_items(children)
+        if not batch:
+            raise ItemRejected("a yield needs at least one child item")
+
+        def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
+            item = self._item_of(t, key)
+            cur = folded(t)[key]
+            st = stored_state(cur)
+            if st not in (OPEN, RUNNING):
+                raise ItemRejected(f"item {key!r} is {st}: only an open or running item may yield")
+            if int(cur.get("yields") or 0) >= limits.yields:
+                raise ItemRejected(f"item {key!r} already yielded {limits.yields} times (max_yields)")
+            if len(batch) > limits.yield_children:
+                raise ItemRejected(f"one yield creates at most {limits.yield_children} items")
+            kids: List[Item] = []
+            for it in batch:
+                if it.parent not in (None, key):
+                    raise ItemRejected(f"item {it.key!r}: the children of a yield are under {key!r}, not {it.parent!r}")
+                kids.append(replace(it, parent=key, next=DONE_KEY if it.next is None else it.next,
+                                    by=key))
+            new = validate_add(t, kids, roles=roles, from_handler=False, limits=limits, creator=item, yielding=True)
+            if not new:
+                raise ItemRejected(f"the children of {key!r} are all on the board already")
+            writes = [self._put(state, task, YIELD, author=author, item=key,
+                                children=[it.key for it in new],
+                                summary=summary or f"{key} yields {', '.join(it.key for it in new)}")]
+            for it in new:
+                writes.append(self._put_item(state, task, it, author))
+            return writes
+
+        return [e["key"] for e in self._write_items(task, build) if e.get("action") == ITEM]
 
     @staticmethod
     def _check_director_report(t: Dict[str, Any], item: Item, batch: List[Item], drop: List[str],
@@ -1818,27 +1604,6 @@ class BlackboardMixin:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
-    def record_harness_step(self, task: str, name: str, outcome: str, *, author: str = "harness",
-                            detail: Optional[str] = None, data: Optional[Dict[str, Any]] = None) -> str:
-        """Append HARNESS_STEP: an in-process step of a flow acted on ``task`` (``outcome`` as
-        for a run: ok, error, ...). Not progress, and not a message. Returns the event id."""
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            try:
-                state = self._load_for_write(f)
-                if task not in state["tasks"]:
-                    raise ValueError(f"unknown task {task!r}")
-                fields: Dict[str, Any] = {"name": name, "outcome": outcome, "author": author}
-                if detail:
-                    fields["detail"] = detail
-                if data:
-                    fields["data"] = data
-                entry = self._event(state, task, HARNESS_STEP, **fields)
-                self._commit(f, state, entry)
-                return entry["id"]
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
-
     def finish_run(
         self,
         task: str,
@@ -1884,38 +1649,6 @@ class BlackboardMixin:
                 entry = self._event(state, task, AGENT_FINISHED, **fields)
                 self._commit_run(f, state, task, entry, s)
                 return entry["id"]
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
-
-    def migrate_items(self, *, dry_run: bool = False) -> Dict[str, List[Dict[str, Any]]]:
-        """Give every item without stored state its state (docs/design/item-state.md, Migration):
-        one ITEM_UPDATED per such item with its whole current state, as the transition table gives
-        it from the task's records (``items.replay``), written by ``blast`` with no ``cause``. From
-        then on the write paths patch the item. Per item, not per task: a task of an old board may
-        hold newer items that have their patches. Closed tasks are migrated too. Returns
-        {task: the patches written}; empty on a migrated board and on one without items, which is
-        left untouched. ``dry_run`` writes nothing and returns what would be written."""
-        with open(self.blackboard_file, "r" if dry_run else "a+", encoding="utf-8", errors="replace") as f:
-            fcntl.flock(f, fcntl.LOCK_SH if dry_run else fcntl.LOCK_EX)
-            try:
-                state = self._load_for_write(f)
-                out: Dict[str, List[Dict[str, Any]]] = {}
-                now = time.time()
-                for tid, t in state["tasks"].items():
-                    keys = unmigrated(t)
-                    if not keys:
-                        continue
-                    items = replay(t["entries"])
-                    out[tid] = []
-                    for key in keys:
-                        patch = self._event(state, tid, ITEM_UPDATED, item=key, changes=whole_state(items[key]),
-                                            author=DEFAULT_HARNESS_AUTHOR, timestamp=now)
-                        self._apply(state, patch)
-                        out[tid].append(patch)
-                writes = [p for patches in out.values() for p in patches]
-                if writes and not dry_run:
-                    self._commit_many(f, state, writes)
-                return out
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 

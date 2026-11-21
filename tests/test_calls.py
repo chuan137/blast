@@ -176,7 +176,6 @@ def test_budget_defers_new_runs_until_the_cap_is_raised(home):
         assert d.spent_usd == 1.5
         deferred = d.submit("alpha", "t_a1", EXPLORER, item="a").result(1)   # cap reached: deferred, not dropped
         assert deferred.outcome == "deferred" and "budget" in deferred.reason
-        assert d.submit("alpha", "t_a1", EXPLORER).result(1).outcome == "deferred"   # an ad hoc run too
         d.budget_usd = 10.0
         assert d.submit("alpha", "t_a1", EXPLORER, item="a").result(5).ok
     finally:

@@ -48,7 +48,7 @@ Restart Claude Code after setup so it loads the skill and settings.
 | `/blast` (or `/blast status`, `/blast ls`) | Shows the project and open tasks, then asks which task to open or whether to create one |
 | `/blast t12` or `/blast show t12` | Summarizes the task's items and lets you pick one to work on, reply to, approve or retry |
 | `/blast t12/audit` | Does item `audit` in this session and ends it with `blast bb report` |
-| `/blast new Fix the flaky test` | Files work on the board: a quick item, a manual plan, or a planner task |
+| `/blast new Fix the flaky test` | Files work on the board: a quick item, a hand-made plan, or a planner task |
 
 Claude also uses the skill without the slash command when you ask about the
 board ("what's open on the board?", "file this as a task").
@@ -153,7 +153,7 @@ blast bb add --new "Fix typo in README" --role implementer --auto
 blast bb declare "Add retry to uploads" --target "Uploads survive one 503" --auto --max-cost 5 --approve writes
 
 # A plan you design: add the items first, then start the task last
-blast bb declare "Auth refactor" --target "Tokens parsed in one module" --kind manual
+blast bb declare "Auth refactor" --target "Tokens parsed in one module"
 blast bb add t15 "Map token handling" --role explorer --key map
 blast bb add t15 "Add parser" --role implementer --key parser --after map
 blast set t15 --run running
@@ -177,7 +177,7 @@ blast bb watch --until-idle       # exit 0 when nothing runs or is ready, 4 if a
 blast bb show t15                   # item states, report headlines, spend
 blast bb approve t15/parser         # with --approve writes|all
 blast bb reject t15/parser --reason "..."
-blast bb reply t15/question --summary "..."   # answer a `human` item, or an agent's `report --ask` question (it resumes with the answer)
+blast bb reply t15/question --summary "..."   # answer a person's question: the `human` item an agent's `report --ask` yields (the agent resumes with the answer)
 blast bb retry t15/parser           # re-run a blocked item
 blast bb drop t15/parser --reason "..."       # cancel it and its dependants
 blast set t15 --run paused --reason "..."   # pause: nothing new starts

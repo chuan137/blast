@@ -55,16 +55,16 @@ blast bb report --blocked --reason "<what stops it, what you changed on the way>
 
 When you cannot go on until a person decides something (a choice between
 options, a missing credential, an unclear requirement), prefer asking over
-blocking: your question starts a thread on the item. The person may discuss it
+blocking: your question yields a `human` card, a thread of its own. The person may discuss it
 with you there (each comment gets one reply that changes nothing); when they
-resolve it, your session is resumed with the resolution as the answer.
+answer the card, your session is resumed with their answer.
 
 ```bash
-blast bb report --ask "<the question, with the options and your recommendation>"
+blast bb ask "<the question, with the options and your recommendation>"
 ```
 
 A report starts the items that wait for this one, on the strength of what you
-wrote; a block hands the decision to the planner; an ask waits for a person. Each ends the item. A
+wrote; a block hands the decision to the planner; an ask yields a card for a person. Each ends the item. A
 Stop hook sends you back once if the item has neither.
 
 ## Summaries and handoffs

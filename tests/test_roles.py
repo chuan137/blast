@@ -14,7 +14,6 @@ from blast.agents.roles import (
     IMPLEMENTER_ALLOWED,
     implementer_spec,
     PLANNER_ALLOWED,
-    explorer_prompt,
     explorer_spec,
     plan_rules,
     planner_prompt,
@@ -188,10 +187,9 @@ def test_item_runs_get_the_item_procedure():
                                       item="r"))
     assert "Do item `r`" in cmd[2] and "reviewer" in cmd[2] and "Reviewer item" in flag(cmd, "--append-system-prompt")
     assert flag(cmd, "--model") == "haiku"
-    cmd = explorer_spec().command(ctx(EXPLORER, "t3", {"kind": "turn", "entry": None}))
-    assert "Explorer turn" in flag(cmd, "--append-system-prompt")  # a task driven by hand
-    cmd = explorer_spec().command(ctx(EXPLORER, "t3", {"kind": "step", "entry": None}))
-    assert "Explorer item" not in flag(cmd, "--append-system-prompt")  # the old plan-step kind is gone
+    for kind in ("turn", "step"):  # the deliberation turn and the plan step are gone: no item, no run
+        with pytest.raises(ValueError, match="work items only"):
+            explorer_spec().command(ctx(EXPLORER, "t3", {"kind": kind, "entry": None}))
 
 
 def test_item_runs_carry_blast_item_and_not_blast_step(monkeypatch):
@@ -203,7 +201,7 @@ def test_item_runs_carry_blast_item_and_not_blast_step(monkeypatch):
     env = role_env(c)
     assert env["BLAST_ITEM"] == "a" and env["BLAST_TASK"] == "t3"
     assert "BLAST_STEP" not in env and "BLAST_STEP" not in planner_spec().env(c)
-    assert "BLAST_ITEM" not in role_env(ctx(EXPLORER, "t3", {"kind": "turn", "entry": None}))
+    assert "BLAST_ITEM" not in role_env(ctx(EXPLORER, "t3", {"kind": "comment"}))
 
 
 def test_no_agent_prompt_points_at_the_plan_protocol():
@@ -231,17 +229,11 @@ def test_planner_system_prompt_states_the_enforced_limits():
 def test_explorer_runs_on_the_steps_model_and_resumes_its_session():
     spec = explorer_spec()
     assert (spec.max_running, spec.max_per_cwd, spec.resume) == (2, 2, True)
-    cmd = spec.command(ctx(EXPLORER, "t3", {"kind": "turn", "entry": None}, resume=True, model="haiku"))
+    cmd = spec.command(ctx(EXPLORER, "t3", {"kind": "item", "item": "a", "title": "A"}, resume=True, model="haiku", item="a"))
     assert flag(cmd, "--model") == "haiku" and flag(cmd, "--resume") == "sid"
     allowed = cmd[cmd.index("--allowed-tools") + 1: cmd.index("--permission-mode")]
     assert allowed == EXPLORER_ALLOWED
-    assert flag(spec.command(ctx(EXPLORER, "t3", {"kind": "turn", "entry": None})), "--model") == "sonnet"
-
-
-def test_explorer_prompts():
-    assert explorer_prompt(ctx(EXPLORER, "t3", {"kind": "turn", "entry": None})) == "Take one explorer turn on blast task t3."
-    p = explorer_prompt(ctx(EXPLORER, "t3", {"kind": "finish", "entry": {"action": "SPIKE_RESULT", "id": "t3.2"}}))
-    assert "SPIKE_RESULT t3.2" in p and "resolve on STOP" in p
+    assert flag(spec.command(ctx(EXPLORER, "t3", {"kind": "item", "item": "a", "title": "A"}, item="a")), "--model") == "sonnet"
 
 
 # -- scheduler-dispatched role runs ---------------------------------------------------------
@@ -348,9 +340,9 @@ def test_item_hook_blocks_until_the_item_has_a_report(tmp_path, e, capsys):
     for role in (EXPLORER, "implementer"):
         out = json.loads(hook_stop(role, io.StringIO("{}"), env))
         assert out["decision"] == "block" and f"blast {role}: end item a before stopping." in out["reason"]
-        assert "has no REPORT and no BLOCKED" in out["reason"] and "blast bb report --blocked --reason" in out["reason"]
+        assert "has no REPORT, no BLOCKED" in out["reason"] and "blast bb report --blocked --reason" in out["reason"]
     out = json.loads(reviewer_hook(io.StringIO("{}"), env))
-    assert "item 'a' has no REPORT and no BLOCKED" in out["reason"]
+    assert "item 'a' has no REPORT, no BLOCKED" in out["reason"]
     assert hook_stop(EXPLORER, io.StringIO('{"stop_hook_active": true}'), env) is None  # blocks once
     assert main(["bb", "report", "t1", "--item", "a", "--summary", "Answered.", "--handoff", "the finding"],
                 engine=e) == 0
@@ -372,22 +364,12 @@ def test_planner_item_hook_is_the_same_rule(tmp_path, e):
     _items_task(e)
     env = {**_env(tmp_path, "t1"), "BLAST_ITEM": "planner@1"}
     out = json.loads(hook_stop(PLANNER, io.StringIO("{}"), env))
-    assert "item 'planner@1' has no REPORT and no BLOCKED" in out["reason"] and "--close STATUS" in out["reason"]
+    assert "item 'planner@1' has no REPORT, no BLOCKED" in out["reason"] and "--close STATUS" in out["reason"]
     e.report_item("t1", "planner@1", "Done.", roles=ITEM_ROLES, close="RESOLVED")
     assert hook_stop(PLANNER, io.StringIO("{}"), env) is None  # the task is closed
     # Without BLAST_ITEM the planner gets the hand-driven rule: nothing owed on this transcript-less run.
     e.declare_task(None, title="Another", auto=True)
     assert hook_stop(PLANNER, io.StringIO("{}"), _env(tmp_path, "t2")) is None
-
-
-def test_explorer_hook_on_a_hand_driven_task_keeps_the_turn_rule(tmp_path, e, capsys):
-    e.declare_task(None, title="By hand")
-    transcript = tmp_path / "t.jsonl"
-    assert main(["bb", "record", "t1", "--kind", "spike", "--summary", "Found it."], engine=e) == 0
-    transcript.write_text(capsys.readouterr().out)
-    out = json.loads(hook_stop(EXPLORER, io.StringIO(json.dumps({"transcript_path": str(transcript)})),
-                               _env(tmp_path, "t1")))
-    assert "has no decider check" in out["reason"]
 
 
 # -- blast-server flags -----------------------------------------------------------------------
@@ -510,3 +492,19 @@ def test_worker_prompt_carries_a_reply_with_its_tokens_expanded(e):
     p = worker_prompt(replace(_item_ctx(e, "check", EXPLORER), resume=True))
     assert p.startswith("A person replied on this item (human):") and "Go on." in p
     assert "The item's payload" not in p and "blast bb report" in p
+
+
+def test_stop_hook_lets_an_item_that_yielded_stop_while_its_children_run():
+    from blast.harness.hooks import item_owed
+    from blast.core.items import Item, RoleTraits
+    from fakes import FakeEmbedder, bound_engine
+    import tempfile
+    eng = bound_engine(tempfile.mkdtemp(), embedder=FakeEmbedder())
+    roles = {"explorer": RoleTraits()}
+    eng.declare_task(None, title="Y", auto=True)
+    eng.add_items("t1", [Item("p", "P", "explorer")], roles=roles)
+    s = eng.claim_run("t1", "explorer", lambda t, ts: {"pid": 1, "session_id": "s"}, timeout=60,
+                      validate=lambda t: True, item="p")
+    assert "no YIELD" in item_owed(eng.get_blackboard_state("t1"), "t1", "p")
+    eng.yield_items("t1", "p", [Item("c", "C", "explorer")], roles=roles)
+    assert item_owed(eng.get_blackboard_state("t1"), "t1", "p") is None

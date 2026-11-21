@@ -64,19 +64,25 @@ export function firstLine(text) {
   return '';
 }
 
-// A comment turn as a thread block: running, a comment (ok), or failed (outcome, subtype, short reason).
-function commentModel(start, finish, n) {
+// An agent's comment on the board: the HUMAN_REPLY the runner writes after a comment turn (agent: true, mode
+// comment; `started` names the turn, `resolution` is its suggestion for the person's form).
+export function isAgentReply(e) { return !!e && e.action === 'HUMAN_REPLY' && !!e.agent; }
+
+// A comment turn as a thread block: running, a comment (ok), or failed (outcome, subtype). The comment is the
+// agent's REPLY record; a board from before that record is read the old way, from the run's result (read-only).
+function commentModel(start, finish, n, reply) {
   const data = (finish && finish.data) || {};
-  const result = typeof data.result === 'string' ? data.result.trim() : '';
-  const ok = !!finish && finish.outcome === 'ok' && !!result;
-  const x = ok ? extractResolution(result) : { body: '', resolution: '' };
+  const legacy = !reply && typeof data.result === 'string' ? data.result.trim() : '';
+  const ok = !!reply || (!!finish && finish.outcome === 'ok' && !!legacy);
+  const x = reply ? { body: String(reply.summary || reply.text || '').trim(), resolution: String(reply.resolution || '').trim() }
+    : ok ? extractResolution(legacy) : { body: '', resolution: '' };
   const failed = !!finish && !ok;
   return {
-    n: n, id: start.id, start: start, finish: finish, reply: replyOfStart(start),
-    author: start.role || start.author || 'agent', ts: finish && finish.timestamp ? finish.timestamp : start.timestamp || 0,
-    startTs: start.timestamp || 0, running: !finish, ok: ok, text: x.body, resolution: x.resolution,
+    n: n, id: start.id, start: start, finish: finish, reply: replyOfStart(start), written: reply || null,
+    author: start.role || start.author || 'agent', ts: reply ? reply.timestamp || 0 : finish && finish.timestamp ? finish.timestamp : start.timestamp || 0,
+    startTs: start.timestamp || 0, running: !finish && !reply, ok: ok, text: x.body, resolution: x.resolution,
     failure: failed ? { outcome: finish.outcome === 'ok' ? 'empty' : finish.outcome || 'error', subtype: data.subtype || '',
-      reason: firstLine(result) || (finish.outcome === 'ok' ? 'the agent gave no comment' : '') } : null,
+      reason: finish.outcome === 'ok' ? 'the agent gave no comment' : '' } : null,
     resumeFailed: failed && data.subtype === 'resume_failed',
     cost: finish && typeof finish.cost_usd === 'number' ? finish.cost_usd : null, sid: (finish && finish.session_id) || start.session_id || '',
   };
@@ -96,7 +102,7 @@ function turnModel(start, finish, records, n) {
   const data = (finish && finish.data) || {};
   const report = lastAction(records, 'REPORT'), blocked = lastAction(records, 'BLOCKED'), ask = lastAction(records, 'ASK');
   const failure = finish && finish.outcome && finish.outcome !== 'ok'
-    ? { outcome: finish.outcome, subtype: data.subtype || '', result: typeof data.result === 'string' ? data.result : '' } : null;
+    ? { outcome: finish.outcome, subtype: data.subtype || '' } : null;
   const reply = replyOfStart(start);
   const outcome = !finish ? 'running' : report ? 'done' : ask ? 'asked' : blocked ? 'blocked' : failure ? failure.outcome : 'ran';
   return {
@@ -139,12 +145,14 @@ export function itemThread(task, key) {
   const finishes = {};
   recs.forEach(function(r) { if (r.action === 'AGENT_FINISHED' && typeof r.started === 'string' && !finishes[r.started]) finishes[r.started] = r; });
   const starts = recs.filter(function(r) { return r.action === 'AGENT_STARTED'; });
-  const comments = starts.filter(isCommentStart).map(function(s, i) { return commentModel(s, finishes[s.id] || null, i + 1); });
+  const written = {};
+  recs.forEach(function(r) { if (isAgentReply(r) && typeof r.started === 'string' && !written[r.started]) written[r.started] = r; });
+  const comments = starts.filter(isCommentStart).map(function(s, i) { return commentModel(s, finishes[s.id] || null, i + 1, written[s.id]); });
   const runs = starts.filter(function(s) { return !isCommentStart(s); })
     .map(function(s) { return { start: s, finish: finishes[s.id] || null, records: [] }; });
   const loose = [];
   recs.forEach(function(r) {
-    if (r.action === 'ITEM' || r.action === 'AGENT_STARTED' || r.action === 'AGENT_FINISHED') return;
+    if (r.action === 'ITEM' || r.action === 'AGENT_STARTED' || r.action === 'AGENT_FINISHED' || isAgentReply(r)) return;
     if (!PERSON_ACTIONS[r.action] && !isRestartsExhausted(r)) {
       const run = runs.find(function(x) { return r.seq > x.start.seq && (!x.finish || r.seq < x.finish.seq); });
       if (run) { run.records.push(r); return; }
@@ -271,7 +279,8 @@ export function pendingLabel(reply, it) {
 // so an item that only ran has no conversation (count 0).
 export function threadCounts(task) {
   const out = {}, last = {}, finished = {}, finishOf = {};
-  const roleOf = {};
+  const roleOf = {}, agentReplies = {};
+  entriesOf(task).forEach(function(e) { if (isAgentReply(e) && typeof e.started === 'string') agentReplies[e.started] = e; });
   itemsOf(task).forEach(function(it) { roleOf[it.key] = it.role; });
   itemsOf(task).forEach(function(it) {
     out[it.key] = { turns: 0, replies: 0, answers: 0, pending: 0, queued: 0, count: 0, people: [], lastTs: 0, last: null,
@@ -280,7 +289,7 @@ export function threadCounts(task) {
   eventsOf(task).forEach(function(e) { if (e.action === 'AGENT_FINISHED' && e.started) { finished[e.started] = 1; finishOf[e.started] = e; } });
   // every message of the conversation counts: the person's replies, the agent's answers, and the note that closes it
   entriesOf(task).filter(function(e) {
-    return out[e.item] && (e.action === 'HUMAN_REPLY' || ((e.action === 'APPROVE' || e.action === 'RESOLVE') && String(e.text || e.summary || '').trim()));
+    return out[e.item] && !isAgentReply(e) && (e.action === 'HUMAN_REPLY' || ((e.action === 'APPROVE' || e.action === 'RESOLVE') && String(e.text || e.summary || '').trim()));
   })
     .concat(eventsOf(task).filter(function(e) { return e.action === 'AGENT_STARTED' && out[e.item]; }))
     .sort(bySeq).forEach(function(r) {
@@ -288,9 +297,10 @@ export function threadCounts(task) {
       if (r.action === 'AGENT_STARTED' && isCommentStart(r)) {
         // a comment turn is an answer once it gave a comment; running or failed it is not one
         c.thread = true; c.queued = 0; c.pending = 0; last[r.item] = r;
-        const f = finishOf[r.id], res = f && f.outcome === 'ok' && f.data && typeof f.data.result === 'string' ? f.data.result : '';
+        const w = agentReplies[r.id], f = finishOf[r.id];
+        const res = w ? String(w.summary || '') : f && f.outcome === 'ok' && f.data && typeof f.data.result === 'string' ? f.data.result : '';   // old boards: the run's result
         if (res.trim()) {
-          c.answers++; c.comments++; c.lastTs = Math.max(c.lastTs, f.timestamp || 0);
+          c.answers++; c.comments++; c.lastTs = Math.max(c.lastTs, (w ? w.timestamp : f.timestamp) || 0);
           c.last = { author: r.role || r.author || 'agent', person: false, text: firstLine(extractResolution(res).body) };
         }
         return;
@@ -461,6 +471,7 @@ export function composerModel(task, it, thread) {
   if (it.state === 'dropped') return { visible: false, reason: 'This item is dropped.', buttons: [] };
   if (DIRECTOR_ROLES[it.role]) return { visible: false, reason: "The planner's item takes no replies: message the planner from the timeline.", buttons: [] };
   const human = it.role === 'human';
+  const card = human && !!(it.form && (it.form.fields || []).length);   // a form card submits and closes it (question-card.js)
   if (human && it.state === 'done') return { visible: false, reason: 'Answered.', buttons: [] };
   const ran = !!(thread && thread.turns.length);
   const command = thread ? resumeCommand(thread) : '';
@@ -473,9 +484,9 @@ export function composerModel(task, it, thread) {
   const does = root ? rootConsequences(task, it) : null;
   // Reply & resolve sends at once (no confirm): the text is the closing note, or the agent's proposed conclusion
   // when the box is empty; it sits next to Reply, after the other buttons
-  const resolveBtn = root && it.state !== 'done' ? { act: 'resolve', label: 'Reply & resolve', kind: '', proposal: proposal,
+  const resolveBtn = root && !card && it.state !== 'done' ? { act: 'resolve', label: 'Reply & resolve', kind: '', proposal: proposal,
     needNote: kind.needNote, title: 'Manual override: ' + does.resolve + (proposal ? " With an empty box the note is the agent's proposed conclusion." : '') } : null;
-  if (it.waits_for === 'approval' || human) b.push({ act: 'reject', label: 'Reject', kind: '', confirm: does.reject, title: 'Block the item with the text as the reason' });
+  if ((it.waits_for === 'approval' || human) && !card) b.push({ act: 'reject', label: 'Reject', kind: '', confirm: does.reject, title: 'Block the item with the text as the reason' });
   const sessionLost = root && !!(thread && thread.commentFailed && thread.commentFailed.resumeFailed);
   if ((ran && !root) || sessionLost) b.push({ act: 'fresh', label: 'Start fresh', kind: '', title: 'Reply in a new session instead of resuming the last one' });
   if (command && it.state !== 'running' && it.state !== 'ready') b.push({ act: 'session', label: 'Open session', kind: '', title: 'Copy: ' + command, command: command });
@@ -662,10 +673,38 @@ export function compactTimeline(task, openKey) {
       kind: 'item', key: it.key, title: it.title || it.key, role: it.role === 'human' ? '' : it.role || 'agent', st: st, meta: meta,
       preview: preview.replace(/`/g, ''), tone: tone, count: c.count, open: it.key === openKey,
       question: it.role === 'human',  // its marker is the question badge: ? while open, ✓ once resolved
-      group: it.group || '', accept: acceptLine(it),
+      group: it.group || '', accept: acceptLine(it), parent: it.parent || '',
     };
   });
-  return groupRows(rows);
+  return nestRows(groupRows(rows));
+}
+
+// Put each item right after its parent container (work-item-forms.md §3.1) and give the rows `depth` (0 at the
+// top) and `kids` (how many items a container holds, in all). A row whose parent is not shown keeps its place.
+export function nestRows(rows) {
+  const shown = {};
+  rows.forEach(function(r) { if (r.kind === 'item') shown[r.key] = r; });
+  const kids = {};
+  rows.forEach(function(r) {
+    if (r.kind === 'item' && r.parent && shown[r.parent] && r.parent !== r.key) (kids[r.parent] = kids[r.parent] || []).push(r);
+  });
+  const out = [], seen = {};
+  const put = function(r, depth) {
+    if (seen[r.key]) return;
+    seen[r.key] = true;
+    const sub = kids[r.key] || [];
+    out.push(Object.assign(r, { depth: depth, kids: 0 }));
+    const at = out.length - 1;
+    sub.forEach(function(c) { put(c, depth + 1); });
+    out[at].kids = out.length - at - 1;
+  };
+  rows.forEach(function(r) {
+    if (r.kind !== 'item') { out.push(r); return; }
+    if (r.parent && shown[r.parent] && r.parent !== r.key) return;   // placed under its parent
+    put(r, 0);
+  });
+  rows.forEach(function(r) { if (r.kind === 'item' && !seen[r.key]) put(r, 0); });   // a parent cycle: nothing is lost
+  return out;
 }
 
 // The first non-empty line of an item's payload (its target or prompt; the string itself): the acceptance line.
@@ -719,7 +758,7 @@ export function threadArtifacts(it, thread) {
 // The one line a folded turn shows: its outcome's headline.
 export function turnHeadline(t) {
   const e = t.report || t.blocked || t.ask;
-  const raw = e ? (e.action === 'ASK' ? e.question || e.summary : e.reason || e.summary) : t.failure ? t.failure.result || t.failure.subtype : '';
+  const raw = e ? (e.action === 'ASK' ? e.question || e.summary : e.reason || e.summary) : t.failure ? t.failure.subtype : '';
   return splitSummary(String(raw || '').trim()).head;
 }
 

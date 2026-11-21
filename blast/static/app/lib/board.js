@@ -243,7 +243,7 @@ export function currentBlock(entries) {
   if (!blk) return null;
   var at = blk.seq || blk.timestamp || 0;
   var cleared = entries.some(function(e) {
-    return (e.action === 'RETRY' || (e.action === 'HUMAN_REPLY' && !e.reject)) && (e.seq || e.timestamp || 0) > at;
+    return (e.action === 'RETRY' || (e.action === 'HUMAN_REPLY' && !e.reject && !e.agent)) && (e.seq || e.timestamp || 0) > at;
   });
   return cleared ? null : blk;
 }

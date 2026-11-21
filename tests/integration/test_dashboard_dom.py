@@ -42,7 +42,7 @@ def board_state():
       item(3, "audit", title="Audit calc.py", summary="Audit calc.py", group="measure"),
       item(4, "fix", "implementer", title="Fix add()", after=["audit"], summary="Fix add()"),
       item(5, "q", "human", title="Which API?", summary="Which API?"),
-      item(6, "ok", "implementer", title="Ship it", after=["fix"], approve=True, summary="Ship it"),
+      item(6, "ok", "implementer", title="Ship it", after=["fix"], summary="Ship it"),
       item(7, "old", title="Old idea", summary="Old idea"),
       item(8, "chk", title="Check <perf> & more", after=["fix"], summary="Check", payload={"target": "Run pytest", "success": "0 failures"}),
     ]
@@ -155,6 +155,16 @@ def test_a_questions_thread_draws_comments_the_working_line_and_retry(node):
                          capture_output=True, text=True, timeout=120)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "QUESTION OK" in res.stdout
+
+
+def test_an_open_human_item_is_one_form_card_with_four_field_types(node):
+    from test_dashboard_js import _card_task
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
+           "TASK": json.dumps(_card_task()), "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "question_card.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "CARD OK" in res.stdout
 
 
 def test_a_thread_root_draws_its_ask_as_a_comment_and_the_resolved_line(node):

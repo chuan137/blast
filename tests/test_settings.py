@@ -44,12 +44,12 @@ def test_declaring_with_auto_starts_it_through_the_file_not_a_tag(engine):
 
 def test_pause_and_resume_write_the_file_and_one_thread_line_each(engine):
     tid = _task(engine, auto=True)
-    engine.hold_task(tid, "Lunch.")
+    engine.set_task_settings(tid, {"run": "paused"}, note="Lunch.")
     t = engine.get_blackboard_state(tid)
     assert t["run"] == "paused" and read_settings(engine.blackboard_file, tid)["run"] == "paused"
     line = t["entries"][-1]
-    assert (line["action"], line["reason"], line["changes"]) == ("TASK_SETTINGS", "Lunch.", {"run": "paused"})
-    engine.release_task(tid)
+    assert (line["action"], line["reason"], line["changes"]) == ("TASK_UPDATED", "Lunch.", {"run": "paused"})
+    engine.set_task_settings(tid, {"run": "running"})
     assert engine.get_blackboard_state(tid)["run"] == "running"
     assert engine.set_task_settings(tid, {"run": "running"}) is None  # nothing differs: nothing written
 
@@ -79,10 +79,9 @@ def test_a_board_from_before_the_file_runs_by_its_tag_and_its_holds(engine):
                             "reason": "wait", "summary": "wait", "timestamp": 6.0}) + "\n")
     t = engine.get_blackboard_state(tid)
     assert (engine.run_state(t), t["auto"]) == ("paused", True)
-    engine.release_task(tid)  # the file takes over from here
+    engine.set_task_settings(tid, {"run": "running"})  # the file takes over from here
     assert engine.get_blackboard_state(tid)["run"] == "running"
-    with pytest.raises(ItemRejected, match="not held"):
-        engine.release_task(tid)
+    assert engine.set_task_settings(tid, {"run": "running"}) is None
 
 
 def test_the_file_overrides_cost_cap_attempts_and_models_of_the_board(engine):

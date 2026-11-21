@@ -7,6 +7,7 @@
 import { html } from './html.js';
 import { Icon } from './icons.js';
 import { ROLE_HUE, ITEM_MARK } from './lib/index.js';
+import { expand } from './store.js';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const MARK_TONE = { done: 'green', blocked: 'amber', you: 'amber', running: 'blue' };
@@ -23,7 +24,7 @@ export function NeedsYou({ needs, onOpen, compact }) {
   </div>`;
 }
 
-function Row({ r, onOpen }) {
+function Row({ r, onOpen, fold }) {
   if (r.kind === 'group') {
     return html`<div class="rt-group" title="Feature group"><span class="rt-group-n">${r.name}</span><span class="rt-group-c">${r.count}</span></div>`;
   }
@@ -32,13 +33,15 @@ function Row({ r, onOpen }) {
       <span class="avatar" aria-hidden="true">PL</span><span><b>Plan</b> · ${r.text}</span></div>`;
   }
   const tone = MARK_TONE[r.st] || '';
-  return html`<div class=${cx('rt-item', r.open && 'is-open', r.st === 'planned' && 'is-planned')} role="button" tabindex="0"
-      style=${'--sb-hue: ' + (ROLE_HUE[r.role] || 'var(--text-faint)')} data-key=${r.key}
+  return html`<div class=${cx('rt-item', r.open && 'is-open', r.st === 'planned' && 'is-planned', r.depth && 'is-nested')} role="button" tabindex="0"
+      style=${'--sb-hue: ' + (ROLE_HUE[r.role] || 'var(--text-faint)') + (r.depth ? '; --depth: ' + r.depth : '')} data-key=${r.key} data-depth=${r.depth || 0}
+      aria-expanded=${r.kids ? String(!fold.folded) : null}
       onClick=${() => onOpen(r.key)} onKeyDown=${(e) => { if (e.key === 'Enter') onOpen(r.key); }}>
     ${r.question ? html`<i class=${cx('rt-mark', 'rt-q', 'is-' + (r.st === 'done' ? 'done' : r.st === 'dropped' || r.st === 'blocked' ? 'off' : 'open'))}
         title=${r.st === 'done' ? 'Resolved' : 'Waits for your answer'}>${r.st === 'done' ? '✓' : r.st === 'dropped' ? '–' : r.st === 'blocked' ? '!' : '!'}</i>`
       : html`<i class=${cx('rt-mark', tone && 'is-' + tone)}>${r.st === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[r.st] || '○'}</i>`}
-    <div class="rt-r1"><span class="rt-title">${r.title}</span>${r.role ? html`<span class="sb-who">${r.role}</span>` : null}
+    <div class="rt-r1">${r.kids ? html`<button type="button" class="rt-fold" title=${fold.folded ? 'Show the ' + r.kids + ' inside' : 'Fold the ' + r.kids + ' inside'}
+        onClick=${(e) => { e.stopPropagation(); fold.toggle(); }}>${fold.folded ? '▸' : '▾'}</button>` : null}<span class="rt-title">${r.title}</span>${r.role ? html`<span class="sb-who">${r.role}</span>` : null}
       <span class=${cx('rt-meta', r.st === 'running' && 'is-blue')}>${r.meta}</span></div>
     ${r.accept ? html`<div class="rt-acc" title="Acceptance line: first line of the payload">${r.accept}</div>` : null}
     ${r.preview ? html`<div class=${cx('rt-pv', r.tone && 'is-' + r.tone)}>${r.preview}</div>` : null}
@@ -46,9 +49,20 @@ function Row({ r, onOpen }) {
   </div>`;
 }
 
-export function RightTimeline({ needs, rows, artifacts, title, onOpen, onOpenFile, onOpenDiff }) {
+// Rows inside a folded container are hidden; the fold lives in the store, per task and container.
+export function visibleRows(rows, taskId) {
+  const folded = {}, out = [];
+  const parentOf = {};
+  rows.forEach((r) => { if (r.kind === 'item') parentOf[r.key] = r.parent; });
+  const hidden = (r) => { for (let k = r.parent, n = 0; k && n < 50; k = parentOf[k], n++) if (expand.get('fold:' + taskId + ':' + k) === true) return true; return false; };
+  rows.forEach((r) => { if (r.kind !== 'item' || !hidden(r)) out.push(r); });
+  return out;
+}
+
+export function RightTimeline({ needs, rows, artifacts, title, taskId, onOpen, onOpenFile, onOpenDiff }) {
+  const fold = (r) => { const k = 'fold:' + taskId + ':' + r.key; return { folded: expand.get(k) === true, toggle: () => expand.set(k, expand.peek(k) !== true) }; };
   return html`<div class="rt">
-    <div class="rt-list">${rows.map((r) => html`<${Row} key=${r.key} r=${r} onOpen=${onOpen} />`)}</div>
+    <div class="rt-list">${visibleRows(rows, taskId).map((r) => html`<${Row} key=${r.key} r=${r} onOpen=${onOpen} fold=${fold(r)} />`)}</div>
     ${artifacts.length ? html`<div class="rt-sec"><span>${title || 'Artifacts'}</span><span>${artifacts.length}</span></div>
       <div class="rt-arts">${artifacts.map((a) => html`<button type="button" key=${a.path} class=${cx('rt-art', a.diff && 'is-diff')} title=${a.path}
         data-diff=${a.diff ? a.item : null} onClick=${() => (a.diff && onOpenDiff ? onOpenDiff(a.item) : onOpenFile(a.path))}>

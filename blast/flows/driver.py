@@ -2,10 +2,10 @@
 
     @flow
     def feature(ctx):
-        plan = yield agent("planner")                  # a step: resumes with its Effect
+        plan = yield agent("planner", item="plan")                # a step: resumes with its Effect
         results = yield [agent("explorer", item=k) for k in ("a", "b")]   # a list: gathered, in order
         if all(r.ok for r in results):                 # conditions are plain ``if``
-            yield agent("reviewer")
+            yield agent("reviewer", item="check")
 
 A yielded step, list of steps, or Future resolves to its Effect(s). ``any_of`` resolves to the first
 effect that finishes. Failed steps are effects, not exceptions; an exception a flow raises itself is

@@ -1,38 +1,32 @@
 """blast CLI: the agent-facing bash tool for the blackboard (and a thin LTM query).
 
-Agents drive the turn loop with plain shell commands; every write goes through
-BlastEngine, so the turn-order, budget and mechanical stop rules still apply.
+Agents work the board with plain shell commands; every write goes through
+BlastEngine, so the item state machine and the cost cap still apply.
 
     blast bb ls [--tag T ...]                    open tasks (with every given tag)
     blast bb watch [TASK ..] [--until-idle]      follow items: one line per change
-    blast bb number                              no-op: every task is numbered when created
     blast bb show [TASK]                        bounded context for the next turn + what to do next
     blast bb link [TASK] [--blocks T] [--part-of T] [--relates T] [--unlink TYPE=T]   typed task links
-    blast bb declare TITLE --target ... --constraint ... --tag ... --budget 3 [--auto [--max-cost 5]]
-                     [--kind planned | --kind fixed --flow NAME] [--approve none|writes|all]
-    blast bb record [TASK] --kind propose|spike|critique --summary ...
-    blast bb check    [TASK]                    optional preview of mechanical stop rules
-    blast bb decide   [TASK] continue|stop --summary ...
+    blast bb declare TITLE --target ... --constraint ... --tag ... [--auto [--max-cost 5]]
+                     [--flow NAME] [--approve none|writes|all]
     blast bb resolve  [TASK] --summary ... --learning ... [--status RESOLVED] [--attach FILE] [--handoff TEXT]
     blast bb report   [TASK] [--item KEY] --summary ... [--handoff TEXT]  end a work item (REPORT)
     blast bb report   [TASK] [--item KEY] --blocked --reason TEXT         it cannot be met (BLOCKED)
-    blast bb report   [TASK] [--item KEY] --ask TEXT                      a person's answer would unblock it (ASK)
+    blast bb report   [TASK] [--item KEY] --ask TEXT                      a person's answer would unblock it (yields a human item)
     blast bb report   [TASK] [--item KEY] --summary ... [--items JSON|FILE|-] [--retry K,..] [--drop K,..]
                       [--close STATUS [--learning ...]]                   a director's (planner's) REPORT
     blast bb show     [TASK] --item KEY                 one work item: payload, the reports it waits for
     blast bb reply    [TASK] [KEY] --summary ...           reply to an item (discuss one that waits for you;
                                                            otherwise unblock, follow up)
-    blast bb settle   [TASK] [KEY] [--note TEXT]           resolve an item that waits for you (approve it,
-                                                           answer its question with the note, or close it)
-    blast bb approve  [TASK] [KEY]                         approve an item waiting for approval
-    blast bb reject   [TASK] [KEY] --reason ...            refuse it (it becomes blocked)
+    blast bb settle   [TASK] [KEY] [--note TEXT]           alias: bb report on the human item you answer
+    blast bb approve  [TASK] [KEY]                         alias: bb report answering yes on an approval card
+    blast bb reject   [TASK] [KEY] --reason ...            alias: bb reply --mode reject (it becomes blocked)
     blast bb add      [TASK] TITLE --role R [--key K] [--after K,..] [--model M] [--payload JSON|@FILE] [--group G]
     blast bb drop     [TASK] KEY.. --reason ...            cancel items and their dependants
     blast bb retry    [TASK] KEY                           run a blocked item again
     blast set         [TASK] [--run running|paused|idle] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL]
                       [--tag T] [--untag T] [--reason ...]   how a task runs (no option: show it); also blast bb set
     blast bb checkpoint [TASK] --summary ...
-    blast bb extend   [TASK] --turns 1 --summary ...     (humans only)
     blast bb merged   [TASK] [--commit SHA]              record the merge of the task's branch (after a hand merge)
     blast bb ref      t12.3 | t12#2 | e_... | refs/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
@@ -96,15 +90,13 @@ from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
 from ..core import liveness
 from ..core.common import task_label
 from ..core.runs import pair_runs
-from ..core.common import FLOW_KIND, TASK_APPROVE_MODES
+from ..core.common import TASK_APPROVE_MODES
 from ..core.settings import RUN_IDLE, RUN_PAUSED, RUN_RUNNING
 from ..core.items import (
-    awaits_approval,
     in_comment_turn,
     AUTO_TAG,
     DEFAULT_HARNESS_AUTHOR,
     DROP,
-    HOLD,
     HUMAN_ROLE,
     ITEM,
     RETRY,
@@ -139,7 +131,6 @@ from ..core.projects import (
     resolve_project,
 )
 
-ACTIONS = ("PROPOSE", "SPIKE_RESULT", "CRITIQUE")
 CLOSED = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
 
 
@@ -237,16 +228,6 @@ def _ident(t: Dict[str, Any]) -> str:
     return _label(t) if _label(t) == t["task"] else f"{_label(t)}  {t['task']}"
 
 
-def _pending_action(t: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The action record of the current turn that still awaits a DECIDER_CHECK."""
-    if not t.get("awaiting_decider"):
-        return None
-    for rec in reversed(t["messages"]):
-        if rec.get("action") in ACTIONS and rec.get("turn") == t["current_turn"]:
-            return rec
-    return None
-
-
 def _flag(t: Dict[str, Any]) -> str:
     if not _is_open(t):
         return t["status"]
@@ -254,12 +235,6 @@ def _flag(t: Dict[str, Any]) -> str:
         if held(t):
             return "HELD"
         return "NEEDS PERSON" if _on_person(t) else "OPEN"
-    if t["awaiting_decider"]:
-        return "AWAITING DECIDER"
-    if t["halted_by_decider"]:
-        return "STOPPED, NEEDS RESOLVE"
-    if t["turns_used"] >= t["budget_max_turns"]:
-        return "BUDGET EXHAUSTED"
     return "OPEN"
 
 
@@ -315,8 +290,7 @@ def _state_counts(states: Dict[str, str]) -> str:
 
 def _waits_for(it: Item, t: Dict[str, Any]) -> str:
     """What an item waiting on a person waits for."""
-    fit = folded(t).get(it.key, {})
-    return "an answer" if it.role == HUMAN_ROLE or waits_how(fit) == "asked" else "an approval"
+    return "an answer"
 
 
 def _on_person(t: Dict[str, Any]) -> List[Item]:
@@ -325,9 +299,9 @@ def _on_person(t: Dict[str, Any]) -> List[Item]:
 
 
 def _last_hold(t: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The record that paused the task: a HOLD, or a TASK_SETTINGS event that set ``run`` to paused."""
+    """The record that paused the task: a HOLD, or a settings event that set ``run`` to paused."""
     for e in reversed(t["entries"]):
-        if e.get("action") == HOLD or (e.get("action") == "TASK_SETTINGS" and (e.get("changes") or {}).get("run") == "paused"):
+        if e.get("action") == "HOLD" or (e.get("action") in ("TASK_SETTINGS", "TASK_UPDATED") and (e.get("changes") or {}).get("run") == "paused"):
             return e
     return None
 
@@ -360,10 +334,7 @@ def _result_line(t: Dict[str, Any], key: str, state: str) -> Optional[str]:
 
 
 def _handler_word(t: Dict[str, Any]) -> str:
-    kind = t.get("kind", "planned")
-    if kind == "manual":
-        return "closes it when every item is done (no planner)"
-    return "adds a planner item" if kind == "planned" else "calls the task handler"
+    return "calls the task handler" if t.get("flow") else "adds a planner item"
 
 
 _HOME: Optional[Path] = None  # the blast home of this command, set by main(); None skips the server check
@@ -390,8 +361,6 @@ def _task_hint(t: Dict[str, Any]) -> str:
     if held(t):
         return (f"{tid} is held: nothing new starts and no planner is added; running items finish. "
                 f"blast set {tid} --run running resumes it.")
-    if not items and auto and t.get("kind") == "manual":
-        return f"manual task with no items yet: no planner runs; add them with blast bb add {tid} \"Title\" --role R."
     if not items:
         return (f"auto task with no items yet: "
                 + (_server_problem() or f"the scheduler {_handler_word(t)} on its next scan.") if auto
@@ -403,7 +372,7 @@ def _task_hint(t: Dict[str, Any]) -> str:
     person = _on_person(t)
     if person:
         out += " Waiting for you: " + "; ".join(f"{tid}/{it.key} ({_waits_for(it, t)})" for it in person) + \
-               " (blast bb reply to discuss, blast bb settle --note to resolve, or reject)."
+               " (blast bb reply to discuss, blast bb report --item KEY --summary to answer, or blast bb reply --mode reject)."
     if not auto:
         return out + f" {tid} is not tagged auto: the scheduler does not run it."
     ready_ = [k for k, s in states.items() if s == "ready"
@@ -435,18 +404,8 @@ def _item_hint(t: Dict[str, Any], key: str) -> str:
         return f"{key} is running."
     if waits_on_person(t, key):
         discuss = f"blast bb reply {tid}/{key} --summary \"...\" discusses it (the agent answers with a comment)"
-        if awaits_approval(t, key):
-            return (f"{key} reported and waits for approval: {discuss}; blast bb settle {tid}/{key} [--note \"...\"] "
-                    f"approves it, or blast bb reject {tid}/{key} --reason \"...\".")
-        if folded(t).get(key, {}).get("ask"):
-            q = headline(str((_last_of(t, "ASK", key) or {}).get("question") or ""))
-            return (f"{key} asked: {q} -- {discuss}; blast bb settle {tid}/{key} --note \"...\" resolves it with "
-                    f"the note as the answer, and the item then runs again in the same session.")
-        if it.role == HUMAN_ROLE:
-            return (f"{key} waits for an answer: {discuss}; blast bb settle {tid}/{key} [--note \"...\"] closes it "
-                    f"(or reject it).")
-        return (f"{key} waits for approval: blast bb approve {tid}/{key} (or settle), or blast bb reject {tid}/{key} "
-                f"--reason \"...\".")
+        return (f"{key} waits for an answer: {discuss}; blast bb report {tid} --item {key} --summary \"...\" [--field "
+                f"NAME=VALUE] closes it (or blast bb reply {tid}/{key} --mode reject --summary \"...\").")
     if held(t):
         return f"{tid} is held: {key} can start after blast set {tid} --run running."
     if not is_auto_task(t):
@@ -480,24 +439,12 @@ def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = No
             path, branch = f"{WORKTREES_DIR}/{t['task']}", branch_name(t["task"])
             return (f"task is {t['status']}. Its changes are uncommitted in {path}: review with "
                     f"git -C {path} diff, commit there, merge {branch}; then git worktree remove {path}.")
-        return f"task is {t['status']}; nothing to do (a human can reopen it with extend)."
-    if t.get("kind") == "manual":
-        n = len(items_of(t["entries"]))
-        return (f"add items: blast bb add {tid} \"Title\" --role R [--key k] [--after k]; "
-                f"then blast set {tid} --run running to run them" if n == 0 else
-                f"{n} item(s) on {tid}; blast set {tid} --run running runs them")
-    if t["awaiting_decider"]:
-        return (f"turn {t['current_turn']} has its action. End the turn with "
-                f"blast bb decide {tid} continue|stop --summary \"...\" "
-                f"(optional preview: blast bb check {tid})")
-    if t["halted_by_decider"]:
-        return (f"decider said STOP. Close it: blast bb resolve {tid} --status RESOLVED|BUDGET_LIMITED|ABANDONED "
-                f"--summary \"...\" --learning \"...\"")
-    if t["turns_used"] >= t["budget_max_turns"]:
-        return f"budget used up. blast bb resolve {tid} --status BUDGET_LIMITED --summary \"...\" (or ask a human to extend)"
-    nt = t["current_turn"] + 1
-    return (f"turn {nt}/{t['budget_max_turns']} is open: record exactly one action "
-            f"(blast bb record {tid} --kind propose|spike|critique ...)")
+        return f"task is {t['status']}; nothing to do (a person can reopen it with blast set --run running)."
+    n = len(items_of(t["entries"]))
+    if n:
+        return f"{n} item(s) on {tid}; blast set {tid} --run running runs them"
+    # A turn-based task from an old board: nothing records turns or decides any more.
+    return f"turn-based task: read it with blast bb show {tid}; close it: blast bb resolve {tid} --status RESOLVED|BUDGET_LIMITED|ABANDONED --summary \"...\""
 
 
 def _entry_line(e: Dict[str, Any]) -> str:
@@ -627,8 +574,7 @@ def cmd_ls(args, eng: BlastEngine) -> None:
     if want:  # every given tag must be on the task
         tasks = [t for t in tasks if set(want) <= set(_task_tags(t))]
     if args.json:
-        print(json.dumps([{k: t[k] for k in ("task", "number", "title", "status", "current_turn", "turns_used",
-                                               "budget_max_turns", "awaiting_decider", "halted_by_decider", "tags")}
+        print(json.dumps([{k: t[k] for k in ("task", "number", "title", "status", "tags")}
                           | {"label": _label(t), "flag": _flag(t)} | _ls_items_json(t) for t in tasks], indent=2))
         return
     if not tasks:
@@ -663,7 +609,7 @@ def _ls_row(t: Dict[str, Any]) -> tuple:
         cap = t.get("max_cost_usd")
         cost = f"${run_cost(t['entries']):.2f}" + (f"/${cap:.2f}" if cap is not None else "")
         return _ident(t), _flag(t), _state_counts(_item_states(t)) or "no items", cost, t["title"], tags
-    return (_ident(t), _flag(t), f"{t['turns_used']}/{t['budget_max_turns']} turns", "", t["title"], tags)
+    return (_ident(t), _flag(t), "", "", t["title"], tags)
 
 
 def _ls_items_json(t: Dict[str, Any]) -> Dict[str, Any]:
@@ -859,36 +805,6 @@ def _next_label() -> str:
     return style.paint("next:", "bold")
 
 
-def cmd_number(args, eng: BlastEngine) -> None:
-    """Every task is numbered when it is created; kept so scripts calling it still work."""
-    assigned = eng.number_tasks()
-    if args.json:
-        print(json.dumps({"assigned": assigned}, indent=2))
-        return
-    if not assigned:
-        print(f"all tasks in project {eng.project_id} are already numbered")
-        return
-    titles = eng.get_blackboard_state()["tasks"]
-    print(f"numbered {len(assigned)} task(s) in project {eng.project_id}:")
-    for tid, n in assigned.items():
-        print(f"{_ident(titles[tid])}  {titles[tid]['title']}")
-
-
-def cmd_migrate_items(args, eng: BlastEngine) -> None:
-    """Give every item of an old board (no stored state) its state, once per project
-    (docs/design/item-state.md, Migration)."""
-    written = eng.migrate_items(dry_run=args.dry_run)
-    if not written:
-        print(f"nothing to migrate in project {eng.project_id}")
-        return
-    verb = "would write" if args.dry_run else "wrote"
-    titles = eng.get_blackboard_state()["tasks"]
-    total = sum(len(patches) for patches in written.values())
-    print(f"{verb} {total} item patch(es) in project {eng.project_id}:")
-    for tid, patches in written.items():
-        print(f"{_ident(titles[tid])}  {verb} {len(patches)} patch(es)")
-
-
 def _env_item(eng: BlastEngine, tid: str, given_task: Optional[str]) -> Optional[str]:
     """$BLAST_ITEM, when it belongs to task ``tid``: no TASK was typed, or it is $BLAST_TASK."""
     key = os.environ.get("BLAST_ITEM")
@@ -924,8 +840,6 @@ def cmd_show(args, eng: BlastEngine) -> None:
         return
     _warn_unserved([t])
     status = f"status {style.status(_flag(t) if _is_open(t) else ctx['status'])}"
-    if not with_items:  # a task driven by hand has turns; an item task runs items
-        status += f", turns used {ctx['turns_used']}/{ctx['budget_max_turns']}, {ctx['turns_remaining']} remaining"
     tags = _task_tags(t)
     if tags:
         status += style.paint(f"  [{', '.join(tags)}]", "dim")
@@ -935,7 +849,7 @@ def cmd_show(args, eng: BlastEngine) -> None:
         *style.wrap(ctx['target'] or '-', "        ", "target: "),
     ]
     if t.get("flow"):
-        out.append(f"flow: {t['flow']} (kind {t.get('kind')})")
+        out.append(f"flow: {t['flow']}")
     wt = _worktree_line(eng, t)
     if wt:
         out.append(wt)
@@ -1001,8 +915,6 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     facts.append(f"max_attempts {item.max_attempts}")
     if item.final:
         facts.append("final")
-    if item.approve:
-        facts.append("needs approval")
     out.append(", ".join(facts))
     if directs:
         why = (item.payload or {}).get("why") if isinstance(item.payload, dict) else None
@@ -1033,10 +945,10 @@ def _items_json(t: Dict[str, Any]) -> Dict[str, Any]:
     hold = _last_hold(t) if held(t) else None
     running = running_keys(t["entries"])
     is_idle = _is_open(t) and idle(t, running)
-    return {"kind": t.get("kind"), "flow": t.get("flow"), "approve": t.get("approve"), "held": hold.get("reason") if hold else None,
+    return {"flow": t.get("flow"), "approve": t.get("approve"), "held": hold.get("reason") if hold else None,
             "cost_usd": round(run_cost(t["entries"]), 4), "max_cost_usd": t.get("max_cost_usd"),
             "idle": why_idle(t).kind if is_idle else None,
-            "items": [it.to_fields() | {"state": states[k], "waits_for": person.get(k),
+            "items": [it.to_state() | {"state": states[k], "waits_for": person.get(k),
                                         "result": _result_line(t, k, states[k])}
                       for k, it in items_of(t["entries"]).items()]}
 
@@ -1051,7 +963,7 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
     spend = f"spent ${data['cost_usd']:.2f}" + (f" of ${cap:.2f}" if cap is not None else " (no budget)")
     if over_budget(t):
         spend = style.paint(spend + ", over budget", "red")
-    out = [f"{style.paint('items', 'bold')} (kind {data['kind']}, approve {data['approve']}): {spend}"]
+    out = [f"{style.paint('items', 'bold')} (approve {data['approve']}): {spend}"]
     if data["held"] is not None:
         out.append(f"held: {data['held']} (blast set {_label(t)} --run running)")
     if data["idle"]:
@@ -1104,8 +1016,6 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
             notes.append(f"after {', '.join(it['after'])}")
         if it["waits_for"]:
             notes.append(f"waits for {it['waits_for']}")
-        elif it["approve"] and it["state"] == "waiting" and not _last_of(t, "APPROVE", it["key"]):
-            notes.append("needs approval")
         if it["group"]:
             notes.append(f"group {it['group']}")
         role = f"{it['role'] or '-':<{rw}}"
@@ -1163,7 +1073,7 @@ def _event_row(e: Dict[str, Any], by_id: Optional[Dict[str, Dict[str, Any]]] = N
                    and by_id[r].get("action") == "REPORT"]
         if any(headline(entry_text(r)) == text for r in reports):
             text = ""
-    elif act == "APPROVE":
+    elif act == "APPROVE":  # read-only: an old board's record
         text = ""
     elif act == "RETRY" and isinstance(e.get("prompt"), str) and e["prompt"].strip():
         text = f"note: {headline(e['prompt'])}"
@@ -1185,14 +1095,10 @@ def _result_parts(result: str) -> tuple:
 
 
 def _check_flow_arg(args) -> None:
-    """``--flow`` goes with ``--kind fixed`` and names a registered flow. The registry is filled by
+    """``--flow`` names a registered flow. The registry is filled by
     importing the modules in $BLAST_FLOWS, the same ones the server imports."""
-    if args.flow is None and args.kind != FLOW_KIND:
-        return
     if args.flow is None:
-        raise CliError(f"--kind {FLOW_KIND} needs --flow NAME: the registered flow the task runs")
-    if args.kind != FLOW_KIND:
-        raise CliError(f"--flow goes with --kind {FLOW_KIND} (got --kind {args.kind})")
+        return
     from ..harness.flowspec import FLOWS, FLOWS_ENV, load_flow_modules
     try:
         modules = load_flow_modules()
@@ -1238,94 +1144,16 @@ def cmd_declare(args, eng: BlastEngine) -> None:
     try:
         eid = eng.declare_task(
             args.task or None, title=args.title, target=_text(args.target) or "",
-            constraints=args.constraint, budget_max_turns=args.budget,
+            constraints=args.constraint,
             author=author, summary=_text(args.summary), refs=_split_ids(args.ref),
             tags=_tags(args.tag), auto=args.auto, max_cost_usd=args.max_cost,
-            kind=args.kind, approve=args.approve, flow=args.flow, worktree=args.worktree,
+            approve=args.approve, flow=args.flow, worktree=args.worktree,
             via=_via(args, author),
         )
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
     tid = eng.get_blackboard_state()["entries"][eid]["task"]
     _wrote(args, eng, tid, eid, [f"task {tid}: {args.title}"])
-
-
-def _record(args, eng: BlastEngine, action: str, **fields) -> None:
-    tid = _resolve_task(eng, args.task)
-    copied_rels: List[str] = []
-
-    def attach(msg_id: str) -> List[str]:  # under the board lock, once the id is assigned
-        rels, copied = _attach(eng, msg_id, args.attach)
-        copied_rels.extend(copied)
-        return rels
-
-    _check_attachments(args.attach)
-    try:
-        eid = eng.record_turn(
-            tid, action, _text(args.summary), before_write=attach,
-            refs=_split_ids(args.ref), author=_author(args),
-            **fields,
-        )
-    except BaseException:
-        _unattach(eng, copied_rels)
-        raise
-    _wrote(args, eng, tid, eid)
-
-
-def cmd_record(args, eng):
-    relation = {"propose": "refines", "spike": "tests", "critique": "reviews"}[args.kind]
-    links = []
-    for value in args.link or []:
-        link_relation, separator, msg_id = value.partition("=")
-        if not separator or not msg_id:
-            raise CliError("--link must be RELATION=MESSAGE_ID")
-        if link_relation != relation:
-            raise CliError(f"--kind {args.kind} accepts --link {relation}=MESSAGE_ID")
-        links.append({"relation": link_relation, "id": msg_id})
-
-    if args.kind == "critique":
-        if args.confidence is not None:
-            raise CliError("--confidence is only valid for propose or spike actions")
-        _record(args, eng, "CRITIQUE", links=links,
-                critique_type=(args.verdict or "CHALLENGE").upper())
-    elif args.kind == "propose":
-        if args.verdict is not None:
-            raise CliError("--verdict is only valid for critique actions")
-        _record(args, eng, "PROPOSE", links=links, confidence=args.confidence)
-    else:
-        if args.verdict is not None:
-            raise CliError("--verdict is only valid for critique actions")
-        _record(args, eng, "SPIKE_RESULT", links=links, confidence=args.confidence)
-
-
-def cmd_check(args, eng):
-    tid = _resolve_task(eng, args.task)
-    res = eng.check_turn_stop_rules(tid, max_stagnant_turns=args.max_stagnant)
-    if args.json:
-        print(json.dumps(res, indent=2))
-        return
-    lines = [f"{res['verdict']}" + (f" ({res['rule']})" if res["rule"] else "") + f": {res['reason']}",
-             f"turn {res['turn']}, {res['turns_used']} used, {res['budget_remaining']} remaining"]
-    if res["should_stop"]:
-        lines.append(f"next: blast bb decide {tid} stop --summary \"...\", then resolve "
-                     f"--status {res['recommended_status']}")
-    else:
-        lines.append(f"decider: {res['decider_prompt_hint']}")
-        lines.append(f"next: blast bb decide {tid} stop|continue --summary \"<the specific open question, or why it is done>\"")
-    print("\n".join(lines))
-
-
-def cmd_decide(args, eng):
-    tid = _resolve_task(eng, args.task)
-    eid = eng.decide_turn(
-        tid, args.verdict.upper(), _text(args.summary), turn=args.turn, refs=_split_ids(args.ref), author=_author(args),
-        max_stagnant_turns=args.max_stagnant,
-    )
-    rec = eng.get_blackboard_state(tid)["last_decider_check"] or {}
-    extra = []
-    if rec.get("verdict") != args.verdict.upper():
-        extra.append(f"note: verdict forced to {rec.get('verdict')} by a mechanical stop rule")
-    _wrote(args, eng, tid, eid, extra)
 
 
 def _learnings(args) -> List[Dict[str, Any]]:
@@ -1398,39 +1226,43 @@ def cmd_resolve(args, eng):
 ITEM_FIELDS = ("key", "title", "role", "model", "after", "max_attempts", "payload", "group")
 
 
-def _items_arg(value: str) -> List[Dict[str, Any]]:
-    """--items: a JSON array of item objects, inline, from a file (a path or @path), or "-" for
-    stdin. Only the fields a director may set are accepted."""
+FORM_ITEM_FIELDS = ITEM_FIELDS + ("goal", "next", "template", "template_diff", "form", "staged")
+
+
+def _items_arg(value: str, fields=ITEM_FIELDS, flag: str = "--items") -> List[Dict[str, Any]]:
+    """--items (or --add, --child): a JSON array of item objects, inline, from a file (a path or @path), or "-" for
+    stdin. Only the fields a director may set are accepted (``fields``)."""
     if value == "-" or value.startswith("@") or value.lstrip().startswith(("[", "{")):
         raw = _text(value)
     else:
         path = Path(value).expanduser()
         if not path.is_file():
-            raise CliError(f"--items: no such file {path} (pass a JSON array inline, a file, or - for stdin)")
+            raise CliError(f"{flag}: no such file {path} (pass a JSON array inline, a file, or - for stdin)")
         raw = path.read_text(encoding="utf-8")
     try:
         items = json.loads(raw or "")
     except json.JSONDecodeError as e:
-        raise CliError(f"--items is not valid JSON: {e}")
+        raise CliError(f"{flag} is not valid JSON: {e}")
     if isinstance(items, list) and not items:
-        raise CliError("--items is an empty array: leave --items out, or list the items to add")
+        raise CliError(f"{flag} is an empty array: leave --items out, or list the items to add")
     if not isinstance(items, list):
-        raise CliError("--items must be a JSON array of item objects: "
+        raise CliError(f"{flag} must be a JSON array of item objects: "
                        "[{\"key\": ..., \"title\": ..., \"role\": ..., \"after\": [...], \"payload\": {...}}]")
     for i, it in enumerate(items):
         if not isinstance(it, dict):
-            raise CliError(f"--items[{i}] must be an object with key, title and role, got {it!r}")
+            raise CliError(f"{flag}[{i}] must be an object with key, title and role, got {it!r}")
         name = it.get("key") or f"#{i}"
-        extra = sorted(set(it) - set(ITEM_FIELDS))
+        extra = sorted(set(it) - set(fields))
         if extra:
-            raise CliError(f"--items: item {name!r} has unknown field(s) {', '.join(extra)}; "
-                           f"an item has {', '.join(ITEM_FIELDS)}")
-        missing = [f for f in ("key", "title", "role") if not it.get(f)]
+            raise CliError(f"{flag}: item {name!r} has unknown field(s) {', '.join(extra)}; "
+                           f"an item has {', '.join(fields)}")
+        missing = [f for f in ("key", "title", "role") if not it.get(f)
+                   and not (f == "title" and "goal" in fields and it.get("goal"))]
         if missing:
-            raise CliError(f"--items: item {name!r} needs {', '.join(missing)}")
+            raise CliError(f"{flag}: item {name!r} needs {', '.join(missing)}")
         after = it.get("after", [])
         if not isinstance(after, list) or not all(isinstance(a, str) and a for a in after):
-            raise CliError(f"--items: item {name!r}: after must be a list of item keys, got {after!r}")
+            raise CliError(f"{flag}: item {name!r}: after must be a list of item keys, got {after!r}")
     return items
 
 
@@ -1465,6 +1297,100 @@ def _report_effects(eng: BlastEngine, tid: str, eid: str) -> List[str]:
     return out
 
 
+def _form_arg(args) -> Dict[str, Any]:
+    """The form a report fills: ``--form-json`` (an object, inline, @file or -) then ``--field k=v``
+    (repeatable; the value is text, or JSON when it parses to a list or number)."""
+    form: Dict[str, Any] = {}
+    if getattr(args, "form_json", None):
+        try:
+            data = json.loads(_text(args.form_json) or "")
+        except json.JSONDecodeError as e:
+            raise CliError(f"--form-json is not valid JSON: {e}")
+        if not isinstance(data, dict):
+            raise CliError("--form-json must be a JSON object {field: value}")
+        form.update(data)
+    for pair in getattr(args, "field", None) or []:
+        name, eq, value = pair.partition("=")
+        if not eq or not name.strip():
+            raise CliError(f"--field {pair!r}: write NAME=VALUE")
+        v: Any = value
+        if value.startswith(("[", "{")) or re.fullmatch(r"-?\d+(\.\d+)?", value):
+            try:
+                v = json.loads(value)
+            except json.JSONDecodeError:
+                v = value
+        form[name.strip()] = v
+    return form
+
+
+def _next_arg(value: Optional[str]) -> Any:
+    """--next: None when not given, "" to leave it empty on purpose, a key or ``done``, or keys separated by commas."""
+    if value is None:
+        return None
+    keys = [k.strip() for k in value.split(",") if k.strip()]
+    return keys if len(keys) > 1 else (keys[0] if keys else "")
+
+
+def _warn_duplicate(eng: BlastEngine, tid: str, summary: str) -> None:
+    """A summary that opens with the item's title, an action name or a record id repeats what the
+    board shows already (docs/design/work-item-forms.md §6.1): warn on stderr, write it anyway."""
+    first = (summary.strip().splitlines() or [""])[0].strip().lower()
+    t = eng.get_blackboard_state()["tasks"][tid]
+    titles = {it.title.strip().lower() for it in items_of(t["entries"]).values() if it.title}
+    actions = {"report", "reported", "blocked", "yield", "yielded", "reply", "replied", "item", "done"}
+    word = re.split(r"[\s:,.\-–—]+", first, maxsplit=1)[0] if first else ""
+    if (first in titles or word in actions or re.match(r"^(t\d+[.#]\d+|e_[0-9a-z]+)\b", first)
+            or any(first.startswith(x) for x in titles if len(x) > 12)):
+        print("warning: the summary repeats the title, an action name or a record id the board shows already; "
+              "start with what happened and what comes next", file=sys.stderr)
+
+
+def _last_yield(eng: BlastEngine, tid: str, key: str) -> Optional[str]:
+    entries = eng.get_blackboard_state()["tasks"][tid]["entries"]
+    return next((e["id"] for e in reversed(entries) if e.get("action") == "YIELD" and e.get("item") == key), None)
+
+
+def cmd_yield(args, eng):
+    """The running item hands sub-items to the harness and waits: its session is resumed with their forms."""
+    tid = _resolve_task(eng, args.task)
+    key = args.item or _env_item(eng, tid, args.task)
+    if not key:
+        raise CliError("blast bb yield needs --item KEY (an item run has it in $BLAST_ITEM)")
+    if in_comment_turn():
+        raise CliError("blast bb yield is refused in a comment turn: it writes nothing to the board", code=3)
+    roles = _roles()
+    items = _items_arg(args.items, FORM_ITEM_FIELDS, "--items")
+    _check_available(items, roles)
+    keys = eng.yield_items(tid, key, items, roles=roles, summary=_text(args.summary) if args.summary else None,
+                           author=_author(args))
+    _wrote(args, eng, tid, _last_yield(eng, tid, key),
+           [f"yielded: {', '.join(keys)}; end the run now: you resume in this session with their forms."], item=key)
+
+
+def _ask_person(args, eng, tid: str, key: str, question: str) -> None:
+    """A yield of one ``human`` child: a question card; the answer resumes this item's session."""
+    taken = {it.key for it in items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).values()}
+    child = {"key": _derive_key(f"{key} ask {question}", taken), "goal": question, "role": HUMAN_ROLE,
+             "template": "human", "next": "done"}
+    keys = eng.yield_items(tid, key, [child], roles=_roles(), author=_author(args))
+    _wrote(args, eng, tid, _last_yield(eng, tid, key),
+           [f"asked a person: {keys[0]}; end the run now: you resume in this session with their answer."], item=key)
+
+
+def cmd_ask(args, eng):
+    """Sugar for a yield of one ``human`` child (``_ask_person``)."""
+    tid = _resolve_task(eng, args.task)
+    key = args.item or _env_item(eng, tid, args.task)
+    if not key:
+        raise CliError("blast bb ask needs --item KEY (an item run has it in $BLAST_ITEM)")
+    if in_comment_turn():
+        raise CliError("blast bb ask is refused in a comment turn: it writes nothing to the board", code=3)
+    question = (_text(" ".join(args.question)) if args.question else None) or ""
+    if not question.strip():
+        raise CliError("blast bb ask needs the question for a person")
+    _ask_person(args, eng, tid, key, question)
+
+
 def cmd_report(args, eng):
     """End a work item: a REPORT (its success criterion was met), or with --blocked a BLOCKED
     (it cannot be met). A director's REPORT may add items, retry or drop blocked ones, or close
@@ -1496,9 +1422,7 @@ def cmd_report(args, eng):
         question = _text(args.ask) or ""
         if not question.strip():
             raise CliError("--ask needs the question for a person")
-        eid = eng.ask_item(tid, key, question, author=_author(args))
-        _wrote(args, eng, tid, eid, ["the item waits for a person: they discuss it (blast bb reply) and resolve it "
-                                     "(blast bb settle --note); end the run now."], item=key)
+        _ask_person(args, eng, tid, key, question)
         return
     if args.blocked:
         others = directing + [f for f, v in (("--summary", args.summary), ("--handoff", args.handoff),
@@ -1513,33 +1437,47 @@ def cmd_report(args, eng):
         return
     if args.reason is not None:
         raise CliError("--reason goes with --blocked; a REPORT says what was done in --summary")
-    summary = _text(args.summary)
+    form = _form_arg(args)
+    summary = _text(args.summary) or (str(form["summary"]) if form.get("summary") else None)
     if not summary or not summary.strip():
         raise CliError("blast bb report needs --summary (or --blocked --reason ... when the item cannot be met)")
+    if form and "summary" not in form:
+        form["summary"] = summary
     if learns and not args.close:
         raise CliError("--learning and --learnings go with --close")
     verdict = (args.verdict or "").upper() or None
     cur = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
-    if cur is not None and cur.role == REVIEWER and not verdict:
+    if cur is not None and cur.role == REVIEWER and not verdict and not form:
         raise CliError("a reviewer's REPORT needs --verdict ENDORSE (every criterion met, every claim true) or "
                        "CHALLENGE (a criterion is not met or a claim is false); ideas beyond the target go in "
                        "the handoff as a note and never change the verdict")
     if verdict and cur is not None and cur.role != REVIEWER:
         raise CliError("--verdict is only for a reviewer item's REPORT")
     roles = _roles()
+    if args.items is not None and args.add is not None:
+        raise CliError("--items and --add are exclusive: --items is a director's, --add a worker's new siblings")
     items = _items_arg(args.items) if args.items is not None else None
+    if args.add is not None:
+        items = _items_arg(args.add, FORM_ITEM_FIELDS, "--add")
     if items:
         _check_available(items, roles)
+    _warn_duplicate(eng, tid, summary)
     close = {"status": args.close, "learnings": _learnings(args) or None} if args.close else None
     attach, copied = _attacher(eng, args, _text(args.handoff), "handoff")
     try:
         eid = eng.report_item(tid, key, summary, roles=roles, items=items, drop=_split_ids(args.drop),
                               retry=_split_ids(args.retry), close=close, refs=_split_ids(args.ref),
-                              verdict=verdict, author=_author(args), before_write=attach)
+                              verdict=verdict,
+                              author=_author(args, "human") if cur is not None and cur.role == HUMAN_ROLE
+                              else _author(args), before_write=attach,
+                              form=form or None, next_=_next_arg(args.next))
     except BaseException:
         _unattach(eng, copied)
         raise
     extra = _report_effects(eng, tid, eid) if directing else []
+    if cur is not None and cur.role == HUMAN_ROLE:  # a person closes it: what happens next, not an agent's stop
+        _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key), extra)
+        return
     _wrote(args, eng, tid, eid, extra, item=key)
 
 
@@ -1630,26 +1568,37 @@ def cmd_reply(args, eng):
     author = _author(args, "human")
     eid = eng.reply_task(tid, summary, author=author, refs=_split_ids(args.ref), item=key,
                          fresh=args.fresh, roles=default_role_traits(), via=_via(args, author),
-                         open=False if getattr(args, "answer", False) else None)
+                         open=False if getattr(args, "answer", False) else None,
+                         mode=getattr(args, "mode", None))
+    _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
+
+
+def _person_report(args, eng, form: Optional[Dict[str, Any]], note: Optional[str], cmd: str) -> None:
+    """A person closes a ``human`` item: a REPORT of it (docs/design/work-item-forms.md §3.4), with
+    ``form`` filled in. There are no APPROVE / RESOLVE records."""
+    tid, words = _item_target(args, eng, args.words, need=0, most=1)
+    key = _person_key(eng, tid, words[0] if words else None, cmd)
+    it = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
+    if it is None or it.role != HUMAN_ROLE:
+        raise CliError(f"item {key!r} is no question for a person: only a {HUMAN_ROLE!r} item is closed this way")
+    if form is not None:  # approve: the item's yes/no choice field
+        names = [f["name"] for f in ((it.form or {}).get("fields") or ()) if f.get("type") == "choice"
+                 and "yes" in (f.get("options") or ())]
+        form = {names[0]: "yes"} if names else None
+    author = _author(args, "human")
+    eid = eng.report_item(tid, key, note or ("approved" if cmd == "approve" else "resolved"),
+                          roles=_roles(), author=author, form=form)
     _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
 
 
 def cmd_approve(args, eng):
-    tid, words = _item_target(args, eng, args.words, need=0, most=1)
-    key = _person_key(eng, tid, words[0] if words else None, "approve")
-    eid = eng.approve_item(tid, key, author=_author(args, "human"))
-    _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
+    """Sugar: a person answers ``yes`` on an approval card (a REPORT of the human item)."""
+    _person_report(args, eng, {}, None, "approve")
 
 
 def cmd_settle(args, eng):
-    """Resolve an item that waits for a person (``resolve_item``): approve one awaiting approval,
-    answer an asked one with ``--note`` (required there), or close a ``human`` item."""
-    tid, words = _item_target(args, eng, args.words, need=0, most=1)
-    key = _person_key(eng, tid, words[0] if words else None, "settle")
-    author = _author(args, "human")
-    note = _text(args.note) if getattr(args, "note", None) else None
-    eid = eng.resolve_item(tid, key, author=author, via=_via(args, author), note=note)
-    _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
+    """Sugar: a person closes a ``human`` item with a note (a REPORT of it)."""
+    _person_report(args, eng, None, _text(args.note) if getattr(args, "note", None) else None, "settle")
 
 
 def cmd_reject(args, eng):
@@ -1685,7 +1634,7 @@ def _entry_id(tid: str, ref: Optional[str]) -> Optional[str]:
 
 def cmd_add(args, eng):
     """A person adds an item; it runs through the gates like any other. Not gated by approve.
-    With ``--new`` the words are the title of a new ``manual`` task that holds just this item;
+    With ``--new`` the words are the title of a new task that holds just this item;
     ``--auto`` tags it auto after the item is on, so no scan sees it empty."""
     if args.new:
         return _add_new(args, eng)
@@ -1714,8 +1663,7 @@ def cmd_add(args, eng):
 
 
 def _add_new(args, eng: BlastEngine) -> None:
-    """``blast bb add --new TITLE --role R [--auto]``: a new manual task with one item."""
-    from ..harness.handlers import MANUAL_KIND
+    """``blast bb add --new TITLE --role R [--auto]``: a new task with one item."""
     title = " ".join(args.words or []).strip()
     if not title:
         raise CliError("blast bb add --new needs a TITLE: one line for people")
@@ -1731,7 +1679,7 @@ def _add_new(args, eng: BlastEngine) -> None:
     try:
         eid = eng.declare_task(None, title=title, target=_text(args.target) or title, author=author,
                                tags=_tags(args.tag), auto=False, max_cost_usd=args.max_cost,
-                               kind=MANUAL_KIND, approve=args.approve, worktree=args.worktree,
+                               approve=args.approve, worktree=args.worktree,
                                via=_via(args, author))
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
@@ -1783,16 +1731,6 @@ def cmd_checkpoint(args, eng):
     tid = _resolve_task(eng, args.task)
     eid = eng.checkpoint_task(tid, summary=_text(args.summary) or "",
                                author=_author(args), refs=_split_ids(args.ref))
-    _wrote(args, eng, tid, eid)
-
-
-def cmd_extend(args, eng):
-    tid = _resolve_task(eng, args.task)
-    try:
-        eid = eng.extend_task_budget(tid, additional_turns=args.turns, summary=_text(args.summary) or "",
-                                      author=args.author or "human")
-    except PermissionError as e:
-        raise CliError(str(e))
     _wrote(args, eng, tid, eid)
 
 
@@ -1880,7 +1818,7 @@ def _settings_lines(tid: str, v: Dict[str, Any]) -> List[str]:
 
 def cmd_set(args, eng):
     """blast set: one place for how a task runs. Settings go to the task's file (core/settings.py) and
-    one TASK_SETTINGS line to the thread; tags are board metadata (TASK_UPDATED). No option: show them."""
+    one TASK_UPDATED line to the thread; tags are board metadata (TASK_UPDATED). No option: show them."""
     tid = _resolve_task(eng, args.task)
     author = _author(args, "human")
     changes: Dict[str, Any] = {}
@@ -2031,61 +1969,10 @@ def _session_context(args, eng, data: Dict[str, Any]) -> Optional[str]:
         return
     lines = [f"blast project {peng.project_id} ({peng.project_dir}): {len(tasks)} open task(s)"]
     for t in tasks:
-        lines.append(f"- {_ident(t)} \"{t['title']}\" {t['turns_used']}/{t['budget_max_turns']} turns, {_flag(t)}")
-    lines.append("Work on a task with the blast-blackboard skill; `blast bb show <task>` gives the turn context.")
+        lines.append(f"- {_ident(t)} \"{t['title']}\" {_flag(t)}")
+    lines.append("Work on a task with the blast-blackboard skill; `blast bb show <task>` gives the task and its items.")
     _hook_debug("session context emitted", tasks=[t["task"] for t in tasks])
     return "\n".join(lines)
-
-
-def owed_by_transcript(eng: BlastEngine, transcript: str) -> List[str]:
-    """Tasks of eng's project where this session wrote the pending record but has not
-    finished the turn."""
-    owed = []
-    pid = eng.project_id
-
-    def wrote(eid: str) -> bool:  # the line _wrote prints; a bare id also shows up in reads (show, ls refs/)
-        # Bounded: "recorded t1.1" must not match "recorded t1.12".
-        # A full stop may end the sentence ("recorded t1.1."); a digit after it may not.
-        return bool(eid) and re.search(rf"recorded {re.escape(eid)}(?!\w|\.\d)", transcript) is not None
-
-    for t in eng.get_blackboard_state()["tasks"].values():
-        if not _is_open(t):
-            continue
-        tid = t["task"]
-        pend = _pending_action(t)
-        if pend and wrote(pend.get("id", "")):
-            owed.append(f"{pid}:{tid}: turn {t['current_turn']} action {pend['id']} has no decider check. "
-                        f"Run `blast bb decide {tid} continue|stop --summary ... --project {pid}` "
-                        f"(optional preview: `blast bb check {tid} --project {pid}`).")
-            continue
-        dc = t.get("last_decider_check") or {}
-        if t["halted_by_decider"] and dc.get("verdict") == "STOP" and wrote(dc.get("id", "")):
-            owed.append(f"{pid}:{tid}: decider {dc['id']} said STOP but the task is not resolved. "
-                        f"Run `blast bb resolve {tid} --summary ... --learning ... --project {pid}`.")
-    return owed
-
-
-def hook_stop(args, eng) -> None:
-    """Claude/Copilot stop: block ending while this session owes a decider step.
-    Checks every project of the home: a session can write to another project with --project."""
-    data = _read_hook_input()
-    if data.get("stop_hook_active"):
-        return  # already blocked once this stop; never loop
-    path = data.get("agent_transcript_path") if data.get("hook_event_name") == "SubagentStop" else None
-    path = path or data.get("transcript_path") or data.get("transcriptPath")
-    if not path:
-        return
-    try:
-        transcript = Path(path).expanduser().read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return
-    owed: List[str] = []
-    for p in list_projects(eng.root):
-        peng = eng if p.id == eng.project_id else eng.for_project(p.id)
-        owed += owed_by_transcript(peng, transcript)
-    if owed:
-        reason = "blast turn protocol: finish the turn before stopping.\n" + "\n".join(owed)
-        print(json.dumps({"decision": "block", "reason": reason}))
 
 
 # --------------------------------------------------------------------------- projects
@@ -2247,15 +2134,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--interval", type=float, default=2.0, metavar="SECONDS", help="poll period (default 2)")
     sp.set_defaults(fn=cmd_watch)
 
-    sp = bb.add_parser("number", parents=[common],
-                       help="no-op kept for scripts: every task is numbered when it is created")
-    sp.set_defaults(fn=cmd_number)
-
-    sp = bb.add_parser("migrate-items", parents=[common],
-                       help="write stored item state on an old board, once per project")
-    sp.add_argument("--dry-run", action="store_true", help="report what would be written, write nothing")
-    sp.set_defaults(fn=cmd_migrate_items)
-
     sp = bb.add_parser("show", parents=[common], help="bounded context for the next turn, or one work item")
     sp.add_argument("task", nargs="?")
     sp.add_argument("--item", help="show this work item: payload, the reports it waits for "
@@ -2275,17 +2153,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--task", help="hand-written task id, no '.' '#' ':' '/' (default: the next number, t1, t2, ...)")
     sp.add_argument("--target", help="what counts as answered")
     sp.add_argument("--constraint", action="append", help="repeatable")
-    sp.add_argument("--budget", type=int, default=3, help="max turns (default 3)")
     sp.add_argument("--tag", action="append", help="task tag (repeatable or comma-separated)")
     sp.add_argument("--auto", action="store_true",
                     help="hand the task to the planner: it plans, and child tasks do the work")
     sp.add_argument("--max-cost", type=float, metavar="USD",
-                    help="what all its agent runs may spend (default 5 with --auto or a kind other than planned)")
-    sp.add_argument("--kind", default="planned",
-                    help=f"task kind: selects the task handler (default planned; manual: you add the items, "
-                         f"no planner; {FLOW_KIND} runs --flow)")
+                    help="what all its agent runs may spend (default 5 with --auto or --flow)")
     sp.add_argument("--flow", metavar="NAME",
-                    help=f"with --kind {FLOW_KIND}: the registered flow the task runs (modules in $BLAST_FLOWS)")
+                    help="the registered flow the task runs instead of a planner (modules in $BLAST_FLOWS)")
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
                     help="which items a director (the planner) emits wait for a person's approval: "
                          "none (default), writes (items with a writing role), all")
@@ -2294,30 +2168,6 @@ def build_parser() -> argparse.ArgumentParser:
                          "blast/<task>, instead of the project checkout")
     write_opts(sp, task=False, summary_required=False)
     sp.set_defaults(fn=cmd_declare)
-
-    sp = bb.add_parser("record", parents=[common], help="record a turn contribution")
-    sp.add_argument("--kind", required=True, choices=["propose", "spike", "critique"],
-                    help="action kind")
-    record_opts(sp)
-    sp.add_argument("--link", action="append", metavar="RELATION=ENTRY_ID",
-                    help="typed link: refines=ID, tests=ID, or reviews=ID, ID a message id like t12.3 (repeatable)")
-    sp.add_argument("--verdict", choices=["CHALLENGE", "ENDORSEMENT"],
-                    type=str.upper, help="critique judgment")
-    sp.add_argument("--confidence", type=float, help="proposal or spike confidence")
-    sp.set_defaults(fn=cmd_record)
-
-    sp = bb.add_parser("check", parents=[common], help="optional read-only preview of mechanical stop rules")
-    sp.add_argument("task", nargs="?")
-    sp.add_argument("--max-stagnant", type=int, default=2)
-    sp.set_defaults(fn=cmd_check)
-
-    sp = bb.add_parser("decide", parents=[common], help="end the turn with a decider verdict")
-    sp.add_argument("task", nargs="?")
-    sp.add_argument("verdict", type=str.lower, choices=["continue", "stop"])
-    sp.add_argument("--max-stagnant", type=int, default=2)
-    sp.add_argument("--turn", type=int)
-    write_opts(sp, task=False)
-    sp.set_defaults(fn=cmd_decide)
 
     sp = bb.add_parser("resolve", parents=[common], help="close a task, pushing learnings to LTM")
     record_opts(sp)
@@ -2344,10 +2194,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--blocked", action="store_true",
                     help="the success criterion cannot be met: write BLOCKED with --reason instead of a REPORT")
     sp.add_argument("--reason", help="with --blocked: why (text, -, or @file)")
+    sp.add_argument("--field", action="append", metavar="NAME=VALUE",
+                    help="fill a field of the item's form (repeatable); summary, refs and the role's fields")
+    sp.add_argument("--form-json", metavar="JSON|@FILE|-", help="the form as a JSON object {field: value}")
+    sp.add_argument("--next", help="which sibling runs next: a key, keys separated by commas, `done`, or '' for nobody "
+                                   "(default: the creator's prefilled next)")
+    sp.add_argument("--add", metavar="JSON|FILE|-",
+                    help="new sibling items for the route (a JSON array: key, goal or title, role, after, next, "
+                         "template, form, ...); they stay staged until a next names them")
     sp.add_argument("--ask", metavar="QUESTION",
-                    help="a person's decision would unblock the item: write ASK instead of a REPORT; the item "
-                         "waits for a person, who may discuss it and resolves it (`blast bb settle --note`); it then "
-                         "runs again resuming this session with the note as the answer (text, -, or @file)")
+                    help="(older; prefer `blast bb ask`) a person's decision would unblock the item: yield a human item with this question; "
+                         "the person answers it with a REPORT and this item runs again resuming this session (text, -, or @file)")
     sp.add_argument("--items", metavar="JSON|FILE|-",
                     help="director only: a JSON array of items to add (inline, a file, or - for stdin); "
                          "fields key, title, role, model, after, max_attempts, payload, group")
@@ -2364,6 +2221,24 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--repo", help="repo for --learning items")
     sp.set_defaults(fn=cmd_report)
 
+    sp = bb.add_parser("yield", parents=[common],
+                       help="the form is not filled yet: hand child items to the harness and wait for their forms")
+    sp.add_argument("task", nargs="?", help="default: $BLAST_TASK")
+    sp.add_argument("--item", help="the item key (default $BLAST_ITEM)")
+    sp.add_argument("--items", required=True, metavar="JSON|FILE|-",
+                    help="a JSON array of child items: key, goal, role, template, form, next (default done), after, ...")
+    sp.add_argument("--summary", help="why it yields (text, -, or @file)")
+    sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
+    sp.set_defaults(fn=cmd_yield)
+
+    sp = bb.add_parser("ask", parents=[common],
+                       help="yield one question card for a person; you resume in this session with their answer")
+    sp.add_argument("question", nargs="*", help="the question (or -, @file)")
+    sp.add_argument("--task", help="default: $BLAST_TASK")
+    sp.add_argument("--item", help="the item key (default $BLAST_ITEM)")
+    sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
+    sp.set_defaults(fn=cmd_ask)
+
     item_cmds = argparse.RawDescriptionHelpFormatter
 
     def person_opts(sp, words_help, nargs="*", via=False):
@@ -2378,7 +2253,7 @@ def build_parser() -> argparse.ArgumentParser:
                        description="Reply to an item in any open state. On an item that waits for you (it asked "
                                    "a question, reported and waits for approval, or is a human item) the reply "
                                    "discusses: the agent answers with one comment and nothing changes; resolve "
-                                   "it with blast bb settle. Otherwise it clears a block, reopens a done item, is "
+                                   "it with blast bb report --item KEY --summary. Otherwise it clears a block, reopens a done item, is "
                                    "queued on a running one and adds to the brief of one that has not run. "
                                    "Refused on dropped items, on planner items that do not wait for you and on a "
                                    "closed task. @KEY and [[REF]] in the text are recorded as refs. Without KEY, "
@@ -2386,14 +2261,16 @@ def build_parser() -> argparse.ArgumentParser:
     person_opts(sp, "[TASK] [KEY], or TASK/KEY", via=True)
     sp.add_argument("--summary", required=True, help="the reply (text, -, or @file)")
     sp.add_argument("--fresh", action="store_true", help="start a new session instead of resuming the item's")
+    sp.add_argument("--mode", choices=["comment", "reject"],
+                    help="comment: discuss, change nothing; reject: refuse (blocks a human item or an item awaiting approval)")
     sp.add_argument("--answer", action="store_true",
-                    help="answer an asked item without discussing (older behaviour; prefer blast bb settle --note)")
+                    help="answer an asked item without discussing (older behaviour; prefer blast bb report --item KEY --summary)")
     sp.add_argument("--ref", action="append", help="message id, e_ id or refs/ path (repeat or comma-separate)")
     sp.set_defaults(fn=cmd_reply)
 
     sp = bb.add_parser("approve", parents=[common], formatter_class=item_cmds,
                        usage="blast bb approve [TASK] [KEY]", help="approve an item waiting for approval",
-                       description="APPROVE an item waiting for approval; without KEY, the task's only item "
+                       description="Answer `yes` on an approval card (a REPORT of the human item); without KEY, the task's only item "
                                    "waiting on a person.\n\n" + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] [KEY], or TASK/KEY")
     sp.set_defaults(fn=cmd_approve)
@@ -2401,10 +2278,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = bb.add_parser("settle", parents=[common], formatter_class=item_cmds,
                        usage="blast bb settle [TASK] [KEY] [--note TEXT]",
                        help="resolve an item that waits for you",
-                       description="Resolve an item that waits for you, with --note as your conclusion: an item "
-                                   "that reported and waits for approval is approved (APPROVE; the work after it "
-                                   "may go on); an item that asked a question gets the note as its answer (--note "
-                                   "required) and runs again in its session; a human item is closed (RESOLVE). "
+                       description="Resolve an item that waits for you, with --note as your conclusion: "
+                                   "a human item (a question or an approval card) is closed by a REPORT with the note; "
                                    "Replies only discuss; without KEY, the task's only item waiting on a person."
                                    "\n\n" + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] [KEY], or TASK/KEY")
@@ -2442,7 +2317,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--under", metavar="MSG", help="the message (t14.6) this item is a subthread of: a question "
                     "for a person hangs under the proposal that raised it")
     sp.add_argument("--new", action="store_true",
-                    help="create a new manual task (no planner) holding just this item; all words are the title")
+                    help="create a new task holding just this item; all words are the title")
     sp.add_argument("--auto", action="store_true", help="with --new: start the new task so agents run it")
     sp.add_argument("--target", help="with --new: what counts as done (default: the title)")
     sp.add_argument("--max-cost", type=float, metavar="USD", help="with --new: what its runs may spend")
@@ -2476,13 +2351,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp = bb.add_parser("checkpoint", parents=[common], help="replace prior turn context with a cumulative summary")
     write_opts(sp)
     sp.set_defaults(fn=cmd_checkpoint)
-
-    sp = bb.add_parser("extend", parents=[common], help="add turns / reopen (humans only)")
-    sp.add_argument("task", nargs="?")
-    sp.add_argument("--turns", type=int, default=1)
-    sp.add_argument("--summary", default="", help="why (text, -, or @file)")
-    sp.add_argument("--author", help="must be 'human' (the default): only people extend a budget")
-    sp.set_defaults(fn=cmd_extend)
 
     sp = bb.add_parser("merged", parents=[common], help="record the merge of a task's branch (people; after a hand merge)")
     sp.add_argument("task", nargs="?")
@@ -2570,7 +2438,6 @@ def build_parser() -> argparse.ArgumentParser:
     hook.add_parser("session-start", parents=[common]).set_defaults(fn=hook_session_start, is_hook=True)
     hook.add_parser("copilot-session-start", parents=[common]).set_defaults(
         fn=hook_copilot_session_start, is_hook=True)
-    hook.add_parser("stop", parents=[common]).set_defaults(fn=hook_stop, is_hook=True)
 
     setup = sub.add_parser("setup", help="configure agent environment").add_subparsers(dest="cmd", required=True)
     sp = setup.add_parser("claude", help="configure /blast skill, permissions, and BLAST environment for Claude Code")
@@ -2646,7 +2513,7 @@ def _engine(args) -> BlastEngine:
 # An agent the scheduler runs ($BLAST_ITEM set) changes the plan only through its REPORT, so only
 # a director decides what runs next and when the task ends.
 PEOPLE_COMMANDS = ("add", "approve", "settle", "reject", "reply", "drop", "retry",
-                   "resolve", "extend", "merged")
+                   "resolve", "merged")
 
 
 def _refuse_in_item_run(args) -> None:

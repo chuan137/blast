@@ -42,7 +42,6 @@ Dashboard (one server serves every project of the home):
     GET  /api/file?project=ID&path=P  a workspace file a task cites, read-only: P is relative to
                                     one of the project's roots (or absolute inside one); hidden
                                     paths, binaries and files over 512 KB are refused
-    POST /api/tasks/extend-budget  {"project", "task", "additional_turns"?, "summary"?, "author"?}
     POST /api/items/<reply|approve|resolve|reject|retry|retry-comment|drop>
                                    {"project", "task", "item", "summary"? (reply), "reason"? (reject, drop),
                                     "note"? (retry, resolve), "open"? (reply: a comment on a thread root), "author"?}  -> same core calls and refusals as
@@ -130,6 +129,7 @@ class BlastServer(ThreadingHTTPServer):
         self.stopping = threading.Event()  # ends /api/live streams on shutdown
         self.scheduler: Optional[Any] = None  # blast.harness.scheduler.Scheduler, poked after our writes
         self.bus = LocalBus(home)
+        self.next_engine: Optional[Any] = None  # light model that guesses a card's ``next`` from free text
         self.pipeline: Optional[Any] = None  # blast.pipeline.PipelineThread when run with --learn
         self._load_started = False
         super().__init__(address, _Handler)  # bind first: a busy port fails before the slow load
@@ -259,10 +259,10 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._dispatch({
             "/embed": self._embed,
-            "/api/tasks/extend-budget": self._extend_budget,
             "/api/tasks/resolve": self._resolve,
             "/api/tasks/config": self._task_config,
             "/api/items/reply": lambda: self._item_action("reply"),
+            "/api/items/report": lambda: self._item_action("report"),
             "/api/items/approve": lambda: self._item_action("approve"),
             "/api/items/resolve": lambda: self._item_action("resolve"),
             "/api/items/reject": lambda: self._item_action("reject"),
@@ -580,14 +580,6 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.scheduler.poke()
         self._json(200, {"status": "ok", "project": p.id, "entry": entry})
 
-    def _extend_budget(self) -> None:
-        b, p = self._task_body()
-        self._task_action(
-            p, dashboard.extend_budget, task=b["task"],
-            additional_turns=b.get("additional_turns", 1),
-            summary=b.get("summary"), author=str(b.get("author", "human")),
-        )
-
     def _task_config(self) -> None:
         b, p = self._task_body()
         kw: Dict[str, Any] = {k: b[k] for k in ("state", "max_cost_usd", "models", "add_tags", "remove_tags") if k in b}
@@ -608,7 +600,7 @@ class _Handler(BaseHTTPRequestHandler):
         from .agents.traits import default_role_traits
         from .cli import _item_hint, next_step
         from .core import BlastEngine, TaskClosedError, TurnOrderError
-        from .core.items import ItemRejected
+        from .core.items import HUMAN_ROLE, ItemRejected, items_of
         b, p = self._task_body()
         key = b.get("item")
         if not isinstance(key, str) or not key:
@@ -635,17 +627,45 @@ class _Handler(BaseHTTPRequestHandler):
                 # open: a comment on a thread root (an item that waits for a person): the item keeps waiting.
                 # Older engines take no `open` (they keep a question open on their own).
                 extra = {"open": True} if b.get("open") and "open" in inspect.signature(eng.reply_task).parameters else {}
+                mode = b.get("mode")
+                if mode is not None and mode not in ("comment", "reject"):
+                    raise HTTPError(400, "mode must be comment or reject")
+                if mode and "mode" in inspect.signature(eng.reply_task).parameters:
+                    extra["mode"] = mode
                 eid = eng.reply_task(tid, text("summary", True), author=author, item=key,
                                      fresh=bool(b.get("fresh")), roles=default_role_traits(), **extra)
+            elif action == "report":
+                # the one form submit: a person fills the item's form (docs/design/work-item-forms.md §3.4)
+                form = b.get("form")
+                if form is not None and not isinstance(form, dict):
+                    raise HTTPError(400, "form must be an object {field: value}")
+                nxt = b.get("next")
+                if nxt is not None and not isinstance(nxt, (str, list)):
+                    raise HTTPError(400, "next must be a key, a list of keys or done")
+                form = dict(form or {})
+                summary = text("summary", False) or str(form.get("summary") or "").strip()
+                if not summary:
+                    raise HTTPError(400, "report needs a summary")
+                if nxt is None:  # free text and no next: one light guess, empty when unsure
+                    from .core.nextguess import candidates, guess_next
+                    task = eng.get_blackboard_state()["tasks"][tid]
+                    cur = items_of(task["entries"]).get(key)
+                    if cur is not None and cur.role == HUMAN_ROLE and not cur.next:
+                        nxt = guess_next(self.server.next_engine, summary, candidates(task, key))
+                eid = eng.report_item(tid, key, summary, roles=default_role_traits(), author=author,
+                                      form=form or None, next_=nxt)
             elif action == "reject":
                 eid = eng.reply_task(tid, text("reason", True), author=author, item=key, reject=True)
-            elif action == "approve":
-                eid = eng.approve_item(tid, key, author=author)
-            elif action == "resolve":
+            elif action in ("approve", "resolve"):
+                # no APPROVE / RESOLVE records: a person closes a ``human`` item with a REPORT (§3.4)
+                it = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
+                if it is None or it.role != HUMAN_ROLE:
+                    raise HTTPError(409, f"item {key!r} is no question for a person: nothing to {action}")
+                form = {f["name"]: "yes" for f in ((it.form or {}).get("fields") or ())
+                        if action == "approve" and f.get("type") == "choice" and "yes" in (f.get("options") or ())}
                 note = text("note", False)
-                # the note is kept when the engine takes one (resolve_item(..., note=...)); older engines resolve without it
-                takes_note = "note" in inspect.signature(eng.resolve_item).parameters
-                eid = eng.resolve_item(tid, key, author=author, **({"note": note} if note and takes_note else {}))
+                eid = eng.report_item(tid, key, note or ("approved" if action == "approve" else "resolved"),
+                                      roles=default_role_traits(), author=author, form=form or None)
             elif action == "retry_comment":
                 retry = getattr(eng, "retry_comment_turn", None)
                 if retry is None:
@@ -786,33 +806,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--learn", action="store_true",
                         help="follow the bus's extract channel: gate each agent turn with a light model, "
                              "write long-term memories for the kept ones (blast/pipeline)")
+    parser.add_argument("--next-guess", default="claude:haiku",
+                        help="engine that guesses a card's next from a person's free text (default claude:haiku)")
+    parser.add_argument("--no-next-guess", action="store_true", help="never guess: free text leaves next empty")
     parser.add_argument("--learn-gate", default=None, help="gate engine (default claude:haiku)")
     parser.add_argument("--learn-writer", default=None, help="writer engine (default claude:sonnet)")
     parser.add_argument("--learn-dry-run", metavar="FILE",
                         help="append the pipeline's memories to FILE instead of long-term memory")
     return parser
-
-
-def migrate_old_items(home: Path) -> None:
-    """Write stored item state for any project whose board predates patches
-    (docs/design/item-state.md, Migration). Cheap and idempotent: the per-task ``unmigrated``
-    check short-circuits before any write, so a migrated board is read and left alone."""
-    from .core import BlastEngine
-    from .core.items import unmigrated
-
-    for p in list_projects(home):
-        try:
-            eng = BlastEngine(str(home), project=p.id)
-            if not any(unmigrated(t) for t in eng.get_blackboard_state()["tasks"].values()):
-                continue
-            written = eng.migrate_items()
-        except Exception:
-            log.exception("could not migrate item state for project %s", p.id)
-            continue
-        total = sum(len(patches) for patches in written.values())
-        if total:
-            log.info("migrated item state for project %s: %d item patch(es) across %d task(s)",
-                     p.id, total, len(written))
 
 
 def main(argv=None) -> None:
@@ -843,7 +844,6 @@ def main(argv=None) -> None:
     if legacy:
         log.warning("%s is a pre-project board and is not shown; move it into a project with "
                     "`blast project migrate <id> --root <repo dir>`", legacy)
-    migrate_old_items(server.home)
     if args.host in ("0.0.0.0", "::", ""):
         ip = lan_address()
         log.warning("reachable from your local network%s; there is no auth, so anyone on it can "
@@ -863,6 +863,10 @@ def main(argv=None) -> None:
         liveness.write(server.home, agents=True)
         server.scheduler.start()
         log.info("agents: %s, watching every project's board", ", ".join(s.name for s in specs))
+
+    if not args.no_next_guess:
+        from .pipeline.engines import engine_from_spec
+        server.next_engine = engine_from_spec(args.next_guess)
 
     if args.learn:
         start_pipeline(server, gate=args.learn_gate, writer=args.learn_writer, dry_run=args.learn_dry_run)

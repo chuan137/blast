@@ -96,8 +96,7 @@ def paint(text: str, *styles: str) -> str:
 
 STATUS_STYLE = {"RESOLVED": ("green",), "ABANDONED": ("red",), "BUDGET_LIMITED": ("yellow",),
                 "OPEN": ("cyan",), "EXPLORING": ("cyan",), "HELD": ("yellow", "bold"),
-                "NEEDS PERSON": ("yellow", "bold"), "AWAITING DECIDER": ("yellow",),
-                "STOPPED, NEEDS RESOLVE": ("yellow", "bold"), "BUDGET EXHAUSTED": ("yellow",)}
+                "NEEDS PERSON": ("yellow", "bold")}
 
 STATE_STYLE = {"running": ("blue", "bold"), "ready": ("cyan",), "waiting": ("dim",),
                "blocked": ("red", "bold"), "done": ("green",), "dropped": ("dim",)}

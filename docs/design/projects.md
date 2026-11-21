@@ -147,7 +147,6 @@ One `blast-server` serves all projects of its home:
 GET  /api/projects              [{id, name, repo, repos, roots, open_tasks}], legacy_board
 GET  /api/state?project=ID      that project's tasks + its refs/*.md + the shared MEMORY.md
 GET  /api/live?project=ID       SSE refresh on that project's blackboard.jsonl
-POST /api/tasks/extend-budget  {"project", "task", ...}
 POST /api/tasks/resolve        {"project", "task", ...}
 ```
 

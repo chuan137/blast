@@ -8,11 +8,11 @@ import multiprocessing as mp
 
 import pytest
 
-from blast.cli import main, owed_by_transcript
+from blast.cli import main
 from blast.core import TaskExistsError, new_task_id
 from blast.core.common import fold_task_numbers, match_task, next_record_id, record_seq
-from blast.dashboard import extend_budget
-from fakes import FakeEmbedder, bound_engine
+from blast.dashboard import task_config
+from fakes import FakeEmbedder, bound_engine, legacy_decide, legacy_turn, reopen_task
 
 ctx = mp.get_context("spawn")
 
@@ -78,9 +78,9 @@ def test_match_task_rules():
 def test_message_ids_have_no_gaps_when_events_interleave(engine):
     assert engine.declare_task(None, title="Cache policy", budget_max_turns=1) == "t1#1"
     assert engine.tag_task("t1", add=["perf"]) == "t1#2"
-    assert engine.record_turn("t1", "PROPOSE", "LRU") == "t1.1"
-    assert engine.decide_turn("t1", "CONTINUE", "more") == "t1.2"  # forced STOP by budget
-    assert engine.extend_task_budget("t1", 1, author="human") == "t1#3"
+    assert engine.checkpoint_task("t1", "first") == "t1.1"
+    assert engine.checkpoint_task("t1", "second") == "t1.2"
+    assert reopen_task(engine, "t1") == "t1#3"
     assert engine.checkpoint_task("t1", "so far") == "t1.3"
     assert engine.tag_task("t1", remove=["perf"]) == "t1#4"
     assert engine.resolve_task("t1", "done") == "t1.4"
@@ -101,7 +101,7 @@ def test_hand_written_task_ids_get_a_number_in_their_creation(engine):
     assert engine.declare_task("t_alpha1", title="x", exist_ok=True) == eid
     with pytest.raises(TaskExistsError):
         engine.declare_task("t_alpha1", title="x")
-    assert engine.record_turn("t_alpha1", "PROPOSE", "p") == "t1.1"  # ids use the number
+    assert engine.checkpoint_task("t_alpha1", "p") == "t1.1"  # ids use the number
     assert engine.declare_task(None, title="next") == "t2#1"
 
 
@@ -113,8 +113,8 @@ def test_hand_written_task_ids_are_validated(engine, bad):
 
 def test_resolve_ref_finds_messages_and_events(engine, tmp_path):
     engine.declare_task(None, title="x")
-    engine.record_turn("t1", "PROPOSE", "p")
-    assert engine.resolve_ref("t1.1")["record"]["action"] == "PROPOSE"
+    engine.checkpoint_task("t1", "p")
+    assert engine.resolve_ref("t1.1")["record"]["action"] == "CHECKPOINT"
     assert engine.resolve_ref("#1.1")["id"] == "t1.1"
     assert engine.resolve_ref("t1#1")["record"]["action"] == "TASK_CREATED"
     assert engine.resolve_ref("t1.2") is None and engine.resolve_ref("t1#5") is None
@@ -142,7 +142,7 @@ def test_find_task_by_id_number_or_title(engine):
 def _extend_worker(root, project, task, n):
     eng = bound_engine(root, embedder=FakeEmbedder(), project=project)
     for _ in range(n):
-        eng.extend_task_budget(task, 1, author="human")
+        reopen_task(eng, task)
 
 
 def _checkpoint_worker(root, project, task, n):
@@ -196,17 +196,15 @@ def run(engine, capsys, monkeypatch):
     return _run
 
 
-def test_cli_number_command_has_nothing_to_do(run, engine):
+def test_cli_ls_shows_a_hand_written_task_by_its_number(run, engine):
     engine.declare_task("hand", title="Hand-written")
-    code, out, _ = run("bb", "number")
-    assert code == 0 and "already numbered" in out
     code, out, _ = run("bb", "ls")
     assert out.startswith("t1  hand") and "Hand-written" in out
 
 
 def test_cli_declares_numbered_tasks_and_finds_them(run, engine, tmp_path):
     engine.declare_task("hand", title="Hand-written cache task")
-    engine.record_turn("hand", "PROPOSE", "LRU")
+    engine.checkpoint_task("hand", "LRU")
     code, out, _ = run("bb", "declare", "Readable ids", "--target", "t", "--json")
     assert code == 0 and json.loads(out)["task"] == "t2" and json.loads(out)["id"] == "t2#1"
 
@@ -217,17 +215,9 @@ def test_cli_declares_numbered_tasks_and_finds_them(run, engine, tmp_path):
         code, out, _ = run("bb", "show", query)
         assert code == 0 and out.startswith("# t1: Hand-written cache task (hand)"), query
 
-    report = tmp_path / "r.md"
-    report.write_text("evidence")
-    code, out, _ = run("bb", "record", "#2", "--kind", "spike", "--summary", "measured",
-                       "--link", "tests=t1.1", "--attach", str(report))
+    code, out, _ = run("bb", "checkpoint", "#2", "--summary", "measured")
     assert code == 0 and "recorded t2.1 " in out
-    rec = engine.resolve_ref("t2.1")["record"]
-    assert rec["refs"] == ["refs/t2.1.md"] and rec["links"] == [{"relation": "tests", "id": "t1.1"}]
-    code, out, _ = run("bb", "ref", "refs/t2.1.md")
-    assert code == 0 and "evidence" in out
-    code, out, _ = run("bb", "decide", "2", "continue", "--summary", "next")
-    assert code == 0 and "recorded t2.2 " in out
+    assert engine.resolve_ref("t2.1")["record"]["action"] == "CHECKPOINT"
 
     code, _, err = run("bb", "declare", "bad", "--task", "a.b")
     assert code == 2 and "task id" in err
@@ -238,20 +228,6 @@ def test_cli_ambiguous_title_lists_candidates(run, engine):
     engine.declare_task(None, title="Rename jobs")
     code, _, err = run("bb", "show", "rename")
     assert code == 2 and "t1 'Rename tasks'" in err and "t2 'Rename jobs'" in err
-
-
-def test_stop_hook_does_not_confuse_prefix_ids(engine):
-    engine.declare_task(None, title="x", budget_max_turns=20)
-    for _ in range(11):
-        engine.checkpoint_task("t1", "note")
-    eid = engine.record_turn("t1", "PROPOSE", "p")
-    assert eid == "t1.12"
-    assert owed_by_transcript(engine, "recorded t1.1 T1 PROPOSE ...") == []
-    assert len(owed_by_transcript(engine, "recorded t1.12  T1 PROPOSE ...")) == 1
-    assert len(owed_by_transcript(engine, "The worker recorded t1.12.")) == 1  # end of a sentence
-    assert len(owed_by_transcript(engine, "recorded t1.12\n")) == 1
-    assert owed_by_transcript(engine, "recorded t1.123 T1 ...") == []
-    assert owed_by_transcript(engine, "recorded t1.12.5 T1 ...") == []  # a longer id, not t1.12
 
 
 def test_a_tag_change_that_changes_nothing_writes_nothing(engine):
@@ -277,11 +253,11 @@ def test_cli_tag_accepts_numbers_and_titles(run, engine):
 def test_dashboard_actions_number_records_under_the_lock(engine):
     engine.declare_task("hand", title="x")
     engine.checkpoint_task("hand", "first")
-    assert extend_budget(engine.blackboard_file, "hand", 1)["id"] == "t1#2"
+    assert task_config(engine.blackboard_file, "hand", add_tags=["a"])["id"] == "t1#2"
     engine.declare_task(None, title="y")
-    assert extend_budget(engine.blackboard_file, "t2", 2)["id"] == "t2#2"
+    assert task_config(engine.blackboard_file, "t2", add_tags=["b"])["id"] == "t2#2"
     assert engine.checkpoint_task("hand", "cp") == "t1.2"  # the engine sees the dashboard's writes
-    assert engine.get_blackboard_state("t2")["budget_max_turns"] == 5
+    assert "b" in engine.get_blackboard_state("t2")["tags"]
 
 
 def _http(srv, path, body=None):
@@ -306,9 +282,9 @@ def test_dashboard_routes_find_tasks_like_the_cli(start_server, engine, tmp_path
     srv = start_server(None, home=tmp_path)
     pid = engine.project_id
     for q in ("hand", "t1", "1", "#1", "hand cache"):
-        code, res = _http(srv, "/api/tasks/extend-budget", {"project": pid, "task": q})
+        code, res = _http(srv, "/api/tasks/config", {"project": pid, "task": q, "add_tags": ["x" + q.replace(" ", "")]})
         assert code == 200 and res["entry"]["task"] == "hand", (q, res)
-    code, res = _http(srv, "/api/tasks/extend-budget", {"project": pid, "task": "#3"})
+    code, res = _http(srv, "/api/tasks/config", {"project": pid, "task": "#3", "add_tags": ["y"]})
     assert code == 200 and res["entry"]["task"] == "t3" and res["entry"]["id"] == "t3#2"
 
     before = engine.blackboard_file.read_text()
