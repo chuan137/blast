@@ -148,9 +148,12 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     if failed is not None:
         reason = failed.reason or "no reason given"
         return Close(status, f"Director item {failed.key} ({role}) is blocked: {reason}")
-    if why.kind == "drained" and not dead_ends(task) and routes_done(task):
+    entries = task.get("entries") or ()
+    mine = [it for it in items_of(entries).values() if it.role == role]
+    if why.kind != "start" and not mine:
+        return _human_idle(task, why)
+    if why.kind == "drained" and not dead_ends(task) and not challenges(entries) and routes_done(task):
         return Close(RESOLVED, "Every route reached done.")
-    mine = [it for it in items_of(task.get("entries") or ()).values() if it.role == role]
     for it in mine:
         if isinstance(it.payload, dict) and (it.payload.get("why") or {}).get("basis_id") == why.basis_id:
             return [it]
@@ -177,6 +180,33 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
         title += ": " + ", ".join(payload["why"]["dead_ends"])
     return [Item(key=director_key(role, kind, held + 1), title=title,
                  role=role, final=kind == "over_budget", payload=payload)]
+
+
+def _headlines(task: Mapping[str, Any]) -> str:
+    lines = []
+    for key, it in folded(task).items():
+        text = str(it.get("summary") or it.get("title") or "").strip()
+        head = text.splitlines()[0][:200] if text else ""
+        lines.append(f"- {key} ({stored_state(it)})" + (f": {head}" if head else ""))
+    return "\n".join(lines)
+
+
+def _human_idle(task: Mapping[str, Any], why: Why) -> Result:
+    """A task whose items a person added (no director item): never spawns a planner."""
+    if why.kind == "over_budget":
+        return Close(BUDGET_LIMITED, "The task is over budget.")
+    if why.kind == "stuck":
+        return Wait(f"blocked, waiting for a person to retry or drop: {_blocked_line(why)}.")
+    ends = dead_ends(task)
+    if ends:
+        return Wait(f"no next step after {', '.join(ends)}, waiting for a person.")
+    challenged = challenges(task.get("entries") or ())
+    if challenged:
+        line = "; ".join(f"{c['item']}: {c['summary']}" for c in challenged)
+        return Wait(f"a review CHALLENGEd the work, waiting for a person to add fix items or resolve: {line}")
+    if routes_done(task):
+        return Close(RESOLVED, "Every route reached done.")
+    return Close(RESOLVED, "Every item is done or dropped.\n\n" + _headlines(task))
 
 
 def _flow_idle(task: Mapping[str, Any], why: Why, name: str, registry: Mapping[str, Flow]) -> Result:
