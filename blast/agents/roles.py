@@ -172,7 +172,7 @@ def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_PLAN_LIMITS) ->
     return (f"You are {ctx.author}, the planner for blast task {ctx.task}. You run headless: nobody will "
             f"answer questions except a person, through `blast bb ask \"...\"`. "
             f"Never modify files.\n\n"
-            f"{read_prompt('planner', 'plan_turn.md')}\n\n## Rules the board enforces\n\n{plan_rules(limits)}")
+            f"{read_prompt('planner', 'step.md')}\n\n## Rules the board enforces\n\n{plan_rules(limits)}")
 
 
 def planner_prompt(ctx: RunContext) -> str:
@@ -214,12 +214,16 @@ def _item_prompt(ctx: RunContext, role: str) -> str:
     return worker_prompt(ctx)
 
 
+def worker_system(ctx: RunContext, role: str) -> str:
+    return (f"You are {ctx.author}, the {role} for blast task {ctx.task}. You run headless: nobody answers "
+            f"in this session, so a question goes to a person with `blast bb ask`.\n\n"
+            f"{read_prompt(role, 'step.md')}\n\n{read_prompt('worker_common.md')}")
+
+
 # -- explorer ---------------------------------------------------------------------------
 
 def explorer_system(ctx: RunContext) -> str:
-    procedure = read_prompt("explorer", "step.md")
-    return (f"You are {ctx.author}, the explorer for blast task {ctx.task}. You run headless: nobody answers "
-            f"in this session, so a question goes to a person with `blast bb ask`.\n\n{procedure}")
+    return worker_system(ctx, EXPLORER)
 
 
 def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXPLORER_TIMEOUT,
@@ -241,8 +245,7 @@ def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXP
 # -- implementer ------------------------------------------------------------------------
 
 def implementer_system(ctx: RunContext) -> str:
-    return (f"You are {ctx.author}, the implementer for blast task {ctx.task}. You run headless: nobody answers "
-            f"in this session, so a question goes to a person with `blast bb ask`.\n\n{read_prompt('implementer', 'step.md')}")
+    return worker_system(ctx, IMPLEMENTER)
 
 
 def implementer_spec(*, model: Optional[str] = IMPLEMENTER_MODEL, timeout: float = IMPLEMENTER_TIMEOUT,
@@ -271,9 +274,7 @@ def implementer_spec(*, model: Optional[str] = IMPLEMENTER_MODEL, timeout: float
 def _meeting_spec(role: str, model: Optional[str], timeout: float, claude_bin: str,
                   comment_budget: float = COMMENT_BUDGET_USD, **kw) -> RoleSpec:
     def system(ctx: RunContext) -> str:
-        return (f"You are {ctx.author}, the {role} for blast task {ctx.task}. You run headless: nobody answers "
-                f"in this session, so a question goes to a person with `blast bb ask`.\n\n"
-                f"{read_prompt(role, 'step.md')}")
+        return worker_system(ctx, role)
 
     def command(ctx: RunContext) -> List[str]:
         if is_comment_turn(ctx):

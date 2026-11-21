@@ -139,12 +139,13 @@ def test_worker_prompt_has_the_item_payload_and_the_reports_it_waits_for(e):
     c = _item_ctx(e, "check", "reviewer")
     cmd = reviewer_spec().command(c)
     p = cmd[2]
+    system = flag(cmd, "--append-system-prompt")
     assert p.startswith("Do item `check` on blast task t1 as the reviewer: Check the LRU numbers")
     assert "Target: land one" in p and "- 16MB" in p
     assert "- target: verify the RSS claim" in p and "- success: a verdict per claim" in p
     assert f"- `lru` (REPORT {rep}; refs: refs/lru.md):\n    LRU fits: 11.8 MB RSS." in p
-    assert "blast bb report --blocked --reason" in p and "blast bb show" not in p
-    assert "Reviewer item" in flag(cmd, "--append-system-prompt")
+    assert "blast bb show" not in p
+    assert "Reviewer item" in system and "blast bb report --blocked --reason" in system
     c = _item_ctx(e, "lru", EXPLORER)
     p = explorer_spec().command(c)[2]
     assert "Do item `lru`" in p and "The form you fill" in p and "It waits for no other item." in p
@@ -207,14 +208,38 @@ def test_item_runs_carry_blast_item_and_not_blast_step(monkeypatch):
 
 def test_no_agent_prompt_points_at_the_plan_protocol():
     import re
+    from blast.agents import CHAIR, DISCUSSANT, EXPLORER, IMPLEMENTER, REVIEWER
     from blast.agents.prompting import PROMPTS
+    from blast.agents.roles import SPECS
+    from blast.reviewer import reviewer_spec
 
-    for name in ("step_task.md", "explorer/step.md", "reviewer/review_step.md", "planner/plan_task.md",
-                 "planner/plan_turn.md"):
+    for name in ("step_task.md", "worker_common.md", "explorer/step.md", "implementer/step.md",
+                 "reviewer/step.md", "chair/step.md", "discussant/step.md",
+                 "planner/plan_task.md", "planner/step.md"):
         text = (PROMPTS / name).read_text()
         for old in ("bb plan", "--step", "BLAST_STEP", "STEP_START", "bb block"):
             assert old not in text, (name, old)
         assert not re.search(r"\bstage\b", text), (name, "stage")
+
+    # Every worker gets the shared protocol in its system prompt and stays free of unsubscribed sibling role names.
+    all_workers = {EXPLORER, IMPLEMENTER, REVIEWER, CHAIR, DISCUSSANT}
+    allowed_mentions = {
+        EXPLORER: {EXPLORER},
+        IMPLEMENTER: {IMPLEMENTER},
+        REVIEWER: {REVIEWER},
+        CHAIR: {CHAIR, DISCUSSANT},
+        DISCUSSANT: {DISCUSSANT},
+    }
+    specs = {**{r: SPECS[r]() for r in (EXPLORER, IMPLEMENTER, CHAIR, DISCUSSANT)}, REVIEWER: reviewer_spec()}
+    for role, spec in specs.items():
+        c = ctx(role, "t1", {"kind": "item", "item": "x", "title": "X"}, item="x")
+        sys_prompt = flag(spec.command(c), "--append-system-prompt")
+        assert "## Shared work-item protocol" in sys_prompt
+        for flag_name in ("--summary", "--field", "--form-json", "--next", "--handoff", "blast bb yield",
+                          "blast bb ask", "--blocked"):
+            assert flag_name in sys_prompt, (role, flag_name)
+        for other in all_workers - allowed_mentions[role]:
+            assert not re.search(rf"\b{other}\b", sys_prompt), (role, other)
 
 
 def test_planner_system_prompt_states_the_enforced_limits():

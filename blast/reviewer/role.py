@@ -18,11 +18,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..agents import REVIEWER, REVIEWER_AUTHOR
-from ..agents.prompting import is_item_run, worker_prompt
+from ..agents.prompting import is_item_run, read_prompt, worker_prompt
 from ..agents.runner import RoleSpec, RunContext
 from ..core.items import COMMENT, TURN_ENV
 
-STEP_INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "review_step.md"
+STEP_INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "step.md"
 TOOLS = "Bash,Read,Grep,Glob"
 ALLOWED = ["Bash(blast bb:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
 ISOLATION = ["--strict-mcp-config", "--setting-sources", "project", "--disable-slash-commands"]
@@ -72,7 +72,8 @@ def hook_settings() -> Dict[str, Any]:
 def system_prompt(ctx: RunContext) -> str:
     """The review procedure: review the items the item waits for, then report."""
     return (f"You are {ctx.author}, the reviewer for blast task {ctx.task}. You run headless: "
-            f"nobody will answer questions. Never modify files.\n\n{STEP_INSTRUCTIONS.read_text(encoding='utf-8')}")
+            f"nobody will answer questions. Never modify files.\n\n"
+            f"{STEP_INSTRUCTIONS.read_text(encoding='utf-8').rstrip()}\n\n{read_prompt('worker_common.md')}")
 
 
 def reviewer_prompt(ctx: RunContext) -> str:

@@ -490,5 +490,5 @@ Differences between this document and the code on branch `work-items`:
 | Flow types and registry | `blast/harness/flowspec.py`, re-exported from `blast.flows`; the `fixed` handler cannot import `blast.flows` without a cycle. |
 | Generator flows | Kept as they were (`flows/driver.py`, `Scheduler.own`). Still the open question below. |
 | Role table | `blast/agents/traits.py`, shared by the scheduler and the CLI. A role a server subscribes beyond the built-in ones is not visible to the CLI. |
-| Names that still say "step" | `DEFAULT_STEP_ROLES`, `StepRole`, and the prompt files `step_task.md`, `explorer/step.md`, `reviewer/review_step.md`. Not renamed. |
+| Names that still say "step" | `DEFAULT_STEP_ROLES`, `StepRole`, and the prompt files `step_task.md`, `<role>/step.md`. Not renamed. |
 
