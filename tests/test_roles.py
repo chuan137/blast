@@ -235,7 +235,7 @@ def test_no_agent_prompt_points_at_the_plan_protocol():
         c = ctx(role, "t1", {"kind": "item", "item": "x", "title": "X"}, item="x")
         sys_prompt = flag(spec.command(c), "--append-system-prompt")
         assert "## Shared work-item protocol" in sys_prompt
-        for flag_name in ("--summary", "--field", "--form-json", "--next", "--handoff", "blast bb yield",
+        for flag_name in ("--summary", "--field", "--form-json", "--next", "--attach", "blast bb yield",
                           "blast bb ask", "--blocked"):
             assert flag_name in sys_prompt, (role, flag_name)
         for other in all_workers - allowed_mentions[role]:

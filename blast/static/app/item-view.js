@@ -12,7 +12,7 @@ import { FileLinks } from './file-link.js';
 import { HumanCard } from './question-card.js';
 import { SpeakerMark, SpeakerName } from './blocks.js';
 import {
-  ROLE_HUE, ITEM_MARK, renderLead, cleanLead, entryFiles, fmtClock, fmtFull, plural,
+  ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
   speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard,
 } from './lib/index.js';
@@ -228,11 +228,27 @@ const goalOf = (item) => {
   return String((f && f.value) || item.title || item.key);
 };
 
-// The declared input of the item: the goal after its first line, else the payload's target and success
+// The declared input of the item: the goal after its title (first line or truncated prefix), else the payload's target and success
 // criterion, then the creator-locked fields other than the goal.
 function inputOf(item) {
-  const first = goalOf(item).split('\n')[0].trim();
-  const goal = goalOf(item).split('\n').slice(1).join('\n').trim();
+  const fullGoal = goalOf(item).trim();
+  const rawFirstLine = fullGoal.split('\n')[0].trim();
+  let first = String(item.title || rawFirstLine || item.key).trim();
+  let restLines = fullGoal.split('\n').slice(1).join('\n').trim();
+  if (rawFirstLine.length > 120) {
+    if (first === rawFirstLine) {
+      const m = /[.!?](?=\s)/.exec(rawFirstLine.slice(0, 120));
+      if (m && m.index >= 16) first = rawFirstLine.slice(0, m.index).trim();
+      else {
+        const cut = rawFirstLine.slice(0, 121), at = cut.lastIndexOf(' ');
+        first = (at >= 24 ? cut.slice(0, at) : rawFirstLine.slice(0, 120)).replace(/[\s,;:.\-–—]+$/, '') + '…';
+      }
+    }
+    const prefix = first.replace(/…$/, '');
+    const leftover = rawFirstLine.startsWith(prefix) ? rawFirstLine.slice(prefix.length).replace(/^[\s.!?;:,\-–—]+/, '').trim() : rawFirstLine;
+    restLines = [leftover, restLines].filter(Boolean).join('\n\n');
+  }
+  const goal = restLines;
   const p = item.payload;
   const target = typeof p === 'string' ? p : p && typeof p === 'object' ? p.target || p.prompt || '' : '';
   const success = p && typeof p === 'object' ? p.success || '' : '';
@@ -246,7 +262,7 @@ function inputOf(item) {
 
 const showVal = (v) => (Array.isArray(v) ? v.join(', ') : typeof v === 'object' && v ? JSON.stringify(v) : String(v));
 
-// The filled output fields of the form (not goal / summary / refs): short values as tags, long text as rows.
+// The filled output fields of the form (not goal / summary / refs): short values as tags, long text as structured sections.
 function FormValues({ item }) {
   const vals = (item.form && item.form.values) || {};
   const rows = Object.keys(vals).filter((k) => k !== 'goal' && k !== 'summary' && k !== 'refs')
@@ -256,7 +272,10 @@ function FormValues({ item }) {
   const short = rows.filter(([, v]) => v.length <= 40 && v.indexOf('\n') < 0), long = rows.filter(([, v]) => !(v.length <= 40 && v.indexOf('\n') < 0));
   return html`<div class="th-card-fields">
     ${short.length ? html`<div class="th-card-tags">${short.map(([k, v]) => html`<span key=${k} class="th-card-tag" data-field=${k}>[${k}: ${v}]</span>`)}</div>` : null}
-    ${long.map(([k, v]) => html`<div key=${k} class="th-card-kv" data-field=${k}><span class="th-card-k">${k}</span><span class="th-card-v">${v}</span></div>`)}
+    ${long.map(([k, v]) => html`<div key=${k} class="th-card-sec" data-field=${k}>
+      <div class="th-card-k">${k}</div>
+      <div class="th-card-v th-text" dangerouslySetInnerHTML=${raw(renderRich(v))}></div>
+    </div>`)}
   </div>`;
 }
 
@@ -373,9 +392,14 @@ function ItemFullCard({ task, item, thread, ctx }) {
       ${decl.length ? html`<div class="th-card-decl th-faint">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</div>` : null}
     </header>
     ${inp.body || inp.success || inp.locked.length ? html`<div class="th-card-in">
-      ${inp.body ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(lead(inp.body))}></div>` : null}
+      ${inp.body ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(renderRich(cleanLead(inp.body)))}></div>` : null}
       ${inp.success ? html`<div class="th-text th-sub"><b>Success:</b> <span dangerouslySetInnerHTML=${raw(renderInline(inp.success))}></span></div>` : null}
-      ${inp.locked.map((f) => html`<div key=${f.name} class="th-card-kv"><span class="th-card-k">${f.name}</span><span class="th-card-v">${showVal(f.value)}</span></div>`)}
+      ${inp.locked.map((f) => {
+        const v = showVal(f.value);
+        return v.length <= 60 && v.indexOf('\n') < 0
+          ? html`<div key=${f.name} class="th-card-kv"><span class="th-card-k">${f.name}</span><span class="th-card-v" dangerouslySetInnerHTML=${raw(renderInline(v))}></span></div>`
+          : html`<div key=${f.name} class="th-card-sec"><div class="th-card-k">${f.name}</div><div class="th-card-v th-text" dangerouslySetInnerHTML=${raw(renderRich(v))}></div></div>`;
+      })}
     </div>` : null}
     ${(card.priorAttempts || []).length ? html`<div class="th-priors">${card.priorAttempts.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
     ${output}

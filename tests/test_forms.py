@@ -232,6 +232,9 @@ def test_choice_mapped_next_follows_the_form_answer():
 
 def test_the_title_is_the_goals_first_line():
     assert goal_title("\n  Find the leak  \nlook at pool.py") == "Find the leak" and goal_title(None) == ""
+    long_line = ("Round 1 on t30 (simplify the blast bb CLI surface; design only, no code changes). "
+                 "Your angle: Minimalist: the fewest verbs and flags that still cover every use.")
+    assert goal_title(long_line) == "Round 1 on t30 (simplify the blast bb CLI surface; design only, no code changes)"
     it = Item.from_record({"key": "a", "role": "explorer", "goal": "Find the leak\nin pool.py"})
     assert it.title == "Find the leak" and it.to_fields()["goal"] == "Find the leak\nin pool.py"
     assert "title" not in it.to_fields() and it.to_state()["title"] == "Find the leak"
@@ -239,3 +242,14 @@ def test_the_title_is_the_goals_first_line():
     assert old.title == "Old" and old.to_fields()["goal"] == "Old"
     rec = expand_record({"kind": "msg", "action": "ITEM", "key": "a", "goal": "G\nmore"})
     assert rec["title"] == "G"
+
+
+def test_long_prose_wall_emits_structure_warning_while_structured_lists_do_not():
+    wall = "This is a dense unstructured prose paragraph without any bullet points or headings. " * 6
+    _, warnings = validate_form(reviewer(), {"summary": "ok", "verdict": "pass", "findings": wall}, filler="agent")
+    assert len(warnings) == 1 and "findings: long prose wall" in warnings[0]
+    structured = ("### Key Findings\n"
+                  "- **[HIGH] Root cause** — concise explanation.\n"
+                  "  - Evidence: `blast/core/forms.py:124`.\n") * 4
+    _, warnings = validate_form(reviewer(), {"summary": "ok", "verdict": "pass", "findings": structured}, filler="agent")
+    assert warnings == []

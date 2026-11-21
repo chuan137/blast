@@ -136,6 +136,8 @@
     .prose-minimal ul { list-style-type: disc; margin-left: 1.25rem; margin-bottom: 0.75rem; color: var(--text-body); font-size: 13.5px; font-weight: 450; }
     .prose-minimal ol { list-style-type: decimal; margin-left: 1.25rem; margin-bottom: 0.75rem; color: var(--text-body); font-size: 13.5px; font-weight: 450; }
     .prose-minimal li { margin-bottom: 0.4rem; line-height: 1.65; }
+    .prose-minimal li > ul, .prose-minimal li > ol { margin-top: 0.25rem; margin-bottom: 0.25rem; color: var(--text-sub); }
+    .prose-minimal li > ul { list-style-type: circle; }
     .prose-minimal li::marker { color: var(--text-faint); }
     .prose-minimal code, .rich code { padding: 1px 5px; border-radius: 4px; background: var(--code-bg); border: 1px solid var(--code-border);
       color: var(--code-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 500; }
@@ -236,8 +238,15 @@
     .rich ul, .rich ol { padding-left: 20px; }
     .rich ul { list-style: disc; }
     .rich ol { list-style: decimal; }
-    .rich li + li { margin-top: 2px; }
-    .rich .rich-h { font-weight: 600; color: var(--text-main); }
+    .rich li { line-height: 1.65; }
+    .rich li + li { margin-top: 5px; }
+    .rich li > ul, .rich li > ol { margin-top: 4px; margin-bottom: 2px; padding-left: 18px; color: var(--text-sub); }
+    .rich li > ul { list-style: circle; }
+    .rich li > ul > li + li, .rich li > ol > li + li { margin-top: 2px; }
+    .rich li::marker { color: var(--text-faint); }
+    .rich .rich-h { font-size: 13px; font-weight: 650; color: var(--text-main); margin-top: 12px; margin-bottom: 4px; }
+    .rich > .rich-h:first-child { margin-top: 2px; }
+    .rich hr { border: 0; border-top: 1px solid var(--border-subtle); margin: 12px 0; }
     .rich strong { font-weight: 600; color: var(--text-main); }
     .rich code { padding: 1px 5px; border-radius: 5px; background: var(--code-bg); border: 1px solid var(--code-border);
       color: var(--code-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 500; }
@@ -765,9 +774,12 @@
     .th-card-decl { margin: 3px 0 0 23px; }
     .th-card-decl a { color: var(--text-sub); text-decoration: none; }
     .th-card-in { margin: 6px 0 0 23px; font-size: 13px; line-height: 1.65; color: var(--text-body); }
-    .th-card-kv { display: flex; gap: 8px; font-size: 12.5px; }
+    .th-card-kv { display: flex; gap: 8px; font-size: 12.5px; margin-top: 4px; }
     .th-card-k { color: var(--text-faint); flex-shrink: 0; }
     .th-card-v { color: var(--text-body); min-width: 0; white-space: pre-wrap; }
+    .th-card-sec { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border-subtle); }
+    .th-card-sec > .th-card-k { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 4px; }
+    .th-card-sec > .th-card-v { white-space: normal; }
     .th-priors { margin: 8px 0 0 23px; }
     .th-prior .th-fold { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
     .th-prior-body { margin: 4px 0 6px 14px; }

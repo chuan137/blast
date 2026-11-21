@@ -13,19 +13,13 @@ changes, and fill your `implementer` form.
   directory may be the task's git worktree (`.worktrees/<task>` on branch
   `blast/<task>`); the same rule applies there, and stay inside it.
 
-## Your `implementer` form
+## Role fields
 
-- **Inputs**: `goal` (what to build or fix and its acceptance criteria), optional
-  creator-locked `files` (target files), and upstream filled forms.
-- **Outputs you fill**:
-  - `summary` (`--summary`, required): one or two plain sentences stating what
-    changed and how it meets the goal.
-  - `pr` (`--field pr=<url-or-#num>`, optional unless required by this item's
-    form): the pull request when the item delivers one.
-  - Plus any custom fields listed under `The form you fill` in your prompt.
+- `files` (creator-locked input, optional): target files to change.
+- `pr` (`<url-or-#num>`, optional unless required): the pull request when delivering one.
 
 ```bash
 blast bb report \
-  --summary "<two sentences at most: what changed, and how it meets the goal>" \
-  --handoff "<files changed and why, verification commands and their results, what remains open>"
+  --summary "<what changed and how it meets the goal>" \
+  --attach "<structured changes, verification results, and open items>"
 ```

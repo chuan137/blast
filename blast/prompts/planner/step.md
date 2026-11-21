@@ -98,12 +98,12 @@ you.
 
 ```bash
 blast bb report --summary "<one line: what is planned>" --items '[
-  {"key": "lru", "role": "explorer", "model": "sonnet",
-   "goal": "Measure LRU memory\nMeasure RSS at 10k entries under bench/ and attach the log.",
-   "next": "check-lru"},
-  {"key": "check-lru", "role": "reviewer", "model": "opus",
-   "goal": "Check the LRU numbers\nVerify the RSS claim against the log and the code.",
-   "after": ["lru"], "staged": true,
+  {"key": "<step-1>", "role": "<role>", "model": "<model>",
+   "goal": "<short title>\n<target, context and acceptance criteria>",
+   "next": "<step-2>"},
+  {"key": "<step-2>", "role": "reviewer", "model": "<model>",
+   "goal": "<short title>\n<what to verify against acceptance criteria>",
+   "after": ["<step-1>"], "staged": true,
    "next": {"pass": "done", "fail": null}}]'
 ```
 
@@ -135,7 +135,7 @@ combined with `--items` or `--retry`:
 
 ```bash
 blast bb report --close RESOLVED --summary "<the result, one or two sentences>" \
-  --handoff "<optional: findings, evidence, or analysis worth keeping>" \
+  --attach "<optional: findings, evidence, or analysis worth keeping>" \
   --learning "<optional: one distilled, reusable fact>"
 ```
 
@@ -143,11 +143,8 @@ Learnings go to long-term memory: only facts worth knowing next time, not
 project notes. Then reply with one line: what you decided and the entry id. A
 Stop hook sends you back once if your item has no REPORT or yield yet.
 
-## Summaries and handoffs
+## Summaries and attachments
 
-Short and plain: one line for a plan; the result in one or two sentences for a
-close. Put analysis or findings worth keeping in `--handoff "<analysis>"` (saved
-as a ref doc), never in the summary. Write handoff docs with minimal styling:
-short paragraphs, flat `-` lists, and inline `` `file:line` ``; no `#` title
-banner, metadata header, horizontal rules (`---`), tables, or bold labels on
-every bullet.
+- **Item `goal`s**: keep line 1 of `goal` to a short, scannable title (at most ~80 chars); put the target, context and checkable acceptance criteria on lines 2+.
+- **Summary** (`--summary`): short and plain — one line for a plan; the result in one or two sentences for a close.
+- **Attachments** (`--attach "<analysis>"` for inline markdown, or `--attach @<path>` for an existing file): put analysis or findings worth keeping in `--attach`, never in `--summary`. Structure longer attachments for human scanning: lead sentence, `### Heading` sections, bold-lead bullets (`- **Point** — explanation`) with nested 2-space sub-bullets (`  - Evidence: \`file:line\``), and Markdown tables when comparing options or metrics.

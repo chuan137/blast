@@ -19,6 +19,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from ..core import headline
 from ..core.blackboard import _reply_refs
+from ..core.forms import GOAL_TITLE_MAX_CHARS, goal_title
 from ..core.items import (BLOCKED, REPORT, RETRY, Item, folded, item_schema, item_state, items_of, open_reply,
                           run_cost, yield_return)
 from .runner import RunContext
@@ -361,11 +362,17 @@ def yield_lines(yielded: Mapping[str, Any], resumed: bool) -> List[str]:
 
 
 def goal_body_lines(goal: Any) -> List[str]:
-    """Lines of ``goal`` after its first non-empty line (the title), when any exist."""
+    """Lines of ``goal`` after its title (the first non-empty line, or its truncated prefix when
+    the first line exceeds ``GOAL_TITLE_MAX_CHARS``), when any exist."""
     lines = str(goal or "").splitlines()
     for i, line in enumerate(lines):
-        if line.strip():
+        s = line.strip()
+        if s:
             rest = "\n".join(lines[i + 1:]).strip()
+            if len(s) > GOAL_TITLE_MAX_CHARS:
+                prefix = goal_title(s).rstrip("…")
+                leftover = s[len(prefix):].lstrip(" .!?;:,-–—").strip() if s.startswith(prefix) else s
+                rest = "\n\n".join(p for p in (leftover, rest) if p)
             return ["Goal:", _indent(rest)] if rest else []
     return []
 

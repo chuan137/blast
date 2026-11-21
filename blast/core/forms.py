@@ -16,10 +16,13 @@ FIELD_TYPES = ("text", "choice", "number", "ref")
 REF_KINDS = ("file", "record", "url", "pr", "commit")
 FILLERS = ("creator", "agent", "person")
 SUMMARY_MAX_CHARS = 1500
+PROSE_WALL_CHARS = 350
+GOAL_TITLE_MAX_CHARS = 120
 DONE = "done"
 
 _URL_RE = re.compile(r"^https?://\S+$")
 _PR_RE = re.compile(r"^(?:#?\d+|https?://\S+)$")
+_STRUCTURED_TEXT_RE = re.compile(r"(?:^|\n)\s*(?:[-*+]|\d+[.)]|#{1,6}|[|])\s")
 
 
 class FormRejected(ValueError):
@@ -237,10 +240,20 @@ def apply_template_diff(base: Template, diff: Mapping[str, Any]) -> Tuple[Field,
 
 
 def goal_title(goal: Any) -> str:
-    """An item's title: the first non-empty line of its goal."""
+    """An item's title: the first non-empty line of its goal. When the first line is an inline prompt
+    (> GOAL_TITLE_MAX_CHARS), cut cleanly at the first sentence or clause boundary so titles stay scannable."""
     for line in str(goal or "").splitlines():
-        if line.strip():
-            return line.strip()
+        s = line.strip()
+        if not s:
+            continue
+        if len(s) <= GOAL_TITLE_MAX_CHARS:
+            return s
+        m = re.search(r"[.!?](?=\s)", s[:GOAL_TITLE_MAX_CHARS])
+        if m and m.start() >= 16:
+            return s[:m.start()].strip()
+        cut = s[:GOAL_TITLE_MAX_CHARS + 1]
+        at = cut.rfind(" ")
+        return (cut[:at] if at >= 24 else s[:GOAL_TITLE_MAX_CHARS]).rstrip(" ,;:.-–—") + "…"
     return ""
 
 
@@ -248,12 +261,19 @@ def _empty(v: Any) -> bool:
     return v is None or v == "" or v == []
 
 
-def _check_scalar(f: Field, v: Any, errors: List[str]) -> None:
+def _check_scalar(f: Field, v: Any, errors: List[str], warnings: Optional[List[str]] = None) -> None:
     if f.type == "text":
         if not isinstance(v, str):
             errors.append(f"{f.name}: expected text")
-        elif f.name == "summary" and len(v.strip()) > SUMMARY_MAX_CHARS:
-            errors.append(f"{f.name}: longer than {SUMMARY_MAX_CHARS} chars; move the detail to an attachment")
+        else:
+            s = v.strip()
+            if f.name == "summary" and len(s) > SUMMARY_MAX_CHARS:
+                errors.append(f"{f.name}: longer than {SUMMARY_MAX_CHARS} chars; move the detail to an attachment")
+            elif f.name != "goal" and len(s) > PROSE_WALL_CHARS and not _STRUCTURED_TEXT_RE.search(s):
+                if warnings is not None:
+                    warnings.append(
+                        f"{f.name}: long prose wall ({len(s)} chars without bullets or headings); "
+                        "prefer bold-lead bullets (`- **Point** — detail`) and nested sub-bullets")
     elif f.type == "choice":
         if v not in f.options:
             errors.append(f"{f.name}: {v!r} is not one of {', '.join(f.options)}")
@@ -309,7 +329,7 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
             continue
         n_before = len(errors)
         for one in items:
-            _check_scalar(f, one, errors)
+            _check_scalar(f, one, errors, warnings)
         if len(errors) == n_before:
             form[name] = v
             bad.discard(name)

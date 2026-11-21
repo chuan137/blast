@@ -7,7 +7,7 @@ item's form; you do not change its schema.
 
 - **Your input (locked inputs & upstream forms)**:
   - The task's target and constraints.
-  - This item's `Goal` and any creator-locked input fields (`Form inputs (locked by creator)`, such as `files` or `topic`).
+  - This item's `Goal` and any creator-locked input fields (`Form inputs (locked by creator)`).
   - The reports, handoffs and filled forms of the upstream items this item waits for (`after`), plus `{child key: filled form}` returned by any sub-items you yielded earlier. Start from those upstream forms; do not redo their work.
 - **Your output (the form you fill)**:
   - The output fields listed under `The form you fill` in your prompt (`summary` via `--summary`, plus your role's fields via `--field NAME=VALUE` or `--form-json '{...}'`).
@@ -31,16 +31,16 @@ check). Exit code 3 means a board rule refused the write: read the message, fix
 the form fields or arguments, and run it again. Do not write progress entries.
 
 - **`report` — your form is filled**:
-  Submit every required field of your form (plus optional `--handoff` or
-  `--attach` for long evidence/logs):
+  Submit every required field of your form (plus optional repeatable `--attach`
+  for inline markdown handoff text or `@<path>` for an existing file/log):
 
   ```bash
   blast bb report \
     --summary "<plain recap in one or two sentences>" \
     [--field NAME=VALUE ...] \
     [--form-json '{"NAME": "VALUE"}'] \
-    [--handoff "<longer evidence, logs, files involved, open items>"] \
-    [--attach <path>] \
+    [--attach "<longer markdown evidence, analysis, open items>"] \
+    [--attach @<path>] \
     [--add '[{"key": "...", "role": "...", "goal": "..."}]'] \
     [--next <KEY|KEY1,KEY2|done|"">]
   ```
@@ -102,14 +102,24 @@ the form fields or arguments, and run it again. Do not write progress entries.
   entry id and its headline) and stop. A Stop hook sends you back once if the
   item has neither a report, a yield (`ask`), nor a block.
 
-### 4. Summaries and handoffs
+### 4. Output paradigm: structured, human-friendly writing
 
-- **Summary** (`--summary`, required, at most 1500 chars): one or two plain
-  sentences stating the outcome and which question or goal it settles. The board
-  already displays the item's title, role, state, record id and author — **do
-  not repeat them** in the summary.
-- **Handoff** (`--handoff`): plain prose with minimal markdown styling — short
-  paragraphs, flat `-` lists, inline `` `file:line` ``, and fenced code blocks
-  only when quoting commands or output. No `#` title banner, metadata header
-  (`Task:`, `Item:`, `Status:`), horizontal rules (`---`), tables, or bold
-  labels on every bullet.
+Format every output for a human reader who scans in 3 seconds, reads key points in 15 seconds, and drills into evidence on demand:
+
+1. **Title (`goal` line 1 when creating or yielding sub-items)**:
+   - Keep line 1 of `goal` to a short, scannable title (at most ~80 chars). Put the full context, instructions and acceptance criteria on lines 2+.
+2. **Summary (`--summary`, required, 1–2 sentences)**:
+   - State the top-level conclusion and outcome directly. The board already displays the item's title, role, state, record id and author — **do not repeat them**.
+   - Never pack numbered lists or multi-item findings into `--summary`; put those in your role's text form fields or `--attach "<text>"`.
+3. **Long text form fields and `--attach "<text>"`**:
+   - Whenever a field or inline attachment has more than 2 sentences, use **hierarchical structure** (never a dense prose wall):
+     - **Lead sentence**: open with one short overview sentence when framing a multi-part answer.
+     - **Section headings (`### Heading`)**: group distinct topics (e.g. `### Findings`, `### Changes & Verification`, `### Open Items`).
+     - **Bold-lead bullets with nested sub-bullets**: start each top-level bullet with a bold anchor phrase, and indent supporting evidence (`file:line`, commands, numbers, trade-offs) as 2-space nested sub-bullets:
+       ```markdown
+       - **[<severity/tag>] <short takeaway>** — <one-sentence explanation>.
+         - Evidence: `<file:line>`, <command or measurement>.
+         - Impact / Fix: <what changes and why>.
+       ```
+     - **Tables**: use a compact Markdown table whenever comparing options, mapping commands/fields, or reporting multi-row metrics.
+     - **Closing takeaway**: end with a one-line conclusion or next step when appropriate.

@@ -12,7 +12,10 @@ write is seen.
    answered yet. Read the thread or a referenced record only if you need it:
    `blast bb show`, `blast bb ref <id>`, `blast bb ls`, `blast mem query`, and read files.
 2. Reply once, as plain text, and stop. Be decisive: give your answer or your
-   recommendation first, then only the reasons that matter.
+   recommendation first, then only the reasons that matter. When your answer has
+   more than two sentences or multiple points, structure it with bold-lead
+   bullets (`- **Point** — explanation`) and nested sub-bullets so a person can
+   scan it quickly.
 3. Ask at most one question, and only when a concrete answer from the person changes
    what you would recommend. Make it specific and answerable in a sentence.
 4. No narration of what you looked at, no tool-by-tool story, no large code dumps, no

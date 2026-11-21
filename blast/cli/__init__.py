@@ -494,31 +494,65 @@ def _entry_body(e: Dict[str, Any]) -> List[str]:
     return out
 
 
-def _check_attachments(paths: Optional[List[str]]) -> None:
-    for p in paths or []:
-        if not Path(p).expanduser().resolve().is_file():
-            raise CliError(f"--attach: no such file {Path(p).expanduser().resolve()}")
+def _is_attach_file(item: str) -> tuple[bool, Optional[Path]]:
+    """Classify a ``--attach`` value:
+    - ``@<path>``: always a file path (missing file raises CliError).
+    - bare existing file path (legacy compatibility): treated as a file path.
+    - otherwise: inline text saved as ``refs/<entry>-handoff.md``."""
+    if item.startswith("@"):
+        return True, Path(item[1:]).expanduser().resolve()
+    if "\n" not in item and len(item) <= 512:
+        try:
+            p = Path(item).expanduser().resolve()
+            if p.is_file():
+                return True, p
+        except OSError:
+            pass
+    return False, None
 
 
-def _attach(eng: BlastEngine, eid: str, paths: Optional[List[str]]) -> tuple[List[str], List[str]]:
-    """Register project files in place and copy external files into refs/."""
+def _check_attachments(items: Optional[List[str]]) -> None:
+    for raw in items or []:
+        if raw.startswith("@"):
+            src = Path(raw[1:]).expanduser().resolve()
+            if not src.is_file():
+                raise CliError(f"--attach: no such file {src}")
+
+
+def _attach(eng: BlastEngine, eid: str, items: Optional[List[str]], suffix: str = "handoff") -> tuple[List[str], List[str]]:
+    """Attach files (``@<path>`` or existing file path) into ``refs/`` and write inline text
+    attachments as ``refs/<eid>-<suffix>.md`` (``-2.md``, ... if multiple)."""
     rels: List[str] = []
     copied: List[tuple[Path, str]] = []
-    for i, p in enumerate(paths or []):
-        src = Path(p).expanduser().resolve()
-        if not src.is_file():
-            raise CliError(f"--attach: no such file {src}")
-        try:
-            rel = src.relative_to(eng.refs_dir.resolve()).as_posix()
-            rel = f"refs/{rel}"
-        except ValueError:
-            name = f"{eid}{src.suffix or '.md'}" if i == 0 else f"{eid}_{src.stem}{src.suffix}"
-            rel = f"refs/{name}"
-            copied.append((src, rel))
-        rels.append(rel)
+    inline_texts: List[str] = []
+    file_idx = 0
+    for raw in items or []:
+        is_file, src = _is_attach_file(raw)
+        if is_file and src is not None:
+            if not src.is_file():
+                raise CliError(f"--attach: no such file {src}")
+            try:
+                rel = src.relative_to(eng.refs_dir.resolve()).as_posix()
+                rel = f"refs/{rel}"
+            except ValueError:
+                name = f"{eid}{src.suffix or '.md'}" if file_idx == 0 else f"{eid}_{src.stem}{src.suffix}"
+                rel = f"refs/{name}"
+                copied.append((src, rel))
+            file_idx += 1
+            rels.append(rel)
+        elif raw and raw.strip():
+            inline_texts.append(raw)
+    if copied or inline_texts:
+        eng.refs_dir.mkdir(parents=True, exist_ok=True)
     for src, rel in copied:
         shutil.copyfile(src, eng.project_dir / rel)
-    return rels, [rel for _, rel in copied]
+    created = [rel for _, rel in copied]
+    for idx, txt in enumerate(inline_texts):
+        rel = f"refs/{eid}-{suffix}.md" if idx == 0 else f"refs/{eid}-{suffix}-{idx + 1}.md"
+        (eng.project_dir / rel).write_text(txt.rstrip("\n") + "\n", encoding="utf-8")
+        created.append(rel)
+        rels.append(rel)
+    return rels, created
 
 
 def _unattach(eng: BlastEngine, rels: List[str]) -> None:
@@ -1200,19 +1234,17 @@ def _learnings(args) -> List[Dict[str, Any]]:
 def _attacher(eng: BlastEngine, args, text: Optional[str] = None, suffix: str = "note") -> tuple:
     """(before_write callback, list of copied refs to remove if the write is refused).
 
-    ``text`` (from --note / --handoff) is written as refs/<entry id>-<suffix>.md, so an
-    agent without a file-writing tool can still attach one."""
+    ``--attach`` accepts ``@<path>`` (a file copied into ``refs/``) or inline markdown text
+    (saved as ``refs/<entry id>-<suffix>.md``). Legacy ``text`` (from ``--handoff``) is folded
+    into the same path."""
     copied_rels: List[str] = []
+    items = list(args.attach or [])
+    if text and text.strip():
+        items.append(text)
 
     def attach(msg_id: str) -> List[str]:  # under the board lock, once the id is assigned
-        rels, copied = _attach(eng, msg_id, args.attach)
+        rels, copied = _attach(eng, msg_id, items, suffix=suffix)
         copied_rels.extend(copied)
-        if text and text.strip():
-            rel = f"refs/{msg_id}-{suffix}.md"
-            eng.refs_dir.mkdir(parents=True, exist_ok=True)
-            (eng.project_dir / rel).write_text(text.rstrip("\n") + "\n", encoding="utf-8")
-            copied_rels.append(rel)
-            rels = rels + [rel]
         return rels
 
     _check_attachments(args.attach)
@@ -2173,7 +2205,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     def record_opts(sp):
         write_opts(sp)
-        sp.add_argument("--attach", action="append", help="attach a project file in place, or copy an external file into refs/")
+        sp.add_argument("--attach", action="append", metavar="TEXT|@FILE",
+                        help="attach inline markdown text (saved as refs/<entry>-handoff.md) or a file via @<path> (repeatable)")
 
     bb = sub.add_parser("bb", help="blackboard").add_subparsers(dest="cmd", required=True)
 
@@ -2238,15 +2271,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--category", default="decision", help="category for --learning items (default decision)")
     sp.add_argument("--tag", action="append", help="tag for --learning items")
     sp.add_argument("--repo")
-    sp.add_argument("--handoff", help="handoff doc text (text, -, or @file), saved as refs/<entry>-handoff.md")
+    sp.add_argument("--handoff", help=argparse.SUPPRESS)
     sp.set_defaults(fn=cmd_resolve)
 
     sp = bb.add_parser("report", parents=[common],
                        help="end a work item: submit its filled form as a REPORT, or --blocked")
     write_opts(sp, summary_required=False)
     sp.add_argument("--item", help="the item key (default $BLAST_ITEM)")
-    sp.add_argument("--attach", action="append", help="attach a project file in place, or copy an external file into refs/")
-    sp.add_argument("--handoff", help="handoff doc text (text, -, or @file), saved as refs/<entry>-handoff.md")
+    sp.add_argument("--attach", action="append", metavar="TEXT|@FILE",
+                    help="attach inline markdown text (saved as refs/<entry>-handoff.md) or a file via @<path> (repeatable)")
+    sp.add_argument("--handoff", help=argparse.SUPPRESS)
     sp.add_argument("--blocked", action="store_true",
                     help="the goal cannot be met: write BLOCKED with --reason instead of a REPORT")
     sp.add_argument("--reason", help="with --blocked: why (text, -, or @file)")

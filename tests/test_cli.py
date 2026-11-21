@@ -1304,6 +1304,25 @@ def test_add_and_director_items_enforce_forms_and_accept_form_fields(run, engine
         run("bb", "report", "--summary", "Ok.", "--verdict", "ENDORSE", item="rev")
 
 
+def test_attach_accepts_inline_text_and_at_prefixed_files(run, engine, tmp_path):
+    _form_task(engine, Item("a", "Work", "explorer", next="done"))
+    log = tmp_path / "bench.log"
+    log.write_text("ok 10ms\n", encoding="utf-8")
+    # missing @file is rejected before writing
+    code, _, err = run("bb", "report", "--summary", "Done.", "--field", "findings=ok",
+                       "--attach", f"@{tmp_path / 'missing.log'}", item="a")
+    assert code != 0 and "no such file" in err
+    # @file attaches the file and plain string attaches inline markdown
+    code, _, err = run("bb", "report", "--summary", "Done.", "--field", "findings=ok",
+                       "--attach", f"@{log}", "--attach", "### Notes\n- **Checked** — all good.", item="a")
+    assert code == 0, err
+    rep = [e for e in _entries(engine) if e.get("action") == "REPORT"][-1]
+    assert len(rep["refs"]) == 2
+    assert any(r.endswith(".log") for r in rep["refs"])
+    md_ref = next(r for r in rep["refs"] if r.endswith("-handoff.md"))
+    assert "### Notes" in (engine.project_dir / md_ref).read_text(encoding="utf-8")
+
+
 def test_yield_hands_children_to_the_harness_and_ask_is_a_human_child(run, engine):
     _form_task(engine, Item("w", "Work", "explorer", next="done"))
     code, out, err = run("bb", "yield", "--items", json.dumps([{"key": "c", "goal": "Try B", "role": "explorer"}]), item="w")

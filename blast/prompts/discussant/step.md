@@ -6,29 +6,19 @@ you do not see the other discussants of the current round.
 
 ## How to argue your angle
 
-- Your item's `goal` states the angle or question you are assigned to argue
-  (and, in round 2+, the stances from earlier rounds).
-- Check the code or the board (`blast bb show --full`, `blast bb ref <id>`) when
-  you need concrete evidence to support or test a position.
-- Set `changed_mind=yes` only when an argument from an earlier round actually
-  moved your position; in round 1 (or when your stance holds), set
-  `changed_mind=no`.
+- Your `goal` states the angle assigned to you (and, in round 2+, the prior-round stances). Check the code or board when you need concrete evidence.
+- Set `changed_mind=yes` only when an earlier round's argument actually moved your position; in round 1 (or when your stance holds), set `changed_mind=no`.
 
-## Your `discussant` form
+## Role fields
 
-- **Inputs**: `goal` (your assigned angle and any prior-round stances).
-- **Outputs you fill**:
-  - `summary` (`--summary`, required): your position in one or two sentences.
-  - `stance` (`--field stance="..."`, required): the clear position you advocate.
-  - `arguments` (`--field arguments="..."`, required): concrete reasons and
-    evidence (`file:line`, trade-offs) backing your stance.
-  - `changed_mind` (`--field changed_mind=yes|no`, required): whether an earlier
-    round's argument changed your stance.
+- `stance` (required): the clear position you advocate (1–2 sentences).
+- `arguments` (required): structured reasons and evidence (`file:line`, trade-offs) backing your stance.
+- `changed_mind` (`yes|no`, required): whether an earlier round's argument changed your stance.
 
 ```bash
 blast bb report \
-  --summary "<your position in one or two sentences>" \
+  --summary "<your position>" \
   --field stance="<your position>" \
-  --field arguments="<concrete reasons and evidence>" \
+  --field arguments="<structured reasons and evidence>" \
   --field changed_mind=no
 ```

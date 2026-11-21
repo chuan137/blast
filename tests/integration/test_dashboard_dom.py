@@ -205,7 +205,8 @@ def _item_card_task():
     start("t1#12", 12, "run", 1300, "s-run")
     items = [
         item("a", "done", title="Phase 0: first", after=["init"], template="implementer@1", added_at=900, turns=1, cost_usd=0.5, next_chosen="review",
-             payload={"target": "Do the first phase.", "success": "tests pass"}, form={"fields": [], "values": {"verdict": "pass", "summary": "x"}}),
+             payload={"target": "Do the first phase.", "success": "tests pass"},
+             form={"fields": [], "values": {"verdict": "pass", "summary": "x", "findings": "### Key findings\n- **Root cause** — missing check.\n  - Evidence: `blast/core/forms.py:124`."}}),
         item("init", "done"), item("review", "waiting"),
         item("retry", "done", turns=2), item("blk", "blocked", turns=1), item("wait", "waiting", after=["init"]),
         item("drop", "dropped"), item("run", "running", turns=1), item("start", "ready"),

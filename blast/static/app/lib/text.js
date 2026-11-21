@@ -1,6 +1,42 @@
 // Turning agent text into markup: Markdown, inline code, file-path highlighting, entry leads.
 // Pure functions: strings in, HTML strings out.
 
+export function renderListBlock(lines, i, maxDepth) {
+  var isList = function(l) { return /^\s*([-*+]|\d+[.)])\s+/.test(l); };
+  var listIndent = function(l) { return (l.match(/^(\s*)/) || ['', ''])[1].replace(/\t/g, '  ').length; };
+  var entries = [];
+  for (; i < lines.length; i++) {
+    var l = lines[i];
+    if (!l || !l.trim()) break;
+    if (isList(l)) {
+      entries.push({ indent: listIndent(l), ordered: /^\s*\d/.test(l), text: l.replace(/^\s*([-*+]|\d+[.)])\s+/, '') });
+    } else if (/^\s{2,}\S/.test(l) && entries.length) {
+      entries[entries.length - 1].text += ' ' + l.trim();
+    } else {
+      break;
+    }
+  }
+  function build(idx, minIndent, depth) {
+    var ordered = entries[idx].ordered;
+    var tag = ordered ? 'ol' : 'ul';
+    var html = '<' + tag + '>';
+    while (idx < entries.length) {
+      var e = entries[idx];
+      if (e.indent < minIndent) break;
+      html += '<li>' + renderInline(e.text);
+      idx++;
+      while (idx < entries.length && entries[idx].indent > e.indent && depth < maxDepth) {
+        var sub = build(idx, entries[idx].indent, depth + 1);
+        html += sub.html;
+        idx = sub.nextIdx;
+      }
+      html += '</li>';
+    }
+    return { html: html + '</' + tag + '>', nextIdx: idx };
+  }
+  return { html: entries.length ? build(0, entries[0].indent, 1).html : '', nextIdx: i };
+}
+
 // Markdown Parser for ref files & docs: block-aware + rich inline token highlighting
 export function renderMarkdown(md) {
   if (!md || !md.trim()) return '<div class="text-[var(--text-faint)] italic">Empty file</div>';
@@ -43,13 +79,9 @@ export function renderMarkdown(md) {
       out.push('<h2>' + renderInline(line.trim().replace(/:$/, '')) + '</h2>');
       i++;
     } else if (isList(line)) {
-      var ordered = /^\s*\d/.test(line), items = [];
-      for (; i < lines.length && (isList(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length)); i++) {
-        if (isList(lines[i])) items.push(lines[i].replace(/^\s*([-*+]|\d+[.)])\s+/, ''));
-        else items[items.length - 1] += ' ' + lines[i].trim();
-      }
-      var tag = ordered ? 'ol' : 'ul';
-      out.push('<' + tag + '>' + items.map(function(it) { return '<li>' + renderInline(it) + '</li>'; }).join('') + '</' + tag + '>');
+      var listRes = renderListBlock(lines, i, 3);
+      out.push(listRes.html);
+      i = listRes.nextIdx;
     } else if (isTable(line)) {
       var rows = [];
       for (; i < lines.length && isTable(lines[i]); i++) rows.push(lines[i].trim().replace(/^\||\|$/g, '').split('|').map(function(c) { return c.trim(); }));
@@ -214,22 +246,26 @@ export function renderInline(t) {
   return t;
 }
 
-// Break single-line summaries with multiple inline labels ("Mapped: … . Plan: … . Blocker: …"
-// or "a/b: … . c: … . d: …") into separate lines so each clause reads as its own row.
+// Break single-line summaries with multiple inline labels ("Mapped: … . Plan: … . Blocker: …",
+// "a/b: … . c: … . d: …", or numbered/coded clauses like "(1) … (2) …", "F1 HIGH … . F2 MED …")
+// into separate lines so each clause reads as its own row.
 export function expandClauses(text) {
-  return String(text || '').replace(
-    /([.;])\s+(?=(?:[a-z](?:\/[a-z])?:|\([a-z0-9]\)|\b(?:Mapped|Plan|Blocker|Precondition[^:.\n]{0,24}|Finding|Findings|Fix|Result|Outcome|Cause|Root cause|Note|Warning|Error|Caveat|Risk|Next|Decision|Scope|Trigger|Context|Timeout|Auth):)\s)/g,
-    '$1\n'
-  );
+  return String(text || '')
+    .replace(
+      /([.;])\s+(?=(?:[a-z](?:\/[a-z])?:|\([a-z0-9]{1,2}\)|\b(?:[FBMP]\d+\s+(?:HIGH|MED(?:IUM)?|LOW)\b|Mapped|Plan|Blocker|Precondition[^:.\n]{0,24}|Finding|Findings|Fix|Result|Outcome|Cause|Root cause|Note|Warning|Error|Caveat|Risk|Next|Decision|Scope|Trigger|Context|Timeout|Auth):?)\s)/g,
+      '$1\n'
+    )
+    .replace(/([:;])\s+(\(1\)\s)/g, '$1\n$2');
 }
 
-// Block-level Markdown for entry summaries: paragraphs, headings, lists,
-// fenced code, quotes and pipe tables. Everything is escaped first.
+// Block-level Markdown for entry summaries and form fields: paragraphs, headings,
+// nested lists, horizontal rules, fenced code, quotes and pipe tables. Everything is escaped first.
 export function renderRich(md) {
   var lines = expandClauses(md || '').replace(/\r\n?/g, '\n').split('\n');
   var out = [], i = 0;
   var isList = function(l) { return /^\s*([-*+]|\d+[.)])\s+/.test(l); };
   var isTable = function(l) { return /^\s*\|.*\|\s*$/.test(l); };
+  var isHr = function(l) { return /^\s*(?:---+|\*\*\*+)\s*$/.test(l); };
   var isClause = function(l) { return /^(?:[a-z](?:\/[a-z])?:|[A-Z][A-Za-z0-9 /_-]{1,36}:|\([a-z0-9]\))\s/.test((l || '').trim()); };
   while (i < lines.length) {
     var line = lines[i];
@@ -239,17 +275,16 @@ export function renderRich(md) {
       for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
       i++;
       out.push('<pre><code>' + escapeHtml(code.join('\n')) + '</code></pre>');
+    } else if (isHr(line)) {
+      out.push('<hr>');
+      i++;
     } else if (/^#{1,6}\s/.test(line)) {
       out.push('<p class="rich-h">' + renderInline(line.replace(/^#+\s*/, '')) + '</p>');
       i++;
     } else if (isList(line)) {
-      var ordered = /^\s*\d/.test(line), items = [];
-      for (; i < lines.length && (isList(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length)); i++) {
-        if (isList(lines[i])) items.push(lines[i].replace(/^\s*([-*+]|\d+[.)])\s+/, ''));
-        else items[items.length - 1] += ' ' + lines[i].trim();
-      }
-      var tag = ordered ? 'ol' : 'ul';
-      out.push('<' + tag + '>' + items.map(function(it) { return '<li>' + renderInline(it) + '</li>'; }).join('') + '</' + tag + '>');
+      var listRes = renderListBlock(lines, i, 3);
+      out.push(listRes.html);
+      i = listRes.nextIdx;
     } else if (isTable(line)) {
       var rows = [];
       for (; i < lines.length && isTable(lines[i]); i++) rows.push(lines[i].trim().replace(/^\||\|$/g, '').split('|').map(function(c) { return c.trim(); }));
@@ -268,7 +303,7 @@ export function renderRich(md) {
     } else {
       var para = [lines[i++].trim()];
       for (; i < lines.length && lines[i].trim() && !/^\s*```/.test(lines[i]) && !/^#{1,6}\s/.test(lines[i])
-             && !isList(lines[i]) && !isTable(lines[i]) && !/^\s*>/.test(lines[i]) && !isClause(lines[i]); i++) {
+             && !isHr(lines[i]) && !isList(lines[i]) && !isTable(lines[i]) && !/^\s*>/.test(lines[i]) && !isClause(lines[i]); i++) {
         para.push(lines[i].trim());
       }
       out.push('<p>' + renderInline(para.join(' ')) + '</p>');
