@@ -1,0 +1,126 @@
+# Step Outputs and Diff
+
+Status: decided (chair, t33.14); not built. Design spec. The phased plan is [step-outputs-and-diff-plan.md](step-outputs-and-diff-plan.md).
+
+Rules applied: 1 entity = 1 mental model in every view, N=0 is clean, deletions are explicit, no patch seams. (`.agents/skills/design/SKILL.md` is absent from this repo; these rules come from the t33 task constraints.)
+
+## Problem
+
+A step's useful output is *why it did it* and *what it changed*. Today:
+
+1. **Per-step diffs are wrong.** `gitsnap` diffs against the `HEAD` read at launch. Implementers leave work uncommitted, so every later step in the same worktree shows the cumulative diff, not its own. Untracked files are missed.
+2. **The same diff renders three ways** (`story.js` `.ch-diff`, `changes.js` `DiffFile`, `dashboard.html` `openDiffFile`) with colliding CSS (`.d-*`, `.ch-*`).
+3. **Reading a diff costs N+1 clicks**: open the list, then click each file.
+4. **Result does not show the deliverable.** It shows the summary and a handoff link; the task's total change is not visible.
+5. **Agents never see the diff.** `diff_ref` is written but not surfaced to downstream prompts or `blast bb show`. The handoff (`--attach`) is treated as primary evidence.
+
+## Core Model: a step is a commit
+
+| Commit | Step | Audience use |
+|---|---|---|
+| message | `summary`: why, and the key takeaway | read first, by humans and agents |
+| diff | `git`: exactly what changed in this step | the primary "what changed" |
+| notes (optional) | handoff attachments (`--attach`) | overflow evidence only |
+
+One entity, one model: the **Diff** is a single object (`{files[{path,status,added,deleted}], stat, diff_ref}`) rendered by a single component, with a **scope**: *step* (one item's run) or *task* (everything the task changed). Result is the same view at task scope. No real commits are made; the "uncommitted for review" rule stays.
+
+## Rules and Mechanics
+
+### Per-step diff capture (backend)
+
+- **Trees, not commits.** At item launch and at finish the harness computes a tree with `git write-tree` on a throwaway `GIT_INDEX_FILE` after `git add -A` (honours `.gitignore`, includes untracked files). The real index and branch are untouched.
+- **Diff = pre tree → post tree** (`git diff <pre> <post>`). Both trees are pinned as `refs/blast/<task>/<item>/pre` and `.../post` so they survive gc.
+- **Recorded shape**, replacing the old `git` dict wholesale:
+  `step.git = {base_tree, tree, diff_ref, files:[{path,status,added,deleted}], stat, shared}`.
+  `diff_ref` is the existing `refs/<task>/<key>.diff` file.
+- **`shared`**: true when this step's run interval overlaps another step's in the same worktree. Attribution is then approximate; the UI shows a visible "shared worktree: changes may include parallel steps" note. Exact isolation would need a worktree per parallel item (scheduler change, out of scope).
+- **Task total** is one derived function in `gitstate.py`: merge-base of the base branch → current worktree tree; once merged, base → the merge commit. It returns the same file shape through the same `parse_diff`. Never stored per step. (Chosen over "first step's base_tree → latest tree" because it also covers commits made outside steps.)
+- **No git / non-repo cwd**: `step.git` is absent. No placeholders.
+
+### One Diff component (UI)
+
+- Lives in `changes.js`; mounted **only** in the right Changes tab. There is no second renderer.
+- Rendering: parsed hunks, two line-number gutters, per-file syntax highlighting (vendored highlight.js, by extension, lazily for expanded files), all files in one scroll, sticky file headers with `+A −D` and collapse, big or binary files start collapsed, theme via CSS vars `--diff-add` / `--diff-del` (light and dark), per-file horizontal scroll plus a wrap toggle. Unified view only. Intra-line highlights are an optional later polish.
+- **One route:** `openDiff(source, path?)` opens the inspector on the Changes tab, sets `source` (step item or task) and optional focus file, and syncs to the URL. Every entry point calls it: Timeline `.sb-diff`, Item Thread, Right Timeline, Result. File names are anchors into the same view (scroll to file), never a different view. N files = 1 click.
+- The centre file tabs no longer show diffs. The diff is the main object and has its own tab.
+
+### Result card
+
+Order, top to bottom:
+
+1. **Summary** (the why).
+2. **Changes row**: `+A −D · N files · <branch> · <state>` and a "Review all changes" button → `openDiff(task)`.
+3. **Deliverables**: changed files (each a diff anchor), then the existing `taskArtifacts` (reused, not a second list).
+4. Merge / review chips.
+5. **Handoff** last.
+
+`dashboard.py` composes a lazy, cached `result` block from `gitstate`; no new git logic.
+
+### Agent context
+
+- One shared formatter feeds `after_lines` (`prompting.py`) and `blast bb show`:
+  `summary`, then `diff: refs/<task>/<key>.diff (N files, +a/-b)` (omitted when the step has no diff), then form fields, then `handoff:` only when present. `bb show` also prints the task total line.
+- Diffs are never inlined in prompts; agents open the ref when they need it.
+- `worker_common.md`: a report is a commit: the summary is the message, the diff is recorded automatically, `--attach` only for evidence that does not fit. Reviewer `step.md`: open the diff ref first. Planner `step.md`: route on summaries and stats.
+- `forms.py` summary advice is commit style (why + takeaway); the 1500-char cap stays.
+- The CLI `--handoff` flag goes away; `--attach` is the single path (see [cli-simplification.md](cli-simplification.md)). Old records with handoff refs still render.
+
+## Wireframes and N=0
+
+Step diff (Changes tab, reached from any entry point):
+
+```
+┌ Changes · t33/impl · +42 −7 · 3 files  [shared worktree note if shared] ┐
+│ ▾ blast/agents/gitsnap.py            +30 −5          (sticky header)    │
+│   41 41 │ def snapshot(cwd):                                            │
+│      42 │+    tree = _write_tree(cwd)                                   │
+│ ▸ tests/test_gitsnap.py              +12 −2          (collapsed: large) │
+│ ▸ assets/logo.png                    binary          (collapsed)        │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+Result card:
+
+```
+┌ Result ─────────────────────────────────────────────┐
+│ Why: tree-pair per-step diffs; one Diff view.       │
+│ Changes  +120 −34 · 6 files · blast/t33 · unmerged  │
+│                              [Review all changes]   │
+│ Deliverables  gitsnap.py · changes.js · … · report  │
+│ [merge] [review: pass]                              │
+│ handoff: refs/t33.5-handoff.md                      │
+└─────────────────────────────────────────────────────┘
+```
+
+| N=0 case | Behaviour |
+|---|---|
+| Step changed no files | No diff ref line for agents, no Diff entry in UI, no `+0 −0`. |
+| Task changed no files (docs, decisions) | No Changes row, no "Review all changes". Handoff docs and decision form fields move up into Deliverables. |
+| No git / not a repo | `git` absent; same as above. |
+| No artifacts and no diff | Result is the summary alone. |
+
+Consistency: Timeline, Item Thread, Right Timeline and Result show the same object through `openDiff`; Result differs only by scope.
+
+## Explicit Simplifications and Deletions
+
+Backend (`blast/agents/gitsnap.py`, `blast/agents/runner.py`, `blast/harness/gitstate.py`):
+- `gitsnap`: the `commits` loop, `head`/`base` commit fields, diff-against-`HEAD`.
+- `runner.py`: the `HEAD` base read at launch (`gitsnap.head(cwd)`); the flat writer in `_record_git`.
+- `gitstate.task_diff`: the three-way sources collapse into one path.
+
+Frontend:
+- `story.js`: Diff/Changes inline, `m.changes` mount, `fetchDiff`, `.ch-diff` usage.
+- `models.js`: `changesModel`.
+- `item-view.js`: local Changes / `th-changes` raw-ref open.
+- `dashboard.html`: `openDiffFile`, `diffKey` / `diffOfKey`, the `diff:` file-tab branch; `index.js` `renderDiffFile` export and its test in `tests/integration/js/components.mjs`.
+- CSS: `.ch-diff`, `.d-*`, `.th-changes`, and the duplicate `.ch-file` / `.ch-add` / `.ch-del` blocks → one block.
+
+CLI / prompts: `--handoff` flag, its usage text, hint, guard lists and fold code.
+
+Not done (kept small): split view, intra-line highlights (optional later), per-item worktrees, virtualization.
+
+## Open risks
+
+- Shared worktrees stay approximate (`shared` note only).
+- Large diffs: size cap and collapse by default; virtualization may be needed later.
+- Per-line highlighting misses multi-line strings and comments; accepted for review.
