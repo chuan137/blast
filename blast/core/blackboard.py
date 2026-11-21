@@ -50,6 +50,7 @@ from .errors import (
     TaskExistsError,
     TurnOrderError,
 )
+from .config import new_task_max_cost
 from .settings import RUN_IDLE, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, describe, merge_settings, read_settings, write_settings
 from .items import (
     AUTO_TAG,
@@ -57,7 +58,6 @@ from .items import (
     CLOSED,
     REVIEW_VERDICTS,
     DEFAULT_HARNESS_AUTHOR,
-    DEFAULT_MAX_COST_USD,
     DROP,
     HOLD,
     HUMAN_REPLY,
@@ -598,7 +598,8 @@ class BlackboardMixin:
                 # A task that runs items is capped even when it is tagged auto later (a person adds
                 # the items first): auto tasks and flow tasks.
                 if auto or max_cost_usd is not None or flow is not None:
-                    fields["max_cost_usd"] = float(max_cost_usd if max_cost_usd is not None else DEFAULT_MAX_COST_USD)
+                    fields["max_cost_usd"] = float(max_cost_usd if max_cost_usd is not None
+                                                  else new_task_max_cost(self.blackboard_file.parent.parent.parent))
                 entry = new_record(EVENT, TASK_CREATED, eid, task, **fields)
                 if auto:  # the planner runs it: its settings start it (the file first: the record makes the task visible)
                     write_settings(self.blackboard_file, task, merge_settings(read_settings(self.blackboard_file, task),

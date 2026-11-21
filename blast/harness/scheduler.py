@@ -209,6 +209,9 @@ class Scheduler:
         self.alive = alive
         self.live = LiveRuns()
         self.specs: Dict[str, RoleSpec] = {}
+        # The server's default runs per item (settings.json ``max_attempts``; None: each item's own); a task's
+        # own setting wins over it.
+        self.max_attempts: Optional[int] = None
         self.handlers: Dict[str, Optional[Handler]] = {}
         self._on_idle_fn = on_idle or default_on_idle
         # (project, task, step) -> id of the task's last record when that step failed: the scan skips the
@@ -265,6 +268,17 @@ class Scheduler:
         self.handlers[spec.name] = handler
         return self
 
+    def respec(self, specs: Iterable[RoleSpec], *, max_attempts: Any = ...) -> None:
+        """Swap in new specs for the roles already subscribed (an unknown name is ignored, a role is never
+        added or removed here). Runs in flight keep the spec they started with; the next run, and the next
+        slot check, use the new one. ``max_attempts``: the server's default attempt limit (None: each item's own)."""
+        for spec in specs:
+            if spec.name in self.specs:
+                self.specs[spec.name] = spec
+        if max_attempts is not ...:
+            self.max_attempts = max_attempts
+        self.poke()
+
     def poke(self) -> None:
         """Scan now (call after writing to a board yourself)."""
         self._wake.set()
@@ -299,8 +313,7 @@ class Scheduler:
     def _item_gates(self) -> Sequence[ItemGate]:
         """The deterministic gates (deps, roles, retry, writer, session), re-run under the board lock."""
         agents = self._agent_roles if self._agent_roles is not None else frozenset(self.specs)
-        limits = {name: spec.max_attempts for name, spec in self.specs.items()}
-        return item_gates(self.roles(), agents, limits, default_role=self._director_role())
+        return item_gates(self.roles(), agents, lambda: self.max_attempts, default_role=self._director_role())
 
     def _director_role(self) -> Optional[str]:
         """The subscribed role that directs (``RoleSpec.directs``; the first by name if several): it

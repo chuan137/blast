@@ -18,11 +18,14 @@ def path(home: Path) -> Path:
     return Path(home) / FILE
 
 
-def write(home: Path, *, agents: bool, started: Optional[float] = None) -> None:
-    """Record this process as the server (atomic replace)."""
+def write(home: Path, *, agents: bool, started: Optional[float] = None, info: Optional[dict] = None) -> None:
+    """Record this process as the server (atomic replace). ``info``: what is fixed at start (the flags that
+    pin settings, the read-only server and environment values); the heartbeat carries it on."""
     now = time.time()
     data = {"pid": os.getpid(), "started": started if started is not None else now, "heartbeat": now,
             "agents": agents}
+    if info:
+        data["info"] = info
     p = path(home)
     tmp = p.with_name(FILE + f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data), encoding="utf-8")
@@ -35,7 +38,7 @@ def beat(home: Path) -> None:
         data = json.loads(path(home).read_text(encoding="utf-8"))
         if data.get("pid") != os.getpid():
             return
-        write(home, agents=bool(data.get("agents")), started=data.get("started"))
+        write(home, agents=bool(data.get("agents")), started=data.get("started"), info=data.get("info"))
     except (OSError, ValueError):
         pass
 
@@ -90,3 +93,18 @@ def problem(home: Path, now: Optional[float] = None) -> Optional[str]:
     if started < source_mtime():
         return f"blast-server (pid {pid}) runs older code than the installed blast source: restart blast-server."
     return None
+
+
+def status(home: Path, now: Optional[float] = None) -> dict:
+    """What server.json says, for the dashboard: ``running`` (a live pid, scanned recently), pid, started,
+    heartbeat, stale, and ``info`` (the start-time facts; {} when no live server wrote them)."""
+    now = time.time() if now is None else now
+    try:
+        data = json.loads(path(home).read_text(encoding="utf-8"))
+        pid, started, beat_at = int(data["pid"]), float(data["started"]), float(data["heartbeat"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"running": False, "pid": None, "started": None, "heartbeat": None, "stale": False, "info": {}}
+    stale = now - beat_at > STALE_AFTER
+    running = _alive(pid) and not stale
+    return {"running": running, "pid": pid, "started": started, "heartbeat": beat_at, "stale": stale,
+            "info": data.get("info") or {} if running else {}}

@@ -174,7 +174,8 @@ def planner_spec(*, model: Optional[str] = PLANNER_MODEL, timeout: float = PLANN
             return comment_command(ctx, role=PLANNER, model=ctx.model or model, claude_bin=claude_bin,
                                    budget=comment_budget)
         return claude_command(ctx, role=PLANNER, prompt=planner_prompt(ctx), system=planner_system(ctx, limits),
-                              tools=PLANNER_TOOLS, allowed=PLANNER_ALLOWED, model=model, claude_bin=claude_bin)
+                              tools=PLANNER_TOOLS, allowed=PLANNER_ALLOWED, model=ctx.model or model,
+                              claude_bin=claude_bin)
 
     def env(ctx: RunContext) -> Dict[str, str]:
         return {**role_env(ctx), AVAILABLE_ROLES_ENV: ",".join(limits.roles)}
@@ -201,11 +202,12 @@ def explorer_system(ctx: RunContext) -> str:
 
 
 def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXPLORER_TIMEOUT,
-                  claude_bin: str = "claude", **kw) -> RoleSpec:
+                  claude_bin: str = "claude", comment_budget: float = COMMENT_BUDGET_USD, **kw) -> RoleSpec:
     """``model`` is the default; an item that names a model runs on that one."""
     def command(ctx: RunContext) -> List[str]:
         if is_comment_turn(ctx):
-            return comment_command(ctx, role=EXPLORER, model=ctx.model or model, claude_bin=claude_bin)
+            return comment_command(ctx, role=EXPLORER, model=ctx.model or model, claude_bin=claude_bin,
+                                   budget=comment_budget)
         return claude_command(ctx, role=EXPLORER, prompt=_item_prompt(ctx, EXPLORER), system=explorer_system(ctx),
                               tools=EXPLORER_TOOLS, allowed=EXPLORER_ALLOWED, model=ctx.model or model,
                               claude_bin=claude_bin)
@@ -223,13 +225,14 @@ def implementer_system(ctx: RunContext) -> str:
 
 
 def implementer_spec(*, model: Optional[str] = IMPLEMENTER_MODEL, timeout: float = IMPLEMENTER_TIMEOUT,
-                     claude_bin: str = "claude", **kw) -> RoleSpec:
+                     claude_bin: str = "claude", comment_budget: float = COMMENT_BUDGET_USD, **kw) -> RoleSpec:
     """Does one work item that changes the working tree, and ends it with a REPORT or
     ``--blocked``. Item runs only. ``writes``: the scheduler runs one writing item per task at a
     time, and (``max_per_cwd``) one implementer per working tree."""
     def command(ctx: RunContext) -> List[str]:
         if is_comment_turn(ctx):
-            return comment_command(ctx, role=IMPLEMENTER, model=ctx.model or model, claude_bin=claude_bin)
+            return comment_command(ctx, role=IMPLEMENTER, model=ctx.model or model, claude_bin=claude_bin,
+                                   budget=comment_budget)
         if not is_item_run(ctx):
             raise ValueError("the implementer runs work items only")
         return claude_command(ctx, role=IMPLEMENTER, prompt=worker_prompt(ctx), system=implementer_system(ctx),
@@ -244,7 +247,8 @@ def implementer_spec(*, model: Optional[str] = IMPLEMENTER_MODEL, timeout: float
 
 # -- chair and discussant ---------------------------------------------------------------
 
-def _meeting_spec(role: str, model: Optional[str], timeout: float, claude_bin: str, **kw) -> RoleSpec:
+def _meeting_spec(role: str, model: Optional[str], timeout: float, claude_bin: str,
+                  comment_budget: float = COMMENT_BUDGET_USD, **kw) -> RoleSpec:
     def system(ctx: RunContext) -> str:
         return (f"You are {ctx.author}, the {role} for blast task {ctx.task}. You run headless: nobody answers "
                 f"in this session, so a question goes to a person with `blast bb ask`.\n\n"
@@ -252,7 +256,8 @@ def _meeting_spec(role: str, model: Optional[str], timeout: float, claude_bin: s
 
     def command(ctx: RunContext) -> List[str]:
         if is_comment_turn(ctx):
-            return comment_command(ctx, role=role, model=ctx.model or model, claude_bin=claude_bin)
+            return comment_command(ctx, role=role, model=ctx.model or model, claude_bin=claude_bin,
+                                   budget=comment_budget)
         if not is_item_run(ctx):
             raise ValueError(f"the {role} runs work items only")
         return claude_command(ctx, role=role, prompt=worker_prompt(ctx), system=system(ctx),
@@ -265,15 +270,15 @@ def _meeting_spec(role: str, model: Optional[str], timeout: float, claude_bin: s
 
 
 def chair_spec(*, model: Optional[str] = "opus", timeout: float = EXPLORER_TIMEOUT,
-               claude_bin: str = "claude", **kw) -> RoleSpec:
+               claude_bin: str = "claude", comment_budget: float = COMMENT_BUDGET_USD, **kw) -> RoleSpec:
     """Chairs a meeting: yields rounds of ``discussant`` items and resumes with their forms."""
-    return _meeting_spec(CHAIR, model, timeout, claude_bin, **kw)
+    return _meeting_spec(CHAIR, model, timeout, claude_bin, comment_budget, **kw)
 
 
 def discussant_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXPLORER_TIMEOUT,
-                    claude_bin: str = "claude", **kw) -> RoleSpec:
+                    claude_bin: str = "claude", comment_budget: float = COMMENT_BUDGET_USD, **kw) -> RoleSpec:
     """Takes part in one round of a meeting and fills a stance form."""
-    return _meeting_spec(DISCUSSANT, model, timeout, claude_bin, **kw)
+    return _meeting_spec(DISCUSSANT, model, timeout, claude_bin, comment_budget, **kw)
 
 
 SPECS: Dict[str, Callable[..., RoleSpec]] = {CHAIR: chair_spec, DISCUSSANT: discussant_spec,

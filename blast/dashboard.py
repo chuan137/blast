@@ -10,7 +10,7 @@ import re
 import threading
 from importlib import resources
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from .core import SUMMARY_MAX_CHARS, compact_record, entry_text, iter_board_records, write_locked
 from .core.common import (
@@ -434,6 +434,34 @@ def model_defaults(specs: Any) -> Dict[str, str]:
     """role -> the model the server runs it on when neither task nor item names one (its spec's
     model); roles the server does not run, or lets Claude Code pick for, are left out."""
     return {name: spec.model for name, spec in dict(specs or {}).items() if spec.model}
+
+
+def settings_view(home: Path, pinned: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """The server-wide settings for the page: every editable key with its live value (default < settings.json
+    < pinned flag, computed now from the file) and where it came from, then the read-only server and
+    environment rows. ``pinned``: the explicit flags of the in-process server; None reads them from
+    server.json, where the running server wrote them at start (nothing editable is cached there)."""
+    from .core import config, liveness
+
+    server = liveness.status(home)
+    info = server.pop("info")
+    if pinned is None:
+        pinned = info.get("pinned") or {}
+    resolved = config.resolve(config.read_config(home), pinned)
+    keys: List[Dict[str, Any]] = []
+    for dotted, k in config.KEYS.items():
+        value, source = resolved[dotted]
+        row: Dict[str, Any] = {"key": dotted, "label": k.label, "value": value, "default": k.default,
+                               "source": source, "editable": source != config.SOURCE_FLAG, "effect": k.effect}
+        if source == config.SOURCE_FLAG:
+            row["flag"] = k.flag
+        if k.type == "model":
+            row["choices"] = list(config.model_choices(k.role or ""))
+        else:
+            row["min"], row["max"] = k.min, k.max
+        keys.append(row)
+    keys.extend(info.get("readonly") or [])
+    return {"keys": keys, "server": server, "file": str(config.config_path(home))}
 
 
 _fold_cache: Dict[str, Tuple[Tuple[int, int], List[Dict[str, Any]], set[str]]] = {}

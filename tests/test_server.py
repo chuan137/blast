@@ -184,3 +184,91 @@ class TestDefaultEmbedder:
         monkeypatch.delenv("BLAST_EMBED_URL", raising=False)
         monkeypatch.setattr(embeddings, "DEFAULT_URL", "http://127.0.0.1:9")
         assert isinstance(embeddings.default_embedder(), LocalEmbedder)
+
+
+# -- /api/settings ----------------------------------------------------------------------------
+
+def _settings(url, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url + "/api/settings", data=data, headers={"Content-Type": "application/json"})
+    try:
+        with embeddings._DIRECT.open(req, timeout=5) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def _row(view, key):
+    return next(k for k in view["keys"] if k["key"] == key)
+
+
+def _live_server_json(home, **info):
+    import os
+    import time
+    (home / "server.json").write_text(json.dumps({"pid": os.getpid(), "started": time.time(),
+                                                  "heartbeat": time.time(), "agents": True, "info": info}))
+
+
+def test_get_settings_shape_and_defaults(server, tmp_path):
+    status, view = _settings(server.url)
+    assert status == 200 and view["file"] == str(tmp_path / "settings.json")
+    assert view["server"]["running"] is False
+    row = _row(view, "roles.explorer.model")
+    assert row == {"key": "roles.explorer.model", "label": "explorer model", "value": "sonnet", "default": "sonnet",
+                   "source": "default", "editable": True, "effect": "next run",
+                   "choices": row["choices"]} and "opus" in row["choices"]
+    t = _row(view, "roles.explorer.timeout")
+    assert (t["min"], t["max"], t["value"]) == (60, 7200, 900.0)
+    assert _row(view, "new_task.max_cost_usd")["effect"] == "next declare"
+
+
+def test_post_settings_writes_the_file_returns_the_view_and_null_resets(server, tmp_path):
+    status, view = _settings(server.url, {"changes": {"roles.explorer.model": "opus", "max_attempts": 4}})
+    assert status == 200
+    assert json.loads((tmp_path / "settings.json").read_text()) == {"max_attempts": 4, "roles": {"explorer": {"model": "opus"}}}
+    assert _row(view, "roles.explorer.model")["value"] == "opus" and _row(view, "max_attempts")["source"] == "file"
+    assert _settings(server.url)[1] == view                                    # the GET computes the same live
+    status, view = _settings(server.url, {"changes": {"max_attempts": None}})
+    assert status == 200 and _row(view, "max_attempts")["source"] == "default"
+    assert "max_attempts" not in json.loads((tmp_path / "settings.json").read_text())
+
+
+def test_post_settings_applies_at_once_when_the_scheduler_is_in_process(server):
+    calls = []
+    server.reconfigure = lambda: calls.append(1)
+    assert _settings(server.url, {"changes": {"max_attempts": 5}})[0] == 200
+    assert calls == [1]
+    assert _settings(server.url, {"changes": {"max_attempts": 99}})[0] == 400
+    assert calls == [1]                                                        # a refused change applies nothing
+
+
+def test_post_settings_refuses_unknown_bad_and_empty(server, tmp_path):
+    status, body = _settings(server.url, {"changes": {"nope": 1}})
+    assert status == 400 and "nope" in body["error"]
+    assert _settings(server.url, {"changes": {"roles.explorer.model": "gpt"}})[0] == 400
+    assert _settings(server.url, {"changes": {}})[0] == 400
+    assert _settings(server.url, {})[0] == 400
+    assert not (tmp_path / "settings.json").exists()
+
+
+def test_a_key_a_flag_pins_is_409_and_shown_read_only(server, tmp_path):
+    _live_server_json(tmp_path, pinned={"roles.explorer.model": "haiku"},
+                      readonly=[{"key": "server.port", "label": "port", "value": 8765, "source": "flag",
+                                 "editable": False, "effect": "restart", "hint": ""}])
+    status, view = _settings(server.url)
+    row = _row(view, "roles.explorer.model")
+    assert view["server"]["running"] is True
+    assert (row["value"], row["source"], row["editable"], row["flag"]) == ("haiku", "flag", False, "--explorer-model")
+    assert _row(view, "server.port")["editable"] is False
+    status, body = _settings(server.url, {"changes": {"roles.explorer.model": "opus", "max_attempts": 4}})
+    assert status == 409 and "--explorer-model" in body["error"]
+    assert not (tmp_path / "settings.json").exists()                           # nothing written
+
+
+def test_a_stale_server_json_reports_not_running_and_its_pins_do_not_apply(server, tmp_path):
+    import os
+    (tmp_path / "server.json").write_text(json.dumps({"pid": os.getpid(), "started": 1.0, "heartbeat": 1.0, "agents": True,
+                                                      "info": {"pinned": {"roles.explorer.model": "haiku"}}}))
+    status, view = _settings(server.url)
+    assert view["server"]["running"] is False and view["server"]["stale"] is True
+    assert _row(view, "roles.explorer.model")["source"] == "default"

@@ -193,8 +193,10 @@ def test_spawn_failures_are_recorded_and_retry_budget_stops_hot_loop(home):
     eng = _eng(home, "alpha")
     _item_task(eng, None)
     spec = RoleSpec(name=EXPLORER, author="claude-explorer",
-                    command=lambda ctx: ["/nonexistent/claude"], max_attempts=2)
-    scheduler = Scheduler(home, interval=0.02, alive=DEAD, on_idle=NO_IDLE).subscribe(spec).start()
+                    command=lambda ctx: ["/nonexistent/claude"])
+    scheduler = Scheduler(home, interval=0.02, alive=DEAD, on_idle=NO_IDLE).subscribe(spec)
+    scheduler.max_attempts = 2  # the server's default (the item's own is 3)
+    scheduler.start()
     try:
         assert _wait(lambda: len(_actions(eng, "t1", "BLOCKED")) == 1)
         time.sleep(0.1)
@@ -531,6 +533,7 @@ def test_exhausted_retries_write_blocked_once_with_last_output(home):
         eng.finish_run("t1", started["id"], "error", data={"result": f"failure output {attempt}"})
 
     d = Scheduler(home, runner=FakeRunner(), alive=DEAD, on_idle=NO_IDLE).subscribe(_spec())
+    d.max_attempts = 2  # the server's default (the item's own is 3)
     assert d.scan() == []
     assert d.scan() == []
 
@@ -556,7 +559,8 @@ def test_failed_run_is_retried_then_blocked_with_its_last_output(home):
         eng.finish_run(assignment.task, started["id"], "error", data={"result": f"failure {len(runs)}"})
         return {"ran": True, "outcome": "error", "role": spec.name, "started": started["id"]}
 
-    d = Scheduler(home, runner=failing, alive=DEAD, interval=0.02, on_idle=NO_IDLE).subscribe(_spec(max_attempts=2))
+    d = Scheduler(home, runner=failing, alive=DEAD, interval=0.02, on_idle=NO_IDLE).subscribe(_spec())
+    d.max_attempts = 2  # the server's default (the item's own is 3)
     d.start()
     try:
         assert _wait(lambda: _actions(eng, "t1", "BLOCKED"))
@@ -1260,3 +1264,44 @@ def test_the_resume_waits_while_a_comment_turn_on_a_child_uses_the_parents_sessi
     finally:
         runner.release.set()
         d.stop()
+
+
+# -- respec: new specs for the next run -----------------------------------------------------
+
+def test_respec_swaps_the_spec_for_the_next_run_and_a_run_in_flight_keeps_its_own(home):
+    eng = _eng(home, "alpha")
+    _item_task(eng, None, "a", _item("b", after=("a",)), title="two")
+    seen = []
+    runner = FakeRunner(before_run=lambda h, p, assignment, spec: seen.append((assignment.item, spec.timeout)),
+                        report=True)
+    d = Scheduler(home, runner=runner, alive=DEAD, on_idle=NO_IDLE).subscribe(_spec(timeout=100.0))
+    d.scan()
+    assert _wait(lambda: seen == [("a", 100.0)])
+    d.respec([_spec(timeout=250.0), _spec(PLANNER, timeout=1.0)])   # an unknown role (planner) is not added
+    assert d.specs[EXPLORER].timeout == 250.0 and PLANNER not in d.specs
+    assert seen == [("a", 100.0)]                                    # the run in flight keeps the old timeout
+    runner.release.set()
+    assert _wait(lambda: not d.running())
+    d.scan()
+    assert _wait(lambda: len(seen) == 2)
+    assert seen[1] == ("b", 250.0)
+    assert _wait(lambda: not d.running())
+    d.stop()
+
+
+def test_respec_max_running_follows_and_sets_the_default_attempts(home):
+    eng = _eng(home, "alpha")
+    _item_task(eng, None, "a", "b", title="two")
+    runner = FakeRunner()
+    d = Scheduler(home, runner=runner, alive=DEAD, on_idle=NO_IDLE).subscribe(_spec(max_running=1, max_per_cwd=2))
+    assert d.scan() == [("alpha", "t1")]
+    assert _wait(lambda: len(runner.calls) == 1)
+    d.scan()
+    assert len(runner.calls) == 1                                    # one slot
+    d.respec([_spec(max_running=2, max_per_cwd=2)], max_attempts=4)
+    assert d.max_attempts == 4
+    d.scan()
+    assert _wait(lambda: len(runner.calls) == 2)
+    runner.release.set()
+    assert _wait(lambda: not d.running())
+    d.stop()

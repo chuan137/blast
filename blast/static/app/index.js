@@ -16,6 +16,7 @@ import { ItemView, ItemCrumb } from './item-view.js';
 import { Composer } from './composer.js';
 import { RightTimeline, RightTabs } from './right-timeline.js';
 import { Changes, DiffFile } from './changes.js';
+import { SettingsPage } from './settings-page.js';
 
 // The page's script still calls these by bare name: put them where it looks
 Object.assign(window, lib);
@@ -34,6 +35,9 @@ window.blastUI = {
   },
   renderAudit(container, props) {
     render(html`<${Audit} ...${props} />`, container);
+  },
+  renderSettings(container, props) {
+    render(html`<${SettingsPage} ...${props} />`, container);
   },
   renderStream(container, props) {
     render(html`<${Stream} ...${props} />`, container);

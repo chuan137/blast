@@ -374,9 +374,9 @@ def test_planner_item_hook_is_the_same_rule(tmp_path, e):
 
 # -- blast-server flags -----------------------------------------------------------------------
 
-def _server_specs(*argv):
+def _server_specs(*argv, cfg=None):
     from blast.server import agent_specs, build_parser
-    return {s.name: s for s in agent_specs(build_parser().parse_args(list(argv)))}
+    return {s.name: s for s in agent_specs(build_parser().parse_args(list(argv)), cfg)}
 
 
 def test_server_runs_every_role_unless_told_not_to():
@@ -508,3 +508,36 @@ def test_stop_hook_lets_an_item_that_yielded_stop_while_its_children_run():
     assert "no YIELD" in item_owed(eng.get_blackboard_state("t1"), "t1", "p")
     eng.yield_items("t1", "p", [Item("c", "C", "explorer")], roles=roles)
     assert item_owed(eng.get_blackboard_state("t1"), "t1", "p") is None
+
+
+def test_server_specs_take_flag_over_file_over_default():
+    specs = _server_specs()
+    assert specs["explorer"].model == "sonnet" and specs["explorer"].timeout == 900.0 and specs["explorer"].max_running == 2
+    cfg = {"roles": {"explorer": {"model": "opus", "timeout": 300, "max_running": 4}, "chair": {"model": "sonnet"},
+                     "planner": {"resume_within": 120}}}
+    specs = _server_specs(cfg=cfg)
+    assert (specs["explorer"].model, specs["explorer"].timeout, specs["explorer"].max_running) == ("opus", 300.0, 4)
+    assert specs["chair"].model == "sonnet" and specs["planner"].resume_within == 120.0
+    specs = _server_specs("--explorer-model", "haiku", "--explorer-max", "1", cfg=cfg)
+    assert (specs["explorer"].model, specs["explorer"].timeout, specs["explorer"].max_running) == ("haiku", 300.0, 1)
+
+
+def test_model_defaults_follow_the_file():
+    from blast.dashboard import model_defaults
+    specs = _server_specs(cfg={"roles": {"reviewer": {"model": "haiku"}}})
+    assert model_defaults(specs)["reviewer"] == "haiku"
+
+
+def test_comment_budget_reaches_every_role_spec():
+    specs = _server_specs(cfg={"comment_budget_usd": 2.5})
+    work = {"kind": "comment", "entry": None, "item": "x", "payload": {}}
+    for name in ("planner", "explorer", "implementer", "chair", "discussant"):
+        cmd = specs[name].command(ctx(role=name, work=work))
+        assert flag(cmd, "--max-budget-usd") == "2.5", name
+    assert flag(_server_specs()["explorer"].command(ctx(role="explorer", work=work)), "--max-budget-usd") == "1"
+
+
+def test_a_tasks_planner_model_reaches_its_item_runs():
+    spec = planner_spec(model="opus")
+    assert flag(spec.command(ctx(model="haiku")), "--model") == "haiku"
+    assert flag(spec.command(ctx()), "--model") == "opus"

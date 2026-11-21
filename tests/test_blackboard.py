@@ -986,3 +986,20 @@ def test_an_item_from_before_patches_gets_none(engine):
     assert item_state(t, "old") == "blocked" and [p["item"] for p in t["patches"]] == ["new"]
     folded = fold(t["entries"] + t["patches"])
     assert "state" not in folded["old"] and folded["new"]["state"] == "open"
+
+
+def _tasks(eng):
+    return {x["id"]: x for x in replay_blackboard(Path(eng.blackboard_file))["tasks"]}
+
+
+def test_declare_without_a_cap_uses_the_configured_default(tmp_path):
+    from blast.core.config import write_config
+    eng = bound_engine(str(tmp_path), embedder=FakeEmbedder())
+    eng.declare_task("t_a", title="Default", auto=True)
+    assert _tasks(eng)["t_a"]["max_cost_usd"] == 5.0
+    write_config(tmp_path, {"new_task": {"max_cost_usd": 12.5}})
+    eng.declare_task("t_b", title="Configured", auto=True)
+    eng.declare_task("t_c", title="Explicit", auto=True, max_cost_usd=2.0)
+    tasks = _tasks(eng)
+    assert tasks["t_b"]["max_cost_usd"] == 12.5 and tasks["t_c"]["max_cost_usd"] == 2.0
+    assert tasks["t_a"]["max_cost_usd"] == 5.0                                  # existing tasks keep theirs

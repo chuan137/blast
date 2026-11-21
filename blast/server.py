@@ -86,7 +86,7 @@ from . import dashboard
 from .agents import proxycost
 from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
-from .core import liveness
+from .core import config, liveness
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmbedder
 from .core.projects import Project, ProjectError, UnknownProjectError, legacy_board, list_projects, load_project
 
@@ -128,6 +128,8 @@ class BlastServer(ThreadingHTTPServer):
         self.home = home
         self.stopping = threading.Event()  # ends /api/live streams on shutdown
         self.scheduler: Optional[Any] = None  # blast.harness.scheduler.Scheduler, poked after our writes
+        self.pinned: Dict[str, Any] = {}  # settings keys an explicit flag pins (in-process scheduler only)
+        self.reconfigure: Optional[Callable[[], None]] = None  # re-reads settings.json into the scheduler
         self.bus = LocalBus(home)
         self.next_engine: Optional[Any] = None  # light model that guesses a card's ``next`` from free text
         self.pipeline: Optional[Any] = None  # blast.pipeline.PipelineThread when run with --learn
@@ -262,6 +264,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/live": self._live,
             "/api/file": self._file,
             "/api/ref": self._ref,
+            "/api/settings": self._settings,
             "/api/git": self._git,
             "/api/diff": self._diff,
             "/api/bus": self._bus_channels,
@@ -274,6 +277,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/embed": self._embed,
             "/api/tasks/resolve": self._resolve,
             "/api/tasks/config": self._task_config,
+            "/api/settings": self._settings_change,
             "/api/items/reply": lambda: self._item_action("reply"),
             "/api/items/report": lambda: self._item_action("report"),
             "/api/items/approve": lambda: self._item_action("approve"),
@@ -593,6 +597,30 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.scheduler.poke()
         self._json(200, {"status": "ok", "project": p.id, "entry": entry})
 
+    def _settings(self) -> None:
+        srv = self.server
+        self._json(200, dashboard.settings_view(srv.home, srv.pinned if srv.scheduler is not None else None))
+
+    def _settings_change(self) -> None:
+        """Write settings.json (everything checked first) and, when the scheduler is in this process, apply it now;
+        otherwise the scheduler's next scan sees the file change."""
+        srv = self.server
+        body = self._body()
+        changes = (body or {}).get("changes") if isinstance(body, dict) else None
+        view = dashboard.settings_view(srv.home, srv.pinned if srv.scheduler is not None else None)
+        pinned = {k["key"] for k in view["keys"] if k["source"] == "flag"}
+        try:
+            checked = config.check_config_changes(changes, pinned)
+        except config.PinnedError as e:
+            raise HTTPError(409, str(e))
+        except ValueError as e:
+            raise HTTPError(400, str(e))
+        config.write_config(srv.home, config.merge_config(config.read_config(srv.home), checked))
+        log.info("settings: %s", ", ".join(f"{k}={'default' if v is None else v}" for k, v in checked.items()))
+        if srv.reconfigure is not None:
+            srv.reconfigure()
+        self._json(200, dashboard.settings_view(srv.home, srv.pinned if srv.scheduler is not None else None))
+
     def _task_config(self) -> None:
         b, p = self._task_body()
         kw: Dict[str, Any] = {k: b[k] for k in ("state", "max_cost_usd", "models", "director", "add_tags", "remove_tags") if k in b}
@@ -764,27 +792,64 @@ def start_pipeline(server: BlastServer, gate: Optional[str] = None, writer: Opti
     return server.pipeline
 
 
-def agent_specs(args: argparse.Namespace) -> List[Any]:
+# the flags that pin a settings key: key -> the argparse attribute
+FLAG_ATTRS = {k.key: k.flag[2:].replace("-", "_") for k in config.KEYS.values() if k.flag}
+
+
+def pinned_flags(args: argparse.Namespace) -> Dict[str, Any]:
+    """key -> value of the settings keys an explicit flag sets (a flag left out is None: not pinned)."""
+    return {key: getattr(args, attr) for key, attr in FLAG_ATTRS.items() if getattr(args, attr, None) is not None}
+
+
+def agent_specs(args: argparse.Namespace, cfg: Optional[Dict[str, Any]] = None) -> List[Any]:
     """The roles the server runs (explorer, reviewer, planner and implementer; --no-implementer
-    leaves out the implementer), unless --no-agents."""
+    leaves out the implementer), unless --no-agents. A value is the default, over it ``cfg`` (the
+    settings.json contents), over it an explicit flag."""
     if args.no_agents:
         return []
     from .agents.roles import chair_spec, discussant_spec, explorer_spec, implementer_spec, planner_spec
     from .core.items import DEFAULT_STEP_ROLES
     from .reviewer import reviewer_spec
 
+    v = config.values(cfg or {}, pinned_flags(args))
+    budget = v["comment_budget_usd"]
+
+    def role(name: str) -> Dict[str, Any]:
+        return {"model": v[f"roles.{name}.model"], "timeout": v[f"roles.{name}.timeout"]}
+
     specs: List[Any] = [
-        explorer_spec(model=args.explorer_model, timeout=args.explorer_timeout, max_running=args.explorer_max),
-        reviewer_spec(model=args.reviewer_model, timeout=args.reviewer_timeout),
+        explorer_spec(**role("explorer"), max_running=v["roles.explorer.max_running"], comment_budget=budget),
+        reviewer_spec(**role("reviewer")),
     ]
     if not getattr(args, "no_implementer", False):  # on by default; it edits the project's working tree
-        specs.append(implementer_spec(model=args.implementer_model, timeout=args.implementer_timeout,
-                                      max_running=args.implementer_max))
+        specs.append(implementer_spec(**role("implementer"), max_running=v["roles.implementer.max_running"],
+                                      comment_budget=budget))
     workers = [s.name for s in specs if s.name in DEFAULT_STEP_ROLES]
-    specs.append(planner_spec(model=args.planner_model, timeout=args.planner_timeout, step_roles=workers))
-    specs.append(chair_spec())
-    specs.append(discussant_spec())
+    specs.append(planner_spec(**role("planner"), step_roles=workers, comment_budget=budget,
+                              resume_within=v["roles.planner.resume_within"]))
+    specs.append(chair_spec(**role("chair"), comment_budget=budget))
+    specs.append(discussant_spec(**role("discussant"), comment_budget=budget))
     return specs
+
+
+def read_only_rows(args: argparse.Namespace) -> List[Dict[str, Any]]:
+    """The server's own startup-fixed values and the environment it reads, for the settings page."""
+    env = os.environ.get
+
+    def row(key: str, label: str, value: Any, source: str, hint: str = "") -> Dict[str, Any]:
+        return {"key": key, "label": label, "value": value, "source": source, "editable": False,
+                "effect": config.EFFECT_RESTART, "hint": hint}
+    rows = [
+        row("server.host", "host", args.host, "flag"), row("server.port", "port", args.port, "flag"),
+        row("server.learn", "learn (--learn)", bool(args.learn), "flag"),
+        row("server.next_guess", "next guess engine", None if args.no_next_guess else args.next_guess, "flag"),
+        row("server.embed_model", "embedding model", args.model, "flag"),
+        row("server.embed_url", "embedding url", args.embed_url, "flag"),
+        row("server.no_implementer", "implementer off (--no-implementer)", bool(args.no_implementer), "flag"),
+    ]
+    for name in ("BLAST_HOME", "BLAST_FLOWS", "BLAST_BUS_URL", "BLAST_NO_CAPTURE", "BLAST_LLM_BASE_URL"):
+        rows.append(row(f"env.{name}", name, env(name), "env", "set in the environment of the server"))
+    return rows
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -800,25 +865,25 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-v", "--verbose", action="store_true", help="log every request")
     parser.add_argument("--no-agents", action="store_true",
                         help="run no agents (planner, explorer, reviewer): dashboard and embeddings only")
-    parser.add_argument("--reviewer-model", default="opus", help="model for reviewer rounds when the item names none (default opus)")
-    parser.add_argument("--reviewer-timeout", type=float, default=600.0, help="seconds per round (default 600)")
-    parser.add_argument("--planner-model", default="opus", help="model for planner runs (default opus)")
-    parser.add_argument("--planner-timeout", type=float, default=600.0, help="seconds per run (default 600)")
-    parser.add_argument("--explorer-model", default="sonnet",
-                        help="model for explorer turns when the item names none (default sonnet)")
-    parser.add_argument("--explorer-timeout", type=float, default=900.0, help="seconds per turn (default 900)")
-    parser.add_argument("--explorer-max", type=int, default=2, help="explorer turns at a time (default 2)")
+    parser.add_argument("--reviewer-model", default=None, help="model for reviewer rounds when the item names none (default: settings.json, else opus)")
+    parser.add_argument("--reviewer-timeout", type=float, default=None, help="seconds per round (default: settings.json, else 600)")
+    parser.add_argument("--planner-model", default=None, help="model for planner runs (default: settings.json, else opus)")
+    parser.add_argument("--planner-timeout", type=float, default=None, help="seconds per run (default: settings.json, else 600)")
+    parser.add_argument("--explorer-model", default=None,
+                        help="model for explorer turns when the item names none (default: settings.json, else sonnet)")
+    parser.add_argument("--explorer-timeout", type=float, default=None, help="seconds per turn (default: settings.json, else 900)")
+    parser.add_argument("--explorer-max", type=int, default=None, help="explorer turns at a time (default: settings.json, else 2)")
     parser.add_argument("--implementer", action="store_true",
                         help="accepted for older launch commands; the implementer runs by default")
     parser.add_argument("--no-implementer", action="store_true",
                         help="do not run the implementer (it edits the project's working tree, never commits, "
                              "one item at a time per tree)")
-    parser.add_argument("--implementer-model", default="sonnet",
-                        help="model for implementer items when the item names none (default sonnet)")
-    parser.add_argument("--implementer-timeout", type=float, default=1800.0,
-                        help="seconds per implementer item (default 1800)")
-    parser.add_argument("--implementer-max", type=int, default=2,
-                        help="implementer runs at a time across worktrees (default 2); one per working tree "
+    parser.add_argument("--implementer-model", default=None,
+                        help="model for implementer items when the item names none (default: settings.json, else sonnet)")
+    parser.add_argument("--implementer-timeout", type=float, default=None,
+                        help="seconds per implementer item (default: settings.json, else 1800)")
+    parser.add_argument("--implementer-max", type=int, default=None,
+                        help="implementer runs at a time across worktrees (default: settings.json, else 2); one per working tree "
                              "regardless, so tasks without --worktree still write one at a time")
     parser.add_argument("--learn", action="store_true",
                         help="follow the bus's extract channel: gate each agent turn with a light model, "
@@ -872,17 +937,36 @@ def main(argv=None) -> None:
                     "use the dashboard and write to the blackboard",
                     f" at http://{ip}:{server.server_address[1]}/" if ip else "")
 
-    specs = agent_specs(args)
+    home = server.home
+    pinned = pinned_flags(args)
+    server.pinned = pinned
+    specs = agent_specs(args, config.read_config(home))
     if specs:
         from .harness.flowspec import load_flow_modules
         from .harness.scheduler import Scheduler
 
         load_flow_modules()   # $BLAST_FLOWS: the modules that register the flows fixed tasks run
-        server.scheduler = Scheduler(server.home)
+        server.scheduler = Scheduler(home)
         for spec in specs:
             server.scheduler.subscribe(spec)
-        server.scheduler.on_scan = lambda: liveness.beat(server.home)
-        liveness.write(server.home, agents=True)
+        seen = [config.file_mtime(home)]
+
+        def reconfigure() -> None:
+            """Rebuild the specs from flags + settings.json and hand them to the scheduler (runs in flight keep theirs)."""
+            seen[0] = config.file_mtime(home)
+            cfg = config.read_config(home)
+            server.scheduler.respec(agent_specs(args, cfg), max_attempts=config.attempts_default(cfg, pinned))
+            log.info("settings: applied %s", config.config_path(home))
+
+        def on_scan() -> None:
+            liveness.beat(home)
+            if config.file_mtime(home) != seen[0]:  # an edit from outside (the dashboard in another process, a hand edit)
+                reconfigure()
+
+        server.reconfigure = reconfigure
+        server.scheduler.max_attempts = config.attempts_default(config.read_config(home), pinned)
+        server.scheduler.on_scan = on_scan
+        liveness.write(home, agents=True, info={"pinned": pinned, "readonly": read_only_rows(args)})
         server.scheduler.start()
         log.info("agents: %s, watching every project's board", ", ".join(s.name for s in specs))
 
