@@ -81,6 +81,12 @@ from .scheduling import (
 )
 log = logging.getLogger("blast.agents")
 
+
+def _tlog(level: int, project: Any, task: Any, msg: str, *args: Any) -> None:
+    """A scheduler line about one task, shaped like the runner's (``harness blast:t29 ...``): the
+    server's format prints ``role`` and ``topic`` from these fields."""
+    log.log(level, msg, *args, extra={"role": "harness", "topic": f"{project}:{task}"})
+
 Key = Tuple[str, str]  # (project_id, task_id)
 RunKey = Tuple[str, str, Optional[str]]  # (project_id, task_id, item key)
 Handler = Callable[[Dict[str, Any]], None]
@@ -399,7 +405,7 @@ class Scheduler:
                 else:
                     started = self._submit_item(project, task, role, item, cwd)
             except Exception as exc:  # noqa: BLE001 - a refusal, not a crash of the caller
-                log.warning("project %s task %s: could not start %s: %s", project, task, role, exc)
+                _tlog(logging.WARNING, project, task, "could not start %s: %s", role, exc)
                 started = Refusal("error", f"{type(exc).__name__}: {exc}")
             return _refused(started, project, task, role, item) if isinstance(started, Refusal) else started
 
@@ -435,20 +441,20 @@ class Scheduler:
         eng = BlastEngine(str(self.home), project=project)
         try:
             if isinstance(result, Wait):
-                log.info("project %s task %s: task handler waits: %s", project, task, result.reason)
+                _tlog(logging.INFO, project, task, "task handler waits: %s", result.reason)
                 return False
             checked = check_batch(result)
             if isinstance(checked, Close):
                 self._drop_staged(eng, task, "the task closes")
                 eng.resolve_task(task, checked.summary, status=checked.status, learnings=checked.learnings,
                                  author=DEFAULT_HARNESS_AUTHOR)
-                log.info("project %s task %s: task handler closed it %s", project, task, checked.status)
+                _tlog(logging.INFO, project, task, "task handler closed it %s", checked.status)
                 return True
             written = eng.add_items(task, checked, roles=self.roles(), author=DEFAULT_HARNESS_AUTHOR,
                                     from_handler=True)
             if not written:
                 raise HandlerError("the result adds nothing new, so the task would stay idle")
-            log.info("project %s task %s: task handler added %s", project, task, ", ".join(written))
+            _tlog(logging.INFO, project, task, "task handler added %s", ", ".join(written))
             return True
         except Exception as exc:  # noqa: BLE001 - recorded on the board, the scan goes on
             self._handler_error(eng, project, task, f"{type(exc).__name__}: {exc}")
@@ -463,7 +469,7 @@ class Scheduler:
         self._failed[(project, task, step)] = entries[-1].get("id") if entries else None
 
     def _handler_error(self, eng: BlastEngine, project: str, task: str, detail: str) -> None:
-        log.warning("task %s: task handler error: %s", task, detail)
+        _tlog(logging.WARNING, project, task, "task handler error: %s", detail)
         self._fail(eng, project, task, HANDLER_STEP)
 
     def _task_cwd(self, project: str, task: str, state: Mapping[str, Any], root: str) -> Optional[str]:
@@ -476,7 +482,7 @@ class Scheduler:
             last = entries[-1].get("id") if entries else None
             key = (project, task, WORKTREE_STEP)
             if not (key in self._failed and self._failed[key] == last):
-                log.warning("project %s task %s: %s", project, task, exc)
+                _tlog(logging.WARNING, project, task, "%s", exc)
                 self._failed[key] = last
             return None
 
@@ -574,7 +580,7 @@ class Scheduler:
                 board = BlastEngine(str(self.home), project=project.id)
                 tasks = board.get_blackboard_state()["tasks"]
             except Exception as exc:  # noqa: BLE001 - one broken board must not stop the others
-                log.warning("project %s: cannot read board: %s", project.id, exc)
+                log.warning("cannot read board: %s", exc, extra={"role": "harness", "topic": project.id})
                 continue
 
             for task, state in tasks.items():
@@ -589,7 +595,7 @@ class Scheduler:
                 try:
                     tended = self._tend(project.id, board, task, state)
                 except Exception as exc:  # noqa: BLE001 - a broken task must not stop other projects
-                    log.warning("project %s task %s: cannot reconcile: %s", project.id, task, exc)
+                    _tlog(logging.WARNING, project.id, task, "cannot reconcile: %s", exc)
                     continue
                 if tended is None:
                     continue
@@ -668,7 +674,7 @@ class Scheduler:
                                       roles=self.roles(), author=DEFAULT_HARNESS_AUTHOR, returns=rets)
                     done_here += 1
                 except Exception as exc:  # noqa: BLE001 - a broken container must not stop the task's scan
-                    log.warning("project %s task %s: cannot close container %s: %s", project, task, it.key, exc)
+                    _tlog(logging.WARNING, project, task, "cannot close container %s: %s", it.key, exc)
             if not done_here:
                 break
             closed += done_here
@@ -688,8 +694,7 @@ class Scheduler:
             if run["finished"] is not None or key not in items or item_state(state, key) != "dropped":
                 continue
             stopped += 1
-            log.info("project %s task %s: item %s was dropped; stopping run %s",
-                     project, task, key, started.get("id"))
+            _tlog(logging.INFO, project, task, "item %s was dropped; stopping run %s", key, started.get("id"))
             if self.live.stop((project, task, started.get("id")), DROPPED):
                 continue
             if run_is_active(run, alive=self.alive) and started.get("host", HOST) == HOST:
@@ -709,7 +714,7 @@ class Scheduler:
             if reconcile_runs(board, task, alive=self.alive):   # dead runs must not count as running
                 state = board.get_blackboard_state()["tasks"][task]
         except Exception as exc:  # noqa: BLE001
-            log.warning("project %s task %s: cannot reconcile runs: %s", project, task, exc)
+            _tlog(logging.WARNING, project, task, "cannot reconcile runs: %s", exc)
         item = items_of(state["entries"]).get(key)
         if item is None:
             return Refusal(SKIPPED, f"task {task} has no item {key!r}")
@@ -726,8 +731,7 @@ class Scheduler:
                 return self._start_comment(project, state, item, running, cwd)
             return self._start_item(project, state, item, running, cwd)
         except Exception as exc:
-            log.warning("project %s task %s: could not start item %s: %s",
-                        project, state.get("task"), item.key, exc)
+            _tlog(logging.WARNING, project, state.get("task"), "could not start item %s: %s", item.key, exc)
             self._wake.set()
             return Refusal("error", f"{type(exc).__name__}: {exc}")
 
@@ -735,7 +739,7 @@ class Scheduler:
         """A deferral, logged only when its reason changed since the key was last deferred."""
         if self._deferred.get((project, task, key)) != reason:
             self._deferred[(project, task, key)] = reason
-            log.info("project %s task %s: item %s deferred (%s)", project, task, key, reason)
+            _tlog(logging.INFO, project, task, "item %s deferred (%s)", key, reason)
         return Refusal(DEFERRED, reason)
 
     def _start_item(self, project: str, state: Dict[str, Any], item: Item, running: Set[str],
@@ -888,7 +892,7 @@ class Scheduler:
         blocked_id = eng.block_item(task, item.key, reason, author=DEFAULT_HARNESS_AUTHOR,
                                     validate=validate_block)
         if blocked_id is not None:
-            log.info("task %s: wrote BLOCKED %s for item %s", task, blocked_id, item.key)
+            _tlog(logging.INFO, project, task, "wrote BLOCKED %s for item %s", blocked_id, item.key)
             self._wake.set()
 
     def _reserve(self, key: RunKey, spec: RoleSpec, cwd: str) -> bool:
@@ -1026,7 +1030,7 @@ class Scheduler:
         self.live.abandoning.set()
         n = self.live.kill_all(signal.SIGKILL)
         if n:
-            log.info("stopping: killed %d agent run(s)", n)
+            log.info("stopping: killed %d agent run(s)", n, extra={"role": "harness", "topic": "-"})
         with self._lock:
             threads = set(self._workers)
         deadline = time.monotonic() + timeout

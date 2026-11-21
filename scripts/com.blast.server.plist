@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- launchd agent: the whole blast server on the Mac: dashboard, the embedding model (Apple GPU / MPS)
      and the agents (planner, explorer, implementer, reviewer need the host's `claude` CLI and repos).
-     watchfiles restarts it when a .py file under blast/ changes; launchd restarts it if it dies.
+     scripts/serve.py restarts it 5 s after the last .py change under blast/; launchd restarts it if it dies.
      Static files (dashboard.html, app/*.js) are read per request, so editing them needs no restart.
      Install / stop / logs: make install | make uninstall (logs: /tmp/blast-server.log).
      Binds 127.0.0.1 only; there is no auth. -->
@@ -14,10 +14,9 @@
     <string>/opt/homebrew/bin/uv</string>
     <string>run</string>
     <string>--with</string><string>watchfiles</string>
-    <string>watchfiles</string>
-    <string>--filter</string><string>python</string>
+    <string>python</string>
+    <string>scripts/serve.py</string>
     <string>blast-server --host 127.0.0.1 --port 8765</string>
-    <string>blast</string>
   </array>
   <key>WorkingDirectory</key><string>/Users/D067954/Claude/blast</string>
   <key>EnvironmentVariables</key>

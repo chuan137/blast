@@ -202,8 +202,8 @@ POST /api/bus/CHANNEL           {"type": "turn.extracted", "data": {...}, "sourc
 `make install` runs the whole server on the host as a launchd agent: dashboard and API on
 `127.0.0.1:8765`, the embedding model on the Apple GPU, and the agents (planner, explorer,
 implementer, reviewer), which need the host's `claude` CLI and repos. It starts at login,
-launchd restarts it if it dies, and `watchfiles` restarts it whenever a `.py` file under
-`blast/` changes. Static files (`dashboard.html`, `app/*.js`) are read per request: edit
+launchd restarts it if it dies, and `scripts/serve.py` (`watchfiles`) restarts it 5 seconds after
+the last `.py` change under `blast/` (`BLAST_RESTART_DELAY` seconds, default 5). Static files (`dashboard.html`, `app/*.js`) are read per request: edit
 and reload, no restart.
 
 ```bash
