@@ -4,7 +4,8 @@
 import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
-import { threadCounts, composerModel, runResumeCommand, resolveKind } from './thread.js';
+import { threadCounts, itemThread, composerModel, runResumeCommand, resolveKind } from './thread.js';
+import { hasCard, cardOpen } from './cards.js';
 const { FOLDED, FORCED_STOPS, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
 const { cleanLead, escapeHtml, renderInline, renderLead, renderRich, splitSummary } = T;
 const { fmtClock, fmtFull, plural, relTime, shortAge, statusLabel, statusDot, taskLabel } = F;
@@ -68,33 +69,6 @@ export function renderPlanTail(task) {
   });
 }
 
-export function renderPriorBlock(task, b) {
-  var it = b.it, role = it.role || 'agent', run = b.run, attempt = b.attempt || 1;
-  var rep = lastOf(b.entries, 'REPORT'), blk = lastOf(b.entries, 'BLOCKED'), retry = lastOf(b.entries, 'RETRY');
-  // an attempt that stopped to ask a person: what it asked (the answer lives in the item's thread)
-  var ask = !blk && !rep ? lastOf(b.entries, 'ASK') : null;
-  var state = blk ? 'blocked' : rep ? 'done' : ask ? 'asked you' : (run && run.outcome && run.outcome !== 'ok' ? run.outcome : 'ran');
-  var mark = blk ? '✕' : rep ? '●' : ask ? '?' : '◦';
-  var raw = (blk && (blk.reason || blk.summary)) || (rep && rep.summary) || (ask && (ask.question || ask.summary)) || '';
-  var head = splitSummary(cleanLead(String(raw).trim())).head;
-  var text = function(s) { return renderLead(cleanLead(String(s || '').trim())); };
-  var files = blk ? entryFiles(blk) : rep ? entryFiles(rep) : [];
-  var meta = [];
-  if (run) {
-    meta.push(fmtClock(run.started_at));
-    if (run.finished_at && run.started_at) meta.push(Math.round(run.finished_at - run.started_at) + 's');
-    if (typeof run.cost_usd === 'number') meta.push('$' + run.cost_usd.toFixed(3));
-  }
-  return { kind: 'prior', model: {
-    key: 'prior:' + (task.id || '') + ':' + it.key + ':' + attempt, eid: 'prior:' + it.key + ':' + attempt, attempt: attempt,
-    hue: ROLE_HUE[role] || 'var(--text-faint)', anchors: b.entries.map(function(e) { return e.id || ''; }),
-    mark: mark, title: it.title || it.key, role: role, model: run ? runModelName(run) : (it.model || ''),
-    tag: 'attempt ' + attempt + ' · ' + state, head: head, meta: meta.join(' · '),
-    bodyHtml: raw ? text(raw) : '', files: files.map(fileModel),
-    retryHtml: retry && retry.prompt ? text(retry.prompt) : '',
-  } };
-}
-
 export function renderStoryBlock(task, b) {
   var it = b.it, st = storyState(it), role = it.role || 'agent', runs = b.runs, run = runs[runs.length - 1];
   var attempt = b.attempt || 1;
@@ -129,6 +103,7 @@ export function renderStoryBlock(task, b) {
   var noTitle = function(s) { return cleanLead(String(s || '').trim()); };
   var head = function(s) { return text(splitSummary(noTitle(s)).head); };
   var body = '', files = [], answer = null;
+  var card = question && cardOpen(it);   // an open question with a form: its card is drawn in place of the output
   if (st === 'running') {
     var note = lastOf(b.entries.filter(function(e) { return !FOLDED[e.action]; }));
     body = note ? escapeHtml(splitSummary(noTitle(note.summary)).head) : '';
@@ -138,6 +113,16 @@ export function renderStoryBlock(task, b) {
     if (!isResult) body = isLogic ? escapeHtml(splitSummary(noTitle(rep.summary)).head) : head(rep.summary);
   } else if (st === 'blocked' && blk) {
     body = head(blk.reason || blk.summary);
+  } else if (question && st === 'done') {
+    // an answered question: the REPORT's summary (above), else, on an older board, the person's last answer
+    var ans = lastOf(b.entries.filter(function(e) { return (e.action === 'HUMAN_REPLY' && !e.reject && !e.agent) || e.action === 'RESOLVE'; }));
+    var ansText = ans ? String(ans.text || ans.summary || '').trim() : '';
+    body = ansText ? head(ansText) : '';
+  } else if (question && !card) {
+    // an open question without a form: the text after its title (the title is already the headline)
+    var gf = it.form && (it.form.fields || []).filter(function(f) { return f.name === 'goal'; })[0];
+    var rest = String((gf && gf.value) || it.goal || '').split('\n').slice(1).join('\n').trim();
+    body = rest ? head(rest) : '';
   } else if (st === 'you' && it.question) {
     body = '<span class="sb-asks"><b>Asks:</b> ' + head(it.question) + '</span>';
   } else if (st === 'you' && rep) {
@@ -178,7 +163,8 @@ export function renderStoryBlock(task, b) {
   var needsYou = st === 'you' || st === 'blocked';
   var link = threadLink(task, it);
   if (!link && needsYou && itemActions(it).length) link = { key: it.key, label: '', people: [], lastTs: 0, note: '', last: null };
-  if (link && needsYou) link.reply = true;
+  if (link && needsYou && !card) link.reply = true;
+  if (link && !link.label && !link.note && !link.reply) link = null;
 
   return { kind: 'story', model: {
     st: st, ready: isReady, result: isResult, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
@@ -195,6 +181,7 @@ export function renderStoryBlock(task, b) {
     diff: it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
     files: files.map(fileModel), thread: link,
+    card: card ? { task: task, item: it, thread: itemThread(task, it.key) } : null,
     // the hover actions: reply in the item's thread (where its composer takes one) and copy the session's
     // resume command; a block that already shows its own buttons (it needs you) gets none
     acts: isLogic || needsYou ? null : {
@@ -207,40 +194,11 @@ export function renderStoryBlock(task, b) {
 // The agent behind a question item: the director item whose report proposed it (``by``), its role,
 // and the command to resume that agent's last session ('' when it left none).
 export function askerOf(task, it) {
-  var by = it.by || '';
+  var by = it.by || it.parent || '';
   var owner = by ? itemByKey(task, by) : null;
   var role = owner ? owner.role : by ? by.split('@')[0] : '';
   var runs = by ? (task.runs || []).filter(function(r) { return r.item === by; }) : [];
   return { key: by, role: role, session: runs.length ? runResumeCommand(runs[runs.length - 1]) : '' };
-}
-
-// Who a question reads as written by: the asking agent (its role), else, for a question no item asked, the
-// person who added it (``added_by``), else the author of the message it hangs under.
-export function questionAuthor(it, ask, parent) {
-  if (ask.role) return ask.role === 'planner' ? 'claude-planner' : ask.role;
-  return it.added_by || (parent && parent.author) || 'agent';
-}
-
-// A question item as the agent's message to the person: the asker's pill in front (the director item that
-// raised it, else the author of the message it hangs under), "@you" and the question, and under it the line
-// into its thread ("1 reply · you · last reply …", or "Reply" before anyone wrote). The conversation lives in
-// that thread; a resolved question also shows the answer, the last reply, nested under it.
-// { key, eid, st, open, mark, speaker, time, timeTitle, title, thread, answer }
-export function questionModel(task, b, parent) {
-  var it = b.it, st = storyState(it), open = st === 'you' || st === 'planned';
-  var ask = askerOf(task, it);
-  var author = questionAuthor(it, ask, parent);
-  var last = st === 'done' ? lastOf((b.entries || []).filter(function(e) { return e.action === 'HUMAN_REPLY' && !e.reject && !e.agent; })) : null;
-  var link = threadLink(task, it);
-  return { kind: 'question', model: {
-    key: it.key, eid: 'item:' + it.key, st: open ? 'open' : st, open: open,
-    mark: open ? '!' : { done: '✓', blocked: '!', dropped: '–' }[st] || '?',
-    state: open ? '' : { done: 'resolved', blocked: 'rejected', dropped: 'dropped' }[st] || st,
-    speaker: speakerModel({ author: author }), time: fmtClock(it.added_at), timeTitle: fmtFull(it.added_at),
-    title: it.title || it.key, thread: link,
-    answer: last ? { speaker: speakerModel(last), html: renderLead(cleanLead(String(last.text || last.summary || '').trim())) } : null,
-    anchors: (b.entries || []).map(function(e) { return e.id || ''; }),
-  } };
 }
 
 export function commentCount(n) { return n + (n === 1 ? ' comment' : ' comments'); }

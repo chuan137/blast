@@ -11,7 +11,7 @@ const L = await import(S + '/app/lib/index.js');
 const c = document.getElementById('c');
 const draw = async (task) => {
   const it = L.itemByKey(task, 'p'), thread = L.itemThread(task, 'p');
-  ui.renderItemView(c, { task, item: it, thread, header: L.itemHeader(task, it, thread), composerReason: '', dockStatus: true,
+  ui.renderItemView(c, { task, item: it, thread, composerReason: '',
     ctx: { openFile() {}, fileModel: f => f, copyText() {}, retryComment() {}, focusComposer() {} } });
   await new Promise(r => setTimeout(r, 0));
 };

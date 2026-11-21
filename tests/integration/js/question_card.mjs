@@ -18,7 +18,7 @@ const ctx = { openFile() {}, fileModel: f => f, copyText() {}, retryComment() {}
   submitForm: (key, body) => { sent.push([key, body]); return Promise.resolve(true); } };
 const draw = async () => {
   const it = L.itemByKey(task, 'q'), thread = L.itemThread(task, 'q');
-  ui.renderItemView(c, { task, item: it, thread, header: L.itemHeader(task, it, thread), composerReason: '', dockStatus: true, ctx });
+  ui.renderItemView(c, { task, item: it, thread, ctx });
   await tick();
 };
 const type = async (el, value) => { el.value = value; el.dispatchEvent(new dom.window.Event('input', { bubbles: true })); await tick(); };
@@ -26,7 +26,11 @@ const type = async (el, value) => { el.value = value; el.dispatchEvent(new dom.w
 await draw();
 const card = c.querySelector('.qc[data-card="q"]');
 assert.ok(card, 'an open human item with a form is one card');
-assert.match(card.querySelector('.qc-goal').textContent, /Which port\?/);
+assert.equal(card.querySelector('.qc-goal'), null, 'the enclosing card shows the title: no second goal line');
+assert.match(c.querySelector('.th-card .th-title').textContent, /Which port\?/);
+assert.ok(card.closest('.th-card-out.is-open'), 'the form card is the open item card\'s output');
+assert.equal(card.querySelector('.qc-discuss'), null, 'in its own thread there is no Discuss');
+assert.match(c.querySelector('.th-count').textContent, /^2 comments$/, 'a human item counts comments');
 assert.deepEqual([...card.querySelectorAll('.qc-f')].map(f => f.dataset.type), ['text', 'choice', 'number', 'ref']);
 const submit = card.querySelector('.qc-submit');
 
@@ -52,14 +56,16 @@ card.querySelector('.qc-submit').dispatchEvent(new dom.window.MouseEvent('click'
 await tick();
 assert.deepEqual(sent, [['q', { form: { summary: 'Use 8080.', proto: 'tcp', port: 8080, doc: 'docs/ports.md' }, summary: 'Use 8080.' }]]);
 
-// once the item is done the card is read-only and shows what was filed
+// once the item is done the card is gone: its `↳` output shows what was filed
 const q = task.items.find(i => i.key === 'q');
 q.state = 'done'; q.stored = 'done'; q.form.values = { summary: 'Use 8080.', proto: 'udp', port: 8080, doc: 'docs/ports.md' };
 await draw();
-const done = c.querySelector('.qc.is-submitted');
-assert.ok(done && done.querySelector('.qc-done'));
-assert.equal(done.querySelector('.qc-submit'), null);
-assert.ok([...done.querySelectorAll('input, textarea')].every(e => e.disabled));
-assert.equal(done.querySelector('input[type=radio]:checked').value, 'udp');
+assert.equal(c.querySelector('.qc'), null, 'no form card on a done item');
+const outDone = c.querySelector('.th-card-out.is-done');
+assert.ok(outDone, 'the output section');
+assert.match(outDone.textContent, /Use 8080\./);
+assert.match(outDone.querySelector('[data-field="proto"]').textContent, /udp/);
+assert.match(outDone.querySelector('[data-field="port"]').textContent, /8080/);
+assert.equal(outDone.querySelector('[data-field="summary"]'), null, 'summary is the body, not a field');
 console.log('CARD OK');
 process.exit(0);

@@ -1,0 +1,95 @@
+// The main timeline's StoryBlock for every item (docs/design/work-item-ui-unification.md §3, §6 criteria 1, 3, 4, 5):
+// a clickable title, the inline HumanCard of an open form item ([Submit] / [Discuss]), the `↳` answer of a done one.
+import { JSDOM } from 'jsdom';
+import assert from 'node:assert/strict';
+const dom = new JSDOM('<div id="c"></div>');
+globalThis.window = dom.window; globalThis.document = dom.window.document;
+for (const k of ['Node', 'Element', 'HTMLElement', 'Text', 'MouseEvent', 'Event', 'HTMLInputElement', 'HTMLTextAreaElement']) globalThis[k] = dom.window[k];
+const S = process.env.STATIC;
+await import(S + '/app/index.js');
+const ui = globalThis.window.blastUI;
+const L = await import(S + '/app/lib/index.js');
+const task = JSON.parse(process.env.TASK);
+const tick = () => new Promise(r => setTimeout(r, 0));
+const c = document.getElementById('c');
+const calls = [];
+const ctx = { openFile() {}, copyText() {}, openDiff() {}, fetchDiff() {}, submitItemAction() {},
+  openItem: (k, o) => calls.push(['open', k, o]), submitForm: (k, b) => { calls.push(['submit', k, b]); return Promise.resolve(true); } };
+const model = (t, key) => {
+  const it = L.itemByKey(t, key);
+  const b = L.storyItems(t);
+  const blk = b.past.concat(b.future).filter(x => x.kind === 'block' && x.it.key === key)[0]
+    || Object.values(b.nested).flat().filter(x => x.it.key === key)[0];
+  return L.renderStoryBlock(t, blk).model;
+};
+const draw = async (t, key) => {
+  ui.renderStream(c, { taskId: 't', blocks: [{ key, kind: 'story', model: model(t, key) }], emptyHtml: '', ctx });
+  await tick();
+  return c.querySelector('.sb');
+};
+const click = (el) => el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+
+// criterion 3: an open human item with a form is one inline card in the story block
+let sb = await draw(task, 'q');
+assert.match(sb.querySelector('.sb-asker').textContent, /asks you/);
+assert.match(sb.querySelector('.sb-title').textContent, /Which port\?/);
+const card = sb.querySelector('.qc[data-card="q"]');
+assert.ok(card, 'the form card is drawn on the main timeline');
+assert.equal(card.querySelector('.qc-goal'), null, 'no duplicate goal line');
+assert.ok(card.querySelector('.qc-foot .qc-submit') && card.querySelector('.qc-foot .qc-discuss'), '[Submit] and [Discuss]');
+assert.match(sb.querySelector('.sb-thread-link').textContent, /2 comments/, 'the comments link uses itemThread.messageCount');
+assert.equal(model(task, 'q').thread.label, '2 comments');
+assert.equal(L.itemThread(task, 'q').messageCount, 2);
+
+// the title opens the item's thread
+click(sb.querySelector('.sb-title'));
+assert.deepEqual(calls.pop(), ['open', 'q', undefined]);
+// [Discuss] opens the thread and focuses its composer
+click(card.querySelector('.qc-discuss'));
+assert.deepEqual(calls.pop(), ['open', 'q', { focus: true }]);
+// [Submit] goes through the shared ctx.submitForm
+const num = card.querySelector('input[name="port"]');
+num.value = '8080'; num.dispatchEvent(new dom.window.Event('input', { bubbles: true })); await tick();
+click(c.querySelector('.qc-submit')); await tick();
+assert.equal(calls.length, 1);
+assert.equal(calls[0][0], 'submit'); assert.equal(calls[0][1], 'q');
+assert.equal(calls[0][2].form.port, 8080); assert.equal(calls[0][2].summary, 'Use 8080.');
+calls.length = 0;
+
+// answered (REPORT): the card collapses to `✓ <asker> asked` + `↳ answer`
+const done = JSON.parse(JSON.stringify(task));
+const di = done.items.find(i => i.key === 'q');
+di.state = 'done'; di.stored = 'done'; di.waits_for = null;
+done.turns[0].entries.push({ id: 't1.9', seq: 9, timestamp: 1100, kind: 'msg', action: 'REPORT', author: 'human', item: 'q', summary: 'Use 8080 over tcp.' });
+sb = await draw(done, 'q');
+assert.equal(sb.querySelector('.qc'), null, 'no form once answered');
+assert.match(sb.querySelector('.sb-asker').textContent, /asked/);
+assert.equal(sb.querySelector('.sb-mark').textContent, '✓');
+assert.match(sb.querySelector('.sb-out').textContent, /Use 8080 over tcp/);
+
+// criterion 4: no form, open: the text after the title and a Reply link; answered the old way (HUMAN_REPLY / RESOLVE): `↳ answer`
+const plain = { id: 't1', status: 'EXPLORING', files: [], events: [],
+  turns: [{ entries: [{ id: 't1.1', seq: 1, timestamp: 1000, kind: 'msg', action: 'ITEM', author: 'claude-planner', key: 'p', title: 'Drop the shim?', role: 'human' }] }],
+  items: [{ key: 'p', title: 'Drop the shim?', role: 'human', state: 'waiting', stored: 'open', waits_for: 'answer', by: 'planner@init', after: [], ask: null, resolved: null,
+    attempts: 0, turns: 0, cost_usd: 0, parent: null, next: null, yields: 0,
+    form: { fields: [], values: {} } },
+    { key: 'planner@init', title: 'Plan', role: 'planner', state: 'done', after: [] }] };
+sb = await draw(plain, 'p');
+assert.equal(sb.querySelector('.qc'), null, 'no card without a form');
+assert.match(sb.querySelector('.sb-asker').textContent, /planner asks you/);
+assert.match(sb.querySelector('.sb-thread-link').textContent, /Reply/);
+click(sb.querySelector('.sb-thread-link'));
+assert.deepEqual(calls.pop(), ['open', 'p', { focus: true }]);
+const legacy = JSON.parse(JSON.stringify(plain));
+legacy.items[0].state = 'done'; legacy.items[0].stored = 'done'; legacy.items[0].waits_for = null;
+legacy.turns[0].entries.push({ id: 't1.2', seq: 2, timestamp: 1010, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'p', text: 'Yes, drop it.' });
+sb = await draw(legacy, 'p');
+assert.match(sb.querySelector('.sb-out').textContent, /Yes, drop it/);
+assert.match(sb.querySelector('.sb-asker').textContent, /planner asked/);
+
+// the asker falls back to the item's parent
+const viaParent = JSON.parse(JSON.stringify(plain));
+delete viaParent.items[0].by; viaParent.items[0].parent = 'planner@init';
+assert.equal(L.askerOf(viaParent, viaParent.items[0]).role, 'planner');
+assert.equal(L.askerOf(viaParent, { key: 'x' }).role, '');
+console.log('STORY OK');

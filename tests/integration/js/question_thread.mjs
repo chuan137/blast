@@ -16,7 +16,7 @@ const calls = [];
 const ctx = { openFile() {}, fileModel: f => f, copyText() {}, retryComment: () => calls.push('retry'), focusComposer: () => calls.push('focus') };
 const draw = async () => {
   const it = L.itemByKey(task, 'q'), thread = L.itemThread(task, 'q');
-  ui.renderItemView(c, { task, item: it, thread, header: L.itemHeader(task, it, thread), composerReason: '', dockStatus: true, ctx });
+  ui.renderItemView(c, { task, item: it, thread, ctx });
   await tick();
 };
 

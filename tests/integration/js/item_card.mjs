@@ -1,0 +1,70 @@
+// ItemFullCard (docs/design/work-item-ui-unification.md §4.1): one card per item, its `↳` output per state.
+import { JSDOM } from 'jsdom';
+import assert from 'node:assert/strict';
+const dom = new JSDOM('<div id="c"></div>');
+globalThis.window = dom.window; globalThis.document = dom.window.document;
+for (const k of ['Node', 'Element', 'HTMLElement', 'Text', 'MouseEvent', 'Event']) globalThis[k] = dom.window[k];
+const S = process.env.STATIC;
+await import(S + '/app/index.js');
+const ui = globalThis.window.blastUI;
+const L = await import(S + '/app/lib/index.js');
+const base = JSON.parse(process.env.TASK);
+const tick = () => new Promise(r => setTimeout(r, 0));
+const c = document.getElementById('c');
+const copied = [];
+const ctx = { openFile() {}, fileModel: f => f, copyText: t => copied.push(t), retryComment() {}, focusComposer() {} };
+const draw = async (task, key) => {
+  const it = L.itemByKey(task, key), thread = L.itemThread(task, key);
+  ui.renderItemView(c, { task, item: it, thread, composerReason: '', ctx });
+  await tick();
+  return thread;
+};
+const T = (task) => c.querySelector('.th-card').textContent;
+const q = (sel) => c.querySelector(sel);
+
+// done agent item, one run, no replies: one card, no BRIEF, no gutter, no divider; footer metadata
+let th = await draw(base, 'a');
+assert.equal(c.querySelectorAll('.th-card').length, 1);
+assert.match(q('.th-card .th-title').textContent, /Phase 0/);
+assert.match(q('.th-card-decl').textContent, /after init.*template implementer@1/);
+assert.ok(!/brief/i.test(c.textContent), 'no BRIEF label');
+assert.equal(c.querySelectorAll('.th-gutter').length, 0, 'no chat message for the first run');
+assert.equal(q('.th-count'), null, 'no divider at 0 messages');
+assert.match(q('.th-card-in').textContent, /Do the first phase\./);
+const out = q('.th-card-out.is-done');
+assert.match(out.textContent, /Phase 0 is done/);
+assert.match(out.querySelector('[data-field="verdict"]').textContent, /pass/);
+assert.match(out.querySelector('.th-card-foot').textContent, /sonnet-5-5.*1 turn.*\$0\.500.*session sid12345.*next → review/);
+assert.equal(out.querySelector('.th-next').getAttribute('href'), '#t1/review');
+out.querySelector('.th-copy').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+assert.deepEqual(copied, ['sid123456789']);
+
+// prior attempts fold above the output and are not messages
+th = await draw(base, 'retry');
+assert.equal(th.messageCount, 0);
+assert.equal(c.querySelectorAll('.th-prior').length, 1);
+assert.match(q('.th-prior').textContent, /turn 1 · error/);
+assert.equal(q('.th-count'), null);
+assert.match(q('.th-card-out.is-done').textContent, /Second try worked/);
+
+// blocked, waiting, dropped, running
+await draw(base, 'blk');
+assert.match(q('.th-card-out.is-blocked').textContent, /Blocked · no benchmark/);
+await draw(base, 'wait');
+assert.match(q('.th-card-out').textContent, /Waiting for dependencies…/);
+await draw(base, 'drop');
+assert.match(q('.th-card-out').textContent, /Dropped/);
+await draw(base, 'run');
+assert.match(q('.th-card-out.is-running').textContent, /working… .*sonnet-5-5.*turn 1/);
+await draw(base, 'start');
+assert.match(q('.th-card-out').textContent, /Waiting to start…/);
+
+// human items without a form: Waiting for your answer…; old waits_for approval
+await draw(base, 'hq');
+assert.match(q('.th-card-out.is-waiting').textContent, /Waiting for your answer…/);
+assert.match(q('.th-card .sb-who').textContent, /asks you/);
+assert.equal(q('.qc'), null);
+await draw(base, 'appr');
+assert.match(q('.th-card-out.is-waiting').textContent, /Waiting for your approval…/);
+console.log('ITEMCARD OK');
+process.exit(0);

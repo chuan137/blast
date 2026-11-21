@@ -532,7 +532,7 @@ console.log(JSON.stringify({{fix: view('fix'), flaky: view('flaky'), fresh: view
     assert pick(res["counts"]["fix"]) == {"turns": 3, "replies": 3, "answers": 2, "pending": 1, "queued": 1, "count": 4, "people": ["Chuan"]}
     assert res["counts"]["fix"]["lastTs"] == max(e["timestamp"] for e in task["turns"][0]["entries"] + task["events"]
                                                 if e.get("item") == "fix" and e["action"] in ("HUMAN_REPLY", "AGENT_STARTED"))
-    assert pick(res["counts"]["fresh"]) == {"turns": 0, "replies": 1, "answers": 0, "pending": 1, "queued": 0, "count": 0, "people": ["Chuan"]}
+    assert pick(res["counts"]["fresh"]) == {"turns": 0, "replies": 1, "answers": 0, "pending": 1, "queued": 0, "count": 1, "people": ["Chuan"]}
     assert res["counts"]["flaky"]["pending"] == 0 and res["counts"]["flaky"]["queued"] == 0
 
 
@@ -684,7 +684,7 @@ console.log(JSON.stringify({{
     # no buttons on the timeline: the thread link is the one way in (Resolve and Reject are in the thread)
     assert res["open"]["actions"] is None and res["open"]["acts"] is None and res["open"]["reply"] is True
     assert res["open"]["thread"] == "1 comment"                      # its reply is a turn of the conversation
-    assert res["done"]["ask"]["verb"] == "asked" and res["done"]["answer"] is None and res["done"]["body"] == ""   # the answer is in the thread
+    assert res["done"]["ask"]["verb"] == "asked" and res["done"]["answer"] is None and "Use 10k." in res["done"]["body"]   # the legacy HUMAN_REPLY is the `↳` answer
     assert res["done"]["session"] == "cd /r && claude --resume s9"
     assert res["noBy"]["name"] == ""                                 # an older board: no asker is named
 
@@ -919,10 +919,10 @@ def test_a_legacy_human_thread_has_no_ask_block_and_keeps_its_comment_count():
     res = _run_node(f"""
 const t = {json.dumps(task)};
 const th = itemThread(t, 'q');
-console.log(JSON.stringify({{ kinds: [...new Set(th.blocks.map(b => b.kind))].sort(), root: th.isRoot, link: threadLink(t, itemByKey(t, 'q')).label,
+console.log(JSON.stringify({{ kinds: [...new Set(th.blocks.map(b => b.kind))].sort(), card: !!th.card, root: 'isRoot' in th, link: threadLink(t, itemByKey(t, 'q')).label,
   resolve: composerModel(t, itemByKey(t, 'q'), th).buttons.find(b => b.act === 'resolve').label }}));
 """)
-    assert res["kinds"] == ["comment", "reply"] and res["root"] and res["link"] == "4 comments"
+    assert res["kinds"] == ["comment", "reply"] and not res["root"] and res["card"] and res["link"] == "4 comments"
     assert res["resolve"] == "Reply & resolve"
 
 
@@ -1017,3 +1017,68 @@ const t = { status: 'EXPLORING', events: [], turns: [{ entries: [] }],
 console.log(JSON.stringify(compactTimeline(t, null).map(r => [r.key, r.depth, r.kids])));
 """)
     assert res == [["c1", 0, 3], ["x", 1, 1], ["z", 2, 0], ["y", 1, 0], ["solo", 0, 0]]
+
+
+def test_item_thread_splits_the_card_from_the_discussion_and_counts_once():
+    task = _question_task()
+    ts = lambda n, **f: {"id": f"t1.{n}", "seq": n, "timestamp": 2000.0 + n, "kind": "msg", "author": "agent", **f}
+    ev = lambda n, **f: {"id": f"t1#{n}", "seq": n, "timestamp": 2000.0 + n, "kind": "event", "author": "agent", **f}
+    # an agent item: a failed first run (prior attempt), a report run (primary), then a person's reply and a reply run
+    entries = [ts(1, action="ITEM", key="w", title="Work", role="implementer", author="human", payload={}),
+               ts(5, action="REPORT", item="w", summary="done once"), ts(8, action="HUMAN_REPLY", item="w", author="Chuan", text="more"),
+               ts(10, action="REPORT", item="w", summary="done twice")]
+    events = [ev(2, action="AGENT_STARTED", item="w", role="implementer", session_id="s1"),
+              ev(3, action="AGENT_FINISHED", started="t1#2", outcome="error", session_id="s1"),
+              ev(4, action="AGENT_STARTED", item="w", role="implementer", session_id="s2"),
+              ev(6, action="AGENT_FINISHED", started="t1#4", outcome="ok", session_id="s2"),
+              ev(9, action="AGENT_STARTED", item="w", role="implementer", session_id="s2", work={"kind": "reply", "reply": "t1.8"}),
+              ev(11, action="AGENT_FINISHED", started="t1#9", outcome="ok", session_id="s2")]
+    item = {"key": "w", "title": "Work", "role": "implementer", "state": "done", "after": []}
+    # a legacy human item answered by one plain (not open) reply
+    legacy = [ts(21, action="ITEM", key="h", title="Pick", role="human", author="planner", payload={}),
+              ts(22, action="HUMAN_REPLY", item="h", author="Chuan", text="Use 8080")]
+    hitem = {"key": "h", "title": "Pick", "role": "human", "state": "done", "after": []}
+    t = {"id": "t1", "status": "EXPLORING", "files": [], "events": events, "turns": [{"entries": entries + legacy}], "items": [item, hitem]}
+    res = _run_node(f"""
+const t = {json.dumps(t)};
+const a = itemThread(t, 'w'), h = itemThread(t, 'h');
+console.log(JSON.stringify({{
+  prim: a.card.primaryTurn && a.card.primaryTurn.n, prior: a.card.priorAttempts.map(x => x.n), out: a.card.output.kind,
+  disc: a.discussionBlocks.map(b => b.kind + (b.turn ? ':' + b.turn.n : '')), n: a.messageCount, isRoot: 'isRoot' in a,
+  hOut: h.card.output, hDisc: h.discussionBlocks.length, hN: h.messageCount,
+  counts: [threadCounts(t).w.count, threadCounts(t).h.count],
+}}));
+""")
+    assert res["prim"] == 2 and res["prior"] == [1] and res["out"] == "turn" and not res["isRoot"]
+    # the reply and the reply turn (with its session divider, not counted) are the discussion; the report counts
+    assert res["disc"] == ["reply", "session:3", "turn:3"] and res["n"] == 2 and res["counts"][0] == 2
+    assert res["hOut"]["kind"] == "reply" and res["hOut"]["text"] == "Use 8080" and res["hOut"]["author"] == "Chuan"
+    assert res["hDisc"] == 0 and res["hN"] == 0 and res["counts"][1] == 0
+
+
+def test_composer_status_is_only_the_live_reply_pipeline():
+    bare = _question_task()
+    res = _run_node(f"""
+const t = {json.dumps(bare)}, it = itemByKey(t, 'q'), th = itemThread(t, 'q');
+const run = {json.dumps(_question_task(running=True))}, rth = itemThread(run, 'q');
+const text = (x) => x ? x.text : null;
+console.log(JSON.stringify({{
+  failed: text(composerStatus(it, th)),
+  running: text(composerStatus(itemByKey(run, 'q'), rth)),
+  done: text(composerStatus({{ ...it, state: 'done' }}, th)),
+  dropped: text(composerStatus({{ ...it, state: 'dropped' }}, th)),
+  plain: text(composerStatus({{ key: 'x', role: 'explorer', state: 'done' }}, {{ turns: [], comments: [], replies: [] }})),
+  waiting: text(composerStatus({{ ...it }}, {{ turns: [], comments: [], replies: [{{ seq: 5, reject: false }}] }})),
+  spent: text(composerStatus({{ ...it }}, {{ turns: [], comments: [], replies: [{{ seq: 5 }}] }}, {{ ...t, max_cost_usd: 0 }})),
+  retry: text(composerStatus(it, {{ ...th, commentFailed: null, retryWaiting: true }})),
+  resumed: text(composerStatus({{ key: 'x', role: 'explorer', state: 'running' }}, {{ resolved: {{ how: 'answered' }}, turns: [] }})),
+  composer: (() => {{ const m = composerModel(t, {{ ...it, form: {{ fields: [{{ name: 'a' }}] }} }}, th);
+    return [m.placeholder, m.buttons[m.buttons.length - 1].label, m.buttons.some(b => b.act === 'resolve')]; }})(),
+}}));
+""")
+    assert res["failed"] == "comment failed · retry or write again"
+    assert res["running"] is None and res["done"] is None and res["dropped"] is None and res["plain"] is None
+    assert res["waiting"] == "reply waiting for agent" and res["spent"] == "budget spent: raise it and the agent answers"
+    assert res["retry"] == "retrying: the agent answers next"
+    assert res["resumed"] == "Resumed · the item runs again with your answer"
+    assert res["composer"] == ["Discuss with the agent before submitting…", "Comment", False]

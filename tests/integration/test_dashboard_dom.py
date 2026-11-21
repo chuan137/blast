@@ -175,3 +175,56 @@ def test_a_thread_root_draws_its_ask_as_a_comment_and_the_resolved_line(node):
                          capture_output=True, text=True, timeout=120)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "ROOT OK" in res.stdout
+
+
+def _item_card_task():
+    def item(key, state, role="implementer", **kw):
+        base = {"key": key, "title": key, "role": role, "state": state, "stored": state, "waits_for": None, "after": [],
+                "ask": None, "resolved": None, "attempts": 0, "turns": 0, "cost_usd": 0.0, "parent": None, "next": None,
+                "next_chosen": None, "yields": 0, "form": None}
+        base.update(kw)
+        return base
+    msgs, events = [], []
+    def start(i, seq, key, ts, sid):
+        events.append({"id": i, "seq": seq, "timestamp": ts, "kind": "event", "action": "AGENT_STARTED", "item": key,
+                       "role": "implementer", "author": "claude-implementer", "session_id": sid, "model": "sonnet-5-5"})
+    def finish(i, seq, ts, started, outcome="ok", sid="sid123456789", cost=0.5):
+        events.append({"id": i, "seq": seq, "timestamp": ts, "kind": "event", "action": "AGENT_FINISHED", "started": started,
+                       "outcome": outcome, "session_id": sid, "cost_usd": cost, "data": {"models": {"sonnet-5-5": {}}}})
+    def msg(i, seq, ts, action, key, **kw):
+        msgs.append({"id": i, "seq": seq, "timestamp": ts, "kind": "msg", "action": action, "item": key,
+                     "author": "claude-implementer", **kw})
+    start("t1#1", 1, "a", 1000, "sid123456789"); msg("t1.2", 2, 1010, "REPORT", "a", summary="Phase 0 is done: all gone."); finish("t1#3", 3, 1020, "t1#1")
+    start("t1#4", 4, "retry", 1100, "s-r1"); finish("t1#5", 5, 1110, "t1#4", outcome="error", sid="s-r1")
+    start("t1#6", 6, "retry", 1120, "s-r2"); msg("t1.7", 7, 1125, "REPORT", "retry", summary="Second try worked."); finish("t1#8", 8, 1130, "t1#6", sid="s-r2")
+    start("t1#9", 9, "blk", 1200, "s-b"); msg("t1.10", 10, 1205, "BLOCKED", "blk", reason="no benchmark", summary="no benchmark"); finish("t1#11", 11, 1210, "t1#9", sid="s-b")
+    start("t1#12", 12, "run", 1300, "s-run")
+    items = [
+        item("a", "done", title="Phase 0: first", after=["init"], template="implementer@1", added_at=900, turns=1, cost_usd=0.5, next_chosen="review",
+             payload={"target": "Do the first phase.", "success": "tests pass"}, form={"fields": [], "values": {"verdict": "pass", "summary": "x"}}),
+        item("init", "done"), item("review", "waiting"),
+        item("retry", "done", turns=2), item("blk", "blocked", turns=1), item("wait", "waiting", after=["init"]),
+        item("drop", "dropped"), item("run", "running", turns=1), item("start", "ready"),
+        item("hq", "waiting", role="human", waits_for="answer", by="a"),
+        item("appr", "waiting", waits_for="approval"),
+    ]
+    return {"id": "t1", "status": "EXPLORING", "files": [], "events": events, "turns": [{"entries": msgs}], "items": items}
+
+
+def test_the_item_thread_opens_with_one_item_card_whose_output_covers_every_state(node):
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
+           "TASK": json.dumps(_item_card_task()), "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "item_card.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "ITEMCARD OK" in res.stdout
+
+
+def test_the_main_timeline_draws_a_human_item_inline_and_every_title_opens_its_thread(node):
+    from test_dashboard_js import _card_task
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
+           "TASK": json.dumps(_card_task()), "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "story_block.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "STORY OK" in res.stdout
