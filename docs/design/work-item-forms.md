@@ -162,6 +162,18 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 | 所有激活路线走到 `next = done` | 直接关闭（`RESOLVED`） | 推进 flow 下一步；走完则关闭（`RESOLVED`） |
 | 尚无任何项 | 加 `planner@init` | 生成 flow 初始项 |
 
+上表“普通任务”指由 planner 主导的任务：从空任务起步（`planner@init`），已有 planner 项。**由人（或交互式 CLI 用 `bb add`）直接加项、没有任何 planner 项的任务**不会再生出 planner 项，`on_idle` 改为：
+
+| `idle` 原因 | 人工播种的任务 |
+| --- | --- |
+| 超预算 | 关闭（`BUDGET_LIMITED`） |
+| 有项 `blocked` | `Wait`，等人重试或丢弃 |
+| 有已完成项 `next` 为空（如 `verdict=fail`） | `Wait`，等人处理 |
+| 有未答复的评审 `CHALLENGE` | `Wait`，等人加修复项或自行结项 |
+| 其余（所有项都 done / dropped） | 关闭（`RESOLVED`），摘要列出各项要点 |
+
+planner 主导的任务在“所有路线走到 `done`”直接关闭前，还要求没有未答复的 `CHALLENGE`；有则仍唤醒 planner。
+
 *(因为只有创建者预填的 `next` 包含 `done` 的终点项才能结项，中间项及其顺手新建的后续项都不能私自选 `done`，这里不再需要特判 `reviewer` 角色。)*
 
 ---
