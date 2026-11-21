@@ -122,6 +122,19 @@ def test_ui_page_loads_its_modules_from_the_vendor_import_map(server):
     assert code == 200 and b'type="importmap"' in html and b'src="/static/app/index.js"' in html
 
 
+def test_ui_has_the_settings_view_gear_and_route(server):
+    code, html = call(server, "GET", "/")
+    assert code == 200
+    page = html.decode()
+    assert 'id="settings-btn"' in page and "switchViewMode('SETTINGS')" in page
+    assert 'id="view-settings"' in page and "v.view === 'settings' ? 'SETTINGS'" in page
+    assert "renderSettings" in page
+    code, js = call(server, "GET", "/static/app/settings-page.js")
+    assert code == 200 and b"/api/settings" in js
+    code, idx = call(server, "GET", "/static/app/index.js")
+    assert b"renderSettings" in idx
+
+
 def test_static_serves_the_dashboard_scripts(server):
     for path in ("/static/app/index.js", "/static/vendor/preact.js", "/static/vendor/htm.js"):
         code, body = call(server, "GET", path)

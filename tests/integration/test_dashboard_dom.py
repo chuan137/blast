@@ -135,6 +135,10 @@ def test_the_list_views_draw_their_rows_and_reuse_nodes_on_refresh(run):
     assert "ALL OK" in run("components.mjs")
 
 
+def test_the_settings_page_shows_sources_saves_on_change_and_resets(run):
+    assert "SETTINGS OK" in run("settings_page.mjs")
+
+
 def test_the_html_bridge_draws_what_innerhtml_would_and_keeps_state(run):
     assert "BRIDGE OK" in run("bridge.mjs")
 

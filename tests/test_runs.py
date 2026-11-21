@@ -737,7 +737,9 @@ def turns(tmp_path, engine, project_root):
 
     def run(*steps):
         plan.write_text(" ".join([*plan.read_text().split(), *steps]))
-        return Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, "t_runs", spec)
+        sched = Scheduler(tmp_path, alive=DEAD)
+        sched.max_attempts = DEFAULT_MAX_ATTEMPTS  # the server's default: the item's own is 3
+        return sched.run_once(TEST_PROJECT, "t_runs", spec)
     return run, seen
 
 

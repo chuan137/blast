@@ -69,14 +69,27 @@ def test_second_writer_deferred_when_first_only_in_running():
     assert _verdict(entries, "b", running=set()).kind == ALLOW
 
 
-def test_retry_gate_uses_smaller_of_item_and_role_limit():
+def test_retry_gate_limit_is_task_then_server_default_then_the_items_own():
     entries = [_rec("w", "explorer", max_attempts=5), _start("w", 1, "explorer"), _finish(1)]
     task = {"entries": entries}
     item = Item.from_record(entries[0])
-    assert item_retry_gate({})(item, task, frozenset()).kind == ALLOW
-    assert item_retry_gate({"explorer": 1})(item, task, frozenset()).kind == DENY
+    assert item_retry_gate()(item, task, frozenset()).kind == ALLOW                    # the item's own 5
+    assert item_retry_gate(lambda: 1)(item, task, frozenset()).kind == DENY            # the server default 1
+    assert item_retry_gate(lambda: None)(item, task, frozenset()).kind == ALLOW        # none set: the item's own
     short = Item.from_record(_rec("w", "explorer", max_attempts=1))
-    assert item_retry_gate({"explorer": 4})(short, task, frozenset()).kind == DENY
+    assert item_retry_gate(lambda: 4)(short, task, frozenset()).kind == ALLOW          # a default is no min() cap
+    assert item_retry_gate(lambda: 4)(item, {**task, "max_attempts": 1}, frozenset()).kind == DENY  # the task wins
+
+
+def test_attempts_beyond_two_are_honoured():
+    entries = [_rec("w", "explorer", max_attempts=5)]
+    for n in (1, 2, 3):
+        entries += [_start("w", n, "explorer"), _finish(n)]
+    item = Item.from_record(entries[0])
+    task = {"entries": entries, "max_attempts": 4}
+    assert item_retry_gate()(item, task, frozenset()).kind == ALLOW        # 3 attempts used of 4
+    task["entries"] = entries + [_start("w", 4, "explorer"), _finish(4)]
+    assert item_retry_gate()(item, task, frozenset()).kind == DENY
 
 
 def test_retry_gate_lets_a_pending_reply_through_whatever_the_count():
@@ -142,8 +155,8 @@ def test_comment_gates_skip_what_is_not_due_and_defer_on_the_task_budget():
 def test_retry_gate_takes_the_tasks_attempts_over_the_items_own():
     entries = [_rec("w", "explorer", max_attempts=5), _start("w", 1, "explorer"), _finish(1)]
     item = Item.from_record(entries[0])
-    assert item_retry_gate({})(item, {"entries": entries, "max_attempts": 1}, frozenset()).kind == DENY
-    assert item_retry_gate({})(item, {"entries": entries, "max_attempts": 3}, frozenset()).kind == ALLOW
+    assert item_retry_gate()(item, {"entries": entries, "max_attempts": 1}, frozenset()).kind == DENY
+    assert item_retry_gate()(item, {"entries": entries, "max_attempts": 3}, frozenset()).kind == ALLOW
 
 
 def test_a_resume_after_a_yield_is_no_attempt_even_at_the_limit():

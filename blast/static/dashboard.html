@@ -22,6 +22,7 @@
   <!-- the module graph is six imports deep: ask for all of it at once instead of one level at a time -->
   <link rel="modulepreload" href="/static/app/audit.js">
   <link rel="modulepreload" href="/static/app/task-settings.js">
+  <link rel="modulepreload" href="/static/app/settings-page.js">
   <link rel="modulepreload" href="/static/app/blocks.js">
   <link rel="modulepreload" href="/static/app/chrome.js">
   <link rel="modulepreload" href="/static/app/composer.js">
@@ -688,7 +689,12 @@
        full and its constraints folded. A rule under it sets it apart from the work that follows. */
     .brief { margin-bottom: 18px; padding-bottom: 14px; border-radius: 0; border-bottom: 1px solid var(--border-subtle); user-select: text; }
     .brief.hidden, .brief.is-item-hidden { display: none; }
-    body.view-audit #task-brief { display: none; }
+    body.view-audit #task-brief, body.view-settings #task-brief { display: none; }
+    .st-h { margin: 20px 0 8px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text-faint); }
+    .st-role { margin-bottom: 4px; text-transform: capitalize; }
+    .st-file { margin: -6px 0 4px; font-family: ui-monospace, monospace; }
+    .st-ro { font-family: ui-monospace, monospace; font-size: 12.5px; color: var(--text-sub); }
+    .ts-reset { margin-left: 10px; font-size: 12px; color: var(--accent-blue, var(--text-sub)); cursor: pointer; }
     .goal-flag { margin-top: 3px; font-size: 13px; line-height: 16px; color: var(--text-sub); }
     .msg-head-who { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; }
     .brief-text { margin-top: 1px; font-size: 14px; line-height: 1.65; color: var(--text-body); }
@@ -1158,6 +1164,9 @@
         <!-- Window controls: always at the page's right edge. They live in this bar
              while the file panel is closed and move into the panel's bar when open. -->
         <div id="window-controls">
+          <button id="settings-btn" onclick="switchViewMode('SETTINGS')" class="icon-btn" title="Settings" aria-label="Settings">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></svg>
+          </button>
           <button onclick="toggleTheme()" class="icon-btn" title="Toggle theme (T)">
             <svg id="theme-icon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z"/></svg>
           </button>
@@ -1189,6 +1198,7 @@
           <div id="view-thread"></div>
           <div id="view-timeline" class="hidden"></div>
           <div id="view-audit" class="hidden space-y-4"></div>
+          <div id="view-settings" class="hidden"></div>
           <div id="view-item" class="hidden"></div>
         </div>
       </div>
@@ -1498,6 +1508,7 @@
         '<span class="font-mono">blast bb declare</span>.</div>');
       window.blastUI.clear(document.getElementById('view-timeline'));
       window.blastUI.clear(document.getElementById('view-audit'));
+      window.blastUI.clear(document.getElementById('view-settings'));
     }
 
     function renderTaskHeader() {
@@ -1614,10 +1625,13 @@
       if (currentItemKey) leaveItemRoute();
       currentViewMode = mode;
       syncRoute();  // a reload or a shared URL stays on this page
-      document.body.classList.toggle('view-audit', mode === 'AUDIT');  // the settings page has no goal above it
-      ['thread', 'timeline', 'audit'].forEach(function(m) {
+      document.body.classList.toggle('view-audit', mode === 'AUDIT');  // the audit and settings pages have no goal above them
+      document.body.classList.toggle('view-settings', mode === 'SETTINGS');
+      document.getElementById('settings-btn').classList.toggle('is-active', mode === 'SETTINGS');
+      ['thread', 'timeline', 'audit', 'settings'].forEach(function(m) {
         const on = m.toUpperCase() === mode;
-        document.getElementById('mode-btn-' + m).classList.toggle('is-active', on);
+        const btn = document.getElementById('mode-btn-' + m);  // the settings page has no entry in the view menu
+        if (btn) btn.classList.toggle('is-active', on);
         document.getElementById('view-' + m).classList.toggle('hidden', !on);
       });
       renderActiveView();
@@ -1661,6 +1675,7 @@
       if (currentViewMode === 'THREAD') renderThread();
       else if (currentViewMode === 'TIMELINE') renderTimeline();
       else if (currentViewMode === 'AUDIT') renderAudit();
+      else if (currentViewMode === 'SETTINGS') renderSettings();
       renderRightPanel(TASKS_DATA.find(function(t) { return t.id === currentTaskId; }), null, null);
       syncJumpLatest();
     }
@@ -1997,7 +2012,7 @@
     function readRouteView() {
       var v = parseRouteView(window.location.hash);
       rightTab = routeTab(v.tab);
-      return v.view === 'audit' ? 'AUDIT' : v.view === 'timeline' ? 'TIMELINE' : 'THREAD';
+      return v.view === 'settings' ? 'SETTINGS' : v.view === 'audit' ? 'AUDIT' : v.view === 'timeline' ? 'TIMELINE' : 'THREAD';
     }
 
     // Write the route into the URL without a hashchange (the caller renders); replace: no history entry.
@@ -2037,7 +2052,7 @@
       document.body.classList.toggle('item-open', on);
       document.body.classList.toggle('rt-on', rtOn);
       document.body.classList.toggle('rt-on-timeline', rtOn && rightTab !== 'files');
-      ['thread', 'timeline', 'audit'].forEach(function(m) {
+      ['thread', 'timeline', 'audit', 'settings'].forEach(function(m) {
         document.getElementById('view-' + m).classList.toggle('hidden', on || m.toUpperCase() !== currentViewMode);
       });
       document.getElementById('view-item').classList.toggle('hidden', !on);
@@ -2390,6 +2405,14 @@
           };
         }),
         onJump: jumpToEntry,
+      });
+    }
+
+    // The server-wide settings page (?view=settings); it loads and saves through /api/settings itself
+    function renderSettings() {
+      window.blastUI.renderSettings(document.getElementById('view-settings'), {
+        task: TASKS_DATA.find(function(t) { return t.id === currentTaskId; }) || null,
+        onAudit: function() { switchViewMode('AUDIT'); },
       });
     }
 

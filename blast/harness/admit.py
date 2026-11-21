@@ -185,16 +185,14 @@ def comment_gates(default_role: Optional[str] = None) -> Sequence[ItemGate]:
     return (comment_due_gate_for(default_role), comment_task_gate, session_gate_for(default_role))
 
 
-def item_retry_gate(limits: Optional[Mapping[str, int]] = None) -> ItemGate:
-    """Deny an item whose attempts since its last RETRY reached the smaller of its own
-    ``max_attempts`` and its role's limit in ``limits`` (role -> attempts; none: no role limit).
-    A pending reply is allowed whatever the count: its turn is not an attempt."""
-    limits = limits or {}
+def item_retry_gate(default_attempts: Optional[Callable[[], Optional[int]]] = None) -> ItemGate:
+    """Deny an item whose attempts since its last RETRY reached its limit: the task's own
+    ``max_attempts`` if set, else the server's default ``default_attempts()`` (``settings.json``) if set,
+    else the item's own. A pending reply is allowed whatever the count: its turn is not an attempt."""
 
     def gate(item: Item, t: Task, running: FrozenSet[str]) -> Verdict:
         entries = t.get("entries") or []
-        own = t.get("max_attempts") or item.max_attempts  # the task's setting overrides the item's own
-        limit = min(own, limits.get(item.role, own))
+        limit = t.get("max_attempts") or (default_attempts() if default_attempts else None) or item.max_attempts
         fit = folded(t).get(item.key) or {}
         # a reply the next run must read is its turn, not an attempt: allow it whatever the count, until a
         # run of the item has started since (``pending_reply``: the stored ``reply`` with no run after it)
@@ -242,12 +240,13 @@ def run_item_gates(gates: Sequence[ItemGate], item: Item, t: Task, running: Froz
 
 
 def item_gates(roles: Mapping[str, Any], agents: Any = None,
-               limits: Optional[Mapping[str, int]] = None, default_role: Optional[str] = None) -> Sequence[ItemGate]:
+               default_attempts: Optional[Callable[[], Optional[int]]] = None,
+               default_role: Optional[str] = None) -> Sequence[ItemGate]:
     """The deterministic item gates in order: deps, roles, retry, writer, session. ``roles`` maps
     role to RoleSpec/RoleTraits (for ``writes``); ``agents`` is the roles that have an agent
-    (default: the keys of ``roles``); ``limits`` maps role to its attempt limit; ``default_role``
+    (default: the keys of ``roles``); ``default_attempts`` gives the server's attempt limit (None: each item's own); ``default_role``
     answers questions with no asking item (for the session gate). The scheduler appends throttle
     and budget."""
     gate = session_gate if default_role is None else session_gate_for(default_role)
     return (deps_gate, item_roles_gate(roles if agents is None else agents),
-            item_retry_gate(limits), writer_gate(roles), gate)
+            item_retry_gate(default_attempts), writer_gate(roles), gate)
