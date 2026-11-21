@@ -194,7 +194,7 @@ assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
 
 {
   const key = k => w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: k, bubbles: true }));
-  const sb = () => w.document.getElementById('left-sidebar').classList.contains('-ml-72');
+  const sb = () => w.document.getElementById('left-sidebar').style.marginLeft !== '';
   const before = sb(); key('['); assert.equal(before, false); assert.equal(sb(), true, '[ folds the sidebar away');
   const ins = () => w.eval('rightInspectorOpen'); const b2 = ins(); key(']'); assert.equal(b2, true); assert.equal(ins(), false, '] closes the file panel');
 }

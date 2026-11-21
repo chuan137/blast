@@ -55,7 +55,7 @@
   <link rel="modulepreload" href="/static/vendor/preact.js">
   <link rel="modulepreload" href="/static/vendor/signals-core.js">
   <script type="module" src="/static/app/index.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" async></script>
+  <script src="/static/vendor/highlight.min.js" async></script>
   <style>
     :root {
       --bg-canvas: #fafafa;
@@ -190,7 +190,7 @@
       color: var(--text-main); font-size: 13px; padding: 0 10px; outline: none; }
     .field::placeholder { color: var(--text-faint); }
     .field:focus { border-color: var(--border-medium); }
-    .quiet-select { background: transparent; border: 0; outline: none; cursor: pointer; font-size: 12px; color: var(--text-faint); }
+    .quiet-select { background: transparent; border: 0; outline: none; cursor: pointer; font-size: 12px; field-sizing: content; color: var(--text-faint); }
     .quiet-select:hover { color: var(--text-main); }
     .quiet-select option { background: var(--bg-surface); color: var(--text-main); }
     .file-picker option { background: var(--bg-surface); color: var(--text-main); }
@@ -1071,7 +1071,7 @@
   <div class="flex flex-1 overflow-hidden relative">
 
     <!-- LEFT SIDEBAR -->
-    <aside id="left-sidebar" class="w-72 flex-shrink-0 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] flex flex-col h-full transition-all duration-200 z-10">
+    <aside id="left-sidebar" style="width:288px" class="flex-shrink-0 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] flex flex-col h-full transition-all duration-200 z-10">
       <div class="bar">
         <button onclick="toggleLeftSidebar()" class="icon-btn" title="Hide sidebar ([)">
           <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 4.5v15"/></svg>
@@ -1118,6 +1118,7 @@
         </div>
       </div>
     </aside>
+    <div id="left-resizer" class="w-2 -ml-1 -mr-1 z-30 cursor-col-resize hover:bg-blue-500/40 active:bg-blue-500 transition-colors flex-shrink-0 select-none" title="Drag to resize (double-click to reset)"></div>
 
     <!-- CENTER -->
     <main class="relative flex-1 flex flex-col bg-[var(--bg-canvas)] overflow-hidden min-w-0">
@@ -1296,6 +1297,7 @@
     let inspectorOverlay = false;  // open over the thread because the window is too narrow to dock it
     let inspectorAutoClosed = false;  // closed by a narrow window, not by the user
     let sidebarAutoCollapsed = false;  // collapsed to make room for the file panel, not by the user
+    let sidebarWidth = 288;  // the width (SIDEBAR_WIDTH, app/lib/layout.js) the user dragged the task list to
     let panelPrefWidth = 420;  // the width (DEFAULT_PANEL_WIDTH, app/lib/layout.js) the user dragged to; it renders narrower when space is short
     let isServerMode = window.location.protocol.startsWith('http');
 
@@ -2745,7 +2747,9 @@
 
     function setSidebar(open) {
       leftSidebarOpen = open;
-      document.getElementById('left-sidebar').classList.toggle('-ml-72', !open);
+      document.getElementById('left-sidebar').style.marginLeft = open ? '' : -sidebarWidth + 'px';
+      const lr = document.getElementById('left-resizer');
+      if (lr) lr.classList.toggle('hidden', !open);
       document.getElementById('sidebar-open-btn').classList.toggle('hidden', open);
     }
 
@@ -2756,7 +2760,7 @@
     }
 
     // Width left over for a docked file panel once the thread has its minimum.
-    function panelRoomNow(withSidebar) { return panelRoom(window.innerWidth, withSidebar); }
+    function panelRoomNow(withSidebar) { return panelRoom(window.innerWidth, withSidebar, sidebarWidth); }
 
     function renderInspectorLayout() {
       const inspector = document.getElementById('right-inspector');
@@ -2776,7 +2780,7 @@
       const next = planLayout({
         windowWidth: window.innerWidth, sidebarOpen: leftSidebarOpen, panelOpen: rightInspectorOpen,
         overlay: inspectorOverlay, panelAutoClosed: inspectorAutoClosed,
-        sidebarAutoCollapsed: sidebarAutoCollapsed, prefWidth: panelPrefWidth,
+        sidebarAutoCollapsed: sidebarAutoCollapsed, prefWidth: panelPrefWidth, sidebarWidth: sidebarWidth,
       }, who);
       if (next.sidebarOpen !== leftSidebarOpen) setSidebar(next.sidebarOpen);
       rightInspectorOpen = next.panelOpen;
@@ -2893,6 +2897,53 @@
         layoutPanels('resize');
         showToast('File panel: ' + parseInt(inspector.style.width, 10) + 'px');
       });
+    }
+
+    // Drag the edge of the task list to resize it; the width is remembered.
+    function initLeftSplitter() {
+      const resizer = document.getElementById('left-resizer');
+      const sidebar = document.getElementById('left-sidebar');
+      if (!resizer || !sidebar) return;
+      let saved = null;
+      try { saved = parseInt(localStorage.getItem('blast_sidebar_width'), 10); } catch (e) {}
+      if (saved >= MIN_SIDEBAR_WIDTH && saved <= MAX_SIDEBAR_WIDTH) sidebarWidth = saved;
+      sidebar.style.width = sidebarWidth + 'px';
+      resizer.classList.toggle('hidden', !leftSidebarOpen);
+
+      function setWidth(w) {
+        sidebarWidth = w;
+        sidebar.style.width = w + 'px';
+        try { localStorage.setItem('blast_sidebar_width', String(w)); } catch (e) {}
+      }
+
+      let dragging = false, startX = 0, startWidth = 0;
+      resizer.addEventListener('pointerdown', function(e) {
+        e.preventDefault();
+        try { resizer.setPointerCapture(e.pointerId); } catch (err) {}
+        dragging = true; startX = e.clientX; startWidth = sidebar.getBoundingClientRect().width;
+        document.body.classList.add('resizing-col');
+        sidebar.style.transition = 'none';
+      });
+      resizer.addEventListener('pointermove', function(e) {
+        if (!dragging) return;
+        // Keep the thread (and a docked file panel) at their minimums
+        const panel = rightInspectorOpen && !inspectorOverlay ? document.getElementById('right-inspector').getBoundingClientRect().width : 0;
+        const maxW = Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, window.innerWidth - panel - MIN_THREAD_WIDTH));
+        sidebarWidth = Math.round(Math.min(Math.max(startWidth + e.clientX - startX, MIN_SIDEBAR_WIDTH), maxW));
+        sidebar.style.width = sidebarWidth + 'px';
+      });
+      function stopDrag(e) {
+        if (!dragging) return;
+        dragging = false;
+        try { resizer.releasePointerCapture(e.pointerId); } catch (err) {}
+        document.body.classList.remove('resizing-col');
+        sidebar.style.transition = '';
+        setWidth(sidebarWidth);
+        layoutPanels('resize');
+      }
+      resizer.addEventListener('pointerup', stopDrag);
+      resizer.addEventListener('pointercancel', stopDrag);
+      resizer.addEventListener('dblclick', function() { setWidth(SIDEBAR_WIDTH); layoutPanels('resize'); });
     }
 
     // =========================================================================
@@ -3134,6 +3185,7 @@
       renderTaskHeader();
       renderActiveView();
       populateInspectorFiles();
+      initLeftSplitter();
       initRightSplitter();
       applyResponsiveLayout();
       window.addEventListener('resize', applyResponsiveLayout);
