@@ -125,7 +125,7 @@
 - `claim_run` 和 `item_owed` 对 `human` item 的行为已处理（`item_owed` 对 `human` item 返回 None）。
 
 仍需关注：
-- 冷 resume 的实际成本和延迟。`PLANNER_RESUME_WITHIN = 300` 的存在就是因为冷 resume 贵；人通常 5 分钟之后才回复，所以几乎每个评论 turn 都是冷 resume。用 AGENT_FINISHED 上的 `cost_usd` 实测，这是已知风险。
+- 冷 resume 的实际成本和延迟。`PLANNER_RESUME_WITHIN`（现为 3600 秒，与 CLI 的 1 小时 cache 一致，早先是 300）的存在就是因为冷 resume 贵；人超过这个窗口才回复的评论 turn 都是冷 resume。用 AGENT_FINISHED 上的 `cost_usd` 实测，这是已知风险。
 - 并发 resume 同一个 session 的后果（不主动测试，靠 session 锁避免）。
 
 ## 11. 未定

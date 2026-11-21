@@ -60,9 +60,10 @@ COMMENT_ALLOWED = ["Bash(blast bb show:*)", "Bash(blast bb ref:*)", "Bash(blast 
 COMMENT_BUDGET_USD = 1.00
 
 PLANNER_TIMEOUT = 600.0
-# The planner resumes its last session on a task only while the prompt cache is likely warm
-# (the API cache TTL is 5 minutes); an older session starts fresh and re-reads the board.
-PLANNER_RESUME_WITHIN = 300.0
+# The planner resumes its last session on a task only while the prompt cache is likely warm; an older
+# session starts fresh and re-reads the board. The CLI's cache lives 1 hour (measured on the proxy's
+# exchanges: reads stay high across 5-60 minute gaps and fall to the shared prefix beyond 60).
+PLANNER_RESUME_WITHIN = 3600.0
 EXPLORER_TIMEOUT = 900.0
 PLANNER_MODEL = "opus"
 EXPLORER_MODEL = "sonnet"
