@@ -16,9 +16,10 @@ ROLES = {"explorer": RoleTraits(), "implementer": RoleTraits(writes=True),
 class Board:
     """A task dict with the entries the engine would have written."""
 
-    def __init__(self, max_cost_usd=None):
+    def __init__(self, max_cost_usd=None, director=None):
         self.entries = [{"id": "t1#1", "kind": "event", "action": "TASK_CREATED"}]
         self.max_cost_usd = max_cost_usd
+        self.director = director
 
     def add(self, action, **kw):
         n = sum(1 for e in self.entries if e["kind"] == "msg") + 1
@@ -49,7 +50,8 @@ class Board:
 
     @property
     def task(self):
-        return {"task": "t1", "entries": self.entries, "max_cost_usd": self.max_cost_usd}
+        return {"task": "t1", "entries": self.entries, "max_cost_usd": self.max_cost_usd,
+                "director": self.director}
 
 
 def fire(board, **kw):
@@ -312,3 +314,17 @@ def test_an_unanswered_challenge_stops_a_planned_task_closing_via_routes_done():
     b.add("REPORT", item="a", summary="ok", next=["done"]).verdict("review", "CHALLENGE", "nope")
     [item] = fire(b)
     assert item.key.startswith("planner@") and item.payload["why"]["challenged"]
+
+
+# -- a director setting hands a manual task to a planner or chair -------------------------------
+
+def test_a_task_with_a_director_setting_escalates_to_it_instead_of_a_person():
+    [item] = fire(Board(director="chair").item("a").report("a"))
+    assert item.role == "chair" and item.key.startswith("chair@")
+    [item] = fire(Board(director="planner").item("a").report("a"))
+    assert item.role == "planner"
+
+
+def test_a_chair_item_without_a_planner_makes_the_chair_the_director():
+    [item] = fire(Board().item("c", role="chair").report("c"))
+    assert item.role == "chair"

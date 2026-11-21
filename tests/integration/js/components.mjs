@@ -144,6 +144,31 @@ assert.equal(defaultOption('planner'), 'default (opus)');
 assert.equal(defaultOption('reviewer'), 'default', 'no known default: plain default');
 assert.equal(ac.querySelectorAll('.ts-models select')[1].value, 'sonnet', 'an override still shows its own model');
 
+assert.ok(![...ac.querySelectorAll('.ts-label')].some(l => l.textContent === 'Run'), 'the Run row moved to the thread bottom');
+
+// --- Director bar at the thread's end
+{
+  const box = document.createElement('div');
+  const calls = [];
+  const draw = async (model) => { ui.renderStream(box, { blocks: [{ key: 'pb', kind: 'planner', model }], taskId: 'tx', emptyHtml: '', ctx: { configTask: (c) => { calls.push(c); return Promise.resolve(); } } }); await tick(); };
+  await draw({ run: 'idle', director: null, hasDirector: false });
+  assert.match(box.textContent, /No planner/);
+  box.querySelector('select').value = 'chair'; box.querySelector('select').dispatchEvent(new window.Event('change', { bubbles: true })); await tick();
+  box.querySelector('[data-act="auto-start"]').click();
+  assert.deepEqual(calls.pop(), { state: 'start', director: 'chair' });
+  assert.equal(box.querySelector('[data-act="pause"]'), null);
+  await draw({ run: 'running', director: null, hasDirector: false });
+  assert.ok(box.querySelector('[data-act="auto-start"]') && box.querySelector('[data-act="pause"]'));
+  await draw({ run: 'running', director: 'chair', hasDirector: true });
+  assert.match(box.textContent, /Auto · chair active/);
+  box.querySelector('[data-act="pause"]').click();
+  assert.deepEqual(calls.pop(), { state: 'pause' });
+  await draw({ run: 'paused', director: 'chair', hasDirector: true });
+  assert.match(box.textContent, /Paused/);
+  box.querySelector('[data-act="resume"]').click();
+  assert.deepEqual(calls.pop(), { state: 'resume' });
+}
+
 // --- clear
 ui.clear(ac);
 assert.equal(ac.innerHTML, '');

@@ -6,6 +6,7 @@
                 (nothing new starts; runs in flight finish)
   max_cost_usd  the cap on what its runs may spend
   max_attempts  runs per item, over each item's own limit
+  director      "planner" or "chair": the role that directs the task (absent: a person does)
   models        {role: model} a role runs on unless its item names one
 
 The board is the record of what happened, the file is the current setting. A change writes the
@@ -27,7 +28,8 @@ RUN_IDLE, RUN_RUNNING, RUN_PAUSED = "idle", "running", "paused"
 RUN_STATES = (RUN_IDLE, RUN_RUNNING, RUN_PAUSED)
 SETTINGS_DIR = "tasks"
 SETTINGS_FILE = "settings.json"
-SETTINGS_FIELDS = ("run", "max_cost_usd", "max_attempts", "models")
+DIRECTORS = ("planner", "chair")
+SETTINGS_FIELDS = ("run", "max_cost_usd", "max_attempts", "models", "director")
 _TASK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 
@@ -54,6 +56,8 @@ def clean_settings(raw: Any) -> Dict[str, Any]:
     mx = raw.get("max_attempts")
     if isinstance(mx, int) and not isinstance(mx, bool) and mx >= 1:
         out["max_attempts"] = mx
+    if raw.get("director") in DIRECTORS:
+        out["director"] = raw["director"]
     models = raw.get("models")
     if isinstance(models, dict):
         out["models"] = {r: m for r, m in models.items() if isinstance(r, str) and r and isinstance(m, str) and m}
@@ -93,6 +97,13 @@ def check_changes(changes: Mapping[str, Any]) -> Dict[str, Any]:
             if v not in RUN_STATES:
                 raise ValueError(f"run must be one of {', '.join(RUN_STATES)}")
             out[k] = v
+        elif k == "director":
+            if v in (None, "", "none"):
+                out[k] = None
+            elif v not in DIRECTORS:
+                raise ValueError(f"director must be one of {', '.join(DIRECTORS)} (or none)")
+            else:
+                out[k] = v
         elif k == "max_cost_usd":
             if v is None:
                 out[k] = None
@@ -143,6 +154,8 @@ def apply_settings(t: Dict[str, Any], settings: Mapping[str, Any]) -> None:
     for k in ("max_cost_usd", "max_attempts"):
         if k in settings:
             t[k] = settings[k]
+    if "director" in settings:
+        t["director"] = settings["director"]
     if "models" in settings:
         t["models"] = dict(settings["models"])
 
@@ -153,6 +166,8 @@ def describe(diff: Mapping[str, Any]) -> str:
     run = diff.get("run")
     if run:
         parts.append({RUN_RUNNING: "run: running", RUN_PAUSED: "run: paused", RUN_IDLE: "run: not started"}[run])
+    if "director" in diff:
+        parts.append("director " + (diff["director"] or "none (a person)"))
     if "max_cost_usd" in diff:
         parts.append(f"cost cap ${diff['max_cost_usd']:g}")
     if "max_attempts" in diff:
@@ -162,5 +177,5 @@ def describe(diff: Mapping[str, Any]) -> str:
     return "; ".join(parts)
 
 
-__all__ = ["RUN_IDLE", "RUN_PAUSED", "RUN_RUNNING", "RUN_STATES", "SETTINGS_FIELDS", "apply_settings",
+__all__ = ["DIRECTORS", "RUN_IDLE", "RUN_PAUSED", "RUN_RUNNING", "RUN_STATES", "SETTINGS_FIELDS", "apply_settings",
            "check_changes", "clean_settings", "describe", "model_roles", "merge_settings", "read_settings", "settings_path", "write_settings"]

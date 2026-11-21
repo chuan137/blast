@@ -177,7 +177,7 @@ def test_task_config_writes_settings_tags_and_state(server, home):
     assert (t["max_cost_usd"], t["max_attempts"], t["models"]) == (7.5, 2, {"implementer": "opus"})
     assert "ui" in t["tags"] and "auto" not in t["tags"] and (t["run"], t["auto"]) == ("running", True)
     settings = json.loads((home / "tasks" / "t_test1" / "settings.json").read_text())
-    assert settings == {"max_attempts": 2, "max_cost_usd": 7.5, "models": {"implementer": "opus"}, "run": "running"}
+    assert settings == {"max_attempts": 2, "max_cost_usd": 7.5, "models": {"implementer": "opus"}, "run": "running", "director": "planner"}
     code, res = call(server, "POST", "/api/tasks/config", {"task": "t_test1", "state": "pause"})
     assert code == 200 and task(server)["run"] == "paused"
     assert call(server, "POST", "/api/tasks/config", {"task": "t_test1", "state": "pause"})[0] == 400  # already paused
@@ -971,3 +971,12 @@ def test_an_explicit_next_is_not_guessed(board):
     model = _FakeModel('["gate"]')
     assert not _report_next(board, model, next="")
     assert model.calls == []
+
+
+def test_auto_start_hands_a_running_manual_task_to_a_director(server, home):
+    # a manual task whose items run (run=running, no director): Auto Start turns the director on
+    assert call(server, "POST", "/api/tasks/config", {"task": "t_test1", "state": "start", "director": "chair"})[0] == 200
+    t = task(server)
+    assert (t["run"], t["director"]) == ("running", "chair")
+    assert call(server, "POST", "/api/tasks/config", {"task": "t_test1", "state": "start"})[0] == 400  # already auto
+    assert call(server, "POST", "/api/tasks/config", {"task": "t_test1", "director": "boss"})[0] == 400

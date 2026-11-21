@@ -360,6 +360,7 @@ class BlackboardMixin:
             "budget_max_turns": rec.get("budget_max_turns", 3),
             "max_cost_usd": rec.get("max_cost_usd"),
             "max_attempts": rec.get("max_attempts"),  # set by TASK_UPDATED: runs per item, over each item's own
+            "director": None,  # set by the settings file: "planner" | "chair" directs the task
             "models": dict(rec.get("models") or {}),  # set by TASK_UPDATED: role -> model, under an item's own
             "merge": None,  # set by TASK_UPDATED: {"commit", "from", "base", "branch"} once the branch is merged
             "current_turn": 0,
@@ -1125,7 +1126,8 @@ class BlackboardMixin:
                 t = state["tasks"][task]
                 current = read_settings(self.blackboard_file, task)
                 now = {"run": self.run_state(t), "max_cost_usd": t.get("max_cost_usd"),
-                       "max_attempts": t.get("max_attempts"), "models": t.get("models") or {}}
+                       "max_attempts": t.get("max_attempts"), "models": t.get("models") or {},
+                       "director": t.get("director")}
                 diff = {k: v for k, v in changes.items() if now.get(k) != v and not (v is None and now.get(k) in (None, {}))}
                 if not diff:
                     return None

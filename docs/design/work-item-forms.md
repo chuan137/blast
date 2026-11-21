@@ -172,6 +172,8 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 | 有未答复的评审 `CHALLENGE` | `Wait`，等人加修复项或自行结项 |
 | 其余（所有项都 done / dropped） | 关闭（`RESOLVED`），摘要列出各项要点 |
 
+**director 设置**：任务设置（`settings.json` 的 `director`，`"planner"` 或 `"chair"`；`blast set --director planner|chair|none`，`/api/tasks/config` 的 `director` 字段）决定谁来接管。线程底部的 Director 栏提供 [Auto Start]（选 planner / chair，调用 `state=start` + `director`）、[Pause]、[Resume]。有效 director 角色：设置里的 `director`；否则任务里有 `chair` 项而没有 `planner` 项时为 `chair`；否则 `planner`。任务**由人直接管理**（走上表“人工播种”）当且仅当：`why.kind != "start"`、没有有效角色的项、且未设置 `director`。设置了 `director`、`why.kind == "start"` 或已有该角色的项时，`on_idle` 照常升级给 director（`director_key(role, kind, held + 1)`）。任务已 `running` 但尚无 director 时，`state=start` 仍被接受（把已有工作项的手动任务交给 director）。
+
 planner 主导的任务在“所有路线走到 `done`”直接关闭前，还要求没有未答复的 `CHALLENGE`；有则仍唤醒 planner。
 
 *(因为只有创建者预填的 `next` 包含 `done` 的终点项才能结项，中间项及其顺手新建的后续项都不能私自选 `done`，这里不再需要特判 `reviewer` 角色。)*

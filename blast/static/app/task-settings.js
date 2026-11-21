@@ -18,12 +18,6 @@ export function spentUsd(task) {
     : r.live && typeof r.live.cost_usd === 'number' ? r.live.cost_usd : 0), 0);
 }
 
-function stateChange(from, to) {
-  if (to === 'running') return { state: from === 'paused' ? 'resume' : 'start' };
-  if (to === 'paused') return { state: from === 'idle' ? null : 'pause' };
-  return null;  // "Not started" is a state to be in, not a thing to do (the auto tag stays once set)
-}
-
 function Row({ label, hint, children, wide }) {
   return html`<div class=${'ts-row' + (wide ? ' is-wide' : '')}>
     <div class="ts-info"><div class="ts-label">${label}</div>${hint ? html`<div class="ts-hint">${hint}</div>` : null}</div>
@@ -49,8 +43,6 @@ export function TaskSettings({ task, onConfig }) {
   const tags = (task.tags || []).filter((t) => t !== AUTO);
   const roles = task.model_roles || {};
   const defaults = task.model_defaults || {};
-  const stateHint = { idle: 'Nothing starts until you run it', running: 'The planner starts items as they become ready',
-                      paused: 'Runs in flight finish; no new items start' }[state];
   const pct = cap ? Math.min(100, (spent / cap) * 100) : 0;
   return html`
     <div class="ts" key=${task.id}>
@@ -59,14 +51,6 @@ export function TaskSettings({ task, onConfig }) {
         <span class=${'ts-state is-' + state}><i></i>${STATES.find(([k]) => k === state)[1]}</span>
       </header>
       <div class="ts-card">
-        <${Row} label="Run" hint=${stateHint}>
-          <div class="ts-seg" role="group">
-            ${STATES.map(([k, name]) => html`
-              <button key=${k} class=${state === k ? 'is-on is-' + k : ''} disabled=${busy || (k === 'idle' && state !== 'idle') || (k === 'paused' && state === 'idle')}
-                title=${k === 'idle' && state !== 'idle' ? 'Pause it instead: a started task stays set to run' : ''}
-                onClick=${() => state !== k && save(stateChange(state, k))}>${name}</button>`)}
-          </div>
-        <//>
         <${Row} label="Cost cap" hint=${'$' + spent.toFixed(2) + ' spent' + (cap ? ' of $' + cap : '')}>
           <div class="ts-cost">
             <span class="ts-unit">$</span>

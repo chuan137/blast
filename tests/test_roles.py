@@ -382,7 +382,7 @@ def _server_specs(*argv):
 def test_server_runs_every_role_unless_told_not_to():
     assert _server_specs("--no-agents") == {}
     specs = _server_specs("--explorer-max", "3", "--planner-model", "sonnet", "--no-implementer")
-    assert set(specs) == {"planner", "explorer", "reviewer"}
+    assert set(specs) == {"planner", "explorer", "reviewer", "chair", "discussant"}
     assert specs["planner"].model == "sonnet"
     assert specs["explorer"].max_running == 3 and specs["planner"].resume is True
     cmd = specs["planner"].command(ctx())
@@ -395,9 +395,9 @@ def test_server_runs_every_role_unless_told_not_to():
 def test_server_default_models_follow_the_flags():
     from blast.dashboard import model_defaults
     specs = _server_specs()
-    assert model_defaults(specs) == {"planner": "opus", "explorer": "sonnet", "implementer": "sonnet", "reviewer": "opus"}
+    assert model_defaults(specs) == {"planner": "opus", "explorer": "sonnet", "implementer": "sonnet", "reviewer": "opus", "chair": "opus", "discussant": "sonnet"}
     specs = _server_specs("--no-implementer", "--reviewer-model", "haiku", "--explorer-model", "opus")
-    assert model_defaults(specs) == {"planner": "opus", "explorer": "opus", "reviewer": "haiku"}
+    assert model_defaults(specs) == {"planner": "opus", "explorer": "opus", "reviewer": "haiku", "chair": "opus", "discussant": "sonnet"}
     assert model_defaults(None) == {}
 
 
@@ -406,7 +406,7 @@ def test_server_runs_the_implementer_by_default():
     assert "implementer" not in _server_specs("--no-implementer")
     assert set(_server_specs("--implementer")) == set(_server_specs())  # accepted no-op
     specs = _server_specs("--implementer-model", "opus")
-    assert set(specs) == {"planner", "explorer", "reviewer", "implementer"}
+    assert set(specs) == {"planner", "explorer", "reviewer", "implementer", "chair", "discussant"}
     assert specs["implementer"].model == "opus" and specs["implementer"].writes
     assert specs["planner"].env(ctx())["BLAST_PLAN_ROLES"] == "explorer,implementer,reviewer"
     assert "`implementer`" in flag(specs["planner"].command(ctx()), "--append-system-prompt")
