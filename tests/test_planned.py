@@ -92,6 +92,11 @@ class Run:
         return (self.payload or {}).get("why") or {}
 
     def report(self, summary="Done.", **kw):
+        if "form" not in kw:
+            if self.role == EXPLORER:
+                kw["form"] = {"findings": summary}
+            elif self.role == REVIEWER:
+                kw["form"] = {"verdict": "pass"}
         return self.eng.report_item(self.task, self.item, summary, roles=self.roles, author=self.author, **kw)
 
     def block(self, reason):

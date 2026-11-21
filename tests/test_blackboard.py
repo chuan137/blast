@@ -410,6 +410,10 @@ def _with_planner(engine, approve="none", **kw):
 
 
 def _report(engine, tid, key, summary="Done.", **kw):
+    if "form" not in kw:
+        it = items_of(engine.get_blackboard_state(tid)["entries"]).get(key)
+        if it is not None and it.role == "explorer":
+            kw["form"] = {"findings": summary}
     return engine.report_item(tid, key, summary, roles=ITEM_ROLES, **kw)
 
 
@@ -760,7 +764,10 @@ def test_worker_report_marks_the_item_done(engine):
     rec = t["entries"][-1]
     assert rec["id"] == rid and (rec["action"], rec["item"], rec["refs"]) == ("REPORT", "a", ["refs/x.md"])
     assert "items" not in rec and item_state(t, "a") == "done"
-    assert _patch(engine, tid, rid) == {"a": {"state": "done", "result": rid}}
+    assert _patch(engine, tid, rid) == {
+        "a": {"state": "done", "result": rid,
+              "form_values": {"goal": "do a", "summary": "Found it.", "findings": "Found it."}}
+    }
     with pytest.raises(ItemRejected, match="already done"):
         _report(engine, tid, "a")
 
@@ -793,7 +800,10 @@ def test_director_report_writes_report_and_items_in_one_append(engine):
     assert (rep["action"], rep["item"], rep["items"]) == ("REPORT", p, ["explore", "impl"])
     assert (a["action"], a["key"], b["key"], b["after"]) == ("ITEM", "explore", "impl", ["explore"])
     assert "approve" not in a and "approve" not in b
-    assert _patch(engine, tid, rep["id"]) == {p: {"state": "done", "result": rep["id"]}}
+    assert _patch(engine, tid, rep["id"]) == {
+        p: {"state": "done", "result": rep["id"],
+            "form_values": {"goal": f"do {p}", "summary": "Plan: explore, then implement."}}
+    }
     assert _patch(engine, tid, b["id"]) == {"impl": {"state": "open", "attempts": 0, "turns": 0, "cost_usd": 0.0}}
     assert item_state(t, p) == "done" and item_state(t, "explore") == "ready"
 

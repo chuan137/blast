@@ -108,7 +108,7 @@ def test_planner_prompt_says_why_it_was_started():
 def test_planner_prompt_lists_the_items_their_reports_and_the_spend(e):
     e.declare_task(None, title="Pick a cache", target="land one", auto=True, max_cost_usd=2.0)
     e.add_items("t1", [Item("a", "Measure A", EXPLORER), Item("b", "Measure B", EXPLORER)], roles=ITEM_ROLES)
-    e.report_item("t1", "a", "A uses 12 MB.\n\nDetails.", roles=ITEM_ROLES)
+    e.report_item("t1", "a", "A uses 12 MB.\n\nDetails.", roles=ITEM_ROLES, form={"findings": "12 MB"})
     e.block_item("t1", "b", "no benchmark exists")
     created = _board(e)["entries"][-1]["id"]
     why = {"kind": "stuck", "blocked": [{"key": "b", "reason": "no benchmark exists", "role": EXPLORER}],
@@ -132,7 +132,8 @@ def test_worker_prompt_has_the_item_payload_and_the_reports_it_waits_for(e):
                 roles={**ITEM_ROLES, "reviewer": RoleTraits()})
     e.refs_dir.mkdir(parents=True, exist_ok=True)
     (e.refs_dir / "lru.md").write_text("RSS 11.8 MB")
-    rep = e.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=["refs/lru.md"], roles=ITEM_ROLES)
+    rep = e.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=["refs/lru.md"], roles=ITEM_ROLES,
+                        form={"findings": "11.8 MB RSS"})
     from blast.reviewer import reviewer_spec
 
     c = _item_ctx(e, "check", "reviewer")
@@ -146,7 +147,7 @@ def test_worker_prompt_has_the_item_payload_and_the_reports_it_waits_for(e):
     assert "Reviewer item" in flag(cmd, "--append-system-prompt")
     c = _item_ctx(e, "lru", EXPLORER)
     p = explorer_spec().command(c)[2]
-    assert "Do item `lru`" in p and "(empty)" in p and "It waits for no other item." in p
+    assert "Do item `lru`" in p and "The form you fill" in p and "It waits for no other item." in p
 
 
 def test_worker_prompt_appends_the_retry_note_after_payload_and_reports(e):
@@ -154,7 +155,7 @@ def test_worker_prompt_appends_the_retry_note_after_payload_and_reports(e):
     e.add_items("t1", [Item("lru", "Measure LRU", EXPLORER),
                        Item("check", "Check the LRU numbers", EXPLORER, after=("lru",),
                             payload={"target": "verify the RSS claim"})], roles=ITEM_ROLES)
-    rep = e.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", roles=ITEM_ROLES)
+    rep = e.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", roles=ITEM_ROLES, form={"findings": "11.8 MB RSS"})
     e.block_item("t1", "check", "no benchmark")
     e.retry_item("t1", "check", author="human")  # plain retry: no note, prompt as before
     plain = explorer_spec().command(_item_ctx(e, "check", EXPLORER))[2]
@@ -172,10 +173,10 @@ def test_worker_prompt_appends_the_retry_note_after_payload_and_reports(e):
     assert item_work(items_of(_board(e)["entries"])["check"], _board(e))["retry_note"] is None
 
 
-def test_planner_is_the_only_plan_decision_maker():
+def test_planner_uses_form_and_next_model():
     system = " ".join(flag(planner_spec().command(ctx()), "--append-system-prompt").split())
-    assert "You are the only decision maker" in system
-    assert "The scheduler starts the items you add" in system and "it does not judge their results" in system
+    assert "Every work item is a **form** driven by the harness" in system
+    assert 'next = "done"' in system and "staged: true" in system
 
 
 def test_item_runs_get_the_item_procedure():
@@ -205,13 +206,15 @@ def test_item_runs_carry_blast_item_and_not_blast_step(monkeypatch):
 
 
 def test_no_agent_prompt_points_at_the_plan_protocol():
+    import re
     from blast.agents.prompting import PROMPTS
 
     for name in ("step_task.md", "explorer/step.md", "reviewer/review_step.md", "planner/plan_task.md",
                  "planner/plan_turn.md"):
         text = (PROMPTS / name).read_text()
-        for old in ("bb plan", "--step", "BLAST_STEP", "STEP_START", "stage", "bb block"):
+        for old in ("bb plan", "--step", "BLAST_STEP", "STEP_START", "bb block"):
             assert old not in text, (name, old)
+        assert not re.search(r"\bstage\b", text), (name, "stage")
 
 
 def test_planner_system_prompt_states_the_enforced_limits():
@@ -219,11 +222,12 @@ def test_planner_system_prompt_states_the_enforced_limits():
     text = plan_rules(limits)
     assert "at most 50 items per task and 10 planner items" in text
     assert "`explorer` (models: haiku; read-only)" in text and "`human`" not in text
+    assert "Form `explorer@1`: findings*" in text
     assert "implementer" not in text and "stage" not in text
     system = flag(planner_spec(limits=limits).command(ctx()), "--append-system-prompt")
     assert "at most 50 items" in system and "blast bb report --summary" in system and "bb plan" not in system
-    # a question for a person is `--ask` on the planner's own item, never a `human` item
-    assert "blast bb report --ask" in system and "`human`" not in system
+    # a question for a person uses `blast bb ask`, never adding a `human` item directly
+    assert "blast bb ask" in system and "`human`" not in system
 
 
 def test_explorer_runs_on_the_steps_model_and_resumes_its_session():
@@ -344,8 +348,8 @@ def test_item_hook_blocks_until_the_item_has_a_report(tmp_path, e, capsys):
     out = json.loads(reviewer_hook(io.StringIO("{}"), env))
     assert "item 'a' has no REPORT, no BLOCKED" in out["reason"]
     assert hook_stop(EXPLORER, io.StringIO('{"stop_hook_active": true}'), env) is None  # blocks once
-    assert main(["bb", "report", "t1", "--item", "a", "--summary", "Answered.", "--handoff", "the finding"],
-                engine=e) == 0
+    assert main(["bb", "report", "t1", "--item", "a", "--summary", "Answered.", "--field", "findings=the finding",
+                 "--handoff", "the finding"], engine=e) == 0
     capsys.readouterr()
     assert hook_stop(EXPLORER, io.StringIO("{}"), env) is None
     assert reviewer_hook(io.StringIO("{}"), env) is None
@@ -444,7 +448,7 @@ def test_scheduler_logs_run_lifecycle_without_board_readback(tmp_path, e, caplog
 
     def popen(cmd, **kw):
         return FakeProc(cmd, lambda: e.report_item("t1", "look", "Done.", roles=ITEM_ROLES,
-                                                   author="claude-explorer"))
+                                                   author="claude-explorer", form={"findings": "looked"}))
 
     def run_with_popen(home, project, assignment, spec, *, live=None, validate=None):
         return agent_runner.run(home, project, assignment, spec, popen=popen, live=live,
@@ -472,7 +476,8 @@ def test_worker_prompt_carries_a_reply_with_its_tokens_expanded(e):
     from dataclasses import replace
     e.declare_task(None, title="Pick a cache", auto=True)
     e.add_items("t1", [Item("lru", "Measure LRU", EXPLORER), Item("check", "Check it", EXPLORER)], roles=ITEM_ROLES)
-    rep = e.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=["refs/lru.md"], roles=ITEM_ROLES)
+    rep = e.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=["refs/lru.md"], roles=ITEM_ROLES,
+                        form={"findings": "11.8 MB RSS"})
     rid = e.reply_task("t1", "Compare with @lru and [[refs/bench.md]]; [[not a ref]] stays.", item="check")
     work = item_work(items_of(_board(e)["entries"])["check"], _board(e))
     assert work["reply"]["reply"] == rid and work["reply"]["pending"] and not work["reply"]["ran"]
@@ -481,7 +486,7 @@ def test_worker_prompt_carries_a_reply_with_its_tokens_expanded(e):
         {"ref": "refs/bench.md"}, {"ref": "not a ref"}]
     c = _item_ctx(e, "check", EXPLORER)
     p = worker_prompt(c)  # never ran: the first run reads the reply with the brief
-    assert "The item's payload" in p and "A person added to the item's brief (human):" in p
+    assert "The form you fill" in p and "A person added to the item's brief (human):" in p
     assert f"- `@lru`: the latest REPORT of `lru` ({rep}; handoff: refs/lru.md):\n    LRU fits: 11.8 MB RSS." in p
     assert "- `refs/bench.md`: read it with `blast bb ref refs/bench.md`." in p and "`not a ref`" not in p
     # resumed with a pending reply on an item that ran: the reply alone
@@ -491,7 +496,7 @@ def test_worker_prompt_carries_a_reply_with_its_tokens_expanded(e):
     e.reply_task("t1", "Go on.", item="check")
     p = worker_prompt(replace(_item_ctx(e, "check", EXPLORER), resume=True))
     assert p.startswith("A person replied on this item (human):") and "Go on." in p
-    assert "The item's payload" not in p and "blast bb report" in p
+    assert "The form you fill" not in p and "blast bb report" in p
 
 
 def test_stop_hook_lets_an_item_that_yielded_stop_while_its_children_run():
@@ -541,3 +546,25 @@ def test_a_tasks_planner_model_reaches_its_item_runs():
     spec = planner_spec(model="opus")
     assert flag(spec.command(ctx(model="haiku")), "--model") == "haiku"
     assert flag(spec.command(ctx()), "--model") == "opus"
+
+
+def test_worker_prompt_renders_goal_body_and_creator_inputs_and_director_renders_dead_ends(e):
+    roles = {**ITEM_ROLES, "implementer": RoleTraits(writes=True)}
+    e.declare_task(None, title="Cap cache", target="cap at 10k", auto=True)
+    e.add_items("t1", [
+        Item("impl", "Cap cache", "implementer",
+             goal="Cap cache\nEnforce a 10k entry cap and add unit tests.",
+             form={"files": ["blast/cache.py", "tests/test_cache.py"]}, next="done"),
+    ], roles=roles)
+    p = worker_prompt(_item_ctx(e, "impl", "implementer"))
+    assert "Goal:\n  Enforce a 10k entry cap and add unit tests." in p
+    assert "Form inputs (locked by creator):\n- files: blast/cache.py, tests/test_cache.py" in p
+    assert "The item's payload:" not in p
+    assert 'prefilled next = "done"' in p
+    why = {"kind": "stuck", "blocked": [], "dead_ends": ["rev"],
+           "challenged": [{"item": "rev", "summary": "missing lock"}], "basis_id": "t1.3"}
+    e.add_items("t1", [Item("planner@unblock-2", "Handle blocked items: rev", PLANNER, payload={"why": why})],
+                roles=roles, from_handler=True)
+    dp = planner_prompt(_item_ctx(e, "planner@unblock-2", PLANNER))
+    assert "Stopped routes (no next step): `rev`" in dp
+    assert "Failed reviews:\n- `rev`: missing lock" in dp

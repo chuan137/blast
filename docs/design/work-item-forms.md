@@ -85,21 +85,22 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 ## 4. 表单设计
 
-表模板（通用表 + 角色扩展）放在 config 或项目配置里，换 workspace 或任务性质只需换模板。每个工作项只有一张表：创建者（planner 或父 agent）建项时可以直接在模板基础上增删改字段，并固化所用的模板版本（如 `review@3`）与修改记录（作为后续统计与强化学习的轨迹）；执行的 agent 只填表、不改表结构。
+表模板（通用表 + 角色扩展）放在 config 或项目配置里，换 workspace 或任务性质只需换模板。**每个带 `role` 的工作项强制带一张表**：创建者（planner、父 agent、CLI 或 flow）建项时可显式指定 `template`、`template_diff` 或自定义 `form`；未显式指定时，引擎自动按 `role` 绑定并固化对应的模板版本（如 `implementer@1`、`reviewer@1`），并在建项时校验创建者预填字段（如 `files`、`topic`）；若该 `role` 无对应模板且未提供自定义 `form`，直接拒写。仅无 `role` 的纯结构容器不挂表单（输出为 `returns`）。执行的 agent 只填表、不改表结构。
 
 - **4 种字段类型**：`text`、`choice`（带 `options` / `recommended`）、`number`、`ref`（`file` / `record` / `url` / `pr` / `commit`），支持 `multi`。
 - **字段权限与约束**：`label`（提示语）、`required`（提交必填）、`fill`（`creator` / `agent` / `person`）、`locked`（锁定后不可改，`fill: creator` 默认锁定）。
 - **版本与校验**：
-  - 每次 `report` 产出该表的一个不可变快照；重试或追问后重跑，追加新版本，下游默认读取最新版。
-  - 看板在写入时做统一 schema 校验：检查 `key` 合法性、角色与模型、同级作用域、无环、`next` 合法性、表单类型与必填项（核心字段缺了直接拒写，扩展字段缺了只警告）、以及任务总项数、嵌套深度、`max_yields` 和单次 `yield` 数量上限。
+  - 每次 `report` 强制通过表单校验并产出该表的一个不可变快照；重试或追问后重跑，追加新版本，下游默认读取最新版。
+  - 看板在写入时做统一 schema 校验：检查 `key` 合法性、角色与模型、同级作用域、无环、`next` 合法性、表单类型与必填项（所有对应填表方的 `required` 字段缺填一律拒写）、以及任务总项数、嵌套深度、`max_yields` 和单次 `yield` 数量上限。
 
 ### 标准字段与角色扩展
 
 - **通用字段**：`goal`（`text`, `locked`，第一行即标题，不再单独存 `title`）、`summary`（`text`, `required`，上限 1500 字）、`refs`（`ref`, `multi`）。
 - **角色默认扩展**：
+  - `planner`：通用字段（`planner@1`）。
   - `explorer`：`findings`（必填）、可选 `recommendation`（`choice`）。
   - `implementer`：`files`（创建者指定的目标文件）、交付 PR 时加 `pr`（`ref: pr`，必填）。
-  - `reviewer`：`verdict`（`choice: pass/fail`，必填）、`findings`（通常配合 `next: {pass: merge, fail: null}` 映射，选 `fail` 时自动不会误推给 `merge`）。
+  - `reviewer`：`verdict`（`choice: pass/fail`，必填，取代旧的顶层 `--verdict ENDORSE|CHALLENGE`）、`findings`（通常配合 `next: {pass: merge, fail: null}` 映射，选 `fail` 时自动不会误推给 `merge`）。
   - `chair` / `discussant`：分别记录会议议题/结论/分歧，与发言立场/论据/`changed_mind`。
   - `human`：全为 `fill: person` 字段，统一渲染成问题卡。
 

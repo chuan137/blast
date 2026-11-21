@@ -100,7 +100,7 @@ def test_scenario_1_a_review_yields_a_fix_and_passes_on_resume_which_activates_m
         elif k == "fix":
             bb(home, "report", "--summary", "Locked the cache.", item=k)
         elif k == "merge":
-            bb(home, "report", "--summary", "Merged.", item=k)
+            bb(home, "report", "--summary", "Merged.", "--field", "findings=merged cleanly", item=k)
 
     run(home, eng, script, _specs(IMPLEMENTER, REVIEWER, EXPLORER),
         lambda: item_state(eng.get_blackboard_state("t1"), "merge") == "done")
@@ -151,7 +151,7 @@ def test_scenario_3_a_stuck_item_asks_a_person_and_resumes_in_its_session_with_t
             bb(home, "ask", "Which port should the proxy use?", item="work")
         elif a.item == "work":
             got.append(dict(a.work["yielded"]))
-            bb(home, "report", "--summary", "Used the person's port.", item="work")
+            bb(home, "report", "--summary", "Used the person's port.", "--field", "findings=port 8443", item="work")
 
     runner = FakeRunner(before_run=lambda h, p, a, s: script(a, s))
     runner.release.set()

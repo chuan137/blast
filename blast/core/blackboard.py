@@ -94,7 +94,7 @@ from .items import (
 )
 from .items import DEFAULT_LIMITS as DEFAULT_ITEM_LIMITS
 from .items import DONE as DONE_KEY, OPEN, RUNNING, STAGED
-from .forms import FormRejected, resolve_next_value, validate_form
+from .forms import FormRejected, default_template_for, resolve_next_value, validate_form
 
 log = logging.getLogger(__name__)
 
@@ -999,7 +999,8 @@ class BlackboardMixin:
 
     def add_items(self, task: str, items: Iterable[Union[Item, Mapping[str, Any]]], *,
                   roles: Mapping[str, RoleTraits], author: str = "agent", from_handler: bool = False,
-                  limits: ItemLimits = DEFAULT_ITEM_LIMITS) -> List[str]:
+                  limits: ItemLimits = DEFAULT_ITEM_LIMITS,
+                  templates: Optional[Mapping[str, Any]] = None) -> List[str]:
         """Add ``items`` to ``task``: ``validate_add`` on the board under the lock, then one ITEM
         per new item in one append. Returns the keys written; an item identical to one on the
         board is skipped, so adding twice writes nothing. ItemRejected, writing nothing, when
@@ -1007,7 +1008,8 @@ class BlackboardMixin:
         batch = self._as_items(items)
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            new = validate_add(t, batch, roles=roles, from_handler=from_handler, limits=limits)
+            new = validate_add(t, batch, roles=roles, from_handler=from_handler, limits=limits,
+                               templates=templates)
             return [self._put_item(state, task, it, author) for it in new]
 
         return [e["key"] for e in self._write_items(task, build)]
@@ -1205,7 +1207,6 @@ class BlackboardMixin:
         retry: Optional[Sequence[str]] = None,
         close: Union[None, str, Mapping[str, Any]] = None,
         refs: Optional[List[str]] = None,
-        verdict: Optional[str] = None,
         author: str = "agent",
         before_write: Optional[Callable[[str], List[str]]] = None,
         form: Optional[Mapping[str, Any]] = None,
@@ -1214,34 +1215,30 @@ class BlackboardMixin:
         limits: ItemLimits = DEFAULT_ITEM_LIMITS,
         returns: Optional[Mapping[str, Any]] = None,
     ) -> str:
-        """End item ``key`` with a REPORT: its success criterion was met.
+        """End item ``key`` with a REPORT: its form is complete.
 
         ``returns`` is for the harness closing a role-less container (docs/design/work-item-forms.md
         §3.3): the ``{child_key: form}`` its branch returned, kept as the container's output.
 
-        The form envelope (docs/design/work-item-forms.md §3, §4), for an item that has a ``next``, a
-        template or a form, or a report that gives ``form`` / ``next_``: ``form`` (field -> value) is
-        checked against the item's schema (core fields missing: refused) and the REPORT keeps the
-        completed form; ``next_`` (a key, a list or ``done``; empty on purpose is ``""``) overrides
-        the creator's prefilled ``next``, which may be a {choice: next} mapping read against the form.
-        The resolved ``next`` may name only siblings that were not run yet (or new ones, from
-        ``items``), and ``done`` only when the creator's ``next`` has it. In the same append every
-        ``staged`` sibling it names becomes ``open`` (write-time activation) and ``items`` may be
-        new siblings of any role, staged until some ``next`` names them.
+        Every item with a role carries a form (docs/design/work-item-forms.md §3, §4): ``form``
+        (field -> value) is validated against the item's schema (every required field missing is
+        refused) and the REPORT keeps the completed form; ``next_`` (a key, a list or ``done``;
+        empty on purpose is ``""``) overrides the creator's prefilled ``next``, which may be a
+        {choice: next} mapping read against the form. The resolved ``next`` may name only siblings
+        that were not run yet (or new ones, from ``items``), and ``done`` only when the creator's
+        ``next`` has it. In the same append every ``staged`` sibling it names becomes ``open``
+        (write-time activation) and ``items`` may be new siblings of any role, staged until some
+        ``next`` names them.
 
-        A worker's REPORT carries only ``summary`` and ``refs``. A director's (its role has
-        ``directs`` set) must carry ``items``, ``retry`` or ``close``, and in the same append
-        the engine writes: a DROP of ``drop`` and of every blocked item not in ``retry``, each
-        with its dependants; a RETRY per key in ``retry``; the new ITEMs, with ``approve`` set
-        from the task's ``approve`` setting; and RESOLVE_TASK for ``close`` (a status, or
-        ``{"status", "summary", "learnings"}``). Learnings are pushed to memory after the
-        append, as resolve_task does. ItemRejected, writing nothing, when any rule is broken.
-        ``before_write(id)`` may attach files: it gets the REPORT id and returns refs. Returns the REPORT id."""
+        A director's REPORT (its role has ``directs`` set) must carry ``items``, ``retry`` or
+        ``close``, and in the same append the engine writes: a DROP of ``drop`` and of every blocked
+        item not in ``retry``, each with its dependants; a RETRY per key in ``retry``; the new
+        ITEMs, with ``approve`` set from the task's ``approve`` setting; and RESOLVE_TASK for
+        ``close`` (a status, or ``{"status", "summary", "learnings"}``). Learnings are pushed to
+        memory after the append, as resolve_task does. ItemRejected, writing nothing, when any rule
+        is broken. ``before_write(id)`` may attach files: it gets the REPORT id and returns refs.
+        Returns the REPORT id."""
         summary = _require_summary(summary)
-        if verdict is not None:
-            verdict = str(verdict).strip().upper()
-            if verdict not in REVIEW_VERDICTS:
-                raise ItemRejected(f"verdict must be one of {REVIEW_VERDICTS}, got {verdict!r}")
         batch = self._as_items(items)
         drop_keys = self._keys(drop, "drop")
         retry_keys = self._keys(retry, "retry")
@@ -1259,11 +1256,12 @@ class BlackboardMixin:
             if traits is None:
                 raise ItemRejected(f"item {key!r} has unknown role {item.role!r}")
             directs = bool(traits.directs)
-            enveloped = (next_ is not None or form is not None or item.next is not None
+            has_next = next_ is not None or item.next is not None
+            enveloped = (item.role is not None or has_next or form is not None
                          or bool(item.template) or bool(item.form))
             drop_names: List[str] = []
             if not directs:
-                if drop_keys or retry_keys or closing or (batch and not enveloped):
+                if drop_keys or retry_keys or closing or (batch and not has_next):
                     raise ItemRejected(
                         f"item {key!r} has role {item.role!r}, which does not direct: its report may not "
                         f"carry items, drop, retry or close")
@@ -1284,8 +1282,6 @@ class BlackboardMixin:
                 "author": author, "item": key, "summary": summary,
                 "refs": list(refs or []) + [r for r in (extra or []) if r not in (refs or [])],
             }
-            if verdict:
-                fields["verdict"] = verdict
             if returns is not None:
                 fields["returns"] = dict(returns)
             if batch:
@@ -1297,7 +1293,8 @@ class BlackboardMixin:
             if closing:
                 fields["close"] = closing[0]
             if enveloped:
-                fields["next"] = nxt
+                if not directs or has_next or nxt is not None:
+                    fields["next"] = nxt
                 if formd is not None:
                     fields["form"] = formd
                 if activates:
@@ -1322,7 +1319,8 @@ class BlackboardMixin:
                         gated.append(it)
                 # Against the board as it is after the DROP: an item may not wait on a key dropped here.
                 creator = item if enveloped and not directs else None
-                for it in validate_add(t, gated, roles=roles, from_handler=False, limits=limits, creator=creator):
+                for it in validate_add(t, gated, roles=roles, from_handler=False, limits=limits,
+                                       creator=creator, templates=templates):
                     writes.append(self._put_item(state, task, it, author))
             if closing:
                 # a task that closes drops the staged branch items nothing activated (work-item-forms.md §3.2)
@@ -1357,6 +1355,13 @@ class BlackboardMixin:
         ItemRejected when the form breaks its schema or ``next`` is not allowed."""
         key = item.key
         schema = item_schema(item, templates)
+        if schema is None and item.role is not None:
+            base = default_template_for(item.role, templates)
+            if base is not None:
+                goal = item.goal or item.title
+                schema = tuple(
+                    replace(f, value=goal) if f.name == "goal" and f.value is None and goal else f
+                    for f in base.fields)
         formd: Optional[Dict[str, Any]] = None
         if schema is not None:
             filler = "person" if item.role == HUMAN_ROLE else "agent"
@@ -1368,7 +1373,7 @@ class BlackboardMixin:
                 formd, _warnings = validate_form(schema, values, filler=filler)
             except FormRejected as e:
                 raise ItemRejected(f"item {key!r}: form refused: {e}")
-        elif form:
+        elif item.role is not None or form:
             raise ItemRejected(f"item {key!r} has no form to fill")
         try:
             resolved = resolve_next_value(item.next, formd or dict(form or {}), explicit_next)
@@ -1377,13 +1382,16 @@ class BlackboardMixin:
         nxt = list(resolved) if resolved else None
         board = items_of(t["entries"])
         states = {k: stored_state(v) for k, v in folded(t).items()}
-        # new siblings of the report: they live in the reporter's container
-        out: List[Item] = []
-        for it in batch:
-            if it.parent not in (None, item.parent):
-                raise ItemRejected(f"item {it.key!r} must be a sibling of {key!r} (parent {item.parent!r}), "
-                                   f"not under {it.parent!r}")
-            out.append(replace(it, parent=item.parent))
+        if directs:
+            out = list(batch)
+        else:
+            # new siblings of the report: they live in the reporter's container
+            out = []
+            for it in batch:
+                if it.parent not in (None, item.parent):
+                    raise ItemRejected(f"item {it.key!r} must be a sibling of {key!r} (parent {item.parent!r}), "
+                                       f"not under {it.parent!r}")
+                out.append(replace(it, parent=item.parent))
         batch_keys = {it.key for it in out}
         activates: List[str] = []
         may_done = DONE_KEY in next_targets(item.next)
@@ -1421,6 +1429,7 @@ class BlackboardMixin:
         summary: Optional[str] = None,
         author: str = "agent",
         limits: ItemLimits = DEFAULT_ITEM_LIMITS,
+        templates: Optional[Mapping[str, Any]] = None,
     ) -> List[str]:
         """Item ``key`` hands ``children`` to the harness and waits for them (docs/design/work-item-forms.md
         §3.3). One append: a YIELD of ``key`` (``yields`` + 1), then the children as ITEMs under ``key``,
@@ -1450,7 +1459,8 @@ class BlackboardMixin:
                     raise ItemRejected(f"item {it.key!r}: the children of a yield are under {key!r}, not {it.parent!r}")
                 kids.append(replace(it, parent=key, next=DONE_KEY if it.next is None else it.next,
                                     by=key))
-            new = validate_add(t, kids, roles=roles, from_handler=False, limits=limits, creator=item, yielding=True)
+            new = validate_add(t, kids, roles=roles, from_handler=False, limits=limits, creator=item,
+                               yielding=True, templates=templates)
             if not new:
                 raise ItemRejected(f"the children of {key!r} are all on the board already")
             writes = [self._put(state, task, YIELD, author=author, item=key,

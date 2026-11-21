@@ -34,7 +34,9 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, FrozenSet, Iterable, List, Literal, Mapping, Optional, Sequence, Set, Tuple
 
 from .common import AGENT_FINISHED, AGENT_STARTED, ITEM_UPDATED
-from .forms import Field, apply_template_diff, get_template, goal_title
+from .forms import (
+    Field, FormRejected, apply_template_diff, default_template_for, get_template, goal_title, prefill_schema,
+)
 
 ITEM = "ITEM"
 DROP = "DROP"
@@ -1306,19 +1308,66 @@ def _block_reason(rec: Optional[Mapping[str, Any]]) -> str:
 # -- validation of ``add`` ------------------------------------------------------------------
 
 def item_schema(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Optional[Tuple[Field, ...]]:
-    """The form an item carries as its fields: its own ``form`` schema, or its ``template`` with the
-    creator's ``template_diff`` applied (the goal prefilled); None for an item without a form."""
-    if item.form and item.form.get("fields"):
-        return tuple(Field.from_dict(f) for f in item.form["fields"])
+    """The form an item carries as its fields: its own ``form`` schema (``{"fields": [...]}``), or its
+    ``template`` with the creator's ``template_diff`` and prefilled creator values applied (``goal``
+    prefilled from ``item.goal`` / ``item.title``); None for a container or historical item without a form."""
+    goal = item.goal or item.title
+    if isinstance(item.form, Mapping) and "fields" in item.form:
+        raw = item.form.get("fields")
+        if not isinstance(raw, list) or not raw:
+            raise ItemRejected(f"item {item.key!r}: form.fields must be a non-empty list of fields")
+        try:
+            fields = tuple(Field.from_dict(f) for f in raw)
+        except (TypeError, ValueError) as e:
+            raise ItemRejected(f"item {item.key!r}: invalid form field: {e}")
+        return tuple(replace(f, value=goal) if f.name == "goal" and f.value is None and goal else f for f in fields)
+    if item.template:
+        try:
+            base = get_template(item.template, templates)
+            fields = apply_template_diff(base, item.template_diff or {})
+        except (TypeError, ValueError) as e:
+            raise ItemRejected(f"item {item.key!r}: {e}")
+        fields = tuple(replace(f, value=goal) if f.name == "goal" and f.value is None and goal else f for f in fields)
+        if isinstance(item.form, Mapping) and item.form:
+            try:
+                fields = prefill_schema(fields, item.form)
+            except (FormRejected, ValueError) as e:
+                raise ItemRejected(f"item {item.key!r}: invalid prefilled form values: {e}")
+        return fields
+    return None
+
+
+def bind_form(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Item:
+    """Ensure every item with a role carries a valid form (docs/design/work-item-forms.md §4).
+
+    An item with an explicit ``form: {"fields": [...]}`` schema is validated as-is. Otherwise, an
+    item with a ``role`` resolves its ``template`` — defaulting to the template matching ``role`` —
+    pins the versioned template id (``implementer@1``), and validates ``template_diff`` and any
+    creator-prefilled values in ``form``. A role without a default template and without an explicit
+    ``template`` or ``form`` is rejected. Role-less containers (``role=None``) carry no form unless
+    one is explicitly given."""
+    if item.form is not None and not isinstance(item.form, Mapping):
+        raise ItemRejected(f"item {item.key!r}: form must be an object, got {type(item.form).__name__}")
+    if item.role is None:
+        if item.template or item.form:
+            item_schema(item, templates)
+        return item
+    if isinstance(item.form, Mapping) and "fields" in item.form:
+        item_schema(item, templates)
+        return item
     if item.template:
         try:
             base = get_template(item.template, templates)
         except ValueError as e:
             raise ItemRejected(f"item {item.key!r}: {e}")
-        fields = apply_template_diff(base, item.template_diff or {})
-        goal = item.goal or item.title
-        return tuple(replace(f, value=goal) if f.name == "goal" and f.value is None and goal else f for f in fields)
-    return None
+    else:
+        base = default_template_for(item.role, templates)
+        if base is None:
+            raise ItemRejected(
+                f"item {item.key!r}: role {item.role!r} has no default form template; pass template or form")
+    bound = replace(item, template=base.id)
+    item_schema(bound, templates)
+    return bound
 
 
 def next_targets(nxt: Any) -> List[str]:
@@ -1348,9 +1397,13 @@ def depth_of(parents: Mapping[str, Optional[str]], key: str) -> int:
 
 def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mapping[str, RoleTraits],
                  from_handler: bool = False, limits: ItemLimits = DEFAULT_LIMITS,
-                 creator: Optional[Item] = None, yielding: bool = False) -> List[Item]:
+                 creator: Optional[Item] = None, yielding: bool = False,
+                 templates: Optional[Mapping[str, Any]] = None) -> List[Item]:
     """The items of a batch that are new, or ItemRejected: the schema check of every write that
     creates items (docs/design/work-item-forms.md §3, §4).
+
+    Every item with a role is bound to a form via ``bind_form`` (pinning ``<role>@<ver>`` when no
+    explicit template or form schema is given, and rejecting roles with no template).
 
     Rejects: a key that is empty or has ``:`` (or ``@``, unless ``from_handler``); an unknown
     role or a model the role does not allow (a role-less container is fine); a ``parent`` that
@@ -1374,6 +1427,9 @@ def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mappi
     new: Dict[str, Item] = {}
     for it in items:
         _check_item(it, roles, from_handler)
+        if board.get(it.key) == it:
+            continue
+        it = bind_form(it, templates)
         have = board.get(it.key) or new.get(it.key)
         if have is not None:
             if have != it:
@@ -1495,7 +1551,7 @@ __all__ = [
     "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "RELEASE", "REPORT", "RETRY",
     "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "held", "idle", "is_auto_task", "blocked_by_tasks",
     "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
-    "is_asked", "open_reply", "item_schema", "next_targets", "depth_of", "pending", "pending_reply", "validate_add", "waits_on_person", "why_idle",
+    "is_asked", "open_reply", "bind_form", "item_schema", "next_targets", "depth_of", "pending", "pending_reply", "validate_add", "waits_on_person", "why_idle",
     "ITEM_UPDATED", "ItemFields", "STATE_FIELDS", "STORED_STATES", "fold", "item_changes", "next_state",
     "branch_returns", "yield_return", "stored_state", "unpatched", "waits_how", "Replay", "folded", "replay", "unmigrated", "whole_state",
 ]

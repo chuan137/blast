@@ -92,6 +92,10 @@ class Leaf:
     model: Optional[str] = None
     payload: Any = None
     max_attempts: Optional[int] = None  # None: the closest retry's, else the default
+    template: Optional[str] = None
+    form: Optional[Dict[str, Any]] = None
+    next: Any = None
+    goal: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -141,15 +145,17 @@ def _positive(what: str, n: Any) -> int:
 
 
 def item(key: str, role: str, title: str, *, model: Optional[str] = None, payload: Any = None,
-         max_attempts: Optional[int] = None) -> Leaf:
-    """One work item. ``key`` is the leaf key (see *Keys*); ``payload`` is what the run is given."""
+         max_attempts: Optional[int] = None, template: Optional[str] = None,
+         form: Optional[Dict[str, Any]] = None, next: Any = None, goal: Optional[str] = None) -> Leaf:
+    """One work item. ``key`` is the leaf key (see *Keys*); ``goal`` / ``form`` / ``template`` set its form."""
     if not isinstance(role, str) or not role:
         raise ValueError(f"item {key!r}: role must be a non-empty string")
     if not isinstance(title, str) or not title.strip():
         raise ValueError(f"item {key!r}: title must be a non-empty string")
     if max_attempts is not None:
         _positive(f"item {key!r}: max_attempts", max_attempts)
-    return Leaf(_check_name("item key", key), role, title, model, payload, max_attempts)
+    return Leaf(_check_name("item key", key), role, title, model, payload, max_attempts,
+                template, form, next, goal)
 
 
 def seq(*parts: Flow) -> Seq:
@@ -285,7 +291,8 @@ def _keyed(flow: Flow, path: Tuple[str, ...], index: int, root: bool, attempts: 
     if isinstance(flow, Leaf):
         mx = flow.max_attempts or attempts or DEFAULT_MAX_ATTEMPTS
         return _KLeaf(Item(key="/".join(path + (flow.key,)), title=flow.title, role=flow.role, model=flow.model,
-                           max_attempts=mx, payload=flow.payload))
+                           max_attempts=mx, payload=flow.payload, template=flow.template, form=flow.form,
+                           next=flow.next, goal=flow.goal))
     if isinstance(flow, Retry):
         return _keyed(flow.part, path, index, root, flow.n)
     if isinstance(flow, (Seq, Par)):

@@ -32,8 +32,8 @@ class FormRejected(ValueError):
 
 @dataclass(frozen=True)
 class Field:
-    """One field of a form. ``core`` fields are essential: a missing one rejects the write,
-    a missing extension field only warns. ``value`` is what the creator prefilled."""
+    """One field of a form. Every ``required`` field for a filler rejects the write when missing.
+    ``value`` is what the creator prefilled."""
     name: str
     type: str = "text"
     label: str = ""
@@ -122,6 +122,7 @@ def _role(name: str, *extra: Field) -> Template:
 
 
 BUILTIN_TEMPLATES: Dict[str, Template] = {t.name: t for t in (
+    _role("planner"),
     _role("explorer",
           Field("findings", "text", "What you found out.", required=True),
           Field("recommendation", "choice", "Which way to go.", options=("proceed", "rework", "stop"))),
@@ -144,6 +145,13 @@ BUILTIN_TEMPLATES: Dict[str, Template] = {t.name: t for t in (
         Field(f.name, f.type, f.label, fill="person", required=f.required, core=f.core,
               multi=f.multi) if f.name != "goal" else f for f in _common())),
 )}
+
+
+def default_template_for(role: Optional[str], templates: Optional[Mapping[str, Template]] = None) -> Optional[Template]:
+    """The default form template for ``role``, or None when ``role`` has none."""
+    if not isinstance(role, str) or not role:
+        return None
+    return (templates or BUILTIN_TEMPLATES).get(role)
 
 
 def parse_template_id(ref: str) -> Tuple[str, Optional[int]]:
@@ -269,8 +277,8 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
     - unknown fields, wrong types, values outside a choice's options: error;
     - a field the filler may not fill (``fill`` is another role; a creator may prefill any field) or a
       locked field changed from its prefilled value: error;
-    - when ``complete`` (a report, not a creator's draft), a ``required`` field the filler is to fill and
-      nobody filled: error if it is ``core``, else a warning.
+    - when ``complete`` (a report, not a creator's draft), every ``required`` field the filler is to
+      fill and nobody filled: error.
     Raises FormRejected listing every error."""
     if filler not in FILLERS:
         raise ValueError(f"filler must be one of {', '.join(FILLERS)}, got {filler!r}")
@@ -308,10 +316,19 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
     if complete:
         for f in flds:
             if f.required and f.fill == filler and f.name not in bad and _empty(form.get(f.name)):
-                (errors if f.core else warnings).append(f"{f.name}: required, missing")
+                errors.append(f"{f.name}: required, missing")
     if errors:
         raise FormRejected(errors)
     return form, warnings
+
+
+def prefill_schema(schema: Union[Template, Sequence[Field]], values: Mapping[str, Any]) -> Tuple[Field, ...]:
+    """Validate creator-prefilled ``values`` against ``schema`` and bind them onto its fields."""
+    flds = schema.fields if isinstance(schema, Template) else tuple(schema)
+    if not values:
+        return flds
+    filled, _ = validate_form(flds, values, filler="creator", complete=False)
+    return tuple(replace(f, value=filled[f.name]) if f.name in filled else f for f in flds)
 
 
 Next = Union[None, str, List[str]]

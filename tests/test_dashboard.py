@@ -523,7 +523,7 @@ def board(tmp_path, start_server):
              Item(key="later", title="After bad", role="explorer", after=("bad",))]
     eng.add_items("t1", items, roles=_ROLES)
     eng.block_item("t1", "bad", "no network")
-    eng.report_item("t1", "ok", "Done.", roles=_ROLES)
+    eng.report_item("t1", "ok", "Done.", roles=_ROLES, form={"findings": "Fine."})
     return start_server(None, home=tmp_path), eng
 
 

@@ -39,7 +39,7 @@ def test_field_round_trips_through_a_dict_with_only_non_defaults():
 
 
 def test_builtin_templates_have_the_common_fields_and_role_extensions():
-    assert set(BUILTIN_TEMPLATES) == {"explorer", "implementer", "reviewer", "chair", "discussant", "human"}
+    assert set(BUILTIN_TEMPLATES) == {"planner", "explorer", "implementer", "reviewer", "chair", "discussant", "human"}
     for t in BUILTIN_TEMPLATES.values():
         assert t.version == 1 and {"goal", "summary", "refs"} <= {f.name for f in t.fields}
         assert t.field("goal").is_locked or t.name == "human"
@@ -170,15 +170,18 @@ def test_locked_fields_cannot_change_but_may_be_repeated():
     assert form == {"k": "v"}
 
 
-def test_missing_core_field_rejects_and_missing_extension_field_warns():
+def test_every_missing_required_field_rejects():
     with pytest.raises(FormRejected, match="verdict: required, missing") as e:
         validate_form(reviewer(), {"summary": "ok"}, filler="agent")
     assert e.value.errors == ["verdict: required, missing"]
     t = BUILTIN_TEMPLATES["explorer"]
-    form, warnings = validate_form(Template("explorer", 1, tuple(
-        Field.from_dict({**f.to_dict(), "value": "g"}) if f.name == "goal" else f for f in t.fields)),
-        {"summary": "done"}, filler="agent")
-    assert warnings == ["findings: required, missing"] and form["summary"] == "done"
+    explorer_with_goal = Template("explorer", 1, tuple(
+        Field.from_dict({**f.to_dict(), "value": "g"}) if f.name == "goal" else f for f in t.fields))
+    with pytest.raises(FormRejected, match="findings: required, missing") as e:
+        validate_form(explorer_with_goal, {"summary": "done"}, filler="agent")
+    assert e.value.errors == ["findings: required, missing"]
+    form, warnings = validate_form(explorer_with_goal, {"summary": "done", "findings": "found x"}, filler="agent")
+    assert warnings == [] and form["summary"] == "done" and form["findings"] == "found x"
     with pytest.raises(FormRejected, match="summary"):
         validate_form(t, {"findings": "x"}, filler="agent")
     # empty values count as missing; a draft is not checked for completeness

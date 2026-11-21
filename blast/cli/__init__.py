@@ -83,11 +83,13 @@ from ..core import (
     normalize_tags,
 )
 from . import style
-from ..agents import REVIEWER
-from ..agents.prompting import after_lines, item_line, item_work, payload_lines, retry_lines
+from ..agents.prompting import (
+    after_lines, form_lines, goal_body_lines, input_lines, item_line, item_work, payload_lines, retry_lines,
+)
 from ..agents.runs import running_keys
 from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
 from ..core import liveness
+from ..core.forms import goal_title
 from ..core.common import task_label
 from ..core.runs import pair_runs
 from ..core.common import TASK_APPROVE_MODES
@@ -907,11 +909,15 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     wt = _worktree_line(eng, t)
     if wt:
         out.append(wt + "  (work there: cd into it before editing)")
-    facts = [f"role {style.paint(item.role, 'magenta')}", f"state {style.state(state)}"]
+    facts = [f"role {style.paint(item.role or 'container', 'magenta')}", f"state {style.state(state)}"]
+    if item.template:
+        facts.append(f"template {item.template}")
     if item.model:
         facts.append(f"model {item.model}")
     if item.after:
         facts.append(f"after {', '.join(item.after)}")
+    if item.next not in (None, "", {}):
+        facts.append(f"next {json.dumps(item.next, ensure_ascii=False)}")
     facts.append(f"max_attempts {item.max_attempts}")
     if item.final:
         facts.append("final")
@@ -922,14 +928,28 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
         out += ["", f"why: {why.get('kind') or '-'}" + (f" (basis {why['basis_id']})" if why.get("basis_id") else "")]
         out += [f"  blocked {b.get('key')} ({b.get('role')}): {b.get('reason') or 'no reason given'}"
                 for b in why.get("blocked") or []]
+        if why.get("dead_ends"):
+            out.append("  stopped routes: " + ", ".join(why["dead_ends"]))
+        out += [f"  failed review {c.get('item')}: {c.get('summary') or '(no summary)'}"
+                for c in why.get("challenged") or []]
         cap = t.get("max_cost_usd")
         out.append(f"spend: ${run_cost(t['entries']):.2f}" + (f" of ${cap:.2f}" if cap is not None else " (no budget)"))
         others = [it for it in work["items"] if it["key"] != key]
         out += ["", "items:" if others else "items: none yet"] + [item_line(it) for it in others]
     else:
-        out += ["", "payload:"] + [w for p in payload_lines(item.payload) for line in p.splitlines()
-                                   for w in style.wrap(line, "      ", "  ")]
+        gbody = goal_body_lines(work.get("goal"))
+        if gbody:
+            out += [""] + gbody
+        inps = input_lines(work.get("inputs"))
+        if inps:
+            out += [""] + inps
+        if item.payload not in (None, "", {}, []):
+            out += ["", "payload:"] + [w for p in payload_lines(item.payload) for line in p.splitlines()
+                                       for w in style.wrap(line, "      ", "  ")]
         out += [""] + after_lines(work["after"])
+        mine = form_lines(work.get("form"), work.get("next"))
+        if mine:
+            out += [""] + mine
         guidance = retry_lines(work.get("retry_note"))
         if guidance:
             out += [""] + guidance
@@ -1223,15 +1243,15 @@ def cmd_resolve(args, eng):
     _wrote(args, eng, tid, eid, extra)
 
 
-ITEM_FIELDS = ("key", "title", "role", "model", "after", "max_attempts", "payload", "group")
+ITEM_FIELDS = ("key", "goal", "title", "role", "model", "after", "max_attempts", "payload", "group",
+               "parent", "next", "template", "template_diff", "form", "staged")
+
+FORM_ITEM_FIELDS = ITEM_FIELDS
 
 
-FORM_ITEM_FIELDS = ITEM_FIELDS + ("goal", "next", "template", "template_diff", "form", "staged")
-
-
-def _items_arg(value: str, fields=ITEM_FIELDS, flag: str = "--items") -> List[Dict[str, Any]]:
+def _items_arg(value: str, fields=FORM_ITEM_FIELDS, flag: str = "--items") -> List[Dict[str, Any]]:
     """--items (or --add, --child): a JSON array of item objects, inline, from a file (a path or @path), or "-" for
-    stdin. Only the fields a director may set are accepted (``fields``)."""
+    stdin. Only the fields allowed by ``fields`` are accepted."""
     if value == "-" or value.startswith("@") or value.lstrip().startswith(("[", "{")):
         raw = _text(value)
     else:
@@ -1244,20 +1264,25 @@ def _items_arg(value: str, fields=ITEM_FIELDS, flag: str = "--items") -> List[Di
     except json.JSONDecodeError as e:
         raise CliError(f"{flag} is not valid JSON: {e}")
     if isinstance(items, list) and not items:
-        raise CliError(f"{flag} is an empty array: leave --items out, or list the items to add")
+        raise CliError(f"{flag} is an empty array: leave {flag} out, or list the items to add")
     if not isinstance(items, list):
         raise CliError(f"{flag} must be a JSON array of item objects: "
-                       "[{\"key\": ..., \"title\": ..., \"role\": ..., \"after\": [...], \"payload\": {...}}]")
+                       "[{\"key\": ..., \"goal\": ..., \"role\": ..., \"next\": ...}]")
     for i, it in enumerate(items):
         if not isinstance(it, dict):
-            raise CliError(f"{flag}[{i}] must be an object with key, title and role, got {it!r}")
+            raise CliError(f"{flag}[{i}] must be an object with key, goal and role, got {it!r}")
         name = it.get("key") or f"#{i}"
         extra = sorted(set(it) - set(fields))
         if extra:
             raise CliError(f"{flag}: item {name!r} has unknown field(s) {', '.join(extra)}; "
                            f"an item has {', '.join(fields)}")
-        missing = [f for f in ("key", "title", "role") if not it.get(f)
-                   and not (f == "title" and "goal" in fields and it.get("goal"))]
+        missing = []
+        if not it.get("key"):
+            missing.append("key")
+        if not it.get("goal") and not it.get("title"):
+            missing.append("goal")
+        if "role" not in it or (it["role"] is not None and not it["role"]):
+            missing.append("role")
         if missing:
             raise CliError(f"{flag}: item {name!r} needs {', '.join(missing)}")
         after = it.get("after", [])
@@ -1329,6 +1354,21 @@ def _next_arg(value: Optional[str]) -> Any:
         return None
     keys = [k.strip() for k in value.split(",") if k.strip()]
     return keys if len(keys) > 1 else (keys[0] if keys else "")
+
+
+def _add_next_arg(value: Optional[str]) -> Any:
+    """--next on `blast bb add`: a key, comma-separated keys, ``done``, a JSON mapping/list, or empty."""
+    if value is None:
+        return None
+    s = value.strip()
+    if not s:
+        return None
+    if s.startswith(("{", "[")):
+        try:
+            return json.loads(s)
+        except json.JSONDecodeError as e:
+            raise CliError(f"--next is not valid JSON: {e}")
+    return _next_arg(s)
 
 
 def _warn_duplicate(eng: BlastEngine, tid: str, summary: str) -> None:
@@ -1445,14 +1485,7 @@ def cmd_report(args, eng):
         form["summary"] = summary
     if learns and not args.close:
         raise CliError("--learning and --learnings go with --close")
-    verdict = (args.verdict or "").upper() or None
     cur = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
-    if cur is not None and cur.role == REVIEWER and not verdict and not form:
-        raise CliError("a reviewer's REPORT needs --verdict ENDORSE (every criterion met, every claim true) or "
-                       "CHALLENGE (a criterion is not met or a claim is false); ideas beyond the target go in "
-                       "the handoff as a note and never change the verdict")
-    if verdict and cur is not None and cur.role != REVIEWER:
-        raise CliError("--verdict is only for a reviewer item's REPORT")
     roles = _roles()
     if args.items is not None and args.add is not None:
         raise CliError("--items and --add are exclusive: --items is a director's, --add a worker's new siblings")
@@ -1467,7 +1500,6 @@ def cmd_report(args, eng):
     try:
         eid = eng.report_item(tid, key, summary, roles=roles, items=items, drop=_split_ids(args.drop),
                               retry=_split_ids(args.retry), close=close, refs=_split_ids(args.ref),
-                              verdict=verdict,
                               author=_author(args, "human") if cur is not None and cur.role == HUMAN_ROLE
                               else _author(args), before_write=attach,
                               form=form or None, next_=_next_arg(args.next))
@@ -1632,6 +1664,27 @@ def _entry_id(tid: str, ref: Optional[str]) -> Optional[str]:
     return ref if "." in ref else f"{tid}.{ref}"
 
 
+def _add_item_dict(args, key: str, goal: str, *, after: List[str], under: Optional[str]) -> Dict[str, Any]:
+    item: Dict[str, Any] = {
+        "key": key, "goal": goal, "title": goal_title(goal), "role": args.role, "model": args.model,
+        "after": after, "payload": _json_arg(args.payload, "--payload"),
+        "group": args.group, "under": under,
+    }
+    if getattr(args, "parent", None):
+        item["parent"] = args.parent
+    if getattr(args, "template", None):
+        item["template"] = args.template
+    form = _form_arg(args)
+    if form:
+        item["form"] = form
+    nxt = _add_next_arg(getattr(args, "next", None))
+    if nxt is not None:
+        item["next"] = nxt
+    if getattr(args, "staged", False):
+        item["staged"] = True
+    return item
+
+
 def cmd_add(args, eng):
     """A person adds an item; it runs through the gates like any other. Not gated by approve.
     With ``--new`` the words are the title of a new task that holds just this item;
@@ -1642,15 +1695,16 @@ def cmd_add(args, eng):
                         ("--worktree", args.worktree)):
         if value:
             raise CliError(f"{flag} goes with --new: it creates a new task for this item")
-    tid, words = _item_target(args, eng, args.words, need=1, split=False)
-    title = " ".join(words).strip()
+    raw_goal = _text(getattr(args, "goal", None))
+    tid, words = _item_target(args, eng, args.words, need=0 if raw_goal else 1, split=False)
+    words_text = " ".join(words).strip()
+    goal = (f"{words_text}\n{raw_goal}".strip() if words_text and raw_goal else (raw_goal or words_text)).strip()
+    title = goal_title(goal)
     if not title:
-        raise CliError("blast bb add needs a TITLE: one line for people")
+        raise CliError("blast bb add needs a TITLE (or --goal): one line for people")
     t = eng.get_blackboard_state()["tasks"][tid]
     key = args.key or _derive_key(title, items_of(t["entries"]))
-    item: Dict[str, Any] = {"key": key, "title": title, "role": args.role, "model": args.model,
-                            "after": _split_ids(args.after), "payload": _json_arg(args.payload, "--payload"),
-                            "group": args.group, "under": _entry_id(tid, args.under)}
+    item = _add_item_dict(args, key, goal, after=_split_ids(args.after), under=_entry_id(tid, args.under))
     roles = _roles()
     _check_available([item], roles)
     added = eng.add_items(tid, [item], roles=roles, author=_author(args, "human"))
@@ -1664,16 +1718,18 @@ def cmd_add(args, eng):
 
 def _add_new(args, eng: BlastEngine) -> None:
     """``blast bb add --new TITLE --role R [--auto]``: a new task with one item."""
-    title = " ".join(args.words or []).strip()
+    raw_goal = _text(getattr(args, "goal", None))
+    words_text = " ".join(args.words or []).strip()
+    goal = (f"{words_text}\n{raw_goal}".strip() if words_text and raw_goal else (raw_goal or words_text)).strip()
+    title = goal_title(goal)
     if not title:
-        raise CliError("blast bb add --new needs a TITLE: one line for people")
+        raise CliError("blast bb add --new needs a TITLE (or --goal): one line for people")
     if args.after or args.under:
         raise CliError("--after and --under name things of the same task; a new task has none yet")
     author = _author(args, "human")
     roles = _roles()
     key = args.key or _derive_key(title, {})
-    item: Dict[str, Any] = {"key": key, "title": title, "role": args.role, "model": args.model, "after": [],
-                            "payload": _json_arg(args.payload, "--payload"), "group": args.group}
+    item = _add_item_dict(args, key, goal, after=[], under=None)
     _check_available([item], roles)
     _check_worktree_arg(args, eng)
     try:
@@ -2186,16 +2242,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_resolve)
 
     sp = bb.add_parser("report", parents=[common],
-                       help="end a work item: a REPORT (its success criterion was met) or --blocked")
+                       help="end a work item: submit its filled form as a REPORT, or --blocked")
     write_opts(sp, summary_required=False)
     sp.add_argument("--item", help="the item key (default $BLAST_ITEM)")
     sp.add_argument("--attach", action="append", help="attach a project file in place, or copy an external file into refs/")
     sp.add_argument("--handoff", help="handoff doc text (text, -, or @file), saved as refs/<entry>-handoff.md")
-    sp.add_argument("--verdict", type=str.upper, choices=["ENDORSE", "CHALLENGE"],
-                    help="reviewer items: ENDORSE when the target and success criterion are met, CHALLENGE only "
-                         "when a criterion is not met or a claim is false")
     sp.add_argument("--blocked", action="store_true",
-                    help="the success criterion cannot be met: write BLOCKED with --reason instead of a REPORT")
+                    help="the goal cannot be met: write BLOCKED with --reason instead of a REPORT")
     sp.add_argument("--reason", help="with --blocked: why (text, -, or @file)")
     sp.add_argument("--field", action="append", metavar="NAME=VALUE",
                     help="fill a field of the item's form (repeatable); summary, refs and the role's fields")
@@ -2203,14 +2256,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--next", help="which sibling runs next: a key, keys separated by commas, `done`, or '' for nobody "
                                    "(default: the creator's prefilled next)")
     sp.add_argument("--add", metavar="JSON|FILE|-",
-                    help="new sibling items for the route (a JSON array: key, goal or title, role, after, next, "
-                         "template, form, ...); they stay staged until a next names them")
+                    help="new sibling items for the route (a JSON array: key, goal, role, after, next, "
+                         "template, form, staged, ...); they stay staged until a next names them")
     sp.add_argument("--ask", metavar="QUESTION",
                     help="(older; prefer `blast bb ask`) a person's decision would unblock the item: yield a human item with this question; "
                          "the person answers it with a REPORT and this item runs again resuming this session (text, -, or @file)")
     sp.add_argument("--items", metavar="JSON|FILE|-",
-                    help="director only: a JSON array of items to add (inline, a file, or - for stdin); "
-                         "fields key, title, role, model, after, max_attempts, payload, group")
+                    help="director only: a JSON array of form items to add (inline, a file, or - for stdin); "
+                         "fields key, goal, role, model, after, next, staged, template, template_diff, form, parent, max_attempts, group")
     sp.add_argument("--drop", action="append", metavar="KEY[,KEY]",
                     help="director only: drop these items and their dependants (repeat or comma-separate)")
     sp.add_argument("--retry", action="append", metavar="KEY[,KEY]",
@@ -2302,20 +2355,32 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_reject)
 
     sp = bb.add_parser("add", parents=[common], formatter_class=item_cmds,
-                       usage="blast bb add [TASK] TITLE --role R [--key K] [--after K,..] [--model M] "
-                             "[--payload JSON|@FILE] [--group G]\n       blast bb add --new TITLE --role R [--auto] [--worktree]",
-                       help="add a work item (a person's; not gated by the task's approve setting)",
-                       description="Add an item; the scheduler starts it through the gates like any item. "
-                                   "Director roles (planner) are refused. Without --key, a key is made from "
-                                   "the title.\n\nThe first word is the TASK when it is written as one "
-                                   "(t14, 14, #14 or a stored id) and a TITLE follows; without a TASK: "
-                                   "$BLAST_TASK, else the only open task.")
-    person_opts(sp, "[TASK] TITLE (title words may be unquoted)", nargs="+", via=True)
-    sp.add_argument("--role", required=True, help="explorer, implementer, reviewer, human, ...")
+                       usage="blast bb add [TASK] [TITLE] --role R [--key K] [--goal TEXT] [--template T] "
+                             "[--field K=V] [--form-json JSON] [--after K,..] [--next NEXT] [--staged] [--model M]\n"
+                             "       blast bb add --new TITLE --role R [--auto] [--worktree]",
+                       help="add a form work item (a person's; not gated by the task's approve setting)",
+                       description="Add a form work item; the scheduler starts it through the gates like any item. "
+                                   "The role's default template is bound automatically unless --template or "
+                                   "--form-json sets one. Director roles (planner) are refused. Without --key, "
+                                   "a key is made from the goal's first line.\n\nThe first word is the TASK when "
+                                   "it is written as one (t14, 14, #14 or a stored id) and a TITLE follows; "
+                                   "without a TASK: $BLAST_TASK, else the only open task.")
+    person_opts(sp, "[TASK] TITLE (title words may be unquoted)", nargs="*", via=True)
+    sp.add_argument("--role", required=True, help="explorer, implementer, reviewer, chair, discussant, human, ...")
     sp.add_argument("--key", help="item key (default: from the title, made unique on the task)")
+    sp.add_argument("--goal", help="full multi-line goal (text, -, or @file); first line is the title")
+    sp.add_argument("--template", help="form template id (default: the role's built-in template, e.g. reviewer@1)")
+    sp.add_argument("--form-json", metavar="JSON|@FILE|-",
+                    help="creator-prefilled form values ({field: value}) or a custom schema ({fields: [...]})")
+    sp.add_argument("--field", action="append", metavar="NAME=VALUE",
+                    help="prefill a creator field of the item's form (repeatable, e.g. files='[\"a.py\"]')")
+    sp.add_argument("--next", help="default next sibling: a key, comma-separated keys, `done`, or a JSON choice mapping")
+    sp.add_argument("--staged", action="store_true",
+                    help="stage this item until an upstream item's `next` activates it")
+    sp.add_argument("--parent", help="parent container item key")
     sp.add_argument("--after", action="append", metavar="K[,K]", help="keys it waits for (repeat or comma-separate)")
     sp.add_argument("--model", help="a model the role allows")
-    sp.add_argument("--payload", metavar="JSON|@FILE", help="role-specific payload, e.g. {\"target\": ..., \"success\": ...}")
+    sp.add_argument("--payload", metavar="JSON|@FILE", help="(legacy) opaque payload JSON")
     sp.add_argument("--group", help="display-only group label")
     sp.add_argument("--under", metavar="MSG", help="the message (t14.6) this item is a subthread of: a question "
                     "for a person hangs under the proposal that raised it")

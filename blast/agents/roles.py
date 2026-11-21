@@ -28,6 +28,7 @@ import shlex
 import sys
 from typing import Callable, Dict, Iterable, List, Optional
 
+from ..core.forms import BUILTIN_TEMPLATES
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.items import (DEFAULT_PLAN_LIMITS, DEFAULT_PLANNER_AUTHOR, PlanLimits,
                           limits_for_roles)
@@ -44,8 +45,9 @@ PLANNER_AUTHOR = DEFAULT_PLANNER_AUTHOR
 
 READ_ONLY_TOOLS = "Bash,Read,Grep,Glob"
 PLANNER_TOOLS = EXPLORER_TOOLS = READ_ONLY_TOOLS
-# The planner reads the board and ends with one REPORT; it gets no other blast command.
-PLANNER_ALLOWED = ["Bash(blast bb report:*)", "Bash(blast bb show:*)", "Bash(blast bb ref:*)",
+# The planner reads the board and ends with one REPORT, or yields / asks a person.
+PLANNER_ALLOWED = ["Bash(blast bb report:*)", "Bash(blast bb ask:*)", "Bash(blast bb yield:*)",
+                   "Bash(blast bb show:*)", "Bash(blast bb ref:*)",
                    "Bash(blast bb ls:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
 EXPLORER_ALLOWED = ["Bash", "Read", "Grep", "Glob"]
 
@@ -131,25 +133,44 @@ def comment_command(ctx: RunContext, *, role: str, model: Optional[str], claude_
 
 # -- planner ----------------------------------------------------------------------------
 
+def _role_form_note(name: str) -> str:
+    t = BUILTIN_TEMPLATES.get(name)
+    if t is None:
+        return ""
+    extra = []
+    for f in t.fields:
+        if f.name in ("goal", "summary", "refs"):
+            continue
+        tag = f.name
+        if f.options:
+            tag += f"({'/'.join(f.options)})"
+        if f.fill == "creator":
+            tag += "[creator]"
+        elif f.required:
+            tag += "*"
+        extra.append(tag)
+    return f" Form `{t.id}`: {', '.join(extra)}." if extra else f" Form `{t.id}`."
+
+
 def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS) -> str:
     """The rules the board enforces on the planner's REPORT, as its system prompt states them:
     the worker roles that run here (``limits.roles``) and the item limits ``add`` enforces, so
     it never writes a REPORT that is bound to be refused."""
     roles = "\n".join(
         f"- `{name}` (models: {', '.join(spec.models)}; {'writes files' if spec.writes else 'read-only'}): "
-        f"{ROLE_NOTES.get(name, '')}".rstrip()
+        f"{ROLE_NOTES.get(name, '')}{_role_form_note(name)}".rstrip()
         for name, spec in limits.roles.items())
     if not roles:
         roles = ("- none: no worker role runs on this server, so an agent item would never start. "
                  "You can only close the task, or ask a person with `blast bb ask`.")
-    return (f"Item roles:\n{roles}\n\n"
+    return (f"Item roles (* = required output field, [creator] = creator-prefilled input field):\n{roles}\n\n"
             f"Limits: at most {ITEM_LIMITS.items} items per task and {ITEM_LIMITS.directors} planner items; "
             f"one item with a writing role runs at a time.")
 
 
 def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_PLAN_LIMITS) -> str:
     return (f"You are {ctx.author}, the planner for blast task {ctx.task}. You run headless: nobody will "
-            f"answer questions except a person, through `blast bb report --ask \"...\"` instead of a REPORT. "
+            f"answer questions except a person, through `blast bb ask \"...\"`. "
             f"Never modify files.\n\n"
             f"{read_prompt('planner', 'plan_turn.md')}\n\n## Rules the board enforces\n\n{plan_rules(limits)}")
 

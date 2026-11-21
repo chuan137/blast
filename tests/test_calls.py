@@ -132,7 +132,8 @@ def test_effect_entries_are_the_messages_written_during_the_run(home):
             assignment.task, spec.name, lambda t, tasks: {"pid": 1, "session_id": "s"},
             timeout=spec.timeout, author=spec.author, cwd=assignment.cwd, validate=kw["validate"],
             model=assignment.model, item=assignment.item)
-        eng.report_item(assignment.task, assignment.item, "Done.", roles=ROLES, author=spec.author)
+        eng.report_item(assignment.task, assignment.item, "Done.", roles=ROLES, author=spec.author,
+                        form={"findings": "checked"})
         eng.finish_run(assignment.task, started["id"], "ok")
         return {"ran": True, "outcome": "ok", "role": spec.name, "started": started["id"],
                 "cost_usd": 0.25}

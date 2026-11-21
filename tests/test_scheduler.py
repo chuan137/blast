@@ -112,7 +112,9 @@ class FakeRunner:
         self.release.wait(5)
         comment = assignment.work.get("kind") == "comment"
         if self.report and assignment.item is not None and not comment:
-            eng.report_item(assignment.task, assignment.item, "Done.", roles=ROLES, author=spec.author)
+            form = {"findings": "Done."} if spec.name == EXPLORER else (
+                {"verdict": "pass"} if spec.name == REVIEWER else None)
+            eng.report_item(assignment.task, assignment.item, "Done.", roles=ROLES, author=spec.author, form=form)
         eng.finish_run(assignment.task, started["id"], self.outcome, session_id=started["session_id"],
                        cost_usd=0.5 if comment else None)
         return {"project": project, "task": assignment.task, "role": spec.name,
@@ -310,7 +312,8 @@ def test_stale_item_is_rejected_when_the_run_is_claimed(home):
     _item_task(eng, None)
 
     def done_elsewhere(home_, project, assignment, spec):
-        eng.report_item(assignment.task, assignment.item, "Done by hand.", roles=ROLES, author="human")
+        eng.report_item(assignment.task, assignment.item, "Done by hand.", roles=ROLES, author="human",
+                        form={"findings": "Done by hand."})
 
     runner = FakeRunner(before_claim=done_elsewhere)
     d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec())
@@ -359,7 +362,8 @@ def test_stale_deny_writes_nothing(home, monkeypatch):
 
     def report_first(self, task, key, reason, **kw):
         # The item is reported between the gate's deny and the locked write.
-        eng.report_item(task, key, "Done by hand.", roles=ROLES, author="human")
+        eng.report_item(task, key, "Done by hand.", roles=ROLES, author="human",
+                        form={"findings": "Done by hand."})
         return real_block(self, task, key, reason, **kw)
 
     monkeypatch.setattr(BlastEngine, "block_item", report_first)
@@ -1056,7 +1060,7 @@ def _question_task(eng, *more):
     """An auto task: explorer item ``a`` (done) asked question ``q``, which has one reply; ``more``
     items are added after it."""
     task = _item_task(eng, None, "a")
-    eng.report_item(task, "a", "Need a port.", roles=ROLES, author="human")
+    eng.report_item(task, "a", "Need a port.", roles=ROLES, author="human", form={"findings": "Need a port."})
     eng.add_items(task, [_item("q", "human", title="Which port?", by="a"), *more], roles=ROLES, author="human")
     eng.reply_task(task, "9443.", item="q")
     return task
@@ -1216,7 +1220,7 @@ def test_a_parent_resumes_once_with_the_forms_of_parallel_children_and_it_costs_
                           roles=ROLES, author=spec.author)
         elif key == "p":
             seen.append(dict(assignment.work["yielded"]))
-            e.report_item("t1", "p", "Decided.", roles=ROLES, author=spec.author)
+            e.report_item("t1", "p", "Decided.", roles=ROLES, author=spec.author, form={"findings": "Decided."})
         else:
             e.report_item("t1", key, "ok.", roles=ROLES, author=spec.author, form={"answer": f"from {key}"})
 

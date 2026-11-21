@@ -422,13 +422,26 @@ def test_add_rejects_unknown_role_and_disallowed_model():
         add(Board(), mk("a", role="wizard"))
     with pytest.raises(ItemRejected, match="model"):
         add(Board(), mk("a", role="pinned", model="haiku"))
-    assert keys(add(Board(), mk("a", role="pinned", model="opus"))) == ["a"]
+    # a custom role without a built-in template must specify template or form
+    with pytest.raises(ItemRejected, match="no default form template"):
+        add(Board(), mk("a", role="pinned", model="opus"))
+    added = add(Board(), mk("a", role="pinned", model="opus", template="explorer"))
+    assert keys(added) == ["a"] and added[0].template == "explorer@1"
+
+
+def test_add_binds_default_template_and_validates_prefilled_form():
+    [bound] = add(Board(), mk("impl", role="implementer", form={"files": ["a.py"]}))
+    assert bound.template == "implementer@1" and bound.form == {"files": ["a.py"]}
+    with pytest.raises(ItemRejected, match="invalid prefilled form values"):
+        add(Board(), mk("bad", role="implementer", form={"bogus": "x"}))
+    with pytest.raises(ItemRejected, match="invalid prefilled form values"):
+        add(Board(), mk("bad2", role="implementer", form={"files": "not-a-list"}))
 
 
 def test_add_skips_an_identical_item_already_on_the_board():
     b = Board().item("a", payload={"x": 1})
     same = Item.from_record(b.entries[0])
-    assert add(b, same, mk("b")) == [mk("b")]
+    assert add(b, same, mk("b")) == [mk("b", template="explorer@1")]
     assert add(b, same) == []
 
 

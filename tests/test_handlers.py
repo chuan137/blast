@@ -198,7 +198,8 @@ def test_a_new_task_with_only_its_creation_record_yields_a_valid_key(tmp_path):
     assert why.kind == "start" and why.basis_id == task
     [item] = on_idle(state, why)
     assert item.key == "planner@init"
-    assert validate_add(state, [item], roles=ROLES, from_handler=True) == [item]
+    [bound] = validate_add(state, [item], roles=ROLES, from_handler=True)
+    assert bound.key == item.key and bound.template == "planner@1"
     assert eng.add_items("t1", [item], roles=ROLES, author="blast", from_handler=True) == [item.key]
 
 
@@ -302,6 +303,13 @@ def test_a_human_seeded_task_waits_on_an_unanswered_challenge():
     b.verdict("review", "CHALLENGE", "claim is false")
     res = fire(b)
     assert isinstance(res, Wait) and "CHALLENGEd" in res.reason and "claim is false" in res.reason
+
+
+def test_a_human_seeded_task_waits_on_a_form_fail_verdict_without_next():
+    b = Board().item("a").item("review", role="reviewer", after=["a"]).report("a")
+    b.add("REPORT", item="review", summary="claim is false", form={"verdict": "fail", "findings": "bad"})
+    res = fire(b)
+    assert isinstance(res, Wait) and "claim is false" in res.reason
 
 
 def test_a_human_seeded_task_over_budget_closes_budget_limited():

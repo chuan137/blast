@@ -53,7 +53,8 @@ def _item_task(engine):
                             Item("check", "Check the LRU numbers", REVIEWER, after=("lru",),
                                  payload={"target": "verify the RSS claim", "success": "a verdict per claim"})],
                      roles=ROLES)
-    return engine.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=["t1.1"], roles=ROLES)
+    return engine.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=["t1.1"], roles=ROLES,
+                              form={"findings": "11.8 MB RSS"})
 
 
 def _item_ctx(engine, tmp_path, key="check"):
@@ -94,22 +95,24 @@ def test_hook_on_an_item_run_waits_for_its_report_or_block(engine, tmp_path):
     assert hook_stop(io.StringIO("{}"), env) is None
     engine.retry_item("t1", "check")
     assert json.loads(hook_stop(io.StringIO("{}"), env))["decision"] == "block"
-    engine.report_item("t1", "check", "Holds.", roles=ROLES)
+    engine.report_item("t1", "check", "Holds.", roles=ROLES, form={"verdict": "pass"})
     assert hook_stop(io.StringIO("{}"), env) is None
 
 
-def test_reviewer_verdict_is_a_parsed_field_and_out_of_scope_notes_do_not_change_it(engine):
+def test_reviewer_verdict_is_a_required_form_field_and_out_of_scope_notes_do_not_change_it(engine):
     _item_task(engine)
-    with pytest.raises(ItemRejected):
-        engine.report_item("t1", "check", "Holds.", roles=ROLES, verdict="MAYBE")
+    with pytest.raises(ItemRejected, match="verdict"):
+        engine.report_item("t1", "check", "Holds.", roles=ROLES)
+    with pytest.raises(ItemRejected, match="verdict"):
+        engine.report_item("t1", "check", "Holds.", roles=ROLES, form={"verdict": "MAYBE"})
     handoff_note = "Holds. Note (out of scope): a cache benchmark would be nice."
-    engine.report_item("t1", "check", handoff_note, roles=ROLES, verdict="endorse")
+    engine.report_item("t1", "check", handoff_note, roles=ROLES, form={"verdict": "pass", "findings": "verified"})
     rec = [e for e in engine.get_blackboard_state()["tasks"]["t1"]["entries"] if e.get("item") == "check"][-1]
-    assert rec["action"] == "REPORT" and rec["verdict"] == "ENDORSE"
+    assert rec["action"] == "REPORT" and rec["form"]["verdict"] == "pass" and "verdict" not in rec
 
 
 def test_reviewer_prompts_judge_only_against_the_target():
     for name in ("review_step.md",):
         text = (Path(__file__).parent.parent / "blast" / "prompts" / "reviewer" / name).read_text()
         assert "only against" in text and "never changes the verdict" in text
-        assert "CHALLENGE" in text and "out-of-scope" in text or "out of scope" in text
+        assert "verdict=pass" in text and "verdict=fail" in text and ("out-of-scope" in text or "out of scope" in text)

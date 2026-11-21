@@ -21,7 +21,7 @@ def engine(tmp_path):
     return bound_engine(str(tmp_path), embedder=FakeEmbedder())
 
 
-def it(key, role="explorer", **kw):
+def it(key, role="implementer", **kw):
     return Item(key=key, title=f"do {key}", role=role, **kw)
 
 
@@ -52,9 +52,9 @@ def test_stored_states_are_the_six_names():
 
 def test_envelope_fields_round_trip_through_the_record(engine):
     diff = {"removed": ["refs"]}
-    tid = task(engine, it("a", next="b", template="explorer", template_diff=diff), it("b", staged=True))
+    tid = task(engine, it("a", "explorer", next="b", template="explorer", template_diff=diff), it("b", staged=True))
     rec = next(e for e in t(engine)["entries"] if e.get("key") == "a")
-    assert (rec["next"], rec["template"], rec["template_diff"]) == ("b", "explorer", diff)
+    assert (rec["next"], rec["template"], rec["template_diff"]) == ("b", "explorer@1", diff)
     assert "parent" not in rec and "staged" not in rec  # unset fields are not written
     folded = fold(t(engine)["entries"] + t(engine)["patches"])
     assert folded["a"]["next"] == "b" and folded["b"]["state"] == "staged" and folded["b"]["staged"] is True
@@ -299,9 +299,11 @@ def test_a_form_missing_a_core_field_or_with_a_bad_value_is_refused_and_nothing_
     assert len(t(engine)["entries"]) == n and state(engine, "review") == "ready"
 
 
-def test_a_form_for_an_item_without_one_is_refused(engine):
-    task(engine, it("a"))
+def test_a_form_for_a_container_without_one_is_refused_and_role_items_validate_unknown_fields(engine):
+    task(engine, it("c", role=None), it("a"))
     with pytest.raises(ItemRejected, match="no form"):
+        engine.report_item("t1", "c", "x", roles=ROLES, form={"x": 1})
+    with pytest.raises(ItemRejected, match="not a field of this form"):
         engine.report_item("t1", "a", "x", roles=ROLES, form={"x": 1})
 
 
@@ -369,7 +371,7 @@ def test_a_mapping_with_done_lets_the_item_choose_done(engine):
 
 def test_new_siblings_from_a_report_are_staged_unless_next_names_them(engine):
     task(engine, it("review", "reviewer", next="merge"), it("merge", staged=True))
-    engine.report_item("t1", "review", "found a race", roles=ROLES, next_="fix",
+    engine.report_item("t1", "review", "found a race", roles=ROLES, form={"verdict": "fail"}, next_="fix",
                        items=[it("fix", "implementer", next="review-2"),
                               it("review-2", "reviewer", next="merge", after=("fix",))])
     f = fold(t(engine)["entries"] + t(engine)["patches"])

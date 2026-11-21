@@ -302,15 +302,17 @@ def _plan(engine, *keys):
 
 def test_worker_report_ends_its_item(run, engine):
     _items_task(engine, Item("a", "Measure A", "explorer"), Item("b", "Use A", "explorer", after=("a",)))
-    code, out, err = run("bb", "report", "--summary", "A uses 12 MB.", "--handoff", "the numbers", item="a")
+    code, out, err = run("bb", "report", "--summary", "A uses 12 MB.", "--field", "findings=12 MB RSS",
+                         "--handoff", "the numbers", item="a")
     assert code == 0, err
     rep = _entries(engine)[-1]
     assert rep["action"] == "REPORT" and rep["item"] == "a" and "step" not in rep and "plan" not in rep
+    assert rep["form"]["findings"] == "12 MB RSS"
     assert rep["refs"] == [f"refs/{rep['id']}-handoff.md"]
     assert (engine.project_dir / rep["refs"][0]).read_text() == "the numbers\n"
     assert f"recorded {rep['id']}" in out and "next: item a is done: its run is over" in out
     assert _state(engine, "a") == "done" and _state(engine, "b") == "ready"  # the dependant starts at once
-    code, _, err = run("bb", "report", "--summary", "Again.", item="a")
+    code, _, err = run("bb", "report", "--summary", "Again.", "--field", "findings=again", item="a")
     assert code == 3 and "item 'a' is already done" in err
 
 
@@ -327,7 +329,7 @@ def test_report_takes_item_from_flag_and_needs_one(run, engine):
     assert code == 2 and "pass --item KEY" in err and "$BLAST_ITEM" in err
     with pytest.raises(SystemExit):  # --step (and $BLAST_STEP) are gone
         run("bb", "report", "--step", "a", "--summary", "Done.")
-    code, _, err = run("bb", "report", "--item", "b", "--summary", "B done.", item="a")
+    code, _, err = run("bb", "report", "--item", "b", "--summary", "B done.", "--field", "findings=B ok", item="a")
     assert code == 0, err
     assert _state(engine, "b") == "done" and _state(engine, "a") == "ready"
     code, _, err = run("bb", "report", "--item", "zz", "--summary", "x")
@@ -402,7 +404,7 @@ def test_director_report_round_trip(run, engine, tmp_path):
         "lru": "dropped", "check": "dropped", "sweep": "dropped", "spare": "dropped", "lru-2": "ready"}
 
     # Last round: close, with a learning.
-    engine.report_item("t1", "lru-2", "Fits.", roles=ROLES)
+    engine.report_item("t1", "lru-2", "Fits.", roles=ROLES, form={"findings": "12 MB"})
     engine.add_items("t1", [Item("planner@t1.20", "Re-plan", "planner")], roles=ROLES, from_handler=True)
     code, out, err = run("bb", "report", "--summary", "LRU fits in 12 MB.", "--close", "resolved",
                          "--learning", "LRU fits 10k entries in 12 MB", item="planner@t1.20")
@@ -421,7 +423,7 @@ def test_director_report_round_trip(run, engine, tmp_path):
     (["--items", '["a"]'], 2, "--items[0] must be an object"),
     (["--items", '[{"key": "a", "title": "A", "role": "explorer", "final": true}]'], 2,
      "item 'a' has unknown field(s) final"),
-    (["--items", '[{"key": "a", "role": "explorer"}]'], 2, "item 'a' needs title"),
+    (["--items", '[{"key": "a", "role": "explorer"}]'], 2, "item 'a' needs goal"),
     (["--items", '[{"key": "a", "title": "A", "role": "explorer", "after": "b"}]'], 2,
      "after must be a list of item keys"),
     (["--items", '[{"key": "a", "title": "A", "role": "wizard"}]'], 3, "item 'a' has unknown role 'wizard'"),
@@ -485,12 +487,13 @@ def test_show_a_worker_item(run, engine):
     _items_task(engine, Item("a", "Measure A", "explorer"),
                 Item("b", "Use A", "explorer", model="haiku", after=("a",),
                      payload={"target": "compare with A", "success": "a table"}))
-    run("bb", "report", "--summary", "A uses 12 MB.\n\nMeasured with bench/rss.py.", "--handoff", "log", item="a")
+    run("bb", "report", "--summary", "A uses 12 MB.\n\nMeasured with bench/rss.py.",
+        "--field", "findings=12 MB", "--handoff", "log", item="a")
     rep = next(e for e in _entries(engine) if e["action"] == "REPORT")
     code, out, err = run("bb", "show", item="b")
     assert code == 0, err
     assert out.startswith("# t1 item b: Use A\n")
-    assert "role explorer, state ready, model haiku, after a, max_attempts 3" in out
+    assert "role explorer, state ready, template explorer@1, model haiku, after a, max_attempts 3" in out
     assert "payload:\n  - target: compare with A\n  - success: a table" in out
     assert f"- `a` (REPORT {rep['id']}; refs: refs/{rep['id']}-handoff.md):\n" in out
     assert "    A uses 12 MB.\n\n    Measured with bench/rss.py." in out
@@ -505,7 +508,7 @@ def test_show_a_worker_item(run, engine):
 
 def test_show_a_planner_item(run, engine):
     _items_task(engine, Item("a", "Measure A", "explorer"), Item("b", "Measure B", "explorer"), max_cost=2.0)
-    run("bb", "report", "--summary", "A uses 12 MB.", item="a")
+    run("bb", "report", "--summary", "A uses 12 MB.", "--field", "findings=12 MB", item="a")
     run("bb", "report", "--blocked", "--reason", "no benchmark for B", item="b")
     why = {"kind": "stuck", "blocked": [{"key": "b", "reason": "no benchmark for B", "role": "explorer"}],
            "basis_id": "t1.7"}
@@ -1098,7 +1101,7 @@ def _two_items(engine):
 def test_watch_follows_items_open_running_done_blocked(run, engine, monkeypatch):
     _two_items(engine)
     _sleeping(monkeypatch, lambda: _start(engine, "a"),
-              lambda: engine.report_item("t1", "a", "A uses 12 MB.", roles=ROLES),
+              lambda: engine.report_item("t1", "a", "A uses 12 MB.", roles=ROLES, form={"findings": "12 MB"}),
               lambda: _start(engine, "b"),
               lambda: engine.block_item("t1", "b", "no benchmark exists"))
     code, out, err = run("bb", "watch", "--interval", "0")
@@ -1116,7 +1119,7 @@ def test_watch_follows_items_open_running_done_blocked(run, engine, monkeypatch)
 def test_watch_until_idle_exits_4_when_an_item_is_blocked(run, engine, monkeypatch):
     _two_items(engine)
     _sleeping(monkeypatch, lambda: _start(engine, "a"), lambda: _start(engine, "b"),
-              lambda: engine.report_item("t1", "a", "A uses 12 MB.", roles=ROLES),
+              lambda: engine.report_item("t1", "a", "A uses 12 MB.", roles=ROLES, form={"findings": "12 MB"}),
               lambda: engine.block_item("t1", "b", "no benchmark exists"))
     code, out, err = run("bb", "watch", "--until-idle", "--interval", "0")
     assert code == 4 and "t1/b" in err, (out, err)
@@ -1126,10 +1129,10 @@ def test_watch_until_idle_exits_4_when_an_item_is_blocked(run, engine, monkeypat
 def test_watch_until_idle_exits_0_when_all_done_and_stays_quiet_meanwhile(run, engine, monkeypatch):
     _two_items(engine)
     _sleeping(monkeypatch, lambda: _start(engine, "a"), lambda: None,
-              lambda: engine.report_item("t1", "a", "A.", roles=ROLES),
+              lambda: engine.report_item("t1", "a", "A.", roles=ROLES, form={"findings": "A ok"}),
               lambda: engine.start_run("t1", "explorer", lambda t, ts: {"pid": os.getpid(), "session_id": "s"},
                                        timeout=60, author="claude-explorer", item="b"),
-              lambda: engine.report_item("t1", "b", "B.", roles=ROLES))
+              lambda: engine.report_item("t1", "b", "B.", roles=ROLES, form={"findings": "B ok"}))
     code, out, err = run("bb", "watch", "t1", "--until-idle", "--interval", "0")
     assert code == 0, (out, err)
     assert out.splitlines().count("t1/a explorer ready->running $0.00") == 1
@@ -1267,10 +1270,38 @@ def test_report_next_overrides_and_add_creates_staged_siblings(run, engine):
 
 def test_report_warns_when_the_summary_repeats_the_title(run, engine):
     _items_task(engine, Item("a", "Measure the cache", "explorer"))
-    code, _, err = run("bb", "report", "--summary", "Measure the cache", item="a")
+    code, _, err = run("bb", "report", "--summary", "Measure the cache", "--field", "findings=12 MB", item="a")
     assert code == 0 and "warning" in err and "repeats" in err
-    _items_task_b = None  # the record is written all the same
     assert _state(engine, "a") == "done"
+
+
+def test_add_and_director_items_enforce_forms_and_accept_form_fields(run, engine):
+    _items_task(engine)
+    # director --items accepts goal, form (creator inputs), next, staged and auto-pins templates
+    batch = json.dumps([
+        {"key": "impl", "role": "implementer",
+         "goal": "Implement cap\nCap LRU at 10k entries.",
+         "form": {"files": ["blast/cache.py"]}, "next": "rev"},
+        {"key": "rev", "role": "reviewer", "goal": "Review cap", "after": ["impl"], "staged": True,
+         "next": {"pass": "done", "fail": None}},
+    ])
+    code, _, err = run("bb", "report", "--summary", "Implement then review.", "--items", batch, item=PLANNER_KEY)
+    assert code == 0, err
+    by_key = items_of(_entries(engine))
+    assert by_key["impl"].template == "implementer@1" and by_key["impl"].form == {"files": ["blast/cache.py"]}
+    assert by_key["rev"].template == "reviewer@1" and by_key["rev"].staged is True
+    assert _state(engine, "impl") == "ready" and _state(engine, "rev") == "staged"
+    # blast bb add supports --goal, --field, --next, --staged and auto-pins template
+    code, _, err = run("bb", "add", "t1", "Extra check", "--role", "explorer", "--key", "extra",
+                       "--goal", "Extra check\nCheck edge cases.", "--next", "done")
+    assert code == 0, err
+    assert items_of(_entries(engine))["extra"].template == "explorer@1"
+    assert items_of(_entries(engine))["extra"].next == "done"
+    # missing required field rejects on report; legacy --verdict flag is gone
+    code, _, err = run("bb", "report", "--summary", "Done.", item="extra")
+    assert code == 3 and "findings: required, missing" in err
+    with pytest.raises(SystemExit):
+        run("bb", "report", "--summary", "Ok.", "--verdict", "ENDORSE", item="rev")
 
 
 def test_yield_hands_children_to_the_harness_and_ask_is_a_human_child(run, engine):

@@ -58,14 +58,15 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
         state = item_state(task, key, running)
         items.append({"key": key, "title": it.title, "role": it.role, "after": list(it.after),
                       "state": state, "result": line(key, state)})
-    return {"kind": "item", "entry": None, "item": item.key, "title": item.title, "role": item.role,
-            "final": item.final, "payload": item.payload, "after": [report(k) for k in item.after],
+    return {"kind": "item", "entry": None, "item": item.key, "title": item.title, "goal": item.goal or item.title,
+            "role": item.role, "template": item.template, "final": item.final, "payload": item.payload,
+            "after": [report(k) for k in item.after],
             "task": {"title": task.get("title"), "target": task.get("target"),
                      "description": task.get("description"),
                      "constraints": list(task.get("constraints") or [])},
             "items": items, "retry_note": note, "reply": _reply(task, item.key, reports),
             "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")},
-            "yielded": yielded, "form": _own_form(item), "next": item.next}
+            "yielded": yielded, "inputs": _creator_inputs(item), "form": _own_form(item), "next": item.next}
 
 
 def _own_form(item: Item) -> List[Dict[str, Any]]:
@@ -75,6 +76,21 @@ def _own_form(item: Item) -> List[Dict[str, Any]]:
     except ValueError:
         return []
     return [f.to_dict() for f in schema or () if f.fill == "agent" and f.name != "refs"]
+
+
+def _creator_inputs(item: Item) -> Dict[str, Any]:
+    """Creator-prefilled fields of the item's form other than ``goal`` (e.g. ``files``, ``topic``)."""
+    try:
+        schema = item_schema(item)
+    except ValueError:
+        return {}
+    out: Dict[str, Any] = {}
+    for f in schema or ():
+        if f.name == "goal" or f.fill == "person":
+            continue
+        if f.value not in (None, "", []):
+            out[f.name] = f.value
+    return out
 
 
 def _reply(task: Mapping[str, Any], key: str,
@@ -344,6 +360,33 @@ def yield_lines(yielded: Mapping[str, Any], resumed: bool) -> List[str]:
     return out
 
 
+def goal_body_lines(goal: Any) -> List[str]:
+    """Lines of ``goal`` after its first non-empty line (the title), when any exist."""
+    lines = str(goal or "").splitlines()
+    for i, line in enumerate(lines):
+        if line.strip():
+            rest = "\n".join(lines[i + 1:]).strip()
+            return ["Goal:", _indent(rest)] if rest else []
+    return []
+
+
+def input_lines(inputs: Any) -> List[str]:
+    """Creator-prefilled form fields other than ``goal``."""
+    inputs = thaw(inputs) or {}
+    if not inputs:
+        return []
+    out = ["Form inputs (locked by creator):"]
+    for k, v in inputs.items():
+        if isinstance(v, list):
+            text = ", ".join(str(x) for x in v)
+        elif isinstance(v, str):
+            text = v
+        else:
+            text = json.dumps(v, ensure_ascii=False)
+        out.append(f"- {k}: {text}" if "\n" not in text else f"- {k}:\n{_indent(text, '    ')}")
+    return out
+
+
 def worker_prompt(ctx: RunContext) -> str:
     """The first prompt of a worker item's run, whatever its role. A reply turn that resumes the
     item's session gets only the reply (``reply_lines``)."""
@@ -355,7 +398,14 @@ def worker_prompt(ctx: RunContext) -> str:
     if ctx.resume and yielded is not None:
         return "\n".join(yield_lines(yielded, True))
     lines = task_lines(ctx.task, work.get("task") or {})
-    lines += ["", "The item's payload:"] + payload_lines(work.get("payload"))
+    gbody = goal_body_lines(work.get("goal"))
+    if gbody:
+        lines += [""] + gbody
+    inps = input_lines(work.get("inputs"))
+    if inps:
+        lines += [""] + inps
+    if work.get("payload") not in (None, "", {}, []):
+        lines += ["", "The item's payload:"] + payload_lines(work.get("payload"))
     lines += [""] + after_lines(work.get("after"))
     mine = form_lines(work.get("form"), work.get("next"))
     if mine:
@@ -377,20 +427,21 @@ def worker_prompt(ctx: RunContext) -> str:
 _WHY = {
     "start": "The task has no items yet.",
     "drained": "Every item of the task is done or dropped.",
-    "stuck": "Some items are blocked (below), so the work that waits on them cannot start.",
+    "stuck": "The route stopped (blocked items or an empty next, below) and needs your decision.",
     "over_budget": "The task has spent its budget.",
 }
 
 _REPORT = {
-    "start": ("Plan the work. End with one REPORT: `blast bb report --summary \"...\" --items '[...]'` with "
-              "the items to run, or `--close RESOLVED|ABANDONED` if there is nothing to do."),
+    "start": ("Plan the work as form items (`goal`, `role`, `next`, `staged` where needed). End with one "
+              "REPORT: `blast bb report --summary \"...\" --items '[...]'`, or `--close RESOLVED|ABANDONED` "
+              "if there is nothing to do."),
     "drained": ("Judge the reports against the task's target. End with one REPORT: `--close RESOLVED` when the "
                 "target is met, `--items` for the work still needed, or `--close ABANDONED` when it cannot "
                 "be met."),
-    "stuck": ("End with one REPORT that settles every blocked item: `--retry KEY[,KEY]` runs a blocked item "
+    "stuck": ("End with one REPORT that settles the stopped route: `--retry KEY[,KEY]` runs a blocked item "
               "again as it is (it keeps its key and its dependants). Every blocked item you do not retry is "
-              "dropped, with its dependants, when the REPORT is written: add what should replace it under a "
-              "new key with `--items`. Or `--close` the task."),
+              "dropped, with its dependants, when the REPORT is written: add replacement or fix items with "
+              "`--items`. Or `--close` the task."),
 }
 
 _FINAL = ("This item is final: your REPORT must close the task, `--close BUDGET_LIMITED`, or `--close RESOLVED` "
@@ -427,6 +478,13 @@ def director_prompt(ctx: RunContext) -> str:
     if blocked:
         lines.append("Blocked items:")
         lines += [f"- `{b.get('key')}` ({b.get('role')}): {b.get('reason') or 'no reason given'}" for b in blocked]
+    dead = why.get("dead_ends") or []
+    if dead:
+        lines.append("Stopped routes (no next step): " + ", ".join(f"`{k}`" for k in dead))
+    challenged = why.get("challenged") or []
+    if challenged:
+        lines.append("Failed reviews:")
+        lines += [f"- `{c.get('item')}`: {c.get('summary') or '(no summary)'}" for c in challenged]
     items = [it for it in thaw(work.get("items") or []) if it.get("key") != (ctx.item or work.get("item"))]
     lines += ["", "Items on the task:"] + ([item_line(it) for it in items] or ["(none yet)"])
     required = _FINAL if final else _REPORT.get(kind, _REPORT["drained"])
@@ -434,5 +492,6 @@ def director_prompt(ctx: RunContext) -> str:
         task=ctx.task, item=ctx.item or work.get("item"), kind=kind, details="\n".join(lines), required=required)
 
 
-__all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "director_prompt", "is_item_run", "item_line", "item_work",
-           "expanded_lines", "payload_lines", "reply_lines", "read_prompt", "retry_lines", "retry_note", "task_lines", "thaw", "worker_prompt"]
+__all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "director_prompt", "form_lines", "goal_body_lines",
+           "input_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "payload_lines",
+           "reply_lines", "read_prompt", "retry_lines", "retry_note", "task_lines", "thaw", "worker_prompt"]

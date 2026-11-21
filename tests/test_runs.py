@@ -709,7 +709,8 @@ if step == "reply-report":  # a person replies while the run is going
     step = "report"
 if step == "report":
     n = sum(1 for e in eng.get_blackboard_state(task)["entries"] if e["action"] == "REPORT")
-    eng.report_item(task, item, f"report {n + 1}", roles={"explorer": RoleTraits()}, author="claude-explorer")
+    eng.report_item(task, item, f"report {n + 1}", roles={"explorer": RoleTraits()}, author="claude-explorer",
+                    form={"findings": f"finding {n + 1}"})
 elif step == "blocked":
     eng.block_item(task, item, "which database?", author="claude-explorer")
 print(json.dumps({"session_id": sid, "total_cost_usd": 0.01}))
@@ -816,7 +817,7 @@ def test_a_resume_that_fails_lands_as_a_failed_run_and_fresh_goes_on(engine, tur
     engine.reply_task(tid, "Start over.", item="work", fresh=True)
     out = run("report")
     assert out["outcome"] == "ok" and out["resumed"] is False
-    assert "Start over." in seen[-1][2] and "The item's payload" in seen[-1][2]
+    assert "Start over." in seen[-1][2] and "The form you fill" in seen[-1][2]
     assert item_state(_state(engine, tid), "work") == "done"
 
 
@@ -843,7 +844,7 @@ def test_a_failed_reply_turn_hands_the_reply_to_the_restart(engine, turns):
     out = run("fail")
     assert out["outcome"] == "error" and out["resumed"] is True
     out = run("report")  # an automatic restart: a fresh session, an attempt, with the reply as a note
-    assert out["resumed"] is False and "Use SQLite." in seen[-1][2] and "The item's payload" in seen[-1][2]
+    assert out["resumed"] is False and "Use SQLite." in seen[-1][2] and "The form you fill" in seen[-1][2]
     t = _state(engine, tid)
     assert "reply" not in _runs(engine, tid)[-1]["work"] and attempts_for_item(t["entries"], "work") == 2
     assert item_state(t, "work") == "done"

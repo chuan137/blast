@@ -67,9 +67,11 @@ def director_key(role: str, kind: str, n: int) -> str:
 
 
 def challenges(entries: Sequence[Mapping[str, Any]]) -> List[Dict[str, str]]:
-    """The CHALLENGE verdicts still standing, each as ``{"item", "summary"}`` (the summary's first
-    line). A challenge is answered by a later ITEM (fix work was added), by a RETRY of the item that
-    made it, or by that item's next REPORT (a re-review that ENDORSEs replaces it)."""
+    """The failed reviews still standing, each as ``{"item", "summary"}`` (the summary's first
+    line): a REPORT whose form has ``verdict == "fail"`` (or, on historical boards, legacy
+    ``verdict == "CHALLENGE"``). A failed review is answered by a later ITEM (fix work was added),
+    by a RETRY of the item that made it, or by that item's next REPORT (a re-review that passes
+    replaces it)."""
     standing: Dict[str, Mapping[str, Any]] = {}
     for e in entries:
         action, key = e.get("action"), str(e.get("item"))
@@ -78,7 +80,9 @@ def challenges(entries: Sequence[Mapping[str, Any]]) -> List[Dict[str, str]]:
         elif action == "RETRY":
             standing.pop(key, None)
         elif action == "REPORT":
-            if str(e.get("verdict") or "").upper() == "CHALLENGE":
+            form_verdict = str((e.get("form") or {}).get("verdict") or "").lower()
+            legacy_verdict = str(e.get("verdict") or "").upper()
+            if form_verdict == "fail" or legacy_verdict == "CHALLENGE":
                 standing[key] = e
             else:
                 standing.pop(key, None)
