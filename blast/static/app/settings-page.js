@@ -2,7 +2,7 @@
 // source (default / file / flag / env), editable flag and when a change takes effect; each control saves on
 // change with POST /api/settings {changes: {key: value|null}} and the answer is the same payload as the GET.
 //
-// props: task (the selected task or null, for the link to its Audit page), onAudit(), fetcher (tests only)
+// props: task (the selected task or null, for the link to its Audit page), onAudit(), onClose() (the × in the header), fetcher (tests only)
 import { useState, useEffect } from 'preact/hooks';
 import { html } from './html.js';
 
@@ -45,7 +45,7 @@ function SettingRow({ row, label, busy, save }) {
 
 const show = (v) => (v === null || v === undefined || v === '' ? '—' : String(v));
 
-export function SettingsPage({ task, onAudit, fetcher }) {
+export function SettingsPage({ task, onAudit, onClose, fetcher }) {
   const f = fetcher || ((...a) => fetch(...a));
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -61,7 +61,7 @@ export function SettingsPage({ task, onAudit, fetcher }) {
     f('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ changes: { [key]: value } }) })
       .then(take).catch((e) => setErr(String((e && e.message) || e))).finally(() => setBusy(false));
   };
-  if (!data) return html`<div class="ts"><header class="ts-head"><h2>Settings</h2></header>${err ? html`<div class="ts-err">${err}</div>` : html`<div class="ts-hint">Loading…</div>`}</div>`;
+  if (!data) return html`<div class="ts"><header class="ts-head"><h2>Settings</h2>${onClose ? html`<button class="icon-btn ts-close" onClick=${onClose} title="Close settings (Esc)" aria-label="Close settings"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>` : null}</header>${err ? html`<div class="ts-err">${err}</div>` : html`<div class="ts-hint">Loading…</div>`}</div>`;
   const keys = data.keys || [];
   const byKey = Object.fromEntries(keys.map((k) => [k.key, k]));
   const srv = data.server || {};
@@ -72,7 +72,7 @@ export function SettingsPage({ task, onAudit, fetcher }) {
   const readOnly = keys.filter((k) => !k.editable && k.effect === 'restart');
   return html`
     <div class="ts st" data-settings>
-      <header class="ts-head"><h2>Settings</h2><span class="ts-hint">${line}</span></header>
+      <header class="ts-head"><h2>Settings</h2><span class="ts-hint">${line}</span>${onClose ? html`<button class="icon-btn ts-close" onClick=${onClose} title="Close settings (Esc)" aria-label="Close settings"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>` : null}</header>
       <div class="ts-hint st-file">${data.file}</div>
       <h3 class="st-h">Roles</h3>
       ${ROLES.map((role) => html`<div class="ts-card" key=${role}>

@@ -140,8 +140,11 @@
     .prose-minimal code, .rich code { padding: 1px 5px; border-radius: 4px; background: var(--code-bg); border: 1px solid var(--code-border);
       color: var(--code-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 500; }
     .prose-minimal .hl-lead, .rich .hl-lead { font-weight: 650; color: var(--text-main); }
-    .prose-minimal .hl-kv, .rich .hl-kv { display: inline-flex; align-items: baseline; gap: 2px; padding: 1px 5px; border-radius: 4px;
+    /* inline, not inline-flex: a long value wraps inside the pill instead of running over the text after it */
+    .prose-minimal .hl-kv, .rich .hl-kv { display: inline; padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere;
+      -webkit-box-decoration-break: clone; box-decoration-break: clone;
       background: var(--code-bg); border: 1px solid var(--code-border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .prose-minimal .hl-kv code, .rich .hl-kv code { padding: 0; border: 0; background: none; font-size: inherit; }  /* no pill inside the pill */
     .prose-minimal .hl-k, .rich .hl-k { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 500; color: var(--text-sub); }
     .prose-minimal .hl-eq, .rich .hl-eq { color: var(--text-faint); margin: 0 1px; }
     .prose-minimal .hl-v, .rich .hl-v { color: var(--code-fg); font-weight: 450; }
@@ -486,8 +489,6 @@
       box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04); }
     .sb-result .sb-mark { left: calc(var(--rail) - 10.5px); top: 14px; width: 18px; height: 20px; line-height: 20px; font-size: 12px; background: transparent; font-weight: 700; color: var(--accent-green); }
     .sb-result .sb-title { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent-green); }
-    .sb-result .sb-who { opacity: 0; transition: opacity .15s; }
-    .sb-result:hover .sb-who { opacity: 1; }
     .sb-result .sb-tag { display: none; }
     .sb-result .sb-out { margin-top: 6px; font-size: 13px; line-height: 1.65; color: var(--text-main); }
     .sb-result .sb-out p, .sb-result .sb-out .rich p { color: var(--text-main); }
@@ -726,7 +727,7 @@
     .menu-item .check { width: 14px; height: 14px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 2; visibility: hidden; }
     .menu-item.is-active { color: var(--text-main); }
     .menu-item.is-active .check { visibility: visible; }
-    .icon-btn.is-open { background: var(--bg-elevated); color: var(--text-main); }
+    .icon-btn.is-open, .icon-btn.is-active { background: var(--bg-elevated); color: var(--text-main); }
     .menu-item .icon { width: 14px; height: 14px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
     .menu-sep { height: 1px; margin: 4px 4px; background: var(--border-subtle); }
     .menu-item .kbd { margin-left: auto; font-size: 11px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
@@ -1090,6 +1091,9 @@
           <select id="project-select" onchange="switchProject(this.value)" aria-label="Switch project"></select>
         </label>
         <span id="server-status-pill" class="hidden w-1.5 h-1.5 rounded-full bg-emerald-500" title="Live: updates as agents write"></span>
+        <button id="settings-btn" onclick="toggleSettings()" class="icon-btn" style="margin-left:auto" title="Settings (click again or Esc to close)" aria-label="Settings">
+          <svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+        </button>
       </div>
 
       <div class="px-3 pb-2 flex-shrink-0">
@@ -1164,9 +1168,6 @@
         <!-- Window controls: always at the page's right edge. They live in this bar
              while the file panel is closed and move into the panel's bar when open. -->
         <div id="window-controls">
-          <button id="settings-btn" onclick="switchViewMode('SETTINGS')" class="icon-btn" title="Settings" aria-label="Settings">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></svg>
-          </button>
           <button onclick="toggleTheme()" class="icon-btn" title="Toggle theme (T)">
             <svg id="theme-icon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z"/></svg>
           </button>
@@ -1621,8 +1622,13 @@
     }
 
     // Switch View Mode (Thread / Timeline / Audit)
+    var viewBeforeSettings = 'THREAD';  // where closing the settings page goes back to
+    function toggleSettings() { if (currentViewMode === 'SETTINGS') closeSettings(); else switchViewMode('SETTINGS'); }
+    function closeSettings() { if (currentViewMode === 'SETTINGS') switchViewMode(viewBeforeSettings || 'THREAD'); }
+
     function switchViewMode(mode) {
       if (currentItemKey) leaveItemRoute();
+      if (mode === 'SETTINGS' && currentViewMode !== 'SETTINGS') viewBeforeSettings = currentViewMode;
       currentViewMode = mode;
       syncRoute();  // a reload or a shared URL stays on this page
       document.body.classList.toggle('view-audit', mode === 'AUDIT');  // the audit and settings pages have no goal above them
@@ -2411,6 +2417,7 @@
     // The server-wide settings page (?view=settings); it loads and saves through /api/settings itself
     function renderSettings() {
       window.blastUI.renderSettings(document.getElementById('view-settings'), {
+        onClose: closeSettings,
         task: TASKS_DATA.find(function(t) { return t.id === currentTaskId; }) || null,
         onAudit: function() { switchViewMode('AUDIT'); },
       });
@@ -3201,6 +3208,7 @@
         return;
       }
       if (e.key === 'Escape' && currentItemKey && !overlayOpen()) closeItem();
+      else if (e.key === 'Escape' && currentViewMode === 'SETTINGS' && !overlayOpen()) closeSettings();
       else if (e.key === 'Escape') { closeViewMenu(); closeModals(); dismissInspectorOverlay(); }
       else if (e.key === '[') toggleLeftSidebar();
       else if (e.key === ']') toggleRightInspector();
