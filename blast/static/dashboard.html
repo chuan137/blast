@@ -85,6 +85,8 @@
       --diff-add-gutter: #cdefd8;
       --diff-del-bg: #fdeeee;
       --diff-del-gutter: #fad4d6;
+      --diff-add-word: #abf2bc;
+      --diff-del-word: #ffc1c0;
       --diff-hunk-bg: #f1f5fd;
       --diff-hunk-fg: #57606a;
       --diff-head-bg: #f8f8f9;
@@ -118,6 +120,8 @@
       --diff-add-gutter: #1b3d2b;
       --diff-del-bg: #2f181b;
       --diff-del-gutter: #462025;
+      --diff-add-word: rgba(46, 160, 67, .42);
+      --diff-del-word: rgba(248, 81, 73, .40);
       --diff-hunk-bg: #161d2b;
       --diff-hunk-fg: #8b95a5;
       --diff-head-bg: #171a21;
@@ -511,22 +515,33 @@
     .sb-result .sb-out p, .sb-result .sb-out .rich p { color: var(--text-main); }
     /* The Result's parts (story.js ResultParts): Changes row, Deliverables, chips, then the handoff, quieter */
     .sb-result .sr-label { flex-shrink: 0; width: 84px; padding-top: 3px; font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--text-faint); }
-    .sr-changes, .sr-deliv, .sr-handoff { display: flex; align-items: flex-start; gap: 10px; margin-top: 10px; padding-top: 10px;
+    .sr-changes, .sr-deliv, .sr-handoff { display: flex; align-items: flex-start; gap: 10px; margin-top: 10px; padding-top: 10px; min-width: 0;
       border-top: 1px solid color-mix(in srgb, var(--accent-green) 18%, var(--border-subtle)); }
-    .sr-changes { align-items: center; }
-    .sr-stat { flex: 1; min-width: 0; font: 500 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-sub); }
+    /* Changes: label, stats and button wrap between whole segments; the button drops to its own row when tight */
+    .sr-changes { align-items: center; flex-wrap: wrap; row-gap: 6px; }
+    .sr-stat { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; row-gap: 2px;
+      font: 500 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-sub); }
+    .sr-seg { white-space: nowrap; }
     .sr-stat .sr-sep { color: var(--text-faint); }
-    .sr-review { flex-shrink: 0; }
-    .sr-list { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-    .sr-file { display: flex; align-items: center; gap: 8px; width: 100%; padding: 3px 6px; margin-left: -6px; border-radius: 6px; text-align: left;
+    .sr-review { flex-shrink: 0; margin-left: auto; white-space: nowrap; }
+    /* Deliverables: the heading above a full-width list */
+    .sr-deliv { flex-direction: column; gap: 4px; }
+    .sb-result .sr-deliv .sr-label { width: auto; padding-top: 0; }
+    .sr-list { flex: 1; align-self: stretch; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .sr-file { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 3px 6px; margin-left: -6px; border-radius: 6px; text-align: left;
       font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-main); background: none; border: 0; cursor: pointer; }
     .sr-file:hover { background: color-mix(in srgb, var(--accent-green) 10%, transparent); }
     .sr-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .sr-dir { color: var(--text-faint); }
     .sr-num { flex-shrink: 0; font-size: 11px; }
     .sr-more { align-self: flex-start; padding: 2px 0; font-size: 12px; color: var(--accent-blue); background: none; border: 0; cursor: pointer; }
-    .sr-field { display: flex; gap: 8px; padding: 2px 0; font-size: 12.5px; line-height: 1.55; color: var(--text-main); }
-    .sr-flabel { flex-shrink: 0; font-weight: 600; color: var(--text-sub); }
+    /* A decision / findings field: a stacked mini-block, label pill on top, the text full width under it */
+    .sr-field { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; padding: 4px 0; font-size: 12.5px; line-height: 1.55; color: var(--text-main); }
+    .sr-field + .sr-field { border-top: 1px dashed var(--border-subtle); }
+    .sr-flabel { display: inline-block; max-width: 100%; padding: 0 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; line-height: 1.7;
+      color: var(--text-sub); background: var(--bg-elevated); border: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
+    .sr-fval { display: block; width: 100%; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+    .sr-fval code { white-space: normal; overflow-wrap: anywhere; }
     .sr-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
     .sr-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
       color: var(--text-sub); background: var(--bg-elevated); border: 1px solid var(--border-subtle); }
@@ -1069,6 +1084,7 @@
     .dv-jump { flex-shrink: 0; padding: 6px 14px; border-bottom: 1px solid var(--border-subtle); background: var(--bg-surface); }
     .dv-jump-t { font-size: 11px; color: var(--text-faint); display: inline-flex; gap: 5px; cursor: pointer; text-transform: uppercase; letter-spacing: .04em; }
     .dv-jump-t:hover { color: var(--text-main); }
+    .dv-jump-hint { text-transform: none; letter-spacing: 0; }
     .dv-jump ul { list-style: none; margin: 4px 0 0; padding: 0; max-height: 132px; overflow-y: auto; }
     .dv-jump-f { display: flex; align-items: center; gap: 7px; padding: 2px 4px; border-radius: 5px; color: inherit; text-decoration: none; }
     .dv-jump-f:hover { background: var(--bg-elevated); }
@@ -1090,10 +1106,10 @@
     .dv-h { display: contents; }
     .dv-hunk { display: flex; gap: 8px; padding: 3px 10px; background: var(--diff-hunk-bg); color: var(--diff-hunk-fg); font-size: 11px; white-space: nowrap; }
     .dv-hunk-r { font-weight: 600; } .dv-hunk-c { color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; }
-    .dv-row { display: grid; grid-template-columns: calc(var(--dv-ln) + 14px) calc(var(--dv-ln) + 14px) 18px minmax(0, 1fr); }
-    .dv-ln { position: sticky; z-index: 1; padding: 0 7px; text-align: right; color: var(--diff-ln-fg); user-select: none; background: var(--bg-surface); font-variant-numeric: tabular-nums; }
+    .dv-row { display: grid; grid-template-columns: calc(var(--dv-ln) + 10px) calc(var(--dv-ln) + 10px) 14px minmax(0, 1fr); }
+    .dv-ln { position: sticky; z-index: 1; padding: 0 5px; text-align: right; color: var(--diff-ln-fg); user-select: none; background: var(--bg-surface); font-variant-numeric: tabular-nums; }
     .dv-ln::before { content: attr(data-n); }
-    .dv-ln:first-child { left: 0; } .dv-ln + .dv-ln { left: calc(var(--dv-ln) + 14px); border-right: 1px solid var(--border-subtle); }
+    .dv-ln:first-child { left: 0; } .dv-ln + .dv-ln { left: calc(var(--dv-ln) + 10px); border-right: 1px solid var(--border-subtle); }
     .dv-sg { text-align: center; user-select: none; color: var(--text-faint); }
     .dv-code { font: inherit; padding: 0 12px 0 2px; white-space: pre; color: var(--code-fg); background: none; border: 0; }
     .dv.is-wrap .dv-code { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1101,6 +1117,8 @@
     .dv-row.is-add .dv-sg { color: var(--diff-add-fg); }
     .dv-row.is-del { background: var(--diff-del-bg); } .dv-row.is-del .dv-ln { background: var(--diff-del-gutter); color: var(--diff-del-fg); }
     .dv-row.is-del .dv-sg { color: var(--diff-del-fg); }
+    .dv-row.is-add .dv-w { background: var(--diff-add-word); border-radius: 2px; }
+    .dv-row.is-del .dv-w { background: var(--diff-del-word); border-radius: 2px; }
     .dv-row.is-note .dv-code { color: var(--text-faint); font-style: italic; }
     .rt-tab .c { font-size: 10.5px; color: var(--text-faint); font-weight: 500; }
     body.rt-on-timeline #file-tabs { opacity: 0; pointer-events: none; }
@@ -1141,8 +1159,10 @@
     .rt-arts { padding: 6px 14px 16px; }
     .rt-art { display: flex; width: 100%; align-items: center; gap: 8px; padding: 6px 4px; font-size: 12px; text-align: left; border-radius: 6px; }
     .rt-art.is-diff .rt-art-from { color: var(--accent-green); }
-    .sb-diff { margin-top: 4px; font-size: 12.5px; color: var(--text-faint); cursor: pointer; }
-    .sb-diff:hover { color: var(--text-main); }
+    .sb-diff { display: inline-flex; align-items: center; gap: 4px; margin-top: 6px; padding: 1px 10px; border-radius: 999px; font-size: 12px; line-height: 1.6;
+      color: var(--text-sub); background: var(--bg-surface); border: 1px solid var(--border-medium); cursor: pointer; transition: border-color .12s, background .12s, color .12s; }
+    .sb-diff:hover { color: var(--text-main); background: var(--bg-elevated); border-color: var(--text-faint); }
+    .sb-diff:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 1px; }
     .sb-diff .dv-a { color: var(--diff-add-fg); } .sb-diff .dv-d { color: var(--diff-del-fg); }
     .th-diff { margin-top: 0; }
     .rt-art:hover { background: var(--bg-elevated); }
@@ -1934,10 +1954,13 @@
     // focus: { path, seq } the file the view scrolls to (seq bumps so the same file can be re-focused).
     var CHANGES = {};
     function changesOf(tid) { return CHANGES[tid] || (CHANGES[tid] = { total: null, runs: {}, source: '', focus: { path: '', seq: 0 } }); }
-    // A task has a Changes tab when it has a worktree, a merge, or any step recorded a diff.
+    // A task has a Changes tab when it has a worktree, a merge, or any step recorded a non-empty diff.
     function hasChanges(task) {
       return !!(task && isServerMode && (task.worktree || task.merge ||
-        (task.items || []).some(function(it) { return it.git && it.git.diff_ref; })));
+        (task.items || []).some(function(it) {
+          var g = it.git;
+          return !!(g && g.diff_ref && ((g.files || []).length || g.added || g.deleted));
+        })));
     }
     function fetchChanges(tid, item) {
       var c = changesOf(tid);
@@ -2199,25 +2222,29 @@
     }
 
     // Reading width for diffs: at least 640px or 52% of the window. openDiff widens a narrower panel once,
-    // unless the user dragged the panel since (their width wins); the Wide toggle goes wider and back.
+    // unless the user dragged the panel since (their width wins). The Wide button shows whether the panel is
+    // widened now (auto-widened counts), and toggles between wide and the standard width (the pre-widen one, ~420px).
     var diffWidth = { prev: null, wide: false, userSized: false };
     function diffReadWidth() { return Math.max(640, Math.round(window.innerWidth * 0.52)); }
+    function diffIsWide() { return panelPrefWidth >= diffReadWidth(); }
     function widenForDiff() {
-      if (diffWidth.userSized || diffWidth.wide || panelPrefWidth >= diffReadWidth()) return;
+      if (diffWidth.userSized || diffIsWide()) { diffWidth.wide = diffIsWide(); return; }
       if (diffWidth.prev == null) diffWidth.prev = panelPrefWidth;
       panelPrefWidth = diffReadWidth();
+      diffWidth.wide = true;
       layoutPanels('resize');
     }
     function toggleDiffWide() {
-      if (diffWidth.wide) {
-        diffWidth.wide = false;
-        panelPrefWidth = diffWidth.prev != null ? diffWidth.prev : DEFAULT_PANEL_WIDTH;
+      if (diffIsWide()) {
+        var back = diffWidth.prev != null && diffWidth.prev < diffReadWidth() ? diffWidth.prev : DEFAULT_PANEL_WIDTH;
+        panelPrefWidth = back;
         diffWidth.prev = null;
+        diffWidth.userSized = true;   // the reader chose the standard width: openDiff no longer widens it
       } else {
         if (diffWidth.prev == null) diffWidth.prev = panelPrefWidth;
-        diffWidth.wide = true;
         panelPrefWidth = Math.max(diffReadWidth(), Math.round(window.innerWidth * 0.72));
       }
+      diffWidth.wide = diffIsWide();
       layoutPanels('resize');
       renderActiveView();
     }
@@ -2251,7 +2278,7 @@
         if (ch.source && !run) fetchChanges(task.id, ch.source);
         window.blastUI.renderChanges(document.getElementById('right-changes'), {
           data: ch.source ? run : ch.total, items: ch.total && ch.total.items || [], source: ch.source,
-          focus: ch.focus, wide: diffWidth.wide, taskId: task.id,
+          focus: ch.focus, wide: diffIsWide(), taskId: task.id,
           onPick: function(src) { ch.source = src; ch.focus = { path: '', seq: ch.focus.seq }; syncRoute(); renderActiveView(); },
           onFocus: function(path) { if (ch.focus.path !== path) { ch.focus = { path: path, seq: ch.focus.seq }; syncRoute(); } },
           onWide: toggleDiffWide });

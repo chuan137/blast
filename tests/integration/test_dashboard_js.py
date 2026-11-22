@@ -305,8 +305,10 @@ console.log(JSON.stringify({
   qFiles: routeQuery('THREAD', 'files', { source: 'impl', path: 'x' }),
   parsed: parseRouteView('#t1?tab=changes&diff=impl%402&file=src%2Fa%20b.py'),
   has: [hasChanges({ worktree: '/w' }), hasChanges({ merge: { commit: 'c' } }),
-        hasChanges({ items: [{ key: 'a', git: { diff_ref: 'refs/t/a.diff' } }] }),
-        hasChanges({ items: [{ key: 'a', git: { files: [] } }] }), hasChanges(null)],
+        hasChanges({ items: [{ key: 'a', git: { diff_ref: 'refs/t/a.diff', files: [{ path: 'a.py' }], added: 1 } }] }),
+        hasChanges({ items: [{ key: 'a', git: { files: [] } }] }), hasChanges(null),
+        hasChanges({ items: [{ key: 'a', git: { diff_ref: 'refs/t/a.diff', files: [], added: 0, deleted: 0 } }] }),
+        hasChanges({ items: [{ key: 'a', git: { diff_ref: 'refs/t/a.diff' } }] })],
 }));
 """
     res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"},
@@ -314,7 +316,7 @@ console.log(JSON.stringify({
     assert res["q"] == "?tab=changes&diff=impl%402&file=src%2Fa%20b.py"
     assert res["qTotal"] == "?tab=changes" and res["qFiles"] == "?tab=files"
     assert res["parsed"] == {"view": "", "tab": "changes", "diff": "impl@2", "file": "src/a b.py"}
-    assert res["has"] == [True, True, True, False, False]
+    assert res["has"] == [True, True, True, False, False, False, False], "a +0 −0 step diff is no Changes tab"
 
 
 def test_dashboard_item_action_models_by_state():
@@ -1088,3 +1090,39 @@ console.log(JSON.stringify({{
     assert res["retry"] == "retrying: the agent answers next"
     assert res["resumed"] == "Resumed · the item runs again with your answer"
     assert res["composer"] == ["Discuss with the agent before submitting…", "Comment", False]
+
+
+def test_zero_change_diffs_merge_events_and_auto_close_result_summary():
+    """N=0 step diffs are no artifacts; a merge change reads as words; an auto-closed task's Result leads with
+    the last step's report instead of the harness's boilerplate."""
+    ent = lambda seq, action, **kw: {"id": f"e{seq}", "seq": seq, "action": action, "timestamp": "2026-11-01T10:00:00Z", **kw}
+    items = [
+        {"key": "audit", "title": "Audit", "role": "reviewer", "state": "done", "git": {"diff_ref": "refs/t33/audit.diff", "files": [], "added": 0, "deleted": 0}},
+        {"key": "doc", "title": "Doc", "role": "implementer", "state": "done", "git": {"diff_ref": "refs/t33/doc.diff", "files": [{"path": "docs/a.md", "added": 3, "deleted": 0}], "added": 3, "deleted": 0}},
+        {"key": "gate", "title": "Gate", "role": "logic", "state": "done"},
+    ]
+    entries = [ent(1, "REPORT", item="audit", summary="Audit found nothing."),
+               ent(2, "REPORT", item="doc", summary="Design spec written: tree-pair diffs per step."),
+               ent(3, "REPORT", item="gate", summary="routed"),
+               ent(4, "RESOLVE_TASK", status="RESOLVED", summary="Every route reached done.")]
+    task = {"id": "t33", "status": "RESOLVED", "items": items, "turns": [{"entries": entries}], "events": [], "runs": []}
+    res = _run_node(f"""
+const t = {json.dumps(task)};
+const arts = k => threadArtifacts(itemByKey(t, k), itemThread(t, k)).filter(a => a.diff).map(a => a.path);
+const lead = (summary) => {{ const e = {{ ...t.turns[0].entries[3], summary }}; return renderResolveResult(t, e, {{}}).model.bodyHtml; }};
+console.log(JSON.stringify({{
+  audit: arts('audit'), doc: arts('doc'),
+  merge: changeText({{ changes: {{ merge: {{ commit: '2172036abcdef', branch: 'blast/t34' }} }} }}),
+  mergeSha: changeText({{ changes: {{ merge: {{ commit: '2172036abcdef' }} }} }}),
+  other: changeText({{ changes: {{ budget_max_turns: 3, tags: ['a', 'b'], owner: null }} }}),
+  generic: lead('Every route reached done.'), dropped: lead('Every item is done or dropped.\\n\\n- doc (done)'), empty: lead(''),
+  real: lead('Shipped by hand.'),
+}}));
+""")
+    assert res["audit"] == [] and res["doc"] == ["refs/t33/doc.diff"], "a +0 −0 diff is no artifact"
+    assert res["merge"] == "merge blast/t34 (2172036)" and res["mergeSha"] == "merge 2172036"
+    assert res["other"] == "budget 3 turns · tags a, b · owner none"
+    for k in ("generic", "dropped", "empty"):
+        assert "Design spec written" in res[k], (k, res[k])
+        assert "Every route" not in res[k] and "routed" not in res[k]
+    assert "Shipped by hand." in res["real"]

@@ -85,8 +85,9 @@ from ..core import (
 from . import style
 from ..agents.prompting import (
     after_lines, form_lines, goal_body_lines, input_lines, item_line, item_work, payload_lines, retry_lines,
-    step_gits, task_total, total_line,
+    diff_line, step_gits, task_total, total_line,
 )
+from ..harness import gitstate
 from ..agents.runs import running_keys
 from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
 from ..core import liveness
@@ -891,7 +892,7 @@ def cmd_show(args, eng: BlastEngine) -> None:
     wt = _worktree_line(eng, t)
     if wt:
         out.append(wt)
-    tl = total_line(total)
+    tl = _real_total_line(eng, t) or total_line(total)
     if tl:
         out.append(tl)
     if ctx["constraints"]:
@@ -1021,6 +1022,7 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
     item is followed by its own records (report, approval, block, ...) and the other records of
     ``stream`` sit between the items, all in board order; without it each item shows its result."""
     data = _items_json(t)
+    gits = step_gits(t["entries"])
     cap = data["max_cost_usd"]
     spend = f"spent ${data['cost_usd']:.2f}" + (f" of ${cap:.2f}" if cap is not None else " (no budget)")
     if over_budget(t):
@@ -1086,6 +1088,7 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
         if notes:
             lines[-1] += style.paint(f"  ({'; '.join(notes)})", "yellow")
         out.extend(lines)
+        dl = diff_line(gits.get(it["key"]))
         after_own = True   # the last line printed is the item's or its own run's
         for row, e in zip(rows[it["key"]], own[it["key"]] if stream is not None else [None] * len(rows[it["key"]])):
             if not row[0] and not after_own and e is not None:
@@ -1093,6 +1096,8 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
                 row = (_who(e) or it["role"] or "-", row[1] or "report") + row[2:]
             after_own = not row[0] or (e is not None and e.get("action") in ("REPORT", "BLOCKED"))
             emit(row)
+        if dl:
+            out.append(" " * (rw + 4 + sw) + style.paint(dl, "dim"))
     for _, row in task_rows:
         emit(row)
     return out
@@ -1183,6 +1188,23 @@ def _check_worktree_arg(args, eng: BlastEngine) -> None:
         raise CliError("--worktree needs a project with a root directory (blast project add-root)")
     if not is_git_worktree(roots[0]):
         raise CliError(f"--worktree: {roots[0]} is not a git work tree")
+
+
+def _real_total_line(eng: BlastEngine, t: Dict[str, Any]) -> Optional[str]:
+    """``task changes:`` from git (the merge commit or the live worktree), or None to fall back."""
+    roots = list(eng.project.roots) if eng.project is not None else []
+    if not roots or not (t.get("worktree") or t.get("merge")):
+        return None
+    try:
+        res = gitstate.task_total(roots, t["task"], t.get("merge"))
+    except Exception:
+        return None
+    n = len(res.get("files") or [])
+    if res.get("source") == "none" or not n:
+        return None
+    where = {"commit": f"merged {str(res.get('commit') or '')[:7]}", "worktree": "live worktree",
+             "branch": "unmerged branch"}.get(res["source"], res["source"])
+    return f"task changes: {n} file{'' if n == 1 else 's'}, +{res['added']}/-{res['deleted']} ({where})"
 
 
 def _worktree_line(eng: BlastEngine, t: Dict[str, Any]) -> Optional[str]:

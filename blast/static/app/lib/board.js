@@ -323,11 +323,25 @@ export function entryKind(entry) {
 export const FORCED_STOPS = { BUDGET_EXHAUSTED: 'budget exhausted', STAGNATION: 'stagnated' };
 
 // "tags a, b · budget 5 turns" for a TASK_UPDATED event
+// One changed value as words: a merge as "blast/t34 (2172036)", lists comma-joined, other objects key=value
+function changeValue(k, v) {
+  if (v == null) return 'none';
+  if (Array.isArray(v)) return v.map(function(x) { return changeValue(k, x); }).join(', ') || 'none';
+  if (typeof v !== 'object') return String(v);
+  if (k === 'merge' || v.commit || v.branch) {
+    var sha = v.commit ? String(v.commit).slice(0, 7) : '';
+    return v.branch ? v.branch + (sha ? ' (' + sha + ')' : '') : sha || 'none';
+  }
+  var parts = Object.keys(v).filter(function(x) { return v[x] != null && v[x] !== ''; })
+    .map(function(x) { return x + '=' + (typeof v[x] === 'object' ? JSON.stringify(v[x]) : String(v[x])); });
+  return parts.join(', ') || 'none';
+}
+
 export function changeText(entry) {
   var c = entry.changes || {};
   return Object.keys(c).filter(function(k) { return k !== 'status'; }).map(function(k) {
     var v = c[k];
     if (k === 'budget_max_turns') return 'budget ' + v + (v === 1 ? ' turn' : ' turns');
-    return k.replace(/_/g, ' ') + ' ' + (Array.isArray(v) ? (v.join(', ') || 'none') : String(v));
+    return k.replace(/_/g, ' ') + ' ' + changeValue(k, v);
   }).join(' · ');
 }

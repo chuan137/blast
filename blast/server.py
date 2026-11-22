@@ -445,7 +445,8 @@ class _Handler(BaseHTTPRequestHandler):
         items = [{"item": i["key"], "title": i["title"], "files": len(g.get("files") or []),
                   "added": g.get("added", 0), "deleted": g.get("deleted", 0), "diff_ref": g.get("diff_ref"),
                   "shared": bool(g.get("shared")), "stat": g.get("stat")}
-                 for i in t.get("items") or [] for g in [i.get("git") or {}] if g.get("diff_ref")]
+                 for i in t.get("items") or [] for g in [i.get("git") or {}]
+                 if g.get("diff_ref") and (len(g.get("files") or []) > 0 or g.get("added") or g.get("deleted"))]
         if key:
             it = next((i for i in items if i["item"] == key), None)
             if it is None:

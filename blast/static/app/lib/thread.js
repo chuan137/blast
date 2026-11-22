@@ -796,7 +796,7 @@ export function threadArtifacts(it, thread) {
     });
   });
   const g = it.git;
-  if (g && g.diff_ref) add(g.diff_ref, '+' + (g.added || 0) + ' −' + (g.deleted || 0), true);
+  if (g && g.diff_ref && ((g.files || []).length || g.added || g.deleted)) add(g.diff_ref, '+' + (g.added || 0) + ' −' + (g.deleted || 0), true);
   thread.replies.forEach(function(r) {
     r.parts.forEach(function(p) { if (p.kind === 'quote' && p.src) add(p.src.split(' · ')[0], 'quoted'); });
     r.refs.forEach(function(ref) { if (typeof ref === 'string' && ref[0] !== '@') add(ref, 'cited'); });

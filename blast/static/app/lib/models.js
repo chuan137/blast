@@ -312,10 +312,33 @@ export function resultParts(task, total, own, status) {
 
 // A task closed by RESOLVE_TASK with no planner --close REPORT of its own (a person resolved it, or an
 // auto-resolved task): the same Result card, its summary the resolve text.
+// The harness's auto-close lines (blast/harness/handlers.py): no takeaway of their own
+var GENERIC_CLOSE = /^(every route reached done\.?|every item is done or dropped\.?)$/i;
+export function isGenericClose(summary) {
+  var first = String(summary || '').trim().split('\n')[0].trim();
+  return !first || GENERIC_CLOSE.test(first);
+}
+
+// The latest REPORT summary of a done step that is not routing logic (nor the planner or a person), '' when none
+export function lastStepSummary(task) {
+  var best = '';
+  entriesOf(task).forEach(function(e) {
+    if (e.action !== 'REPORT' || !e.item) return;
+    var it = itemByKey(task, e.item);
+    if (!it || it.state !== 'done' || it.role === 'logic' || it.role === 'planner' || it.role === 'human') return;
+    var s = String(e.summary || '').trim();
+    if (s) best = s;
+  });
+  return best;
+}
+
 export function renderResolveResult(task, entry, opts) {
   var status = entry.status || 'RESOLVED';
   var own = entryFiles(entry);
-  var text = cleanLead(String(entry.summary || '').trim());
+  var said = String(entry.summary || '').trim();
+  // an auto-closed task: its takeaway is the last step's report, not the harness's boilerplate
+  if (isGenericClose(said)) said = lastStepSummary(task) || said;
+  var text = cleanLead(said);
   return { kind: 'story', model: {
     st: 'done', ready: false, result: true, logic: false, hue: 'var(--accent-green)',
     key: '', eid: entry.id || '', tip: 'Result · ' + statusLabel(status) + (entry.author ? ' · ' + entry.author : ''),

@@ -42,6 +42,73 @@ function hl(hljs, lang, text) {
   try { return hljs.highlight(text, { language: lang, ignoreIllegals: true }).value; } catch (e) { return null; }
 }
 
+// ---- Word-level diff: the changed middle of a del/add line pair --------------------------------------------
+const isWord = (c) => /[A-Za-z0-9_$]/.test(c || '');
+
+// The changed span of two lines: { del: [s, e], add: [s, e] } (character offsets), or null when the lines are
+// identical or share too little for a highlight to help. The common prefix/suffix snap back to word boundaries,
+// so a renamed identifier highlights whole.
+export function wordRanges(a, b) {
+  a = String(a == null ? '' : a); b = String(b == null ? '' : b);
+  if (a === b) return null;
+  const max = Math.min(a.length, b.length);
+  let p = 0;
+  while (p < max && a[p] === b[p]) p++;
+  while (p > 0 && isWord(a[p - 1]) && (isWord(a[p]) || isWord(b[p]))) p--;
+  let s = 0;
+  while (s < max - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+  while (s > 0 && isWord(a[a.length - s]) && (isWord(a[a.length - 1 - s]) || isWord(b[b.length - 1 - s]))) s--;
+  const common = p + s;
+  if (!common || common < 0.25 * Math.max(a.length, b.length)) return null;   // the whole line changed
+  return { del: [p, a.length - s], add: [p, b.length - s] };
+}
+
+// Pair each run of N deleted lines with the N added lines right after it (a 1:1 rewrite) and give each line its
+// changed span. Returns { lineIndex: [s, e] } for one hunk's lines.
+export function pairWords(lines) {
+  const out = {};
+  for (let i = 0; i < lines.length;) {
+    if (lines[i].type !== 'del') { i++; continue; }
+    let d = i;
+    while (d < lines.length && lines[d].type === 'del') d++;
+    let a = d;
+    while (a < lines.length && lines[a].type === 'add') a++;
+    const n = d - i;
+    if (a - d === n) {
+      for (let k = 0; k < n; k++) {
+        const r = wordRanges(lines[i + k].text, lines[d + k].text);
+        if (r) { out[i + k] = r.del; out[d + k] = r.add; }
+      }
+    }
+    i = a > d ? a : d;
+  }
+  return out;
+}
+
+// Wrap the text characters [s, e) of an HTML fragment (highlight.js output: spans and escaped text) in
+// <span class="dv-w">, closing and reopening it around tags so the markup stays well nested.
+export function markRange(markup, s, e) {
+  if (!(e > s)) return markup;
+  let out = '', pos = 0, open = false;
+  const re = /(<[^>]*>)|(&[#a-zA-Z0-9]+;)|([^<&]+)|(&)/g;
+  let m;
+  const enter = (on) => { if (on && !open) { out += '<span class="dv-w">'; open = true; } else if (!on && open) { out += '</span>'; open = false; } };
+  while ((m = re.exec(markup))) {
+    if (m[1]) { if (open) { out += '</span>'; open = false; } out += m[1]; continue; }
+    if (m[2] || m[4]) { enter(pos >= s && pos < e); out += m[0]; pos++; continue; }
+    const t = m[3];
+    for (let i = 0; i < t.length;) {
+      const inside = pos >= s && pos < e;
+      const stop = inside ? Math.min(t.length, i + (e - pos)) : pos < s ? Math.min(t.length, i + (s - pos)) : t.length;
+      enter(inside);
+      out += t.slice(i, stop);
+      pos += stop - i; i = stop;
+    }
+  }
+  enter(false);
+  return out;
+}
+
 const lineCount = (f) => (f.hunks || []).reduce((n, h) => n + h.lines.length, 0);
 const startsCollapsed = (f) => !!f.binary || lineCount(f) > LARGE;
 const foldKey = (taskId, source, path) => 'diff:' + (taskId || '') + ':' + (source || '') + ':' + path;
@@ -72,11 +139,17 @@ function HunkHead({ header }) {
   return html`<div class="dv-hunk" role="separator"><span class="dv-hunk-r">${m ? m[1] : header}</span>${m && m[2].trim() ? html`<span class="dv-hunk-c">${m[2]}</span>` : null}</div>`;
 }
 
-function Code({ line, lang }) {
+// span: the changed [s, e) of a paired line (word diff), highlighted inside the syntax colours
+function Code({ line, lang, span }) {
   const markup = hl(typeof window !== 'undefined' ? window.hljs : null, lang, line.text);
-  return markup != null
-    ? html`<code class="dv-code" dangerouslySetInnerHTML=${{ __html: markup }}></code>`
-    : html`<code class="dv-code">${line.text || ' '}</code>`;
+  if (markup != null) {
+    return html`<code class="dv-code" dangerouslySetInnerHTML=${{ __html: span ? markRange(markup, span[0], span[1]) : markup }}></code>`;
+  }
+  const t = line.text || '';
+  if (span && span[1] > span[0]) {
+    return html`<code class="dv-code">${t.slice(0, span[0])}<span class="dv-w">${t.slice(span[0], span[1])}</span>${t.slice(span[1])}</code>`;
+  }
+  return html`<code class="dv-code">${t || ' '}</code>`;
 }
 
 function FileBody({ f }) {
@@ -84,6 +157,7 @@ function FileBody({ f }) {
   // widest line number decides the gutter width, so both gutters line up across hunks
   const max = useMemo(() => (f.hunks || []).reduce((m, h) => h.lines.reduce((n, l) => Math.max(n, l.old || 0, l.new || 0), m), 0), [f]);
   const digits = Math.max(2, String(max).length);
+  const words = useMemo(() => (f.hunks || []).map((h) => pairWords(h.lines)), [f]);
   if (f.binary) return html`<div class="dv-note">Binary file — no text diff</div>`;
   if (!(f.hunks || []).length) return html`<div class="dv-note">${f.status === 'renamed' ? 'Renamed without changes' : 'No text changes'}</div>`;
   return html`<div class="dv-scroll"><div class="dv-lines" style=${'--dv-ln: ' + digits + 'ch'}>
@@ -92,7 +166,7 @@ function FileBody({ f }) {
         ? html`<div class="dv-row is-note" key=${j}><span class="dv-ln"></span><span class="dv-ln"></span><span class="dv-sg"></span><code class="dv-code">${l.text}</code></div>`
         : html`<div class=${'dv-row is-' + l.type} key=${j}>
           <span class="dv-ln" data-n=${l.old == null ? '' : l.old}></span><span class="dv-ln" data-n=${l.new == null ? '' : l.new}></span>
-          <span class="dv-sg">${l.type === 'add' ? '+' : l.type === 'del' ? '−' : ' '}</span><${Code} line=${l} lang=${lang} /></div>`)}
+          <span class="dv-sg">${l.type === 'add' ? '+' : l.type === 'del' ? '−' : ' '}</span><${Code} line=${l} lang=${lang} span=${words[i][j]} /></div>`)}
     </div>`)}
   </div></div>`;
 }
@@ -112,12 +186,15 @@ function File({ f, open, onToggle }) {
   </section>`;
 }
 
+export const JUMP_OPEN_MAX = 6;   // file lists longer than this start folded, so the diff starts near the top
+
 function Jump({ files, taskId, source, onJump }) {
   const k = 'diff-jump:' + (taskId || '');
-  const folded = expand.get(k) === true;
+  const v = expand.get(k);
+  const folded = v === undefined ? files.length > JUMP_OPEN_MAX : v === true;
   return html`<nav class=${cx('dv-jump', folded && 'is-folded')} aria-label="Changed files">
     <button type="button" class="dv-jump-t" aria-expanded=${String(!folded)} onClick=${() => expand.set(k, !folded)}>
-      <span aria-hidden="true">${folded ? '▸' : '▾'}</span>${plural(files.length, 'file')}</button>
+      <span aria-hidden="true">${folded ? '▸' : '▾'}</span>${plural(files.length, 'file')}${folded ? html`<span class="dv-jump-hint"> · jump to file</span>` : null}</button>
     ${folded ? null : html`<ul>${files.map((f) => html`<li key=${f.path}>
       <a href="#" class="dv-jump-f" data-path=${f.path} title=${'Go to ' + f.path}
         onClick=${(e) => { e.preventDefault(); onJump(f.path); }}><${Badge} status=${f.status} /><${PathLabel} path=${f.path} />

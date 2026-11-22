@@ -1379,5 +1379,6 @@ def test_show_prints_each_steps_diff_and_the_task_total(run, engine):
     assert "task changes: 1 file, +5/-2 across 1 step" in out
     code, out, err = run("bb", "show", "t1")
     assert code == 0 and "task changes: 1 file, +5/-2 across 1 step" in out, err
+    assert "diff: refs/t1/a.diff (1 file, +5/-2)" in out
     code, out, _ = run("bb", "show", "t1", "--json")
     assert json.loads(out)["total"] == {"files": ["a.py"], "added": 5, "deleted": 2, "steps": 1}
