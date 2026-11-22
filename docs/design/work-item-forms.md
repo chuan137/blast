@@ -15,7 +15,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 ## 2. 核心模型：表单 + 两个流转原语
 
 整个系统分成严格独立的两层：
-- **数据层（表单 Form）**：工作项的业务输入和输出。创建者先填好锁定的输入字段（如 `goal`、`files`），执行者填完剩下的输出字段（如 `findings`、`verdict`、`pr`、`summary`）。
+- **数据层（表单 Form）**：工作项按角色定义的业务输入和输出。创建者先填好锁定的输入字段（如 `files`、`topic`），执行者填完剩下的输出字段（如 `findings`、`verdict`、`pr`）。每条记录都有的 `goal`、`summary`、`refs` 是记录字段，不在表单里（§4「记录字段与表单字段」）。
 - **控制层（信封 Envelope）**：harness 调度唯一关心的图结构字段——`key`、`parent`、`after`、`next`、`role`、`state`。harness 对表单里的业务内容完全无感知。
 
 一个工作项在运行时，只面对一个问题：**“我的表填完了吗？”** 由此导出全部的三个动作：
@@ -68,7 +68,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 下一步跑谁、开新 session 还是恢复老 session：
 
 - **新项（`session` 为空）就绪** $\to$ **启动新 session**。
-- **父项就绪（名下已激活子项全部 `done` 或 `dropped`）**：调度器收集名下走到 `done` 的终点项所填好的表单字典 `{child_key: form_fields}`（中间过渡项和 `dropped` 项不返回），作为本次 `yield` 的返回值交回给 `parent`：
+- **父项就绪（名下已激活子项全部 `done` 或 `dropped`）**：调度器收集名下走到 `done` 的终点项的结果 `{child_key: {summary, refs, form}}`（形状见 §4「记录字段与表单字段」；中间过渡项和 `dropped` 项不返回），作为本次 `yield` 的返回值交回给 `parent`：
   - **若 `parent` 有 `role`（agent 自己 `yield` 开的分支）**：`parent.session` 已存在，直接 **`--resume` 唤醒父项的老 session**，把返回值喂给它接着填自己的表（这次恢复不扣 `attempts`，由 `max_yields` 防止无限循环）。
   - **若 `parent` 无 `role`（planner/flow 建的纯结构分组容器）**：不跑 agent，harness 直接把返回值作为容器的输出，把容器标为 `done` 并继续沿容器的 `next` 往前走。
   - **若 `parent` 为空（顶层路线走到 `done`）**：这条顶层路线结束，等整个任务空闲时由 `on_idle` 收尾关闭。
@@ -78,14 +78,15 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 有了 `yield` 和表单，“让人介入”不再需要特殊机制——**提问、审批、外部手工操作，全部是一个 `role: human` 的工作项（一张 `fill: person` 的表单卡片）**：
 
 - **提问 / 审批**：agent 做到一半需要人拍板，就 `yield` 一个 `role: human, next: done` 的子项（CLI 保留 `blast bb ask` 作为语法糖）。人填完卡片提交（即对该 `human` 项执行 `report`），子项 `done`，父项自动恢复老 session 接着干。任务级的 `approve` 设置（`writes` / `all`）沿用同一机制：由 harness 自动为对应项挂载一个 `role: human` 审批项。
+- **问题卡的结构**：一张卡 = 项的 `goal`（标题和正文）+ 表单里 `fill: person` 的字段 + 一个固定的说明框，说明框就是这次 `REPORT` 的顶层 `summary`。说明框留空时，卡片用第一个已答字段生成 summary（如 `approved: yes`）；`blast bb ask` 建的纯提问没有角色字段（零字段表单），说明框是唯一的输入，必须填写。快捷的 Approve / Resolve 按钮直接提交，summary 默认为 `approved` / `resolved`。
 - **子线程讨论与单飞约束（Comment Turn）**：人如果还没想好、只在卡片下方的子线程里发评论（`REPLY, mode: comment`），`human` 项保持 `open`；harness 复用父项 session 跑一次只读的评论回合答疑。因为评论回合与父项恢复共用同一个 session，调度器保证**同一 session 同一时刻只跑一个（single-flight）**，避免两者撞车。
-- **一个角色只填自己的表**：子项不替父项填表，评论回合的 agent 也绝不替人填 `fill: person` 的表。评论回合可以输出 `<resolution>...</resolution>` 作为建议预填到卡片输入框，但必须由人点确认才真正提交。评论回合也不再承诺“resolve 后 planner 会补项”，只说明结果会交给 harness。
+- **一个角色只填自己的表**：子项不替父项填表，评论回合的 agent 也绝不替人填 `fill: person` 的表。评论回合可以输出 `<resolution>...</resolution>` 作为建议预填到卡片的说明框，但必须由人点确认才真正提交。评论回合也不再承诺“resolve 后 planner 会补项”，只说明结果会交给 harness。
 
 ---
 
 ## 4. 表单设计
 
-表模板（通用表 + 角色扩展）放在 config 或项目配置里，换 workspace 或任务性质只需换模板。**每个带 `role` 的工作项强制带一张表**：创建者（planner、父 agent、CLI 或 flow）建项时可显式指定 `template`、`template_diff` 或自定义 `form`；未显式指定时，引擎自动按 `role` 绑定并固化对应的模板版本（如 `implementer@1`、`reviewer@1`），并在建项时校验创建者预填字段（如 `files`、`topic`）；若该 `role` 无对应模板且未提供自定义 `form`，直接拒写。仅无 `role` 的纯结构容器不挂表单（输出为 `returns`）。执行的 agent 只填表、不改表结构。
+表模板（每个角色一张，只含角色字段）放在 config 或项目配置里，换 workspace 或任务性质只需换模板。**每个带 `role` 的工作项强制带一张表**：创建者（planner、父 agent、CLI 或 flow）建项时可显式指定 `template`、`template_diff` 或自定义 `form`；未显式指定时，引擎自动按 `role` 绑定并固化对应的模板版本（如 `implementer@1`、`reviewer@1`），并在建项时校验创建者预填字段（如 `files`、`topic`）；若该 `role` 无对应模板且未提供自定义 `form`，直接拒写。仅无 `role` 的纯结构容器不挂表单（输出为 `returns`）。执行的 agent 只填表、不改表结构。
 
 - **4 种字段类型**：`text`、`choice`（带 `options` / `recommended`）、`number`、`ref`（`file` / `record` / `url` / `pr` / `commit`），支持 `multi`。
 - **字段权限与约束**：`label`（提示语）、`required`（提交必填）、`fill`（`creator` / `agent` / `person`）、`locked`（锁定后不可改，`fill: creator` 默认锁定）。
@@ -95,14 +96,32 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 ### 标准字段与角色扩展
 
-- **通用字段**：`goal`（`text`, `locked`，第一行即标题，不再单独存 `title`）、`summary`（`text`, `required`，上限 1500 字）、`refs`（`ref`, `multi`）。
-- **角色默认扩展**：
-  - `planner`：通用字段（`planner@1`）。
+- **记录字段**：`goal`、`summary`、`refs` 不属于任何模板，见下节。
+- **角色默认字段**：
+  - `planner`：无角色字段（`planner@1` 是零字段表单，report 只写 `summary`）。
   - `explorer`：`findings`（必填）、可选 `recommendation`（`choice`）。
   - `implementer`：`files`（创建者指定的目标文件）、交付 PR 时加 `pr`（`ref: pr`，必填）。
   - `reviewer`：`verdict`（`choice: pass/fail`，必填，取代旧的顶层 `--verdict ENDORSE|CHALLENGE`）、`findings`（通常配合 `next: {pass: merge, fail: null}` 映射，选 `fail` 时自动不会误推给 `merge`）。
   - `chair` / `discussant`：分别记录会议议题/结论/分歧，与发言立场/论据/`changed_mind`。
-  - `human`：全为 `fill: person` 字段，统一渲染成问题卡。
+  - `human`：只含 `fill: person` 字段，统一渲染成问题卡（§3.4）；`human@1` 本身没有字段，纯提问就是零字段表单。
+
+### 记录字段与表单字段
+
+`goal`、`summary`、`refs` 也出现在没有表单的记录上：无 `role` 的容器有 `goal` 却不挂表；`BLOCKED`、`REPLY`、`DROP`、`RESOLVE_TASK` 有文字和附件却没有表。所以它们是**记录字段**，每个事实只在记录顶层存一处；表单只放按角色定义的字段。
+
+| 字段 | 所在记录 | 谁写 | 怎么写 |
+| --- | --- | --- | --- |
+| `goal` | `ITEM` | 创建者 | `bb add`、`report --add` / `--items`、`yield` 子项的 `goal`，`bb ask` 的问题。锁定，第一行即标题 |
+| `summary` | `REPORT` 及其他带文字的记录 | 写这条记录的一方 | agent：`blast bb report --summary`；人：问题卡的说明框（§3.4）。必填，上限 1500 字 |
+| `refs` | 同上 | 写这条记录的一方 | `--attach`、`--ref` |
+| `form` | `ITEM`（schema 与预填值）、`REPORT`（填好的快照） | 创建者预填，执行者填写 | `--field NAME=VALUE`、`--form-json`；问题卡里的字段 |
+
+- **保留名**：模板、项目模板覆写、`template_diff`、自定义 `form.fields` 以及 `report` 提交的表单值都不得使用 `goal`、`summary`、`refs`，写入时拒绝，并提示改用对应的记录字段（`--summary`、`--attach` / `--ref`）。agent 的命令不变：它本来就用 `--summary` 和 `--attach` 写这两个字段。
+- **`REPORT.form` 只含角色字段**：创建者预填值叠加执行者填的值，形成不可变快照。`next` 的 `{choice: next}` 映射因此只在角色字段里找选项值，`goal` 或 `summary` 的文字不会被当成选择。
+- **项的结果只有一种形状**：`{summary, refs, form}`（交给 agent 的 prompt 里另加 `git`）。上游 `after` 项的结果、`yield` 返回给父项的结果、无 `role` 容器的 `returns`（`{child_key: {summary, refs, form}}`）都用它。纯提问的回答只在 `summary` 里，所以返回值必须带上 `summary`。
+- **零字段表单**：`planner@1`、`human@1` 没有角色字段，report 时 `form` 为 `{}`，结果完全由 `summary` 和 `refs` 承载；看板、CLI 和 prompt 照常显示，只是没有字段行。
+- **提示语各只有一处**：agent 怎么写 summary 只写在 `worker_common.md` 的 `--summary` 说明里；问题卡说明框的提示语由卡片提供。模板不携带 summary 的 label。
+- **旧记录只读兼容，不迁移**：旧 `ITEM.form.fields` 和旧 `REPORT.form` 里出现的这三个 key，读取时一律忽略，以记录顶层为准；旧容器的 `returns` 原样展示。
 
 ---
 
@@ -137,6 +156,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 ### 6.1 记录唯一（消灭重复）
 - **文字只放 `summary`**：删掉 `question`、`reason`、`text` 别名，删掉 `TEXT_FIELD` 和文字相关的 `compact_record` / `expand_record`（旧记录只读兼容，不迁移）。
+- **记录字段不进表单**：`goal` 只在 `ITEM` 上，`summary`、`refs` 只在记录顶层（§4「记录字段与表单字段」）。删掉把 `--summary` 抄进表单的两处复制（CLI 与引擎各一处），以及读取端为跳过这三个 key 写的过滤（prompt 组装、dashboard 的输出行与「Form to fill」条、问题卡的字段挑选）。
 - **不再单独存 `title`**：直接取 `goal` 的第一行。
 - **运行日志不进 UI**：`AGENT_FINISHED.data.result` 仅作底层日志；评论回合结束时由 runner 正式写一条 agent 的 `REPLY (mode: comment)` 消息到看板。
 - **写入端拦截重复**：prompt 里明示哪些元数据会自动展示，CLI 发现 `summary` 重复标题或 ID 时给警告，随后删掉 UI 里的 `dropTitleLead` 等去重补丁。

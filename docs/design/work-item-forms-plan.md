@@ -5,7 +5,7 @@
 
 ## 总体策略
 
-按 **「先做减法清障 $\to$ 建表单模块 $\to$ 升级核心状态机与写入校验 $\to$ 切换调度器与 `on_idle` $\to$ 更新 Agent/CLI/Prompt $\to$ 统合前端卡片 UI」** 分 6 个 Phase 推进。每个 Phase 独立可提交，且结束时全套 `pytest` 保持绿灯。
+按 **「先做减法清障 $\to$ 建表单模块 $\to$ 升级核心状态机与写入校验 $\to$ 切换调度器与 `on_idle` $\to$ 更新 Agent/CLI/Prompt $\to$ 统合前端卡片 UI $\to$ 记录字段移出表单」** 分 7 个 Phase 推进。每个 Phase 独立可提交，且结束时全套 `pytest` 保持绿灯。
 
 ### t21 worktree（`.worktrees/t21`）复用清单
 
@@ -39,7 +39,7 @@
 - **新增文件**：
   - `blast/core/forms.py`：
     - 字段模型：`type`（`text` / `choice` / `number` / `ref`）、`multi`、`kind`（`file` / `record` / `url` / `pr` / `commit`）、`label`、`options`、`recommended`、`required`、`fill`（`creator` / `agent` / `person`）、`locked`、`value`。
-    - 内置模板定义：通用表（`goal`、`summary`、`refs`）+ 角色扩展（`explorer`、`implementer`、`reviewer`、`chair`、`discussant`、`human`），支持版本号（如 `review@1`）及从项目 config 覆盖。
+    - 内置模板定义：按角色的模板（`planner`、`explorer`、`implementer`、`reviewer`、`chair`、`discussant`、`human`），只含角色字段（`goal` / `summary` / `refs` 是记录字段，见设计 §4「记录字段与表单字段」），支持版本号（如 `review@1`）及从项目 config 覆盖。
     - `diff_template(base_template, custom_fields)`：记录创建者对模板的增删改 diff，固化写入 `ITEM` 供后续统计与强化学习。
     - `validate_form(schema, values, *, filler)`：校验字段类型、选项、`locked` 不可改、`fill` 权限（agent 不能填 `fill: person`）；区分核心字段（缺了报错拒写）与扩展字段（缺了返回 warning）。
     - `resolve_next_value(default_next, form_values, explicit_next)`：支持单值或按表单 `choice` 字段查表的映射（如 `{pass: merge, fail: null}`、`{yes: done, no: null}`）。
@@ -86,8 +86,8 @@
       - 无项 $\to$ 普通任务加 `planner@init`，flow 生成初始项。
   - [blast/harness/scheduler.py](file:///Users/D067954/Claude/blast/blast/harness/scheduler.py) & [blast/harness/admit.py](file:///Users/D067954/Claude/blast/blast/harness/admit.py)：
     - 移除 `_tend_questions`（不再区分 `manual` 任务）。
-    - 扫描循环增加**纯结构容器（`role is None`）机械收尾**：就绪时收集名下走到 `done` 的终点子项表单字典作为容器产出，标记容器 `done`、激活容器的 `next`、并将容器内剩余 `staged` 子项标为 `dropped`。
-    - **父项恢复**：有 `role` 的父项就绪且 `session` 非空时，拉起 `--resume <parent.session>`，把子分支终点项表单字典 `{child_key: form_fields}` 作为 `yield` 返回值传入；`item_retry_gate` 与 `next_state` 对 `yield` 恢复不计入 `attempts`。
+    - 扫描循环增加**纯结构容器（`role is None`）机械收尾**：就绪时收集名下走到 `done` 的终点子项的结果 `{child_key: {summary, refs, form}}` 作为容器产出，标记容器 `done`、激活容器的 `next`、并将容器内剩余 `staged` 子项标为 `dropped`。
+    - **父项恢复**：有 `role` 的父项就绪且 `session` 非空时，拉起 `--resume <parent.session>`，把子分支终点项的结果 `{child_key: {summary, refs, form}}` 作为 `yield` 返回值传入；`item_retry_gate` 与 `next_state` 对 `yield` 恢复不计入 `attempts`。
     - 强化 `session_gate`：确保评论回合与父项恢复共用父项 `session` 时严格单飞（single-flight）。
     - 任务级 `approve`（`writes` / `all`）改为由 harness 自动挂载 `role: human` 审批项（预填 `next: {yes: <原目标>, no: null}`）。
 - **验证**：更新 `tests/test_handlers.py`、`tests/test_scheduler.py`、`tests/test_admit.py`、`tests/test_planned.py`、`tests/test_fixed.py`。
@@ -124,7 +124,76 @@
     - API 返回工作项的 `parent`、`next`、`form`（schema + 最新 `form_values`）、`yields` 与 5 状态。
     - 统一表单提交接口（写 `REPORT`）和子线程讨论接口（写 `REPLY`）。
   - `blast/static/app/`（复用 `.worktrees/t21/blast/static/app/question-card.js` & `lib/cards.js`）：
-    - 将所有 `open` 的 `role: human` 工作项（提问、审批、手工操作、改目标）统一渲染为一张表单卡片（支持 `text` / `choice` / `number` / `ref`），评论回合的 `<resolution>` 预填到输入框由人点确认提交。
+    - 将所有 `open` 的 `role: human` 工作项（提问、审批、手工操作、改目标）统一渲染为一张表单卡片（支持 `text` / `choice` / `number` / `ref`），评论回合的 `<resolution>` 预填到卡片的说明框（顶层 `summary`）由人点确认提交。
     - 线程与时间线支持 `parent` 容器嵌套展开/折叠。
     - 界面不再展示 `AGENT_FINISHED.data.result`；移除 `dropTitleLead` 等旧去重补丁（旧记录走只读兼容路径）。
 - **验证**：更新 `tests/test_dashboard.py`、`tests/integration/test_dashboard_js.py`、`tests/integration/test_dashboard_dom.py`（迁入并改造 t21 的 `question_card.mjs`）。
+
+---
+
+## Phase 6：记录字段移出表单
+
+让代码符合设计 §4「记录字段与表单字段」：`goal` 只在 `ITEM`，`summary` / `refs` 只在记录顶层，表单只放角色字段。agent 的命令不变（`--summary`、`--attach`、`--field`、`--form-json`）。按 6.1 → 6.5 的顺序做，每步结束 `pytest` 全绿。
+
+**旧记录兼容只在两处做**：fold 时从 `form_values` 去掉保留名（6.2），`item_schema` 读取旧 `ITEM` 时丢掉保留名字段（6.2）。其余读取端因此不再需要任何过滤。
+
+### 6.1 表单引擎（`blast/core/forms.py`）
+
+| 改动 | 位置 |
+| --- | --- |
+| 删掉 `_common()`；`_role()` 只用角色字段建模板；`planner@1`、`human@1` 为零字段模板 | `forms.py:113-150` |
+| 新增 `RESERVED_FIELDS = ("goal", "summary", "refs")` 和 `check_reserved(fields)`（出现保留名时 `ValueError`，提示改用 `--summary` / `--attach` / `--ref`） | `forms.py` 顶部常量区 |
+| `load_templates`：覆写字段调用 `check_reserved`；新模板基底改为 `Template(name, 0, ())` | `forms.py:169-188` |
+| `validate_form`：表单值里出现保留名时报错（同一提示），不再报 `not a field of this form` | `forms.py:293` |
+| `_check_scalar` 删掉 `summary` 的 1500 字检查（`blackboard._require_summary` 已覆盖） | `forms.py:271-272` |
+
+### 6.2 引擎（`blast/core/items.py`、`blast/core/blackboard.py`）
+
+| 改动 | 位置 |
+| --- | --- |
+| `bind_form` 写入时对自定义 `form.fields`、`template_diff.added`、预填值调用 `check_reserved`，拒绝即 `ItemRejected` | `items.py:1392` |
+| `item_schema` 读取时丢掉保留名字段（旧 `ITEM`）；删掉把 `item.goal` 注入 `goal` 字段 `value` 的两处 | `items.py:1362-1389`（`:1375`、`:1382`） |
+| fold 写 `form_values` 时去掉保留名（旧 `REPORT`） | `items.py:994` |
+| `branch_returns` 返回 `{child: {summary, refs, form}}`：`summary` / `refs` 取子项最新 `REPORT` 顶层，`form` 取 `form_values`；抽成 `item_result(task, key)`，供 6.4 的 prompt 复用 | `items.py:1280-1292` |
+| `_check_envelope` 删掉 goal 注入和把顶层 `summary` 抄进表单 | `blackboard.py:1361-1371` |
+| `mount_approval` 的审批表删掉 `summary` 字段，只留 `approved` | `blackboard.py:273-276` |
+
+### 6.3 CLI 与 server
+
+| 改动 | 位置 |
+| --- | --- |
+| `cmd_report` 只从 `--summary` 取 summary（删掉 `form["summary"]` 回退）；删掉把 summary 抄进 `form` | `cli/__init__.py:1547-1550` |
+| `/api/items/report` 只读顶层 `summary`，删掉 `form.get("summary")` 回退 | `server.py:694` |
+| 容器收尾调用处不变，`returns` 形状随 `branch_returns` 变化；更新 docstring | `scheduler.py:18`、`:671` |
+
+### 6.4 Prompt
+
+| 改动 | 位置 |
+| --- | --- |
+| `item_work.report()` 改用 `item_result`，删掉 `form.pop("summary")` | `prompting.py:46-51` |
+| `yield_lines` 的说明改为 `{child key: {summary, refs, form}}` | `prompting.py:434-444` |
+| `_own_form` 删掉 `f.name != "refs"`；`_creator_inputs` 删掉 `goal` 判断 | `prompting.py:139-160` |
+| "Plus `{child key: filled form}`" 改为 "Plus `{child key: its result (summary, refs, form)}`" | `prompts/worker_common.md:11` |
+
+### 6.5 Dashboard
+
+| 改动 | 位置 |
+| --- | --- |
+| `items_view` 每个 item 加 `goal`（`it.goal or it.title`） | `dashboard.py:291` |
+| `goalOf`、`cardModel` 的 goal、`models.js` 的问题正文改读 `item.goal` | `item-view.js:223`、`cards.js:48`、`models.js:152` |
+| 删掉对 `goal` / `summary` / `refs` 的过滤 | `item-view.js:255`、`:266`、`:295` |
+| Result 兜底删掉 `item.form.values.summary`，只用 `item.result` | `item-view.js`（Result 卡片的 `text`） |
+| `hasCard` 不再要求 `fields` 非空（零字段的纯提问也是卡） | `cards.js:11-14` |
+| 删掉 `proposalField`；`cardModel` 增加单独的 `summary`（不混进 `fields`），`<resolution>` 预填到它 | `cards.js:19-50` |
+| `submitBody`：`summary` 取说明框，留空时按第一个已答字段生成；零字段卡说明框为空则 `valid = false` | `cards.js:79-87` |
+| 问题卡渲染固定的说明框（goal 之后、字段之后） | `question-card.js` |
+
+### 验证
+
+- `tests/test_forms.py`：保留名在模板覆写、`template_diff`、自定义 `form.fields`、表单值里都被拒绝且提示对应参数；`planner@1`、`human@1` 零字段。
+- `tests/test_items.py`、`tests/test_blackboard.py`：新 `REPORT.form` 不含 `goal` / `summary` / `refs`；`form.summary` 存在的旧 `REPORT` fold 后 `form_values` 不含它；`branch_returns` 返回 `{summary, refs, form}`，纯提问子项的回答在 `summary` 里。
+- `tests/test_cli.py`：`--form-json '{"summary": "x"}'` 被拒绝并提示 `--summary`；只用 `--summary` 照常通过。
+- `tests/test_form_scenarios.py`：四个场景的 `returns` 和 yield 返回值换成新形状。
+- `tests/integration/test_dashboard_js.py` 与 `js/question_card.mjs`：零字段问题卡渲染说明框，留空不可提交；审批卡说明框可留空，summary 由 `approved: yes` 生成；`<resolution>` 预填到说明框。
+- 命令：`uv run pytest -q`；`uv run pytest -m integration tests/integration/test_dashboard_js.py`。
+- 验收：`grep -rn "'goal', 'summary', 'refs'\|form.pop(\"summary\"" blast` 无结果；一次真实 `blast bb report` 之后，`blast bb show <task> --json` 里该项的 REPORT `form` 只有角色字段。
