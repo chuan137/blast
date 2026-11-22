@@ -39,8 +39,7 @@ $BLAST_HOME/
   bus/                                          event bus channels, cursors
   projects/<id>/
     project.json                                id, repo, repos, roots
-    blackboard.jsonl  refs/                     this project's working memory
-    tasks/<task>/settings.json                  per-task run settings
+    tasks/t<n>/{board.jsonl, settings.json, refs/}   one directory per task
 ```
 
 ### Projects
@@ -58,7 +57,7 @@ blast project migrate <id> --root <repo dir>    # move a pre-projects board into
 The project comes from `--project ID`, else `$BLAST_PROJECT`, else the registered
 project whose root contains the cwd (deepest root wins). There is no default: `blast bb`
 refuses to run in an unregistered directory, so two repos never share a board.
-`migrate` renames files, so every record and `refs/...` path stays valid.
+`migrate` renames files, so every record and `refs/...` path stays valid (in the pre-project layout).
 
 A project's `repos` is its LTM scope. Learnings from `bb resolve` are stamped with
 `repo`; `mem query` and `bb show --ltm` search all `project.repos` (`--scope all` widens).
@@ -158,7 +157,7 @@ one model. If loading fails, the dashboard keeps running and `/health` returns 5
 With `--embed-url`, the load is retried every 5 s until that server answers.
 
 Open http://127.0.0.1:8765/ for the board inspector: every project of the home, picked
-from the header (`?project=ID` links to one); tasks replayed from `blackboard.jsonl`,
+from the header (`?project=ID` links to one); tasks replayed from each `tasks/*/board.jsonl`,
 live-refreshed, with buttons to extend a budget or resolve. Page: `blast/static/dashboard.html`.
 
 `BlastEngine()` picks its embedding backend from `BLAST_EMBED_URL`:

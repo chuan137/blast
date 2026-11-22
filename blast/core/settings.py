@@ -30,14 +30,14 @@ SETTINGS_DIR = "tasks"
 SETTINGS_FILE = "settings.json"
 DIRECTORS = ("planner", "chair")
 SETTINGS_FIELDS = ("run", "max_cost_usd", "max_attempts", "models", "director")
-_TASK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_TASK_RE = re.compile(r"^t[1-9][0-9]*$")
 
 
-def settings_path(blackboard_file: Path, task: str) -> Path:
-    """Where ``task``'s settings live: tasks/<task>/settings.json beside its board."""
+def settings_path(project_dir: Path, task: str) -> Path:
+    """Where ``task``'s settings live: <project>/tasks/<task>/settings.json beside its board."""
     if not isinstance(task, str) or not _TASK_RE.match(task):
         raise ValueError(f"no settings file for task {task!r}")
-    return Path(blackboard_file).parent / SETTINGS_DIR / task / SETTINGS_FILE
+    return Path(project_dir) / SETTINGS_DIR / task / SETTINGS_FILE
 
 
 def _number(v: Any) -> bool:
@@ -64,18 +64,18 @@ def clean_settings(raw: Any) -> Dict[str, Any]:
     return out
 
 
-def read_settings(blackboard_file: Path, task: str) -> Dict[str, Any]:
+def read_settings(project_dir: Path, task: str) -> Dict[str, Any]:
     """The task's settings; {} when it has no file or the file cannot be read."""
     try:
-        with open(settings_path(blackboard_file, task), "r", encoding="utf-8") as f:
+        with open(settings_path(project_dir, task), "r", encoding="utf-8") as f:
             return clean_settings(json.load(f))
     except (OSError, ValueError):
         return {}
 
 
-def write_settings(blackboard_file: Path, task: str, settings: Mapping[str, Any]) -> None:
+def write_settings(project_dir: Path, task: str, settings: Mapping[str, Any]) -> None:
     """Replace the task's settings file in one rename: a reader sees the old file or the new."""
-    path = settings_path(blackboard_file, task)
+    path = settings_path(project_dir, task)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(SETTINGS_FILE + ".tmp")
     tmp.write_text(json.dumps(clean_settings(dict(settings)), indent=2, sort_keys=True) + "\n", encoding="utf-8")

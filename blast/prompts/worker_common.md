@@ -22,7 +22,7 @@ item's form; you do not change its schema or locked creator fields.
 blast bb show --full                  # item, form, upstream reports, task change total
 blast bb ref <id>                     # a board record in full (e.g. an earlier REPORT)
 blast bb ref refs/<task>/<key>.diff   # a step's recorded diff
-blast bb ref refs/<file>              # an attached log or doc
+blast bb ref refs/<task>/<file>       # an attached log or doc
 blast mem query "..."                 # long-term memory
 ```
 

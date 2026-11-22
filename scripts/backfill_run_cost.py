@@ -4,8 +4,8 @@
 Usage: python scripts/backfill_run_cost.py [--home ~/.blast] [--project blast] [--since 2026-11-16] [--apply]
 
 Without --apply it only prints what it would change. With --apply it rewrites the matching
-AGENT_FINISHED lines of the project's blackboard.jsonl in place (under the board's lock) after saving
-a copy next to it as blackboard.jsonl.bak-costfix. Each fixed record gets ``cost_usd`` plus
+AGENT_FINISHED lines of each task board of the project (tasks/t<n>/board.jsonl) in place (under the board's lock)
+after saving a copy next to it as board.jsonl.bak-costfix-<time>. Each fixed record gets ``cost_usd`` plus
 ``data.usage``, ``data.models``, ``data.cost_estimated`` and ``data.recovered_from`` = "proxy".
 Run it while no blast server is writing to that board.
 """
@@ -23,16 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from blast.agents.proxycost import recover, recovered_fields  # noqa: E402
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--home", default=os.environ.get("BLAST_HOME") or "~/.blast")
-    ap.add_argument("--project", default="blast")
-    ap.add_argument("--since", help="only runs finished on/after this date (YYYY-MM-DD, local time)")
-    ap.add_argument("--apply", action="store_true")
-    a = ap.parse_args()
-    home = Path(a.home).expanduser()
-    board = home / "projects" / a.project / "blackboard.jsonl"
-    since = datetime.fromisoformat(a.since).timestamp() if a.since else 0.0
+def fix_board(home: Path, board: Path, since: float, apply: bool) -> None:
 
     with open(board, "r+", encoding="utf-8") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
@@ -75,12 +66,27 @@ def main() -> int:
             r["cost_usd"] = rec["cost_usd"]
             r["data"] = {**(r.get("data") or {}), **recovered_fields(rec)}
             lines[i] = json.dumps(r, ensure_ascii=False)
-        print(f"{changed} record(s), about ${total:.2f} recovered" + ("" if a.apply else " (dry run; pass --apply)"))
-        if a.apply and changed:
+        print(f"{changed} record(s), about ${total:.2f} recovered" + ("" if apply else " (dry run; pass --apply)"))
+        if apply and changed:
             shutil.copy2(board, f"{board}.bak-costfix-{int(time.time())}")
             f.seek(0)
             f.write("\n".join(lines) + "\n")
             f.truncate()
+
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--home", default=os.environ.get("BLAST_HOME") or "~/.blast")
+    ap.add_argument("--project", default="blast")
+    ap.add_argument("--since", help="only runs finished on/after this date (YYYY-MM-DD, local time)")
+    ap.add_argument("--apply", action="store_true")
+    a = ap.parse_args()
+    home = Path(a.home).expanduser()
+    since = datetime.fromisoformat(a.since).timestamp() if a.since else 0.0
+    boards = sorted((home / "projects" / a.project / "tasks").glob("t*/board.jsonl"))
+    for board in boards:
+        fix_board(home, board, since, a.apply)
     return 0
 
 

@@ -130,9 +130,9 @@ def test_worker_prompt_has_the_item_payload_and_the_reports_it_waits_for(e):
                        Item("check", "Check the LRU numbers", "reviewer", after=("lru",),
                             payload={"target": "verify the RSS claim", "success": "a verdict per claim"})],
                 roles={**ITEM_ROLES, "reviewer": RoleTraits()})
-    e.refs_dir.mkdir(parents=True, exist_ok=True)
-    (e.refs_dir / "lru.md").write_text("RSS 11.8 MB")
-    rep = e.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=["refs/lru.md"], roles=ITEM_ROLES,
+    e.refs_dir("t1").mkdir(parents=True, exist_ok=True)
+    (e.refs_dir("t1") / "lru.md").write_text("RSS 11.8 MB")
+    rep = e.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=["refs/t1/lru.md"], roles=ITEM_ROLES,
                         form={"findings": "11.8 MB RSS"})
     from blast.reviewer import reviewer_spec
 
@@ -143,7 +143,7 @@ def test_worker_prompt_has_the_item_payload_and_the_reports_it_waits_for(e):
     assert p.startswith("Do item `check` on blast task t1 as the reviewer: Check the LRU numbers")
     assert "Target: land one" in p and "- 16MB" in p
     assert "- target: verify the RSS claim" in p and "- success: a verdict per claim" in p
-    assert f"- `lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.\n" in p and "    handoff: refs/lru.md" in p
+    assert f"- `lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.\n" in p and "    handoff: refs/t1/lru.md" in p
     assert "blast bb show" not in p
     assert "Reviewer item" in system and "blast bb report --blocked --reason" in system
     c = _item_ctx(e, "lru", EXPLORER)
@@ -291,8 +291,6 @@ def e(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
     add_root(tmp_path, TEST_PROJECT, str(root))
-    eng.refs_dir.mkdir(parents=True, exist_ok=True)
-    (eng.refs_dir / "note.md").write_text("why")
     return eng
 
 
@@ -501,20 +499,20 @@ def test_worker_prompt_carries_a_reply_with_its_tokens_expanded(e):
     from dataclasses import replace
     e.declare_task(None, title="Pick a cache", auto=True)
     e.add_items("t1", [Item("lru", "Measure LRU", EXPLORER), Item("check", "Check it", EXPLORER)], roles=ITEM_ROLES)
-    rep = e.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=["refs/lru.md"], roles=ITEM_ROLES,
+    rep = e.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=["refs/t1/lru.md"], roles=ITEM_ROLES,
                         form={"findings": "11.8 MB RSS"})
-    rid = e.reply_task("t1", "Compare with @lru and [[refs/bench.md]]; [[not a ref]] stays.", item="check")
+    rid = e.reply_task("t1", "Compare with @lru and [[refs/t1/bench.md]]; [[not a ref]] stays.", item="check")
     work = item_work(items_of(_board(e)["entries"])["check"], _board(e))
     assert work["reply"]["reply"] == rid and work["reply"]["pending"] and not work["reply"]["ran"]
     assert work["reply"]["expanded"] == [
-        {"ref": "@lru", "item": "lru", "report": rep, "summary": "LRU fits: 11.8 MB RSS.", "refs": ["refs/lru.md"]},
-        {"ref": "refs/bench.md"}, {"ref": "not a ref"}]
+        {"ref": "@lru", "item": "lru", "report": rep, "summary": "LRU fits: 11.8 MB RSS.", "refs": ["refs/t1/lru.md"]},
+        {"ref": "refs/t1/bench.md"}, {"ref": "not a ref"}]
     c = _item_ctx(e, "check", EXPLORER)
     p = worker_prompt(c)  # never ran: the first run reads the reply with the brief
     assert "The form you fill" in p and "A person added to the item's brief (human):" in p
     assert f"- `@lru`: the latest REPORT of `lru` ({rep}):\n    LRU fits: 11.8 MB RSS.\n" in p
-    assert "    handoff: refs/lru.md" in p and "diff:" not in p
-    assert "- `refs/bench.md`: read it with `blast bb ref refs/bench.md`." in p and "`not a ref`" not in p
+    assert "    handoff: refs/t1/lru.md" in p and "diff:" not in p
+    assert "- `refs/t1/bench.md`: read it with `blast bb ref refs/t1/bench.md`." in p and "`not a ref`" not in p
     # resumed with a pending reply on an item that ran: the reply alone
     s = e.start_run("t1", EXPLORER, lambda t, ts: {"pid": None, "session_id": "s"}, timeout=60, cwd="/c", item="check")
     e.finish_run("t1", s["id"], "ok")

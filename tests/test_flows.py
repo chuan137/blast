@@ -24,9 +24,9 @@ def home(tmp_path):
 
 @pytest.fixture
 def ctx(home):
-    _item_task(_eng(home, "alpha"), "t_a1")
+    _item_task(_eng(home, "alpha"), "t14")
     sched = Scheduler(home, runner=FakeRunner(), alive=DEAD).subscribe(_spec())
-    with Ctx(sched, "alpha", "t_a1") as c:
+    with Ctx(sched, "alpha", "t14") as c:
         yield c
     sched.stop()
 
@@ -100,11 +100,11 @@ def test_flow_bug_surfaces_from_result_and_ownership_is_released(ctx):
 
     with pytest.raises(RuntimeError, match="bug"):
         f.run(ctx)
-    assert not ctx.sched.is_owned("alpha", "t_a1")
+    assert not ctx.sched.is_owned("alpha", "t14")
 
 
 def test_a_running_flow_owns_its_task_so_scan_skips_it(home):
-    _item_task(_eng(home, "alpha"), "t_a1")
+    _item_task(_eng(home, "alpha"), "t14")
     runner = FakeRunner()
     sched = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec())
     release = threading.Event()
@@ -115,18 +115,18 @@ def test_a_running_flow_owns_its_task_so_scan_skips_it(home):
         yield harness(lambda c2: release.wait(5), name="hold", record=False)
 
     try:
-        with Ctx(sched, "alpha", "t_a1") as c:
+        with Ctx(sched, "alpha", "t14") as c:
             run = f.start(c)
             deadline = time.time() + 5
-            while not sched.is_owned("alpha", "t_a1") and time.time() < deadline:
+            while not sched.is_owned("alpha", "t14") and time.time() < deadline:
                 time.sleep(0.01)
-            seen["owned"] = sched.is_owned("alpha", "t_a1")
+            seen["owned"] = sched.is_owned("alpha", "t14")
             seen["scan"] = sched.scan()                 # the scan would start item a; ownership says no
-            seen["submit"] = sched.submit("alpha", "t_a1", EXPLORER, item="a")   # an explicit call still runs
+            seen["submit"] = sched.submit("alpha", "t14", EXPLORER, item="a")   # an explicit call still runs
             release.set()
             run.result(5)
-        assert seen["owned"] and seen["scan"] == [] and seen["submit"].key == ("alpha", "t_a1", "a")
-        assert not sched.is_owned("alpha", "t_a1")
+        assert seen["owned"] and seen["scan"] == [] and seen["submit"].key == ("alpha", "t14", "a")
+        assert not sched.is_owned("alpha", "t14")
     finally:
         runner.release.set()
         release.set()
@@ -174,13 +174,13 @@ def test_compiling_twice_gives_identical_items():
 
 def test_adding_the_same_flow_twice_writes_nothing_the_second_time(home):
     eng = _eng(home, "alpha")
-    eng.declare_task("t_f", title="Flow", auto=True)
+    eng.declare_task("t28", title="Flow", auto=True)
     roles = Scheduler(home, alive=DEAD).subscribe(_spec()).roles()
     items = compile(seq(A, par(B, C), D))
-    assert eng.add_items("t_f", items, roles=roles) == ["a", "par.1/b", "par.1/c", "d"]
-    n = len(eng.get_blackboard_state("t_f")["entries"])
-    assert eng.add_items("t_f", compile(seq(A, par(B, C), D)), roles=roles) == []
-    assert len(eng.get_blackboard_state("t_f")["entries"]) == n
+    assert eng.add_items("t28", items, roles=roles) == ["a", "par.1/b", "par.1/c", "d"]
+    n = len(eng.get_blackboard_state("t28")["entries"])
+    assert eng.add_items("t28", compile(seq(A, par(B, C), D)), roles=roles) == []
+    assert len(eng.get_blackboard_state("t28")["entries"]) == n
 
 
 def test_retry_sets_max_attempts_and_the_innermost_setting_wins():

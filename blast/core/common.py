@@ -63,15 +63,14 @@ def new_memory_id(existing: Optional[Dict[str, Any]] = None) -> str:
 
 # Board records and ids.
 #
-# blackboard.jsonl holds two kinds of record (docs/design/board-messages-events.md):
+# a task's board.jsonl holds two kinds of record (docs/design/board-messages-events.md):
 #
 # - messages (kind "msg"): what agents and people say or decide. Message k of task tN is tN.k
 #   (t3.1, t3.2, ... with no gaps).
 # - events (kind "event"): runtime bookkeeping and task metadata. Event k of task tN is tN#k.
 #
-# Both series are per task and independent. Every task has a per-project number N: a task
-# created without an id is named tN outright; a task created under a hand-written id carries
-# "number" in its TASK_CREATED event. Ids use the number (tN.k), never the hand-written id.
+# Both series are per task and independent. A task id is t<n> (the number is the id), claimed by
+# creating tasks/t<n>/; a task's records live in tasks/t<n>/board.jsonl.
 TASK_PREFIX = "t"
 MSG = "msg"
 EVENT = "event"
@@ -124,9 +123,8 @@ LINK_TYPES = ("blocks", "part-of", "relates")
 
 _NUMBERED_TASK_RE = re.compile(rf"^{TASK_PREFIX}(\d+)$")
 _NUMBER_QUERY_RE = re.compile(rf"^(?:#|{TASK_PREFIX})?(\d+)$")
-# Hand-written --task ids: no "." (message separator), "#" (event separator), ":" (project
-# prefix), "/" (paths) or spaces, and not all digits (12 and #12 are shorthand for t12).
-TASK_ID_RE = re.compile(r"^(?!\d+$)[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+# A task id is t<n> and nothing else (projects.md §4.2): the number is the id.
+TASK_ID_RE = re.compile(r"^t[1-9][0-9]*$")
 
 
 def is_message(rec: Dict[str, Any]) -> bool:
@@ -153,44 +151,49 @@ class UnknownTaskError(KeyError):
 
 
 def task_number(task: str) -> Optional[int]:
-    """12 for t12; None for hand-written ids."""
+    """12 for t12; None for anything else (a task id is t<n> only)."""
     m = _NUMBERED_TASK_RE.match(task or "")
     return int(m.group(1)) if m else None
 
 
-def task_label(task: str, number: Optional[int]) -> str:
-    """How a task is shown: tN once it has a number, else its stored id."""
-    return f"{TASK_PREFIX}{number}" if number else task
+def task_label(task: str) -> str:
+    """How a task is shown: its id, t<n>."""
+    return task
 
 
-def new_task_id(used: Iterable[int] = ()) -> str:
-    """The next task number past every number in use. Call under the board lock."""
-    return f"{TASK_PREFIX}{max(used, default=0) + 1}"
+def claim_task_dir(tasks_dir: Path, task: str) -> Path:
+    """Claim ``task`` by creating ``tasks_dir/<task>``: mkdir is atomic, so of two claimants of
+    the same number exactly one wins. FileExistsError for the other."""
+    validate_task_id(task)
+    Path(tasks_dir).mkdir(parents=True, exist_ok=True)
+    d = Path(tasks_dir) / task
+    d.mkdir()
+    return d
 
 
-def fold_task_numbers(records: Iterable[Dict[str, Any]]) -> Dict[str, int]:
-    """{task: number} from the TASK_CREATED events: tN is numbered N, a hand-written id
-    carries its number. The first creation of a task (and the first claim of a number) wins."""
-    numbers: Dict[str, int] = {}
-    used: Set[int] = set()
-    for r in records:
-        if r.get("action") != TASK_CREATED:
+def task_numbers_in_use(tasks_dir: Path) -> List[int]:
+    try:
+        return [n for p in Path(tasks_dir).iterdir() if p.is_dir() and (n := task_number(p.name)) is not None]
+    except OSError:
+        return []
+
+
+def new_task_id(tasks_dir: Path) -> str:
+    """Claim the next task number: ``mkdir tasks/t<max+1>``, retried while another declare takes
+    that number first. Returns the id; its directory exists on return."""
+    while True:
+        task = f"{TASK_PREFIX}{max(task_numbers_in_use(tasks_dir), default=0) + 1}"
+        try:
+            claim_task_dir(tasks_dir, task)
+            return task
+        except FileExistsError:
             continue
-        tid = r.get("task")
-        if not isinstance(tid, str) or not tid or tid in numbers:
-            continue
-        n = task_number(tid)
-        n = n if n is not None else r.get("number")
-        if isinstance(n, int) and not isinstance(n, bool) and n > 0 and n not in used:
-            numbers[tid] = n
-            used.add(n)
-    return numbers
 
 
 def match_task(query: str, tasks: Dict[str, Dict[str, Any]]) -> str:
     """Resolve what a person typed to a task id. ``tasks`` maps id -> {"title", "number"}.
 
-    1. an exact stored id (t12 or a hand-written id);
+    1. an exact id (t12);
     2. a number: t12, 12 or #12 (the task numbered 12);
     3. else words of the title, case-insensitive: one match wins, several raise
        LookupError listing every match as `tN 'title'`.
@@ -211,7 +214,7 @@ def match_task(query: str, tasks: Dict[str, Dict[str, Any]]) -> str:
     if len(hits) == 1:
         return hits[0]
     if hits:
-        listing = "; ".join(f"{task_label(tid, tasks[tid].get('number'))} {str(tasks[tid].get('title') or '')!r}"
+        listing = "; ".join(f"{task_label(tid)} {str(tasks[tid].get('title') or '')!r}"
                             for tid in hits)
         raise LookupError(f"{len(hits)} tasks match {query!r}: {listing}")
     raise UnknownTaskError(f"unknown task {query!r}")
@@ -360,8 +363,8 @@ def apply_task_changes(meta: Dict[str, Any], changes: Dict[str, Any]) -> Dict[st
 def validate_task_id(task: Any) -> str:
     if not isinstance(task, str) or not TASK_ID_RE.match(task):
         raise ValueError(
-            f"invalid task id {task!r}: use 1-64 chars of A-Z a-z 0-9 _ - (no '.', '#', ':' or '/'), "
-            f"not all digits; omit it to get the next number ({TASK_PREFIX}1, {TASK_PREFIX}2, ...)")
+            f"invalid task id {task!r}: a task id is {TASK_PREFIX}<n> (e.g. {TASK_PREFIX}12); "
+            f"omit --task to get the next number")
     return task
 
 

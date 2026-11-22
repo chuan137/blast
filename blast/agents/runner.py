@@ -579,7 +579,7 @@ def _record_git(eng: BlastEngine, ctx: RunContext, started: Dict[str, Any],
         name = (ctx.item or started["id"]).replace("/", "_")
         if summary["files"]:
             rel = f"refs/{ctx.task}/{name}.diff"
-            path = Path(eng.refs_dir).parent / rel
+            path = eng.resolve_ref_path(rel)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(diff, encoding="utf-8")
             summary["diff_ref"] = rel

@@ -28,7 +28,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
                       [--tag T] [--untag T] [--reason ...]   how a task runs (no option: show it); also blast bb set
     blast bb checkpoint [TASK] --summary ...
     blast bb merged   [TASK] [--commit SHA]              record the merge of the task's branch (after a hand merge)
-    blast bb ref      t12.3 | t12#2 | e_... | refs/<file> | <project>:<ref>
+    blast bb ref      t12.3 | t12#2 | e_... | refs/<task>/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast project init ID [--root DIR] [--repo R ...]
     blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...] | migrate ID [--root DIR]
@@ -43,9 +43,9 @@ Every board lives in a project ($BLAST_HOME/projects/<id>/); long-term memory is
 The project is --project, else $BLAST_PROJECT, else the registered project whose root
 contains the current directory. bb commands refuse to run when none matches.
 TASK may be omitted when $BLAST_TASK is set or exactly one task is open. It is a task
-id (t12, or a hand-written id), a number (12 or #12) or words of the title.
+id (t12), a number (12 or #12) or words of the title.
 Item commands (reply, approve, reject, drop, retry) take TASK/KEY (t14/lru) for both; else
-the first word is the TASK when written as one (t14, 14, #14, a stored id) and the words the
+the first word is the TASK when written as one (t14, 14, #14) and the words the
 command needs follow it; every other word is a KEY. Without KEY, reply/approve/reject use
 the task's only item waiting on a person. Messages are
 numbered per task (t12.3); events (task updates, runs) separately (t12#2).
@@ -208,7 +208,7 @@ def _is_open(t: Dict[str, Any]) -> bool:
 
 
 def _resolve_task(eng: BlastEngine, given: Optional[str]) -> str:
-    """TASK as typed: an id (t12, hand-written), a number (12, #12) or words of its title."""
+    """TASK as typed: an id (t12), a number (12, #12) or words of its title."""
     tid = given or os.environ.get("BLAST_TASK")
     if tid:
         try:
@@ -225,12 +225,12 @@ def _resolve_task(eng: BlastEngine, given: Optional[str]) -> str:
 
 
 def _label(t: Dict[str, Any]) -> str:
-    """tN once the task has a number, else its stored id."""
-    return task_label(t["task"], t.get("number"))
+    """The task id, t<n>."""
+    return task_label(t["task"])
 
 
 def _ident(t: Dict[str, Any]) -> str:
-    """The number, then the stored id when it differs: `t3  t_20094df9`."""
+    """The task id; a task with another stored id (an old board) shows both: `t3  t_20094df9`."""
     return _label(t) if _label(t) == t["task"] else f"{_label(t)}  {t['task']}"
 
 
@@ -502,7 +502,7 @@ def _is_attach_file(item: str) -> tuple[bool, Optional[Path]]:
     """Classify a ``--attach`` value:
     - ``@<path>``: always a file path (missing file raises CliError).
     - bare existing file path (legacy compatibility): treated as a file path.
-    - otherwise: inline text saved as ``refs/<entry>-handoff.md``."""
+    - otherwise: inline text saved as ``refs/<task>/<entry>-handoff.md``."""
     if item.startswith("@"):
         return True, Path(item[1:]).expanduser().resolve()
     if "\n" not in item and len(item) <= 512:
@@ -524,8 +524,11 @@ def _check_attachments(items: Optional[List[str]]) -> None:
 
 
 def _attach(eng: BlastEngine, eid: str, items: Optional[List[str]], suffix: str = "handoff") -> tuple[List[str], List[str]]:
-    """Attach files (``@<path>`` or existing file path) into ``refs/`` and write inline text
-    attachments as ``refs/<eid>-<suffix>.md`` (``-2.md``, ... if multiple)."""
+    """Attach files (``@<path>`` or existing file path) into the task's ``refs/`` and write inline
+    text attachments as ``<eid>-<suffix>.md`` (``-2.md``, ... if multiple). The task is the one in
+    the message id ``eid`` (t12 for t12.3); each ref comes back as ``refs/<task>/<name>``. A file
+    already inside the task's ``refs/`` is cited in place."""
+    task = re.split(r"[.#]", eid, maxsplit=1)[0]
     rels: List[str] = []
     copied: List[tuple[Path, str]] = []
     inline_texts: List[str] = []
@@ -536,24 +539,23 @@ def _attach(eng: BlastEngine, eid: str, items: Optional[List[str]], suffix: str 
             if not src.is_file():
                 raise CliError(f"--attach: no such file {src}")
             try:
-                rel = src.relative_to(eng.refs_dir.resolve()).as_posix()
-                rel = f"refs/{rel}"
+                rel = f"refs/{task}/{src.relative_to(eng.refs_dir(task).resolve()).as_posix()}"
             except ValueError:
                 name = f"{eid}{src.suffix or '.md'}" if file_idx == 0 else f"{eid}_{src.stem}{src.suffix}"
-                rel = f"refs/{name}"
+                rel = f"refs/{task}/{name}"
                 copied.append((src, rel))
             file_idx += 1
             rels.append(rel)
         elif raw and raw.strip():
             inline_texts.append(raw)
     if copied or inline_texts:
-        eng.refs_dir.mkdir(parents=True, exist_ok=True)
+        eng.refs_dir(task).mkdir(parents=True, exist_ok=True)
     for src, rel in copied:
-        shutil.copyfile(src, eng.project_dir / rel)
+        shutil.copyfile(src, eng.resolve_ref_path(rel))
     created = [rel for _, rel in copied]
     for idx, txt in enumerate(inline_texts):
-        rel = f"refs/{eid}-{suffix}.md" if idx == 0 else f"refs/{eid}-{suffix}-{idx + 1}.md"
-        (eng.project_dir / rel).write_text(txt.rstrip("\n") + "\n", encoding="utf-8")
+        rel = f"refs/{task}/{eid}-{suffix}.md" if idx == 0 else f"refs/{task}/{eid}-{suffix}-{idx + 1}.md"
+        eng.resolve_ref_path(rel).write_text(txt.rstrip("\n") + "\n", encoding="utf-8")
         created.append(rel)
         rels.append(rel)
     return rels, created
@@ -562,7 +564,7 @@ def _attach(eng: BlastEngine, eid: str, items: Optional[List[str]], suffix: str 
 def _unattach(eng: BlastEngine, rels: List[str]) -> None:
     for rel in rels:
         try:
-            (eng.project_dir / rel).unlink()
+            eng.resolve_ref_path(rel).unlink()
         except OSError:
             pass
 
@@ -1244,7 +1246,7 @@ def cmd_declare(args, eng: BlastEngine) -> None:
         )
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
-    tid = eng.get_blackboard_state()["entries"][eid]["task"]
+    tid = re.split(r"[.#]", eid, maxsplit=1)[0]
     _wrote(args, eng, tid, eid, [f"task {tid}: {args.title}"])
 
 
@@ -1273,7 +1275,7 @@ def _attacher(eng: BlastEngine, args, suffix: str = "note") -> tuple:
     """(before_write callback, list of copied refs to remove if the write is refused).
 
     ``--attach`` accepts ``@<path>`` (a file copied into ``refs/``) or inline markdown text
-    (saved as ``refs/<entry id>-<suffix>.md``)."""
+    (saved as ``refs/<task>/<entry id>-<suffix>.md``)."""
     copied_rels: List[str] = []
     items = list(args.attach or [])
 
@@ -1804,7 +1806,7 @@ def _add_new(args, eng: BlastEngine) -> None:
                                via=_via(args, author))
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
-    tid = eng.get_blackboard_state()["entries"][eid]["task"]
+    tid = re.split(r"[.#]", eid, maxsplit=1)[0]
     args.task = tid
     eng.add_items(tid, [item], roles=roles, author=author)
     extra = [f"task {tid}: {title}", f"added item {key}"]
@@ -2229,17 +2231,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     def write_opts(sp, task=True, summary_required=True):
         if task:
-            sp.add_argument("task", nargs="?", help="t12, 12, #12, a hand-written id, or title words (default: $BLAST_TASK or the only open task)")
+            sp.add_argument("task", nargs="?", help="t12, 12, #12, or title words (default: $BLAST_TASK or the only open task)")
         sp.add_argument("--summary", required=summary_required,
                         help="the entry's text, Markdown (text, -, or @file; max 1500 chars): "
                              "headline first line, then the elaboration")
-        sp.add_argument("--ref", action="append", help="message id (t12.3), e_ id or refs/ path (repeat or comma-separate)")
+        sp.add_argument("--ref", action="append", help="message id (t12.3), e_ id or refs/<task>/<file> path (repeat or comma-separate)")
         sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
 
     def record_opts(sp):
         write_opts(sp)
         sp.add_argument("--attach", action="append", metavar="TEXT|@FILE",
-                        help="attach inline markdown text (saved as refs/<entry>-handoff.md) or a file via @<path> (repeatable)")
+                        help="attach inline markdown text (saved as refs/<task>/<entry>-handoff.md) or a file via @<path> (repeatable)")
 
     bb = sub.add_parser("bb", help="blackboard").add_subparsers(dest="cmd", required=True)
 
@@ -2275,7 +2277,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("title")
     sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session; '' for nobody)")
     # inside a Claude Code session the author defaults to 'human': the goal is the person's, Claude typed it
-    sp.add_argument("--task", help="hand-written task id, no '.' '#' ':' '/' (default: the next number, t1, t2, ...)")
+    sp.add_argument("--task", help="claim this task number, t<n>; refused when taken (default: the next free number)")
     sp.add_argument("--target", help="what counts as answered")
     sp.add_argument("--constraint", action="append", help="repeatable")
     sp.add_argument("--tag", action="append", help="task tag (repeatable or comma-separated)")
@@ -2311,7 +2313,7 @@ def build_parser() -> argparse.ArgumentParser:
     write_opts(sp, summary_required=False)
     sp.add_argument("--item", help="the item key (default $BLAST_ITEM)")
     sp.add_argument("--attach", action="append", metavar="TEXT|@FILE",
-                    help="attach inline markdown text (saved as refs/<entry>-handoff.md) or a file via @<path> (repeatable)")
+                    help="attach inline markdown text (saved as refs/<task>/<entry>-handoff.md) or a file via @<path> (repeatable)")
     sp.add_argument("--blocked", action="store_true",
                     help="the goal cannot be met: write BLOCKED with --reason instead of a REPORT")
     sp.add_argument("--reason", help="with --blocked: why (text, -, or @file)")
@@ -2386,7 +2388,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="comment: discuss, change nothing; reject: refuse (blocks a human item or an item awaiting approval)")
     sp.add_argument("--answer", action="store_true",
                     help="answer an asked item without discussing (older behaviour; prefer blast bb report --item KEY --summary)")
-    sp.add_argument("--ref", action="append", help="message id, e_ id or refs/ path (repeat or comma-separate)")
+    sp.add_argument("--ref", action="append", help="message id, e_ id or refs/<task>/<file> path (repeat or comma-separate)")
     sp.set_defaults(fn=cmd_reply)
 
     sp = bb.add_parser("approve", parents=[common], formatter_class=item_cmds,
@@ -2416,7 +2418,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    "person.\n\n" + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] [KEY], or TASK/KEY", via=True)
     sp.add_argument("--reason", help="why (text, -, or @file)")
-    sp.add_argument("--ref", action="append", help="message id, e_ id or refs/ path (repeat or comma-separate)")
+    sp.add_argument("--ref", action="append", help="message id, e_ id or refs/<task>/<file> path (repeat or comma-separate)")
     sp.set_defaults(fn=cmd_reject)
 
     sp = bb.add_parser("add", parents=[common], formatter_class=item_cmds,
@@ -2428,7 +2430,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    "The role's default template is bound automatically unless --template or "
                                    "--form-json sets one. Director roles (planner) are refused. Without --key, "
                                    "a key is made from the goal's first line.\n\nThe first word is the TASK when "
-                                   "it is written as one (t14, 14, #14 or a stored id) and a TITLE follows; "
+                                   "it is written as one (t14, 14 or #14) and a TITLE follows; "
                                    "without a TASK: $BLAST_TASK, else the only open task.")
     person_opts(sp, "[TASK] TITLE (title words may be unquoted)", nargs="*", via=True)
     sp.add_argument("--role", required=True, help="explorer, implementer, reviewer, chair, discussant, human, ...")
@@ -2504,7 +2506,7 @@ def build_parser() -> argparse.ArgumentParser:
     def add_set(parent, usage_prefix):
         sp = parent.add_parser("set", parents=[common], usage=f"{usage_prefix} set [TASK] [--run R] [--director D] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL] [--tag T] [--untag T] [--reason TEXT]",
                                help="how a task runs: run state, cost cap, attempts, models, tags (no option: show them)")
-        sp.add_argument("task", nargs="?", help="t12, 12, #12, a hand-written id, or title words (default: $BLAST_TASK or the only open task)")
+        sp.add_argument("task", nargs="?", help="t12, 12, #12, or title words (default: $BLAST_TASK or the only open task)")
         sp.add_argument("--run", choices=sorted(_RUN_WORDS), metavar="{running,paused,idle}",
                         help="running: the scheduler runs it; paused: nothing new starts, running items finish; idle: not started")
         sp.add_argument("--director", choices=["planner", "chair", "none"],

@@ -1,4 +1,4 @@
-"""Dashboard logic: replay blackboard.jsonl into tasks for the inspector UI,
+"""Dashboard logic: replay each task's board.jsonl into tasks for the inspector UI,
 and append the human actions it offers (resolve a task).
 
 HTTP lives in ``blast.server``; the UI page is ``blast/static/dashboard.html``.
@@ -20,7 +20,7 @@ from .core.common import (
     TASK_CREATED,
     TASK_UPDATED,
     apply_task_changes,
-    fold_task_numbers,
+    task_number,
     match_task,
     new_record,
     next_record_id,
@@ -29,7 +29,7 @@ from .core.common import (
 from .core.blackboard import apply_tag_change, normalize_tags
 from .core.settings import (RUN_IDLE, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings,
                             model_roles, read_settings, write_settings)
-from .core.projects import PROJECT_ID_RE
+from .core.projects import PROJECT_ID_RE, TASK_DIR_RE, Project, resolve_task_ref
 from .agents.runs import run_summary, running_keys, runs_summary
 from .core.items import (
     HUMAN_ROLE,
@@ -77,13 +77,13 @@ def static_asset(rel: str) -> Optional[Tuple[bytes, str]]:
         return None
 
 
-def _read_records(blackboard_file: Path) -> List[Dict[str, Any]]:
-    if not blackboard_file.exists():
+def _read_records(board: Path) -> List[Dict[str, Any]]:
+    if not board.exists():
         return []
-    with open(blackboard_file, "r", encoding="utf-8", errors="replace") as f:
+    with open(board, "r", encoding="utf-8", errors="replace") as f:
         fcntl.flock(f, fcntl.LOCK_SH)
         try:
-            return list(iter_board_records(f, blackboard_file))
+            return list(iter_board_records(f, board))
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
 
@@ -135,9 +135,21 @@ def _modified_files(r: Dict[str, Any]) -> List[str]:
     return out
 
 
-def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
-                      memory_md: Optional[Path] = None) -> Dict[str, Any]:
-    """Fold one project's blackboard.jsonl into {"tasks": [...], "files": {...}}.
+def task_ids(project: Project) -> List[str]:
+    """The ``tasks/t<n>`` directories of ``project``, in number order."""
+    try:
+        names = [p.name for p in project.tasks_dir.iterdir() if p.is_dir() and TASK_DIR_RE.match(p.name)]
+    except OSError:
+        return []
+    return sorted(names, key=lambda n: int(n[1:]))
+
+
+def board_files(project: Project) -> List[Path]:
+    return [project.board_file(t) for t in task_ids(project)]
+
+
+def replay_blackboard(project: Project, memory_md: Optional[Path] = None) -> Dict[str, Any]:
+    """Fold every ``tasks/*/board.jsonl`` of one project into {"tasks": [...], "files": {...}}.
 
     Each task also gets its work items (``items``, ``waiting_on_person``, ``held``, ``idle``;
     see ``items_view``).
@@ -149,26 +161,25 @@ def replay_blackboard(blackboard_file: Path, refs_dir: Optional[Path] = None,
     or None). Metadata (title, tags, budget, ...) is replayed from TASK_CREATED and
     TASK_UPDATED events.
 
-    files holds the project's refs/*.md, any cross-project <project>:refs/*.md
+    files holds the project's tasks/*/refs/*.md (as refs/<task>/<name>), any cross-project <project>:refs/<task>/*.md
     cited by tasks, and the shared MEMORY.md (memory_md, which lives at the
-    home root, not beside the project's refs/).
+    home root).
     Records for a task seen before its TASK_CREATED are ignored."""
-    tasks, referenced = fold_blackboard(blackboard_file)
-    return {"tasks": tasks, "files": _load_ref_files(refs_dir, memory_md, referenced)}
+    tasks, referenced = fold_blackboard(project)
+    return {"tasks": tasks, "files": _load_ref_files(project, memory_md, referenced)}
 
 
-def fold_blackboard(blackboard_file: Path) -> Tuple[List[Dict[str, Any]], set[str]]:
+def fold_blackboard(project: Project) -> Tuple[List[Dict[str, Any]], set[str]]:
     """The tasks of ``replay_blackboard`` and the refs their entries cite (what files can be opened)."""
     tasks: Dict[str, Dict[str, Any]] = {}  # insertion order = creation order
     referenced_files: set[str] = set()
 
-    records = _read_records(blackboard_file)
-    numbers = fold_task_numbers(records)
-    for seq, r in enumerate(records):
+    for owner, seq, r in ((owner, seq, r) for owner in task_ids(project)
+                          for seq, r in enumerate(_read_records(project.board_file(owner)))):
         if not isinstance(r, dict):
             continue
         tid, kind, action = r.get("task"), r.get("kind"), r.get("action")
-        if not tid or kind not in (MSG, EVENT):
+        if tid != owner or kind not in (MSG, EVENT):  # a board holds its own task's records
             continue
         if action == TASK_CREATED and tid not in tasks:
             tasks[tid] = _new_task(r)
@@ -207,12 +218,12 @@ def fold_blackboard(blackboard_file: Path) -> Tuple[List[Dict[str, Any]], set[st
 
     tasks_list = []
     for t in tasks.values():
-        apply_settings(t, read_settings(blackboard_file, t["id"]))  # the file wins over the board
+        apply_settings(t, read_settings(project.dir, t["id"]))  # the file wins over the board
         file_run = t.get("run")  # None: no settings file says; the old mechanism (tag, HOLD) does
         t["run"] = _run_of(t, t["records"])
         t["auto"] = t["run"] != RUN_IDLE
-        t["number"] = numbers.get(t["id"])
-        t["label"] = task_label(t["id"], t["number"])
+        t["number"] = task_number(t["id"])
+        t["label"] = task_label(t["id"])
         t.pop("current_turn", None)
         turns_map = t.pop("turns_map")
         t["turns"] = [{"turn": n, "entries": turns_map[n]} for n in sorted(turns_map)]
@@ -309,34 +320,24 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
 
 
 def _ref_sources(
-    refs_dir: Optional[Path],
+    project: Optional[Project],
     memory_md: Optional[Path] = None,
     referenced_files: Optional[set[str]] = None,
 ) -> Dict[str, Tuple[Path, str]]:
     """The files the file list offers, as key -> (path on disk, display name): the shared MEMORY.md,
-    the project's refs/*.md, and cross-project ``<project>:refs/*.md`` that tasks cite."""
+    every task's ``refs/*.md`` (key ``refs/<task>/<name>``), and cross-project
+    ``<project>:refs/<task>/<name>`` that tasks cite."""
     files: Dict[str, Tuple[Path, str]] = {}
-    candidates = [memory_md] if memory_md else []
-    if refs_dir:
-        if refs_dir.name == "refs":
-            candidates.append(refs_dir.parent / "MEMORY.md")
-        candidates.append(refs_dir / "MEMORY.md")
-    for mem_p in candidates:
-        if mem_p.is_file():
-            files["MEMORY.md"] = (mem_p, "MEMORY.md")
-            break
+    if memory_md and memory_md.is_file():
+        files["MEMORY.md"] = (memory_md, "MEMORY.md")
+    if project is None:
+        return files
+    for tid in task_ids(project):
+        for p in sorted(project.refs_dir(tid).glob("*.md")):
+            files[f"refs/{tid}/{p.name}"] = (p, f"{tid}/{p.name}")
 
-    if refs_dir and refs_dir.is_dir():
-        for p in sorted(refs_dir.glob("*.md")):
-            files[f"refs/{p.name}"] = (p, p.name)
-
-    pdir_root = None
-    if memory_md is not None:
-        pdir_root = memory_md.parent / "projects"
-    elif refs_dir is not None and refs_dir.parent.parent.name == "projects":
-        pdir_root = refs_dir.parent.parent
-
-    if pdir_root and pdir_root.is_dir() and referenced_files:
+    pdir_root = memory_md.parent / "projects" if memory_md is not None else project.dir.parent
+    if pdir_root.is_dir() and referenced_files:
         for ref in sorted(referenced_files):
             pid, sep, rest = ref.partition(":")
             if not (sep and rest and PROJECT_ID_RE.match(pid)):
@@ -344,9 +345,8 @@ def _ref_sources(
             other_dir = (pdir_root / pid).resolve()
             if not (other_dir / "project.json").is_file():
                 continue
-            target = (other_dir / rest).resolve()
             try:
-                target.relative_to(other_dir)
+                target = resolve_task_ref(Project(id=pid, dir=other_dir), rest)
             except ValueError:
                 continue
             if target.is_file() and target.suffix == ".md":
@@ -366,12 +366,12 @@ def _entry(key: str, name: str, content: str) -> Dict[str, Any]:
 
 
 def _load_ref_files(
-    refs_dir: Optional[Path],
+    project: Optional[Project],
     memory_md: Optional[Path] = None,
     referenced_files: Optional[set[str]] = None,
 ) -> Dict[str, Any]:
     files: Dict[str, Any] = {}
-    for key, (path, name) in _ref_sources(refs_dir, memory_md, referenced_files).items():
+    for key, (path, name) in _ref_sources(project, memory_md, referenced_files).items():
         content = _read_text(path)
         if content is not None:
             files[key] = _entry(key, name, content)
@@ -404,14 +404,14 @@ def _line_count(path: Path) -> Optional[int]:
 
 
 def ref_listing(
-    refs_dir: Optional[Path],
+    project: Optional[Project],
     memory_md: Optional[Path] = None,
     referenced_files: Optional[set[str]] = None,
 ) -> Dict[str, Any]:
     """The file list without the files: what the sidebar shows (name, lines). A listed file has
     ``lazy`` set; its text comes from ``read_ref`` when it is opened."""
     files: Dict[str, Any] = {}
-    for key, (path, name) in _ref_sources(refs_dir, memory_md, referenced_files).items():
+    for key, (path, name) in _ref_sources(project, memory_md, referenced_files).items():
         n = _line_count(path)
         if n is not None:
             files[key] = {"path": key, "filename": name, "lines": n, "lang": "markdown", "lazy": True}
@@ -419,13 +419,13 @@ def ref_listing(
 
 
 def read_ref(
-    refs_dir: Optional[Path],
+    project: Optional[Project],
     memory_md: Optional[Path],
     referenced_files: Optional[set[str]],
     key: str,
 ) -> Optional[Dict[str, Any]]:
     """One listed file with its text, or None when ``key`` is not in the listing."""
-    source = _ref_sources(refs_dir, memory_md, referenced_files).get(key)
+    source = _ref_sources(project, memory_md, referenced_files).get(key)
     content = _read_text(source[0]) if source else None
     return _entry(key, source[1], content) if source and content is not None else None
 
@@ -464,25 +464,35 @@ def settings_view(home: Path, pinned: Optional[Mapping[str, Any]] = None) -> Dic
     return {"keys": keys, "server": server, "file": str(config.config_path(home))}
 
 
-_fold_cache: Dict[str, Tuple[Tuple[int, int], List[Dict[str, Any]], set[str]]] = {}
+_fold_cache: Dict[str, Tuple[Tuple[Any, ...], List[Dict[str, Any]], set[str]]] = {}
 
 
-def cached_fold(blackboard_file: Path) -> Tuple[List[Dict[str, Any]], set[str]]:
-    """``fold_blackboard``, remembered until the file's size or modification time changes.
+def fold_signature(project: Project) -> Tuple[Any, ...]:
+    """What the fold depends on: each task board's modification time and size, in number order. A new
+    task directory changes it too, because the tuple grows."""
+    sig: List[Any] = []
+    for tid in task_ids(project):
+        try:
+            st = project.board_file(tid).stat()
+            sig.append((tid, st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append((tid, 0, 0))
+    return tuple(sig)
 
-    Several requests read the same board (the page load asks three times); only the first
-    replays it. The result is shared: callers must not change it."""
-    try:
-        st = blackboard_file.stat()
-        sig = (st.st_mtime_ns, st.st_size)
-    except OSError:
-        return fold_blackboard(blackboard_file)
-    key = str(blackboard_file)
+
+def cached_fold(project: Project) -> Tuple[List[Dict[str, Any]], set[str]]:
+    """``fold_blackboard``, remembered until a task board's size or modification time changes, or a
+    task directory appears.
+
+    Several requests read the same boards (the page load asks three times); only the first
+    replays them. The result is shared: callers must not change it."""
+    sig = fold_signature(project)
+    key = str(project.dir)
     with _cache_lock:
         hit = _fold_cache.get(key)
         if hit and hit[0] == sig:
             return hit[1], hit[2]
-    tasks, referenced = fold_blackboard(blackboard_file)
+    tasks, referenced = fold_blackboard(project)
     with _cache_lock:
         if len(_fold_cache) > 16:
             _fold_cache.clear()
@@ -515,10 +525,14 @@ def _within(path: Path, root: Path) -> Optional[Path]:
         return None
 
 
-def read_ref_diff(refs_dir: Path, path: str) -> Dict[str, Any]:
-    """A ``refs/…`` attachment (a run's ``<task>/<item>.diff``, a ``.log``, a ``.md``), read-only, inside refs_dir."""
-    target = (refs_dir / path[len("refs/"):]).resolve()
-    if _within(target, refs_dir.resolve()) is None or not target.is_file():
+def read_ref_diff(project: Project, path: str) -> Dict[str, Any]:
+    """A ``refs/<task>/…`` attachment (a run's ``<item>.diff``, a ``.log``, a ``.md``), read-only, inside
+    the task's refs directory."""
+    try:
+        target = resolve_task_ref(project, path)
+    except ValueError:
+        raise ProjectFileError(404, f"{path} not found") from None
+    if not target.is_file():
         raise ProjectFileError(404, f"{path} not found")
     if target.stat().st_size > MAX_PROJECT_FILE_BYTES * 8:
         raise ProjectFileError(413, f"{path} is too large to show")
@@ -588,27 +602,32 @@ def read_project_file(roots: List[str], path: str) -> Dict[str, Any]:
     raise ProjectFileError(404, f"{path} not found in the project's workspace")
 
 
-def find_task(blackboard_file: Path, query: str) -> str:
+def find_task(project: Project, query: str) -> str:
     """The dashboard's version of BlastEngine.find_task: an id, t12 / 12 / #12, or title
     words. Raises LookupError listing every match when several titles match, and
     UnknownTaskError (a KeyError) when nothing matches."""
-    tasks = {t["id"]: t for t in replay_blackboard(blackboard_file)["tasks"]}
+    tasks = {t["id"]: t for t in fold_blackboard(project)[0]}
     return match_task(query, tasks)
 
 
-def _append_action(blackboard_file: Path, task: str, build: Any) -> Dict[str, Any]:
+def _append_action(project: Project, task: str, build: Any) -> Dict[str, Any]:
     """Append a human action under the board's LOCK_EX, numbered like every other record of
     the task, so it never collides with an agent writing at the same time.
     ``build(meta, label, records)`` returns (kind, action, fields) from the task's replayed
     metadata, its label (tN) and its records."""
-    blackboard_file.parent.mkdir(parents=True, exist_ok=True)
-    with open(blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+    try:
+        board = project.board_file(task)
+    except ValueError:
+        raise ValueError(f"unknown task {task!r}") from None
+    if not board.parent.is_dir():
+        raise ValueError(f"unknown task {task!r}")
+    with open(board, "a+", encoding="utf-8", errors="replace") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         try:
             f.seek(0)
             records: List[Dict[str, Any]] = []
             meta: Optional[Dict[str, Any]] = None
-            for r in iter_board_records(f, blackboard_file):
+            for r in iter_board_records(f, board):
                 if not isinstance(r, dict) or r.get("task") != task or r.get("kind") not in (MSG, EVENT):
                     continue
                 if meta is None and r.get("action") == TASK_CREATED:
@@ -620,7 +639,7 @@ def _append_action(blackboard_file: Path, task: str, build: Any) -> Dict[str, An
                     apply_task_changes(meta, r.get("changes") or {})
             if meta is None:
                 raise ValueError(f"unknown task {task!r}")
-            label = task_label(task, fold_task_numbers(records).get(task))
+            label = task_label(task)
             kind, action, fields = build(meta, label, records)
             entry = new_record(kind, action, next_record_id(label, records, kind), task, **fields)
             write_locked(f, compact_record(entry))
@@ -639,7 +658,7 @@ def _human_summary(summary: Optional[str], default: str) -> str:
 TASK_STATES = ("start", "pause", "resume")
 
 
-def task_config(blackboard_file: Path, task: str, *, state: Optional[str] = None,
+def task_config(project: Project, task: str, *, state: Optional[str] = None,
                 max_cost_usd: Any = None, max_attempts: Any = ..., models: Any = None, director: Any = ...,
                 add_tags: Any = None, remove_tags: Any = None, author: str = "human") -> Dict[str, Any]:
     """A person's settings for one task, each change one record of the board.
@@ -691,13 +710,13 @@ def task_config(blackboard_file: Path, task: str, *, state: Optional[str] = None
             return EVENT, TASK_UPDATED, {"author": author, "changes": {"tags": tags},
                                          "reason": "Task settings: tags " + " ".join([f"+{t}" for t in came] + [f"-{t}" for t in went])}
         try:
-            last = _append_action(blackboard_file, task, build_tags)
+            last = _append_action(project, task, build_tags)
         except ValueError:
             if not changes and state is None:
                 raise
     if changes or state is not None:
         def build_settings(meta, label, records):
-            current = read_settings(blackboard_file, task)
+            current = read_settings(project.dir, task)
             apply_settings(meta, current)
             now = {"run": _run_of(meta, records), "max_cost_usd": meta.get("max_cost_usd"),
                    "max_attempts": meta.get("max_attempts"), "models": meta.get("models") or {},
@@ -719,17 +738,17 @@ def task_config(blackboard_file: Path, task: str, *, state: Optional[str] = None
             diff = {k: v for k, v in want.items() if now.get(k) != v and not (v is None and now.get(k) in (None, {}))}
             if not diff:
                 raise ValueError("nothing to change")
-            write_settings(blackboard_file, task, merge_settings(current, diff))
+            write_settings(project.dir, task, merge_settings(current, diff))
             fields = {"author": author, "changes": diff}
             note = {"start": "Started: the planner runs it", "pause": "Paused", "resume": "Resumed"}.get(state)
             if note:
                 fields["reason"] = note
             return EVENT, TASK_UPDATED, fields
-        last = _append_action(blackboard_file, task, build_settings)
+        last = _append_action(project, task, build_settings)
     return last
 
 
-def resolve_task(blackboard_file: Path, task: str, status: str = "RESOLVED",
+def resolve_task(project: Project, task: str, status: str = "RESOLVED",
                   summary: Optional[str] = None, author: str = "human") -> Dict[str, Any]:
     if not task:
         raise ValueError("missing task")
@@ -737,5 +756,5 @@ def resolve_task(blackboard_file: Path, task: str, status: str = "RESOLVED",
     if status not in RESOLVE_STATUSES:
         raise ValueError(f"status must be one of {', '.join(RESOLVE_STATUSES)}")
     text = _human_summary(summary, f"Task resolved as {status}")
-    return _append_action(blackboard_file, task, lambda meta, label, records: (
+    return _append_action(project, task, lambda meta, label, records: (
         MSG, "RESOLVE_TASK", {"author": author, "status": status, "summary": text}))

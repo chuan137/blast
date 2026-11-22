@@ -9,12 +9,12 @@ import pytest
 
 from blast import embeddings
 from blast.dashboard import replay_blackboard, ui_html
-from blast.core.projects import init_project
+from blast.core.projects import Project, init_project
 from fakes import FakeEmbedder
 
 DECLARE = {
     "id": "t1#1",
-    "task": "t_test1",
+    "task": "t1",
     "kind": "event", "action": "TASK_CREATED",
     "author": "human",
     "number": 1,
@@ -25,23 +25,35 @@ DECLARE = {
 
 
 def msg(n, action, **fields):
-    """A message of t_test1 (numbered t1), id t1.<n>."""
-    return {"id": f"t1.{n}", "task": "t_test1", "kind": "msg", "action": action, "author": "agent",
+    """A message of t1 (numbered t1), id t1.<n>."""
+    return {"id": f"t1.{n}", "task": "t1", "kind": "msg", "action": action, "author": "agent",
             "timestamp": 1000.0 + n, **fields}
 
 
 def event(n, action, **fields):
-    """An event of t_test1, id t1#<n>."""
-    return {"id": f"t1#{n}", "task": "t_test1", "kind": "event", "action": action,
+    """An event of t1, id t1#<n>."""
+    return {"id": f"t1#{n}", "task": "t1", "kind": "event", "action": action,
             "timestamp": 1000.0 + n, **fields}
+
+
+def write_board(project, task, text):
+    """Write a task's board.jsonl, making its directory (a claimed task)."""
+    project.board_file(task).parent.mkdir(parents=True, exist_ok=True)
+    project.board_file(task).write_text(text)
+
+
+def P(home):
+    """The Project at ``home`` (the fixture gives its directory)."""
+    return Project(id=home.name, dir=home)
 
 
 @pytest.fixture
 def home(tmp_path):
     """The only project's directory (projects/demo/) in blast home tmp_path."""
     p = init_project(tmp_path, "demo")
-    (p.refs_dir / "b_note.md").write_text("# note\nline two\n")
-    p.blackboard_file.write_text(json.dumps(DECLARE) + "\n")
+    p.refs_dir("t1").mkdir(parents=True)
+    (p.refs_dir("t1") / "b_note.md").write_text("# note\nline two\n")
+    write_board(p, "t1", json.dumps(DECLARE) + "\n")
     return p.dir
 
 
@@ -77,24 +89,24 @@ def test_state_names_each_roles_default_model(server):
 
 
 def test_replay_initial_state(home):
-    state = replay_blackboard(home / "blackboard.jsonl", home / "refs")
+    state = replay_blackboard(P(home))
     [t] = state["tasks"]
     assert (t["id"], t["budget_max_turns"], t["status"], t["total_turns"], t["total_entries"]) == (
-        "t_test1", 3, "EXPLORING", 0, 0)  # TASK_CREATED is an event, not a card
+        "t1", 3, "EXPLORING", 0, 0)  # TASK_CREATED is an event, not a card
     assert [e["action"] for e in t["events"]] == ["TASK_CREATED"] and t["label"] == "t1"
-    assert state["files"]["refs/b_note.md"]["lines"] == 2
+    assert state["files"]["refs/t1/b_note.md"]["lines"] == 2
 
 
 def test_replay_skips_torn_lines_and_undeclared_tasks(home):
-    with open(home / "blackboard.jsonl", "a") as f:
-        f.write('{"task": "t_test1", "kind": "event", "action": "TASK_UPD')  # crash mid-write
-        f.write("\n" + json.dumps({"task": "t_ghost", "kind": "msg", "action": "RESOLVE_TASK"}) + "\n")
-    [t] = replay_blackboard(home / "blackboard.jsonl")["tasks"]
+    with open(home / "tasks" / "t1" / "board.jsonl", "a") as f:
+        f.write('{"task": "t1", "kind": "event", "action": "TASK_UPD')  # crash mid-write
+        f.write("\n" + json.dumps({"task": "t29", "kind": "msg", "action": "RESOLVE_TASK"}) + "\n")
+    [t] = replay_blackboard(P(home))["tasks"]
     assert t["budget_max_turns"] == 3
 
 
-def test_missing_blackboard(tmp_path):
-    assert replay_blackboard(tmp_path / "nope.jsonl") == {"tasks": [], "files": {}}
+def test_a_project_without_tasks_replays_empty(tmp_path):
+    assert replay_blackboard(Project(id="x", dir=tmp_path / "nope")) == {"tasks": [], "files": {}}
 
 
 def test_replay_derives_incoming_links_and_unresolved_blockers(home):
@@ -102,13 +114,13 @@ def test_replay_derives_incoming_links_and_unresolved_blockers(home):
     eng = BlastEngine(str(home.parent.parent), project="demo")
     eng.declare_task("t2", "Second", author="human")
     eng.declare_task("t3", "Third", author="human")
-    eng.link_task("t_test1", add=[{"type": "blocks", "task": "t2"}, {"type": "part-of", "task": "t3"}])
+    eng.link_task("t1", add=[{"type": "blocks", "task": "t2"}, {"type": "part-of", "task": "t3"}])
     eng.link_task("t3", add=[{"type": "blocks", "task": "t2"}])
     eng.resolve_task("t3", "Done", author="human")
-    by_id = {t["id"]: t for t in replay_blackboard(home / "blackboard.jsonl")["tasks"]}
-    assert by_id["t2"]["linked_from"] == [{"type": "blocks", "task": "t_test1"}, {"type": "blocks", "task": "t3"}]
-    assert by_id["t2"]["blocked_by"] == ["t_test1"]  # t3 is RESOLVED, so only t_test1 still blocks t2
-    assert by_id["t3"]["linked_from"] == [{"type": "part-of", "task": "t_test1"}]
+    by_id = {t["id"]: t for t in replay_blackboard(P(home))["tasks"]}
+    assert by_id["t2"]["linked_from"] == [{"type": "blocks", "task": "t1"}, {"type": "blocks", "task": "t3"}]
+    assert by_id["t2"]["blocked_by"] == ["t1"]  # t3 is RESOLVED, so only t1 still blocks t2
+    assert by_id["t3"]["linked_from"] == [{"type": "part-of", "task": "t1"}]
     assert by_id["t3"]["blocked_by"] == []
 
 
@@ -153,7 +165,7 @@ def test_static_serves_only_plain_scripts_inside_the_static_folder(server, path)
 
 def test_state_ignores_query_string(server):
     code, state = call(server, "GET", "/api/state?t=123")
-    assert code == 200 and state["tasks"][0]["id"] == "t_test1"
+    assert code == 200 and state["tasks"][0]["id"] == "t1"
 
 
 def test_state_exposes_tags(server, home):
@@ -161,7 +173,7 @@ def test_state_exposes_tags(server, home):
         event(2, "TASK_UPDATED", author="agent", changes={"tags": ["ui", "infra"]}),
         event(3, "TASK_UPDATED", author="agent", changes={"tags": ["ui"]}, reason="not infra"),
     ]
-    with open(home / "blackboard.jsonl", "a") as f:
+    with open(home / "tasks" / "t1" / "board.jsonl", "a") as f:
         f.writelines(json.dumps(r) + "\n" for r in entries)
     t = task(server)
     assert t["tags"] == ["ui"]
@@ -173,7 +185,7 @@ def test_state_exposes_tags(server, home):
 
 def test_resolve_task(server):
     code, res = call(server, "POST", "/api/tasks/resolve",
-                     {"task": "t_test1", "status": "resolved", "summary": "Decision verified"})
+                     {"task": "t1", "status": "resolved", "summary": "Decision verified"})
     entry = res["entry"]
     assert code == 200 and entry["status"] == "RESOLVED"
     assert (entry["kind"], entry["id"]) == ("msg", "t1.1")
@@ -183,22 +195,22 @@ def test_resolve_task(server):
 
 def test_task_config_writes_settings_tags_and_state(server, home):
     code, res = call(server, "POST", "/api/tasks/config", {
-        "task": "t_test1", "max_cost_usd": 7.5, "max_attempts": 2,
+        "task": "t1", "max_cost_usd": 7.5, "max_attempts": 2,
         "models": {"implementer": "opus"}, "add_tags": ["ui", "Infra"], "state": "start"})
     assert code == 200, res
     t = task(server)
     assert (t["max_cost_usd"], t["max_attempts"], t["models"]) == (7.5, 2, {"implementer": "opus"})
     assert "ui" in t["tags"] and "auto" not in t["tags"] and (t["run"], t["auto"]) == ("running", True)
-    settings = json.loads((home / "tasks" / "t_test1" / "settings.json").read_text())
+    settings = json.loads((home / "tasks" / "t1" / "settings.json").read_text())
     assert settings == {"max_attempts": 2, "max_cost_usd": 7.5, "models": {"implementer": "opus"}, "run": "running", "director": "planner"}
-    code, res = call(server, "POST", "/api/tasks/config", {"task": "t_test1", "state": "pause"})
+    code, res = call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "pause"})
     assert code == 200 and task(server)["run"] == "paused"
-    assert call(server, "POST", "/api/tasks/config", {"task": "t_test1", "state": "pause"})[0] == 400  # already paused
-    assert call(server, "POST", "/api/tasks/config", {"task": "t_test1", "state": "resume"})[0] == 200
+    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "pause"})[0] == 400  # already paused
+    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "resume"})[0] == 200
     assert task(server)["run"] == "running"
     log = [e for e in task(server)["events"] if e["action"] == "TASK_UPDATED" and "run" in e["changes"]]
     assert [e["changes"].get("run") for e in log] == ["running", "paused", "running"]  # the thread's lines
-    code, res = call(server, "POST", "/api/tasks/config", {"task": "t_test1", "remove_tags": ["ui"], "max_attempts": None})
+    code, res = call(server, "POST", "/api/tasks/config", {"task": "t1", "remove_tags": ["ui"], "max_attempts": None})
     assert code == 200 and "ui" not in task(server)["tags"] and task(server)["max_attempts"] is None
 
 
@@ -207,31 +219,31 @@ def test_task_config_writes_settings_tags_and_state(server, home):
     {"add_tags": ["auto"]}, {"add_tags": "ui"}, {"add_tags": ["a"], "remove_tags": ["a"]}, {},
 ])
 def test_task_config_rejects_bad_input_and_writes_nothing(server, home, body):
-    before = (home / "blackboard.jsonl").read_text()
-    code, res = call(server, "POST", "/api/tasks/config", {"task": "t_test1", **body})
+    before = (home / "tasks" / "t1" / "board.jsonl").read_text()
+    code, res = call(server, "POST", "/api/tasks/config", {"task": "t1", **body})
     assert code == 400 and "error" in res
-    assert (home / "blackboard.jsonl").read_text() == before
+    assert (home / "tasks" / "t1" / "board.jsonl").read_text() == before
 
 
 @pytest.mark.parametrize("path,body,code", [
-    ("/api/tasks/resolve", {"task": "t_test1", "status": "MAYBE"}, 400),
+    ("/api/tasks/resolve", {"task": "t1", "status": "MAYBE"}, 400),
     ("/api/tasks/resolve", ["not", "an", "object"], 400),
     ("/api/tasks/resolve", b"not json", 400),
     ("/api/nope", {}, 404),
 ])
 def test_bad_task_requests(server, home, path, body, code):
-    before = (home / "blackboard.jsonl").read_text()
+    before = (home / "tasks" / "t1" / "board.jsonl").read_text()
     status, res = call(server, "POST", path, body)
     assert status == code and "error" in res
-    assert (home / "blackboard.jsonl").read_text() == before  # nothing written
+    assert (home / "tasks" / "t1" / "board.jsonl").read_text() == before  # nothing written
 
 
 def test_cross_site_form_post_rejected(server, home):
     # A browser form or no-cors fetch from another site can only send these types.
-    before = (home / "blackboard.jsonl").read_text()
-    status, _ = call(server, "POST", "/api/tasks/resolve", {"task": "t_test1"}, ctype="text/plain")
+    before = (home / "tasks" / "t1" / "board.jsonl").read_text()
+    status, _ = call(server, "POST", "/api/tasks/resolve", {"task": "t1"}, ctype="text/plain")
     assert status == 415
-    assert (home / "blackboard.jsonl").read_text() == before
+    assert (home / "tasks" / "t1" / "board.jsonl").read_text() == before
 
 
 def test_no_cors_headers(server):
@@ -245,7 +257,7 @@ def test_live_pushes_refresh_on_write(server):
         s.sendall(b"GET /api/live HTTP/1.1\r\nHost: x\r\n\r\n")
         head = s.recv(4096)
         assert b"200" in head.split(b"\r\n")[0] and b"text/event-stream" in head
-        call(server, "POST", "/api/tasks/resolve", {"task": "t_test1"})
+        call(server, "POST", "/api/tasks/resolve", {"task": "t1"})
         buf = head
         while b"refresh" not in buf:
             chunk = s.recv(4096)
@@ -257,7 +269,7 @@ def test_live_pushes_refresh_on_write(server):
 
 def test_projects_listed_and_state_is_per_project(start_server, home, tmp_path):
     other = init_project(tmp_path, "other")
-    other.blackboard_file.write_text(json.dumps({**DECLARE, "task": "t_other", "title": "Other"}) + "\n")
+    write_board(other, "t36", json.dumps({**DECLARE, "id": "t36#1", "task": "t36", "title": "Other"}) + "\n")
     srv = start_server(None, home=tmp_path)
 
     code, res = call(srv, "GET", "/api/projects")
@@ -267,24 +279,24 @@ def test_projects_listed_and_state_is_per_project(start_server, home, tmp_path):
     code, res = call(srv, "GET", "/api/state")  # ambiguous now
     assert code == 400 and "project" in res["error"]
     code, res = call(srv, "GET", "/api/state?project=other")
-    assert code == 200 and res["project"] == "other" and [t["id"] for t in res["tasks"]] == ["t_other"]
-    assert "refs/b_note.md" not in res["files"]  # refs belong to demo
+    assert code == 200 and res["project"] == "other" and [t["id"] for t in res["tasks"]] == ["t36"]
+    assert "refs/t1/b_note.md" not in res["files"]  # refs belong to demo
     code, res = call(srv, "GET", "/api/state?project=nope")
     assert code == 404
 
 
 def test_write_goes_to_the_named_project_only(start_server, home, tmp_path):
     other = init_project(tmp_path, "other")
-    other.blackboard_file.write_text(json.dumps(DECLARE) + "\n")  # same task id in both projects
+    write_board(other, "t1", json.dumps(DECLARE) + "\n")  # same task id in both projects
     srv = start_server(None, home=tmp_path)
-    before = (home / "blackboard.jsonl").read_text()
+    before = (home / "tasks" / "t1" / "board.jsonl").read_text()
 
-    code, res = call(srv, "POST", "/api/tasks/resolve", {"task": "t_test1"})
+    code, res = call(srv, "POST", "/api/tasks/resolve", {"task": "t1"})
     assert code == 400  # which project?
-    code, res = call(srv, "POST", "/api/tasks/resolve", {"project": "other", "task": "t_test1"})
+    code, res = call(srv, "POST", "/api/tasks/resolve", {"project": "other", "task": "t1"})
     assert code == 200 and res["project"] == "other"
-    assert (home / "blackboard.jsonl").read_text() == before
-    assert "RESOLVE_TASK" in other.blackboard_file.read_text()
+    assert (home / "tasks" / "t1" / "board.jsonl").read_text() == before
+    assert "RESOLVE_TASK" in other.board_file("t1").read_text()
 
 
 def test_state_on_an_empty_home(start_server, tmp_path):
@@ -295,22 +307,23 @@ def test_state_on_an_empty_home(start_server, tmp_path):
 
 def test_replay_buckets_unturned_records_and_cross_project_refs(home, tmp_path):
     other = init_project(tmp_path, "other")
-    (other.refs_dir / "b_cross.md").write_text("# cross\nbody\n")
+    other.refs_dir("t1").mkdir(parents=True)
+    (other.refs_dir("t1") / "b_cross.md").write_text("# cross\nbody\n")
     entries = [
         msg(1, "PROPOSE", turn=2, summary="Turn 2 proposal",
-            refs=["other:refs/b_cross.md", "other:../secret.md"]),
+            refs=["other:refs/t1/b_cross.md", "other:../secret.md"]),
         event(2, "TASK_UPDATED", author="human", changes={"budget_max_turns": 5, "status": "EXPLORING"}),
         msg(2, "RESOLVE_TASK", status="RESOLVED", summary="Resolved in turn 2"),
     ]
-    with open(home / "blackboard.jsonl", "a") as f:
+    with open(home / "tasks" / "t1" / "board.jsonl", "a") as f:
         f.writelines(json.dumps(r) + "\n" for r in entries)
-    state = replay_blackboard(home / "blackboard.jsonl", home / "refs")
+    state = replay_blackboard(P(home))
     t = state["tasks"][0]
     assert [turn["turn"] for turn in t["turns"]] == [2]  # an unturned message joins the current turn
     assert [e["id"] for e in t["turns"][0]["entries"]] == ["t1.1", "t1.2"]
     assert [e["id"] for e in t["events"]] == ["t1#1", "t1#2"] and t["budget_max_turns"] == 5
     assert [e["seq"] for e in t["turns"][0]["entries"]] == [1, 3]  # board positions, to interleave
-    assert state["files"]["other:refs/b_cross.md"]["content"] == "# cross\nbody\n"
+    assert state["files"]["other:refs/t1/b_cross.md"]["content"] == "# cross\nbody\n"
     assert "other:../secret.md" not in state["files"]
 
 
@@ -332,7 +345,7 @@ def workspace(start_server, tmp_path):
     (tmp_path / "outside.txt").write_text("outside\n")
     (root / "escape.txt").symlink_to(tmp_path / "outside.txt")
     p = init_project(home, "demo", roots=[str(root)])
-    p.blackboard_file.write_text(json.dumps(DECLARE) + "\n")
+    write_board(p, "t1", json.dumps(DECLARE) + "\n")
     return start_server(None, home=home), root
 
 
@@ -349,11 +362,11 @@ def test_workspace_file_is_served_read_only(workspace):
 def test_refs_log_attachment_is_served(workspace):
     srv, root = workspace
     p = srv.project("demo")
-    p.refs_dir.mkdir(parents=True, exist_ok=True)
-    (p.refs_dir / "t41.9_t41-js.log").write_text("ok 1\nok 2\n")
-    code, res = call(srv, "GET", "/api/file?project=demo&path=refs/t41.9_t41-js.log")
+    p.refs_dir("t1").mkdir(parents=True, exist_ok=True)
+    (p.refs_dir("t1") / "t41.9_t41-js.log").write_text("ok 1\nok 2\n")
+    code, res = call(srv, "GET", "/api/file?project=demo&path=refs/t1/t41.9_t41-js.log")
     assert code == 200 and res["content"] == "ok 1\nok 2\n" and res["lang"] == "plaintext"
-    assert call(srv, "GET", "/api/file?project=demo&path=refs/nope.log")[0] == 404
+    assert call(srv, "GET", "/api/file?project=demo&path=refs/t1/nope.log")[0] == 404
     assert call(srv, "GET", "/api/file?project=demo&path=refs/../x.log")[0] in (403, 404)
 
 
@@ -395,9 +408,9 @@ def test_workspace_file_without_roots(server):
 def test_replay_lists_cited_and_modified_workspace_files(home):
     entry = msg(1, "PROPOSE", summary="x", refs=["blast/core.py:120"],
                 files_modified=["blast/server.py", {"path": "tests/t.py"}])
-    with open(home / "blackboard.jsonl", "a") as f:
+    with open(home / "tasks" / "t1" / "board.jsonl", "a") as f:
         f.write(json.dumps(entry) + "\n")
-    t = replay_blackboard(home / "blackboard.jsonl", home / "refs")["tasks"][0]
+    t = replay_blackboard(P(home))["tasks"][0]
     assert t["files"] == ["blast/core.py:120", "blast/server.py", "tests/t.py"]
 
 
@@ -412,7 +425,7 @@ def test_state_exposes_run_models_and_usage(server, home):
         event(3, "AGENT_FINISHED", started="t1#2", outcome="ok", cost_usd=0.1,
               data={"usage": {"in": 1, "out": 2}, "models": {"claude-opus-5-5": 0.1}}),
     ]
-    with open(home / "blackboard.jsonl", "a") as f:
+    with open(home / "tasks" / "t1" / "board.jsonl", "a") as f:
         f.writelines(json.dumps(r) + "\n" for r in entries)
     run = task(server)["runs"][-1]
     assert run["item"] == "planner@init"  # the dashboard hangs a run on its item
@@ -445,14 +458,14 @@ ITEM_RECORDS = [
 
 
 def test_replay_of_a_task_without_items(home):
-    [t] = replay_blackboard(home / "blackboard.jsonl")["tasks"]
+    [t] = replay_blackboard(P(home))["tasks"]
     assert (t["items"], t["waiting_on_person"], t["held"], t["idle"]) == ([], [], None, None)
 
 
 def test_state_exposes_items_and_idle(server, home):
     records = [item(1, "a", payload={"target": "map repo", "success": "report path"}),
                msg(2, "BLOCKED", item="a", reason="dead end", summary="dead end")]
-    with open(home / "blackboard.jsonl", "a") as f:
+    with open(home / "tasks" / "t1" / "board.jsonl", "a") as f:
         f.writelines(json.dumps(r) + "\n" for r in records)
     t = task(server)
     assert [(i["key"], i["state"], i["result"], i["payload"]) for i in t["items"]] == [
@@ -480,30 +493,30 @@ def git_project(tmp_path, start_server):
     _sh(root, "add", "."), _sh(root, "commit", "-m", "init")
     home = tmp_path / "home"
     p = init_project(home, "demo", roots=[str(root)])
-    p.blackboard_file.write_text(json.dumps({**DECLARE, "worktree": True}) + "\n"
-                                 + json.dumps({**DECLARE, "id": "t2#1", "task": "t_plain", "number": 2}) + "\n")
+    write_board(p, "t1", json.dumps({**DECLARE, "worktree": True}) + "\n")
+    write_board(p, "t2", json.dumps({**DECLARE, "id": "t2#1", "task": "t2", "number": 2}) + "\n")
     return start_server(None, home=home), root
 
 
 def test_git_state_worktree(git_project):
     srv, root = git_project
-    q = "/api/git?project=demo&task=t_test1"
+    q = "/api/git?project=demo&task=t1"
     code, res = call(srv, "GET", q)  # worktree not made yet
     assert code == 200 and res["exists"] is False and res["files"] == []
-    assert res["path"] == str((root / ".worktrees" / "t_test1").resolve())
+    assert res["path"] == str((root / ".worktrees" / "t1").resolve())
 
-    wt = root / ".worktrees" / "t_test1"
-    _sh(root, "worktree", "add", "-b", "blast/t_test1", str(wt), "HEAD")
+    wt = root / ".worktrees" / "t1"
+    _sh(root, "worktree", "add", "-b", "blast/t1", str(wt), "HEAD")
     (wt / "b.txt").write_text("b\n")
     _sh(wt, "add", "."), _sh(wt, "commit", "-m", "work")
     (wt / "a.txt").write_text("changed\n")
     (wt / "new.txt").write_text("n\n")
     code, res = call(srv, "GET", q)
-    assert code == 200 and res["exists"] is True and res["branch"] == "blast/t_test1"
+    assert code == 200 and res["exists"] is True and res["branch"] == "blast/t1"
     assert (res["ahead"], res["behind"], res["merged"], res["dirty"]) == (1, 0, False, True)
     assert {f["path"]: f["status"] for f in res["files"]} == {"a.txt": "M", "new.txt": "??"}
 
-    _sh(root, "merge", "--no-ff", "-m", "merge", "blast/t_test1")
+    _sh(root, "merge", "--no-ff", "-m", "merge", "blast/t1")
     code, res = call(srv, "GET", q)
     assert res["merged"] is True and (res["ahead"], res["behind"]) == (0, 1)
     code, res = call(srv, "GET", "/api/git?project=demo&task=t1")  # label works too
@@ -513,7 +526,7 @@ def test_git_state_worktree(git_project):
 def test_git_state_plain_task_and_unknown(git_project):
     srv, root = git_project
     (root / "a.txt").write_text("dirty\n")
-    code, res = call(srv, "GET", "/api/git?project=demo&task=t_plain")
+    code, res = call(srv, "GET", "/api/git?project=demo&task=t2")
     assert code == 200 and res["exists"] and res["branch"] == "main" and res["path"] == str(root.resolve())
     assert res["files"] == [{"path": "a.txt", "status": "M"}]
     assert call(srv, "GET", "/api/git?project=demo&task=nope")[0] == 404
@@ -666,16 +679,16 @@ def test_item_action_input_errors(board):
 
 def test_state_lists_files_without_their_text_and_ref_serves_one(server, home):
     _, state = call(server, "GET", "/api/state")
-    note = state["files"]["refs/b_note.md"]
-    assert note == {"path": "refs/b_note.md", "filename": "b_note.md", "lines": 2, "lang": "markdown", "lazy": True}
-    code, ref = call(server, "GET", "/api/ref?key=refs/b_note.md")
-    assert code == 200 and ref["content"] == "# note\nline two\n" and ref["lines"] == 2 and ref["filename"] == "b_note.md"
-    (home / "refs" / "b_note.md").write_text("# note\nline two\nthree\n")  # changed on disk: the next read is fresh
-    assert call(server, "GET", "/api/ref?key=refs/b_note.md")[1]["lines"] == 3
-    assert call(server, "GET", "/api/state")[1]["files"]["refs/b_note.md"]["lines"] == 3
+    note = state["files"]["refs/t1/b_note.md"]
+    assert note == {"path": "refs/t1/b_note.md", "filename": "t1/b_note.md", "lines": 2, "lang": "markdown", "lazy": True}
+    code, ref = call(server, "GET", "/api/ref?key=refs/t1/b_note.md")
+    assert code == 200 and ref["content"] == "# note\nline two\n" and ref["lines"] == 2 and ref["filename"] == "t1/b_note.md"
+    (home / "tasks" / "t1" / "refs" / "b_note.md").write_text("# note\nline two\nthree\n")  # changed on disk: the next read is fresh
+    assert call(server, "GET", "/api/ref?key=refs/t1/b_note.md")[1]["lines"] == 3
+    assert call(server, "GET", "/api/state")[1]["files"]["refs/t1/b_note.md"]["lines"] == 3
 
 
-@pytest.mark.parametrize("key", ["", "refs/nope.md", "../blackboard.jsonl", "refs/../blackboard.jsonl", "/etc/passwd"])
+@pytest.mark.parametrize("key", ["", "refs/nope.md", "../tasks/t1/board.jsonl", "refs/t1/../board.jsonl", "refs/t1/nope.md", "tasks/t1/board.jsonl", "/etc/passwd"])
 def test_ref_only_serves_listed_files(server, key):
     code, _ = call(server, "GET", "/api/ref?key=" + key)
     assert code == 404
@@ -687,19 +700,21 @@ def test_the_board_is_replayed_again_only_when_it_changes(home, monkeypatch):
     calls = []
     real = d.fold_blackboard
     monkeypatch.setattr(d, "fold_blackboard", lambda f: calls.append(f) or real(f))
-    bb = home / "blackboard.jsonl"
-    first, _ = d.cached_fold(bb)
-    assert d.cached_fold(bb)[0] is first and len(calls) == 1
-    with open(bb, "a") as f:
+    project = P(home)
+    first, _ = d.cached_fold(project)
+    assert d.cached_fold(project)[0] is first and len(calls) == 1
+    with open(project.board_file("t1"), "a") as f:
         f.write(json.dumps(event(1, "TASK_UPDATED", changes={"tags": ["x"]})) + "\n")
-    again, _ = d.cached_fold(bb)
+    again, _ = d.cached_fold(project)
     assert len(calls) == 2 and again[0]["tags"] == ["x"]
+    write_board(project, "t2", json.dumps({**DECLARE, "id": "t2#1", "task": "t2"}) + "\n")  # a new task directory
+    assert len(d.cached_fold(project)[0]) == 2 and len(calls) == 3
 
 
 def test_cached_replay_matches_a_fresh_one(home):
     import blast.dashboard as d
     d._fold_cache.clear()
-    assert d.cached_fold(home / "blackboard.jsonl")[0] == d.replay_blackboard(home / "blackboard.jsonl")["tasks"]
+    assert d.cached_fold(P(home))[0] == d.replay_blackboard(P(home))["tasks"]
 
 
 def test_static_scripts_can_be_revalidated_with_an_etag(server):
@@ -782,8 +797,8 @@ def subprocess_out(cwd, *args):
 
 
 def _worktree_with_work(root):
-    wt = root / ".worktrees" / "t_test1"
-    _sh(root, "worktree", "add", "-b", "blast/t_test1", str(wt), "HEAD")
+    wt = root / ".worktrees" / "t1"
+    _sh(root, "worktree", "add", "-b", "blast/t1", str(wt), "HEAD")
     (wt / "a.txt").write_text("a\nmore\n")
     (wt / "b.txt").write_text("b\n")
     _sh(wt, "add", "."), _sh(wt, "commit", "-m", "work")
@@ -792,13 +807,13 @@ def _worktree_with_work(root):
 
 
 def _board(srv):
-    return [json.loads(x) for x in (srv.home / "projects" / "demo" / "blackboard.jsonl").read_text().splitlines()]
+    return [json.loads(x) for x in (srv.home / "projects" / "demo" / "tasks" / "t1" / "board.jsonl").read_text().splitlines()]
 
 
 def test_diff_api_live_worktree(git_project):
     srv, root = git_project
-    q = "/api/diff?project=demo&task=t_test1"
-    code, res = call(srv, "GET", "/api/diff?project=demo&task=t_plain")  # no worktree: nothing, not an error
+    q = "/api/diff?project=demo&task=t1"
+    code, res = call(srv, "GET", "/api/diff?project=demo&task=t2")  # no worktree: nothing, not an error
     assert code == 200 and res["source"] == "none" and res["files"] == [] and res["diff"] == "" and res["items"] == []
     code, res = call(srv, "GET", q)  # declared, not made yet: no changes
     assert code == 200 and res["source"] == "none" and res["files"] == [] and res["added"] == res["deleted"] == 0
@@ -831,9 +846,9 @@ def test_diff_api_merged_task_reads_the_recorded_commit(git_project, capsys):
     wt = _worktree_with_work(root)
     (wt / "new.txt").unlink()
     before = subprocess_out(root, "rev-parse", "HEAD")
-    _sh(root, "merge", "--no-ff", "-m", "Merge branch 'blast/t_test1'", "blast/t_test1")
+    _sh(root, "merge", "--no-ff", "-m", "Merge branch 'blast/t1'", "blast/t1")
     merge = subprocess_out(root, "rev-parse", "HEAD")
-    q = "/api/diff?project=demo&task=t_test1"
+    q = "/api/diff?project=demo&task=t1"
     code, res = call(srv, "GET", q)  # merged, worktree still there: read from the commit, nothing written
     assert res["source"] == "commit" and res["commit"] == merge
     assert {f["path"] for f in res["files"]} == {"a.txt", "b.txt"} and res["added"] == 2
@@ -841,15 +856,15 @@ def test_diff_api_merged_task_reads_the_recorded_commit(git_project, capsys):
     assert not [e for e in _board(srv) if (e.get("changes") or {}).get("merge")]
 
     # bb merged without --commit finds the merge by ancestry and writes {commit, from, base, branch}
-    assert _merged_cli(srv, "t_test1") == 0
+    assert _merged_cli(srv, "t1") == 0
     recs = [e for e in _board(srv) if (e.get("changes") or {}).get("merge")]
     assert len(recs) == 1
-    assert recs[0]["changes"]["merge"] == {"commit": merge, "from": before, "base": "main", "branch": "blast/t_test1"}
-    assert _merged_cli(srv, "t_test1") != 0  # recorded once
+    assert recs[0]["changes"]["merge"] == {"commit": merge, "from": before, "base": "main", "branch": "blast/t1"}
+    assert _merged_cli(srv, "t1") != 0  # recorded once
 
     # the worktree and the branch go, a later commit lands on main: the recorded commit still answers
     _sh(root, "worktree", "remove", "--force", str(wt))
-    _sh(root, "branch", "-d", "blast/t_test1")
+    _sh(root, "branch", "-d", "blast/t1")
     (root / "later.txt").write_text("x\n")
     _sh(root, "add", "."), _sh(root, "commit", "-m", "Merge branch 'other'")
     code, res = call(srv, "GET", q)
@@ -864,30 +879,30 @@ def test_bb_merged_with_commit(git_project):
     srv, root = git_project
     wt = _worktree_with_work(root)
     before = subprocess_out(root, "rev-parse", "HEAD")
-    _sh(root, "merge", "--no-ff", "-m", "hand merge", "blast/t_test1")
+    _sh(root, "merge", "--no-ff", "-m", "hand merge", "blast/t1")
     merge = subprocess_out(root, "rev-parse", "HEAD")
-    assert _merged_cli(srv, "t_test1", "--commit", "HEAD") == 0
+    assert _merged_cli(srv, "t1", "--commit", "HEAD") == 0
     rec = [e for e in _board(srv) if (e.get("changes") or {}).get("merge")][0]["changes"]["merge"]
-    assert rec == {"commit": merge, "from": before, "base": "main", "branch": "blast/t_test1"}
-    assert _merged_cli(srv, "t_plain", "--commit", "nope") != 0  # not a commit: nothing written
+    assert rec == {"commit": merge, "from": before, "base": "main", "branch": "blast/t1"}
+    assert _merged_cli(srv, "t2", "--commit", "nope") != 0  # not a commit: nothing written
     assert len([e for e in _board(srv) if (e.get("changes") or {}).get("merge")]) == 1
 
 
 def test_bb_merged_without_a_merge_fails(git_project):
     srv, root = git_project
     _worktree_with_work(root)
-    assert _merged_cli(srv, "t_test1") != 0
+    assert _merged_cli(srv, "t1") != 0
     assert not [e for e in _board(srv) if (e.get("changes") or {}).get("merge")]
 
 
 def test_diff_api_per_item_run_diff(git_project):
     srv, root = git_project
-    refs = srv.home / "projects" / "demo" / "refs" / "t_test1"
+    refs = srv.home / "projects" / "demo" / "tasks" / "t1" / "refs"
     refs.mkdir(parents=True)
     (refs / "work.diff").write_text("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n a\n+two\n")
     git = {"files": [{"path": "a.txt", "added": 1, "deleted": 0}], "added": 1, "deleted": 0,
-           "diff_ref": "refs/t_test1/work.diff"}
-    with open(srv.home / "projects" / "demo" / "blackboard.jsonl", "a") as f:
+           "diff_ref": "refs/t1/work.diff"}
+    with open(srv.home / "projects" / "demo" / "tasks" / "t1" / "board.jsonl", "a") as f:
         f.writelines(json.dumps(r) + "\n" for r in [
             item(1, "work", role="implementer"), item(2, "idle", role="implementer"),
             item(3, "zero", role="implementer"),
@@ -895,14 +910,14 @@ def test_diff_api_per_item_run_diff(git_project):
             event(3, "AGENT_FINISHED", started="t1#2", outcome="ok", cost_usd=0.1, data={"git": git}),
             event(4, "AGENT_STARTED", role="implementer", item="zero", pid=1, session_id="s", model="m"),
             event(5, "AGENT_FINISHED", started="t1#4", outcome="ok", cost_usd=0.1,
-                  data={"git": {"files": [], "added": 0, "deleted": 0, "diff_ref": "refs/t_test1/zero.diff"}})])
-    base = "/api/diff?project=demo&task=t_test1"
+                  data={"git": {"files": [], "added": 0, "deleted": 0, "diff_ref": "refs/t1/zero.diff"}})])
+    base = "/api/diff?project=demo&task=t1"
     code, res = call(srv, "GET", base + "&item=work")
     assert code == 200 and res["source"] == "run" and res["item"] == "work"
     assert [(f["path"], f["added"]) for f in res["files"]] == [("a.txt", 1)]
-    assert res["shared"] is False and res["diff_ref"] == "refs/t_test1/work.diff"  # old record: no shared/stat
+    assert res["shared"] is False and res["diff_ref"] == "refs/t1/work.diff"  # old record: no shared/stat
     assert res["items"] == [{"item": "work", "title": "Do work", "files": 1, "added": 1, "deleted": 0,
-                             "diff_ref": "refs/t_test1/work.diff", "shared": False, "stat": None}]
+                             "diff_ref": "refs/t1/work.diff", "shared": False, "stat": None}]
     code, res = call(srv, "GET", base + "&item=idle")  # an item that changed nothing
     assert code == 200 and res["source"] == "none" and res["files"] == []
     assert call(srv, "GET", base + "&item=nope")[0] == 404
@@ -1011,22 +1026,22 @@ def test_an_explicit_next_is_not_guessed(board):
 
 def test_auto_start_hands_a_running_manual_task_to_a_director(server, home):
     # a manual task whose items run (run=running, no director): Auto Start turns the director on
-    assert call(server, "POST", "/api/tasks/config", {"task": "t_test1", "state": "start", "director": "chair"})[0] == 200
+    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "start", "director": "chair"})[0] == 200
     t = task(server)
     assert (t["run"], t["director"]) == ("running", "chair")
-    assert call(server, "POST", "/api/tasks/config", {"task": "t_test1", "state": "start"})[0] == 400  # already auto
-    assert call(server, "POST", "/api/tasks/config", {"task": "t_test1", "director": "boss"})[0] == 400
+    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "start"})[0] == 400  # already auto
+    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "director": "boss"})[0] == 400
 
 
 def test_task_total_priority_and_step_shape(git_project):
     from blast.harness import gitstate
     srv, root = git_project
     wt = _worktree_with_work(root)
-    res = gitstate.task_total([str(root)], "t_test1")
+    res = gitstate.task_total([str(root)], "t1")
     assert res["source"] == "worktree"
     assert {f["path"] for f in res["files"]} == {"a.txt", "b.txt", "new.txt"}
     assert all({"path", "status", "added", "deleted", "hunks"} <= set(f) for f in res["files"])
-    assert gitstate.task_diff([str(root)], "t_test1")["files"] == res["files"]
+    assert gitstate.task_diff([str(root)], "t1")["files"] == res["files"]
 
 
 def test_state_runs_no_git_subprocess_even_for_a_live_worktree_task(git_project, monkeypatch):
@@ -1044,9 +1059,9 @@ def test_state_runs_no_git_subprocess_even_for_a_live_worktree_task(git_project,
 
     monkeypatch.setattr(subprocess, "Popen", spy)
     code, state = call(srv, "GET", "/api/state?project=demo")
-    assert code == 200 and {t["id"] for t in state["tasks"]} >= {"t_test1", "t_plain"}
+    assert code == 200 and {t["id"] for t in state["tasks"]} >= {"t1", "t2"}
     assert not [c for c in calls if "git" in str(c)], calls
-    code, res = call(srv, "GET", "/api/diff?project=demo&task=t_test1")   # the lazy fetch does run git
+    code, res = call(srv, "GET", "/api/diff?project=demo&task=t1")   # the lazy fetch does run git
     assert code == 200 and res["source"] == "worktree" and [c for c in calls if "git" in str(c)]
 
 
@@ -1061,8 +1076,8 @@ def _unrelated_merge(root, name):
 
 
 def _zero_commit_branch(root, with_worktree):
-    wt = root / ".worktrees" / "t_test1"
-    _sh(root, "worktree", "add", "-b", "blast/t_test1", str(wt), "HEAD")
+    wt = root / ".worktrees" / "t1"
+    _sh(root, "worktree", "add", "-b", "blast/t1", str(wt), "HEAD")
     _unrelated_merge(root, "blast/other")
     if not with_worktree:
         _sh(root, "worktree", "remove", "--force", str(wt))
@@ -1074,9 +1089,9 @@ def test_zero_commit_dirty_branch_ignores_later_unrelated_merge(git_project):
     _, root = git_project
     wt = _zero_commit_branch(root, True)
     (wt / "mine.txt").write_text("m\n")
-    st = gitstate.task_git_state([str(root)], "t_test1", True)
+    st = gitstate.task_git_state([str(root)], "t1", True)
     assert st["merge_commit"] is None and st["state"] == "active"
-    tot = gitstate.task_total([str(root)], "t_test1")
+    tot = gitstate.task_total([str(root)], "t1")
     assert tot["source"] == "worktree" and tot["commit"] is None
     assert [f["path"] for f in tot["files"]] == ["mine.txt"]
 
@@ -1084,38 +1099,38 @@ def test_zero_commit_dirty_branch_ignores_later_unrelated_merge(git_project):
 def test_dirty_worktree_beats_an_inferred_commit(git_project):
     from blast.harness import gitstate
     _, root = git_project
-    wt = root / ".worktrees" / "t_test1"
-    _sh(root, "worktree", "add", "-b", "blast/t_test1", str(wt), "HEAD")
+    wt = root / ".worktrees" / "t1"
+    _sh(root, "worktree", "add", "-b", "blast/t1", str(wt), "HEAD")
     (wt / "b.txt").write_text("b\n")
     _sh(wt, "add", "."), _sh(wt, "commit", "-m", "work")
-    _sh(root, "merge", "--no-ff", "-m", "merge", "blast/t_test1")
+    _sh(root, "merge", "--no-ff", "-m", "merge", "blast/t1")
     (wt / "late.txt").write_text("l\n")
-    assert gitstate.task_total([str(root)], "t_test1")["source"] == "worktree"
+    assert gitstate.task_total([str(root)], "t1")["source"] == "worktree"
 
 
 def test_zero_commit_branch_with_removed_worktree_has_no_merge(git_project):
     from blast.harness import gitstate
     _, root = git_project
     _zero_commit_branch(root, False)
-    st = gitstate.task_git_state([str(root)], "t_test1", True)
+    st = gitstate.task_git_state([str(root)], "t1", True)
     assert st["merge_commit"] is None and st["state"] == "removed"
-    assert gitstate.task_total([str(root)], "t_test1")["source"] == "branch"
+    assert gitstate.task_total([str(root)], "t1")["source"] == "branch"
 
 
 def test_real_merged_branch_returns_its_merge_among_later_merges(git_project):
     from blast.harness import gitstate
     _, root = git_project
-    wt = root / ".worktrees" / "t_test1"
-    _sh(root, "worktree", "add", "-b", "blast/t_test1", str(wt), "HEAD")
+    wt = root / ".worktrees" / "t1"
+    _sh(root, "worktree", "add", "-b", "blast/t1", str(wt), "HEAD")
     (wt / "b.txt").write_text("b\n")
     _sh(wt, "add", "."), _sh(wt, "commit", "-m", "work")
-    _sh(root, "merge", "--no-ff", "-m", "merge t_test1", "blast/t_test1")
+    _sh(root, "merge", "--no-ff", "-m", "merge t1", "blast/t1")
     want = _sh_out(root, "rev-parse", "HEAD")
     _sh(root, "worktree", "remove", "--force", str(wt))
     _unrelated_merge(root, "blast/other")
     _unrelated_merge(root, "blast/another")
-    tot = gitstate.task_total([str(root)], "t_test1")
-    assert gitstate.task_git_state([str(root)], "t_test1", True)["merge_commit"] == want
+    tot = gitstate.task_total([str(root)], "t1")
+    assert gitstate.task_git_state([str(root)], "t1", True)["merge_commit"] == want
     assert tot["source"] == "commit" and tot["commit"] == want
     assert [f["path"] for f in tot["files"]] == ["b.txt"]
 
@@ -1123,26 +1138,26 @@ def test_real_merged_branch_returns_its_merge_among_later_merges(git_project):
 def test_deleted_branch_is_found_by_grep(git_project):
     from blast.harness import gitstate
     _, root = git_project
-    _unrelated_merge(root, "blast/t_test1")
+    _unrelated_merge(root, "blast/t1")
     want = _sh_out(root, "rev-parse", "HEAD")
-    _sh(root, "branch", "-D", "blast/t_test1")
+    _sh(root, "branch", "-D", "blast/t1")
     _unrelated_merge(root, "blast/other")
-    assert gitstate._merge_commit(str(root), "blast/t_test1", "main") == want
+    assert gitstate._merge_commit(str(root), "blast/t1", "main") == want
 
 
 def test_diff_api_excludes_director_items(git_project):
     srv, root = git_project
-    refs = srv.home / "projects" / "demo" / "refs" / "t_test1"
+    refs = srv.home / "projects" / "demo" / "tasks" / "t1" / "refs"
     refs.mkdir(parents=True)
     (refs / "w.diff").write_text("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n a\n+two\n")
     git = {"files": [{"path": "a.txt", "added": 1, "deleted": 0}], "added": 1, "deleted": 0,
-           "diff_ref": "refs/t_test1/w.diff"}
-    with open(srv.home / "projects" / "demo" / "blackboard.jsonl", "a") as f:
+           "diff_ref": "refs/t1/w.diff"}
+    with open(srv.home / "projects" / "demo" / "tasks" / "t1" / "board.jsonl", "a") as f:
         f.writelines(json.dumps(r) + "\n" for r in [
             item(1, "work", role="implementer"), item(2, "replan", role="planner"),
             event(2, "AGENT_STARTED", role="implementer", item="work", pid=1, session_id="s", model="m"),
             event(3, "AGENT_FINISHED", started="t1#2", outcome="ok", cost_usd=0.1, data={"git": git}),
             event(4, "AGENT_STARTED", role="planner", item="replan", pid=1, session_id="s", model="m"),
             event(5, "AGENT_FINISHED", started="t1#4", outcome="ok", cost_usd=0.1, data={"git": git})])
-    code, res = call(srv, "GET", "/api/diff?project=demo&task=t_test1")
+    code, res = call(srv, "GET", "/api/diff?project=demo&task=t1")
     assert code == 200 and [i["item"] for i in res["items"]] == ["work"]

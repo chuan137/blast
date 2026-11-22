@@ -35,12 +35,12 @@ def engine(tmp_path):
     return bound_engine(str(tmp_path), embedder=FakeEmbedder())
 
 
-def _task(engine, tid="t_runs", budget=4):
+def _task(engine, tid="t44", budget=4):
     engine.declare_task(tid, title="Runs", budget_max_turns=budget)
     return tid
 
 
-def _item_task(engine, tid="t_runs"):
+def _item_task(engine, tid="t44"):
     """An auto task with one explorer work item ``work``."""
     engine.declare_task(tid, title="Runs", auto=True)
     engine.add_items(tid, [Item("work", "Work", EXPLORER)], roles={EXPLORER: RoleTraits()}, author="human")
@@ -142,7 +142,7 @@ def test_launch_returning_none_writes_nothing(engine):
 
 
 def test_active_run_status_is_recorded_per_task(engine):
-    a, b = _task(engine, "t_a"), _task(engine, "t_b")
+    a, b = _task(engine, "t13"), _task(engine, "t18")
     _start(engine, a, cwd="/repo")
     _start(engine, b, cwd="/repo")
     assert len(active_runs(_state(engine, a)["entries"], alive=ALIVE)) == 1
@@ -158,14 +158,14 @@ def test_claim_run_revalidates_and_records_the_item_run(engine):
     assert started is not None and started["action"] == AGENT_STARTED and started["item"] == "work"
     assert _state(engine, tid)["entries"][-1]["id"] == started["id"]
 
-    before = engine.blackboard_file.read_bytes()
+    before = engine.board_file(tid).read_bytes()
     launched = []
     rejected = engine.claim_run(
         tid, EXPLORER, lambda task_state, tasks: launched.append(True), timeout=60,
         validate=lambda task_state: False,
     )
     assert rejected is None and launched == []
-    assert engine.blackboard_file.read_bytes() == before
+    assert engine.board_file(tid).read_bytes() == before
 
 
 def test_finish_run_validates(engine):
@@ -643,10 +643,10 @@ def test_run_records_git_snapshot(tmp_path, engine, project_root):
     files = {f["path"]: f for f in git["files"]}
     assert files["a.txt"]["added"] == 2 and files["new.txt"]["added"] == 1
     assert git["added"] == 3 and "a.txt" in git["stat"]
-    diff = (engine.refs_dir.parent / git["diff_ref"]).read_text()
+    diff = engine.resolve_ref_path(git["diff_ref"]).read_text()
     assert "+three" in diff and "+fresh" in diff
     assert git["diff_ref"] == f"refs/{tid}/work.diff"
-    view = replay_blackboard(engine.blackboard_file)
+    view = replay_blackboard(engine.project)
     assert view["tasks"][0]["items"][0]["git"]["diff_ref"] == git["diff_ref"]
     assert view["tasks"][0]["runs"][0]["git"]["added"] == 3
 
@@ -739,7 +739,7 @@ def turns(tmp_path, engine, project_root):
         plan.write_text(" ".join([*plan.read_text().split(), *steps]))
         sched = Scheduler(tmp_path, alive=DEAD)
         sched.max_attempts = DEFAULT_MAX_ATTEMPTS  # the server's default: the item's own is 3
-        return sched.run_once(TEST_PROJECT, "t_runs", spec)
+        return sched.run_once(TEST_PROJECT, "t44", spec)
     return run, seen
 
 
@@ -858,7 +858,7 @@ def _question_task(engine, cwd, session="s-p", outcome="ok"):
     """An auto task whose planner item ``p`` ran in ``cwd`` (session ``session``, ``outcome``) and asked
     question ``q``, with one reply on it."""
     from blast.core.items import comment_work
-    tid = "t_q"
+    tid = "t39"
     engine.declare_task(tid, title="Questions", auto=True)
     engine.add_items(tid, [Item("p", "Plan", "planner")], roles=PLAN_ROLES, from_handler=True)
     if session:
@@ -981,7 +981,7 @@ def _persons_question(engine, cwd):
     """A task driven by hand with question ``q`` a person added (no ``by``), hanging under a
     CHECKPOINT, with one reply."""
     from blast.core.items import comment_work
-    tid = "t_pq"
+    tid = "t38"
     engine.declare_task(tid, title="By hand")
     pid = engine.checkpoint_task(tid, "Findings.", author="claude-explorer")
     engine.add_items(tid, [Item("q", "Which deck?", "human", under=pid)], roles=PLAN_ROLES, author="human")
@@ -1039,7 +1039,7 @@ def _explorer(script, seen):
 
 def _asked_task(engine, cwd):
     """Item ``w`` ran (session ``s-w``) and asked; a person replied (open: the dashboard's default)."""
-    tid = "t_a"
+    tid = "t13"
     engine.declare_task(tid, title="Asked", auto=True)
     engine.add_items(tid, [Item("w", "Work", "explorer")], roles=PLAN_ROLES, from_handler=True)
     s = _start(engine, tid, role="explorer", cwd=cwd, item="w", launch=_launch(session_id="s-w"))

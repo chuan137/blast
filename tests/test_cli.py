@@ -308,8 +308,8 @@ def test_worker_report_ends_its_item(run, engine):
     rep = _entries(engine)[-1]
     assert rep["action"] == "REPORT" and rep["item"] == "a" and "step" not in rep and "plan" not in rep
     assert rep["form"]["findings"] == "12 MB RSS"
-    assert rep["refs"] == [f"refs/{rep['id']}-handoff.md"]
-    assert (engine.project_dir / rep["refs"][0]).read_text() == "the numbers\n"
+    assert rep["refs"] == [f"refs/t1/{rep['id']}-handoff.md"]
+    assert engine.resolve_ref_path(rep["refs"][0]).read_text() == "the numbers\n"
     assert f"recorded {rep['id']}" in out and "next: item a is done: its run is over" in out
     assert _state(engine, "a") == "done" and _state(engine, "b") == "ready"  # the dependant starts at once
     code, _, err = run("bb", "report", "--summary", "Again.", "--field", "findings=again", item="a")
@@ -338,14 +338,14 @@ def test_report_takes_item_from_flag_and_needs_one(run, engine):
 
 def test_worker_blocked_is_a_valid_end(run, engine):
     _items_task(engine, Item("a", "A", "explorer"), Item("b", "B", "explorer", after=("a",)))
-    before = engine.blackboard_file.read_bytes()
+    before = engine.board_file("t1").read_bytes()
     code, _, err = run("bb", "report", "--blocked", item="a")
     assert code == 2 and "--blocked needs --reason" in err
     code, _, err = run("bb", "report", "--blocked", "--reason", "x", "--summary", "y", item="a")
     assert code == 2 and "--blocked takes only --reason, not --summary" in err
     code, _, err = run("bb", "report", "--reason", "x", "--summary", "y", item="a")
     assert code == 2 and "--reason goes with --blocked" in err
-    assert engine.blackboard_file.read_bytes() == before
+    assert engine.board_file("t1").read_bytes() == before
     code, out, err = run("bb", "report", "--blocked", "--reason", "No benchmark exists.", item="a")
     assert code == 0, err
     blk = _entries(engine)[-1]
@@ -356,12 +356,12 @@ def test_worker_blocked_is_a_valid_end(run, engine):
 
 def test_worker_report_may_not_direct(run, engine):
     _items_task(engine, Item("a", "A", "explorer"))
-    before = engine.blackboard_file.read_bytes()
+    before = engine.board_file("t1").read_bytes()
     for extra in (["--items", '[{"key": "x", "title": "X", "role": "explorer"}]'], ["--retry", "a"],
                   ["--drop", "a"], ["--close", "resolved"]):
         code, _, err = run("bb", "report", "--summary", "Done.", *extra, item="a")
         assert code == 3 and "which does not direct" in err and "nothing was written" in err, extra
-    assert engine.blackboard_file.read_bytes() == before
+    assert engine.board_file("t1").read_bytes() == before
 
 
 def test_director_report_round_trip(run, engine, tmp_path):
@@ -446,11 +446,11 @@ def test_director_report_round_trip(run, engine, tmp_path):
 ])
 def test_director_report_validation_errors_write_nothing(run, engine, args, code, message):
     _items_task(engine, Item("old", "Old", "explorer"))
-    before = engine.blackboard_file.read_bytes()
+    before = engine.board_file("t1").read_bytes()
     got, _, err = run("bb", "report", "--summary", "Plan.", *args, item=PLANNER_KEY)
     assert got == code and message in err, err
-    assert engine.blackboard_file.read_bytes() == before
-    assert not list(engine.refs_dir.glob("*")) if engine.refs_dir.exists() else True
+    assert engine.board_file("t1").read_bytes() == before
+    assert not list(engine.refs_dir("t1").glob("*")) if engine.refs_dir("t1").exists() else True
 
 
 def test_director_report_attachment_is_removed_when_refused(run, engine):
@@ -458,7 +458,7 @@ def test_director_report_attachment_is_removed_when_refused(run, engine):
     code, _, err = run("bb", "report", "--summary", "Plan.", "--attach", "my analysis",
                        "--items", '[{"key": "a", "title": "A", "role": "explorer", "after": ["x"]}]', item=PLANNER_KEY)
     assert code == 3 and "unknown item 'x'" in err
-    assert not engine.refs_dir.exists() or not list(engine.refs_dir.glob("*"))
+    assert not engine.refs_dir("t1").exists() or not list(engine.refs_dir("t1").glob("*"))
 
 
 def test_final_director_must_close(run, engine):
@@ -497,7 +497,7 @@ def test_show_a_worker_item(run, engine):
     assert "payload:\n  - target: compare with A\n  - success: a table" in out
     assert f"- `a` (REPORT {rep['id']}):\n" in out
     assert "    A uses 12 MB.\n\n    Measured with bench/rss.py.\n    findings: 12 MB\n" in out
-    assert f"    handoff: refs/{rep['id']}-handoff.md\n" in out
+    assert f"    handoff: refs/t1/{rep['id']}-handoff.md\n" in out
     assert "    diff:" not in out   # the step changed no file: no diff line
     assert "next: end item b: blast bb report --summary" in out
     assert "why:" not in out and "PLAN" not in out
@@ -668,7 +668,7 @@ def test_person_adds_items_with_and_without_a_key(run, engine):
 
 def test_add_refusals_write_nothing(run, engine):
     _gated(engine)
-    before = engine.blackboard_file.read_bytes()
+    before = engine.board_file("t1").read_bytes()
     for argv, msg in ((["Plan again", "--role", "planner"], "only the task handler may add 'planner'"),
                       (["X", "--role", "wizard"], "unknown role 'wizard'"),
                       (["X", "--role", "explorer", "--after", "nope"], "waits for unknown item 'nope'"),
@@ -678,7 +678,7 @@ def test_add_refusals_write_nothing(run, engine):
         assert code == 3 and msg in err and "nothing was written" in err, (argv, err)
     code, _, err = run("bb", "add", "X", "--role", "explorer", "--payload", "{bad")
     assert code == 2 and "--payload is not valid JSON" in err
-    assert engine.blackboard_file.read_bytes() == before
+    assert engine.board_file("t1").read_bytes() == before
 
 
 def test_person_drops_and_retries_items(run, engine):
@@ -693,14 +693,14 @@ def test_person_drops_and_retries_items(run, engine):
     assert code == 0, err
     assert _last(engine, "RETRY")["item"] == "c" and _state(engine, "c") == "ready"
     assert "attempt count restarts" in out
-    before = engine.blackboard_file.read_bytes()
+    before = engine.board_file("t1").read_bytes()
     code, _, err = run("bb", "retry", "c")
     assert code == 3 and "is open, not blocked" in err  # the table refuses it, speaking the stored state
     code, _, err = run("bb", "drop", "t1/zz", "--reason", "x")
     assert code == 3 and "has no item 'zz'" in err
     code, _, err = run("bb", "drop", "c")
     assert code == 2 and "needs --reason" in err
-    assert engine.blackboard_file.read_bytes() == before
+    assert engine.board_file("t1").read_bytes() == before
     assert "prompt" not in _last(engine, "RETRY")
 
 
@@ -738,10 +738,10 @@ def test_person_pauses_and_resumes_a_task_with_set(run, engine):
     assert code == 0, err
     assert _last(engine, "TASK_UPDATED")["reason"] == "Lunch." and "t1 is held: nothing new starts" in out
     assert _state(engine, "lru") == "waiting"
-    before = engine.blackboard_file.read_bytes()
+    before = engine.board_file("t1").read_bytes()
     code, out, _ = run("set", "--run", "pause")  # already paused: nothing to write
     assert code == 0 and out.startswith("no change")
-    assert engine.blackboard_file.read_bytes() == before
+    assert engine.board_file("t1").read_bytes() == before
     code, out, err = run("set", "--run", "resume")
     assert code == 0, err
     assert _last(engine, "TASK_UPDATED")["changes"] == {"run": "running"} and _state(engine, "lru") == "ready"
@@ -759,12 +759,12 @@ def test_set_changes_cost_attempts_and_models_and_refuses_bad_values(run, engine
     code, out, _ = run("set", "--model", "explorer=", "--max-attempts", "each")  # back to the defaults
     assert code == 0 and engine.get_blackboard_state("t1")["models"] == {"implementer": "opus"}
     assert engine.get_blackboard_state("t1")["max_attempts"] is None
-    before = engine.blackboard_file.read_bytes()
+    before = engine.board_file("t1").read_bytes()
     for bad in (("--max-cost", "-1"), ("--max-attempts", "0"), ("--max-attempts", "many"), ("--model", "implementer=gpt"),
                 ("--model", "nobody=opus"), ("--model", "implementer")):
         code, _, err = run("set", *bad)
         assert code == 2 and err, bad
-    assert engine.blackboard_file.read_bytes() == before
+    assert engine.board_file("t1").read_bytes() == before
 
 
 def test_link_adds_typed_links_and_refuses_bad_ones(run, engine):
@@ -1322,7 +1322,7 @@ def test_attach_accepts_inline_text_and_at_prefixed_files(run, engine, tmp_path)
     assert len(rep["refs"]) == 2
     assert any(r.endswith(".log") for r in rep["refs"])
     md_ref = next(r for r in rep["refs"] if r.endswith("-handoff.md"))
-    assert "### Notes" in (engine.project_dir / md_ref).read_text(encoding="utf-8")
+    assert "### Notes" in engine.resolve_ref_path(md_ref).read_text(encoding="utf-8")
 
 
 def test_yield_hands_children_to_the_harness_and_ask_is_a_human_child(run, engine):
@@ -1353,16 +1353,16 @@ def test_report_has_no_handoff_flag_and_attach_is_the_one_attachment_path(run, e
     """--handoff is gone (docs/design/step-outputs-and-diff.md): argparse refuses it and writes nothing;
     --attach saves inline text as the REPORT's handoff ref, and an old record's handoff ref still shows."""
     _items_task(engine, Item("a", "Measure A", "explorer"), Item("b", "Use A", "explorer", after=("a",)))
-    before = engine.blackboard_file.read_bytes()
+    before = engine.board_file("t1").read_bytes()
     with pytest.raises(SystemExit):
         run("bb", "report", "--summary", "A.", "--field", "findings=x", "--handoff", "notes", item="a")
-    assert engine.blackboard_file.read_bytes() == before
+    assert engine.board_file("t1").read_bytes() == before
     code, _, err = run("bb", "report", "--summary", "A.", "--field", "findings=x", "--attach", "notes", item="a")
     assert code == 0, err
     rep = _entries(engine)[-1]
-    assert rep["refs"] == [f"refs/{rep['id']}-handoff.md"]
+    assert rep["refs"] == [f"refs/t1/{rep['id']}-handoff.md"]
     code, out, err = run("bb", "show", item="b")
-    assert code == 0 and f"    handoff: refs/{rep['id']}-handoff.md" in out, err
+    assert code == 0 and f"    handoff: refs/t1/{rep['id']}-handoff.md" in out, err
 
 
 def test_show_prints_each_steps_diff_and_the_task_total(run, engine):

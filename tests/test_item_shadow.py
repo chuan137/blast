@@ -68,7 +68,7 @@ def test_random_walks_through_the_write_paths_agree(engine, seed):
     """Whatever order the write paths are called in, what they store is what the record order says
     (but for the known case below, which the check leaves out)."""
     tid = _walk(engine, random.Random(seed), 80)
-    assert shadow.check_board(engine.blackboard_file) == []
+    assert shadow.check_board(engine.board_file("t1")) == []
     t = engine.get_blackboard_state(tid)
     assert all(it.get("state") for it in fold(t["entries"] + t["patches"]).values())
 
@@ -158,7 +158,7 @@ def test_the_check_reports_a_wrong_a_missing_and_a_disagreeing_patch(engine):
     engine.declare_task(None, title="T")
     engine.add_items("t1", [Item("a", "A", "explorer")], roles=ROLES)
     engine.block_item("t1", "a", "Q?")
-    path = engine.blackboard_file
+    path = engine.board_file("t1")
     good = path.read_text()
     assert shadow.check_board(path) == []
     path.write_text(good.replace('"state": "blocked"', '"state": "done"'))

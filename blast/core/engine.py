@@ -13,12 +13,14 @@ from .projects import (
     Project,
     UnknownProjectError,
     default_home,
+    resolve_task_ref,
     list_projects,
     load_project,
     no_project_hint,
 )
 from .blackboard import BlackboardMixin
 from .common import (
+    TASK_ID_RE,
     TASK_PREFIX,
     append_record,
     deterministic_learning_id,
@@ -84,7 +86,7 @@ class BaseEngine:
 
 class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
     """One BLAST_HOME. Long-term memory lives at the home root and is shared; the
-    blackboard and refs/ belong to a project (``projects/<id>/``).
+    boards and refs belong to a task (``projects/<id>/tasks/t<n>/``).
 
     ``project`` binds the engine to a registered project (default ``$BLAST_PROJECT``).
     An unbound engine still serves long-term memory; blackboard calls raise
@@ -178,7 +180,7 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
 
         - ``t12.3`` / ``t12#3``  message / event on this project's board (``#12.3`` = t12.3)
         - ``e_...``            long-term memory event (shared by every project)
-        - ``refs/<file>`` etc. file under this project's directory
+        - ``refs/<task>/<file>`` file under that task's directory (``tasks/<task>/refs/``)
         - ``MEMORY.md``        the shared long-term memory view
         - ``<project>:<ref>``  any of the above, in another project of this home
         """
@@ -217,20 +219,18 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
                 return None
 
         if "/" not in ref:
-            # Board records by id: t12.3 (message), t12#3 (event), or #12.3 for t12.3.
+            # Board records by id: t12.3 (message), t12#3 (event), or #12.3 for t12.3. Only t12's
+            # board is opened.
             eid = TASK_PREFIX + ref[1:] if ref.startswith("#") else ref
-            entry = self.get_blackboard_state()["entries"].get(eid)
+            task = re.split(r"[.#]", eid, maxsplit=1)[0]
+            state = self._replay(task) if TASK_ID_RE.match(task) else None
+            entry = state["entries"].get(eid) if state else None
             if entry:
                 return {"type": "blackboard_entry", "id": eid, "record": entry, "project": self.project_id}
             if ref.startswith("#") or re.fullmatch(rf"{TASK_PREFIX}\d+[.#]\d+", eid):
                 return None
 
-        base = self.project_dir
-        target_path = (base / ref).resolve()
-        try:
-            target_path.relative_to(base.resolve())
-        except ValueError:
-            raise ValueError(f"path traversal outside the project directory is forbidden: {ref!r}")
+        target_path = self.resolve_ref_path(ref)
         if target_path.is_file():
             try:
                 content = target_path.read_text(encoding="utf-8", errors="replace")
@@ -238,3 +238,8 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
             except OSError:
                 return None
         return None
+
+    def resolve_ref_path(self, ref: str) -> Path:
+        """The file ``refs/<task>/<rest>`` names: ``tasks/<task>/refs/<rest>`` of this project. ValueError
+        for a path that climbs out of that directory and for any other relative path."""
+        return resolve_task_ref(self._bound(), ref)

@@ -86,8 +86,9 @@ def hook_stop(role: str, stdin=None, env=None) -> Optional[str]:
         return None
     try:
         eng = BlastEngine(root_dir=env.get("BLAST_HOME"), project=env.get("BLAST_PROJECT"))
-        t = eng.get_blackboard_state()["tasks"].get(task)
-        if t is None:
+        try:
+            t = eng.get_blackboard_state(task)  # only this task's board
+        except KeyError:
             return None
         item = env.get("BLAST_ITEM")
         if in_comment_turn(env):  # a comment turn answers in its final message and owes the board nothing

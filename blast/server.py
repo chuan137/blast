@@ -27,7 +27,7 @@ Embeddings (used by RemoteEmbedder):
 Dashboard (one server serves every project of the home):
     GET  /                          inspector UI
     GET  /api/projects              [{"id", "name", "repo", "repos", "roots", "open_tasks"}, ...]
-    GET  /api/state?project=ID      that project's tasks, replayed from its blackboard.jsonl; each
+    GET  /api/state?project=ID      that project's tasks, folded from its tasks/*/board.jsonl; each
                                     with its work items by state ("items", "waiting_on_person",
                                     "held", "idle"; blast.dashboard.items_view)
     GET  /api/git?project=ID&task=T  the task's worktree (or checkout) now: path, exists, branch, dirty
@@ -373,7 +373,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _projects(self) -> None:
         out = []
         for p in list_projects(self.server.home):
-            tasks, _ = dashboard.cached_fold(p.blackboard_file)
+            tasks, _ = dashboard.cached_fold(p)
             out.append(p.to_dict() | {"open_tasks": sum(1 for t in tasks if t["status"] == "EXPLORING")})
         legacy = legacy_board(self.server.home)
         self._json(200, {"projects": out, "legacy_board": str(legacy) if legacy else None})
@@ -384,9 +384,9 @@ class _Handler(BaseHTTPRequestHandler):
         if not pid and not list_projects(srv.home):
             return self._json(200, {"project": None, "tasks": [], "files": {}})
         p = srv.project(pid)
-        tasks, referenced = dashboard.cached_fold(p.blackboard_file)
+        tasks, referenced = dashboard.cached_fold(p)
         # the file list without the files: a file's text is asked for when it is opened (/api/ref)
-        files = dashboard.ref_listing(p.refs_dir, srv.home / "MEMORY.md", referenced)
+        files = dashboard.ref_listing(p, srv.home / "MEMORY.md", referenced)
         # what each role's "default" is on this server (the cached tasks are shared: copy, don't edit)
         defaults = dashboard.model_defaults(getattr(srv.scheduler, "specs", None))
         tasks = [{**t, "model_defaults": defaults} for t in tasks]
@@ -399,11 +399,11 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, {"project": p.id, "tasks": tasks, "files": files})
 
     def _ref(self) -> None:
-        """The text of one file in the state's file list (MEMORY.md, refs/*.md, cross-project refs)."""
+        """The text of one file in the state's file list (MEMORY.md, tasks/*/refs/*.md as refs/<task>/<name>, cross-project refs)."""
         srv = self.server
         p = srv.project(self._query("project"))
-        _, referenced = dashboard.cached_fold(p.blackboard_file)
-        entry = dashboard.read_ref(p.refs_dir, srv.home / "MEMORY.md", referenced, self._query("key") or "")
+        _, referenced = dashboard.cached_fold(p)
+        entry = dashboard.read_ref(p, srv.home / "MEMORY.md", referenced, self._query("key") or "")
         if entry is None:
             raise HTTPError(404, "not a listed file")
         self._json(200, entry)
@@ -414,12 +414,12 @@ class _Handler(BaseHTTPRequestHandler):
         path = self._query("path") or ""
         if path.startswith("refs/"):  # a run's diff or an attached log/doc, written by the harness
             try:
-                self._json(200, dashboard.read_ref_diff(p.refs_dir, path))
+                self._json(200, dashboard.read_ref_diff(p, path))
                 return
             except dashboard.ProjectFileError as e:
                 if e.code != 404 or path.endswith(".diff"):
                     raise HTTPError(e.code, str(e))
-                # not in refs_dir: fall through to a workspace file literally named refs/…
+                # not in the task's refs: fall through to a workspace file literally named refs/…
         try:
             self._json(200, dashboard.read_project_file(p.roots, path))
         except dashboard.ProjectFileError as e:
@@ -430,7 +430,7 @@ class _Handler(BaseHTTPRequestHandler):
         srv = self.server
         p = srv.project(self._query("project"))
         ident = self._query("task") or ""
-        tasks, _ = dashboard.cached_fold(p.blackboard_file)
+        tasks, _ = dashboard.cached_fold(p)
         t = next((t for t in tasks if ident in (t["id"], t.get("label"))), None)
         if t is None:
             raise HTTPError(404, f"unknown task {ident!r}")
@@ -441,7 +441,7 @@ class _Handler(BaseHTTPRequestHandler):
         srv = self.server
         p = srv.project(self._query("project"))
         ident, key = self._query("task") or "", self._query("item")
-        tasks, _ = dashboard.cached_fold(p.blackboard_file)
+        tasks, _ = dashboard.cached_fold(p)
         t = next((t for t in tasks if ident in (t["id"], t.get("label"))), None)
         if t is None:
             raise HTTPError(404, f"unknown task {ident!r}")
@@ -458,7 +458,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, gitstate._diff_result(t["id"], "none", "", item=key, items=items))
                 return
             try:
-                text = dashboard.read_ref_diff(p.refs_dir, it["diff_ref"])["content"]
+                text = dashboard.read_ref_diff(p, it["diff_ref"])["content"]
             except dashboard.ProjectFileError as e:
                 raise HTTPError(e.code, str(e))
             self._json(200, gitstate._diff_result(t["id"], "run", text, item=key, items=items,
@@ -472,8 +472,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, res)
 
     def _live(self) -> None:
-        """Push a refresh event whenever the project's blackboard.jsonl changes."""
-        board = self.server.project(self._query("project")).blackboard_file
+        """Push a refresh event whenever a task board of the project changes or a task directory appears."""
+        project = self.server.project(self._query("project"))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -481,11 +481,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.close_connection = True  # stream has no length; end it with the socket
 
         def stamp():
-            try:
-                st = board.stat()
-                return (st.st_mtime_ns, st.st_size)
-            except FileNotFoundError:
-                return None
+            return dashboard.fold_signature(project)
 
         last, last_write = stamp(), time.monotonic()
         try:
@@ -587,7 +583,7 @@ class _Handler(BaseHTTPRequestHandler):
         p = self.server.project(pid)
         # Same rules as the CLI: an id, t12 / 12 / #12, or title words.
         try:
-            tid = dashboard.find_task(p.blackboard_file, task)
+            tid = dashboard.find_task(p, task)
         except KeyError:
             raise HTTPError(404, f"unknown task {task} in project {p.id}")
         except LookupError as e:  # several titles match: the message lists each one
@@ -596,7 +592,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _task_action(self, p: Project, fn: Callable[..., Dict[str, Any]], **kwargs: Any) -> None:
         try:
-            entry = fn(p.blackboard_file, **kwargs)
+            entry = fn(p, **kwargs)
         except ValueError as e:
             raise HTTPError(400, str(e))
         log.info("%s %s:%s (record %s)", entry["action"], p.id, entry["task"], entry["id"])

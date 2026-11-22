@@ -25,7 +25,7 @@ def state(engine, tid):
 
 
 def test_a_run_without_an_item_is_refused(tmp_path):
-    ctx = RunContext(home=tmp_path, project=TEST_PROJECT, task="t_1", role=REVIEWER, author=REVIEWER_AUTHOR,
+    ctx = RunContext(home=tmp_path, project=TEST_PROJECT, task="t11", role=REVIEWER, author=REVIEWER_AUTHOR,
                      cwd=str(tmp_path), work={"kind": "turn", "entry": None}, session_id="sid-1", resume=False)
     with pytest.raises(ValueError, match="work items only"):
         build_command(ctx)
@@ -39,7 +39,7 @@ def _hook(tmp_path, tid, **data):
 
 def test_hook_is_silent_outside_reviewer_sessions(tmp_path):
     assert hook_stop(io.StringIO("{}"), {}) is None
-    assert hook_stop(io.StringIO("not json"), {"BLAST_TASK": "t_x", "BLAST_HOME": str(tmp_path)}) is None
+    assert hook_stop(io.StringIO("not json"), {"BLAST_TASK": "t52", "BLAST_HOME": str(tmp_path)}) is None
 
 
 # -- work items ------------------------------------------------------------------------------

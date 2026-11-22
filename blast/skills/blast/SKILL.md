@@ -8,7 +8,7 @@ allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bas
 # Blast board (`/blast`)
 
 Each project has an append-only board at
-`$BLAST_HOME/projects/<id>/blackboard.jsonl`; long-term memory is shared.
+`$BLAST_HOME/projects/<id>/tasks/t<n>/board.jsonl`; long-term memory is shared.
 Never edit the board file directly. Use the `blast` CLI (or `uv run blast ...`
 inside the repo), which enforces item, turn and budget rules. Set
 `BLAST_AUTHOR` to your role or pass `--author`. Exit code 3 means a write was
@@ -34,7 +34,7 @@ When invoked as `/blast $ARGUMENTS`:
      - Any other open item to reply to: clear a block, or follow up on a done one (`blast bb reply <task>/<key> --summary "..." [--fresh]`)
 
 3. **`<task>/<key>` or `work <task>/<key>` (e.g. `/blast t12/audit`):**
-   - Run `blast bb show <task> --item <key>` to load the item's payload (target, `Success:` criterion) and the reports of the items it waits for; open cited handoffs or attachments with `blast bb ref refs/<file>`.
+   - Run `blast bb show <task> --item <key>` to load the item's payload (target, `Success:` criterion) and the reports of the items it waits for; open cited handoffs or attachments with `blast bb ref refs/<task>/<file>`.
    - If it prints a `worktree:` line, `cd` into that path before editing, so the item's changes land with the rest of the task. If the worktree is not made yet, create it with `git worktree add <path> -b blast/<task>` (or check out the existing branch).
    - If the item is waiting for a person (it asked, or awaits approval), ask the user what they decide (if not already given), then resolve it: `blast bb settle <task>/<key> --note "<answer>"`, or `blast bb approve <task>/<key>`. A `blast bb reply` only discusses it.
    - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "..."` (the summary is the commit message; the harness records the diff; `--attach "..."` only for evidence that does not fit) (or `blast bb ask "..."` when a person's decision would unblock it: it yields a `human` question card, the person may discuss it with `blast bb reply` and answers by reporting the card, and your item then resumes in this session with the answer; or `--blocked --reason "..."` when the success criterion cannot be met).
@@ -81,7 +81,7 @@ blast bb reply <task>/<key> --mode reject --summary "..."   # refuse (approve|se
 blast bb reply <task>/<key> --summary "..." [--fresh]   # reply to any open item (see below)
 blast bb drop|retry <task>/<key>                     # cancel with dependants / re-run a blocked item
 blast bb report [task] [--item k] --summary "..." [--attach "..."]  # end an item ($BLAST_ITEM or --item); --blocked --reason; `blast bb ask "..."` yields a question for a person
-blast bb ref t12.3|e_...|refs/<file>                 # open cited evidence
+blast bb ref t12.3|e_...|refs/<task>/<file>                 # open cited evidence
 blast mem query "..." [--scope all]                  # search long-term memory
 ```
 
@@ -176,7 +176,7 @@ passed via `--item <key>`):
   follow-up (the item reopens; its dependants that are done stay done), on a running item it waits
   for the run to end, on an item that never ran it adds to the brief. The next run resumes the
   item's latest session with the reply and does not count as an attempt; `--fresh` starts a new
-  session instead. In the text, `@key` points at another item's latest report and `[[refs/<file>]]`
+  session instead. In the text, `@key` points at another item's latest report and `[[refs/<task>/<file>]]`
   at a ref to read.
 - A reply after your REPORT comes back to you in the same session: answer it and end with a new
   `blast bb report` (it supersedes the earlier one), `blast bb ask` or `--blocked`.
@@ -193,7 +193,7 @@ blast bb merged <task> [--commit SHA]               # humans only: record the ha
 
 Old boards still show their earlier PROPOSE / SPIKE_RESULT / CRITIQUE / DECIDER_CHECK records; read them
 with `blast bb show <task>`. The summary is at most 1500 characters; put plans, logs and diffs in files
-under `refs/` and cite them by their `refs/<path>`.
+under the task's `refs/` and cite them by their `refs/<task>/<file>`.
 
 ## Writing style
 

@@ -179,10 +179,10 @@ def legacy_msg(engine, task, action, **fields):
 
     from blast.core.common import MSG, write_locked
 
-    with open(engine.blackboard_file, "a+", encoding="utf-8") as f:
+    with open(engine.board_file(task), "a+", encoding="utf-8") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         try:
-            state = engine._load_for_write(f)
+            state = engine._load_for_write(f, task)
             rid = engine._next_id(state, task, MSG)
             write_locked(f, {"id": rid, "task": task, "kind": MSG, "action": action,
                              "timestamp": time.time(), "author": "agent", **fields})
@@ -211,10 +211,10 @@ def reopen_task(engine, task, extra_turns=1):
     """What a person's budget extension wrote: a TASK_UPDATED with more turns and status EXPLORING."""
     import fcntl
 
-    with open(engine.blackboard_file, "a+", encoding="utf-8") as f:
+    with open(engine.board_file(task), "a+", encoding="utf-8") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         try:
-            state = engine._load_for_write(f)
+            state = engine._load_for_write(f, task)
             budget = state["tasks"][task]["budget_max_turns"] + extra_turns
             entry = engine._event(state, task, "TASK_UPDATED", author="human",
                                   changes={"budget_max_turns": budget, "status": "EXPLORING"}, reason="reopened")

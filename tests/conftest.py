@@ -43,7 +43,7 @@ def shadow_check(request, tmp_path, monkeypatch):
     yield
     if request.node.name in SHADOW_SKIPS or request.module.__name__ in SHADOW_SKIP_MODULES:
         return
-    found = [line for path in sorted(tmp_path.rglob("blackboard.jsonl")) for line in shadow.check_board(path)]
+    found = [line for path in sorted(tmp_path.rglob("board.jsonl")) for line in shadow.check_board(path)]
     for task in list(built.values()):  # the check itself builds more
         found += shadow.shadow(task["entries"], max_cost_usd=task.get("max_cost_usd"), run=task.get("run"))
     assert not found, "stored item state and today's derivation disagree:\n" + "\n".join(found[:20])
