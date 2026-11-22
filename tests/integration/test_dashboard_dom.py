@@ -18,6 +18,25 @@ pytestmark = pytest.mark.integration
 JS = Path(__file__).parent / "js"
 
 
+def replay_records(recs):
+    """The dashboard's replay of ``recs``, written as one board per task under a scratch project
+    (tasks/t<n>/board.jsonl). A task name that is not t<n> is renumbered by first appearance."""
+    from blast.core.projects import Project
+    names = {}
+    for r in recs:
+        names.setdefault(r["task"], f"t{len(names) + 1}" if r["task"] not in {f"t{i}" for i in range(1, 99)} else r["task"])
+    with tempfile.TemporaryDirectory() as d:
+        project = Project(id="scratch", dir=Path(d))
+        for name, tid in names.items():
+            project.board_file(tid).parent.mkdir(parents=True, exist_ok=True)
+            project.board_file(tid).write_text("".join(json.dumps({**r, "task": tid}) + "\n" for r in recs if r["task"] == name))
+        state = replay_blackboard(project)
+    back = {tid: name for name, tid in names.items()}
+    for t in state["tasks"]:  # the pages under test name these tasks by their fixture names
+        t["id"] = back[t["id"]]
+    return state
+
+
 def board_state():
     """A replayed board: an item task with agents, reports, a question and a block, and a two-day chat task."""
     DAY = 86400.0
@@ -90,10 +109,7 @@ def board_state():
       rec(C, "t2", 8, "msg", "DECIDER_CHECK", T0 + DAY + 140, author="decider", verdict="STOP", summary="Settled on ARC."),
       rec(C, "t2", 9, "msg", "RESOLVE_TASK", T0 + DAY + 141, author="decider", summary="ARC it is."),
     ]
-    with tempfile.TemporaryDirectory() as d:
-        bb = Path(d) / "blackboard.jsonl"
-        bb.write_text("".join(json.dumps(r) + "\n" for r in recs))
-        state = replay_blackboard(bb)
+    state = replay_records(recs)
     for t in state["tasks"]:  # a git summary on an item, as the server attaches it
         for it in t.get("items") or []:
             if it["key"] == "audit":
@@ -288,10 +304,7 @@ def result_state():
     recs += ran(B, 10, "look", "planner", 210, None, [rec(B, 12, "msg", "REPORT", 213, item="look", author="claude-planner",
                                                           summary="Nothing needed.")])
     recs += [rec(B, 13, "msg", "RESOLVE_TASK", 220, author="blast", status="RESOLVED", summary="Already done upstream.")]
-    with tempfile.TemporaryDirectory() as d:
-        bb = Path(d) / "blackboard.jsonl"
-        bb.write_text("".join(json.dumps(r) + "\n" for r in recs))
-        state = replay_blackboard(bb)
+    state = replay_records(recs)
     forms = {"rev": {"verdict": "pass"}, "scan": {"findings": "ARC 91% vs LRU 84% on the trace", "recommendation": "proceed"}}
     for t in state["tasks"]:   # as the server attaches each item's latest run git summary and its form's values
         for it in t.get("items") or []:

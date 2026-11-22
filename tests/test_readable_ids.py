@@ -1,7 +1,7 @@
-"""Readable ids (docs/design/board-messages-events.md).
+"""Readable ids (docs/design/board-messages-events.md) and task directories (projects.md §4.2).
 
-Every task has a per-project number: new tasks are created as t1, t2, ...; a task created
-under a hand-written id carries its number in its TASK_CREATED event. Messages of task tN
+A task id is t<n>, claimed by creating tasks/t<n>/ (a declare takes the next number, or --task t<n>
+takes that one). Messages of task tN
 are tN.1, tN.2, ... and events tN#1, tN#2, ...: two independent series without gaps."""
 import json
 import multiprocessing as mp
@@ -10,7 +10,7 @@ import pytest
 
 from blast.cli import main
 from blast.core import TaskExistsError, new_task_id
-from blast.core.common import fold_task_numbers, match_task, next_record_id, record_seq
+from blast.core.common import match_task, next_record_id, record_seq
 from blast.dashboard import task_config
 from fakes import FakeEmbedder, bound_engine, legacy_decide, legacy_turn, reopen_task
 
@@ -24,9 +24,10 @@ def engine(tmp_path):
 
 # --------------------------------------------------------------------------- pure helpers
 
-def test_new_task_id_numbers_past_the_highest_number_in_use():
-    assert new_task_id([]) == "t1"
-    assert new_task_id([1, 7]) == "t8"
+def test_new_task_id_claims_the_next_number_with_mkdir(tmp_path):
+    assert new_task_id(tmp_path / "tasks") == "t1" and (tmp_path / "tasks" / "t1").is_dir()
+    (tmp_path / "tasks" / "t7").mkdir()
+    assert new_task_id(tmp_path / "tasks") == "t8"
 
 
 def test_record_seq_parses_only_this_tasks_ids_of_one_kind():
@@ -49,21 +50,13 @@ def test_next_record_id_counts_each_kind_from_one():
         next_record_id("t1", [], "note")
 
 
-def test_fold_task_numbers_reads_task_created():
-    recs = [{"id": "t5#1", "task": "t5", "action": "TASK_CREATED"},
-            {"id": "t6#1", "task": "hand", "action": "TASK_CREATED", "number": 6},
-            {"id": "t5#9", "task": "t5", "action": "TASK_CREATED"},       # a repeat: first wins
-            {"id": "t6#1", "task": "clash", "action": "TASK_CREATED", "number": 6},  # number taken
-            {"id": "t5.1", "task": "t5", "action": "PROPOSE"}]
-    assert fold_task_numbers(recs) == {"t5": 5, "hand": 6}
-
 
 def test_match_task_rules():
-    tasks = {"hand": {"title": "Rename tasks", "number": 1}, "t2": {"title": "Rename jobs", "number": 2},
-             "tags": {"title": "Tag filters", "number": 3}}
-    for q in ("hand", "t1", "1", "#1", " #1 "):
-        assert match_task(q, tasks) == "hand", q
-    assert match_task("tags", tasks) == "tags" and match_task("#3", tasks) == "tags"
+    tasks = {"t1": {"title": "Rename tasks", "number": 1}, "t2": {"title": "Rename jobs", "number": 2},
+             "t3": {"title": "Tag filters", "number": 3}}
+    for q in ("t1", "1", "#1", " #1 "):
+        assert match_task(q, tasks) == "t1", q
+    assert match_task("filters", tasks) == "t3" and match_task("#3", tasks) == "t3"
     assert match_task("JOBS", tasks) == "t2"
     with pytest.raises(LookupError) as exc:
         match_task("rename", tasks)
@@ -92,23 +85,82 @@ def test_message_ids_have_no_gaps_when_events_interleave(engine):
     assert engine.get_blackboard_state("t2")["number"] == 2
 
 
-def test_hand_written_task_ids_get_a_number_in_their_creation(engine):
-    eid = engine.declare_task("t_alpha1", title="Hand-written")
-    assert eid == "t1#1"
-    created = engine.get_blackboard_state()["entries"][eid]
-    assert created["action"] == "TASK_CREATED" and created["number"] == 1
-    assert engine.get_blackboard_state("t_alpha1")["number"] == 1
-    assert engine.declare_task("t_alpha1", title="x", exist_ok=True) == eid
+def test_task_t_n_claims_a_free_number_and_refuses_a_taken_one(engine):
+    eid = engine.declare_task("t5", title="Claimed")
+    assert eid == "t5#1"
+    assert engine.get_blackboard_state("t5")["number"] == 5
+    assert (engine.project_dir / "tasks" / "t5").is_dir()
+    assert engine.declare_task("t5", title="x", exist_ok=True) == eid
     with pytest.raises(TaskExistsError):
-        engine.declare_task("t_alpha1", title="x")
-    assert engine.checkpoint_task("t_alpha1", "p") == "t1.1"  # ids use the number
-    assert engine.declare_task(None, title="next") == "t2#1"
+        engine.declare_task("t5", title="x")
+    assert engine.checkpoint_task("t5", "p") == "t5.1"
+    assert engine.declare_task(None, title="next") == "t6#1"  # past the highest number
+    assert engine.declare_task("t2", title="a gap") == "t2#1"
 
 
-@pytest.mark.parametrize("bad", ["a.b", "a#b", "x:y", "a/b", "12", "#3", " ", "t 1"])
-def test_hand_written_task_ids_are_validated(engine, bad):
+@pytest.mark.parametrize("bad", ["a.b", "a#b", "x:y", "a/b", "12", "#3", " ", "t 1", "hand", "t_alpha1", "t0", "t01",
+                                 "T1", "../t1", "t1/x"])
+def test_a_hand_written_task_id_is_refused_and_claims_nothing(engine, bad):
     with pytest.raises(ValueError):
         engine.declare_task(bad, title="bad")
+    assert not list((engine.project_dir / "tasks").iterdir())
+
+
+def test_two_racing_declares_get_two_numbers(tmp_path):
+    root = str(tmp_path)
+    bound_engine(root, embedder=FakeEmbedder())  # registers the project
+    pid = bound_engine(root, embedder=FakeEmbedder()).project_id
+    _run(_declare_worker, [(root, pid, 8) for _ in range(6)])
+    eng = bound_engine(root, embedder=FakeEmbedder(), project=pid)
+    tasks = eng.get_blackboard_state()["tasks"]
+    assert sorted(tasks, key=lambda k: int(k[1:])) == [f"t{i}" for i in range(1, 49)]  # no number twice, none skipped
+    assert all(tasks[t]["created_id"] == f"{t}#1" for t in tasks)
+
+
+def test_writes_on_two_tasks_do_not_wait_on_each_other(engine):
+    import fcntl
+    import threading
+
+    engine.declare_task(None, title="one")
+    engine.declare_task(None, title="two")
+    done = threading.Event()
+
+    def write_t2():
+        engine.checkpoint_task("t2", "while t1's board is locked")
+        done.set()
+
+    with open(engine.board_file("t1"), "a+") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)  # a writer is in the middle of a write on t1
+        try:
+            th = threading.Thread(target=write_t2)
+            th.start()
+            assert done.wait(5), "a write on t2 waited for t1's board lock"
+            blocked = threading.Event()
+            th1 = threading.Thread(target=lambda: (engine.checkpoint_task("t1", "x"), blocked.set()))
+            th1.start()
+            assert not blocked.wait(0.3)  # the same task's writer does wait
+        finally:
+            fcntl.flock(held, fcntl.LOCK_UN)
+    th1.join(5)
+    th.join(5)
+    assert blocked.is_set()
+
+
+def test_refs_resolve_into_the_tasks_directory_and_traversal_is_refused(engine):
+    engine.declare_task(None, title="one")
+    engine.declare_task(None, title="two")
+    f = engine.refs_dir("t2") / "note.md"
+    f.parent.mkdir(parents=True)
+    f.write_text("hi")
+    assert engine.resolve_ref_path("refs/t2/note.md") == f.resolve()
+    assert engine.resolve_ref("refs/t2/note.md")["content"] == "hi"
+    assert engine.resolve_ref("refs/t1/note.md") is None  # t1 has no such file
+    (engine.project_dir / "project-secret").write_text("no")
+    for bad in ("refs/t2/../../project-secret", "refs/t2/../../../tasks/t1/board.jsonl", "refs/t2/../note.md",
+                "refs/note.md", "refs/../x", "tasks/t2/refs/note.md", "t2/refs/note.md", "project.json",
+                "refs/t2", "refs/hand/note.md", "/etc/passwd"):
+        with pytest.raises(ValueError):
+            engine.resolve_ref(bad)
 
 
 def test_resolve_ref_finds_messages_and_events(engine, tmp_path):
@@ -125,11 +177,11 @@ def test_resolve_ref_finds_messages_and_events(engine, tmp_path):
 def test_find_task_by_id_number_or_title(engine):
     engine.declare_task(None, title="Rename topics to tasks")    # t1
     engine.declare_task(None, title="Rename the queue to jobs")  # t2
-    engine.declare_task("tags", title="Tag filters")              # number 3
+    engine.declare_task("t3", title="Tag filters")
     for q in ("t2", "2", "#2", "queue"):
         assert engine.find_task(q) == "t2", q
-    for q in ("tags", "t3", "#3"):
-        assert engine.find_task(q) == "tags", q
+    for q in ("filters", "t3", "#3"):
+        assert engine.find_task(q) == "t3", q
     with pytest.raises(LookupError) as exc:
         engine.find_task("rename")
     assert "t1 'Rename topics to tasks'" in str(exc.value) and "t2 'Rename the queue to jobs'" in str(exc.value)
@@ -196,24 +248,24 @@ def run(engine, capsys, monkeypatch):
     return _run
 
 
-def test_cli_ls_shows_a_hand_written_task_by_its_number(run, engine):
-    engine.declare_task("hand", title="Hand-written")
+def test_cli_ls_shows_a_task_by_its_number(run, engine):
+    engine.declare_task("t1", title="Claimed")
     code, out, _ = run("bb", "ls")
-    assert out.startswith("t1  hand") and "Hand-written" in out
+    assert out.startswith("t1  ") and "Claimed" in out
 
 
 def test_cli_declares_numbered_tasks_and_finds_them(run, engine, tmp_path):
-    engine.declare_task("hand", title="Hand-written cache task")
-    engine.checkpoint_task("hand", "LRU")
+    engine.declare_task("t1", title="Written cache task")
+    engine.checkpoint_task("t1", "LRU")
     code, out, _ = run("bb", "declare", "Readable ids", "--target", "t", "--json")
     assert code == 0 and json.loads(out)["task"] == "t2" and json.loads(out)["id"] == "t2#1"
 
     for query in ("t2", "#2", "2", "readable"):
         code, out, _ = run("bb", "show", query)
         assert code == 0 and out.startswith("# t2: Readable ids\n"), query
-    for query in ("hand", "t1", "#1", "1", "cache"):
+    for query in ("t1", "#1", "1", "cache"):
         code, out, _ = run("bb", "show", query)
-        assert code == 0 and out.startswith("# t1: Hand-written cache task (hand)"), query
+        assert code == 0 and out.startswith("# t1: Written cache task"), query
 
     code, out, _ = run("bb", "checkpoint", "#2", "--summary", "measured")
     assert code == 0 and "recorded t2.1 " in out
@@ -221,6 +273,10 @@ def test_cli_declares_numbered_tasks_and_finds_them(run, engine, tmp_path):
 
     code, _, err = run("bb", "declare", "bad", "--task", "a.b")
     assert code == 2 and "task id" in err
+    code, _, err = run("bb", "declare", "bad", "--task", "t1")  # taken
+    assert code == 2 and "already declared" in err
+    code, out, _ = run("bb", "declare", "Free", "--task", "t9", "--json")
+    assert code == 0 and json.loads(out)["task"] == "t9"
 
 
 def test_cli_ambiguous_title_lists_candidates(run, engine):
@@ -232,31 +288,31 @@ def test_cli_ambiguous_title_lists_candidates(run, engine):
 
 def test_a_tag_change_that_changes_nothing_writes_nothing(engine):
     engine.declare_task(None, title="x", tags=["a"])
-    before = engine.blackboard_file.read_text()
+    before = engine.board_file("t1").read_text()
     with pytest.raises(ValueError):
         engine.tag_task("t_nope", add=["x"])
     assert engine.tag_task("t1", remove=["absent"]) is None
     assert engine.tag_task("t1", add=["a"]) is None
-    assert engine.blackboard_file.read_text() == before
+    assert engine.board_file("t1").read_text() == before
 
 
 def test_cli_tag_accepts_numbers_and_titles(run, engine):
-    engine.declare_task("hand", title="Hand-written")
+    engine.declare_task(None, title="Hand-written")
     code, out, _ = run("bb", "set", "#1", "--tag", "mine")
     assert code == 0 and "recorded t1#2 " in out
     code, out, _ = run("bb", "set", "hand-written", "--tag", "other")
     assert code == 0 and "recorded t1#3 " in out
     code, out, _ = run("bb", "ls", "--tag", "mine")
-    assert code == 0 and "t1  hand" in out and "[mine, other]" in out
+    assert code == 0 and "t1  " in out and "[mine, other]" in out
 
 
 def test_dashboard_actions_number_records_under_the_lock(engine):
-    engine.declare_task("hand", title="x")
-    engine.checkpoint_task("hand", "first")
-    assert task_config(engine.blackboard_file, "hand", add_tags=["a"])["id"] == "t1#2"
+    engine.declare_task(None, title="x")
+    engine.checkpoint_task("t1", "first")
+    assert task_config(engine.project, "t1", add_tags=["a"])["id"] == "t1#2"
     engine.declare_task(None, title="y")
-    assert task_config(engine.blackboard_file, "t2", add_tags=["b"])["id"] == "t2#2"
-    assert engine.checkpoint_task("hand", "cp") == "t1.2"  # the engine sees the dashboard's writes
+    assert task_config(engine.project, "t2", add_tags=["b"])["id"] == "t2#2"
+    assert engine.checkpoint_task("t1", "cp") == "t1.2"  # the engine sees the dashboard's writes
     assert "b" in engine.get_blackboard_state("t2")["tags"]
 
 
@@ -276,24 +332,24 @@ def _http(srv, path, body=None):
 
 
 def test_dashboard_routes_find_tasks_like_the_cli(start_server, engine, tmp_path):
-    engine.declare_task("hand", title="Hand cache")  # t1
+    engine.declare_task(None, title="Hand cache")  # t1
     engine.declare_task(None, title="Rename tasks")  # t2
     engine.declare_task(None, title="Rename jobs")   # t3
     srv = start_server(None, home=tmp_path)
     pid = engine.project_id
-    for q in ("hand", "t1", "1", "#1", "hand cache"):
+    for q in ("t1", "1", "#1", "hand cache"):
         code, res = _http(srv, "/api/tasks/config", {"project": pid, "task": q, "add_tags": ["x" + q.replace(" ", "")]})
-        assert code == 200 and res["entry"]["task"] == "hand", (q, res)
+        assert code == 200 and res["entry"]["task"] == "t1", (q, res)
     code, res = _http(srv, "/api/tasks/config", {"project": pid, "task": "#3", "add_tags": ["y"]})
     assert code == 200 and res["entry"]["task"] == "t3" and res["entry"]["id"] == "t3#2"
 
-    before = engine.blackboard_file.read_text()
+    before = engine.board_file("t1").read_text()
     code, res = _http(srv, "/api/tasks/resolve", {"project": pid, "task": "rename"})
     assert code == 400 and "t2 'Rename tasks'" in res["error"] and "t3 'Rename jobs'" in res["error"]
     code, res = _http(srv, "/api/tasks/resolve", {"project": pid, "task": "#9"})
     assert code == 404
-    assert engine.blackboard_file.read_text() == before  # refusals write nothing
+    assert engine.board_file("t1").read_text() == before  # refusals write nothing
 
     code, state = _http(srv, f"/api/state?project={pid}")
     shown = {t["id"]: (t["number"], t["label"]) for t in state["tasks"]}
-    assert shown == {"hand": (1, "t1"), "t2": (2, "t2"), "t3": (3, "t3")}
+    assert shown == {"t1": (1, "t1"), "t2": (2, "t2"), "t3": (3, "t3")}

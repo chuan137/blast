@@ -164,7 +164,7 @@ Work-item forms / Phase 0: remove dead actions…          ← Back to timeline 
 - 单行结构化文本在 `expandClauses()` 中拆行：内联 `- **a** … - **b** …` 项目符号链、`[ok] … [high] …` 方括号状态、`HIGH:/MEDIUM:/LOW:/OK:` 大写严重度标签、`1) … 2) …` 内联步骤，均拆成独立列表项。
 - 回复中的 `@item` 与 `[[ref]]` 仍以 `.th-ref` 标记（先占位再渲染）。
 - 内联高亮的约束：`*…*` 斜体不匹配 glob 通配（`Bash(blast bb drop:*)`）；`branch`/`tag`/`user` 等后接普通英文单词（`against`、`CLI`）不包 `<code>`；`e.g.`/`i.e.` 不作为点号标识符。
-- `/api/file?path=refs/<name>` 直接从项目 `refs_dir` 读取任意附件（`.log`、`.md`、`.diff` 等），不存在时才回退到工作区文件。
+- `/api/file?path=refs/<task>/<name>` 直接从该任务的 `tasks/<task>/refs/` 读取任意附件（`.log`、`.md`、`.diff` 等），不存在时才回退到工作区文件。
 
 ### 4.2 部分 2：下方 Subthread 内容流与单一计数源
 

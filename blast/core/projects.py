@@ -4,7 +4,7 @@
       events.jsonl  events.vecs.f32  MEMORY.md     long-term memory, shared by every project
       projects/<id>/
         project.json                               id, name, repo, repos, roots
-        blackboard.jsonl  refs/       this project's working memory
+        tasks/t<n>/{board.jsonl, settings.json, refs/}   one directory per task: its working memory
 
 A project is registered explicitly (``blast project init``) and is found, in order,
 from an explicit id, ``$BLAST_PROJECT``, or the current directory falling under one of
@@ -28,15 +28,38 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
 PROJECT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 PROJECT_FILE = "project.json"
-BOARD_FILES = ("blackboard.jsonl",)
+BOARD_FILES = ("blackboard.jsonl",)  # the pre-project layout only (migrate_legacy)
+TASK_DIR_RE = re.compile(r"^t[1-9][0-9]*$")  # the only task id: t<n>, claimed with mkdir
 
 
 class ProjectError(ValueError):
     pass
 
 
+def validate_task_dir_name(task: str) -> str:
+    """``task`` as a directory name under tasks/: t<n> only, so no id can escape or collide."""
+    if not isinstance(task, str) or not TASK_DIR_RE.match(task):
+        raise ValueError(f"invalid task id {task!r}: a task id is t<n>, e.g. t12")
+    return task
+
+
 class NoProjectError(ProjectError):
     """No project could be resolved for this call."""
+
+
+def resolve_task_ref(project: "Project", ref: str) -> Path:
+    """``refs/<task>/<rest>`` -> ``<project>/tasks/<task>/refs/<rest>`` (projects.md §4.7). ValueError
+    for a ref that does not start ``refs/<task>/`` and for a path that climbs out of the task's refs/."""
+    parts = ref.split("/", 2) if isinstance(ref, str) else []
+    if len(parts) < 3 or parts[0] != "refs" or not TASK_DIR_RE.match(parts[1]) or not parts[2]:
+        raise ValueError(f"a file ref is refs/<task>/<file>; any other path, or one that climbs out of the task's refs, is refused (path traversal): {ref!r}")
+    base = project.refs_dir(parts[1]).resolve()
+    target = (base / parts[2]).resolve()
+    try:
+        target.relative_to(base)
+    except ValueError:
+        raise ValueError(f"path traversal outside the task's refs directory is forbidden: {ref!r}") from None
+    return target
 
 
 class UnknownProjectError(ProjectError):
@@ -85,21 +108,26 @@ class Project:
         self.repo = self.repos[0] if self.repos else None
 
     @property
-    def blackboard_file(self) -> Path:
-        return self.dir / "blackboard.jsonl"
+    def tasks_dir(self) -> Path:
+        return self.dir / "tasks"
 
-    @property
-    def refs_dir(self) -> Path:
-        return self.dir / "refs"
+    def task_dir(self, task: str) -> Path:
+        """``tasks/<task>/``: the task's board, settings and refs (projects.md §3)."""
+        validate_task_dir_name(task)
+        return self.tasks_dir / task
+
+    def board_file(self, task: str) -> Path:
+        return self.task_dir(task) / "board.jsonl"
+
+    def refs_dir(self, task: str) -> Path:
+        return self.task_dir(task) / "refs"
 
     def to_dict(self) -> Dict[str, Any]:
         return {"id": self.id, "name": self.name or self.id,
                 "repo": self.repo, "repos": list(self.repos), "roots": list(self.roots), "created": self.created}
 
     def ensure_files(self) -> None:
-        self.refs_dir.mkdir(parents=True, exist_ok=True)
-        if not self.blackboard_file.exists():
-            self.blackboard_file.touch(exist_ok=True)
+        self.tasks_dir.mkdir(parents=True, exist_ok=True)
 
 
 def validate_id(pid: str) -> str:
@@ -311,9 +339,11 @@ def migrate_legacy(home: Path, pid: str, roots: Optional[List[str]] = None, name
         pdir = projects_dir(home) / pid
         if (pdir / PROJECT_FILE).is_file():
             p = _read_project(pdir)
-            busy = [f.name for f in (p.blackboard_file,) if _nonempty(f)]
-            if p.refs_dir.is_dir():
-                busy += [f"refs/{x.name}" for x in sorted(p.refs_dir.iterdir())]
+            busy = [f.name for f in (p.dir / n for n in BOARD_FILES) if _nonempty(f)]
+            if (p.dir / "refs").is_dir():
+                busy += [f"refs/{x.name}" for x in sorted((p.dir / "refs").iterdir())]
+            if p.tasks_dir.is_dir():
+                busy += [f"tasks/{x.name}" for x in sorted(p.tasks_dir.iterdir())]
             if busy:
                 raise ProjectExistsError(
                     f"project {pid!r} already has data ({', '.join(busy[:3])}); migrate into a new project id")
@@ -344,6 +374,7 @@ def migrate_legacy(home: Path, pid: str, roots: Optional[List[str]] = None, name
         for src in items:
             rel = src.relative_to(home)
             dst = p.dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
             if src.name in BOARD_FILES and src.parent == home:
                 # Hold the old file's lock while renaming so no writer is mid-append.
                 with open(src, "a+") as f:

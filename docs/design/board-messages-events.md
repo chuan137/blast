@@ -4,7 +4,7 @@ Status: accepted 2026-11-07. Alpha: no backward compatibility, old boards are no
 
 ## Problem
 
-`blackboard.jsonl` mixes what agents and people *say* (REPORT, ...) with runtime
+A task's `board.jsonl` mixes what agents and people *say* (REPORT, ...) with runtime
 bookkeeping (AGENT_STARTED/FINISHED, STEP_START) and task metadata changes (TAG_TASK,
 EXTEND_BUDGET). All share one id counter, so `bb show` (which hides bookkeeping) shows
 gaps (t1.2, t1.4, t1.6 ...), STEP_START prints as an empty message, and readers filter
@@ -12,7 +12,7 @@ by hard-coded action lists (`RUN_ACTIONS` in engine.py and dashboard.py).
 
 ## Design
 
-One file per project, `blackboard.jsonl`, append-only, one lock, file order = global order.
+One file per task, `projects/<id>/tasks/t<n>/board.jsonl`, append-only, one lock per task, file order = the task's order (projects.md §3).
 Every record has a `kind`:
 
 | kind    | what                                       | id series      |
@@ -72,7 +72,7 @@ Writers write through `compact_record`.
 - `bb show` prints messages only; `bb show --all` interleaves events. A STEP_START event line
   renders its step/stage/role/model, never an empty text.
 - Dashboard: message cards from msgs; runs/steps panels from events.
-- Ref files are named after message ids (`refs/t1.3-handoff.md`).
+- Ref files are named after message ids (`refs/t1/t1.3-handoff.md`, stored at `tasks/t1/refs/t1.3-handoff.md`).
 
 ## Implementation decisions
 

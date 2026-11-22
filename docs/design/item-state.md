@@ -16,7 +16,7 @@ the thread link. Builds on [board-messages-events.md](board-messages-events.md),
 
 ## Problem
 
-blackboard.jsonl records what was *said* (ITEM, ASK, HUMAN_REPLY, REPORT, BLOCKED, RETRY,
+a task's `board.jsonl` records what was *said* (ITEM, ASK, HUMAN_REPLY, REPORT, BLOCKED, RETRY,
 APPROVE, DROP) and when runs started and ended. It never records where an item *is*. Every
 fact about an item's state is inferred again by every reader, from the order of those records:
 

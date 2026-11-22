@@ -27,7 +27,7 @@ def engine(tmp_path):
 
 
 def test_declare_task_bookend_and_exist_ok(engine):
-    tid = "t_alpha1"
+    tid = "t1"
     eid = engine.declare_task(
         tid,
         title="Cache Eviction Policy",
@@ -55,7 +55,7 @@ def test_declare_task_bookend_and_exist_ok(engine):
 
 
 def test_tags_replay_from_declare_and_tag_entries(engine):
-    tid = "t_tags"
+    tid = "t1"
     engine.declare_task(tid, title="Tags", tags=[" Perf ", "CLI", "perf"])
     assert engine.get_blackboard_state(tid)["tags"] == ["perf", "cli"]
 
@@ -77,12 +77,12 @@ def test_tags_replay_from_declare_and_tag_entries(engine):
 
     # Tags are metadata: no turn is taken, and the dashboard replay agrees
     assert state["current_turn"] == 0 and state["turns_used"] == 0
-    [t] = replay_blackboard(engine.blackboard_file)["tasks"]
+    [t] = replay_blackboard(engine.project)["tasks"]
     assert t["tags"] == ["cli", "perf"]
 
 
 def test_tag_changes_are_idempotent_and_validated(engine):
-    tid = "t_tags_idem"
+    tid = "t1"
     engine.declare_task(tid, title="Tags", tags=["a"])
     before = len(engine.get_blackboard_state(tid)["entries"])
     # Adding a present tag or removing an absent one writes nothing
@@ -91,7 +91,7 @@ def test_tag_changes_are_idempotent_and_validated(engine):
     assert len(engine.get_blackboard_state(tid)["entries"]) == before
 
     # Replay applies TASK_UPDATED's new values: a repeated update changes nothing
-    with open(engine.blackboard_file, "a") as f:
+    with open(engine.board_file("t1"), "a") as f:
         for n in (2, 3):
             f.write(json.dumps({"id": f"t1#{n}", "task": tid, "kind": "event", "action": "TASK_UPDATED",
                                 "changes": {"tags": ["a", "b"]}, "timestamp": 1.0}) + "\n")
@@ -101,17 +101,17 @@ def test_tag_changes_are_idempotent_and_validated(engine):
         with pytest.raises(ValueError):
             engine.tag_task(tid, add=bad)
         with pytest.raises(ValueError):
-            engine.declare_task("t_bad", title="Bad", tags=bad)
+            engine.declare_task("t20", title="Bad", tags=bad)
     with pytest.raises(ValueError, match="both added and removed"):
         engine.tag_task(tid, add=["c"], remove=["C"])
     with pytest.raises(ValueError, match="at least one tag"):
         engine.tag_task(tid)
     with pytest.raises(ValueError, match="unknown task"):
-        engine.tag_task("t_none", add=["x"])
+        engine.tag_task("t33", add=["x"])
 
 
 def test_tags_change_during_pending_turn_and_on_closed_tasks(engine):
-    tid = "t_tags_closed"
+    tid = "t1"
     engine.declare_task(tid, title="Tags", budget_max_turns=1)
     legacy_turn(engine, tid, "PROPOSE", "Idea")
     engine.tag_task(tid, add=["pending"])  # no TurnOrderError while awaiting the decider
@@ -125,7 +125,7 @@ def test_tags_change_during_pending_turn_and_on_closed_tasks(engine):
 
 
 def test_checkpoint_and_bounded_turn_context_g4(engine):
-    tid = "t_checkpoint"
+    tid = "t1"
     engine.declare_task(tid, title="Checkpoint Test", budget_max_turns=4)
 
     t1_id = legacy_turn(engine, tid, "PROPOSE", "Proposal 1")
@@ -155,14 +155,14 @@ def test_checkpoint_and_bounded_turn_context_g4(engine):
 
 
 def test_checkpoint_requires_nonempty_summary(engine):
-    tid = "t_checkpoint_summary"
+    tid = "t1"
     engine.declare_task(tid, title="Checkpoint Summary")
     with pytest.raises(ValueError, match="summary is required"):
         engine.checkpoint_task(tid, summary="  ")
 
 
 def test_resolve_task_2phase_consolidation(engine):
-    tid = "t_resolve"
+    tid = "t1"
     engine.declare_task(tid, title="Consolidation Test", budget_max_turns=2)
     p_id = legacy_turn(engine, tid, "PROPOSE", "Final candidate")
     legacy_decide(engine, tid, "STOP", "Target resolved")
@@ -192,7 +192,7 @@ def test_resolve_task_2phase_consolidation(engine):
 
 def test_resolve_ref_dual_target_g3(engine, tmp_path):
     # 1. Blackboard entry reference
-    tid = "t_ref_test"
+    tid = "t1"
     engine.declare_task(tid, title="Ref Test")
     eid = legacy_turn(engine, tid, "PROPOSE", "Idea to reference")
     ref_b = engine.resolve_ref(eid)
@@ -206,11 +206,11 @@ def test_resolve_ref_dual_target_g3(engine, tmp_path):
     assert ref_e["record"]["id"] == mid
 
     # 3. Companion file reference under BLAST_HOME
-    refs_dir = engine.refs_dir
-    refs_dir.mkdir(exist_ok=True)
+    refs_dir = engine.refs_dir("t1")
+    refs_dir.mkdir(parents=True, exist_ok=True)
     comp_file = refs_dir / "note.md"
     comp_file.write_text("# Empirical Details\nVerified.")
-    ref_f = engine.resolve_ref("refs/note.md")
+    ref_f = engine.resolve_ref("refs/t1/note.md")
     assert ref_f["type"] == "file"
     assert "Empirical Details" in ref_f["content"]
 
@@ -220,13 +220,13 @@ def test_resolve_ref_dual_target_g3(engine, tmp_path):
 
 
 def test_torn_line_recovery_on_blackboard(engine):
-    tid = "t_torn"
+    tid = "t1"
     engine.declare_task(tid, title="Torn Line Test")
     legacy_turn(engine, tid, "PROPOSE", "Clean idea")
 
     # Simulate process crash mid-write without trailing newline
-    with open(engine.blackboard_file, "a") as f:
-        f.write('{"task": "t_torn", "action": "SPIKE_')
+    with open(engine.board_file("t1"), "a") as f:
+        f.write('{"task": "t1", "action": "SPIKE_')
 
     # M4: subsequent append must repair the newline so the new record is not lost
     legacy_decide(engine, tid, "CONTINUE", "Decider after crash")
@@ -235,7 +235,7 @@ def test_torn_line_recovery_on_blackboard(engine):
 
 
 def test_dashboard_replay_compatibility(engine):
-    tid = "t_dash_compat"
+    tid = "t1"
     engine.declare_task(tid, title="Dashboard Compatibility", budget_max_turns=3)
     p_id = legacy_turn(engine, tid, "PROPOSE", "Prop", refs=["refs/b_spec.md"])
     legacy_decide(engine, tid, "CONTINUE", "Next")
@@ -244,7 +244,7 @@ def test_dashboard_replay_compatibility(engine):
     engine.resolve_task(tid, summary="All good")
 
     # Verify blast.dashboard.replay_blackboard parses the file without errors
-    dash_state = replay_blackboard(engine.blackboard_file)
+    dash_state = replay_blackboard(engine.project)
     assert len(dash_state["tasks"]) >= 1
     t = next(x for x in dash_state["tasks"] if x["id"] == tid)
     assert t["status"] == "RESOLVED"
@@ -257,7 +257,7 @@ def test_bb1_resolve_task_pre_validation_prevents_orphan_learnings(engine):
     # 1. Resolving nonexistent task raises ValueError without pushing any events
     with pytest.raises(ValueError, match="unknown task"):
         engine.resolve_task(
-            "t_nonexistent",
+            "t34",
             summary="Invalid",
             learnings=[{"summary": "Orphan memory on unknown task"}],
         )
@@ -265,7 +265,7 @@ def test_bb1_resolve_task_pre_validation_prevents_orphan_learnings(engine):
         assert f.read().strip() == ""
 
     # 2. Resolving already closed task raises TaskClosedError without pushing duplicate events
-    tid = "t_closed_guard"
+    tid = "t1"
     engine.declare_task(tid, title="Closed Guard")
     legacy_turn(engine, tid, "PROPOSE", "Solution")
     legacy_decide(engine, tid, "STOP", "Done")
@@ -293,7 +293,7 @@ def test_bb1_resolve_task_pre_validation_prevents_orphan_learnings(engine):
 
 def test_bb2_reopen_and_re_resolve_learning_ids_and_cleared_fields(engine):
     """BB2: Reopen + re-resolve must clear stale fields and produce distinct learning IDs."""
-    tid = "t_reopen"
+    tid = "t1"
     engine.declare_task(tid, title="Reopen Test", budget_max_turns=1)
     p_id = legacy_turn(engine, tid, "PROPOSE", "Candidate 1")
     legacy_decide(engine, tid, "STOP", "Close turn 1")
@@ -388,7 +388,7 @@ def _items_task(engine, approve="none"):
 
 
 def _bytes(engine):
-    return engine.blackboard_file.read_bytes()
+    return engine.board_file("t1").read_bytes()
 
 
 def _acts(engine, tid, n):
@@ -962,7 +962,7 @@ def test_worktree_flag_round_trips(engine):
 # -- item state on the board (docs/design/item-state.md) ------------------------------------------
 
 def _lines(engine):
-    return [json.loads(line) for line in Path(engine.blackboard_file).read_text().splitlines()]
+    return [json.loads(line) for line in Path(engine.board_file("t1")).read_text().splitlines()]
 
 
 def test_patches_are_no_part_of_the_record_stream(engine):
@@ -976,7 +976,7 @@ def test_patches_are_no_part_of_the_record_stream(engine):
     assert all(p["id"] in engine.get_blackboard_state()["entries"] for p in t["patches"])
     eid = engine.tag_task(tid, add=["x"])  # the next event is numbered past the patches
     assert eid == "t1#4" and len({r["id"] for r in _lines(engine)}) == len(_lines(engine))
-    task = next(x for x in replay_blackboard(Path(engine.blackboard_file))["tasks"] if x["id"] == tid)
+    task = next(x for x in replay_blackboard(engine.project)["tasks"] if x["id"] == tid)
     assert [e["action"] for e in task["events"]] == ["TASK_CREATED", "TASK_UPDATED"]  # the dashboard gets none
     assert task["items"][0]["state"] == "blocked"
     from blast.core.blackboard import event_text
@@ -986,7 +986,7 @@ def test_patches_are_no_part_of_the_record_stream(engine):
 def test_an_item_from_before_patches_gets_none(engine):
     from blast.core.items import fold
     tid = _items_task(engine)
-    with open(engine.blackboard_file, "a") as f:  # an old board: the ITEM is there, no state was ever stored
+    with open(engine.board_file("t1"), "a") as f:  # an old board: the ITEM is there, no state was ever stored
         f.write(json.dumps({"id": "t1.1", "task": tid, "kind": "msg", "action": "ITEM", "author": "agent",
                             "summary": "do old", "key": "old", "title": "do old", "role": "explorer",
                             "timestamp": 1.0}) + "\n")
@@ -999,17 +999,17 @@ def test_an_item_from_before_patches_gets_none(engine):
 
 
 def _tasks(eng):
-    return {x["id"]: x for x in replay_blackboard(Path(eng.blackboard_file))["tasks"]}
+    return {x["id"]: x for x in replay_blackboard(eng.project)["tasks"]}
 
 
 def test_declare_without_a_cap_uses_the_configured_default(tmp_path):
     from blast.core.config import write_config
     eng = bound_engine(str(tmp_path), embedder=FakeEmbedder())
-    eng.declare_task("t_a", title="Default", auto=True)
-    assert _tasks(eng)["t_a"]["max_cost_usd"] == 5.0
+    eng.declare_task("t1", title="Default", auto=True)
+    assert _tasks(eng)["t1"]["max_cost_usd"] == 5.0
     write_config(tmp_path, {"new_task": {"max_cost_usd": 12.5}})
-    eng.declare_task("t_b", title="Configured", auto=True)
-    eng.declare_task("t_c", title="Explicit", auto=True, max_cost_usd=2.0)
+    eng.declare_task("t2", title="Configured", auto=True)
+    eng.declare_task("t3", title="Explicit", auto=True, max_cost_usd=2.0)
     tasks = _tasks(eng)
-    assert tasks["t_b"]["max_cost_usd"] == 12.5 and tasks["t_c"]["max_cost_usd"] == 2.0
-    assert tasks["t_a"]["max_cost_usd"] == 5.0                                  # existing tasks keep theirs
+    assert tasks["t2"]["max_cost_usd"] == 12.5 and tasks["t3"]["max_cost_usd"] == 2.0
+    assert tasks["t1"]["max_cost_usd"] == 5.0                                  # existing tasks keep theirs

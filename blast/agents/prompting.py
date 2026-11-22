@@ -127,7 +127,7 @@ def step_output_lines(out: Any, indent: str = "    ") -> List[str]:
     for name, value in (out.get("form") or {}).items():  # the latest snapshot of its form
         lines.append(_indent(f"{name}: {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}", indent))
     refs = [str(r) for r in out.get("refs") or [] if r != out.get("report")]
-    files = [r for r in refs if "/" in r]   # attached docs (refs/<file>); the rest cite board records
+    files = [r for r in refs if "/" in r]   # attached docs (refs/<task>/<file>); the rest cite board records
     if files:
         lines.append(f"{indent}handoff: {', '.join(files)}")
     if len(files) < len(refs):
@@ -268,7 +268,7 @@ def comment_prompt(ctx: RunContext) -> str:
         out += [""] + refs
     if not ctx.resume:
         out += ["", "Run `blast bb show` to read this item, and `blast bb ref <id>` for any board "
-                    "record (an id such as `t12.3`) or attached file (`refs/...`), if you need more than this."]
+                    "record (an id such as `t12.3`) or attached file (`refs/<task>/...`), if you need more than this."]
     out += ["", "Reply once, then stop. Your final message is posted as your comment."]
     return "\n".join(out)
 

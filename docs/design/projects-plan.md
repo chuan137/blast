@@ -24,6 +24,13 @@ Layout (projects.md §3): `projects/<id>/tasks/t<n>/{board.jsonl, settings.json,
 | 1.6 | Tests | `tests/fakes.py` and the fixtures build boards per task. `tests/shadow.py` `check_board` runs on each `tasks/*/board.jsonl`, and `conftest.py` finds those under `tmp_path`. Add the cases of projects.md §8 under "Task directories". |
 | 1.7 | Docs and prompts | Rename every mention of `blackboard.jsonl` and of a project-level `refs/`: `blast/skills/blast/SKILL.md`, `.claude/skills/blast/SKILL.md`, `ARCHITECTURE.md` §2.1, `blast/prompts/`, and `docs/design/*.md` (find them with grep). |
 
+Status: built on branch `blast/t48`, not merged (it waits for Phase 2). Deviations from the rows, and why:
+
+- 1.3: a launcher given to `claim_run` / `start_run` now receives `{task: state}` instead of every task's state. No launcher reads the other tasks, and a writer that read another board under its own lock could deadlock with a writer going the other way. `link_task` checks only that the other task's directory exists. No other writer touches two tasks.
+- 1.4: the dashboard lists each task's `refs/*.md` as `refs/<task>/<name>` and shows the name as `<task>/<name>`.
+- 1.6: `tests/integration/test_dashboard_dom.py` writes one board per task; `scripts/backfill_run_cost.py` walks each task board.
+- `migrate_legacy` is untouched except that it creates the parent of each moved file; it still moves a pre-project `blackboard.jsonl` and `refs/` to the project root, a layout the new engine does not read. Phase 3 row 3.7 deletes it.
+
 ### Acceptance
 
 - `grep -rn "blackboard_file" blast tests` prints nothing. Outside `docs/`, the string `blackboard.jsonl` remains only in the pre-project code that Phase 3 row 3.7 deletes.

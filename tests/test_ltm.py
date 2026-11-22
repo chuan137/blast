@@ -417,18 +417,18 @@ def test_turn_1_ltm_injection_and_dashboard_memory_md(engine):
 
     # 2. Declare a task
     engine.declare_task(
-        task="t_storage_fix",
+        task="t46",
         title="Fix Direct I/O",
         target="Ensure disk write speed reaches target throughput",
     )
 
     # 3. get_task_turn_context without include_ltm
-    ctx_plain = engine.get_task_turn_context("t_storage_fix")
+    ctx_plain = engine.get_task_turn_context("t46")
     assert "ltm_source" not in ctx_plain
 
     # 4. get_task_turn_context with include_ltm=True for Turn 1
     ctx_ltm = engine.get_task_turn_context(
-        "t_storage_fix",
+        "t46",
         repo="storage-engine",
         include_ltm=True,
     )
@@ -438,7 +438,7 @@ def test_turn_1_ltm_injection_and_dashboard_memory_md(engine):
 
     # 5. Dashboard replay picks up MEMORY.md if rendered
     engine.render_memory_view()
-    state = replay_blackboard(engine.blackboard_file, engine.refs_dir, memory_md=engine.memory_md_file)
+    state = replay_blackboard(engine.project, memory_md=engine.memory_md_file)
     assert "MEMORY.md" in state["files"]
     assert state["files"]["MEMORY.md"]["path"] == "MEMORY.md"
     assert "Always use O_DIRECT" in state["files"]["MEMORY.md"]["content"]

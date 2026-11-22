@@ -39,7 +39,7 @@ diff ref or an attachment only when a decision needs the detail:
 blast bb show --full                  # the same, from the board as it is now
 blast bb ref <id>                     # an item's REPORT in full
 blast bb ref refs/<task>/<key>.diff   # a step's recorded diff
-blast bb ref refs/<file>.md           # an attachment (from a REPORT's refs)
+blast bb ref refs/<task>/<file>.md    # an attachment (from a REPORT's refs)
 blast mem query "..."                 # long-term memory, for what the repo already knows
 ```
 

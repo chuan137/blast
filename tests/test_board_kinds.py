@@ -15,10 +15,7 @@ from fakes import FakeEmbedder, bound_engine, legacy_decide, legacy_turn, reopen
 
 @pytest.fixture
 def engine(tmp_path):
-    e = bound_engine(str(tmp_path), embedder=FakeEmbedder())
-    e.refs_dir.mkdir(parents=True, exist_ok=True)
-    (e.refs_dir / "note.md").write_text("plan")
-    return e
+    return bound_engine(str(tmp_path), embedder=FakeEmbedder())
 
 
 @pytest.fixture
@@ -35,7 +32,7 @@ def run(engine, capsys, monkeypatch):
 
 
 def _board(engine):
-    return [json.loads(line) for line in engine.blackboard_file.read_text().splitlines()]
+    return [json.loads(line) for line in engine.board_file("t1").read_text().splitlines()]
 
 
 def _auto_task_with_a_running_item(engine):
@@ -99,19 +96,19 @@ def test_messages_and_events_cannot_be_written_as_the_other_kind():
 
 
 def test_tags_and_budget_are_replayed_from_task_updated(engine):
-    engine.declare_task("hand", title="Hand", tags=["a"], budget_max_turns=2)
-    with open(engine.blackboard_file, "a") as f:
+    engine.declare_task("t1", title="Hand", tags=["a"], budget_max_turns=2)
+    with open(engine.board_file("t1"), "a") as f:
         for n, changes in ((2, {"tags": ["a", "b"]}), (3, {"budget_max_turns": 4}),
                            (4, {"tags": ["b"], "title": "Renamed"})):
-            f.write(json.dumps({"id": f"t1#{n}", "task": "hand", "kind": "event", "action": "TASK_UPDATED",
+            f.write(json.dumps({"id": f"t1#{n}", "task": "t1", "kind": "event", "action": "TASK_UPDATED",
                                 "author": "human", "changes": changes, "timestamp": 1.0}) + "\n")
-    t = engine.get_blackboard_state("hand")
+    t = engine.get_blackboard_state("t1")
     assert (t["tags"], t["budget_max_turns"], t["title"], t["budget_remaining"]) == (["b"], 4, "Renamed", 4)
     assert t["messages"] == [] and t["turns_used"] == 0
     # The CLI's writes are TASK_UPDATED events with the new values
-    engine.tag_task("hand", add=["c"])
-    reopen_task(engine, "hand", 2)
-    t = engine.get_blackboard_state("hand")
+    engine.tag_task("t1", add=["c"])
+    reopen_task(engine, "t1", 2)
+    t = engine.get_blackboard_state("t1")
     assert (t["tags"], t["budget_max_turns"]) == (["b", "c"], 6)
     last = _board(engine)[-1]
     assert last["changes"] == {"budget_max_turns": 6, "status": "EXPLORING"}

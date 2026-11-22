@@ -26,7 +26,7 @@ def _it(key, role=EXPLORER, **kw):
 
 def _strip_patches(engine):
     """Rewrite the board without its ITEM_UPDATED records: a board from before patches."""
-    path = engine.blackboard_file
+    path = engine.board_file("t1")
     kept = [ln for ln in path.read_text().splitlines(keepends=True)
             if json.loads(ln).get("action") != ITEM_UPDATED]
     path.write_text("".join(kept))
@@ -55,7 +55,7 @@ def test_a_reply_written_before_replies_stayed_open_still_settles_a_human_item(e
     engine.declare_task(tid, title="Legacy human")
     engine.add_items(tid, [_it("q", "human")], roles=ROLES)
     engine.reply_task(tid, "Use port 9443.", item="q")
-    path = engine.blackboard_file
+    path = engine.board_file("t1")
     path.write_text(path.read_text().replace('"open": true', '"open": false'))
     _strip_patches(engine)
 

@@ -96,7 +96,7 @@ def test_live_spend_of_a_running_run(tmp_path):
 def test_backfill_handles_null_timestamp_and_zero_cost(tmp_path):
     import subprocess, sys
     _exchange(tmp_path, "s-1", 101.0, output_tokens=1000)
-    pdir = tmp_path / "projects" / "blast"
+    pdir = tmp_path / "projects" / "blast" / "tasks" / "t1"
     pdir.mkdir(parents=True)
     recs = [
         {"id": "a1", "action": "AGENT_STARTED", "task": "t", "session_id": "s-1", "timestamp": 100.0},
@@ -106,9 +106,9 @@ def test_backfill_handles_null_timestamp_and_zero_cost(tmp_path):
         {"id": "f2", "action": "AGENT_FINISHED", "task": "t", "started": "a2", "outcome": "abandoned",
          "cost_usd": 0.0, "timestamp": 200.0},
     ]
-    (pdir / "blackboard.jsonl").write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+    (pdir / "board.jsonl").write_text("\n".join(json.dumps(r) for r in recs) + "\n")
     out = subprocess.run([sys.executable, "scripts/backfill_run_cost.py", "--home", str(tmp_path), "--apply"],
                          capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
-    lines = [json.loads(x) for x in (pdir / "blackboard.jsonl").read_text().splitlines()]
+    lines = [json.loads(x) for x in (pdir / "board.jsonl").read_text().splitlines()]
     assert lines[1]["cost_usd"] is not None and lines[3]["cost_usd"] == 0.0

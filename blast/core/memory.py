@@ -471,16 +471,18 @@ class MemoryMixin:
         workers are pushing."""
         recovered = 0
         present = self._present_event_ids()
-        path = Path(self.blackboard_file)
-        if not path.exists():
-            return 0
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            fcntl.flock(f, fcntl.LOCK_SH)
-            try:
-                recs = [r for r in iter_records(f, path)
-                        if r.get("learnings") and r.get("action") == "RESOLVE_TASK"]
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
+        recs: List[Dict[str, Any]] = []
+        for tid in self.task_ids():  # each task's board, one at a time
+            path = self.board_file(tid)
+            if not path.exists():
+                continue
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                fcntl.flock(f, fcntl.LOCK_SH)
+                try:
+                    recs += [r for r in iter_records(f, path)
+                             if r.get("learnings") and r.get("action") == "RESOLVE_TASK"]
+                finally:
+                    fcntl.flock(f, fcntl.LOCK_UN)
         for r in recs:
             for p in r["learnings"]:
                 if p["id"] in present:

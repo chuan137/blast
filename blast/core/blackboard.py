@@ -31,7 +31,8 @@ from .common import (
     LINK_TYPES,
     apply_task_changes,
     deterministic_learning_id,
-    fold_task_numbers,
+    TASK_ID_RE,
+    claim_task_dir,
     iter_board_records,
     iter_records,
     compact_record,
@@ -218,7 +219,7 @@ def headline(text: str) -> str:
 
 
 class Task(TypedDict):
-    """A task as _load_blackboard derives it from blackboard.jsonl.
+    """A task as _load_blackboard derives it from the task's board.jsonl.
 
     ``entries`` is the task's record stream in board order, messages and events alike:
     every other field is derived from it. ``messages`` and ``events`` split it by kind.
@@ -282,17 +283,36 @@ class BlackboardMixin:
     project: Any
     _bound: Callable[[], Project]
 
-    @property
-    def blackboard_file(self) -> Path:
-        return self._bound().blackboard_file
+    def task_dir(self, task: str) -> Path:
+        """``tasks/<task>/`` of the bound project: board.jsonl, settings.json, refs/."""
+        return self._bound().task_dir(task)
 
-    @property
-    def refs_dir(self) -> Path:
-        return self._bound().refs_dir
+    def board_file(self, task: str) -> Path:
+        return self._bound().board_file(task)
 
-    @staticmethod
-    def _new_task_id(used: Any = ()) -> str:
-        return new_task_id(used)
+    def refs_dir(self, task: str) -> Path:
+        return self._bound().refs_dir(task)
+
+    def _open_board(self, task: str) -> IO[str]:
+        """``task``'s board opened for appending (the caller locks it). A writer opens exactly one
+        task's board, so writes on two tasks never wait on each other. ValueError for a task whose
+        directory does not exist."""
+        try:
+            path = self.board_file(task)
+        except ValueError:
+            raise ValueError(f"unknown task {task!r}") from None
+        if not path.parent.is_dir():
+            raise ValueError(f"unknown task {task!r}")
+        return open(path, "a+", encoding="utf-8", errors="replace")
+
+    def task_ids(self) -> List[str]:
+        """The tasks of the bound project: every ``tasks/t<n>`` directory, in number order."""
+        tasks_dir = self._bound().tasks_dir
+        try:
+            names = [p.name for p in tasks_dir.iterdir() if p.is_dir() and TASK_ID_RE.match(p.name)]
+        except OSError:
+            return []
+        return sorted(names, key=lambda n: int(n[len(TASK_PREFIX):]))
 
     @staticmethod
     def _next_id(state: Dict[str, Any], task: str, kind: str) -> str:
@@ -300,7 +320,7 @@ class BlackboardMixin:
         an event. Callers hold the board's LOCK_EX, so two writers never take the same id."""
         t = state["tasks"][task]
         taken = t["entries"] + t["patches"] if kind == EVENT else t["entries"]  # patches are events too
-        rid = next_record_id(task_label(task, t.get("number")), taken, kind)
+        rid = next_record_id(task_label(task), taken, kind)
         if rid in state["entries"]:
             raise ValueError(f"record id {rid!r} already exists")
         return rid
@@ -316,14 +336,14 @@ class BlackboardMixin:
         return new_record(EVENT, action, cls._next_id(state, task, EVENT), task, **fields)
 
     def find_task(self, query: str) -> str:
-        """Resolve what a person or agent typed to a task id: an exact id (t12 or
-        hand-written), a number (t12, 12 or #12), else words of the title. Raises LookupError listing every match when the
+        """Resolve what a person or agent typed to a task id: an exact id (t12), a number
+        (t12, 12 or #12), else words of the title. Raises LookupError listing every match when the
         title matches several tasks, UnknownTaskError (a LookupError) when none."""
         return match_task(query, self.get_blackboard_state()["tasks"])
 
-    def _load_for_write(self, f: IO[str]) -> Dict[str, Any]:
-        """Replay for a writer holding LOCK_EX."""
-        return self._load_blackboard(f)
+    def _load_for_write(self, f: IO[str], task: str) -> Dict[str, Any]:
+        """Replay ``task``'s board for a writer holding LOCK_EX on it."""
+        return self._load_blackboard(f, task)
 
     @staticmethod
     def _compact(state: Dict[str, Any], entry: Dict[str, Any]) -> Dict[str, Any]:
@@ -422,9 +442,9 @@ class BlackboardMixin:
             t["halted_by_decider"] = True
             t["resolve_count"] = t.get("resolve_count", 0) + 1
 
-    def _load_blackboard(self, f: IO[str]) -> Dict[str, Any]:
-        """Replay blackboard.jsonl into derived task, idea, and record states.
-        Caller holds the lock on f.
+    def _load_blackboard(self, f: IO[str], task: str) -> Dict[str, Any]:
+        """Replay ``task``'s board.jsonl into derived task, idea, and record states.
+        Caller holds the lock on f. Records of another task in this file are ignored.
 
         A task starts at its TASK_CREATED event; records of a task before it, records
         without a task and records of an unknown kind are ignored. ITEM_UPDATED events (item
@@ -434,18 +454,16 @@ class BlackboardMixin:
         tasks: Dict[str, Dict[str, Any]] = {}
         by_id: Dict[str, Dict[str, Any]] = {}
         ideas: Dict[str, Dict[str, Any]] = {}
-        created: List[Dict[str, Any]] = []
         stream: Dict[str, List[Dict[str, Any]]] = {}  # tasks with item state: every record, in board order
 
-        for rec in iter_board_records(f, self.blackboard_file):
+        for rec in iter_board_records(f, Path(f.name)):
             if not isinstance(rec, dict):
                 continue
             kind, tid = rec.get("kind"), rec.get("task")
-            if kind not in (MSG, EVENT) or not tid:
+            if kind not in (MSG, EVENT) or tid != task:
                 continue
             if rec.get("action") == TASK_CREATED and tid not in tasks:
                 tasks[tid] = self._new_task_state(rec)
-                created.append(rec)
             t = tasks.get(tid)
             if t is None:
                 continue
@@ -469,18 +487,16 @@ class BlackboardMixin:
 
         for tid, records in stream.items():  # a batch a crash tore: the message is there, its patch is not
             for rec, key, _ in unpatched(records):
-                log.warning("%s: %s %s changed item %r but its %s is missing", self.blackboard_file,
+                log.warning("%s: %s %s changed item %r but its %s is missing", f.name,
                             rec.get("action"), rec.get("id"), key, ITEM_UPDATED)
-        numbers = fold_task_numbers(created)
         for tid, t in tasks.items():
             self._derive_turns(t)
-            apply_settings(t, read_settings(self.blackboard_file, tid))  # the file wins over the board
-            t["number"] = numbers.get(tid)
+            apply_settings(t, read_settings(self.project_dir, tid))  # the file wins over the board
+            t["number"] = task_number(tid)
         return {
             "tasks": tasks,
             "entries": by_id,  # record id -> record, messages and events
             "ideas": ideas,
-            "numbers": {n: tid for tid, n in numbers.items()},  # number -> task id
         }
 
     @staticmethod
@@ -544,31 +560,31 @@ class BlackboardMixin:
         if max_cost_usd is not None and (isinstance(max_cost_usd, bool) or not isinstance(max_cost_usd, (int, float))
                                          or max_cost_usd <= 0):
             raise ValueError("max_cost_usd must be a positive number")
-        if task is not None and (not isinstance(task, str) or not task):
-            raise ValueError("task must be a non-empty string")
         if isinstance(budget_max_turns, bool) or not isinstance(budget_max_turns, int) or budget_max_turns < 1:
             raise ValueError("budget_max_turns must be an integer >= 1")
         tags = [g for g in normalize_tags(tags) if g != AUTO_TAG]  # running is a setting, not a tag
 
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+        # The number is claimed with mkdir before anything is written: of two declares that want the
+        # same number exactly one creates the directory (projects.md §4.2).
+        tasks_dir = self._bound().tasks_dir
+        if task is None:
+            task = new_task_id(tasks_dir)
+        else:
+            validate_task_id(task)
+            try:
+                claim_task_dir(tasks_dir, task)
+            except FileExistsError:
+                if exist_ok and self.board_file(task).is_file():
+                    created = self.get_blackboard_state().get("tasks", {}).get(task)
+                    if created:
+                        return created["created_id"] or ""
+                raise TaskExistsError(f"task {task!r} is already declared") from None
+
+        with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_for_write(f)
-                if task is None:
-                    task = new_task_id(state["numbers"])
-                if task in state["tasks"]:
-                    if exist_ok:
-                        return state["tasks"][task]["created_id"] or ""
-                    raise TaskExistsError(f"task {task!r} is already declared")
-                validate_task_id(task)
-                number = task_number(task)
-                if number is None:  # a hand-written id: its number goes in the declaration
-                    number = int(new_task_id(state["numbers"])[len(TASK_PREFIX):])
-                elif number in state["numbers"]:
-                    raise TaskExistsError(
-                        f"task number {number} is already taken by {state['numbers'][number]!r}")
-
-                eid = next_record_id(task_label(task, number), [], EVENT)
+                state = self._load_for_write(f, task)
+                eid = next_record_id(task_label(task), [], EVENT)
                 if eid in state["entries"]:
                     raise ValueError(f"record id {eid!r} already exists")
                 fields: Dict[str, Any] = {
@@ -590,18 +606,16 @@ class BlackboardMixin:
                     fields["summary"] = summary
                 if refs:
                     fields["refs"] = list(refs)
-                if task_number(task) is None:
-                    fields["number"] = number
                 if metadata:
                     fields["metadata"] = metadata
                 # A task that runs items is capped even when it is tagged auto later (a person adds
                 # the items first): auto tasks and flow tasks.
                 if auto or max_cost_usd is not None or flow is not None:
                     fields["max_cost_usd"] = float(max_cost_usd if max_cost_usd is not None
-                                                  else new_task_max_cost(self.blackboard_file.parent.parent.parent))
+                                                  else new_task_max_cost(self.root))
                 entry = new_record(EVENT, TASK_CREATED, eid, task, **fields)
                 if auto:  # the planner runs it: its settings start it (the file first: the record makes the task visible)
-                    write_settings(self.blackboard_file, task, merge_settings(read_settings(self.blackboard_file, task),
+                    write_settings(self.project_dir, task, merge_settings(read_settings(self.project_dir, task),
                                                                               {"run": RUN_RUNNING}))
                 self._commit(f, state, entry)
                 return eid
@@ -615,10 +629,10 @@ class BlackboardMixin:
         nothing written, when a merge is already recorded. Takes no turn, never reopens the task."""
         if not isinstance(commit, str) or not commit.strip():
             raise ValueError("commit must be a non-empty string")
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+        with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_for_write(f)
+                state = self._load_for_write(f, task)
                 if task not in state["tasks"]:
                     raise ValueError(f"unknown task {task!r}")
                 if state["tasks"][task].get("merge"):
@@ -646,16 +660,16 @@ class BlackboardMixin:
             if ln.get("type") not in LINK_TYPES:
                 raise ValueError(f"link type must be one of {', '.join(LINK_TYPES)}, got {ln.get('type')!r}")
             validate_task_id(ln.get("task"))
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+        with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_for_write(f)
+                state = self._load_for_write(f, task)
                 if task not in state["tasks"]:
                     raise ValueError(f"unknown task {task!r}")
                 for ln in add:
                     if ln["task"] == task:
                         raise ValueError("a task cannot link to itself")
-                    if ln["task"] not in state["tasks"]:
+                    if not self.task_dir(ln["task"]).is_dir():  # only the directory: the other board is not opened
                         raise ValueError(f"unknown task {ln['task']!r}")
                 current = [dict(x) for x in state["tasks"][task].get("links") or []]
                 key = lambda x: (x["type"], x["task"])  # noqa: E731
@@ -698,10 +712,10 @@ class BlackboardMixin:
         if AUTO_TAG in add or AUTO_TAG in remove:
             raise ValueError(f"{AUTO_TAG!r} is not a tag: running a task is a setting (blast set TASK --run running)")
 
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+        with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_for_write(f)
+                state = self._load_for_write(f, task)
                 if task not in state["tasks"]:
                     raise ValueError(f"unknown task {task!r}")
                 current = state["tasks"][task]["tags"]
@@ -729,10 +743,10 @@ class BlackboardMixin:
     ) -> str:
         """Append a checkpoint with the cumulative context needed for future turns."""
         summary = _require_summary(summary)
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+        with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_for_write(f)
+                state = self._load_for_write(f, task)
                 if task not in state["tasks"]:
                     raise ValueError(f"unknown task {task!r}")
                 t = state["tasks"][task]
@@ -768,10 +782,10 @@ class BlackboardMixin:
             raise ValueError(f"status must be one of ('RESOLVED', 'ABANDONED', 'BUDGET_LIMITED'), got {status!r}")
         summary = _require_summary(summary)
 
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+        with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_for_write(f)
+                state = self._load_for_write(f, task)
                 if task not in state["tasks"]:
                     raise ValueError(f"unknown task {task!r}")
                 t = state["tasks"][task]
@@ -896,10 +910,10 @@ class BlackboardMixin:
         returns (records made with ``_put``) in one write, each followed by the ITEM_UPDATED it
         causes (``_set_item``). Nothing is written when ``build`` raises, returns nothing, or
         ``validate(task_state)`` is False. Returns the records ``build`` made."""
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+        with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_for_write(f)
+                state = self._load_for_write(f, task)
                 if task not in state["tasks"]:
                     raise ValueError(f"unknown task {task!r}")
                 t = state["tasks"][task]
@@ -1119,21 +1133,21 @@ class BlackboardMixin:
         without the other. ``event=False`` writes the file only (declaring a task already says it
         starts). Returns the event's id (None: nothing changed, or no event asked for)."""
         changes = check_changes(changes)
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+        with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_for_write(f)
+                state = self._load_for_write(f, task)
                 if task not in state["tasks"]:
                     raise ValueError(f"unknown task {task!r}")
                 t = state["tasks"][task]
-                current = read_settings(self.blackboard_file, task)
+                current = read_settings(self.project_dir, task)
                 now = {"run": self.run_state(t), "max_cost_usd": t.get("max_cost_usd"),
                        "max_attempts": t.get("max_attempts"), "models": t.get("models") or {},
                        "director": t.get("director")}
                 diff = {k: v for k, v in changes.items() if now.get(k) != v and not (v is None and now.get(k) in (None, {}))}
                 if not diff:
                     return None
-                write_settings(self.blackboard_file, task, merge_settings(current, diff))
+                write_settings(self.project_dir, task, merge_settings(current, diff))
                 if not event:
                     return None
                 fields: Dict[str, Any] = {"author": author, "changes": diff}
@@ -1532,10 +1546,10 @@ class BlackboardMixin:
         """
         if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
             raise ValueError("timeout must be a positive number of seconds")
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+        with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_for_write(f)
+                state = self._load_for_write(f, task)
                 t = state["tasks"].get(task)
                 if t is None:
                     raise ValueError(f"unknown task {task!r}")
@@ -1548,7 +1562,7 @@ class BlackboardMixin:
                     st = item_state(t, self._item_of(t, item).key)
                     if st in ("done", "dropped", "blocked"):
                         raise ItemRejected(f"item {item!r} is {st}")
-                fields = launch(t, state["tasks"])
+                fields = launch(t, {task: t})
                 if fields is None:
                     return None
                 run_fields: Dict[str, Any] = {"role": role, "author": author, "cwd": cwd,
@@ -1577,8 +1591,8 @@ class BlackboardMixin:
         """Start the externally assigned process and record its AGENT_STARTED event.
 
         Scheduling and concurrency limits belong to the caller, not the board. The
-        caller may inspect ``task_state`` and ``all_task_states`` in ``launch`` to
-        revalidate its assignment. Under the board's LOCK_EX this method invokes the
+        caller may inspect ``task_state`` in ``launch`` (it gets ``{task: state}`` only)
+        to revalidate its assignment. Under the board's LOCK_EX this method invokes the
         launcher, then appends AGENT_STARTED. The lock serializes the start record with
         all other board writes; writes from the new process wait until that record is
         on disk. A None result from the launcher means no process was started and no
@@ -1587,16 +1601,16 @@ class BlackboardMixin:
         """
         if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
             raise ValueError("timeout must be a positive number of seconds")
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+        with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_for_write(f)
+                state = self._load_for_write(f, task)
                 t = state["tasks"].get(task)
                 if t is None:
                     raise ValueError(f"unknown task {task!r}")
                 now = time.time() if now is None else now
 
-                fields = launch(t, state["tasks"])
+                fields = launch(t, {task: t})
                 if fields is None:
                     return None
                 run_fields: Dict[str, Any] = {"role": role, "author": author, "cwd": cwd,
@@ -1628,10 +1642,10 @@ class BlackboardMixin:
         """
         if outcome not in OUTCOMES:
             raise ValueError(f"outcome must be one of {OUTCOMES}, got {outcome!r}")
-        with open(self.blackboard_file, "a+", encoding="utf-8", errors="replace") as f:
+        with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
-                state = self._load_for_write(f)
+                state = self._load_for_write(f, task)
                 t = state["tasks"].get(task)
                 if t is None:
                     raise ValueError(f"unknown task {task!r}")
@@ -1658,17 +1672,32 @@ class BlackboardMixin:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
-    def get_blackboard_state(self, task: Optional[str] = None) -> Dict[str, Any]:
-        """Replay blackboard.jsonl and return full state or a specific task's state."""
-        with open(self.blackboard_file, "r", encoding="utf-8", errors="replace") as f:
+    def _replay(self, task: str) -> Optional[Dict[str, Any]]:
+        """One task's board replayed under LOCK_SH; None when it has no board file."""
+        try:
+            f = open(self.board_file(task), "r", encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            return None
+        with f:
             fcntl.flock(f, fcntl.LOCK_SH)
             try:
-                state = self._load_blackboard(f)
+                return self._load_blackboard(f, task)
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
+    def get_blackboard_state(self, task: Optional[str] = None) -> Dict[str, Any]:
+        """Replay one task's board and return that task's state, or, with no task, every
+        ``tasks/*/board.jsonl`` of the project folded into one {"tasks", "entries", "ideas"}.
+        Each board is read under its own shared lock, one at a time."""
         if task is not None:
-            if task not in state["tasks"]:
+            state = self._replay(task)
+            if state is None or task not in state["tasks"]:
                 raise KeyError(f"unknown task {task!r}")
             return state["tasks"][task]
-        return state
+        out: Dict[str, Any] = {"tasks": {}, "entries": {}, "ideas": {}}
+        for tid in self.task_ids():
+            state = self._replay(tid)
+            if state is not None:
+                for k in out:
+                    out[k].update(state[k])
+        return out
