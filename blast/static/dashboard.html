@@ -1049,7 +1049,6 @@
     .planner-box-l { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 6px; }
     /* right panel: Timeline tab */
     .rt-tabs { display: flex; align-self: stretch; gap: 14px; padding: 0 12px 0 4px; flex-shrink: 0; }
-    body.rt-on:not(.rt-on-timeline) .rt-tabs { border-right: 1px solid var(--border-subtle); margin-right: 4px; }
     /* The header's hairline anchors the tabs: the active tab's underline lies over it, rounded at the top, a little
        wider than its label; an inactive tab shows a faint one on hover. */
     #center-bar, #inspector-bar { border-bottom: 1px solid var(--border-subtle); }
@@ -1060,26 +1059,65 @@
     .rt-tab:hover::after { background: color-mix(in srgb, var(--text-faint) 45%, transparent); }
     .rt-tab.is-active { color: var(--text-main); font-weight: 600; }
     .rt-tab.is-active::after { background: var(--text-main); }
-    /* ---- The diff view (app/changes.js): one component, the Changes tab. Bar + jump strip fixed, files scroll. ---- */
+    /* ---- Inspector Tier 2 (docs/design/inspector-toolbar.md): one quiet 40px row under the identical tab bar.
+       Files and Changes fill it, Timeline hides it; show/hide is driven by body.rt-on-{timeline,files,changes}
+       only. Every control is a borderless .icon-btn / .project-pick / .menu; the popovers anchor to the row. ---- */
+    #right-inspector { container: panel / inline-size; }
+    #inspector-wide-btn { margin-left: auto; }
+    #inspector-sub { position: relative; flex-shrink: 0; height: 40px; display: flex; align-items: center; flex-wrap: nowrap; gap: 2px;
+      min-width: 0; padding: 0 8px 0 10px; border-bottom: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-sub); overflow: visible; }
+    .sub-slot { display: contents; }
+    #inspector-sub + #inspector-meta-row { padding-top: 9px; }
+    #inspector-sub-changes { display: none; }
+    body.rt-on-timeline #inspector-sub { display: none; }
+    body.rt-on-changes #inspector-sub-files { display: none; }
+    body.rt-on-changes #inspector-sub-changes { display: contents; }
+    body.rt-on-changes #inspector-sub:has(> #inspector-sub-changes:empty) { display: none; }
+    body.rt-on-timeline #inspector-meta-row, body.rt-on-changes #inspector-meta-row,
+    body.rt-on-timeline #inspector-scroll, body.rt-on-changes #inspector-scroll { display: none; }
+    #inspector-sub .icon-btn { width: 28px; height: 28px; border-radius: 6px; }
+    #inspector-sub .icon-btn svg { width: 16px; height: 16px; }
+    #inspector-sub .icon-btn:disabled { opacity: .35; cursor: default; background: none; color: var(--text-sub); }
+    #inspector-sub .file-tab { height: 28px; font-size: 12px; }
+    #inspector-sub .file-tabs-empty { font-size: 12px; }
+    .sub-pick { flex: 1 1 auto; min-width: 110px; font-size: 12px; color: var(--text-main); padding: 0 4px 0 6px; }
+    .sub-pick-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+    .sub-ghost { flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; border-radius: 6px;
+      font-size: 12px; color: var(--accent-blue); white-space: nowrap; }
+    .sub-ghost:hover { background: var(--bg-elevated); }
+    .sub-ghost svg { display: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .sub-sep { flex-shrink: 0; width: 1px; height: 16px; margin: 0 4px; background: var(--border-subtle); }
+    .sub-count { flex-shrink: 0; height: 28px; min-width: 44px; padding: 0 6px; border-radius: 6px; font-size: 12px; font-variant-numeric: tabular-nums;
+      color: var(--text-sub); white-space: nowrap; }
+    .sub-count:hover, .sub-count.is-open { background: var(--bg-elevated); color: var(--text-main); }
+    .sub-stat { display: none; flex-shrink: 0; align-items: baseline; gap: 6px; margin: 0 6px; color: var(--text-faint); white-space: nowrap; }
+    .sub-stat b { color: var(--text-sub); font-weight: 500; }
+    @container panel (min-width: 720px) { .sub-stat { display: inline-flex; } }
+    @container panel (max-width: 479px) { .sub-all { padding: 0 6px; } .sub-all-t { display: none; } .sub-ghost svg { display: block; } }
+    .sub-more { position: relative; }
+    .sub-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent-amber); box-shadow: 0 0 0 2px var(--bg-surface); }
+    /* the popovers anchor to the row, not their button, so they never pass the panel's left edge */
+    .menu-wrap.sub-pop { position: static; }
+    .sub-menu { top: calc(100% + 2px); right: 8px; max-width: calc(100% - 16px); overflow-x: hidden; }
+    .sub-more-menu { width: 260px; }
+    .sub-jump { width: 380px; max-height: 320px; overflow-y: auto; }
+    .sub-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .sub-keys { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+    .sub-menu .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: var(--text-faint); border: 1px solid var(--border-medium); border-radius: 4px; padding: 0 4px; }
+    .sub-jf { height: 30px; min-width: 0; font-size: 12px; }
+    .sub-jf-p { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; overflow: hidden; white-space: nowrap;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+    .sub-jf-p b { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-main); font-weight: 600; }
+    .sub-jf-d { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-faint); }
+    .sub-jf .dv-stat, .sub-jf .dv-muted { margin-left: auto; flex-shrink: 0; }
+    .sub-where { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sub-shared { margin: 2px 2px 4px; padding: 6px 8px; border-radius: 6px; font-size: 11.5px; line-height: 1.45; color: #92400e;
+      background: color-mix(in srgb, var(--accent-amber) 12%, transparent); white-space: normal; }
+    html.dark .sub-shared { color: var(--accent-amber); }
+    .sub-inline { flex-shrink: 0; display: flex; align-items: center; gap: 2px; height: 40px; min-width: 0; padding: 0 8px; border-bottom: 1px solid var(--border-subtle); position: relative; }
+    /* ---- The diff view (app/changes.js): one component, the Changes tab; its nav row is Tier 2, files scroll. ---- */
     #right-changes:not(.hidden) { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
     .dv { display: flex; flex-direction: column; flex: 1; min-height: 0; font-size: 12px; color: var(--text-body); }
-    .dv-bar { flex-shrink: 0; padding: 10px 14px 8px; display: flex; flex-direction: column; gap: 7px; border-bottom: 1px solid var(--border-subtle); background: var(--bg-surface); }
-    .dv-bar-r1, .dv-bar-r2 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-    .dv-pick { flex: 1 1 180px; min-width: 0; max-width: 100%; font-size: 12px; padding: 4px 6px; background: var(--bg-elevated); color: var(--text-main);
-      border: 1px solid var(--border-medium); border-radius: 6px; }
-    .dv-sum { white-space: nowrap; color: var(--text-sub); } .dv-sum b { color: var(--text-main); font-weight: 600; }
-    .dv-pill { font-size: 10.5px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border-medium); color: var(--text-sub); white-space: nowrap; }
-    .dv-btn { font-size: 11.5px; padding: 2px 9px; border-radius: 6px; border: 1px solid var(--border-medium); background: var(--bg-surface); color: var(--text-sub); cursor: pointer; }
-    .dv-btn:hover { color: var(--text-main); background: var(--bg-elevated); }
-    .dv-btn:disabled { opacity: .45; cursor: default; background: var(--bg-surface); color: var(--text-sub); }
-    .dv-nav { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
-    .dv-nav-b { padding: 2px 7px; min-width: 24px; font-weight: 600; }
-    .dv-file-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .dv-all { cursor: pointer; background: var(--bg-surface); color: var(--accent-blue); border-color: var(--accent-blue); font-weight: 600; }
-    .dv-all:hover { background: var(--bg-elevated); }
-    .dv-btn.is-on { color: var(--text-main); background: var(--bg-elevated); border-color: var(--text-faint); font-weight: 600; }
-    .dv-shared { font-size: 11.5px; padding: 5px 9px; border-radius: 6px; color: #92400e; background: rgba(245, 158, 11, .1); border: 1px solid rgba(245, 158, 11, .3); }
-    html.dark .dv-shared { color: var(--accent-amber); }
     .dv-stat { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .dv-a { color: var(--diff-add-fg); } .dv-d { color: var(--diff-del-fg); }
     .dv-muted { color: var(--text-faint); font-size: 11px; }
@@ -1088,16 +1126,6 @@
     .dv-badge.is-added { color: var(--diff-add-fg); } .dv-badge.is-deleted { color: var(--diff-del-fg); } .dv-badge.is-renamed { color: var(--accent-blue); }
     .dv-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: ltr; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
     .dv-dir { color: var(--text-faint); } .dv-path b { color: var(--text-main); font-weight: 600; }
-    .dv-jump { flex-shrink: 0; padding: 6px 14px; border-bottom: 1px solid var(--border-subtle); background: var(--bg-surface); }
-    .dv-jump-t { font-size: 11px; color: var(--text-faint); display: inline-flex; gap: 5px; cursor: pointer; text-transform: uppercase; letter-spacing: .04em; }
-    .dv-jump-t:hover { color: var(--text-main); }
-    .dv-jump-hint { text-transform: none; letter-spacing: 0; }
-    .dv-jump ul { list-style: none; margin: 4px 0 0; padding: 0; max-height: 132px; overflow-y: auto; }
-    .dv-jump-f { display: flex; align-items: center; gap: 7px; padding: 2px 4px; border-radius: 5px; color: inherit; text-decoration: none; }
-    .dv-jump-f:hover { background: var(--bg-elevated); }
-    .dv-jump-f.is-active { background: var(--bg-elevated); box-shadow: inset 2px 0 0 var(--accent-blue); }
-    .dv-jump-f.is-active .dv-path b { font-weight: 600; }
-    .dv-jump-f .dv-path { flex: 1; } .dv-jump-f .dv-path b { font-weight: 500; }
     .dv-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 14px 24px; }
     .dv-note { padding: 14px 4px; color: var(--text-faint); font-size: 12px; } .dv-note.is-err { color: var(--diff-del-fg); }
     .dv-file { border: 1px solid var(--border-medium); border-radius: 8px; margin-bottom: 12px; background: var(--bg-surface); }
@@ -1141,7 +1169,6 @@
     .dv-row.is-del .dv-w { background: var(--diff-del-word); border-radius: 2px; }
     .dv-row.is-note .dv-code { color: var(--text-faint); font-style: italic; }
     .rt-tab .c { font-size: 10.5px; color: var(--text-faint); font-weight: 500; }
-    body.rt-on-timeline #file-tabs { opacity: 0; pointer-events: none; }
     .rt-list { padding: 6px 14px; }
     .rt-plan { display: flex; gap: 9px; padding: 8px 6px; font-size: 12.5px; color: var(--text-sub); line-height: 1.5; }
     .rt-plan .avatar { width: 20px; height: 20px; font-size: 8.5px; flex-shrink: 0; }
@@ -1337,18 +1364,29 @@
 
     <!-- RIGHT: FILE PANEL -->
     <aside id="right-inspector" class="flex-shrink-0 bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] flex flex-col h-full z-10" style="width: 420px; min-width: 260px; max-width: 80vw;">
+      <!-- Tier 1: identical in every tab. Timeline | Files | Changes (planned tasks), then the panel's icons:
+           Wide, and #window-controls (moved in while the panel is open) -->
       <div id="inspector-bar" class="bar">
-        <!-- while an item is open: Timeline | Files -->
         <div id="right-tabs" class="rt-tabs hidden" role="tablist" aria-label="Right panel"></div>
-        <div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div>
-        <!-- Open another of the task's files: an icon button with the native select laid over it -->
-        <label id="inspector-picker" class="icon-btn file-picker" title="Open a file from this task">
-          <svg viewBox="0 0 24 24"><path d="M8 9.5l4-4 4 4M8 14.5l4 4 4-4"/></svg>
-          <select id="inspector-file-selector" onchange="if (this.value) openWorkspaceFile(this.value); this.value = ''" aria-label="Open a file from this task"></select>
-        </label>
-        <button id="inspector-copy-btn" onclick="copyActiveFileContent()" class="icon-btn" title="Copy file content">
-          <svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg>
+        <button id="inspector-wide-btn" onclick="toggleDiffWide()" class="icon-btn" title="Widen the panel for reading" aria-label="Wide panel" aria-pressed="false">
+          <svg viewBox="0 0 24 24"><path d="M3.5 12h17M7.5 8L3.5 12l4 4M16.5 8l4 4-4 4"/></svg>
         </button>
+      </div>
+      <!-- Tier 2: one 40px row. Files: the open-file tabs, picker and copy; Changes: the diff's nav row
+           (app/changes.js draws #inspector-sub-changes, nothing else does); Timeline: hidden -->
+      <div id="inspector-sub">
+        <div id="inspector-sub-files" class="sub-slot">
+          <div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div>
+          <!-- Open another of the task's files: an icon button with the native select laid over it -->
+          <label id="inspector-picker" class="icon-btn file-picker" title="Open a file from this task">
+            <svg viewBox="0 0 24 24"><path d="M8 9.5l4-4 4 4M8 14.5l4 4 4-4"/></svg>
+            <select id="inspector-file-selector" onchange="if (this.value) openWorkspaceFile(this.value); this.value = ''" aria-label="Open a file from this task"></select>
+          </label>
+          <button id="inspector-copy-btn" onclick="copyActiveFileContent()" class="icon-btn" title="Copy file content">
+            <svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg>
+          </button>
+        </div>
+        <div id="inspector-sub-changes" class="sub-slot"></div>
       </div>
       <!-- File metadata: one line, same height as the task banner's second line so both
            dividers sit on one horizontal line across the window -->
@@ -2183,7 +2221,7 @@
     function overlayOpen() {
       return !document.getElementById('view-menu').classList.contains('hidden') ||
         ['modal-resolve-task'].some(function(id) { return !document.getElementById(id).classList.contains('hidden'); }) ||
-        inspectorOverlay;
+        inspectorOverlay || !!(window.blastUI && window.blastUI.changesMenuOpen());
     }
 
     // Show the item view or the task's view: which regions are shown, the crumb, the right panel's tabs.
@@ -2192,9 +2230,11 @@
       // planned task (the Timeline tab is the compact timeline; an item's thread adds its artifacts).
       var rtTask = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       var rtOn = !!(rtTask && isPlanTask(rtTask));
+      if (rtOn && rightTab === 'changes' && !hasChanges(rtTask)) rightTab = 'timeline';
       document.body.classList.toggle('item-open', on);
       document.body.classList.toggle('rt-on', rtOn);
-      document.body.classList.toggle('rt-on-timeline', rtOn && rightTab !== 'files');
+      // exactly one tab class while the tabs show (none for a turn-based task: Files chrome only); CSS does the rest
+      ['timeline', 'files', 'changes'].forEach(function(t) { document.body.classList.toggle('rt-on-' + t, rtOn && rightTab === t); });
       ['thread', 'timeline', 'audit', 'settings'].forEach(function(m) {
         document.getElementById('view-' + m).classList.toggle('hidden', on || m.toUpperCase() !== currentViewMode);
       });
@@ -2204,9 +2244,6 @@
       document.getElementById('right-tabs').classList.toggle('hidden', !rtOn);
       var timeline = rtOn && rightTab === 'timeline';
       var changes = rtOn && rightTab === 'changes';  // before its use below: toggle(name, undefined) flips instead of setting
-      ['inspector-picker', 'inspector-copy-btn', 'inspector-meta-row', 'inspector-scroll'].forEach(function(id) {
-        document.getElementById(id).classList.toggle('hidden', !!(timeline || changes));
-      });
       document.getElementById('right-timeline').classList.toggle('hidden', !timeline);
       document.getElementById('right-changes').classList.toggle('hidden', !changes);
       if (!on) {
@@ -2243,9 +2280,9 @@
 
     // Reading width for diffs: at least 640px or 52% of the window. Entering the Changes tab (openDiff, the tab,
     // a ?tab=changes URL) widens a narrower panel, unless the user dragged the panel since (their width wins);
-    // leaving it for Timeline/Files gives an auto-widened panel its earlier width back. The Wide button shows
-    // whether the panel is widened now (auto-widened counts), and toggles between wide and the standard width
-    // (the pre-widen one, ~420px). auto: the current width is an auto-widen; tab: the tab the panel last drew.
+    // leaving it for Timeline/Files gives an auto-widened panel its earlier width back. The Wide button (Tier 1,
+    // every tab) shows whether the panel is widened now (auto-widened counts), and toggles between wide and the
+    // standard width (the pre-widen one, ~420px). auto: the current width is an auto-widen; tab: the tab the panel last drew.
     var diffWidth = { prev: null, wide: false, userSized: false, auto: false, tab: null };
     function diffReadWidth() { return Math.max(640, Math.round(window.innerWidth * 0.52)); }
     function diffIsWide() { return panelPrefWidth >= diffReadWidth(); }
@@ -2311,10 +2348,9 @@
         if (ch.source && !run) fetchChanges(task.id, ch.source);
         window.blastUI.renderChanges(document.getElementById('right-changes'), {
           data: ch.source ? run : ch.total, items: diffItems(task, ch, run), source: ch.source,
-          focus: ch.focus, wide: diffIsWide(), taskId: task.id,
+          focus: ch.focus, taskId: task.id, sub: document.getElementById('inspector-sub-changes'),
           onPick: function(src) { ch.source = src; ch.focus = { path: '', seq: ch.focus.seq }; syncRoute(); renderActiveView(); },
-          onFocus: function(path) { if (ch.focus.path !== path) { ch.focus = { path: path, seq: ch.focus.seq }; syncRoute(); } },
-          onWide: toggleDiffWide });
+          onFocus: function(path) { if (ch.focus.path !== path) { ch.focus = { path: path, seq: ch.focus.seq }; syncRoute(); } } });
       } else {
         window.blastUI.clear(document.getElementById('right-changes'));
       }
@@ -2975,6 +3011,10 @@
       const host = document.getElementById(rightInspectorOpen ? 'inspector-bar' : 'center-bar');
       if (controls.parentElement !== host) host.appendChild(controls);
       document.getElementById('inspector-open-btn').title = (rightInspectorOpen ? 'Hide' : 'Show') + ' file panel (])';
+      const wide = document.getElementById('inspector-wide-btn'), on = diffIsWide();
+      wide.classList.toggle('is-active', on);
+      wide.setAttribute('aria-pressed', String(on));
+      wide.title = on ? 'Back to the standard panel width' : 'Widen the panel for reading';
     }
 
     // Arrange sidebar, thread and file panel for the window's width (the rules: app/lib/layout.js).
@@ -3359,6 +3399,16 @@
       });
     }
 
+    // The Changes tab's own keys (j k files, , . steps) apply while it shows and focus is not in a field;
+    // [ ] stay the sidebar / panel toggles.
+    function changesKeyTarget(e) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return false;
+      if (['j', 'k', ',', '.'].indexOf(e.key) < 0) return false;
+      if (!rightInspectorOpen || !document.body.classList.contains('rt-on-changes')) return false;
+      var t = e.target;
+      return !(t && t.closest && t.closest('input, select, textarea, [contenteditable=""], [contenteditable="true"]'));
+    }
+
     // Keyboard Shortcuts
     document.addEventListener('keydown', function(e) {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') {
@@ -3368,7 +3418,9 @@
       }
       if (e.key === 'Escape' && currentItemKey && !overlayOpen()) closeItem();
       else if (e.key === 'Escape' && currentViewMode === 'SETTINGS' && !overlayOpen()) closeSettings();
+      else if (e.key === 'Escape' && window.blastUI.changesMenuOpen()) window.blastUI.changesKey('Escape');
       else if (e.key === 'Escape') { closeViewMenu(); closeModals(); dismissInspectorOverlay(); }
+      else if (changesKeyTarget(e) && window.blastUI.changesKey(e.key)) e.preventDefault();
       else if (e.key === '[') toggleLeftSidebar();
       else if (e.key === ']') toggleRightInspector();
       else if (e.key === 't' || e.key === 'T') toggleTheme();

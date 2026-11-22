@@ -362,10 +362,12 @@ assert.equal(cmp.querySelector('.cmp-quote'), null);
 ui.renderComposer(cmp, cprops({ disabled: true, note: 'not yet' })); await tick();
 assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act=reply]').disabled); assert.equal(cmp.querySelector('.cmp-note').textContent, 'not yet');
 
-// Changes tab: the one diff view. Header bar, file-jump strip, then every file's hunks rendered at once
+// Changes tab: the one diff view. Its nav row (Tier 2) goes into the host it is given (#inspector-sub-changes
+// on the page), every file's hunks render at once below
 {
   const cc = document.createElement('div'); document.body.appendChild(cc);
-  const picks = [], focused = [], wides = [];
+  const sub = document.createElement('div'); sub.id = 'inspector-sub-changes'; document.body.appendChild(sub);
+  const picks = [], focused = [];
   const big = { path: 'src/big.js', status: 'modified', binary: false, added: 320, deleted: 0, hunks: [{ header: '@@ -0,0 +1,320 @@',
     lines: Array.from({ length: 320 }, (_, k) => ({ type: 'add', text: 'x' + k, old: null, new: k + 1 })) }] };
   const files = [
@@ -376,12 +378,20 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
     { path: 'logo.png', status: 'added', binary: true, added: 0, deleted: 0, hunks: [] },
     big];
   const data = { source: 'worktree', branch: 'blast/T', added: 323, deleted: 1, commit: null, files };
-  const props = (x = {}) => ({ data, items: [{ item: 'k', title: 'Do k', added: 1, deleted: 0 }], source: '', taskId: 'T',
-    focus: { path: '', seq: 0 }, wide: false, onPick: s => picks.push(s), onFocus: p => focused.push(p), onWide: () => wides.push(1), ...x });
+  const props = (x = {}) => ({ data, items: [{ item: 'k', title: 'Do k', added: 1, deleted: 0 }], source: '', taskId: 'T', sub,
+    focus: { path: '', seq: 0 }, onPick: s => picks.push(s), onFocus: p => focused.push(p), ...x });
+  const q = s => sub.querySelector(s), qa = s => [...sub.querySelectorAll(s)];
+  const frame = () => new Promise(r => setTimeout(r, 150));   // effects run after paint (preact falls back to a timer)
+  const down = el => el.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true }));
   ui.renderChanges(cc, props()); await tick();
-  assert.match(cc.querySelector('.dv-sum').textContent, /4 files.*\+323.*−1/);
-  assert.match(cc.querySelector('.dv-pill').textContent, /live worktree · blast\/T/);
-  assert.equal(cc.querySelectorAll('.dv-jump-f').length, 4, 'the jump strip lists every file');
+  // one row, in the host: picker, step arrows, file nav, stat, ⋯ — no boxed bar, no jump strip, nothing in the view
+  assert.equal(cc.querySelector('.sub-inline, .sub-pick, .sub-count'), null, 'with a host, the row is not drawn in the view');
+  assert.ok(q('label.project-pick.sub-pick select'), 'the source picker is a quiet .project-pick over a native select');
+  assert.equal(q('.sub-pick-t').textContent, 'Task total');
+  assert.ok(q('.icon-btn.sub-src-prev') && q('.icon-btn.sub-src-next') && q('.icon-btn.sub-file-prev') && q('.icon-btn.sub-file-next') && q('.icon-btn.sub-more'));
+  assert.match(q('.sub-stat').textContent, /4 files.*\+323.*−1/, 'the stat (shown >= 720px by CSS)');
+  assert.match(q('.sub-count').title, /pkg\/a\.py · 4 files \+323 −1 · jump to a file/, 'and in the counter tooltip');
+  assert.equal(q('.menu'), null, 'no popover until asked');
   assert.equal(cc.querySelectorAll('.dv-file').length, 4, 'every file is in the one scroll');
   // no per-file click: small text files are open with their hunks right away
   const fa = cc.querySelector('.dv-file[data-path="pkg/a.py"]');
@@ -398,79 +408,116 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   assert.equal(bg.querySelectorAll('.dv-row').length, 0);
   bg.querySelector('.dv-file-h').click(); await tick();
   assert.equal(cc.querySelector('.dv-file[data-path="src/big.js"]').querySelectorAll('.dv-row').length, 320);
-  // collapse one file, then Collapse all / Expand all
+  // ⋯: where the diff was read, Wrap (a .check item, on by default), Collapse / Expand all; a pick closes it
   cc.querySelector('.dv-file[data-path="pkg/a.py"] .dv-file-h').click(); await tick();
   assert.equal(cc.querySelector('.dv-file[data-path="pkg/a.py"]').querySelectorAll('.dv-row').length, 0);
-  assert.equal(cc.querySelector('.dv-fold-all').textContent, 'Expand all');
-  cc.querySelector('.dv-fold-all').click(); await tick();
+  q('.sub-more').click(); await tick();
+  assert.equal(q('.sub-more').getAttribute('aria-expanded'), 'true');
+  assert.match(q('.sub-more-menu .menu-label.sub-where').textContent, /live worktree · blast\/T/);
+  assert.equal(q('.sub-shared'), null, 'no shared warning unless shared');
+  assert.equal(q('.sub-dot'), null);
+  assert.ok(q('.menu-item.sub-wrap').classList.contains('is-active') && q('.sub-wrap svg.check'), 'Wrap is checked by default');
+  assert.equal(q('.sub-wrap').getAttribute('aria-checked'), 'true');
+  assert.ok(q('.sub-keys .kbd'), 'the menu names the keys');
+  assert.equal(q('.sub-fold-all').textContent.trim(), 'Expand all');
+  q('.sub-fold-all').click(); await tick();
+  assert.equal(q('.sub-more-menu'), null, 'a pick closes the menu');
   assert.equal(cc.querySelectorAll('.dv-file.is-collapsed').length, 0, 'Expand all opens every file');
-  assert.equal(cc.querySelector('.dv-fold-all').textContent, 'Collapse all');
-  cc.querySelector('.dv-fold-all').click(); await tick();
+  q('.sub-more').click(); await tick();
+  assert.equal(q('.sub-fold-all').textContent.trim(), 'Collapse all');
+  q('.sub-fold-all').click(); await tick();
   assert.equal(cc.querySelectorAll('.dv-file.is-collapsed').length, 4);
-  // a jump-strip click expands that file and reports the focus
-  cc.querySelector('.dv-jump-f[data-path="b.py"]').click(); await tick();
-  assert.ok(!cc.querySelector('.dv-file[data-path="b.py"]').classList.contains('is-collapsed'));
+  // Wrap: on by default (the diff reads top-down, no horizontal scroll); toggled from ⋯, same store key
+  assert.ok(cc.querySelector('.dv').classList.contains('is-wrap'), 'wrap is on by default');
+  q('.sub-more').click(); await tick(); q('.sub-wrap').click(); await tick();
+  assert.ok(!cc.querySelector('.dv').classList.contains('is-wrap'), 'Wrap off: long lines scroll sideways');
+  assert.equal(ui.store.expand.peek('diff-wrap'), false);
+  q('.sub-more').click(); await tick();
+  assert.ok(!q('.sub-wrap').classList.contains('is-active'));
+  q('.sub-wrap').click(); await tick();
+  assert.ok(cc.querySelector('.dv').classList.contains('is-wrap'), 'and back on');
+  // the file-jump popover: n / N opens it, one .menu-item per file, the active one checked and scrolled to
+  let scrolled = 0; dom.window.HTMLElement.prototype.scrollIntoView = function (o) { if (this.classList.contains('is-active') && o.block === 'nearest') scrolled++; };
+  q('.sub-count').click(); await frame();
+  assert.equal(q('.sub-count').getAttribute('aria-expanded'), 'true');
+  assert.ok(q('.menu-wrap.sub-pop > .menu.sub-jump'), 'a .menu in a .menu-wrap');
+  assert.equal(qa('.sub-jump .menu-item.sub-jf').length, 4, 'one row per file');
+  assert.match(q('.sub-jump .sub-head').textContent, /4 files \+323 −1/, 'the header carries the stat');
+  assert.deepEqual(qa('.sub-jf.is-active').map(a => a.dataset.path), ['pkg/a.py']);
+  assert.ok(q('.sub-jf.is-active svg.check'));
+  const ra = q('.sub-jf[data-path="pkg/a.py"]');
+  assert.equal(ra.querySelector('.sub-jf-p b').textContent, 'a.py'); assert.equal(ra.querySelector('.sub-jf-d').textContent, 'pkg/');
+  assert.ok(ra.querySelector('.dv-badge') && ra.querySelector('.dv-stat'));
+  assert.equal(scrolled, 1, 'the active row is scrolled into view');
+  q('.sub-jf[data-path="b.py"]').click(); await tick();
+  assert.equal(q('.sub-jump'), null, 'a pick closes it');
+  assert.ok(!cc.querySelector('.dv-file[data-path="b.py"]').classList.contains('is-collapsed'), 'and expands that file');
   assert.deepEqual(focused, ['b.py']);
+  // Esc and a press outside close it; a press inside does not
+  q('.sub-count').click(); await frame();
+  assert.equal(ui.changesMenuOpen(), true);
+  assert.equal(ui.changesKey('Escape'), true); await tick();
+  assert.equal(q('.sub-jump'), null, 'Esc closes it'); assert.equal(ui.changesMenuOpen(), false);
+  assert.equal(ui.changesKey('Escape'), false, 'Esc with nothing open is not the diff\'s');
+  q('.sub-count').click(); await frame();
+  down(q('.sub-jf')); await tick();
+  assert.ok(q('.sub-jump'), 'a press inside keeps it');
+  down(cc.querySelector('.dv-body')); await tick();
+  assert.equal(q('.sub-jump'), null, 'a press outside closes it');
+  q('.sub-more').click(); await frame();
+  down(document.body); await tick();
+  assert.equal(q('.sub-more-menu'), null, 'the ⋯ menu too');
   // focus from openDiff(source, path) expands and focuses that file
   ui.renderChanges(cc, props({ focus: { path: 'pkg/a.py', seq: 1 } })); await tick();
   const isOpen = () => !cc.querySelector('.dv-file[data-path="pkg/a.py"]').classList.contains('is-collapsed');
   for (let i = 0; i < 50 && !isOpen(); i++) await new Promise(r => setTimeout(r, 10));   // the jump runs after a frame
   assert.ok(isOpen(), 'the focused file opens');
-  // Wrap is on by default (the diff reads top-down, no horizontal scroll); a click turns it off, another back on
-  assert.ok(cc.querySelector('.dv').classList.contains('is-wrap'), 'wrap is on by default');
-  assert.equal(cc.querySelector('.dv-wrap').getAttribute('aria-pressed'), 'true');
-  cc.querySelector('.dv-wrap').click(); await tick();
-  assert.ok(!cc.querySelector('.dv').classList.contains('is-wrap'), 'Wrap off: long lines scroll sideways');
-  assert.equal(cc.querySelector('.dv-wrap').getAttribute('aria-pressed'), 'false');
-  cc.querySelector('.dv-wrap').click(); await tick();
-  assert.ok(cc.querySelector('.dv').classList.contains('is-wrap'), 'and back on');
-  cc.querySelector('.dv-wide').click(); assert.deepEqual(wides, [1]);
-  ui.renderChanges(cc, props({ wide: true })); await tick();
-  assert.equal(cc.querySelector('.dv-wide').getAttribute('aria-pressed'), 'true');
-  // the source picker and the shared-worktree note
-  const sel = cc.querySelector('select');
+  // the source picker
+  const sel = q('select');
   assert.equal(sel.options.length, 2);
   sel.value = 'k'; sel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
   assert.deepEqual(picks, ['k']);
-  assert.equal(cc.querySelector('.dv-shared'), null);
-  // step navigation: ‹ › cycle '' (task total) -> each step -> back, titled with the target; no "All changes" on the total
+  // step navigation: ‹ › cycle '' (task total) -> each step -> back, titled with the target and key; All changes only on a step
   const two = [{ item: 'k', title: 'Do k', added: 1, deleted: 0 }, { item: 'm', title: 'Do m', added: 2, deleted: 1 }];
   ui.renderChanges(cc, props({ items: two })); await tick();
-  assert.equal(cc.querySelector('.dv-src-prev').title, 'Previous diff: Do m', 'from the total, ‹ wraps to the last step');
-  assert.equal(cc.querySelector('.dv-src-next').title, 'Next diff: Do k');
-  assert.equal(cc.querySelector('.dv-all'), null, 'the total has no All changes pill');
-  cc.querySelector('.dv-src-next').click(); cc.querySelector('.dv-src-prev').click();
+  assert.equal(q('.sub-src-prev').title, 'Previous diff: Do m (,)', 'from the total, ‹ wraps to the last step');
+  assert.equal(q('.sub-src-next').title, 'Next diff: Do k (.)');
+  assert.equal(q('.sub-all'), null, 'the total has no All changes');
+  q('.sub-src-next').click(); q('.sub-src-prev').click();
   assert.deepEqual(picks.slice(1), ['k', 'm']);
   ui.renderChanges(cc, props({ items: two, source: 'k' })); await tick();
-  assert.equal(cc.querySelector('.dv-src-prev').title, 'Previous diff: Task total');
-  assert.equal(cc.querySelector('.dv-src-next').title, 'Next diff: Do m');
-  cc.querySelector('.dv-all').click();
+  assert.equal(q('.sub-pick-t').textContent, 'Do k');
+  assert.equal(q('.sub-src-prev').title, 'Previous diff: Task total (,)');
+  assert.ok(q('button.sub-ghost.sub-all .sub-all-t') && q('.sub-all svg'), 'All changes: a text ghost with its narrow-width icon');
+  q('.sub-all').click();
   assert.deepEqual(picks.slice(3), [''], 'All changes goes back to the task total');
+  // keys: . , step through the sources, j k through the files (each returns whether it was the diff's)
+  picks.length = 0;
+  assert.equal(ui.changesKey('.'), true); assert.equal(ui.changesKey(','), true);
+  assert.deepEqual(picks, ['m', ''], 'from step k: . is m, , is the total');
+  assert.equal(ui.changesKey('['), false, '[ and ] are not the diff\'s'); assert.equal(ui.changesKey(']'), false);
   ui.renderChanges(cc, props({ items: [] })); await tick();
-  assert.equal(cc.querySelector('.dv-src-prev'), null, 'no steps: no step arrows');
-  // file navigation: ↑ n / N ↓ in the bar, the active file marked in the jump list, quiet ↑ ↓ on each file header
+  assert.equal(q('.sub-src-prev'), null, 'no steps: no step arrows');
+  assert.equal(ui.changesKey('.'), false, 'and no step keys');
+  // file navigation: ↑ n / N ↓, the active file marked in the popover, quiet ↑ ↓ on each file header
   ui.renderChanges(cc, props()); await tick();
-  const count = () => cc.querySelector('.dv-file-count').textContent;
-  const activeJump = () => [...cc.querySelectorAll('.dv-jump-f.is-active')].map(a => a.dataset.path);
-  const frame = () => new Promise(r => setTimeout(r, 150));   // effects run after paint (preact falls back to a 100ms timer)
+  const count = () => q('.sub-count').textContent;
+  const activeJump = async () => { q('.sub-count').click(); await tick(); const r = qa('.sub-jf.is-active').map(a => a.dataset.path); ui.changesKey('Escape'); await tick(); return r; };
   ui.renderChanges(cc, props({ source: 'k' })); await frame(); ui.renderChanges(cc, props()); await frame();   // a source switch starts on file 1
   assert.equal(count(), '1 / 4');
-  assert.ok(cc.querySelector('.dv-file-prev').disabled, 'no file before the first');
-  assert.deepEqual(activeJump(), ['pkg/a.py']);
+  assert.ok(q('.sub-file-prev').disabled, 'no file before the first (shown, not hidden)');
+  assert.deepEqual(await activeJump(), ['pkg/a.py']);
   focused.length = 0;
-  cc.querySelector('.dv-file-next').click(); await tick();
-  assert.equal(count(), '2 / 4'); assert.deepEqual(focused, ['b.py']); assert.deepEqual(activeJump(), ['b.py']);
-  assert.ok(!cc.querySelector('.dv-file-prev').disabled);
-  cc.querySelector('.dv-file-prev').click(); await tick();
+  q('.sub-file-next').click(); await tick();
+  assert.equal(count(), '2 / 4'); assert.deepEqual(focused, ['b.py']); assert.deepEqual(await activeJump(), ['b.py']);
+  assert.ok(!q('.sub-file-prev').disabled);
+  q('.sub-file-prev').click(); await tick();
   assert.equal(count(), '1 / 4');
-  // clicking the active file in the list scrolls to it again (the reader may have scrolled away)
-  cc.querySelector('.dv-jump-f[data-path="pkg/a.py"]').click(); await tick();
-  assert.deepEqual(focused, ['b.py', 'pkg/a.py', 'pkg/a.py']);
-  // the counter folds and unfolds the jump list
-  cc.querySelector('.dv-file-count').click(); await tick();
-  assert.ok(cc.querySelector('.dv-jump').classList.contains('is-folded') && !cc.querySelector('.dv-jump-f'));
-  cc.querySelector('.dv-file-count').click(); await tick();
-  assert.equal(cc.querySelectorAll('.dv-jump-f').length, 4);
+  assert.equal(ui.changesKey('j'), true); await tick();
+  assert.equal(count(), '2 / 4', 'j: next file');
+  assert.equal(ui.changesKey('k'), true); await tick();
+  assert.equal(count(), '1 / 4', 'k: previous file');
+  assert.deepEqual(focused, ['b.py', 'pkg/a.py', 'b.py', 'pkg/a.py']);
   // header arrows move to the neighbour file without folding this one
   const hb = () => cc.querySelector('.dv-file[data-path="b.py"]');
   const wasOpen = hb().classList.contains('is-collapsed');
@@ -489,7 +536,7 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   dvb.getBoundingClientRect = () => ({ top: 0, bottom: 400 });
   [-300, -100, 4, 400].forEach((y, i) => { cc.querySelectorAll('.dv-file')[i].getBoundingClientRect = () => ({ top: y }); });
   dvb.dispatchEvent(new dom.window.Event('scroll')); await new Promise(r => setTimeout(r, 30)); await tick();
-  assert.equal(count(), '3 / 4'); assert.deepEqual(activeJump(), ['logo.png']);
+  assert.equal(count(), '3 / 4'); assert.deepEqual(await activeJump(), ['logo.png']);
   [-300, -2, 300, 700].forEach((y, i) => { cc.querySelectorAll('.dv-file')[i].getBoundingClientRect = () => ({ top: y }); });
   dvb.dispatchEvent(new dom.window.Event('scroll')); await new Promise(r => setTimeout(r, 30)); await tick();
   assert.equal(count(), '2 / 4', 'scrolling back up moves the active file');
@@ -498,14 +545,34 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   ui.renderChanges(cc, props({ source: 'k' })); await frame();
   assert.equal(count(), '1 / 4');
   ui.renderChanges(cc, props()); await frame();
+  // a shared run: an amber dot on ⋯ and the warning as the menu's first line; one file: no file arrows, no n / N
   ui.renderChanges(cc, props({ source: 'k', data: { source: 'run', shared: true, added: 1, deleted: 0, files: [files[1]] } })); await tick();
-  assert.ok(cc.querySelector('.dv-shared'), 'a shared run says so');
-  assert.equal(cc.querySelector('.dv-jump'), null, 'one file needs no jump strip');
-  // a non-worktree task total: no files, a pointer to the steps
+  assert.ok(q('.sub-more .sub-dot'), 'a shared run marks ⋯');
+  assert.equal(qa('.sub-file-prev, .sub-file-next, .sub-count').length, 0, 'one file needs no file nav');
+  assert.equal(ui.changesKey('j'), false, 'nor j / k');
+  q('.sub-more').click(); await tick();
+  assert.ok(q('.sub-more-menu').firstElementChild.classList.contains('sub-shared'), 'the warning leads the menu');
+  assert.match(q('.sub-shared').textContent, /Shared worktree/);
+  ui.changesKey('Escape'); await tick();
+  // a non-worktree task total: no files, a pointer to the steps; the picker stays to reach them
   ui.renderChanges(cc, props({ data: { source: 'none', added: 0, deleted: 0, files: [] } })); await tick();
   assert.match(cc.querySelector('.dv-note').textContent, /Pick a step/);
+  assert.ok(q('.sub-pick') && q('.sub-src-next'), 'no files but steps: the row keeps the picker');
+  assert.equal(qa('.sub-count, .sub-stat, .sub-more').length, 0);
+  // no changes at all: the host stays empty (Tier 2 hides)
+  ui.renderChanges(cc, props({ items: [], data: { source: 'worktree', added: 0, deleted: 0, files: [] } })); await tick();
+  assert.equal(cc.querySelector('.dv-note').textContent, 'No changes');
+  assert.equal(sub.childNodes.length, 0, 'N=0: nothing in Tier 2');
   ui.renderChanges(cc, props({ data: { loading: true } })); await tick();
   assert.equal(cc.querySelector('.dv-note').textContent, 'Loading…');
+  // clearing the view empties its Tier 2 row too, and the keys go with it
+  ui.clear(cc); await tick();
+  assert.equal(sub.childNodes.length, 0, 'unmount clears the host');
+  assert.equal(ui.changesKey('j'), false); assert.equal(ui.changesMenuOpen(), false);
+  // drawn without a host, the row leads the view
+  ui.renderChanges(cc, props({ sub: null })); await tick();
+  assert.ok(cc.querySelector('.dv > .sub-inline .sub-pick'), 'no host: the row is inline');
+  ui.clear(cc); await tick();
   // highlighting: with hljs present an expanded file's lines are highlighted; without it, plain text
   window.hljs = { highlight: (t) => ({ value: '<span class="hljs-keyword">' + t + '</span>' }) };
   ui.renderChanges(cc, props({ data: { source: 'worktree', added: 1, deleted: 0, files: [files[1]] } })); await tick();
@@ -545,17 +612,16 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   assert.equal(hl.textContent, 'if a < new_value:');
   delete window.hljs;
 
-  // the file-jump index: open for 2..6 files, a folded one-line bar above that
-  const many = Array.from({ length: 7 }, (_, k) => ({ path: 'm' + k + '.py', status: 'modified', binary: false, added: 1, deleted: 0,
+  // many files: the popover lists them all (it scrolls, max-height 320px), no fold state, nothing inline
+  const many = Array.from({ length: 30 }, (_, k) => ({ path: 'd/m' + k + '.py', status: 'modified', binary: false, added: 1, deleted: 0,
     hunks: [{ header: '@@ -0,0 +1 @@', lines: [{ type: 'add', text: 'n', old: null, new: 1 }] }] }));
-  ui.renderChanges(cc, props({ taskId: 'J7', data: { source: 'worktree', added: 7, deleted: 0, files: many } })); await tick();
-  assert.ok(cc.querySelector('.dv-jump.is-folded'), 'more than 6 files: folded');
-  assert.equal(cc.querySelectorAll('.dv-jump-f').length, 0);
-  assert.match(cc.querySelector('.dv-jump-t').textContent, /7 files · jump to file/);
-  cc.querySelector('.dv-jump-t').click(); await tick();
-  assert.equal(cc.querySelectorAll('.dv-jump-f').length, 7, 'one click opens it');
-  ui.renderChanges(cc, props({ taskId: 'J6', data: { source: 'worktree', added: 6, deleted: 0, files: many.slice(0, 6) } })); await tick();
-  assert.equal(cc.querySelectorAll('.dv-jump-f').length, 6, '6 files: open');
+  ui.renderChanges(cc, props({ taskId: 'J30', data: { source: 'worktree', added: 30, deleted: 0, files: many } })); await tick();
+  assert.equal(q('.sub-count').textContent, '1 / 30');
+  assert.equal(qa('.sub-jf').length, 0);
+  q('.sub-count').click(); await tick();
+  assert.equal(qa('.sub-jf').length, 30, 'one click lists every file');
+  ui.changesKey('Escape'); await tick();
+  ui.clear(cc); await tick();
 }
 
 // Artifacts under the timeline: a handoff opens the file, a diff opens the Changes tab on its item

@@ -1,16 +1,18 @@
-// The right panel's Changes tab: ONE diff view (docs/design/step-outputs-and-diff.md). A header bar (source
-// picker: the task total or one step's run, with ‹ › to step through the sources and "All changes" back to the
-// total; N files +A −D, where the diff was read; ↑ n / N ↓ to step through the files, Collapse/Expand all, Wrap
-// (on by default: no horizontal scroll), Wide), a compact file-jump strip (the active file marked), then every
-// file's hunks in one continuous scroll — no per-file click.
+// The right panel's Changes tab: ONE diff view (docs/design/step-outputs-and-diff.md) and its Tier 2 nav row
+// (docs/design/inspector-toolbar.md). The row (DvSub, drawn into #inspector-sub under the tab bar): the source
+// picker (the task total or one step's run), ‹ › through the sources, "All changes" back to the total, ↑ n / N ↓
+// through the files (n / N opens the file-jump popover), the stat at wide widths and ⋯ (Wrap, on by default: no
+// horizontal scroll; Collapse/Expand all; where the diff was read; the shared-worktree warning). Below it every
+// file's hunks in one continuous scroll — no per-file click. Keys (changesKey): j k files, , . steps, Esc.
 // Each file has a sticky header (muted dir/ + bold name, status badge, +A −D, chevron) and rows with two
 // line-number gutters (old | new), a sign column and the code, highlighted per line with window.hljs when the
 // file is expanded. Large (> LARGE lines) and binary files start collapsed.
 //
 // Diff props: { data ({loading}|{error}|/api/diff payload), items ([{item, title, files, added, deleted}]),
 //   source ('' = task total, else an item key), focus ({ path, seq }: scroll to and expand that file once per seq),
-//   wide (the panel is in its wide state), taskId, onPick(source), onFocus(path), onWide() }
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+//   taskId, sub (the Tier 2 host; without one the row leads the view), onPick(source), onFocus(path) }
+import { render } from 'preact';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { html } from './html.js';
 import { expand } from './store.js';
 
@@ -199,25 +201,6 @@ function File({ f, open, onToggle, onPrev, onNext, nav }) {
   </section>`;
 }
 
-export const JUMP_OPEN_MAX = 6;   // file lists longer than this start folded, so the diff starts near the top
-
-const jumpKey = (taskId) => 'diff-jump:' + (taskId || '');
-const jumpFolded = (taskId, files) => { const v = expand.get(jumpKey(taskId)); return v === undefined ? files.length > JUMP_OPEN_MAX : v === true; };
-
-function Jump({ files, taskId, active, onJump }) {
-  const k = jumpKey(taskId);
-  const folded = jumpFolded(taskId, files);
-  return html`<nav class=${cx('dv-jump', folded && 'is-folded')} aria-label="Changed files">
-    <button type="button" class="dv-jump-t" aria-expanded=${String(!folded)} onClick=${() => expand.set(k, !folded)}>
-      <span aria-hidden="true">${folded ? '▸' : '▾'}</span>${plural(files.length, 'file')}${folded ? html`<span class="dv-jump-hint"> · jump to file</span>` : null}</button>
-    ${folded ? null : html`<ul>${files.map((f, i) => html`<li key=${f.path}>
-      <a href="#" class=${cx('dv-jump-f', i === active && 'is-active')} data-path=${f.path} title=${'Go to ' + f.path}
-        aria-current=${i === active ? 'true' : null}
-        onClick=${(e) => { e.preventDefault(); onJump(f.path); }}><${Badge} status=${f.status} /><${PathLabel} path=${f.path} />
-        ${f.binary ? html`<span class="dv-muted">bin</span>` : html`<${Stat} a=${f.added} d=${f.deleted} />`}</a></li>`)}</ul>`}
-  </nav>`;
-}
-
 // The diff sources in picker order: '' (the task total), then each step that changed something
 export const sourceOrder = (items) => [''].concat((items || []).map((i) => i.item));
 // The source one step before (dir -1) or after (dir 1) `source`, cycling through sourceOrder
@@ -232,10 +215,100 @@ const sourceTitle = (items, src) => {
   return (it && (it.title || it.item)) || src;
 };
 
-export function Diff({ data, items, source, focus, wide, taskId, onPick, onFocus, onWide }) {
+
+// ---- Tier 2: the one quiet nav row (docs/design/inspector-toolbar.md) ---------------------------------------
+const ico = (cls, ...d) => html`<svg class=${cls || null} viewBox="0 0 24 24" aria-hidden="true">${d.map((p) => html`<path d=${p} />`)}</svg>`;
+const I = {
+  chev: ['M7 10l5 5 5-5'], prev: ['M14.5 6.5L9 12l5.5 5.5'], next: ['M9.5 6.5L15 12l-5.5 5.5'],
+  up: ['M12 18.5V6', 'M6.5 11.5L12 6l5.5 5.5'], down: ['M12 5.5V18', 'M6.5 12.5L12 18l5.5-5.5'],
+  all: ['M4 5v5h5', 'M5 15a7.5 7.5 0 102-7.8L4 10'], check: ['M5 12.5l4.5 4.5L19 7.5'],
+  fold: ['M8 4.5l4 4 4-4', 'M8 19.5l4-4 4 4'], unfold: ['M8 8.5l4-4 4 4', 'M8 15.5l4 4 4-4'],
+};
+const dots = html`<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor" stroke="none"><circle cx="5.5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18.5" cy="12" r="1.6"/></g></svg>`;
+const statText = (files, data) => plural(files.length, 'file') + ' +' + ((data && data.added) || 0) + ' −' + ((data && data.deleted) || 0);
+const Kbd = ({ k }) => html`<span class="kbd">${k}</span>`;
+
+// Draw `content` into `host` (#inspector-sub's Changes slot, which only this draws into) as its own Preact
+// root: a portal without preact/compat. The owner's unmount (renderChanges' clear) empties it again.
+function Portal({ host, content }) {
+  useLayoutEffect(() => { render(content || null, host); });
+  useLayoutEffect(() => () => render(null, host), [host]);
+  return null;
+}
+
+// The row: [picker ……] [‹][›] [All changes] [↑][n/N][↓] [stat] [⋯]. Every control is an .icon-btn, the
+// picker a .project-pick, both popovers .menu-wrap > .menu; nothing here is boxed. Nothing at all (the slot
+// stays empty and Tier 2 hides) when there are neither files nor steps to pick.
+export function DvSub({ steps, source, files, cur, data, wrap, allOpen, menu, onPick, onFile, onMenu, onWrap, onFold }) {
+  if (!files.length && !steps.length) return null;
+  const prevSrc = stepSource(steps, source, -1), nextSrc = stepSource(steps, source, 1);
+  const stat = files.length ? statText(files, data) : '';
+  const where = data && WHERE[data.source] ? WHERE[data.source] + (data.source === 'commit' && data.commit ? ' ' + String(data.commit).slice(0, 8)
+    : data.source !== 'run' && data.branch ? ' · ' + data.branch : '') : '';
+  const shared = !!(data && data.shared);
+  const btn = (cls, path, title, onClick, disabled) => html`<button type="button" class=${'icon-btn ' + cls} title=${title} aria-label=${title}
+    disabled=${!!disabled} onClick=${onClick}>${ico(null, ...I[path])}</button>`;
+  return html`
+    <label class="project-pick sub-pick" title=${'Diff source: ' + sourceTitle(steps, source)}>
+      <span class="sub-pick-t">${sourceTitle(steps, source)}</span>${ico(null, ...I.chev)}
+      <select aria-label="Diff source" value=${source || ''} onChange=${(e) => onPick(e.target.value)}>
+        <option value="" selected=${!source}>Task total</option>
+        ${steps.map((i) => html`<option key=${i.item} value=${i.item} selected=${source === i.item}>${i.title || i.item}  +${i.added} −${i.deleted}</option>`)}
+      </select>
+    </label>
+    ${steps.length ? html`
+      ${btn('sub-src-prev', 'prev', 'Previous diff: ' + sourceTitle(steps, prevSrc) + ' (,)', () => onPick(prevSrc))}
+      ${btn('sub-src-next', 'next', 'Next diff: ' + sourceTitle(steps, nextSrc) + ' (.)', () => onPick(nextSrc))}` : null}
+    ${source ? html`<button type="button" class="sub-ghost sub-all" title="Back to the task total: every step's changes" aria-label="All changes"
+      onClick=${() => onPick('')}>${ico('sub-all-i', ...I.all)}<span class="sub-all-t">All changes</span></button>` : null}
+    ${files.length > 1 ? html`<span class="sub-sep" aria-hidden="true"></span>
+      ${btn('sub-file-prev', 'up', 'Previous file (k)', () => onFile(cur - 1), cur <= 0)}
+      <span class="menu-wrap sub-pop">
+        <button type="button" class=${cx('sub-count', menu === 'jump' && 'is-open')} aria-haspopup="menu" aria-expanded=${String(menu === 'jump')}
+          title=${files[cur].path + ' · ' + stat + ' · jump to a file'} onClick=${() => onMenu('jump')}>${cur + 1} / ${files.length}</button>
+        ${menu === 'jump' ? html`<div class="menu sub-menu sub-jump" role="menu" aria-label="Changed files">
+          <div class="menu-label sub-head"><span>${stat}</span><span class="sub-keys"><${Kbd} k="k" /><${Kbd} k="j" /></span></div>
+          ${files.map((f, i) => {
+            const [dir, name] = splitPath(f.path);
+            return html`<button type="button" key=${f.path} role="menuitemradio" aria-checked=${String(i === cur)} data-path=${f.path} title=${f.path}
+              class=${cx('menu-item sub-jf', i === cur && 'is-active')} onClick=${() => onFile(i, true)}>
+              ${ico('check', ...I.check)}<${Badge} status=${f.status} />
+              <span class="sub-jf-p"><b>${name}</b>${dir ? html`<span class="sub-jf-d">${dir}</span>` : null}</span>
+              ${f.binary ? html`<span class="dv-muted">bin</span>` : html`<${Stat} a=${f.added} d=${f.deleted} />`}</button>`;
+          })}
+        </div>` : null}
+      </span>
+      ${btn('sub-file-next', 'down', 'Next file (j)', () => onFile(cur + 1), cur >= files.length - 1)}` : null}
+    ${stat ? html`<span class="sub-stat" aria-hidden="true"><b>${plural(files.length, 'file')}</b><${Stat} a=${data.added} d=${data.deleted} /></span>` : null}
+    ${files.length || shared ? html`<span class="menu-wrap sub-pop">
+      <button type="button" class=${cx('icon-btn sub-more', menu === 'more' && 'is-open')} aria-haspopup="menu" aria-expanded=${String(menu === 'more')}
+        title=${shared ? 'More · shared worktree: this diff may include another step\'s edits' : 'More: wrap, fold, where this diff was read'}
+        aria-label="More diff options" onClick=${() => onMenu('more')}>${dots}${shared ? html`<span class="sub-dot" aria-hidden="true"></span>` : null}</button>
+      ${menu === 'more' ? html`<div class="menu sub-menu sub-more-menu" role="menu">
+        ${shared ? html`<div class="sub-shared" role="note"><b>Shared worktree</b> · another step ran in this worktree at the same time; this diff may include its edits.</div>` : null}
+        ${where ? html`<div class="menu-label sub-where" title="Where this diff was read">Read from: ${where}</div>` : null}
+        <button type="button" class=${cx('menu-item sub-wrap', wrap && 'is-active')} role="menuitemcheckbox" aria-checked=${String(wrap)}
+          onClick=${onWrap}>${ico('check', ...I.check)}<span>Wrap long lines</span></button>
+        ${files.length ? html`<button type="button" class="menu-item sub-fold-all" role="menuitem" onClick=${onFold}>
+          ${ico('icon', ...(allOpen ? I.fold : I.unfold))}<span>${allOpen ? 'Collapse all' : 'Expand all'}</span></button>` : null}
+        <div class="menu-sep"></div>
+        <div class="menu-label sub-keys"><${Kbd} k="," /><${Kbd} k="." /> step · <${Kbd} k="k" /><${Kbd} k="j" /> file · <${Kbd} k="Esc" /> close</div>
+      </div>` : null}
+    </span>` : null}`;
+}
+
+// The mounted Diff's key actions (one Changes tab at a time); the page's keydown handler calls changesKey
+let keyTarget = null;
+// j / k: next / previous file, . / ,: next / previous step, Escape: close an open popover. True when handled.
+export function changesKey(key) { return !!(keyTarget && keyTarget.key(key)); }
+export function changesMenuOpen() { return !!(keyTarget && keyTarget.open()); }
+
+export function Diff({ data, items, source, focus, taskId, sub, onPick, onFocus }) {
   const body = useRef(null);
+  const root = useRef(null);
   const quiet = useRef(0);   // until then, scrolling does not move the active file (a jump is settling)
   const [active, setActive] = useState(0);
+  const [menu, setMenu] = useState(null);   // the open popover: 'jump' (the file list), 'more' (⋯) or null
   const wrap = expand.get('diff-wrap') !== false;   // on by default: the diff reads top-down, no horizontal scroll
   const files = (data && !data.loading && !data.error && data.files) || [];
   const allOpen = files.length > 0 && files.every((f) => isOpen(taskId, source, f));
@@ -287,40 +360,41 @@ export function Diff({ data, items, source, focus, wide, taskId, onPick, onFocus
 
   const pick = (src) => {
     if (body.current) body.current.scrollTop = 0;
-    setActive(0);
+    setActive(0); setMenu(null);
     onPick(src);
   };
-  const picker = html`<select class="dv-pick" aria-label="Diff source" value=${source || ''} onChange=${(e) => pick(e.target.value)}>
-    <option value="" selected=${!source}>Task total</option>
-    ${steps.map((i) => html`<option key=${i.item} value=${i.item} selected=${source === i.item}>${i.title || i.item}  +${i.added} −${i.deleted}</option>`)}
-  </select>`;
-  const where = data && WHERE[data.source] ? WHERE[data.source] + (data.source === 'commit' && data.commit ? ' ' + String(data.commit).slice(0, 8)
-    : data.source !== 'run' && data.branch ? ' · ' + data.branch : '') : '';
-  const btn = (cls, label, title, on, onClick, disabled) => html`<button type="button" class=${cx('dv-btn', cls, on && 'is-on')} title=${title}
-    aria-label=${title} aria-pressed=${on == null ? null : String(!!on)} disabled=${!!disabled} onClick=${onClick}>${label}</button>`;
-  const prevSrc = stepSource(steps, source, -1), nextSrc = stepSource(steps, source, 1);
-  const srcNav = steps.length ? html`<span class="dv-nav dv-src-nav">
-    ${btn('dv-nav-b dv-src-prev', '‹', 'Previous diff: ' + sourceTitle(steps, prevSrc), null, () => pick(prevSrc))}
-    ${btn('dv-nav-b dv-src-next', '›', 'Next diff: ' + sourceTitle(steps, nextSrc), null, () => pick(nextSrc))}</span>` : null;
-  const toAll = source ? html`<button type="button" class="dv-pill dv-all" title="Back to the task total: every step's changes" onClick=${() => pick('')}>All changes</button>` : null;
-  const fileNav = files.length > 1 ? html`<span class="dv-nav dv-file-nav">
-    ${btn('dv-nav-b dv-file-prev', '↑', 'Previous file', null, () => jumpTo(cur - 1), cur <= 0)}
-    <button type="button" class="dv-btn dv-file-count" title=${files[cur].path + ' · show or hide the file list'}
-      aria-expanded=${String(!jumpFolded(taskId, files))} onClick=${() => expand.set(jumpKey(taskId), !jumpFolded(taskId, files))}>${cur + 1} / ${files.length}</button>
-    ${btn('dv-nav-b dv-file-next', '↓', 'Next file', null, () => jumpTo(cur + 1), cur >= files.length - 1)}</span>` : null;
-  const bar = html`<div class="dv-bar">
-    <div class="dv-bar-r1">${picker}${srcNav}${toAll}
-      ${files.length ? html`<span class="dv-sum"><b>${plural(files.length, 'file')}</b> <${Stat} a=${data.added} d=${data.deleted} /></span>` : null}
-      ${where ? html`<span class="dv-pill" title="Where this diff was read">${where}</span>` : null}</div>
-    <div class="dv-bar-r2">
-      ${fileNav}
-      ${btn('dv-fold-all', allOpen ? 'Collapse all' : 'Expand all', allOpen ? 'Collapse every file' : 'Expand every file', null,
-        () => files.forEach((f) => expand.set(foldKey(taskId, source, f.path), !allOpen)))}
-      ${btn('dv-wrap', 'Wrap', wrap ? 'Long lines wrap; click to scroll them sideways instead' : 'Soft-wrap long lines', wrap, () => expand.set('diff-wrap', !wrap))}
-      ${btn('dv-wide', 'Wide', 'Widen the panel for reading', wide, () => onWide && onWide())}
-    </div>
-    ${data && data.shared ? html`<div class="dv-shared" role="note"><b>Shared worktree</b> · another step ran in this worktree at the same time; this diff may include its edits.</div>` : null}
-  </div>`;
+  const toggleMenu = (m) => setMenu(menu === m ? null : m);
+  // A popover closes on a pick (below), on Esc (changesKey) and on a press anywhere outside it
+  useEffect(() => {
+    if (!menu) return undefined;
+    const down = (e) => { if (!(e.target && e.target.closest && e.target.closest('.sub-pop'))) setMenu(null); };
+    document.addEventListener('mousedown', down);
+    return () => document.removeEventListener('mousedown', down);
+  }, [menu]);
+  // The file list opens on the active file
+  useEffect(() => {
+    if (menu !== 'jump') return;
+    const el = (sub || root.current) && (sub || root.current).querySelector('.sub-jf.is-active');
+    if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+  }, [menu]);
+
+  const keys = useRef({});
+  keys.current.open = () => !!menu;
+  keys.current.key = (k) => {
+    if (k === 'Escape') { if (!menu) return false; setMenu(null); return true; }
+    if ((k === 'j' || k === 'k') && files.length > 1) { jumpTo(cur + (k === 'j' ? 1 : -1)); return true; }
+    if ((k === ',' || k === '.') && steps.length) { pick(stepSource(steps, source, k === '.' ? 1 : -1)); return true; }
+    return false;
+  };
+  useLayoutEffect(() => {
+    keyTarget = keys.current;
+    return () => { if (keyTarget === keys.current) keyTarget = null; };
+  }, []);
+
+  const row = html`<${DvSub} steps=${steps} source=${source} files=${files} cur=${cur} data=${data} wrap=${wrap} allOpen=${allOpen} menu=${menu}
+    onPick=${pick} onMenu=${toggleMenu} onFile=${(i, close) => { if (close) setMenu(null); jumpTo(i); }}
+    onWrap=${() => { setMenu(null); expand.set('diff-wrap', !wrap); }}
+    onFold=${() => { setMenu(null); files.forEach((f) => expand.set(foldKey(taskId, source, f.path), !allOpen)); }} />`;
 
   let content;
   if (!data || data.loading) content = html`<div class="dv-note">Loading…</div>`;
@@ -336,9 +410,9 @@ export function Diff({ data, items, source, focus, wide, taskId, onPick, onFocus
         nav=${files.length > 1} onPrev=${i > 0 ? () => jumpTo(i - 1) : null} onNext=${i < files.length - 1 ? () => jumpTo(i + 1) : null} />`;
     });
   }
-  return html`<div class=${cx('dv', wrap && 'is-wrap')}>
-    ${bar}
-    ${files.length > 1 ? html`<${Jump} files=${files} taskId=${taskId} active=${cur} onJump=${jump} />` : null}
+  // On the page the row goes into #inspector-sub (Tier 2); drawn alone (no host) it leads the view
+  return html`<div class=${cx('dv', wrap && 'is-wrap')} ref=${root}>
+    ${sub ? html`<${Portal} host=${sub} content=${row} />` : html`<div class="sub-inline">${row}</div>`}
     <div class="dv-body" ref=${body} onScroll=${onScroll}>${content}</div>
   </div>`;
 }

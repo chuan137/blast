@@ -341,6 +341,67 @@ def test_diff_wrap_is_the_default_and_its_css_keeps_every_hunk_inside_the_panel(
             assert d in m.group(1), (sel, d)
 
 
+def test_the_inspector_has_two_quiet_tiers_and_no_legacy_diff_toolbar():
+    """docs/design/inspector-toolbar.md: Tier 1 (#inspector-bar) is the same in every tab; Tier 2 (#inspector-sub)
+    is one 40px no-wrap row whose content and visibility follow exactly one body.rt-on-* class; the boxed
+    three-row diff toolbar, its jump strip and the opacity hack are gone."""
+    static = resources.files("blast").joinpath("static")
+    html = ui_html().decode()
+    js = static.joinpath("app", "changes.js").read_text()
+    legacy = re.compile(r"dv-(bar|btn|pill|pick|jump|nav|all|sum|shared)")
+    for f in [html, js] + [p.read_text() for p in static.joinpath("app").iterdir() if p.name.endswith(".js")]:
+        assert not legacy.search(f), legacy.search(f).group(0)
+    assert "opacity: 0; pointer-events: none" not in html, "the #file-tabs opacity hack"
+    assert "body.rt-on:not(.rt-on-timeline)" not in html, "the old divider rule"
+    css = re.sub(r"\s+", " ", html)
+    rules = {
+        "#inspector-sub": ["height: 40px", "flex-wrap: nowrap", "min-width: 0", "border-bottom: 1px solid", "font-size: 12px", "overflow: visible"],
+        ".sub-slot": ["display: contents"],
+        "body.rt-on-timeline #inspector-sub": ["display: none"],
+        "body.rt-on-changes #inspector-sub-files": ["display: none"],
+        "#inspector-sub-changes": ["display: none"],
+        "body.rt-on-changes #inspector-sub-changes": ["display: contents"],
+        "body.rt-on-changes #inspector-sub:has(> #inspector-sub-changes:empty)": ["display: none"],
+        ".sub-pick": ["flex: 1 1 auto", "min-width: 110px"],
+        ".sub-pick-t": ["text-overflow: ellipsis"],
+        ".sub-count": ["font-variant-numeric: tabular-nums"],
+        ".sub-stat": ["display: none"],
+        ".menu-wrap.sub-pop": ["position: static"],
+        ".sub-menu": ["right: 8px", "max-width: calc(100% - 16px)", "overflow-x: hidden"],
+        ".sub-jump": ["max-height: 320px", "overflow-y: auto"],
+        ".sub-jf-p": ["min-width: 0", "overflow: hidden"],
+        "#right-inspector": ["container: panel / inline-size"],
+    }
+    for sel, decls in rules.items():
+        m = re.search(r"(?:^|[ }])" + re.escape(sel) + r" \{([^}]*)\}", css)
+        assert m, sel
+        for d in decls:
+            assert d in m.group(1), (sel, d)
+    assert "@container panel (min-width: 720px) { .sub-stat { display: inline-flex; } }" in css, "the stat shows from 720px"
+    assert re.search(r"@container panel \(max-width: 479px\) \{ \.sub-all \{[^}]*\} \.sub-all-t \{ display: none; \}", css), "All changes is an icon below 480px"
+    # Tier 1 holds only the tabs and the panel icons; Tier 2 holds the Files chrome and the Changes slot
+    bar = re.search(r'<div id="inspector-bar" class="bar">(.*?)\n      </div>', html, re.S).group(1)
+    assert 'id="right-tabs"' in bar and 'id="inspector-wide-btn"' in bar and 'class="icon-btn"' in bar
+    assert "file-tabs" not in bar and "inspector-picker" not in bar and "inspector-copy-btn" not in bar
+    sub = html[html.index('<div id="inspector-sub">'):html.index('<div id="inspector-meta-row"')]
+    for el in ('id="inspector-sub-files" class="sub-slot"', 'id="file-tabs"', 'id="inspector-picker" class="icon-btn',
+               'id="inspector-copy-btn"', 'id="inspector-sub-changes" class="sub-slot"></div>'):
+        assert el in sub, el
+    # one state class per tab, set together; no per-element JS visibility for the Files chrome
+    assert "['timeline', 'files', 'changes'].forEach(function(t) { document.body.classList.toggle('rt-on-' + t, rtOn && rightTab === t); });" in html
+    assert "'inspector-picker', 'inspector-copy-btn'" not in html
+    assert "sub: document.getElementById('inspector-sub-changes')" in html
+    # keys: j k , . for the diff only through changesKeyTarget; [ ] stay the sidebar / panel toggles
+    assert "['j', 'k', ',', '.'].indexOf(e.key) < 0" in html
+    assert "closest('input, select, textarea, [contenteditable=\"\"], [contenteditable=\"true\"]')" in html
+    assert "else if (e.key === '[') toggleLeftSidebar();" in html and "else if (e.key === ']') toggleRightInspector();" in html
+    assert "e.key === '['" not in js and "'['" not in js and "']'" not in js
+    # the row reuses the page's primitives, no new button dialect
+    for prim in ("project-pick sub-pick", "class=${'icon-btn ' + cls}", "btn('sub-src-prev'", "btn('sub-file-next'", "icon-btn sub-more", "menu-wrap sub-pop",
+                 "menu sub-menu sub-jump", "menu-item sub-jf", "menu-item sub-wrap", "menu-label sub-where", "sub-ghost sub-all"):
+        assert prim in js, prim
+
+
 def test_the_diff_step_list_falls_back_to_the_boards_item_records():
     """The Changes picker's steps come from the loaded diff, else from each item's git record, so step
     navigation works before /api/diff answers and on a task without a worktree."""

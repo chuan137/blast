@@ -8,7 +8,7 @@ Design: [inspector-toolbar.md](inspector-toolbar.md). Line numbers are approxima
 |---|---|
 | `blast/static/dashboard.html` | Add `#inspector-sub` host (40px, nowrap, hairline) under `#inspector-bar`; move `#file-tabs` and Files controls into it; three-state `body.rt-on-*` class; delete dv toolbar CSS and hacks; add `.sub-*` rules; Wide icon into Tier 1 |
 | `blast/static/app/changes.js` | Replace bar markup (~l.311-323) with `DvSub`; replace inline jump list (~l.210-217) with popover; add `⋯` menu; counter becomes popover trigger |
-| `blast/static/app/*` keydown (~l.3363 in dashboard.html) | Add `[` `]` `j` `k` Esc, Changes-only, ignore inputs |
+| `blast/static/app/*` keydown (~l.3363 in dashboard.html) | Add `,` `.` `j` `k` Esc, Changes-only, ignore inputs (`[` `]` stay sidebar/panel) |
 | `tests/integration/js/components.mjs` | DOM tests below |
 | `tests/` Playwright/visual script | Overflow and visual checks below |
 
@@ -18,7 +18,7 @@ Design: [inspector-toolbar.md](inspector-toolbar.md). Line numbers are approxima
 2. **Tier 2 host**: create `#inspector-sub`; move `#file-tabs`, picker, copy in; remove them from `#inspector-bar`. Move Wide to Tier 1 `.icon-btn`.
 3. **DvSub** in `changes.js`: picker (`.project-pick`), step ‹ ›, All changes ghost button, file ↑ n/N ↓, stat (>=720px via container class), `⋯` `.menu` (Wrap `.check`, Collapse/Expand all, branch label, shared line + amber dot).
 4. **File-jump popover** `.menu-wrap > .menu`: rows with basename/dir/±/`.check`, `max-height:320px`, active row `scrollIntoView({block:'nearest'})`; reuse `jumpTo()`; close via existing `.menu` handler.
-5. **Keyboard**: extend the keydown handler; reuse `pick()` and `jumpTo()`; `.kbd` hints in titles.
+5. **Keyboard**: extend the keydown handler (`,` `.` steps, `j` `k` files, Esc); reuse `pick()` and `jumpTo()`; `.kbd` hints in titles.
 6. **Delete** old CSS/JS (list in the design doc), then grep.
 7. Update `step-outputs-and-diff*.md` if implementation deviates.
 
@@ -36,7 +36,7 @@ Design: [inspector-toolbar.md](inspector-toolbar.md). Line numbers are approxima
 - Changes with step selected: All changes present; task total: absent.
 - 1 file: no file arrows or n/N; 0 steps: no step arrows.
 - n/N click opens popover with N rows, active row `.check`; pick calls `jumpTo`, closes; Esc and outside click close.
-- Keys `[ ] j k` move step/file in Changes; no-ops in other tabs and inside inputs.
+- Keys `, . j k` move step/file in Changes; no-ops in other tabs and inside inputs; `[ ]` untouched.
 - Wrap defaults ON; toggling lives in `⋯`; `expand.get('diff-wrap')` semantics unchanged.
 - Shared worktree: amber dot and menu line only when `shared`.
 - `grep -rE "dv-(bar|btn|pill|pick|jump|nav|all|sum)" blast/static` returns 0.

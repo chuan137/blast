@@ -103,12 +103,15 @@ assert.ok(parseInt(w.document.getElementById('right-inspector').style.width, 10)
 const rc = w.document.getElementById('right-changes');
 assert.ok(!rc.classList.contains('hidden'));
 assert.equal(rc.querySelectorAll('.dv-file').length, 2, 'all files render at once');
-assert.equal(rc.querySelectorAll('.dv-jump-f').length, 2, 'with the file-jump strip');
-assert.ok(rc.querySelector('.dv-fold-all') && rc.querySelector('.dv-wrap') && rc.querySelector('.dv-wide'), 'and the toggles');
+const tier2 = w.document.getElementById('inspector-sub-changes');
+assert.equal(tier2.parentElement.id, 'inspector-sub', 'the diff nav row lives in Tier 2');
+assert.equal(tier2.querySelector('.sub-count').textContent, '2 / 2', 'with the file counter on the focused file');
+assert.equal(rc.querySelector('.sub-pick, .sub-count, .sub-more'), null, 'and not inside the diff view');
+assert.ok(w.document.body.classList.contains('rt-on-changes'));
 assert.equal(w.location.hash, '#t_plan?tab=changes&diff=audit&file=docs%2Fn.md', 'the URL names the source and file');
 // Wide reflects the panel's width: openDiff auto-widened it, so the button is on; a click returns to the
 // standard width (and openDiff no longer widens it), another goes wide again
-const wideBtn = () => w.document.querySelector('#right-changes .dv-wide');
+const wideBtn = () => w.document.querySelector('#inspector-bar #inspector-wide-btn.icon-btn');
 assert.equal(wideBtn().getAttribute('aria-pressed'), 'true', 'auto-widened: Wide is on');
 wideBtn().click(); await settle();
 assert.equal(w.eval('panelPrefWidth'), 420, 'back to the standard width');
@@ -130,33 +133,86 @@ assert.equal(w.eval("CHANGES['t_plan'].focus.path"), 'calc.py');
 assert.equal(w.document.querySelectorAll('#right-changes .dv-file').length, 2);
 assert.ok(w.eval('panelPrefWidth') >= 640, 'a ?tab=changes URL widens the panel too');
 // step navigation in the bar: on a step, "All changes" returns to the task total; ‹ › step through the sources
-const q = s => w.document.querySelector('#right-changes ' + s);
-assert.equal(q('.dv-src-next').title, 'Next diff: Task total', 'the last step cycles back to the total');
-q('.dv-all').click(); await settle();
+const q = s => w.document.querySelector('#inspector-sub-changes ' + s);
+assert.equal(q('.sub-src-next').title, 'Next diff: Task total (.)', 'the last step cycles back to the total');
+const q2 = s => w.document.querySelector('#inspector-sub-changes ' + s);
+q2('.sub-all').click(); await settle();
 assert.equal(w.eval("CHANGES['t_plan'].source"), '', 'All changes: the task total');
-assert.equal(q('.dv-all'), null);
-q('.dv-src-next').click(); await settle(); await new Promise(r => setTimeout(r, 30)); await settle();
+assert.equal(q('.sub-all'), null);
+q('.sub-src-next').click(); await settle(); await new Promise(r => setTimeout(r, 30)); await settle();
 assert.equal(w.eval("CHANGES['t_plan'].source"), 'audit', '› goes to the first step');
 assert.equal(w.location.hash, '#t_plan?tab=changes&diff=audit', 'and the URL follows (no file: the new source starts at its top)');
-assert.equal(q('.dv-file-count').textContent, '1 / 2');
+assert.equal(q('.sub-count').textContent, '1 / 2');
+// keys on the page: j k files, , . steps, Esc closes the diff's popover first; [ ] stay the panel toggles
+const key = (k, target) => (target || w.document.body).dispatchEvent(new w.KeyboardEvent('keydown', { key: k, bubbles: true }));
+key('j'); await settle();
+assert.equal(q('.sub-count').textContent, '2 / 2', 'j: next file');
+key('k'); await settle();
+assert.equal(q('.sub-count').textContent, '1 / 2', 'k: previous file');
+key('.'); await settle(); await new Promise(r => setTimeout(r, 30)); await settle();
+assert.equal(w.eval("CHANGES['t_plan'].source"), '', '.: next step (cycles to the total)');
+key(','); await settle(); await new Promise(r => setTimeout(r, 30)); await settle();
+assert.equal(w.eval("CHANGES['t_plan'].source"), 'audit', ',: previous step');
+q('.sub-pick select').focus(); key('j', q('.sub-pick select')); await settle();
+assert.equal(q('.sub-count').textContent, '1 / 2', 'keys typed in a field are not the diff\'s');
+q('.sub-count').click(); await settle();
+assert.ok(q('.sub-jump'), 'n / N opens the file-jump popover');
+key('Escape'); await settle();
+assert.equal(q('.sub-jump'), null, 'Esc closes it');
+assert.equal(w.eval('rightInspectorOpen'), true, 'and nothing else');
+const sideOpen = w.eval('leftSidebarOpen');
+key('['); await settle();
+assert.equal(w.eval('leftSidebarOpen'), !sideOpen, '[ still toggles the sidebar');
+key('['); await settle();
+assert.equal(w.eval("CHANGES['t_plan'].source"), 'audit', '[ is no step key');
 // entering the Changes tab from the tab row widens the panel; leaving it restores the earlier width
 w = await open('#t_plan', 1600);
 if (!w.eval('rightInspectorOpen')) { w.toggleRightInspector(); await settle(); }
 const tabBtn = name => [...w.document.querySelectorAll('#right-tabs .rt-tab')].find(b => b.textContent.startsWith(name));
 assert.equal(w.eval('rightTab'), 'timeline'); assert.equal(w.eval('panelPrefWidth'), 420);
+// one state class per tab; Tier 1 is the same in every tab, Tier 2 holds the Files chrome (CSS hides it on Timeline)
+const B = w.document.body.classList, rtClasses = () => ['rt-on-timeline', 'rt-on-files', 'rt-on-changes'].filter(c => B.contains(c));
+const bar = w.document.getElementById('inspector-bar'), sub = w.document.getElementById('inspector-sub');
+const barShape = () => [...bar.children].map(c => c.id || c.className).join(' ');
+assert.deepEqual(rtClasses(), ['rt-on-timeline']);
+assert.equal(w.document.getElementById('file-tabs').closest('#inspector-sub').id, 'inspector-sub', '#file-tabs is in Tier 2');
+assert.equal(bar.querySelector('#file-tabs, #inspector-picker, #inspector-copy-btn, .sub-pick'), null, 'Tier 1 has no mode controls');
+assert.ok(sub.querySelector('#inspector-sub-files #inspector-picker.icon-btn') && sub.querySelector('#inspector-sub-files #inspector-copy-btn.icon-btn'));
+assert.equal(w.document.getElementById('inspector-sub-changes').childNodes.length, 0, 'no diff row on Timeline');
+const shape = barShape();
+assert.equal(shape, 'right-tabs inspector-wide-btn window-controls', 'Tier 1: tabs, Wide, window controls');
+key('j'); assert.equal(w.eval('rightTab'), 'timeline', 'j outside Changes does nothing');
 tabBtn('Changes').click(); await settle();
 assert.equal(w.eval('rightTab'), 'changes');
 assert.ok(w.eval('panelPrefWidth') >= 640, 'the Changes tab widens the panel');
-assert.ok(w.document.querySelector('#right-changes .dv-pick').options.length >= 2, 'the step picker is filled');
+assert.ok(w.document.querySelector('#inspector-sub-changes .sub-pick select').options.length >= 2, 'the step picker is filled');
+assert.deepEqual(rtClasses(), ['rt-on-changes']); assert.equal(barShape(), shape, 'Tier 1 unchanged on Changes');
+tabBtn('Files').click(); await settle();
+assert.deepEqual(rtClasses(), ['rt-on-files']); assert.equal(barShape(), shape, 'and on Files');
+assert.equal(w.document.getElementById('inspector-sub-changes').childNodes.length, 0, 'leaving Changes empties its row');
+tabBtn('Changes').click(); await settle();
 tabBtn('Timeline').click(); await settle();
 assert.equal(w.eval('panelPrefWidth'), 420, 'leaving Changes restores the auto-widened panel');
 tabBtn('Changes').click(); await settle();
 assert.ok(w.eval('panelPrefWidth') >= 640);
 // a width the reader chose (Wide, or the resizer) is kept when leaving the tab
-w.document.querySelector('#right-changes .dv-wide').click(); await settle();
-w.document.querySelector('#right-changes .dv-wide').click(); await settle();
+wideBtn().click(); await settle();
+wideBtn().click(); await settle();
 const chosen = w.eval('panelPrefWidth');
 assert.ok(chosen >= 640, 'Wide on again');
 tabBtn('Files').click(); await settle();
 assert.equal(w.eval('panelPrefWidth'), chosen, 'a chosen width survives leaving the tab');
+assert.ok(wideBtn().classList.contains('is-active'), 'Wide shows on Files too');
+wideBtn().click(); await settle();
+assert.equal(w.eval('panelPrefWidth'), 420, 'and toggles the width from any tab');
+assert.ok(!wideBtn().classList.contains('is-active'));
+// a turn-based task: no tabs, no tab class, the Files chrome in Tier 2
+const turn = state.tasks.find(t => !w.eval('isPlanTask')(t));
+assert.ok(turn, 'the board has a turn-based task');
+if (turn) {
+  w.selectTask(turn.id); await settle();
+  assert.deepEqual(rtClasses(), [], 'no rt-on-* class without the tabs');
+  assert.ok(w.document.getElementById('right-tabs').classList.contains('hidden'));
+  assert.ok(sub.querySelector('#file-tabs') && sub.querySelector('#inspector-picker'), 'Files chrome in Tier 2');
+}
 console.log('ROUTE OK'); process.exit(0);
