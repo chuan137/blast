@@ -7,47 +7,42 @@ export const FIELD_TYPES = ['text', 'choice', 'number', 'ref'];
 
 const isEmpty = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length);
 
-// An item that takes a card: a human item with a form, still open (or submitted: shown read-only).
+// An item that takes a card: a human item with a form (a pure question has zero fields), still open (or
+// submitted: shown read-only).
 export function hasCard(item) {
-  return !!(item && item.role === 'human' && item.form && (item.form.fields || []).length
+  return !!(item && item.role === 'human' && item.form
     && item.state !== 'dropped' && item.stored !== 'staged');
 }
 
 export function cardOpen(item) { return hasCard(item) && item.state !== 'done'; }
 
-// The field that takes the agent's `<resolution>` suggestion: `summary`, else the first free-text field.
-export function proposalField(fields) {
-  const person = fields.filter(function(f) { return f.fill === 'person' && f.type === 'text'; });
-  return (person.find(function(f) { return f.name === 'summary'; }) || person[0] || {}).name || null;
-}
-
-function initial(f, proposal, target) {
-  if (f.name === target && proposal) return proposal;
+function initial(f) {
   if (f.value !== undefined && f.value !== null) return f.value;
   if (f.type === 'choice') return f.multi ? [] : f.recommended || '';
   return f.multi ? [] : '';
 }
 
-// The card: { open, submitted, goal, fields: [{ ...field, value, error, editable, prefilled }], valid, proposalName }.
-// `edits` is what the person changed so far ({ name: value }); untouched fields show the creator's value, the
-// recommended option, and the agent's proposed conclusion (`proposal`) in the free-text field: a person
-// confirms it by submitting, nothing is ever submitted for them.
+// The card: { open, submitted, goal, fields: [{ ...field, value, error, editable }], summary: { value, prefilled,
+// editable, required }, valid }. `edits` is what the person changed so far ({ name: value }, `summary` for the
+// note box); untouched fields show the creator's value and the recommended option, and the note box the agent's
+// proposed conclusion (`proposal`): a person confirms it by submitting, nothing is ever submitted for them.
+// The note box is the REPORT's summary; it is required only when the card has no field to answer.
 export function cardModel(item, proposal, edits) {
   if (!hasCard(item)) return null;
   edits = edits || {};
   const done = item.state === 'done', stored = (item.form && item.form.values) || {};
   const all = item.form.fields || [];
-  const target = proposalField(all);
   const fields = all.filter(function(f) { return f.fill === 'person' && !(f.locked && done); }).map(function(f) {
     const touched = Object.prototype.hasOwnProperty.call(edits, f.name);
-    const base = initial(f, done ? '' : proposal, target);
+    const base = initial(f);
     const value = done && !isEmpty(stored[f.name]) ? stored[f.name] : touched ? edits[f.name] : base;
-    const prefilled = !done && !touched && !!proposal && f.name === target;
-    return Object.assign({}, f, { value: value, editable: !done && !f.locked, prefilled: prefilled, error: done ? '' : fieldError(f, value) });
+    return Object.assign({}, f, { value: value, editable: !done && !f.locked, error: done ? '' : fieldError(f, value) });
   });
-  const goalField = all.find(function(f) { return f.name === 'goal'; });
-  return { open: !done, submitted: done, goal: (goalField && goalField.value) || item.title || item.key, fields: fields,
-    valid: fields.every(function(f) { return !f.error; }), proposalName: target };
+  const touched = Object.prototype.hasOwnProperty.call(edits, 'summary');
+  const sv = touched ? edits.summary : done ? '' : proposal || '';
+  const summary = { value: sv, editable: !done, prefilled: !done && !touched && !!proposal, required: !fields.length };
+  const valid = fields.every(function(f) { return !f.error; }) && !(summary.required && !String(sv).trim());
+  return { open: !done, submitted: done, goal: item.goal || item.title || item.key, fields: fields, summary: summary, valid: valid };
 }
 
 export function fieldError(f, v) {
@@ -72,15 +67,15 @@ export function formValues(model) {
   return out;
 }
 
-// The body of POST /api/items/report, or null while the card is not valid. `summary` is the form's own, else
-// the first text or choice value (the one line the board shows for the item).
+// The body of POST /api/items/report, or null while the card is not valid. `summary` is the note box, else
+// generated from the first answered text or choice field (the one line the board shows for the item).
 export function submitBody(model) {
   if (!model || !model.open || !model.valid) return null;
   const form = formValues(model);
-  let summary = typeof form.summary === 'string' ? form.summary : '';
+  let summary = String(model.summary.value || '').trim();
   if (!summary) {
     const f = model.fields.find(function(x) { return (x.type === 'text' || x.type === 'choice') && typeof form[x.name] === 'string'; });
-    summary = f ? form[f.name] : '';
+    summary = f ? (f.type === 'choice' ? f.name + ': ' : '') + form[f.name] : '';
   }
   if (!summary) summary = Object.keys(form).map(function(k) { return k + ': ' + [].concat(form[k]).join(', '); }).join('; ');
   if (!summary) return null;

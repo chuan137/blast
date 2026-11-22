@@ -1083,14 +1083,12 @@ def _card_task():
          "outcome": "ok", "data": {"result": "Because 80 needs root. <resolution>IGNORED</resolution>", "subtype": "success"}},
     ]
     fields = [
-        {"name": "goal", "type": "text", "label": "Goal", "value": "Which port?", "fill": "creator", "core": True},
-        {"name": "summary", "type": "text", "label": "Your answer", "fill": "person", "required": True, "core": True},
         {"name": "proto", "type": "choice", "label": "Protocol", "options": ["tcp", "udp"], "recommended": "tcp", "fill": "person"},
         {"name": "port", "type": "number", "label": "Port", "fill": "person", "required": True},
         {"name": "doc", "type": "ref", "label": "Where it is written", "kind": "file", "fill": "person"},
     ]
-    item = {"key": "q", "title": "Which port?", "role": "human", "state": "waiting", "stored": "open", "waits_for": "answer",
-            "after": [], "ask": None, "resolved": None, "attempts": 0, "turns": 0, "cost_usd": 0.0,
+    item = {"key": "q", "title": "Which port?", "goal": "Which port?", "role": "human", "state": "waiting", "stored": "open",
+            "waits_for": "answer", "after": [], "ask": None, "resolved": None, "attempts": 0, "turns": 0, "cost_usd": 0.0,
             "parent": None, "next": "done", "yields": 0, "form": {"fields": fields, "values": {}}}
     return {"id": "t1", "status": "EXPLORING", "files": [], "events": [r for r in recs if r["kind"] == "event"],
             "turns": [{"entries": [r for r in recs if r["kind"] == "msg"]}], "items": [item]}
@@ -1116,17 +1114,39 @@ const m = cardModel(it, th.proposal, {{}});
 const names = m.fields.map(f => f.name);
 const body0 = submitBody(m);
 const m2 = cardModel(it, th.proposal, {{ port: '8080', summary: 'Mine', doc: 'a.md' }});
+const m3 = cardModel(it, '', {{ port: '8080' }});
 const bad = cardModel(it, th.proposal, {{ port: 'x' }});
-console.log(JSON.stringify({{ names, summary: m.fields[0].value, prefilled: m.fields[0].prefilled, proto: m.fields[1].value, valid: m.valid,
-  body0, body: submitBody(m2), badErr: bad.fields.find(f => f.name === 'port').error, card: hasCard(it),
+console.log(JSON.stringify({{ names, summary: m.summary, proto: m.fields[0].value, valid: m.valid, goal: m.goal,
+  body0, body: submitBody(m2), generated: submitBody(m3), badErr: bad.fields.find(f => f.name === 'port').error, card: hasCard(it),
   legacy: hasCard({{ role: 'human', state: 'waiting' }}), composer: composerModel(t, it, th).buttons.map(b => b.act) }}));
 """)
-    assert res["names"] == ["summary", "proto", "port", "doc"]
-    assert (res["summary"], res["prefilled"], res["proto"], res["valid"]) == ("Use 8080.", True, "tcp", False)
+    assert res["names"] == ["proto", "port", "doc"]            # the summary is the note box, not a field
+    assert res["summary"] == {"value": "Use 8080.", "editable": True, "prefilled": True, "required": False}
+    assert (res["proto"], res["valid"], res["goal"]) == ("tcp", False, "Which port?")
     assert res["body0"] is None                                   # port is required
-    assert res["body"] == {"form": {"summary": "Mine", "proto": "tcp", "port": 8080, "doc": "a.md"}, "summary": "Mine"}
+    assert res["body"] == {"form": {"proto": "tcp", "port": 8080, "doc": "a.md"}, "summary": "Mine"}
+    assert res["generated"] == {"form": {"proto": "tcp", "port": 8080}, "summary": "proto: tcp"}
     assert res["badErr"] == "A number" and res["card"] and not res["legacy"]
     assert "resolve" not in res["composer"] and "reject" not in res["composer"]   # the card submits
+
+
+def test_a_card_without_fields_needs_the_note_and_an_approval_note_may_stay_empty():
+    res = _run_node("""
+const ask = { role: 'human', title: 'Why?', goal: 'Why?', key: 'q', state: 'waiting', stored: 'open', form: { fields: [], values: {} } };
+const none = cardModel(ask, '', {});
+const typed = cardModel(ask, '', { summary: ' Because. ' });
+const prop = cardModel(ask, 'Agent says.', {});
+const appr = { ...ask, form: { fields: [{ name: 'approved', type: 'choice', options: ['yes', 'no'], required: true, fill: 'person' }], values: {} } };
+const a0 = cardModel(appr, '', {}), a1 = cardModel(appr, '', { approved: 'yes' });
+console.log(JSON.stringify({ card: hasCard(ask), noneValid: none.valid, noneBody: submitBody(none), req: none.summary.required,
+  typed: submitBody(typed), prop: [prop.summary.value, prop.summary.prefilled, submitBody(prop)],
+  a0: [a0.valid, a0.summary.required], a1: submitBody(a1) }));
+""")
+    assert res["card"] and res["req"] and not res["noneValid"] and res["noneBody"] is None
+    assert res["typed"] == {"form": {}, "summary": "Because."}
+    assert res["prop"] == ["Agent says.", True, {"form": {}, "summary": "Agent says."}]
+    assert res["a0"] == [False, False]
+    assert res["a1"] == {"form": {"approved": "yes"}, "summary": "approved: yes"}
 
 
 def test_the_compact_timeline_nests_items_under_their_container():

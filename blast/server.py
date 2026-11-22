@@ -691,7 +691,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if nxt is not None and not isinstance(nxt, (str, list)):
                     raise HTTPError(400, "next must be a key, a list of keys or done")
                 form = dict(form or {})
-                summary = text("summary", False) or str(form.get("summary") or "").strip()
+                summary = text("summary", False)
                 if not summary:
                     raise HTTPError(400, "report needs a summary")
                 if nxt is None:  # free text and no next: one light guess, empty when unsure

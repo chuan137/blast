@@ -20,7 +20,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 from ..core import headline
 from ..core.blackboard import _reply_refs
 from ..core.forms import GOAL_TITLE_MAX_CHARS, goal_title
-from ..core.items import (BLOCKED, REPORT, RETRY, Item, folded, item_schema, item_state, items_of, open_reply,
+from ..core.items import (BLOCKED, REPORT, RETRY, Item, folded, item_result, item_schema, item_state, items_of, open_reply,
                           run_cost, yield_return)
 from ..core.runs import pair_runs
 from .runner import RunContext
@@ -44,11 +44,10 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
 
     def report(key: str) -> Dict[str, Any]:
         rep = reports.get(key) or {}
-        form = dict((folded(task).get(key) or {}).get("form_values") or {})
-        form.pop("summary", None)  # shown as the summary already
+        res = item_result(task, key)
         git = gits.get(key)
-        return {"item": key, "report": rep.get("id"), "summary": rep.get("summary"),
-                "refs": list(rep.get("refs") or []), **({"git": git} if git else {}), **({"form": form} if form else {})}
+        return {"item": key, "report": rep.get("id"), "summary": res["summary"] or rep.get("summary"),
+                "refs": res["refs"], **({"git": git} if git else {}), **({"form": res["form"]} if res["form"] else {})}
 
     def line(key: str, state: str) -> Optional[str]:
         rec = reports.get(key) if state == "done" else blocks.get(key) if state == "blocked" else None
@@ -142,18 +141,18 @@ def _own_form(item: Item) -> List[Dict[str, Any]]:
         schema = item_schema(item)
     except ValueError:
         return []
-    return [f.to_dict() for f in schema or () if f.fill == "agent" and f.name != "refs"]
+    return [f.to_dict() for f in schema or () if f.fill == "agent"]
 
 
 def _creator_inputs(item: Item) -> Dict[str, Any]:
-    """Creator-prefilled fields of the item's form other than ``goal`` (e.g. ``files``, ``topic``)."""
+    """Creator-prefilled fields of the item's form (e.g. ``files``, ``topic``)."""
     try:
         schema = item_schema(item)
     except ValueError:
         return {}
     out: Dict[str, Any] = {}
     for f in schema or ():
-        if f.name == "goal" or f.fill == "person":
+        if f.fill == "person":
             continue
         if f.value not in (None, "", []):
             out[f.name] = f.value
@@ -335,7 +334,7 @@ def field_flag(f: Mapping[str, Any]) -> str:
 def report_skeleton(form: Any) -> List[str]:
     """A ready-to-run ``blast bb report`` skeleton from the fields an agent fills: required fields
     bare, optional ones in brackets."""
-    form = [f for f in thaw(form) or [] if f.get("name") != "summary"]
+    form = thaw(form) or []
     lines = ['blast bb report \\', '  --summary "<why, and the takeaway for whoever comes next>"']
     for f in form:
         flag = field_flag(f)
@@ -350,14 +349,14 @@ def form_lines(form: Any, nxt: Any) -> List[str]:
     summary does not repeat it)."""
     form, out = thaw(form) or [], []
     if form:
-        out.append("The form you fill (`--field NAME=VALUE` on `blast bb report`; `summary` is `--summary`):")
+        out.append("The form you fill (`--field NAME=VALUE` on `blast bb report`):")
         for f in form:
             bits = [f.get("type", "text"), "required" if f.get("required") else "optional"]
             if f.get("options"):
                 bits.append("one of " + "/".join(f["options"]))
             out.append(f"- `{f['name']}` ({', '.join(bits)}){': ' + f['label'] if f.get('label') else ''}")
-        out += ["Report skeleton (required fields bare, optional in brackets; `--attach` is optional overflow):",
-                "```bash", *report_skeleton(form), "```"]
+    out += ["Report skeleton (required fields bare, optional in brackets; `--attach` is optional overflow):",
+            "```bash", *report_skeleton(form), "```"]
     if nxt not in (None, "", {}):
         out.append(f"The creator prefilled next = {json.dumps(thaw(nxt), ensure_ascii=False)}: it applies unless "
                    f"you pass `--next` (a sibling that has not run yet; `done` only where the prefill has it).")
@@ -432,12 +431,12 @@ def reply_lines(reply: Any, resumed: bool) -> List[str]:
 
 
 def yield_lines(yielded: Mapping[str, Any], resumed: bool) -> List[str]:
-    """The return of a ``yield`` (``core.items.yield_return``): the filled forms of the children that
-    ended the branch, ``{child_key: form}``, for the item that yielded them. Resumed, the session knows
+    """The return of a ``yield`` (``core.items.yield_return``): the results of the children that
+    ended the branch, ``{child_key: {summary, refs, form}}``, for the item that yielded them. Resumed, the session knows
     the item and what it asked for; fresh, it is told it yielded earlier."""
     out = ["The items you yielded are finished." if resumed else
            "You yielded sub-items earlier in this item and they are finished; you have not worked on it in this session.",
-           "What the branch returned, as {child key: its filled form} (only the children that ended the branch; "
+           "What the branch returned, as {child key: {summary, refs, form}} (only the children that ended the branch; "
            "its intermediate and dropped items are left out):", "",
            json.dumps(yielded, indent=2, ensure_ascii=False) if yielded else "(nothing: no child ended the branch)", ""]
     out.append(END_TURN if resumed else "Take this into account in the item's work.")

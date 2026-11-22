@@ -31,11 +31,11 @@ assert.match(c.querySelector('.th-card .th-title').textContent, /Which port\?/);
 assert.ok(card.closest('.th-card-out.is-open'), 'the form card is the open item card\'s output');
 assert.equal(card.querySelector('.qc-discuss'), null, 'in its own thread there is no Discuss');
 assert.match(c.querySelector('.th-count').textContent, /^2 in thread$/, 'a human item counts items in thread');
-assert.deepEqual([...card.querySelectorAll('.qc-f')].map(f => f.dataset.type), ['text', 'choice', 'number', 'ref']);
+assert.deepEqual([...card.querySelectorAll('.qc-f')].map(f => f.dataset.type), ['choice', 'number', 'ref', 'text']);   // the note box is last
 const submit = card.querySelector('.qc-submit');
 
 // the agent's proposed conclusion is in the free-text box, marked, and nothing was sent
-const summary = card.querySelector('textarea[name="summary"]');
+const summary = card.querySelector('.qc-summary textarea[name="summary"]');
 assert.equal(summary.value, 'Use 8080.');
 assert.match(card.querySelector('.qc-pre').textContent, /proposed by the agent/);
 assert.equal(sent.length, 0);
@@ -54,11 +54,42 @@ await type(card.querySelector('input[name="doc"]'), 'docs/ports.md');
 
 card.querySelector('.qc-submit').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 await tick();
-assert.deepEqual(sent, [['q', { form: { summary: 'Use 8080.', proto: 'tcp', port: 8080, doc: 'docs/ports.md' }, summary: 'Use 8080.' }]]);
+assert.deepEqual(sent, [['q', { form: { proto: 'tcp', port: 8080, doc: 'docs/ports.md' }, summary: 'Use 8080.' }]]);
+
+// a pure question has no fields: the note box is the answer, required; the agent's proposal prefills it
+const q0 = task.items.find(i => i.key === 'q');
+const saved = q0.form.fields;
+q0.form.fields = [];
+await draw();
+sent.length = 0;
+const bare = c.querySelector('.qc[data-card="q"]');
+assert.ok(bare, 'a zero-field question is a card');
+assert.equal(bare.querySelectorAll('.qc-f').length, 1, 'only the note box');
+assert.equal(bare.querySelector('textarea[name="summary"]').value, 'Use 8080.', '<resolution> prefills the box');
+await type(bare.querySelector('textarea[name="summary"]'), '   ');
+assert.ok(bare.querySelector('.qc-submit').disabled, 'an empty answer cannot be submitted');
+await type(bare.querySelector('textarea[name="summary"]'), 'Port 9443.');
+bare.querySelector('.qc-submit').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+await tick();
+assert.deepEqual(sent, [['q', { form: {}, summary: 'Port 9443.' }]]);
+// an approval: the note may stay empty, the summary comes from the answer
+q0.form.fields = [{ name: 'approved', type: 'choice', label: 'Run it?', options: ['yes', 'no'], required: true, fill: 'person' }];
+await draw();
+sent.length = 0;
+const appr = c.querySelector('.qc[data-card="q"]');
+appr.querySelector('input[type=radio][value="yes"]').dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+appr.querySelector('input[type=radio][value="yes"]').dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+await tick();
+await type(c.querySelector('.qc textarea[name="summary"]'), '');
+assert.ok(!c.querySelector('.qc-submit').disabled, 'an empty note does not block an approval');
+c.querySelector('.qc-submit').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+await tick();
+assert.deepEqual(sent, [['q', { form: { approved: 'yes' }, summary: 'approved: yes' }]]);
+q0.form.fields = saved;
 
 // once the item is done the card is gone: its `↳` output shows what was filed
 const q = task.items.find(i => i.key === 'q');
-q.state = 'done'; q.stored = 'done'; q.form.values = { summary: 'Use 8080.', proto: 'udp', port: 8080, doc: 'docs/ports.md' };
+q.state = 'done'; q.stored = 'done'; q.result = 'Use 8080.'; q.form.values = { proto: 'udp', port: 8080, doc: 'docs/ports.md' };
 await draw();
 assert.equal(c.querySelector('.qc'), null, 'no form card on a done item');
 const outDone = c.querySelector('.th-card-out.is-done');

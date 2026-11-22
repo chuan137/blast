@@ -474,3 +474,65 @@ def test_a_done_item_whose_run_is_still_open_keeps_the_task_from_idling():
     b = Board().item("a").start("a").report("a")
     assert state(b, "a", {"a"}) == "done"
     assert not idle(b.task, {"a"}) and idle(b.task, ())
+
+
+# -- record fields are not form fields (work-item-forms §4) -----------------------------------
+
+def test_an_old_report_with_record_fields_in_its_form_folds_without_them():
+    from blast.core.items import branch_returns, folded, item_result
+    b = Board().item("p", role="human", next="done", parent="c")
+    b.item("c", role=None)
+    b.add("REPORT", item="p", summary="Use 8080.", refs=["refs/x.md"], next=["done"],
+          form={"goal": "g", "summary": "Use 8080.", "refs": ["refs/x.md"], "port": 8080})
+    b.entries[-1]["id"] = "t1.9"
+    assert folded(b.task)["p"]["form_values"] == {"port": 8080}
+    assert item_result(b.task, "p") == {"summary": "Use 8080.", "refs": ["refs/x.md"], "form": {"port": 8080}}
+    assert branch_returns(b.task, "c") == {"p": {"summary": "Use 8080.", "refs": ["refs/x.md"], "form": {"port": 8080}}}
+
+
+def test_a_question_without_fields_returns_its_answer_in_the_summary():
+    from blast.core.items import branch_returns
+    b = Board().item("c", role=None).item("q", role="human", parent="c", next="done")
+    b.add("REPORT", item="q", summary="Port 9443.", form={}, next=["done"])
+    assert branch_returns(b.task, "c") == {"q": {"summary": "Port 9443.", "refs": [], "form": {}}}
+
+
+def test_a_container_keeps_its_returns_as_is_even_for_a_child_keyed_like_a_record_field():
+    from blast.core.items import folded
+    # returns are keyed by child item keys, not form fields: nothing in them is a record field
+    rets = {"summary": {"summary": "Done.", "refs": [], "form": {}}, "x": {"summary": "Ok.", "refs": [], "form": {"n": 1}}}
+    b = Board().item("c", role=None)
+    b.add("REPORT", item="c", summary="c is complete: 2 branch(es) returned.", returns=rets)
+    assert folded(b.task)["c"]["form_values"] == rets  # replayed from the REPORT
+    b.add("ITEM_UPDATED", item="c", changes={"state": "done", "form_values": rets})
+    assert folded(b.task)["c"]["form_values"] == rets  # read from the stored patch
+
+
+def test_a_new_item_cannot_carry_a_record_field_in_its_form():
+    from blast.core.items import bind_form
+    for name in ("goal", "summary", "refs"):
+        with pytest.raises(ItemRejected, match=f"{name}: reserved"):
+            bind_form(mk("a", form={"fields": [{"name": name}]}))
+        with pytest.raises(ItemRejected, match=f"{name}: reserved"):
+            bind_form(mk("a", template="explorer", template_diff={"added": [{"name": name}]}))
+        with pytest.raises(ItemRejected, match=f"{name}: reserved"):
+            bind_form(mk("a", template="explorer", form={name: "x"}))
+    assert bind_form(mk("a")).template == "explorer@1"
+
+
+def test_an_old_item_with_record_fields_in_its_form_still_reads():
+    from blast.core.items import item_schema
+    old = mk("a", form={"fields": [{"name": "goal", "fill": "creator"}, {"name": "summary"}, {"name": "x"}]})
+    assert [f.name for f in item_schema(old)] == ["x"]
+    old = mk("a", template="explorer", template_diff={"added": [{"name": "refs", "type": "ref", "multi": True}]},
+             form={"goal": "g", "findings": "f"})
+    assert [f.name for f in item_schema(old)] == ["findings", "recommendation"]
+
+
+def test_fold_drops_record_fields_from_old_form_values_patches():
+    from blast.core.items import folded, item_result
+    b = Board().item("a").report("a")
+    b.add("ITEM_UPDATED", item="a", changes={"state": "done", "result": "t1.2", "form_values": {
+        "goal": "g", "summary": "s", "refs": ["r"], "port": 8080}})
+    assert folded(b.task)["a"]["form_values"] == {"port": 8080}
+    assert item_result(b.task, "a")["form"] == {"port": 8080}

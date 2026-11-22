@@ -63,6 +63,13 @@ export function HumanCard({ task, item, thread, ctx, inThread = false, hideGoal 
       <${Input} f=${f} set=${set(f.name)} />
       ${f.error && model.open && edits[f.name] !== undefined ? html`<div class="qc-err">${f.error}</div>` : null}
     </div>`)}
+    <div class=${cx('qc-f', 'qc-summary', !model.summary.value && model.summary.required && 'has-error')} data-field="summary" data-type="text">
+      <label class="qc-l">${model.summary.required ? 'Your answer' : 'Add a note'}${model.summary.required ? html`<span class="qc-req" title="Required">*</span>` : null}
+        ${model.summary.prefilled ? html`<span class="qc-pre" title="The agent proposed this: edit it, then submit">proposed by the agent</span>` : null}</label>
+      <textarea class="qc-in qc-text" name="summary" rows="3" value=${show(model.summary.value)} disabled=${!model.summary.editable}
+        placeholder=${model.summary.required ? '' : 'Optional: why, or anything the agent should know'}
+        onInput=${(e) => set('summary')(e.target.value)}></textarea>
+    </div>
     <div class="qc-foot">
       <button type="button" class="qc-submit" disabled=${!body || busy} onClick=${submit}>Submit</button>
       ${inThread ? null : html`<button type="button" class="qc-discuss" onClick=${() => ctx.openItem(item.key, { focus: true })}>Discuss</button>`}

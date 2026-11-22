@@ -274,7 +274,7 @@ def test_report_next_comes_from_a_choice_mapping_and_form_is_stored(engine):
                        form={"verdict": "pass", "findings": "clean"})
     s = t(engine)
     rep = [e for e in s["entries"] if e["action"] == "REPORT" and e["item"] == "review"][0]
-    assert rep["next"] == ["merge"] and rep["form"]["verdict"] == "pass" and rep["form"]["summary"] == "reviewed"
+    assert rep["next"] == ["merge"] and rep["form"] == {"verdict": "pass", "findings": "clean"} and rep["summary"] == "reviewed"
     f = fold(s["entries"] + s["patches"])
     assert f["review"]["form_values"]["verdict"] == "pass" and f["review"]["next_chosen"] == ["merge"]
     assert f["merge"]["state"] == "open"

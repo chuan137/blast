@@ -668,7 +668,7 @@ class Scheduler:
     def _close_containers(self, project: str, board: BlastEngine, task: str, state: Dict[str, Any]) -> int:
         """Close the ready containers (items with no role: no agent runs them): everything they hold
         is done or dropped, so the harness reports each one with what its branch returned (the filled
-        forms of the children that ended it, ``branch_returns``), drops the staged items left in it
+        results of the children that ended it, ``branch_returns``), drops the staged items left in it
         and so activates its ``next``. Closing one may ready its own container, so repeats until none
         is left. Returns how many were closed."""
         closed = 0

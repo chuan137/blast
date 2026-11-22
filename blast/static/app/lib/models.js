@@ -149,8 +149,7 @@ export function renderStoryBlock(task, b, opts) {
     body = ansText ? head(ansText) : '';
   } else if (question && !card) {
     // an open question without a form: the text after its title (the title is already the headline)
-    var gf = it.form && (it.form.fields || []).filter(function(f) { return f.name === 'goal'; })[0];
-    var rest = String((gf && gf.value) || it.goal || '').split('\n').slice(1).join('\n').trim();
+    var rest = String(it.goal || '').split('\n').slice(1).join('\n').trim();
     body = rest ? head(rest) : '';
   } else if (st === 'you' && it.question) {
     body = '<span class="sb-asks"><b>Asks:</b> ' + head(it.question) + '</span>';

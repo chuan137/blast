@@ -139,8 +139,6 @@ def _role_form_note(name: str) -> str:
         return ""
     extra = []
     for f in t.fields:
-        if f.name in ("goal", "summary", "refs"):
-            continue
         tag = f.name
         if f.options:
             tag += f"({'/'.join(f.options)})"

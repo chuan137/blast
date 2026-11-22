@@ -288,7 +288,7 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
         person = plain.on_person(key)
         rec = last.get(("REPORT", key)) if state == "done" else last.get(("BLOCKED", key)) if state == "blocked" else None
         text = str((rec or {}).get("reason") or (rec or {}).get("summary") or "").strip()
-        out.append({"key": key, "title": it.title, "role": it.role, "model": it.model, "after": list(it.after),
+        out.append({"key": key, "title": it.title, "goal": it.goal or it.title, "role": it.role, "model": it.model, "after": list(it.after),
                     "group": it.group, "final": it.final, "added_at": added.get(key), "added_by": added_by.get(key), "by": it.by, "under": it.under,
                     "payload": it.payload, "state": state,
                     "waits_for": "answer" if person else None,  # only a ``human`` item waits for a person

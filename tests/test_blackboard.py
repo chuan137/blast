@@ -766,7 +766,7 @@ def test_worker_report_marks_the_item_done(engine):
     assert "items" not in rec and item_state(t, "a") == "done"
     assert _patch(engine, tid, rid) == {
         "a": {"state": "done", "result": rid,
-              "form_values": {"goal": "do a", "summary": "Found it.", "findings": "Found it."}}
+              "form_values": {"findings": "Found it."}}
     }
     with pytest.raises(ItemRejected, match="already done"):
         _report(engine, tid, "a")
@@ -802,7 +802,7 @@ def test_director_report_writes_report_and_items_in_one_append(engine):
     assert "approve" not in a and "approve" not in b
     assert _patch(engine, tid, rep["id"]) == {
         p: {"state": "done", "result": rep["id"],
-            "form_values": {"goal": f"do {p}", "summary": "Plan: explore, then implement."}}
+            "form_values": {}}
     }
     assert _patch(engine, tid, b["id"]) == {"impl": {"state": "open", "attempts": 0, "turns": 0, "cost_usd": 0.0}}
     assert item_state(t, p) == "done" and item_state(t, "explore") == "ready"
