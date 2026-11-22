@@ -1262,6 +1262,21 @@ console.log(JSON.stringify({ wt: [wt.added, wt.deleted, wt.files.length], plain:
     assert res["plain"] == [15, 4]
 
 
+def test_result_parts_are_changes_chips_and_files_only():
+    """resultParts is concise: { changes, chips, files }; no diff means no changes, and an unmerged diff / a
+    non-resolved status become header chips."""
+    res = _run_node("""
+const st = { key: 'impl', role: 'implementer', state: 'done', git: { diff_ref: 'r', files: [{ path: 'a.py', added: 2, deleted: 1 }] } };
+const diff = resultParts({ id: 't1', worktree: '/w', items: [st], turns: [{ entries: [] }], events: [], runs: [] }, { files: [{ path: 'a.py', added: 2, deleted: 1 }], added: 2, deleted: 1, state: 'active', branch: 'blast/t1' }, [{ path: 'refs/t1.1-handoff.md' }], 'ABANDONED');
+const none = resultParts({ id: 't2', items: [], turns: [{ entries: [] }], events: [], runs: [] }, null, [], 'RESOLVED');
+console.log(JSON.stringify({ keys: Object.keys(diff).sort(), chips: diff.chips.map(c => c.label), files: diff.files.map(f => f.path),
+  changes: diff.changes && diff.changes.files, none: none.changes, noneChips: none.chips, noneFiles: none.files }));
+""")
+    assert res["keys"] == ["changes", "chips", "files"]
+    assert res["chips"] == ["unmerged", "abandoned"] and res["files"] == ["refs/t1.1-handoff.md"] and res["changes"] == "1 file"
+    assert res["none"] is None and res["noneChips"] == [] and res["noneFiles"] == []
+
+
 def test_dashboard_fetch_dedup_title_restore_and_director_has_changes():
     html = ui_html().decode()
     assert "CHANGES_INFLIGHT[fk]" in html and "delete CHANGES_INFLIGHT[fk]" in html

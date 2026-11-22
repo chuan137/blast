@@ -521,43 +521,21 @@
     .sb-result .sb-tag { display: none; }
     .sb-result .sb-out { margin-top: 6px; font-size: 13px; line-height: 1.65; color: var(--text-main); }
     .sb-result .sb-out p, .sb-result .sb-out .rich p { color: var(--text-main); }
-    /* The Result's parts (story.js ResultParts): Changes row, Deliverables, chips, then the handoff, quieter */
-    .sb-result .sr-label { flex-shrink: 0; width: 84px; padding-top: 3px; font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--text-faint); }
-    .sr-changes, .sr-deliv, .sr-handoff { display: flex; align-items: flex-start; gap: 10px; margin-top: 10px; padding-top: 10px; min-width: 0;
-      border-top: 1px solid color-mix(in srgb, var(--accent-green) 18%, var(--border-subtle)); }
-    /* Changes: label, stats and button wrap between whole segments; the button drops to its own row when tight */
-    .sr-changes { align-items: center; flex-wrap: wrap; row-gap: 6px; }
-    .sr-stat { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; row-gap: 2px;
-      font: 500 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-sub); }
-    .sr-seg { white-space: nowrap; }
-    .sr-stat .sr-sep { color: var(--text-faint); }
-    .sr-review { flex-shrink: 0; margin-left: auto; white-space: nowrap; }
-    /* Deliverables: the heading above a full-width list */
-    .sr-deliv { flex-direction: column; gap: 4px; }
-    .sb-result .sr-deliv .sr-label { width: auto; padding-top: 0; }
-    .sr-list { flex: 1; align-self: stretch; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-    .sr-file { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 3px 6px; margin-left: -6px; border-radius: 6px; text-align: left;
-      font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-main); background: none; border: 0; cursor: pointer; }
-    .sr-file:hover { background: color-mix(in srgb, var(--accent-green) 10%, transparent); }
-    .sr-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .sr-dir { color: var(--text-faint); }
-    .sr-num { flex-shrink: 0; font-size: 11px; }
-    .sr-more { align-self: flex-start; padding: 2px 0; font-size: 12px; color: var(--accent-blue); background: none; border: 0; cursor: pointer; }
-    /* A decision / findings field: a stacked mini-block, label pill on top, the text full width under it */
-    .sr-field { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; padding: 4px 0; font-size: 12.5px; line-height: 1.55; color: var(--text-main); }
-    .sr-field + .sr-field { border-top: 1px dashed var(--border-subtle); }
-    .sr-flabel { display: inline-block; max-width: 100%; padding: 0 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; line-height: 1.7;
-      color: var(--text-sub); background: var(--bg-elevated); border: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
-    .sr-fval { display: block; width: 100%; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
-    .sr-fval code { white-space: normal; overflow-wrap: anywhere; }
-    .sr-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-    .sr-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+    /* The Result's header chips (right beside the title) and its one footer row (story.js ResultChips, ResultFoot) */
+    .sb-result .sb-meta { margin-left: auto; }
+    .sr-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+    .sr-chip { display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.7;
       color: var(--text-sub); background: var(--bg-elevated); border: 1px solid var(--border-subtle); }
     .sr-chip code { font-size: 10.5px; font-weight: 500; }
     .sr-chip.is-merge, .sr-chip.is-pass { color: var(--accent-green); border-color: color-mix(in srgb, var(--accent-green) 40%, transparent); }
     .sr-chip.is-fail, .sr-chip.is-warn { color: var(--accent-amber); border-color: color-mix(in srgb, var(--accent-amber) 40%, transparent); }
-    .sr-handoff { opacity: .75; }
-    .sr-handoff .sr-hfiles { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; }
+    .sr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; min-width: 0; font-size: 12px; }
+    .sr-stat { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; padding: 0; text-align: left; background: none; border: 0; cursor: pointer;
+      font: 500 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-sub); }
+    .sr-stat:hover { color: var(--text-main); }
+    .sr-seg { white-space: nowrap; }
+    .sr-review { flex-shrink: 0; white-space: nowrap; }
+    .sr-foot .sr-files { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; opacity: .85; }
     .sb-sep { display: flex; align-items: center; gap: 12px; margin: 14px 0 4px var(--text-x); font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); }
     .sb-sep::after { content: ''; flex: 1; height: 1px; border-top: 1px dashed color-mix(in srgb, var(--text-faint) 35%, transparent); }
     .evt.is-quiet { margin-top: 4px; margin-bottom: 4px; opacity: .7; }
