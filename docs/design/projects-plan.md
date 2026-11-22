@@ -39,7 +39,7 @@ Before it starts:
 - No item is running in any project: run `blast bb ls --project <id>` for `blast`, `cc-tasks` and `lynxi-hq`.
 - For each open question, the person either answers it on the old board or it is carried over: blast t46 `audit-report-ask-bb` (4 choices), lynxi-hq t2 `planner-replan-2-ask` (steps 1–4 and a choice between A and B).
 
-Each project carries its open tasks and its highest-numbered task, under their own numbers (projects.md §4.11). For blast that is t46 (open) and t47 (closed); for lynxi-hq, t2 (open); for cc-tasks, t1 (closed).
+Each project carries its open tasks and its highest-numbered task, under their own numbers (projects.md §4.11). For blast that is t46 (open), t47 (closed, carried by choice) and t48 (Phase 1 itself, closed, the highest); for lynxi-hq, t2 (open); for cc-tasks, t1 (closed).
 
 | Step | Do | Check |
 |---|---|---|
@@ -51,10 +51,10 @@ Each project carries its open tasks and its highest-numbered task, under their o
 | 2.6 Merge | Merge the Phase 1 branch into main. | Both suites pass on main. |
 | 2.7 New home | `mkdir -p ~/.blast/projects/{blast,cc-tasks,lynxi-hq}`, then copy each `project.json` from `~/.blast-v1/projects/<id>/`. There is no `settings.json` to copy. | `blast project ls` lists the 3 projects with their roots; `blast mem query "board"` returns nothing |
 | 2.8 Carry blast t46 (open) | `.worktrees/t46` is clean at `6680fcf`: run `git worktree remove .worktrees/t46` and `git branch -d blast/t46`. Then run `blast bb declare --task t46 "Audit CLI flags command by command"` with t46's target, its 4 `--constraint`s, `--auto --worktree --approve writes --max-cost 20`, and `--summary @file`. The summary covers the plan (t46.2: `bb report` first), where `audit-report` stands, the 4-choice question restated (or the answer), and the archive ids `board-v1 t46.2`, `t46.4`. | `blast bb show t46` |
-| 2.9 Carry blast t47 (closed) | Run `blast bb declare --task t47 "<t47's title>" --target "<t47's target>"`, then `blast bb resolve t47 --summary "<t47.25's resolution>; archive: board-v1 t47.25"`, then `blast bb merged t47 --commit c053ee5`. | `blast bb show t47` says RESOLVED, merged as `c053ee5` |
+| 2.9 Carry blast t47 and t48 (closed) | For t47, run `blast bb declare --task t47 "<t47's title>" --target "<t47's target>"`, then `blast bb resolve t47 --summary "<t47.25's resolution>; archive: board-v1 t47.25"`, then `blast bb merged t47 --commit c053ee5`. Do the same for t48, with its archive resolution and the merge commit of step 2.6. | `blast bb show t47` and `blast bb show t48` say RESOLVED, each merged as its commit |
 | 2.10 Carry lynxi-hq t2 (open) | Use the procedure of 2.8 in project `lynxi-hq`, with `--task t2` and t2's settings. The summary restates the question of `planner-replan-2-ask` in full (steps 1–4 and the A/B choice), or gives the answer. | `blast bb show t2 --project lynxi-hq` |
 | 2.11 Carry cc-tasks t1 (closed) | Use the procedure of 2.9 in project `cc-tasks`, with t1's archive status. | `blast bb show t1 --project cc-tasks` |
-| 2.12 Start both servers | The new home: `blast-server` as before (default home `~/.blast`, port 8765). The archive: `BLAST_HOME=~/.blast-v1 uv run --project .worktrees/board-v1 blast-server --port 8788 --no-agents --no-embed`. | 8765 shows blast t46, t47 and lynxi-hq t2; 8788 shows the 3 archived projects. `ls ~/.blast/projects/blast/tasks` prints `t46 t47`, so the next task is t48. |
+| 2.12 Start both servers | The new home: `blast-server` as before (default home `~/.blast`, port 8765). The archive: `BLAST_HOME=~/.blast-v1 uv run --project .worktrees/board-v1 blast-server --port 8788 --no-agents --no-embed`. | 8765 shows blast t46, t47, t48 and lynxi-hq t2; 8788 shows the 3 archived projects. `ls ~/.blast/projects/blast/tasks` prints `t46 t47 t48`, so the next task is t49. |
 
 ## Phase 3: delete the generation-1 read paths
 
