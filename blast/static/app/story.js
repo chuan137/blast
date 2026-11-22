@@ -84,7 +84,7 @@ function ResultParts({ res: r, ctx }) {
   return html`
     ${c ? html`<div class="sr-changes">
       <span class="sr-label">Changes</span>
-      <span class="sr-stat"><span class="dv-a">+${c.added}</span> <span class="dv-d">−${c.deleted}</span>${meta.map((x) => html`<span key=${x} class="sr-sep"> · </span>${x}`)}</span>
+      <span class="sr-stat"><span class="sr-seg"><span class="dv-a">+${c.added}</span> <span class="dv-d">−${c.deleted}</span></span>${meta.map((x) => html`<span key=${x} class="sr-seg"><span class="sr-sep"> · </span>${x}</span>`)}</span>
       <button type="button" class="sb-btn is-primary sr-review" onClick=${() => ctx.openDiff('')}>Review all changes</button>
     </div>` : null}
     ${r.deliverables.length ? html`<div class="sr-deliv">

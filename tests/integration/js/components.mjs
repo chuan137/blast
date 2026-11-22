@@ -445,6 +445,44 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   ui.renderChanges(cc, props({ data: { source: 'worktree', added: 2, deleted: 1, files: [files[0]] } })); await tick();
   assert.equal(cc.querySelector('.dv-row.is-del .dv-code').textContent, 'y <b>', 'falls back to text when hljs fails');
   delete window.hljs;
+
+  // word-level diff: a 1:1 del/add pair highlights only the changed words, in plain text and inside hljs markup
+  const C = await import(S + '/app/changes.js');
+  assert.deepEqual(C.wordRanges('const total = sum(a)', 'const total = sum(b)'), { del: [18, 19], add: [18, 19] });
+  assert.deepEqual(C.wordRanges('x = oldName + 1', 'x = newName + 1'), { del: [4, 11], add: [4, 11] }, 'whole identifier');
+  assert.equal(C.wordRanges('same', 'same'), null);
+  assert.equal(C.wordRanges('alpha beta', 'zzz qqq'), null, 'an unrelated rewrite highlights nothing');
+  const pairs = C.pairWords([{ type: 'ctx', text: 'a' }, { type: 'del', text: 'let v = 1;' }, { type: 'add', text: 'let v = 22;' },
+    { type: 'del', text: 'only del' }, { type: 'add', text: 'x1' }, { type: 'add', text: 'x2' }]);
+  assert.deepEqual(pairs, { 1: [8, 9], 2: [8, 10] }, 'only equal-length del/add runs pair');
+  assert.equal(C.markRange('<span class="k">let</span> a &lt; b', 4, 9), '<span class="k">let</span> <span class="dv-w">a &lt; b</span>');
+  assert.equal(C.markRange('<span class="k">foo</span>bar', 2, 4),
+    '<span class="k">fo<span class="dv-w">o</span></span><span class="dv-w">b</span>ar', 'closes and reopens around tags');
+  const wd = { path: 'w.py', status: 'modified', binary: false, added: 1, deleted: 1, hunks: [{ header: '@@ -1 +1 @@', lines: [
+    { type: 'del', text: 'if a < old_value:', old: 1, new: null }, { type: 'add', text: 'if a < new_value:', old: null, new: 1 }] }] };
+  ui.renderChanges(cc, props({ data: { source: 'worktree', added: 1, deleted: 1, files: [wd] } })); await tick();
+  assert.equal(cc.querySelector('.dv-row.is-del .dv-w').textContent, 'old_value');
+  assert.equal(cc.querySelector('.dv-row.is-add .dv-w').textContent, 'new_value');
+  assert.equal(cc.querySelector('.dv-row.is-del .dv-code').textContent, 'if a < old_value:', 'text stays escaped and whole');
+  window.hljs = { highlight: (t) => ({ value: '<span class="hljs-keyword">if</span>' + t.slice(2).replace(/</g, '&lt;') }) };
+  ui.renderChanges(cc, props({ data: { source: 'worktree', added: 1, deleted: 1, files: [{ ...wd }] } })); await tick();
+  const hl = cc.querySelector('.dv-row.is-add .dv-code');
+  assert.ok(hl.querySelector('.hljs-keyword'), 'syntax colours kept');
+  assert.equal(hl.querySelector('.dv-w').textContent, 'new_value');
+  assert.equal(hl.textContent, 'if a < new_value:');
+  delete window.hljs;
+
+  // the file-jump index: open for 2..6 files, a folded one-line bar above that
+  const many = Array.from({ length: 7 }, (_, k) => ({ path: 'm' + k + '.py', status: 'modified', binary: false, added: 1, deleted: 0,
+    hunks: [{ header: '@@ -0,0 +1 @@', lines: [{ type: 'add', text: 'n', old: null, new: 1 }] }] }));
+  ui.renderChanges(cc, props({ taskId: 'J7', data: { source: 'worktree', added: 7, deleted: 0, files: many } })); await tick();
+  assert.ok(cc.querySelector('.dv-jump.is-folded'), 'more than 6 files: folded');
+  assert.equal(cc.querySelectorAll('.dv-jump-f').length, 0);
+  assert.match(cc.querySelector('.dv-jump-t').textContent, /7 files · jump to file/);
+  cc.querySelector('.dv-jump-t').click(); await tick();
+  assert.equal(cc.querySelectorAll('.dv-jump-f').length, 7, 'one click opens it');
+  ui.renderChanges(cc, props({ taskId: 'J6', data: { source: 'worktree', added: 6, deleted: 0, files: many.slice(0, 6) } })); await tick();
+  assert.equal(cc.querySelectorAll('.dv-jump-f').length, 6, '6 files: open');
 }
 
 // Artifacts under the timeline: a handoff opens the file, a diff opens the Changes tab on its item

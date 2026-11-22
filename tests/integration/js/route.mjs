@@ -106,12 +106,22 @@ assert.equal(rc.querySelectorAll('.dv-file').length, 2, 'all files render at onc
 assert.equal(rc.querySelectorAll('.dv-jump-f').length, 2, 'with the file-jump strip');
 assert.ok(rc.querySelector('.dv-fold-all') && rc.querySelector('.dv-wrap') && rc.querySelector('.dv-wide'), 'and the toggles');
 assert.equal(w.location.hash, '#t_plan?tab=changes&diff=audit&file=docs%2Fn.md', 'the URL names the source and file');
-// Wide goes wider and back
-const before = w.eval('panelPrefWidth');
-rc.querySelector('.dv-wide').click(); await settle();
-assert.ok(w.eval('panelPrefWidth') > before && w.eval('diffWidth.wide'));
-rc.querySelector('.dv-wide').click(); await settle();
+// Wide reflects the panel's width: openDiff auto-widened it, so the button is on; a click returns to the
+// standard width (and openDiff no longer widens it), another goes wide again
+const wideBtn = () => w.document.querySelector('#right-changes .dv-wide');
+assert.equal(wideBtn().getAttribute('aria-pressed'), 'true', 'auto-widened: Wide is on');
+wideBtn().click(); await settle();
+assert.equal(w.eval('panelPrefWidth'), 420, 'back to the standard width');
 assert.equal(w.eval('diffWidth.wide'), false);
+assert.equal(wideBtn().getAttribute('aria-pressed'), 'false', 'standard width: Wide is off');
+w.openDiff('audit', 'calc.py'); await settle();
+assert.equal(w.eval('panelPrefWidth'), 420, 'the chosen standard width sticks across openDiff');
+wideBtn().click(); await settle();
+assert.ok(w.eval('panelPrefWidth') >= 640 && w.eval('diffWidth.wide'), 'Wide again');
+assert.equal(wideBtn().getAttribute('aria-pressed'), 'true');
+wideBtn().click(); await settle();
+assert.equal(w.eval('panelPrefWidth'), 420);
+assert.equal(wideBtn().getAttribute('aria-pressed'), 'false');
 // a reloaded URL restores the source and the tab
 w = await open('#t_plan?tab=changes&diff=audit&file=calc.py', 1600); await new Promise(r => setTimeout(r, 30)); await settle();
 assert.equal(w.eval('rightTab'), 'changes');

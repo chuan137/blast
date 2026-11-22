@@ -162,7 +162,7 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     if why.kind != "start" and not mine and not task.get("director"):
         return _human_idle(task, why)
     if why.kind == "drained" and not dead_ends(task) and not challenges(entries) and routes_done(task):
-        return Close(RESOLVED, "Every route reached done.")
+        return Close(RESOLVED, _conclusion(task))
     for it in mine:
         if isinstance(it.payload, dict) and (it.payload.get("why") or {}).get("basis_id") == why.basis_id:
             return [it]
@@ -191,6 +191,18 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
                  role=role, final=kind == "over_budget", payload=payload)]
 
 
+def _conclusion(task: Mapping[str, Any]) -> str:
+    """The latest finished non-logic item's REPORT summary, else the generic line."""
+    items = folded(task)
+    best = ""
+    for e in task.get("entries") or ():
+        it = items.get(e.get("item") or "")
+        if e.get("action") != "REPORT" or it is None or it.get("role") == "logic" or stored_state(it) != DONE:
+            continue
+        best = str(e.get("summary") or "").strip() or best
+    return best or "Every route reached done."
+
+
 def _headlines(task: Mapping[str, Any]) -> str:
     lines = []
     for key, it in folded(task).items():
@@ -214,7 +226,7 @@ def _human_idle(task: Mapping[str, Any], why: Why) -> Result:
         line = "; ".join(f"{c['item']}: {c['summary']}" for c in challenged)
         return Wait(f"a review CHALLENGEd the work, waiting for a person to add fix items or resolve: {line}")
     if routes_done(task):
-        return Close(RESOLVED, "Every route reached done.")
+        return Close(RESOLVED, _conclusion(task))
     return Close(RESOLVED, "Every item is done or dropped.\n\n" + _headlines(task))
 
 

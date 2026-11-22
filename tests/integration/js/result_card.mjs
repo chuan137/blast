@@ -70,6 +70,8 @@ function result(w, id) {
   assert.match(text(card.querySelector('.sb-out')), /Tree-pair diffs for every step/);
   const ch = text(card.querySelector('.sr-changes'));
   assert.match(ch, /\+50 −6 · 3 files · blast\/t_close · unmerged/, 'the Changes row reads the task total: ' + ch);
+  // each stat is a whole segment (nowrap), so a narrow pane wraps between segments, never inside one
+  assert.deepEqual([...card.querySelectorAll('.sr-changes .sr-stat > .sr-seg')].map(text), ['+50 −6', '· 3 files', '· blast/t_close', '· unmerged']);
   // Deliverables: the same files as the Changes tab at task scope, each an anchor into the task diff
   const files = [...card.querySelectorAll('.sr-deliv .sr-file')].map(b => b.dataset.path);
   assert.deepEqual(files, TOTAL.files.map(f => f.path));
@@ -125,6 +127,8 @@ function result(w, id) {
   const field = deliv.querySelector('.sr-field');
   assert.equal(text(field.querySelector('.sr-flabel')), 'Findings · proceed', 'the findings move up into Deliverables');
   assert.equal(text(field.querySelector('.sr-fval')), 'ARC 91% vs LRU 84% on the trace');
+  assert.deepEqual([...field.children].map(c => c.className), ['sr-flabel', 'sr-fval'], 'a stacked mini-block: label, then the text');
+  assert.equal(deliv.firstElementChild.className, 'sr-label', 'the heading above the list');
   assert.deepEqual([...deliv.querySelectorAll('.file-link')].map(text), ['refs/t_docs.12-handoff.md'], 'and the handoff doc');
   assert.equal(card.querySelector('.sr-handoff'), null, 'promoted, not repeated at the bottom');
   assert.equal(card.querySelector('.sr-chips'), null);

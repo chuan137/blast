@@ -874,8 +874,12 @@ def test_diff_api_per_item_run_diff(git_project):
     with open(srv.home / "projects" / "demo" / "blackboard.jsonl", "a") as f:
         f.writelines(json.dumps(r) + "\n" for r in [
             item(1, "work", role="implementer"), item(2, "idle", role="implementer"),
+            item(3, "zero", role="implementer"),
             event(2, "AGENT_STARTED", role="implementer", item="work", pid=1, session_id="s", model="m"),
-            event(3, "AGENT_FINISHED", started="t1#2", outcome="ok", cost_usd=0.1, data={"git": git})])
+            event(3, "AGENT_FINISHED", started="t1#2", outcome="ok", cost_usd=0.1, data={"git": git}),
+            event(4, "AGENT_STARTED", role="implementer", item="zero", pid=1, session_id="s", model="m"),
+            event(5, "AGENT_FINISHED", started="t1#4", outcome="ok", cost_usd=0.1,
+                  data={"git": {"files": [], "added": 0, "deleted": 0, "diff_ref": "refs/t_test1/zero.diff"}})])
     base = "/api/diff?project=demo&task=t_test1"
     code, res = call(srv, "GET", base + "&item=work")
     assert code == 200 and res["source"] == "run" and res["item"] == "work"

@@ -212,6 +212,13 @@ def test_every_route_at_done_closes_resolved_and_staged_items_do_not_count():
     assert isinstance(res, Close) and res.status == "RESOLVED"
 
 
+def test_route_close_summary_is_the_latest_non_logic_report():
+    b = Board().item("a", next="b").item("b", after=["a"], next="done")
+    b.add("REPORT", item="a", summary="first", next=["b"]).add("REPORT", item="b", summary="Real conclusion.", next=["done"])
+    res = fire(b)
+    assert isinstance(res, Close) and res.summary == "Real conclusion."
+
+
 def test_a_done_item_whose_next_came_out_empty_calls_the_planner():
     b = Board().planned().item("review", role="reviewer", next={"pass": "merge", "fail": None})
     b.item("merge", staged=True).add("REPORT", item="review", summary="fails", next=None, form={"verdict": "fail"})
