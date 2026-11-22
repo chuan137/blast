@@ -899,12 +899,6 @@ def cmd_show(args, eng: BlastEngine) -> None:
     ]
     if t.get("flow"):
         out.append(f"flow: {t['flow']}")
-    wt = _worktree_line(eng, t)
-    if wt:
-        out.append(wt)
-    tl = _real_total_line(eng, t) or total_line(total)
-    if tl:
-        out.append(tl)
     if ctx["constraints"]:
         out.append("constraints:")
         out += [line for c in ctx["constraints"] for line in style.wrap(c, "    ", "  - ")]
@@ -934,6 +928,11 @@ def cmd_show(args, eng: BlastEngine) -> None:
         for m in ctx["ltm_memories"]:
             out.append(f"  {m.get('id')} [{m.get('category')}] {m.get('summary')}")
     out += [""] + style.wrap(next_step(t, board), "      ", f"{_next_label()} ")
+    wt = _worktree_line(eng, t)
+    tl = _real_total_line(eng, t) or total_line(total)
+    if wt or tl:
+        out.append("")
+        out += [x for x in (wt, tl) if x]
     print("\n".join(style.fit(out)))
 
 
