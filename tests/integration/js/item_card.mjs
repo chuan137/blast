@@ -108,5 +108,52 @@ assert.match(q('.th-card-out.is-waiting').textContent, /Waiting for your approva
   assert.equal(q('.th-form-schema'), null, 'a done item has no strip');
   assert.ok(q('.th-card-tag[data-field=verdict].is-pass'), 'verdict=pass chip is semantic');
 }
+// yielded child items appear in the parent's subthread as standalone StoryBlock cards under "<n> in thread"
+{
+  const opened = [];
+  const subCtx = { ...ctx, openItem: (k, o) => opened.push([k, o]), submitItemAction() {}, submitForm: () => Promise.resolve(true) };
+  const t = {
+    id: 't44', status: 'EXPLORING', files: [], events: [],
+    runs: [
+      { item: 'review', role: 'reviewer', author: 'r', started: 's1', started_at: 1000, finished_at: 1020, outcome: 'ok', active: false },
+      { item: 'review/verify', role: 'explorer', author: 'e', started: 's2', started_at: 1030, finished_at: 1090, outcome: 'ok', active: false },
+    ],
+    turns: [{ entries: [
+      { id: 't44.1', seq: 1, timestamp: 1000, kind: 'msg', action: 'ITEM', author: 'blast', key: 'review', title: 'Review cost fix', role: 'reviewer' },
+      { id: 't44.2', seq: 2, timestamp: 1025, kind: 'msg', action: 'ITEM', author: 'r', key: 'review/verify', title: 'Rerun t44 tests', role: 'explorer', parent: 'review' },
+      { id: 't44.3', seq: 3, timestamp: 1090, kind: 'msg', action: 'REPORT', author: 'e', item: 'review/verify', summary: '1357 pytest passed.' },
+      { id: 't44.4', seq: 4, timestamp: 1100, kind: 'msg', action: 'REPORT', author: 'r', item: 'review', summary: 'Pass: all checks green.' },
+      { id: 't44.5', seq: 5, timestamp: 1120, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'review', text: 'Looks thorough!' },
+    ] }],
+    items: [
+      { key: 'review', title: 'Review cost fix', role: 'reviewer', state: 'done', stored: 'done', after: [], parent: null, yields: 1, cost_usd: 0.71,
+        form: { fields: [{ name: 'verdict', value: 'pass' }], values: { verdict: 'pass' } } },
+      { key: 'review/verify', title: 'Rerun t44 tests', role: 'explorer', state: 'done', stored: 'done', after: [], parent: 'review', yields: 0, cost_usd: 0.21,
+        form: { fields: [{ name: 'recommendation', value: 'proceed' }], values: { recommendation: 'proceed' } } },
+    ],
+  };
+  const drawSub = async (key) => {
+    const it = L.itemByKey(t, key), thread = L.itemThread(t, key);
+    ui.renderItemView(c, { task: t, item: it, thread, composerReason: '', ctx: subCtx });
+    await tick();
+    return thread;
+  };
+  const pth = await drawSub('review');
+  assert.equal(pth.messageCount, 2, '1 yielded child + 1 human reply = 2 in thread');
+  assert.equal(q('.th-nest'), null, 'parent card does not repeat child list in Nest');
+  assert.equal(q('.th-count').textContent.trim(), '2 in thread');
+  const childEl = q('.th-child[data-child="review/verify"]');
+  assert.ok(childEl && childEl.querySelector('.sb'), 'yielded child renders as a standalone StoryBlock card');
+  assert.match(childEl.querySelector('.sb-title').textContent, /Rerun t44 tests/);
+  assert.match(childEl.querySelector('.sb-out').textContent, /1357 pytest passed/);
+  // chronological order: yielded child (seq 2) comes before human reply (seq 4)
+  assert.ok(childEl.compareDocumentPosition(q('.th-msg.is-reply')) & 4, 'child and replies interleave chronologically');
+  childEl.querySelector('.sb-title').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  assert.deepEqual(opened.pop(), ['review/verify', undefined], 'clicking child opens its own subthread');
+  // child's own detail view keeps its Inside <parent> back-link
+  await drawSub('review/verify');
+  assert.ok(q('.th-nest'), 'child card keeps Inside <parent> link');
+  assert.match(q('.th-nest').textContent, /Inside.*Review cost fix/);
+}
 console.log('ITEMCARD OK');
 process.exit(0);

@@ -803,7 +803,7 @@ console.log(JSON.stringify({{
     assert res["open"]["role"] == "" and res["open"]["tag"] == ""
     # no buttons on the timeline: the thread link is the one way in (Resolve and Reject are in the thread)
     assert res["open"]["actions"] is None and res["open"]["acts"] is None and res["open"]["reply"] is True
-    assert res["open"]["thread"] == "1 comment"                      # its reply is a turn of the conversation
+    assert res["open"]["thread"] == "1 in thread"                    # its reply is a turn of the conversation
     assert res["done"]["ask"]["verb"] == "asked" and res["done"]["answer"] is None and "Use 10k." in res["done"]["body"]   # the legacy HUMAN_REPLY is the `↳` answer
     assert res["done"]["session"] == "cd /r && claude --resume s9"
     assert res["noBy"]["name"] == ""                                 # an older board: no asker is named
@@ -887,7 +887,7 @@ console.log(JSON.stringify({{
     assert res["status"]["text"] == "Unresolved · the agent could not answer · retry or write again"
     assert "fresh:Start fresh" in res["composer"] and res["composer"][-1] == "reply:Reply"   # a lost session offers Start fresh
     assert "resolve:Reply & resolve" in res["composer"]                                     # Reply & resolve sends at once; the note starts from the proposal
-    assert res["link"]["label"] == "4 comments"
+    assert res["link"]["label"] == "4 in thread"
     assert res["link"]["last"] == {"who": "Chuan", "text": "Hello?"}
 
 
@@ -961,7 +961,7 @@ console.log(JSON.stringify({{ c: {{count: c.count, answers: c.answers, last: c.l
 """)
     # 3 replies of the person (only the first has an answer) + 1 agent comment = 4 comments
     assert res["c"]["count"] == 4 and res["c"]["answers"] == 1
-    assert res["link"]["label"] == "4 comments"
+    assert res["link"]["label"] == "4 in thread"
     assert res["link"]["last"] == {"who": "Chuan", "text": "Hello?"} and res["row"] == 4
 
 
@@ -1042,7 +1042,7 @@ const th = itemThread(t, 'q');
 console.log(JSON.stringify({{ kinds: [...new Set(th.blocks.map(b => b.kind))].sort(), card: !!th.card, root: 'isRoot' in th, link: threadLink(t, itemByKey(t, 'q')).label,
   resolve: composerModel(t, itemByKey(t, 'q'), th).buttons.find(b => b.act === 'resolve').label }}));
 """)
-    assert res["kinds"] == ["comment", "reply"] and not res["root"] and res["card"] and res["link"] == "4 comments"
+    assert res["kinds"] == ["comment", "reply"] and not res["root"] and res["card"] and res["link"] == "4 in thread"
     assert res["resolve"] == "Reply & resolve"
 
 
@@ -1307,16 +1307,22 @@ const task = {id: 't1', status: 'EXPLORING', events: [], turns: [{entries: []}],
   runs: [run('review-2', 3600 * 9 + 480, 3600 * 9 + 500), run('review-2/suite', 3600 * 9 + 600, 3600 * 9 + 700),
          run('review-2', 3600 * 9 + 720, 3600 * 9 + 800)]};
 const s = storyItems(task);
+const pastKeys = s.past.filter(b => b.kind === 'block').map(b => b.it.key);
 const story = {};
-s.past.forEach(b => { if (b.kind === 'block') story[b.it.key] = renderStoryBlock(task, b).model.meta; });
+Object.keys(s.byKey).forEach(k => { story[k] = renderStoryBlock(task, s.byKey[k]).model.meta; });
 const rows = {};
-compactTimeline(task, '').forEach(r => { if (r.kind === 'item') rows[r.key] = r.meta; });
-console.log(JSON.stringify({story, rows}));
+const depths = {};
+compactTimeline(task, '').forEach(r => { if (r.kind === 'item') { rows[r.key] = r.meta; depths[r.key] = r.depth; } });
+console.log(JSON.stringify({pastKeys, story, rows, depths, parentThread: renderStoryBlock(task, s.byKey['review-2']).model.thread}));
 """
     res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"},
                                     capture_output=True, text=True, check=True).stdout)
+    assert res["pastKeys"] == ["review-2"]  # yielded child lives in review-2's subthread, not top-level stream
     assert res["story"]["review-2"] == "09:08 AM" and res["story"]["review-2/suite"] == "09:10 AM"
     assert res["rows"] == res["story"]
+    assert res["depths"] == {"review-2": 0, "review-2/suite": 1}  # right timeline keeps indented tree
+    assert res["parentThread"]["label"] == "1 in thread"
+    assert [p["name"] for p in res["parentThread"]["people"]] == ["reviewer"]
 
 
 def test_cli_flags_render_nowrap_and_paths_stay_plain():

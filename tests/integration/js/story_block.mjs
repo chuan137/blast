@@ -37,8 +37,8 @@ const card = sb.querySelector('.qc[data-card="q"]');
 assert.ok(card, 'the form card is drawn on the main timeline');
 assert.equal(card.querySelector('.qc-goal'), null, 'no duplicate goal line');
 assert.ok(card.querySelector('.qc-foot .qc-submit') && card.querySelector('.qc-foot .qc-discuss'), '[Submit] and [Discuss]');
-assert.match(sb.querySelector('.sb-thread-link').textContent, /2 comments/, 'the comments link uses itemThread.messageCount');
-assert.equal(model(task, 'q').thread.label, '2 comments');
+assert.match(sb.querySelector('.sb-thread-link').textContent, /2 in thread/, 'the thread link uses itemThread.messageCount');
+assert.equal(model(task, 'q').thread.label, '2 in thread');
 assert.equal(L.itemThread(task, 'q').messageCount, 2);
 
 // the title opens the item's thread
@@ -126,5 +126,45 @@ assert.equal(sb.querySelector('.sb-diff'), null);
   setForm({ goal: 'g', summary: 's' });
   sb = await draw(t2, 'p');
   assert.equal(sb.querySelector('.sb-form'), null, 'N=0: nothing extra');
+}
+// yielded child items live in their parent's subthread (not top-level); open human / blocked descendants embed inside the parent
+{
+  const ytask = {
+    id: 't44', status: 'EXPLORING', files: [], events: [],
+    runs: [
+      { item: 'review', role: 'reviewer', author: 'r', started: 's1', started_at: 1000, finished_at: 1020, outcome: 'ok', active: false },
+      { item: 'review/verify', role: 'explorer', author: 'e', started: 's2', started_at: 1030, finished_at: 0, outcome: '', active: true },
+    ],
+    turns: [{ entries: [
+      { id: 't44.1', seq: 1, timestamp: 1000, kind: 'msg', action: 'ITEM', author: 'blast', key: 'review', title: 'Review fix', role: 'reviewer' },
+      { id: 't44.2', seq: 2, timestamp: 1025, kind: 'msg', action: 'YIELD', author: 'r', item: 'review', children: ['review/verify'] },
+      { id: 't44.3', seq: 3, timestamp: 1026, kind: 'msg', action: 'ITEM', author: 'r', key: 'review/verify', title: 'Rerun tests', role: 'explorer', parent: 'review' },
+      { id: 't44.4', seq: 4, timestamp: 1040, kind: 'msg', action: 'ITEM', author: 'e', key: 'review/verify/ask', title: 'Use port 8080?', role: 'human', parent: 'review/verify' },
+    ] }],
+    items: [
+      { key: 'review', title: 'Review fix', role: 'reviewer', state: 'waiting', stored: 'open', after: [], parent: null, yields: 1, cost_usd: 0.2 },
+      { key: 'review/verify', title: 'Rerun tests', role: 'explorer', state: 'running', stored: 'running', after: [], parent: 'review', yields: 1, cost_usd: 0.1 },
+      { key: 'review/verify/ask', title: 'Use port 8080?', role: 'human', state: 'waiting', stored: 'open', waits_for: 'answer', by: 'review/verify', parent: 'review/verify', after: [],
+        form: { fields: [{ name: 'goal', fill: 'creator', value: 'Use port 8080?' }, { name: 'answer', type: 'choice', options: ['yes', 'no'], fill: 'person', required: true }], values: {} } },
+    ],
+  };
+  const s = L.storyItems(ytask);
+  assert.deepEqual(s.past.concat(s.future).filter(x => x.kind === 'block').map(x => x.it.key), ['review'], 'only top-level item appears on main stream');
+  const rev = await draw(ytask, 'review');
+  assert.match(rev.querySelector(':scope > .sb-thread .sb-thread-link').textContent, /1 in thread/);
+  assert.equal(rev.querySelector(':scope > .sb-thread .sb-thread-note').textContent, 'explorer working…');
+  const emb = rev.querySelector('.sb-embedded');
+  assert.ok(emb && emb.querySelector('.qc[data-card="review/verify/ask"]'), 'open human descendant embeds inside top-level ancestor');
+  assert.match(emb.querySelector('.sb-asker').textContent, /explorer asks you/);
+  // once answered, embedded card disappears cleanly
+  const ydone = JSON.parse(JSON.stringify(ytask));
+  delete ydone._threadCounts;
+  const askIt = ydone.items.find(i => i.key === 'review/verify/ask');
+  askIt.state = 'done'; askIt.stored = 'done'; askIt.waits_for = null;
+  ydone.items.find(i => i.key === 'review/verify').state = 'done';
+  ydone.items.find(i => i.key === 'review').state = 'done';
+  const revDone = await draw(ydone, 'review');
+  assert.equal(revDone.querySelector('.sb-embedded'), null, 'answered descendant is no longer embedded');
+  assert.equal(revDone.querySelector(':scope > .sb-thread .sb-thread-note'), null, 'no working note once child is done');
 }
 console.log('STORY OK');

@@ -10,11 +10,13 @@ import { useTick } from './hooks.js';
 import { Icon } from './icons.js';
 import { FileLinks } from './file-link.js';
 import { HumanCard } from './question-card.js';
+import { StoryBlock } from './story.js';
 import { SpeakerMark, SpeakerName } from './blocks.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
   formTone, speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard,
+  storyItems, renderStoryBlock, inThread,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -189,10 +191,9 @@ function Resolved({ b, keys }) {
   </article>`;
 }
 
-// Slack's line under a thread's first message: "4 replies" and a rule
-function ReplyCount({ n, human }) {
-  const w = human ? (n === 1 ? 'comment' : 'comments') : n === 1 ? 'reply' : 'replies';
-  return html`<div class="th-count"><span>${n + ' ' + w}</span></div>`;
+// Slack's line under a thread's first message: "4 in thread" and a rule
+function ReplyCount({ n }) {
+  return html`<div class="th-count"><span>${inThread(n)}</span></div>`;
 }
 
 function Record({ e }) {
@@ -208,17 +209,14 @@ function Record({ e }) {
   </article>`;
 }
 
-// Where the item sits (work-item-forms.md §3.1): the container it is inside, and the items a container holds,
-// each a link to its thread. Folded by default only when it holds more than a few.
+// Where a child item sits (work-item-forms.md §3.1): a link back to the parent item whose thread holds it.
+// (A parent's own children render as standalone cards in the subthread stream below, not repeated here.)
 function Nest({ task, item }) {
-  const all = itemsOf(task);
-  const parent = item.parent ? all.find((i) => i.key === item.parent) : null;
-  const kids = all.filter((i) => i.parent === item.key);
-  if (!parent && !kids.length) return null;
+  const parent = item.parent ? itemsOf(task).find((i) => i.key === item.parent) : null;
+  if (!parent) return null;
   const link = (i) => html`<a key=${i.key} class=${cx('th-nest-i', 'is-' + i.state)} href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(i.key)}>${i.title || i.key}</a>`;
   return html`<div class="th-nest" data-nest=${item.key}>
-    ${parent ? html`<span class="th-nest-l">Inside</span> ${link(parent)}` : null}
-    ${kids.length ? html`<details class="th-nest-kids" open=${kids.length <= 5}><summary>${plural(kids.length, 'item')} inside</summary>${kids.map(link)}</details>` : null}
+    <span class="th-nest-l">Inside</span> ${link(parent)}
   </div>`;
 }
 
@@ -455,16 +453,23 @@ function RunningOut({ t, item, ctx }) {
   </div>`;
 }
 
-// Below the card only the discussion: replies, the agent's comments, turns a reply started, closing notes.
+// Below the card: yielded child work items (each rendered as a standalone card) and discussion
+// (replies, agent comments, turns a reply started, closing notes), in chronological order.
 export function ItemView({ task, item, thread, composerReason, ctx }) {
   const keys = itemsOf(task).map((i) => i.key);
   const n = thread.messageCount;
   const blocks = thread.discussionBlocks;
+  const story = blocks.some((b) => b.kind === 'child') ? storyItems(task) : null;
   return html`<div class="th-view" key=${task.id + '/' + item.key}>
     <${ItemFullCard} task=${task} item=${item} thread=${thread} ctx=${ctx} />
     <div class="th-convo">
-      ${n > 0 ? html`<${ReplyCount} n=${n} human=${item.role === 'human'} />` : null}
-      ${blocks.map((b, bi) => html`<${Fragment} key=${b.kind + ':' + (b.e ? b.e.id : b.turn ? b.turn.n : b.c ? b.c.id : bi)}>${(() => {
+      ${n > 0 ? html`<${ReplyCount} n=${n} />` : null}
+      ${blocks.map((b, bi) => html`<${Fragment} key=${b.kind + ':' + (b.kind === 'child' ? b.item.key : b.e ? b.e.id : b.turn ? b.turn.n : b.c ? b.c.id : bi)}>${(() => {
+        if (b.kind === 'child') {
+          const blk = story && story.byKey[b.item.key];
+          if (!blk) return null;
+          return html`<div class="th-child" data-child=${b.item.key}><${StoryBlock} model=${renderStoryBlock(task, blk).model} ctx=${ctx} /></div>`;
+        }
         if (b.kind === 'session') return html`<div key=${'s' + b.turn.n} class="th-sys" title=${b.turn.sid}>${b.label}</div>`;
         if (b.kind === 'turn') return html`<${Turn} key=${'t' + b.turn.n} t=${b.turn} folded=${b.folded} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />`;
         if (b.kind === 'comment') return html`<${Comment} key=${'c' + b.c.id} c=${b.c} keys=${keys} ctx=${ctx} />`;

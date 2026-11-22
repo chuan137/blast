@@ -868,7 +868,15 @@
     .th-head.is-question .th-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
     .th-head.is-question .th-head-row { flex-wrap: nowrap; }
     .th-head.is-question .th-state { flex-shrink: 0; white-space: nowrap; }
-    .th-convo { --gutter: 28px; --gap: 12px; padding: 8px 0 12px; }
+    .th-convo { --gutter: 28px; --gap: 12px; --rail: calc(var(--gutter) / 2); --text-x: calc(var(--gutter) + var(--gap)); padding: 8px 0 12px; }
+    .th-child { margin: 8px 0; border-radius: 10px; border: 1px solid var(--border-subtle); background: var(--bg-surface); }
+    .th-child > .sb { padding: 11px 14px 12px calc(var(--text-x) - 1px); }
+    .th-child > .sb .sb-mark { top: 14px; }
+    .sb-embedded { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+    .sb-embedded > .sb { --gutter: 22px; --gap: 8px; --rail: 11px; --text-x: 30px; padding: 9px 12px 10px var(--text-x); border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--accent-amber) 34%, var(--border-subtle));
+      background: color-mix(in srgb, var(--accent-amber) 5%, var(--bg-surface)); }
+    .sb-embedded > .sb .sb-mark { left: 7px; top: 12px; }
     .th-msg { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); column-gap: var(--gap); padding: 8px 0; }
     /* a person's marker: a small head-and-shoulders in the person colour on a soft disc (agents get a filled role dot) */
     .msg-ring { position: relative; width: 18px; height: 18px; margin-top: 2px; border-radius: 999px;
@@ -948,7 +956,6 @@
     .th-nest { margin: 2px 0 8px 23px; font-size: 12px; color: var(--text-faint); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
     .th-nest-i { color: var(--text-sub); text-decoration: none; margin-right: 8px; }
     .th-nest-i.is-done::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-green); margin-right: 5px; vertical-align: 1px; }
-    .th-nest-kids summary { cursor: pointer; }
     .th-status { margin: 18px 0 4px; padding-top: 10px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-faint); }
     .th-status.is-working { color: var(--text-sub); }
     .th-resolved { margin: 10px 0 4px calc(var(--gutter) + var(--gap)); padding-top: 8px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-faint); }
@@ -2157,8 +2164,9 @@
       // a question whose message is not drawn here stays a block of its own
       Object.keys(story.nested).forEach(function(k) { if (!placed[k]) story.future = story.future.concat(story.nested[k]); });
       if (story.future.length) {  // what waits for a person, then what the plan does next, below the present
-        var waiting = story.future.filter(function(b) { return storyState(b.it) === 'you'; });
-        var planned = story.future.filter(function(b) { return storyState(b.it) !== 'you'; });
+        var needsAttention = function(b) { return storyState(b.it) === 'you' || !!(b.embedded && b.embedded.length); };
+        var waiting = story.future.filter(needsAttention);
+        var planned = story.future.filter(function(b) { return !needsAttention(b); });
         waiting.concat(planned).forEach(function(b, i) {
           if (planned.length && i === waiting.length) blocks.add('planned-sep', { kind: 'sep', model: { label: 'Planned', cls: 'is-plan' } });
           blocks.add('f:' + b.it.key, mark(renderStoryBlock(task, b, ropts), 'item:' + b.it.key));
@@ -2303,6 +2311,8 @@
     var ITEM_CTX = {
       openDiff: function(k, p) { openDiff(k, p); },
       openFile: function(k) { openWorkspaceFile(k); },
+      openItem: function(k, opts) { openItem(k, opts); },
+      submitItemAction: function(t, k, a) { submitItemAction(t, k, a); },
       fileModel: function(f) { return fileModel(f); },
       copyText: function(t) { copyText(t); },
       retryComment: function() { return itemComposerAction(currentTaskId, currentItemKey, 'retry_comment', ''); },

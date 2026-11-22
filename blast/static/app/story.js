@@ -103,6 +103,7 @@ function FormParts({ form: f }) {
 export function StoryBlock({ model: m, ctx }) {
   const cls = cx(m.isNew && 'is-new', 'sb', 'sb-' + m.st, m.ready && 'sb-ready', m.result && 'sb-result', m.logic && 'sb-logic',
     m.acts && 'has-hover');
+  const embedded = m.embedded || [];
   return html`<article class=${cls} style=${'--sb-hue: ' + m.hue} data-eid=${m.eid} title=${m.tip}>
     ${anchors(m.anchors)}
     <${HoverActions} m=${m} ctx=${ctx} />
@@ -130,6 +131,7 @@ export function StoryBlock({ model: m, ctx }) {
     ${m.diff ? html`<button type="button" class="sb-diff" data-diff=${m.diff.item} title="Open this diff in the Changes tab"
       onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="dv-a">+${m.diff.added}</span> <span class="dv-d">−${m.diff.deleted}</span></button>` : null}
     ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
+    ${embedded.length ? html`<div class="sb-embedded">${embedded.map((em) => html`<${StoryBlock} key=${em.key} model=${em} ctx=${ctx} />`)}</div>` : null}
     ${m.thread ? html`<${ThreadLine} thread=${m.thread} ctx=${ctx} />` : null}
   </article>`;
 }

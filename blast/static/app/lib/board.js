@@ -121,8 +121,8 @@ export function planItems(task) {
   return items;
 }
 
-// An ASK folds too: the question belongs to its item (a run's question, or one a migration wrote outside a run)
-export const FOLDED = { REPORT: 1, BLOCKED: 1, HUMAN_REPLY: 1, APPROVE: 1, RESOLVE: 1, RETRY: 1, ASK: 1 };
+// An ASK / YIELD folds too: they belong to their item (a run's question or delegation, or one written outside a run)
+export const FOLDED = { REPORT: 1, BLOCKED: 1, HUMAN_REPLY: 1, APPROVE: 1, RESOLVE: 1, RETRY: 1, ASK: 1, YIELD: 1 };
 
 export const QUIET = { DROP: 1, HOLD: 1, RELEASE: 1 };
 
@@ -150,9 +150,9 @@ export function isCommentRun(r, startWork) {
 }
 
 export function storyItems(task) {
-  var byKey = {}, used = {}, past = [], future = [], nested = {}, n = 0;
+  var byKey = {}, used = {}, past = [], future = [], nested = {}, embedded = {}, n = 0;
   // turns: the item's comment turns; they own the entries they write but are no attempt and date nothing
-  itemsOf(task).forEach(function(it) { byKey[it.key] = { kind: 'block', it: it, runs: [], turns: [], entries: [] }; });
+  itemsOf(task).forEach(function(it) { byKey[it.key] = { kind: 'block', it: it, runs: [], turns: [], entries: [], embedded: [] }; });
   var runs = (task.runs || []).slice().sort(function(a, b) { return (a.started_at || 0) - (b.started_at || 0); });
   var within = function(r, e) {
     var ts = e.timestamp || 0;
@@ -182,17 +182,23 @@ export function storyItems(task) {
     if (owner) { owner.entries.push(e); used[e.id] = 1; return; }
     cards.some(function(c) { if (within(c.run, e)) { c.rows.push({ e: e, t: task }); used[e.id] = 1; return true; } });
   });
+  var topAncestor = function(key) {
+    var cur = byKey[key] && byKey[key].it, anc = null, steps = 0;
+    while (cur && cur.parent && byKey[cur.parent] && cur.parent !== cur.key && steps++ < 50) {
+      anc = cur.parent;
+      cur = byKey[anc].it;
+    }
+    return anc;
+  };
   Object.keys(byKey).forEach(function(k) {
     var b = byKey[k], st = storyState(b.it);
-    // a question under a message is that message's subthread: a link there, not a block of its own
-    var parent = subthreadOf(task, b.it);
-    if (parent) { (nested[parent] = nested[parent] || []).push(b); return; }
     var blk = currentBlock(b.entries), retry = lastOf(b.entries, 'RETRY');
+    var retriedAfterLastRun = false;
     if (b.runs.length) {
       var allRuns = b.runs, allEntries = b.entries;
       b.firstStart = allRuns[0].started_at || 0;   // the block sits, and shows its time, at its first run
       var lastRun = allRuns[allRuns.length - 1];
-      var retriedAfterLastRun = st === 'planned' && retry && (retry.timestamp || 0) >= (lastRun.started_at || 0);
+      retriedAfterLastRun = st === 'planned' && retry && (retry.timestamp || 0) >= (lastRun.started_at || 0);
       var priorCount = retriedAfterLastRun ? allRuns.length : Math.max(0, allRuns.length - 1);
       for (var i = 0; i < priorCount; i++) {
         var pr = allRuns[i];
@@ -213,20 +219,34 @@ export function storyItems(task) {
         var curStart = b.runs[0] ? (b.runs[0].started_at || 0) - 0.001 : ((retry && retry.timestamp) || Infinity);
         b.entries = allEntries.filter(function(e) { return (e.timestamp || 0) >= curStart; });
       }
-      if (retriedAfterLastRun) { future.push(b); return; }
-      b.ts = b.firstStart;
-    }
-    else if (st === 'planned' || st === 'you') { future.push(b); return; }
-    else if (st === 'dropped' && !blk) return;  // dropped before it ran: the DROP line says so
-    else if (b.entries.length) {
+      if (!retriedAfterLastRun) b.ts = b.firstStart;
+    } else if (b.entries.length) {
       // what it said with no run of its own (a report or question written outside a run) dates it; else a
       // person answered or blocked it
       var said = b.entries.filter(function(e) { return e.action === 'REPORT' || e.action === 'BLOCKED' || e.action === 'ASK'; })[0];
       b.ts = (said || b.entries[b.entries.length - 1]).timestamp || 0;
     }
-    else { future.push(b); return; }
+    // A yielded child item belongs to its parent's subthread (not the top-level main stream). If it currently
+    // needs human attention (open human question/approval or active blocked child), embed it inside its
+    // top-level ancestor's card until resolved.
+    var rootKey = topAncestor(k);
+    if (rootKey) {
+      if (st === 'you' || (st === 'blocked' && b.it.state !== 'dropped')) {
+        (embedded[rootKey] = embedded[rootKey] || []).push(b);
+      }
+      return;
+    }
+    // Legacy boards: a question under a message hangs after that message via `under`
+    var parent = subthreadOf(task, b.it);
+    if (parent) { (nested[parent] = nested[parent] || []).push(b); return; }
+    if (b.runs.length) {
+      if (retriedAfterLastRun) { future.push(b); return; }
+    } else if (st === 'planned' || st === 'you') { future.push(b); return; }
+    else if (st === 'dropped' && !blk) return;  // dropped before it ran: the DROP line says so
+    else if (!b.entries.length) { future.push(b); return; }
     past.push(b);
   });
+  Object.keys(embedded).forEach(function(k) { if (byKey[k]) byKey[k].embedded = embedded[k]; });
   cards.forEach(function(c) { past.push(c); });
   timelineOf(task).forEach(function(e) {
     if (used[e.id] || e.action === 'TASK_CREATED') return;
@@ -234,7 +254,7 @@ export function storyItems(task) {
   });
   past.forEach(function(x) { x.n = n++; });
   past.sort(function(a, b) { return (a.ts - b.ts) || (a.n - b.n); });
-  return { past: past, future: future, nested: nested };  // future stays in board order
+  return { past: past, future: future, nested: nested, byKey: byKey };  // future stays in board order
 }
 
 // The item's BLOCKED that still holds: the last one, unless a RETRY or an accepting reply came after it

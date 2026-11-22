@@ -213,6 +213,7 @@ export function renderStoryBlock(task, b, opts) {
     diff: !isResult && it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
     files: files.map(fileModel), thread: link, form: formParts,
+    embedded: (b.embedded || []).map(function(cb) { return renderStoryBlock(task, cb, opts).model; }),
     card: card ? { task: task, item: it, thread: itemThread(task, it.key) } : null,
     // the hover actions: reply in the item's thread (where its composer takes one) and copy the session's
     // resume command; a block that already shows its own buttons (it needs you) gets none
@@ -385,9 +386,11 @@ export function commentCount(n) { return n + (n === 1 ? ' comment' : ' comments'
 
 export function replies(n) { return n + (n === 1 ? ' reply' : ' replies'); }
 
-// The line under an item once its thread has a conversation (Slack's rule: no replies, no link):
-// "3 replies · you, implementer · last reply 12 min ago", and a reply not yet taken says so.
-// Counts are cached on the task object (a refresh brings new objects). null: no conversation yet.
+export function inThread(n) { return n + ' in thread'; }
+
+// The line under an item once its thread has activity — replies, comments, or yielded child items
+// (Slack's rule: nothing in thread, no link): "3 in thread · you, explorer", plus live status when queued or working.
+// Counts are cached on the task object (a refresh brings new objects). null: nothing in thread yet.
 // { key, label, people: [{ name, hue, person }], lastTs, note }
 export function threadLink(task, it) {
   if (!task._threadCounts) task._threadCounts = threadCounts(task);
@@ -395,13 +398,23 @@ export function threadLink(task, it) {
   if (!c) return null;
   var note = c.thread ? ''   // a root's replies wait for the agent's comment turn, not for a run of the item
     : c.queued ? replies(c.queued) + ' queued · runs after this turn'
-    : c.pending && it.role !== 'human' && (it.state === 'ready' || it.state === 'waiting') ? 'reply waiting for its turn' : '';
+    : c.pending && it.role !== 'human' && (it.state === 'ready' || it.state === 'waiting') ? 'reply waiting for its turn'
+    : c.childRunning ? c.childRunning + ' working…' : '';
   if (!c.count && !note) return null;
-  var people = c.people.map(function(a) { return { name: /^human$/i.test(a) ? 'you' : a, hue: 'var(--person)', person: true }; });
-  if (c.answers) people.push({ name: it.role || 'agent', hue: ROLE_HUE[it.role] || 'var(--text-sub)', person: false });
-  // a question's conversation is comments (the person's and the agent's); the line shows the last one's first line
+  var seenPpl = {}, people = [];
+  var addPerson = function(name, hue, person) {
+    if (!name || seenPpl[name]) return;
+    seenPpl[name] = 1;
+    people.push({ name: name, hue: hue, person: person });
+  };
+  c.people.forEach(function(a) { addPerson(/^human$/i.test(a) ? 'you' : a, 'var(--person)', true); });
+  if (c.answers) addPerson(it.role || 'agent', ROLE_HUE[it.role] || 'var(--text-sub)', false);
+  (c.children || []).forEach(function(ch) {
+    if (ch.role === 'human') addPerson('you', 'var(--person)', true);
+    else addPerson(ch.role || 'agent', ROLE_HUE[ch.role] || 'var(--text-sub)', false);
+  });
   var q = it.role === 'human';
-  return { key: it.key, label: c.count ? (q ? commentCount(c.count) : replies(c.count)) : '', people: people, lastTs: c.lastTs, note: note,
+  return { key: it.key, label: c.count ? inThread(c.count) : '', people: people, lastTs: c.lastTs, note: note,
     last: (q || c.thread) && c.count && c.last && c.last.text ? { who: c.last.person ? (/^human$/i.test(c.last.author) ? 'you' : c.last.author) : c.last.author, text: c.last.text } : null };
 }
 

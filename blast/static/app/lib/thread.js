@@ -215,7 +215,7 @@ export function itemThread(task, key) {
       const label = e.action === 'RETRY' ? who + (commentRetry ? " retried the agent's answer" : ' retried the item')
         : e.action === 'DROP' ? who + ' dropped the item' : who + ' ' + String(e.action).toLowerCase();
       blocks.push({ kind: 'event', seq: e.seq, e: e, label: label, text: String(e.prompt || e.reason || '').trim() });
-    } else if (e.action !== 'ASK') {   // an ASK is drawn once, as the comment to @you below
+    } else if (e.action !== 'ASK' && e.action !== 'YIELD') {   // an ASK is drawn once below; YIELD is shown via its child items
       blocks.push({ kind: 'record', seq: e.seq, e: e });
     }
   });
@@ -273,13 +273,39 @@ export function itemThread(task, key) {
     if (b.kind === 'session') return !inCard[b.turn.n];
     return true;
   });
+  // Direct child work items (yielded under this item) appear in the subthread stream as standalone item cards,
+  // interleaved chronologically alongside human replies and agent comments.
+  const allEntries = entriesOf(task), allEvents = eventsOf(task);
+  const childItems = itemsOf(task).filter(function(c) {
+    if (!c || c.parent !== key || c.key === key) return false;
+    if (c.state === 'dropped') {
+      const ran = ((task && task.runs) || []).some(function(r) { return r && r.item === c.key; });
+      const blk = allEntries.some(function(e) { return e.item === c.key && e.action === 'BLOCKED'; });
+      if (!ran && !blk) return false;
+    }
+    return true;
+  });
+  childItems.forEach(function(c) {
+    const rec = allEntries.find(function(e) { return e.action === 'ITEM' && e.key === c.key; });
+    const startEv = !rec ? allEvents.find(function(e) { return e.action === 'AGENT_STARTED' && e.item === c.key; }) : null;
+    const seq = rec && typeof rec.seq === 'number' ? rec.seq
+      : startEv && typeof startEv.seq === 'number' ? startEv.seq : Number.MAX_SAFE_INTEGER;
+    const ts = (rec && rec.timestamp) || (startEv && startEv.timestamp) || c.added_at || 0;
+    discussionBlocks.push({ kind: 'child', seq: seq, ts: ts, item: c });
+  });
+  if (childItems.length) {
+    discussionBlocks.forEach(function(b, i) { b._di = i; });
+    discussionBlocks.sort(function(a, b) { return ((a.seq || 0) - (b.seq || 0)) || (a._di - b._di); });
+  }
   const card = { primaryTurn: primaryTurn, priorAttempts: priorAttempts,
     output: primaryTurn ? { kind: 'turn', turn: primaryTurn }
       : legacyAnswer ? { kind: 'reply', e: legacyAnswer.e, text: legacyAnswer.text, author: legacyAnswer.e.author || '' }
       : reportRec ? { kind: 'report', e: reportRec.e, text: String(reportRec.e.summary || reportRec.e.text || '').trim(), author: reportRec.e.author || '' }
       : null };
+  const discussionCount = discussionBlocks.filter(function(b) { return b.kind !== 'child' && isMessageBlock(b); }).length;
   return { resolved: resolved, key: key, brief: brief, turns: turns, replies: replies, blocks: blocks, comments: comments,
     card: card, discussionBlocks: discussionBlocks, messageCount: discussionBlocks.filter(isMessageBlock).length,
+    childCount: childItems.length, discussionCount: discussionCount,
     // the comment turn in flight, the failed one that is the latest attempt, the conclusion the last agent comment proposes
     commentRunning: lastComment && lastComment.running ? lastComment : null,
     commentFailed: lastComment && lastComment.failure && !retried ? lastComment : null,
@@ -288,8 +314,9 @@ export function itemThread(task, key) {
 }
 
 // The messages of a thread, as its blocks show them: a run's report (or block), the agent's ask and answers, the
-// people's replies, and the note that closes it. A comment still running or failed is no message yet.
+// people's replies, yielded child items, and the note that closes it. A comment still running or failed is no message yet.
 export function isMessageBlock(b) {
+  if (b.kind === 'child') return true;
   if (b.kind === 'turn') return !!(b.turn && (b.turn.report || b.turn.blocked));
   if (b.kind === 'comment') return !!b.c && !b.c.running && !b.c.failure;
   if (b.kind === 'resolved') return !!b.note;
@@ -318,7 +345,8 @@ export function threadCounts(task) {
   entriesOf(task).forEach(function(e) { if (isAgentReply(e) && typeof e.started === 'string') agentReplies[e.started] = e; });
   itemsOf(task).forEach(function(it) { roleOf[it.key] = it.role; });
   itemsOf(task).forEach(function(it) {
-    out[it.key] = { turns: 0, replies: 0, answers: 0, pending: 0, queued: 0, count: 0, people: [], lastTs: 0, last: null,
+    out[it.key] = { turns: 0, replies: 0, answers: 0, pending: 0, queued: 0, count: 0, discussionCount: 0,
+      children: [], childRunning: '', people: [], lastTs: 0, last: null,
       thread: roleOf[it.key] === 'human', openReplies: 0, comments: 0, closing: 0 };
   });
   eventsOf(task).forEach(function(e) { if (e.action === 'AGENT_FINISHED' && e.started) { finished[e.started] = 1; finishOf[e.started] = e; } });
@@ -368,8 +396,22 @@ export function threadCounts(task) {
   Object.keys(out).forEach(function(k) {
     if (last[k] && finished[last[k].id]) out[k].queued = 0;  // that run ended: nothing waits on it any more
     const c = out[k];
-    // the count is the thread's own: the messages of its discussion (itemThread is the single source)
-    c.count = itemThread(task, k).messageCount;
+    // the count is the thread's own: discussion messages plus yielded child items (itemThread is the single source)
+    const th = itemThread(task, k);
+    c.count = th.messageCount;
+    c.discussionCount = th.discussionCount;
+    c.children = th.discussionBlocks.filter(function(b) { return b.kind === 'child'; }).map(function(b) { return b.item; });
+    th.discussionBlocks.forEach(function(b) { if (b.kind === 'child' && b.ts) c.lastTs = Math.max(c.lastTs, b.ts); });
+  });
+  // propagate active running child role up the parent chain so top-level cards show live progress in their footer
+  const parentOf = {};
+  itemsOf(task).forEach(function(it) { if (it.parent && out[it.parent]) parentOf[it.key] = it.parent; });
+  itemsOf(task).forEach(function(it) {
+    if (it.state !== 'running' || !parentOf[it.key]) return;
+    const role = it.role || 'agent';
+    for (let p = parentOf[it.key], n = 0; p && n < 50; p = parentOf[p], n++) {
+      if (out[p] && !out[p].childRunning) out[p].childRunning = role;
+    }
   });
   return out;
 }
@@ -805,7 +847,7 @@ export function compactTimeline(task, openKey) {
     const mdl = lastRun ? runModelName(lastRun).replace(/-\d.*$/, '') : '';
     if (mdl) facts.push({ k: 'model', v: mdl });
     if (myRuns.length > 1) facts.push({ k: 'turns', v: myRuns.length + ' turns' });
-    if (c.count > 0) facts.push({ k: 'replies', v: plural(c.count, 'reply') });
+    if (c.discussionCount > 0) facts.push({ k: 'replies', v: plural(c.discussionCount, 'reply') });
     if (it.state === 'waiting') {
       const left = (it.after || []).filter(function(k) { const d = itemByKey(task, k); return !d || d.state !== 'done'; });
       if (left.length) facts.push({ k: 'after', v: 'after ' + left.join(', ') });

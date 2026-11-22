@@ -30,7 +30,7 @@ assert.equal(card.querySelector('.qc-goal'), null, 'the enclosing card shows the
 assert.match(c.querySelector('.th-card .th-title').textContent, /Which port\?/);
 assert.ok(card.closest('.th-card-out.is-open'), 'the form card is the open item card\'s output');
 assert.equal(card.querySelector('.qc-discuss'), null, 'in its own thread there is no Discuss');
-assert.match(c.querySelector('.th-count').textContent, /^2 comments$/, 'a human item counts comments');
+assert.match(c.querySelector('.th-count').textContent, /^2 in thread$/, 'a human item counts items in thread');
 assert.deepEqual([...card.querySelectorAll('.qc-f')].map(f => f.dataset.type), ['text', 'choice', 'number', 'ref']);
 const submit = card.querySelector('.qc-submit');
 

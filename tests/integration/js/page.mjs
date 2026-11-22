@@ -144,7 +144,7 @@ if (spec) {
   assert.equal(you.querySelector('.sb-actions'), null, 'no Resolve / Reject on the timeline');
   assert.equal(you.querySelector('.sb-hover'), null, 'and no second reply button');
   const btn = you.querySelector('.sb-thread-link');
-  assert.ok(btn && /^(Reply|\d+ comments?)$/.test(btn.textContent.trim()), 'a waiting item shows one thread link (Reply, or its comment count)');
+  assert.ok(btn && /^(Reply|\d+ in thread)$/.test(btn.textContent.trim()), 'a waiting item shows one thread link (Reply, or its thread count)');
   const k = you.dataset.eid.replace('item:', '');
   btn.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
   assert.equal(w.location.hash, '#t_plan/' + k, 'the item thread opens');
