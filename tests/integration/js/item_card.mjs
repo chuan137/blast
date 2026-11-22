@@ -146,8 +146,13 @@ assert.match(q('.th-card-out.is-waiting').textContent, /Waiting for your approva
   assert.ok(childEl && childEl.querySelector('.sb'), 'yielded child renders as a standalone StoryBlock card');
   assert.match(childEl.querySelector('.sb-title').textContent, /Rerun t44 tests/);
   assert.match(childEl.querySelector('.sb-out').textContent, /1357 pytest passed/);
-  // chronological order: yielded child (seq 2) comes before human reply (seq 4)
-  assert.ok(childEl.compareDocumentPosition(q('.th-msg.is-reply')) & 4, 'child and replies interleave chronologically');
+  // chronological order: yielded child (seq 2) → reviewer Output (seq 4) → human reply (seq 5)
+  const outEl = q('.th-convo > .th-card-out.is-done');
+  assert.ok(outEl, 'when the thread has activity, Output sits chronologically in .th-convo');
+  assert.equal(q('.th-card .th-card-out'), null, 'top card holds Header + Brief only');
+  assert.match(outEl.querySelector('.th-card-out-head .sb-who').textContent, /reviewer/, 'Output message shows role pill');
+  assert.ok(childEl.compareDocumentPosition(outEl) & 4, 'yielded child appears BEFORE parent Output');
+  assert.ok(outEl.compareDocumentPosition(q('.th-msg.is-reply')) & 4, 'parent Output appears BEFORE post-output human reply');
   childEl.querySelector('.sb-title').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
   assert.deepEqual(opened.pop(), ['review/verify', undefined], 'clicking child opens its own subthread');
   // child's own detail view keeps its Inside <parent> back-link

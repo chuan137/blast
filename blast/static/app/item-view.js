@@ -360,24 +360,13 @@ function Brief({ inp, itemKey, taskId, done }) {
   </div>`;
 }
 
-// The item as one card (docs/design/work-item-ui-unification.md §4.1): what was declared at creation (header and
-// input), then, under `↳`, what came of it: the report, its form fields, files and changes, and the run facts.
-function ItemFullCard({ task, item, thread, ctx }) {
-  const keys = itemsOf(task).map((i) => i.key);
+// The item's output block (`.th-card-out`), rendered inside `ItemFullCard` for a single-pass item (N=0) or
+// chronologically inside `.th-convo` as the role's output message when the subthread has children or replies.
+function ItemOutput({ task, item, thread, ctx, inStream }) {
   const human = item.role === 'human';
   const st = item.state === 'done' ? 'done' : storyState(item);
-  const tone = STATE_TONE[st] || '';
-  const inp = inputOf(item);
   const card = thread.card || {}, pt = card.primaryTurn, out = card.output;
-  const asker = human ? askerOf(task, item) : null;
-  const who = human ? (item.state === 'done' ? (asker.role || item.added_by || 'agent') + ' asked' : (asker.role || item.added_by || 'agent') + ' asks you') : item.role || 'agent';
-  const hue = ROLE_HUE[human ? asker.role : item.role] || 'var(--text-faint)';
   const hasForm = hasCard(item), open = human && item.state !== 'done' && item.state !== 'dropped';
-  const after = item.after || [];
-  const decl = [];
-  if (after.length) decl.push(html`<span key="after">after ${after.map((k, i) => html`<${Fragment} key=${k}>${i ? ', ' : ''}<a class="th-after" href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(k)}>${k}</a><//>`)}</span>`);
-  if (item.template) decl.push(html`<span key="template">template ${item.template}</span>`);
-  if (item.added_at) decl.push(html`<span key="added" title=${fmtFull(item.added_at)}>${fmtClock(item.added_at)}</span>`);
   const rep = pt && pt.report;
   const files = rep ? entryFiles(rep).map(ctx.fileModel) : out && out.e ? entryFiles(out.e).map(ctx.fileModel) : [];
   const git = (pt && pt.git) || item.git;
@@ -389,41 +378,67 @@ function ItemFullCard({ task, item, thread, ctx }) {
   const cost = typeof item.cost_usd === 'number' && item.cost_usd > 0 ? '$' + item.cost_usd.toFixed(3) : pt && pt.cost !== null && pt.cost !== undefined ? '$' + pt.cost.toFixed(3) : '';
   const files_ = files.length || (git && (git.files || []).length) ? html`<div class="th-files">
     <${FileLinks} files=${files} cls="th-file-links" ctx=${ctx} /><${DiffLink} git=${git} item=${item.key} ctx=${ctx} /></div>` : null;
-  let output = null;
+  const speakerPill = inStream
+    ? (human
+      ? html`<span class="sb-who" style="--sb-hue: var(--person)">${out && out.author && !/^human$/i.test(out.author) ? out.author : 'you'}</span>`
+      : html`<span class="sb-who" style=${'--sb-hue: ' + (ROLE_HUE[item.role] || 'var(--text-faint)')}>${item.role || 'agent'}</span>`)
+    : null;
   if (st === 'done') {
     const text = out ? (out.kind === 'turn' ? (out.turn.report && out.turn.report.summary) : out.text) : (item.form && item.form.values && item.form.values.summary) || item.result;
     const foot = human
       ? [finishTs ? fmtClock(finishTs) : '', out && out.author ? 'answered by ' + out.author : '', rid, nextTarget(task, item, ctx)]
       : [finishTs ? fmtClock(finishTs) : '', model, plural(turns, 'turn'), pt && pt.secs !== null ? pt.secs + 's' : '', cost,
         item.yields > 0 ? plural(item.yields, 'yield') : '', sid ? html`<${CopySid} sid=${sid} ctx=${ctx} />` : '', rid, nextTarget(task, item, ctx)];
-    output = html`<div class="th-card-out is-done">
-      <div class="th-card-out-head"><span class="th-card-eyebrow">Output</span><${FormTags} item=${item} /></div>
+    return html`<div class="th-card-out is-done">
+      <div class="th-card-out-head">${speakerPill}<span class="th-card-eyebrow">Output</span><${FormTags} item=${item} />${inStream && finishTs ? html`<span class="th-faint th-out-time">${fmtClock(finishTs)}</span>` : null}</div>
       ${text ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(lead(text))}></div>` : html`<div class="th-faint">Done.</div>`}
       <${FormValues} item=${item} />${files_}<${Foot} parts=${foot} />
     </div>`;
-  } else if (st === 'blocked') {
+  }
+  if (st === 'blocked') {
     const b = pt && pt.blocked;
     const reason = (b && (b.reason || b.summary)) || item.result || '';
-    output = html`<div class="th-card-out is-blocked">
-      <div class="th-card-out-head"><span class="th-card-eyebrow">Output</span></div>
+    return html`<div class="th-card-out is-blocked">
+      <div class="th-card-out-head">${speakerPill}<span class="th-card-eyebrow">Output</span>${inStream && finishTs ? html`<span class="th-faint th-out-time">${fmtClock(finishTs)}</span>` : null}</div>
       <div class="th-q is-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderInline(String(reason)))}></span></div>
       ${pt && pt.failure ? html`<${Failure} t=${pt} />` : null}${files_}
       <${Foot} parts=${[finishTs ? fmtClock(finishTs) : '', model, plural(turns, 'turn'), pt && pt.secs !== null ? pt.secs + 's' : '', cost,
         sid ? html`<${CopySid} sid=${sid} ctx=${ctx} />` : '', rid]} />
     </div>`;
-  } else if (st === 'running') {
-    const run = thread.turns[thread.turns.length - 1] || null;
-    output = html`<${RunningOut} t=${run} item=${item} ctx=${ctx} />`;
-  } else if (open && hasForm) {
-    output = html`<div class="th-card-out is-open"><${HumanCard} task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${true} hideGoal=${true} /></div>`;
-  } else if (open || item.waits_for) {
-    const approval = item.waits_for === 'approval';
-    output = html`<div class="th-card-out is-waiting th-faint">${approval ? 'Waiting for your approval…' : 'Waiting for your answer…'}</div>`;
-  } else if (item.state === 'dropped') {
-    output = html`<div class="th-card-out is-dropped th-faint">Dropped</div>`;
-  } else {
-    output = html`<div class="th-card-out is-waiting th-faint">${st === 'waiting' || (item.after || []).length && st === 'planned' ? 'Waiting for dependencies…' : 'Waiting to start…'}</div>`;
   }
+  if (st === 'running') {
+    const run = thread.turns[thread.turns.length - 1] || null;
+    return html`<${RunningOut} t=${run} item=${item} ctx=${ctx} />`;
+  }
+  if (open && hasForm) {
+    return html`<div class="th-card-out is-open"><${HumanCard} task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${true} hideGoal=${true} /></div>`;
+  }
+  if (open || item.waits_for) {
+    const approval = item.waits_for === 'approval';
+    return html`<div class="th-card-out is-waiting th-faint">${approval ? 'Waiting for your approval…' : 'Waiting for your answer…'}</div>`;
+  }
+  if (item.state === 'dropped') {
+    return html`<div class="th-card-out is-dropped th-faint">Dropped</div>`;
+  }
+  return html`<div class="th-card-out is-waiting th-faint">${st === 'waiting' || (item.after || []).length && st === 'planned' ? 'Waiting for dependencies…' : 'Waiting to start…'}</div>`;
+}
+
+// The item as one card (docs/design/work-item-ui-unification.md §4.1): what was declared at creation (header and
+// brief), plus, when there is no subthread stream (`includeOutput`), prior attempts and the output right inside.
+function ItemFullCard({ task, item, thread, ctx, includeOutput = true }) {
+  const human = item.role === 'human';
+  const st = item.state === 'done' ? 'done' : storyState(item);
+  const tone = STATE_TONE[st] || '';
+  const inp = inputOf(item);
+  const card = thread.card || {};
+  const asker = human ? askerOf(task, item) : null;
+  const who = human ? (item.state === 'done' ? (asker.role || item.added_by || 'agent') + ' asked' : (asker.role || item.added_by || 'agent') + ' asks you') : item.role || 'agent';
+  const hue = ROLE_HUE[human ? asker.role : item.role] || 'var(--text-faint)';
+  const after = item.after || [];
+  const decl = [];
+  if (after.length) decl.push(html`<span key="after">after ${after.map((k, i) => html`<${Fragment} key=${k}>${i ? ', ' : ''}<a class="th-after" href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(k)}>${k}</a><//>`)}</span>`);
+  if (item.template) decl.push(html`<span key="template">template ${item.template}</span>`);
+  if (item.added_at) decl.push(html`<span key="added" title=${fmtFull(item.added_at)}>${fmtClock(item.added_at)}</span>`);
   return html`<section class=${cx('th-card', 'is-' + st)} data-card-item=${item.key}>
     <header class="th-card-head">
       <div class="th-head-row">
@@ -436,9 +451,9 @@ function ItemFullCard({ task, item, thread, ctx }) {
     </header>
     <${Nest} task=${task} item=${item} />
     ${inp.body || inp.success || inp.locked.length ? html`<${Brief} inp=${inp} itemKey=${item.key} taskId=${task.id} done=${st === 'done'} />` : null}
-    ${(card.priorAttempts || []).length ? html`<div class="th-priors">${card.priorAttempts.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
+    ${includeOutput && (card.priorAttempts || []).length ? html`<div class="th-priors">${card.priorAttempts.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
     ${st !== 'done' && !human && item.state !== 'dropped' ? html`<${FormSchema} item=${item} />` : null}
-    ${output}
+    ${includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}
   </section>`;
 }
 
@@ -453,18 +468,31 @@ function RunningOut({ t, item, ctx }) {
   </div>`;
 }
 
-// Below the card: yielded child work items (each rendered as a standalone card) and discussion
-// (replies, agent comments, turns a reply started, closing notes), in chronological order.
+// Subthread view: for N=0 (no children/replies), one unified ItemFullCard. Once a thread has yielded child
+// items or discussion, the top card holds Header + Brief and `.th-convo` renders the entire lifecycle in
+// strict chronological order: prior attempts, yielded child cards, the item's own Output message, and replies.
 export function ItemView({ task, item, thread, composerReason, ctx }) {
   const keys = itemsOf(task).map((i) => i.key);
   const n = thread.messageCount;
   const blocks = thread.discussionBlocks;
+  const hasThread = blocks.length > 0;
   const story = blocks.some((b) => b.kind === 'child') ? storyItems(task) : null;
+  const card = thread.card || {};
+  let timeline = blocks;
+  if (hasThread) {
+    timeline = (card.priorAttempts || []).map((t) => ({ kind: 'prior', seq: (t.start && t.start.seq) || 0, turn: t }))
+      .concat(blocks)
+      .concat([{ kind: 'output', seq: card.outputSeq != null ? card.outputSeq : Number.MAX_SAFE_INTEGER }]);
+    timeline = timeline.map((b, i) => Object.assign({}, b, { _ti: i }))
+      .sort((a, b) => ((a.seq || 0) - (b.seq || 0)) || (a._ti - b._ti));
+  }
   return html`<div class="th-view" key=${task.id + '/' + item.key}>
-    <${ItemFullCard} task=${task} item=${item} thread=${thread} ctx=${ctx} />
+    <${ItemFullCard} task=${task} item=${item} thread=${thread} ctx=${ctx} includeOutput=${!hasThread} />
     <div class="th-convo">
       ${n > 0 ? html`<${ReplyCount} n=${n} />` : null}
-      ${blocks.map((b, bi) => html`<${Fragment} key=${b.kind + ':' + (b.kind === 'child' ? b.item.key : b.e ? b.e.id : b.turn ? b.turn.n : b.c ? b.c.id : bi)}>${(() => {
+      ${timeline.map((b, bi) => html`<${Fragment} key=${b.kind + ':' + (b.kind === 'child' ? b.item.key : b.kind === 'output' ? 'out' : b.kind === 'prior' ? 'p' + b.turn.n : b.e ? b.e.id : b.turn ? b.turn.n : b.c ? b.c.id : bi)}>${(() => {
+        if (b.kind === 'prior') return html`<div class="th-priors"><${PriorAttempt} t=${b.turn} itemKey=${item.key} taskId=${task.id} /></div>`;
+        if (b.kind === 'output') return html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${true} />`;
         if (b.kind === 'child') {
           const blk = story && story.byKey[b.item.key];
           if (!blk) return null;

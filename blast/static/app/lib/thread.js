@@ -297,7 +297,15 @@ export function itemThread(task, key) {
     discussionBlocks.forEach(function(b, i) { b._di = i; });
     discussionBlocks.sort(function(a, b) { return ((a.seq || 0) - (b.seq || 0)) || (a._di - b._di); });
   }
-  const card = { primaryTurn: primaryTurn, priorAttempts: priorAttempts,
+  const outputSeq = primaryTurn
+    ? (primaryTurn.finish && typeof primaryTurn.finish.seq === 'number' ? primaryTurn.finish.seq
+      : primaryTurn.report && typeof primaryTurn.report.seq === 'number' ? primaryTurn.report.seq
+      : primaryTurn.blocked && typeof primaryTurn.blocked.seq === 'number' ? primaryTurn.blocked.seq
+      : primaryTurn.start.seq)
+    : legacyAnswer && typeof legacyAnswer.seq === 'number' ? legacyAnswer.seq
+    : reportRec && typeof reportRec.seq === 'number' ? reportRec.seq
+    : Number.MAX_SAFE_INTEGER;
+  const card = { primaryTurn: primaryTurn, priorAttempts: priorAttempts, outputSeq: outputSeq,
     output: primaryTurn ? { kind: 'turn', turn: primaryTurn }
       : legacyAnswer ? { kind: 'reply', e: legacyAnswer.e, text: legacyAnswer.text, author: legacyAnswer.e.author || '' }
       : reportRec ? { kind: 'report', e: reportRec.e, text: String(reportRec.e.summary || reportRec.e.text || '').trim(), author: reportRec.e.author || '' }

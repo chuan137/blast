@@ -180,10 +180,9 @@ Work-item forms / Phase 0: remove dead actions…          ← Back to timeline 
 - `discussionCount`：不含 `child` 的纯讨论消息数（供右侧 Timeline 面板在已缩进展示子项的前提下避免重复计数）。
 
 **渲染与计数规则**：
-- 工作项自身的主执行 Turn（无前序 `reply`）已展示在 `ItemFullCard` 的 `↳` 输出区，绝不在下方再渲染 `<Turn />`。
-- 当 `messageCount > 0` 时，渲染分割线 `── <n> in thread ──` 并展示 `discussionBlocks`。
-- 当 `discussionBlocks.length > 0 && messageCount === 0`（例如仅有一条正在运行或失败的 `comment` 回合，或 `restarts ran out` 系统行）时，直接渲染 `discussionBlocks`，**不显示 `"0 in thread"` 分割线**。
-- 当 `discussionBlocks.length === 0` 时，卡片下方留白直达 Composer。
+- **无 Subthread 内容（`discussionBlocks.length === 0`，如单次完成的 `implement`）**：`ItemFullCard` 保持单卡完整形态（Header → Brief → 折叠的 `priorAttempts` → `Output`），下方无分割线直达 Composer。
+- **有 Subthread 内容（存在 `yield` 子项或讨论消息）**：顶部 `ItemFullCard` 仅展示建项声明（Header + `Inside <parent>` + Brief），下方 `.th-convo` 按 **`seq` 严格时间线顺序**混排全部事件：`priorAttempts`（如 `yield` 前的 Turn 1）→ `yield` 子项卡片（`.th-child > StoryBlock`）→ 本项自身的 **Output 消息**（`.th-card-out`，头部带角色徽标与时间，排在 `card.outputSeq` 对应的真实产出时刻；例如 `explorer` 排在 `reviewer` Output 之前）→ 后续人类回复、Agent 评论与追问 Turn。
+- 当 `messageCount > 0` 时，在 `.th-convo` 顶部渲染分割线 `── <n> in thread ──`；当 `discussionBlocks.length > 0 && messageCount === 0`（如仅有一条运行中/失败的评论回合）时，不显示 `"0 in thread"` 分割线。
 - `threadCounts(task)` 的 `count` 直接取 `itemThread(task, k).messageCount`，并汇总直接子项角色与活跃执行中的后代角色（用于主时间线底栏 `↩ <n> in thread · <participants>` 与 `<role> working…` 实时提示）。
 
 ### 4.3 部分 3：底部 Composer 与实时管线状态
