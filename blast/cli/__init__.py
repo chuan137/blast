@@ -88,7 +88,8 @@ from ..agents.prompting import (
     diff_line, step_gits, task_total, total_line,
 )
 from ..harness import gitstate
-from ..agents.runs import running_keys
+from ..agents import proxycost
+from ..agents.runs import run_summary, running_keys
 from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
 from ..core import liveness
 from ..core.forms import goal_title
@@ -635,7 +636,7 @@ def cmd_ls(args, eng: BlastEngine) -> None:
         text = title + (f"  {style.paint(tags.strip(), 'dim')}" if tags else "")
         print("\n".join(style.wrap(text, pad, head)))
         if getattr(args, "items", False):
-            print("\n".join(_item_lines(t)))
+            print("\n".join(_item_lines(t, Path(eng.root))))
 
 
 def _ls_row(t: Dict[str, Any]) -> tuple:
@@ -660,10 +661,11 @@ def _ls_items_json(t: Dict[str, Any]) -> Dict[str, Any]:
             "item_list": _item_rows(t)}
 
 
-def _item_rows(t: Dict[str, Any], now: Optional[float] = None) -> List[Dict[str, Any]]:
+def _item_rows(t: Dict[str, Any], now: Optional[float] = None, home: Optional[Path] = None) -> List[Dict[str, Any]]:
     """One dict per item of ``t`` that is not dropped, in board order: state, role, key, title,
     ``elapsed`` seconds since the active run started (running items, else None), ``cost_usd`` of the
-    item's finished runs, and ``reason`` (blocked items, else None)."""
+    item's finished runs plus, given ``home``, what the capture proxy saw its in-flight run spend so far,
+    and ``reason`` (blocked items, else None)."""
     now = time.time() if now is None else now
     entries = t["entries"]
     runs = pair_runs(entries)
@@ -676,6 +678,11 @@ def _item_rows(t: Dict[str, Any], now: Optional[float] = None) -> List[Dict[str,
         mine = [r for r in runs if r["started"].get("item") == k]
         cost = sum(float(r["finished"].get("cost_usd") or 0) for r in mine
                    if r["finished"] and isinstance(r["finished"].get("cost_usd"), (int, float)))
+        if home is not None and st == "running":
+            for r in mine:
+                if r["finished"] is None:
+                    lv = proxycost.live(home, run_summary(r), now)
+                    cost += float((lv or {}).get("cost_usd") or 0)
         elapsed = None
         if st == "running":
             stamps = [r["started"].get("timestamp") for r in mine if r["finished"] is None]
@@ -699,9 +706,9 @@ def _duration(seconds: float) -> str:
     return f"{s // 3600}h{s % 3600 // 60:02d}m"
 
 
-def _item_lines(t: Dict[str, Any]) -> List[str]:
+def _item_lines(t: Dict[str, Any], home: Optional[Path] = None) -> List[str]:
     """`  running  implementer  parser  Fix it  3m05s  $0.42`: the lines `bb ls --items` prints under a task."""
-    rows = _item_rows(t)
+    rows = _item_rows(t, home=home)
     if not rows:
         return []
     sw = max(len(r["state"]) for r in rows)
@@ -743,10 +750,10 @@ def _attention_lines(tasks: List[Dict[str, Any]]) -> List[str]:
 
 # -- bb watch -----------------------------------------------------------------------------------
 
-def _watch_view(t: Dict[str, Any]) -> Dict[str, Any]:
+def _watch_view(t: Dict[str, Any], home: Optional[Path] = None) -> Dict[str, Any]:
     """What `bb watch` compares between two polls: the task's status and, per live item, its
     state, role, cost, what it waits on a person for, and its report headline or blocked reason."""
-    rows = {r["key"]: r for r in _item_rows(t)}
+    rows = {r["key"]: r for r in _item_rows(t, home=home)}
     people = {it.key: it for it in _on_person(t)}
     items = {}
     for k, r in rows.items():
@@ -823,7 +830,7 @@ def cmd_watch(args, eng: BlastEngine) -> None:
     try:
         while True:
             tasks = eng.get_blackboard_state()["tasks"]
-            views = {tid: _watch_view(tasks[tid]) for tid in ids if tid in tasks}
+            views = {tid: _watch_view(tasks[tid], Path(eng.root)) for tid in ids if tid in tasks}
             for tid, v in views.items():
                 for ev in _watch_events(seen.get(tid), v):
                     print(json.dumps(ev) if args.json else _watch_line(ev), flush=True)
