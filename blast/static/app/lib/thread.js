@@ -154,6 +154,12 @@ export function itemThread(task, key) {
   const starts = recs.filter(function(r) { return r.action === 'AGENT_STARTED'; });
   const written = {};
   recs.forEach(function(r) { if (isAgentReply(r) && typeof r.started === 'string' && !written[r.started]) written[r.started] = r; });
+  // the server's runs carry the effective (incremental) cost; a finish record may hold a legacy cumulative one
+  const runCost = {};
+  ((task && task.runs) || []).forEach(function(r) { if (r.started && typeof r.cost_usd === 'number') runCost[r.started] = r.cost_usd; });
+  Object.keys(finishes).forEach(function(id) {
+    if (typeof runCost[id] === 'number') finishes[id] = Object.assign({}, finishes[id], { cost_usd: runCost[id] });
+  });
   const comments = starts.filter(isCommentStart).map(function(s, i) { return commentModel(s, finishes[s.id] || null, i + 1, written[s.id]); });
   const runs = starts.filter(function(s) { return !isCommentStart(s); })
     .map(function(s) { return { start: s, finish: finishes[s.id] || null, records: [] }; });
@@ -743,8 +749,7 @@ export function timelineSummary(task) {
   const its = itemsOf(task).filter(function(it) { return !DIRECTOR_ROLES[it.role] && it.state !== 'dropped'; });
   if (!its.length) return '';
   const done = its.filter(function(it) { return it.state === 'done'; }).length;
-  let cost = 0;
-  its.forEach(function(it) { if (typeof it.cost_usd === 'number') cost += it.cost_usd; });
+  const cost = planCost(task);  // every run, planner and director included: the task header's figure
   const secs = runSecs((task && task.runs) || []);
   const parts = [done + '/' + its.length + ' done'];
   if (cost > 0) parts.push(fmtCost(cost));

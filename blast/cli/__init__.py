@@ -116,6 +116,7 @@ from ..core.items import (
     folded,
     over_budget,
     run_cost,
+    run_costs,
     waits_how,
     waits_on_person,
     why_idle,
@@ -669,6 +670,7 @@ def _item_rows(t: Dict[str, Any], now: Optional[float] = None, home: Optional[Pa
     now = time.time() if now is None else now
     entries = t["entries"]
     runs = pair_runs(entries)
+    costs = run_costs(entries)
     active = running_keys(entries)
     rows = []
     for k, it in items_of(entries).items():
@@ -676,8 +678,7 @@ def _item_rows(t: Dict[str, Any], now: Optional[float] = None, home: Optional[Pa
         if st == "dropped":
             continue
         mine = [r for r in runs if r["started"].get("item") == k]
-        cost = sum(float(r["finished"].get("cost_usd") or 0) for r in mine
-                   if r["finished"] and isinstance(r["finished"].get("cost_usd"), (int, float)))
+        cost = sum(costs.get(r["finished"].get("id")) or 0.0 for r in mine if r["finished"])
         if home is not None and st == "running":
             for r in mine:
                 if r["finished"] is None:

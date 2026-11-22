@@ -1404,7 +1404,7 @@ def test_right_timeline_form_facts_and_artifacts():
                 {"key": "bare", "title": "Bare", "role": "explorer", "state": "ready", "after": [], "payload": "x"},
                 {"key": "p2", "title": "P2", "role": "explorer", "state": "ready", "after": []},
             ],
-            "runs": [{"item": "rev", "role": "reviewer", "author": "x", "started_at": 100, "finished_at": 150, "model": "claude-opus-5-5", "outcome": "ok"},
+            "runs": [{"item": "rev", "role": "reviewer", "author": "x", "started_at": 100, "finished_at": 150, "model": "claude-opus-5-5", "outcome": "ok", "cost_usd": 0.83},
                      {"item": "rev", "role": "reviewer", "author": "x", "started_at": 200, "finished_at": 210, "model": "claude-opus-5-5", "outcome": "ok"}]}
     res = _run_node(f"""
 const t = {json.dumps(task)};
@@ -1426,3 +1426,17 @@ console.log(JSON.stringify({{ rows, summary: timelineSummary(t), arts: taskArtif
     assert res["summary"] == "1/4 done · $0.83 · 1m"
     assert all(not a["diff"] for a in res["arts"])
     assert res["withDiff"] == [["refs/t43/rev.diff", True, "rev"]], "threadArtifacts keeps diffs for its callers"
+
+
+def test_timeline_summary_cost_matches_plan_cost_with_planner_runs():
+    """t44: the right-panel summary cost is the task header's planCost, planner/director runs included."""
+    task = {"id": "t44", "status": "EXPLORING", "events": [], "turns": [{"entries": []}],
+            "items": [{"key": "a", "title": "A", "role": "implementer", "state": "done", "after": [], "cost_usd": 0.5}],
+            "runs": [{"item": "a", "role": "implementer", "started_at": 1, "finished_at": 61, "outcome": "ok", "cost_usd": 0.5},
+                     {"item": "plan", "role": "planner", "started_at": 0, "finished_at": 1, "outcome": "ok", "cost_usd": 0.25}]}
+    res = _run_node(f"""
+const t = {json.dumps(task)};
+console.log(JSON.stringify({{ summary: timelineSummary(t), plan: planCost(t) }}));
+""")
+    assert res["plan"] == 0.75
+    assert "$0.75" in res["summary"] and "$0.5" not in res["summary"].replace("$0.75", "")

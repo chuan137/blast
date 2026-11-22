@@ -446,6 +446,13 @@ def _execute(
         proxy_usage = proxycost.fuller_usage(usage, seen)
         if proxy_usage:
             usage = proxy_usage
+    session_total = None
+    if recovered is None and cost is not None:  # Claude's figure is the session's cumulative total
+        session_total = float(cost)
+        if ctx.resume and sid:
+            prior = _prior_session_total(eng, task, sid)
+            if prior > 0 and session_total >= prior:
+                cost = round(session_total - prior, 7)
     git = None if is_comment(ctx.work) else _record_git(eng, ctx, started, base, _shared(tok))  # a comment turn writes nothing
     finished = eng.finish_run(task, started["id"], outcome, session_id=sid, cost_usd=cost,
                               data={"subtype": res.get("subtype"), "seconds": seconds,
@@ -457,6 +464,7 @@ def _execute(
                                     )} if result_text else {}),
                                     **({"usage": usage} if usage else {}),
                                     **({"models": models} if models else {}),
+                                    **({"session_total_cost_usd": session_total} if session_total is not None else {}),
                                     **({"billing_error": True} if billing else {}),
                                     **(proxycost.recovered_fields(recovered) if recovered else {}),
                                     **({"usage_from": "proxy", "api_calls": seen["calls"]} if proxy_usage else {}),
@@ -470,6 +478,27 @@ def _execute(
             "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
             "usage": usage, "models": models, "result": res.get("result"),
             "billing_error": billing}
+
+
+def _prior_session_total(eng: Any, task: str, sid: str) -> float:
+    """What session ``sid`` had cost before this run: the highest ``session_total_cost_usd`` of its
+    earlier AGENT_FINISHED on the task (any item), else the highest ``cost_usd`` (a legacy or
+    proxy-recovered finish)."""
+    try:
+        entries = eng.get_blackboard_state(task).get("entries") or []
+    except Exception:
+        return 0.0
+    best = 0.0
+    for r in entries:
+        if r.get("action") != "AGENT_FINISHED" or r.get("session_id") != sid:
+            continue
+        data = r.get("data") or {}
+        v = data.get("session_total_cost_usd")
+        if v is None:
+            v = r.get("cost_usd")
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            best = max(best, float(v))
+    return best
 
 
 _RESOLUTION = re.compile(r"<resolution>([\s\S]*?)</resolution>", re.I)

@@ -12,7 +12,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..core import BlastEngine
-from ..core.items import is_comment_run
+from ..core.items import is_comment_run, run_costs
 from ..core.runs import Run, pair_runs
 from . import proxycost
 
@@ -168,6 +168,19 @@ def reconcile_runs(board: BlastEngine, task: str, *, now: Optional[float] = None
                   **(proxycost.recovered_fields(rec) if rec else {})},
         )
     return len(stale_runs)
+
+
+def runs_summary(entries: Sequence[Dict[str, Any]], now: Optional[float] = None,
+                 alive: Alive = pid_alive) -> List[Dict[str, Any]]:
+    """``run_summary`` of every run of ``entries``, with legacy cumulative resume costs made incremental."""
+    costs = run_costs(entries)
+    out = []
+    for run in pair_runs(entries):
+        s = run_summary(run, now, alive)
+        if run["finished"] is not None and costs.get(run["finished"].get("id")) is not None:
+            s["cost_usd"] = costs[run["finished"]["id"]]
+        out.append(s)
+    return out
 
 
 def run_summary(run: Run, now: Optional[float] = None, alive: Alive = pid_alive) -> Dict[str, Any]:
