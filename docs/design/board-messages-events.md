@@ -28,19 +28,14 @@ PROPOSE, SPIKE_RESULT, CRITIQUE, DECIDER_CHECK, REPORT, BLOCKED, ASK, HUMAN_REPL
 (and COMPACT_SUMMARY, still read), RESOLVE_TASK (carries the conclusion text), and the work-item
 messages ITEM, DROP, RETRY, HOLD, RELEASE, APPROVE, RESOLVE (the set is `MESSAGE_ACTIONS` in
 `blast/core/common.py`).
-Required: `id`, `task`, `kind`, `action`, `author`, `summary`, `timestamp`. Other fields
-per action as before. Links are `{"relation", "id"}`.
-
-A message whose action has its own text field does not repeat it as `summary` on the board:
-ASK (`question`), BLOCKED and DROP (`reason`), HUMAN_REPLY, RESOLVE and APPROVE (`text`). Records
-written before this may still carry both.
+Required: `id`, `task`, `kind`, `action`, `author`, `timestamp`. Messages that carry an outcome or note (`REPORT`, `RESOLVE_TASK`, `BLOCKED`, `REPLY`, `DROP`, `CHECKPOINT`, `YIELD`) carry a structured `summary: {"title": str, "points": List[str]}` (`title` required single-line headline; `points` optional list of bullet points, default `[]`). `ITEM` carries the same top-level declaration fields as `TASK_CREATED` (`title`, `goal`, `constraints`), plus optional top-level `why` on director items (no `payload`). Links are `{"relation", "id"}`.
 
 ### Events (`kind: "event"`)
 
 | action          | meaning |
 |-----------------|---------|
-| `TASK_CREATED`  | replaces DECLARE_TASK: title, target, constraints, tags, budget_max_turns, max_cost_usd, author; `number` for a hand-written task id; optional summary, refs, metadata |
-| `TASK_UPDATED`  | metadata change: `changes` = {field: new value} over title, target, constraints, tags, budget_max_turns, max_cost_usd, status. Replaces TAG_TASK (`changes.tags` = the new full list) and EXTEND_BUDGET (`changes` = new `budget_max_turns` + `status: EXPLORING`); the person's text is kept as optional `reason` |
+| `TASK_CREATED`  | replaces DECLARE_TASK: `title`, `goal`, `constraints`, `tags`, `budget_max_turns`, `max_cost_usd`, `author`; optional `summary` (`{"title", "points"}`), `refs`, `metadata` |
+| `TASK_UPDATED`  | metadata change: `changes` = `{field: new value}` over `title`, `goal`, `constraints`, `tags`, `budget_max_turns`, `max_cost_usd`, `status`, and settings; optional `reason` |
 | `TASK_SETTINGS` | task settings changed (see `EVENT_FIELDS` in `blast/core/common.py`) |
 | `AGENT_STARTED` | runner started a process (`role`, `pid`, `cwd`, `session_id`, ...) |
 | `AGENT_FINISHED`| runner process ended (`started` = event id of its AGENT_STARTED, `outcome`) |
@@ -64,8 +59,8 @@ Writers write through `compact_record`.
 
 - Events may reference messages; messages never
   reference events.
-- Task metadata (title, target, constraints, tags, budgets, status) is derived by replaying
-  TASK_CREATED/TASK_UPDATED (and status transitions implied by messages, as today). There is
+- Task metadata (`title`, `goal`, `constraints`, `tags`, budgets, `status`) is derived by replaying
+  `TASK_CREATED`/`TASK_UPDATED` (and status transitions implied by messages). There is
   no separate metadata file.
 - Turn accounting, agent prompts, `bb show`, and anything "the board says" read only
   `kind == "msg"`. Filters key on `kind`, never on action lists.

@@ -6,7 +6,7 @@ Design: [`projects.md`](projects.md), §4.2 (a directory per task), §4.7 (ids a
 |---|---|---|---|
 | 1 | One directory per task | a worktree task | at the cutover (Phase 2, step 2.6): CLI and server run main, so merging earlier breaks the old home |
 | 2 | Cutover: tag, archive, merge, new home, carry tasks, both servers | a person, or Claude with a go-ahead for each step, because it moves `~/.blast` | — |
-| 3 | Delete the generation-1 read paths | a worktree task | after Phase 2, because this code misreads the archive |
+| 3 | Delete generation-1 read paths & unify generation-2 record schemas (`title` + `goal` + `constraints`, no `payload`, structured `summary`) | a worktree task | with a rebuild of the new home ("Merging Phase 3"): this code misreads both the archive and the records the new home got in Phase 2 |
 
 Line numbers are as of `c053ee5`, so change the code each row names.
 
@@ -52,7 +52,7 @@ Each project carries its open tasks and its highest-numbered task, under their o
 |---|---|---|
 | 2.1 Tag | `git tag board-v1 main` (main before Phase 1 merges) | `git rev-parse board-v1` is main's HEAD |
 | 2.2 Checksums | `cd ~/.blast && shasum -a 256 projects/*/blackboard.jsonl > SHA256SUMS` | the file has 3 lines |
-| 2.3 Stop the server | `kill $(jq .pid ~/.blast/server.json)` | `http://127.0.0.1:8765` no longer answers |
+| 2.3 Stop the server | `launchctl bootout gui/$(id -u)/com.blast.server`. A `kill` is not enough: launchd's `KeepAlive` and the `watchfiles` wrapper restart the server, and the merge in 2.6 changes `.py` files. | `http://127.0.0.1:8765` no longer answers, and `launchctl print gui/$(id -u)/com.blast.server` finds no service |
 | 2.4 Archive | `mv ~/.blast ~/.blast-v1` | `cd ~/.blast-v1 && shasum -c SHA256SUMS` says OK 3 times |
 | 2.5 Archive reader | `git worktree add .worktrees/board-v1 board-v1` | `BLAST_HOME=~/.blast-v1 uv run --project .worktrees/board-v1 blast bb show t44` prints t44 with its 3 REPORTs |
 | 2.6 Merge | Merge the Phase 1 branch into main. | Both suites pass on main. |
@@ -61,13 +61,17 @@ Each project carries its open tasks and its highest-numbered task, under their o
 | 2.9 Carry blast t47 and t48 (closed) | For t47, run `blast bb declare --task t47 "<t47's title>" --target "<t47's target>"`, then `blast bb resolve t47 --summary "<t47.25's resolution>; archive: board-v1 t47.25"`, then `blast bb merged t47 --commit c053ee5`. Do the same for t48, with its archive resolution and the merge commit of step 2.6. | `blast bb show t47` and `blast bb show t48` say RESOLVED, each merged as its commit |
 | 2.10 Carry lynxi-hq t2 (open) | Use the procedure of 2.8 in project `lynxi-hq`, with `--task t2` and t2's settings. The summary restates the question of `planner-replan-2-ask` in full (steps 1–4 and the A/B choice), or gives the answer. | `blast bb show t2 --project lynxi-hq` |
 | 2.11 Carry cc-tasks t1 (closed) | Use the procedure of 2.9 in project `cc-tasks`, with t1's archive status. | `blast bb show t1 --project cc-tasks` |
-| 2.12 Start both servers | The new home: `blast-server` as before (default home `~/.blast`, port 8765). The archive: `BLAST_HOME=~/.blast-v1 uv run --project .worktrees/board-v1 blast-server --port 8788 --no-agents --no-embed`. | 8765 shows blast t46, t47, t48 and lynxi-hq t2; 8788 shows the 3 archived projects. `ls ~/.blast/projects/blast/tasks` prints `t46 t47 t48`, so the next task is t49. |
+| 2.12 Start both servers | The new home: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.blast.server.plist` (default home `~/.blast`, port 8765). The archive: `BLAST_HOME=~/.blast-v1 uv run --project .worktrees/board-v1 blast-server --port 8788 --no-agents --no-embed`. | 8765 shows blast t46, t47, t48 and lynxi-hq t2; 8788 shows the 3 archived projects. `ls ~/.blast/projects/blast/tasks` prints `t46 t47 t48`, so the next task is t49. |
 
-## Phase 3: delete the generation-1 read paths
+## Phase 3: generation-2 schema unification and generation-1 read-path removal
 
-This is a worktree task on the new home, run after Phase 2. One rule covers every row: **delete a read path when no write path of the current code produces the shape it reads.** Cite the search for a writer as evidence. When a writer still exists, keep the path and report the writer as `file:line`. Delete the tests and fixtures that build the old shape (`tests/fakes.py` included). Rewrite the doc paragraphs that describe it in place.
+This is a worktree task, run after Phase 2. Its items run in order: delete the generation-1 read paths (3.1–3.8), then unify the schemas (3.9–3.11), then review. Deleting first leaves less code for the schema change to touch. Two rules cover every row:
+- **Rows 3.1–3.8 (delete generation-1 read paths):** delete a read path when no write path of the current code produces the shape it reads. Cite the search for a writer as evidence; when a writer still exists, keep the path and report the writer as `file:line`.
+- **Rows 3.9–3.11 (unify generation-2 schemas, [`work-item-forms.md`](work-item-forms.md) §4 & [`board-messages-events.md`](board-messages-events.md)):** switch both writers and readers to the symmetric top-level `title` + `goal` + `constraints` declaration, drop `ITEM.payload` (promote `why`), and make message `summary` structured (`{"title": str, "points": List[str]}`). Because the new home has only carried tasks, carry/re-declare them under the new shape and keep no generation-1 fallbacks.
 
-| # | Generation-1 shape | Code | Tests | Docs |
+Delete the tests and fixtures that build old shapes (`tests/fakes.py` included). Rewrite any stale doc paragraphs in place.
+
+| # | Generation-1 shape / Generation-2 change | Code | Tests | Docs |
 |---|---|---|---|---|
 | 3.1 | Record kinds that nothing writes: ASK, APPROVE, RESOLVE, PROPOSE, SPIKE_RESULT, CRITIQUE, DECIDER_CHECK, HOLD, RELEASE, COMPACT_SUMMARY, HARNESS_STEP, TASK_SETTINGS, the topic-era records with no `task`, and the turn-based task state they feed | `core/common.py:87-98` (the names); `core/items.py` `ITEM_ACTIONS` (:844) and the branches for these kinds in `item_changes`; the HOLD scan in `held` (:728) and in `Blackboard.run_state` (`core/blackboard.py:1149`); the `TASK_SETTINGS` render (`core/blackboard.py:186`); the APPROVE render (`cli/__init__.py:1151`); turn-based tasks (`cli/__init__.py:452`, the turn and decider fields of `_fold_message`); the CRITIQUE verdict (`harness/handlers.py:84`). Keep the `auto` tag in `run_state`, because `blast set --tag auto` still writes it. | the cases that write these records (`tests/test_board_kinds.py`, `tests/test_blackboard.py`, `tests/test_settings.py`, `tests/test_old_boards.py`) | `board-messages-events.md` |
 | 3.2 | Items with no stored state (boards from before item patches) | the replay fallback in `fold` (`core/items.py:870`), `unpatched` (:1117), `unmigrated` (:1178), and the `_derived_*` oracle (:828, `_derived_comment_due` :654) | `tests/test_old_boards.py`; the `_derived_*` comparison in `tests/shadow.py` (keep its check that the stored patches equal the replay of the transition table) | `item-state.md` (:195) |
@@ -76,23 +80,42 @@ This is a worktree task on the new home, run after Phase 2. One rule covers ever
 | 3.5 | Cumulative cost on resumes, and finishes without the cost markers | `_normalize_costs` (`core/items.py:879`), `run_costs` (:220), `itemThread` (`thread.js:157`) | the legacy cases in `tests/test_runs.py` | — |
 | 3.6 | Runs not tied to an item, a run's result read before the REPLY record existed, and a server older than `run.item` / `run.work` | `harness/scheduler.py:828`, `models.js:20`, `board.js:161`, `isAgentReply` and the code after it (`thread.js:79-85`), `threadCounts` (`thread.js:364`) | the JS cases for these | `work-item-ui-unification.md` |
 | 3.7 | A pre-project home (a `blackboard.jsonl` at the home root) | `core/projects.py:256-370` (`legacy_board`, `_legacy_items`, `migrate_legacy`); `blast project migrate`, `_legacy_note` and the hook hint (`cli/__init__.py:2083-2210`); `server.py:378`, `:946`; `dashboard.html:3364` | the migration cases in `tests/test_projects.py` | (`projects.md` is already rewritten) |
-| 3.8 | `goal` / `summary` / `refs` inside forms (work-item-forms §4) | `_role_values` and its two calls (`core/items.py:855`, `:997`); the reserved-name filter in `item_schema` (:1393-1404). Keep `check_reserved` and `_check_new_reserved`, because they refuse new writes. | `test_fold_drops_record_fields_from_old_form_values_patches` and the other old-record cases in `tests/test_items.py` and `tests/test_forms.py` | `work-item-forms.md` §4 (the bullet 旧记录只读兼容, and :157, :211) |
+| 3.8 | `goal` / `summary` / `refs` inside forms (work-item-forms §4) | `_role_values` and its two calls (`core/items.py:855`, `:997`); the reserved-name filter in `item_schema` (:1393-1404). Keep `check_reserved` and `_check_new_reserved`, because they refuse new writes. | `test_fold_drops_record_fields_from_old_form_values_patches` and the other old-record cases in `tests/test_items.py` and `tests/test_forms.py` | `work-item-forms.md` §4 |
+| 3.9 | **Symmetric declaration (`title` + `goal` + `constraints`)** on `TASK_CREATED`/`TASK_UPDATED` and `ITEM` | `core/common.py` `TASK_FIELDS` (`target` → `goal`); `core/blackboard.py` `declare_task`, `_fold_event`, `_put_item` (`title`, `goal`, `constraints`; no duplicate `summary` on `ITEM`); `core/engine.py` `get_task_turn_context` (`goal`, `constraints`); `core/items.py` `Item` (`title: str`, `goal: str = ""`, `constraints: Tuple[str, ...] = ()`; remove `goal_title()` first-line splitting); `core/forms.py` `RESERVED_FIELDS = ("title", "goal", "constraints", "summary", "refs")`; `harness/flowspec.py` `item(..., goal="", constraints=())`; `agents/prompting.py` (`task.goal` / `item.goal` / `item.constraints`); `cli/__init__.py` (`declare --goal`, `add --goal --constraint`, `--items` schema with top-level `title`/`goal`/`constraints`, `bb show` text & JSON); `dashboard.py` (`task.goal`, `item.title`/`goal`/`constraints`); `static/dashboard.html` & `static/app/{item-view,story,lib/thread,lib/models}.js` (render `title` + `goal` + `constraints` identically for task and item; delete `rawFirstLine` splitting). | update `tests/test_blackboard.py`, `tests/test_items.py`, `tests/test_forms.py`, `tests/test_cli.py`, `tests/test_prompts.py`, `tests/test_dashboard.py`, `tests/integration/js/` | `blast/prompts/{planner/step,reviewer/step,worker_common}.md`, `blast/skills/blast/SKILL.md`, `.claude/skills/blast/SKILL.md` |
+| 3.10 | **Remove `ITEM.payload` (promote `why`)** | `core/items.py`: drop `payload` from `Item`, add `why: Optional[Dict[str, Any]] = None` (emitted in `to_fields()` only when set); `harness/handlers.py`: pass `why={...}` directly instead of `payload={"why": ...}`; `harness/flowspec.py`: remove `payload=`; `agents/prompting.py`: read `work["why"]` directly and delete `payload_lines`; `cli/__init__.py`: remove `"payload"` from `ITEM_FIELDS`, delete `--payload` on `bb add`, read `item.why` in `_show_item`, refuse `"payload"` in `--items`; `dashboard.py`: emit `why` (when set) instead of `payload`; `static/app/{story,item-view,lib/thread,right-timeline}.js`: delete `Spec` (`Target` / `Success criteria`) and all `item.payload` parsing. (Keep `core/memory.py` and `pipeline/stages.py` LTM `payload`.) | update `tests/test_items.py`, `tests/test_handlers.py`, `tests/test_cli.py`, `tests/test_prompts.py`, `tests/integration/js/` | `blast/skills/blast/SKILL.md`, `.claude/skills/blast/SKILL.md`, `docs/design/cli-simplification.md` |
+| 3.11 | **Structured `summary: {"title": str, "points": List[str]}`** on message records (`REPORT`, `RESOLVE_TASK`, `BLOCKED`, `REPLY`, `DROP`, `CHECKPOINT`, `YIELD`) | `core/common.py` & `core/blackboard.py`: validate `summary` as `{"title": non-empty 1-line str (≤160 chars), "points": list[str] (default [], total ≤1500 chars)}`; `cli/__init__.py`: `--summary TITLE` + repeatable `--point TEXT` on `report`, `resolve`, `reply`, `drop`, `checkpoint` (multi-line / `@file` `--summary` splits line 1 → `title`, remaining non-empty lines → `points`); `agents/prompting.py` & `core/items.py`: `returns` / `after` carry `{summary: {title, points}, refs, form}` and render `title` + bulleted `points`; `dashboard.py` & `server.py`: pass structured `summary` through `/api/state` and accept `{title, points}` (or split multi-line note) from `HumanCard` / Composer; `static/app/{story,item-view,question-card,lib/models,lib/thread,lib/text}.js`: compact views (`StoryBlock` `↳`, `bb show` default) show `summary.title`; expanded views (`ItemFullCard`, `Result`, `bb show --full`) render `summary.title` + `<ul>` of `summary.points` (`N = 0` renders title only); delete `expandClauses()` prose-splitting band-aid in `lib/text.js`. | update `tests/test_blackboard.py`, `tests/test_items.py`, `tests/test_cli.py`, `tests/test_prompts.py`, `tests/test_dashboard.py`, `tests/integration/js/` | `blast/prompts/{planner/step,reviewer/step,worker_common}.md`, `blast/skills/blast/SKILL.md`, `.claude/skills/blast/SKILL.md` |
 
 Not in this cut: compatibility code that is not about board records.
 
-- CLI legacy flags (`--payload` and the rest in `cli-simplification.md`; t46 audits them)
+- remaining CLI legacy flags in `cli-simplification.md` (`--payload` is deleted in 3.10; t46 audits the rest)
 - the `blast-embed-server` alias in `pyproject.toml`
 - the `setup claude` cleanup of legacy hooks
 - a bare file path as a ref (`cli/__init__.py:504`)
 - the aliases at `core/common.py:378`
-- LTM code (`core/memory.py`, `pipeline/engines.py`), because the LTM stays in the archive until it is carried over
+- LTM code (`core/memory.py`, `pipeline/engines.py`, `pipeline/stages.py`), because the LTM stays in the archive until it is carried over
 - vendored `highlight.min.js`
 
 ### Acceptance
 
 - Every row is reported, either as deleted or as kept, with the write path that still produces its shape (`file:line`).
 - `grep -rniE "old board|older board|historical board|legacy|from before|unmigrated|_derived_|pre-project" blast` prints only lines that belong to "Not in this cut".
+- `grep -rn "payload" blast/core/items.py blast/harness/ blast/agents/prompting.py blast/static/app/` prints nothing (except unrelated HTTP/diff comments), and `blast bb show <task> --json` shows symmetric top-level `title`, `goal`, `constraints` on both the task and every item, top-level `why` only on director items, and `summary: {"title": ..., "points": [...]}` on message records.
 - `uv run pytest -q` and `uv run pytest -q -m integration tests/integration/test_dashboard_js.py` pass. Attach both logs with their counts.
-- With the new code, every task of the new home shows (`blast bb show`), and the replay check of `tests/shadow.py` (`check_board`) passes on each task board of the new home.
+- Rehearse on a scratch home (`BLAST_HOME=<scratchpad dir>`, never `~/.blast`): `bb declare` and `bb add` with `--goal` and `--constraint`, `bb report` with `--summary` and `--point`, `bb ask`, then `bb show --json` and `/api/state` on a spare-port `blast-server --no-agents`. The replay check of `tests/shadow.py` (`check_board`) passes on each of its task boards.
 - The archive is untouched and still reads through its tag: `cd ~/.blast-v1 && shasum -c SHA256SUMS`, then step 2.5's check.
 - `git diff --stat` against the base shows the lines removed.
+
+### Merging Phase 3: rebuild the new home
+
+The records the new home got in Phase 2 are in the shapes Phase 3 deletes, so the merge rebuilds the new home under the new code. The archive and its server on 8788 are not touched.
+
+| Step | Do | Check |
+|---|---|---|
+| 3.12 Stop the server | as in 2.3 | 8765 no longer answers |
+| 3.13 Set the provisional home aside | `mv ~/.blast ~/.blast-v2-draft` | `~/.blast` is gone |
+| 3.14 Merge | Merge the Phase 3 branch into main. | Both suites pass on main. |
+| 3.15 New home | as in 2.7 | as in 2.7 |
+| 3.16 Carry | Repeat 2.8–2.11 with the new CLI: each task's `goal` (generation 1's `target`) and `--constraint`s; each summary as `--summary TITLE` plus `--point`s. The open questions of t46 and lynxi-hq t2 are restated as before. Closed tasks record their merges: t47 `c053ee5`, t48 `0562aac`, and t49 (Phase 3 itself, closed, now the highest) with the merge of 3.14. | `blast bb show <task> --json` shows top-level `title`, `goal`, `constraints`, and `summary: {title, points}` |
+| 3.17 Start the server | as in 2.12 (the new home only) | 8765 shows blast t46–t49 and lynxi-hq t2; `ls ~/.blast/projects/blast/tasks` prints `t46 t47 t48 t49`, so the next task is t50 |
+
+`~/.blast-v2-draft` holds nothing that the archive and the rebuilt home lack. It is kept until the person drops it.
