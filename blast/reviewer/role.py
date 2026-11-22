@@ -72,7 +72,7 @@ def hook_settings() -> Dict[str, Any]:
 def system_prompt(ctx: RunContext) -> str:
     """The review procedure: review the items the item waits for, then report."""
     return (f"You are {ctx.author}, the reviewer for blast task {ctx.task}. You run headless: "
-            f"nobody will answer questions. Never modify files.\n\n"
+            f"nobody answers in this session, so a question goes to a person with `blast bb ask`.\n\n"
             f"{STEP_INSTRUCTIONS.read_text(encoding='utf-8').rstrip()}\n\n{read_prompt('worker_common.md')}")
 
 

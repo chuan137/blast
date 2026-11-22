@@ -159,9 +159,12 @@ passed via `--item <key>`):
   `approve`, `drop`, ...) are refused inside an item run.
 - End it with `blast bb report [task] [--item <key>] --summary "..."`: a report is a
   commit. The summary is its message (why, and the takeaway for whoever comes next);
-  the harness records the diff of your changes by itself. Add `--attach "..."` only
-  for evidence that does not fit the summary or form, with minimal styling (short paragraphs, flat `-` lists, inline `` `file:line` ``;
-  no `#` title banner, metadata header, horizontal rules, tables, or heavy bolding).
+  the harness records the diff of your changes by itself. Submit any required role form
+  fields (`--field NAME=VALUE`), and add `--attach "..."` (or `--attach @<path>`) only
+  for overflow evidence that does not fit the summary or form. Structure multi-sentence
+  form fields and attachments for human scanning (`### Heading` sections, bold-lead
+  bullets `- **[<tag>] <takeaway>** — <explanation>` with 2-space nested evidence
+  sub-bullets, and compact Markdown tables).
   When a person's decision would unblock the work, prefer
   `blast bb ask "..."`: it yields a `human` question card; the person may discuss
   it with `blast bb reply` and answers by reporting the card; the run then resumes with the answer. When the success

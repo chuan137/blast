@@ -74,14 +74,14 @@ IMPLEMENTER_MODEL = "sonnet"
 
 ROLE_NOTES = {
     "explorer": "investigates and runs experiments (reads code, runs commands, benchmarks); never changes "
-                "tracked files. Writes what it finds and a handoff.",
-    "implementer": "changes code in the working tree and can run its tests; leaves the changes uncommitted "
-                   "for a person to review. One writing item runs at a time on a task.",
+                "tracked files. Fills `findings` (and optional `recommendation`) with checkable evidence.",
+    "implementer": "changes code in the working tree and runs tests/builds to verify; leaves changes uncommitted "
+                   "(the harness records the diff). One writing item runs at a time on a task.",
     "chair": "chairs a meeting: yields rounds of discussant items, reads their forms and reports the decision; "
              "never changes files.",
     "discussant": "takes part in one round of a meeting and fills its stance form; never changes files.",
-    "reviewer": "checks earlier items' results against the code and their claims; never changes files. "
-                "Put it `after` the items to review.",
+    "reviewer": "verifies earlier items' recorded diffs and claims against their acceptance criteria; never changes "
+                "files. Put it `after` the items to review.",
 }
 
 
