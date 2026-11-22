@@ -1,6 +1,6 @@
 # Design: Projects — partitioned working memory, shared long-term memory
 
-**Status:** Implemented (2026-10-18); §4.11 generations planned in [`projects-plan.md`](projects-plan.md) · **Code:** [`blast/core/projects.py`](../../blast/core/projects.py), [`blast/core/engine.py`](../../blast/core/engine.py), [`blast/cli/__init__.py`](../../blast/cli/__init__.py), [`blast/server.py`](../../blast/server.py) · **Tests:** [`tests/test_projects.py`](../../tests/test_projects.py), [`tests/test_dashboard.py`](../../tests/test_dashboard.py) · **Summary in:** [`ARCHITECTURE.md` §2.1](../../ARCHITECTURE.md)
+**Status:** Implemented (2026-10-18); §4.2 task directories and §4.11 generations planned in [`projects-plan.md`](projects-plan.md) · **Code:** [`blast/core/projects.py`](../../blast/core/projects.py), [`blast/core/engine.py`](../../blast/core/engine.py), [`blast/cli/__init__.py`](../../blast/cli/__init__.py), [`blast/server.py`](../../blast/server.py) · **Tests:** [`tests/test_projects.py`](../../tests/test_projects.py), [`tests/test_dashboard.py`](../../tests/test_dashboard.py) · **Summary in:** [`ARCHITECTURE.md` §2.1](../../ARCHITECTURE.md)
 
 ## 1. Problem
 
@@ -17,7 +17,7 @@ LTM already has a `repo` scope; the blackboard had none. `ARCHITECTURE.md` liste
 
 **Goals**
 
-1. Each project's blackboard and companion files are isolated from every other project's.
+1. Each project is isolated from every other project, and each task from every other task: a task's records, settings and companion files live in one directory.
 2. LTM stays one store, so learnings carry across projects, and a project can read narrowly (its own repo(s)) or broadly (everything).
 3. Agents get the right board without configuration in the common case: work in a repo, get that repo's board.
 4. It is never ambiguous which board a write goes to. A wrong guess is worse than a refusal.
@@ -39,12 +39,15 @@ $BLAST_HOME/
   projects/
     .lock                                      flock for registry changes
     <id>/
-      project.json                             registration (the only mutable file)
-      blackboard.jsonl                         this project's board (append-only, schema unchanged)
-      refs/                                    this project's companion files
+      project.json                             registration
+      tasks/
+        t<n>/                                  one task: everything it owns (§4.2)
+          board.jsonl                          its records (append-only)
+          settings.json                        how it runs (core/settings.py)
+          refs/                                its companion files
 ```
 
-An archived home of an earlier generation (`~/.blast-v<N>`) has the same layout (§4.11).
+An archived home (`~/.blast-v<N>`, §4.11) keeps the layout of its generation. Generation 1 had one `blackboard.jsonl` and one `refs/` per project, with only `tasks/<t>/settings.json` per task.
 
 `project.json`:
 
@@ -63,17 +66,21 @@ A project carries `repos` (and `repo`, its primary/first entry), which is its de
 
 *Why:* this maps directly onto LTM's `repo` scope instead of inventing a second scoping system. A single-repo project has `repos: ["<repo>"]`; a multi-repo work directory (`~/work/auth-v2`) lists every repo it touches (`repos: ["gateway", "auth-service"]`).
 
-### 4.2 Physical partition, not a `project` field in one log
+### 4.2 Physical partition: a directory per project, a directory per task
 
-Each project has its own `blackboard.jsonl`.
+Each project has its own directory. Each task in it has its own directory, which holds everything the task owns: its records (`board.jsonl`), its run settings (`settings.json`) and its companion files (`refs/`).
 
 *Why:*
-- **Isolation by construction.** A record can't land on the wrong board because of a missing or wrong field, and a filter bug can't leak another project's tasks into a turn's context.
-- **Locks and replays scale with the project, not the home.** Every board write replays its file under `LOCK_EX`; with one shared file, every project would pay for every other project's history.
-- **Unchanged schemas.** No record type gains a field, and the replay code didn't change.
-- **Operational simplicity.** Archiving a project is a directory move; inspecting one is `cat` on one file.
+- **Isolation by construction.** A record can't land on the wrong board because of a missing or wrong field, and a filter bug can't leak another project's or another task's records into a turn's context.
+- **Locks scale with the task.** A write locks and replays only its task's board, so writes on different tasks never wait on each other.
+- **One task, one place.** A task's history is `cat tasks/t44/board.jsonl`, not a grep over its project's whole history. Archiving or deleting a task, or a project, is a directory move.
+- **No record changes.** Every record already names its task, and so does every message and event id (`t47.3`, `t47#83`), so an id says which file holds it.
 
-*Rejected:* a `project` field on every record, with filtering at replay. Cheaper to add, but it turns isolation into a property every reader must remember to enforce. It also made `bb ls`, the hooks and the dashboard each responsible for filtering.
+*Rejected:*
+- A `project` or `task` field on records in one shared log, filtered at replay. It is cheaper to add, but it turns isolation into a property every reader must remember to enforce, and it made `bb ls`, the hooks and the dashboard each responsible for filtering.
+- One board per project (generation 1). Every write locked and replayed every task of the project, and reading one task meant filtering the whole project file. Settings and refs already lived per task, but the records did not.
+
+Readers of a whole project (`bb ls`, the dashboard, the scheduler) read every task's board. That is the same number of bytes as one project file: at the first cutover, blast's 47 tasks were 2.5 MB, and folding them took 15 ms.
 
 ### 4.3 Explicit registration; refuse instead of defaulting
 
@@ -115,29 +122,31 @@ LTM keeps its existing scope semantics: dedup (`skip_exact`, `find_similar_memor
 
 ### 4.7 Ids are per project, so learning ids include the project
 
-Task, entry and task ids are unique only within a project. Entry ids are random (`b_<8hex>`), so collisions across projects are harmless: refs are resolved within the project, and cross-project refs are qualified (§4.8). Task ids, however, can be chosen by the caller (`bb declare --task design`), and task ids always are.
+Task ids are `t<n>`, numbered per project, and message and event ids name their task (`t12.3`, `t12#3`). The same id therefore exists in several projects: refs resolve within the project, and cross-project refs are qualified (§4.8).
 
-**This is a correctness issue, not cosmetic.** `deterministic_learning_id(source_id, idx, resolve_seq)` makes Phase-1 learning pushes idempotent across a crash. It used to be keyed on the task or task id alone. If two projects resolve a task named `design`, they derive the same ids, and the second project's `push_event(..., exist_ok=True)` returns the first project's memory id. Its learnings are skipped silently and its `RESOLVE_TASK` cites another project's memories. The seed is now `"<project>/<task or task id>"` (`BlastEngine._learning_source`). `test_learnings_are_scoped_to_the_project_and_do_not_collide` covers this.
+A number is claimed by creating its directory: `mkdir tasks/t<n>`, with n one past the highest existing directory, retried with the next n if another declare got there first. `mkdir` is atomic, so two declares never share a number, and no project lock is needed. `--task t<n>` claims a given number while it is free; it exists to carry a task over at a cutover (§4.11). A hand-written name is refused, so a task's id and its directory name are always the same string.
+
+**This is a correctness issue, not cosmetic.** `deterministic_learning_id(source_id, idx, resolve_seq)` makes Phase-1 learning pushes idempotent across a crash. It used to be keyed on the task id alone. If two projects each resolve their `t5`, they derive the same ids, and the second project's `push_event(..., exist_ok=True)` returns the first project's memory id. Its learnings are skipped silently and its `RESOLVE_TASK` cites another project's memories. The seed is now `"<project>/<task or task id>"` (`BlastEngine._learning_source`). `test_learnings_are_scoped_to_the_project_and_do_not_collide` covers this.
 
 ### 4.8 Refs
 
 | Ref | Resolves in |
 |---|---|
-| `b_...` | this project's board |
-| `refs/<file>` and other relative paths | this project's directory (traversal out of it is refused) |
+| `t12.3`, `t12#3` | the board of task t12 in this project |
+| `refs/<task>/<file>` | `tasks/<task>/refs/<file>` in this project (traversal out of it is refused) |
 | `e_...` | shared LTM |
 | `MEMORY.md` | shared LTM view (rendered from the home root) |
 | `<project>:<any of the above>` | another project of the same home |
 
-`refs/` lives beside its board, so the `refs/...` strings of an archived home resolve in the archive.
+Every ref the code writes names its task: an attachment is `refs/<task>/<message id>-<suffix>.md`, or the copied file under its own name, and a run's diff is `refs/<task>/<item>.diff`. A ref string is an id, not a path, so it stays the same wherever the task's directory sits. An archived home resolves its own `refs/...` strings through its tag (§4.11).
 
-*Why `:` and not `/`:* `<project>/b_...` cannot be told apart from a relative path (`benchmarks/ltm_eval.py`). A project id never contains `:`, and relative paths in practice don't.
+*Why `:` and not `/`:* a `/` prefix cannot be told apart from a path (`benchmarks/ltm_eval.py`). A project id never contains `:`, and paths in practice don't.
 
 ### 4.9 Startup context and hooks
 
 - **Wrapped Claude sessions** resolve the project from the wrapper's cwd and append only that project's open tasks to Claude's system prompt. The wrapper preserves Claude's default system prompt and any caller-provided appended prompt.
 - **SessionStart** remains available to other integrations and resolves the project from the hook input's `cwd` (else `$CLAUDE_PROJECT_DIR`, else the process cwd), honouring `$BLAST_PROJECT`; it stays silent when no project matches.
-- **Stop / SubagentStop** checks **every** project. It matches entry ids from the transcript, which is cheap. A session can write to another project with `--project`, so checking only the cwd project would let it walk away from an unfinished turn. The block reason names the project (`b:t_x`) and includes `--project` in the suggested commands.
+- **Stop / SubagentStop** checks **every** project. It matches message ids from the transcript, and since each id names its task, it reads only those tasks' boards. A session can write to another project with `--project`, so checking only the cwd project would let it walk away from an unfinished turn. The block reason names the project (`b:t_x`) and includes `--project` in the suggested commands.
 
 Both still fail open, and the stop hook still blocks at most once per stop.
 
@@ -147,8 +156,8 @@ One `blast-server` serves all projects of its home:
 
 ```
 GET  /api/projects              [{id, name, repo, repos, roots, open_tasks}]
-GET  /api/state?project=ID      that project's tasks + its refs/*.md + the shared MEMORY.md
-GET  /api/live?project=ID       SSE refresh on that project's blackboard.jsonl
+GET  /api/state?project=ID      that project's tasks + their refs + the shared MEMORY.md
+GET  /api/live?project=ID       SSE refresh when any task board of that project changes
 POST /api/tasks/resolve        {"project", "task", ...}
 ```
 
@@ -166,7 +175,8 @@ A change that leaves records the new code would misread lands with a **cutover**
 |---|---|
 | Tag | `board-v<N>` marks the last commit that reads generation N. |
 | Archive | `blast-server` stops, and `$BLAST_HOME` moves whole to `~/.blast-v<N>`. Nothing in it is rewritten. |
-| New home | It gets the files in the table below, open tasks are carried over by hand, and `blast-server` starts on it. |
+| Merge | Code that only a new home can run, such as a layout change (generation 2's task directories, §4.2), merges now, while no server runs. The new home is created in the new layout, so no code moves files. |
+| New home | It gets the files in the table below, tasks are carried over by hand, and `blast-server` starts on it. |
 | Delete | Every read path that exists only for a generation-N shape is deleted, with its tests and doc paragraphs. |
 
 Until the next cutover, a schema change may read the shapes it replaces, as work-item-forms §4 does at fold. The cutover deletes those paths. Several changes can share one cutover.
@@ -174,14 +184,15 @@ Until the next cutover, a schema change may read the shapes it replaces, as work
 | In the old home | In the new home |
 |---|---|
 | `projects/<id>/project.json` | copied (registration, no history) |
-| `projects/<id>/blackboard.jsonl`, `refs/`, `tasks/`, `tasks.jsonl`, `*.bak*` | archive only |
+| everything else under `projects/<id>/` (boards, task settings, refs, backups) | archive only |
 | LTM: `events.jsonl`, `events.vecs.f32`, `id_map.json`, `MEMORY.md`, `sessions/`, `bus/` | archive only. The new home starts with an empty LTM; when learnings are needed later, only LTM records are carried over. |
 | `settings.json` | copied when present |
 | `server.json`, `server.log`, `.scheduler.lock` | not copied (runtime state) |
 
-- **Task numbers continue.** Each project's first task in the new home is declared with `--task t<M+1>`, where M is the project's highest number in the archive. `new_task_id` numbers every later task past it. A number then names one task across generations, ids cited in commits and docs stay unambiguous, and `.worktrees/t<n>` never collides. A project with no task to carry gets its first new task the same way. No code is needed.
-- **Open tasks are carried by hand.** The task is declared afresh. It keeps its title, target, constraints and settings (`--auto`, `--worktree`, `--approve`, `--max-cost`). Its `--summary` says what is done, what is pending, and which archive ids it continues (`board-v1 t46.4`, as plain text: an archive id does not resolve in the new home). An open question is restated in full, or replaced by the person's answer if they gave it before the cutover. Items are not copied: the planner, or the person, plans from the summary. The old task's worktree is committed to its branch or removed first, and the new task makes its own.
-- **The archive is read through its tag**, and only read: no agents, no writes.
+- **Tasks are carried by hand, under their own numbers.** Each project carries its open tasks and its highest-numbered task, open or closed. A carried task is declared afresh with `--task t<n>`, so `new_task_id` numbers every new task past the archive's highest. A number then names one task across generations, ids cited in commits and docs stay unambiguous, and `.worktrees/t<n>` never collides. No code is needed.
+- **An open task** keeps its title, target, constraints and settings (`--auto`, `--worktree`, `--approve`, `--max-cost`). Its `--summary` says what is done, what is pending, and which archive ids it continues (`board-v1 t46.4`, as plain text: an archive id does not resolve in the new home). An open question is restated in full, or replaced by the person's answer if they gave it before the cutover. Items are not copied: the planner, or the person, plans from the summary. The old task's worktree and branch are removed first (any changes in them are merged or saved under another branch name), so the carried task makes a fresh one from the current `HEAD`.
+- **A closed task** is declared with its title and target and resolved at once, with its archive status. The resolution restates the archive's resolution and cites its id. A merged task records its merge again (`blast bb merged --commit`).
+- **The archive is read through its tag**, and only read: no agents, no writes. Its server runs beside the new home's, on its own port, so the two boards can be compared side by side.
 
   ```
   git worktree add .worktrees/board-v1 board-v1
@@ -191,7 +202,7 @@ Until the next cutover, a schema change may read the shapes it replaces, as work
 
 - **Nothing in the code knows about generations.** There is no version field, no marker and no check. Newer code pointed at an archive misreads it, so the archive is only ever opened through its tag.
 
-*Why:* read paths for old shapes pile up and never leave. Before the first cutover, a grep for legacy markers hits 105 lines in 19 files (vendored code excluded). Most of them are read paths for generation-1 records, in eight categories (`projects-plan.md`, Phase 2). Everyone who reads that code has to keep each of those branches in mind, and the tests that keep them alive build records that nothing writes. One cutover pays for any number of shape changes.
+*Why:* read paths for old shapes pile up and never leave. Before the first cutover, a grep for legacy markers hits 105 lines in 19 files (vendored code excluded). Most of them are read paths for generation-1 records, in eight categories (`projects-plan.md`, Phase 3). Everyone who reads that code has to keep each of those branches in mind, and the tests that keep them alive build records that nothing writes. One cutover pays for any number of shape changes.
 
 *Rejected:*
 - Rewriting old records into the new shapes. It edits an append-only log, and the board no longer shows what was written.
@@ -209,27 +220,28 @@ from blast.core.projects import init_project, resolve_project, list_projects
 init_project(home, "infra", roots=["~/src/infra"], repo="infra")
 
 eng = BlastEngine(project="infra")        # or $BLAST_PROJECT; project="" = LTM only
-eng.declare_task(...)                    # writes projects/infra/blackboard.jsonl
+eng.declare_task(...)                    # claims projects/infra/tasks/t<n>/ and writes its board.jsonl
 other = eng.for_project("blast")          # sibling engine, same home and embedder
-eng.resolve_ref("blast:b_16733e7a")       # cross-project read
-eng.blackboard_file, eng.refs_dir, eng.project_dir   # raise NoProjectError when unbound
+eng.resolve_ref("blast:t16.3")            # cross-project read
+eng.project_dir, eng.task_dir("t16")      # raise NoProjectError when unbound
 ```
 
 CLI additions: `blast project init | ls | show | add-root | add-repo`, a global `--project`, `mem query --scope`, and `setup claude --project` (pins `BLAST_PROJECT` in `settings.local.json`). `setup claude` now warns when no project claims the repo.
 
 ## 6. Concurrency and crash safety
 
-- Board and task writes keep their per-file `flock` discipline; they now lock a per-project file.
+- A write takes `LOCK_EX` on its task's `board.jsonl`, and no write spans two tasks. A reader takes `LOCK_SH` on each board it reads, one board at a time, so it sees each task in a consistent state but not the whole project at one instant.
+- Declaring claims its number with `mkdir tasks/t<n>` (§4.7), which needs no lock.
 - Registry changes (`init`, `add-root`) serialise on `projects/.lock`. `init` creates the project directory with `mkdir` (atomic), and `project.json` is written to a temp file and `os.replace`d.
-- `project.json` is the one mutable file in the system. It is configuration, not history, so it doesn't need an append-only log. A reader that hits a half-written or hand-broken `project.json` skips that project instead of failing the listing.
+- `project.json` and each task's `settings.json` are the mutable files. They are configuration, not history, so they don't need an append-only log. A reader that hits a half-written or hand-broken `project.json` skips that project instead of failing the listing.
 - LTM is unchanged: `events.jsonl` and its sidecar are still single files under the home, shared by all projects.
 
 ## 7. Compatibility
 
 | Area | Change |
 |---|---|
-| Python | **Breaking:** blackboard calls need `project=` or `$BLAST_PROJECT`; an unbound engine raises `NoProjectError`. LTM calls are unchanged. `blackboard_file` and `refs_dir` are now properties. |
-| On disk | `BlastEngine` creates no `blackboard.jsonl` at the home root. A home of an earlier generation is archived, not migrated (§4.11). |
+| Python | **Breaking:** blackboard calls need `project=` or `$BLAST_PROJECT`; an unbound engine raises `NoProjectError`. LTM calls are unchanged. `project_dir` and `task_dir(task)` raise `NoProjectError` on an unbound engine. |
+| On disk | One directory per task (§4.2); there is no board file at the project or home root. A home of an earlier generation is archived, not converted (§4.11). |
 | CLI | `bb` commands require a project. Output gained the project id in a few places (`bb ls` empty message, hook text). |
 | HTTP | `project` param or body field; required when a home has more than one project. |
 | Learning ids | Now seeded with the project. Only a Phase-1 crash that straddles the upgrade could re-push a learning under a new id. |
@@ -240,7 +252,8 @@ CLI additions: `blast project init | ls | show | add-root | add-repo`, a global 
 (count at 2026-10-18: 183 passed, 4 skipped.) Existing board and task tests run against a registered `test` project via `fakes.bound_engine`. New coverage:
 
 - **Registry:** id validation, root ownership, nested roots, deepest-root-wins, component-wise parent matching, resolution order flag > env > cwd, unbound engine semantics (including rejection of relative file refs), `project=""`.
-- **Isolation:** same task id on two boards, tasks not claimable across projects, refs and path traversal confined to the project.
+- **Task directories:** a declare claims `tasks/t<n>/`; two racing declares get two numbers; `--task t<n>` claims a free number and refuses a taken one or a hand-written name; writes on two tasks don't wait on each other; `refs/<task>/` resolves into the task's directory, and traversal is refused.
+- **Isolation:** same task id in two projects, tasks not claimable across projects, refs and path traversal confined to the project.
 - **Cross-project refs,** rejection of chained `<p1>:<p2>:<ref>` prefixes, and `MEMORY.md` from any project.
 - **LTM scope:** stamping, explicit override, task learnings, and the learning-id collision regression.
 - **CLI:** refusal outside a project, the init → show → declare → ls lifecycle, `--root .` repo name derivation, `--project` before and after the subcommand, unknown project, `mem query` scopes.
@@ -254,7 +267,7 @@ CLI additions: `blast project init | ls | show | add-root | add-repo`, a global 
 | Proposed | Built | Why |
 |---|---|---|
 | A separate `Blackboard` class via `engine.board(id)` | `BlastEngine` bound to a project; `for_project(id)` | `resolve_task` and `complete_task` write LTM, so a board object needs the engine anyway; binding kept the API and every existing method intact. |
-| Cross-project refs as `<project>/b_...` | `<project>:b_...` | `/` is ambiguous with relative paths. |
+| Cross-project refs as `<project>/<ref>` | `<project>:<ref>` | `/` is ambiguous with relative paths. |
 | Switch the dashboard to the engine's replay | Not done | Out of scope here (§11). |
 
 ## 10. Alternatives considered for agent ergonomics
@@ -267,5 +280,4 @@ CLI additions: `blast project init | ls | show | add-root | add-repo`, a global 
 1. **Dashboard replay drift.** `dashboard.replay_blackboard` still re-implements state derivation separately from `BlastEngine._load_blackboard` (flagged in the earlier blackboard review). Switching the dashboard to the engine's replay would remove the drift.
 2. **No rename or delete.** Renaming would break `<project>:` refs in other projects' records, and append-only logs can't be rewritten. A rename would need an alias entry in `project.json`; deletion is a manual directory move today.
 3. **Roots are machine-local absolute paths.** A home synced across machines resolves by `$BLAST_PROJECT` only. Matching is by string on resolved paths, so a case-insensitive filesystem reached with different casing will not match.
-4. **Stop-hook cost** grows with projects × board size, since it replays every board on each stop. That's fine at current sizes; it could be bounded later to projects with a pending action or a recent mtime.
-5. **No access control.** Any agent can pass `--project`. If projects ever need protection from each other, it has to come from separate homes or OS permissions, not this layer.
+4. **No access control.** Any agent can pass `--project`. If projects ever need protection from each other, it has to come from separate homes or OS permissions, not this layer.
