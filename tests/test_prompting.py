@@ -113,3 +113,23 @@ def test_form_lines_render_fields_and_a_matching_report_skeleton():
     assert "`verdict` (choice, required, one of pass/fail)" in text and "`findings` (text, optional)" in text
     assert '  --field verdict=pass|fail' in text and '[--field findings="<...>"]' in text
     assert "blast bb report" in text and "\n  [--field" not in text.split("--field verdict")[0]
+
+
+def test_a_zero_field_form_still_prints_the_report_skeleton():
+    from blast.agents.prompting import form_lines
+    text = "\n".join(form_lines([], None))
+    assert "The form you fill" not in text
+    assert 'blast bb report \\\n  --summary "<why, and the takeaway for whoever comes next>"' in text
+
+
+def test_upstream_results_and_yield_returns_share_one_shape():
+    from blast.agents.prompting import yield_lines
+    from blast.core.items import branch_returns, item_result
+    t = {"entries": [
+        {"id": "t1.1", "action": "ITEM", "key": "c", "title": "c", "role": None},
+        {"id": "t1.2", "action": "ITEM", "key": "a", "title": "a", "role": "explorer", "parent": "c"},
+        {"id": "t1.3", "action": "REPORT", "item": "a", "summary": "Found.", "refs": ["t1.1"],
+         "form": {"findings": "f"}, "next": ["done"]}]}
+    shape = {"summary": "Found.", "refs": ["t1.1"], "form": {"findings": "f"}}
+    assert item_result(t, "a") == shape and branch_returns(t, "c") == {"a": shape}
+    assert "{child key: {summary, refs, form}}" in "\n".join(yield_lines(branch_returns(t, "c"), True))

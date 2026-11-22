@@ -496,7 +496,7 @@ def test_show_a_worker_item(run, engine):
     assert "role explorer, state ready, template explorer@1, model haiku, after a, max_attempts 3" in out
     assert "payload:\n  - target: compare with A\n  - success: a table" in out
     assert f"- `a` (REPORT {rep['id']}):\n" in out
-    assert "    A uses 12 MB.\n\n    Measured with bench/rss.py.\n    goal: Measure A\n    findings: 12 MB\n" in out
+    assert "    A uses 12 MB.\n\n    Measured with bench/rss.py.\n    findings: 12 MB\n" in out
     assert f"    handoff: refs/{rep['id']}-handoff.md\n" in out
     assert "    diff:" not in out   # the step changed no file: no diff line
     assert "next: end item b: blast bb report --summary" in out
@@ -1382,3 +1382,17 @@ def test_show_prints_each_steps_diff_and_the_task_total(run, engine):
     assert "diff: refs/t1/a.diff (1 file, +5/-2)" in out
     code, out, _ = run("bb", "show", "t1", "--json")
     assert json.loads(out)["total"] == {"files": ["a.py"], "added": 5, "deleted": 2, "steps": 1}
+
+
+def test_report_refuses_record_fields_in_the_form(run, engine):
+    _items_task(engine, Item("a", "Measure A", "explorer"))
+    for flag, val in (("--form-json", '{"summary": "x"}'), ("--field", "refs=a.md"), ("--field", "goal=g")):
+        code, _, err = run("bb", "report", "--summary", "Done.", flag, val, item="a")
+        assert code == 3 and "reserved record field" in err, err
+    assert not [e for e in _entries(engine) if e["action"] == "REPORT"]
+    code, _, err = run("bb", "report", "--summary", "Done.", "--field", "findings=f", item="a")
+    assert code == 0, err
+    rep = next(e for e in _entries(engine) if e["action"] == "REPORT")
+    assert rep["summary"] == "Done." and rep["form"] == {"findings": "f"}
+    code, _, err = run("bb", "report", "--form-json", '{"findings": "f"}', item="a")
+    assert code != 0 and "--summary" in err

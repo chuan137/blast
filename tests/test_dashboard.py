@@ -940,21 +940,22 @@ def test_items_view_carries_parent_next_form_yields_and_the_stored_state(tmp_pat
     assert (pick["parent"], pick["next"], pick["yields"], pick["stored"]) == ("box", "done", 0, "open")
     assert items["box"]["parent"] is None
     names = [f["name"] for f in pick["form"]["fields"]]
-    assert "summary" in names and pick["form"]["values"] == {}
+    assert names == [] and pick["form"]["values"] == {} and pick["goal"] == "Which port?"
 
 
 def test_item_report_submits_a_person_form_and_refuses_a_bad_one(tmp_path, start_server):
     srv, eng = _form_board(tmp_path, start_server)
     assert _act(srv, "report", item="pick", form="x")[0] == 400
     assert _act(srv, "report", item="pick")[0] == 400                      # no summary
-    code, res = _act(srv, "report", item="pick", form={"summary": "Use 8080."})
+    assert _act(srv, "report", item="pick", form={"summary": "Use 8080."})[0] == 400   # a record field, not a form field
+    code, res = _act(srv, "report", item="pick", summary="Use 8080.")
     assert code == 200, res
     rec = _last(eng)
     assert (rec["action"], rec["item"], rec["summary"]) == ("REPORT", "pick", "Use 8080.")
     code, state = call(srv, "GET", "/api/state")
     pick = next(i for i in state["tasks"][0]["items"] if i["key"] == "pick")
-    assert pick["state"] == "done" and pick["form"]["values"]["summary"] == "Use 8080."
-    assert _act(srv, "report", item="pick", form={"summary": "again"})[0] == 409
+    assert pick["state"] == "done" and pick["form"]["values"] == {} and pick["result"] == "Use 8080."
+    assert _act(srv, "report", item="pick", summary="again")[0] == 409
 
 
 def test_item_reply_takes_a_mode(tmp_path, start_server):

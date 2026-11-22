@@ -220,10 +220,7 @@ function Nest({ task, item }) {
   </div>`;
 }
 
-const goalOf = (item) => {
-  const f = item.form && (item.form.fields || []).find((x) => x.name === 'goal');
-  return String((f && f.value) || item.title || item.key);
-};
+const goalOf = (item) => String(item.goal || item.title || item.key);
 
 // The declared input of the item: the goal after its title (first line or truncated prefix), else the payload's target and success
 // criterion, then the creator-locked fields other than the goal.
@@ -252,7 +249,7 @@ function inputOf(item) {
   const body = goal || (String(target).trim() !== first ? String(target).trim() : '');
   const values = (item.form && item.form.values) || {};
   const isLocked = (f) => (f.locked !== undefined ? !!f.locked : f.fill === 'creator');
-  const locked = ((item.form && item.form.fields) || []).filter((f) => isLocked(f) && f.name !== 'goal' && f.fill !== 'person')
+  const locked = ((item.form && item.form.fields) || []).filter((f) => isLocked(f) && f.fill !== 'person')
     .map((f) => ({ name: f.label || f.name, value: f.value !== undefined && f.value !== null && f.value !== '' ? f.value : values[f.name] }))
     .filter((f) => !(f.value === undefined || f.value === null || f.value === '' || (Array.isArray(f.value) && !f.value.length)));
   return { first, body, success: String(success).trim(), locked };
@@ -260,10 +257,10 @@ function inputOf(item) {
 
 const showVal = (v) => (Array.isArray(v) ? v.join(', ') : typeof v === 'object' && v ? JSON.stringify(v) : String(v));
 
-// The filled output fields of the form (not goal / summary / refs): short values as tags, long text as structured sections.
+// The filled output fields of the form (role fields only): short values as tags, long text as structured sections.
 function formRows(item) {
   const vals = (item.form && item.form.values) || {};
-  const rows = Object.keys(vals).filter((k) => k !== 'goal' && k !== 'summary' && k !== 'refs')
+  const rows = Object.keys(vals)
     .filter((k) => { const v = vals[k]; return !(v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)); })
     .map((k) => [k, showVal(vals[k])]);
   const isShort = ([, v]) => v.length <= 40 && v.indexOf('\n') < 0;
@@ -292,7 +289,7 @@ function FormSchema({ item }) {
   const fields = ((item.form && item.form.fields) || []).filter((f) => {
     const fill = f.fill || 'agent';
     const locked = f.locked !== undefined ? !!f.locked : fill === 'creator';
-    return fill === 'agent' && !locked && !['goal', 'summary', 'refs'].includes(f.name);
+    return fill === 'agent' && !locked;
   });
   if (!fields.length) return null;
   return html`<div class="th-form-schema"><span class="th-form-schema-l">Form to fill</span>
@@ -384,7 +381,7 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
       : html`<span class="sb-who" style=${'--sb-hue: ' + (ROLE_HUE[item.role] || 'var(--text-faint)')}>${item.role || 'agent'}</span>`)
     : null;
   if (st === 'done') {
-    const text = out ? (out.kind === 'turn' ? (out.turn.report && out.turn.report.summary) : out.text) : (item.form && item.form.values && item.form.values.summary) || item.result;
+    const text = out ? (out.kind === 'turn' ? (out.turn.report && out.turn.report.summary) : out.text) : item.result;
     const foot = human
       ? [finishTs ? fmtClock(finishTs) : '', out && out.author ? 'answered by ' + out.author : '', rid, nextTarget(task, item, ctx)]
       : [finishTs ? fmtClock(finishTs) : '', model, plural(turns, 'turn'), pt && pt.secs !== null ? pt.secs + 's' : '', cost,

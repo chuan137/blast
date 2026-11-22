@@ -71,8 +71,7 @@ assert.match(sb.querySelector('.sb-out').textContent, /Use 8080 over tcp/);
 const plain = { id: 't1', status: 'EXPLORING', files: [], events: [],
   turns: [{ entries: [{ id: 't1.1', seq: 1, timestamp: 1000, kind: 'msg', action: 'ITEM', author: 'claude-planner', key: 'p', title: 'Drop the shim?', role: 'human' }] }],
   items: [{ key: 'p', title: 'Drop the shim?', role: 'human', state: 'waiting', stored: 'open', waits_for: 'answer', by: 'planner@init', after: [], ask: null, resolved: null,
-    attempts: 0, turns: 0, cost_usd: 0, parent: null, next: null, yields: 0,
-    form: { fields: [], values: {} } },
+    attempts: 0, turns: 0, cost_usd: 0, parent: null, next: null, yields: 0 },
     { key: 'planner@init', title: 'Plan', role: 'planner', state: 'done', after: [] }] };
 sb = await draw(plain, 'p');
 assert.equal(sb.querySelector('.qc'), null, 'no card without a form');

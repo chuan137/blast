@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 FIELD_TYPES = ("text", "choice", "number", "ref")
 REF_KINDS = ("file", "record", "url", "pr", "commit")
 FILLERS = ("creator", "agent", "person")
-SUMMARY_MAX_CHARS = 1500
+RESERVED_FIELDS = ("goal", "summary", "refs")
 PROSE_WALL_CHARS = 350
 GOAL_TITLE_MAX_CHARS = 120
 DONE = "done"
@@ -23,6 +23,19 @@ DONE = "done"
 _URL_RE = re.compile(r"^https?://\S+$")
 _PR_RE = re.compile(r"^(?:#?\d+|https?://\S+)$")
 _STRUCTURED_TEXT_RE = re.compile(r"(?:^|\n)\s*(?:[-*+]|\d+[.)]|#{1,6}|[|])\s")
+
+
+def check_reserved(fields: Sequence[Any]) -> None:
+    """Refuse record fields in a form: ``goal`` lives on the ITEM, ``summary`` / ``refs`` on the REPORT."""
+    for f in fields or ():
+        name = f.get("name") if isinstance(f, Mapping) else getattr(f, "name", f)
+        if name in RESERVED_FIELDS:
+            raise ValueError(_reserved_msg(name))
+
+
+def _reserved_msg(name: str) -> str:
+    use = {"goal": "the item goal", "summary": "--summary", "refs": "--attach / --ref"}[name]
+    return f"{name}: reserved record field, not a form field; use {use}"
 
 
 class FormRejected(ValueError):
@@ -110,23 +123,13 @@ class Template:
         return next((f for f in self.fields if f.name == name), None)
 
 
-def _common() -> List[Field]:
-    return [
-        Field("goal", "text", "What this item is for; the first line is its title.", required=True,
-              fill="creator", core=True),
-        Field("summary", "text", "The commit message: why, and the takeaway for whoever comes next (the diff "
-              f"is recorded for you), at most {SUMMARY_MAX_CHARS} characters.",
-              required=True, core=True),
-        Field("refs", "ref", "Records, files or links the reader should look at.", multi=True),
-    ]
-
-
 def _role(name: str, *extra: Field) -> Template:
-    return Template(name, 1, tuple(_common() + list(extra)))
+    return Template(name, 1, tuple(extra))
 
 
 BUILTIN_TEMPLATES: Dict[str, Template] = {t.name: t for t in (
     _role("planner"),
+    _role("human"),
     _role("explorer",
           Field("findings", "text", "Structured conclusions backed by checkable evidence (file:line, commands, measured numbers).", required=True),
           Field("recommendation", "choice", "Direction to take: proceed, rework or stop.", options=("proceed", "rework", "stop"))),
@@ -145,9 +148,6 @@ BUILTIN_TEMPLATES: Dict[str, Template] = {t.name: t for t in (
           Field("stance", "text", "The clear position you advocate, in 1-2 sentences.", required=True),
           Field("arguments", "text", "Structured reasons and evidence (file:line, trade-offs) backing your stance."),
           Field("changed_mind", "choice", "yes only when an earlier round's argument moved your stance.", options=("yes", "no"))),
-    Template("human", 1, tuple(
-        Field(f.name, f.type, f.label, fill="person", required=f.required, core=f.core,
-              multi=f.multi) if f.name != "goal" else f for f in _common())),
 )}
 
 
@@ -172,11 +172,12 @@ def load_templates(config: Optional[Mapping[str, Any]] = None) -> Dict[str, Temp
     ``config`` maps a template name to ``{"version": int, "fields": [field, ...]}``; a field of an
     existing name replaces it, a new one is added, ``{"name": x, "remove": true}`` drops one. Without
     ``version`` the override bumps the built-in one by one. A name not built in defines a new template
-    on top of the common fields."""
+    with no fields of its own."""
     out = dict(BUILTIN_TEMPLATES)
     for name, spec in (config or {}).items():
-        base = out.get(name) or Template(name, 0, tuple(_common()))
+        base = out.get(name) or Template(name, 0, ())
         by_name = {f.name: f for f in base.fields}
+        check_reserved(spec.get("fields") or ())
         for raw in spec.get("fields") or ():
             if raw.get("remove"):
                 by_name.pop(raw.get("name"), None)
@@ -268,9 +269,7 @@ def _check_scalar(f: Field, v: Any, errors: List[str], warnings: Optional[List[s
             errors.append(f"{f.name}: expected text")
         else:
             s = v.strip()
-            if f.name == "summary" and len(s) > SUMMARY_MAX_CHARS:
-                errors.append(f"{f.name}: longer than {SUMMARY_MAX_CHARS} chars; move the detail to an attachment")
-            elif f.name != "goal" and len(s) > PROSE_WALL_CHARS and not _STRUCTURED_TEXT_RE.search(s):
+            if len(s) > PROSE_WALL_CHARS and not _STRUCTURED_TEXT_RE.search(s):
                 if warnings is not None:
                     warnings.append(
                         f"{f.name}: long prose wall ({len(s)} chars without bullets or headings); "
@@ -312,6 +311,9 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
     for name, v in values.items():
         f = by_name.get(name)
         bad.add(name)
+        if name in RESERVED_FIELDS:
+            errors.append(_reserved_msg(name))
+            continue
         if f is None:
             errors.append(f"{name}: not a field of this form")
             continue

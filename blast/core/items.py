@@ -35,7 +35,8 @@ from typing import Any, Dict, FrozenSet, Iterable, List, Literal, Mapping, Optio
 
 from .common import AGENT_FINISHED, AGENT_STARTED, ITEM_UPDATED
 from .forms import (
-    Field, FormRejected, apply_template_diff, default_template_for, get_template, goal_title, prefill_schema,
+    RESERVED_FIELDS, Field, FormRejected, apply_template_diff, check_reserved, default_template_for, get_template,
+    goal_title, prefill_schema,
 )
 
 ITEM = "ITEM"
@@ -849,7 +850,9 @@ def _merge(item: ItemFields, changes: Mapping[str, Any]) -> None:
         if v is None:
             item.pop(k, None)
         else:
-            item[k] = v
+            # old patches kept goal/summary/refs in a form; a role-less container's form_values are its
+            # returns, keyed by child item keys, and stay as they are
+            item[k] = _role_values(v) if k == "form_values" and item.get("role") else v
 
 
 def _fold_into(items: Dict[str, ItemFields], rec: Mapping[str, Any]) -> None:
@@ -991,10 +994,10 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
         if human or not cur.get("queued"):
             new["result"] = rid
             if "form" in event or "next" in event:
-                new["form_values"] = event.get("form")
+                new["form_values"] = _role_values(event.get("form"))
                 new["next_chosen"] = event.get("next")
             if event.get("returns") is not None:  # a container closed by the harness: what its branch returned
-                new["form_values"] = event["returns"]
+                new["form_values"] = event["returns"]  # {child_key: result}: keys are item keys, not fields
         if not cur.get("queued"):
             new["reply"] = None
             if not human:  # a reported ``approve`` item waits anew: comments before it are not its thread's
@@ -1276,11 +1279,27 @@ def waits_on_person(task: Mapping[str, Any], key: str) -> bool:
     return _Board(task, ()).on_person(key)
 
 
+def _role_values(form: Any) -> Any:
+    """A REPORT's form without the record fields an old record kept in it."""
+    if not isinstance(form, Mapping):
+        return form
+    return {k: v for k, v in form.items() if k not in RESERVED_FIELDS}
+
+
+def item_result(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
+    """An item's result, the one shape everywhere (docs/design/work-item-forms.md §4):
+    ``{"summary", "refs", "form"}``. ``summary`` / ``refs`` come from the top level of its latest
+    REPORT, ``form`` from its folded ``form_values`` (role fields only; ``{}`` without a report)."""
+    it = folded(task).get(key) or {}
+    rec = next((r for r in _entries(task) if r.get("id") == it.get("result")), None) or {}
+    return {"summary": rec.get("summary") or "", "refs": list(rec.get("refs") or []),
+            "form": dict(it.get("form_values") or {})}
+
+
 def branch_returns(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
-    """What the branch under ``key`` returns (docs/design/work-item-forms.md §3.3): ``{child_key: form}``
-    of its done children that ended the branch (their chosen ``next`` has ``done``); transitional and
-    dropped children are left out. The form is what the child's REPORT kept (``{}`` for a child
-    without one)."""
+    """What the branch under ``key`` returns (docs/design/work-item-forms.md §3.3): ``{child_key: result}``
+    (``item_result``: ``{summary, refs, form}``) of its done children that ended the branch (their chosen
+    ``next`` has ``done``); transitional and dropped children are left out."""
     out: Dict[str, Any] = {}
     for k, it in folded(task).items():
         if it.get("parent") != key or stored_state(it) != DONE:
@@ -1288,7 +1307,7 @@ def branch_returns(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
         chosen = it.get("next_chosen")
         ends = [chosen] if isinstance(chosen, str) else list(chosen or ())
         if DONE in ends:
-            out[k] = dict(it.get("form_values") or {})
+            out[k] = item_result(task, k)
     return out
 
 
@@ -1361,9 +1380,8 @@ def _block_reason(rec: Optional[Mapping[str, Any]]) -> str:
 
 def item_schema(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Optional[Tuple[Field, ...]]:
     """The form an item carries as its fields: its own ``form`` schema (``{"fields": [...]}``), or its
-    ``template`` with the creator's ``template_diff`` and prefilled creator values applied (``goal``
-    prefilled from ``item.goal`` / ``item.title``); None for a container or historical item without a form."""
-    goal = item.goal or item.title
+    ``template`` with the creator's ``template_diff`` and prefilled creator values applied; None for a
+    container or historical item without a form. Reserved record fields an old ITEM still carries are dropped."""
     if isinstance(item.form, Mapping) and "fields" in item.form:
         raw = item.form.get("fields")
         if not isinstance(raw, list) or not raw:
@@ -1372,21 +1390,35 @@ def item_schema(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Op
             fields = tuple(Field.from_dict(f) for f in raw)
         except (TypeError, ValueError) as e:
             raise ItemRejected(f"item {item.key!r}: invalid form field: {e}")
-        return tuple(replace(f, value=goal) if f.name == "goal" and f.value is None and goal else f for f in fields)
+        return tuple(f for f in fields if f.name not in RESERVED_FIELDS)
     if item.template:
         try:
             base = get_template(item.template, templates)
             fields = apply_template_diff(base, item.template_diff or {})
         except (TypeError, ValueError) as e:
             raise ItemRejected(f"item {item.key!r}: {e}")
-        fields = tuple(replace(f, value=goal) if f.name == "goal" and f.value is None and goal else f for f in fields)
+        fields = tuple(f for f in fields if f.name not in RESERVED_FIELDS)
         if isinstance(item.form, Mapping) and item.form:
             try:
-                fields = prefill_schema(fields, item.form)
+                fields = prefill_schema(
+                    fields, {k: v for k, v in item.form.items() if k not in RESERVED_FIELDS})
             except (FormRejected, ValueError) as e:
                 raise ItemRejected(f"item {item.key!r}: invalid prefilled form values: {e}")
         return fields
     return None
+
+
+def _check_new_reserved(item: Item) -> None:
+    """Refuse record fields in a new item's form: custom ``form.fields``, ``template_diff.added`` and
+    prefilled values (before ``item_schema``, which drops them for old records)."""
+    try:
+        if isinstance(item.form, Mapping):
+            check_reserved(item.form.get("fields") or ())
+            check_reserved([k for k in item.form if k != "fields"])
+        if isinstance(item.template_diff, Mapping):
+            check_reserved(item.template_diff.get("added") or ())
+    except ValueError as e:
+        raise ItemRejected(f"item {item.key!r}: {e}")
 
 
 def bind_form(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Item:
@@ -1400,6 +1432,7 @@ def bind_form(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Item
     one is explicitly given."""
     if item.form is not None and not isinstance(item.form, Mapping):
         raise ItemRejected(f"item {item.key!r}: form must be an object, got {type(item.form).__name__}")
+    _check_new_reserved(item)
     if item.role is None:
         if item.template or item.form:
             item_schema(item, templates)
@@ -1605,5 +1638,5 @@ __all__ = [
     "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
     "is_asked", "open_reply", "bind_form", "item_schema", "next_targets", "depth_of", "pending", "pending_reply", "validate_add", "waits_on_person", "why_idle",
     "ITEM_UPDATED", "ItemFields", "STATE_FIELDS", "STORED_STATES", "fold", "item_changes", "next_state",
-    "branch_returns", "yield_return", "stored_state", "unpatched", "waits_how", "Replay", "folded", "replay", "unmigrated", "whole_state",
+    "branch_returns", "item_result", "yield_return", "stored_state", "unpatched", "waits_how", "Replay", "folded", "replay", "unmigrated", "whole_state",
 ]

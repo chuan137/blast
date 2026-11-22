@@ -92,8 +92,7 @@ assert.match(q('.th-card-out.is-waiting').textContent, /Waiting for your approva
 // an unfinished agent item shows what it still owes; N=0 and done items show no strip
 // Note: Field.to_dict() omits default fill="agent" and locked=None, so tests match the real /api/state payload.
 {
-  const fields = [{ name: 'goal', fill: 'creator', required: true }, { name: 'summary', required: true }, { name: 'refs' },
-    { name: 'files', fill: 'creator' }, { name: 'verdict', type: 'choice', options: ['pass', 'fail'], required: true },
+  const fields = [{ name: 'files', fill: 'creator' }, { name: 'verdict', type: 'choice', options: ['pass', 'fail'], required: true },
     { name: 'pr' }, { name: 'note', fill: 'person' }];
   const withForm = (key, form) => ({ ...base, items: base.items.map(i => i.key === key ? { ...i, form } : i) });
   await draw(withForm('run', { fields, values: {} }), 'run');
@@ -102,7 +101,7 @@ assert.match(q('.th-card-out.is-waiting').textContent, /Waiting for your approva
   assert.deepEqual([...strip.querySelectorAll('.th-form-field')].map(e => e.dataset.field), ['verdict', 'pr']);
   assert.match(strip.querySelector('[data-field=verdict]').textContent, /verdict\*.*\(pass\|fail\)/);
   assert.doesNotMatch(strip.querySelector('[data-field=pr]').textContent, /\*/);
-  await draw(withForm('run', { fields: fields.slice(0, 4), values: {} }), 'run');
+  await draw(withForm('run', { fields: fields.slice(0, 1), values: {} }), 'run');
   assert.equal(q('.th-form-schema'), null, 'N=0: no agent fields, no strip');
   await draw(withForm('a', { fields, values: { verdict: 'pass' } }), 'a');
   assert.equal(q('.th-form-schema'), null, 'a done item has no strip');

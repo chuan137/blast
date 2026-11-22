@@ -272,8 +272,7 @@ def mount_approval(it: Item) -> List[Item]:
                next={"yes": it.key, "no": None},
                form={"fields": [
                    {"name": "approved", "type": "choice", "label": f"Run {it.key}?", "options": ["yes", "no"],
-                    "required": True, "fill": "person", "core": True},
-                   {"name": "summary", "type": "text", "label": "Why, if it helps.", "fill": "person"}]})
+                    "required": True, "fill": "person", "core": True}]})
     return [replace(it, staged=True), ask]
 
 
@@ -1358,17 +1357,11 @@ class BlackboardMixin:
         if schema is None and item.role is not None:
             base = default_template_for(item.role, templates)
             if base is not None:
-                goal = item.goal or item.title
-                schema = tuple(
-                    replace(f, value=goal) if f.name == "goal" and f.value is None and goal else f
-                    for f in base.fields)
+                schema = base.fields
         formd: Optional[Dict[str, Any]] = None
         if schema is not None:
             filler = "person" if item.role == HUMAN_ROLE else "agent"
             values = dict(form or {})
-            summ = next((f for f in schema if f.name == "summary"), None)
-            if summ is not None and "summary" not in values and summ.fill == filler:
-                values["summary"] = summary
             try:
                 formd, _warnings = validate_form(schema, values, filler=filler)
             except FormRejected as e:

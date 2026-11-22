@@ -1199,7 +1199,8 @@ def test_a_container_whose_branch_is_complete_is_closed_by_the_harness_with_the_
     state = eng.get_blackboard_state("t1")
     assert sorted(c[4].item for c in runner.calls) == ["c1", "c2"]          # no agent ran the container
     grp = _fold(eng, "t1", "grp")
-    assert grp["form_values"] == {"c1": {"answer": "from c1"}, "c2": {"answer": "from c2"}}
+    assert grp["form_values"] == {"c1": {"summary": "ok.", "refs": [], "form": {"answer": "from c1"}},
+                                  "c2": {"summary": "ok.", "refs": [], "form": {"answer": "from c2"}}}
     assert grp["next_chosen"] == ["done"]
     [rep] = [e for e in _actions(eng, "t1", "REPORT") if e["item"] == "grp"]
     assert rep["author"] == "blast" and rep["returns"] == grp["form_values"]
@@ -1235,7 +1236,8 @@ def test_a_parent_resumes_once_with_the_forms_of_parallel_children_and_it_costs_
     finally:
         d.stop()
     assert [c[4].item for c in runner.calls].count("p") == 2 and len(runner.calls) == 4
-    assert seen == [{"c1": {"answer": "from c1"}, "c2": {"answer": "from c2"}}]
+    assert seen == [{"c1": {"summary": "ok.", "refs": (), "form": {"answer": "from c1"}},
+                     "c2": {"summary": "ok.", "refs": (), "form": {"answer": "from c2"}}}]
     p = _fold(eng, "t1", "p")
     assert p["attempts"] == 1 and p["yields"] == 1                           # max_attempts is 1: the resume is no attempt
     starts = [s for s in _actions(eng, "t1", "AGENT_STARTED") if s["item"] == "p"]

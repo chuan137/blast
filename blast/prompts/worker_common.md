@@ -8,7 +8,7 @@ item's form; you do not change its schema or locked creator fields.
 - **Your input (locked inputs & upstream commits)**:
   - The task's target and constraints.
   - This item's `Goal` and any creator-locked input fields (`Form inputs (locked by creator)`).
-  - What the upstream items this item waits for (`after`) left, read like commits: each one's summary (why and takeaway), its `diff:` ref with file and line counts when it changed files (the ground truth of a code change: `blast bb ref refs/<task>/<key>.diff`), its filled form, and any `handoff:` / `refs:` attachments. Plus `{child key: filled form}` returned by any sub-items you yielded earlier. Start from those; do not redo their work.
+  - What the upstream items this item waits for (`after`) left, read like commits: each one's summary (why and takeaway), its `diff:` ref with file and line counts when it changed files (the ground truth of a code change: `blast bb ref refs/<task>/<key>.diff`), its filled form, and any `handoff:` / `refs:` attachments. Plus `{child key: its result (summary, refs, form)}` returned by any sub-items you yielded earlier. Start from those; do not redo their work.
 - **Your output (commit + form)**:
   - **Recorded diff**: captured automatically by the harness when a writing run changes the working tree (never paste diffs or file lists into text).
   - **Summary (`--summary`, required, 1–2 sentences)**: the commit message — state *why* and the top-level takeaway directly. The board already displays the item's title, role, state, record id and author — **do not repeat them**, and never pack multi-item lists into `--summary`.

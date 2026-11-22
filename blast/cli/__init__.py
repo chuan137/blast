@@ -1545,11 +1545,9 @@ def cmd_report(args, eng):
     if args.reason is not None:
         raise CliError("--reason goes with --blocked; a REPORT says what was done in --summary")
     form = _form_arg(args)
-    summary = _text(args.summary) or (str(form["summary"]) if form.get("summary") else None)
+    summary = _text(args.summary)
     if not summary or not summary.strip():
         raise CliError("blast bb report needs --summary (or --blocked --reason ... when the item cannot be met)")
-    if form and "summary" not in form:
-        form["summary"] = summary
     if learns and not args.close:
         raise CliError("--learning and --learnings go with --close")
     cur = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
