@@ -43,9 +43,15 @@ One entity, one model: the **Diff** is a single object (`{files[{path,status,add
 - **Rendering**: parsed hunks with hunk context headers (`@@ … @@` plus the function/context text); a tabular gutter of old line number, new line number and a sign column (`+` / `−` / space) in fixed-width cells so code columns align; per-file syntax highlighting by extension, lazily for expanded files, using the already-vendored `blast/static/vendor/highlight.min.js` (`window.hljs`): no second copy is vendored. Unified view only. Intra-line highlights are an optional later polish.
 - **File headers**: sticky, showing the directory in muted text and the file name in bold, a status badge (added / modified / deleted / renamed / binary), `+A −D`, and a collapse toggle. Big or binary files start collapsed.
 - **Theme**: CSS vars `--diff-add` / `--diff-del` (and gutter, hunk-header and badge vars), defined for light and dark.
-- **Multi-file view**: all files are rendered immediately in one scroll (no per-file click). A compact file-jump strip above the scroll lists the files (status colour, short name); clicking one scrolls to that file.
-- **Toolbar toggles**: **Wide** (widen the inspector), **Wrap** (wrap long lines instead of per-file horizontal scroll) and **Collapse / Expand all**.
-- **One route:** `openDiff(source, path?)` sets `source` (step item or task) and optional focus file, syncs to the URL, and makes the diff readable on arrival: it opens `#right-inspector` if closed, switches to the Changes tab, and auto-widens the inspector to a comfortable diff width when it is narrower (at least 640px, or 52vw if larger). The user can narrow it again; Wide toggles back. Every entry point calls it: Timeline `.sb-diff`, Item Thread, Right Timeline, Result. File names are anchors into the same view (scroll to file), never a different view. N files = 1 click.
+- **Multi-file view**: all files are rendered immediately in one scroll (no per-file click). A compact file-jump strip above the scroll lists the files (status colour, short name) with the **active file** marked (`.dv-jump-f.is-active`); clicking one always scrolls to that file, also the active one after the reader scrolled away.
+- **Toolbar toggles**: **Wrap** (on by default), **Wide** (widen the inspector) and **Collapse / Expand all**.
+- **Wrap by default, zero horizontal scroll.** A diff reads top-down: `wrap = expand.get('diff-wrap') !== false`, so Wrap is pressed until the reader turns it off (then each file scrolls sideways, as before). In wrap mode no element of a file may be wider than the panel (`scrollWidth <= clientWidth` on every `.dv-scroll`, `.dv-lines`, `.dv-hunk`, `.dv-row`), even with long `@@` context or long markdown lines. The CSS that holds this:
+  - `.dv.is-wrap .dv-lines { width: 100%; grid-template-columns: minmax(0, 1fr) }`: the line grid's one track can shrink. A bare grid has an `auto` track, which grew to the widest no-wrap hunk header (697px lines in a 384px pane).
+  - `.dv-hunk { min-width: 0; overflow: hidden }`; in wrap mode `white-space: normal; flex-wrap: wrap` and the range/context wrap anywhere.
+  - `.dv.is-wrap .dv-scroll { overflow-x: hidden }`, `.dv-row { min-width: 0 }`, `.dv-code { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; min-width: 0 }`, and static (not sticky) line-number gutters.
+- **Step navigation** (bar, row 1): the source picker lists the task total, then every step with a diff. Its steps come from the loaded diff (`run.items`, else `total.items`), else from the board's own item `git` records (`diffItems` in `dashboard.html`), so the picker and arrows work before `/api/diff` answers and on tasks without a worktree. Beside it, **‹ / ›** cycle through `['' (task total), ...steps]`, each titled with its target ("Next diff: Implement"). On a step, an **All changes** pill goes back to the task total in one click. Any source switch starts at the top of the scroll, on file 1.
+- **File navigation** (bar, row 2, when there are 2+ files): **↑ n / N ↓**. The counter names the active file, which follows `jump()` and the reader's scrolling (the last file whose header reached the top); clicking it folds or unfolds the jump strip. Each sticky file header carries quiet **↑ ↓** arrows to the neighbour file; they stop the click, so they never fold the file.
+- **One route:** `openDiff(source, path?)` sets `source` (step item or task) and optional focus file, syncs to the URL, and makes the diff readable on arrival: it opens `#right-inspector` if closed and switches to the Changes tab. **Entering the Changes tab by any route** (`openDiff`, the tab row, a `?tab=changes` URL) auto-widens the inspector to a comfortable diff width when it is narrower (at least 640px, or 52vw if larger); leaving it for Timeline/Files gives an auto-widened inspector its earlier width back. A width the reader chose (the resizer, or Wide) is never overridden. Wide toggles between wide and the standard width. Every entry point calls `openDiff`: Timeline `.sb-diff`, Item Thread, Right Timeline, Result. File names are anchors into the same view (scroll to file), never a different view. N files = 1 click.
 - The centre file tabs no longer show diffs. The diff is the main object and has its own tab.
 
 ### Result card
@@ -78,8 +84,9 @@ Order, top to bottom:
 Step diff (Changes tab, reached from any entry point):
 
 ```
-┌ Changes · t33/impl · +42 −7 · 3 files  [shared worktree note if shared] ┐
-│ ▾ blast/agents/gitsnap.py            +30 −5          (sticky header)    │
+┌ [Implement ▾] ‹ › (All changes) · 3 files +42 −7 · step run             ┐
+│ ↑ 1 / 3 ↓  [Collapse all] [Wrap●] [Wide]   [shared worktree note]       │
+│ ▾ blast/agents/gitsnap.py            +30 −5   ↑ ↓    (sticky header)    │
 │   41 41 │ def snapshot(cwd):                                            │
 │      42 │+    tree = _write_tree(cwd)                                   │
 │ ▸ tests/test_gitsnap.py              +12 −2          (collapsed: large) │

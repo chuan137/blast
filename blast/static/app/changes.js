@@ -1,6 +1,8 @@
 // The right panel's Changes tab: ONE diff view (docs/design/step-outputs-and-diff.md). A header bar (source
-// picker: the task total or one step's run, N files +A −D, where the diff was read, Collapse/Expand all, Wrap,
-// Wide), a compact file-jump strip, then every file's hunks in one continuous scroll — no per-file click.
+// picker: the task total or one step's run, with ‹ › to step through the sources and "All changes" back to the
+// total; N files +A −D, where the diff was read; ↑ n / N ↓ to step through the files, Collapse/Expand all, Wrap
+// (on by default: no horizontal scroll), Wide), a compact file-jump strip (the active file marked), then every
+// file's hunks in one continuous scroll — no per-file click.
 // Each file has a sticky header (muted dir/ + bold name, status badge, +A −D, chevron) and rows with two
 // line-number gutters (old | new), a sign column and the code, highlighted per line with window.hljs when the
 // file is expanded. Large (> LARGE lines) and binary files start collapsed.
@@ -8,7 +10,7 @@
 // Diff props: { data ({loading}|{error}|/api/diff payload), items ([{item, title, files, added, deleted}]),
 //   source ('' = task total, else an item key), focus ({ path, seq }: scroll to and expand that file once per seq),
 //   wide (the panel is in its wide state), taskId, onPick(source), onFocus(path), onWide() }
-import { useEffect, useMemo, useRef } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { html } from './html.js';
 import { expand } from './store.js';
 
@@ -171,7 +173,17 @@ function FileBody({ f }) {
   </div></div>`;
 }
 
-function File({ f, open, onToggle }) {
+// Quiet ↑ ↓ in a file's sticky header: the previous / next file, without folding this one
+function FileNav({ onPrev, onNext }) {
+  const stop = (e) => e.stopPropagation();
+  // aria-disabled, not disabled: a click on an end arrow must still stop here instead of folding the file
+  const b = (cls, label, title, on) => html`<button type="button" class=${cx('dv-fnav-b', cls, !on && 'is-off')} title=${title} aria-label=${title}
+    aria-disabled=${on ? null : 'true'}
+    onClick=${(e) => { e.stopPropagation(); if (on) on(); }} onKeyDown=${stop}>${label}</button>`;
+  return html`<span class="dv-fnav">${b('dv-fnav-prev', '↑', 'Previous file', onPrev)}${b('dv-fnav-next', '↓', 'Next file', onNext)}</span>`;
+}
+
+function File({ f, open, onToggle, onPrev, onNext, nav }) {
   const n = lineCount(f);
   return html`<section class=${cx('dv-file', !open && 'is-collapsed')} data-path=${f.path}>
     <header class="dv-file-h" role="button" tabindex="0" aria-expanded=${String(open)} title=${open ? 'Collapse this file' : 'Expand this file'}
@@ -181,6 +193,7 @@ function File({ f, open, onToggle }) {
       <${PathLabel} path=${f.path} />
       ${f.status === 'renamed' && f.old_path && f.old_path !== f.path ? html`<span class="dv-from" title=${'from ' + f.old_path}>← ${splitPath(f.old_path)[1]}</span>` : null}
       <span class="dv-fstat">${f.binary ? html`<span class="dv-muted">binary</span>` : html`<${Stat} a=${f.added} d=${f.deleted} />`}</span>
+      ${nav ? html`<${FileNav} onPrev=${onPrev} onNext=${onNext} />` : null}
     </header>
     ${open ? html`<${FileBody} f=${f} />` : !f.binary && n > LARGE ? html`<button type="button" class="dv-more" onClick=${onToggle}>Show ${n} diff lines</button>` : null}
   </section>`;
@@ -188,28 +201,52 @@ function File({ f, open, onToggle }) {
 
 export const JUMP_OPEN_MAX = 6;   // file lists longer than this start folded, so the diff starts near the top
 
-function Jump({ files, taskId, source, onJump }) {
-  const k = 'diff-jump:' + (taskId || '');
-  const v = expand.get(k);
-  const folded = v === undefined ? files.length > JUMP_OPEN_MAX : v === true;
+const jumpKey = (taskId) => 'diff-jump:' + (taskId || '');
+const jumpFolded = (taskId, files) => { const v = expand.get(jumpKey(taskId)); return v === undefined ? files.length > JUMP_OPEN_MAX : v === true; };
+
+function Jump({ files, taskId, active, onJump }) {
+  const k = jumpKey(taskId);
+  const folded = jumpFolded(taskId, files);
   return html`<nav class=${cx('dv-jump', folded && 'is-folded')} aria-label="Changed files">
     <button type="button" class="dv-jump-t" aria-expanded=${String(!folded)} onClick=${() => expand.set(k, !folded)}>
       <span aria-hidden="true">${folded ? '▸' : '▾'}</span>${plural(files.length, 'file')}${folded ? html`<span class="dv-jump-hint"> · jump to file</span>` : null}</button>
-    ${folded ? null : html`<ul>${files.map((f) => html`<li key=${f.path}>
-      <a href="#" class="dv-jump-f" data-path=${f.path} title=${'Go to ' + f.path}
+    ${folded ? null : html`<ul>${files.map((f, i) => html`<li key=${f.path}>
+      <a href="#" class=${cx('dv-jump-f', i === active && 'is-active')} data-path=${f.path} title=${'Go to ' + f.path}
+        aria-current=${i === active ? 'true' : null}
         onClick=${(e) => { e.preventDefault(); onJump(f.path); }}><${Badge} status=${f.status} /><${PathLabel} path=${f.path} />
         ${f.binary ? html`<span class="dv-muted">bin</span>` : html`<${Stat} a=${f.added} d=${f.deleted} />`}</a></li>`)}</ul>`}
   </nav>`;
 }
 
+// The diff sources in picker order: '' (the task total), then each step that changed something
+export const sourceOrder = (items) => [''].concat((items || []).map((i) => i.item));
+// The source one step before (dir -1) or after (dir 1) `source`, cycling through sourceOrder
+export function stepSource(items, source, dir) {
+  const order = sourceOrder(items);
+  const at = Math.max(0, order.indexOf(source || ''));
+  return order[(at + dir + order.length) % order.length];
+}
+const sourceTitle = (items, src) => {
+  if (!src) return 'Task total';
+  const it = (items || []).find((i) => i.item === src);
+  return (it && (it.title || it.item)) || src;
+};
+
 export function Diff({ data, items, source, focus, wide, taskId, onPick, onFocus, onWide }) {
   const body = useRef(null);
-  const wrap = expand.get('diff-wrap') === true;
+  const quiet = useRef(0);   // until then, scrolling does not move the active file (a jump is settling)
+  const [active, setActive] = useState(0);
+  const wrap = expand.get('diff-wrap') !== false;   // on by default: the diff reads top-down, no horizontal scroll
   const files = (data && !data.loading && !data.error && data.files) || [];
   const allOpen = files.length > 0 && files.every((f) => isOpen(taskId, source, f));
+  const cur = Math.min(active, Math.max(0, files.length - 1));
+  const steps = items || [];
 
-  // Scroll a file's header to the top of the diff scroll (expanding it first)
+  // Scroll a file's header to the top of the diff scroll (expanding it first); it becomes the active file
   const jump = (path) => {
+    const at = files.findIndex((f) => f.path === path);
+    if (at >= 0) setActive(at);
+    quiet.current = Date.now() + 250;
     expand.set(foldKey(taskId, source, path), true);
     nextFrame(() => {
       const sc = body.current;
@@ -218,27 +255,68 @@ export function Diff({ data, items, source, focus, wide, taskId, onPick, onFocus
     });
     if (onFocus) onFocus(path);
   };
+  const jumpTo = (i) => { if (i >= 0 && i < files.length) jump(files[i].path); };
+  // Reading along: the active file is the last one whose header has reached the top of the scroll
+  const ticking = useRef(false);
+  const onScroll = () => {
+    if (ticking.current || Date.now() < quiet.current) return;
+    ticking.current = true;
+    nextFrame(() => {
+      ticking.current = false;
+      const sc = body.current;
+      if (!sc) return;
+      const top = sc.getBoundingClientRect().top + 8;
+      const els = [...sc.querySelectorAll('.dv-file')];
+      let at = 0;
+      els.forEach((el, i) => { if (el.getBoundingClientRect().top <= top) at = i; });
+      if (sc.scrollTop <= 0) at = 0;
+      setActive(at);
+    });
+  };
+  // A new source starts at its top, on its first file
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    if (body.current) body.current.scrollTop = 0;
+    setActive(0);
+  }, [source]);
   const seq = focus && focus.seq, fpath = focus && focus.path;
   useEffect(() => {
     if (fpath && files.some((f) => f.path === fpath)) jump(fpath);
   }, [seq, fpath, files.length]);
 
-  const picker = html`<select class="dv-pick" aria-label="Diff source" value=${source || ''} onChange=${(e) => onPick(e.target.value)}>
+  const pick = (src) => {
+    if (body.current) body.current.scrollTop = 0;
+    setActive(0);
+    onPick(src);
+  };
+  const picker = html`<select class="dv-pick" aria-label="Diff source" value=${source || ''} onChange=${(e) => pick(e.target.value)}>
     <option value="" selected=${!source}>Task total</option>
-    ${(items || []).map((i) => html`<option key=${i.item} value=${i.item} selected=${source === i.item}>${i.title || i.item}  +${i.added} −${i.deleted}</option>`)}
+    ${steps.map((i) => html`<option key=${i.item} value=${i.item} selected=${source === i.item}>${i.title || i.item}  +${i.added} −${i.deleted}</option>`)}
   </select>`;
   const where = data && WHERE[data.source] ? WHERE[data.source] + (data.source === 'commit' && data.commit ? ' ' + String(data.commit).slice(0, 8)
     : data.source !== 'run' && data.branch ? ' · ' + data.branch : '') : '';
-  const btn = (cls, label, title, on, onClick) => html`<button type="button" class=${cx('dv-btn', cls, on && 'is-on')} title=${title}
-    aria-pressed=${on == null ? null : String(!!on)} onClick=${onClick}>${label}</button>`;
+  const btn = (cls, label, title, on, onClick, disabled) => html`<button type="button" class=${cx('dv-btn', cls, on && 'is-on')} title=${title}
+    aria-label=${title} aria-pressed=${on == null ? null : String(!!on)} disabled=${!!disabled} onClick=${onClick}>${label}</button>`;
+  const prevSrc = stepSource(steps, source, -1), nextSrc = stepSource(steps, source, 1);
+  const srcNav = steps.length ? html`<span class="dv-nav dv-src-nav">
+    ${btn('dv-nav-b dv-src-prev', '‹', 'Previous diff: ' + sourceTitle(steps, prevSrc), null, () => pick(prevSrc))}
+    ${btn('dv-nav-b dv-src-next', '›', 'Next diff: ' + sourceTitle(steps, nextSrc), null, () => pick(nextSrc))}</span>` : null;
+  const toAll = source ? html`<button type="button" class="dv-pill dv-all" title="Back to the task total: every step's changes" onClick=${() => pick('')}>All changes</button>` : null;
+  const fileNav = files.length > 1 ? html`<span class="dv-nav dv-file-nav">
+    ${btn('dv-nav-b dv-file-prev', '↑', 'Previous file', null, () => jumpTo(cur - 1), cur <= 0)}
+    <button type="button" class="dv-btn dv-file-count" title=${files[cur].path + ' · show or hide the file list'}
+      aria-expanded=${String(!jumpFolded(taskId, files))} onClick=${() => expand.set(jumpKey(taskId), !jumpFolded(taskId, files))}>${cur + 1} / ${files.length}</button>
+    ${btn('dv-nav-b dv-file-next', '↓', 'Next file', null, () => jumpTo(cur + 1), cur >= files.length - 1)}</span>` : null;
   const bar = html`<div class="dv-bar">
-    <div class="dv-bar-r1">${picker}
+    <div class="dv-bar-r1">${picker}${srcNav}${toAll}
       ${files.length ? html`<span class="dv-sum"><b>${plural(files.length, 'file')}</b> <${Stat} a=${data.added} d=${data.deleted} /></span>` : null}
       ${where ? html`<span class="dv-pill" title="Where this diff was read">${where}</span>` : null}</div>
     <div class="dv-bar-r2">
+      ${fileNav}
       ${btn('dv-fold-all', allOpen ? 'Collapse all' : 'Expand all', allOpen ? 'Collapse every file' : 'Expand every file', null,
         () => files.forEach((f) => expand.set(foldKey(taskId, source, f.path), !allOpen)))}
-      ${btn('dv-wrap', 'Wrap', 'Soft-wrap long lines', wrap, () => expand.set('diff-wrap', !wrap))}
+      ${btn('dv-wrap', 'Wrap', wrap ? 'Long lines wrap; click to scroll them sideways instead' : 'Soft-wrap long lines', wrap, () => expand.set('diff-wrap', !wrap))}
       ${btn('dv-wide', 'Wide', 'Widen the panel for reading', wide, () => onWide && onWide())}
     </div>
     ${data && data.shared ? html`<div class="dv-shared" role="note"><b>Shared worktree</b> · another step ran in this worktree at the same time; this diff may include its edits.</div>` : null}
@@ -249,17 +327,18 @@ export function Diff({ data, items, source, focus, wide, taskId, onPick, onFocus
   else if (data.error) content = html`<div class="dv-note is-err">${data.error}</div>`;
   else if (!files.length) {
     content = html`<div class="dv-note">${!source && data.source === 'none'
-      ? (items || []).length ? 'No task-level diff (the task has no worktree). Pick a step above to see its run.' : 'No changes'
+      ? steps.length ? 'No task-level diff (the task has no worktree). Pick a step above to see its run.' : 'No changes'
       : 'No changes'}</div>`;
   } else {
-    content = files.map((f) => {
+    content = files.map((f, i) => {
       const open = isOpen(taskId, source, f);
-      return html`<${File} key=${f.path} f=${f} open=${open} onToggle=${() => expand.set(foldKey(taskId, source, f.path), !open)} />`;
+      return html`<${File} key=${f.path} f=${f} open=${open} onToggle=${() => expand.set(foldKey(taskId, source, f.path), !open)}
+        nav=${files.length > 1} onPrev=${i > 0 ? () => jumpTo(i - 1) : null} onNext=${i < files.length - 1 ? () => jumpTo(i + 1) : null} />`;
     });
   }
   return html`<div class=${cx('dv', wrap && 'is-wrap')}>
     ${bar}
-    ${files.length > 1 ? html`<${Jump} files=${files} taskId=${taskId} source=${source} onJump=${jump} />` : null}
-    <div class="dv-body" ref=${body}>${content}</div>
+    ${files.length > 1 ? html`<${Jump} files=${files} taskId=${taskId} active=${cur} onJump=${jump} />` : null}
+    <div class="dv-body" ref=${body} onScroll=${onScroll}>${content}</div>
   </div>`;
 }
