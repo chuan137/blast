@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List
 
-from ..agents.gitsnap import _git, head, snapshot
+from ..agents.gitsnap import _git, head, tree
 from .worktree import branch_name, worktree_path
 
 
@@ -161,12 +161,12 @@ def _diff_result(task: str, source: str, diff: str, **extra: Any) -> Dict[str, A
             "added": sum(f["added"] for f in files), "deleted": sum(f["deleted"] for f in files), **extra}
 
 
-def task_diff(roots: List[str], task: str, recorded: "Dict[str, Any] | None" = None) -> Dict[str, Any]:
-    """The task total diff of a worktree task, with per-file ``+``/``-`` and hunks. ``source`` says
-    where it was read: ``worktree`` (base..the live working tree, uncommitted and untracked files
-    included), ``commit`` (the merge commit, from git: the ``recorded`` one from the board, else the
-    one found by ancestry), ``branch`` (worktree gone, branch kept, never merged) or ``none``.
-    Read-only: it never writes the board (``bb merged`` records the merge)."""
+def task_total(roots: List[str], task: str, recorded: "Dict[str, Any] | None" = None) -> Dict[str, Any]:
+    """The task total diff of a worktree task, with per-file ``+``/``-`` and hunks (the file shape of a
+    step, via ``parse_diff``). ``source`` says where it was read, in priority order: ``commit`` (the
+    merge commit: the ``recorded`` one from the board, else the one found by ancestry), ``worktree``
+    (merge-base..the live working tree, uncommitted and untracked files included), ``branch`` (worktree
+    gone, branch kept, never merged) or ``none``. Read-only: it never writes the board."""
     st = task_git_state(roots, task, True)
     root, branch, base = st.get("root"), st["branch"], st.get("base")
     commit = None
@@ -181,11 +181,17 @@ def task_diff(roots: List[str], task: str, recorded: "Dict[str, Any] | None" = N
         return _diff_result(task, "commit", diff or "", **extra)
     if st["exists"]:
         mb = (_git(st["path"], "merge-base", base, "HEAD") or "").strip() if base else ""
-        snap = snapshot(st["path"], mb or None)
-        return _diff_result(task, "worktree", snap[1] if snap else "", **extra)
+        now = tree(st["path"])
+        diff = (_git(st["path"], "diff", "--no-color", mb, now) if mb and now else None) or ""
+        return _diff_result(task, "worktree", diff, **extra)
     if root and base and st["state"] == "removed":
         return _diff_result(task, "branch", _git(root, "diff", f"{base}...{branch}") or "", **extra)
     return _diff_result(task, "none", "", **extra)
+
+
+def task_diff(roots: List[str], task: str, recorded: "Dict[str, Any] | None" = None) -> Dict[str, Any]:
+    """The task total diff (see ``task_total``)."""
+    return task_total(roots, task, recorded)
 
 
 def merge_record(roots: List[str], task: str, commit: "str | None" = None) -> Dict[str, Any]:

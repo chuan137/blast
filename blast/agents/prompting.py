@@ -2,8 +2,8 @@
 
 An item run starts knowing what to do, without a "read it with ``blast bb show``" turn:
 
-    worker    the item's title and payload, the task's target and constraints, and the REPORT
-              summaries (with refs) of the items it waits for
+    worker    the item's title and payload, the task's target and constraints, and what the items
+              it waits for left: summary, diff ref and stats, form fields, handoff (``step_output_lines``)
     director  why it was started (``why`` in its payload: the kind and the blocked items with
               their reasons), every item of the task with its state and one-line result, the
               spend against the budget, and what its REPORT must contain for this kind
@@ -22,6 +22,7 @@ from ..core.blackboard import _reply_refs
 from ..core.forms import GOAL_TITLE_MAX_CHARS, goal_title
 from ..core.items import (BLOCKED, REPORT, RETRY, Item, folded, item_schema, item_state, items_of, open_reply,
                           run_cost, yield_return)
+from ..core.runs import pair_runs
 from .runner import RunContext
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
@@ -39,13 +40,15 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
     entries = task.get("entries") or []
     reports = {r.get("item"): r for r in entries if r.get("action") == REPORT}
     blocks = {r.get("item"): r for r in entries if r.get("action") == BLOCKED}
+    gits = step_gits(entries)
 
     def report(key: str) -> Dict[str, Any]:
         rep = reports.get(key) or {}
         form = dict((folded(task).get(key) or {}).get("form_values") or {})
         form.pop("summary", None)  # shown as the summary already
+        git = gits.get(key)
         return {"item": key, "report": rep.get("id"), "summary": rep.get("summary"),
-                "refs": list(rep.get("refs") or []), **({"form": form} if form else {})}
+                "refs": list(rep.get("refs") or []), **({"git": git} if git else {}), **({"form": form} if form else {})}
 
     def line(key: str, state: str) -> Optional[str]:
         rec = reports.get(key) if state == "done" else blocks.get(key) if state == "blocked" else None
@@ -57,8 +60,9 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
     items = []
     for key, it in items_of(entries).items():
         state = item_state(task, key, running)
+        git = gits.get(key) if state == "done" else None
         items.append({"key": key, "title": it.title, "role": it.role, "after": list(it.after),
-                      "state": state, "result": line(key, state)})
+                      "state": state, "result": line(key, state), **({"git": git} if git else {})})
     return {"kind": "item", "entry": None, "item": item.key, "title": item.title, "goal": item.goal or item.title,
             "role": item.role, "template": item.template, "final": item.final, "payload": item.payload,
             "after": [report(k) for k in item.after],
@@ -67,7 +71,69 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
                      "constraints": list(task.get("constraints") or [])},
             "items": items, "retry_note": note, "reply": _reply(task, item.key, reports),
             "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")},
+            "total": task_total(gits),
             "yielded": yielded, "inputs": _creator_inputs(item), "form": _own_form(item), "next": item.next}
+
+
+def step_gits(entries: Iterable[Mapping[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Each item's latest finished run's git summary (``AGENT_FINISHED`` ``data.git``, written by
+    ``runner._record_git``), cut to what a prompt shows: ``files`` (paths), ``added``, ``deleted``
+    and ``diff_ref`` (absent when the run changed nothing)."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for run in pair_runs(list(entries)):
+        key, g = run["started"].get("item"), ((run["finished"] or {}).get("data") or {}).get("git")
+        if isinstance(key, str) and isinstance(g, dict):
+            files = [f.get("path") if isinstance(f, dict) else f for f in g.get("files") or []]
+            out[key] = {"files": [f for f in files if isinstance(f, str)], "added": int(g.get("added") or 0),
+                        "deleted": int(g.get("deleted") or 0), **({"diff_ref": g["diff_ref"]} if g.get("diff_ref") else {})}
+    return out
+
+
+def task_total(gits: Mapping[str, Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """What the task's steps changed, from their recorded summaries (no git): ``files`` (distinct
+    paths, in step order), ``added`` and ``deleted`` (summed over the steps), ``steps`` (how many
+    recorded a diff); None when no step changed a file."""
+    files: List[str] = []
+    added = deleted = steps = 0
+    for g in gits.values():
+        if not g.get("diff_ref") or not g.get("files"):
+            continue
+        steps += 1
+        added, deleted = added + int(g.get("added") or 0), deleted + int(g.get("deleted") or 0)
+        files += [f for f in g["files"] if f not in files]
+    return {"files": files, "added": added, "deleted": deleted, "steps": steps} if files else None
+
+
+def diff_line(git: Any) -> Optional[str]:
+    """``diff: refs/<task>/<key>.diff (N files, +a/-b)``, or None when the step changed no file."""
+    git = thaw(git) or {}
+    n = len(git.get("files") or [])
+    if not git.get("diff_ref") or not n:
+        return None
+    return f"diff: {git['diff_ref']} ({n} file{'' if n == 1 else 's'}, +{git.get('added') or 0}/-{git.get('deleted') or 0})"
+
+
+def step_output_lines(out: Any, indent: str = "    ") -> List[str]:
+    """One step's output, the commit way (docs/design/step-outputs-and-diff.md, Agent context): the
+    summary (the why), ``diff:`` (the change, recorded by the harness; omitted when it changed
+    nothing), the form fields, then ``handoff:`` (attached files) and ``refs:`` (cited records) only
+    when the REPORT has them. ``out``: an
+    ``item_work`` ``after`` entry or a reply expansion (``summary``, ``git``, ``form``, ``refs``,
+    ``report``). Used by ``after_lines``, ``expanded_lines`` and so ``blast bb show``."""
+    out = thaw(out) or {}
+    lines = [_indent(out.get("summary") or "(no summary)", indent)]
+    d = diff_line(out.get("git"))
+    if d:
+        lines.append(indent + d)
+    for name, value in (out.get("form") or {}).items():  # the latest snapshot of its form
+        lines.append(_indent(f"{name}: {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}", indent))
+    refs = [str(r) for r in out.get("refs") or [] if r != out.get("report")]
+    files = [r for r in refs if "/" in r]   # attached docs (refs/<file>); the rest cite board records
+    if files:
+        lines.append(f"{indent}handoff: {', '.join(files)}")
+    if len(files) < len(refs):
+        lines.append(f"{indent}refs: {', '.join(r for r in refs if '/' not in r)}")
+    return lines
 
 
 def _own_form(item: Item) -> List[Dict[str, Any]]:
@@ -109,11 +175,14 @@ def _reply(task: Mapping[str, Any], key: str,
         if r not in refs:
             refs.append(r)
     expanded = []
+    gits = step_gits(task.get("entries") or [])
     for r in refs:
         if r.startswith("@") and r[1:] in items:
             rep = reports.get(r[1:]) or {}
+            git = gits.get(r[1:])
             expanded.append({"ref": r, "item": r[1:], "report": rep.get("id"), "summary": rep.get("summary"),
-                             "refs": [x for x in rep.get("refs") or [] if x != rep.get("id")]})
+                             "refs": [x for x in rep.get("refs") or [] if x != rep.get("id")],
+                             **({"git": git} if git else {})})
         else:
             expanded.append({"ref": r})
     return {**got, "expanded": expanded}
@@ -249,17 +318,11 @@ def after_lines(after: Any) -> List[str]:
     after = thaw(after) or []
     if not after:
         return ["It waits for no other item."]
-    out = ["What the items it waits for reported (`blast bb ref <id>` for the record, "
-           "`blast bb ref refs/<file>` for a handoff):"]
+    out = ["What the items it waits for reported: the summary, the diff it made (`blast bb ref <diff>` to read it), "
+           "its form, and any handoff (`blast bb ref <id>` for the record):"]
     for a in after:
-        refs = [r for r in a.get("refs") or [] if r != a.get("report")]
-        where = f"REPORT {a['report']}" if a.get("report") else "no REPORT"
-        if refs:
-            where += f"; refs: {', '.join(refs)}"
-        out.append(f"- `{a.get('item')}` ({where}):")
-        out.append(_indent(a.get("summary") or "(no summary)", "    "))
-        for name, value in (a.get("form") or {}).items():  # the latest snapshot of its form
-            out.append(_indent(f"{name}: {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}", "    "))
+        out.append(f"- `{a.get('item')}` ({'REPORT ' + a['report'] if a.get('report') else 'no REPORT'}):")
+        out += step_output_lines(a)
     return out
 
 
@@ -296,9 +359,8 @@ def expanded_lines(expanded: Any) -> List[str]:
             if not e.get("report"):
                 out.append(f"- `{ref}`: item `{e['item']}` has no REPORT yet.")
                 continue
-            hand = f"; handoff: {', '.join(e['refs'])}" if e.get("refs") else ""
-            out.append(f"- `{ref}`: the latest REPORT of `{e['item']}` ({e['report']}{hand}):")
-            out.append(_indent(e.get("summary") or "(no summary)", "    "))
+            out.append(f"- `{ref}`: the latest REPORT of `{e['item']}` ({e['report']}):")
+            out += step_output_lines(e)
         elif ref and not any(c.isspace() for c in ref):
             out.append(f"- `{ref}`: read it with `blast bb ref {ref}`.")
     return ["What the reply points at:"] + out if out else []
@@ -464,7 +526,21 @@ def item_line(it: Mapping[str, Any]) -> str:
     line = f"- `{it.get('key')}` {it.get('role')}, {it.get('state')}{after}: {it.get('title')}"
     if it.get("result"):
         line += f"\n    {'blocked' if it.get('state') == 'blocked' else 'report'}: {it['result']}"
+    d = diff_line(it.get("git"))
+    if d:
+        line += f"\n    {d}"
     return line
+
+
+def total_line(total: Any) -> Optional[str]:
+    """``task changes: N files, +a/-b across K steps`` (``task_total``), or None when nothing changed."""
+    total = thaw(total) or {}
+    n = len(total.get("files") or [])
+    if not n:
+        return None
+    k = int(total.get("steps") or 0)
+    return (f"task changes: {n} file{'' if n == 1 else 's'}, +{total.get('added') or 0}/-{total.get('deleted') or 0}"
+            f" across {k} step{'' if k == 1 else 's'} (each step's `diff:` ref has its part)")
 
 
 def director_prompt(ctx: RunContext) -> str:
@@ -494,11 +570,15 @@ def director_prompt(ctx: RunContext) -> str:
         lines += [f"- `{c.get('item')}`: {c.get('summary') or '(no summary)'}" for c in challenged]
     items = [it for it in thaw(work.get("items") or []) if it.get("key") != (ctx.item or work.get("item"))]
     lines += ["", "Items on the task:"] + ([item_line(it) for it in items] or ["(none yet)"])
+    tl = total_line(work.get("total"))
+    if tl:
+        lines.append(tl)
     required = _FINAL if final else _REPORT.get(kind, _REPORT["drained"])
     return read_prompt("planner", "plan_task.md").format(
         task=ctx.task, item=ctx.item or work.get("item"), kind=kind, details="\n".join(lines), required=required)
 
 
-__all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "director_prompt", "form_lines", "goal_body_lines",
+__all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "form_lines", "goal_body_lines",
            "input_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "payload_lines",
-           "reply_lines", "read_prompt", "retry_lines", "retry_note", "task_lines", "thaw", "worker_prompt"]
+           "reply_lines", "read_prompt", "retry_lines", "retry_note", "step_gits", "step_output_lines",
+           "task_lines", "task_total", "thaw", "total_line", "worker_prompt"]

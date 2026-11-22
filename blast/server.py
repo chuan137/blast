@@ -443,7 +443,8 @@ class _Handler(BaseHTTPRequestHandler):
         if t is None:
             raise HTTPError(404, f"unknown task {ident!r}")
         items = [{"item": i["key"], "title": i["title"], "files": len(g.get("files") or []),
-                  "added": g.get("added", 0), "deleted": g.get("deleted", 0), "diff_ref": g.get("diff_ref")}
+                  "added": g.get("added", 0), "deleted": g.get("deleted", 0), "diff_ref": g.get("diff_ref"),
+                  "shared": bool(g.get("shared")), "stat": g.get("stat")}
                  for i in t.get("items") or [] for g in [i.get("git") or {}] if g.get("diff_ref")]
         if key:
             it = next((i for i in items if i["item"] == key), None)
@@ -456,10 +457,12 @@ class _Handler(BaseHTTPRequestHandler):
                 text = dashboard.read_ref_diff(p.refs_dir, it["diff_ref"])["content"]
             except dashboard.ProjectFileError as e:
                 raise HTTPError(e.code, str(e))
-            self._json(200, gitstate._diff_result(t["id"], "run", text, item=key, items=items))
+            self._json(200, gitstate._diff_result(t["id"], "run", text, item=key, items=items,
+                                                  shared=it["shared"], stat=it["stat"], diff_ref=it["diff_ref"]))
             return
         if not t.get("worktree"):
-            raise HTTPError(404, f"task {t['id']} has no worktree")
+            self._json(200, gitstate._diff_result(t["id"], "none", "", items=items))
+            return
         res = gitstate.task_diff(p.roots, t["id"], t.get("merge"))
         res["items"] = items
         self._json(200, res)

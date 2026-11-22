@@ -13,7 +13,7 @@ const task = JSON.parse(process.env.TASK);
 const tick = () => new Promise(r => setTimeout(r, 0));
 const c = document.getElementById('c');
 const calls = [];
-const ctx = { openFile() {}, copyText() {}, openDiff() {}, fetchDiff() {}, submitItemAction() {},
+const ctx = { openFile() {}, copyText() {}, openDiff: (k, p) => calls.push(['diff', k, p]), submitItemAction() {},
   openItem: (k, o) => calls.push(['open', k, o]), submitForm: (k, b) => { calls.push(['submit', k, b]); return Promise.resolve(true); } };
 const model = (t, key) => {
   const it = L.itemByKey(t, key);
@@ -92,4 +92,15 @@ const viaParent = JSON.parse(JSON.stringify(plain));
 delete viaParent.items[0].by; viaParent.items[0].parent = 'planner@init';
 assert.equal(L.askerOf(viaParent, viaParent.items[0]).role, 'planner');
 assert.equal(L.askerOf(viaParent, { key: 'x' }).role, '');
+// a step's diff on the main timeline is one button into the Changes tab; no diff ref, no button; no inline diff
+const withDiff = JSON.parse(JSON.stringify(legacy));
+withDiff.items[0].git = { files: [{ path: 'a.py', added: 2, deleted: 1 }], added: 2, deleted: 1, diff_ref: 'refs/t/p.diff' };
+sb = await draw(withDiff, 'p');
+assert.match(sb.querySelector('.sb-diff').textContent, /1 file.*\+2.*−1/);
+assert.equal(sb.querySelector('details:not(.sb-spec)'), null, 'no inline diff block');
+click(sb.querySelector('.sb-diff'));
+assert.deepEqual(calls.pop(), ['diff', 'p', undefined]);
+delete withDiff.items[0].git.diff_ref;
+sb = await draw(withDiff, 'p');
+assert.equal(sb.querySelector('.sb-diff'), null);
 console.log('STORY OK');

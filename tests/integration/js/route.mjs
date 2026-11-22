@@ -13,7 +13,11 @@ const appScript = [...htmlText.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m 
 const body = htmlText.replace(/<script[\s\S]*?<\/script>/g, '').replace('</body>', () => '<script>' + appScript.replace(/<\/script>/g, '<\\/script>') + '</script></body>');
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0)); };
 
-async function open(hash) {
+const DIFF = { task: 't_plan', source: 'run', added: 4, deleted: 1, shared: false, items: [{ item: 'audit', title: 'Audit', files: 2, added: 4, deleted: 1 }],
+  files: [{ path: 'calc.py', status: 'modified', binary: false, added: 3, deleted: 1, hunks: [{ header: '@@ -1 +1,3 @@', lines: [
+    { type: 'del', text: 'a', old: 1, new: null }, { type: 'add', text: 'b', old: null, new: 1 }, { type: 'add', text: 'c', old: null, new: 2 }, { type: 'add', text: 'd', old: null, new: 3 }] }] },
+  { path: 'docs/n.md', status: 'added', binary: false, added: 1, deleted: 0, hunks: [{ header: '@@ -0,0 +1 @@', lines: [{ type: 'add', text: 'n', old: null, new: 1 }] }] }] };
+async function open(hash, width) {
   const dom = new JSDOM(body, { url: 'http://localhost/?project=demo' + hash, runScripts: 'dangerously', pretendToBeVisual: true,
     beforeParse(w) {
       globalThis.window = w; globalThis.document = w.document;
@@ -22,8 +26,10 @@ async function open(hash) {
       w.Element.prototype.scrollTo = function () {}; w.Element.prototype.scrollIntoView = function () {};
       w.ResizeObserver = class { observe() {} disconnect() {} }; w.IntersectionObserver = class { observe() {} disconnect() {} };
       w.EventSource = class { close() {} };
+      if (width) Object.defineProperty(w, 'innerWidth', { configurable: true, get: () => width });
       w.fetch = url => /api\/projects/.test(url) ? json({ projects: [{ id: 'demo', name: 'demo' }] })
-        : /api\/state/.test(url) ? json(state) : Promise.reject(new Error('unexpected fetch ' + url));
+        : /api\/state/.test(url) ? json(state)
+        : /api\/diff/.test(url) ? json(/item=/.test(url) ? DIFF : { ...DIFF, source: 'none', files: [], added: 0, deleted: 0 }) : Promise.reject(new Error('unexpected fetch ' + url));
     } });
   const w = dom.window;
   w.blastUI = blastUI; Object.assign(w, blastUI.lib);
@@ -84,4 +90,32 @@ assert.ok(w.document.getElementById('view-audit').classList.contains('hidden'));
 w = await open('#' + pick);
 w.document.getElementById('settings-btn').click(); await settle();
 assert.equal(w.location.hash, '#' + pick + '?view=settings', 'the gear opens the settings page and writes the URL');
+// openDiff: one route into the Changes tab. It opens a closed panel, widens it to a reading width, renders every
+// file at once (no per-file click), focuses the named file and writes source + file into the URL; reload restores it.
+w = await open('#t_plan', 1600);
+if (w.eval('rightInspectorOpen')) { w.toggleRightInspector(); await settle(); }
+assert.equal(w.eval('rightInspectorOpen'), false);
+w.openDiff('audit', 'docs/n.md'); await settle(); await new Promise(r => setTimeout(r, 30)); await settle();
+assert.equal(w.eval('rightInspectorOpen'), true, 'openDiff opens a closed panel');
+assert.equal(w.eval('rightTab'), 'changes');
+assert.ok(w.eval('panelPrefWidth') >= 640, 'the panel widens to a reading width');
+assert.ok(parseInt(w.document.getElementById('right-inspector').style.width, 10) >= 640);
+const rc = w.document.getElementById('right-changes');
+assert.ok(!rc.classList.contains('hidden'));
+assert.equal(rc.querySelectorAll('.dv-file').length, 2, 'all files render at once');
+assert.equal(rc.querySelectorAll('.dv-jump-f').length, 2, 'with the file-jump strip');
+assert.ok(rc.querySelector('.dv-fold-all') && rc.querySelector('.dv-wrap') && rc.querySelector('.dv-wide'), 'and the toggles');
+assert.equal(w.location.hash, '#t_plan?tab=changes&diff=audit&file=docs%2Fn.md', 'the URL names the source and file');
+// Wide goes wider and back
+const before = w.eval('panelPrefWidth');
+rc.querySelector('.dv-wide').click(); await settle();
+assert.ok(w.eval('panelPrefWidth') > before && w.eval('diffWidth.wide'));
+rc.querySelector('.dv-wide').click(); await settle();
+assert.equal(w.eval('diffWidth.wide'), false);
+// a reloaded URL restores the source and the tab
+w = await open('#t_plan?tab=changes&diff=audit&file=calc.py', 1600); await new Promise(r => setTimeout(r, 30)); await settle();
+assert.equal(w.eval('rightTab'), 'changes');
+assert.equal(w.eval("CHANGES['t_plan'].source"), 'audit');
+assert.equal(w.eval("CHANGES['t_plan'].focus.path"), 'calc.py');
+assert.equal(w.document.querySelectorAll('#right-changes .dv-file').length, 2);
 console.log('ROUTE OK'); process.exit(0);

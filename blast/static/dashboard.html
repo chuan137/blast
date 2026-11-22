@@ -78,6 +78,18 @@
       --code-fg: #27272a;
       --code-bg: rgba(0, 0, 0, 0.045);
       --code-border: rgba(0, 0, 0, 0.08);
+      /* the diff view (app/changes.js): row tints, the stronger gutter beside them, hunk and header bands */
+      --diff-add-fg: #1a7f37;
+      --diff-del-fg: #cf222e;
+      --diff-add-bg: #e9f7ee;
+      --diff-add-gutter: #cdefd8;
+      --diff-del-bg: #fdeeee;
+      --diff-del-gutter: #fad4d6;
+      --diff-hunk-bg: #f1f5fd;
+      --diff-hunk-fg: #57606a;
+      --diff-head-bg: #f8f8f9;
+      --diff-ln-fg: #9ea4ad;
+      --diff-badge-mod: #9a6700;
     }
 
     html.dark {
@@ -100,6 +112,17 @@
       --code-fg: #e4e4e7;
       --code-bg: rgba(255, 255, 255, 0.06);
       --code-border: rgba(255, 255, 255, 0.1);
+      --diff-add-fg: #4ade80;
+      --diff-del-fg: #f87171;
+      --diff-add-bg: #142a20;
+      --diff-add-gutter: #1b3d2b;
+      --diff-del-bg: #2f181b;
+      --diff-del-gutter: #462025;
+      --diff-hunk-bg: #161d2b;
+      --diff-hunk-fg: #8b95a5;
+      --diff-head-bg: #171a21;
+      --diff-ln-fg: #5b6270;
+      --diff-badge-mod: #d29922;
     }
 
     body {
@@ -425,21 +448,6 @@
     .sb-btn.is-ghost { border-color: transparent; background: transparent; color: var(--text-faint); }
     .sb-btn.is-ghost:hover { color: var(--text-main); }
     .sb-spec-label { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 2px; }
-    .sb-changes { margin-top: 4px; font-size: 12.5px; color: var(--text-sub); }
-    .sb-changes > summary { cursor: pointer; color: var(--text-faint); display: flex; align-items: center; gap: 6px; line-height: 1.5; }
-    .sb-changes > summary:hover { color: var(--text-main); }
-    .sb-changes > summary::before { content: '▸'; font-size: 10px; transition: transform .15s; flex-shrink: 0; }
-    .sb-changes[open] > summary::before { transform: rotate(90deg); }
-    .sb-changes .ch-add, .wt-badge .ch-add, .th-changes .ch-add { color: var(--accent-green); }
-    .sb-changes .ch-del, .wt-badge .ch-del, .th-changes .ch-del { color: #e5534b; }
-    .ch-files { margin: 6px 0 0 0; display: grid; gap: 1px; font: 11.5px ui-monospace, monospace; }
-    .ch-file { display: flex; gap: 8px; } .ch-file span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .ch-diff { margin: 6px 0 0 0; padding: 8px 0; max-height: 420px; overflow: auto; border-radius: 8px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); font: 11.5px/1.5 ui-monospace, monospace; user-select: text; }
-    .ch-diff > div { padding: 0 10px; white-space: pre; }
-    .ch-diff .d-add { color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 10%, transparent); }
-    .ch-diff .d-del { color: #e5534b; background: color-mix(in srgb, #e5534b 10%, transparent); }
-    .ch-diff .d-hunk { color: var(--text-faint); } .ch-diff .d-file { color: var(--text-main); font-weight: 600; }
-    .wt-badge { font-size: 11.5px; color: var(--text-faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
     .sb-files { margin: 8px 0 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
     /* Tier 1: Logic / planner routing steps — hidden by default once real steps exist; toggled via View menu (P) */
     .sb-logic { padding-top: 3px; padding-bottom: 5px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
@@ -501,6 +509,32 @@
     .sb-result .sb-tag { display: none; }
     .sb-result .sb-out { margin-top: 6px; font-size: 13px; line-height: 1.65; color: var(--text-main); }
     .sb-result .sb-out p, .sb-result .sb-out .rich p { color: var(--text-main); }
+    /* The Result's parts (story.js ResultParts): Changes row, Deliverables, chips, then the handoff, quieter */
+    .sb-result .sr-label { flex-shrink: 0; width: 84px; padding-top: 3px; font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--text-faint); }
+    .sr-changes, .sr-deliv, .sr-handoff { display: flex; align-items: flex-start; gap: 10px; margin-top: 10px; padding-top: 10px;
+      border-top: 1px solid color-mix(in srgb, var(--accent-green) 18%, var(--border-subtle)); }
+    .sr-changes { align-items: center; }
+    .sr-stat { flex: 1; min-width: 0; font: 500 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-sub); }
+    .sr-stat .sr-sep { color: var(--text-faint); }
+    .sr-review { flex-shrink: 0; }
+    .sr-list { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .sr-file { display: flex; align-items: center; gap: 8px; width: 100%; padding: 3px 6px; margin-left: -6px; border-radius: 6px; text-align: left;
+      font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-main); background: none; border: 0; cursor: pointer; }
+    .sr-file:hover { background: color-mix(in srgb, var(--accent-green) 10%, transparent); }
+    .sr-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sr-dir { color: var(--text-faint); }
+    .sr-num { flex-shrink: 0; font-size: 11px; }
+    .sr-more { align-self: flex-start; padding: 2px 0; font-size: 12px; color: var(--accent-blue); background: none; border: 0; cursor: pointer; }
+    .sr-field { display: flex; gap: 8px; padding: 2px 0; font-size: 12.5px; line-height: 1.55; color: var(--text-main); }
+    .sr-flabel { flex-shrink: 0; font-weight: 600; color: var(--text-sub); }
+    .sr-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .sr-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      color: var(--text-sub); background: var(--bg-elevated); border: 1px solid var(--border-subtle); }
+    .sr-chip code { font-size: 10.5px; font-weight: 500; }
+    .sr-chip.is-merge, .sr-chip.is-pass { color: var(--accent-green); border-color: color-mix(in srgb, var(--accent-green) 40%, transparent); }
+    .sr-chip.is-fail, .sr-chip.is-warn { color: var(--accent-amber); border-color: color-mix(in srgb, var(--accent-amber) 40%, transparent); }
+    .sr-handoff { opacity: .75; }
+    .sr-handoff .sr-hfiles { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; }
     .sb-sep { display: flex; align-items: center; gap: 12px; margin: 14px 0 4px var(--text-x); font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); }
     .sb-sep::after { content: ''; flex: 1; height: 1px; border-top: 1px dashed color-mix(in srgb, var(--text-faint) 35%, transparent); }
     .evt.is-quiet { margin-top: 4px; margin-bottom: 4px; opacity: .7; }
@@ -839,8 +873,6 @@
     .th-fail .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
     .th-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 8px; }
     .th-file-links { display: contents; }
-    .th-changes { font-size: 12.5px; color: var(--text-faint); }
-    button.th-changes:hover { color: var(--text-main); }
     .th-working { font-size: 12px; color: var(--accent-blue); display: inline-flex; align-items: center; gap: 4px; }
     .th-working .dots i { background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
     .th-tag { font-size: 11px; color: var(--text-faint); border: 1px solid var(--border-subtle); border-radius: 999px; padding: 0 7px; line-height: 17px; }
@@ -1012,27 +1044,64 @@
     .rt-tab:hover::after { background: color-mix(in srgb, var(--text-faint) 45%, transparent); }
     .rt-tab.is-active { color: var(--text-main); font-weight: 600; }
     .rt-tab.is-active::after { background: var(--text-main); }
-    .ch { padding: 10px 14px 20px; font-size: 12px; }
-    .ch-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-bottom: 8px; }
-    .ch-src { color: var(--text-faint); font-size: 11px; }
-    .ch-stat { font-variant-numeric: tabular-nums; font-family: ui-monospace, Menlo, monospace; }
-    .ch-add { color: #1a7f37; } .ch-del { color: #cf222e; }
-    .ch-pick { width: 100%; margin-bottom: 8px; font-size: 12px; padding: 3px 4px; background: var(--bg-elevated); color: var(--text-main); border: 1px solid var(--border-medium); border-radius: 6px; }
-    .ch-list { list-style: none; margin: 0 0 12px; padding: 0; }
-    .ch-list li { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
-    .ch-list a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
-    .ch-file { border: 1px solid var(--border-subtle); border-radius: 6px; margin-bottom: 12px; overflow: hidden; }
-    .ch-file-h { display: flex; gap: 8px; align-items: center; padding: 5px 8px; background: var(--bg-elevated); }
-    .ch-file-h b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; font-weight: 500; }
-    .ch-st, .ch-note { color: var(--text-faint); font-size: 11px; padding: 0 2px; }
-    .ch-hh { padding: 2px 8px; color: var(--text-faint); background: color-mix(in srgb, var(--accent-blue, #0969da) 8%, transparent); font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
-    .ch-hunk { overflow-x: auto; }
-    .ch-line { display: flex; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; white-space: pre; min-width: max-content; }
-    .ch-line code { font: inherit; }
-    .ch-n { width: 36px; flex-shrink: 0; text-align: right; padding-right: 6px; color: var(--text-faint); user-select: none; }
-    .ch-sg { width: 14px; flex-shrink: 0; text-align: center; }
-    .ch-line.is-add { background: color-mix(in srgb, #2da44e 16%, transparent); }
-    .ch-line.is-del { background: color-mix(in srgb, #cf222e 14%, transparent); }
+    /* ---- The diff view (app/changes.js): one component, the Changes tab. Bar + jump strip fixed, files scroll. ---- */
+    #right-changes:not(.hidden) { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    .dv { display: flex; flex-direction: column; flex: 1; min-height: 0; font-size: 12px; color: var(--text-body); }
+    .dv-bar { flex-shrink: 0; padding: 10px 14px 8px; display: flex; flex-direction: column; gap: 7px; border-bottom: 1px solid var(--border-subtle); background: var(--bg-surface); }
+    .dv-bar-r1, .dv-bar-r2 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+    .dv-pick { flex: 1 1 180px; min-width: 0; max-width: 100%; font-size: 12px; padding: 4px 6px; background: var(--bg-elevated); color: var(--text-main);
+      border: 1px solid var(--border-medium); border-radius: 6px; }
+    .dv-sum { white-space: nowrap; color: var(--text-sub); } .dv-sum b { color: var(--text-main); font-weight: 600; }
+    .dv-pill { font-size: 10.5px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border-medium); color: var(--text-sub); white-space: nowrap; }
+    .dv-btn { font-size: 11.5px; padding: 2px 9px; border-radius: 6px; border: 1px solid var(--border-medium); background: var(--bg-surface); color: var(--text-sub); cursor: pointer; }
+    .dv-btn:hover { color: var(--text-main); background: var(--bg-elevated); }
+    .dv-btn.is-on { color: var(--text-main); background: var(--bg-elevated); border-color: var(--text-faint); font-weight: 600; }
+    .dv-shared { font-size: 11.5px; padding: 5px 9px; border-radius: 6px; color: #92400e; background: rgba(245, 158, 11, .1); border: 1px solid rgba(245, 158, 11, .3); }
+    html.dark .dv-shared { color: var(--accent-amber); }
+    .dv-stat { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .dv-a { color: var(--diff-add-fg); } .dv-d { color: var(--diff-del-fg); }
+    .dv-muted { color: var(--text-faint); font-size: 11px; }
+    .dv-badge { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 15px; height: 15px; border-radius: 4px;
+      font: 700 9.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--diff-badge-mod); border: 1px solid currentColor; }
+    .dv-badge.is-added { color: var(--diff-add-fg); } .dv-badge.is-deleted { color: var(--diff-del-fg); } .dv-badge.is-renamed { color: var(--accent-blue); }
+    .dv-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: ltr; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+    .dv-dir { color: var(--text-faint); } .dv-path b { color: var(--text-main); font-weight: 600; }
+    .dv-jump { flex-shrink: 0; padding: 6px 14px; border-bottom: 1px solid var(--border-subtle); background: var(--bg-surface); }
+    .dv-jump-t { font-size: 11px; color: var(--text-faint); display: inline-flex; gap: 5px; cursor: pointer; text-transform: uppercase; letter-spacing: .04em; }
+    .dv-jump-t:hover { color: var(--text-main); }
+    .dv-jump ul { list-style: none; margin: 4px 0 0; padding: 0; max-height: 132px; overflow-y: auto; }
+    .dv-jump-f { display: flex; align-items: center; gap: 7px; padding: 2px 4px; border-radius: 5px; color: inherit; text-decoration: none; }
+    .dv-jump-f:hover { background: var(--bg-elevated); }
+    .dv-jump-f .dv-path { flex: 1; } .dv-jump-f .dv-path b { font-weight: 500; }
+    .dv-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 14px 24px; }
+    .dv-note { padding: 14px 4px; color: var(--text-faint); font-size: 12px; } .dv-note.is-err { color: var(--diff-del-fg); }
+    .dv-file { border: 1px solid var(--border-medium); border-radius: 8px; margin-bottom: 12px; background: var(--bg-surface); }
+    .dv-file-h { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 7px; padding: 6px 10px; cursor: pointer; user-select: none;
+      background: var(--diff-head-bg); border-bottom: 1px solid var(--border-subtle); border-radius: 8px 8px 0 0; }
+    .dv-file.is-collapsed .dv-file-h { border-bottom-color: transparent; border-radius: 8px; }
+    .dv-file-h .dv-path { flex: 1; }
+    .dv-chev { width: 10px; font-size: 10px; color: var(--text-faint); flex-shrink: 0; }
+    .dv-from { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-faint); white-space: nowrap; }
+    .dv-fstat { flex-shrink: 0; }
+    .dv-more { display: block; width: 100%; padding: 7px; font-size: 11.5px; color: var(--accent-blue); cursor: pointer; border-top: 1px solid var(--border-subtle); }
+    .dv-scroll { overflow-x: auto; border-radius: 0 0 8px 8px; }
+    .dv-lines { display: grid; min-width: 100%; width: max-content; font: 11.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .dv.is-wrap .dv-lines { width: 100%; }
+    .dv-h { display: contents; }
+    .dv-hunk { display: flex; gap: 8px; padding: 3px 10px; background: var(--diff-hunk-bg); color: var(--diff-hunk-fg); font-size: 11px; white-space: nowrap; }
+    .dv-hunk-r { font-weight: 600; } .dv-hunk-c { color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; }
+    .dv-row { display: grid; grid-template-columns: calc(var(--dv-ln) + 14px) calc(var(--dv-ln) + 14px) 18px minmax(0, 1fr); }
+    .dv-ln { position: sticky; z-index: 1; padding: 0 7px; text-align: right; color: var(--diff-ln-fg); user-select: none; background: var(--bg-surface); font-variant-numeric: tabular-nums; }
+    .dv-ln::before { content: attr(data-n); }
+    .dv-ln:first-child { left: 0; } .dv-ln + .dv-ln { left: calc(var(--dv-ln) + 14px); border-right: 1px solid var(--border-subtle); }
+    .dv-sg { text-align: center; user-select: none; color: var(--text-faint); }
+    .dv-code { font: inherit; padding: 0 12px 0 2px; white-space: pre; color: var(--code-fg); background: none; border: 0; }
+    .dv.is-wrap .dv-code { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .dv-row.is-add { background: var(--diff-add-bg); } .dv-row.is-add .dv-ln { background: var(--diff-add-gutter); color: var(--diff-add-fg); }
+    .dv-row.is-add .dv-sg { color: var(--diff-add-fg); }
+    .dv-row.is-del { background: var(--diff-del-bg); } .dv-row.is-del .dv-ln { background: var(--diff-del-gutter); color: var(--diff-del-fg); }
+    .dv-row.is-del .dv-sg { color: var(--diff-del-fg); }
+    .dv-row.is-note .dv-code { color: var(--text-faint); font-style: italic; }
     .rt-tab .c { font-size: 10.5px; color: var(--text-faint); font-weight: 500; }
     body.rt-on-timeline #file-tabs { opacity: 0; pointer-events: none; }
     .rt-list { padding: 6px 14px; }
@@ -1074,7 +1143,8 @@
     .rt-art.is-diff .rt-art-from { color: var(--accent-green); }
     .sb-diff { margin-top: 4px; font-size: 12.5px; color: var(--text-faint); cursor: pointer; }
     .sb-diff:hover { color: var(--text-main); }
-    .sb-diff .ch-add { color: var(--accent-green); } .sb-diff .ch-del { color: #e5534b; }
+    .sb-diff .dv-a { color: var(--diff-add-fg); } .sb-diff .dv-d { color: var(--diff-del-fg); }
+    .th-diff { margin-top: 0; }
     .rt-art:hover { background: var(--bg-elevated); }
     .rt-art svg { width: 13px; height: 13px; fill: none; stroke: var(--text-sub); stroke-width: 1.6; flex-shrink: 0; }
     .rt-art-i { width: 13px; text-align: center; color: var(--text-sub); }
@@ -1499,6 +1569,7 @@
       renderTaskHeader();
       renderActiveView();
       populateInspectorFiles();
+      loadChanges();   // the viewed task's Changes total (the Result card's numbers)
     }
 
     // Center bar breadcrumb + task intro
@@ -1749,10 +1820,9 @@
     // What thread components call back into
     var STREAM_CTX = {
       submitForm: submitForm,
-      openDiff: function(k) { openDiff(k); },
+      openDiff: function(k, p) { openDiff(k, p); },
       copyText: function(t) { copyText(t); },
       openFile: function(k) { openWorkspaceFile(k); },
-      fetchDiff: function(ref) { fetchDiff(ref); },
       submitItemAction: function(t, k, a) { submitItemAction(t, k, a); },
       // opts.focus: put the cursor in the thread's composer (Reply in thread, Answer, Reject…, Drop…)
       openItem: function(k, opts) { openItem(k, opts); },
@@ -1859,25 +1929,18 @@
       }).catch(function(err) { showToast('Server error: ' + err.message); });
     }
 
-    // Git changes of an item's latest run: a compact line that opens to files + the unified diff
-    // (refs/<task>/<item>.diff, fetched when opened and cached).
-    function fetchDiff(ref) {
-      var diffs = window.blastUI.store.diffs;
-      if (diffs.peek(ref) !== undefined) return;
-      diffs.set(ref, { loading: true });
-      fetch('/api/file?' + (currentProjectId ? 'project=' + encodeURIComponent(currentProjectId) + '&' : '') + 'path=' + encodeURIComponent(ref))
-        .then(function(r) { return r.json().then(function(b) { return r.ok ? { content: b.content } : { error: (b && b.error) || 'HTTP ' + r.status }; }); })
-        .catch(function() { return { error: 'Could not reach blast-server' }; })
-        .then(function(d) { diffs.set(ref, d); });
-    }
-
-
     // The Changes tab's data (/api/diff): per task { total, runs: {item: diff}, source: '' | item key }, fetched
     // when the task is shown or the tab opened and again on each refresh.
+    // focus: { path, seq } the file the view scrolls to (seq bumps so the same file can be re-focused).
     var CHANGES = {};
-    function hasChanges(task) { return !!(task && isServerMode && (task.worktree || task.merge)); }
+    function changesOf(tid) { return CHANGES[tid] || (CHANGES[tid] = { total: null, runs: {}, source: '', focus: { path: '', seq: 0 } }); }
+    // A task has a Changes tab when it has a worktree, a merge, or any step recorded a diff.
+    function hasChanges(task) {
+      return !!(task && isServerMode && (task.worktree || task.merge ||
+        (task.items || []).some(function(it) { return it.git && it.git.diff_ref; })));
+    }
     function fetchChanges(tid, item) {
-      var c = CHANGES[tid] || (CHANGES[tid] = { total: null, runs: {}, source: '' });
+      var c = changesOf(tid);
       var slot = item ? c.runs : c, k = item || 'total';
       if (slot[k] && slot[k].loading) return;
       fetch('/api/diff?' + (currentProjectId ? 'project=' + encodeURIComponent(currentProjectId) + '&' : '') + 'task=' + encodeURIComponent(tid) +
@@ -1886,7 +1949,6 @@
         .catch(function() { return { error: 'Could not reach blast-server' }; })
         .then(function(d) {
           slot[k] = d;
-          if (tid === currentTaskId && String(currentFileKey).indexOf('diff:') === 0) displayFileContent(currentFileKey);
           if (tid === currentTaskId && rightTab === 'changes') renderActiveView();
           else if (tid === currentTaskId && !item) renderActiveView();
         });
@@ -1912,6 +1974,10 @@
       var blocks = newStreamBlocks(), fresh = 0;
       // what waits for you is flagged in the task list and on its row in the right timeline, not repeated here
       var story = storyItems(task), placed = {};
+      // The Result card (lib/models.js resultParts): its numbers come from the Changes total once loaded
+      var ch = CHANGES[task.id], ropts = { total: ch && ch.total && !ch.total.error ? ch.total : null };
+      var resolve = closingResolve(task), resultOut = null, closes = {};
+      entriesOf(task).forEach(function(e) { if (e.action === 'REPORT' && e.close) closes[e.id] = 1; });
       var mark = function(out, key) {
         if (seen && !seen[key]) { fresh++; out = markNew(out); }
         nextSeen[key] = 1;
@@ -1931,8 +1997,13 @@
         var out, key;
         if (it.kind === 'entry' && it.e.kind === 'event' && it.e.id && !(it.e.reason || '').trim()) { pend.push(it.e); return; }
         flush();
+        if (it.kind === 'entry' && it.e.action === 'RESOLVE_TASK' && (it.e === resolve || (it.e.refs || []).some(function(r) { return closes[r]; }))) {
+          return;   // the close is the Result card at the bottom (or the planner's Result block already says it)
+        }
         if (it.kind === 'block') {
-          out = renderStoryBlock(task, it); key = 'item:' + it.it.key;
+          out = renderStoryBlock(task, it, ropts); key = 'item:' + it.it.key;
+          // a resolved task ends with its Result
+          if (out.model.result && task.status !== 'EXPLORING') { resultOut = { key: key, out: out }; return; }
         } else if (it.kind === 'card') {
           out = renderAgentCard(task, it); key = it.run.started;
         } else if (it.kind === 'quiet') {
@@ -1951,11 +2022,13 @@
         if (under && story.nested[under]) {
           placed[under] = 1;
           story.nested[under].forEach(function(qb) {
-            blocks.add('q:' + qb.it.key, mark(renderStoryBlock(task, qb), 'item:' + qb.it.key));
+            blocks.add('q:' + qb.it.key, mark(renderStoryBlock(task, qb, ropts), 'item:' + qb.it.key));
           });
         }
       });
       flush();
+      if (!resultOut && resolve) resultOut = { key: 'result:' + resolve.id, out: renderResolveResult(task, resolve, ropts) };
+      if (resultOut) blocks.add('p:' + resultOut.key, mark(resultOut.out, resultOut.key));
       // a question whose message is not drawn here stays a block of its own
       Object.keys(story.nested).forEach(function(k) { if (!placed[k]) story.future = story.future.concat(story.nested[k]); });
       if (story.future.length) {  // what waits for a person, then what the plan does next, below the present
@@ -1963,7 +2036,7 @@
         var planned = story.future.filter(function(b) { return storyState(b.it) !== 'you'; });
         waiting.concat(planned).forEach(function(b, i) {
           if (planned.length && i === waiting.length) blocks.add('planned-sep', { kind: 'sep', model: { label: 'Planned', cls: 'is-plan' } });
-          blocks.add('f:' + b.it.key, mark(renderStoryBlock(task, b), 'item:' + b.it.key));
+          blocks.add('f:' + b.it.key, mark(renderStoryBlock(task, b, ropts), 'item:' + b.it.key));
         });
       }
       blocks.add('tail', renderPlanTail(task));
@@ -2004,7 +2077,7 @@
       if (r && !r.item) {
         var mode = readRouteView();
         if (mode !== currentViewMode) { currentItemKey = null; switchViewMode(mode); }
-      } else if (r) rightTab = routeTab(parseRouteView(window.location.hash).tab);
+      } else if (r) readRouteTab(parseRouteView(window.location.hash));
       if (!r) { if (currentItemKey) { currentItemKey = null; renderActiveView(); } return; }
       var task = findTaskByRef(r.task);
       if (!task) return;  // not loaded yet: the first load reads the route itself
@@ -2024,12 +2097,21 @@
     }
 
     // The URL for a task/item, with the page and right-panel tab that are showing (`?view=audit&tab=files`).
-    function routeFor(tid, key) { return itemRoute(tid, key) + routeQuery(key ? 'THREAD' : currentViewMode, rightTab); }
+    function routeFor(tid, key) {
+      var c = CHANGES[tid];
+      return itemRoute(tid, key) + routeQuery(key ? 'THREAD' : currentViewMode, rightTab, c ? { source: c.source, path: c.focus.path } : null);
+    }
+    // The right-panel tab the URL names; on Changes also its source and file (applied when the task's panel draws).
+    var routeDiff = null;
+    function readRouteTab(v) {
+      rightTab = routeTab(v.tab);
+      routeDiff = rightTab === 'changes' ? { source: v.diff, path: v.file } : null;
+    }
     function syncRoute() { if (currentTaskId) writeRoute(routeFor(currentTaskId, currentItemKey), true); }
     // Take the page and right-panel tab the URL names (no render).
     function readRouteView() {
       var v = parseRouteView(window.location.hash);
-      rightTab = routeTab(v.tab);
+      readRouteTab(v);
       return v.view === 'settings' ? 'SETTINGS' : v.view === 'audit' ? 'AUDIT' : v.view === 'timeline' ? 'TIMELINE' : 'THREAD';
     }
 
@@ -2093,7 +2175,7 @@
     }
 
     var ITEM_CTX = {
-      openDiff: function(k) { openDiff(k); },
+      openDiff: function(k, p) { openDiff(k, p); },
       openFile: function(k) { openWorkspaceFile(k); },
       fileModel: function(f) { return fileModel(f); },
       copyText: function(t) { copyText(t); },
@@ -2102,50 +2184,55 @@
       submitForm: submitForm,
     };
 
-    // The task's artifacts, the handoff docs and item diffs of every item (the open item's first).
-    function taskArtifacts(task, openKey) {
-      var out = [], seen = {};
-      workItemsOf(task).slice().sort(function(a, b) { return (b.key === openKey) - (a.key === openKey); }).forEach(function(it) {
-        threadArtifacts(it, itemThread(task, it.key)).forEach(function(a) { if (!seen[a.path]) { seen[a.path] = 1; out.push(a); } });
-      });
-      return out;
-    }
-    // A file of the Changes list opens its hunks as a file tab: key 'diff:<source>|<path>' (source '' = task total).
-    function diffKey(source, path) { return 'diff:' + (source || '') + '|' + path; }
-    function diffOfKey(key) {
-      var m = /^diff:([^|]*)\|(.*)$/.exec(key || '');
-      if (!m) return null;
-      var c = CHANGES[currentTaskId], d = c && (m[1] ? c.runs[m[1]] : c.total);
-      return { source: m[1], path: m[2], data: d || null, file: d && (d.files || []).find(function(f) { return f.path === m[2]; }) };
-    }
-    function openDiffFile(source, path) {
-      var key = diffKey(source, path);
-      tabsClosedForTask = null;
-      if (document.body.classList.contains('rt-on') && rightTab !== 'files') { rightTab = 'files'; syncRoute(); renderActiveView(); }
-      if (!rightInspectorOpen) toggleRightInspector();
-      if (openTabs.indexOf(key) === -1) {
-        var at = openTabs.indexOf(currentFileKey);
-        openTabs.splice(at === -1 ? openTabs.length : at + 1, 0, key);
-      }
-      currentFileKey = key;
-      renderTabs(); saveTabs(); populateInspectorFilesPicker();
-      displayFileContent(key, false, true);
-    }
-    // A diff entry opens the Changes tab on that item's run diff.
-    function openDiff(item) {
+    // The one route into a diff (Timeline .sb-diff, the thread's diff button, Right Timeline diff artifacts, Result):
+    // open the file panel if closed, switch it to Changes, set the source ('' = task total, else an item key) and
+    // the file to scroll to, widen the panel to a reading width, and sync the URL.
+    function openDiff(source, path) {
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!hasChanges(task)) return;
-      var c = CHANGES[task.id] || (CHANGES[task.id] = { total: null, runs: {}, source: '' });
-      c.source = item || '';
+      var c = changesOf(task.id);
+      c.source = source || '';
+      c.focus = { path: path || '', seq: c.focus.seq + 1 };
+      if (!rightInspectorOpen) toggleRightInspector();
+      widenForDiff();
       rightTab = 'changes'; syncRoute(); renderActiveView();
+    }
+
+    // Reading width for diffs: at least 640px or 52% of the window. openDiff widens a narrower panel once,
+    // unless the user dragged the panel since (their width wins); the Wide toggle goes wider and back.
+    var diffWidth = { prev: null, wide: false, userSized: false };
+    function diffReadWidth() { return Math.max(640, Math.round(window.innerWidth * 0.52)); }
+    function widenForDiff() {
+      if (diffWidth.userSized || diffWidth.wide || panelPrefWidth >= diffReadWidth()) return;
+      if (diffWidth.prev == null) diffWidth.prev = panelPrefWidth;
+      panelPrefWidth = diffReadWidth();
+      layoutPanels('resize');
+    }
+    function toggleDiffWide() {
+      if (diffWidth.wide) {
+        diffWidth.wide = false;
+        panelPrefWidth = diffWidth.prev != null ? diffWidth.prev : DEFAULT_PANEL_WIDTH;
+        diffWidth.prev = null;
+      } else {
+        if (diffWidth.prev == null) diffWidth.prev = panelPrefWidth;
+        diffWidth.wide = true;
+        panelPrefWidth = Math.max(diffReadWidth(), Math.round(window.innerWidth * 0.72));
+      }
+      layoutPanels('resize');
+      renderActiveView();
     }
 
     // The right panel's tab row and Timeline tab: the same on the main thread (openKey null) and on an item's thread.
     function renderRightPanel(task, openKey, thread) {
       var tabs = document.getElementById('right-tabs');
       if (!task || !isPlanTask(task)) return;
-      var ch = hasChanges(task) ? (CHANGES[task.id] || (CHANGES[task.id] = { total: null, runs: {}, source: '' })) : null;
+      var ch = hasChanges(task) ? changesOf(task.id) : null;
       if (!ch && rightTab === 'changes') rightTab = 'timeline';
+      if (ch && routeDiff) {   // a reloaded or pasted URL: its source and file
+        ch.source = routeDiff.source || '';
+        if (routeDiff.path) ch.focus = { path: routeDiff.path, seq: ch.focus.seq + 1 };
+        routeDiff = null;
+      }
       window.blastUI.renderRightTabs(tabs, {
         active: rightTab, timelineCount: workItemsOf(task).length, filesCount: openTabs.length,
         changesCount: ch ? (ch.total && ch.total.files ? ch.total.files.length : 0) : null,
@@ -2164,8 +2251,10 @@
         if (ch.source && !run) fetchChanges(task.id, ch.source);
         window.blastUI.renderChanges(document.getElementById('right-changes'), {
           data: ch.source ? run : ch.total, items: ch.total && ch.total.items || [], source: ch.source,
-          onPick: function(src) { ch.source = src; renderActiveView(); },
-          onOpenFile: function(path) { openDiffFile(ch.source, path); } });
+          focus: ch.focus, wide: diffWidth.wide, taskId: task.id,
+          onPick: function(src) { ch.source = src; ch.focus = { path: '', seq: ch.focus.seq }; syncRoute(); renderActiveView(); },
+          onFocus: function(path) { if (ch.focus.path !== path) { ch.focus = { path: path, seq: ch.focus.seq }; syncRoute(); } },
+          onWide: toggleDiffWide });
       } else {
         window.blastUI.clear(document.getElementById('right-changes'));
       }
@@ -2493,6 +2582,7 @@
       if (saved.closed && saved.task) tabsClosedForTask = saved.task;
       // Refs that are gone are dropped; workspace files are checked when shown.
       openTabs = saved.tabs.filter(function(k) {
+        // ('diff:' keys: per-file diff tabs saved before the Changes tab showed every file)
         return typeof k === 'string' && k.indexOf('diff:') !== 0 && (FILES_DATA[k] || (isServerMode && resolveFileKey(k) === null && k.indexOf('refs/') !== 0));
       });
       currentFileKey = openTabs.indexOf(saved.active) !== -1 ? saved.active : (openTabs[0] || null);
@@ -2650,7 +2740,6 @@
     function displayFileContent(key, fromFetch, opened) {
       const prevSig = shownSig;
       shownSig = null;  // set again once the file itself is drawn: any other view (diff, loading, none) clears it
-      if (String(key).indexOf('diff:') === 0) { displayDiffTab(key); return; }
       let file = FILES_DATA[key];
       const viewer = document.getElementById('inspector-file-content');
       const meta = document.getElementById('inspector-file-meta');
@@ -2774,22 +2863,6 @@
         });
         else if (!fromFetch || file.project_file) scroller.scrollTop = 0;
       }
-    }
-
-    // A diff tab: one file's hunks from /api/diff (fetched when the Changes list was not loaded yet).
-    function displayDiffTab(key) {
-      var d = diffOfKey(key), viewer = document.getElementById('inspector-file-content');
-      var meta = document.getElementById('inspector-file-meta');
-      document.getElementById('inspector-meta-row').classList.remove('is-merged');
-      meta.classList.remove('is-open', 'is-clipped');
-      var note = function(t) { window.blastUI.renderHtml(viewer, '<div class="p-4 text-center text-xs text-[var(--text-faint)]">' + escapeHtml(t) + '</div>'); };
-      window.blastUI.renderHtml(meta, '<span class="mono">' + escapeHtml(d ? d.path : key) + '</span><span class="dot-sep">·</span><span>diff</span>');
-      if (!d) { note('Diff not available.'); return; }
-      if (!d.data) { fetchChanges(currentTaskId, d.source || null); note('Loading…'); return; }
-      if (d.data.loading) { note('Loading…'); return; }
-      if (d.data.error) { note(d.data.error); return; }
-      if (!d.file) { note('This file is not in that diff.'); return; }
-      window.blastUI.renderDiffFile(viewer, { file: d.file });
     }
 
     function copyActiveFileContent() {
@@ -2940,6 +3013,7 @@
         document.body.classList.remove('resizing-col');
         inspector.style.transition = '';
         savePrefWidth(parseInt(inspector.style.width, 10));
+        diffWidth.userSized = true; diffWidth.wide = false; diffWidth.prev = null;
       }
 
       resizer.addEventListener('pointerup', stopDrag);

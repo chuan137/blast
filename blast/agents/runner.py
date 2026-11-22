@@ -247,7 +247,17 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
         raise SpawnFailed(str(e)) from e
 
 
-def run(
+def run(home: Path, project: str, assignment: RunAssignment, spec: RoleSpec, **kw: Any) -> Dict[str, Any]:
+    """Execute scheduler-approved work (see ``_run``), tracking it as live on its cwd so overlapping
+    runs in one worktree are recorded as ``shared``."""
+    tok = _track(str(Path(assignment.cwd).expanduser().resolve()))
+    try:
+        return _run(home, project, assignment, spec, _tok=tok, **kw)
+    finally:
+        _untrack(tok)
+
+
+def _run(
     home: Path,
     project: str,
     assignment: RunAssignment,
@@ -256,6 +266,7 @@ def run(
     popen: Callable[..., subprocess.Popen] = subprocess.Popen,
     live: Optional[LiveRuns] = None,
     validate: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    _tok: int = 0,
 ) -> Dict[str, Any]:
     """Execute scheduler-approved work and record the process lifecycle.
 
@@ -271,7 +282,7 @@ def run(
     eng = BlastEngine(str(home), project=project)
     box: Dict[str, Any] = {}
 
-    base = gitsnap.head(cwd)
+    base = gitsnap.tree(cwd)
 
     def launch(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
         reply = work.get("reply") if assignment.item else None
@@ -367,7 +378,7 @@ def run(
                 "result": str(error), "started": started["id"], "finished": finished,
                 "session_id": box["ctx"].session_id, "resumed": box["ctx"].resume}
 
-    return _execute(eng, box["ctx"], box["proc"], started, spec, live=live, base=base)
+    return _execute(eng, box["ctx"], box["proc"], started, spec, live=live, base=base, tok=_tok)
 
 
 def _execute(
@@ -379,6 +390,7 @@ def _execute(
     *,
     live: Optional[LiveRuns],
     base: Optional[str] = None,
+    tok: int = 0,
 ) -> Dict[str, Any]:
     project, task = ctx.project, ctx.task
     t0 = time.monotonic()
@@ -434,7 +446,7 @@ def _execute(
         proxy_usage = proxycost.fuller_usage(usage, seen)
         if proxy_usage:
             usage = proxy_usage
-    git = None if is_comment(ctx.work) else _record_git(eng, ctx, started, base)  # a comment turn writes nothing
+    git = None if is_comment(ctx.work) else _record_git(eng, ctx, started, base, _shared(tok))  # a comment turn writes nothing
     finished = eng.finish_run(task, started["id"], outcome, session_id=sid, cost_usd=cost,
                               data={"subtype": res.get("subtype"), "seconds": seconds,
                                     "returncode": proc.returncode,
@@ -497,21 +509,51 @@ def comment_ok(returncode: Optional[int], res: Mapping[str, Any]) -> bool:
             and bool(str(res.get("result") or "").strip()))
 
 
+_ACTIVE: Dict[int, Dict[str, Any]] = {}  # in-process runs now going, by token
+_ACTIVE_LOCK = threading.Lock()
+
+
+def _track(cwd: str) -> int:
+    """Register a run on ``cwd``; every other live run on the same cwd and this one are marked shared."""
+    with _ACTIVE_LOCK:
+        tok = max(_ACTIVE, default=0) + 1
+        mine = {"cwd": cwd, "shared": False}
+        for o in _ACTIVE.values():
+            if o["cwd"] == cwd:
+                o["shared"] = mine["shared"] = True
+        _ACTIVE[tok] = mine
+        return tok
+
+
+def _shared(tok: int) -> bool:
+    with _ACTIVE_LOCK:
+        return bool((_ACTIVE.get(tok) or {}).get("shared"))
+
+
+def _untrack(tok: int) -> None:
+    with _ACTIVE_LOCK:
+        _ACTIVE.pop(tok, None)
+
+
 def _record_git(eng: BlastEngine, ctx: RunContext, started: Dict[str, Any],
-                base: Optional[str]) -> Optional[Dict[str, Any]]:
-    """Harness-side git snapshot of the run's cwd: summary fields for AGENT_FINISHED, the full diff
-    in refs/<task>/<key>.diff. Nothing for a non-git cwd; never fails the run."""
+                base: Optional[str], shared: bool = False) -> Optional[Dict[str, Any]]:
+    """Harness-side git capture of the run's cwd: the tree pair and file summary for AGENT_FINISHED,
+    the full diff in refs/<task>/<key>.diff (only when something changed), both trees pinned under
+    refs/blast/. Nothing for a non-git cwd; never fails the run."""
     try:
         snap = gitsnap.snapshot(ctx.cwd, base)
         if snap is None:
             return None
         summary, diff = snap
         name = (ctx.item or started["id"]).replace("/", "_")
-        rel = f"refs/{ctx.task}/{name}.diff"
-        path = Path(eng.refs_dir).parent / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(diff, encoding="utf-8")
-        summary["diff_ref"] = rel
+        if summary["files"]:
+            rel = f"refs/{ctx.task}/{name}.diff"
+            path = Path(eng.refs_dir).parent / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(diff, encoding="utf-8")
+            summary["diff_ref"] = rel
+        summary["shared"] = shared
+        gitsnap.pin_refs(ctx.cwd, ctx.task, ctx.item or started["id"], summary["base_tree"], summary["tree"])
         return summary
     except Exception:
         log.exception("run %s: git snapshot failed", started.get("id"))

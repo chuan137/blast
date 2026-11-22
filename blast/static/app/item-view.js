@@ -2,7 +2,7 @@
 // then its discussion — replies with their quotes, the agent's comments, a divider per session. The page docks the composer under it.
 //
 // props: { task, item, thread (lib/thread.js itemThread), composerReason, ctx }
-// ctx: { openFile(key), fileModel(f), copyText(text) }
+// ctx: { openFile(key), openDiff(item), fileModel(f), copyText(text) }
 import { Fragment } from 'preact';
 import { html } from './html.js';
 import { expand } from './store.js';
@@ -30,12 +30,11 @@ function Gutter({ speaker }) {
   return html`<div class="th-gutter"><${SpeakerMark} speaker=${speaker} /></div>`;
 }
 
-function Changes({ git, ctx }) {
-  if (!git || !(git.files || []).length) return null;
-  const label = html`▸ Changes · ${plural(git.files.length, 'file')} <span class="ch-add">+${git.added || 0}</span> <span class="ch-del">−${git.deleted || 0}</span>`;
-  return git.diff_ref
-    ? html`<button type="button" class="th-changes" title=${'Open ' + git.diff_ref} onClick=${() => ctx.openFile(git.diff_ref)}>${label}</button>`
-    : html`<span class="th-changes">${label}</span>`;
+// A step's diff: one click opens it in the Changes tab (the one diff view, app/changes.js)
+function DiffLink({ git, item, ctx }) {
+  if (!git || !git.diff_ref || !(git.files || []).length || !item) return null;
+  return html`<button type="button" class="sb-diff th-diff" data-diff=${item} title="Open this diff in the Changes tab"
+    onClick=${() => ctx.openDiff(item)}>± ${plural(git.files.length, 'file')} · <span class="dv-a">+${git.added || 0}</span> <span class="dv-d">−${git.deleted || 0}</span></button>`;
 }
 
 function Failure({ t }) {
@@ -89,7 +88,7 @@ function Turn({ t, folded, itemKey, taskId, ctx }) {
       ${note ? html`<div class="th-text th-faint" dangerouslySetInnerHTML=${raw(renderInline(String(note.summary || '')))}></div>` : null}
       ${t.outcome === 'ran' && !t.failure ? html`<div class="th-faint">The run ended without a report.</div>` : null}
       ${files.length || (t.git && (t.git.files || []).length) ? html`<div class="th-files">
-        <${FileLinks} files=${files} cls="th-file-links" ctx=${ctx} /><${Changes} git=${t.git} ctx=${ctx} /></div>` : null}
+        <${FileLinks} files=${files} cls="th-file-links" ctx=${ctx} /><${DiffLink} git=${t.git} item=${itemKey} ctx=${ctx} /></div>` : null}
     </div>
   </article>`;
 }
@@ -152,7 +151,7 @@ function Comment({ c, keys, ctx }) {
 
 // The agent's question to the person, a comment addressed to @you (its result above it is the thread's head)
 // When asking was all its run did, the ask stands for that turn: the turn's meta in the head, its files below.
-function Ask({ b, keys, ctx }) {
+function Ask({ b, keys, itemKey, ctx }) {
   const sp = speakerModel({ author: b.author === 'planner' ? 'claude-planner' : b.author });
   const t = b.turn;
   const files = t ? entryFiles(b.e).map(ctx.fileModel) : [];
@@ -164,7 +163,7 @@ function Ask({ b, keys, ctx }) {
         <span class="th-faint" title=${fmtFull(b.e.timestamp)}>${t ? 'turn ' + t.n + ' · asks · ' + turnMeta(t) : 'asks · ' + fmtClock(b.e.timestamp)}</span></div>
       <div class="th-text"><span class="mention">@you</span> <span dangerouslySetInnerHTML=${raw(renderReplyText(b.text, keys))}></span></div>
       ${files.length || (t && b.git && (b.git.files || []).length) ? html`<div class="th-files">
-        <${FileLinks} files=${files} cls="th-file-links" ctx=${ctx} /><${Changes} git=${t && b.git} ctx=${ctx} /></div>` : null}
+        <${FileLinks} files=${files} cls="th-file-links" ctx=${ctx} /><${DiffLink} git=${t && b.git} item=${itemKey} ctx=${ctx} /></div>` : null}
     </div>
   </article>`;
 }
@@ -346,7 +345,7 @@ function ItemFullCard({ task, item, thread, ctx }) {
   const turns = item.turns || thread.turns.length;
   const cost = typeof item.cost_usd === 'number' && item.cost_usd > 0 ? '$' + item.cost_usd.toFixed(3) : pt && pt.cost !== null && pt.cost !== undefined ? '$' + pt.cost.toFixed(3) : '';
   const files_ = files.length || (git && (git.files || []).length) ? html`<div class="th-files">
-    <${FileLinks} files=${files} cls="th-file-links" ctx=${ctx} /><${Changes} git=${git} ctx=${ctx} /></div>` : null;
+    <${FileLinks} files=${files} cls="th-file-links" ctx=${ctx} /><${DiffLink} git=${git} item=${item.key} ctx=${ctx} /></div>` : null;
   let output = null;
   if (st === 'done') {
     const text = out ? (out.kind === 'turn' ? (out.turn.report && out.turn.report.summary) : out.text) : (item.form && item.form.values && item.form.values.summary) || item.result;
@@ -430,7 +429,7 @@ export function ItemView({ task, item, thread, composerReason, ctx }) {
         if (b.kind === 'session') return html`<div key=${'s' + b.turn.n} class="th-sys" title=${b.turn.sid}>${b.label}</div>`;
         if (b.kind === 'turn') return html`<${Turn} key=${'t' + b.turn.n} t=${b.turn} folded=${b.folded} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />`;
         if (b.kind === 'comment') return html`<${Comment} key=${'c' + b.c.id} c=${b.c} keys=${keys} ctx=${ctx} />`;
-        if (b.kind === 'ask') return html`<${Ask} key=${b.e.id} b=${b} keys=${keys} ctx=${ctx} />`;
+        if (b.kind === 'ask') return html`<${Ask} key=${b.e.id} b=${b} keys=${keys} itemKey=${item.key} ctx=${ctx} />`;
         if (b.kind === 'resolved') return html`<${Resolved} key=${b.e.id} b=${b} keys=${keys} />`;
         if (b.kind === 'reply') return html`<${Reply} key=${b.e.id} r=${b} item=${item} keys=${keys} />`;
         if (b.kind === 'exhausted') return html`<div key=${b.e.id} class="th-sys is-warn" title=${b.e.reason || ''}>restarts ran out · the item waits for your reply</div>`;

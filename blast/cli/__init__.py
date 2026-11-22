@@ -9,8 +9,8 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb link [TASK] [--blocks T] [--part-of T] [--relates T] [--unlink TYPE=T]   typed task links
     blast bb declare TITLE --target ... --constraint ... --tag ... [--auto [--max-cost 5]]
                      [--flow NAME] [--approve none|writes|all]
-    blast bb resolve  [TASK] --summary ... --learning ... [--status RESOLVED] [--attach FILE] [--handoff TEXT]
-    blast bb report   [TASK] [--item KEY] --summary ... [--handoff TEXT]  end a work item (REPORT)
+    blast bb resolve  [TASK] --summary ... --learning ... [--status RESOLVED] [--attach TEXT|@FILE]
+    blast bb report   [TASK] [--item KEY] --summary ... [--attach TEXT|@FILE]  end a work item (REPORT)
     blast bb report   [TASK] [--item KEY] --blocked --reason TEXT         it cannot be met (BLOCKED)
     blast bb report   [TASK] [--item KEY] --ask TEXT                      a person's answer would unblock it (yields a human item)
     blast bb report   [TASK] [--item KEY] --summary ... [--items JSON|FILE|-] [--retry K,..] [--drop K,..]
@@ -85,6 +85,7 @@ from ..core import (
 from . import style
 from ..agents.prompting import (
     after_lines, form_lines, goal_body_lines, input_lines, item_line, item_work, payload_lines, retry_lines,
+    step_gits, task_total, total_line,
 )
 from ..agents.runs import running_keys
 from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
@@ -266,7 +267,7 @@ def _item_next(t: Dict[str, Any], key: Optional[str]) -> str:
         if _directs(t, key):
             return (f"end item {key} with one REPORT: blast bb report --summary \"...\" and --items '[...]', "
                     f"--retry KEY or --close STATUS")
-        return (f"end item {key}: blast bb report --summary \"...\" --handoff \"...\" when its success "
+        return (f"end item {key}: blast bb report --summary \"...\" when its success "
                 f"criterion is met, blast bb report --ask \"...\" when only a person's answer unblocks it, or "
                 f"blast bb report --blocked --reason \"...\" when it cannot be met")
     return _task_hint(t)
@@ -870,9 +871,10 @@ def cmd_show(args, eng: BlastEngine) -> None:
         if cp_id:
             records = records[next(i for i, r in enumerate(records) if r.get("id") == cp_id) + 1:]
         ctx["subsequent_entries"] = records
+    total = task_total(step_gits(t["entries"]))
     if args.json:
         extra = {"items": _items_json(t)} if with_items else {}
-        print(json.dumps(ctx | {"next": next_step(t, board)} | extra, indent=2, default=str))
+        print(json.dumps(ctx | {"next": next_step(t, board), "total": total} | extra, indent=2, default=str))
         return
     _warn_unserved([t])
     status = f"status {style.status(_flag(t) if _is_open(t) else ctx['status'])}"
@@ -889,6 +891,9 @@ def cmd_show(args, eng: BlastEngine) -> None:
     wt = _worktree_line(eng, t)
     if wt:
         out.append(wt)
+    tl = total_line(total)
+    if tl:
+        out.append(tl)
     if ctx["constraints"]:
         out.append("constraints:")
         out += [line for c in ctx["constraints"] for line in style.wrap(c, "    ", "  - ")]
@@ -943,6 +948,9 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     wt = _worktree_line(eng, t)
     if wt:
         out.append(wt + "  (work there: cd into it before editing)")
+    tl = total_line(work.get("total"))
+    if tl:
+        out.append(tl)
     facts = [f"role {style.paint(item.role or 'container', 'magenta')}", f"state {style.state(state)}"]
     if item.template:
         facts.append(f"template {item.template}")
@@ -1231,16 +1239,13 @@ def _learnings(args) -> List[Dict[str, Any]]:
     return items
 
 
-def _attacher(eng: BlastEngine, args, text: Optional[str] = None, suffix: str = "note") -> tuple:
+def _attacher(eng: BlastEngine, args, suffix: str = "note") -> tuple:
     """(before_write callback, list of copied refs to remove if the write is refused).
 
     ``--attach`` accepts ``@<path>`` (a file copied into ``refs/``) or inline markdown text
-    (saved as ``refs/<entry id>-<suffix>.md``). Legacy ``text`` (from ``--handoff``) is folded
-    into the same path."""
+    (saved as ``refs/<entry id>-<suffix>.md``)."""
     copied_rels: List[str] = []
     items = list(args.attach or [])
-    if text and text.strip():
-        items.append(text)
 
     def attach(msg_id: str) -> List[str]:  # under the board lock, once the id is assigned
         rels, copied = _attach(eng, msg_id, items, suffix=suffix)
@@ -1261,7 +1266,7 @@ def cmd_resolve(args, eng):
     learnings = _learnings(args)
     board = eng.get_blackboard_state()["tasks"]
     t = board[tid]
-    attach, copied = _attacher(eng, args, _text(args.handoff), "handoff")
+    attach, copied = _attacher(eng, args, "handoff")
     try:
         eid = eng.resolve_task(
             tid, _text(args.summary), chosen_idea_id=args.chosen, status=args.status.upper(),
@@ -1486,7 +1491,7 @@ def cmd_report(args, eng):
         if args.blocked:
             raise CliError("--ask and --blocked are exclusive: ask when a person's answer unblocks the item, "
                            "block when it cannot be met")
-        others = directing + [f for f, v in (("--summary", args.summary), ("--handoff", args.handoff),
+        others = directing + [f for f, v in (("--summary", args.summary),
                                              ("--attach", args.attach), ("--reason", args.reason),
                                              ("--learning", learns)) if v]
         if others:
@@ -1497,7 +1502,7 @@ def cmd_report(args, eng):
         _ask_person(args, eng, tid, key, question)
         return
     if args.blocked:
-        others = directing + [f for f, v in (("--summary", args.summary), ("--handoff", args.handoff),
+        others = directing + [f for f, v in (("--summary", args.summary),
                                              ("--attach", args.attach), ("--learning", learns)) if v]
         if others:
             raise CliError(f"--blocked takes only --reason, not {', '.join(others)}")
@@ -1528,7 +1533,7 @@ def cmd_report(args, eng):
         _check_available(items, roles)
     _warn_duplicate(eng, tid, summary)
     close = {"status": args.close, "learnings": _learnings(args) or None} if args.close else None
-    attach, copied = _attacher(eng, args, _text(args.handoff), "handoff")
+    attach, copied = _attacher(eng, args, "handoff")
     try:
         eid = eng.report_item(tid, key, summary, roles=roles, items=items, drop=_split_ids(args.drop),
                               retry=_split_ids(args.retry), close=close, refs=_split_ids(args.ref),
@@ -2271,7 +2276,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--category", default="decision", help="category for --learning items (default decision)")
     sp.add_argument("--tag", action="append", help="tag for --learning items")
     sp.add_argument("--repo")
-    sp.add_argument("--handoff", help=argparse.SUPPRESS)
     sp.set_defaults(fn=cmd_resolve)
 
     sp = bb.add_parser("report", parents=[common],
@@ -2280,7 +2284,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--item", help="the item key (default $BLAST_ITEM)")
     sp.add_argument("--attach", action="append", metavar="TEXT|@FILE",
                     help="attach inline markdown text (saved as refs/<entry>-handoff.md) or a file via @<path> (repeatable)")
-    sp.add_argument("--handoff", help=argparse.SUPPRESS)
     sp.add_argument("--blocked", action="store_true",
                     help="the goal cannot be met: write BLOCKED with --reason instead of a REPORT")
     sp.add_argument("--reason", help="with --blocked: why (text, -, or @file)")

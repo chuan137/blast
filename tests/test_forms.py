@@ -5,7 +5,7 @@ import pytest
 from blast.core.common import expand_record
 from blast.core.forms import (
     BUILTIN_TEMPLATES, Field, FormRejected, Template, apply_template_diff, diff_template, get_template,
-    goal_title, load_templates, parse_template_id, resolve_next_value, validate_form,
+    SUMMARY_MAX_CHARS, goal_title, load_templates, parse_template_id, resolve_next_value, validate_form,
 )
 from blast.core.items import Item
 
@@ -253,3 +253,14 @@ def test_long_prose_wall_emits_structure_warning_while_structured_lists_do_not()
                   "  - Evidence: `blast/core/forms.py:124`.\n") * 4
     _, warnings = validate_form(reviewer(), {"summary": "ok", "verdict": "pass", "findings": structured}, filler="agent")
     assert warnings == []
+
+
+def test_summary_field_reads_as_a_commit_message_and_keeps_its_cap():
+    """docs/design/step-outputs-and-diff.md, Agent context: the summary is the commit message (why and
+    the takeaway); the diff is recorded by the harness; the 1500-char cap stays."""
+    for name, t in BUILTIN_TEMPLATES.items():
+        f = t.field("summary")
+        assert f is not None and f.required, name
+        assert "commit message" in f.label and "why" in f.label and "diff" in f.label, name
+        assert str(SUMMARY_MAX_CHARS) in f.label, name
+    assert SUMMARY_MAX_CHARS == 1500

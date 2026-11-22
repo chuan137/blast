@@ -18,6 +18,16 @@ your `reviewer` form.
     `Note (out of scope)` paragraph at the end of `--attach "<text>"`. That note never changes the verdict:
     a review with only out-of-scope notes is `verdict=pass`.
 
+## Review flow: the diff first
+
+- **Open the diff ref first**: each upstream step that changed files lists
+  `diff: refs/<task>/<key>.diff (N files, +a/-b)` under its summary. Read it
+  (`blast bb ref refs/<task>/<key>.diff`) before the summary or attachments: it
+  is the ground truth of what changed. Then check the summary's claims (the
+  why) against it and the acceptance criteria, opening files for context.
+- A step that claims code changes but has no `diff:` line changed nothing: that
+  claim fails.
+
 ## Role fields
 
 - `verdict` (`pass|fail`, required):

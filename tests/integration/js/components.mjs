@@ -178,30 +178,20 @@ assert.ok(ac.querySelector('.ts-row'), 'renders again after clear');
 
 // ---- thread blocks drawn from models ----
 const ctx = { copyText: t => calls.push(['copy', t]), openFile: k => calls.push(['open', k]),
-  fetchDiff: r => calls.push(['diff', r]), submitItemAction: (t, k, a) => calls.push(['act', t, k, a]) };
+  openDiff: (k, p) => calls.push(['diff', k, p]), submitItemAction: (t, k, a) => calls.push(['act', t, k, a]) };
 const stream = blocks => ui.renderStream(c, { blocks, taskId: 'T', emptyHtml: '<i>none</i>', ctx });
 const story = (extra = {}) => ({ st: 'done', hue: 'red', eid: 'item:fix', tip: 'Done', anchors: ['t1.4'], mark: '●', stateTip: 'Done',
-  title: 'Fix', role: 'implementer', model: '', tag: '', bad: '', meta: '', bodyHtml: '<p>done</p>', spec: null, changes: null,
+  title: 'Fix', role: 'implementer', model: '', tag: '', bad: '', meta: '', bodyHtml: '<p>done</p>', spec: null,
   actions: null, files: [], ...extra });
-const git = { key: 'changes:T:fix', diffRef: 'refs/T/fix.diff', fileCount: '2 files', added: 5, deleted: 1, commitCount: '1 commit',
-  files: [{ path: 'calc.py', added: 3, deleted: 1 }, { path: 't<x>.py', added: 2, deleted: 0 }] };
-const DIFF = 'diff --git a/calc.py b/calc.py\n--- a/calc.py\n+++ b/calc.py\n@@ -1 +1 @@\n-a - b\n+a + <b>\n ctx\n';
 
-stream([{ key: 's', kind: 'story', model: story({ changes: git }) }]); await tick();
-let det = c.querySelector('details.sb-changes');
-assert.match(det.querySelector('summary').textContent, /^2 files · \+5 −1 · 1 commit$/);
-assert.equal(det.open, false); assert.equal(c.querySelector('.ch-diff'), null);
-det.open = true; det.dispatchEvent(new dom.window.Event('toggle')); await tick();
-assert.equal(ui.store.expand.peek('changes:T:fix'), true);
-assert.ok(c.querySelector('details.sb-changes').textContent.includes('Loading diff'));
-for (let i = 0; i < 50 && !calls.some(x => x[0] === 'diff'); i++) await new Promise(r => setTimeout(r, 10));  // effects run after paint
-assert.deepEqual(calls.filter(x => x[0] === 'diff'), [['diff', 'refs/T/fix.diff']], 'the diff is asked for once opened');
-assert.ok([...c.querySelectorAll('.ch-file span:first-child')].some(e => e.textContent === 't<x>.py'), 'paths are text, not markup');
-ui.store.diffs.set('refs/T/fix.diff', { content: DIFF }); await tick();
-assert.equal(c.querySelector('.d-add').textContent, '+a + <b>'); assert.equal(c.querySelector('.d-del').textContent, '-a - b');
-assert.equal(c.querySelector('.d-hunk').textContent, '@@ -1 +1 @@'); assert.ok(c.querySelector('.d-file'));
-ui.store.diffs.set('refs/T/fix.diff', { error: 'HTTP 404' }); await tick();
-assert.ok(c.querySelector('.sb-changes').textContent.includes('HTTP 404'));
+// a step's diff is one button that opens the Changes tab; the timeline draws no inline diff
+stream([{ key: 's', kind: 'story', model: story({ key: 'fix', diff: { item: 'fix', files: '2 files', added: 5, deleted: 1 } }) }]); await tick();
+assert.equal(c.querySelector('.sb details'), null, 'no inline diff block');
+c.querySelector('.sb-diff').click();
+assert.deepEqual(calls.filter(x => x[0] === 'diff'), [['diff', 'fix', undefined]], 'the diff opens through openDiff');
+calls.length = 0;
+stream([{ key: 's', kind: 'story', model: story({ key: 'fix', diff: null }) }]); await tick();
+assert.equal(c.querySelector('.sb-diff'), null, 'a step with no diff has no Diff control');
 
 // an item that needs a person: Answer / Reject… / Drop… open its thread with the composer focused (words are
 // written there); Approve and Retry act here
@@ -372,34 +362,89 @@ assert.equal(cmp.querySelector('.cmp-quote'), null);
 ui.renderComposer(cmp, cprops({ disabled: true, note: 'not yet' })); await tick();
 assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act=reply]').disabled); assert.equal(cmp.querySelector('.cmp-note').textContent, 'not yet');
 
-// Changes tab: header, picker, compact file list (no hunks); picking calls back, a file click opens its diff tab
+// Changes tab: the one diff view. Header bar, file-jump strip, then every file's hunks rendered at once
 {
   const cc = document.createElement('div'); document.body.appendChild(cc);
-  const picks = [], opened = [];
+  const picks = [], focused = [], wides = [];
+  const big = { path: 'src/big.js', status: 'modified', binary: false, added: 320, deleted: 0, hunks: [{ header: '@@ -0,0 +1,320 @@',
+    lines: Array.from({ length: 320 }, (_, k) => ({ type: 'add', text: 'x' + k, old: null, new: k + 1 })) }] };
   const files = [
-    { path: 'a.py', status: 'modified', binary: false, added: 2, deleted: 1, hunks: [{ header: '@@ -1,2 +1,3 @@', lines: [
-      { type: 'ctx', text: 'x', old: 1, new: 1 }, { type: 'del', text: 'y', old: 2, new: null }, { type: 'add', text: 'z', old: null, new: 2 }] }] },
-    { path: 'b.py', status: 'added', binary: false, added: 1, deleted: 0, hunks: [] }];
-  const data = { source: 'worktree', added: 3, deleted: 1, commit: null, files };
-  ui.renderChanges(cc, { data, items: [{ item: 'k', title: 'Do k', added: 1, deleted: 0 }], source: '', onPick: s => picks.push(s), onOpenFile: p => opened.push(p) });
-  await tick();
-  assert.equal(cc.querySelector('.ch-head b').textContent, '2 files changed');
-  assert.equal(cc.querySelectorAll('.ch-list li').length, 2);
-  assert.equal(cc.querySelectorAll('.ch-line').length, 0, 'the right tab shows no hunks');
-  assert.equal(cc.querySelectorAll('.ch-hunk').length, 0);
+    { path: 'pkg/a.py', status: 'modified', binary: false, added: 2, deleted: 1, hunks: [{ header: '@@ -1,2 +1,3 @@ def f():', lines: [
+      { type: 'ctx', text: 'x', old: 1, new: 1 }, { type: 'del', text: 'y <b>', old: 2, new: null }, { type: 'add', text: 'z', old: null, new: 2 },
+      { type: 'add', text: 'w', old: null, new: 3 }] }] },
+    { path: 'b.py', status: 'added', binary: false, added: 1, deleted: 0, hunks: [{ header: '@@ -0,0 +1 @@', lines: [{ type: 'add', text: 'n', old: null, new: 1 }] }] },
+    { path: 'logo.png', status: 'added', binary: true, added: 0, deleted: 0, hunks: [] },
+    big];
+  const data = { source: 'worktree', branch: 'blast/T', added: 323, deleted: 1, commit: null, files };
+  const props = (x = {}) => ({ data, items: [{ item: 'k', title: 'Do k', added: 1, deleted: 0 }], source: '', taskId: 'T',
+    focus: { path: '', seq: 0 }, wide: false, onPick: s => picks.push(s), onFocus: p => focused.push(p), onWide: () => wides.push(1), ...x });
+  ui.renderChanges(cc, props()); await tick();
+  assert.match(cc.querySelector('.dv-sum').textContent, /4 files.*\+323.*−1/);
+  assert.match(cc.querySelector('.dv-pill').textContent, /live worktree · blast\/T/);
+  assert.equal(cc.querySelectorAll('.dv-jump-f').length, 4, 'the jump strip lists every file');
+  assert.equal(cc.querySelectorAll('.dv-file').length, 4, 'every file is in the one scroll');
+  // no per-file click: small text files are open with their hunks right away
+  const fa = cc.querySelector('.dv-file[data-path="pkg/a.py"]');
+  assert.equal(fa.querySelector('.dv-dir').textContent, 'pkg/'); assert.equal(fa.querySelector('.dv-path b').textContent, 'a.py');
+  assert.equal(fa.querySelectorAll('.dv-row.is-add').length, 2); assert.equal(fa.querySelectorAll('.dv-row.is-del').length, 1);
+  const del = fa.querySelector('.dv-row.is-del');
+  assert.equal(del.querySelectorAll('.dv-ln')[0].dataset.n, '2'); assert.equal(del.querySelectorAll('.dv-ln')[1].dataset.n, '');
+  assert.equal(del.querySelector('.dv-code').textContent, 'y <b>', 'code is text, not markup');
+  assert.equal(fa.querySelector('.dv-hunk-r').textContent, '@@ -1,2 +1,3 @@'); assert.equal(fa.querySelector('.dv-hunk-c').textContent, ' def f():');
+  assert.ok(cc.querySelector('.dv-file[data-path="b.py"] .dv-badge.is-added'));
+  // binary and large files start collapsed; one click expands
+  const bin = cc.querySelector('.dv-file[data-path="logo.png"]'), bg = cc.querySelector('.dv-file[data-path="src/big.js"]');
+  assert.ok(bin.classList.contains('is-collapsed') && bg.classList.contains('is-collapsed'));
+  assert.equal(bg.querySelectorAll('.dv-row').length, 0);
+  bg.querySelector('.dv-file-h').click(); await tick();
+  assert.equal(cc.querySelector('.dv-file[data-path="src/big.js"]').querySelectorAll('.dv-row').length, 320);
+  // collapse one file, then Collapse all / Expand all
+  cc.querySelector('.dv-file[data-path="pkg/a.py"] .dv-file-h').click(); await tick();
+  assert.equal(cc.querySelector('.dv-file[data-path="pkg/a.py"]').querySelectorAll('.dv-row').length, 0);
+  assert.equal(cc.querySelector('.dv-fold-all').textContent, 'Expand all');
+  cc.querySelector('.dv-fold-all').click(); await tick();
+  assert.equal(cc.querySelectorAll('.dv-file.is-collapsed').length, 0, 'Expand all opens every file');
+  assert.equal(cc.querySelector('.dv-fold-all').textContent, 'Collapse all');
+  cc.querySelector('.dv-fold-all').click(); await tick();
+  assert.equal(cc.querySelectorAll('.dv-file.is-collapsed').length, 4);
+  // a jump-strip click expands that file and reports the focus
+  cc.querySelector('.dv-jump-f[data-path="b.py"]').click(); await tick();
+  assert.ok(!cc.querySelector('.dv-file[data-path="b.py"]').classList.contains('is-collapsed'));
+  assert.deepEqual(focused, ['b.py']);
+  // focus from openDiff(source, path) expands and focuses that file
+  ui.renderChanges(cc, props({ focus: { path: 'pkg/a.py', seq: 1 } })); await tick();
+  const isOpen = () => !cc.querySelector('.dv-file[data-path="pkg/a.py"]').classList.contains('is-collapsed');
+  for (let i = 0; i < 50 && !isOpen(); i++) await new Promise(r => setTimeout(r, 10));   // the jump runs after a frame
+  assert.ok(isOpen(), 'the focused file opens');
+  // Wrap and Wide
+  cc.querySelector('.dv-wrap').click(); await tick();
+  assert.ok(cc.querySelector('.dv').classList.contains('is-wrap')); assert.equal(cc.querySelector('.dv-wrap').getAttribute('aria-pressed'), 'true');
+  cc.querySelector('.dv-wrap').click(); await tick();
+  cc.querySelector('.dv-wide').click(); assert.deepEqual(wides, [1]);
+  ui.renderChanges(cc, props({ wide: true })); await tick();
+  assert.equal(cc.querySelector('.dv-wide').getAttribute('aria-pressed'), 'true');
+  // the source picker and the shared-worktree note
   const sel = cc.querySelector('select');
   assert.equal(sel.options.length, 2);
   sel.value = 'k'; sel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
   assert.deepEqual(picks, ['k']);
-  cc.querySelectorAll('.ch-list a')[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
-  assert.deepEqual(opened, ['b.py'], 'clicking a file asks for its diff tab');
-  // the centre-panel tab: hunks with line numbers and add/delete colouring
-  const dv = document.createElement('div'); document.body.appendChild(dv);
-  ui.renderDiffFile(dv, { file: files[0] }); await tick();
-  assert.equal(dv.querySelectorAll('.ch-line.is-add').length, 1);
-  assert.equal(dv.querySelectorAll('.ch-line.is-del').length, 1);
-  assert.equal(dv.querySelector('.ch-line.is-del .ch-n').textContent, '2');
-  assert.equal(dv.querySelector('.ch-hh').textContent, '@@ -1,2 +1,3 @@');
+  assert.equal(cc.querySelector('.dv-shared'), null);
+  ui.renderChanges(cc, props({ source: 'k', data: { source: 'run', shared: true, added: 1, deleted: 0, files: [files[1]] } })); await tick();
+  assert.ok(cc.querySelector('.dv-shared'), 'a shared run says so');
+  assert.equal(cc.querySelector('.dv-jump'), null, 'one file needs no jump strip');
+  // a non-worktree task total: no files, a pointer to the steps
+  ui.renderChanges(cc, props({ data: { source: 'none', added: 0, deleted: 0, files: [] } })); await tick();
+  assert.match(cc.querySelector('.dv-note').textContent, /Pick a step/);
+  ui.renderChanges(cc, props({ data: { loading: true } })); await tick();
+  assert.equal(cc.querySelector('.dv-note').textContent, 'Loading…');
+  // highlighting: with hljs present an expanded file's lines are highlighted; without it, plain text
+  window.hljs = { highlight: (t) => ({ value: '<span class="hljs-keyword">' + t + '</span>' }) };
+  ui.renderChanges(cc, props({ data: { source: 'worktree', added: 1, deleted: 0, files: [files[1]] } })); await tick();
+  assert.ok(cc.querySelector('.dv-row.is-add .dv-code .hljs-keyword'), 'hljs highlights by extension');
+  window.hljs = { highlight: () => { throw new Error('no'); } };
+  ui.renderChanges(cc, props({ data: { source: 'worktree', added: 2, deleted: 1, files: [files[0]] } })); await tick();
+  assert.equal(cc.querySelector('.dv-row.is-del .dv-code').textContent, 'y <b>', 'falls back to text when hljs fails');
+  delete window.hljs;
 }
 
 // Artifacts under the timeline: a handoff opens the file, a diff opens the Changes tab on its item

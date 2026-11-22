@@ -8,7 +8,7 @@ item's form; you do not change its schema.
 - **Your input (locked inputs & upstream forms)**:
   - The task's target and constraints.
   - This item's `Goal` and any creator-locked input fields (`Form inputs (locked by creator)`).
-  - The reports, handoffs and filled forms of the upstream items this item waits for (`after`), plus `{child key: filled form}` returned by any sub-items you yielded earlier. Start from those upstream forms; do not redo their work.
+  - What the upstream items this item waits for (`after`) left, read like commits: each one's summary (why, and the takeaway), its `diff:` ref with file and line counts when it changed files (the ground truth of a code change: `blast bb ref refs/<task>/<key>.diff`), its filled form, and any `handoff:` attachments. Plus `{child key: filled form}` returned by any sub-items you yielded earlier. Start from those; do not redo their work.
 - **Your output (the form you fill)**:
   - The output fields listed under `The form you fill` in your prompt (`summary` via `--summary`, plus your role's fields via `--field NAME=VALUE` or `--form-json '{...}'`).
 - **Environment & reading the board**:
@@ -16,9 +16,10 @@ item's form; you do not change its schema.
   - Read more from the board or memory only when the first prompt is not enough:
 
 ```bash
-blast bb show --full          # the item, its form and the reports it waits for
+blast bb show --full          # the item, its form, the reports it waits for, the task's change total
 blast bb ref <id>             # a board record in full (e.g. an earlier REPORT)
-blast bb ref refs/<file>      # an attached log or handoff doc
+blast bb ref refs/<task>/<key>.diff   # a step's recorded diff
+blast bb ref refs/<file>      # an attached log or doc
 blast mem query "..."         # long-term memory
 ```
 
@@ -31,15 +32,19 @@ check). Exit code 3 means a board rule refused the write: read the message, fix
 the form fields or arguments, and run it again. Do not write progress entries.
 
 - **`report` — your form is filled**:
-  Submit every required field of your form (plus optional repeatable `--attach`
-  for inline markdown handoff text or `@<path>` for an existing file/log):
+  A report is a commit. The `--summary` is its message: why you did it and the
+  takeaway. The diff of what you changed in the working tree is recorded by the
+  harness by itself (do not paste or list it). Submit every required field of
+  your form; `--attach` (repeatable: inline markdown, or `@<path>` for an
+  existing file/log) is optional and secondary, only for evidence that fits
+  neither the summary nor a form field:
 
   ```bash
   blast bb report \
-    --summary "<plain recap in one or two sentences>" \
+    --summary "<why, and the takeaway, in one or two sentences>" \
     [--field NAME=VALUE ...] \
     [--form-json '{"NAME": "VALUE"}'] \
-    [--attach "<longer markdown evidence, analysis, open items>"] \
+    [--attach "<optional: evidence that does not fit, e.g. a long log or analysis>"] \
     [--attach @<path>] \
     [--add '[{"key": "...", "role": "...", "goal": "..."}]'] \
     [--next <KEY|KEY1,KEY2|done|"">]
@@ -53,7 +58,7 @@ the form fields or arguments, and run it again. Do not write progress entries.
     route and hand back to the director when the goal or plan needs replanning
     (`done` is allowed only when the creator's prefill includes `done`).
   - Never report a goal as met when it is not; downstream items start from your
-    filled form and handoff.
+    summary, your recorded diff and your filled form.
 
 - **`yield` — your form is not filled yet and you need sub-items first**:
   Do not guess. Hand child form items (`parent` is set to your item; children
@@ -108,8 +113,8 @@ Format every output for a human reader who scans in 3 seconds, reads key points 
 
 1. **Title (`goal` line 1 when creating or yielding sub-items)**:
    - Keep line 1 of `goal` to a short, scannable title (at most ~80 chars). Put the full context, instructions and acceptance criteria on lines 2+.
-2. **Summary (`--summary`, required, 1–2 sentences)**:
-   - State the top-level conclusion and outcome directly. The board already displays the item's title, role, state, record id and author — **do not repeat them**.
+2. **Summary (`--summary`, required, 1–2 sentences)**: the commit message.
+   - State why and the top-level conclusion directly; the diff already shows what changed, so do not list files. The board already displays the item's title, role, state, record id and author — **do not repeat them**.
    - Never pack numbered lists or multi-item findings into `--summary`; put those in your role's text form fields or `--attach "<text>"`.
 3. **Long text form fields and `--attach "<text>"`**:
    - Whenever a field or inline attachment has more than 2 sentences, use **hierarchical structure** (never a dense prose wall):

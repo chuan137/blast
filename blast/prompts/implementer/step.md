@@ -18,8 +18,14 @@ changes, and fill your `implementer` form.
 - `files` (creator-locked input, optional): target files to change.
 - `pr` (`<url-or-#num>`, optional unless required): the pull request when delivering one.
 
+Your diff is the primary output: the harness records what you changed in the
+working tree when the run ends, and whoever checks your work reads it first. The summary is
+the commit message: why the change, how it meets the goal, and what you
+verified. Attach only what the diff and summary cannot show (e.g. test output
+or open items).
+
 ```bash
 blast bb report \
-  --summary "<what changed and how it meets the goal>" \
-  --attach "<structured changes, verification results, and open items>"
+  --summary "<why the change, how it meets the goal, what verifies it>" \
+  [--attach "<optional: verification log, open items>"]
 ```

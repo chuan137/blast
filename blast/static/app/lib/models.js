@@ -4,7 +4,7 @@
 import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
-import { threadCounts, itemThread, composerModel, runResumeCommand, resolveKind } from './thread.js';
+import { threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
 import { hasCard, cardOpen } from './cards.js';
 const { FOLDED, FORCED_STOPS, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
 const { cleanLead, escapeHtml, renderInline, renderLead, renderRich, splitSummary } = T;
@@ -69,7 +69,8 @@ export function renderPlanTail(task) {
   });
 }
 
-export function renderStoryBlock(task, b) {
+// opts: { total } the task's Changes total (/api/diff, null while it loads) for the Result card
+export function renderStoryBlock(task, b, opts) {
   var it = b.it, st = storyState(it), role = it.role || 'agent', runs = b.runs, run = runs[runs.length - 1];
   var attempt = b.attempt || 1;
   var rep = lastOf(b.entries, 'REPORT'), blk = currentBlock(b.entries), reply = lastOf(b.entries.filter(function(e) { return !e.agent; }), 'HUMAN_REPLY');
@@ -108,7 +109,7 @@ export function renderStoryBlock(task, b) {
     var note = lastOf(b.entries.filter(function(e) { return !FOLDED[e.action]; }));
     body = note ? escapeHtml(splitSummary(noTitle(note.summary)).head) : '';
   } else if (st === 'done' && rep) {
-    if (isResult) { body = text(rep.summary); files = entryFiles(rep); }
+    if (isResult) body = text(rep.summary);   // its files are the Result's handoff, drawn last (resultParts)
     else if (!isLogic) files = entryFiles(rep);   // a step that wrote a file (a ref .md, say) shows its icon
     if (!isResult) body = isLogic ? escapeHtml(splitSummary(noTitle(rep.summary)).head) : head(rep.summary);
   } else if (st === 'blocked' && blk) {
@@ -166,8 +167,9 @@ export function renderStoryBlock(task, b) {
   if (link && needsYou && !card) link.reply = true;
   if (link && !link.label && !link.note && !link.reply) link = null;
 
+  var res = isResult ? resultParts(task, (opts || {}).total, entryFiles(rep), task.status) : null;
   return { kind: 'story', model: {
-    st: st, ready: isReady, result: isResult, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
+    st: st, ready: isReady, result: isResult, res: res, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
     key: it.key, eid: 'item:' + it.key, tip: tip, anchors: (b.priorEntries || []).concat(b.entries).map(function(e) { return e.id || ''; }),
     running: st === 'running', mark: mark, stateTip: stateTip,
     title: isResult ? (role === 'planner' ? 'Result' : 'Result · ' + (it.title || it.key)) : (it.title || it.key),
@@ -177,8 +179,8 @@ export function renderStoryBlock(task, b) {
       verb: st === 'done' ? 'asked' : 'asks you' } : null,
     tag: question ? '' : tag || '', bad: bad ? run.outcome : '',
     meta: meta.join(' · '), metaTip: metaTip.join(' · '), bodyHtml: body, answer: answer, spec: spec,
-    changes: null, actions: actionsModel,   // the item's changes are in its thread
-    diff: it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
+    actions: actionsModel,
+    diff: !isResult && it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
     files: files.map(fileModel), thread: link,
     card: card ? { task: task, item: it, thread: itemThread(task, it.key) } : null,
@@ -189,6 +191,151 @@ export function renderStoryBlock(task, b) {
       session: question ? asker.session : st !== 'running' ? runResumeCommand(run) : '',
     },
   } };
+}
+
+// ---- The Result card (docs/design/step-outputs-and-diff.md, Result card) -------------------------
+// One commit-style card for every resolved task: the planner's --close REPORT (it.final) and a RESOLVE_TASK
+// (a person's resolve, or an auto-resolved task) alike. Top to bottom: summary (the why), the Changes row,
+// Deliverables, status chips, handoff last. Its numbers come from the Changes total (/api/diff, fetched for
+// the task in view) or, while that loads, from the steps' git summaries: /api/state runs no git.
+
+// The task's artifacts: the handoff docs and item diffs of every item (the open item's first).
+export function taskArtifacts(task, openKey) {
+  var out = [], seen = {};
+  workItemsOf(task).slice().sort(function(a, b) { return (b.key === openKey) - (a.key === openKey); }).forEach(function(it) {
+    threadArtifacts(it, itemThread(task, it.key)).forEach(function(a) { if (!seen[a.path]) { seen[a.path] = 1; out.push(a); } });
+  });
+  return out;
+}
+
+var GIT_STATE = { active: 'unmerged', merged: 'merged', removed: 'not merged', absent: '' };
+export var RESULT_TOP_FILES = 8;
+
+// The task's change at task scope: { files: [{ path, status, added, deleted }], added, deleted, branch, state,
+// loading }. total: the Changes tab's task total (the same list), else the steps' summaries summed by path.
+export function resultDiff(task, total) {
+  if (total && !total.error && Array.isArray(total.files)) {
+    var files = total.files.map(function(f) {
+      return { path: f.path, status: f.binary ? 'binary' : f.status || 'modified', added: f.added || 0, deleted: f.deleted || 0 };
+    });
+    return { files: files, added: total.added || 0, deleted: total.deleted || 0, branch: total.branch || '',
+      state: total.source === 'commit' ? 'merged' : GIT_STATE[total.state] || '', loading: false };
+  }
+  var by = {}, order = [];
+  (task.items || []).forEach(function(it) {
+    ((it.git && it.git.diff_ref && it.git.files) || []).forEach(function(f) {
+      var p = typeof f === 'string' ? f : f && f.path;
+      if (!p) return;
+      if (!by[p]) { by[p] = { path: p, status: 'modified', added: 0, deleted: 0 }; order.push(p); }
+      by[p].status = f.status || by[p].status; by[p].added += f.added || 0; by[p].deleted += f.deleted || 0;
+    });
+  });
+  var fs = order.map(function(p) { return by[p]; });
+  return { files: fs, added: fs.reduce(function(n, f) { return n + f.added; }, 0), deleted: fs.reduce(function(n, f) { return n + f.deleted; }, 0),
+    branch: task.merge && task.merge.branch || (task.worktree ? 'blast/' + task.id : ''),
+    state: task.merge ? 'merged' : '', loading: !total };
+}
+
+// A done item's form value, '' when unset
+function formValue(it, name) {
+  var v = it.form && it.form.values ? it.form.values[name] : undefined;
+  return v === undefined || v === null ? '' : String(v).trim();
+}
+
+// The decisions and findings a task without a diff delivers: the last few done items' decision,
+// recommendation and findings fields (a chair's decision, an explorer's findings).
+function resultFields(task) {
+  var out = [];
+  workItemsOf(task).filter(function(it) { return it.state === 'done' && it.role !== 'planner' && it.role !== 'human'; }).reverse()
+    .forEach(function(it) {
+      if (out.length >= 4) return;
+      var src = it.title || it.key, rec = formValue(it, 'recommendation');
+      ['decision', 'findings'].forEach(function(name) {
+        var v = formValue(it, name);
+        if (!v || out.length >= 4) return;
+        out.push({ kind: 'field', item: it.key, label: name === 'decision' ? 'Decision' : 'Findings' + (rec ? ' · ' + rec : ''),
+          src: src, html: renderInline(splitSummary(cleanLead(v)).head) });
+      });
+    });
+  return out.reverse();
+}
+
+// The latest reviewer's verdict: { label: 'review: pass', cls } or null
+function reviewChip(task) {
+  var rv = workItemsOf(task).filter(function(it) { return it.role === 'reviewer' && it.state === 'done' && formValue(it, 'verdict'); }).pop();
+  if (!rv) return null;
+  var v = formValue(rv, 'verdict');
+  return { kind: 'review', label: 'review: ' + v, cls: v === 'pass' ? 'is-pass' : v === 'fail' ? 'is-fail' : '', tip: rv.title || rv.key };
+}
+
+// The parts under the Result's summary. own: the closing record's files (its handoff); status: how it closed.
+// { changes: { added, deleted, files, branch, state } | null, deliverables: [...], more, chips: [...], handoff: [...] }
+export function resultParts(task, total, own, status) {
+  var d = resultDiff(task, total), n = d.files.length;
+  var arts = taskArtifacts(task).filter(function(a) { return !a.diff; });
+  var ownPaths = {};
+  (own || []).forEach(function(f) { ownPaths[f.path] = 1; });
+  var changed = {};
+  d.files.forEach(function(f) { changed[f.path] = 1; });
+  var isHandoff = function(p) { return /^refs\//.test(p); };
+  var deliverables = [], handoff = [];
+  if (n) {
+    // the changed files (each an anchor into the task diff), then the docs the steps wrote that the diff lacks
+    d.files.slice(0, RESULT_TOP_FILES).forEach(function(f) {
+      deliverables.push({ kind: 'diff', path: f.path, status: f.status, added: f.added, deleted: f.deleted });
+    });
+    arts.forEach(function(a) {
+      if (!changed[a.path] && !ownPaths[a.path] && !isHandoff(a.path)) deliverables.push({ kind: 'file', file: fileModel({ path: a.path }), from: a.from });
+    });
+    handoff = (own || []).map(fileModel);
+  } else {
+    // no diff (docs, research, decisions): what the task delivered is its documents and decisions
+    var seen = {};
+    (own || []).concat(arts).forEach(function(a) {
+      if (seen[a.path]) return;
+      seen[a.path] = 1;
+      deliverables.push({ kind: 'file', file: fileModel({ path: a.path }), from: a.from || '' });
+    });
+    deliverables = resultFields(task).concat(deliverables);
+  }
+  var chips = [];
+  var commit = (task.merge && task.merge.commit) || (d.state === 'merged' && total && total.commit) || '';
+  if (commit) chips.push({ kind: 'merge', label: 'merged', sha: String(commit).slice(0, 7), tip: String(commit) });
+  var rv = reviewChip(task);
+  if (rv) chips.push(rv);
+  if (status && status !== 'RESOLVED' && status !== 'EXPLORING') chips.push({ kind: 'status', label: statusLabel(status).toLowerCase(), cls: 'is-warn' });
+  return {
+    changes: n ? { added: d.added, deleted: d.deleted, files: plural(n, 'file'), branch: d.branch, state: d.state, loading: d.loading } : null,
+    deliverables: deliverables, more: Math.max(0, n - RESULT_TOP_FILES), chips: chips, handoff: handoff,
+  };
+}
+
+// A task closed by RESOLVE_TASK with no planner --close REPORT of its own (a person resolved it, or an
+// auto-resolved task): the same Result card, its summary the resolve text.
+export function renderResolveResult(task, entry, opts) {
+  var status = entry.status || 'RESOLVED';
+  var own = entryFiles(entry);
+  var text = cleanLead(String(entry.summary || '').trim());
+  return { kind: 'story', model: {
+    st: 'done', ready: false, result: true, logic: false, hue: 'var(--accent-green)',
+    key: '', eid: entry.id || '', tip: 'Result · ' + statusLabel(status) + (entry.author ? ' · ' + entry.author : ''),
+    anchors: [entry.id || ''], running: false, mark: '✓', stateTip: 'Result', title: 'Result', role: '', model: '',
+    ask: null, tag: '', bad: '', meta: entry.timestamp ? fmtClock(entry.timestamp) : '', metaTip: entry.author || '',
+    bodyHtml: text ? renderLead(text) : '', answer: null, spec: null, actions: null, diff: null, files: [], thread: null,
+    card: null, acts: null, res: resultParts(task, (opts || {}).total, own, status),
+  } };
+}
+
+// The RESOLVE_TASK that closes a task with no planner Result of its own: the last one, unless it closes a
+// planner --close REPORT (its refs name the report) or the task was reopened since. null otherwise.
+export function closingResolve(task) {
+  if (task.status === 'EXPLORING') return null;
+  var ents = entriesOf(task), res = lastOf(ents, 'RESOLVE_TASK');
+  if (!res) return null;
+  var reports = {};
+  ents.forEach(function(e) { if (e.action === 'REPORT' && e.close) reports[e.id] = 1; });
+  if ((res.refs || []).some(function(r) { return reports[r]; })) return null;
+  return res;
 }
 
 // The agent behind a question item: the director item whose report proposed it (``by``), its role,
@@ -233,18 +380,6 @@ export function itemActionsModel(task, it) {
     taskId: task.id || '', key: it.key, id: (task.id || '') + ':' + it.key, input: false, human: it.role === 'human', waitsFor: it.waits_for || null,
     hint: it.waits_for ? 'Reply to the agent…' : 'Reply to clear the block (needed to drop: the reason)…',
     buttons: acts.map(function(a) { return { act: a, label: label[a], title: a === 'resolve' ? resolveKind(it).title : '' }; }),
-  };
-}
-
-// What the Changes component draws for an item's git state
-export function changesModel(task, it) {
-  var g = it.git;
-  if (!g || !(g.files || []).length && !(g.commits || []).length) return null;
-  return {
-    key: 'changes:' + (task.id || '') + ':' + it.key, diffRef: g.diff_ref || '',
-    fileCount: plural((g.files || []).length, 'file'), added: g.added || 0, deleted: g.deleted || 0,
-    commitCount: plural((g.commits || []).length, 'commit'),
-    files: (g.files || []).map(function(f) { return { path: f.path, added: f.added || 0, deleted: f.deleted || 0 }; }),
   };
 }
 
