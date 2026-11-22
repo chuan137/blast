@@ -319,6 +319,57 @@ console.log(JSON.stringify({
     assert res["has"] == [True, True, True, False, False, False, False], "a +0 −0 step diff is no Changes tab"
 
 
+def test_diff_wrap_is_the_default_and_its_css_keeps_every_hunk_inside_the_panel():
+    """Wrap is on unless the reader turned it off, and in wrap mode nothing in a file is wider than the panel:
+    the line grid has one shrinkable track, a no-wrap hunk header cannot widen it, gutters do not stick."""
+    js = resources.files("blast").joinpath("static", "app", "changes.js").read_text()
+    assert "expand.get('diff-wrap') !== false" in js
+    css = re.sub(r"\s+", " ", ui_html().decode())
+    rules = {
+        ".dv.is-wrap .dv-scroll": ["overflow-x: hidden"],
+        ".dv.is-wrap .dv-lines": ["width: 100%", "grid-template-columns: minmax(0, 1fr)"],
+        ".dv-hunk": ["min-width: 0", "overflow: hidden"],
+        ".dv.is-wrap .dv-hunk": ["white-space: normal", "flex-wrap: wrap"],
+        ".dv.is-wrap .dv-row": ["min-width: 0"],
+        ".dv.is-wrap .dv-code": ["white-space: pre-wrap", "overflow-wrap: anywhere", "min-width: 0"],
+        ".dv.is-wrap .dv-ln": ["position: static"],
+    }
+    for sel, decls in rules.items():
+        m = re.search(r"(?:^|[ }])" + re.escape(sel) + r" \{([^}]*)\}", css)
+        assert m, sel
+        for d in decls:
+            assert d in m.group(1), (sel, d)
+
+
+def test_the_diff_step_list_falls_back_to_the_boards_item_records():
+    """The Changes picker's steps come from the loaded diff, else from each item's git record, so step
+    navigation works before /api/diff answers and on a task without a worktree."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    html = ui_html().decode()
+    script = PRELUDE + _functions(html, "diffItems") + """
+const task = { items: [
+  { key: 'plan', title: 'Plan', git: null },
+  { key: 'impl', title: 'Implement', git: { diff_ref: 'refs/t/impl.diff', files: [{ path: 'a.py' }, { path: 'b.py' }], added: 5, deleted: 2 } },
+  { key: 'noop', title: 'No-op', git: { diff_ref: 'refs/t/noop.diff', files: [], added: 0, deleted: 0 } },
+  { key: 'doc', git: { diff_ref: 'refs/t/doc.diff', files: [{ path: 'd.md' }], added: 1 } }] };
+const api = [{ item: 'impl', title: 'Implement', files: 2, added: 5, deleted: 2 }];
+console.log(JSON.stringify({
+  none: diffItems(task, { total: null }, null),
+  loading: diffItems(task, { total: { loading: true } }, { loading: true }),
+  total: diffItems(task, { total: { items: api } }, null),
+  run: diffItems(task, { total: null }, { items: api }),
+}));
+"""
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"},
+                                    capture_output=True, text=True, check=True).stdout)
+    board = [{"item": "impl", "title": "Implement", "files": 2, "added": 5, "deleted": 2},
+             {"item": "doc", "title": "doc", "files": 1, "added": 1, "deleted": 0}]
+    assert res["none"] == board and res["loading"] == board, "a +0 −0 or diff-less step is left out"
+    assert res["total"] == res["run"] == [{"item": "impl", "title": "Implement", "files": 2, "added": 5, "deleted": 2}]
+
+
 def test_dashboard_item_action_models_by_state():
     node = shutil.which("node")
     if not node:

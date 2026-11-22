@@ -128,4 +128,35 @@ assert.equal(w.eval('rightTab'), 'changes');
 assert.equal(w.eval("CHANGES['t_plan'].source"), 'audit');
 assert.equal(w.eval("CHANGES['t_plan'].focus.path"), 'calc.py');
 assert.equal(w.document.querySelectorAll('#right-changes .dv-file').length, 2);
+assert.ok(w.eval('panelPrefWidth') >= 640, 'a ?tab=changes URL widens the panel too');
+// step navigation in the bar: on a step, "All changes" returns to the task total; ‹ › step through the sources
+const q = s => w.document.querySelector('#right-changes ' + s);
+assert.equal(q('.dv-src-next').title, 'Next diff: Task total', 'the last step cycles back to the total');
+q('.dv-all').click(); await settle();
+assert.equal(w.eval("CHANGES['t_plan'].source"), '', 'All changes: the task total');
+assert.equal(q('.dv-all'), null);
+q('.dv-src-next').click(); await settle(); await new Promise(r => setTimeout(r, 30)); await settle();
+assert.equal(w.eval("CHANGES['t_plan'].source"), 'audit', '› goes to the first step');
+assert.equal(w.location.hash, '#t_plan?tab=changes&diff=audit', 'and the URL follows (no file: the new source starts at its top)');
+assert.equal(q('.dv-file-count').textContent, '1 / 2');
+// entering the Changes tab from the tab row widens the panel; leaving it restores the earlier width
+w = await open('#t_plan', 1600);
+if (!w.eval('rightInspectorOpen')) { w.toggleRightInspector(); await settle(); }
+const tabBtn = name => [...w.document.querySelectorAll('#right-tabs .rt-tab')].find(b => b.textContent.startsWith(name));
+assert.equal(w.eval('rightTab'), 'timeline'); assert.equal(w.eval('panelPrefWidth'), 420);
+tabBtn('Changes').click(); await settle();
+assert.equal(w.eval('rightTab'), 'changes');
+assert.ok(w.eval('panelPrefWidth') >= 640, 'the Changes tab widens the panel');
+assert.ok(w.document.querySelector('#right-changes .dv-pick').options.length >= 2, 'the step picker is filled');
+tabBtn('Timeline').click(); await settle();
+assert.equal(w.eval('panelPrefWidth'), 420, 'leaving Changes restores the auto-widened panel');
+tabBtn('Changes').click(); await settle();
+assert.ok(w.eval('panelPrefWidth') >= 640);
+// a width the reader chose (Wide, or the resizer) is kept when leaving the tab
+w.document.querySelector('#right-changes .dv-wide').click(); await settle();
+w.document.querySelector('#right-changes .dv-wide').click(); await settle();
+const chosen = w.eval('panelPrefWidth');
+assert.ok(chosen >= 640, 'Wide on again');
+tabBtn('Files').click(); await settle();
+assert.equal(w.eval('panelPrefWidth'), chosen, 'a chosen width survives leaving the tab');
 console.log('ROUTE OK'); process.exit(0);

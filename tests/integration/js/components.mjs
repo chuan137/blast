@@ -416,10 +416,14 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   const isOpen = () => !cc.querySelector('.dv-file[data-path="pkg/a.py"]').classList.contains('is-collapsed');
   for (let i = 0; i < 50 && !isOpen(); i++) await new Promise(r => setTimeout(r, 10));   // the jump runs after a frame
   assert.ok(isOpen(), 'the focused file opens');
-  // Wrap and Wide
+  // Wrap is on by default (the diff reads top-down, no horizontal scroll); a click turns it off, another back on
+  assert.ok(cc.querySelector('.dv').classList.contains('is-wrap'), 'wrap is on by default');
+  assert.equal(cc.querySelector('.dv-wrap').getAttribute('aria-pressed'), 'true');
   cc.querySelector('.dv-wrap').click(); await tick();
-  assert.ok(cc.querySelector('.dv').classList.contains('is-wrap')); assert.equal(cc.querySelector('.dv-wrap').getAttribute('aria-pressed'), 'true');
+  assert.ok(!cc.querySelector('.dv').classList.contains('is-wrap'), 'Wrap off: long lines scroll sideways');
+  assert.equal(cc.querySelector('.dv-wrap').getAttribute('aria-pressed'), 'false');
   cc.querySelector('.dv-wrap').click(); await tick();
+  assert.ok(cc.querySelector('.dv').classList.contains('is-wrap'), 'and back on');
   cc.querySelector('.dv-wide').click(); assert.deepEqual(wides, [1]);
   ui.renderChanges(cc, props({ wide: true })); await tick();
   assert.equal(cc.querySelector('.dv-wide').getAttribute('aria-pressed'), 'true');
@@ -429,6 +433,71 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   sel.value = 'k'; sel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
   assert.deepEqual(picks, ['k']);
   assert.equal(cc.querySelector('.dv-shared'), null);
+  // step navigation: ‹ › cycle '' (task total) -> each step -> back, titled with the target; no "All changes" on the total
+  const two = [{ item: 'k', title: 'Do k', added: 1, deleted: 0 }, { item: 'm', title: 'Do m', added: 2, deleted: 1 }];
+  ui.renderChanges(cc, props({ items: two })); await tick();
+  assert.equal(cc.querySelector('.dv-src-prev').title, 'Previous diff: Do m', 'from the total, ‹ wraps to the last step');
+  assert.equal(cc.querySelector('.dv-src-next').title, 'Next diff: Do k');
+  assert.equal(cc.querySelector('.dv-all'), null, 'the total has no All changes pill');
+  cc.querySelector('.dv-src-next').click(); cc.querySelector('.dv-src-prev').click();
+  assert.deepEqual(picks.slice(1), ['k', 'm']);
+  ui.renderChanges(cc, props({ items: two, source: 'k' })); await tick();
+  assert.equal(cc.querySelector('.dv-src-prev').title, 'Previous diff: Task total');
+  assert.equal(cc.querySelector('.dv-src-next').title, 'Next diff: Do m');
+  cc.querySelector('.dv-all').click();
+  assert.deepEqual(picks.slice(3), [''], 'All changes goes back to the task total');
+  ui.renderChanges(cc, props({ items: [] })); await tick();
+  assert.equal(cc.querySelector('.dv-src-prev'), null, 'no steps: no step arrows');
+  // file navigation: ↑ n / N ↓ in the bar, the active file marked in the jump list, quiet ↑ ↓ on each file header
+  ui.renderChanges(cc, props()); await tick();
+  const count = () => cc.querySelector('.dv-file-count').textContent;
+  const activeJump = () => [...cc.querySelectorAll('.dv-jump-f.is-active')].map(a => a.dataset.path);
+  const frame = () => new Promise(r => setTimeout(r, 150));   // effects run after paint (preact falls back to a 100ms timer)
+  ui.renderChanges(cc, props({ source: 'k' })); await frame(); ui.renderChanges(cc, props()); await frame();   // a source switch starts on file 1
+  assert.equal(count(), '1 / 4');
+  assert.ok(cc.querySelector('.dv-file-prev').disabled, 'no file before the first');
+  assert.deepEqual(activeJump(), ['pkg/a.py']);
+  focused.length = 0;
+  cc.querySelector('.dv-file-next').click(); await tick();
+  assert.equal(count(), '2 / 4'); assert.deepEqual(focused, ['b.py']); assert.deepEqual(activeJump(), ['b.py']);
+  assert.ok(!cc.querySelector('.dv-file-prev').disabled);
+  cc.querySelector('.dv-file-prev').click(); await tick();
+  assert.equal(count(), '1 / 4');
+  // clicking the active file in the list scrolls to it again (the reader may have scrolled away)
+  cc.querySelector('.dv-jump-f[data-path="pkg/a.py"]').click(); await tick();
+  assert.deepEqual(focused, ['b.py', 'pkg/a.py', 'pkg/a.py']);
+  // the counter folds and unfolds the jump list
+  cc.querySelector('.dv-file-count').click(); await tick();
+  assert.ok(cc.querySelector('.dv-jump').classList.contains('is-folded') && !cc.querySelector('.dv-jump-f'));
+  cc.querySelector('.dv-file-count').click(); await tick();
+  assert.equal(cc.querySelectorAll('.dv-jump-f').length, 4);
+  // header arrows move to the neighbour file without folding this one
+  const hb = () => cc.querySelector('.dv-file[data-path="b.py"]');
+  const wasOpen = hb().classList.contains('is-collapsed');
+  hb().querySelector('.dv-fnav-next').click(); await tick();
+  assert.equal(hb().classList.contains('is-collapsed'), wasOpen, 'the header arrow does not toggle the file');
+  assert.equal(focused.at(-1), 'logo.png'); assert.equal(count(), '3 / 4');
+  const fa1 = () => cc.querySelector('.dv-file[data-path="pkg/a.py"]'), fa1Closed = fa1().classList.contains('is-collapsed');
+  assert.equal(fa1().querySelector('.dv-fnav-prev').getAttribute('aria-disabled'), 'true');
+  fa1().querySelector('.dv-fnav-prev').click(); await tick();
+  assert.equal(fa1().classList.contains('is-collapsed'), fa1Closed, 'an end arrow does nothing, not even fold');
+  assert.equal(focused.at(-1), 'logo.png');
+  // reading along: scrolling makes the file whose header reached the top the active one
+  await new Promise(r => setTimeout(r, 300));   // past the jump's settle time
+  const dvb = cc.querySelector('.dv-body');
+  Object.defineProperty(dvb, 'scrollTop', { configurable: true, get: () => 500, set() {} });
+  dvb.getBoundingClientRect = () => ({ top: 0, bottom: 400 });
+  [-300, -100, 4, 400].forEach((y, i) => { cc.querySelectorAll('.dv-file')[i].getBoundingClientRect = () => ({ top: y }); });
+  dvb.dispatchEvent(new dom.window.Event('scroll')); await new Promise(r => setTimeout(r, 30)); await tick();
+  assert.equal(count(), '3 / 4'); assert.deepEqual(activeJump(), ['logo.png']);
+  [-300, -2, 300, 700].forEach((y, i) => { cc.querySelectorAll('.dv-file')[i].getBoundingClientRect = () => ({ top: y }); });
+  dvb.dispatchEvent(new dom.window.Event('scroll')); await new Promise(r => setTimeout(r, 30)); await tick();
+  assert.equal(count(), '2 / 4', 'scrolling back up moves the active file');
+  delete dvb.scrollTop;
+  // a source switch returns to the top and the first file
+  ui.renderChanges(cc, props({ source: 'k' })); await frame();
+  assert.equal(count(), '1 / 4');
+  ui.renderChanges(cc, props()); await frame();
   ui.renderChanges(cc, props({ source: 'k', data: { source: 'run', shared: true, added: 1, deleted: 0, files: [files[1]] } })); await tick();
   assert.ok(cc.querySelector('.dv-shared'), 'a shared run says so');
   assert.equal(cc.querySelector('.dv-jump'), null, 'one file needs no jump strip');
@@ -448,6 +517,10 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
 
   // word-level diff: a 1:1 del/add pair highlights only the changed words, in plain text and inside hljs markup
   const C = await import(S + '/app/changes.js');
+  const st = [{ item: 'a' }, { item: 'b' }];
+  assert.deepEqual(C.sourceOrder(st), ['', 'a', 'b']);
+  assert.deepEqual([C.stepSource(st, '', 1), C.stepSource(st, 'b', 1), C.stepSource(st, '', -1), C.stepSource(st, 'a', -1), C.stepSource(st, 'gone', 1)],
+    ['a', '', 'b', '', 'a'], 'step sources cycle; an unknown source counts as the total');
   assert.deepEqual(C.wordRanges('const total = sum(a)', 'const total = sum(b)'), { del: [18, 19], add: [18, 19] });
   assert.deepEqual(C.wordRanges('x = oldName + 1', 'x = newName + 1'), { del: [4, 11], add: [4, 11] }, 'whole identifier');
   assert.equal(C.wordRanges('same', 'same'), null);
