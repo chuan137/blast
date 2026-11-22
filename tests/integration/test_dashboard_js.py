@@ -1317,3 +1317,75 @@ console.log(JSON.stringify([renderLead(cleanLead("Use `--permission-mode` and --
     assert '<code class="hl-flag">--permission-mode</code>' in out
     assert '<code class="hl-flag">--max-turns</code>' in out and '<code class="hl-flag">--dry-run</code>' in out
     assert "<code>roles.py:5</code>" in out
+
+
+def _node(script):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    out = subprocess.run([node, "--input-type=module", "-e", PRELUDE + script], env={**os.environ, "TZ": "UTC"},
+                         capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+
+def test_rich_markdown_headings_tables_code():
+    res = _node(r"""
+globalThis.window = globalThis;
+console.log(JSON.stringify({
+  h: renderRich('# A\n## B\n### C\n#### D\ntext'),
+  t: renderRich('| a | b |\n|---|---|\n| 1 | 2 |'),
+  c: renderRich('```js\nlet x = 1;\n```'),
+}));
+""")
+    for n in "1234":
+        assert f'<h{n} class="rich-h rich-h{n}">' in res["h"]
+    assert '<div class="rich-table"><table><tr><th>a</th>' in res["t"] and res["t"].count("</table></div>") == 1
+    assert "<pre><code>let x = 1;</code></pre>" in res["c"]
+
+
+def test_rich_inline_chains_expand_to_lists():
+    res = _node(r"""
+console.log(JSON.stringify({
+  b: renderRich('- **[PASS] a** — one - **[PASS] b** — two - **[FAIL] c** — three'),
+  s: renderRich('Findings: [ok] fine [high] bad thing [medium] meh [pass] yes [fail] no'),
+  u: renderRich('HIGH: x broke. MEDIUM: y odd. LOW: z. OK: w'),
+  n: renderRich('Steps: 1) do a 2) do b 3) do c'),
+  link: renderRich('see [pass](http://x.io) and [fail](http://y.io)'),
+}));
+""")
+    assert res["b"].count("<li>") == 3 and res["b"].count("<ul>") == 1
+    assert res["s"].count("<li>") == 5
+    assert res["u"].count("<li>") == 4
+    assert res["n"].count("<li>") == 3 and "<ol>" in res["n"]
+    assert "<li>" not in res["link"]
+
+
+def test_inline_highlighter_false_positives():
+    res = _node(r"""
+console.log(JSON.stringify({
+  glob: renderInline('Bash(blast bb drop:*) and Bash(blast bb retry:*) allowed'),
+  em: renderInline('this is *emphasis* ok'),
+  en: renderInline('run on branch against main, tag CLI, user name'),
+  real: renderInline('on branch feature-x and tag v1'),
+  eg: renderInline('use it (e.g. here, i.e. there)'),
+}));
+""")
+    assert "<em>" not in res["glob"] and "drop:*)" in res["glob"] and "retry:*)" in res["glob"]
+    assert "<em>emphasis</em>" in res["em"]
+    assert "<code>against</code>" not in res["en"] and "<code>CLI</code>" not in res["en"] and "<code>name</code>" not in res["en"]
+    assert "<code>feature-x</code>" in res["real"]
+    assert "<code>e.g</code>" not in res["eg"] and "<code>i.e</code>" not in res["eg"]
+
+
+def test_reply_text_renders_markdown():
+    res = _node(r"""
+globalThis.window = globalThis;
+console.log(JSON.stringify({
+  b: renderReplyText('**bold** and [l](https://x.io) @fix', ['fix']),
+  l: renderReplyText('- one [[refs/a.md]]\n- two', []),
+  c: renderReplyText('before\n```js\nlet a = 1;\n```', []),
+}));
+""")
+    assert "<strong>bold</strong>" in res["b"] and '<a href="https://x.io"' in res["b"] and '<span class="th-ref">@fix</span>' in res["b"]
+    assert "<ul>" in res["l"] and '<span class="th-ref">[[refs/a.md]]</span>' in res["l"]
+    assert "<pre><code>let a = 1;</code></pre>" in res["c"]

@@ -4,7 +4,7 @@
 // records that carry the item key.
 
 import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runModelName, itemActions, planCost } from './board.js';
-import { escapeHtml, splitSummary, cleanLead } from './text.js';
+import { escapeHtml, splitSummary, cleanLead, renderRich } from './text.js';
 import { fmtClock, plural } from './format.js';
 
 // Roles whose items direct the task: they take no replies (core refuses them).
@@ -617,11 +617,19 @@ export function parseReply(text) {
 export function renderReplyText(text, keys) {
   const known = {};
   (keys || []).forEach(function(k) { known[k] = 1; });
-  return escapeHtml(text)
-    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
-    .replace(/\[\[([^\]\n]+)\]\]/g, '<span class="th-ref">[[$1]]</span>')
-    .replace(/(^|[\s(])@([A-Za-z0-9_.@-]*[A-Za-z0-9_])/g, function(m, pre, k) { return known[k] ? pre + '<span class="th-ref">@' + k + '</span>' : m; })
-    .replace(/\n/g, '<br>');
+  const marks = [];
+  const mark = function(html) { marks.push(html); return '\uE000' + (marks.length - 1) + '\uE001'; };
+  const src = String(text || '')
+    .replace(/(`[^`\n]+`)|\[\[([^\]\n]+)\]\]|(^|[\s(])@([A-Za-z0-9_.@-]*[A-Za-z0-9_])/gm, function(m, code, ref, pre, k) {
+      if (code) return m;
+      if (ref) return mark('<span class="th-ref">[[' + escapeHtml(ref) + ']]</span>');
+      return pre + mark(known[k] ? '<span class="th-ref">@' + escapeHtml(k) + '</span>' : '@' + escapeHtml(k));
+    });
+  let html = renderRich(src);
+  // One plain paragraph stays inline (replies sit inside a line); anything richer keeps its blocks.
+  const one = /^<div class="rich"><p>((?:(?!<\/p>).)*)<\/p><\/div>$/s.exec(html);
+  if (one) html = one[1];
+  return html.replace(/\uE000(\d+)\uE001/g, function(_, i) { return marks[+i]; });
 }
 
 // The completion token the caret is in: { trigger: '@' | '#' | '[[', query, start, end } or null.

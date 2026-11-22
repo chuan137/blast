@@ -346,6 +346,17 @@ def test_workspace_file_is_served_read_only(workspace):
     assert code == 200 and res["lang"] == "markdown"
 
 
+def test_refs_log_attachment_is_served(workspace):
+    srv, root = workspace
+    p = srv.project("demo")
+    p.refs_dir.mkdir(parents=True, exist_ok=True)
+    (p.refs_dir / "t41.9_t41-js.log").write_text("ok 1\nok 2\n")
+    code, res = call(srv, "GET", "/api/file?project=demo&path=refs/t41.9_t41-js.log")
+    assert code == 200 and res["content"] == "ok 1\nok 2\n" and res["lang"] == "plaintext"
+    assert call(srv, "GET", "/api/file?project=demo&path=refs/nope.log")[0] == 404
+    assert call(srv, "GET", "/api/file?project=demo&path=refs/../x.log")[0] in (403, 404)
+
+
 @pytest.mark.parametrize("suffix", [":2", ":2-3", "#L2", "#L2-L3"])
 def test_workspace_file_line_suffix(workspace, suffix):
     srv, _ = workspace
