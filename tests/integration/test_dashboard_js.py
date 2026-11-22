@@ -1126,3 +1126,12 @@ console.log(JSON.stringify({{
         assert "Design spec written" in res[k], (k, res[k])
         assert "Every route" not in res[k] and "routed" not in res[k]
     assert "Shipped by hand." in res["real"]
+
+
+def test_merge_event_row_drops_the_repeated_reason():
+    res = _run_node("""
+const m = e => renderEventRow(e).model;
+const a = m({ id: 'x', action: 'TASK_UPDATED', author: 'human', changes: { merge: { branch: 'blast/t35', commit: 'bd12ed1' } }, reason: 'merged as bd12ed1c28' });
+console.log(JSON.stringify(a));
+""")
+    assert res["labelHtml"] == "<b>human</b> merged blast/t35 (bd12ed1)" and res["bodyHtml"] == ""

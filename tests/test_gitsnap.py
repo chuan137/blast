@@ -75,3 +75,13 @@ def test_shared_when_runs_overlap():
     d = runner._track("/w")  # sequential: the earlier runs are gone
     assert not runner._shared(d)
     runner._untrack(d)
+
+
+def test_read_only_overlap_is_not_shared_but_concurrent_writers_are():
+    w = runner._track("/w", writes=True)
+    r = runner._track("/w", writes=False)  # a reviewer starts on the writer's worktree
+    assert not runner._shared(w) and not runner._shared(r)
+    w2 = runner._track("/w", writes=True)
+    assert runner._shared(w) and runner._shared(w2) and not runner._shared(r)
+    for t in (w, r, w2):
+        runner._untrack(t)

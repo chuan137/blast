@@ -603,11 +603,16 @@ function settingsText(entry, note) {
 // Task updates (budget, tags, reopening): one line each
 export function renderEventRow(entry) {
   var who = '<b>' + escapeHtml(entry.author || 'blast') + '</b>';
-  var label, icon = ICON_PLUS, text = (entry.reason || '').trim();
+  var label = '', icon = ICON_PLUS, text = (entry.reason || '').trim();
   if (entry.action === 'TASK_UPDATED') {
     var reopened = (entry.changes || {}).status === 'EXPLORING';
     var what = changeText(entry);
-    label = who + (reopened ? ' reopened the task' + (what ? ' · ' + escapeHtml(what) : '') : ' set ' + escapeHtml(what));
+    if ((entry.changes || {}).merge && /^merged as [0-9a-f]+$/i.test(text)) {  // the label already names the commit
+      what = what.replace(/(^| · )merge /, '$1merged ').replace(/^merged /, 'merged ');
+      text = '';
+      label = who + ' ' + escapeHtml(what);
+    }
+    if (!label) label = who + (reopened ? ' reopened the task' + (what ? ' · ' + escapeHtml(what) : '') : ' set ' + escapeHtml(what));
     if (reopened) icon = ICON_REOPEN;
     if (/^Budget extended by \d+ turn/i.test(text)) text = '';  // the default text repeats the label
   } else if (entry.action === 'TASK_SETTINGS') {

@@ -250,7 +250,7 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
 def run(home: Path, project: str, assignment: RunAssignment, spec: RoleSpec, **kw: Any) -> Dict[str, Any]:
     """Execute scheduler-approved work (see ``_run``), tracking it as live on its cwd so overlapping
     runs in one worktree are recorded as ``shared``."""
-    tok = _track(str(Path(assignment.cwd).expanduser().resolve()))
+    tok = _track(str(Path(assignment.cwd).expanduser().resolve()), writes=spec.writes)
     try:
         return _run(home, project, assignment, spec, _tok=tok, **kw)
     finally:
@@ -513,14 +513,16 @@ _ACTIVE: Dict[int, Dict[str, Any]] = {}  # in-process runs now going, by token
 _ACTIVE_LOCK = threading.Lock()
 
 
-def _track(cwd: str) -> int:
-    """Register a run on ``cwd``; every other live run on the same cwd and this one are marked shared."""
+def _track(cwd: str, writes: bool = True) -> int:
+    """Register a run on ``cwd``; every other live *writing* run on the same cwd and this one are marked
+    shared when this run writes too. A read-only run never changes the tree, so it never taints a diff."""
     with _ACTIVE_LOCK:
         tok = max(_ACTIVE, default=0) + 1
-        mine = {"cwd": cwd, "shared": False}
-        for o in _ACTIVE.values():
-            if o["cwd"] == cwd:
-                o["shared"] = mine["shared"] = True
+        mine = {"cwd": cwd, "shared": False, "writes": writes}
+        if writes:
+            for o in _ACTIVE.values():
+                if o["cwd"] == cwd and o["writes"]:
+                    o["shared"] = mine["shared"] = True
         _ACTIVE[tok] = mine
         return tok
 
