@@ -1,0 +1,104 @@
+"""The shared step-output formatter (docs/design/step-outputs-and-diff.md, Agent context): a step reads
+like a commit (summary, then its recorded diff, form fields, handoff only when present), the same in
+an item's first prompt, a reply's expansions, the director's item list and `blast bb show`."""
+import pytest
+
+from blast.agents import EXPLORER, PLANNER
+from blast.agents.prompting import (after_lines, diff_line, expanded_lines, item_line, item_work, step_gits,
+                                    step_output_lines, task_total, total_line)
+from blast.core.items import Item, RoleTraits, items_of
+from fakes import FakeEmbedder, bound_engine
+
+ROLES = {EXPLORER: RoleTraits(), "implementer": RoleTraits(), PLANNER: RoleTraits(directs="planned")}
+GIT = {"files": ["blast/a.py", "tests/test_a.py"], "added": 42, "deleted": 7, "diff_ref": "refs/t1/impl.diff"}
+
+
+def run(n, item, git=None):
+    """An AGENT_STARTED / AGENT_FINISHED pair for ``item`` whose finish carries ``git``."""
+    started = {"id": f"t1#r{n}", "action": "AGENT_STARTED", "kind": "event", "item": item, "author": "a"}
+    finished = {"id": f"t1#f{n}", "action": "AGENT_FINISHED", "kind": "event", "started": started["id"],
+                "outcome": "ok", "data": {"git": git} if git is not None else {}}
+    return [started, finished]
+
+
+def test_step_output_with_diff_form_and_handoff_in_commit_order():
+    lines = step_output_lines({"summary": "Swap the cache.\n\nLRU fits.", "report": "t1.4", "git": GIT,
+                               "form": {"findings": "11.8 MB", "n": 3}, "refs": ["t1.4", "refs/t1.4-handoff.md", "t1.2"]})
+    assert lines == ["    Swap the cache.\n\n    LRU fits.",
+                     "    diff: refs/t1/impl.diff (2 files, +42/-7)",
+                     "    findings: 11.8 MB", "    n: 3",
+                     "    handoff: refs/t1.4-handoff.md", "    refs: t1.2"]
+
+
+def test_step_output_without_diff_or_handoff_is_the_summary_alone():
+    assert step_output_lines({"summary": "Nothing to change."}) == ["    Nothing to change."]
+    assert step_output_lines({}) == ["    (no summary)"]
+    # a step that changed no file: no diff line, no "+0"
+    assert step_output_lines({"summary": "s", "git": {"files": [], "added": 0, "deleted": 0}}) == ["    s"]
+    assert diff_line({"files": [], "diff_ref": "refs/t1/x.diff"}) is None
+    assert diff_line({"files": ["a"], "added": 1}) is None   # no diff ref recorded
+    assert diff_line({"files": ["a"], "added": 1, "deleted": 0, "diff_ref": "refs/t1/x.diff"}) == \
+        "diff: refs/t1/x.diff (1 file, +1/-0)"
+
+
+def test_step_gits_keeps_each_items_latest_finished_run_and_task_total_sums_them():
+    entries = (run(1, "impl", {**GIT, "files": [{"path": "blast/a.py", "status": "modified", "added": 1, "deleted": 0}],
+                               "added": 1, "deleted": 0, "base_tree": "x", "tree": "y"})
+               + run(2, "impl", {**GIT, "files": [{"path": "blast/a.py"}, {"path": "tests/test_a.py"}], "tree": "z"})
+               + run(3, "audit", {"files": [], "added": 0, "deleted": 0})
+               + run(4, "fix", {"files": [{"path": "tests/test_a.py"}, {"path": "docs/x.md"}], "added": 3, "deleted": 1,
+                                "diff_ref": "refs/t1/fix.diff"})
+               + [{"id": "t1#r5", "action": "AGENT_STARTED", "item": "live"}])
+    g = step_gits(entries)
+    assert g["impl"] == {"files": ["blast/a.py", "tests/test_a.py"], "added": 42, "deleted": 7, "diff_ref": "refs/t1/impl.diff"}
+    assert g["audit"] == {"files": [], "added": 0, "deleted": 0} and "live" not in g
+    total = task_total(g)
+    assert total == {"files": ["blast/a.py", "tests/test_a.py", "docs/x.md"], "added": 45, "deleted": 8, "steps": 2}
+    assert total_line(total).startswith("task changes: 3 files, +45/-8 across 2 steps")
+    assert task_total({"audit": g["audit"]}) is None and total_line(None) is None
+
+
+@pytest.fixture
+def e(tmp_path):
+    return bound_engine(str(tmp_path), embedder=FakeEmbedder())
+
+
+def _task_with_runs(e):
+    e.declare_task(None, title="Pick a cache", auto=True)
+    e.add_items("t1", [Item("impl", "Swap the cache", "implementer"), Item("audit", "Audit it", EXPLORER),
+                       Item("check", "Check it", EXPLORER, after=("impl", "audit"))], roles=ROLES)
+    rep = e.report_item("t1", "impl", "Swap to LRU: it fits the 16 MB cap.", roles=ROLES)
+    e.report_item("t1", "audit", "No change needed in the config.", refs=["refs/audit.md"], roles=ROLES,
+                  form={"findings": "config is fine"})
+    t = dict(e.get_blackboard_state()["tasks"]["t1"])
+    t["entries"] = list(t["entries"]) + run(1, "impl", GIT) + run(2, "audit", {"files": [], "added": 0, "deleted": 0})
+    return t, rep
+
+
+def test_item_work_attaches_each_upstream_items_git_summary(e):
+    t, rep = _task_with_runs(e)
+    work = item_work(items_of(t["entries"])["check"], t)
+    impl, audit = work["after"]
+    assert impl["git"] == GIT and "git" in audit and not audit["git"]["files"]
+    assert work["total"] == {"files": GIT["files"], "added": 42, "deleted": 7, "steps": 1}
+    lines = after_lines(work["after"])
+    text = "\n".join(lines)
+    assert f"- `impl` (REPORT {rep}):\n    Swap to LRU: it fits the 16 MB cap.\n    diff: refs/t1/impl.diff (2 files, +42/-7)" in text
+    assert "    findings: config is fine\n    handoff: refs/audit.md" in text
+    assert text.count("diff:") == 1   # the audit changed nothing: no diff line
+    # the director's item list routes on summaries and stats
+    impl_row = next(it for it in work["items"] if it["key"] == "impl")
+    assert item_line(impl_row).endswith("\n    report: Swap to LRU: it fits the 16 MB cap.\n    diff: refs/t1/impl.diff (2 files, +42/-7)")
+    assert "diff:" not in item_line(next(it for it in work["items"] if it["key"] == "audit"))
+
+
+def test_reply_expansions_use_the_same_formatter(e):
+    t, rep = _task_with_runs(e)
+    e.reply_task("t1", "Compare with @impl.", item="check")
+    t2 = dict(e.get_blackboard_state()["tasks"]["t1"])
+    t2["entries"] = list(t2["entries"]) + run(1, "impl", GIT)
+    work = item_work(items_of(t2["entries"])["check"], t2)
+    exp = work["reply"]["expanded"]
+    assert exp[0]["git"] == GIT
+    assert expanded_lines(exp) == ["What the reply points at:", f"- `@impl`: the latest REPORT of `impl` ({rep}):",
+                                   "    Swap to LRU: it fits the 16 MB cap.", "    diff: refs/t1/impl.diff (2 files, +42/-7)"]

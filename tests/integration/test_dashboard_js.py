@@ -289,26 +289,32 @@ console.log(JSON.stringify({r1, r2, r3}));
     assert "#0" not in r3
 
 
-def test_dashboard_models_changes():
+def test_dashboard_diff_route_and_has_changes():
+    """One route into a diff: the Changes tab's source and file ride in the URL; a task has a Changes tab when
+    it has a worktree, a merge, or any step recorded a diff."""
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
     html = ui_html().decode()
-    script = PRELUDE + _functions(
-        html, "plural", "changesModel")
-    git = {"files": [{"path": "calc.py", "added": 3, "deleted": 1}, {"path": "t<x>.py", "added": 2}],
-           "commits": [{"sha": "a" * 40, "subject": "fix"}], "added": 5, "deleted": 1, "diff_ref": "refs/t1/fix.diff"}
-    script += f"""
-const task = {{id: 't1'}};
-console.log(JSON.stringify({{model: changesModel(task, {{key: 'fix', git: {json.dumps(git)}}}),
-  none: changesModel(task, {{key: 'x', git: null}}), empty: changesModel(task, {{key: 'x', git: {{files: [], commits: []}}}})}}));
+    assert "function openDiff(source, path)" in html
+    script = PRELUDE + "var isServerMode = true;\n" + _functions(html, "hasChanges")
+    script += """
+console.log(JSON.stringify({
+  q: routeQuery('THREAD', 'changes', { source: 'impl@2', path: 'src/a b.py' }),
+  qTotal: routeQuery('THREAD', 'changes', { source: '', path: '' }),
+  qFiles: routeQuery('THREAD', 'files', { source: 'impl', path: 'x' }),
+  parsed: parseRouteView('#t1?tab=changes&diff=impl%402&file=src%2Fa%20b.py'),
+  has: [hasChanges({ worktree: '/w' }), hasChanges({ merge: { commit: 'c' } }),
+        hasChanges({ items: [{ key: 'a', git: { diff_ref: 'refs/t/a.diff' } }] }),
+        hasChanges({ items: [{ key: 'a', git: { files: [] } }] }), hasChanges(null)],
+}));
 """
-    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
-    m = res["model"]
-    assert m["key"] == "changes:t1:fix" and m["diffRef"] == "refs/t1/fix.diff"
-    assert (m["fileCount"], m["commitCount"], m["added"], m["deleted"]) == ("2 files", "1 commit", 5, 1)
-    assert m["files"] == [{"path": "calc.py", "added": 3, "deleted": 1}, {"path": "t<x>.py", "added": 2, "deleted": 0}]
-    assert res["none"] is None and res["empty"] is None
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"},
+                                    capture_output=True, text=True, check=True).stdout)
+    assert res["q"] == "?tab=changes&diff=impl%402&file=src%2Fa%20b.py"
+    assert res["qTotal"] == "?tab=changes" and res["qFiles"] == "?tab=files"
+    assert res["parsed"] == {"view": "", "tab": "changes", "diff": "impl@2", "file": "src/a b.py"}
+    assert res["has"] == [True, True, True, False, False]
 
 
 def test_dashboard_item_action_models_by_state():

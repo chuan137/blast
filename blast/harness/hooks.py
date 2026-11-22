@@ -58,7 +58,7 @@ def item_owed(t: Dict[str, Any], task: str, key: str,
         ends = ("`blast bb report --summary \"...\"` with `--items '[...]'`, `--retry KEY` or "
                 "`--close STATUS` (or `blast bb report --blocked --reason \"...\"` if you cannot decide)")
     else:
-        ends = ("`blast bb report --summary \"...\" --handoff \"...\"` when its success criterion is met, or "
+        ends = ("`blast bb report --summary \"...\"` when its success criterion is met (the diff is recorded for you), or "
                 "`blast bb yield` (or `blast bb ask \"...\"` for a person) when the form needs other results first, or "
                 "`blast bb report --blocked --reason \"...\"` when it cannot be met")
     return f"{task} item {key!r} has no REPORT, no BLOCKED and no YIELD. End it with {ends}."

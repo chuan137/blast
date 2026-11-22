@@ -831,16 +831,20 @@ export function itemRoute(taskId, key) {
   return '#' + encodeURIComponent(taskId) + (key ? '/' + encodeURIComponent(key) : '');
 }
 
-// `#<task>?view=audit&tab=files`: the page and right-panel tab ride after a `?`. { view, tab } (each '' when absent).
+// `#<task>?view=audit&tab=files`: the page and right-panel tab ride after a `?`; the Changes tab adds its source
+// (`diff=<item>`, absent for the task total) and focused file (`file=<path>`). { view, tab, diff, file } ('' when absent).
 export function parseRouteView(hash) {
   const q = String(hash || '').split('?')[1] || '';
   const p = new URLSearchParams(q);
-  return { view: p.get('view') || '', tab: p.get('tab') || '' };
+  return { view: p.get('view') || '', tab: p.get('tab') || '', diff: p.get('diff') || '', file: p.get('file') || '' };
 }
 
-export function routeQuery(view, tab) {
+// diff: { source, path } of the Changes tab (written only when tab is 'changes')
+export function routeQuery(view, tab, diff) {
   const p = [];
   if (view && view !== 'THREAD') p.push('view=' + encodeURIComponent(view.toLowerCase()));
   if (tab && tab !== 'timeline') p.push('tab=' + encodeURIComponent(tab));
+  if (tab === 'changes' && diff && diff.source) p.push('diff=' + encodeURIComponent(diff.source));
+  if (tab === 'changes' && diff && diff.path) p.push('file=' + encodeURIComponent(diff.path));
   return p.length ? '?' + p.join('&') : '';
 }

@@ -782,7 +782,8 @@ def _board(srv):
 def test_diff_api_live_worktree(git_project):
     srv, root = git_project
     q = "/api/diff?project=demo&task=t_test1"
-    assert call(srv, "GET", "/api/diff?project=demo&task=t_plain")[0] == 404  # no worktree
+    code, res = call(srv, "GET", "/api/diff?project=demo&task=t_plain")  # no worktree: nothing, not an error
+    assert code == 200 and res["source"] == "none" and res["files"] == [] and res["diff"] == "" and res["items"] == []
     code, res = call(srv, "GET", q)  # declared, not made yet: no changes
     assert code == 200 and res["source"] == "none" and res["files"] == [] and res["added"] == res["deleted"] == 0
 
@@ -879,8 +880,9 @@ def test_diff_api_per_item_run_diff(git_project):
     code, res = call(srv, "GET", base + "&item=work")
     assert code == 200 and res["source"] == "run" and res["item"] == "work"
     assert [(f["path"], f["added"]) for f in res["files"]] == [("a.txt", 1)]
+    assert res["shared"] is False and res["diff_ref"] == "refs/t_test1/work.diff"  # old record: no shared/stat
     assert res["items"] == [{"item": "work", "title": "Do work", "files": 1, "added": 1, "deleted": 0,
-                             "diff_ref": "refs/t_test1/work.diff"}]
+                             "diff_ref": "refs/t_test1/work.diff", "shared": False, "stat": None}]
     code, res = call(srv, "GET", base + "&item=idle")  # an item that changed nothing
     assert code == 200 and res["source"] == "none" and res["files"] == []
     assert call(srv, "GET", base + "&item=nope")[0] == 404
@@ -993,3 +995,35 @@ def test_auto_start_hands_a_running_manual_task_to_a_director(server, home):
     assert (t["run"], t["director"]) == ("running", "chair")
     assert call(server, "POST", "/api/tasks/config", {"task": "t_test1", "state": "start"})[0] == 400  # already auto
     assert call(server, "POST", "/api/tasks/config", {"task": "t_test1", "director": "boss"})[0] == 400
+
+
+def test_task_total_priority_and_step_shape(git_project):
+    from blast.harness import gitstate
+    srv, root = git_project
+    wt = _worktree_with_work(root)
+    res = gitstate.task_total([str(root)], "t_test1")
+    assert res["source"] == "worktree"
+    assert {f["path"] for f in res["files"]} == {"a.txt", "b.txt", "new.txt"}
+    assert all({"path", "status", "added", "deleted", "hunks"} <= set(f) for f in res["files"])
+    assert gitstate.task_diff([str(root)], "t_test1")["files"] == res["files"]
+
+
+def test_state_runs_no_git_subprocess_even_for_a_live_worktree_task(git_project, monkeypatch):
+    """/api/state stays fast (docs/design/step-outputs-and-diff.md, Result card): no git per task. The
+    Result's diff numbers come from /api/diff for the task in view, fetched lazily by the page."""
+    import subprocess
+    srv, root = git_project
+    _worktree_with_work(root)
+    calls = []
+    real = subprocess.Popen
+
+    def spy(args, *a, **k):
+        calls.append(args)
+        return real(args, *a, **k)
+
+    monkeypatch.setattr(subprocess, "Popen", spy)
+    code, state = call(srv, "GET", "/api/state?project=demo")
+    assert code == 200 and {t["id"] for t in state["tasks"]} >= {"t_test1", "t_plain"}
+    assert not [c for c in calls if "git" in str(c)], calls
+    code, res = call(srv, "GET", "/api/diff?project=demo&task=t_test1")   # the lazy fetch does run git
+    assert code == 200 and res["source"] == "worktree" and [c for c in calls if "git" in str(c)]

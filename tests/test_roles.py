@@ -143,7 +143,7 @@ def test_worker_prompt_has_the_item_payload_and_the_reports_it_waits_for(e):
     assert p.startswith("Do item `check` on blast task t1 as the reviewer: Check the LRU numbers")
     assert "Target: land one" in p and "- 16MB" in p
     assert "- target: verify the RSS claim" in p and "- success: a verdict per claim" in p
-    assert f"- `lru` (REPORT {rep}; refs: refs/lru.md):\n    LRU fits: 11.8 MB RSS." in p
+    assert f"- `lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.\n" in p and "    handoff: refs/lru.md" in p
     assert "blast bb show" not in p
     assert "Reviewer item" in system and "blast bb report --blocked --reason" in system
     c = _item_ctx(e, "lru", EXPLORER)
@@ -374,7 +374,7 @@ def test_item_hook_blocks_until_the_item_has_a_report(tmp_path, e, capsys):
     assert "item 'a' has no REPORT, no BLOCKED" in out["reason"]
     assert hook_stop(EXPLORER, io.StringIO('{"stop_hook_active": true}'), env) is None  # blocks once
     assert main(["bb", "report", "t1", "--item", "a", "--summary", "Answered.", "--field", "findings=the finding",
-                 "--handoff", "the finding"], engine=e) == 0
+                 "--attach", "the finding"], engine=e) == 0
     capsys.readouterr()
     assert hook_stop(EXPLORER, io.StringIO("{}"), env) is None
     assert reviewer_hook(io.StringIO("{}"), env) is None
@@ -512,7 +512,8 @@ def test_worker_prompt_carries_a_reply_with_its_tokens_expanded(e):
     c = _item_ctx(e, "check", EXPLORER)
     p = worker_prompt(c)  # never ran: the first run reads the reply with the brief
     assert "The form you fill" in p and "A person added to the item's brief (human):" in p
-    assert f"- `@lru`: the latest REPORT of `lru` ({rep}; handoff: refs/lru.md):\n    LRU fits: 11.8 MB RSS." in p
+    assert f"- `@lru`: the latest REPORT of `lru` ({rep}):\n    LRU fits: 11.8 MB RSS.\n" in p
+    assert "    handoff: refs/lru.md" in p and "diff:" not in p
     assert "- `refs/bench.md`: read it with `blast bb ref refs/bench.md`." in p and "`not a ref`" not in p
     # resumed with a pending reply on an item that ran: the reply alone
     s = e.start_run("t1", EXPLORER, lambda t, ts: {"pid": None, "session_id": "s"}, timeout=60, cwd="/c", item="check")

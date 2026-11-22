@@ -2,7 +2,7 @@
 
 Status: decided (chair, t33.14); not built. Design spec. The phased plan is [step-outputs-and-diff-plan.md](step-outputs-and-diff-plan.md).
 
-Rules applied: 1 entity = 1 mental model in every view, N=0 is clean, deletions are explicit, no patch seams. (`.agents/skills/design/SKILL.md` is absent from this repo; these rules come from the t33 task constraints.)
+Rules applied: 1 entity = 1 mental model in every view, N=0 is clean, deletions are explicit, no patch seams.
 
 ## Problem
 
@@ -34,14 +34,18 @@ One entity, one model: the **Diff** is a single object (`{files[{path,status,add
   `step.git = {base_tree, tree, diff_ref, files:[{path,status,added,deleted}], stat, shared}`.
   `diff_ref` is the existing `refs/<task>/<key>.diff` file.
 - **`shared`**: true when this step's run interval overlaps another step's in the same worktree. Attribution is then approximate; the UI shows a visible "shared worktree: changes may include parallel steps" note. Exact isolation would need a worktree per parallel item (scheduler change, out of scope).
-- **Task total** is one derived function in `gitstate.py`: merge-base of the base branch → current worktree tree; once merged, base → the merge commit. It returns the same file shape through the same `parse_diff`. Never stored per step. (Chosen over "first step's base_tree → latest tree" because it also covers commits made outside steps.)
+- **Task total** is one derived function `gitstate.task_total` with a fixed source priority: (1) the merge commit (base → merge commit); (2) the active worktree (merge-base of the base branch → current worktree tree, via `gitsnap.tree`); (3) the unmerged branch (merge-base → branch tip); (4) none. It returns the same file shape through the same `parse_diff`. Never stored per step. (Chosen over "first step's base_tree → latest tree" because it also covers commits made outside steps.)
 - **No git / non-repo cwd**: `step.git` is absent. No placeholders.
 
 ### One Diff component (UI)
 
 - Lives in `changes.js`; mounted **only** in the right Changes tab. There is no second renderer.
-- Rendering: parsed hunks, two line-number gutters, per-file syntax highlighting (vendored highlight.js, by extension, lazily for expanded files), all files in one scroll, sticky file headers with `+A −D` and collapse, big or binary files start collapsed, theme via CSS vars `--diff-add` / `--diff-del` (light and dark), per-file horizontal scroll plus a wrap toggle. Unified view only. Intra-line highlights are an optional later polish.
-- **One route:** `openDiff(source, path?)` opens the inspector on the Changes tab, sets `source` (step item or task) and optional focus file, and syncs to the URL. Every entry point calls it: Timeline `.sb-diff`, Item Thread, Right Timeline, Result. File names are anchors into the same view (scroll to file), never a different view. N files = 1 click.
+- **Rendering**: parsed hunks with hunk context headers (`@@ … @@` plus the function/context text); a tabular gutter of old line number, new line number and a sign column (`+` / `−` / space) in fixed-width cells so code columns align; per-file syntax highlighting by extension, lazily for expanded files, using the already-vendored `blast/static/vendor/highlight.min.js` (`window.hljs`): no second copy is vendored. Unified view only. Intra-line highlights are an optional later polish.
+- **File headers**: sticky, showing the directory in muted text and the file name in bold, a status badge (added / modified / deleted / renamed / binary), `+A −D`, and a collapse toggle. Big or binary files start collapsed.
+- **Theme**: CSS vars `--diff-add` / `--diff-del` (and gutter, hunk-header and badge vars), defined for light and dark.
+- **Multi-file view**: all files are rendered immediately in one scroll (no per-file click). A compact file-jump strip above the scroll lists the files (status colour, short name); clicking one scrolls to that file.
+- **Toolbar toggles**: **Wide** (widen the inspector), **Wrap** (wrap long lines instead of per-file horizontal scroll) and **Collapse / Expand all**.
+- **One route:** `openDiff(source, path?)` sets `source` (step item or task) and optional focus file, syncs to the URL, and makes the diff readable on arrival: it opens `#right-inspector` if closed, switches to the Changes tab, and auto-widens the inspector to a comfortable diff width when it is narrower (at least 640px, or 52vw if larger). The user can narrow it again; Wide toggles back. Every entry point calls it: Timeline `.sb-diff`, Item Thread, Right Timeline, Result. File names are anchors into the same view (scroll to file), never a different view. N files = 1 click.
 - The centre file tabs no longer show diffs. The diff is the main object and has its own tab.
 
 ### Result card
@@ -54,7 +58,11 @@ Order, top to bottom:
 4. Merge / review chips.
 5. **Handoff** last.
 
-`dashboard.py` composes a lazy, cached `result` block from `gitstate`; no new git logic.
+**One Result for every resolved task.** The planner `--close` REPORT (`it.final`) and `RESOLVE_TASK` (a human resolve, or an auto-resolved task) render the exact same commit-style Result card; the only difference is where the summary text comes from (the final REPORT summary, or the resolve text). There is no second, plainer card for resolved tasks.
+
+**No git on `/api/state`.** `/api/state` runs no git subprocess per task. Result's diff stat and changed-file list come from `/api/diff?task=T` (which calls `gitstate.task_total`) for the task being viewed, fetched lazily; the rest of the card (summary, deliverables, merge and review chips, handoff) comes from board artifacts and verdicts already in the state. Tasks not being viewed show no stat until opened.
+
+**When a task has changes.** `hasChanges(task)` is true whenever `task.worktree || task.merge ||` any item has a `diff_ref`. This covers non-worktree tasks (e.g. merged earlier, or steps that recorded diffs). `/api/diff?task=T` returns `200 {source:'none', files:[], items}` (never 404) for a task without a worktree or merge; `items` lists each step's `diff_ref` and stat so those steps remain reachable by `openDiff(item)`. The Changes row hides when `files` is empty (N=0 rule below).
 
 ### Agent context
 
@@ -95,7 +103,7 @@ Result card:
 | N=0 case | Behaviour |
 |---|---|
 | Step changed no files | No diff ref line for agents, no Diff entry in UI, no `+0 −0`. |
-| Task changed no files (docs, decisions) | No Changes row, no "Review all changes". Handoff docs and decision form fields move up into Deliverables. |
+| Task changed no files (docs, decisions), including `source:'none'` | No Changes row, no "Review all changes". Handoff docs and decision form fields move up into Deliverables. |
 | No git / not a repo | `git` absent; same as above. |
 | No artifacts and no diff | Result is the summary alone. |
 

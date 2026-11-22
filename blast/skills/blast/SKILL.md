@@ -37,7 +37,7 @@ When invoked as `/blast $ARGUMENTS`:
    - Run `blast bb show <task> --item <key>` to load the item's payload (target, `Success:` criterion) and the reports of the items it waits for; open cited handoffs or attachments with `blast bb ref refs/<file>`.
    - If it prints a `worktree:` line, `cd` into that path before editing, so the item's changes land with the rest of the task. If the worktree is not made yet, create it with `git worktree add <path> -b blast/<task>` (or check out the existing branch).
    - If the item is waiting for a person (it asked, or awaits approval), ask the user what they decide (if not already given), then resolve it: `blast bb settle <task>/<key> --note "<answer>"`, or `blast bb approve <task>/<key>`. A `blast bb reply` only discusses it.
-   - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "..." --handoff "..."` (or `blast bb ask "..."` when a person's decision would unblock it: it yields a `human` question card, the person may discuss it with `blast bb reply` and answers by reporting the card, and your item then resumes in this session with the answer; or `--blocked --reason "..."` when the success criterion cannot be met).
+   - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "..."` (the summary is the commit message; the harness records the diff; `--attach "..."` only for evidence that does not fit) (or `blast bb ask "..."` when a person's decision would unblock it: it yields a `human` question card, the person may discuss it with `blast bb reply` and answers by reporting the card, and your item then resumes in this session with the answer; or `--blocked --reason "..."` when the success criterion cannot be met).
 
 4. **`new [title]` or `declare ...`:**
    - Choose the right shape under **Putting work on the board** below (quick 1-item task via `blast bb add --new`, co-planned DAG, or planner-driven `--auto` task).
@@ -80,7 +80,7 @@ blast bb report <task> --item <card-key> --summary "..."   # a person answers a 
 blast bb reply <task>/<key> --mode reject --summary "..."   # refuse (approve|settle|reject remain as aliases)
 blast bb reply <task>/<key> --summary "..." [--fresh]   # reply to any open item (see below)
 blast bb drop|retry <task>/<key>                     # cancel with dependants / re-run a blocked item
-blast bb report [task] [--item k] --summary "..." --handoff "..."  # end an item ($BLAST_ITEM or --item); --blocked --reason; `blast bb ask "..."` yields a question for a person
+blast bb report [task] [--item k] --summary "..." [--attach "..."]  # end an item ($BLAST_ITEM or --item); --blocked --reason; `blast bb ask "..."` yields a question for a person
 blast bb ref t12.3|e_...|refs/<file>                 # open cited evidence
 blast mem query "..." [--scope all]                  # search long-term memory
 ```
@@ -157,9 +157,10 @@ passed via `--item <key>`):
 - Do the work without writing progress entries: an item writes exactly one
   thing, its report. An item takes no decider checks. People commands (`add`,
   `approve`, `drop`, ...) are refused inside an item run.
-- End it with `blast bb report [task] [--item <key>] --summary "..." --handoff "..."`:
-  what you found and the handoff for whoever comes next. Write the handoff with
-  minimal styling (short paragraphs, flat `-` lists, inline `` `file:line` ``;
+- End it with `blast bb report [task] [--item <key>] --summary "..."`: a report is a
+  commit. The summary is its message (why, and the takeaway for whoever comes next);
+  the harness records the diff of your changes by itself. Add `--attach "..."` only
+  for evidence that does not fit the summary or form, with minimal styling (short paragraphs, flat `-` lists, inline `` `file:line` ``;
   no `#` title banner, metadata header, horizontal rules, tables, or heavy bolding).
   When a person's decision would unblock the work, prefer
   `blast bb ask "..."`: it yields a `human` question card; the person may discuss

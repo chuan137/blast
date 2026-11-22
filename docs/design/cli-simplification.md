@@ -48,7 +48,7 @@ What goes wrong:
 |---|---|---|
 | `ls` | `[TASK] [--all] [--tag T] [--watch [--until-idle]] [--json]` | human, agent |
 | `show` | `[ID] [--full] [--json]`. ID is a task, `task/key`, `t12.3`, `e_..`, `refs/file` or `project:ref`; with no ID inside a run it shows `BLAST_ITEM`. Hidden: `--ltm`, `--last` | human, agent |
-| `report` | `--summary S [--field K=V].. [--form-json J] [--handoff H] [--attach P] [--next N] [--items J]` | agent, director |
+| `report` | `--summary S [--field K=V].. [--form-json J] [--attach P] [--next N] [--items J]` | agent, director |
 | `report --blocked` | `--reason R` | agent |
 | `yield` | `--items J` | agent |
 | `ask` | `QUESTION` | agent |

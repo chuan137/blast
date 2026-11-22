@@ -2,12 +2,11 @@
 // a run that belongs to no item. The page script builds each model; these draw it, keep the
 // open/closed choices and the reply being typed in the store, and call back for anything
 // that reaches the server.
-import { useEffect } from 'preact/hooks';
 import { html } from './html.js';
-import { expand, drafts, diffs } from './store.js';
+import { expand } from './store.js';
 import { Icon } from './icons.js';
 import { SpeakerName } from './blocks.js';
-import { FileLinks } from './file-link.js';
+import { FileLink, FileLinks } from './file-link.js';
 import { Block } from './html-bridge.js';
 import { HumanCard } from './question-card.js';
 
@@ -24,34 +23,6 @@ function Spec({ spec }) {
       ${spec.targetHtml ? html`<div><div class="sb-spec-label">Target</div><${Block} html=${spec.targetHtml} /></div>` : null}
       ${spec.successHtml ? html`<div><div class="sb-spec-label">Success criteria</div><${Block} html=${spec.successHtml} /></div>` : null}
     </div></details>`;
-}
-
-function Diff({ text }) {
-  const lines = String(text || '').replace(/\n$/, '').split('\n');
-  return html`<div class="ch-diff">${lines.map((l, i) => {
-    const c = /^(diff --git|index |--- |\+\+\+ |new file|deleted file|similarity|rename )/.test(l) ? 'd-file'
-      : l.indexOf('@@') === 0 ? 'd-hunk' : l[0] === '+' ? 'd-add' : l[0] === '-' ? 'd-del' : '';
-    return html`<div key=${i} class=${c || null}>${l || ' '}</div>`;
-  })}</div>`;
-}
-
-// Files and the diff of an item's latest run; the diff is fetched when the block is first opened
-function Changes({ changes: c, ctx }) {
-  const open = expand.get(c.key) === true;
-  const d = c.diffRef ? diffs.get(c.diffRef) : undefined;
-  useEffect(() => {
-    if (open && c.diffRef && diffs.peek(c.diffRef) === undefined) ctx.fetchDiff(c.diffRef);
-  });
-  let diff = null;
-  if (open && c.diffRef) {
-    if (d && d.content != null) diff = html`<${Diff} text=${d.content} />`;
-    else if (d && d.error) diff = html`<div class="ch-file">${d.error}</div>`;
-    else diff = html`<div class="ch-file">Loading diff…</div>`;
-  }
-  return html`<details class="sb-changes" open=${open} onToggle=${(e) => expand.set(c.key, e.currentTarget.open)}>
-    <summary>${c.fileCount} · <span class="ch-add">+${c.added}</span> <span class="ch-del">−${c.deleted}</span> · ${c.commitCount}</summary>
-    ${open ? html`<div class="ch-files">${c.files.map((f) => html`<div class="ch-file" key=${f.path}><span>${f.path}</span><span class="ch-add">+${f.added}</span><span class="ch-del">−${f.deleted}</span></div>`)}</div>` : null}
-    ${diff}</details>`;
 }
 
 // What a blocked item offers on its amber card. Replying and dropping take words, so they open the item's
@@ -96,6 +67,39 @@ function HoverActions({ m, ctx }) {
   </div>`;
 }
 
+// A changed file in the Result: muted dir/ and the bold name, an anchor into the task diff
+function DiffFileLink({ f, ctx }) {
+  const i = f.path.lastIndexOf('/');
+  return html`<button type="button" class="sr-file" data-path=${f.path} title=${f.path + ' · open in the task diff'}
+    onClick=${() => ctx.openDiff('', f.path)}>
+    <span class=${'dv-badge is-' + f.status}>${(f.status || 'modified')[0].toUpperCase()}</span>
+    <span class="sr-path">${i >= 0 ? html`<span class="sr-dir">${f.path.slice(0, i + 1)}</span>` : null}<b>${f.path.slice(i + 1)}</b></span>
+    <span class="sr-num"><span class="dv-a">+${f.added}</span> <span class="dv-d">−${f.deleted}</span></span></button>`;
+}
+
+// The Result card under its summary (lib/models.js resultParts): Changes row, Deliverables, chips, handoff last
+function ResultParts({ res: r, ctx }) {
+  const c = r.changes;
+  const meta = c ? [c.files, c.branch, c.state].filter(Boolean) : [];
+  return html`
+    ${c ? html`<div class="sr-changes">
+      <span class="sr-label">Changes</span>
+      <span class="sr-stat"><span class="dv-a">+${c.added}</span> <span class="dv-d">−${c.deleted}</span>${meta.map((x) => html`<span key=${x} class="sr-sep"> · </span>${x}`)}</span>
+      <button type="button" class="sb-btn is-primary sr-review" onClick=${() => ctx.openDiff('')}>Review all changes</button>
+    </div>` : null}
+    ${r.deliverables.length ? html`<div class="sr-deliv">
+      <span class="sr-label">Deliverables</span>
+      <div class="sr-list">${r.deliverables.map((d, i) => d.kind === 'diff' ? html`<${DiffFileLink} key=${'d' + d.path} f=${d} ctx=${ctx} />`
+        : d.kind === 'field' ? html`<div key=${'f' + i} class="sr-field" title=${d.src}><span class="sr-flabel">${d.label}</span>
+          <span class="sr-fval" dangerouslySetInnerHTML=${raw(d.html)}></span></div>`
+        : html`<${FileLink} key=${'a' + d.file.path} f=${d.file} ctx=${ctx} />`)}
+        ${r.more ? html`<button type="button" class="sr-more" onClick=${() => ctx.openDiff('')}>+${r.more} more</button>` : null}</div>
+    </div>` : null}
+    ${r.chips.length ? html`<div class="sr-chips">${r.chips.map((x) => html`<span key=${x.kind} class=${cx('sr-chip', 'is-' + x.kind, x.cls)} title=${x.tip || null}>
+      ${x.label}${x.sha ? html` <code>${x.sha}</code>` : null}</span>`)}</div>` : null}
+    ${r.handoff.length ? html`<div class="sr-handoff"><span class="sr-label">Handoff</span><${FileLinks} files=${r.handoff} cls="sr-hfiles" ctx=${ctx} /></div>` : null}`;
+}
+
 export function StoryBlock({ model: m, ctx }) {
   const cls = cx(m.isNew && 'is-new', 'sb', 'sb-' + m.st, m.ready && 'sb-ready', m.result && 'sb-result', m.logic && 'sb-logic',
     m.acts && 'has-hover');
@@ -119,10 +123,10 @@ export function StoryBlock({ model: m, ctx }) {
     ${m.card ? html`<div class="sb-out sb-card"><${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${true} /></div>` : null}
     ${m.bodyHtml ? html`<div class="sb-out" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
     ${m.answer ? html`<div class="sb-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="sb-out" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}
+    ${m.res ? html`<${ResultParts} res=${m.res} ctx=${ctx} />` : null}
     ${m.spec ? html`<${Spec} spec=${m.spec} />` : null}
-    ${m.changes ? html`<${Changes} changes=${m.changes} ctx=${ctx} />` : null}
     ${m.diff ? html`<button type="button" class="sb-diff" data-diff=${m.diff.item} title="Open this diff in the Changes tab"
-      onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="ch-add">+${m.diff.added}</span> <span class="ch-del">−${m.diff.deleted}</span></button>` : null}
+      onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="dv-a">+${m.diff.added}</span> <span class="dv-d">−${m.diff.deleted}</span></button>` : null}
     ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
     ${m.thread ? html`<${ThreadLine} thread=${m.thread} ctx=${ctx} />` : null}
   </article>`;

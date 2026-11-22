@@ -31,12 +31,16 @@ Every work item is a **form** driven by the harness (`yield` / `next`):
 ## 1. Read
 
 Your first prompt has the task, why you were started, the items with their
-states, and the spend. For more:
+states, and the spend. Read each item like a commit: its report line is the why,
+and its `diff:` line (files, `+added/-deleted`) is what it changed; the task's
+change total follows the items. Route on those summaries and stats; open a
+diff ref or a handoff only when a decision needs the detail. For more:
 
 ```bash
 blast bb show --full            # the same, from the board as it is now
 blast bb ref <id>               # an item's REPORT in full
-blast bb ref refs/<handoff>.md  # an item's handoff doc (from a REPORT's refs)
+blast bb ref refs/<task>/<key>.diff  # a step's recorded diff
+blast bb ref refs/<file>.md     # an attachment (from a REPORT's refs)
 blast mem query "..."           # long-term memory, for what the repo already knows
 ```
 
@@ -146,5 +150,5 @@ Stop hook sends you back once if your item has no REPORT or yield yet.
 ## Summaries and attachments
 
 - **Item `goal`s**: keep line 1 of `goal` to a short, scannable title (at most ~80 chars); put the target, context and checkable acceptance criteria on lines 2+.
-- **Summary** (`--summary`): short and plain — one line for a plan; the result in one or two sentences for a close.
-- **Attachments** (`--attach "<analysis>"` for inline markdown, or `--attach @<path>` for an existing file): put analysis or findings worth keeping in `--attach`, never in `--summary`. Structure longer attachments for human scanning: lead sentence, `### Heading` sections, bold-lead bullets (`- **Point** — explanation`) with nested 2-space sub-bullets (`  - Evidence: \`file:line\``), and Markdown tables when comparing options or metrics.
+- **Summary** (`--summary`): the commit message — one line for a plan; for a close, the result and why in one or two sentences (the dashboard's Result card shows it above the task's change total and deliverables).
+- **Attachments** (`--attach "<analysis>"` for inline markdown, or `--attach @<path>` for an existing file): optional and secondary; put analysis worth keeping that does not fit the summary in `--attach`, never a list of changed files (the diff records them). Structure longer attachments for human scanning: lead sentence, `### Heading` sections, bold-lead bullets (`- **Point** — explanation`) with nested 2-space sub-bullets (`  - Evidence: \`file:line\``), and Markdown tables when comparing options or metrics.

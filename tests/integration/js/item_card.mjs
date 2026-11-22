@@ -12,7 +12,8 @@ const base = JSON.parse(process.env.TASK);
 const tick = () => new Promise(r => setTimeout(r, 0));
 const c = document.getElementById('c');
 const copied = [];
-const ctx = { openFile() {}, fileModel: f => f, copyText: t => copied.push(t), retryComment() {}, focusComposer() {} };
+const diffs = [];
+const ctx = { openFile() {}, openDiff: (k, p) => diffs.push([k, p]), fileModel: f => f, copyText: t => copied.push(t), retryComment() {}, focusComposer() {} };
 const draw = async (task, key) => {
   const it = L.itemByKey(task, key), thread = L.itemThread(task, key);
   ui.renderItemView(c, { task, item: it, thread, composerReason: '', ctx });
@@ -70,5 +71,19 @@ assert.match(q('.th-card .sb-who').textContent, /asks you/);
 assert.equal(q('.qc'), null);
 await draw(base, 'appr');
 assert.match(q('.th-card-out.is-waiting').textContent, /Waiting for your approval…/);
+// a step with a diff: one button opens it in the Changes tab (openDiff), no raw ref; no diff_ref, no button
+{
+  const withGit = (git) => ({ ...base, items: base.items.map(i => i.key === 'a' ? { ...i, git } : i) });
+  await draw(withGit({ files: [{ path: 'a.py', added: 3, deleted: 1 }, { path: 'b.py', added: 1, deleted: 0 }], added: 4, deleted: 1,
+    diff_ref: 'refs/t1/a.diff' }), 'a');
+  const b = q('.th-card .th-diff');
+  assert.ok(b, 'the card offers the diff');
+  assert.match(b.textContent, /2 files.*\+4.*−1/);
+  b.click();
+  assert.deepEqual(diffs, [['a', undefined]]);
+  assert.ok(![...c.querySelectorAll('button')].some(x => /^Open refs\//.test(x.title || '')), 'no raw-ref diff link');
+  await draw(withGit({ files: [{ path: 'a.py', added: 3, deleted: 1 }], added: 3, deleted: 1 }), 'a');
+  assert.equal(q('.th-diff'), null, 'no diff ref, no Diff control');
+}
 console.log('ITEMCARD OK');
 process.exit(0);

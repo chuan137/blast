@@ -303,7 +303,7 @@ def _plan(engine, *keys):
 def test_worker_report_ends_its_item(run, engine):
     _items_task(engine, Item("a", "Measure A", "explorer"), Item("b", "Use A", "explorer", after=("a",)))
     code, out, err = run("bb", "report", "--summary", "A uses 12 MB.", "--field", "findings=12 MB RSS",
-                         "--handoff", "the numbers", item="a")
+                         "--attach", "the numbers", item="a")
     assert code == 0, err
     rep = _entries(engine)[-1]
     assert rep["action"] == "REPORT" and rep["item"] == "a" and "step" not in rep and "plan" not in rep
@@ -453,9 +453,9 @@ def test_director_report_validation_errors_write_nothing(run, engine, args, code
     assert not list(engine.refs_dir.glob("*")) if engine.refs_dir.exists() else True
 
 
-def test_director_report_handoff_is_removed_when_refused(run, engine):
+def test_director_report_attachment_is_removed_when_refused(run, engine):
     _items_task(engine)
-    code, _, err = run("bb", "report", "--summary", "Plan.", "--handoff", "my analysis",
+    code, _, err = run("bb", "report", "--summary", "Plan.", "--attach", "my analysis",
                        "--items", '[{"key": "a", "title": "A", "role": "explorer", "after": ["x"]}]', item=PLANNER_KEY)
     assert code == 3 and "unknown item 'x'" in err
     assert not engine.refs_dir.exists() or not list(engine.refs_dir.glob("*"))
@@ -488,15 +488,17 @@ def test_show_a_worker_item(run, engine):
                 Item("b", "Use A", "explorer", model="haiku", after=("a",),
                      payload={"target": "compare with A", "success": "a table"}))
     run("bb", "report", "--summary", "A uses 12 MB.\n\nMeasured with bench/rss.py.",
-        "--field", "findings=12 MB", "--handoff", "log", item="a")
+        "--field", "findings=12 MB", "--attach", "log", item="a")
     rep = next(e for e in _entries(engine) if e["action"] == "REPORT")
     code, out, err = run("bb", "show", item="b")
     assert code == 0, err
     assert out.startswith("# t1 item b: Use A\n")
     assert "role explorer, state ready, template explorer@1, model haiku, after a, max_attempts 3" in out
     assert "payload:\n  - target: compare with A\n  - success: a table" in out
-    assert f"- `a` (REPORT {rep['id']}; refs: refs/{rep['id']}-handoff.md):\n" in out
-    assert "    A uses 12 MB.\n\n    Measured with bench/rss.py." in out
+    assert f"- `a` (REPORT {rep['id']}):\n" in out
+    assert "    A uses 12 MB.\n\n    Measured with bench/rss.py.\n    goal: Measure A\n    findings: 12 MB\n" in out
+    assert f"    handoff: refs/{rep['id']}-handoff.md\n" in out
+    assert "    diff:" not in out   # the step changed no file: no diff line
     assert "next: end item b: blast bb report --summary" in out
     assert "why:" not in out and "PLAN" not in out
     code, out, _ = run("bb", "show", "--item", "a", "--json")
@@ -975,7 +977,7 @@ def test_reply_is_accepted_on_any_open_item_and_takes_fresh(run, engine):
     run("bb", "report", "--blocked", "--reason", "x", item="c")
     assert run("bb", "reply", "t1/c", "--summary", "Try again.")[0] == 0   # blocked
     assert _state(engine, "c") == "ready"
-    run("bb", "report", "--summary", "ok", "--handoff", "h", item="c")
+    run("bb", "report", "--summary", "ok", "--attach", "h", item="c")
     assert run("bb", "reply", "t1/c", "--summary", "One more thing.")[0] == 0   # done
     assert _state(engine, "c") == "ready"
     engine.drop_items("t1", ["b"], "no")
@@ -1345,3 +1347,37 @@ def test_reply_mode_comment_discusses_and_reject_blocks(run, engine):
     code, _, err = run("bb", "reply", "t1/q", "--mode", "reject", "--summary", "no")
     assert code == 0, err
     assert _state(engine, "q") == "blocked"
+
+
+def test_report_has_no_handoff_flag_and_attach_is_the_one_attachment_path(run, engine):
+    """--handoff is gone (docs/design/step-outputs-and-diff.md): argparse refuses it and writes nothing;
+    --attach saves inline text as the REPORT's handoff ref, and an old record's handoff ref still shows."""
+    _items_task(engine, Item("a", "Measure A", "explorer"), Item("b", "Use A", "explorer", after=("a",)))
+    before = engine.blackboard_file.read_bytes()
+    with pytest.raises(SystemExit):
+        run("bb", "report", "--summary", "A.", "--field", "findings=x", "--handoff", "notes", item="a")
+    assert engine.blackboard_file.read_bytes() == before
+    code, _, err = run("bb", "report", "--summary", "A.", "--field", "findings=x", "--attach", "notes", item="a")
+    assert code == 0, err
+    rep = _entries(engine)[-1]
+    assert rep["refs"] == [f"refs/{rep['id']}-handoff.md"]
+    code, out, err = run("bb", "show", item="b")
+    assert code == 0 and f"    handoff: refs/{rep['id']}-handoff.md" in out, err
+
+
+def test_show_prints_each_steps_diff_and_the_task_total(run, engine):
+    """`blast bb show` uses the shared formatter: a step's `diff:` line under its summary, and the task's
+    change total (from the steps' recorded summaries, no git) on the task and on an item."""
+    _items_task(engine, Item("a", "Change A", "explorer"), Item("b", "Use A", "explorer", after=("a",)))
+    sid = engine.start_run("t1", "explorer", lambda started, active: {"pid": 0}, timeout=60, item="a")["id"]
+    engine.finish_run("t1", sid, "ok", data={"git": {"files": [{"path": "a.py", "status": "modified", "added": 5, "deleted": 2}],
+                                                    "added": 5, "deleted": 2, "diff_ref": "refs/t1/a.diff"}})
+    run("bb", "report", "--summary", "A is faster.", "--field", "findings=2x", item="a")
+    code, out, err = run("bb", "show", item="b")
+    assert code == 0, err
+    assert "    A is faster.\n    diff: refs/t1/a.diff (1 file, +5/-2)\n" in out
+    assert "task changes: 1 file, +5/-2 across 1 step" in out
+    code, out, err = run("bb", "show", "t1")
+    assert code == 0 and "task changes: 1 file, +5/-2 across 1 step" in out, err
+    code, out, _ = run("bb", "show", "t1", "--json")
+    assert json.loads(out)["total"] == {"files": ["a.py"], "added": 5, "deleted": 2, "steps": 1}

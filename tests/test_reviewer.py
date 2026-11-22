@@ -72,7 +72,7 @@ def test_item_run_prompt_is_built_from_the_item(engine, tmp_path, monkeypatch):
     prompt, system = cmd[2], cmd[cmd.index("--append-system-prompt") + 1]
     assert prompt.startswith("Do item `check` on blast task t1 as the reviewer: Check the LRU numbers")
     assert "- target: verify the RSS claim" in prompt and "- success: a verdict per claim" in prompt
-    assert f"`lru` (REPORT {rep}; refs: t1.1):\n    LRU fits: 11.8 MB RSS." in prompt
+    assert f"`lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.\n" in prompt and "    refs: t1.1" in prompt
     assert cmd[cmd.index("--session-id") + 1] == "sid-1"
     for flag in ("--strict-mcp-config", "--disable-slash-commands"):
         assert flag in cmd

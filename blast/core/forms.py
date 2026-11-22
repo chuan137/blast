@@ -114,7 +114,8 @@ def _common() -> List[Field]:
     return [
         Field("goal", "text", "What this item is for; the first line is its title.", required=True,
               fill="creator", core=True),
-        Field("summary", "text", f"What happened and what comes next, at most {SUMMARY_MAX_CHARS} characters.",
+        Field("summary", "text", "The commit message: why, and the takeaway for whoever comes next (the diff "
+              f"is recorded for you), at most {SUMMARY_MAX_CHARS} characters.",
               required=True, core=True),
         Field("refs", "ref", "Records, files or links the reader should look at.", multi=True),
     ]

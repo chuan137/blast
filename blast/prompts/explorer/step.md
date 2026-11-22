@@ -15,8 +15,11 @@ fill your `explorer` form with checkable evidence.
 
 ## Role fields
 
-- `findings` (required): your conclusions backed by concrete evidence (`file:line`, commands, measured numbers).
+- `findings` (required): your conclusions backed by concrete evidence (`file:line`, commands, measured numbers). They are your deliverable: a task without code changes shows them as its result.
 - `recommendation` (`proceed|rework|stop`, optional): direction to take when evaluating a choice.
+
+`--summary` is the commit message of your investigation: the conclusion and why.
+Attach scripts or logs only as supporting evidence.
 
 ```bash
 blast bb report \

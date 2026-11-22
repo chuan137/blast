@@ -233,3 +233,81 @@ def test_the_main_timeline_draws_a_human_item_inline_and_every_title_opens_its_t
                          capture_output=True, text=True, timeout=120)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "STORY OK" in res.stdout
+
+
+def result_state():
+    """Three resolved item tasks for the Result card (docs/design/step-outputs-and-diff.md, Result card):
+    t_close (a planner --close with a reviewed diff), t_docs (a person resolved a research task: no diff,
+    a handoff and findings), t_bare (resolved with nothing but its words)."""
+    T0 = 1_760_000_000.0
+    recs = []
+
+    def rec(task, n, kind, action, ts, **f):
+        return {"id": f"{task}{'.' if kind == 'msg' else '#'}{n}", "task": task, "kind": kind, "action": action,
+                "timestamp": T0 + ts, "author": f.pop("author", "agent"), **f}
+
+    def item(task, n, key, role, **f):
+        base = {"key": key, "title": f.pop("title", f"Do {key}"), "role": role, "model": None, "after": [], "max_attempts": 3,
+                "final": False, "approve": False, "payload": None, "group": None, "summary": f"Do {key}"}
+        return rec(task, n, "msg", "ITEM", n, author="claude-planner", **(base | f))
+
+    def ran(task, n, key, role, ts, git=None, said=()):   # a run with what it wrote (its REPORT at ts + 3)
+        data = {"git": git} if git else {}
+        return [rec(task, n, "event", "AGENT_STARTED", ts, role=role, item=key, pid=n, author=f"claude-{role}"), *said,
+                rec(task, n + 1, "event", "AGENT_FINISHED", ts + 5, started=f"{task}#{n}", outcome="ok", author=f"claude-{role}", data=data)]
+
+    C = "t_close"
+    recs += [rec(C, 1, "event", "TASK_CREATED", 0, author="human", number=1, title="Swap the cache", tags=["auto"], worktree=True),
+             item(C, 3, "impl", "implementer", title="Swap to LRU"),
+             item(C, 4, "rev", "reviewer", title="Review the swap", after=["impl"]),
+             item(C, 5, "planner@close", "planner", title="Close", after=["rev"])]
+    recs += ran(C, 10, "impl", "implementer", 10, {"files": [{"path": "blast/cache.py", "status": "modified", "added": 30, "deleted": 5},
+                                                            {"path": "tests/test_cache.py", "status": "added", "added": 12, "deleted": 0}],
+                                                  "added": 42, "deleted": 5, "diff_ref": "refs/t_close/impl.diff"},
+               [rec(C, 12, "msg", "REPORT", 13, item="impl", author="claude-implementer", summary="LRU fits the cap.",
+                    refs=["refs/t_close.12-handoff.md"])])
+    recs += ran(C, 20, "rev", "reviewer", 20, None, [rec(C, 22, "msg", "REPORT", 23, item="rev", author="claude-reviewer",
+                                                         summary="Pass: holds.", form={"verdict": "pass"})])
+    recs += ran(C, 30, "planner@close", "planner", 30, None, [
+        rec(C, 32, "msg", "REPORT", 33, item="planner@close", author="claude-planner", close="RESOLVED",
+            summary="Tree-pair diffs for every step; the cache now fits.", refs=["refs/t_close.32-handoff.md"]),
+        rec(C, 33, "msg", "RESOLVE_TASK", 33.5, author="claude-planner", status="RESOLVED",
+            summary="Tree-pair diffs for every step; the cache now fits.", refs=["t_close.32"])])
+
+    D = "t_docs"
+    recs += [rec(D, 1, "event", "TASK_CREATED", 100, author="human", number=2, title="Survey caches", tags=["auto"]),
+             item(D, 2, "scan", "explorer", title="Survey cache options")]
+    recs += ran(D, 10, "scan", "explorer", 110, {"files": [], "added": 0, "deleted": 0}, [
+        rec(D, 12, "msg", "REPORT", 113, item="scan", author="claude-explorer", summary="ARC beats LRU on hit rate.",
+            refs=["refs/t_docs.12-handoff.md"], form={"findings": "ARC 91% vs LRU 84% on the trace", "recommendation": "proceed"})])
+    recs += [rec(D, 13, "msg", "RESOLVE_TASK", 120, author="human", status="RESOLVED", summary="Go with ARC; the survey settles it.")]
+
+    B = "t_bare"
+    recs += [rec(B, 1, "event", "TASK_CREATED", 200, author="human", number=3, title="Nothing to do", tags=["auto"]),
+             item(B, 2, "look", "planner", title="Plan")]
+    recs += ran(B, 10, "look", "planner", 210, None, [rec(B, 12, "msg", "REPORT", 213, item="look", author="claude-planner",
+                                                          summary="Nothing needed.")])
+    recs += [rec(B, 13, "msg", "RESOLVE_TASK", 220, author="blast", status="RESOLVED", summary="Already done upstream.")]
+    with tempfile.TemporaryDirectory() as d:
+        bb = Path(d) / "blackboard.jsonl"
+        bb.write_text("".join(json.dumps(r) + "\n" for r in recs))
+        state = replay_blackboard(bb)
+    forms = {"rev": {"verdict": "pass"}, "scan": {"findings": "ARC 91% vs LRU 84% on the trace", "recommendation": "proceed"}}
+    for t in state["tasks"]:   # as the server attaches each item's latest run git summary and its form's values
+        for it in t.get("items") or []:
+            if it["key"] == "impl":
+                it["git"] = recs[[r.get("id") for r in recs].index("t_close#11")]["data"]["git"]
+            if it["key"] in forms:
+                it["form"] = {"fields": (it.get("form") or {}).get("fields") or [], "values": forms[it["key"]]}
+    return state
+
+
+def test_every_resolved_task_ends_with_the_same_commit_style_result_card(node, tmp_path):
+    state = tmp_path / "result.json"
+    state.write_text(json.dumps(result_state()))
+    env = {"PATH": os.environ["PATH"], "STATE": str(state), "STATIC": str(resources.files("blast").joinpath("static")),
+           "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "result_card.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "RESULT OK" in res.stdout

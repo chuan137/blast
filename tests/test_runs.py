@@ -632,15 +632,12 @@ def test_run_records_git_snapshot(tmp_path, engine, project_root):
     (project_root / "a.txt").write_text("one\n")
     _git(project_root, "add", "a.txt")
     _git(project_root, "commit", "-qm", "init")
-    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=project_root, capture_output=True,
-                          text=True).stdout.strip()
     tid = _item_task(engine)
     assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "x"}, item="work")
     out = agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec(GIT_AGENT))
     assert out["outcome"] == "ok"
     git = _state(engine, tid)["entries"][-1]["data"]["git"]
-    assert git["base"] == base and git["head"] != base
-    assert [c["subject"] for c in git["commits"]] == ["edit a"]
+    assert git["base_tree"] != git["tree"] and git["shared"] is False and "commits" not in git
     files = {f["path"]: f for f in git["files"]}
     assert files["a.txt"]["added"] == 2 and files["new.txt"]["added"] == 1
     assert git["added"] == 3 and "a.txt" in git["stat"]

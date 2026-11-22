@@ -7,7 +7,7 @@ Spec: [step-outputs-and-diff.md](step-outputs-and-diff.md). Three phases; each e
 **Edit**
 - `blast/agents/gitsnap.py`: replace `head` / `snapshot(cwd, base)` with `tree(cwd)` (throwaway `GIT_INDEX_FILE`, `add -A`, `write-tree`) and `snapshot(cwd, base_tree)` → `diff base_tree tree`, numstat, stat. Return `{base_tree, tree, diff_ref?, files[{path,status,added,deleted}], stat}`. Add a helper to pin `refs/blast/<task>/<item>/{pre,post}` via `update-ref`.
 - `blast/agents/runner.py`: at launch (~line 274) call `gitsnap.tree(cwd)` instead of `gitsnap.head`; in `_record_git` (~500-516) write the one new shape, keep writing `refs/<task>/<key>.diff`, compute `shared` by comparing the run interval with other running/finished items on the same cwd.
-- `blast/harness/gitstate.py`: add `task_total(roots, task)` (merge-base of base branch → worktree tree; merged → base → merge commit) returning the same file shape through `parse_diff`. Make `task_diff` call it as its only path.
+- `blast/harness/gitstate.py`: add `task_total(roots, task)` with priority merge commit → active worktree (`gitsnap.tree`) → unmerged branch → none, returning the same file shape through `parse_diff`. Make `task_diff` call it as its only path; `/api/diff?task=T` returns `200 {source:'none', files:[], items}` instead of 404 when no source exists.
 
 **Delete**
 - `gitsnap.py`: `commits` loop, `head` / `base` commit fields, `diff base` against HEAD.
@@ -24,8 +24,8 @@ Spec: [step-outputs-and-diff.md](step-outputs-and-diff.md). Three phases; each e
 ## Phase 2: One Diff component, openDiff everywhere, UI deletions
 
 **Edit**
-- `blast/static/app/changes.js`: rebuild around one `Diff` component: parsed hunks, two gutters, all files in one scroll, sticky headers with `+A −D` and collapse (large/binary collapsed), `shared` note, wrap toggle. Vendor highlight.js under `blast/static/` (lazy per expanded file, by extension) and add `--diff-add` / `--diff-del` CSS vars for light and dark.
-- `blast/static/dashboard.html` + `app/index.js`: single `openDiff(source, path?)` (inspector → Changes tab, sets source and focus, URL-synced; file name = scroll anchor). Mount `Diff` only in the Changes tab.
+- `blast/static/app/changes.js`: rebuild around one `Diff` component: parsed hunks, two gutters, all files in one scroll, sticky headers with `+A −D` and collapse (large/binary collapsed), `shared` note, wrap toggle. Reuse the existing `blast/static/vendor/highlight.min.js` (`window.hljs`; do not re-vendor), lazy per expanded file by extension. Add the tabular gutter (old / new line numbers + sign), hunk context headers, muted `dir/` + bold filename, status badges, a compact file-jump strip above the immediately-rendered scroll, and Wide / Wrap / Collapse-all toggles. Add `--diff-add` / `--diff-del` (and gutter/badge) CSS vars for light and dark.
+- `blast/static/dashboard.html` + `app/index.js`: single `openDiff(source, path?)` (opens `#right-inspector` if closed → Changes tab, auto-widens to ≥640px / 52vw when narrower, sets source and focus, URL-synced; file name = scroll anchor). `hasChanges(task)` = `task.worktree || task.merge ||` any item has `diff_ref`. Mount `Diff` only in the Changes tab.
 - `story.js` (`.sb-diff`), `item-view.js` (thread), right Timeline: call `openDiff`; no inline diff.
 - `scripts/tailwind/input.css` and rebuilt `blast/static/tailwind.css`: one diff CSS block.
 
@@ -46,8 +46,8 @@ Spec: [step-outputs-and-diff.md](step-outputs-and-diff.md). Three phases; each e
 ## Phase 3: Result card, agent formatter, --handoff removal (then optional polish)
 
 **Edit**
-- `blast/dashboard.py`: lazy, cached `result` block from `gitstate.task_total` + `taskArtifacts` (changes row data, changed files, branch, merge state).
-- `blast/static/app/story.js` (Result `.sb-result`): order summary → Changes row + "Review all changes" (`openDiff(task)`) → Deliverables (changed files, then `taskArtifacts`) → chips → handoff last; N_diff=0 hides the Changes row and moves handoff docs and decision fields into Deliverables.
+- `blast/dashboard.py`: no per-task git on `/api/state`. Result's stat and changed files come from `/api/diff?task=T` (`gitstate.task_total`) for the viewed task, plus board artifacts and verdicts.
+- `blast/static/app/story.js` (Result `.sb-result`; one card for planner `--close` REPORT / `it.final` and for `RESOLVE_TASK`, human or auto-resolved): order summary → Changes row + "Review all changes" (`openDiff(task)`) → Deliverables (changed files, then `taskArtifacts`) → chips → handoff last; N_diff=0 hides the Changes row and moves handoff docs and decision fields into Deliverables.
 - `blast/agents/prompting.py`: one formatter used by `after_lines` and the reply-token helper; `blast bb show` uses it and adds the task total line. Output: `summary`, `diff: refs/<task>/<key>.diff (N files, +a/-b)` when any, form fields, `handoff:` only if present.
 - `blast/prompts/worker_common.md` (report = commit), `reviewer/step.md` (open diff ref first), `planner/step.md` (route on summaries + stats), other `step.md` files for any handoff-first wording.
 - `blast/core/forms.py`: summary advice in commit style; keep the 1500 cap.
@@ -58,7 +58,7 @@ Spec: [step-outputs-and-diff.md](step-outputs-and-diff.md). Three phases; each e
 
 **Acceptance / verification**
 - `tests/test_prompting.py` / `tests/test_forms.py` / `tests/test_cli.py`: formatter output with and without diff and handoff; no `diff:` line when `files` is empty; `report --handoff` is rejected; `--attach` works; summary advice text updated.
-- Dashboard tests: Result with diff shows the Changes row and button; docs-only task shows no Changes row, no `+0`, and its docs under Deliverables; Result's changed-file list matches the Changes tab at task scope.
+- Dashboard tests: `/api/diff` for a non-worktree task returns 200 `source:'none'`; `/api/state` spawns no git subprocess; a RESOLVE_TASK-resolved task renders the same Result card as a `--close` one; `openDiff` opens a closed inspector, widens to ≥640px, shows the file-jump strip and toggles. Result with diff shows the Changes row and button; docs-only task shows no Changes row, no `+0`, and its docs under Deliverables; Result's changed-file list matches the Changes tab at task scope.
 - `grep -rn -- "--handoff" blast docs` only in historical context.
 - `pytest -q` green.
 
@@ -66,6 +66,6 @@ Spec: [step-outputs-and-diff.md](step-outputs-and-diff.md). Three phases; each e
 
 ## Existing docs to update
 
-- `work-item-ui-unification.md`: line 51 ("Diff button … jumps to `#<task>/<item>`") and 144 / 192 (`FileLinks` + `▸ Changes · N files +A −D`, `ItemFullCard` Changes) describe a local Changes expansion. Update them to "one `openDiff` route into the Changes tab; Result shows a Changes row at task scope"; the wireframe near lines 105-107 keeps the `▸ Changes` label as a button.
-- `cli-simplification.md`: line 51 lists `[--handoff H]` on `report`; remove it and note `--attach` as the only attachment path.
+- `work-item-ui-unification.md`: the Diff entry (row 3), the `FileLinks` + Changes line in the done-state table and the `ItemFullCard` row now describe one `openDiff` route into the Changes tab, with Result showing a Changes row at task scope. Updated in place.
+- `cli-simplification.md`: the `report` row no longer lists `--handoff`; `--attach` is the only attachment path. Updated in place.
 - `work-item-forms.md` / `work-item-forms-plan.md`: no direct contradiction; no change.
