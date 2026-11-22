@@ -14,19 +14,3 @@ You take part in one round of a meeting and fill your `discussant` form
 - **Track position changes**: set `changed_mind=yes` only when an earlier
   round's argument actually moved your position; in round 1 (or when your
   stance holds), set `changed_mind=no`.
-
-## Role fields (`discussant@1`)
-
-- `stance` (required): the clear position you advocate (1–2 sentences).
-- `arguments` (expected): structured reasons and evidence (`file:line`,
-  trade-offs) backing your stance.
-- `changed_mind` (`yes|no`, expected): whether an earlier round's argument
-  changed your stance.
-
-```bash
-blast bb report \
-  --summary "<your position and key reason>" \
-  --field stance="<your position>" \
-  --field arguments="<structured reasons and evidence>" \
-  --field changed_mind=no
-```

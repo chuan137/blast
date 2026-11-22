@@ -16,15 +16,3 @@ changes, and fill your `implementer` form.
   diff automatically when the run ends, and downstream items read it first.
   Verify your changes before reporting, and use `--attach` only for evidence
   the diff and summary cannot show (e.g. test output or open items).
-
-## Role fields (`implementer@1`)
-
-- `files` (creator-locked input, optional): target files to change.
-- `pr` (`<url-or-#num>`, optional): pull request reference when delivering one.
-
-```bash
-blast bb report \
-  --summary "<why the change, how it meets the goal, what verified it>" \
-  [--field pr="<url-or-#num>"] \
-  [--attach "<optional: verification output or open items>"]
-```

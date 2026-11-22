@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from ..agents import EXPLORER, PLANNER
 from ..agents.traits import default_role_traits
 from ..core import BlastEngine
-from ..core.items import HUMAN_ROLE, RoleTraits, folded, in_comment_turn, items_of, stored_state, waits_how
+from ..core.items import HUMAN_ROLE, RoleTraits, folded, in_comment_turn, item_schema, items_of, stored_state, waits_how
 
 
 def _input(stdin) -> Dict[str, Any]:
@@ -39,6 +39,17 @@ def _yielded(t: Dict[str, Any], key: str) -> bool:
     return any(v.get("parent") == key and stored_state(v) not in ("done", "dropped") for v in folded(t).values())
 
 
+def _required_flags(item: Any) -> str:
+    """`` --field NAME=...`` for each required agent field of the item's form (from its resolved schema)."""
+    from ..agents.prompting import field_flag
+    try:
+        fields = item_schema(item) or ()
+    except ValueError:
+        return ""
+    return "".join(" " + field_flag(f.to_dict()) for f in fields
+                   if f.fill == "agent" and f.required and f.name not in ("summary", "refs", "goal"))
+
+
 def item_owed(t: Dict[str, Any], task: str, key: str,
               roles: Optional[Mapping[str, RoleTraits]] = None) -> Optional[str]:
     """Why the run of item ``key`` on ``task`` may not stop yet, or None: the task is open and
@@ -58,7 +69,7 @@ def item_owed(t: Dict[str, Any], task: str, key: str,
         ends = ("`blast bb report --summary \"...\"` with `--items '[...]'`, `--retry KEY` or "
                 "`--close STATUS` (or `blast bb report --blocked --reason \"...\"` if you cannot decide)")
     else:
-        ends = ("`blast bb report --summary \"...\"` when its success criterion is met (the diff is recorded for you), or "
+        ends = (f"`blast bb report --summary \"...\"{_required_flags(item)}` when its success criterion is met (the diff is recorded for you), or "
                 "`blast bb yield` (or `blast bb ask \"...\"` for a person) when the form needs other results first, or "
                 "`blast bb report --blocked --reason \"...\"` when it cannot be met")
     return f"{task} item {key!r} has no REPORT, no BLOCKED and no YIELD. End it with {ends}."

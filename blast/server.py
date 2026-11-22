@@ -805,6 +805,10 @@ def pinned_flags(args: argparse.Namespace) -> Dict[str, Any]:
     return {key: getattr(args, attr) for key, attr in FLAG_ATTRS.items() if getattr(args, attr, None) is not None}
 
 
+def _with_roles_env(env: Any, roles: List[str], name: str) -> Any:
+    return lambda ctx: {**env(ctx), name: ",".join(roles)}
+
+
 def agent_specs(args: argparse.Namespace, cfg: Optional[Dict[str, Any]] = None) -> List[Any]:
     """The roles the server runs (explorer, reviewer, planner and implementer; --no-implementer
     leaves out the implementer), unless --no-agents. A value is the default, over it ``cfg`` (the
@@ -823,12 +827,17 @@ def agent_specs(args: argparse.Namespace, cfg: Optional[Dict[str, Any]] = None) 
 
     specs: List[Any] = [
         explorer_spec(**role("explorer"), max_running=v["roles.explorer.max_running"], comment_budget=budget),
-        reviewer_spec(**role("reviewer")),
+        reviewer_spec(**role("reviewer"), comment_budget=budget),
     ]
     if not getattr(args, "no_implementer", False):  # on by default; it edits the project's working tree
         specs.append(implementer_spec(**role("implementer"), max_running=v["roles.implementer.max_running"],
                                       comment_budget=budget))
     workers = [s.name for s in specs if s.name in DEFAULT_STEP_ROLES]
+    from dataclasses import replace
+    from .agents.traits import AVAILABLE_ROLES_ENV
+
+    if len(workers) < len(DEFAULT_STEP_ROLES):  # --no-implementer: `bb yield`/`--add` check the subscribed roles
+        specs = [replace(sp, env=_with_roles_env(sp.env, workers, AVAILABLE_ROLES_ENV)) for sp in specs]
     specs.append(planner_spec(**role("planner"), step_roles=workers, comment_budget=budget,
                               resume_within=v["roles.planner.resume_within"]))
     specs.append(chair_spec(**role("chair"), comment_budget=budget))

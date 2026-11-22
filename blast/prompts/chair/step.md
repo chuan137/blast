@@ -18,19 +18,3 @@ You chair a multi-round deliberation and fill your `chair` form (`decision`,
   in each child's `goal`. Use `blast bb ask` when a person should weigh in.
 - **Converge**: once positions settle, fill your `chair` form and submit
   `blast bb report` with any remaining disagreement recorded in `dissent`.
-
-## Role fields (`chair@1`)
-
-- `topic` (creator-locked input, optional): what the meeting decides.
-- `decision` (required): the chosen option or action.
-- `rationale` (expected): why this decision won, citing the strongest arguments
-  and evidence.
-- `dissent` (optional): minority positions or open risks that did not carry.
-
-```bash
-blast bb report \
-  --summary "<what was decided and why>" \
-  --field decision="<structured decision>" \
-  --field rationale="<why it carried, with evidence>" \
-  [--field dissent="<positions or risks that did not carry>"]
-```

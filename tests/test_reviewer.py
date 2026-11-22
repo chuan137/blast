@@ -116,3 +116,12 @@ def test_reviewer_prompts_judge_only_against_the_target():
         text = (Path(__file__).parent.parent / "blast" / "prompts" / "reviewer" / name).read_text()
         assert "only against" in text and "never changes the verdict" in text
         assert "verdict=pass" in text and "verdict=fail" in text and ("out-of-scope" in text or "out of scope" in text)
+
+
+def test_stop_hook_names_the_required_fields_and_reviewer_hook_delegates(engine, tmp_path):
+    from blast.reviewer.hook import hook_stop as reviewer_hook
+    _item_task(engine)
+    env = {"BLAST_TASK": "t1", "BLAST_ITEM": "check", "BLAST_HOME": str(tmp_path), "BLAST_PROJECT": TEST_PROJECT}
+    out = json.loads(reviewer_hook(io.StringIO("{}"), env))
+    assert "--field verdict=pass|fail" in out["reason"] and out["reason"].startswith("blast reviewer:")
+    assert reviewer_hook(io.StringIO('{"stop_hook_active": true}'), env) is None

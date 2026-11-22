@@ -85,5 +85,22 @@ assert.match(q('.th-card-out.is-waiting').textContent, /Waiting for your approva
   await draw(withGit({ files: [{ path: 'a.py', added: 3, deleted: 1 }], added: 3, deleted: 1 }), 'a');
   assert.equal(q('.th-diff'), null, 'no diff ref, no Diff control');
 }
+// an unfinished agent item shows what it still owes; N=0 and done items show no strip
+{
+  const fields = [{ name: 'goal', fill: 'agent', locked: true }, { name: 'summary', fill: 'agent', required: true }, { name: 'refs', fill: 'agent' },
+    { name: 'verdict', type: 'choice', options: ['pass', 'fail'], required: true, fill: 'agent' }, { name: 'pr', fill: 'agent' }, { name: 'note', fill: 'person' }];
+  const withForm = (key, form) => ({ ...base, items: base.items.map(i => i.key === key ? { ...i, form } : i) });
+  await draw(withForm('run', { fields, values: {} }), 'run');
+  const strip = q('.th-form-schema');
+  assert.ok(strip, 'a running item shows the schema strip');
+  assert.deepEqual([...strip.querySelectorAll('.th-form-field')].map(e => e.dataset.field), ['verdict', 'pr']);
+  assert.match(strip.querySelector('[data-field=verdict]').textContent, /verdict\*.*\(pass\|fail\)/);
+  assert.doesNotMatch(strip.querySelector('[data-field=pr]').textContent, /\*/);
+  await draw(withForm('run', { fields: fields.slice(0, 3), values: {} }), 'run');
+  assert.equal(q('.th-form-schema'), null, 'N=0: no agent fields, no strip');
+  await draw(withForm('a', { fields, values: { verdict: 'pass' } }), 'a');
+  assert.equal(q('.th-form-schema'), null, 'a done item has no strip');
+  assert.ok(q('.th-card-tag[data-field=verdict].is-pass'), 'verdict=pass chip is semantic');
+}
 console.log('ITEMCARD OK');
 process.exit(0);

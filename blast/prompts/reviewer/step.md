@@ -28,21 +28,4 @@ your `reviewer` form.
   - A failing review is a finished review (`report --field verdict=fail`). Use
     `--blocked` only when no review was possible at all (e.g. missing
     prerequisite work or files).
-
-## Role fields (`reviewer@1`)
-
-- `verdict` (`pass|fail`, required): `pass` when every acceptance criterion is
-  met and every claim holds; `fail` only when an acceptance criterion is unmet
-  or a claim is false or unsupported.
-- `findings` (optional): structured per-criterion verification
-  (`- **[PASS|FAIL] <criterion>** — <result>` with evidence/fix sub-bullets).
-
-Start `--summary` directly with the verdict (`"Pass: ..."` or `"Fail: ..."`),
-not `"Review"`.
-
-```bash
-blast bb report \
-  --summary "<Pass|Fail>: <headline verdict per item reviewed>" \
-  --field verdict=pass \
-  --field findings="<structured per-criterion verification with evidence>"
-```
+- **Summary**: start `--summary` directly with the verdict (`"Pass: ..."` or `"Fail: ..."`), not `"Review"`. Set `verdict=pass` when every acceptance criterion is met and every claim holds; `verdict=fail` only when a criterion is unmet or a claim is false or unsupported.

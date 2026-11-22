@@ -69,6 +69,35 @@ export function renderPlanTail(task) {
   });
 }
 
+// The filled output fields of a done item (not goal / summary / refs / creator-locked inputs), split into
+// short chips (<= 40 chars, one line) and long text folds. null when there is nothing to show.
+var FORM_SKIP = { goal: 1, summary: 1, refs: 1 };
+export function formShowVal(v) { return Array.isArray(v) ? v.join(', ') : typeof v === 'object' && v ? JSON.stringify(v) : String(v); }
+export function formTone(k, v) {
+  if (k === 'verdict') return v === 'pass' ? 'pass' : v === 'fail' ? 'fail' : '';
+  if (k === 'recommendation') return v === 'stop' || v === 'rework' ? 'warn' : '';
+  return '';
+}
+function storyFormParts(task, it) {
+  var f = it.form; if (!f) return null;
+  var vals = f.values || {}, locked = {};
+  (f.fields || []).forEach(function(x) { if (x.locked) locked[x.name] = 1; });
+  var chips = [], folds = [];
+  Object.keys(vals).forEach(function(k) {
+    var v = vals[k];
+    if (FORM_SKIP[k] || locked[k] || v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) return;
+    var s = formShowVal(v);
+    if (s.length <= 40 && s.indexOf('\n') < 0) chips.push({ k: k, v: s, tone: formTone(k, s) });
+    else {
+      var line = s.split('\n').filter(function(l) { return l.trim(); })[0] || '';
+      line = line.replace(/^[#>*\-\s]+/, '');
+      folds.push({ k: k, html: renderRich(s), preview: line.length > 80 ? line.slice(0, 79) + '…' : line });
+    }
+  });
+  if (!chips.length && !folds.length) return null;
+  return { chips: chips, folds: folds, key: 'sb-form:' + task.id + ':' + it.key };
+}
+
 // opts: { total } the task's Changes total (/api/diff, null while it loads) for the Result card
 export function renderStoryBlock(task, b, opts) {
   var it = b.it, st = storyState(it), role = it.role || 'agent', runs = b.runs, run = runs[runs.length - 1];
@@ -167,6 +196,8 @@ export function renderStoryBlock(task, b, opts) {
   if (link && needsYou && !card) link.reply = true;
   if (link && !link.label && !link.note && !link.reply) link = null;
 
+  // a done worker's filled output fields: short values as chips, long text under one fold (N=0: nothing)
+  var formParts = st === 'done' && !isResult && !isLogic ? storyFormParts(task, it) : null;
   var res = isResult ? resultParts(task, (opts || {}).total, entryFiles(rep), task.status) : null;
   return { kind: 'story', model: {
     st: st, ready: isReady, result: isResult, res: res, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
@@ -182,7 +213,7 @@ export function renderStoryBlock(task, b, opts) {
     actions: actionsModel,
     diff: !isResult && it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
-    files: files.map(fileModel), thread: link,
+    files: files.map(fileModel), thread: link, form: formParts,
     card: card ? { task: task, item: it, thread: itemThread(task, it.key) } : null,
     // the hover actions: reply in the item's thread (where its composer takes one) and copy the session's
     // resume command; a block that already shows its own buttons (it needs you) gets none
