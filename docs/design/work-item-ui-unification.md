@@ -126,18 +126,22 @@ Work-item forms / Phase 0: remove dead actions…          ← Back to timeline 
 
 卡片严格按**信息产生的时机**分为上下两段——建项时就确定的声明信息在抬头与输入区，执行及提交表单后才形成的产出与运行明细全部沉淀在 `↳` 输出区：
 
-1. **嵌套定位（`Nest`）**：保留父容器链接（`Inside <parent>`）与子项列表（`N items inside`，含 `yield` 出的子项）。
-2. **卡片抬头（Card Header，建项即有）**：
+1. **卡片区域自上而下为四区：抬头（含 Nest）→ 安静的 Brief → 焦点 Output → 分隔的 Metadata 页脚。**
+2. **嵌套定位（`Nest`）**：位于抬头**下方**（绝不在标题之上），是一条安静的关系条：父容器链接（`Inside <parent>`）与子项列表（`N items inside`，含 `yield` 出的子项）；已完成子项以淡绿色状态圆点标示（不用删除线，避免看起来像已取消）。
+3. **卡片抬头（Card Header，建项即有）**：
    - 状态圆点 + 角色徽标（`role === 'human'` 时显示 `<asker> asks you` / `<asker> asked`）+ 完整标题（`goal` 首行）+ 分组标签（如有）。
    - 淡色声明副行（按需显示已有字段）：上游依赖（`after <k1>, <k2>`，可点击跳转）、表单模板版本（`template <name@v>`）、建项时间（`added_at`）。不再把尚未发生的执行耗时/花费/session 堆在抬头，也去掉独立一行文字状态标签。
-3. **输入区（Input Section）**：
+4. **输入区（Brief，`.th-card-in`）**：
+   - 以弱化的次级表面呈现（淡底色 + 细边框 + 小号大写 `BRIEF` eyebrow），不使用 `— human, 10:03 PM` 聊天式署名。
+   - 已完成且正文较长（>320 字符或 >4 行）时默认折叠（渐隐裁切 + `▸ show` / `▾ fold`，状态持久化于 `expand` store），让视线直接落到 Output。
    - 展示 `goal` 除首行外的正文（或完整 Target / Success criteria）以及创建者锁定的其他输入字段（如 `files`）。
-   - 不再渲染 `BRIEF` 大写标签和 `— human, 10:03 PM` 聊天式署名。
-4. **早期尝试折叠行（Prior Attempts，仅当存在无回复穿插的早期尝试时显示）**：
+   - Success criterion 以独立结构行呈现。
+5. **早期尝试折叠行（Prior Attempts，仅当存在无回复穿插的早期尝试时显示）**：
+   - 以淡虚线条带位于 Brief 与 Output 之间。
    - 凡是在工作项主输出之前发生的自动重试或 `yield` 恢复前的早期 Turn（即不含前置人类回复的 `priorAttempts`），以紧凑单行折叠在 `↳` 输出区上方：`▸ turn 1 · failed · 10:01 PM — <headline>`，点击可就地展开详情。
    - 这些早期尝试归属卡片自身，**不计入下方 `messageCount`，也不触发 `── n replies ──` 分割线**。
-5. **输出区（`↳` Output Section，按状态完备覆盖 + 结尾详细 Metadata）**：
-   - 以与主页一致的 `↳` 缩进承接在输入区下方（不画左侧 `th-gutter` 圆点，也不重复角色徽标）：
+6. **输出区（`.th-card-out`，焦点区；Output Section，按状态完备覆盖 + 结尾详细 Metadata）**：
+   - 以带状态色左侧强调条与清晰边框的表面承接在输入区下方（不画左侧 `th-gutter` 圆点，也不重复角色徽标）。头部行为 `OUTPUT` eyebrow + 紧随其后的短值表单结果标签（如 `[verdict: fail]`，保留 `.th-card-tag[data-field]`）；其后依次为 Markdown 摘要、长表单字段分节（`.th-card-sec`，完整 Markdown 排版）、Artifacts & Changes（`.th-files`）、以细分隔线隔开的 Metadata 页脚（`.th-card-foot`：时间、模型、轮次、耗时、花费、session、记录 id、next）：
 
    | 工作项状态 | `ItemFullCard` 输出区渲染内容 |
    | :--- | :--- |
@@ -150,6 +154,14 @@ Work-item forms / Phase 0: remove dead actions…          ← Back to timeline 
    | 非 `human` 项且 `waits_for === 'answer'`（旧看板 `ASK`） | 提示 `Waiting for your answer…`（通过底部 Composer 回答；原 `ASK` 文本仍在讨论流中可见）。 |
    | `open` / `staged`（尚未运行且非 `human`） | 淡色提示 `Waiting to start…`（等待依赖时注明 `Waiting for dependencies…`）。 |
    | `dropped` | 淡色提示 `Dropped`。 |
+
+**Markdown 渲染统一**：输出区主体、长表单字段、输入区正文以及讨论流中的回复/评论（`renderReplyText`）全部经 `renderRich()` 渲染完整 Markdown：
+
+- 标题为真实 `<h1>`–`<h4>`（`.rich-h1`…`.rich-h4`，字号/字重/间距逐级区分）；围栏代码块经 `highlightLines(code, lang)` 语法高亮（与 `renderMarkdown()` 一致）；表格包在 `.rich-table`（`overflow-x:auto`，表头底色同时适配明暗主题）。
+- 单行结构化文本在 `expandClauses()` 中拆行：内联 `- **a** … - **b** …` 项目符号链、`[ok] … [high] …` 方括号状态、`HIGH:/MEDIUM:/LOW:/OK:` 大写严重度标签、`1) … 2) …` 内联步骤，均拆成独立列表项。
+- 回复中的 `@item` 与 `[[ref]]` 仍以 `.th-ref` 标记（先占位再渲染）。
+- 内联高亮的约束：`*…*` 斜体不匹配 glob 通配（`Bash(blast bb drop:*)`）；`branch`/`tag`/`user` 等后接普通英文单词（`against`、`CLI`）不包 `<code>`；`e.g.`/`i.e.` 不作为点号标识符。
+- `/api/file?path=refs/<name>` 直接从项目 `refs_dir` 读取任意附件（`.log`、`.md`、`.diff` 等），不存在时才回退到工作区文件。
 
 ### 4.2 部分 2：下方 Subthread 讨论流与单一计数源
 

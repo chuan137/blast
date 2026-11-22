@@ -263,15 +263,24 @@ function inputOf(item) {
 const showVal = (v) => (Array.isArray(v) ? v.join(', ') : typeof v === 'object' && v ? JSON.stringify(v) : String(v));
 
 // The filled output fields of the form (not goal / summary / refs): short values as tags, long text as structured sections.
-function FormValues({ item }) {
+function formRows(item) {
   const vals = (item.form && item.form.values) || {};
   const rows = Object.keys(vals).filter((k) => k !== 'goal' && k !== 'summary' && k !== 'refs')
     .filter((k) => { const v = vals[k]; return !(v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)); })
     .map((k) => [k, showVal(vals[k])]);
-  if (!rows.length) return null;
-  const short = rows.filter(([, v]) => v.length <= 40 && v.indexOf('\n') < 0), long = rows.filter(([, v]) => !(v.length <= 40 && v.indexOf('\n') < 0));
+  const isShort = ([, v]) => v.length <= 40 && v.indexOf('\n') < 0;
+  return { short: rows.filter(isShort), long: rows.filter((r) => !isShort(r)) };
+}
+
+// Short outcome values as chips (the Output header row); long text as structured sections below the lead.
+function FormTags({ item }) {
+  const { short } = formRows(item);
+  return short.length ? html`<span class="th-card-tags">${short.map(([k, v]) => html`<span key=${k} class=${cx('th-card-tag', formTone(k, v) && 'is-' + formTone(k, v))} data-field=${k}>[${k}: ${v}]</span>`)}</span>` : null;
+}
+function FormValues({ item }) {
+  const { long } = formRows(item);
+  if (!long.length) return null;
   return html`<div class="th-card-fields">
-    ${short.length ? html`<div class="th-card-tags">${short.map(([k, v]) => html`<span key=${k} class=${cx('th-card-tag', formTone(k, v) && 'is-' + formTone(k, v))} data-field=${k}>[${k}: ${v}]</span>`)}</div>` : null}
     ${long.map(([k, v]) => html`<div key=${k} class="th-card-sec" data-field=${k}>
       <div class="th-card-k">${k}</div>
       <div class="th-card-v th-text" dangerouslySetInnerHTML=${raw(renderRich(v))}></div>
@@ -331,6 +340,28 @@ function CopySid({ sid, ctx }) {
 }
 const shortSid = (sid) => String(sid || '').slice(0, 8);
 
+// The declared input as a quiet secondary surface. A long brief of a finished item folds so the eye lands on Output.
+function Brief({ inp, itemKey, taskId, done }) {
+  const len = (inp.body || '').length + (inp.success || '').length;
+  const long = len > 320 || (inp.body || '').split('\n').length > 4;
+  const key = 'brief:' + taskId + ':' + itemKey;
+  const stored = expand.get(key);
+  const folded = done && long && !stored;
+  return html`<div class=${cx('th-card-in', folded && 'is-folded')}>
+    <div class="th-card-eyebrow"><span>Brief</span>${done && long ? html`<button type="button" class="th-fold-btn" title=${folded ? 'Show the full brief' : 'Fold the brief'} onClick=${() => expand.set(key, !stored)}>${folded ? '▸ show' : '▾ fold'}</button>` : null}</div>
+    <div class="th-card-in-body">
+    ${inp.body ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(renderRich(cleanLead(inp.body)))}></div>` : null}
+    ${inp.success ? html`<div class="th-card-success"><span class="th-card-k">Success criterion</span> <span dangerouslySetInnerHTML=${raw(renderInline(inp.success))}></span></div>` : null}
+    ${inp.locked.map((f) => {
+      const v = showVal(f.value);
+      return v.length <= 60 && v.indexOf('\n') < 0
+        ? html`<div key=${f.name} class="th-card-kv"><span class="th-card-k">${f.name}</span><span class="th-card-v" dangerouslySetInnerHTML=${raw(renderInline(v))}></span></div>`
+        : html`<div key=${f.name} class="th-card-sec"><div class="th-card-k">${f.name}</div><div class="th-card-v th-text" dangerouslySetInnerHTML=${raw(renderRich(v))}></div></div>`;
+    })}
+    </div>
+  </div>`;
+}
+
 // The item as one card (docs/design/work-item-ui-unification.md §4.1): what was declared at creation (header and
 // input), then, under `↳`, what came of it: the report, its form fields, files and changes, and the run facts.
 function ItemFullCard({ task, item, thread, ctx }) {
@@ -368,6 +399,7 @@ function ItemFullCard({ task, item, thread, ctx }) {
       : [finishTs ? fmtClock(finishTs) : '', model, plural(turns, 'turn'), pt && pt.secs !== null ? pt.secs + 's' : '', cost,
         item.yields > 0 ? plural(item.yields, 'yield') : '', sid ? html`<${CopySid} sid=${sid} ctx=${ctx} />` : '', rid, nextTarget(task, item, ctx)];
     output = html`<div class="th-card-out is-done">
+      <div class="th-card-out-head"><span class="th-card-eyebrow">Output</span><${FormTags} item=${item} /></div>
       ${text ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(lead(text))}></div>` : html`<div class="th-faint">Done.</div>`}
       <${FormValues} item=${item} />${files_}<${Foot} parts=${foot} />
     </div>`;
@@ -375,6 +407,7 @@ function ItemFullCard({ task, item, thread, ctx }) {
     const b = pt && pt.blocked;
     const reason = (b && (b.reason || b.summary)) || item.result || '';
     output = html`<div class="th-card-out is-blocked">
+      <div class="th-card-out-head"><span class="th-card-eyebrow">Output</span></div>
       <div class="th-q is-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderInline(String(reason)))}></span></div>
       ${pt && pt.failure ? html`<${Failure} t=${pt} />` : null}${files_}
       <${Foot} parts=${[finishTs ? fmtClock(finishTs) : '', model, plural(turns, 'turn'), pt && pt.secs !== null ? pt.secs + 's' : '', cost,
@@ -394,7 +427,6 @@ function ItemFullCard({ task, item, thread, ctx }) {
     output = html`<div class="th-card-out is-waiting th-faint">${st === 'waiting' || (item.after || []).length && st === 'planned' ? 'Waiting for dependencies…' : 'Waiting to start…'}</div>`;
   }
   return html`<section class=${cx('th-card', 'is-' + st)} data-card-item=${item.key}>
-    <${Nest} task=${task} item=${item} />
     <header class="th-card-head">
       <div class="th-head-row">
         <i class=${cx('th-mark', tone && 'is-' + tone)} aria-hidden="true">${st === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[st] || '○'}</i>
@@ -404,16 +436,8 @@ function ItemFullCard({ task, item, thread, ctx }) {
       </div>
       ${decl.length ? html`<div class="th-card-decl th-faint">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</div>` : null}
     </header>
-    ${inp.body || inp.success || inp.locked.length ? html`<div class="th-card-in">
-      ${inp.body ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(renderRich(cleanLead(inp.body)))}></div>` : null}
-      ${inp.success ? html`<div class="th-text th-sub"><b>Success:</b> <span dangerouslySetInnerHTML=${raw(renderInline(inp.success))}></span></div>` : null}
-      ${inp.locked.map((f) => {
-        const v = showVal(f.value);
-        return v.length <= 60 && v.indexOf('\n') < 0
-          ? html`<div key=${f.name} class="th-card-kv"><span class="th-card-k">${f.name}</span><span class="th-card-v" dangerouslySetInnerHTML=${raw(renderInline(v))}></span></div>`
-          : html`<div key=${f.name} class="th-card-sec"><div class="th-card-k">${f.name}</div><div class="th-card-v th-text" dangerouslySetInnerHTML=${raw(renderRich(v))}></div></div>`;
-      })}
-    </div>` : null}
+    <${Nest} task=${task} item=${item} />
+    ${inp.body || inp.success || inp.locked.length ? html`<${Brief} inp=${inp} itemKey=${item.key} taskId=${task.id} done=${st === 'done'} />` : null}
     ${(card.priorAttempts || []).length ? html`<div class="th-priors">${card.priorAttempts.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
     ${st !== 'done' && !human && item.state !== 'dropped' ? html`<${FormSchema} item=${item} />` : null}
     ${output}

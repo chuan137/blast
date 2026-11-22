@@ -162,7 +162,10 @@ export function splitSummary(text) {
 
 // Auto-highlight code tokens agents write without backticks (file paths, git repos, URLs,
 // endpoints, IPs/ports, env vars, key=value pairs, *.py/*.yaml, fn(), snake_case, --flags) plus subtitles.
-export const AUTO_CODE_RE = /(^|[\s([,=;])((?:~?\/[A-Za-z0-9_.-]+)+(?:\/(?:\.[A-Za-z0-9_.-]+|&lt;[A-Za-z0-9_.-]+&gt;))?\/?(?<![.:])|(?:(?:refs|blast|tests|docs|instances|src|pkg|lib|bin|scripts|config|systemd|etc|var|opt|usr|home)\/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+\/&lt;[A-Za-z0-9_.-]+&gt;|(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+\.(?:py|js|ts|tsx|jsx|json|jsonl|ya?ml|toml|md|sh|sql|go|rs|html|css|c|h|cpp|rb|java|db|sock|conf|ini|service|lock|env))(?::\d+(?:-\d+)?)?(?<![.:])|\b[A-Za-z0-9_-]+\.(?:py|js|ts|tsx|jsx|json|jsonl|ya?ml|toml|md|sh|sql|go|rs|html|css|c|h|cpp|rb|java|db|sock|conf|ini|service|lock|env)\b(?::\d+(?:-\d+)?)?|\.[a-z][a-z0-9_.-]*|\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\(\)|\b[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_.]*\b|\b_?[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b|--[a-z0-9][a-z0-9-]*|\$[A-Z_][A-Z0-9_]*)/g;
+export const AUTO_CODE_RE = /(^|[\s([,=;])((?:~?\/[A-Za-z0-9_.-]+)+(?:\/(?:\.[A-Za-z0-9_.-]+|&lt;[A-Za-z0-9_.-]+&gt;))?\/?(?<![.:])|(?:(?:refs|blast|tests|docs|instances|src|pkg|lib|bin|scripts|config|systemd|etc|var|opt|usr|home)\/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+\/&lt;[A-Za-z0-9_.-]+&gt;|(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+\.(?:py|js|ts|tsx|jsx|json|jsonl|ya?ml|toml|md|sh|sql|go|rs|html|css|c|h|cpp|rb|java|db|sock|conf|ini|service|lock|env))(?::\d+(?:-\d+)?)?(?<![.:])|\b[A-Za-z0-9_-]+\.(?:py|js|ts|tsx|jsx|json|jsonl|ya?ml|toml|md|sh|sql|go|rs|html|css|c|h|cpp|rb|java|db|sock|conf|ini|service|lock|env)\b(?::\d+(?:-\d+)?)?|\.[a-z][a-z0-9_.-]*|\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\(\)|\b(?!(?:e\.g|i\.e)\b)[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_.]*\b|\b_?[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b|--[a-z0-9][a-z0-9-]*|\$[A-Z_][A-Z0-9_]*)/g;
+
+// English words that follow "branch"/"tag"/"user"/… in prose ("branch against", "tag CLI"): not values.
+const PLAIN_WORD_RE = /^(?:a|an|the|and|or|but|not|only|also|then|than|that|this|these|those|it|its|is|are|was|were|be|been|to|for|from|with|without|on|in|of|at|as|by|if|so|via|into|onto|against|over|under|per|can|will|should|must|may|has|have|had|does|do|did|name|names|value|values|instead|cli|api|ui|id|ids|field|fields|which|who|where|when|while|after|before|about|again|already|always|never|here|there|too|very|just|still)$/i;
 
 export function renderInline(t) {
   var slots = [];
@@ -230,14 +233,15 @@ export function renderInline(t) {
   t = t.replace(/\b([a-zA-Z][a-zA-Z0-9_-]{1,20})\s*=\s*(\u0000#\d+#\u0000|[A-Za-z0-9_./:@-]+(?:\s+\u0000#\d+#\u0000)?)/g, function(_, k, v) {
     return stash('<span class="hl-kv"><span class="hl-k">' + k + '</span><span class="hl-eq">=</span><span class="hl-v">' + v + '</span></span>');
   });
-  t = t.replace(/\b(git repo|branch|compose dir|network|tag|context|gateway|ssh alias|user|cwd)\s+(\u0000#\d+#\u0000|bot-mgr-&lt;[a-z]+&gt;|[A-Za-z0-9_.-]+)(?=[,;.:\s)]|$)/g, function(_, k, v) {
+  t = t.replace(/\b(git repo|branch|compose dir|network|tag|context|gateway|ssh alias|user|cwd)\s+(\u0000#\d+#\u0000|bot-mgr-&lt;[a-z]+&gt;|[A-Za-z0-9_.-]+)(?=[,;.:\s)]|$)/g, function(m, k, v) {
+    if (PLAIN_WORD_RE.test(v)) return m;
     var valHtml = /^\u0000#/.test(v) ? v : stash('<code>' + v + '</code>');
     return '<span class="hl-k">' + k + '</span> ' + valHtml;
   });
   t = t.replace(/^\*\*([^*]{1,48}:)\*\*(?=\s)/, function(_, lbl) { return leadTag(lbl); })
        .replace(/^\*\*([^*]{1,48})\*\*:(?=\s)/, function(_, lbl) { return leadTag(lbl + ':'); })
        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-       .replace(/(^|[^*\w])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+       .replace(/(^|[^*\w:\/])\*([^*\s()][^*()]*?)\*(?![\w*)\/])/g, '$1<em>$2</em>')
        .replace(/^([A-Z][A-Za-z0-9 /_-]{1,36}:)(?=\s)/, function(_, lbl) { return leadTag(lbl); })
        .replace(/([.;]\s+)([A-Z][A-Za-z0-9 /_-]{1,32}:)(?=\s)/g, function(_, pre, lbl) { return pre + leadTag(lbl); })
        .replace(/\b(lines?\s+\d+(?:[\u2013-]\d+)?)\b/gi, '<span class="hl-loc">$1</span>');
@@ -250,8 +254,42 @@ export function renderInline(t) {
 // Break single-line summaries with multiple inline labels ("Mapped: … . Plan: … . Blocker: …",
 // "a/b: … . c: … . d: …", or numbered/coded clauses like "(1) … (2) …", "F1 HIGH … . F2 MED …")
 // into separate lines so each clause reads as its own row.
+var SEV_BRACKET = '\\[(?:ok|pass|fail|high|medium|med|low|info|warn|warning|error|blocker|critical|nit)\\](?!\\()';
+var SEV_UPPER = '(?:HIGH|MEDIUM|MED|LOW|OK|PASS|FAIL|INFO|WARN|CRITICAL|BLOCKER):';
+
+// Split single-line chains ("- **a** — … - **b** — …", "[ok] … [high] …", "HIGH: … LOW: …",
+// "1) … 2) … 3) …") into one line per entry so they render as real lists.
+function splitInlineChains(line) {
+  if (/^\s*```/.test(line)) return line;
+  var m;
+  if (/^\s*[-*+]\s/.test(line) && /\s[-*+]\s+(?=\*\*|\[)/.test(line)) {
+    return line.replace(/\s+([-*+])\s+(?=\*\*|\[)/g, '\n$1 ');
+  }
+  var br = new RegExp(SEV_BRACKET, 'gi');
+  if ((line.match(br) || []).length >= 2) {
+    return line.replace(new RegExp('(^|\\s)(?=' + SEV_BRACKET + ')', 'gi'), function(_, sp, off) {
+      return off === 0 && !sp ? '- ' : '\n- ';
+    }).replace(/^\n- /, '\n- ');
+  }
+  var up = new RegExp('(?:^|\\s)' + SEV_UPPER, 'g');
+  if ((line.match(up) || []).length >= 2) {
+    return line.replace(new RegExp('(^|\\s)(?=' + SEV_UPPER + ')', 'g'), function(_, sp, off) {
+      return off === 0 && !sp ? '- ' : '\n- ';
+    });
+  }
+  if (/(?:^|[\s:;.])1\)\s/.test(line) && /\s2\)\s/.test(line)) {
+    return line.replace(/(^|[\s:;.])(\d{1,2}\))\s/g, function(_, sp, n) { return (sp === '' ? '' : sp.replace(/[ \t]+$/, '') + '\n') + n + ' '; });
+  }
+  return line;
+}
+
 export function expandClauses(text) {
-  return String(text || '')
+  var inFence = false;
+  text = String(text || '').split('\n').map(function(l) {
+    if (/^\s*```/.test(l)) { inFence = !inFence; return l; }
+    return inFence ? l : splitInlineChains(l);
+  }).join('\n');
+  return text
     .replace(
       /([.;])\s+(?=(?:[a-z](?:\/[a-z])?:|\([a-z0-9]{1,2}\)|\b(?:[FBMP]\d+\s+(?:HIGH|MED(?:IUM)?|LOW)\b|Mapped|Plan|Blocker|Precondition[^:.\n]{0,24}|Finding|Findings|Fix|Result|Outcome|Cause|Root cause|Note|Warning|Error|Caveat|Risk|Next|Decision|Scope|Trigger|Context|Timeout|Auth):?)\s)/g,
       '$1\n'
@@ -272,15 +310,17 @@ export function renderRich(md) {
     var line = lines[i];
     if (!line.trim()) { i++; continue; }
     if (/^\s*```/.test(line)) {
+      var lang = (line.match(/^\s*```([A-Za-z0-9_-]*)/) || [])[1] || '';
       var code = [];
       for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
       i++;
-      out.push('<pre><code>' + escapeHtml(code.join('\n')) + '</code></pre>');
+      out.push('<pre><code>' + highlightLines(code.join('\n'), lang).join('\n') + '</code></pre>');
     } else if (isHr(line)) {
       out.push('<hr>');
       i++;
     } else if (/^#{1,6}\s/.test(line)) {
-      out.push('<p class="rich-h">' + renderInline(line.replace(/^#+\s*/, '')) + '</p>');
+      var hl = Math.min(4, (line.match(/^#+/) || ['#'])[0].length);
+      out.push('<h' + hl + ' class="rich-h rich-h' + hl + '">' + renderInline(line.replace(/^#+\s*/, '').trim()) + '</h' + hl + '>');
       i++;
     } else if (isList(line)) {
       var listRes = renderListBlock(lines, i, 3);
@@ -290,13 +330,13 @@ export function renderRich(md) {
       var rows = [];
       for (; i < lines.length && isTable(lines[i]); i++) rows.push(lines[i].trim().replace(/^\||\|$/g, '').split('|').map(function(c) { return c.trim(); }));
       var hasHead = rows.length > 1 && rows[1].every(function(c) { return /^:?-+:?$/.test(c); });
-      var html = '<table>';
+      var html = '<div class="rich-table"><table>';
       rows.forEach(function(r, ri) {
         if (hasHead && ri === 1) return;
         var td = hasHead && ri === 0 ? 'th' : 'td';
         html += '<tr>' + r.map(function(c) { return '<' + td + '>' + renderInline(c) + '</' + td + '>'; }).join('') + '</tr>';
       });
-      out.push(html + '</table>');
+      out.push(html + '</table></div>');
     } else if (/^\s*>/.test(line)) {
       var q = [];
       for (; i < lines.length && /^\s*>/.test(lines[i]); i++) q.push(lines[i].replace(/^\s*>\s?/, ''));

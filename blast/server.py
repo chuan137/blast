@@ -412,12 +412,14 @@ class _Handler(BaseHTTPRequestHandler):
         """One workspace file a task cites, read-only, from inside the project's roots."""
         p = self.server.project(self._query("project"))
         path = self._query("path") or ""
-        if path.startswith("refs/") and path.endswith(".diff"):  # a run's git diff, written by the harness
+        if path.startswith("refs/"):  # a run's diff or an attached log/doc, written by the harness
             try:
                 self._json(200, dashboard.read_ref_diff(p.refs_dir, path))
+                return
             except dashboard.ProjectFileError as e:
-                raise HTTPError(e.code, str(e))
-            return
+                if e.code != 404 or path.endswith(".diff"):
+                    raise HTTPError(e.code, str(e))
+                # not in refs_dir: fall through to a workspace file literally named refs/…
         try:
             self._json(200, dashboard.read_project_file(p.roots, path))
         except dashboard.ProjectFileError as e:

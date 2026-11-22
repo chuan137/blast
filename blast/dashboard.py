@@ -516,13 +516,14 @@ def _within(path: Path, root: Path) -> Optional[Path]:
 
 
 def read_ref_diff(refs_dir: Path, path: str) -> Dict[str, Any]:
-    """A run's ``refs/<task>/<item>.diff`` (written by the harness), read-only, inside refs_dir."""
+    """A ``refs/…`` attachment (a run's ``<task>/<item>.diff``, a ``.log``, a ``.md``), read-only, inside refs_dir."""
     target = (refs_dir / path[len("refs/"):]).resolve()
     if _within(target, refs_dir.resolve()) is None or not target.is_file():
         raise ProjectFileError(404, f"{path} not found")
     if target.stat().st_size > MAX_PROJECT_FILE_BYTES * 8:
         raise ProjectFileError(413, f"{path} is too large to show")
-    return {"path": path, "filename": target.name, "lang": "diff",
+    lang = {".diff": "diff", ".md": "markdown", ".json": "json", ".jsonl": "json"}.get(target.suffix, "plaintext")
+    return {"path": path, "filename": target.name, "lang": lang,
             "content": target.read_text(encoding="utf-8", errors="replace")}
 
 
