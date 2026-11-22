@@ -206,15 +206,47 @@ def blocked_by_tasks(task_id: str, tasks: Mapping[str, Any]) -> List[str]:
     return out
 
 
-def run_cost(entries: Entries) -> float:
-    """What the task's agent runs cost so far: the sum of ``cost_usd`` over AGENT_FINISHED."""
-    total = 0.0
+def _num(c: Any) -> Optional[float]:
+    return float(c) if isinstance(c, (int, float)) and not isinstance(c, bool) else None
+
+
+def run_costs(entries: Entries) -> Dict[Any, Optional[float]]:
+    """{AGENT_FINISHED id: effective incremental cost} over ``entries`` (None: the run has no cost).
+
+    Claude Code reports a *cumulative* session ``total_cost_usd`` on ``--resume``. Since the fix, the
+    runner records the per-run delta as ``cost_usd`` and keeps the raw figure as
+    ``data.session_total_cost_usd`` (a proxy-recovered run has ``data.cost_estimated``): those pass
+    through. A legacy finish has neither marker; when its AGENT_STARTED was ``resumed`` and an earlier
+    run of the same session cost less, it is read as cumulative and reduced to the delta."""
+    starts: Dict[Any, Mapping[str, Any]] = {}
+    prev: Dict[Any, float] = {}
+    out: Dict[Any, Optional[float]] = {}
     for r in entries:
-        if r.get("action") == AGENT_FINISHED:
-            c = r.get("cost_usd")
-            if isinstance(c, (int, float)) and not isinstance(c, bool):
-                total += float(c)
-    return total
+        act = r.get("action")
+        if act == AGENT_STARTED:
+            starts[r.get("id")] = r
+        elif act == AGENT_FINISHED:
+            cur = _num(r.get("cost_usd"))
+            if cur is None:
+                out[r.get("id")] = None
+                continue
+            data = r.get("data") or {}
+            st = starts.get(r.get("started")) or {}
+            sid = r.get("session_id") or st.get("session_id")
+            eff = cur
+            marked = data.get("session_total_cost_usd") is not None or data.get("cost_estimated") is not None
+            if not marked and st.get("resumed") and sid in prev and cur > prev[sid]:
+                eff = round(cur - prev[sid], 7)
+            if sid is not None:
+                tot = _num(data.get("session_total_cost_usd"))
+                prev[sid] = cur if not marked else (tot if tot is not None else prev.get(sid, 0.0) + cur)
+            out[r.get("id")] = eff
+    return out
+
+
+def run_cost(entries: Entries) -> float:
+    """What the task's agent runs cost so far: the sum of the incremental cost of each AGENT_FINISHED."""
+    return sum(c for c in run_costs(entries).values() if c is not None)
 
 
 @dataclass(frozen=True)
@@ -836,7 +868,27 @@ def fold(entries: Entries) -> Dict[str, ItemFields]:
     out: Dict[str, ItemFields] = {}
     for rec in entries:
         _fold_into(out, rec)
+    _normalize_costs(out, entries)
     return out
+
+
+def _normalize_costs(items: Dict[str, ItemFields], entries: Entries) -> None:
+    """Correct each item's stored ``cost_usd`` for legacy cumulative resumes: add (effective - raw) of
+    every finish ``run_costs`` reduced. The stored sum of raw costs stays the base, so a finish whose
+    patch is not written yet is not counted twice."""
+    costs = run_costs(entries)
+    starts = {r.get("id"): r for r in entries if r.get("action") == AGENT_STARTED}
+    delta: Dict[Any, float] = {}
+    for r in entries:
+        if r.get("action") != AGENT_FINISHED:
+            continue
+        eff, raw = costs.get(r.get("id")), _num(r.get("cost_usd"))
+        k = (starts.get(r.get("started")) or {}).get("item")
+        if eff is not None and raw is not None and eff != raw and isinstance(k, str):
+            delta[k] = delta.get(k, 0.0) + (eff - raw)
+    for k, d in delta.items():
+        if k in items and "state" in items[k]:
+            items[k]["cost_usd"] = round(_number(items[k].get("cost_usd")) + d, 7)
 
 
 def stored_state(item: Mapping[str, Any], *, running: bool = True) -> str:

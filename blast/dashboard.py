@@ -30,7 +30,7 @@ from .core.blackboard import apply_tag_change, normalize_tags
 from .core.settings import (RUN_IDLE, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings,
                             model_roles, read_settings, write_settings)
 from .core.projects import PROJECT_ID_RE
-from .agents.runs import run_summary, running_keys
+from .agents.runs import run_summary, running_keys, runs_summary
 from .core.items import (
     HUMAN_ROLE,
     AUTO_TAG,
@@ -220,7 +220,7 @@ def fold_blackboard(blackboard_file: Path) -> Tuple[List[Dict[str, Any]], set[st
         t["total_entries"] = sum(len(e) for e in turns_map.values())
         t["changed_files"] = []
         t["files"] = sorted(t["files"])
-        t["runs"] = [run_summary(run) for run in pair_runs(t["events"])]
+        t["runs"] = runs_summary(t["events"])
         t["active_run"] = next((r for r in reversed(t["runs"]) if r["active"]), None)
         t.update(items_view(t.pop("records"), t, file_run))
         t["model_roles"] = {role: list(ms) for role, ms in model_roles().items()}  # the choices for t["models"]

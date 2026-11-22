@@ -20,7 +20,7 @@ from blast.agents.runs import (
     running_keys,
 )
 from blast.core.common import AGENT_FINISHED, AGENT_STARTED
-from blast.core.items import Item, ItemRejected, RoleTraits, item_state
+from blast.core.items import Item, ItemRejected, RoleTraits, item_state, run_cost
 from blast.core.projects import add_root
 from blast.core.runs import pair_runs
 from blast.harness.scheduler import Scheduler
@@ -350,12 +350,14 @@ print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.02,
     second = agent_runner.run(tmp_path, TEST_PROJECT, assignment, spec)
     assert second["resumed"] is expected_resume
     assert (first["session_id"] == second["session_id"]) is expected_resume
-    assert second["cost_usd"] == 0.02
+    # a resumed run's 0.02 is the session's cumulative total: nothing new since the first run
+    assert second["cost_usd"] == (0.0 if expected_resume else 0.02)
     assert second["usage"] == {"in": 5, "out": 3}
     assert second["models"] == {"actual-model": 0.02}
     assert contexts[-1].model == second["model"] == "assigned-model"
     finished = _state(engine, tid)["entries"][-1]
-    assert finished["cost_usd"] == 0.02 and finished["data"]["usage"] == second["usage"]
+    assert finished["cost_usd"] == second["cost_usd"] and finished["data"]["usage"] == second["usage"]
+    assert finished["data"]["session_total_cost_usd"] == 0.02
 
 
 def test_run_start_commit_failure_reaps_spawned_process(tmp_path, engine, project_root, monkeypatch):
@@ -1098,3 +1100,111 @@ print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
     assert started["work"] == {"kind": "item", "yielded": ["try-a"]}
     from blast.harness.runs import attempts_for_item
     assert attempts_for_item(_state(engine, tid)["entries"], "work") == 1
+
+
+# -- t44: --resume reports Claude's cumulative session total; record the per-run delta ------------
+
+CUMULATIVE_AGENT = """import json, sys, os
+f = os.environ["COST_QUEUE"]
+lines = open(f).read().split()
+open(f, "w").write(" ".join(lines[1:]))
+print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": float(lines[0])}))
+"""
+
+
+def _run_totals(tmp_path, engine, project_root, totals, monkeypatch):
+    tid = _task(engine, budget=10)
+    q = tmp_path / "queue"
+    q.write_text(" ".join(str(t) for t in totals))
+    monkeypatch.setenv("COST_QUEUE", str(q))
+    a = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})
+    outs = [agent_runner.run(tmp_path, TEST_PROJECT, a, _spec(CUMULATIVE_AGENT)) for _ in totals]
+    fins = [e for e in _state(engine, tid)["entries"] if e["action"] == AGENT_FINISHED]
+    return tid, outs, fins
+
+
+def test_resume_records_incremental_cost_for_two_resumed_turns(tmp_path, engine, project_root, monkeypatch):
+    tid, outs, fins = _run_totals(tmp_path, engine, project_root, [0.83, 1.19, 1.26], monkeypatch)
+    assert [o["resumed"] for o in outs] == [False, True, True]
+    assert [f["cost_usd"] for f in fins] == [0.83, 0.36, 0.07]
+    assert [f["data"]["session_total_cost_usd"] for f in fins] == [0.83, 1.19, 1.26]
+    assert run_cost(_state(engine, tid)["entries"]) == pytest.approx(1.26)
+
+
+def test_resume_one_turn_delta_and_noncumulative_total_never_negative(tmp_path, engine, project_root, monkeypatch):
+    _, _, fins = _run_totals(tmp_path, engine, project_root, [0.5, 0.2], monkeypatch)
+    assert [f["cost_usd"] for f in fins] == [0.5, 0.2]  # smaller than the prior total: kept as is
+    assert fins[1]["data"]["session_total_cost_usd"] == 0.2
+
+
+def test_prior_session_total_spans_items_and_prefers_session_total(engine):
+    tid = _task(engine)
+    for item, cost, data in (("review", 0.83, {"session_total_cost_usd": 0.83}),
+                             ("review-2", 0.36, {"session_total_cost_usd": 1.19}),
+                             ("other", 9.0, {"session_total_cost_usd": 9.0})):
+        s = _start(engine, tid, launch=_launch(session_id="sx" if item != "other" else "sy"))
+        engine.finish_run(tid, s["id"], "ok", session_id="sx" if item != "other" else "sy", cost_usd=cost, data=data)
+    assert agent_runner._prior_session_total(engine, tid, "sx") == 1.19
+    assert agent_runner._prior_session_total(engine, tid, "none") == 0.0
+
+
+def test_prior_session_total_falls_back_to_legacy_cost_usd(engine):
+    tid = _task(engine)
+    for c in (0.4, 0.9):
+        s = _start(engine, tid)
+        engine.finish_run(tid, s["id"], "ok", session_id="s-1", cost_usd=c)
+    assert agent_runner._prior_session_total(engine, tid, "s-1") == 0.9
+
+
+def test_proxy_recovered_turn_then_resume_records_delta_against_recovered_cost(tmp_path, engine, project_root, monkeypatch):
+    tid = _task(engine, budget=10)
+    s = _start(engine, tid, launch=_launch(session_id="s-r"))
+    engine.finish_run(tid, s["id"], "timeout", session_id="s-r", cost_usd=0.3, data={"cost_estimated": True})
+    assert agent_runner._prior_session_total(engine, tid, "s-r") == 0.3
+    entries = _state(engine, tid)["entries"]
+    assert run_cost(entries) == pytest.approx(0.3)
+
+
+def _legacy_board():
+    def s(i, sid, resumed):
+        return {"id": f"s{i}", "action": AGENT_STARTED, "session_id": sid, "resumed": resumed, "item": "review" if i == 1 else "review-2"}
+
+    def f(i, sid, cost, **data):
+        return {"id": f"f{i}", "action": AGENT_FINISHED, "started": f"s{i}", "session_id": sid, "cost_usd": cost, "outcome": "ok",
+                **({"data": data} if data else {})}
+    return [s(1, "A", False), f(1, "A", 0.83), s(2, "A", True), f(2, "A", 1.19), s(3, "A", True), f(3, "A", 1.26)]
+
+
+def test_legacy_cumulative_resume_costs_are_normalized_everywhere():
+    from blast.agents.runs import runs_summary
+    from blast.core.items import fold, run_costs
+    entries = _legacy_board()
+    costs = run_costs(entries)
+    assert [round(costs[k], 7) for k in ("f1", "f2", "f3")] == [0.83, 0.36, 0.07]
+    assert run_cost(entries) == pytest.approx(1.26)
+    assert [r["cost_usd"] for r in runs_summary(entries)] == pytest.approx([0.83, 0.36, 0.07])
+    items = fold([{"action": "ITEM", "key": "review"}, {"action": "ITEM", "key": "review-2"},
+                  {"action": "ITEM_UPDATED", "item": "review", "changes": {"state": "done", "cost_usd": 0.83}},
+                  {"action": "ITEM_UPDATED", "item": "review-2", "changes": {"state": "done", "cost_usd": 2.45}}, *entries])
+    assert items["review"]["cost_usd"] == pytest.approx(0.83) and items["review-2"]["cost_usd"] == pytest.approx(0.43)
+
+
+def test_new_style_records_pass_through_unchanged():
+    from blast.core.items import run_costs
+    entries = _legacy_board()
+    entries[3]["data"] = {"session_total_cost_usd": 1.19}
+    entries[3]["cost_usd"] = 0.36
+    entries[5]["data"] = {"session_total_cost_usd": 1.26}
+    entries[5]["cost_usd"] = 0.07
+    assert [run_costs(entries)[k] for k in ("f1", "f2", "f3")] == [0.83, 0.36, 0.07]
+    assert run_cost(entries) == pytest.approx(1.26)
+
+
+def test_legacy_resume_with_smaller_or_unresumed_cost_is_untouched():
+    from blast.core.items import run_costs
+    entries = _legacy_board()
+    entries[3]["cost_usd"] = 0.2   # lower than the prior run: not cumulative
+    assert run_costs(entries)["f2"] == 0.2
+    entries[4]["resumed"] = False
+    entries[5]["cost_usd"] = 1.5
+    assert run_costs(entries)["f3"] == 1.5
