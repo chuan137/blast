@@ -108,15 +108,17 @@ assert.equal(sb.querySelector('.sb-diff'), null);
   const t2 = JSON.parse(JSON.stringify(withDiff));
   const it = t2.items.find(i => i.key === 'p');
   const setForm = (values, fields = []) => { it.form = { fields, values }; };
-  setForm({ goal: 'g', summary: 's', verdict: 'fail', recommendation: 'stop', changed_mind: 'no', locked_in: 'x', findings: '### Found\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |', note: '' },
-    [{ name: 'locked_in', locked: true }]);
+  setForm({ goal: 'g', summary: 's', verdict: 'fail', recommendation: 'stop', changed_mind: 'no', locked_in: 'x', findings: '- **[PASS] 16 MB cap** — `calc.py:12`.\n\n| a | b |\n|---|---|\n| 1 | 2 |', note: '' },
+    [{ name: 'locked_in', fill: 'creator' }]);
   sb = await draw(t2, 'p');
   const chips = [...sb.querySelectorAll('.sb-form-chips .sb-chip')];
   assert.deepEqual(chips.map(e => e.dataset.field), ['verdict', 'recommendation', 'changed_mind']);
   assert.ok(chips[0].classList.contains('is-fail') && chips[1].classList.contains('is-warn') && !chips[2].className.match(/is-(pass|fail|warn)/));
   const fold = sb.querySelector('details.sb-form-fold');
   assert.ok(fold && !fold.open, 'long text is folded');
-  assert.match(fold.querySelector('summary').textContent, /findings.*Found/);
+  assert.match(fold.querySelector('summary').textContent, /findings — \[PASS\] 16 MB cap — calc\.py:12\./);
+  assert.doesNotMatch(fold.querySelector('summary').textContent, /\*\*|`/);
+  assert.equal(fold.querySelector('.sb-form-k'), null, 'single-field fold omits redundant inner label');
   assert.ok(fold.querySelector('[data-field=findings] table'), 'rich text renders tables');
   setForm({ verdict: 'pass' });
   sb = await draw(t2, 'p');

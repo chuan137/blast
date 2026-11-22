@@ -81,7 +81,7 @@ export function formTone(k, v) {
 function storyFormParts(task, it) {
   var f = it.form; if (!f) return null;
   var vals = f.values || {}, locked = {};
-  (f.fields || []).forEach(function(x) { if (x.locked) locked[x.name] = 1; });
+  (f.fields || []).forEach(function(x) { if (x.locked !== undefined ? x.locked : x.fill === 'creator') locked[x.name] = 1; });
   var chips = [], folds = [];
   Object.keys(vals).forEach(function(k) {
     var v = vals[k];
@@ -90,7 +90,11 @@ function storyFormParts(task, it) {
     if (s.length <= 40 && s.indexOf('\n') < 0) chips.push({ k: k, v: s, tone: formTone(k, s) });
     else {
       var line = s.split('\n').filter(function(l) { return l.trim(); })[0] || '';
-      line = line.replace(/^[#>*\-\s]+/, '');
+      line = line.replace(/^\s*(?:#+\s*|>\s*|[-*+]\s+|\d+[.)]\s+)/, '')
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .replace(/\*([^*\s][^*]*)\*/g, '$1')
+        .replace(/`([^`]+)`/g, '$1')
+        .trim();
       folds.push({ k: k, html: renderRich(s), preview: line.length > 80 ? line.slice(0, 79) + '…' : line });
     }
   });

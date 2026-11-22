@@ -107,7 +107,7 @@ function FormParts({ form: f }) {
     ${f.chips.length ? html`<div class="sb-form-chips">${f.chips.map((c) => html`<span key=${c.k} class=${cx('sb-chip', c.tone && 'is-' + c.tone)} data-field=${c.k}>${c.k}: <b>${c.v}</b></span>`)}</div>` : null}
     ${f.folds.length ? html`<details class="sb-form-fold" open=${open} onToggle=${(e) => expand.set(f.key, e.currentTarget.open)}>
       <summary><span class="sb-form-names">${f.folds.map((x) => x.k).join(' · ')}</span>${!open && f.folds[0].preview ? html`<span class="sb-form-pv"> — ${f.folds[0].preview}</span>` : null}</summary>
-      <div class="sb-form-body">${f.folds.map((x) => html`<div key=${x.k} class="sb-form-sec" data-field=${x.k}><div class="sb-form-k">${x.k}</div>
+      <div class="sb-form-body">${f.folds.map((x) => html`<div key=${x.k} class="sb-form-sec" data-field=${x.k}>${f.folds.length > 1 ? html`<div class="sb-form-k">${x.k}</div>` : null}
         <div class="th-text" dangerouslySetInnerHTML=${raw(x.html)}></div></div>`)}</div>
     </details>` : null}
   </div>`;

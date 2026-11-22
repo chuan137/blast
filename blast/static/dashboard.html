@@ -796,7 +796,7 @@
     details > summary { list-style: none; }
     /* ---- Item thread view (#<task>/<item>; app/item-view.js, composer.js, right-timeline.js) ---- */
     .item-crumb { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
-    body.item-open #task-title-text { flex-shrink: 0; cursor: pointer; }
+    body.item-open #task-title-text { flex-shrink: 1; min-width: 60px; cursor: pointer; }
     body.item-open #task-title-text:hover { text-decoration: underline; text-underline-offset: 3px; }
     .th-crumb-sep { color: var(--text-faint); }
     .th-crumb-item { font-size: 15px; font-weight: 600; color: var(--text-main); min-width: 0; max-width: clamp(120px, 32cqw, 360px); }

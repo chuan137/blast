@@ -253,7 +253,8 @@ function inputOf(item) {
   const success = p && typeof p === 'object' ? p.success || '' : '';
   const body = goal || (String(target).trim() !== first ? String(target).trim() : '');
   const values = (item.form && item.form.values) || {};
-  const locked = ((item.form && item.form.fields) || []).filter((f) => f.locked && f.name !== 'goal' && f.fill !== 'person')
+  const isLocked = (f) => (f.locked !== undefined ? !!f.locked : f.fill === 'creator');
+  const locked = ((item.form && item.form.fields) || []).filter((f) => isLocked(f) && f.name !== 'goal' && f.fill !== 'person')
     .map((f) => ({ name: f.label || f.name, value: f.value !== undefined && f.value !== null && f.value !== '' ? f.value : values[f.name] }))
     .filter((f) => !(f.value === undefined || f.value === null || f.value === '' || (Array.isArray(f.value) && !f.value.length)));
   return { first, body, success: String(success).trim(), locked };
@@ -279,8 +280,13 @@ function FormValues({ item }) {
 }
 
 // What an unfinished item still owes: its agent-fillable output fields (quiet strip; nothing when it has none).
+// Note: Field.to_dict() omits defaults (fill="agent", locked=None), so missing fill means agent.
 function FormSchema({ item }) {
-  const fields = ((item.form && item.form.fields) || []).filter((f) => f.fill === 'agent' && !f.locked && !['goal', 'summary', 'refs'].includes(f.name));
+  const fields = ((item.form && item.form.fields) || []).filter((f) => {
+    const fill = f.fill || 'agent';
+    const locked = f.locked !== undefined ? !!f.locked : fill === 'creator';
+    return fill === 'agent' && !locked && !['goal', 'summary', 'refs'].includes(f.name);
+  });
   if (!fields.length) return null;
   return html`<div class="th-form-schema"><span class="th-form-schema-l">Form to fill</span>
     ${fields.map((f) => html`<span key=${f.name} class="th-form-field" data-field=${f.name} title=${f.label || null}>${f.name}${f.required ? html`<b>*</b>` : null}${f.type === 'choice' && (f.options || []).length ? html`<i> (${f.options.join('|')})</i>` : null}</span>`)}</div>`;
