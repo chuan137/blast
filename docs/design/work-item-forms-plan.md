@@ -39,9 +39,9 @@
 - **新增文件**：
   - `blast/core/forms.py`：
     - 字段模型：`type`（`text` / `choice` / `number` / `ref`）、`multi`、`kind`（`file` / `record` / `url` / `pr` / `commit`）、`label`、`options`、`recommended`、`required`、`fill`（`creator` / `agent` / `person`）、`locked`、`value`。
-    - 内置模板定义：按角色的模板（`planner`、`explorer`、`implementer`、`reviewer`、`chair`、`discussant`、`human`），只含角色字段（`goal` / `summary` / `refs` 是记录字段，见设计 §4「记录字段与表单字段」），支持版本号（如 `review@1`）及从项目 config 覆盖。
+    - 内置模板定义：按角色的模板（`planner`、`explorer`、`implementer`、`reviewer`、`chair`、`discussant`、`human`），支持版本号（如 `review@1`）及从项目 config 覆盖。
     - `diff_template(base_template, custom_fields)`：记录创建者对模板的增删改 diff，固化写入 `ITEM` 供后续统计与强化学习。
-    - `validate_form(schema, values, *, filler)`：校验字段类型、选项、`locked` 不可改、`fill` 权限（agent 不能填 `fill: person`）；区分核心字段（缺了报错拒写）与扩展字段（缺了返回 warning）。
+    - `validate_form(schema, values, *, filler)`：校验字段类型、选项、`locked` 不可改、`fill` 权限（agent 不能填 `fill: person`）；对应填表方的 `required` 字段缺填一律拒写，长段落无结构只返回 warning。
     - `resolve_next_value(default_next, form_values, explicit_next)`：支持单值或按表单 `choice` 字段查表的映射（如 `{pass: merge, fail: null}`、`{yes: done, no: null}`）。
 - **记录统一（写入端）**：
   - [blast/core/common.py](file:///Users/D067954/Claude/blast/blast/core/common.py)：新记录统一只写 `summary`，去掉写入时的 `question` / `reason` / `text` 别名与 `TEXT_FIELD` 压缩（`expand_record` 保留只读兼容旧看板）；`ITEM` 不再单独存 `title`，由 `goal` 首行派生。
@@ -86,8 +86,8 @@
       - 无项 $\to$ 普通任务加 `planner@init`，flow 生成初始项。
   - [blast/harness/scheduler.py](file:///Users/D067954/Claude/blast/blast/harness/scheduler.py) & [blast/harness/admit.py](file:///Users/D067954/Claude/blast/blast/harness/admit.py)：
     - 移除 `_tend_questions`（不再区分 `manual` 任务）。
-    - 扫描循环增加**纯结构容器（`role is None`）机械收尾**：就绪时收集名下走到 `done` 的终点子项的结果 `{child_key: {summary, refs, form}}` 作为容器产出，标记容器 `done`、激活容器的 `next`、并将容器内剩余 `staged` 子项标为 `dropped`。
-    - **父项恢复**：有 `role` 的父项就绪且 `session` 非空时，拉起 `--resume <parent.session>`，把子分支终点项的结果 `{child_key: {summary, refs, form}}` 作为 `yield` 返回值传入；`item_retry_gate` 与 `next_state` 对 `yield` 恢复不计入 `attempts`。
+    - 扫描循环增加**纯结构容器（`role is None`）机械收尾**：就绪时收集名下走到 `done` 的终点子项的结果（形状见设计 §4「记录字段与表单字段」）作为容器产出，标记容器 `done`、激活容器的 `next`、并将容器内剩余 `staged` 子项标为 `dropped`。
+    - **父项恢复**：有 `role` 的父项就绪且 `session` 非空时，拉起 `--resume <parent.session>`，把子分支终点项的结果作为 `yield` 返回值传入；`item_retry_gate` 与 `next_state` 对 `yield` 恢复不计入 `attempts`。
     - 强化 `session_gate`：确保评论回合与父项恢复共用父项 `session` 时严格单飞（single-flight）。
     - 任务级 `approve`（`writes` / `all`）改为由 harness 自动挂载 `role: human` 审批项（预填 `next: {yes: <原目标>, no: null}`）。
 - **验证**：更新 `tests/test_handlers.py`、`tests/test_scheduler.py`、`tests/test_admit.py`、`tests/test_planned.py`、`tests/test_fixed.py`。
@@ -108,7 +108,7 @@
     - Stop hook 放行条件更新为：本轮写了 `REPORT`、`BLOCKED` 或 `yield`。
     - 评论回合结束后，由 runner 正式写一条 agent 的 `REPLY (mode: comment)` 到看板（不再靠 UI 读 `AGENT_FINISHED.data.result`）；提取 `<resolution>` 作为建议字段附在消息上供前端预填，绝不代人提交 `human` 表。
   - [blast/agents/prompting.py](file:///Users/D067954/Claude/blast/blast/agents/prompting.py)、[blast/agents/roles.py](file:///Users/D067954/Claude/blast/blast/agents/roles.py) & `blast/prompts/*.md`：
-    - Prompt 渲染器按端口契约输出：上游 `after` 最新表单快照 + 自身待填表单 schema + `yield` 返回的子分支终点表；明示哪些元数据会自动显示。
+    - Prompt 渲染器按端口契约输出：上游 `after` 项的结果 + 自身待填表单 schema + `yield` 返回的子分支终点结果；明示哪些元数据会自动显示。
     - 更新 [blast/prompts/comment_turn.md](file:///Users/D067954/Claude/blast/blast/prompts/comment_turn.md)：不再承诺“resolve 后 planner 会补项”，只说明提交后交给 harness。
     - 注册内置 `chair` 和 `discussant` 角色配置。
 - **验证**：更新 `tests/test_cli.py`、`tests/test_comment_turn.py`、`tests/test_runs.py`；新增 4 个典型场景的 fake-agent 端到端测试（流水线返工、PR 人工合并、卡住 `yield` 提问、多 Agent 开会）。
@@ -133,7 +133,7 @@
 
 ## Phase 6：记录字段移出表单
 
-让代码符合设计 §4「记录字段与表单字段」：`goal` 只在 `ITEM`，`summary` / `refs` 只在记录顶层，表单只放角色字段。agent 的命令不变（`--summary`、`--attach`、`--field`、`--form-json`）。按 6.1 → 6.5 的顺序做，每步结束 `pytest` 全绿。
+让代码符合设计 §4「记录字段与表单字段」：`goal` 只在 `ITEM`，`summary` / `refs` 只在记录顶层，表单只放角色字段。agent 的命令不变（`--summary`、`--attach`、`--field`、`--form-json`）。按 6.1 → 6.5 的顺序做：6.1–6.3 是同一条写入路径，要一起改完 `pytest` 才会全绿；6.4、6.5 各自独立，改完各自全绿。
 
 **旧记录兼容只在两处做**：fold 时从 `form_values` 去掉保留名（6.2），`item_schema` 读取旧 `ITEM` 时丢掉保留名字段（6.2）。其余读取端因此不再需要任何过滤。
 
@@ -151,7 +151,7 @@
 
 | 改动 | 位置 |
 | --- | --- |
-| `bind_form` 写入时对自定义 `form.fields`、`template_diff.added`、预填值调用 `check_reserved`，拒绝即 `ItemRejected` | `items.py:1392` |
+| `bind_form` 在调用 `item_schema` 之前，对原始的自定义 `form.fields` 和 `template_diff.added` 调用 `check_reserved`，拒绝即 `ItemRejected`；预填值里的保留名由 `validate_form` 拒绝（6.1） | `items.py:1392` |
 | `item_schema` 读取时丢掉保留名字段（旧 `ITEM`）；删掉把 `item.goal` 注入 `goal` 字段 `value` 的两处 | `items.py:1362-1389`（`:1375`、`:1382`） |
 | fold 写 `form_values` 时去掉保留名（旧 `REPORT`） | `items.py:994` |
 | `branch_returns` 返回 `{child: {summary, refs, form}}`：`summary` / `refs` 取子项最新 `REPORT` 顶层，`form` 取 `form_values`；抽成 `item_result(task, key)`，供 6.4 的 prompt 复用 | `items.py:1280-1292` |
@@ -173,6 +173,8 @@
 | `item_work.report()` 改用 `item_result`，删掉 `form.pop("summary")` | `prompting.py:46-51` |
 | `yield_lines` 的说明改为 `{child key: {summary, refs, form}}` | `prompting.py:434-444` |
 | `_own_form` 删掉 `f.name != "refs"`；`_creator_inputs` 删掉 `goal` 判断 | `prompting.py:139-160` |
+| `report_skeleton` 删掉 `summary` 过滤；`form_lines` 无论有无角色字段都输出 report 骨架（零字段的 planner 也要有），字段清单只在有角色字段时输出，删掉 "`summary` is `--summary`" 的提示 | `prompting.py:335-366` |
+| `_role_form_note` 删掉跳过 `goal` / `summary` / `refs` 的判断 | `agents/roles.py:142` |
 | "Plus `{child key: filled form}`" 改为 "Plus `{child key: its result (summary, refs, form)}`" | `prompts/worker_common.md:11` |
 
 ### 6.5 Dashboard
@@ -193,7 +195,8 @@
 - `tests/test_forms.py`：保留名在模板覆写、`template_diff`、自定义 `form.fields`、表单值里都被拒绝且提示对应参数；`planner@1`、`human@1` 零字段。
 - `tests/test_items.py`、`tests/test_blackboard.py`：新 `REPORT.form` 不含 `goal` / `summary` / `refs`；`form.summary` 存在的旧 `REPORT` fold 后 `form_values` 不含它；`branch_returns` 返回 `{summary, refs, form}`，纯提问子项的回答在 `summary` 里。
 - `tests/test_cli.py`：`--form-json '{"summary": "x"}'` 被拒绝并提示 `--summary`；只用 `--summary` 照常通过。
+- `tests/test_prompting.py`、`tests/test_roles.py`：零字段的 planner 项 prompt 里仍有 report 骨架（含 `--summary`），没有空的字段清单；上游 `after` 结果和 yield 返回值是同一形状。
 - `tests/test_form_scenarios.py`：四个场景的 `returns` 和 yield 返回值换成新形状。
 - `tests/integration/test_dashboard_js.py` 与 `js/question_card.mjs`：零字段问题卡渲染说明框，留空不可提交；审批卡说明框可留空，summary 由 `approved: yes` 生成；`<resolution>` 预填到说明框。
 - 命令：`uv run pytest -q`；`uv run pytest -m integration tests/integration/test_dashboard_js.py`。
-- 验收：`grep -rn "'goal', 'summary', 'refs'\|form.pop(\"summary\"" blast` 无结果；一次真实 `blast bb report` 之后，`blast bb show <task> --json` 里该项的 REPORT `form` 只有角色字段。
+- 验收：`grep -rn "'goal', 'summary', 'refs'\|form.pop(\"summary\")\|!= \"summary\"\|in (\"goal\", \"summary\", \"refs\")" blast` 无结果；一次真实 `blast bb report` 之后，`blast bb show <task> --json` 里该项的 REPORT `form` 只有角色字段。

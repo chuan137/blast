@@ -15,15 +15,15 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 ## 2. 核心模型：表单 + 两个流转原语
 
 整个系统分成严格独立的两层：
-- **数据层（表单 Form）**：工作项按角色定义的业务输入和输出。创建者先填好锁定的输入字段（如 `files`、`topic`），执行者填完剩下的输出字段（如 `findings`、`verdict`、`pr`）。每条记录都有的 `goal`、`summary`、`refs` 是记录字段，不在表单里（§4「记录字段与表单字段」）。
+- **数据层（表单 Form）**：工作项按角色定义的业务输入和输出。创建者先填好锁定的输入字段（如 `files`、`topic`），执行者填完剩下的输出字段（如 `findings`、`verdict`、`pr`）。`goal`（在 `ITEM` 上）、`summary` 和 `refs`（在 `REPORT` 等记录上）是记录字段，不在表单里（§4「记录字段与表单字段」）。
 - **控制层（信封 Envelope）**：harness 调度唯一关心的图结构字段——`key`、`parent`、`after`、`next`、`role`、`state`。harness 对表单里的业务内容完全无感知。
 
 一个工作项在运行时，只面对一个问题：**“我的表填完了吗？”** 由此导出全部的三个动作：
 
 | 动作 | 适用场景 | 做了什么 |
 | --- | --- | --- |
-| **`yield`**（挂起） | **表还没填完**，需要先拿到别的结果（向人提问、等人审批、先试几个方案、主持一轮讨论） | 创建一组带 `parent = 当前项` 的子项；当前项退回等待并保留 session。等子项走完，带着子项填好的表恢复（`--resume`）当前项继续干。 |
-| **`report`**（交棒） | **表已经填完** | 提交填好的表单字段，并确定同级的 `next` 指针。当前项变为 `done`。 |
+| **`yield`**（挂起） | **表还没填完**，需要先拿到别的结果（向人提问、等人审批、先试几个方案、主持一轮讨论） | 创建一组带 `parent = 当前项` 的子项；当前项退回等待并保留 session。等子项走完，带着子项的结果恢复（`--resume`）当前项继续干。 |
+| **`report`**（交棒） | **表已经填完** | 提交结果（`summary`、`refs` 和填好的表单字段），并确定同级的 `next` 指针。当前项变为 `done`。 |
 | **`block`**（阻断） | **跑不下去**（重试耗尽或主动报错） | 标记为 `blocked`，整条路线停下，由 harness 唤醒 planner（或 flow 停下等人）。 |
 
 用一句话概括：**表没填完就 `yield` 往下钻，表填完了就 `report` 沿 `next` 往前传，走不通就 `block`。**
@@ -94,17 +94,6 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
   - 每次 `report` 强制通过表单校验并产出该表的一个不可变快照；重试或追问后重跑，追加新版本，下游默认读取最新版。
   - 看板在写入时做统一 schema 校验：检查 `key` 合法性、角色与模型、同级作用域、无环、`next` 合法性、表单类型与必填项（所有对应填表方的 `required` 字段缺填一律拒写）、以及任务总项数、嵌套深度、`max_yields` 和单次 `yield` 数量上限。
 
-### 标准字段与角色扩展
-
-- **记录字段**：`goal`、`summary`、`refs` 不属于任何模板，见下节。
-- **角色默认字段**：
-  - `planner`：无角色字段（`planner@1` 是零字段表单，report 只写 `summary`）。
-  - `explorer`：`findings`（必填）、可选 `recommendation`（`choice`）。
-  - `implementer`：`files`（创建者指定的目标文件）、交付 PR 时加 `pr`（`ref: pr`，必填）。
-  - `reviewer`：`verdict`（`choice: pass/fail`，必填，取代旧的顶层 `--verdict ENDORSE|CHALLENGE`）、`findings`（通常配合 `next: {pass: merge, fail: null}` 映射，选 `fail` 时自动不会误推给 `merge`）。
-  - `chair` / `discussant`：分别记录会议议题/结论/分歧，与发言立场/论据/`changed_mind`。
-  - `human`：只含 `fill: person` 字段，统一渲染成问题卡（§3.4）；`human@1` 本身没有字段，纯提问就是零字段表单。
-
 ### 记录字段与表单字段
 
 `goal`、`summary`、`refs` 也出现在没有表单的记录上：无 `role` 的容器有 `goal` 却不挂表；`BLOCKED`、`REPLY`、`DROP`、`RESOLVE_TASK` 有文字和附件却没有表。所以它们是**记录字段**，每个事实只在记录顶层存一处；表单只放按角色定义的字段。
@@ -116,12 +105,22 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 | `refs` | 同上 | 写这条记录的一方 | `--attach`、`--ref` |
 | `form` | `ITEM`（schema 与预填值）、`REPORT`（填好的快照） | 创建者预填，执行者填写 | `--field NAME=VALUE`、`--form-json`；问题卡里的字段 |
 
-- **保留名**：模板、项目模板覆写、`template_diff`、自定义 `form.fields` 以及 `report` 提交的表单值都不得使用 `goal`、`summary`、`refs`，写入时拒绝，并提示改用对应的记录字段（`--summary`、`--attach` / `--ref`）。agent 的命令不变：它本来就用 `--summary` 和 `--attach` 写这两个字段。
+- **一条命令写两类字段**：`blast bb report` 用 `--summary`、`--attach` / `--ref` 写记录字段，用 `--field` / `--form-json` 写表单字段。
+- **保留名**：模板、项目模板覆写、`template_diff`、自定义 `form.fields` 以及 `report` 提交的表单值都不得使用 `goal`、`summary`、`refs`，写入时拒绝，并提示改用对应的记录字段参数。
 - **`REPORT.form` 只含角色字段**：创建者预填值叠加执行者填的值，形成不可变快照。`next` 的 `{choice: next}` 映射因此只在角色字段里找选项值，`goal` 或 `summary` 的文字不会被当成选择。
 - **项的结果只有一种形状**：`{summary, refs, form}`（交给 agent 的 prompt 里另加 `git`）。上游 `after` 项的结果、`yield` 返回给父项的结果、无 `role` 容器的 `returns`（`{child_key: {summary, refs, form}}`）都用它。纯提问的回答只在 `summary` 里，所以返回值必须带上 `summary`。
 - **零字段表单**：`planner@1`、`human@1` 没有角色字段，report 时 `form` 为 `{}`，结果完全由 `summary` 和 `refs` 承载；看板、CLI 和 prompt 照常显示，只是没有字段行。
 - **提示语各只有一处**：agent 怎么写 summary 只写在 `worker_common.md` 的 `--summary` 说明里；问题卡说明框的提示语由卡片提供。模板不携带 summary 的 label。
 - **旧记录只读兼容，不迁移**：旧 `ITEM.form.fields` 和旧 `REPORT.form` 里出现的这三个 key，读取时一律忽略，以记录顶层为准；旧容器的 `returns` 原样展示。
+
+### 角色模板
+
+- `planner`：无角色字段（`planner@1` 是零字段表单，report 只写 `summary`）。
+- `explorer`：`findings`（必填）、可选 `recommendation`（`choice`）。
+- `implementer`：`files`（创建者指定的目标文件）、交付 PR 时加 `pr`（`ref: pr`，必填）。
+- `reviewer`：`verdict`（`choice: pass/fail`，必填，取代旧的顶层 `--verdict ENDORSE|CHALLENGE`）、`findings`（通常配合 `next: {pass: merge, fail: null}` 映射，选 `fail` 时自动不会误推给 `merge`）。
+- `chair` / `discussant`：分别记录会议议题/结论/分歧，与发言立场/论据/`changed_mind`。
+- `human`：只含 `fill: person` 字段，统一渲染成问题卡（§3.4）；`human@1` 本身没有字段，纯提问就是零字段表单。
 
 ---
 
@@ -142,12 +141,12 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 **3. 做到一半卡住**
 - **需要人决定、批准或手工配环境** $\to$ `yield` 一个 `human` 子项，人填完卡片后原 session 自动恢复。
-- **需要先试几种方案** $\to$ `yield` 几个并行的 `explorer` 子项，全部 `done` 后带着方案表恢复原 session 做决定。
+- **需要先试几种方案** $\to$ `yield` 几个并行的 `explorer` 子项，全部 `done` 后带着各方案的结果恢复原 session 做决定。
 - **发现表本身不对（如目标变了）** $\to$ 直接 `report` 且 `next` 留空，在 `summary` 里说明原因，交给 harness 唤醒 planner 调整。
 
 **4. 多 Agent 圆桌会议（`chair` 的多轮 `yield`）**
 - 主持人 `meet`（`role=chair`）第 1 次运行：`yield` 第 1 轮并行子项 `meet/schema-1`、`meet/ux-1`（`role=discussant, next=done`），互相不可见避免锚定。
-- 第 1 轮结束，harness 带着两张表唤醒 `chair` 老 session。未收敛则再 `yield` 第 2 轮（把第 1 轮表作为输入）；随时也可顺便 `yield` 一个 `human` 子项让人参会。
+- 第 1 轮结束，harness 带着两份结果唤醒 `chair` 老 session。未收敛则再 `yield` 第 2 轮（把第 1 轮结果作为输入）；随时也可顺便 `yield` 一个 `human` 子项让人参会。
 - 收敛后（如 `changed_mind` 全为 `no`），`chair` 填完自己的 `decision` / `rationale` / `dissent` 表，`report` 走主线 `next`。
 
 ---
@@ -208,5 +207,5 @@ planner 主导的任务在“所有路线走到 `done`”直接关闭前，还�
   - agent 之间动态协商表结构（由创建者定好，执行者只填不改）。
   - 同工作区多 writer 并行（保持现有 `writer_gate` 互斥，未来需要并行写时按子项开独立 worktree）。
   - `fill: harness` 自动轮询检查（如自动查 `gh pr view`）。
-  - 字段级 `from` 精确映射（先用整张表快照传递）。
+  - 字段级 `from` 精确映射（先传递整份结果）。
 - **兼容性**：t21 暂不合并，等本设计实现时复用其卡片 UI 与表单校验；旧看板记录只读展示，不做数据迁移。
