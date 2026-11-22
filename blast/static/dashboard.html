@@ -1243,11 +1243,9 @@
     .rt-pv { margin-top: 2px; font-size: 12px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .rt-pv.is-amber { color: #b45309 !important; }
     html.dark .rt-pv.is-amber { color: var(--accent-amber) !important; }
-    .rt-cnt { margin-top: 3px; font-size: 11px; color: var(--accent-blue); font-weight: 600; }
     .rt-item.is-open { background: var(--bg-elevated); }
     .rt-item.is-open .rt-mark { background: var(--bg-elevated); }
     .rt-item.is-open .rt-mark.rt-q, .rt-item:hover .rt-mark.rt-q { background: var(--bg-elevated); }
-    .rt-item.is-open .rt-cnt { color: var(--text-sub); }
     .rt-sec { margin: 14px 14px 0; padding-top: 12px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-faint); display: flex; justify-content: space-between; }
     .rt-arts { padding: 6px 14px 16px; }
     .rt-art { display: flex; width: 100%; align-items: center; gap: 8px; padding: 6px 4px; font-size: 12px; text-align: left; border-radius: 6px; }
@@ -1263,6 +1261,24 @@
     .rt-art-i { width: 13px; text-align: center; color: var(--text-sub); }
     .rt-art b { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 500; color: var(--text-main); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .rt-art-from { margin-left: auto; color: var(--text-faint); font-size: 11px; white-space: nowrap; }
+    .rt-summary { margin: 6px 14px 0; padding: 5px 8px; font-size: 11.5px; color: var(--text-sub); background: var(--bg-elevated); border-radius: 6px; font-variant-numeric: tabular-nums; }
+    .rt-item.is-open { box-shadow: inset 2.5px 0 0 var(--accent-blue); }
+    .rt-form, .rt-facts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; min-width: 0; }
+    .rt-chip { font: inherit; font-size: 11px; line-height: 1.5; padding: 0 7px; border-radius: 999px; color: var(--text-sub); background: var(--bg-surface); border: 1px solid var(--border-medium); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rt-chip b { font-weight: 600; color: var(--text-main); }
+    .rt-chip.is-pass b { color: var(--accent-green); } .rt-chip.is-fail b { color: var(--accent-red, #dc2626); } .rt-chip.is-warn b { color: var(--accent-amber); }
+    button.rt-long { cursor: pointer; } button.rt-long:hover, .rt-long.is-on { color: var(--text-main); border-color: var(--text-faint); background: var(--bg-elevated); }
+    .rt-form-body { margin-top: 6px; padding: 6px 8px; font-size: 12px; line-height: 1.5; color: var(--text-main); background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 6px; cursor: default; max-height: 320px; overflow: auto; }
+    .rt-form-k { font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-faint); margin-bottom: 2px; }
+    .rt-form-body p { margin: 0 0 6px; } .rt-form-body ul, .rt-form-body ol { margin: 0 0 6px; padding-left: 18px; }
+    .rt-owes { margin-top: 2px; font-size: 11.5px; font-style: italic; color: var(--text-faint); }
+    .rt-fact { font-size: 11px; color: var(--text-faint); }
+    .rt-fact + .rt-fact::before { content: '·'; margin-right: 4px; }
+    .rt-sec-btn { width: calc(100% - 28px); background: none; border-left: 0; border-right: 0; border-bottom: 0; cursor: pointer; text-align: left; }
+    .rt-sec-btn:hover { color: var(--text-main); }
+    .rt-art-k { width: 18px; text-align: center; font-size: 9px; font-weight: 700; text-transform: uppercase; color: var(--text-faint); border: 1px solid var(--border-medium); border-radius: 3px; flex-shrink: 0; line-height: 13px; }
+    .rt-art.is-log .rt-art-k { color: var(--accent-amber); }
+    .rt-art.is-doc .rt-art-k { color: var(--accent-blue); }
     .quote-pop { position: fixed; z-index: 60; display: inline-flex; align-items: center; gap: 6px; background: var(--text-main); color: var(--bg-surface); border-radius: 7px; padding: 4px 10px; font-size: 11.5px; font-weight: 500; box-shadow: 0 6px 16px rgba(0, 0, 0, .18); }
   </style>
   <!-- after the page rules, as the Play CDN placed it: utilities such as .hidden must beat component rules like .icon-btn -->
@@ -2389,7 +2405,7 @@
       if (rightTab === 'timeline') {
         var it = openKey ? itemByKey(task, openKey) : null;
         window.blastUI.renderRightTimeline(document.getElementById('right-timeline'), {
-          needs: needsYouModel(task), rows: compactTimeline(task, openKey), taskId: task.id, artifacts: taskArtifacts(task, openKey), title: 'Artifacts',
+          needs: needsYouModel(task), rows: compactTimeline(task, openKey), taskId: task.id, artifacts: taskArtifacts(task, openKey), title: 'Artifacts', openKey: openKey || '', summary: timelineSummary(task),
           onOpen: openItem, onOpenFile: openWorkspaceFile, onOpenDiff: openDiff });
       } else {
         window.blastUI.clear(document.getElementById('right-timeline'));

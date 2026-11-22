@@ -624,20 +624,58 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   ui.clear(cc); await tick();
 }
 
-// Artifacts under the timeline: a handoff opens the file, a diff opens the Changes tab on its item
+// Artifacts under the timeline: a handoff opens the file; diffs never show here; the source item is named
 {
   const rt = document.createElement('div'); document.body.appendChild(rt);
   const calls = [];
-  ui.renderRightTimeline(rt, { needs: null, rows: [], title: 'Artifacts', artifacts: [
-    { path: 'refs/t1-handoff.md', from: 'turn 1', diff: false, item: '' },
-    { path: 'refs/t1/impl.diff', from: '+96 −31', diff: true, item: 'impl' }],
-    onOpen() {}, onOpenFile: p => calls.push('file:' + p), onOpenDiff: k => calls.push('diff:' + k) });
+  const arts = [
+    { path: 'refs/t1-handoff.md', from: 'turn 1', diff: false, item: 'review', kind: 'doc' },
+    { path: 'refs/t1/impl.diff', from: '+96 −31', diff: true, item: 'impl' },
+    { path: 'refs/t1/run.log', from: 'turn 1', diff: false, item: 'impl', kind: 'log' }];
+  ui.renderRightTimeline(rt, { needs: null, rows: [], title: 'Artifacts', artifacts: arts, onOpen() {}, onOpenFile: p => calls.push('file:' + p) });
   await tick();
-  const arts = rt.querySelectorAll('.rt-art');
-  assert.equal(arts.length, 2);
-  assert.equal(arts[1].querySelector('.rt-art-from').textContent, '+96 −31');
-  arts[0].click(); arts[1].click();
-  assert.deepEqual(calls, ['file:refs/t1-handoff.md', 'diff:impl']);
+  let els = rt.querySelectorAll('.rt-art');
+  assert.equal(els.length, 2, 'no diff entry in the right panel');
+  assert.equal(els[0].querySelector('.rt-art-from').textContent, 'review');
+  assert.equal(rt.querySelectorAll('.rt-art.is-log').length, 1);
+  els[0].click();
+  assert.deepEqual(calls, ['file:refs/t1-handoff.md']);
+  // an open item: This item, and Other task artifacts collapsed while This item has files
+  ui.renderRightTimeline(rt, { needs: null, rows: [], title: 'Artifacts', openKey: 'impl', taskId: 'tA', artifacts: arts, onOpen() {}, onOpenFile() {} });
+  await tick();
+  const secs = [...rt.querySelectorAll('.rt-sec')].map(e => e.textContent.replace(/\s+/g, ' ').trim());
+  assert.match(secs[0], /This item.*1/);
+  assert.match(secs[1], /Other task artifacts.*1/);
+  assert.equal(rt.querySelectorAll('.rt-art').length, 1, 'other artifacts collapsed');
+  rt.querySelector('.rt-sec-btn').click(); await tick();
+  assert.equal(rt.querySelectorAll('.rt-art').length, 2, 'toggle expands');
+  // nothing of its own: Other opens by default
+  ui.renderRightTimeline(rt, { needs: null, rows: [], openKey: 'zzz', taskId: 'tB', artifacts: arts, onOpen() {}, onOpenFile() {} });
+  await tick();
+  assert.equal(rt.querySelectorAll('.rt-art').length, 2);
+  assert.ok(!/This item/.test(rt.textContent));
+
+  // Form chips, expandable long fields, owes hint, facts, summary; N=0 renders none of them
+  const row = (o) => ({ kind: 'item', key: 'a', title: 'Audit', role: 'explorer', st: 'done', meta: '1m', accept: '', preview: '', tone: '', count: 0, open: false, question: false, ...o });
+  ui.renderRightTimeline(rt, { needs: null, summary: '1/2 done · $0.83 · 1m', taskId: 'tC', artifacts: [], onOpen() {}, onOpenFile() {}, rows: [
+    row({ chips: [{ k: 'verdict', v: 'pass', tone: 'pass' }], longs: [{ k: 'findings', html: '<ul><li>one</li></ul>' }], facts: [{ k: 'dur', v: '48s' }, { k: 'cost', v: '$0.83' }] }),
+    row({ key: 'b', st: 'running', owes: ['verdict'], open: true }),
+    row({ key: 'c', chips: [], longs: [], facts: [], owes: [] })] });
+  await tick();
+  assert.equal(rt.querySelector('.rt-summary').textContent, '1/2 done · $0.83 · 1m');
+  const items = rt.querySelectorAll('.rt-item');
+  assert.equal(items[0].querySelector('.rt-chip.is-pass').textContent, 'verdict: pass');
+  assert.equal(items[0].querySelector('.rt-facts').textContent, '48s$0.83');
+  assert.ok(!items[0].querySelector('.rt-form-body'));
+  const lb = items[0].querySelector('.rt-long'); assert.equal(lb.textContent, 'findings ▸');
+  lb.click(); await tick();
+  assert.equal(rt.querySelector('.rt-form-body li').textContent, 'one');
+  assert.equal(rt.querySelector('.rt-long').textContent, 'findings ▾');
+  assert.equal(rt.querySelector('.rt-item.is-open .rt-owes').textContent, 'owes: verdict');
+  assert.ok(!rt.querySelector('.rt-cnt'), 'no standalone open line');
+  for (const sel of ['.rt-form', '.rt-facts', '.rt-owes', '.rt-acc', '.rt-pv']) assert.ok(!items[2].querySelector(sel), 'N=0: ' + sel);
+  ui.renderRightTimeline(rt, { needs: null, rows: [], artifacts: [], onOpen() {}, onOpenFile() {} }); await tick();
+  assert.ok(!rt.querySelector('.rt-summary'));
 
   // Feature group header rows and item acceptance lines in the right timeline
   ui.renderRightTimeline(rt, { needs: null, rows: [

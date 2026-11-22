@@ -3,7 +3,8 @@
 // "Needs you" banner, which the main timeline shows too.
 //
 // RightTimeline props: { needs (lib/thread.js needsYouModel), rows (compactTimeline), artifacts
-//   (threadArtifacts / taskArtifacts), title, onOpen(key), onOpenFile(path), onOpenDiff(item) }
+//   (threadArtifacts / taskArtifacts; diffs are dropped here), title, openKey, summary (timelineSummary), onOpen(key),
+//   onOpenFile(path) }
 import { html } from './html.js';
 import { Icon } from './icons.js';
 import { ROLE_HUE, ITEM_MARK } from './lib/index.js';
@@ -24,7 +25,20 @@ export function NeedsYou({ needs, onOpen, compact }) {
   </div>`;
 }
 
-function Row({ r, onOpen, fold }) {
+const formKey = (taskId, r, k) => 'rt-form:' + taskId + ':' + r.key + ':' + k;
+function formLine(r, taskId) {
+  const chips = r.chips || [], longs = r.longs || [];
+  if (!chips.length && !longs.length) return null;
+  return html`<div class="rt-form">
+    ${chips.map((c) => html`<span key=${c.k} class=${cx('rt-chip', c.tone && 'is-' + c.tone)} data-field=${c.k}>${c.k}: <b>${c.v}</b></span>`)}
+    ${longs.map((x) => { const k = formKey(taskId, r, x.k), on = expand.get(k) === true;
+      return html`<button type="button" key=${x.k} class=${cx('rt-chip', 'rt-long', on && 'is-on')} data-field=${x.k} aria-expanded=${String(on)}
+        onClick=${(e) => { e.stopPropagation(); expand.set(k, expand.peek(k) !== true); }}>${x.k} ${on ? '▾' : '▸'}</button>`; })}
+  </div>`;
+}
+
+function Row({ r, onOpen, fold, taskId }) {
+  const longs = r.longs || [];
   if (r.kind === 'group') {
     return html`<div class="rt-group" title="Feature group"><span class="rt-group-n">${r.name}</span><span class="rt-group-c">${r.count}</span></div>`;
   }
@@ -45,7 +59,11 @@ function Row({ r, onOpen, fold }) {
       <span class=${cx('rt-meta', r.st === 'running' && 'is-blue')}>${r.meta}</span></div>
     ${r.accept ? html`<div class="rt-acc" title="Acceptance line: first line of the payload">${r.accept}</div>` : null}
     ${r.preview ? html`<div class=${cx('rt-pv', r.tone && 'is-' + r.tone)}>${r.preview}</div>` : null}
-    ${r.count || r.open ? html`<div class="rt-cnt">${r.count ? r.count + (r.count === 1 ? ' reply' : ' replies') : ''}${r.open ? (r.count ? ' · ' : '') + 'open' : ''}</div>` : null}
+    ${formLine(r, taskId)}
+    ${r.owes && r.owes.length ? html`<div class="rt-owes">owes: ${r.owes.join(', ')}</div>` : null}
+    ${r.facts && r.facts.length ? html`<div class="rt-facts">${r.facts.map((f) => html`<span key=${f.k} class=${'rt-fact is-' + f.k}>${f.v}</span>`)}</div>` : null}
+    ${longs.filter((x) => expand.get(formKey(taskId, r, x.k)) === true).map((x) => html`<div key=${x.k} class="rt-form-body" data-field=${x.k}
+      onClick=${(e) => e.stopPropagation()}><div class="rt-form-k">${x.k}</div><div class="md" dangerouslySetInnerHTML=${{ __html: x.html }}></div></div>`)}
   </div>`;
 }
 
@@ -59,15 +77,38 @@ export function visibleRows(rows, taskId) {
   return out;
 }
 
-export function RightTimeline({ needs, rows, artifacts, title, taskId, onOpen, onOpenFile, onOpenDiff }) {
+const KIND_MARK = { log: 'log', doc: 'md', file: '' };
+function artRows(list, onOpenFile, showItem) {
+  return html`<div class="rt-arts">${list.map((a) => html`<button type="button" key=${a.path} class=${cx('rt-art', 'is-' + (a.kind || 'file'))}
+    title=${a.path + (a.from ? ' · ' + a.from : '') + (a.itemTitle ? ' · ' + a.itemTitle : '')} data-item=${a.item || null} onClick=${() => onOpenFile(a.path)}>
+    ${KIND_MARK[a.kind] ? html`<span class="rt-art-k">${KIND_MARK[a.kind]}</span>` : html`<${Icon} name="file" />`}
+    <b>${a.path.split('/').pop()}</b>${a.item ? html`<span class="rt-art-from">${a.item}</span>` : null}</button>`)}</div>`;
+}
+function Other({ list, taskId, openKey, onOpenFile, expandedByDefault }) {
+  const k = 'rt-other:' + taskId + ':' + openKey;
+  const v = expand.get(k);
+  const on = v === undefined ? expandedByDefault : v;
+  return html`<button type="button" class="rt-sec rt-sec-btn" aria-expanded=${String(on)} onClick=${() => expand.set(k, !on)}>
+      <span>${on ? '▾' : '▸'} Other task artifacts</span><span>${list.length}</span></button>
+    ${on ? artRows(list, onOpenFile) : null}`;
+}
+function sections(arts, openKey, taskId, title, onOpenFile) {
+  if (!arts.length) return null;
+  if (!openKey) {
+    return html`<div class="rt-sec"><span>${title || 'Artifacts'}</span><span>${arts.length}</span></div>${artRows(arts, onOpenFile)}`;
+  }
+  const mine = arts.filter((a) => a.item === openKey), other = arts.filter((a) => a.item !== openKey);
+  return html`${mine.length ? html`<div class="rt-sec"><span>This item</span><span>${mine.length}</span></div>${artRows(mine, onOpenFile)}` : null}
+    ${other.length ? html`<${Other} list=${other} taskId=${taskId} openKey=${openKey} onOpenFile=${onOpenFile} expandedByDefault=${!mine.length} />` : null}`;
+}
+
+export function RightTimeline({ needs, rows, artifacts, title, taskId, openKey, summary, onOpen, onOpenFile }) {
+  const arts = (artifacts || []).filter((a) => !a.diff);
   const fold = (r) => { const k = 'fold:' + taskId + ':' + r.key; return { folded: expand.get(k) === true, toggle: () => expand.set(k, expand.peek(k) !== true) }; };
   return html`<div class="rt">
-    <div class="rt-list">${visibleRows(rows, taskId).map((r) => html`<${Row} key=${r.key} r=${r} onOpen=${onOpen} fold=${fold(r)} />`)}</div>
-    ${artifacts.length ? html`<div class="rt-sec"><span>${title || 'Artifacts'}</span><span>${artifacts.length}</span></div>
-      <div class="rt-arts">${artifacts.map((a) => html`<button type="button" key=${a.path} class=${cx('rt-art', a.diff && 'is-diff')} title=${a.path}
-        data-diff=${a.diff ? a.item : null} onClick=${() => (a.diff && onOpenDiff ? onOpenDiff(a.item) : onOpenFile(a.path))}>
-        ${a.diff ? html`<span class="rt-art-i">±</span>` : html`<${Icon} name="file" />`}
-        <b>${a.path.split('/').pop()}</b><span class="rt-art-from">${a.from}</span></button>`)}</div>` : null}
+    <div class="rt-list">${visibleRows(rows, taskId).map((r) => html`<${Row} key=${r.key} r=${r} onOpen=${onOpen} fold=${fold(r)} taskId=${taskId} />`)}</div>
+    ${summary ? html`<div class="rt-summary">${summary}</div>` : null}
+    ${sections(arts, openKey, taskId, title, onOpenFile)}
   </div>`;
 }
 

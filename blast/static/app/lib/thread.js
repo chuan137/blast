@@ -7,6 +7,13 @@ import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runMod
 import { escapeHtml, splitSummary, cleanLead, renderRich } from './text.js';
 import { fmtClock, plural } from './format.js';
 
+export function formShowVal(v) { return Array.isArray(v) ? v.join(', ') : typeof v === 'object' && v ? JSON.stringify(v) : String(v); }
+export function formTone(k, v) {
+  if (k === 'verdict') return v === 'pass' ? 'pass' : v === 'fail' ? 'fail' : '';
+  if (k === 'recommendation') return v === 'stop' || v === 'rework' ? 'warn' : '';
+  return '';
+}
+
 // Roles whose items direct the task: they take no replies (core refuses them).
 export const DIRECTOR_ROLES = { planner: 1 };
 
@@ -696,6 +703,55 @@ export function needsYouModel(task) {
     items: its.map(function(it) { return { key: it.key, title: it.title || it.key }; }) };
 }
 
+
+// "48s", "2m 10s", "1h 5m"; '' for nothing
+export function fmtSpan(secs) {
+  const s = Math.round(secs);
+  if (!(s > 0)) return '';
+  if (s < 60) return s + 's';
+  if (s < 3600) return Math.floor(s / 60) + 'm' + (s % 60 ? ' ' + (s % 60) + 's' : '');
+  return Math.floor(s / 3600) + 'h' + (Math.floor(s / 60) % 60 ? ' ' + (Math.floor(s / 60) % 60) + 'm' : '');
+}
+const fmtCost = function(c) { return '$' + (c >= 10 ? c.toFixed(1) : c.toFixed(2)); };
+const runSecs = function(runs) {
+  let s = 0;
+  runs.forEach(function(r) { if (r && r.finished_at && r.started_at) s += r.finished_at - r.started_at; });
+  return s;
+};
+const ROW_SKIP = { goal: 1, summary: 1, refs: 1 };
+
+// A done item's filled output fields for the right timeline: short values as chips, long ones as
+// expandable entries ({ k, html }). Creator-locked inputs and built-ins are left out.
+export function rowFormParts(it) {
+  const f = it.form;
+  if (!f) return { chips: [], longs: [] };
+  const vals = f.values || {}, locked = {};
+  (f.fields || []).forEach(function(x) { if (x.locked !== undefined ? x.locked : x.fill === 'creator') locked[x.name] = 1; });
+  const chips = [], longs = [];
+  Object.keys(vals).forEach(function(k) {
+    const v = vals[k];
+    if (ROW_SKIP[k] || locked[k] || v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) return;
+    const s = formShowVal(v);
+    if (s.length <= 40 && s.indexOf('\n') < 0) chips.push({ k: k, v: s, tone: formTone(k, s) });
+    else longs.push({ k: k, html: renderRich(s) });
+  });
+  return { chips: chips, longs: longs };
+}
+
+// The one-line summary over the timeline: "6/6 done · $5.62 · 14m"; '' with no work items.
+export function timelineSummary(task) {
+  const its = itemsOf(task).filter(function(it) { return !DIRECTOR_ROLES[it.role] && it.state !== 'dropped'; });
+  if (!its.length) return '';
+  const done = its.filter(function(it) { return it.state === 'done'; }).length;
+  let cost = 0;
+  its.forEach(function(it) { if (typeof it.cost_usd === 'number') cost += it.cost_usd; });
+  const secs = runSecs((task && task.runs) || []);
+  const parts = [done + '/' + its.length + ' done'];
+  if (cost > 0) parts.push(fmtCost(cost));
+  if (fmtSpan(secs)) parts.push(fmtSpan(secs));
+  return parts.join(' · ');
+}
+
 // The main timeline, compact: a "Plan" line per planner report, then two lines per work item.
 // [{ kind: 'plan', key, text } | { kind: 'item', key, title, role, st, mark, meta, preview, tone, count, open }]
 export function compactTimeline(task, openKey) {
@@ -729,12 +785,33 @@ export function compactTimeline(task, openKey) {
     } else if (it.state === 'ready') preview = 'ready to start';
     const meta = st === 'running' ? 'working' : st === 'planned' ? (it.state === 'ready' ? 'ready' : 'planned')
       : firstRun[it.key] ? fmtClock(firstRun[it.key]) : lastTs[it.key] ? fmtClock(lastTs[it.key]) : '';
+    const myRuns = ((task && task.runs) || []).filter(function(r) { return r && r.item === it.key; });
+    const parts = st === 'done' && it.role !== 'human' ? rowFormParts(it) : { chips: [], longs: [] };
+    const owes = st !== 'done' && st !== 'dropped' && it.role !== 'human' && it.form
+      ? (it.form.fields || []).filter(function(x) {
+        return !ROW_SKIP[x.name] && x.fill !== 'creator' && x.fill !== 'person' && !(x.locked !== undefined && x.locked) &&
+          ((it.form.values || {})[x.name] === undefined || (it.form.values || {})[x.name] === '');
+      }).map(function(x) { return x.name; }) : [];
+    const facts = [];
+    const dur = fmtSpan(runSecs(myRuns));
+    if (dur) facts.push({ k: 'dur', v: dur });
+    if (typeof it.cost_usd === 'number' && it.cost_usd > 0) facts.push({ k: 'cost', v: fmtCost(it.cost_usd) });
+    const lastRun = myRuns[myRuns.length - 1];
+    const mdl = lastRun ? runModelName(lastRun).replace(/-\d.*$/, '') : '';
+    if (mdl) facts.push({ k: 'model', v: mdl });
+    if (myRuns.length > 1) facts.push({ k: 'turns', v: myRuns.length + ' turns' });
+    if (c.count > 0) facts.push({ k: 'replies', v: plural(c.count, 'reply') });
+    if (it.state === 'waiting') {
+      const left = (it.after || []).filter(function(k) { const d = itemByKey(task, k); return !d || d.state !== 'done'; });
+      if (left.length) facts.push({ k: 'after', v: 'after ' + left.join(', ') });
+    }
     return {
       // a question is the agent's to the person: no 'human' role pill
       kind: 'item', key: it.key, title: it.title || it.key, role: it.role === 'human' ? '' : it.role || 'agent', st: st, meta: meta,
       preview: preview.replace(/`/g, ''), tone: tone, count: c.count, open: it.key === openKey,
       question: it.role === 'human',  // its marker is the question badge: ? while open, ✓ once resolved
-      group: it.group || '', accept: acceptLine(it), parent: it.parent || '',
+      group: it.group || '', accept: st === 'done' || st === 'blocked' ? '' : acceptLine(it), parent: it.parent || '',
+      chips: parts.chips, longs: parts.longs, owes: owes, facts: facts,
     };
   });
   return nestRows(groupRows(rows));
@@ -800,7 +877,8 @@ export function threadArtifacts(it, thread) {
   const add = function(path, from, diff) {
     if (!path || seen[path]) return;
     seen[path] = 1;
-    out.push({ path: path, from: from, diff: !!diff, item: diff ? it.key : '' });
+    out.push({ path: path, from: from, diff: !!diff, item: it.key, itemTitle: it.title || it.key,
+      kind: /\.log$/.test(path) ? 'log' : /handoff/.test(path) || /\.md$/.test(path) ? 'doc' : 'file' });
   };
   thread.turns.slice().reverse().forEach(function(t) {
     [t.report, t.blocked, t.ask].forEach(function(e) {

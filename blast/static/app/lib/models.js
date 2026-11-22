@@ -4,7 +4,7 @@
 import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
-import { threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
+import { formShowVal, formTone, threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
 import { hasCard, cardOpen } from './cards.js';
 const { FOLDED, FORCED_STOPS, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
 const { cleanLead, escapeHtml, renderInline, renderLead, renderRich, splitSummary } = T;
@@ -72,12 +72,7 @@ export function renderPlanTail(task) {
 // The filled output fields of a done item (not goal / summary / refs / creator-locked inputs), split into
 // short chips (<= 40 chars, one line) and long text folds. null when there is nothing to show.
 var FORM_SKIP = { goal: 1, summary: 1, refs: 1 };
-export function formShowVal(v) { return Array.isArray(v) ? v.join(', ') : typeof v === 'object' && v ? JSON.stringify(v) : String(v); }
-export function formTone(k, v) {
-  if (k === 'verdict') return v === 'pass' ? 'pass' : v === 'fail' ? 'fail' : '';
-  if (k === 'recommendation') return v === 'stop' || v === 'rework' ? 'warn' : '';
-  return '';
-}
+export { formShowVal, formTone };
 function storyFormParts(task, it) {
   var f = it.form; if (!f) return null;
   var vals = f.values || {}, locked = {};
@@ -238,7 +233,7 @@ export function renderStoryBlock(task, b, opts) {
 export function taskArtifacts(task, openKey) {
   var out = [], seen = {};
   workItemsOf(task).slice().sort(function(a, b) { return (b.key === openKey) - (a.key === openKey); }).forEach(function(it) {
-    threadArtifacts(it, itemThread(task, it.key)).forEach(function(a) { if (!seen[a.path]) { seen[a.path] = 1; out.push(a); } });
+    threadArtifacts(it, itemThread(task, it.key)).forEach(function(a) { if (!a.diff && !seen[a.path]) { seen[a.path] = 1; out.push(a); } });
   });
   return out;
 }

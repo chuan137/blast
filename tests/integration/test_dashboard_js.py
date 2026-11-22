@@ -632,9 +632,9 @@ console.log(JSON.stringify({{fix: view('fix'), flaky: view('flaky'), fresh: view
     assert h["meta"] == "3 turns · $0.900 · session sess-aaa" and h["label"] == "working"
     assert h["command"] == "cd '/repo/my tree' && claude --resume sess-aaaaaaaa-1"
     assert fix["brief"]["text"] == "Make fix work Success: tests pass" and fix["brief"]["author"] == "claude-planner"
-    assert fix["arts"] == [{"path": "refs/t1-fix-handoff.md", "from": "turn 2", "diff": False, "item": ""},
-                           {"path": "refs/t1/fix.diff", "from": "+9 −2", "diff": True, "item": "fix"},
-                           {"path": "refs/notes.md", "from": "quoted", "diff": False, "item": ""}]
+    assert [(a["path"], a["from"], a["diff"], a["item"]) for a in fix["arts"]] == [
+        ("refs/t1-fix-handoff.md", "turn 2", False, "fix"), ("refs/t1/fix.diff", "+9 −2", True, "fix"),
+        ("refs/notes.md", "quoted", False, "fix")]
     assert fix["headline"][:2] == ["test_concurrency fails under the global lock", "Switched to shard locks"]
 
     assert flaky["blocks"] == [
@@ -1051,7 +1051,7 @@ def test_compact_timeline_clusters_grouped_items_and_extracts_acceptance_lines()
 const t = {
   status: 'EXPLORING', events: [], turns: [{ entries: [] }],
   items: [
-    { key: 'a', title: 'Audit', role: 'explorer', state: 'done', group: 'auth', payload: { target: 'Check `jwt.py`\\nDetails' } },
+    { key: 'a', title: 'Audit', role: 'explorer', state: 'ready', group: 'auth', payload: { target: 'Check `jwt.py`\\nDetails' } },
     { key: 'u', title: 'Ungrouped', role: 'explorer', state: 'ready', group: '', payload: 'Plain line' },
     { key: 'b', title: 'Fix', role: 'implementer', state: 'waiting', group: 'auth', payload: { prompt: '\\n  Pass tests  ' } },
   ]
@@ -1389,3 +1389,40 @@ console.log(JSON.stringify({
     assert "<strong>bold</strong>" in res["b"] and '<a href="https://x.io"' in res["b"] and '<span class="th-ref">@fix</span>' in res["b"]
     assert "<ul>" in res["l"] and '<span class="th-ref">[[refs/a.md]]</span>' in res["l"]
     assert "<pre><code>let a = 1;</code></pre>" in res["c"]
+
+
+def test_right_timeline_form_facts_and_artifacts():
+    """t43: compactTimeline carries form chips / long fields / owes / facts; taskArtifacts drops diffs and names the item."""
+    task = {"id": "t43", "status": "EXPLORING", "events": [], "turns": [{"entries": []}],
+            "items": [
+                {"key": "rev", "title": "Review", "role": "reviewer", "state": "done", "after": [], "result": "ok",
+                 "cost_usd": 0.83, "payload": "Check it",
+                 "form": {"fields": [{"name": "verdict", "fill": "agent"}, {"name": "findings", "fill": "agent"}],
+                          "values": {"verdict": "pass", "findings": "- one\n- two", "summary": "s", "goal": "g"}}},
+                {"key": "impl", "title": "Impl", "role": "implementer", "state": "waiting", "after": ["rev", "p2"], "payload": "Do it",
+                 "form": {"fields": [{"name": "verdict", "fill": "agent"}, {"name": "goal", "fill": "creator"}], "values": {}}},
+                {"key": "bare", "title": "Bare", "role": "explorer", "state": "ready", "after": [], "payload": "x"},
+                {"key": "p2", "title": "P2", "role": "explorer", "state": "ready", "after": []},
+            ],
+            "runs": [{"item": "rev", "role": "reviewer", "author": "x", "started_at": 100, "finished_at": 150, "model": "claude-opus-5-5", "outcome": "ok"},
+                     {"item": "rev", "role": "reviewer", "author": "x", "started_at": 200, "finished_at": 210, "model": "claude-opus-5-5", "outcome": "ok"}]}
+    res = _run_node(f"""
+const t = {json.dumps(task)};
+const rows = {{}}; compactTimeline(t, 'impl').forEach(r => {{ if (r.kind === 'item') rows[r.key] = r; }});
+const mk = (k, git) => {{ const it = {{ ...itemByKey(t, k), git }}; return threadArtifacts(it, itemThread(t, k)); }};
+console.log(JSON.stringify({{ rows, summary: timelineSummary(t), arts: taskArtifacts(t, 'impl'),
+  withDiff: mk('rev', {{ diff_ref: 'refs/t43/rev.diff', files: ['a'], added: 1, deleted: 0 }}).map(a => [a.path, a.diff, a.item]) }}));
+""")
+    rev = res["rows"]["rev"]
+    assert [c["k"] for c in rev["chips"]] == ["verdict"] and rev["chips"][0]["tone"] == "pass"
+    assert [x["k"] for x in rev["longs"]] == ["findings"] and "<li>" in rev["longs"][0]["html"]
+    facts = {f["k"]: f["v"] for f in rev["facts"]}
+    assert facts["dur"] == "1m" and facts["cost"] == "$0.83" and facts["model"] == "opus" and facts["turns"] == "2 turns"
+    assert rev["accept"] == ""
+    impl = res["rows"]["impl"]
+    assert impl["owes"] == ["verdict"] and impl["facts"] == [{"k": "after", "v": "after p2"}] and impl["accept"] == "Do it"
+    bare = res["rows"]["bare"]
+    assert bare["facts"] == [] and bare["chips"] == [] and bare["longs"] == [] and bare["owes"] == []
+    assert res["summary"] == "1/4 done · $0.83 · 1m"
+    assert all(not a["diff"] for a in res["arts"])
+    assert res["withDiff"] == [["refs/t43/rev.diff", True, "rev"]], "threadArtifacts keeps diffs for its callers"
