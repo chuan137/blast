@@ -1,8 +1,6 @@
 # Inspector toolbar: one quiet header for Timeline, Files, Changes
 
-Status: agreed (task t38, chair discussion). Supersedes the toolbar/jump-strip details in [step-outputs-and-diff.md](step-outputs-and-diff.md). Plan: [inspector-toolbar-plan.md](inspector-toolbar-plan.md).
-
-Note: `.agents/skills/design/SKILL.md` was not present in the t38 worktree; the rules applied here are its stated ones: one visual grammar, no multi-row button walls, explicit deletions.
+Status: implemented (t39; designed in t38). Supersedes the toolbar/jump-strip details in [step-outputs-and-diff.md](step-outputs-and-diff.md). Plan: [inspector-toolbar-plan.md](inspector-toolbar-plan.md).
 
 ## Problem
 
@@ -28,10 +26,10 @@ Note: `.agents/skills/design/SKILL.md` was not present in the t38 worktree; the 
 
 | Control | Placement | Notes |
 |---|---|---|
-| Source picker (native select, `.project-pick`) | Tier 2, always | `flex:1`, ellipsis, `min-width:120px`; lists task total then steps |
-| Step prev / next | Tier 2 `.icon-btn`, never hidden | keys `[` `]`; title names target |
+| Source picker (native select, `.project-pick`) | Tier 2, always | `flex:1`, ellipsis, `min-width:110px`; lists task total then steps |
+| Step prev / next | Tier 2 `.icon-btn`, never hidden | keys `,` `.`; title names target and key |
 | All changes | Tier 2 text ghost button, only when a step is selected | becomes an icon below 480px |
-| File prev / next | Tier 2 `.icon-btn`, never hidden | keys `j` `k`; only with 2+ files |
+| File prev / next | Tier 2 `.icon-btn`, never hidden (disabled at the ends) | keys `k` (prev) `j` (next); only with 2+ files |
 | n/N counter | 12px `tabular-nums` button | opens file-jump popover |
 | Stat `N files +A -D` | inline muted, only at panel width >= 720px | else in popover header and counter tooltip |
 | More `⋯` | `.menu` | Wrap (default ON, `.check`), Collapse/Expand all, branch/where as `.menu-label` header |
@@ -90,10 +88,10 @@ Changes:
 ## Popover and menu behaviour
 
 - **File-jump popover**: `.menu-wrap > .menu` of `.menu-item` rows: basename bold, dir faint (middle/start ellipsis), `+/-` right, `.check` on the active file, `max-height: 320px`, scrolls. Opens from n/N; header carries the stat. On open it scrolls the active row into view (`block: nearest`).
-- **Anchoring**: `right: 0` of the panel, `max-width: 100%`; rows `min-width: 0` with ellipsis so they never scroll sideways. It must not live inside an overflow-clipped row (Tier 2 has `overflow: visible`; only the picker clips).
-- **Close**: on pick, outside click, or Esc, through the existing `.menu` handler (~l.3403). Picking calls the unchanged `jumpTo()`.
+- **Anchoring**: to the Tier 2 row (`.menu-wrap.sub-pop` is `position: static`, the row is `position: relative`), `right: 8px`, `max-width: calc(100% - 16px)`; rows `min-width: 0` with ellipsis so they never scroll sideways. It must not live inside an overflow-clipped row (Tier 2 has `overflow: visible`; only the picker clips).
+- **Close**: on pick, a press outside `.sub-pop`, or Esc (state lives in `Diff`, so the page's Esc reaches it through `changesKey`). Picking calls the unchanged `jumpTo()`.
 - **⋯ menu**: same `.menu` primitives; Wrap and Collapse/Expand are `.menu-item`s (Wrap with `.check`); closes after a pick like every menu item.
-- **Keyboard** (keydown handler ~l.3363): `[` `]` steps, `j` `k` files, Esc closes menus. Only when Changes is active and focus is not in an input/select/textarea. Hints shown as `.kbd` in tooltips/menus. Reuses `pick()` and `jumpTo()` unchanged.
+- **Keyboard** (page keydown handler → `blastUI.changesKey`): `,` `.` previous / next step, `k` `j` previous / next file, Esc closes an open diff popover first (before it would close the item thread). Only when Changes is active and focus is not in an input/select/textarea/contenteditable, and never with Ctrl/Cmd/Alt. `[` `]` stay the sidebar / panel toggles (and `P` `T` `1` `2` `3` keep theirs). Hints shown in titles and as `.kbd` in the popover header and `⋯` menu. Reuses `pick()` and `jumpTo()` unchanged.
 
 ## N=0 and narrow-width rules
 
@@ -105,7 +103,7 @@ Changes:
 | No steps with diff | step arrows hidden; picker shows only the task total |
 | No changes at all | Changes shows the existing empty state; Tier 2 hidden |
 | < 720px panel | stat moves into popover header + counter tooltip |
-| < 480px | All changes becomes an icon; picker ellipsizes (min 120px); arrows never hide |
+| < 480px | All changes becomes an icon; picker ellipsizes (min 110px); arrows never hide |
 | Any width, Wrap ON | `scrollWidth <= clientWidth` for panel, Tier 2, popover and every `.dv-*` block |
 | Short windows | vertical cost is 52 + 40px; if too tall, revisit folding Tier 2 into Tier 1 (craft dissent), not hiding nav |
 
@@ -116,3 +114,11 @@ Changes:
 - **Concepts**: the third (jump) row, the fold/unfold jump strip, the bordered `dv` button dialect, Wrap/Collapse/Wide as permanent buttons.
 - **Kept**: `.dv.is-wrap` rules (~l.1120-1135), Wrap default ON, sticky file headers with their `↑ ↓`, auto-widen on entering Changes.
 - **Acceptance**: grep for the deleted `dv-bar|dv-btn|dv-pill|dv-pick|dv-jump|dv-nav|dv-all|dv-sum` selectors returns 0.
+
+## Implementation notes (t39)
+
+- **Ownership**: `Diff` (app/changes.js) draws its row, `DvSub`, into `#inspector-sub-changes` through a small `Portal` (a separate Preact root rendered in a layout effect; cleared when `Diff` unmounts). Nothing else draws into that slot; `#inspector-sub-files` keeps the page-owned `#file-tabs`, picker and copy. Both slots are `display: contents`, so their children are the row's flex items.
+- **N=0**: `DvSub` returns nothing when there are neither files nor steps; `body.rt-on-changes #inspector-sub:has(> #inspector-sub-changes:empty)` then hides Tier 2. With steps but no task-level files (a non-worktree task), the picker and step arrows stay so a step can be reached.
+- **Widths**: `#right-inspector` is the `panel` size container; `@container panel (min-width: 720px)` shows the stat, `(max-width: 479px)` turns All changes into its icon.
+- **Turn-based tasks**: no tabs and no `rt-on-*` class, so Tier 2 shows the Files chrome; Tier 1 holds Wide and the window controls.
+
