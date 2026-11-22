@@ -131,3 +131,11 @@ def test_a_comment_turns_environment_marks_it_and_the_stop_hook_then_owes_nothin
     assert reviewer_hook(io.StringIO("{}"), {**hook_env, "BLAST_TURN": "comment"}) is None
 
 
+
+
+def test_reviewer_comment_turn_uses_the_shared_comment_command():
+    from blast.agents import REVIEWER
+    from blast.reviewer.role import reviewer_spec
+    cmd = reviewer_spec(comment_budget=0.25).command(comment_ctx(role=REVIEWER))
+    assert flag(cmd, "--max-budget-usd") == "0.25" and "<resolution>" in flag(cmd, "--append-system-prompt")
+    assert flag(cmd, "--tools") == "Bash,Read,Grep,Glob"

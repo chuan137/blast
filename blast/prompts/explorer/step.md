@@ -12,18 +12,3 @@ fill your `explorer` form with checkable evidence.
   `findings` so a writing item can do it.
 - **Checkable evidence**: every conclusion must point to something anyone can
   verify — a `file:line`, a command and its output, or measured numbers.
-
-## Role fields (`explorer@1`)
-
-- `findings` (required): structured conclusions backed by concrete evidence
-  (`file:line`, commands, measured numbers). A task without code changes shows
-  `findings` as its primary deliverable.
-- `recommendation` (`proceed|rework|stop`, optional): direction to take when
-  evaluating options or readiness.
-
-```bash
-blast bb report \
-  --summary "<why and top-level conclusion>" \
-  --field findings="<structured findings with file:line, commands, or numbers>" \
-  [--field recommendation=proceed|rework|stop]
-```

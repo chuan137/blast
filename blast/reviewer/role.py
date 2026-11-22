@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..agents import REVIEWER, REVIEWER_AUTHOR
-from ..agents.prompting import is_item_run, read_prompt, worker_prompt
+from ..agents.prompting import is_comment_turn, is_item_run, read_prompt, worker_prompt
 from ..agents.runner import RoleSpec, RunContext
 from ..core.items import COMMENT, TURN_ENV
 
@@ -102,8 +102,16 @@ def build_command(ctx: RunContext, model: Optional[str] = None, claude_bin: str 
 
 
 def reviewer_spec(*, model: Optional[str] = DEFAULT_MODEL, timeout: float = DEFAULT_TIMEOUT,
-                  claude_bin: str = "claude", **limits) -> RoleSpec:
+                  claude_bin: str = "claude", comment_budget: float = 1.0, **limits) -> RoleSpec:
     """The reviewer as a RoleSpec for the scheduler and agent runner."""
     model = model or DEFAULT_MODEL
+    def command(ctx: RunContext) -> List[str]:
+        if is_comment_turn(ctx):
+            from ..agents.roles import comment_command  # roles imports this module
+
+            return comment_command(ctx, role=REVIEWER, model=ctx.model or model, claude_bin=claude_bin,
+                                   budget=comment_budget)
+        return build_command(ctx, model, claude_bin)
+
     return RoleSpec(name=REVIEWER, author=REVIEWER_AUTHOR, timeout=timeout, env=reviewer_env, model=model,
-                    command=lambda ctx: build_command(ctx, model, claude_bin), **limits)
+                    command=command, **limits)

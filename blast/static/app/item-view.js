@@ -14,7 +14,7 @@ import { SpeakerMark, SpeakerName } from './blocks.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
-  speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard,
+  formTone, speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -270,12 +270,20 @@ function FormValues({ item }) {
   if (!rows.length) return null;
   const short = rows.filter(([, v]) => v.length <= 40 && v.indexOf('\n') < 0), long = rows.filter(([, v]) => !(v.length <= 40 && v.indexOf('\n') < 0));
   return html`<div class="th-card-fields">
-    ${short.length ? html`<div class="th-card-tags">${short.map(([k, v]) => html`<span key=${k} class="th-card-tag" data-field=${k}>[${k}: ${v}]</span>`)}</div>` : null}
+    ${short.length ? html`<div class="th-card-tags">${short.map(([k, v]) => html`<span key=${k} class=${cx('th-card-tag', formTone(k, v) && 'is-' + formTone(k, v))} data-field=${k}>[${k}: ${v}]</span>`)}</div>` : null}
     ${long.map(([k, v]) => html`<div key=${k} class="th-card-sec" data-field=${k}>
       <div class="th-card-k">${k}</div>
       <div class="th-card-v th-text" dangerouslySetInnerHTML=${raw(renderRich(v))}></div>
     </div>`)}
   </div>`;
+}
+
+// What an unfinished item still owes: its agent-fillable output fields (quiet strip; nothing when it has none).
+function FormSchema({ item }) {
+  const fields = ((item.form && item.form.fields) || []).filter((f) => f.fill === 'agent' && !f.locked && !['goal', 'summary', 'refs'].includes(f.name));
+  if (!fields.length) return null;
+  return html`<div class="th-form-schema"><span class="th-form-schema-l">Form to fill</span>
+    ${fields.map((f) => html`<span key=${f.name} class="th-form-field" data-field=${f.name} title=${f.label || null}>${f.name}${f.required ? html`<b>*</b>` : null}${f.type === 'choice' && (f.options || []).length ? html`<i> (${f.options.join('|')})</i>` : null}</span>`)}</div>`;
 }
 
 function PriorAttempt({ t, itemKey, taskId }) {
@@ -401,6 +409,7 @@ function ItemFullCard({ task, item, thread, ctx }) {
       })}
     </div>` : null}
     ${(card.priorAttempts || []).length ? html`<div class="th-priors">${card.priorAttempts.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
+    ${st !== 'done' && !human && item.state !== 'dropped' ? html`<${FormSchema} item=${item} />` : null}
     ${output}
   </section>`;
 }
