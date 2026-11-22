@@ -225,8 +225,8 @@ export function renderStoryBlock(task, b, opts) {
 
 // ---- The Result card (docs/design/step-outputs-and-diff.md, Result card) -------------------------
 // One commit-style card for every resolved task: the planner's --close REPORT (it.final) and a RESOLVE_TASK
-// (a person's resolve, or an auto-resolved task) alike. Top to bottom: summary (the why), the Changes row,
-// Deliverables, status chips, handoff last. Its numbers come from the Changes total (/api/diff, fetched for
+// (a person's resolve, or an auto-resolved task) alike: header (RESULT, status chips, time), summary (the why),
+// one compact footer (diff stat + Review changes, file links). Its numbers come from the Changes total (/api/diff, fetched for
 // the task in view) or, while that loads, from the steps' git summaries: /api/state runs no git.
 
 // The task's artifacts: the handoff docs and item diffs of every item (the open item's first).
@@ -239,7 +239,6 @@ export function taskArtifacts(task, openKey) {
 }
 
 var GIT_STATE = { active: 'unmerged', merged: 'merged', removed: 'not merged', absent: '' };
-export var RESULT_TOP_FILES = 8;
 
 // The task's change at task scope: { files: [{ path, status, added, deleted }], added, deleted, branch, state,
 // loading }. total: the Changes tab's task total (the same list), else the steps' summaries summed by path.
@@ -283,24 +282,6 @@ function formValue(it, name) {
   return v === undefined || v === null ? '' : String(v).trim();
 }
 
-// The decisions and findings a task without a diff delivers: the last few done items' decision,
-// recommendation and findings fields (a chair's decision, an explorer's findings).
-function resultFields(task) {
-  var out = [];
-  workItemsOf(task).filter(function(it) { return it.state === 'done' && it.role !== 'planner' && it.role !== 'human'; }).reverse()
-    .forEach(function(it) {
-      if (out.length >= 4) return;
-      var src = it.title || it.key, rec = formValue(it, 'recommendation');
-      ['decision', 'findings'].forEach(function(name) {
-        var v = formValue(it, name);
-        if (!v || out.length >= 4) return;
-        out.push({ kind: 'field', item: it.key, label: name === 'decision' ? 'Decision' : 'Findings' + (rec ? ' · ' + rec : ''),
-          src: src, html: renderInline(splitSummary(cleanLead(v)).head) });
-      });
-    });
-  return out.reverse();
-}
-
 // The latest reviewer's verdict: { label: 'review: pass', cls } or null
 function reviewChip(task) {
   var rv = workItemsOf(task).filter(function(it) { return it.role === 'reviewer' && it.state === 'done' && formValue(it, 'verdict'); }).pop();
@@ -309,45 +290,33 @@ function reviewChip(task) {
   return { kind: 'review', label: 'review: ' + v, cls: v === 'pass' ? 'is-pass' : v === 'fail' ? 'is-fail' : '', tip: rv.title || rv.key };
 }
 
-// The parts under the Result's summary. own: the closing record's files (its handoff); status: how it closed.
-// { changes: { added, deleted, files, branch, state } | null, deliverables: [...], more, chips: [...], handoff: [...] }
+// The parts around the Result's summary. own: the closing record's files (its handoff); status: how it closed.
+// { changes: { added, deleted, files, branch, state, loading } | null, chips: [...], files: [fileModel] }
+// chips sit in the header (review verdict, merged <sha> / unmerged, a non-resolved status); changes and files
+// make the one footer row. With a diff: the closing handoff plus the docs the steps wrote outside it; without
+// one: the closing handoff plus the task's document artifacts, deduped.
 export function resultParts(task, total, own, status) {
   var d = resultDiff(task, total), n = d.files.length;
-  var arts = taskArtifacts(task).filter(function(a) { return !a.diff; });
-  var ownPaths = {};
-  (own || []).forEach(function(f) { ownPaths[f.path] = 1; });
+  var arts = taskArtifacts(task);
   var changed = {};
   d.files.forEach(function(f) { changed[f.path] = 1; });
-  var isHandoff = function(p) { return /^refs\//.test(p); };
-  var deliverables = [], handoff = [];
-  if (n) {
-    // the changed files (each an anchor into the task diff), then the docs the steps wrote that the diff lacks
-    d.files.slice(0, RESULT_TOP_FILES).forEach(function(f) {
-      deliverables.push({ kind: 'diff', path: f.path, status: f.status, added: f.added, deleted: f.deleted });
-    });
-    arts.forEach(function(a) {
-      if (!changed[a.path] && !ownPaths[a.path] && !isHandoff(a.path)) deliverables.push({ kind: 'file', file: fileModel({ path: a.path }), from: a.from });
-    });
-    handoff = (own || []).map(fileModel);
-  } else {
-    // no diff (docs, research, decisions): what the task delivered is its documents and decisions
-    var seen = {};
-    (own || []).concat(arts).forEach(function(a) {
-      if (seen[a.path]) return;
-      seen[a.path] = 1;
-      deliverables.push({ kind: 'file', file: fileModel({ path: a.path }), from: a.from || '' });
-    });
-    deliverables = resultFields(task).concat(deliverables);
-  }
+  var seen = {}, files = [];
+  var add = function(p) { if (p && !seen[p]) { seen[p] = 1; files.push(fileModel({ path: p })); } };
+  (own || []).forEach(function(f) { add(f.path); });
+  arts.forEach(function(a) {
+    if (n && (changed[a.path] || /^refs\//.test(a.path))) return;
+    add(a.path);
+  });
   var chips = [];
-  var commit = (task.merge && task.merge.commit) || (d.state === 'merged' && total && total.commit) || '';
-  if (commit) chips.push({ kind: 'merge', label: 'merged', sha: String(commit).slice(0, 7), tip: String(commit) });
   var rv = reviewChip(task);
   if (rv) chips.push(rv);
+  var commit = (task.merge && task.merge.commit) || (d.state === 'merged' && total && total.commit) || '';
+  if (commit) chips.push({ kind: 'merge', label: 'merged', sha: String(commit).slice(0, 7), tip: String(commit), cls: 'is-merge' });
+  else if (n && d.state === 'unmerged') chips.push({ kind: 'unmerged', label: 'unmerged', cls: 'is-warn' });
   if (status && status !== 'RESOLVED' && status !== 'EXPLORING') chips.push({ kind: 'status', label: statusLabel(status).toLowerCase(), cls: 'is-warn' });
   return {
     changes: n ? { added: d.added, deleted: d.deleted, files: plural(n, 'file'), branch: d.branch, state: d.state, loading: d.loading } : null,
-    deliverables: deliverables, more: Math.max(0, n - RESULT_TOP_FILES), chips: chips, handoff: handoff,
+    chips: chips, files: files,
   };
 }
 

@@ -1,7 +1,7 @@
 // One commit-style Result card for every resolved task (docs/design/step-outputs-and-diff.md, Result card):
 // a planner --close and a RESOLVE_TASK (a person's, or blast's) draw the same .sb-result at the bottom of
-// the storyline. Summary → Changes row + "Review all changes" → Deliverables → chips → handoff last; no
-// Changes row (and no +0) without a diff; the bare summary when there is nothing else.
+// the storyline, in three parts: header (RESULT + status chips + time), summary, one compact footer (diff stat +
+// "Review changes" with a diff, file links). N=0 and nothing to link renders no footer.
 import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
@@ -65,30 +65,25 @@ function result(w, id) {
   assert.ok(asked.some(u => /api\/diff\?.*task=t_close/.test(u) && !/item=/.test(u)), 'the viewed task fetches its total lazily');
   assert.ok(!stream.querySelector('.msg') || ![...stream.querySelectorAll('.msg')].some(m => /cache now fits/.test(m.textContent)),
     'the close is not a second, plain message');
-  const parts = [...card.children].map(c => c.className.split(' ')[0]).filter(c => /^(sb-out|sr-)/.test(c));
-  assert.deepEqual(parts, ['sb-out', 'sr-changes', 'sr-deliv', 'sr-chips', 'sr-handoff'], 'summary → changes → deliverables → chips → handoff');
+  const parts = [...card.children].map(c => c.className.split(' ')[0]).filter(c => /^(sb-head|sb-out|sr-)/.test(c));
+  assert.deepEqual(parts, ['sb-head', 'sb-out', 'sr-foot'], 'header → summary → one footer');
   assert.match(text(card.querySelector('.sb-out')), /Tree-pair diffs for every step/);
-  const ch = text(card.querySelector('.sr-changes'));
-  assert.match(ch, /\+50 −6 · 3 files · blast\/t_close · unmerged/, 'the Changes row reads the task total: ' + ch);
-  // each stat is a whole segment (nowrap), so a narrow pane wraps between segments, never inside one
-  assert.deepEqual([...card.querySelectorAll('.sr-changes .sr-stat > .sr-seg')].map(text), ['+50 −6', '· 3 files', '· blast/t_close', '· unmerged']);
-  // Deliverables: the same files as the Changes tab at task scope, each an anchor into the task diff
-  const files = [...card.querySelectorAll('.sr-deliv .sr-file')].map(b => b.dataset.path);
-  assert.deepEqual(files, TOTAL.files.map(f => f.path));
-  assert.equal(card.querySelector('.sr-deliv .file-link'), null, 'step handoffs stay out of Deliverables when there is a diff');
-  const chips = [...card.querySelectorAll('.sr-chip')].map(text);
-  assert.deepEqual(chips, ['review: pass']);
-  assert.ok(card.querySelector('.sr-chip.is-review.is-pass'));
-  assert.deepEqual([...card.querySelectorAll('.sr-handoff .file-link')].map(text), ['refs/t_close.32-handoff.md'], 'its own handoff, last');
-  assert.equal(card.querySelector('.sb-head .sb-files'), null, 'no file icons on the head: the handoff is at the bottom');
-  // a file anchor opens the task diff at that file
-  click(w, card.querySelector('.sr-file[data-path="tests/test_cache.py"]')); await settle();
+  assert.deepEqual([...card.querySelectorAll('.sb-head .sr-chip')].map(text), ['review: pass', 'unmerged'], 'chips sit in the header');
+  assert.ok(card.querySelector('.sb-head .sr-chip.is-review.is-pass'));
+  assert.ok(card.querySelector('.sb-head .sb-meta'), 'timestamp in the header');
+  const foot = card.querySelector('.sr-foot');
+  const stat = text(foot.querySelector('.sr-stat'));
+  assert.match(stat, /± 3 files blast\/t_close \+50 −6/, 'compact stat reads the task total: ' + stat);
+  assert.equal(text(foot.querySelector('.sr-review')), 'Review changes');
+  for (const gone of ['.sr-changes', '.sr-deliv', '.sr-file', '.sr-field', '.sr-handoff', '.sr-label', '.sr-more']) assert.equal(card.querySelector(gone), null, gone + ' is gone');
+  assert.equal(card.querySelectorAll('.sr-chips').length, 1, 'one chips row, in the header');
+  assert.deepEqual([...foot.querySelectorAll('.file-link')].map(text), ['refs/t_close.32-handoff.md'], 'its own handoff, inline');
+  assert.equal(card.querySelector('.sb-head .sb-files'), null, 'no file icons on the head');
+  // the stat opens the task diff
+  click(w, foot.querySelector('.sr-stat')); await settle();
   assert.equal(w.eval('rightTab'), 'changes');
   assert.equal(w.eval('CHANGES.t_close.source'), '', 'the task total');
-  assert.equal(w.eval('CHANGES.t_close.focus.path'), 'tests/test_cache.py');
-  const tab = [...w.document.querySelectorAll('#right-panel-body .dv-file, .dv-file')].map(s => s.dataset.path);
-  assert.deepEqual(tab, files, "Result's file list matches the Changes tab at task scope");
-  // "Review all changes" opens the whole task diff
+  // "Review changes" opens the whole task diff
   const calls = [], real = w.openDiff;
   w.openDiff = (src, path) => { calls.push([src, path]); real(src, path); };
   w.eval("CHANGES.t_close.source = 'impl'");
@@ -104,13 +99,11 @@ function result(w, id) {
   const r = L.resultParts(t, null, [], 'RESOLVED');
   assert.equal(r.changes.files, '2 files');
   assert.equal(r.changes.added, 42); assert.equal(r.changes.deleted, 5); assert.equal(r.changes.branch, 'blast/t_close');
-  assert.deepEqual(r.deliverables.map(d => d.path), ['blast/cache.py', 'tests/test_cache.py']);
+  assert.deepEqual(r.chips.map(c => c.label), ['review: pass']);
+  assert.deepEqual(Object.keys(r).sort(), ['changes', 'chips', 'files']);
   const merged = L.resultParts({ ...t, merge: { commit: 'abcdef1234567', branch: 'blast/t_close' } }, null, [], 'RESOLVED');
-  assert.deepEqual(merged.chips.map(c => c.label + (c.sha ? ' ' + c.sha : '')), ['merged abcdef1', 'review: pass']);
+  assert.deepEqual(merged.chips.map(c => c.label + (c.sha ? ' ' + c.sha : '')), ['review: pass', 'merged abcdef1']);
   assert.equal(merged.changes.state, 'merged');
-  const big = L.resultParts(t, { ...TOTAL, files: Array.from({ length: 11 }, (_, i) => file('f' + i + '.py', 'modified', 1, 0)) }, [], 'RESOLVED');
-  assert.equal(big.deliverables.filter(d => d.kind === 'diff').length, L.RESULT_TOP_FILES);
-  assert.equal(big.more, 11 - L.RESULT_TOP_FILES, 'the rest behind "+N more" (the task diff)');
 }
 
 // ---- 2. a person resolved a research task: no diff ----------------------------------------------------------
@@ -119,18 +112,12 @@ function result(w, id) {
   const { card, stream } = result(w, 't_docs');
   assert.ok(![...stream.querySelectorAll('.msg')].some(m => /Go with ARC/.test(m.textContent)), 'RESOLVE_TASK is not a plain message');
   assert.match(text(card.querySelector('.sb-out')), /Go with ARC; the survey settles it/, 'the resolve text is the summary');
-  assert.equal(card.querySelector('.sr-changes'), null, 'no Changes row without a diff');
-  assert.equal(card.querySelector('.sr-review'), null, 'no "Review all changes"');
+  assert.equal(card.querySelector('.sr-stat'), null, 'no diff stat without a diff');
+  assert.equal(card.querySelector('.sr-review'), null, 'no "Review changes"');
   assert.ok(!/\+0/.test(card.textContent), 'no +0 −0');
-  const deliv = card.querySelector('.sr-deliv');
-  assert.ok(deliv, 'Deliverables');
-  const field = deliv.querySelector('.sr-field');
-  assert.equal(text(field.querySelector('.sr-flabel')), 'Findings · proceed', 'the findings move up into Deliverables');
-  assert.equal(text(field.querySelector('.sr-fval')), 'ARC 91% vs LRU 84% on the trace');
-  assert.deepEqual([...field.children].map(c => c.className), ['sr-flabel', 'sr-fval'], 'a stacked mini-block: label, then the text');
-  assert.equal(deliv.firstElementChild.className, 'sr-label', 'the heading above the list');
-  assert.deepEqual([...deliv.querySelectorAll('.file-link')].map(text), ['refs/t_docs.12-handoff.md'], 'and the handoff doc');
-  assert.equal(card.querySelector('.sr-handoff'), null, 'promoted, not repeated at the bottom');
+  assert.equal(card.querySelector('.sr-field'), null, 'no findings stack');
+  assert.deepEqual([...card.querySelectorAll('.sr-foot .file-link')].map(text), ['refs/t_docs.12-handoff.md'], 'the footer is just the doc links');
+  assert.equal(card.querySelector('.sr-foot .sb-btn'), null);
   assert.equal(card.querySelector('.sr-chips'), null);
 }
 
@@ -139,6 +126,6 @@ function result(w, id) {
   const w = await open('#t_bare');
   const { card } = result(w, 't_bare');
   assert.match(text(card.querySelector('.sb-out')), /Already done upstream/);
-  assert.equal(card.querySelectorAll('[class^="sr-"]').length, 0, 'no Changes, Deliverables, chips or handoff');
+  assert.equal(card.querySelectorAll('[class^="sr-"]').length, 0, 'N=0 and nothing to link: no footer, no chips');
 }
 console.log('RESULT OK'); process.exit(0);

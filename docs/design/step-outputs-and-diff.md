@@ -56,19 +56,19 @@ One entity, one model: the **Diff** is a single object (`{files[{path,status,add
 
 ### Result card
 
-Order, top to bottom:
+Three parts, top to bottom:
 
-1. **Summary** (the why).
-2. **Changes row**: `+A −D · N files · <branch> · <state>` and a "Review all changes" button → `openDiff(task)`.
-3. **Deliverables**: changed files (each a diff anchor), then the existing `taskArtifacts` (reused, not a second list).
-4. Merge / review chips.
-5. **Handoff** last.
+1. **Header**: `RESULT` label, inline semantic chips right beside it (`review: pass|fail`, `merged <sha>` or `unmerged` for an active worktree with changes, and a status chip such as `budget limited` / `abandoned` when the task did not close `RESOLVED`), and the timestamp at the right.
+2. **Summary** (the why): the closing takeaway, the main body.
+3. **Footer**: one compact row, rendered only when there is a diff or a file link. With changes: a compact clickable stat `± N files · <branch> · +A −D` and a **Review changes** button, both → `openDiff('')` (the task total). Then inline links to the closing handoff and to any workspace docs written outside the diff. Without changes: only the file links (the closing handoff and the task's document artifacts, deduped).
+
+The changed-file list is not repeated here: the Changes tab owns it. The model is `resultParts()` → `{ changes, chips, files }`.
 
 **One Result for every resolved task.** The planner `--close` REPORT (`it.final`) and `RESOLVE_TASK` (a human resolve, or an auto-resolved task) render the exact same commit-style Result card; the only difference is where the summary text comes from (the final REPORT summary, or the resolve text). There is no second, plainer card for resolved tasks.
 
-**No git on `/api/state`.** `/api/state` runs no git subprocess per task. Result's diff stat and changed-file list come from `/api/diff?task=T` (which calls `gitstate.task_total`) for the task being viewed, fetched lazily; the rest of the card (summary, deliverables, merge and review chips, handoff) comes from board artifacts and verdicts already in the state. Tasks not being viewed show no stat until opened.
+**No git on `/api/state`.** `/api/state` runs no git subprocess per task. Result's diff stat and changed-file list come from `/api/diff?task=T` (which calls `gitstate.task_total`) for the task being viewed, fetched lazily; the rest of the card (summary, chips, file links) comes from board artifacts and verdicts already in the state. Tasks not being viewed show no stat until opened.
 
-**When a task has changes.** `hasChanges(task)` is true whenever `task.worktree || task.merge ||` any item has a `diff_ref`. This covers non-worktree tasks (e.g. merged earlier, or steps that recorded diffs). `/api/diff?task=T` returns `200 {source:'none', files:[], items}` (never 404) for a task without a worktree or merge; `items` lists each step's `diff_ref` and stat so those steps remain reachable by `openDiff(item)`. The Changes row hides when `files` is empty (N=0 rule below).
+**When a task has changes.** `hasChanges(task)` is true whenever `task.worktree || task.merge ||` any item has a `diff_ref`. This covers non-worktree tasks (e.g. merged earlier, or steps that recorded diffs). `/api/diff?task=T` returns `200 {source:'none', files:[], items}` (never 404) for a task without a worktree or merge; `items` lists each step's `diff_ref` and stat so those steps remain reachable by `openDiff(item)`. The footer's diff stat and button are absent when `files` is empty (N=0 rule below).
 
 ### Agent context
 
@@ -97,22 +97,19 @@ Step diff (Changes tab, reached from any entry point):
 Result card:
 
 ```
-┌ Result ─────────────────────────────────────────────┐
-│ Why: tree-pair per-step diffs; one Diff view.       │
-│ Changes  +120 −34 · 6 files · blast/t33 · unmerged  │
-│                              [Review all changes]   │
-│ Deliverables  gitsnap.py · changes.js · … · report  │
-│ [merge] [review: pass]                              │
-│ handoff: refs/t33.5-handoff.md                      │
-└─────────────────────────────────────────────────────┘
+┌ RESULT  [review: pass] [merged 2172036]          10:42 ┐
+│ Why: tree-pair per-step diffs; one Diff view.          │
+│ ± 6 files · blast/t33 · +120 −34  [Review changes]     │
+│ refs/t33.5-handoff.md  docs/spec.md                    │
+└────────────────────────────────────────────────────────┘
 ```
 
 | N=0 case | Behaviour |
 |---|---|
 | Step changed no files | No diff ref line for agents, no Diff entry in UI, no `+0 −0`. |
-| Task changed no files (docs, decisions), including `source:'none'` | No Changes row, no "Review all changes". Handoff docs and decision form fields move up into Deliverables. |
+| Task changed no files (docs, decisions), including `source:'none'` | No diff stat, no "Review changes". The footer holds only the handoff and document links. |
 | No git / not a repo | `git` absent; same as above. |
-| No artifacts and no diff | Result is the summary alone. |
+| No artifacts and no diff | Result is header and summary alone; no footer. |
 
 Consistency: Timeline, Item Thread, Right Timeline and Result show the same object through `openDiff`; Result differs only by scope.
 

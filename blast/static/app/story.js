@@ -6,7 +6,7 @@ import { html } from './html.js';
 import { expand } from './store.js';
 import { Icon } from './icons.js';
 import { SpeakerName } from './blocks.js';
-import { FileLink, FileLinks } from './file-link.js';
+import { FileLinks } from './file-link.js';
 import { Block } from './html-bridge.js';
 import { HumanCard } from './question-card.js';
 
@@ -67,37 +67,24 @@ function HoverActions({ m, ctx }) {
   </div>`;
 }
 
-// A changed file in the Result: muted dir/ and the bold name, an anchor into the task diff
-function DiffFileLink({ f, ctx }) {
-  const i = f.path.lastIndexOf('/');
-  return html`<button type="button" class="sr-file" data-path=${f.path} title=${f.path + ' · open in the task diff'}
-    onClick=${() => ctx.openDiff('', f.path)}>
-    <span class=${'dv-badge is-' + f.status}>${(f.status || 'modified')[0].toUpperCase()}</span>
-    <span class="sr-path">${i >= 0 ? html`<span class="sr-dir">${f.path.slice(0, i + 1)}</span>` : null}<b>${f.path.slice(i + 1)}</b></span>
-    <span class="sr-num"><span class="dv-a">+${f.added}</span> <span class="dv-d">−${f.deleted}</span></span></button>`;
+// The Result's header chips (lib/models.js resultParts): review verdict, merged <sha> / unmerged, a non-resolved status
+function ResultChips({ chips }) {
+  return html`<span class="sr-chips">${chips.map((x) => html`<span key=${x.kind} class=${cx('sr-chip', 'is-' + x.kind, x.cls)} title=${x.tip || null}>
+    ${x.label}${x.sha ? html` <code>${x.sha}</code>` : null}</span>`)}</span>`;
 }
 
-// The Result card under its summary (lib/models.js resultParts): Changes row, Deliverables, chips, handoff last
-function ResultParts({ res: r, ctx }) {
+// The Result's one footer row: the compact diff stat + Review changes (only with a diff), then file links inline.
+// Nothing at all when there is neither (N=0, no documents).
+function ResultFoot({ res: r, ctx }) {
   const c = r.changes;
-  const meta = c ? [c.files, c.branch, c.state].filter(Boolean) : [];
-  return html`
-    ${c ? html`<div class="sr-changes">
-      <span class="sr-label">Changes</span>
-      <span class="sr-stat"><span class="sr-seg"><span class="dv-a">+${c.added}</span> <span class="dv-d">−${c.deleted}</span></span>${meta.map((x) => html`<span key=${x} class="sr-seg"><span class="sr-sep"> · </span>${x}</span>`)}</span>
-      <button type="button" class="sb-btn is-primary sr-review" onClick=${() => ctx.openDiff('')}>Review all changes</button>
-    </div>` : null}
-    ${r.deliverables.length ? html`<div class="sr-deliv">
-      <span class="sr-label">Deliverables</span>
-      <div class="sr-list">${r.deliverables.map((d, i) => d.kind === 'diff' ? html`<${DiffFileLink} key=${'d' + d.path} f=${d} ctx=${ctx} />`
-        : d.kind === 'field' ? html`<div key=${'f' + i} class="sr-field" title=${d.src}><span class="sr-flabel">${d.label}</span>
-          <span class="sr-fval" dangerouslySetInnerHTML=${raw(d.html)}></span></div>`
-        : html`<${FileLink} key=${'a' + d.file.path} f=${d.file} ctx=${ctx} />`)}
-        ${r.more ? html`<button type="button" class="sr-more" onClick=${() => ctx.openDiff('')}>+${r.more} more</button>` : null}</div>
-    </div>` : null}
-    ${r.chips.length ? html`<div class="sr-chips">${r.chips.map((x) => html`<span key=${x.kind} class=${cx('sr-chip', 'is-' + x.kind, x.cls)} title=${x.tip || null}>
-      ${x.label}${x.sha ? html` <code>${x.sha}</code>` : null}</span>`)}</div>` : null}
-    ${r.handoff.length ? html`<div class="sr-handoff"><span class="sr-label">Handoff</span><${FileLinks} files=${r.handoff} cls="sr-hfiles" ctx=${ctx} /></div>` : null}`;
+  if (!c && !r.files.length) return null;
+  const meta = c ? [c.files, c.branch].filter(Boolean) : [];
+  return html`<div class="sr-foot">
+    ${c ? html`<button type="button" class="sr-stat" title="Open the task diff in the Changes tab" onClick=${() => ctx.openDiff('')}>
+      <span class="sr-seg">±</span>${meta.map((x) => html`<span key=${x} class="sr-seg">${x}</span>`)}<span class="sr-seg"><span class="dv-a">+${c.added}</span> <span class="dv-d">−${c.deleted}</span></span></button>
+      <button type="button" class="sb-btn is-primary sr-review" onClick=${() => ctx.openDiff('')}>Review changes</button>` : null}
+    ${r.files.length ? html`<${FileLinks} files=${r.files} cls="sr-files" ctx=${ctx} />` : null}
+  </div>`;
 }
 
 // A done item's filled form fields (lib/models.js storyFormParts): short values as chips, long text in one fold
@@ -126,6 +113,7 @@ export function StoryBlock({ model: m, ctx }) {
       <b class="sb-title is-link" role="link" onClick=${() => ctx.openItem(m.key)} title="Open this item's thread">${m.title}</b>
       ${m.tag ? html`<span class="sb-tag">${m.tag}</span>` : null}
       ${m.bad ? html`<span class="ac-bad">${m.bad}</span>` : null}
+      ${m.res && m.res.chips.length ? html`<${ResultChips} chips=${m.res.chips} />` : null}
       ${m.meta ? html`<span class="sb-meta" title=${m.metaTip || null}>${m.meta}</span>` : null}
       <span class="sb-end">
         <${FileLinks} files=${m.files} cls="sb-files" ctx=${ctx} />
@@ -137,7 +125,7 @@ export function StoryBlock({ model: m, ctx }) {
     ${m.bodyHtml ? html`<div class="sb-out" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
     ${m.answer ? html`<div class="sb-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="sb-out" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}
     ${m.form ? html`<${FormParts} form=${m.form} />` : null}
-    ${m.res ? html`<${ResultParts} res=${m.res} ctx=${ctx} />` : null}
+    ${m.res ? html`<${ResultFoot} res=${m.res} ctx=${ctx} />` : null}
     ${m.spec ? html`<${Spec} spec=${m.spec} />` : null}
     ${m.diff ? html`<button type="button" class="sb-diff" data-diff=${m.diff.item} title="Open this diff in the Changes tab"
       onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="dv-a">+${m.diff.added}</span> <span class="dv-d">−${m.diff.deleted}</span></button>` : null}
