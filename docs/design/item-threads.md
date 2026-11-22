@@ -136,10 +136,24 @@ switches the center to that item; Esc goes back.
   (older ones folded to one line), replies with their quotes, a divider per resumed session.
   The composer is docked at the bottom: quote chip, `@` / `#` / `[[` completion, and the buttons the
   state allows: Reply, Start fresh, Open session (copies the command), Drop.
-- Right: a Timeline tab (the main timeline compact: two lines per item, the open item highlighted,
-  click to switch) next to Files, plus the thread's artifacts. The page has no Refs or Changes tabs:
-  changes open from a turn's "Changes" link and from the artifacts. Select text in a ref, then
-  "Quote in reply".
+- Right: a Timeline tab (the main timeline compact, click to switch) next to Files, plus artifacts.
+  Select text in a ref, then "Quote in reply". The tab, top to bottom:
+  - A summary strip `.rt-summary`: `6/6 done · $5.62 · 14m` (done/total, spend and run time only when
+    > 0; no diff stats; absent without work items).
+  - One row per item: marker, title, role, time; the result preview (or, for an item not yet done, its
+    acceptance line); then only what exists: **form chips** (`verdict: pass`, short single-line values
+    reusing `formTone`), **long-field pills** (`findings ▸`/`▾`: click expands the Markdown inside the row,
+    state persisted under `rt-form:<task>:<item>:<field>`), a muted `owes: verdict` for an unfinished agent
+    item's unfilled fields, and a facts line `.rt-facts` (duration, cost, short model, `N turns` when > 1,
+    `N replies` when > 0, `after p2` while waiting). An item with none of these shows no empty chip or line.
+    The open item is the highlighted row with a left accent bar; there is no separate "open" line.
+    Rows carry no diff pill: diffs live in the centre panel and the Changes tab.
+  - Artifacts, never `*.diff`, each naming its source item (`p1`, `review-2/suite`) at the right; the
+    full path, turn and item title are the tooltip. `.log` and handoff `.md` files carry a small kind tag.
+    On the main timeline there is one "Artifacts" section; with an item open it splits into "This item"
+    (always open) and a collapsible "Other task artifacts" (collapsed while This item has files, open
+    otherwise; the toggle persists under `rt-other:<task>:<item>`).
+  The page has no Refs tab: changes open from a turn's "Changes" link and the Changes tab.
 - Main timeline (no item open): unchanged, plus a "Needs you" banner, a "N messages" link on each
   item, and a reply (not a RETRY) from a blocked item's box. A BLOCKED cleared by a reply is no longer
   shown as current. The "Message the planner" box is drawn but disabled: it needs the task-level
