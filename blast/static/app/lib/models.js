@@ -174,7 +174,7 @@ export function renderStoryBlock(task, b, opts) {
     runs.forEach(function(r) {
       if (r.finished_at && r.started_at) { secs += r.finished_at - r.started_at; timed = true; }
     });
-    meta.push(fmtClock(run.started_at));   // the row shows only the time; the rest is its hover
+    meta.push(fmtClock(b.firstStart || runs[0].started_at || run.started_at));   // first run: where the block sits   // the row shows only the time; the rest is its hover
     if (timed) metaTip.push(Math.round(secs) + 's');
     // the item's cost comes from the stored fold (the total across its attempts), not summed from runs here
     if (typeof it.cost_usd === 'number' && it.cost_usd > 0) metaTip.push('$' + it.cost_usd.toFixed(3));
@@ -256,14 +256,25 @@ export function resultDiff(task, total) {
     return { files: files, added: total.added || 0, deleted: total.deleted || 0, branch: total.branch || '',
       state: total.source === 'commit' ? 'merged' : GIT_STATE[total.state] || '', loading: false };
   }
-  var by = {}, order = [];
+  // Step diffs are cumulative on a worktree: take the latest non-director step with files, never a sum.
+  var by = {}, order = [], pick = null, DIR = { planner: 1, chair: 1 };
   (task.items || []).forEach(function(it) {
-    ((it.git && it.git.diff_ref && it.git.files) || []).forEach(function(f) {
-      var p = typeof f === 'string' ? f : f && f.path;
-      if (!p) return;
-      if (!by[p]) { by[p] = { path: p, status: 'modified', added: 0, deleted: 0 }; order.push(p); }
-      by[p].status = f.status || by[p].status; by[p].added += f.added || 0; by[p].deleted += f.deleted || 0;
-    });
+    if (DIR[it.role] || !(it.git && it.git.diff_ref && (it.git.files || []).length)) return;
+    if (task.worktree || task.merge) pick = it;
+    else {
+      it.git.files.forEach(function(f) {
+        var p = typeof f === 'string' ? f : f && f.path;
+        if (!p) return;
+        if (!by[p]) { by[p] = { path: p, status: 'modified', added: 0, deleted: 0 }; order.push(p); }
+        by[p].status = f.status || by[p].status; by[p].added += f.added || 0; by[p].deleted += f.deleted || 0;
+      });
+    }
+  });
+  if (pick) pick.git.files.forEach(function(f) {
+    var p = typeof f === 'string' ? f : f && f.path;
+    if (!p) return;
+    if (!by[p]) order.push(p);
+    by[p] = { path: p, status: f.status || 'modified', added: f.added || 0, deleted: f.deleted || 0 };
   });
   var fs = order.map(function(p) { return by[p]; });
   return { files: fs, added: fs.reduce(function(n, f) { return n + f.added; }, 0), deleted: fs.reduce(function(n, f) { return n + f.deleted; }, 0),

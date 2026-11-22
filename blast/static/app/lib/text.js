@@ -191,6 +191,7 @@ export function renderInline(t) {
     if (kv) {
       return '<span class="hl-kv"><span class="hl-k">' + kv[1] + '</span><span class="hl-eq">=</span><span class="hl-v">' + kv[2] + '</span></span>';
     }
+    if (/^--[a-z0-9][a-z0-9-]*$/.test(c)) return '<code class="hl-flag">' + c + '</code>';
     return '<code>' + c + '</code>';
   }
   t = escapeHtml(t).replace(/`([^`]+)`/g, function(_, c) { return stash(codeTokenHtml(c)); });
@@ -224,7 +225,7 @@ export function renderInline(t) {
     return stash('<code>' + cmd + '</code>');
   });
   t = t.replace(AUTO_CODE_RE, function(_, pre, tok) {
-    return pre + stash('<code>' + tok + '</code>');
+    return pre + stash(/^--[a-z0-9]/.test(tok) ? '<code class="hl-flag">' + tok + '</code>' : '<code>' + tok + '</code>');
   });
   t = t.replace(/\b([a-zA-Z][a-zA-Z0-9_-]{1,20})\s*=\s*(\u0000#\d+#\u0000|[A-Za-z0-9_./:@-]+(?:\s+\u0000#\d+#\u0000)?)/g, function(_, k, v) {
     return stash('<span class="hl-kv"><span class="hl-k">' + k + '</span><span class="hl-eq">=</span><span class="hl-v">' + v + '</span></span>');
