@@ -87,19 +87,6 @@ function ResultFoot({ res: r, ctx }) {
   </div>`;
 }
 
-// A done item's filled form fields (lib/models.js storyFormParts): short values as chips, long text in one fold
-function FormParts({ form: f }) {
-  const open = expand.get(f.key) === true;
-  return html`<div class="sb-form">
-    ${f.chips.length ? html`<div class="sb-form-chips">${f.chips.map((c) => html`<span key=${c.k} class=${cx('sb-chip', c.tone && 'is-' + c.tone)} data-field=${c.k}>${c.k}: <b>${c.v}</b></span>`)}</div>` : null}
-    ${f.folds.length ? html`<details class="sb-form-fold" open=${open} onToggle=${(e) => expand.set(f.key, e.currentTarget.open)}>
-      <summary><span class="sb-form-names">${f.folds.map((x) => x.k).join(' · ')}</span>${!open && f.folds[0].preview ? html`<span class="sb-form-pv"> — ${f.folds[0].preview}</span>` : null}</summary>
-      <div class="sb-form-body">${f.folds.map((x) => html`<div key=${x.k} class="sb-form-sec" data-field=${x.k}>${f.folds.length > 1 ? html`<div class="sb-form-k">${x.k}</div>` : null}
-        <div class="th-text" dangerouslySetInnerHTML=${raw(x.html)}></div></div>`)}</div>
-    </details>` : null}
-  </div>`;
-}
-
 export function StoryBlock({ model: m, ctx }) {
   const cls = cx(m.isNew && 'is-new', 'sb', 'sb-' + m.st, m.ready && 'sb-ready', m.result && 'sb-result', m.logic && 'sb-logic',
     m.acts && 'has-hover');
@@ -125,7 +112,6 @@ export function StoryBlock({ model: m, ctx }) {
     ${m.card ? html`<div class="sb-out sb-card"><${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${true} /></div>` : null}
     ${m.bodyHtml ? html`<div class="sb-out" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
     ${m.answer ? html`<div class="sb-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="sb-out" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}
-    ${m.form ? html`<${FormParts} form=${m.form} />` : null}
     ${m.res ? html`<${ResultFoot} res=${m.res} ctx=${ctx} />` : null}
     ${m.spec ? html`<${Spec} spec=${m.spec} />` : null}
     ${m.diff ? html`<button type="button" class="sb-diff" data-diff=${m.diff.item} title="Open this diff in the Changes tab"

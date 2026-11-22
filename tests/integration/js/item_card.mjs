@@ -29,8 +29,8 @@ assert.equal(c.querySelectorAll('.th-card').length, 1);
 assert.match(q('.th-card .th-title').textContent, /Phase 0/);
 assert.match(q('.th-card-decl').textContent, /after init.*template implementer@1/);
 assert.ok(!/brief\s*—/i.test(c.textContent), 'no chat-style BRIEF — signature');
-assert.match(q('.th-card-in .th-card-eyebrow').textContent, /Brief/);
-assert.ok(q('.th-card-head').compareDocumentPosition(q('.th-card-in')) & 4, 'brief follows header');
+assert.equal(q('.th-card-in .th-card-eyebrow'), null, 'no boxed BRIEF eyebrow: goal renders plain under header');
+assert.ok(q('.th-card-head').compareDocumentPosition(q('.th-card-in')) & 4, 'goal body follows header');
 assert.equal(c.querySelectorAll('.th-gutter').length, 0, 'no chat message for the first run');
 assert.equal(q('.th-count'), null, 'no divider at 0 messages');
 assert.match(q('.th-card-in').textContent, /Do the first phase\./);
@@ -38,7 +38,6 @@ const out = q('.th-card-out.is-done');
 assert.match(out.textContent, /Phase 0 is done/);
 assert.match(out.querySelector('[data-field="verdict"]').textContent, /pass/);
 assert.ok(out.querySelector('.th-card-out-head [data-field="verdict"]'), 'outcome chips sit in the Output header row');
-assert.match(out.querySelector('.th-card-out-head .th-card-eyebrow').textContent, /Output/);
 const findingsSec = out.querySelector('.th-card-sec[data-field="findings"]');
 assert.ok(findingsSec, 'long form field renders as a structured section');
 assert.match(findingsSec.querySelector('.rich-h').textContent, /Key findings/);
@@ -107,22 +106,30 @@ assert.match(q('.th-card-out.is-waiting').textContent, /Waiting for your approva
   assert.equal(q('.th-form-schema'), null, 'a done item has no strip');
   assert.ok(q('.th-card-tag[data-field=verdict].is-pass'), 'verdict=pass chip is semantic');
 }
-// yielded child items appear in the parent's subthread as standalone StoryBlock cards under "<n> in thread"
+// yielded child items and resumed initiator output render as flat chronological Slack `.th-msg` messages
 {
   const opened = [];
   const subCtx = { ...ctx, openItem: (k, o) => opened.push([k, o]), submitItemAction() {}, submitForm: () => Promise.resolve(true) };
   const t = {
-    id: 't44', status: 'EXPLORING', files: [], events: [],
+    id: 't44', status: 'EXPLORING', files: [],
+    events: [
+      { id: 't44#1', seq: 2, timestamp: 1000, kind: 'event', action: 'AGENT_STARTED', item: 'review', role: 'reviewer', author: 'r', session_id: 'sid-r', work: { kind: 'item' } },
+      { id: 't44#2', seq: 4, timestamp: 1020, kind: 'event', action: 'AGENT_FINISHED', started: 't44#1', outcome: 'abandoned', session_id: 'sid-r', cost_usd: 0.2, data: { subtype: 'orphaned_run' } },
+      { id: 't44#3', seq: 7, timestamp: 1095, kind: 'event', action: 'AGENT_STARTED', item: 'review', role: 'reviewer', author: 'r', session_id: 'sid-r', resumed: true, work: { kind: 'item' } },
+      { id: 't44#4', seq: 9, timestamp: 1110, kind: 'event', action: 'AGENT_FINISHED', started: 't44#3', outcome: 'ok', session_id: 'sid-r', cost_usd: 0.5, data: {} },
+    ],
     runs: [
-      { item: 'review', role: 'reviewer', author: 'r', started: 's1', started_at: 1000, finished_at: 1020, outcome: 'ok', active: false },
+      { item: 'review', role: 'reviewer', author: 'r', started: 't44#1', started_at: 1000, finished_at: 1020, outcome: 'abandoned', active: false },
       { item: 'review/verify', role: 'explorer', author: 'e', started: 's2', started_at: 1030, finished_at: 1090, outcome: 'ok', active: false },
+      { item: 'review', role: 'reviewer', author: 'r', started: 't44#3', started_at: 1095, finished_at: 1110, outcome: 'ok', active: false },
     ],
     turns: [{ entries: [
       { id: 't44.1', seq: 1, timestamp: 1000, kind: 'msg', action: 'ITEM', author: 'blast', key: 'review', title: 'Review cost fix', role: 'reviewer' },
-      { id: 't44.2', seq: 2, timestamp: 1025, kind: 'msg', action: 'ITEM', author: 'r', key: 'review/verify', title: 'Rerun t44 tests', role: 'explorer', parent: 'review' },
-      { id: 't44.3', seq: 3, timestamp: 1090, kind: 'msg', action: 'REPORT', author: 'e', item: 'review/verify', summary: '1357 pytest passed.' },
-      { id: 't44.4', seq: 4, timestamp: 1100, kind: 'msg', action: 'REPORT', author: 'r', item: 'review', summary: 'Pass: all checks green.' },
-      { id: 't44.5', seq: 5, timestamp: 1120, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'review', text: 'Looks thorough!' },
+      { id: 't44.2', seq: 3, timestamp: 1018, kind: 'msg', action: 'YIELD', author: 'r', item: 'review', children: ['review/verify'], summary: 'review yields review/verify' },
+      { id: 't44.3', seq: 5, timestamp: 1025, kind: 'msg', action: 'ITEM', author: 'r', key: 'review/verify', title: 'Rerun t44 tests', role: 'explorer', parent: 'review' },
+      { id: 't44.4', seq: 6, timestamp: 1090, kind: 'msg', action: 'REPORT', author: 'e', item: 'review/verify', summary: '1357 pytest passed.' },
+      { id: 't44.5', seq: 8, timestamp: 1108, kind: 'msg', action: 'REPORT', author: 'r', item: 'review', summary: 'Pass: all checks green.' },
+      { id: 't44.6', seq: 10, timestamp: 1120, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'review', text: 'Looks thorough!' },
     ] }],
     items: [
       { key: 'review', title: 'Review cost fix', role: 'reviewer', state: 'done', stored: 'done', after: [], parent: null, yields: 1, cost_usd: 0.71,
@@ -140,20 +147,22 @@ assert.match(q('.th-card-out.is-waiting').textContent, /Waiting for your approva
   const pth = await drawSub('review');
   assert.equal(pth.messageCount, 2, '1 yielded child + 1 human reply = 2 in thread');
   assert.equal(q('.th-nest'), null, 'parent card does not repeat child list in Nest');
+  assert.equal(q('.th-prior'), null, 'a normal YIELD turn is not mislabeled as a failed priorAttempt');
   assert.equal(q('.th-count').textContent.trim(), '2 in thread');
-  const childEl = q('.th-child[data-child="review/verify"]');
-  assert.ok(childEl && childEl.querySelector('.sb'), 'yielded child renders as a standalone StoryBlock card');
-  assert.match(childEl.querySelector('.sb-title').textContent, /Rerun t44 tests/);
-  assert.match(childEl.querySelector('.sb-out').textContent, /1357 pytest passed/);
-  // chronological order: yielded child (seq 2) → reviewer Output (seq 4) → human reply (seq 5)
-  const outEl = q('.th-convo > .th-card-out.is-done');
-  assert.ok(outEl, 'when the thread has activity, Output sits chronologically in .th-convo');
-  assert.equal(q('.th-card .th-card-out'), null, 'top card holds Header + Brief only');
-  assert.match(outEl.querySelector('.th-card-out-head .sb-who').textContent, /reviewer/, 'Output message shows role pill');
+  const childEl = q('.th-msg.is-child[data-child="review/verify"]');
+  assert.ok(childEl && childEl.querySelector('.th-gutter'), 'yielded child renders as a flat Slack .th-msg');
+  assert.match(childEl.querySelector('.th-child-title').textContent, /Rerun t44 tests/);
+  assert.match(childEl.querySelector('.th-text').textContent, /1357 pytest passed/);
+  // chronological order: yielded child (seq 5) → resumed reviewer Output (seq 9) → human reply (seq 10)
+  const outEl = q('.th-convo > .th-msg.is-output.is-done');
+  assert.ok(outEl && outEl.querySelector('.th-gutter'), 'Output sits chronologically in .th-convo as a flat .th-msg');
+  assert.equal(q('.th-card .th-card-out'), null, 'top root holds Header + goal only');
+  assert.match(outEl.querySelector('.th-msg-head .sb-who').textContent, /reviewer/, 'Output message shows role pill');
+  assert.match(outEl.querySelector('.th-msg-head .th-tag').textContent, /resumed/, 'resumed output connects to yield');
   assert.ok(childEl.compareDocumentPosition(outEl) & 4, 'yielded child appears BEFORE parent Output');
   assert.ok(outEl.compareDocumentPosition(q('.th-msg.is-reply')) & 4, 'parent Output appears BEFORE post-output human reply');
-  childEl.querySelector('.sb-title').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
-  assert.deepEqual(opened.pop(), ['review/verify', undefined], 'clicking child opens its own subthread');
+  childEl.querySelector('.th-child-title').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  assert.deepEqual(opened.pop(), ['review/verify', undefined], 'clicking child title opens its own subthread');
   // child's own detail view keeps its Inside <parent> back-link
   await drawSub('review/verify');
   assert.ok(q('.th-nest'), 'child card keeps Inside <parent> link');

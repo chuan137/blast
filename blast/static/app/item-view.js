@@ -10,7 +10,6 @@ import { useTick } from './hooks.js';
 import { Icon } from './icons.js';
 import { FileLinks } from './file-link.js';
 import { HumanCard } from './question-card.js';
-import { StoryBlock } from './story.js';
 import { SpeakerMark, SpeakerName } from './blocks.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
@@ -335,7 +334,8 @@ function CopySid({ sid, ctx }) {
 }
 const shortSid = (sid) => String(sid || '').slice(0, 8);
 
-// The declared input as a quiet secondary surface. A long brief of a finished item folds so the eye lands on Output.
+// The declared goal body directly under the title (same plain style as the main timeline; no boxed BRIEF chrome).
+// A long goal of a finished item folds quietly with an inline toggle so the eye lands on the thread/output.
 function Brief({ inp, itemKey, taskId, done }) {
   const len = (inp.body || '').length + (inp.success || '').length;
   const long = len > 320 || (inp.body || '').split('\n').length > 4;
@@ -343,7 +343,6 @@ function Brief({ inp, itemKey, taskId, done }) {
   const stored = expand.get(key);
   const folded = done && long && !stored;
   return html`<div class=${cx('th-card-in', folded && 'is-folded')}>
-    <div class="th-card-eyebrow"><span>Brief</span>${done && long ? html`<button type="button" class="th-fold-btn" title=${folded ? 'Show the full brief' : 'Fold the brief'} onClick=${() => expand.set(key, !stored)}>${folded ? '▸ show' : '▾ fold'}</button>` : null}</div>
     <div class="th-card-in-body">
     ${inp.body ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(renderRich(cleanLead(inp.body)))}></div>` : null}
     ${inp.success ? html`<div class="th-card-success"><span class="th-card-k">Success criterion</span> <span dangerouslySetInnerHTML=${raw(renderInline(inp.success))}></span></div>` : null}
@@ -354,11 +353,49 @@ function Brief({ inp, itemKey, taskId, done }) {
         : html`<div key=${f.name} class="th-card-sec"><div class="th-card-k">${f.name}</div><div class="th-card-v th-text" dangerouslySetInnerHTML=${raw(renderRich(v))}></div></div>`;
     })}
     </div>
+    ${done && long ? html`<button type="button" class="th-fold-btn" title=${folded ? 'Show the full goal' : 'Fold the goal'} onClick=${() => expand.set(key, !stored)}>${folded ? '▸ show more' : '▾ show less'}</button>` : null}
   </div>`;
 }
 
-// The item's output block (`.th-card-out`), rendered inside `ItemFullCard` for a single-pass item (N=0) or
-// chronologically inside `.th-convo` as the role's output message when the subthread has children or replies.
+// A yielded child work item rendered as a flat Slack thread message (`.th-msg.is-child`, no nested box):
+// role dot in the gutter, role pill + clickable child title + time, output summary, diff/files/thread link.
+function ChildMessage({ task, item, blk, ctx }) {
+  const m = renderStoryBlock(task, blk).model;
+  const human = item.role === 'human';
+  const sp = human
+    ? { person: true, name: 'You', title: 'human' }
+    : { person: false, name: m.role || 'agent', hue: m.hue, title: m.model || m.role || 'agent' };
+  const open = (e) => { e.preventDefault(); ctx.openItem(item.key); };
+  const href = '#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(item.key);
+  return html`<article class=${cx('th-msg', 'is-child', 'is-' + m.st)} data-child=${item.key} data-eid=${m.eid}>
+    <${Gutter} speaker=${sp} />
+    <div class="th-body">
+      <div class="th-msg-head">
+        ${m.ask ? html`<span class="sb-who sb-asker" style=${'--sb-hue: ' + m.ask.hue}>${m.ask.name ? m.ask.name + ' ' : ''}${m.ask.verb}</span>`
+          : html`<span class="sb-who" style=${'--sb-hue: ' + m.hue} title=${m.model || null}>${m.role}</span>`}
+        <a class="th-child-title" href=${href} onClick=${open} title="Open this item's thread">${m.title}</a>
+        ${m.tag ? html`<span class="th-tag">${m.tag}</span>` : null}
+        ${m.meta ? html`<span class="th-faint th-out-time" title=${m.metaTip || null}>${m.meta}</span>` : null}
+        ${m.files && m.files.length ? html`<${FileLinks} files=${m.files} cls="sb-files" ctx=${ctx} />` : null}
+        ${m.acts && m.acts.session ? html`<button type="button" class="sb-copy" onClick=${() => ctx.copyText(m.acts.session)}
+          title=${'Copy session: ' + m.acts.session} aria-label="Copy session"><${Icon} name="copy" /></button>` : null}
+      </div>
+      ${m.card ? html`<div class="th-child-card"><${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${true} /></div>` : null}
+      ${m.bodyHtml ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
+      ${m.diff ? html`<button type="button" class="sb-diff" data-diff=${m.diff.item} title="Open this diff in the Changes tab"
+        onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="dv-a">+${m.diff.added}</span> <span class="dv-d">−${m.diff.deleted}</span></button>` : null}
+      ${m.thread && (m.thread.label || m.thread.note) ? html`<div class="sb-thread">
+        ${m.thread.label ? html`<button type="button" class="sb-thread-link" title="Open this item's thread"
+          onClick=${() => ctx.openItem(m.thread.key)}><${Icon} name="reply" />${m.thread.label}</button>` : null}
+        ${m.thread.note ? html`<span class="sb-thread-note">${m.thread.note}</span>` : null}
+      </div>` : null}
+    </div>
+  </article>`;
+}
+
+// The item's output / resolution: for a single-pass item (N=0, `!inStream`), sits cleanly below the goal inside
+// `ItemFullCard`; when the subthread has yielded children or replies (`inStream`), renders as a flat Slack thread
+// message (`.th-msg.is-output`) aligned on the same gutter as children and human replies.
 function ItemOutput({ task, item, thread, ctx, inStream }) {
   const human = item.role === 'human';
   const st = item.state === 'done' ? 'done' : storyState(item);
@@ -375,53 +412,68 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
   const cost = typeof item.cost_usd === 'number' && item.cost_usd > 0 ? '$' + item.cost_usd.toFixed(3) : pt && pt.cost !== null && pt.cost !== undefined ? '$' + pt.cost.toFixed(3) : '';
   const files_ = files.length || (git && (git.files || []).length) ? html`<div class="th-files">
     <${FileLinks} files=${files} cls="th-file-links" ctx=${ctx} /><${DiffLink} git=${git} item=${item.key} ctx=${ctx} /></div>` : null;
-  const speakerPill = inStream
-    ? (human
-      ? html`<span class="sb-who" style="--sb-hue: var(--person)">${out && out.author && !/^human$/i.test(out.author) ? out.author : 'you'}</span>`
-      : html`<span class="sb-who" style=${'--sb-hue: ' + (ROLE_HUE[item.role] || 'var(--text-faint)')}>${item.role || 'agent'}</span>`)
-    : null;
+  const sp = human
+    ? { person: true, name: out && out.author && !/^human$/i.test(out.author) ? out.author : 'You', title: (out && out.author) || 'human' }
+    : { person: false, name: item.role || 'agent', hue: ROLE_HUE[item.role] || 'var(--text-faint)', title: model || item.role || 'agent' };
+  const resumed = !!(pt && pt.kind === 'resume');
+  const wrap = (stCls, headTags, inner) => {
+    if (!inStream) {
+      return html`<div class=${cx('th-card-out', stCls)}>
+        ${headTags ? html`<div class="th-card-out-head">${headTags}</div>` : null}
+        ${inner}
+      </div>`;
+    }
+    return html`<article class=${cx('th-msg', 'is-output', 'th-card-out', stCls)}>
+      <${Gutter} speaker=${sp} />
+      <div class="th-body">
+        <div class="th-msg-head">
+          <span class="sb-who" style=${'--sb-hue: ' + (sp.person ? 'var(--person)' : sp.hue)}>${sp.person ? sp.name.toLowerCase() : sp.name}</span>
+          ${resumed ? html`<span class="th-tag" title=${pt.afterYield && pt.afterYield.length ? 'Resumed after ' + pt.afterYield.join(', ') : 'Resumed after yield'}>resumed</span>` : null}
+          ${headTags}
+          ${finishTs ? html`<span class="th-faint th-out-time">${fmtClock(finishTs)}</span>` : null}
+        </div>
+        ${inner}
+      </div>
+    </article>`;
+  };
   if (st === 'done') {
     const text = out ? (out.kind === 'turn' ? (out.turn.report && out.turn.report.summary) : out.text) : item.result;
     const foot = human
       ? [finishTs ? fmtClock(finishTs) : '', out && out.author ? 'answered by ' + out.author : '', rid, nextTarget(task, item, ctx)]
       : [finishTs ? fmtClock(finishTs) : '', model, plural(turns, 'turn'), pt && pt.secs !== null ? pt.secs + 's' : '', cost,
         item.yields > 0 ? plural(item.yields, 'yield') : '', sid ? html`<${CopySid} sid=${sid} ctx=${ctx} />` : '', rid, nextTarget(task, item, ctx)];
-    return html`<div class="th-card-out is-done">
-      <div class="th-card-out-head">${speakerPill}<span class="th-card-eyebrow">Output</span><${FormTags} item=${item} />${inStream && finishTs ? html`<span class="th-faint th-out-time">${fmtClock(finishTs)}</span>` : null}</div>
+    return wrap('is-done', html`<${FormTags} item=${item} />`, html`
       ${text ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(lead(text))}></div>` : html`<div class="th-faint">Done.</div>`}
-      <${FormValues} item=${item} />${files_}<${Foot} parts=${foot} />
-    </div>`;
+      <${FormValues} item=${item} />${files_}<${Foot} parts=${foot} />`);
   }
   if (st === 'blocked') {
     const b = pt && pt.blocked;
     const reason = (b && (b.reason || b.summary)) || item.result || '';
-    return html`<div class="th-card-out is-blocked">
-      <div class="th-card-out-head">${speakerPill}<span class="th-card-eyebrow">Output</span>${inStream && finishTs ? html`<span class="th-faint th-out-time">${fmtClock(finishTs)}</span>` : null}</div>
+    return wrap('is-blocked', null, html`
       <div class="th-q is-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderInline(String(reason)))}></span></div>
       ${pt && pt.failure ? html`<${Failure} t=${pt} />` : null}${files_}
       <${Foot} parts=${[finishTs ? fmtClock(finishTs) : '', model, plural(turns, 'turn'), pt && pt.secs !== null ? pt.secs + 's' : '', cost,
-        sid ? html`<${CopySid} sid=${sid} ctx=${ctx} />` : '', rid]} />
-    </div>`;
+        sid ? html`<${CopySid} sid=${sid} ctx=${ctx} />` : '', rid]} />`);
   }
   if (st === 'running') {
     const run = thread.turns[thread.turns.length - 1] || null;
-    return html`<${RunningOut} t=${run} item=${item} ctx=${ctx} />`;
+    return html`<${RunningOut} t=${run} item=${item} ctx=${ctx} inStream=${inStream} sp=${sp} />`;
   }
   if (open && hasForm) {
-    return html`<div class="th-card-out is-open"><${HumanCard} task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${true} hideGoal=${true} /></div>`;
+    return wrap('is-open', null, html`<${HumanCard} task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${true} hideGoal=${true} />`);
   }
   if (open || item.waits_for) {
     const approval = item.waits_for === 'approval';
-    return html`<div class="th-card-out is-waiting th-faint">${approval ? 'Waiting for your approval…' : 'Waiting for your answer…'}</div>`;
+    return wrap('is-waiting', null, html`<div class="th-faint">${approval ? 'Waiting for your approval…' : 'Waiting for your answer…'}</div>`);
   }
   if (item.state === 'dropped') {
-    return html`<div class="th-card-out is-dropped th-faint">Dropped</div>`;
+    return wrap('is-dropped', null, html`<div class="th-faint">Dropped</div>`);
   }
-  return html`<div class="th-card-out is-waiting th-faint">${st === 'waiting' || (item.after || []).length && st === 'planned' ? 'Waiting for dependencies…' : 'Waiting to start…'}</div>`;
+  return wrap('is-waiting', null, html`<div class="th-faint">${st === 'waiting' || (item.after || []).length && st === 'planned' ? 'Waiting for dependencies…' : 'Waiting to start…'}</div>`);
 }
 
-// The item as one card (docs/design/work-item-ui-unification.md §4.1): what was declared at creation (header and
-// brief), plus, when there is no subthread stream (`includeOutput`), prior attempts and the output right inside.
+// The thread root (docs/design/work-item-ui-unification.md §4.1): header + goal matching the main timeline's
+// visual language (no boxed BRIEF chrome); when there is no subthread (`includeOutput`), output sits right below.
 function ItemFullCard({ task, item, thread, ctx, includeOutput = true }) {
   const human = item.role === 'human';
   const st = item.state === 'done' ? 'done' : storyState(item);
@@ -454,20 +506,28 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true }) {
   </section>`;
 }
 
-function RunningOut({ t, item, ctx }) {
+function RunningOut({ t, item, ctx, inStream, sp }) {
   useTick(1000);
   const w = t && t.ts ? workingLine(t.ts, Date.now() / 1000) : { text: 'working…' };
   const note = t && t.notes && t.notes.length ? t.notes[t.notes.length - 1] : null;
-  return html`<div class="th-card-out is-running">
+  const inner = html`
     <div class="th-wait"><${Icon} name="dots" /> <span class="th-faint">${w.text}</span></div>
     ${note ? html`<div class="th-text th-faint" dangerouslySetInnerHTML=${raw(renderInline(String(note.summary || '')))}></div>` : null}
-    <${Foot} parts=${[t && t.model, t ? 'turn ' + t.n : '', t && t.sid ? html`<${CopySid} sid=${t.sid} ctx=${ctx} />` : '']} />
-  </div>`;
+    <${Foot} parts=${[t && t.model, t ? 'turn ' + t.n : '', t && t.sid ? html`<${CopySid} sid=${t.sid} ctx=${ctx} />` : '']} />`;
+  if (!inStream) return html`<div class="th-card-out is-running">${inner}</div>`;
+  return html`<article class="th-msg is-output th-card-out is-running">
+    <${Gutter} speaker=${sp} />
+    <div class="th-body">
+      <div class="th-msg-head"><span class="sb-who" style=${'--sb-hue: ' + sp.hue}>${sp.name}</span></div>
+      ${inner}
+    </div>
+  </article>`;
 }
 
-// Subthread view: for N=0 (no children/replies), one unified ItemFullCard. Once a thread has yielded child
-// items or discussion, the top card holds Header + Brief and `.th-convo` renders the entire lifecycle in
-// strict chronological order: prior attempts, yielded child cards, the item's own Output message, and replies.
+// Subthread view: for N=0 (no children/replies), one clean root + output. Once a thread has yielded child
+// items or discussion, the top holds Header + goal and `.th-convo` renders the entire conversation in strict
+// chronological order using one flat Slack `.th-msg` grammar: yielded children, the initiator's resumed Output,
+// human replies, and agent comments.
 export function ItemView({ task, item, thread, composerReason, ctx }) {
   const keys = itemsOf(task).map((i) => i.key);
   const n = thread.messageCount;
@@ -477,7 +537,12 @@ export function ItemView({ task, item, thread, composerReason, ctx }) {
   const card = thread.card || {};
   let timeline = blocks;
   if (hasThread) {
+    const customYields = (card.yieldTurns || []).filter((t) => {
+      const s = String((t.yieldRec && t.yieldRec.summary) || '').trim();
+      return s && !/^\S+\s+yields\s+/.test(s);
+    }).map((t) => ({ kind: 'yield', seq: (t.yieldRec && t.yieldRec.seq) || (t.start && t.start.seq) || 0, turn: t }));
     timeline = (card.priorAttempts || []).map((t) => ({ kind: 'prior', seq: (t.start && t.start.seq) || 0, turn: t }))
+      .concat(customYields)
       .concat(blocks)
       .concat([{ kind: 'output', seq: card.outputSeq != null ? card.outputSeq : Number.MAX_SAFE_INTEGER }]);
     timeline = timeline.map((b, i) => Object.assign({}, b, { _ti: i }))
@@ -487,13 +552,14 @@ export function ItemView({ task, item, thread, composerReason, ctx }) {
     <${ItemFullCard} task=${task} item=${item} thread=${thread} ctx=${ctx} includeOutput=${!hasThread} />
     <div class="th-convo">
       ${n > 0 ? html`<${ReplyCount} n=${n} />` : null}
-      ${timeline.map((b, bi) => html`<${Fragment} key=${b.kind + ':' + (b.kind === 'child' ? b.item.key : b.kind === 'output' ? 'out' : b.kind === 'prior' ? 'p' + b.turn.n : b.e ? b.e.id : b.turn ? b.turn.n : b.c ? b.c.id : bi)}>${(() => {
+      ${timeline.map((b, bi) => html`<${Fragment} key=${b.kind + ':' + (b.kind === 'child' ? b.item.key : b.kind === 'output' ? 'out' : b.kind === 'prior' ? 'p' + b.turn.n : b.kind === 'yield' ? 'y' + b.turn.n : b.e ? b.e.id : b.turn ? b.turn.n : b.c ? b.c.id : bi)}>${(() => {
         if (b.kind === 'prior') return html`<div class="th-priors"><${PriorAttempt} t=${b.turn} itemKey=${item.key} taskId=${task.id} /></div>`;
+        if (b.kind === 'yield') return html`<div class="th-sys">${(item.role || 'agent') + ' · ' + b.turn.yieldRec.summary}</div>`;
         if (b.kind === 'output') return html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${true} />`;
         if (b.kind === 'child') {
           const blk = story && story.byKey[b.item.key];
           if (!blk) return null;
-          return html`<div class="th-child" data-child=${b.item.key}><${StoryBlock} model=${renderStoryBlock(task, blk).model} ctx=${ctx} /></div>`;
+          return html`<${ChildMessage} task=${task} item=${b.item} blk=${blk} ctx=${ctx} />`;
         }
         if (b.kind === 'session') return html`<div key=${'s' + b.turn.n} class="th-sys" title=${b.turn.sid}>${b.label}</div>`;
         if (b.kind === 'turn') return html`<${Turn} key=${'t' + b.turn.n} t=${b.turn} folded=${b.folded} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />`;

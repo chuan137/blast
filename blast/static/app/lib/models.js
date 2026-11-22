@@ -69,38 +69,39 @@ export function renderPlanTail(task) {
   });
 }
 
-// The filled output fields of a done item (not goal / summary / refs / creator-locked inputs), split into
-// short chips (<= 40 chars, one line) and long text folds. null when there is nothing to show.
+// First semantic outcome field of a done item (pass / fail / warn, e.g. verdict=pass|fail, recommendation=rework),
+// rendered inline as a tiny icon right before the `↳` output text on the main timeline. null when none.
 var FORM_SKIP = { goal: 1, summary: 1, refs: 1 };
+var OUTCOME_ICON = { pass: '✓', fail: '✕', warn: '!' };
 export { formShowVal, formTone };
-function storyFormParts(task, it) {
+export function storyOutcome(it) {
   var f = it.form; if (!f) return null;
   var vals = f.values || {}, locked = {};
   (f.fields || []).forEach(function(x) { if (x.locked !== undefined ? x.locked : x.fill === 'creator') locked[x.name] = 1; });
-  var chips = [], folds = [];
-  Object.keys(vals).forEach(function(k) {
-    var v = vals[k];
-    if (FORM_SKIP[k] || locked[k] || v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) return;
+  var keys = Object.keys(vals);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i], v = vals[k];
+    if (FORM_SKIP[k] || locked[k] || v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) continue;
     var s = formShowVal(v);
-    if (s.length <= 40 && s.indexOf('\n') < 0) chips.push({ k: k, v: s, tone: formTone(k, s) });
-    else {
-      var line = s.split('\n').filter(function(l) { return l.trim(); })[0] || '';
-      line = line.replace(/^\s*(?:#+\s*|>\s*|[-*+]\s+|\d+[.)]\s+)/, '')
-        .replace(/\*\*([^*]+)\*\*/g, '$1')
-        .replace(/\*([^*\s][^*]*)\*/g, '$1')
-        .replace(/`([^`]+)`/g, '$1')
-        .trim();
-      folds.push({ k: k, html: renderRich(s), preview: line.length > 80 ? line.slice(0, 79) + '…' : line });
-    }
-  });
-  if (!chips.length && !folds.length) return null;
-  return { chips: chips, folds: folds, key: 'sb-form:' + task.id + ':' + it.key };
+    if (s.length > 40 || s.indexOf('\n') >= 0) continue;
+    var tone = formTone(k, s);
+    if (tone) return { k: k, v: s, tone: tone, icon: OUTCOME_ICON[tone] || '' };
+  }
+  return null;
+}
+
+function prependOutcome(html, out) {
+  if (!out || !html) return html;
+  var tip = escapeHtml(out.k + ': ' + out.v);
+  var badge = '<i class="sb-verdict is-' + out.tone + '" data-field="' + escapeHtml(out.k) + '" title="' + tip + '" aria-label="' + tip + '">' + out.icon + '</i> ';
+  return /^<div class="rich"><p>/.test(html) ? html.replace(/^<div class="rich"><p>/, '<div class="rich"><p>' + badge)
+    : /^<p>/.test(html) ? html.replace(/^<p>/, '<p>' + badge)
+    : badge + html;
 }
 
 // opts: { total } the task's Changes total (/api/diff, null while it loads) for the Result card
 export function renderStoryBlock(task, b, opts) {
   var it = b.it, st = storyState(it), role = it.role || 'agent', runs = b.runs, run = runs[runs.length - 1];
-  var attempt = b.attempt || 1;
   var rep = lastOf(b.entries, 'REPORT'), blk = currentBlock(b.entries), reply = lastOf(b.entries.filter(function(e) { return !e.agent; }), 'HUMAN_REPLY');
   var appr = lastOf(b.entries, 'APPROVE');
   // An item that ran and wrote BLOCKED is auto-dropped when a director closes the task;
@@ -114,10 +115,9 @@ export function renderStoryBlock(task, b, opts) {
   var shorten = function(t) { t = String(t || ''); return t.length > 32 ? t.slice(0, 31) + '…' : t; };
   var waitsOn = (it.after || []).filter(function(k) { var d = itemByKey(task, k); return !d || d.state !== 'done'; })
     .map(function(k) { var d = itemByKey(task, k); return shorten(d ? d.title || k : k); });
-  var plannedTag = [attempt > 1 ? 'attempt ' + attempt : '', isReady ? 'ready' : waitsOn.length ? 'after ' + waitsOn.join(', ') : ''].filter(Boolean).join(' · ');
-  var tag = { blocked: attempt > 1 ? 'blocked · attempt ' + attempt : 'blocked', dropped: 'dropped',
-    running: attempt > 1 ? 'working · attempt ' + attempt : 'working', done: attempt > 1 ? 'attempt ' + attempt : '',
-    planned: plannedTag }[st];   // an item that waits for a person says so with its ? marker alone
+  var plannedTag = isReady ? 'ready' : waitsOn.length ? 'after ' + waitsOn.join(', ') : '';
+  var tag = { blocked: 'blocked', dropped: 'dropped', running: 'working', done: '',
+    planned: plannedTag }[st];   // an item that waits for a person says so with its ! marker alone
   var stateTip = { planned: isReady ? 'Ready' : 'Planned', running: 'Working', done: isResult ? 'Result' : 'Done',
     blocked: 'Blocked', dropped: 'Dropped',
     you: it.waits_for === 'answer' ? 'Needs your answer' : 'Needs your approval' }[st] || st;
@@ -194,8 +194,9 @@ export function renderStoryBlock(task, b, opts) {
   if (link && needsYou && !card) link.reply = true;
   if (link && !link.label && !link.note && !link.reply) link = null;
 
-  // a done worker's filled output fields: short values as chips, long text under one fold (N=0: nothing)
-  var formParts = st === 'done' && !isResult && !isLogic ? storyFormParts(task, it) : null;
+  // a done worker's semantic outcome (e.g. verdict=pass|fail) shows as a micro-icon inline before the `↳` text
+  var outcome = st === 'done' && !isResult && !isLogic ? storyOutcome(it) : null;
+  if (outcome && body) body = prependOutcome(body, outcome);
   var res = isResult ? resultParts(task, (opts || {}).total, entryFiles(rep), task.status) : null;
   return { kind: 'story', model: {
     st: st, ready: isReady, result: isResult, res: res, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
@@ -211,7 +212,7 @@ export function renderStoryBlock(task, b, opts) {
     actions: actionsModel,
     diff: !isResult && it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
-    files: files.map(fileModel), thread: link, form: formParts,
+    files: files.map(fileModel), thread: link, outcome: outcome,
     embedded: (b.embedded || []).map(function(cb) { return renderStoryBlock(task, cb, opts).model; }),
     card: card ? { task: task, item: it, thread: itemThread(task, it.key) } : null,
     // the hover actions: reply in the item's thread (where its composer takes one) and copy the session's
