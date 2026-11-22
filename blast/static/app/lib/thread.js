@@ -697,6 +697,10 @@ export function compactTimeline(task, openKey) {
   entriesOf(task).concat(eventsOf(task)).forEach(function(e) {
     if (typeof e.item === 'string' && typeof e.timestamp === 'number') lastTs[e.item] = Math.max(lastTs[e.item] || 0, e.timestamp);
   });
+  const firstRun = {};   // an item shows when its first run started, like its block in the story
+  ((task && task.runs) || []).forEach(function(r) {
+    if (r && r.item && r.started_at && (!firstRun[r.item] || r.started_at < firstRun[r.item])) firstRun[r.item] = r.started_at;
+  });
   const title = function(k) { const i = itemByKey(task, k); return i ? i.title || k : k; };
   const rows = its.filter(function(it) { return it.state !== 'dropped' || it.key === openKey; }).map(function(it) {
     const c = counts[it.key] || { count: 0, queued: 0 };
@@ -716,7 +720,7 @@ export function compactTimeline(task, openKey) {
       preview = left.length ? 'waits for ' + left.map(title).join(', ') : 'waiting';
     } else if (it.state === 'ready') preview = 'ready to start';
     const meta = st === 'running' ? 'working' : st === 'planned' ? (it.state === 'ready' ? 'ready' : 'planned')
-      : lastTs[it.key] ? fmtClock(lastTs[it.key]) : '';
+      : firstRun[it.key] ? fmtClock(firstRun[it.key]) : lastTs[it.key] ? fmtClock(lastTs[it.key]) : '';
     return {
       // a question is the agent's to the person: no 'human' role pill
       kind: 'item', key: it.key, title: it.title || it.key, role: it.role === 'human' ? '' : it.role || 'agent', st: st, meta: meta,

@@ -96,7 +96,12 @@ def _merge_commit(root: str, branch: str, base) -> "str | None":
     if _git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") is not None:
         out = (_git(root, "log", "--merges", "--first-parent", "--ancestry-path", "--format=%H",
                     f"{branch}..{base}") or "").split()
-        return out[-1] if out else None
+        # oldest first; M merged the branch only if the branch was not already on M's first-parent
+        # side (a 0-commit branch sitting on the base line is no part of any later, unrelated merge)
+        for m in reversed(out):
+            if _git(root, "merge-base", "--is-ancestor", branch, f"{m}^1") is None:
+                return m
+        return None
     out = (_git(root, "log", base, "--merges", "--first-parent", "-F", f"--grep='{branch}'",
                 "-n1", "--format=%H") or "").strip()
     return out or None
@@ -173,7 +178,8 @@ def task_total(roots: List[str], task: str, recorded: "Dict[str, Any] | None" = 
     rec = (recorded or {}).get("commit")
     if root and rec and _git(root, "rev-parse", "--verify", "--quiet", f"{rec}^{{commit}}") is not None:
         commit = rec
-    commit = commit or st.get("merge_commit")
+    if not commit and not (st["exists"] and st["dirty"]):
+        commit = st.get("merge_commit")  # a live dirty worktree beats an inferred commit
     extra = {"state": st["state"], "branch": branch, "base": base, "path": st["path"], "commit": commit}
     if commit and root:
         has_parent = _git(root, "rev-parse", "--verify", "--quiet", f"{commit}^1") is not None

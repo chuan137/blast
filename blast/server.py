@@ -89,6 +89,7 @@ from .bus import BusError, LocalBus, check_channel
 from .core import config, liveness
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmbedder
 from .core.projects import Project, ProjectError, UnknownProjectError, legacy_board, list_projects, load_project
+from .core.settings import DIRECTORS
 
 log = logging.getLogger("blast.server")
 
@@ -446,7 +447,7 @@ class _Handler(BaseHTTPRequestHandler):
                   "added": g.get("added", 0), "deleted": g.get("deleted", 0), "diff_ref": g.get("diff_ref"),
                   "shared": bool(g.get("shared")), "stat": g.get("stat")}
                  for i in t.get("items") or [] for g in [i.get("git") or {}]
-                 if g.get("diff_ref") and (len(g.get("files") or []) > 0 or g.get("added") or g.get("deleted"))]
+                 if i.get("role") not in DIRECTORS and g.get("diff_ref") and (len(g.get("files") or []) > 0 or g.get("added") or g.get("deleted"))]
         if key:
             it = next((i for i in items if i["item"] == key), None)
             if it is None:

@@ -455,6 +455,11 @@ def _sh(cwd, *args):
                    check=True, capture_output=True)
 
 
+def _sh_out(cwd, *args):
+    import subprocess
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
 @pytest.fixture
 def git_project(tmp_path, start_server):
     root = tmp_path / "repo"
@@ -1031,3 +1036,101 @@ def test_state_runs_no_git_subprocess_even_for_a_live_worktree_task(git_project,
     assert not [c for c in calls if "git" in str(c)], calls
     code, res = call(srv, "GET", "/api/diff?project=demo&task=t_test1")   # the lazy fetch does run git
     assert code == 200 and res["source"] == "worktree" and [c for c in calls if "git" in str(c)]
+
+
+# -- gitstate: merge-commit inference and /api/diff director filtering ------------------------
+
+def _unrelated_merge(root, name):
+    _sh(root, "checkout", "-b", name)
+    (root / (name.replace("/", "_") + ".txt")).write_text(name)
+    _sh(root, "add", "."), _sh(root, "commit", "-m", name)
+    _sh(root, "checkout", "main")
+    _sh(root, "merge", "--no-ff", "-m", f"Merge branch '{name}'", name)
+
+
+def _zero_commit_branch(root, with_worktree):
+    wt = root / ".worktrees" / "t_test1"
+    _sh(root, "worktree", "add", "-b", "blast/t_test1", str(wt), "HEAD")
+    _unrelated_merge(root, "blast/other")
+    if not with_worktree:
+        _sh(root, "worktree", "remove", "--force", str(wt))
+    return wt
+
+
+def test_zero_commit_dirty_branch_ignores_later_unrelated_merge(git_project):
+    from blast.harness import gitstate
+    _, root = git_project
+    wt = _zero_commit_branch(root, True)
+    (wt / "mine.txt").write_text("m\n")
+    st = gitstate.task_git_state([str(root)], "t_test1", True)
+    assert st["merge_commit"] is None and st["state"] == "active"
+    tot = gitstate.task_total([str(root)], "t_test1")
+    assert tot["source"] == "worktree" and tot["commit"] is None
+    assert [f["path"] for f in tot["files"]] == ["mine.txt"]
+
+
+def test_dirty_worktree_beats_an_inferred_commit(git_project):
+    from blast.harness import gitstate
+    _, root = git_project
+    wt = root / ".worktrees" / "t_test1"
+    _sh(root, "worktree", "add", "-b", "blast/t_test1", str(wt), "HEAD")
+    (wt / "b.txt").write_text("b\n")
+    _sh(wt, "add", "."), _sh(wt, "commit", "-m", "work")
+    _sh(root, "merge", "--no-ff", "-m", "merge", "blast/t_test1")
+    (wt / "late.txt").write_text("l\n")
+    assert gitstate.task_total([str(root)], "t_test1")["source"] == "worktree"
+
+
+def test_zero_commit_branch_with_removed_worktree_has_no_merge(git_project):
+    from blast.harness import gitstate
+    _, root = git_project
+    _zero_commit_branch(root, False)
+    st = gitstate.task_git_state([str(root)], "t_test1", True)
+    assert st["merge_commit"] is None and st["state"] == "removed"
+    assert gitstate.task_total([str(root)], "t_test1")["source"] == "branch"
+
+
+def test_real_merged_branch_returns_its_merge_among_later_merges(git_project):
+    from blast.harness import gitstate
+    _, root = git_project
+    wt = root / ".worktrees" / "t_test1"
+    _sh(root, "worktree", "add", "-b", "blast/t_test1", str(wt), "HEAD")
+    (wt / "b.txt").write_text("b\n")
+    _sh(wt, "add", "."), _sh(wt, "commit", "-m", "work")
+    _sh(root, "merge", "--no-ff", "-m", "merge t_test1", "blast/t_test1")
+    want = _sh_out(root, "rev-parse", "HEAD")
+    _sh(root, "worktree", "remove", "--force", str(wt))
+    _unrelated_merge(root, "blast/other")
+    _unrelated_merge(root, "blast/another")
+    tot = gitstate.task_total([str(root)], "t_test1")
+    assert gitstate.task_git_state([str(root)], "t_test1", True)["merge_commit"] == want
+    assert tot["source"] == "commit" and tot["commit"] == want
+    assert [f["path"] for f in tot["files"]] == ["b.txt"]
+
+
+def test_deleted_branch_is_found_by_grep(git_project):
+    from blast.harness import gitstate
+    _, root = git_project
+    _unrelated_merge(root, "blast/t_test1")
+    want = _sh_out(root, "rev-parse", "HEAD")
+    _sh(root, "branch", "-D", "blast/t_test1")
+    _unrelated_merge(root, "blast/other")
+    assert gitstate._merge_commit(str(root), "blast/t_test1", "main") == want
+
+
+def test_diff_api_excludes_director_items(git_project):
+    srv, root = git_project
+    refs = srv.home / "projects" / "demo" / "refs" / "t_test1"
+    refs.mkdir(parents=True)
+    (refs / "w.diff").write_text("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n a\n+two\n")
+    git = {"files": [{"path": "a.txt", "added": 1, "deleted": 0}], "added": 1, "deleted": 0,
+           "diff_ref": "refs/t_test1/w.diff"}
+    with open(srv.home / "projects" / "demo" / "blackboard.jsonl", "a") as f:
+        f.writelines(json.dumps(r) + "\n" for r in [
+            item(1, "work", role="implementer"), item(2, "replan", role="planner"),
+            event(2, "AGENT_STARTED", role="implementer", item="work", pid=1, session_id="s", model="m"),
+            event(3, "AGENT_FINISHED", started="t1#2", outcome="ok", cost_usd=0.1, data={"git": git}),
+            event(4, "AGENT_STARTED", role="planner", item="replan", pid=1, session_id="s", model="m"),
+            event(5, "AGENT_FINISHED", started="t1#4", outcome="ok", cost_usd=0.1, data={"git": git})])
+    code, res = call(srv, "GET", "/api/diff?project=demo&task=t_test1")
+    assert code == 200 and [i["item"] for i in res["items"]] == ["work"]

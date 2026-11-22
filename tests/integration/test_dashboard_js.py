@@ -1247,3 +1247,73 @@ const a = m({ id: 'x', action: 'TASK_UPDATED', author: 'human', changes: { merge
 console.log(JSON.stringify(a));
 """)
     assert res["labelHtml"] == "<b>human</b> merged blast/t35 (bd12ed1)" and res["bodyHtml"] == ""
+
+
+def test_result_diff_fallback_takes_latest_step_not_a_cumulative_sum():
+    """Loading fallback: cumulative worktree step diffs are not summed, director steps are skipped."""
+    res = _run_node("""
+const st = (role, files) => ({ key: role + files.length, role, git: { diff_ref: 'r', files } });
+const f = (a, d) => [{ path: 'a.py', added: a, deleted: d }];
+const wt = resultDiff({ id: 't', worktree: '/w', items: [st('implementer', f(10, 1)), st('implementer', f(25, 3)), st('planner', f(99, 99))] }, null);
+const plain = resultDiff({ id: 't', items: [st('implementer', f(10, 1)), st('implementer', f(5, 3))] }, null);
+console.log(JSON.stringify({ wt: [wt.added, wt.deleted, wt.files.length], plain: [plain.added, plain.deleted] }));
+""")
+    assert res["wt"] == [25, 3, 1]
+    assert res["plain"] == [15, 4]
+
+
+def test_dashboard_fetch_dedup_title_restore_and_director_has_changes():
+    html = ui_html().decode()
+    assert "CHANGES_INFLIGHT[fk]" in html and "delete CHANGES_INFLIGHT[fk]" in html
+    assert "document.title = t.title + ' · BLAST'" in html.split("function leaveItemRoute()")[1].split("function closeItem")[0]
+    res = _run_node("var isServerMode = true;\n" + _functions(html, "hasChanges") + """
+console.log(JSON.stringify({ d: hasChanges({ items: [{ role: 'planner', git: { diff_ref: 'r', files: [{ path: 'a' }] } }] }) }));
+""")
+    assert res["d"] is False
+
+
+def test_yielded_parent_time_matches_in_story_and_right_timeline():
+    """An item shows its FIRST run's start in the thread and the right timeline alike, so a parent that
+    yielded a child never reads later than that child."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    html = ui_html().decode()
+    script = PRELUDE + STORY_STUBS + _vars(
+        html, "ROLE_HUE", "FOLDED", "QUIET", "ITEM_MARK", "streamState") + _functions(
+        html, "entriesOf", "eventsOf", "isRunEvent", "timelineOf", "itemsOf", "itemByKey", "itemStateKey",
+        "runModelName", "entryFiles", "storyState", "storyItems", "lastOf", "renderStoryBlock")
+    script += """
+const it = (key, parent) => ({key, title: key, role: 'reviewer', state: 'done', after: [], parent: parent || null,
+  waits_for: null, result: 'ok', attempts: 0, turns: 0, cost_usd: 0});
+const run = (item, a, b) => ({item, role: 'reviewer', author: 'x', started: item, started_at: a, finished_at: b, outcome: 'ok', active: false});
+const task = {id: 't1', status: 'EXPLORING', events: [], turns: [{entries: []}],
+  items: [it('review-2'), it('review-2/suite', 'review-2')],
+  runs: [run('review-2', 3600 * 9 + 480, 3600 * 9 + 500), run('review-2/suite', 3600 * 9 + 600, 3600 * 9 + 700),
+         run('review-2', 3600 * 9 + 720, 3600 * 9 + 800)]};
+const s = storyItems(task);
+const story = {};
+s.past.forEach(b => { if (b.kind === 'block') story[b.it.key] = renderStoryBlock(task, b).model.meta; });
+const rows = {};
+compactTimeline(task, '').forEach(r => { if (r.kind === 'item') rows[r.key] = r.meta; });
+console.log(JSON.stringify({story, rows}));
+"""
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"},
+                                    capture_output=True, text=True, check=True).stdout)
+    assert res["story"]["review-2"] == "09:08 AM" and res["story"]["review-2/suite"] == "09:10 AM"
+    assert res["rows"] == res["story"]
+
+
+def test_cli_flags_render_nowrap_and_paths_stay_plain():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    script = PRELUDE + """
+console.log(JSON.stringify([renderLead(cleanLead("Use `--permission-mode` and --max-turns with `roles.py:5`.")), renderInline("pass --dry-run")]));
+"""
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"},
+                                    capture_output=True, text=True, check=True).stdout)
+    out = " ".join(res)
+    assert '<code class="hl-flag">--permission-mode</code>' in out
+    assert '<code class="hl-flag">--max-turns</code>' in out and '<code class="hl-flag">--dry-run</code>' in out
+    assert "<code>roles.py:5</code>" in out

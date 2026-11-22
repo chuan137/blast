@@ -190,6 +190,7 @@ export function storyItems(task) {
     var blk = currentBlock(b.entries), retry = lastOf(b.entries, 'RETRY');
     if (b.runs.length) {
       var allRuns = b.runs, allEntries = b.entries;
+      b.firstStart = allRuns[0].started_at || 0;   // the block sits, and shows its time, at its first run
       var lastRun = allRuns[allRuns.length - 1];
       var retriedAfterLastRun = st === 'planned' && retry && (retry.timestamp || 0) >= (lastRun.started_at || 0);
       var priorCount = retriedAfterLastRun ? allRuns.length : Math.max(0, allRuns.length - 1);
@@ -213,7 +214,7 @@ export function storyItems(task) {
         b.entries = allEntries.filter(function(e) { return (e.timestamp || 0) >= curStart; });
       }
       if (retriedAfterLastRun) { future.push(b); return; }
-      b.ts = b.runs[0].started_at || 0;
+      b.ts = b.firstStart;
     }
     else if (st === 'planned' || st === 'you') { future.push(b); return; }
     else if (st === 'dropped' && !blk) return;  // dropped before it ran: the DROP line says so
