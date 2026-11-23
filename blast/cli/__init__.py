@@ -117,6 +117,8 @@ from ..core.items import (
     idle,
     is_auto_task,
     item_state,
+    item_result,
+    item_schema,
     items_of,
     over_budget,
     run_cost,
@@ -904,8 +906,16 @@ def _env_item(eng: BlastEngine, tid: str, given_task: Optional[str]) -> Optional
 
 
 def cmd_show(args, eng: BlastEngine) -> None:
-    tid = _resolve_task(eng, args.task)
-    key = getattr(args, "item", None) or _env_item(eng, tid, args.task)
+    given, key = args.task, getattr(args, "item", None)
+    if given and "/" in given:  # <task>/<item>: split on the first "/" (item keys such as planner@t1.7 have none)
+        given, short = given.split("/", 1)
+        if not given or not short:
+            raise CliError(f"bad item reference {args.task!r}: use <task>/<item>")
+        if key and key != short:
+            raise CliError(f"{args.task!r} and --item {key!r} name different items")
+        key = short
+    tid = _resolve_task(eng, given)
+    key = key or _env_item(eng, tid, given)
     if key:
         _show_item(args, eng, tid, key)
         return
@@ -991,9 +1001,12 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     state = next(it["state"] for it in work["items"] if it["key"] == key)
     directs = _directs(t, key)
     nxt = next_step(t, None, key)
+    fields = _item_fields(t, item)
     if args.json:
         print(json.dumps({"task": tid, "item": key, "state": state, "directs": directs, "work": work,
-                          "next": nxt}, indent=2, default=str))
+                          "title": item.title, "goal": item.goal, "constraints": list(item.constraints),
+                          "refs": [dict(r) for r in item.refs], "fields": fields, "next": nxt},
+                         indent=2, default=str))
         return
     out = [style.paint(f"# {_label(t)} item {key}: {item.title}", "bold"),
            *style.wrap(f"{t['title']} ({style.status(_flag(t))})"
@@ -1030,6 +1043,9 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
         out.append(f"spend: ${run_cost(t['entries']):.2f}" + (f" of ${cap:.2f}" if cap is not None else " (no budget)"))
         others = [it for it in work["items"] if it["key"] != key]
         out += ["", "items:" if others else "items: none yet"] + [item_line(it) for it in others]
+        decl = declaration_lines(work.get("goal"), work.get("constraints"), work.get("refs"))
+        if decl:
+            out += [""] + decl
     else:
         decl = declaration_lines(work.get("goal"), work.get("constraints"), work.get("refs"))
         if decl:
@@ -1044,8 +1060,42 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
         guidance = retry_lines(work.get("retry_note"))
         if guidance:
             out += [""] + guidance
+    if fields:
+        out += ["", "fields:"] + _field_lines(fields)
     out += [""] + style.wrap(nxt, "      ", f"{_next_label()} ")
     print("\n".join(style.fit(out)))
+
+
+def _item_fields(t: Dict[str, Any], item: Item) -> List[Dict[str, Any]]:
+    """Every field of the item's form (its template, with the creator's diff and prefill): ``name``,
+    ``kind`` (``output`` when the item's run fills it, else ``input``), ``fill``, ``type``, ``required``
+    and ``value`` (the creator's prefill, or the latest REPORT's value; None when unset)."""
+    try:
+        schema = item_schema(item)
+    except ItemRejected:
+        return []
+    reported = item_result(t, item.key)["form"]
+    out = []
+    for f in schema or ():
+        output = f.fill == "agent"
+        value = reported.get(f.name) if output else f.value
+        if value in ("", [], {}):
+            value = None
+        if output and value is None and f.value not in (None, "", []):
+            value = f.value
+        out.append({"name": f.name, "kind": "output" if output else "input", "fill": f.fill, "type": f.type,
+                    "required": bool(f.required), "value": value, **({"label": f.label} if f.label else {})})
+    return out
+
+
+def _field_lines(fields: List[Dict[str, Any]]) -> List[str]:
+    out = []
+    for f in fields:
+        v = f["value"]
+        text = "(unset)" if v is None else v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+        head = f"  {f['name']} ({f['kind']}, {'required' if f['required'] else 'optional'}, {f['type']}): "
+        out += style.wrap(text, "      ", head)
+    return out
 
 
 def _items_json(t: Dict[str, Any]) -> Dict[str, Any]:
@@ -2375,7 +2425,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_watch)
 
     sp = bb.add_parser("show", parents=[common], help="bounded context for the next turn, or one work item")
-    sp.add_argument("task", nargs="?")
+    sp.add_argument("task", nargs="?", help="a task, or TASK/ITEM for one of its work items")
     sp.add_argument("--item", help="show this work item: its declaration, the reports it waits for "
                                    "(default $BLAST_ITEM in an item run)")
     sp.add_argument("--full", action="store_true", help="full summaries, not just headlines")
