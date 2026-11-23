@@ -160,7 +160,7 @@ Work-item forms / Phase 0: remove dead actions…          ← Back to timeline 
 - 结构化要点由 `summary.points` 直接渲染为 `<ul>`，删除 `lib/text.js` 里从单行文本正则拆列表的 `expandClauses()` 补丁。
 - 回复中的 `@item` 与 `[[ref]]` 仍以 `.th-ref` 标记（先占位再渲染）。
 - 内联高亮的约束：`*…*` 斜体不匹配 glob 通配（`Bash(blast bb drop:*)`）；`branch`/`tag`/`user` 等后接普通英文单词（`against`、`CLI`）不包 `<code>`；`e.g.`/`i.e.` 不作为点号标识符。
-- `/api/file?path=refs/<name>` 直接从项目 `refs_dir` 读取任意附件（`.log`、`.md`、`.diff` 等），不存在时才回退到工作区文件。
+- `/api/file?path=refs/<task>/<name>` 直接从该任务的 `tasks/<task>/refs/` 读取任意附件（`.log`、`.md`、`.diff` 等），不存在时才回退到工作区文件（[projects.md](projects.md) §4.8）。
 
 ### 4.2 部分 2：下方 Subthread 内容流与单一计数源
 
