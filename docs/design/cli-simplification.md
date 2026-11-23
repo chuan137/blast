@@ -23,8 +23,8 @@ What goes wrong:
 
 - **Four commands for one act.** A person answers a card with `reply`, `settle`, `approve` or `reject`; `SKILL.md:31-39` has to explain which. All four are "a person responds to an item".
 - **Item and task verbs are mixed.** `declare`, `resolve`, `set`, `link`, `merged` act on a task; `report`, `yield`, `add`, `drop`, `retry` act on an item. `report` also takes `--close`, `--tag`, `--learning`, `--category`, so an agent's report can close the whole task.
-- **Two ways to do one thing.** `yield` vs `report --ask`; `declare` vs `add --new`; `set` vs `blast set`; `show --item` vs `show ID`; `show` vs `ref`; `ls` vs `watch`; new items by `report --add`, `yield --items` and `add --payload`.
-- **Legacy flags remain**: `--payload`, `--group`, `--via`, `--mode`, `--answer`, `--note`, `--repo`, `--learnings`.
+- **Two ways to do one thing.** `yield` vs `report --ask`; `declare` vs `add --new`; `set` vs `blast set`; `show --item` vs `show ID`; `show` vs `ref`; `ls` vs `watch`; new items by `report --add`, `yield --items` and `add`.
+- **Legacy flags remain**: `--group`, `--via`, `--mode`, `--answer`, `--note`, `--repo`, `--learnings`.
 - **Prompt cost.** Every agent prompt carries the forms it must use and the ones it must avoid.
 
 ## Principles
@@ -63,8 +63,8 @@ Hidden: `checkpoint` (agent context only; unchanged), and `ref` as an alias of `
 
 | Verb | Args and flags | Who uses it |
 |---|---|---|
-| `new` | `"Title" [--target T] [--auto\|--flow F] [--max-cost N] [--approve none\|writes\|all] [--tag T].. [--worktree]` | human |
-| `close` | `TASK [--status RESOLVED\|ABANDONED\|BUDGET_LIMITED] [--summary S] [--learning L].. [--category C]` | human, director |
+| `new` | `"Title" [--goal T] [--constraint C].. [--ref R].. [--auto\|--flow F] [--max-cost N] [--approve none\|writes\|all] [--tag T].. [--worktree]` | human |
+| `close` | `TASK [--outcome RESOLVED\|ABANDONED\|BUDGET_LIMITED] [--summary S] [--learning L].. [--category C]` | human, director |
 | `set` | `TASK [--run S] [--director D] [--max-cost N] [--max-attempts N] [--model R=M] [--tag T] [--untag T] [--link TYPE=TASK] [--unlink TYPE=TASK] [--reason R]` | human |
 | `merged` | `TASK [--commit C]` | harness, human |
 
@@ -79,7 +79,7 @@ Every current `blast bb` subcommand, and the top-level `blast set`.
 | `bb show` | `bb show` | `--item`, `--all`, `--repo` removed (ID covers `--item`); `--ltm`, `--last` hidden |
 | `bb ref ID` | `bb show ID` | hidden alias of `show`; deleting it in phase 3 is open |
 | `bb declare` | `task new` | removed |
-| `bb add --new` | `task new` | removed with `--auto`, `--target`, `--max-cost`, `--approve`, `--tag`, `--worktree` on `add` |
+| `bb add --new` | `task new` | removed with `--auto`, `--goal`, `--constraint`, `--max-cost`, `--approve`, `--tag`, `--worktree` on `add` |
 | `bb resolve` | `task close` | removed |
 | `bb report --close` | `task close` | removed |
 | `bb report` | `bb report` | drops `--ask`, `--add`, `--close`, `--drop`, `--retry`, `--learning`, `--learnings`, `--category`, `--tag`, `--repo`; `--add` becomes `--items` |
@@ -90,7 +90,7 @@ Every current `blast bb` subcommand, and the top-level `blast set`.
 | `bb settle ID` | `bb answer ID TEXT` | the text replaces `--note`; no `--approve` or `--reject` |
 | `bb approve ID` | `bb answer ID --approve` | removed |
 | `bb reject ID` | `bb answer ID --reject` | removed |
-| `bb add` | `bb add` | drops `--new` and its task flags, `--payload`, `--group`, `--via`; `--payload` JSON is `--field K=V` |
+| `bb add` | `bb add` | drops `--new` and its task flags, `--group`, `--via` (`--payload` is gone since Phase 3 row 3.10: an item says what it is for with `--goal`, `--constraint` and `--ref`, its role inputs with `--field K=V`) |
 | `bb drop` | `bb drop` | `--via` removed |
 | `bb retry` | `bb retry` | `--via` removed |
 | `bb checkpoint` | `bb checkpoint` | hidden |

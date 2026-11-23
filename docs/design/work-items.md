@@ -193,7 +193,7 @@ deferring gate and never makes a task idle.
 The scanner is a reconciler: it observes the board and acts to move each task forward.
 
 ```python
-for task in open_tasks():              # auto tasks in EXPLORING, as today
+for task in open_tasks():              # tasks whose run is "running"
     running = running_keys(task)       # active runs and reserved slots
     stop_dropped(task, running)        # a running item named in a DROP is stopped
     if idle(task, running):

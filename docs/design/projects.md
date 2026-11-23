@@ -43,7 +43,7 @@ $BLAST_HOME/
       tasks/
         t<n>/                                  one task: everything it owns (§4.2)
           board.jsonl                          its records (append-only)
-          settings.json                        how it runs (core/settings.py)
+          settings.json                        its state and how it runs (core/settings.py)
           refs/                                its companion files
 ```
 
@@ -68,7 +68,7 @@ A project carries `repos` (and `repo`, its primary/first entry), which is its de
 
 ### 4.2 Physical partition: a directory per project, a directory per task
 
-Each project has its own directory. Each task in it has its own directory, which holds everything the task owns: its records (`board.jsonl`), its run settings (`settings.json`) and its companion files (`refs/`).
+Each project has its own directory. Each task in it has its own directory, which holds everything the task owns: its records (`board.jsonl`), its state and run settings (`settings.json`) and its companion files (`refs/`).
 
 *Why:*
 - **Isolation by construction.** A record can't land on the wrong board because of a missing or wrong field, and a filter bug can't leak another project's or another task's records into a turn's context.
@@ -130,15 +130,21 @@ A number is claimed by creating its directory: `mkdir tasks/t<n>`, with n one pa
 
 ### 4.8 Refs
 
-| Ref | Resolves in |
-|---|---|
-| `t12.3`, `t12#3` | the board of task t12 in this project |
-| `refs/<task>/<file>` | `tasks/<task>/refs/<file>` in this project (traversal out of it is refused) |
-| `e_...` | shared LTM |
-| `MEMORY.md` | shared LTM view (rendered from the home root) |
-| `<project>:<any of the above>` | another project of the same home |
+Every `refs` entry on `TASK_CREATED`, `ITEM` (source/context references) and message records (`REPORT`, etc.) is a typed object `{"type": ..., "value": ...}` with optional `"relation"` (e.g. `"spec"`, `"follow-up"`, `"replaces"`), omitted when plain context:
 
-Every ref the code writes names its task: an attachment is `refs/<task>/<message id>-<suffix>.md`, or the copied file under its own name, and a run's diff is `refs/<task>/<item>.diff`. A ref string is an id, not a path, so it stays the same wherever the task's directory sits. An archived home resolves its own `refs/...` strings through its tag (§4.11).
+| `type` | `value` example | Resolves in |
+|---|---|---|
+| `file` | `docs/design/projects.md`, `refs/t12/t12.3-handoff.md`, `MEMORY.md` | repo-relative file in the project root, `tasks/<task>/refs/<file>` (traversal refused), or shared LTM view `MEMORY.md` |
+| `task` | `t12`, `blast:t12` | task `t12` in this project (or another project of the same home) |
+| `record` | `t12.3`, `t12#3`, `blast:t12.3` | the board of task `t12` in this project (or another project) |
+| `memory` | `e_a1b2c3` | shared LTM |
+| `pr` | `#128` | pull request reference |
+| `commit` | `c053ee5` | git commit SHA |
+| `url` | `https://...` | external URL |
+
+CLI `--ref` parses shorthand strings at the write boundary (`t12` → `task`, `t12.3`/`t12#3` → `record`, `e_...` → `memory`, `https://...` → `url`, paths/`MEMORY.md` → `file`; explicit prefix when needed: `pr:128`, `commit:c053ee5`, `follow-up:t46`). Readers switch on `ref["type"]` instead of guessing from string syntax.
+
+Every attachment the code writes names its task: `refs/<task>/<message id>-<suffix>.md`, or the copied file under its own name, and a run's diff is `refs/<task>/<item>.diff` (stored as `{"type": "file", "value": "refs/<task>/..."}`). An archived home resolves its own `refs/...` values through its tag (§4.11).
 
 *Why `:` and not `/`:* a `/` prefix cannot be told apart from a path (`benchmarks/ltm_eval.py`). A project id never contains `:`, and paths in practice don't.
 
@@ -176,7 +182,7 @@ A change that leaves records the new code would misread lands with a **cutover**
 | Tag | `board-v<N>` marks the last commit that reads generation N. |
 | Archive | `blast-server` stops, and `$BLAST_HOME` moves whole to `~/.blast-v<N>`. Nothing in it is rewritten. |
 | Merge | Code that only a new home can run, such as a layout change (generation 2's task directories, §4.2), merges now, while no server runs. The new home is created in the new layout, so no code moves files. |
-| New home | It gets the files in the table below, tasks are carried over by hand, and `blast-server` starts on it. |
+| New home | It gets the files in the table below, the carried tasks are converted into it, and `blast-server` starts on it. |
 | Delete | Every read path that exists only for a generation-N shape is deleted, with its tests and doc paragraphs. |
 
 Until the next cutover, a schema change may read the shapes it replaces, as work-item-forms §4 does at fold. The cutover deletes those paths. Several changes can share one cutover.
@@ -189,9 +195,9 @@ Until the next cutover, a schema change may read the shapes it replaces, as work
 | `settings.json` | copied when present |
 | `server.json`, `server.log`, `.scheduler.lock` | not copied (runtime state) |
 
-- **Tasks are carried by hand, under their own numbers.** Each project carries its open tasks and its highest-numbered task, open or closed. A carried task is declared afresh with `--task t<n>`, so `new_task_id` numbers every new task past the archive's highest. A number then names one task across generations, ids cited in commits and docs stay unambiguous, and `.worktrees/t<n>` never collides. No code is needed.
-- **An open task** keeps its `title`, `goal`, `constraints` and settings (`--auto`, `--worktree`, `--approve`, `--max-cost`). Its `--summary` / `--point` says what is done, what is pending, and which archive ids it continues (`board-v1 t46.4`, as plain text: an archive id does not resolve in the new home). An open question is restated in full, or replaced by the person's answer if they gave it before the cutover. Items are not copied: the planner, or the person, plans from the summary. The old task's worktree and branch are removed first (any changes in them are merged or saved under another branch name), so the carried task makes a fresh one from the current `HEAD`.
-- **A closed task** is declared with its `title` and `goal` and resolved at once, with its archive status. The resolution restates the archive's resolution and cites its id. A merged task records its merge again (`blast bb merged --commit`).
+- **Tasks are carried with their whole history, under their own numbers.** Each project carries its open tasks and its highest-numbered task, open or closed. Every message and event of a carried task goes over with its id, timestamp and author, in the new shapes, and so do its settings and its refs files. A number then names one task across generations, and an id names one record: `t46.3` in the new home is `t46.3` in the archive. `new_task_id` numbers every new task past the archive's highest, and `.worktrees/t<n>` never collides.
+- **A one-off conversion script does the carrying, and nothing else knows old shapes.** The script lives with the cutover's notes, never in `blast/`. It maps each old field to its new place (for generation 2: `target` → `goal`; `ITEM.payload` → `goal`, `constraints` and `why`; a string `summary` → `{title, points}`; `refs/<name>` → `refs/<task>/<name>`) and refuses any record it cannot map, so nothing is dropped silently. It does not convert the state patches (`ITEM_UPDATED`). It regenerates them with the new code's replay of the transition table, so the stored state agrees with the records by construction (`tests/shadow.py` `check_board`).
+- **Before converting**, no item is running, and an open task's worktree and branch are removed (any changes in them are merged or saved under another branch name), so the carried task makes a fresh worktree from the current `HEAD`. Open questions stay open as they were asked.
 - **The archive is read through its tag**, and only read: no agents, no writes. Its server runs beside the new home's, on its own port, so the two boards can be compared side by side.
 
   ```
@@ -205,11 +211,12 @@ Until the next cutover, a schema change may read the shapes it replaces, as work
 *Why:* read paths for old shapes pile up and never leave. Before the first cutover, a grep for legacy markers hits 105 lines in 19 files (vendored code excluded). Most of them are read paths for generation-1 records, in eight categories (`projects-plan.md`, Phase 3). Everyone who reads that code has to keep each of those branches in mind, and the tests that keep them alive build records that nothing writes. One cutover pays for any number of shape changes.
 
 *Rejected:*
-- Rewriting old records into the new shapes. It edits an append-only log, and the board no longer shows what was written.
+- Rewriting the old home's records into the new shapes in place. It edits an append-only log, and the board no longer shows what was written. Carried tasks are converted as copies; the archive keeps what was written.
+- Carrying a task as a fresh declaration with a summary of its history. The dashboard loses the task's story, and its ids stop naming the same records in both homes.
 - A version field and one upgrade step at load. The upgrade keeps every old shape forever. Some shapes also cannot be upgraded one record at a time: in an old `ITEM_UPDATED` patch, the keys of `form_values` are role fields or a container's child keys, depending on the item's role.
 - New code that skips old records. Old tasks would disappear from the dashboard and the CLI.
 
-*Accepted costs:* the new home starts with an empty LTM. Old ids open only in the archive. A carried task's item history stays in the archive, and its summary carries what matters.
+*Accepted costs:* the new home starts with an empty LTM. Tasks that are not carried open only in the archive. Each cutover writes its own conversion script, and throws it away.
 
 ## 5. API
 
@@ -233,7 +240,7 @@ CLI additions: `blast project init | ls | show | add-root | add-repo`, a global 
 - A write takes `LOCK_EX` on its task's `board.jsonl`, and no write spans two tasks. A reader takes `LOCK_SH` on each board it reads, one board at a time, so it sees each task in a consistent state but not the whole project at one instant.
 - Declaring claims its number with `mkdir tasks/t<n>` (§4.7), which needs no lock.
 - Registry changes (`init`, `add-root`) serialise on `projects/.lock`. `init` creates the project directory with `mkdir` (atomic), and `project.json` is written to a temp file and `os.replace`d.
-- `project.json` and each task's `settings.json` are the mutable files. They are configuration, not history, so they don't need an append-only log. A reader that hits a half-written or hand-broken `project.json` skips that project instead of failing the listing.
+- `project.json` and each task's `settings.json` are the mutable files. They hold the current configuration and task state; the board keeps the history, so they don't need an append-only log ([board-messages-events.md](board-messages-events.md), Task state and settings). A reader that hits a half-written or hand-broken `project.json` skips that project instead of failing the listing.
 - LTM is unchanged: `events.jsonl` and its sidecar are still single files under the home, shared by all projects.
 
 ## 7. Compatibility
