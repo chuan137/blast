@@ -18,6 +18,7 @@ import { Composer } from './composer.js';
 import { RightTimeline, RightTabs } from './right-timeline.js';
 import { Diff, changesKey, changesMenuOpen } from './changes.js';
 import { SettingsPage } from './settings-page.js';
+import { SpeakerMark, SpeakerName } from './blocks.js';
 
 // The page's script still calls these by bare name: put them where it looks
 Object.assign(window, lib);
@@ -43,6 +44,8 @@ window.blastUI = {
   renderStream(container, props) {
     render(html`<${Stream} ...${props} />`, container);
   },
+  // The goal message's avatar and name (the page's static head row): sp is lib speakerModel
+  renderSpeaker(mark, who, sp) { render(html`<${SpeakerMark} speaker=${sp} />`, mark); render(html`<${SpeakerName} speaker=${sp} />`, who); },
   renderTags(container, props) { render(html`<${TagChips} ...${props} />`, container); },
   renderConstraints(container, props) { render(html`<${Constraints} ...${props} />`, container); },
   // A task's typed source refs (projects.md §4.8): props { refs, ctx }

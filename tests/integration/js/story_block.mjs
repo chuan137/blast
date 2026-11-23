@@ -25,25 +25,30 @@ const model = (t, key) => {
 const draw = async (t, key) => {
   ui.renderStream(c, { taskId: 't', blocks: [{ key, kind: 'story', model: model(t, key) }], emptyHtml: '', ctx });
   await tick();
-  return c.querySelector('.sb');
+  return c.querySelector('.msg');
 };
 const click = (el) => el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 
 // criterion 3: an open human item with a form is one inline card in the story block
 let sb = await draw(task, 'q');
-assert.match(sb.querySelector('.sb-asker').textContent, /asks you/);
-assert.match(sb.querySelector('.sb-title').textContent, /Which port\?/);
+assert.match(sb.querySelector('.msg-chip.is-ask').textContent, /asks you/);
+assert.match(sb.querySelector('.msg-title').textContent, /Which port\?/);
 const card = sb.querySelector('.qc[data-card="q"]');
 assert.ok(card, 'the form card is drawn on the main timeline');
 assert.equal(card.querySelector('.qc-goal'), null, 'no duplicate goal line');
 assert.ok(card.querySelector('.qc-foot .qc-submit') && card.querySelector('.qc-foot .qc-discuss'), '[Submit] and [Discuss]');
-assert.match(sb.querySelector('.sb-thread-link').textContent, /2 in thread/, 'the thread link uses itemThread.messageCount');
-assert.equal(model(task, 'q').thread.label, '2 in thread');
+assert.match(sb.querySelector('.msg-chip.is-replies').textContent, /2 replies/, 'the replies chip uses itemThread.messageCount');
+assert.equal(model(task, 'q').thread.label, '2 replies');
 assert.equal(L.itemThread(task, 'q').messageCount, 2);
 
 // the title opens the item's thread
-click(sb.querySelector('.sb-title'));
+click(sb.querySelector('.msg-title'));
 assert.deepEqual(calls.pop(), ['open', 'q', undefined]);
+// the whole row opens it too, once: a click on the body, none on a control
+click(sb.querySelector('.msg-main'));
+assert.deepEqual(calls.splice(0), [['open', 'q', undefined]], 'the row opens the thread');
+click(sb.querySelector('.msg-title'));
+assert.equal(calls.splice(0).length, 1, 'the title click is not counted twice');
 // [Discuss] opens the thread and focuses its composer
 click(card.querySelector('.qc-discuss'));
 assert.deepEqual(calls.pop(), ['open', 'q', { focus: true }]);
@@ -63,9 +68,9 @@ di.state = 'done'; di.stored = 'done'; di.waits_for = null;
 done.turns[0].entries.push({ id: 't1.9', seq: 9, timestamp: 1100, kind: 'msg', action: 'REPORT', author: 'human', item: 'q', summary: { title: 'Use 8080 over tcp.', points: [] } });
 sb = await draw(done, 'q');
 assert.equal(sb.querySelector('.qc'), null, 'no form once answered');
-assert.match(sb.querySelector('.sb-asker').textContent, /asked/);
-assert.equal(sb.querySelector('.sb-mark').textContent, '✓');
-assert.match(sb.querySelector('.sb-out').textContent, /Use 8080 over tcp/);
+assert.match(sb.querySelector('.msg-chip.is-ask').textContent, /asked/);
+assert.equal(sb.querySelector('.msg-badge'), null, 'a done item carries no status badge');
+assert.match(sb.querySelector('.msg-text').textContent, /Use 8080 over tcp/);
 
 // criterion 4: no form, open: the text after the title and a Reply link; answered the old way (HUMAN_REPLY / RESOLVE): `↳ answer`
 const plain = { id: 't1', run: 'running', files: [], events: [],
@@ -75,16 +80,16 @@ const plain = { id: 't1', run: 'running', files: [], events: [],
     { key: 'planner@init', title: 'Plan', role: 'planner', state: 'done', after: [] }] };
 sb = await draw(plain, 'p');
 assert.equal(sb.querySelector('.qc'), null, 'no card without a form');
-assert.match(sb.querySelector('.sb-asker').textContent, /planner asks you/);
-assert.match(sb.querySelector('.sb-thread-link').textContent, /Reply/);
-click(sb.querySelector('.sb-thread-link'));
+assert.match(sb.querySelector('.msg-head').textContent, /planner.*asks you/);
+assert.equal(sb.querySelector('.msg-chip.is-replies'), null, 'nothing in the thread yet: no count');
+click(sb.querySelector('.msg-main'));
 assert.deepEqual(calls.pop(), ['open', 'p', { focus: true }]);
 const legacy = JSON.parse(JSON.stringify(plain));
 legacy.items[0].state = 'done'; legacy.items[0].stored = 'done'; legacy.items[0].waits_for = null;
 legacy.turns[0].entries.push({ id: 't1.2', seq: 2, timestamp: 1010, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'p', summary: { title: 'Yes, drop it.', points: [] } });
 sb = await draw(legacy, 'p');
-assert.match(sb.querySelector('.sb-out').textContent, /Yes, drop it/);
-assert.match(sb.querySelector('.sb-asker').textContent, /planner asked/);
+assert.match(sb.querySelector('.msg-text').textContent, /Yes, drop it/);
+assert.match(sb.querySelector('.msg-head').textContent, /planner.*asked/);
 
 // the asker falls back to the item's parent
 const viaParent = JSON.parse(JSON.stringify(plain));
@@ -95,14 +100,14 @@ assert.equal(L.askerOf(viaParent, { key: 'x' }).role, '');
 const withDiff = JSON.parse(JSON.stringify(legacy));
 withDiff.items[0].git = { files: [{ path: 'a.py', added: 2, deleted: 1 }], added: 2, deleted: 1, diff_ref: 'refs/t/p.diff' };
 sb = await draw(withDiff, 'p');
-assert.match(sb.querySelector('.sb-diff').textContent, /1 file.*\+2.*−1/);
+assert.match(sb.querySelector('.msg-diff').textContent, /1 file.*\+2.*−1/);
 assert.equal(sb.querySelector('details:not(.sb-spec)'), null, 'no inline diff block');
-click(sb.querySelector('.sb-diff'));
+click(sb.querySelector('.msg-diff'));
 assert.deepEqual(calls.pop(), ['diff', 'p', undefined]);
 delete withDiff.items[0].git.diff_ref;
 sb = await draw(withDiff, 'p');
-assert.equal(sb.querySelector('.sb-diff'), null);
-// a done worker's semantic outcome shows inline as a micro-icon before `.sb-out` text; no separate form row, findings fold, or attempt tag
+assert.equal(sb.querySelector('.msg-diff'), null);
+// a done worker's semantic outcome shows inline as a micro-icon before the `.msg-text` text; no separate form row, findings fold, or attempt tag
 {
   const t2 = JSON.parse(JSON.stringify(withDiff));
   const it = t2.items.find(i => i.key === 'p');
@@ -111,20 +116,20 @@ assert.equal(sb.querySelector('.sb-diff'), null);
     [{ name: 'locked_in', fill: 'creator' }]);
   sb = await draw(t2, 'p');
   assert.equal(sb.querySelector('.sb-form'), null, 'no separate form chips or findings fold on main timeline');
-  assert.equal(sb.querySelector('.sb-tag'), null, 'no attempt tag on done item');
-  const vFail = sb.querySelector('.sb-out .sb-verdict.is-fail');
+  assert.equal(sb.querySelector('.msg-chip.is-tag'), null, 'no attempt tag on done item');
+  const vFail = sb.querySelector('.msg-text .msg-verdict.is-fail');
   assert.ok(vFail && vFail.dataset.field === 'verdict' && vFail.textContent === '✕', 'fail verdict renders inline icon before output text');
   setForm({ verdict: 'pass' });
   sb = await draw(t2, 'p');
-  const vPass = sb.querySelector('.sb-out .sb-verdict.is-pass');
+  const vPass = sb.querySelector('.msg-text .msg-verdict.is-pass');
   assert.ok(vPass && vPass.dataset.field === 'verdict' && vPass.textContent === '✓');
   setForm({ recommendation: 'rework' });
   sb = await draw(t2, 'p');
-  const vWarn = sb.querySelector('.sb-out .sb-verdict.is-warn');
+  const vWarn = sb.querySelector('.msg-text .msg-verdict.is-warn');
   assert.ok(vWarn && vWarn.dataset.field === 'recommendation' && vWarn.textContent === '!');
   setForm({});
   sb = await draw(t2, 'p');
-  assert.equal(sb.querySelector('.sb-verdict'), null, 'N=0: no outcome icon when no semantic field');
+  assert.equal(sb.querySelector('.msg-verdict'), null, 'N=0: no outcome icon when no semantic field');
 }
 // yielded child items live in their parent's subthread (not top-level); open human / blocked descendants embed inside the parent
 {
@@ -150,11 +155,11 @@ assert.equal(sb.querySelector('.sb-diff'), null);
   const s = L.storyItems(ytask);
   assert.deepEqual(s.past.concat(s.future).filter(x => x.kind === 'block').map(x => x.it.key), ['review'], 'only top-level item appears on main stream');
   const rev = await draw(ytask, 'review');
-  assert.match(rev.querySelector(':scope > .sb-thread .sb-thread-link').textContent, /1 in thread/);
-  assert.equal(rev.querySelector(':scope > .sb-thread .sb-thread-note').textContent, 'explorer working…');
-  const emb = rev.querySelector('.sb-embedded');
+  assert.match(rev.querySelector(':scope > .msg-main > .msg-head .msg-chip.is-replies').textContent, /1 reply/);
+  assert.equal(rev.querySelector(':scope > .msg-main > .msg-head .msg-chip.is-blue').textContent, 'explorer working…');
+  const emb = rev.querySelector('.msg-embedded');
   assert.ok(emb && emb.querySelector('.qc[data-card="review/verify/ask"]'), 'open human descendant embeds inside top-level ancestor');
-  assert.match(emb.querySelector('.sb-asker').textContent, /explorer asks you/);
+  assert.match(emb.querySelector('.msg-head').textContent, /explorer.*asks you/);
   // once answered, embedded card disappears cleanly
   const ydone = JSON.parse(JSON.stringify(ytask));
   delete ydone._threadCounts;
@@ -163,7 +168,7 @@ assert.equal(sb.querySelector('.sb-diff'), null);
   ydone.items.find(i => i.key === 'review/verify').state = 'done';
   ydone.items.find(i => i.key === 'review').state = 'done';
   const revDone = await draw(ydone, 'review');
-  assert.equal(revDone.querySelector('.sb-embedded'), null, 'answered descendant is no longer embedded');
-  assert.equal(revDone.querySelector(':scope > .sb-thread .sb-thread-note'), null, 'no working note once child is done');
+  assert.equal(revDone.querySelector('.msg-embedded'), null, 'answered descendant is no longer embedded');
+  assert.equal(revDone.querySelector(':scope > .msg-main > .msg-head .msg-chip.is-blue'), null, 'no working note once child is done');
 }
 console.log('STORY OK');

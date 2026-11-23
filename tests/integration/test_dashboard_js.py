@@ -817,7 +817,7 @@ console.log(JSON.stringify({{
     assert res["open"]["role"] == "" and res["open"]["tag"] == ""
     # no buttons on the timeline: the thread link is the one way in (Resolve and Reject are in the thread)
     assert res["open"]["actions"] is None and res["open"]["acts"] is None and res["open"]["reply"] is True
-    assert res["open"]["thread"] == "1 in thread"                    # its reply is a turn of the conversation
+    assert res["open"]["thread"] == "1 reply"                    # its reply is a turn of the conversation
     assert res["done"]["ask"]["verb"] == "asked" and res["done"]["answer"] is None and "Use 10k." in res["done"]["body"]   # the legacy HUMAN_REPLY is the `↳` answer
     assert res["done"]["session"] == "cd /r && claude --resume s9"
     assert res["noBy"]["name"] == ""                                 # an older board: no asker is named
@@ -904,7 +904,7 @@ console.log(JSON.stringify({{
     assert res["status"]["text"] == "Unresolved · the agent could not answer · retry or write again"
     assert "fresh:Start fresh" in res["composer"] and res["composer"][-1] == "reply:Reply"   # a lost session offers Start fresh
     assert "resolve:Reply & resolve" in res["composer"]                                     # Reply & resolve sends at once; the note starts from the proposal
-    assert res["link"]["label"] == "4 in thread"
+    assert res["link"]["label"] == "4 replies"
     assert res["link"]["last"] == {"who": "Chuan", "text": "Hello?"}
 
 
@@ -965,7 +965,7 @@ console.log(JSON.stringify({{ c: {{count: c.count, answers: c.answers, last: c.l
 """)
     # 3 replies of the person (only the first has an answer) + 1 agent comment = 4 comments
     assert res["c"]["count"] == 4 and res["c"]["answers"] == 1
-    assert res["link"]["label"] == "4 in thread"
+    assert res["link"]["label"] == "4 replies"
     assert res["link"]["last"] == {"who": "Chuan", "text": "Hello?"} and res["row"] == 4
 
 
@@ -997,7 +997,7 @@ const th = itemThread(t, 'q');
 console.log(JSON.stringify({{ kinds: [...new Set(th.blocks.map(b => b.kind))].sort(), card: !!th.card, root: 'isRoot' in th, link: threadLink(t, itemByKey(t, 'q')).label,
   resolve: composerModel(t, itemByKey(t, 'q'), th).buttons.find(b => b.act === 'resolve').label }}));
 """)
-    assert res["kinds"] == ["comment", "reply"] and not res["root"] and res["card"] and res["link"] == "4 in thread"
+    assert res["kinds"] == ["comment", "reply"] and not res["root"] and res["card"] and res["link"] == "4 replies"
     assert res["resolve"] == "Reply & resolve"
 
 
@@ -1194,7 +1194,7 @@ def test_zero_change_diffs_merge_events_and_auto_close_result_summary():
     res = _run_node(f"""
 const t = {json.dumps(task)};
 const arts = k => threadArtifacts(itemByKey(t, k), itemThread(t, k)).filter(a => a.diff).map(a => a.path);
-const lead = (summary) => {{ const e = {{ ...t.turns[0].entries[3], summary }}; return renderResolveResult(t, e, {{}}).model.bodyHtml; }};
+const lead = (summary) => {{ const e = {{ ...t.turns[0].entries[3], summary }}; const m = renderResolveResult(t, e, {{}}).model; return m.title + ' ' + m.bodyHtml; }};   // the headline is the title, its points the body
 console.log(JSON.stringify({{
   audit: arts('audit'), doc: arts('doc'),
   merge: changeText({{ changes: {{ merge: {{ commit: '2172036abcdef', branch: 'blast/t34' }} }} }}),
@@ -1295,7 +1295,7 @@ console.log(JSON.stringify({pastKeys, story, rows, depths, parentThread: renderS
     assert res["story"]["review-2"] == "09:08 AM" and res["story"]["review-2/suite"] == "09:10 AM"
     assert res["rows"] == res["story"]
     assert res["depths"] == {"review-2": 0, "review-2/suite": 1}  # right timeline keeps indented tree
-    assert res["parentThread"]["label"] == "1 in thread"
+    assert res["parentThread"]["label"] == "1 reply"
     assert [p["name"] for p in res["parentThread"]["people"]] == ["reviewer"]
 
 

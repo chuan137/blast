@@ -75,6 +75,9 @@
       --accent-purple: #8b5cf6;
       --accent-pink: #db2777;
       --accent-cyan: #0891b2;
+      --fs-body: 14px;  /* one type scale for the message row, the Timeline and the diff panel */
+      --fs-meta: 12px;
+      --fs-small: 11px;
       --person: #d97706;  /* you: not one of the agents' blue, purple, green or pink */
       --code-fg: #27272a;
       --code-bg: rgba(0, 0, 0, 0.045);
@@ -290,8 +293,6 @@
     .rich code { padding: 0 3px; margin: 0; word-break: keep-all; border-radius: 5px; background: var(--code-bg); border: 1px solid var(--code-border);
       color: var(--code-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 500; }
     .rich .hl-loc { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 500; color: var(--accent-amber); }
-    .sb-result .rich code { background: color-mix(in srgb, var(--accent-green) 14%, var(--bg-surface));
-      border-color: color-mix(in srgb, var(--accent-green) 32%, transparent); color: var(--text-main); font-weight: 600; }
     .rich pre { padding: 10px 12px; border-radius: 8px; background: var(--bg-elevated); overflow-x: auto; }
     .rich pre code { padding: 0; background: none; border: 0; color: var(--text-sub); font-weight: 400; }
     .rich blockquote { padding-left: 10px; border-left: 2px solid var(--border-medium); }
@@ -301,81 +302,183 @@
     .rich th, .rich td { padding: 4px 8px; border: 1px solid var(--border-subtle); text-align: left; }
     .rich th { font-weight: 500; color: var(--text-main); }
     .rich a { color: var(--accent-blue); text-decoration: underline; text-underline-offset: 2px; }
-    /* ---- Deliberation stream: a chat log, not a stack of cards. Messages hang
-       off an avatar gutter; decider checks and other board events are one quiet
-       line between them. ---- */
-    /* One left column for the whole thread: avatars, item markers and the rail share its centre, and all text
-       starts at the same edge (gutter + gap). */
-    .stream, .brief { --gutter: 28px; --gap: 12px; --rail: calc(var(--gutter) / 2); --text-x: calc(var(--gutter) + var(--gap)); }
+    /* ---- The message row: ONE component (blocks.js Message) draws the main thread, the sub thread and the Changes timeline.
+       Gutter: avatar (a rounded square in the speaker's hue). Head: name in that hue, muted time, status and verdict chips.
+       Body: title (600), then the output in full ink, one size. Attachments, replies and details hang under it; the actions float on hover.
+       .is-cont groups a speaker's next message (time on hover in the gutter); .is-compact is the 20px form of the Timeline. ---- */
+    .stream, .brief, .th-view, .rt-list { --gutter: 32px; --gap: 10px; --text-x: calc(var(--gutter) + var(--gap)); }
     .msg, .evt { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); column-gap: var(--gap);
-      margin-left: -8px; margin-right: -8px; padding-left: 8px; padding-right: 8px; border-radius: 10px; }
-    .msg { padding-top: 6px; padding-bottom: 6px; }
-    .msg + .msg { margin-top: 12px; }
-    .msg.is-cont { margin-top: 0; }
-    .msg-gutter { display: flex; justify-content: center; padding-top: 1px; }
-    .stream .msg, .stream .evt, .stream .sb { position: relative; }
-    .msg-dot { width: 8px; height: 8px; margin-top: 7px; border-radius: 999px; background: var(--hue); box-shadow: 0 0 0 5px var(--bg-canvas); }
-    .face { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin-top: 0; border-radius: 999px;
-      font-size: 9.5px; font-weight: 700; letter-spacing: .02em; color: var(--person);
-      background: color-mix(in srgb, var(--person) 15%, var(--bg-canvas)); box-shadow: 0 0 0 4px var(--bg-canvas); }
-    .face svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-    /* A person's words: the only faces on the page, on a light card */
-    /* same edges as the other cards: no bleed, the 1px border taken off the gutter so the face stays on the rail */
-    .msg.is-person { margin: 10px 0; padding: 9px 11px 9px 0; border-radius: 11px;
-      grid-template-columns: calc(var(--gutter) - 2px) minmax(0, 1fr); column-gap: calc(var(--gap) + 1px);
-      border: 1px solid color-mix(in srgb, var(--person) 24%, transparent);
-      background: color-mix(in srgb, var(--person) 5%, var(--bg-surface)); }
-    .msg.is-person::before { display: none; }
-    .msg.is-person .face { box-shadow: none; }
-    .msg-who { flex-shrink: 0; white-space: nowrap; font-size: 11.5px; line-height: 18px; padding: 0 7px; border-radius: 999px;
-      color: var(--hue); background: color-mix(in srgb, var(--hue) 12%, transparent); }
-    .msg-via { flex-shrink: 0; font-size: 12px; color: var(--text-faint); white-space: nowrap; }
-    .avatar { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 999px;
-      font-size: 11px; font-weight: 600; letter-spacing: .02em; color: var(--hue);
-      background: color-mix(in srgb, var(--hue) 16%, transparent); }
+      margin-left: -8px; margin-right: -8px; padding-left: 8px; padding-right: 8px; border-radius: 8px; }
+    .msg { position: relative; padding-top: 6px; padding-bottom: 6px; }
+    .msg + .msg { margin-top: 2px; }
+    .msg.is-cont { margin-top: 0; padding-top: 1px; padding-bottom: 1px; }
+    .msg:hover { background: var(--bg-elevated); }
+    .msg.st-you, .msg.st-blocked { background: color-mix(in srgb, var(--accent-amber) 7%, transparent); }
+    .msg.st-you:hover, .msg.st-blocked:hover { background: color-mix(in srgb, var(--accent-amber) 12%, transparent); }
+    .stream .msg, .stream .evt { position: relative; }
+    .msg > .ac-anchor { position: absolute; }   /* jump targets take no grid cell */
+    .msg-gutter { display: flex; flex-direction: column; align-items: center; padding-top: 2px; }
+    .msg-avatar { display: grid; place-items: center; flex: none; width: var(--gutter); height: var(--gutter); border-radius: 8px; background: color-mix(in srgb, var(--hue) 16%, transparent);
+      color: var(--hue); font-size: var(--fs-body); font-weight: 700; line-height: 1; user-select: none; }
+    .msg-avatar svg { width: 58%; height: 58%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .msg.is-compact { --gutter: 20px; --gap: 8px; padding-top: 4px; padding-bottom: 4px; }
+    .msg.is-compact .msg-avatar { border-radius: 5px; font-size: var(--fs-small); }
+    .msg.st-planned .msg-avatar { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hue) 45%, transparent); opacity: .7; }
+    .msg.st-dropped .msg-avatar { opacity: .4; }
+    .msg.st-running .msg-avatar, .msg.is-running .msg-avatar { animation: msg-pulse 2.4s ease-in-out infinite; }
+    @keyframes msg-pulse { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--hue) 22%, transparent); } }
+    @media (prefers-reduced-motion: reduce) { .msg.st-running .msg-avatar, .msg.is-running .msg-avatar { animation: none; } }
     .msg-main { min-width: 0; }
-    .msg-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; height: 22px; line-height: 22px; }
-    .msg-author { min-width: 0; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .msg-kind { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; font-size: 12px; color: var(--text-faint); white-space: nowrap; }
-    .msg-time { flex-shrink: 0; font-size: 12px; color: var(--text-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .msg-id { margin-left: auto; flex-shrink: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
-      color: var(--text-faint); opacity: 0; transition: opacity .15s, color .15s; }
+    .msg-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; line-height: 20px; }
+    .msg-name { min-width: 0; font-weight: 700; color: var(--hue); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .msg-via, .msg-kind, .msg-time, .msg-decl { flex-shrink: 0; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
+    .msg-time { font-variant-numeric: tabular-nums; }
+    .msg-model, .msg-id { flex-shrink: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-small); color: var(--text-faint); white-space: nowrap; }
+    .msg-id { margin-left: auto; opacity: 0; transition: opacity .15s, color .15s; }
     .msg:hover .msg-id, .msg-id:focus-visible { opacity: 1; }
     .msg-id:hover { color: var(--text-main); }
-    /* The message itself: brighter and a touch larger than everything around it */
-    .msg-text { position: relative; max-height: calc(1.65em * 6); overflow: hidden; margin-top: 1px; font-size: 14px; line-height: 1.65;
-      color: var(--text-body); user-select: text; }
-    .msg-text .rich > p:first-child { color: inherit; }
-    .msg-text .rich + .rich { margin-top: 8px; }
-    .msg-text .rich-empty { color: var(--text-faint); font-style: italic; }
+    .msg-time.is-hover { display: none; line-height: 20px; font-size: var(--fs-small); }
+    .msg:hover .msg-time.is-hover { display: block; }
+    .msg-decl a { color: inherit; text-decoration: none; }
+    .msg-decl a:hover { text-decoration: underline; text-underline-offset: 2px; }
+    /* status, verdict and merge state: small pills next to the time (--c: their colour) */
+    .msg-badge, .msg-chip { --c: var(--text-sub); display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; padding: 0 7px; border-radius: 999px; white-space: nowrap;
+      font-size: var(--fs-small); font-weight: 600; line-height: 17px; color: var(--c); background: color-mix(in srgb, var(--c) 12%, transparent); }
+    .msg-chip code, .msg-chip.is-tag { font-weight: 500; }
+    .msg-chip code { padding: 0; border: 0; background: none; color: inherit; font-size: inherit; }
+    .msg-badge :is(.dots) i { background: currentColor; }
+    :is(.msg-badge, .msg-chip):is(.is-done, .is-pass, .is-merge, .is-green) { --c: var(--accent-green); }
+    :is(.msg-badge, .msg-chip):is(.is-running, .is-blue, .is-replies) { --c: var(--accent-blue); }
+    :is(.msg-badge, .msg-chip):is(.is-amber, .is-blocked, .is-you, .is-open, .is-warn, .is-ask, .is-bad) { --c: var(--accent-amber); }
+    :is(.msg-badge, .msg-chip).is-fail { --c: var(--accent-pink); }
+    :is(.msg-badge, .msg-chip):is(.is-off, .is-dropped, .is-planned, .is-tag) { --c: var(--text-faint); }
+    /* the title, then the output: one size, full ink */
+    .msg-title { font-size: var(--fs-body); font-weight: 600; line-height: 1.5; color: var(--text-main); overflow-wrap: anywhere; }
+    a.msg-title { display: block; text-decoration: none; cursor: pointer; }
+    .msg.is-clickable { cursor: pointer; }
+    .msg.st-dropped .msg-title { color: var(--text-faint); text-decoration: line-through; }
+    .msg-text, .msg-quote { overflow-wrap: anywhere; }
+    .msg-text { position: relative; max-height: calc(1.55em * 6); overflow: hidden; margin-top: 2px; font-size: var(--fs-body); line-height: 1.55; color: var(--text-main); user-select: text; }
+    .msg-title + .msg-text { margin-top: 0; }
+    .msg-text.is-full { max-height: none; overflow: visible; }
+    .msg-text .rich p, .msg-text p { margin: 0; }
+    .msg-text .rich > * + * { margin-top: 6px; }
+    .msg-text .rich + .rich { margin-top: 6px; }
+    .msg-text .rich-empty, .msg-muted { color: var(--text-faint); }
+    .msg-muted { font-size: var(--fs-meta); }
     /* Only the last visible line fades, so cut-off text never looks like dim metadata */
-    .msg-text.is-clamped { cursor: pointer; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.65em), transparent);
-      mask-image: linear-gradient(to bottom, #000 calc(100% - 1.65em), transparent); }
+    .msg-text.is-clamped { cursor: pointer; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.55em), transparent);
+      mask-image: linear-gradient(to bottom, #000 calc(100% - 1.55em), transparent); }
     .msg.is-open .msg-text { max-height: none; cursor: auto; -webkit-mask-image: none; mask-image: none; }
-    .msg-more { display: none; align-items: center; gap: 4px; margin-top: 2px; font-size: 12px; color: var(--text-faint); }
+    .msg-more { display: none; align-items: center; gap: 4px; margin-top: 2px; font-size: var(--fs-meta); color: var(--text-faint); }
     .msg-more:hover { color: var(--text-main); }
     .msg-more svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
     .msg.is-open .msg-more svg { transform: rotate(180deg); }
     .msg.has-more .msg-more, .msg.has-meta .msg-more { display: inline-flex; }
     .msg-more .less, .msg.is-open .msg-more .more, .msg:not(.has-more) .msg-more .more { display: none; }
     .msg.is-open .msg-more .less { display: inline; }
-    /* Folded metadata: a count on the control line; opening the message shows it */
     .msg.has-more .msg-more .cnt::before { content: '\00b7'; margin: 0 6px 0 2px; }
     .msg.is-open .msg-more .cnt { display: none; }
     .msg.has-meta:not(.is-open) .msg-meta { display: none; }
+    /* long structured output (findings, a proposed conclusion, a quoted reply): a quoted block in the same body size */
+    .msg-quote, .msg-fail, .msg-blocked, .msg-answer { margin-top: 6px; padding-left: 10px; border-left: 3px solid var(--border-medium); font-size: var(--fs-body); line-height: 1.55; color: var(--text-main); user-select: text; }
+    .msg-quote { white-space: pre-wrap; }
+    .msg-quote .rich, .msg-quote .rich * { white-space: normal; }
+    .msg-quote .src { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-small); color: var(--text-faint); white-space: normal; }
+    .msg-quote-l { display: block; font-size: var(--fs-small); font-weight: 600; color: var(--text-faint); }
+    .msg-blocked, .msg-fail { border-left-color: var(--accent-amber); }
+    .msg-blocked b { color: var(--accent-amber); font-weight: 600; }
+    .msg-fail { border-left-color: var(--accent-pink); }
+    .msg-fail-h b { color: var(--accent-pink); font-weight: 600; }
+    .msg-fail-hint { margin-top: 4px; font-size: var(--fs-meta); color: var(--text-faint); }
+    .msg-answer { display: flex; align-items: baseline; gap: 8px; border-left-color: var(--person); }
+    .msg-answer .msg-text { margin: 0; min-width: 0; }
+    .msg-verdict { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; margin-right: 2px; border-radius: 999px; font-style: normal; font-size: 10px; font-weight: 700; line-height: 1; vertical-align: 1px;
+      color: var(--text-sub); background: var(--bg-elevated); }
+    .msg-verdict.is-pass { color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 14%, transparent); }
+    .msg-verdict.is-fail { color: var(--accent-pink); background: color-mix(in srgb, var(--accent-pink) 14%, transparent); }
+    .msg-verdict.is-warn { color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 16%, transparent); }
+    /* attachments: file links, the diff stat, a result's footer: small cards under the body, never in the header */
+    .msg-attach, .sr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; min-width: 0; }
+    .msg-files, .sr-files { display: contents; }
+    .msg-attach .file-link, .msg-diff, .sr-stat { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 9px; border: 1px solid var(--border-medium); border-radius: 8px;
+      background: var(--bg-surface); font-size: var(--fs-meta); line-height: 18px; color: var(--text-sub); }
+    .msg-attach button.file-link, .msg-diff, .sr-stat { cursor: pointer; }
+    .msg-attach button.file-link:hover, .msg-diff:hover, .sr-stat:hover { color: var(--text-main); border-color: var(--text-faint); text-decoration: none; }
+    .msg-diff:focus-visible, .sr-stat:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 1px; }
+    .msg-diff, .sr-stat { font-variant-numeric: tabular-nums; }
+    .sr-stat { flex-wrap: wrap; gap: 2px 8px; text-align: left; }
+    .msg-diff .dv-a, .sr-stat .dv-a { color: var(--diff-add-fg); } .msg-diff .dv-d, .sr-stat .dv-d { color: var(--diff-del-fg); }
+    .msg-meta { margin-top: 8px; font-size: var(--fs-small); line-height: 18px; color: var(--text-faint); }
+    .msg-facts { display: flex; flex-wrap: wrap; gap: 0 14px; font-variant-numeric: tabular-nums; }
+    .msg-facts b { font-weight: 400; color: var(--text-sub); }
+    /* turn metadata: one muted line, shown on hover or focus (the space stays, so rows do not jump) */
+    .msg-details { margin-top: 4px; font-size: var(--fs-small); line-height: 16px; color: var(--text-faint); font-variant-numeric: tabular-nums; opacity: 0; transition: opacity .15s; }
+    .msg:hover .msg-details, .msg:focus-within .msg-details { opacity: 1; }
+    .th-next { color: var(--text-sub); text-decoration: none; }
+    a.th-next:hover { text-decoration: underline; }
+    .th-copy { font-size: var(--fs-small); color: var(--text-faint); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0 4px; margin-left: 2px; }
+    .th-copy:hover { color: var(--text-main); }
+    /* the floating actions (Slack's message toolbar): copy session, open the thread, open the diff */
+    .msg-tools { position: absolute; top: -14px; right: 8px; z-index: 4; display: none; gap: 2px; padding: 2px; border: 1px solid var(--border-medium); border-radius: 8px; background: var(--bg-surface); }
+    .msg:hover > .msg-tools, .msg-tools:focus-within { display: flex; }
+    .msg-tools button { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 7px; border-radius: 6px; font-size: var(--fs-meta); color: var(--text-sub); }
+    .msg-tools button:hover { background: var(--bg-elevated); color: var(--text-main); }
+    .msg-tools svg, .msg-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    /* an item that needs a person: buttons under its text. Words (reply, reject, drop) are written in its thread. */
+    .msg-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+    .msg-btn { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px; border-radius: 7px; font-size: var(--fs-meta); font-weight: 500;
+      border: 1px solid var(--border-medium); background: var(--bg-surface); color: var(--text-main); cursor: pointer; }
+    .msg-btn:hover { border-color: var(--text-faint); }
+    .msg-btn.is-primary { background: var(--text-main); border-color: var(--text-main); color: var(--bg-canvas); }
+    .msg-btn.is-ghost { border-color: transparent; background: transparent; color: var(--text-faint); }
+    .msg-btn.is-ghost:hover { color: var(--text-main); }
+    .msg-asks b { font-weight: 600; }
+    .msg-embedded { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; padding-left: 8px; border-left: 2px solid var(--border-subtle); }
+    .msg-embedded > .msg { margin-left: 0; margin-right: 0; }
+    .msg-card .qc { margin: 2px 0 0; }
+    .msg-out { margin-top: 8px; }
+    .msg-out-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 4px; }
+    .msg-wait { display: flex; align-items: center; gap: 6px; }
+    .msg-priors { margin-top: 6px; }
+    .th-convo > .msg-priors { margin-left: var(--text-x); }
+    .msg-fold-btn { margin-left: auto; font-size: var(--fs-small); color: var(--text-faint); }
+    .msg-fold-btn:hover { color: var(--text-main); }
+    .msg.is-folded { cursor: pointer; }
+    .msg.is-folded .msg-head { flex-wrap: nowrap; }
+    .msg-fold-pv { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-meta); color: var(--text-faint); }
+    /* a system line between messages ("4 replies", a session, a note): a label, then a rule */
+    .msg-divider { display: flex; align-items: center; gap: 12px; margin: 10px 0 4px; font-size: var(--fs-meta); color: var(--text-faint); }
+    .msg-divider::after { content: ''; flex: 1; height: 1px; background: var(--border-subtle); }
+    .msg-divider.is-warn { color: var(--accent-amber); }
+    .msg-sys { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; margin: 4px 0 4px calc(var(--gutter) + var(--gap)); font-size: var(--fs-meta); color: var(--text-faint); }
+    .msg-sys.is-fail > span:first-child { color: var(--accent-amber); }
+    .msg-sys-why { max-width: 60ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .msg-sys-btn { color: var(--accent-blue); font-weight: 600; }
+    .msg-sys-btn:hover { text-decoration: underline; text-underline-offset: 2px; }
+    /* Planned work is one quiet line; the logic steps of the planner dissolve once work steps exist (View menu, P) */
+    .msg.st-planned .msg-text { display: none; }
+    .msg.st-planned .msg-title { color: var(--text-sub); font-weight: 500; }
+    body:not(.show-logic) .stream:has(.msg:not(.is-logic)) .msg.is-logic, body.hide-logic .msg.is-logic, body.hide-logic .stream .evt { display: none; }
+    .msg.is-logic .msg-title, .msg.is-logic .msg-text { font-size: var(--fs-meta); color: var(--text-faint); font-weight: 400; }
+    /* The Changes tab's Timeline: the same row, compact. Avatar 20px; name, time, badge and the title share one line; what follows is one quiet line each. */
+    .msg.is-compact .msg-main { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+    .msg.is-compact .msg-head { display: contents; }
+    .msg.is-compact .msg-main > :not(.msg-head):not(.msg-title) { flex: 0 0 100%; min-width: 0; }
+    .msg.is-compact .msg-name, .msg.is-compact .msg-title { font-size: var(--fs-meta); }
+    .msg.is-compact .msg-title { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .msg.is-compact .msg-fold-pv { flex: 1 1 0; }
+    .msg.is-folded .msg-main { flex-wrap: nowrap; }
+    .msg.is-row { cursor: pointer; }
+    .msg.is-row.is-open { background: var(--bg-elevated); box-shadow: inset 3px 0 0 var(--accent-blue); }
+    .msg.is-nested { margin-left: calc(var(--depth, 0) * 14px - 8px); }
+    .msg.is-planned .msg-title { color: var(--text-sub); font-weight: 500; }
+    .rt-fold { width: 16px; padding: 0; font-size: var(--fs-meta); line-height: 1; text-align: center; color: var(--text-sub); cursor: pointer; flex-shrink: 0; }
+
     /* Day dividers: dates live here, so headers carry only the clock */
     .day-sep { display: flex; align-items: center; gap: 12px; margin: 20px 0 14px; font-size: 11px; color: var(--text-faint); }
     .day-sep::before, .day-sep::after { content: ''; flex: 1; height: 1px; background: var(--border-subtle); }
     .stream > .day-sep:first-child { margin-top: 0; }
-    /* Metadata under the text: small, dim, monospace, so it never reads as prose */
-    .msg-meta { margin-top: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 18px; color: var(--text-faint); }
-    .msg-facts { display: flex; flex-wrap: wrap; gap: 0 14px; font-variant-numeric: tabular-nums; }
-    .msg-facts b { font-weight: 400; color: var(--text-sub); }
-    .msg-files { display: flex; flex-wrap: wrap; gap: 0 16px; }
-    .msg-facts + .msg-files { margin-top: 4px; }
-    .msg-files .file-link { color: var(--text-faint); }
-    .msg-files button.file-link:hover { color: var(--text-main); }
-    .msg-files .file-link svg { width: 13px; height: 13px; }
 
     /* Board events (decider checks, budget changes, reopenings): one line in the
        stream, click to read the full text. A STOP stays open and reads brighter. */
@@ -417,147 +520,10 @@
     @keyframes dot-pulse { 0%, 80%, 100% { opacity: .2; } 40% { opacity: 1; } }
     @media (prefers-reduced-motion: reduce) { .evt.is-working .dots i { animation: none; } }
 
-    /* Item tasks read as a story: steps hang off a vertical spine in time order; logic steps
-       (planner routing) dissolve once work steps exist; real work steps show their findings
-       and files; the closing Result is a prominent hero card at the bottom. */
-    .msg-model { flex-shrink: 0; font-size: 11.5px; color: var(--text-faint); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
-    /* every .sb has a 1px border (transparent unless it is a card): offsets below allow for it */
-    .sb { position: relative; margin: 0; padding: 12px 12px 16px calc(var(--text-x) - 1px); border-radius: 10px; border: 1px solid transparent; background: transparent; }
-    .sb-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 13px; line-height: 20px; }
-    .sb-mark { position: absolute; left: calc(var(--rail) - 9px); top: 15px; width: 16px; height: 14px; line-height: 14px; text-align: center;
-      font-style: normal; font-size: 12px; color: var(--sb-hue); background: var(--bg-canvas); z-index: 1; }
-    .sb-mark .dots { transform: translateY(-2px); }
-    .sb-title { min-width: 0; flex: 1 1 8em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; font-size: 14px; font-weight: 600; color: var(--text-main); }
-    .sb-who { flex-shrink: 0; white-space: nowrap; font-size: 11.5px; padding: 0 6px; border-radius: 999px; color: var(--sb-hue, var(--text-sub));
-      background: color-mix(in srgb, var(--sb-hue, var(--text-sub)) 12%, transparent); }
-    .sb-tag { flex-shrink: 0; white-space: nowrap; font-size: 11px; color: var(--text-faint); }
-    .sb-done .sb-mark { color: var(--accent-green); }
-    .sb-done .sb-out { padding: 2px 0 2px 19px; }   /* 19px = the arrow (13px) + its gap (6px): wrapped lines and further paragraphs hang behind it */
-    .sb-done .sb-out > .rich > p:first-child,
-    .sb-done .sb-out > p:first-child { text-indent: -19px; }
-    .sb-done .sb-out > .rich > p:first-child::before,
-    .sb-done .sb-out > p:first-child::before { content: ''; display: inline-block; width: 13px; height: 13px; margin-right: 6px; vertical-align: -2px; background-color: var(--text-faint);
-      -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg transform='scale(-1,-1) translate(-24,-24)'%3E%3Cpath d='M9 14l-5-5 5-5'/%3E%3Cpath d='M4 9h10a6 6 0 016 6v4'/%3E%3C/g%3E%3C/svg%3E") center / 13px no-repeat;
-      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg transform='scale(-1,-1) translate(-24,-24)'%3E%3Cpath d='M9 14l-5-5 5-5'/%3E%3Cpath d='M4 9h10a6 6 0 016 6v4'/%3E%3C/g%3E%3C/svg%3E") center / 13px no-repeat; }
-    .sb-meta { flex-shrink: 0; font-size: 11.5px; color: var(--text-faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .sb-answer { margin-top: 6px; }
-    .sb-answer .msg-author { font-size: 12px; font-weight: 600; margin-right: 6px; }
-    .sb-out { margin: 5px 0 0 0; font-size: 12.5px; font-weight: 450; line-height: 1.65; color: var(--text-body); user-select: text; }
-    .sb-out p, .sb-out .rich p { margin: 0; }
-    .sb-out .rich > p:first-child { color: inherit; }
-    .sb-out .rich > * + * { margin-top: 5px; }
-    .sb-out .rich + .rich { margin-top: 6px; }
-    /* An item that needs a person: buttons on its card. Words (reply, reject, drop) are written in its thread. */
-    .sb-actions { margin-top: 10px; display: flex; align-items: center; gap: 6px; }
-    .sb-btn { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px; border-radius: 7px; font-size: 12.5px; font-weight: 500;
-      border: 1px solid var(--border-medium); background: var(--bg-surface); color: var(--text-main); cursor: pointer; }
-    .sb-btn:hover { border-color: var(--text-faint); }
-    .sb-btn svg, .sb-thread-link svg, .sb-hover svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-    .sb-btn.is-primary { background: var(--text-main); border-color: var(--text-main); color: var(--bg-canvas); }
-    .sb-btn.is-ghost { border-color: transparent; background: transparent; color: var(--text-faint); }
-    .sb-btn.is-ghost:hover { color: var(--text-main); }
-    .sb-files { margin: 8px 0 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
-    /* Tier 1: Logic / planner routing steps — hidden by default once real steps exist; toggled via View menu (P) */
-    .sb-logic { padding-top: 3px; padding-bottom: 5px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
-    body:not(.show-logic) .stream:has(.sb:not(.sb-logic)) .sb-logic { display: none; }
-    body.hide-logic .sb-logic, body.hide-logic .stream .evt { display: none; }  /* P pressed off: hide planner steps and event lines outright */
-    .sb-logic .sb-mark { top: 6px; font-size: 10px; color: var(--text-faint); }
-    .sb-logic .sb-head { display: contents; font-size: 12px; }
-    .sb-logic .sb-title { font-size: 12px; font-weight: 400; color: var(--text-faint); }
-    .sb-logic .sb-who, .sb-logic .sb-tag, .sb-logic .sb-key { display: none; }
-    .sb-logic .sb-out { margin: 0; font-size: 12px; line-height: 20px; color: var(--text-faint); }
-    .sb-logic .sb-out::before { content: '· '; }
-    .sb-logic .sb-out p, .sb-logic .sb-out .rich { display: inline; }
-    .sb-logic .sb-meta { order: 99; }
-    /* Tier 2: Planned, Running, Needs-You, Blocked, Dropped */
-    .sb-planned { padding-top: 10px; padding-bottom: 12px; }
-    .sb-planned .sb-mark { top: 13px; color: var(--text-faint); }
-    .sb-planned.sb-ready .sb-mark { color: var(--accent-blue); }
-    .sb-planned .sb-title { font-size: 13.5px; font-weight: 500; color: var(--text-main); }
-    .sb-running { margin: 10px 0; padding: 12px 14px 14px calc(var(--text-x) - 1px); background: color-mix(in srgb, var(--accent-blue) 5%, var(--bg-surface));
-      border-color: color-mix(in srgb, var(--accent-blue) 35%, transparent); animation: sb-glow 2.4s ease-in-out infinite; }
-    .sb-running .sb-mark { left: calc(var(--rail) - 10px); top: 15px; width: 18px; background: transparent; }
-    .sb-running .sb-tag { color: var(--accent-blue); }
-    .sb-running .dots i { background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
-    .sb-running .dots i:nth-child(2) { animation-delay: .16s; }
-    .sb-running .dots i:nth-child(3) { animation-delay: .32s; }
-    @keyframes sb-glow { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-blue) 12%, transparent); } }
-    /* an item that waits for a person is a plain block: its amber ? marker is the whole signal */
-    .sb-you { --sb-hue: var(--accent-amber) !important; }
-    .sb-asks { margin-top: 6px; }
-    /* a blocked item is a plain block too (no card, no tint): its amber ! marker and tag say it */
-    .sb-blocked { --sb-hue: var(--accent-amber) !important; }
-    .sb-blocked .sb-tag, .sb-you .sb-tag { color: var(--accent-amber); }
-    .sb-blocked .sb-mark, .sb-you .sb-mark { left: calc(var(--rail) - 9px); top: 15px; background: transparent; }
-    .sb-prior { padding-top: 6px; padding-bottom: 8px; }
-    .sb-prior .sb-head { cursor: pointer; }
-    .sb-prior .sb-mark { top: 9px; color: var(--accent-amber); }
-    .sb-prior .sb-title { font-size: 13px; font-weight: 500; color: var(--text-sub); flex-shrink: 0; }
-    .sb-prior .sb-head:hover .sb-title, .sb-prior.is-open .sb-title { color: var(--text-main); }
-    .sb-prior .sb-tag { color: var(--accent-amber); }
-    .sb-prior-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text-faint); }
-    .sb-prior-preview::before { content: '· '; }
-    .sb-prior.is-open .sb-prior-preview { display: none; }
-    .sb-prior-chev { display: inline-block; margin-left: 5px; font-size: 10px; color: var(--text-faint); transition: transform .15s; }
-    .sb-prior.is-open .sb-prior-chev { transform: rotate(90deg); }
-    .sb-prior .sb-meta { margin-left: auto; }  /* earlier attempts keep theirs at the right, by the chevron */
-    .sb-prior .sb-out { display: none; margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); font-size: 13px; }
-    .sb-prior.is-open .sb-out { display: block; }
-    .sb-prior-retry { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--border-subtle); }
-    .sb-dropped { padding-top: 2px; padding-bottom: 2px; }
-    .sb-dropped .sb-mark { top: 5px; color: var(--text-faint); }
-    .sb-dropped .sb-title { font-size: 12.5px; font-weight: 400; color: var(--text-faint); text-decoration: line-through; }
-    /* Tier 3: The Real Result — hero card at the bottom of the storyline */
-    .sb-result { --sb-hue: var(--accent-green) !important; margin: 6px 0 12px; padding: 14px 16px 14px calc(var(--text-x) - 1.5px); border-radius: 12px;
-      background: color-mix(in srgb, var(--accent-green) 6%, var(--bg-surface));
-      border: 1.5px solid color-mix(in srgb, var(--accent-green) 45%, transparent);
-      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04); }
-    .sb-result .sb-mark { left: calc(var(--rail) - 10.5px); top: 14px; width: 18px; height: 20px; line-height: 20px; font-size: 12px; background: transparent; font-weight: 700; color: var(--accent-green); }
-    .sb-result .sb-title { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent-green); }
-    .sb-result .sb-tag { display: none; }
-    .sb-result .sb-out { margin-top: 6px; font-size: 13px; line-height: 1.65; color: var(--text-main); }
-    .sb-result .sb-out p, .sb-result .sb-out .rich p { color: var(--text-main); }
-    /* The Result's header chips (right beside the title) and its one footer row (story.js ResultChips, ResultFoot) */
-    .sb-result .sb-meta { margin-left: auto; }
-    .sr-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
-    .sr-chip { display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.7;
-      color: var(--text-sub); background: var(--bg-elevated); border: 1px solid var(--border-subtle); }
-    .sr-chip code { font-size: 10.5px; font-weight: 500; }
-    .sr-chip.is-merge, .sr-chip.is-pass { color: var(--accent-green); border-color: color-mix(in srgb, var(--accent-green) 40%, transparent); }
-    .sr-chip.is-fail, .sr-chip.is-warn { color: var(--accent-amber); border-color: color-mix(in srgb, var(--accent-amber) 40%, transparent); }
-    .sr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; min-width: 0; font-size: 12px; }
-    .sr-stat { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; padding: 0; text-align: left; background: none; border: 0; cursor: pointer;
-      font: 500 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-sub); }
-    .sr-stat:hover { color: var(--text-main); }
     .sr-seg { white-space: nowrap; }
-    .sr-review { flex-shrink: 0; white-space: nowrap; }
-    .sr-foot .sr-files { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; opacity: .85; }
-    .sb-sep { display: flex; align-items: center; gap: 12px; margin: 14px 0 4px var(--text-x); font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); }
-    .sb-sep::after { content: ''; flex: 1; height: 1px; border-top: 1px dashed color-mix(in srgb, var(--text-faint) 35%, transparent); }
     .evt.is-quiet { margin-top: 4px; margin-bottom: 4px; opacity: .7; }
-    /* Rail markers of items: a 14px circle centred on the rail; its shape and colour say the state.
-       (.sb has a 1px border: left = rail - 1px border - 7px half width.) */
-    .sb .sb-mark { left: calc(var(--rail) - 8px); top: 15px; width: 14px; height: 14px; border-radius: 999px; display: flex; align-items: center;
-      justify-content: center; font-size: 9px; font-weight: 700; line-height: 1; color: #fff; background: var(--text-faint);
-      box-shadow: 0 0 0 5px var(--bg-canvas); }
-    .sb-planned .sb-mark { top: 9px; background: var(--bg-canvas); border: 1.5px dashed color-mix(in srgb, var(--text-faint) 80%, transparent); }
-    .sb-planned.sb-ready .sb-mark { border: 1.5px solid var(--accent-blue); background: conic-gradient(var(--accent-blue) 0 50%, var(--bg-canvas) 50% 100%); }
-    .sb-running .sb-mark { border: 1.5px solid var(--accent-blue); background: var(--bg-surface); box-shadow: none; }
-    .sb-running .sb-mark::after { content: ''; position: absolute; inset: 2.5px; border-radius: 999px; background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
-    .sb-running .sb-tag { color: var(--accent-blue); }
-    .sb-blocked .sb-mark, .sb-you .sb-mark { background: var(--accent-amber); box-shadow: none; }
-    .sb-dropped .sb-mark { top: 5px; background: var(--bg-canvas); border: 1.5px solid color-mix(in srgb, var(--text-faint) 60%, transparent); color: var(--text-faint); }
-    .sb-result .sb-mark { left: calc(var(--rail) - 10.5px); top: 15px; width: 18px; height: 18px; font-size: 11px; background: var(--accent-green); box-shadow: none; color: #fff; }
-    .sb-logic .sb-mark { left: calc(var(--rail) - 5px); top: 9px; width: 8px; height: 8px; background: var(--bg-canvas); border: 1.5px solid var(--text-faint); }
-    .sb-prior .sb-mark { top: 11px; width: 10px; height: 10px; left: calc(var(--rail) - 6px); font-size: 0; background: var(--bg-canvas); border: 1.5px solid var(--accent-amber); }
-    /* Planned work: one line each on a dashed rail; what it is for opens in its thread */
-    .sb-planned .sb-out { display: none; }
-    .sb-planned { padding-top: 6px; padding-bottom: 6px; }
-    .sb-planned .sb-who { opacity: .8; }
     .day-sep.is-plan { justify-content: flex-start; margin: 16px 0 4px var(--text-x); letter-spacing: .05em; text-transform: uppercase; }
     .day-sep.is-plan::before { display: none; }
-    @media (prefers-reduced-motion: reduce) { .sb-running, .sb-running .dots i, .sb-running .sb-mark::after { animation: none; } }
-    @media (max-width: 640px) { .sb-head { flex-wrap: wrap; } .sb-meta { margin-left: 0; flex-basis: 100%; opacity: 1; } }
 
     /* Plan tasks, agent cards: one card per agent run -- what it did, what it reported. */
     .ac { margin: 14px 0; padding: 12px 14px 12px; border-radius: 12px; background: var(--bg-elevated); box-shadow: inset 3px 0 0 var(--ac-hue, var(--border-subtle)); }
@@ -736,8 +702,6 @@
     .st-file { margin: -6px 0 4px; font-family: ui-monospace, monospace; }
     .st-ro { font-family: ui-monospace, monospace; font-size: 12.5px; color: var(--text-sub); }
     .ts-reset { margin-left: 10px; font-size: 12px; color: var(--accent-blue, var(--text-sub)); cursor: pointer; }
-    .goal-flag { margin-top: 3px; font-size: 13px; line-height: 16px; color: var(--text-sub); }
-    .msg-head-who { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; }
     .brief-text { margin-top: 1px; font-size: 14px; line-height: 1.65; color: var(--text-body); }
     .brief-toggle { display: inline-flex; align-items: center; gap: 4px; margin-top: 6px; padding: 0; border: 0; background: none;
       font-size: 12.5px; color: var(--text-faint); cursor: pointer; }
@@ -794,145 +758,42 @@
     .th-back .kbd, .item-crumb .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; border: 1px solid var(--border-medium); border-radius: 4px; padding: 0 4px; }
     body.item-open #task-status-pill { display: none; }
     .th-view { max-width: 760px; margin: 0 auto; user-select: text; }
-    .th-head { padding: 0 0 12px; border-bottom: 1px solid var(--border-subtle); }
-    .th-head-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 9px; }
-    .th-mark { font-style: normal; font-size: 13px; color: var(--text-faint); width: 14px; text-align: center; }
-    .th-mark .dots, .rt-mark .dots { transform: translateY(-2px); }
-    .th-card-title { margin-top: 4px; }
-    .th-title { font-size: 18px; font-weight: 600; color: var(--text-main); }
-    .th-head .sb-who { font-size: 12px; }
-    .th-state { font-size: 12px; color: var(--text-faint); }
     .is-amber { color: var(--accent-amber) !important; }
     .is-blue { color: var(--accent-blue) !important; }
     .is-green { color: var(--accent-green) !important; }
-    .th-meta { margin-left: auto; font-size: 12px; color: var(--text-faint); white-space: nowrap; }
-    .th-copy { font-size: 11px; color: var(--text-faint); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0 4px; margin-left: 2px; }
-    .th-copy:hover { color: var(--text-main); }
     /* ItemFullCard: the item as one card above its discussion (work-item-ui-unification.md §4.1) */
-    .th-card { padding: 0 0 14px; border-bottom: 1px solid var(--border-subtle); }
-    .th-card-head { padding: 0 0 6px; }
-    .th-card-decl { margin: 3px 0 0 23px; }
-    .th-card-decl a { color: var(--text-sub); text-decoration: none; }
-    .th-card-in { margin: 6px 0 0 23px; font-size: 13px; line-height: 1.65; color: var(--text-sub); }
-    .th-card-eyebrow { font-size: 10.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--text-faint); display: flex; align-items: center; gap: 8px; }
+    .th-card-in { margin-top: 6px; font-size: var(--fs-body); line-height: 1.55; color: var(--text-main); }
     .th-card-in.is-folded .th-card-in-body { max-height: 4.9em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
     .th-card-in .th-fold-btn { margin-top: 2px; font-size: 11.5px; color: var(--text-faint); text-transform: none; letter-spacing: 0; }
     .th-card-in .th-fold-btn:hover { color: var(--text-main); }
-    .th-card-success { margin-top: 6px; font-size: 12.5px; color: var(--text-sub); }
-    .th-card-out-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 4px; }
-    .th-card-out-head .th-card-tags { margin-top: 0; font-size: 12.5px; }
-    .th-card-kv { display: flex; gap: 8px; font-size: 12.5px; margin-top: 4px; }
+    .th-card-kv { display: flex; gap: 8px; font-size: var(--fs-meta); margin-top: 4px; }
     .th-card-k { color: var(--text-faint); flex-shrink: 0; }
-    .th-card-v { color: var(--text-body); min-width: 0; white-space: pre-wrap; }
-    .th-card-sec { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border-subtle); }
-    .th-card-sec > .th-card-k { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 4px; }
+    .th-card-v { color: var(--text-main); min-width: 0; white-space: pre-wrap; }
+    .th-card-sec { margin-top: 6px; padding-left: 10px; border-left: 3px solid var(--border-medium); }   /* findings and other long fields: a quoted block */
+    .th-card-sec > .th-card-k { font-size: var(--fs-small); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); }
     .th-card-sec > .th-card-v { white-space: normal; }
-    .th-priors { margin: 8px 0 0 23px; padding: 2px 0; border-top: 1px dashed var(--border-subtle); border-bottom: 1px dashed var(--border-subtle); }
     .th-prior .th-fold { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
     .th-prior-body { margin: 4px 0 6px 14px; }
-    .th-card-out { margin: 10px 0 0 23px; padding: 8px 14px 10px; position: relative; font-size: 13px; line-height: 1.65; color: var(--text-body); background: var(--bg-surface); border: 1px solid var(--border-medium); border-left: 3px solid var(--text-faint); border-radius: 8px; }
-    .th-card-out.is-done { border-left-color: var(--accent-green); }
-    .th-card-out.is-blocked { border-left-color: var(--accent-pink); }
-    .th-card-out.is-running { border-left-color: var(--accent-blue); }
-    .th-card-out.is-open { border-left-color: var(--accent-amber); }
-    .th-card-tags { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 6px; font-size: 12px; color: var(--text-sub); }
-    .th-card-tag.is-pass, .th-card-tag.is-fail, .th-card-tag.is-warn { display: inline-block; padding: 0 7px; border: 1px solid var(--border-subtle); border-radius: 9px; line-height: 18px; color: var(--text-sub); }
-    .th-card-tag.is-pass { color: var(--accent-green); border-color: color-mix(in srgb, var(--accent-green) 40%, transparent); }
-    .th-card-tag.is-fail { color: var(--accent-pink); border-color: color-mix(in srgb, var(--accent-pink) 40%, transparent); }
-    .th-card-tag.is-warn { color: #b45309; border-color: color-mix(in srgb, var(--accent-amber) 55%, transparent); }
-    html.dark .th-card-tag.is-warn { color: var(--accent-amber); }
     /* inline semantic verdict micro-icon placed directly before output text on the main timeline */
-    .sb-verdict { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 999px; font-style: normal; font-size: 10px; font-weight: 700; line-height: 1; vertical-align: -1px; margin-right: 3px; text-indent: 0; }
-    .sb-verdict.is-pass { color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 14%, transparent); }
-    .sb-verdict.is-fail { color: var(--accent-pink); background: color-mix(in srgb, var(--accent-pink) 14%, transparent); }
-    .sb-verdict.is-warn { color: #b45309; background: color-mix(in srgb, var(--accent-amber) 16%, transparent); }
-    html.dark .sb-verdict.is-warn { color: var(--accent-amber); }
     /* an unfinished item's form schema: what it still owes */
-    .th-form-schema { margin: 8px 0 0 23px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 12px; color: var(--text-faint); }
+    .th-form-schema { margin: 8px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 12px; color: var(--text-faint); }
     .th-form-schema-l { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
     .th-form-field { color: var(--text-sub); font-family: var(--mono, ui-monospace, monospace); font-size: 11.5px; }
     .th-form-field b { color: #b45309; margin-left: 1px; }
     html.dark .th-form-field b { color: var(--accent-amber); }
     .th-form-field i { font-style: normal; color: var(--text-faint); }
-    .th-card-foot { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--border-subtle); font-size: 11.5px; color: var(--text-faint); }
-    .th-card-foot .th-next { color: var(--text-sub); text-decoration: none; }
-    .th-card-out .qc { margin-top: 2px; }
     .qc-foot .qc-discuss { padding: 6px 14px; border-radius: 6px; border: 1px solid var(--border-medium); background: transparent; color: var(--text-sub); font-size: 13px; cursor: pointer; }
-    .th-brief { margin-top: 10px; font-size: 12px; line-height: 1.55; color: var(--text-sub); }
-    .th-brief.is-alone { margin: 0 0 4px; }
-    .th-brief-l { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-right: 6px; }
-    .th-faint { color: var(--text-faint); font-size: 12px; }
     /* The same left column as the main thread: speakers on one centre line, text from one edge */
     /* a question's header is one line: the question itself opens the thread below */
-    .th-head.is-question .th-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
-    .th-head.is-question .th-head-row { flex-wrap: nowrap; }
-    .th-head.is-question .th-state { flex-shrink: 0; white-space: nowrap; }
-    .th-convo { --gutter: 28px; --gap: 12px; --rail: calc(var(--gutter) / 2); --text-x: calc(var(--gutter) + var(--gap)); padding: 8px 0 12px; }
-    .th-convo > .th-priors { margin: 8px 0; }
-    .th-msg.is-output.th-card-out { margin: 0; padding: 10px 0; background: transparent; border: none; border-radius: 0; }
-    .th-msg.is-output .th-card-tags { margin-top: 0; }
-    .th-msg.is-child .th-msg-head, .th-msg.is-output .th-msg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-    .th-child-title { font-size: 13.5px; font-weight: 600; color: var(--text-main); text-decoration: none; min-width: 0; overflow-wrap: anywhere; }
-    .th-child-title:hover { text-decoration: underline; text-underline-offset: 2px; }
-    .th-msg.is-child .sb-files { margin: 0; }
-    .th-child-card { margin-top: 4px; }
-    .th-out-time { margin-left: auto; font-variant-numeric: tabular-nums; }
-    .sb-embedded { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
-    .sb-embedded > .sb { --gutter: 22px; --gap: 8px; --rail: 11px; --text-x: 30px; padding: 9px 12px 10px var(--text-x); border-radius: 8px;
-      border: 1px solid color-mix(in srgb, var(--accent-amber) 34%, var(--border-subtle));
-      background: color-mix(in srgb, var(--accent-amber) 5%, var(--bg-surface)); }
-    .sb-embedded > .sb .sb-mark { left: 7px; top: 12px; }
-    .th-msg { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); column-gap: var(--gap); padding: 8px 0; }
+    .th-convo { padding: 8px 0 12px; }
     /* a person's marker: a small head-and-shoulders in the person colour on a soft disc (agents get a filled role dot) */
-    .msg-ring { position: relative; width: 18px; height: 18px; margin-top: 2px; border-radius: 999px;
-      background: color-mix(in srgb, var(--person) 16%, var(--bg-canvas)); box-shadow: 0 0 0 3px var(--bg-canvas); }
-    .msg-ring::after { content: ''; position: absolute; inset: 0; background: var(--person);
-      -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='8.6' r='3.9'/%3E%3Cpath d='M4.6 20.2c.5-3.9 3.5-6.1 7.4-6.1s6.9 2.2 7.4 6.1z'/%3E%3C/svg%3E") center / 13px no-repeat;
-      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='8.6' r='3.9'/%3E%3Cpath d='M4.6 20.2c.5-3.9 3.5-6.1 7.4-6.1s6.9 2.2 7.4 6.1z'/%3E%3C/svg%3E") center / 13px no-repeat; }
-    .th-gutter { display: flex; justify-content: center; padding-top: 0; }
-    .th-msg .face { box-shadow: none; }
-    .th-msg.is-question .th-text { font-weight: 500; }
-    .th-msg.is-question .th-sub { font-weight: 400; margin-top: 4px; color: var(--text-sub); font-size: 13.5px; }
-    .th-msg-head .msg-who { align-self: center; }
     /* a person's name in the thread: the same cyan pill as "you" under an item in the main thread */
-    .th-msg-head .msg-author, .th-wait .msg-author, .th-resolved-note .msg-author { align-self: center; flex-shrink: 0; padding: 0 7px; border-radius: 999px; font-size: 11.5px; line-height: 18px;
-      font-weight: 600; color: var(--person); background: color-mix(in srgb, var(--person) 13%, transparent); }
-    .th-msg + .th-msg { margin-top: 4px; }
-    .th-msg-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; min-height: 22px; line-height: 22px; }
-    .th-author { font-weight: 600; color: var(--text-main); }
-    .th-body { min-width: 0; }
-    .th-text { font-size: 13px; line-height: 1.65; color: var(--text-body); }
-    .th-text .rich p { margin: 0; }
-    .th-text .rich > * + * { margin-top: 10px; }
-    .th-text .rich > .rich-h { margin-top: 16px; }
-    .th-text .rich li > p { margin: 0; }
     .th-fold { display: flex; align-items: center; gap: 8px; font-size: 13px; white-space: nowrap; height: 28px; cursor: pointer; min-width: 0; }
     .th-fold:hover .th-fold-pv, .th-fold:hover .th-chev { color: var(--text-sub); }
     .th-fold-pv { color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
     .th-chev { font-size: 10px; color: var(--text-faint); }
     .th-fold-btn { margin-left: auto; color: var(--text-faint); font-size: 11px; }
-    .th-q { margin-top: 8px; padding-left: 12px; border-left: 2px solid var(--accent-amber); font-size: 14px; line-height: 1.65; color: var(--text-body); }
-    .th-q b { color: #b45309; font-weight: 600; }
-    html.dark .th-q b { color: var(--accent-amber); }
-    .th-q.is-blocked { border-left-color: var(--accent-amber); }
-    .th-fail { margin-top: 8px; padding: 8px 11px; border-radius: 8px; background: color-mix(in srgb, #e5534b 5%, var(--bg-surface)); border: 1px solid color-mix(in srgb, #e5534b 30%, transparent); font-size: 13px; }
-    .th-fail-h { color: var(--text-sub); }
-    .th-fail-h b { color: #e5534b; font-weight: 600; }
-    .th-fail-out { margin-top: 6px; max-height: 180px; overflow: auto; white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--text-sub); }
-    .th-fail-hint { margin-top: 6px; color: var(--text-sub); }
-    .th-fail .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-    .th-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 8px; }
-    .th-file-links { display: contents; }
-    .th-working { font-size: 12px; color: var(--accent-blue); display: inline-flex; align-items: center; gap: 4px; }
-    .th-working .dots i { background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
-    .th-tag { font-size: 11px; color: var(--text-faint); border: 1px solid var(--border-subtle); border-radius: 999px; padding: 0 7px; line-height: 17px; }
-    .th-tag.is-blue { border-style: dashed; border-color: color-mix(in srgb, var(--accent-blue) 40%, transparent); }
-    .th-tag.is-green { color: var(--accent-green); border-color: color-mix(in srgb, var(--accent-green) 40%, transparent); }
-    .th-quote { margin-top: 6px; border-left: 2px solid var(--border-medium); padding: 2px 10px; color: var(--text-sub); font-size: 12.5px; white-space: pre-wrap; }
-    .th-quote .src { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: var(--text-faint); margin-bottom: 1px; white-space: normal; }
     .th-ref { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 8%, transparent); border-radius: 4px; padding: 0 4px; }
-    .th-sys { display: flex; align-items: center; gap: 12px; margin: 8px 0; font-size: 11.5px; color: var(--text-faint); }
-    .th-sys::before, .th-sys::after { content: ''; flex: 1; height: 1px; background: var(--border-subtle); }
     /* the form card of an open human item (app/question-card.js) */
     .qc { margin: 14px 0 6px; padding: 14px 16px; border: 1px solid var(--border-medium); border-radius: 10px; background: var(--surface-1, transparent); }
     .qc.is-submitted { opacity: .85; }
@@ -954,30 +815,12 @@
     .qc-submit { padding: 6px 16px; border-radius: 6px; border: 1px solid var(--accent-blue); background: var(--accent-blue); color: #fff; font-size: 13px; cursor: pointer; }
     .qc-submit:disabled { opacity: .45; cursor: default; }
     .qc-foot .qc-discuss:hover { color: var(--text-main); border-color: var(--text-faint); }
-    .sb-title.is-link { cursor: pointer; }
-    .sb-title.is-link:hover { text-decoration: underline; }
-    .sb-card .qc { margin: 2px 0 0; }
     .qc-done { margin-top: 8px; font-size: 12px; color: var(--text-faint); }
-    .th-nest { margin: 2px 0 8px 23px; font-size: 12px; color: var(--text-faint); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+    .th-nest { margin: 0 0 4px; font-size: 12px; color: var(--text-faint); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
     .th-nest-i { color: var(--text-sub); text-decoration: none; margin-right: 8px; }
     .th-nest-i.is-done::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-green); margin-right: 5px; vertical-align: 1px; }
-    .th-status { margin: 18px 0 4px; padding-top: 10px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-faint); }
-    .th-status.is-working { color: var(--text-sub); }
-    .th-resolved { margin: 10px 0 4px calc(var(--gutter) + var(--gap)); padding-top: 8px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-faint); }
-    .th-resolved-note { margin-top: 2px; font-size: 13px; color: var(--text-sub); }
     /* Slack's "N replies" line under the thread's first message: the count, then a rule */
-    .th-count { display: flex; align-items: center; gap: 12px; margin: 10px 0 4px; font-size: 12.5px; color: var(--text-faint); }
-    .th-count::after { content: ''; flex: 1; height: 1px; background: var(--border-subtle); }
     .cmp-err { font-size: 12px; color: var(--accent-amber); }
-    .th-wait { font-size: 12.5px; line-height: 22px; }
-    .th-cfail { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; margin: 4px 0 4px calc(var(--gutter) + var(--gap)); font-size: 12px; color: var(--text-faint); }
-    .th-cfail-why { max-width: 60ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .th-cfail-btn { color: var(--accent-blue); font-weight: 600; font-size: 12px; }
-    .th-cfail-btn:hover { text-decoration: underline; text-underline-offset: 2px; }
-    .th-concl { margin-top: 8px; padding-left: 12px; border-left: 2px solid var(--border-medium); font-size: 13.5px; line-height: 1.6; color: var(--text-sub); }
-    .th-concl-l { display: block; font-size: 11px; color: var(--text-faint); }
-    .th-sys.is-warn { color: var(--accent-amber); }
-    .th-empty { padding: 16px 0; color: var(--text-faint); font-size: 13px; }
     /* the docked composer */
     .item-dock { flex-shrink: 0; border-top: 1px solid var(--border-subtle); background: var(--bg-canvas); padding: 10px 24px 14px; }
     .item-dock > .cmp, .item-dock > .cmp-status, .item-dock > .cmp-top { max-width: 760px; margin: 0 auto; }
@@ -1028,46 +871,18 @@
     .q-msg.is-blocked .q-mark, .q-msg.is-dropped .q-mark { color: var(--text-faint); border-color: var(--border-subtle); }
     /* "needs you": a warning triangle with ! (an item that waits for a person, an open question). The mark keeps the
        canvas-coloured ring that holds the rail off it; the triangle is a clipped layer inside, so the clip leaves the ring alone. */
-    .sb-you .sb-mark, .q-msg.is-open .q-mark { isolation: isolate; width: 16px; height: 15px; padding-top: 4px; border: 0; border-radius: 6px;
+    .q-msg.is-open .q-mark { isolation: isolate; width: 16px; height: 15px; padding-top: 4px; border: 0; border-radius: 6px;
       background: var(--bg-canvas); box-shadow: 0 0 0 4px var(--bg-canvas); color: #fff; font-size: 9.5px; }
-    .sb-you .sb-mark::after, .q-msg.is-open .q-mark::after { content: ''; position: absolute; inset: 0; z-index: -1; background: var(--accent-amber);
+    .q-msg.is-open .q-mark::after { content: ''; position: absolute; inset: 0; z-index: -1; background: var(--accent-amber);
       clip-path: polygon(50% 4%, 98% 94%, 2% 94%); }
-    .sb-you .sb-mark { left: calc(var(--rail) - 9px); top: 14px; }
     .q-msg.is-open .q-mark { position: relative; }
     .q-msg .q-state { font-size: 12px; color: var(--text-faint); }
     .q-msg .q-text { max-height: none; -webkit-mask-image: none; mask-image: none; cursor: auto; }
     .q-msg.is-open .q-text { font-weight: 500; }
     .mention { font-weight: 600; color: var(--person); padding: 0 3px; margin-right: 1px; border-radius: 4px;
       background: color-mix(in srgb, var(--person) 13%, transparent); }
-    .q-msg .sb-thread { margin-top: 4px; }
-    .st-answer { display: flex; gap: 6px; align-items: baseline; max-width: 100%; margin: 6px 0 2px 0; padding-left: 8px;
-      border-left: 2px solid var(--border-subtle); font-size: 12.5px; color: var(--text-body); }
-    .st-answer .msg-author { flex-shrink: 0; font-size: 12px; }
-    .st-answer-text { min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .st-answer-text p { margin: 0; }
-    /* an item's attached files: bare icons at the far right of its first line (the path is the tooltip) */
-    .sb-end { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
-    .sb-head .sb-files { margin: 0; gap: 2px; flex-wrap: nowrap; flex-shrink: 0; }
-    .sb-head .file-link { padding: 0 4px; }
-    .sb-head .file-link .truncate { display: none; }
-    .sb-thread { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: 7px; font-size: 11.5px; }
-    .sb-thread-link { display: inline-flex; align-items: center; gap: 6px; color: var(--text-faint); font-weight: 400; }
-    .sb-thread-link:hover { color: var(--accent-blue); text-decoration: underline; text-underline-offset: 2px; }
-    .sb-thread-ppl { display: inline-flex; gap: 3px; order: 9; }   /* behind the text, never between "N replies" and "last reply …" */
-    .sb-thread-ppl b { font-size: 10px; font-weight: 600; line-height: 16px; padding: 0 6px; border-radius: 999px; color: var(--hue);
-      background: color-mix(in srgb, var(--hue) 13%, transparent); }
-    .sb-thread-note { color: var(--accent-blue); }
+    /* an item's attached files: bare icons at the far right of its first line (the path is the tooltip) */   /* behind the text, never between "N replies" and "last reply …" */
     /* The hover bar (Slack's message actions): replying starts the thread when there is none yet */
-    .sb.has-hover:hover:not(.sb-running):not(.sb-result) { background: var(--bg-elevated); }
-    .sb-hover { position: absolute; top: -13px; right: 8px; z-index: 4; display: none; gap: 2px; padding: 2px; border-radius: 8px;
-      background: var(--bg-surface); border: 1px solid var(--border-subtle); box-shadow: 0 4px 14px rgba(0, 0, 0, .1); }
-    .sb.has-hover:hover .sb-hover, .sb-hover:focus-within { display: flex; }
-    .sb.has-hover:hover:not(.sb-running):not(.sb-result) .sb-mark { box-shadow: 0 0 0 5px var(--bg-elevated); }
-    .sb-hover button { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border-radius: 6px; font-size: 12px; color: var(--text-sub); }
-    .sb-copy { display: inline-flex; align-items: center; padding: 0 4px; color: var(--text-faint); }
-    .sb-copy:hover, .sb-copy:focus-visible { color: var(--text-main); }
-    .sb-copy svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-    .sb-hover button:hover { background: var(--bg-elevated); color: var(--text-main); }
     .needs-wrap { position: sticky; top: 0; z-index: 3; padding-bottom: 6px; background: var(--bg-canvas); }
     .needs-you { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; background: #fdf3e1; border: 1px solid #f8d9a0; border-radius: 9px; padding: 8px 12px; color: #92400e; font-size: 12.5px; }
     html.dark .needs-you { background: rgba(251, 191, 36, .08); border-color: rgba(251, 191, 36, .3); color: var(--accent-amber); }
@@ -1152,16 +967,16 @@
     /* ---- The diff view (app/changes.js): one component, the Changes tab; its nav row is Tier 2, files scroll. ---- */
     #right-changes:not(.hidden) { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
     .dv { display: flex; flex-direction: column; flex: 1; min-height: 0; font-size: 12px; color: var(--text-body); }
-    .dv-stat { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .dv-stat { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-small); font-variant-numeric: tabular-nums; white-space: nowrap; }
     .dv-a { color: var(--diff-add-fg); } .dv-d { color: var(--diff-del-fg); }
-    .dv-muted { color: var(--text-faint); font-size: 11px; }
+    .dv-muted { color: var(--text-faint); font-size: var(--fs-small); }
     .dv-badge { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 15px; height: 15px; border-radius: 4px;
       font: 700 9.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--diff-badge-mod); border: 1px solid currentColor; }
     .dv-badge.is-added { color: var(--diff-add-fg); } .dv-badge.is-deleted { color: var(--diff-del-fg); } .dv-badge.is-renamed { color: var(--accent-blue); }
-    .dv-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: ltr; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+    .dv-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: ltr; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-small); }
     .dv-dir { color: var(--text-faint); } .dv-path b { color: var(--text-main); font-weight: 600; }
     .dv-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 14px 24px; }
-    .dv-note { padding: 14px 4px; color: var(--text-faint); font-size: 12px; } .dv-note.is-err { color: var(--diff-del-fg); }
+    .dv-note { padding: 14px 4px; color: var(--text-faint); font-size: var(--fs-meta); } .dv-note.is-err { color: var(--diff-del-fg); }
     .dv-file { border: 1px solid var(--border-medium); border-radius: 8px; margin-bottom: 12px; background: var(--bg-surface); }
     .dv-file-h { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 7px; padding: 6px 10px; cursor: pointer; user-select: none;
       background: var(--diff-head-bg); border-bottom: 1px solid var(--border-subtle); border-radius: 8px 8px 0 0; }
@@ -1171,10 +986,10 @@
     .dv-from { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-faint); white-space: nowrap; }
     .dv-fstat { flex-shrink: 0; }
     .dv-fnav { display: inline-flex; gap: 1px; flex-shrink: 0; margin-left: 2px; }
-    .dv-fnav-b { width: 20px; height: 18px; padding: 0; font-size: 11px; line-height: 1; border: 0; border-radius: 4px; background: none; color: var(--text-faint); cursor: pointer; }
+    .dv-fnav-b { width: 20px; height: 18px; padding: 0; font-size: var(--fs-small); line-height: 1; border: 0; border-radius: 4px; background: none; color: var(--text-faint); cursor: pointer; }
     .dv-fnav-b:hover { color: var(--text-main); background: var(--bg-elevated); }
     .dv-fnav-b.is-off { opacity: .35; cursor: default; background: none; color: var(--text-faint); }
-    .dv-more { display: block; width: 100%; padding: 7px; font-size: 11.5px; color: var(--accent-blue); cursor: pointer; border-top: 1px solid var(--border-subtle); }
+    .dv-more { display: block; width: 100%; padding: 7px; font-size: var(--fs-small); color: var(--accent-blue); cursor: pointer; border-top: 1px solid var(--border-subtle); }
     .dv-scroll { overflow-x: auto; border-radius: 0 0 8px 8px; }
     .dv-lines { display: grid; min-width: 100%; width: max-content; font: 11.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
     /* Wrap (the default): nothing in a file may be wider than the panel. One track that can shrink to 0
@@ -1182,7 +997,7 @@
     .dv.is-wrap .dv-scroll { overflow-x: hidden; }
     .dv.is-wrap .dv-lines { width: 100%; min-width: 0; grid-template-columns: minmax(0, 1fr); }
     .dv-h { display: contents; }
-    .dv-hunk { display: flex; gap: 8px; padding: 3px 10px; background: var(--diff-hunk-bg); color: var(--diff-hunk-fg); font-size: 11px; white-space: nowrap; min-width: 0; overflow: hidden; }
+    .dv-hunk { display: flex; gap: 8px; padding: 3px 10px; background: var(--diff-hunk-bg); color: var(--diff-hunk-fg); font-size: var(--fs-small); white-space: nowrap; min-width: 0; overflow: hidden; }
     .dv-hunk-r { font-weight: 600; flex-shrink: 0; } .dv-hunk-c { min-width: 0; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; }
     .dv.is-wrap .dv-hunk { white-space: normal; flex-wrap: wrap; row-gap: 0; }
     .dv.is-wrap .dv-hunk-r, .dv.is-wrap .dv-hunk-c { flex-shrink: 1; min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
@@ -1204,55 +1019,23 @@
     .dv-row.is-note .dv-code { color: var(--text-faint); font-style: italic; }
     .rt-tab .c { font-size: 10.5px; color: var(--text-faint); font-weight: 500; }
     .rt-list { padding: 6px 14px; }
-    .rt-plan { display: flex; gap: 9px; padding: 8px 6px; font-size: 12.5px; color: var(--text-sub); line-height: 1.5; }
-    .rt-plan .avatar { width: 20px; height: 20px; font-size: 8.5px; flex-shrink: 0; }
-    .rt-plan b { color: var(--text-main); font-weight: 600; }
-    .rt-item { position: relative; padding: 8px 8px 9px 28px; border-radius: 8px; cursor: pointer; }
-    .rt-item::before { content: ''; position: absolute; left: 13px; top: 0; bottom: 0; width: 1.5px; background: var(--border-medium); }
-    .rt-item.is-planned::before { background: none; border-left: 1.5px dashed color-mix(in srgb, var(--text-faint) 40%, transparent); }
-    .rt-item.is-nested { margin-left: calc(var(--depth, 0) * 14px); }
     /* an elbow from the parent's rail (one indent to the left) to this item's marker */
-    .rt-item.is-nested::after { content: ''; position: absolute; left: -1px; top: 17px; width: 14px; height: 7px; border-top: 1.5px solid var(--border-medium); border-top-left-radius: 6px; pointer-events: none; }
-    .rt-fold { border: 0; background: none; color: var(--text-sub); cursor: pointer; padding: 0; width: 16px; text-align: center; font-size: 13px; line-height: 1; flex-shrink: 0; }
-    .rt-item:hover { background: var(--bg-elevated); }
-    .rt-mark { position: absolute; left: 6px; top: 10px; width: 16px; text-align: center; font-size: 10.5px; font-style: normal; background: var(--bg-surface); z-index: 1; line-height: 14px; color: var(--text-faint); }
-    .rt-item:hover .rt-mark { background: var(--bg-elevated); }
-    .rt-r1 { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
     /* centred on the line (left 13px, 1.5px wide) and opaque, so the line stops at its edge */
-    .rt-mark.rt-q { box-sizing: border-box; left: 6px; top: 9px; width: 16px; height: 16px; display: inline-flex; background: var(--bg-surface); align-items: center; justify-content: center;
-      font-size: 12px; font-weight: 700; line-height: 1; color: var(--accent-amber); }
-    .rt-mark.rt-q.is-done { color: var(--text-faint); }
-    .rt-mark.rt-q.is-off { color: var(--text-faint); }
     .rt-group { display: flex; align-items: baseline; gap: 6px; margin: 10px 0 2px; padding: 0 6px; font-size: 11px; color: var(--text-faint); text-transform: uppercase; letter-spacing: .04em; }
     .rt-group-n { font-weight: 600; color: var(--text-sub); }
     .rt-acc { margin-top: 2px; font-size: 12px; color: var(--text-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .rt-title { font-size: 13px; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-    .rt-item.is-planned .rt-title { font-weight: 500; }
-    .rt-item .sb-who { font-size: 10.5px; }
-    .rt-meta { margin-left: auto; font-size: 11px; color: var(--text-faint); white-space: nowrap; }
     .rt-pv { margin-top: 2px; font-size: 12px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .rt-pv.is-amber { color: #b45309 !important; }
     html.dark .rt-pv.is-amber { color: var(--accent-amber) !important; }
-    .rt-item.is-open { background: var(--bg-elevated); }
-    .rt-item.is-open .rt-mark { background: var(--bg-elevated); }
-    .rt-item.is-open .rt-mark.rt-q, .rt-item:hover .rt-mark.rt-q { background: var(--bg-elevated); }
     .rt-sec { margin: 14px 14px 0; padding-top: 12px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-faint); display: flex; justify-content: space-between; }
     .rt-arts { padding: 6px 14px 16px; }
     .rt-art { display: flex; width: 100%; align-items: center; gap: 8px; padding: 6px 4px; font-size: 12px; text-align: left; border-radius: 6px; }
     .rt-art.is-diff .rt-art-from { color: var(--accent-green); }
-    .sb-diff { display: inline-flex; align-items: center; gap: 4px; margin-top: 6px; padding: 1px 10px; border-radius: 999px; font-size: 12px; line-height: 1.6;
-      color: var(--text-sub); background: var(--bg-surface); border: 1px solid var(--border-medium); cursor: pointer; transition: border-color .12s, background .12s, color .12s; }
-    .sb-diff:hover { color: var(--text-main); background: var(--bg-elevated); border-color: var(--text-faint); }
-    .sb-diff:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 1px; }
-    .sb-diff .dv-a { color: var(--diff-add-fg); } .sb-diff .dv-d { color: var(--diff-del-fg); }
-    .th-diff { margin-top: 0; }
     .rt-art:hover { background: var(--bg-elevated); }
     .rt-art svg { width: 13px; height: 13px; fill: none; stroke: var(--text-sub); stroke-width: 1.6; flex-shrink: 0; }
-    .rt-art-i { width: 13px; text-align: center; color: var(--text-sub); }
     .rt-art b { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 500; color: var(--text-main); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .rt-art-from { margin-left: auto; color: var(--text-faint); font-size: 11px; white-space: nowrap; }
     .rt-summary { margin: 6px 14px 0; padding: 5px 8px; font-size: 11.5px; color: var(--text-sub); background: var(--bg-elevated); border-radius: 6px; font-variant-numeric: tabular-nums; }
-    .rt-item.is-open { box-shadow: inset 2.5px 0 0 var(--accent-blue); }
     .rt-form, .rt-facts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; min-width: 0; }
     .rt-chip { font: inherit; font-size: 11px; line-height: 1.5; padding: 0 7px; border-radius: 999px; color: var(--text-sub); background: var(--bg-surface); border: 1px solid var(--border-medium); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .rt-chip b { font-weight: 600; color: var(--text-main); }
@@ -1382,10 +1165,10 @@
         <div class="max-w-4xl mx-auto px-6 pt-5 pb-10">
           <!-- the task's goal: the thread's first message, from whoever opened the task; constraints fold under it -->
           <div id="task-brief" class="brief msg hidden">
-            <div class="msg-gutter"><span class="goal-flag" aria-hidden="true">⚑</span></div>
+            <div id="task-brief-mark" class="msg-gutter"></div>
             <div class="msg-main">
               <header class="msg-head">
-                <span id="task-brief-who" class="msg-head-who"></span>
+                <span id="task-brief-who" style="display: contents"></span>
                 <span class="msg-kind">goal</span>
                 <span id="task-brief-time" class="msg-time"></span>
               </header>
@@ -1790,10 +1573,7 @@
       document.getElementById('task-status-pill').title = tip.join('\n');
       // the goal message speaks for whoever opened the task: a person's name (and who typed it), or a role pill
       const sp = speakerModel(declares.length ? declares[0] : { author: 'agent' });
-      document.getElementById('task-brief-who').innerHTML = sp.person
-        ? '<span class="msg-author" title="' + escapeHtml(sp.title) + '">' + escapeHtml(sp.name) + '</span>' +
-          (sp.via ? '<span class="msg-via">via ' + escapeHtml(sp.via) + '</span>' : '')
-        : '<span class="msg-who" style="--hue: ' + sp.hue + '" title="' + escapeHtml(sp.title) + '">' + escapeHtml(sp.name) + '</span>';
+      window.blastUI.renderSpeaker(document.getElementById('task-brief-mark'), document.getElementById('task-brief-who'), sp);
       const openedAt = declares.length ? declares[0].timestamp : null;
       const timeEl = document.getElementById('task-brief-time');
       timeEl.innerText = openedAt ? fmtWhen(openedAt) : '';
@@ -2325,7 +2105,7 @@
       submitForm: submitForm,
     };
 
-    // The one route into a diff (Timeline .sb-diff, the thread's diff button, Right Timeline diff artifacts, Result):
+    // The one route into a diff (Timeline .msg-diff, the thread's diff button, Right Timeline diff artifacts, Result):
     // open the file panel if closed, switch it to Changes, set the source ('' = task total, else an item key) and
     // the file to scroll to, widen the panel to a reading width, and sync the URL.
     function openDiff(source, path) {
@@ -2976,7 +2756,7 @@
             headEl.className = 'doc-head';
             // the one metadata line, essentials only: file, who wrote it, when (the file panel's meta row is hidden)
             const kick = ['<span class="mono">' + escapeHtml(file.path || key) + '</span>'];
-            kick.push('<span class="sb-who" style="--sb-hue: ' + hue + '">' + escapeHtml(role) + '</span>');
+            kick.push('<span class="msg-name" style="--hue: ' + hue + '">' + escapeHtml(role) + '</span>');
             if (refEntry && refEntry.timestamp) kick.push('<span>' + escapeHtml(fmtClock(refEntry.timestamp)) + '</span>');
             headEl.innerHTML =
               '<div class="doc-kicker">' + kick.join('<span>·</span>') + '</div>' +

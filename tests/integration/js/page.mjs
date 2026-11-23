@@ -140,17 +140,19 @@ if (spec) {
 
 // 6. an item that needs a person offers one link, not a card of buttons: Reply opens its thread with the cursor in the composer
 {
-  const you = thread().querySelector('.sb-you');
-  assert.equal(you.querySelector('.sb-actions'), null, 'no Resolve / Reject on the timeline');
-  assert.equal(you.querySelector('.sb-hover'), null, 'and no second reply button');
-  const btn = you.querySelector('.sb-thread-link');
-  assert.ok(btn && /^(Reply|\d+ in thread)$/.test(btn.textContent.trim()), 'a waiting item shows one thread link (Reply, or its thread count)');
+  const you = thread().querySelector('.msg.st-you');
+  assert.equal(you.querySelector('.msg-actions'), null, 'no Resolve / Reject on the timeline');
+  assert.equal(you.querySelector('.msg-tools'), null, 'and no second reply button');
+  const btn = you.querySelector('.msg-main');
+  const chip = you.querySelector('.msg-chip.is-replies');
+  assert.ok(!chip || /^\d+ repl(y|ies)$/.test(chip.textContent.trim()), 'a waiting item shows its reply count as a chip, or none yet');
+  assert.equal(you.querySelector('.msg-replies'), null, 'no separate replies row');
   const k = you.dataset.eid.replace('item:', '');
   btn.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
   assert.equal(w.location.hash, '#t_plan/' + k, 'the item thread opens');
   const dockBox = w.document.querySelector('#item-dock textarea');
   // a "Reply" link opens the thread with the cursor in the composer; a comment-count link just opens it
-  const focuses = btn.textContent.trim() === 'Reply';
+  const focuses = !chip;
   assert.ok(dockBox, 'the thread docks its composer');
   assert.ok(!focuses || w.document.activeElement === dockBox, 'a Reply link puts the cursor in the composer');
   w.closeItem(); await settle();
@@ -187,19 +189,19 @@ const early = asked.slice(0, 2).map(u => u.replace(/\?.*/, ''));
 assert.deepEqual(early.sort(), ['/api/projects', '/api/state'], 'both requests start together: ' + asked.slice(0, 4).join(' '));
 assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
 
-// 9. replying to an item happens in its thread (the hover bar no longer carries "Reply in thread");
-// the thread link opens the item and sending from its docked composer posts /api/items/reply
+// 9. replying to an item happens in its thread (the toolbar no longer carries "Reply in thread");
+// the replies row opens the item and sending from its docked composer posts /api/items/reply
 {
   w.selectTask('t_plan'); await settle();
   const posted = [];
   const realFetch = w.fetch;
   w.fetch = (url, opts) => /api\/items\/reply/.test(url) ? (posted.push([url, JSON.parse(opts.body)]), json({ ok: true })) : realFetch(url, opts);
-  // the hover bar offers Copy session, never "Reply in thread": replies go through the thread link
-  for (const e of thread().querySelectorAll('.sb-hover button')) assert.ok(!/Reply in thread/.test(e.textContent), 'no Reply-in-thread hover button');
-  for (const e of thread().querySelectorAll('.sb')) assert.ok(!(e.querySelector('.sb-hover') && e.querySelector('.sb-actions')), 'an item with its own buttons has no hover bar');
-  const you = thread().querySelector('.sb-you');
+  // the toolbar offers Copy session, never "Reply in thread": replies go through the thread link
+  for (const e of thread().querySelectorAll('.msg-tools button')) assert.ok(!/Reply in thread/.test(e.textContent), 'no Reply-in-thread hover button');
+  for (const e of thread().querySelectorAll('.msg')) assert.ok(!(e.querySelector(':scope > .msg-tools') && e.querySelector('.msg-actions')), 'an item with its own buttons has no hover bar');
+  const you = thread().querySelector('.msg.st-you');
   const k = you.dataset.eid.replace('item:', '');
-  you.querySelector('.sb-thread-link').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
+  you.querySelector('.msg-main').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
   assert.equal(w.location.hash.split('?')[0], '#t_plan/' + k, 'the thread link opens the item');
   const box = w.document.querySelector('#item-dock textarea');
   assert.ok(box, 'the thread docks a composer');

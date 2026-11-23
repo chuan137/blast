@@ -9,6 +9,7 @@ import { html } from './html.js';
 import { Icon } from './icons.js';
 import { ROLE_HUE, ITEM_MARK } from './lib/index.js';
 import { expand } from './store.js';
+import { Message } from './blocks.js';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const MARK_TONE = { done: 'green', blocked: 'amber', you: 'amber', running: 'blue' };
@@ -43,28 +44,34 @@ function Row({ r, onOpen, fold, taskId }) {
     return html`<div class="rt-group" title="Feature group"><span class="rt-group-n">${r.name}</span><span class="rt-group-c">${r.count}</span></div>`;
   }
   if (r.kind === 'plan') {
-    return html`<div class="rt-plan" style=${'--hue: ' + ROLE_HUE.planner}>
-      <span class="avatar" aria-hidden="true">PL</span><span><b>Plan</b> · ${r.text}</span></div>`;
+    const model = { speaker: { person: false, name: 'plan', hue: ROLE_HUE.planner, title: 'planner' }, compact: true, cls: 'is-plan', title: { text: r.text } };
+    return html`<${Message} model=${model} ctx=${{}} />`;
   }
   const tone = MARK_TONE[r.st] || '';
-  return html`<div class=${cx('rt-item', r.open && 'is-open', r.st === 'planned' && 'is-planned', r.depth && 'is-nested')} role="button" tabindex="0"
-      style=${'--sb-hue: ' + (ROLE_HUE[r.role] || 'var(--text-faint)') + (r.depth ? '; --depth: ' + r.depth : '')} data-key=${r.key} data-depth=${r.depth || 0}
-      aria-expanded=${r.kids ? String(!fold.folded) : null}
-      onClick=${() => onOpen(r.key)} onKeyDown=${(e) => { if (e.key === 'Enter') onOpen(r.key); }}>
-    ${r.question ? html`<i class=${cx('rt-mark', 'rt-q', 'is-' + (r.st === 'done' ? 'done' : r.st === 'dropped' || r.st === 'blocked' ? 'off' : 'open'))}
-        title=${r.st === 'done' ? 'Resolved' : 'Waits for your answer'}>${r.st === 'done' ? '✓' : r.st === 'dropped' ? '–' : r.st === 'blocked' ? '!' : '!'}</i>`
-      : html`<i class=${cx('rt-mark', tone && 'is-' + tone)}>${r.st === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[r.st] || '○'}</i>`}
-    <div class="rt-r1">${r.kids ? html`<button type="button" class="rt-fold" title=${fold.folded ? 'Show the ' + r.kids + ' inside' : 'Fold the ' + r.kids + ' inside'}
-        onClick=${(e) => { e.stopPropagation(); fold.toggle(); }}>${fold.folded ? '▸' : '▾'}</button>` : null}<span class="rt-title">${r.title}</span>${r.role ? html`<span class="sb-who">${r.role}</span>` : null}
-      <span class=${cx('rt-meta', r.st === 'running' && 'is-blue')}>${r.meta}</span></div>
-    ${r.accept ? html`<div class="rt-acc" title="Acceptance: the item's first constraint">${r.accept}</div>` : null}
-    ${r.preview ? html`<div class=${cx('rt-pv', r.tone && 'is-' + r.tone)}>${r.preview}</div>` : null}
-    ${formLine(r, taskId)}
-    ${r.owes && r.owes.length ? html`<div class="rt-owes">owes: ${r.owes.join(', ')}</div>` : null}
-    ${r.facts && r.facts.length ? html`<div class="rt-facts">${r.facts.map((f) => html`<span key=${f.k} class=${'rt-fact is-' + f.k}>${f.v}</span>`)}</div>` : null}
-    ${longs.filter((x) => expand.get(formKey(taskId, r, x.k)) === true).map((x) => html`<div key=${x.k} class="rt-form-body" data-field=${x.k}
-      onClick=${(e) => e.stopPropagation()}><div class="rt-form-k">${x.k}</div><div class="md" dangerouslySetInnerHTML=${{ __html: x.html }}></div></div>`)}
-  </div>`;
+  const hue = ROLE_HUE[r.role] || 'var(--text-faint)';
+  const badge = r.question
+    ? { label: r.st === 'done' ? '✓' : r.st === 'dropped' ? '–' : '!', cls: 'is-' + (r.st === 'done' ? 'done' : r.st === 'dropped' || r.st === 'blocked' ? 'off' : 'open'),
+      title: r.st === 'done' ? 'Resolved' : 'Waits for your answer' }
+    : r.st === 'done' ? null : { label: r.st === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[r.st] || '○', cls: tone && 'is-' + tone };
+  const model = {
+    speaker: r.question ? { person: true, name: 'You', title: 'human' } : { person: false, name: r.role || 'item', hue, title: r.role || 'item' },
+    compact: true, eid: null, cls: cx('is-row', r.open && 'is-open', r.st === 'planned' && 'is-planned', r.depth && 'is-nested'),
+    style: r.depth ? '--depth: ' + r.depth : null,
+    attrs: { role: 'button', tabindex: 0, 'data-key': r.key, 'data-depth': r.depth || 0, 'aria-expanded': r.kids ? String(!fold.folded) : null,
+      onClick: () => onOpen(r.key), onKeyDown: (e) => { if (e.key === 'Enter') onOpen(r.key); } },
+    time: r.meta, badge,
+    headExtra: r.kids ? html`<button type="button" class="rt-fold" title=${fold.folded ? 'Show the ' + r.kids + ' inside' : 'Fold the ' + r.kids + ' inside'}
+        onClick=${(e) => { e.stopPropagation(); fold.toggle(); }}>${fold.folded ? '▸' : '▾'}</button>` : null,
+    title: { text: r.title, tip: r.title },
+    body: html`${r.accept ? html`<div class="rt-acc" title="Acceptance: the item's first constraint">${r.accept}</div>` : null}
+      ${r.preview ? html`<div class=${cx('rt-pv', r.tone && 'is-' + r.tone)}>${r.preview}</div>` : null}
+      ${formLine(r, taskId)}
+      ${r.owes && r.owes.length ? html`<div class="rt-owes">owes: ${r.owes.join(', ')}</div>` : null}
+      ${r.facts && r.facts.length ? html`<div class="rt-facts">${r.facts.map((f) => html`<span key=${f.k} class=${'rt-fact is-' + f.k}>${f.v}</span>`)}</div>` : null}
+      ${longs.filter((x) => expand.get(formKey(taskId, r, x.k)) === true).map((x) => html`<div key=${x.k} class="rt-form-body" data-field=${x.k}
+        onClick=${(e) => e.stopPropagation()}><div class="rt-form-k">${x.k}</div><div class="md" dangerouslySetInnerHTML=${{ __html: x.html }}></div></div>`)}`,
+  };
+  return html`<${Message} model=${model} ctx=${{}} />`;
 }
 
 // Rows inside a folded container are hidden; the fold lives in the store, per task and container.

@@ -20,29 +20,29 @@ const draw = async (task, key) => {
   await tick();
   return thread;
 };
-const T = (task) => c.querySelector('.th-card').textContent;
+const T = (task) => c.querySelector('.msg.is-root').textContent;
 const q = (sel) => c.querySelector(sel);
 
 // done agent item, one run, no replies: one card, no BRIEF, no gutter, no divider; footer metadata
 let th = await draw(base, 'a');
-assert.equal(c.querySelectorAll('.th-card').length, 1);
-assert.match(q('.th-card .th-title').textContent, /Phase 0/);
-assert.match(q('.th-card-decl').textContent, /after init.*template implementer@1/);
+assert.equal(c.querySelectorAll('.msg.is-root').length, 1);
+assert.match(q('.msg.is-root .msg-title').textContent, /Phase 0/);
+assert.match(q('.msg.is-root .msg-decl').textContent, /after init.*template implementer@1/);
 assert.ok(!/brief\s*—/i.test(c.textContent), 'no chat-style BRIEF — signature');
 assert.equal(q('.th-card-in .th-card-eyebrow'), null, 'no boxed BRIEF eyebrow: goal renders plain under header');
-assert.ok(q('.th-card-head').compareDocumentPosition(q('.th-card-in')) & 4, 'goal body follows header');
-assert.equal(c.querySelectorAll('.th-gutter').length, 0, 'no chat message for the first run');
-assert.equal(q('.th-count'), null, 'no divider at 0 messages');
+assert.ok(q('.msg.is-root .msg-head').compareDocumentPosition(q('.th-card-in')) & 4, 'goal body follows header');
+assert.equal(c.querySelectorAll('.msg').length, 1, 'no chat message for the first run: the root alone');
+assert.equal(q('.msg-divider'), null, 'no divider at 0 messages');
 assert.match(q('.th-card-in').textContent, /Do the first phase\./);
-const out = q('.th-card-out.is-done');
+const out = q('.msg-out.is-done');
 assert.match(out.textContent, /Phase 0 is done/);
 assert.match(out.querySelector('[data-field="verdict"]').textContent, /pass/);
-assert.ok(out.querySelector('.th-card-out-head [data-field="verdict"]'), 'outcome chips sit in the Output header row');
+assert.ok(out.querySelector('.msg-out-head [data-field="verdict"]'), 'outcome chips sit in the Output header row');
 const findingsSec = out.querySelector('.th-card-sec[data-field="findings"]');
 assert.ok(findingsSec, 'long form field renders as a structured section');
 assert.match(findingsSec.querySelector('.rich-h').textContent, /Key findings/);
 assert.equal(findingsSec.querySelectorAll('ul > li > ul > li').length, 1, 'nested sub-bullets render inside top-level bullet');
-assert.match(out.querySelector('.th-card-foot').textContent, /sonnet-5-5.*1 turn.*\$0\.500.*session sid12345.*next → review/);
+assert.match(q('.msg.is-root .msg-details').textContent, /sonnet-5-5.*1 turn.*\$0\.500.*session sid12345.*next → review/);
 assert.equal(out.querySelector('.th-next').getAttribute('href'), '#t1/review');
 out.querySelector('.th-copy').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(copied, ['sid123456789']);
@@ -52,39 +52,39 @@ th = await draw(base, 'retry');
 assert.equal(th.messageCount, 0);
 assert.equal(c.querySelectorAll('.th-prior').length, 1);
 assert.match(q('.th-prior').textContent, /turn 1 · error/);
-assert.equal(q('.th-count'), null);
-assert.match(q('.th-card-out.is-done').textContent, /Second try worked/);
+assert.equal(q('.msg-divider'), null);
+assert.match(q('.msg-out.is-done').textContent, /Second try worked/);
 
 // blocked, waiting, dropped, running
 await draw(base, 'blk');
-assert.match(q('.th-card-out.is-blocked').textContent, /Blocked · no benchmark/);
+assert.match(q('.msg-out.is-blocked').textContent, /Blocked · no benchmark/);
 await draw(base, 'wait');
-assert.match(q('.th-card-out').textContent, /Waiting for dependencies…/);
+assert.match(q('.msg-out').textContent, /Waiting for dependencies…/);
 await draw(base, 'drop');
-assert.match(q('.th-card-out').textContent, /Dropped/);
+assert.match(q('.msg-out').textContent, /Dropped/);
 await draw(base, 'run');
-assert.match(q('.th-card-out.is-running').textContent, /working… .*sonnet-5-5.*turn 1/);
+assert.match(q('.msg-out.is-running').textContent, /working… .*sonnet-5-5.*turn 1/);
 await draw(base, 'start');
-assert.match(q('.th-card-out').textContent, /Waiting to start…/);
+assert.match(q('.msg-out').textContent, /Waiting to start…/);
 
 // human items without a form: Waiting for your answer…
 await draw(base, 'hq');
-assert.match(q('.th-card-out.is-waiting').textContent, /Waiting for your answer…/);
-assert.match(q('.th-card .sb-who').textContent, /asks you/);
+assert.match(q('.msg-out.is-waiting').textContent, /Waiting for your answer…/);
+assert.match(q('.msg.is-root .msg-chip.is-ask').textContent, /asks you/);
 assert.equal(q('.qc'), null);
 // a step with a diff: one button opens it in the Changes tab (openDiff), no raw ref; no diff_ref, no button
 {
   const withGit = (git) => ({ ...base, items: base.items.map(i => i.key === 'a' ? { ...i, git } : i) });
   await draw(withGit({ files: [{ path: 'a.py', added: 3, deleted: 1 }, { path: 'b.py', added: 1, deleted: 0 }], added: 4, deleted: 1,
     diff_ref: 'refs/t1/a.diff' }), 'a');
-  const b = q('.th-card .th-diff');
+  const b = q('.msg.is-root .msg-diff');
   assert.ok(b, 'the card offers the diff');
   assert.match(b.textContent, /2 files.*\+4.*−1/);
   b.click();
   assert.deepEqual(diffs, [['a', undefined]]);
   assert.ok(![...c.querySelectorAll('button')].some(x => /^Open refs\//.test(x.title || '')), 'no raw-ref diff link');
   await draw(withGit({ files: [{ path: 'a.py', added: 3, deleted: 1 }], added: 3, deleted: 1 }), 'a');
-  assert.equal(q('.th-diff'), null, 'no diff ref, no Diff control');
+  assert.equal(q('.msg-diff'), null, 'no diff ref, no Diff control');
 }
 // an unfinished agent item shows what it still owes; N=0 and done items show no strip
 // Note: Field.to_dict() omits default fill="agent" and locked=None, so tests match the real /api/state payload.
@@ -102,9 +102,9 @@ assert.equal(q('.qc'), null);
   assert.equal(q('.th-form-schema'), null, 'N=0: no agent fields, no strip');
   await draw(withForm('a', { fields, values: { verdict: 'pass' } }), 'a');
   assert.equal(q('.th-form-schema'), null, 'a done item has no strip');
-  assert.ok(q('.th-card-tag[data-field=verdict].is-pass'), 'verdict=pass chip is semantic');
+  assert.ok(q('.msg-chip[data-field=verdict].is-pass'), 'verdict=pass chip is semantic');
 }
-// yielded child items and resumed initiator output render as flat chronological Slack `.th-msg` messages
+// yielded child items and resumed initiator output render as flat chronological `.msg` rows
 {
   const opened = [];
   const subCtx = { ...ctx, openItem: (k, o) => opened.push([k, o]), submitItemAction() {}, submitForm: () => Promise.resolve(true) };
@@ -146,20 +146,20 @@ assert.equal(q('.qc'), null);
   assert.equal(pth.messageCount, 2, '1 yielded child + 1 human reply = 2 in thread');
   assert.equal(q('.th-nest'), null, 'parent card does not repeat child list in Nest');
   assert.equal(q('.th-prior'), null, 'a normal YIELD turn is not mislabeled as a failed priorAttempt');
-  assert.equal(q('.th-count').textContent.trim(), '2 in thread');
-  const childEl = q('.th-msg.is-child[data-child="review/verify"]');
-  assert.ok(childEl && childEl.querySelector('.th-gutter'), 'yielded child renders as a flat Slack .th-msg');
-  assert.match(childEl.querySelector('.th-child-title').textContent, /Rerun t44 tests/);
-  assert.match(childEl.querySelector('.th-text').textContent, /1357 pytest passed/);
+  assert.equal(q('.msg-divider').textContent.trim(), '2 replies');
+  const childEl = q('.msg.is-child[data-child="review/verify"]');
+  assert.ok(childEl && childEl.querySelector('.msg-gutter'), 'yielded child renders as a flat .msg row');
+  assert.match(childEl.querySelector('a.msg-title').textContent, /Rerun t44 tests/);
+  assert.match(childEl.querySelector('.msg-text').textContent, /1357 pytest passed/);
   // chronological order: yielded child (seq 5) → resumed reviewer Output (seq 9) → human reply (seq 10)
-  const outEl = q('.th-convo > .th-msg.is-output.is-done');
-  assert.ok(outEl && outEl.querySelector('.th-gutter'), 'Output sits chronologically in .th-convo as a flat .th-msg');
-  assert.equal(q('.th-card .th-card-out'), null, 'top root holds Header + goal only');
-  assert.match(outEl.querySelector('.th-msg-head .sb-who').textContent, /reviewer/, 'Output message shows role pill');
-  assert.match(outEl.querySelector('.th-msg-head .th-tag').textContent, /resumed/, 'resumed output connects to yield');
+  const outEl = q('.th-convo > .msg.is-output.is-done');
+  assert.ok(outEl && outEl.querySelector('.msg-gutter'), 'Output sits chronologically in .th-convo as a flat .msg row');
+  assert.equal(q('.msg.is-root .msg-out'), null, 'top root holds Header + goal only');
+  assert.match(outEl.querySelector('.msg-head .msg-name').textContent, /reviewer/, 'Output message shows the role as its speaker');
+  assert.match(outEl.querySelector('.msg-head .msg-chip').textContent, /resumed/, 'resumed output connects to yield');
   assert.ok(childEl.compareDocumentPosition(outEl) & 4, 'yielded child appears BEFORE parent Output');
-  assert.ok(outEl.compareDocumentPosition(q('.th-msg.is-reply')) & 4, 'parent Output appears BEFORE post-output human reply');
-  childEl.querySelector('.th-child-title').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  assert.ok(outEl.compareDocumentPosition(q('.msg.is-reply')) & 4, 'parent Output appears BEFORE post-output human reply');
+  childEl.querySelector('a.msg-title').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
   assert.deepEqual(opened.pop(), ['review/verify', undefined], 'clicking child title opens its own subthread');
   // child's own detail view keeps its Inside <parent> back-link
   await drawSub('review/verify');

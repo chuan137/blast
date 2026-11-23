@@ -10,12 +10,13 @@ import { useTick } from './hooks.js';
 import { Icon } from './icons.js';
 import { FileLinks, RefChips } from './file-link.js';
 import { HumanCard } from './question-card.js';
-import { SpeakerMark, SpeakerName } from './blocks.js';
+import { Message } from './blocks.js';
+import { StoryBlock } from './story.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
   formTone, speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard,
-  storyItems, renderStoryBlock, inThread, summaryText, summaryTitle,
+  storyItems, renderStoryBlock, replies as replyLabel, summaryText, summaryTitle, summaryPoints,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -23,35 +24,41 @@ const cx = (...parts) => parts.filter(Boolean).join(' ');
 const lead = (s) => renderLead(cleanLead(String(s || '').trim()));
 const STATE_TONE = { blocked: 'amber', you: 'amber', running: 'blue', done: 'green' };
 
-// The left column every message shares with the main thread: an agent's role dot or a person's face, all on
-// one centre line, and the text starting at the same edge after it.
-function Gutter({ speaker }) {
-  // an agent's message has a filled dot in its role colour; a person's a hollow ring: no face here
-  if (speaker.person) return html`<div class="th-gutter"><span class="msg-ring" title=${speaker.title} aria-hidden="true"></span></div>`;
-  return html`<div class="th-gutter"><${SpeakerMark} speaker=${speaker} /></div>`;
-}
-
 // A step's diff: one click opens it in the Changes tab (the one diff view, app/changes.js)
 function DiffLink({ git, item, ctx }) {
   if (!git || !git.diff_ref || !(git.files || []).length || !item) return null;
-  return html`<button type="button" class="sb-diff th-diff" data-diff=${item} title="Open this diff in the Changes tab"
+  return html`<button type="button" class="msg-diff" data-diff=${item} title="Open this diff in the Changes tab"
     onClick=${() => ctx.openDiff(item)}>± ${plural(git.files.length, 'file')} · <span class="dv-a">+${git.added || 0}</span> <span class="dv-d">−${git.deleted || 0}</span></button>`;
 }
 
 function Failure({ t }) {
   const f = t.failure;
-  return html`<div class="th-fail">
-    <div class="th-fail-h"><b>${f.outcome}</b>${f.subtype ? html` · <span class="mono">${f.subtype}</span>` : null}
+  return html`<div class="msg-fail">
+    <div class="msg-fail-h"><b>${f.outcome}</b>${f.subtype ? html` · <span class="mono">${f.subtype}</span>` : null}
       ${t.resumeFailed ? html` · no session could be resumed and no agent started` : null}</div>
-    ${t.resumeFailed ? html`<div class="th-fail-hint">Start fresh opens a new session with your reply.</div>` : null}
+    ${t.resumeFailed ? html`<div class="msg-fail-hint">Start fresh opens a new session with your reply.</div>` : null}
   </div>`;
 }
 
 function turnMeta(t) {
-  const m = [fmtClock(t.ts)];
+  const m = [];
+  if (t.model) m.push(t.model);
   if (t.secs !== null) m.push(t.secs + 's');
   if (t.cost !== null) m.push('$' + t.cost.toFixed(3));
   return m.join(' · ');
+}
+
+const normText = (s) => String(s || '').toLowerCase().replace(/[\s*_`:.\u2013\u2014\u2026-]+/g, ' ').trim();
+// A record's summary as a headline and a body, the headline never said twice: a first point that repeats it is dropped.
+// Three or more points read as findings: a quoted block.
+function outcomeOf(summary) {
+  const title = cleanLead(summaryTitle(summary));
+  let pts = summaryPoints(summary);
+  const nt = normText(title);
+  if (pts.length && nt && (normText(pts[0]).startsWith(nt) || nt.startsWith(normText(pts[0])))) pts = pts.slice(1);
+  const md = pts.map((p) => (p.charAt(0) === '>' ? p : '- ' + p)).join('\n');
+  const body = md ? renderRich(md) : '';
+  return { title, titleHtml: title ? renderInline(title) : '', bodyHtml: pts.length < 3 ? body : '', quoteHtml: pts.length >= 3 ? body : '' };
 }
 
 function Turn({ t, folded, itemKey, taskId, ctx }) {
@@ -62,110 +69,87 @@ function Turn({ t, folded, itemKey, taskId, ctx }) {
   const word = t.failure && t.outcome === t.failure.outcome ? t.failure.outcome : OUTCOME_WORD[t.outcome] || t.outcome;
   const kindTag = t.kind === 'reply' ? 'reply turn' : t.kind === 'restart' ? 'restart' : '';
   if (!open) {
-    return html`<article class="th-msg is-folded" data-turn=${t.n}>
-      <${Gutter} speaker=${sp} />
-      <div class="th-fold" role="button" tabindex="0" title="Show this turn" onClick=${() => expand.set(key, true)}
-        onKeyDown=${(e) => { if (e.key === 'Enter') expand.set(key, true); }}>
-        <${SpeakerName} speaker=${sp} />
-        <span class="th-faint">turn ${t.n} · ${word} · ${fmtClock(t.ts)}</span>
-        <span class="th-fold-pv">${turnHeadline(t)}</span><span class="th-chev">▸</span>
-      </div></article>`;
+    const model = { speaker: sp, compact: true, cls: 'is-folded', time: fmtClock(t.ts), chips: [{ label: 'turn ' + t.n + ' · ' + word }],
+      headExtra: html`<span class="msg-fold-pv">${turnHeadline(t)}</span>`,
+      attrs: { 'data-turn': t.n, role: 'button', tabindex: 0, title: 'Show this turn', onClick: () => expand.set(key, true),
+        onKeyDown: (e) => { if (e.key === 'Enter') expand.set(key, true); } } };
+    return html`<${Message} model=${model} ctx=${ctx} />`;
   }
   const rep = t.report, files = rep ? entryFiles(rep).map(ctx.fileModel) : [];
   const note = t.outcome === 'running' && t.notes.length ? t.notes[t.notes.length - 1] : null;
-  return html`<article class=${cx('th-msg', t.outcome === 'running' && 'is-running')} data-turn=${t.n} title=${t.sid ? 'session ' + t.sid : null}>
-    <${Gutter} speaker=${sp} />
-    <div class="th-body">
-      <div class="th-msg-head">
-        <${SpeakerName} speaker=${sp} />
-        ${t.model ? html`<span class="th-faint">${t.model}</span>` : null}
-        <span class="th-faint">turn ${t.n}${kindTag ? ' · ' + kindTag : ''} · ${turnMeta(t)}</span>
-        ${t.outcome === 'running' ? html`<span class="th-working"><${Icon} name="dots" /> working</span>` : null}
-        ${folded ? html`<button type="button" class="th-fold-btn" title="Fold this turn" onClick=${() => expand.set(key, false)}>▾</button>` : null}
-      </div>
-      ${rep ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(lead(summaryText(rep.summary)))}></div>` : null}
-      ${t.blocked ? html`<div class="th-q is-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderRich(summaryText(t.blocked.summary)))}></span></div>` : null}
+  const out = rep ? outcomeOf(rep.summary) : null;
+  const hasAttach = files.length || (t.git && (t.git.files || []).length);
+  const model = {
+    speaker: sp, time: fmtClock(t.ts), timeTitle: fmtFull(t.ts), cls: cx('is-turn', t.outcome === 'running' && 'is-running'),
+    attrs: { 'data-turn': t.n, title: t.sid ? 'session ' + t.sid : null },
+    chips: [{ label: 'turn ' + t.n + (kindTag ? ' · ' + kindTag : '') }],
+    badge: t.outcome === 'running' ? { label: html`<${Icon} name="dots" /> working`, cls: 'is-running' } : null,
+    headExtra: folded ? html`<button type="button" class="msg-fold-btn" title="Fold this turn" onClick=${() => expand.set(key, false)}>▾</button>` : null,
+    title: out && out.title ? { html: out.titleHtml } : null,
+    bodyHtml: out ? out.bodyHtml : '', quoteHtml: out ? out.quoteHtml : '',
+    body: html`${t.blocked ? html`<div class="msg-text is-full msg-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderRich(summaryText(t.blocked.summary)))}></span></div>` : null}
       ${t.failure ? html`<${Failure} t=${t} />` : null}
-      ${note ? html`<div class="th-text th-faint" dangerouslySetInnerHTML=${raw(renderInline(summaryTitle(note.summary)))}></div>` : null}
-      ${t.outcome === 'ran' && !t.failure ? html`<div class="th-faint">The run ended without a report.</div>` : null}
-      ${files.length || (t.git && (t.git.files || []).length) ? html`<div class="th-files">
-        <${FileLinks} files=${files} cls="th-file-links" ctx=${ctx} /><${DiffLink} git=${t.git} item=${itemKey} ctx=${ctx} /></div>` : null}
-    </div>
-  </article>`;
+      ${note ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderInline(summaryTitle(note.summary)))}></div>` : null}
+      ${t.outcome === 'ran' && !t.failure ? html`<div class="msg-muted">The run ended without a report.</div>` : null}`,
+    attach: hasAttach ? html`<div class="msg-attach"><${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${t.git} item=${itemKey} ctx=${ctx} /></div>` : null,
+    meta: turnMeta(t) || null,
+    tools: t.sid ? [{ icon: 'copy', title: 'Copy session: ' + t.sid, act: 'session', onClick: () => ctx.copyText(t.sid) }] : null,
+  };
+  return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
-function Reply({ r, item, keys }) {
+function Reply({ r, item, keys, ctx }) {
   const sp = speakerModel({ ...r.e, action: 'HUMAN_REPLY' });
   const pend = item.role === 'human' ? '' : pendingLabel(r, item);
-  return html`<article class="th-msg is-reply" data-reply=${r.e.id}>
-    <${Gutter} speaker=${sp} />
-    <div class="th-body">
-      <div class="th-msg-head">
-        <${SpeakerName} speaker=${sp} />
-        <span class="th-faint" title=${fmtFull(r.e.timestamp)}>${fmtClock(r.e.timestamp)}</span>
-        ${r.fresh ? html`<span class="th-tag">start fresh</span>` : null}
-        ${r.reject ? html`<span class="th-tag is-amber">rejected</span>` : null}
-        ${pend ? html`<span class="th-tag is-blue">${pend}</span>` : null}
-      </div>
-      ${r.parts.map((p, i) => p.kind === 'quote'
-        ? html`<div key=${i} class="th-quote">${p.src ? html`<span class="src">${p.src}</span>` : null}${p.text}</div>`
-        : html`<div key=${i} class="th-text" dangerouslySetInnerHTML=${raw(renderReplyText(p.text, keys))}></div>`)}
-    </div>
-  </article>`;
+  const chips = [];
+  if (r.fresh) chips.push({ label: 'start fresh', cls: 'is-tag' });
+  if (r.reject) chips.push({ label: 'rejected', cls: 'is-amber' });
+  if (pend) chips.push({ label: pend, cls: 'is-blue' });
+  const model = { speaker: sp, time: fmtClock(r.e.timestamp), timeTitle: fmtFull(r.e.timestamp), cls: 'is-reply', attrs: { 'data-reply': r.e.id }, chips,
+    body: html`${r.parts.map((p, i) => p.kind === 'quote'
+      ? html`<div key=${i} class="msg-quote">${p.src ? html`<span class="src">${p.src}</span>` : null}${p.text}</div>`
+      : html`<div key=${i} class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderReplyText(p.text, keys))}></div>`)}` };
+  return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
-// The agent's answer to a person's reply: a comment like the person's (author, time, a filled dot), the
-// conclusion it proposes under it. While its turn runs: one quiet line with a counter. Failed: one muted line.
+// The agent's answer to a person's reply: a comment like the person's (author, time), the conclusion it proposes
+// under it. While its turn runs: one quiet line with a counter. Failed: one muted line.
 function Comment({ c, keys, ctx }) {
   useTick(c.running ? 1000 : 3600000);
   const sp = speakerModel({ author: c.author });
   if (c.running) {
     const w = workingLine(c.startTs, Date.now() / 1000);
-    return html`<article class="th-msg is-comment-run" data-comment=${c.id}>
-      <${Gutter} speaker=${sp} />
-      <div class="th-body"><div class="th-wait"><${SpeakerName} speaker=${sp} /> <span class="th-faint">${w.text}</span>
-        ${w.hint ? html` <span class="th-faint">· ${w.hint}</span>` : null}</div></div>
-    </article>`;
+    const model = { speaker: sp, compact: true, cls: 'is-comment-run', attrs: { 'data-comment': c.id },
+      headExtra: html`<span class="msg-time">${w.text}${w.hint ? ' · ' + w.hint : ''}</span>` };
+    return html`<${Message} model=${model} ctx=${ctx} />`;
   }
   if (c.failure) {
     const f = c.failure, why = [f.outcome, f.subtype, f.reason].filter(Boolean).join(' · ');
-    return html`<div class="th-cfail" data-comment=${c.id} title=${why}>
+    return html`<div class="msg-sys is-fail" data-comment=${c.id} title=${why}>
       <span>${c.resumeFailed ? 'agent session lost' : 'agent failed'}</span>
-      <span class="th-faint th-cfail-why">${c.resumeFailed ? 'no session could be resumed' : f.reason || f.outcome}</span>
-      ${c.latest && c.resumeFailed ? html`<button type="button" class="th-cfail-btn" data-act="fresh" onClick=${ctx.focusComposer}
+      <span class="msg-sys-why">${c.resumeFailed ? 'no session could be resumed' : f.reason || f.outcome}</span>
+      ${c.latest && c.resumeFailed ? html`<button type="button" class="msg-sys-btn" data-act="fresh" onClick=${ctx.focusComposer}
         title="Write your reply below and press Start fresh: it opens a new session">Start fresh</button>` : null}
-      ${c.latest && !c.resumeFailed ? html`<button type="button" class="th-cfail-btn" data-act="retry_comment" onClick=${() => ctx.retryComment()}
+      ${c.latest && !c.resumeFailed ? html`<button type="button" class="msg-sys-btn" data-act="retry_comment" onClick=${() => ctx.retryComment()}
         title="Run the agent's answer again">Retry</button>` : null}
     </div>`;
   }
-  return html`<article class="th-msg is-comment" data-comment=${c.id} title=${c.sid ? 'session ' + c.sid : null}>
-    <${Gutter} speaker=${sp} />
-    <div class="th-body">
-      <div class="th-msg-head"><${SpeakerName} speaker=${sp} />
-        <span class="th-faint" title=${fmtFull(c.ts)}>${fmtClock(c.ts)}</span></div>
-      <div class="th-text" dangerouslySetInnerHTML=${raw(renderReplyText(c.text, keys))}></div>
-      ${c.resolution ? html`<div class="th-concl"><span class="th-concl-l">Proposed conclusion</span>
-        <span dangerouslySetInnerHTML=${raw(renderReplyText(c.resolution, keys))}></span></div>` : null}
-    </div>
-  </article>`;
+  const model = { speaker: sp, time: fmtClock(c.ts), timeTitle: fmtFull(c.ts), cls: 'is-comment', attrs: { 'data-comment': c.id, title: c.sid ? 'session ' + c.sid : null },
+    bodyHtml: renderReplyText(c.text, keys),
+    quoteHtml: c.resolution ? '<b class="msg-quote-l">Proposed conclusion</b> ' + renderReplyText(c.resolution, keys) : '' };
+  return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
-// Slack's line under a thread's first message: "4 in thread" and a rule
+// Slack's divider above a thread's replies: "4 replies" and a rule
 function ReplyCount({ n }) {
-  return html`<div class="th-count"><span>${inThread(n)}</span></div>`;
+  return html`<div class="msg-divider"><span>${replyLabel(n)}</span></div>`;
 }
 
-function Record({ e }) {
+function Record({ e, ctx }) {
   const sp = speakerModel(e);
-  const text = summaryText(e.summary);
-  return html`<article class="th-msg">
-    <${Gutter} speaker=${sp} />
-    <div class="th-body">
-      <div class="th-msg-head"><${SpeakerName} speaker=${sp} />
-        <span class="th-faint">${String(e.action || '').toLowerCase()} · ${fmtClock(e.timestamp)}</span></div>
-      <div class="th-text" dangerouslySetInnerHTML=${raw(lead(text))}></div>
-    </div>
-  </article>`;
+  const model = { speaker: sp, time: fmtClock(e.timestamp), timeTitle: fmtFull(e.timestamp), chips: [{ label: String(e.action || '').toLowerCase() }],
+    bodyHtml: lead(summaryText(e.summary)) };
+  return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
 // Where a child item sits (work-item-forms.md §3.1): a link back to the parent item whose thread holds it.
@@ -207,7 +191,7 @@ function formRows(item) {
 // Short outcome values as chips (the Output header row); long text as structured sections below the lead.
 function FormTags({ item }) {
   const { short } = formRows(item);
-  return short.length ? html`<span class="th-card-tags">${short.map(([k, v]) => html`<span key=${k} class=${cx('th-card-tag', formTone(k, v) && 'is-' + formTone(k, v))} data-field=${k}>[${k}: ${v}]</span>`)}</span>` : null;
+  return short.length ? short.map(([k, v]) => html`<span key=${k} class=${cx('msg-chip', formTone(k, v) && 'is-' + formTone(k, v))} data-field=${k}>${k}: ${v}</span>`) : null;
 }
 function FormValues({ item }) {
   const { long } = formRows(item);
@@ -215,7 +199,7 @@ function FormValues({ item }) {
   return html`<div class="th-card-fields">
     ${long.map(([k, v]) => html`<div key=${k} class="th-card-sec" data-field=${k}>
       <div class="th-card-k">${k}</div>
-      <div class="th-card-v th-text" dangerouslySetInnerHTML=${raw(renderRich(v))}></div>
+      <div class="th-card-v msg-text is-full" dangerouslySetInnerHTML=${raw(renderRich(v))}></div>
     </div>`)}
   </div>`;
 }
@@ -242,13 +226,13 @@ function PriorAttempt({ t, itemKey, taskId }) {
     <div class="th-fold" role="button" tabindex="0" title=${open ? 'Fold this attempt' : 'Show this attempt'} onClick=${() => expand.set(key, !open)}
       onKeyDown=${(ev) => { if (ev.key === 'Enter') expand.set(key, !open); }}>
       <span class="th-chev">${open ? '▾' : '▸'}</span>
-      <span class="th-faint">turn ${t.n} · ${word} · ${fmtClock(t.ts)}</span>
+      <span class="msg-muted">turn ${t.n} · ${word} · ${fmtClock(t.ts)}</span>
       ${turnHeadline(t) ? html`<span class="th-fold-pv">— ${turnHeadline(t)}</span>` : null}
     </div>
     ${open ? html`<div class="th-prior-body">
-      ${e ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(lead(summaryText(e.summary)))}></div>` : null}
+      ${e ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(summaryText(e.summary)))}></div>` : null}
       ${t.failure ? html`<${Failure} t=${t} />` : null}
-      ${!e && !t.failure ? html`<div class="th-faint">The run ended without a report.</div>` : null}
+      ${!e && !t.failure ? html`<div class="msg-muted">The run ended without a report.</div>` : null}
     </div>` : null}
   </div>`;
 }
@@ -256,7 +240,7 @@ function PriorAttempt({ t, itemKey, taskId }) {
 // One line of execution facts under the output. parts: strings or vnodes.
 function Foot({ parts }) {
   const ps = parts.filter(Boolean);
-  return ps.length ? html`<div class="th-card-foot">${ps.map((p, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${p}<//>`)}</div>` : null;
+  return ps.length ? html`<div class="msg-details">${ps.map((p, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${p}<//>`)}</div>` : null;
 }
 
 function nextTarget(task, item, ctx) {
@@ -282,7 +266,7 @@ function Brief({ inp, itemKey, taskId, done, ctx }) {
   const folded = done && long && !stored;
   return html`<div class=${cx('th-card-in', folded && 'is-folded')}>
     <div class="th-card-in-body">
-    ${inp.body ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(renderRich(cleanLead(inp.body)))}></div>` : null}
+    ${inp.body ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderRich(cleanLead(inp.body)))}></div>` : null}
     ${inp.constraints.length ? html`<div class="th-card-cons"><span class="th-card-k">Constraints</span>
       <ol class="goal-constraints">${inp.constraints.map((c, i) => html`<li key=${i} dangerouslySetInnerHTML=${raw(renderInline(c))}></li>`)}</ol></div>` : null}
     ${inp.refs.length ? html`<div class="th-card-refs"><span class="th-card-k">Refs</span><${RefChips} refs=${inp.refs} ctx=${ctx} /></div>` : null}
@@ -290,52 +274,24 @@ function Brief({ inp, itemKey, taskId, done, ctx }) {
       const v = showVal(f.value);
       return v.length <= 60 && v.indexOf('\n') < 0
         ? html`<div key=${f.name} class="th-card-kv"><span class="th-card-k">${f.name}</span><span class="th-card-v" dangerouslySetInnerHTML=${raw(renderInline(v))}></span></div>`
-        : html`<div key=${f.name} class="th-card-sec"><div class="th-card-k">${f.name}</div><div class="th-card-v th-text" dangerouslySetInnerHTML=${raw(renderRich(v))}></div></div>`;
+        : html`<div key=${f.name} class="th-card-sec"><div class="th-card-k">${f.name}</div><div class="th-card-v msg-text is-full" dangerouslySetInnerHTML=${raw(renderRich(v))}></div></div>`;
     })}
     </div>
     ${done && long ? html`<button type="button" class="th-fold-btn" title=${folded ? 'Show the full goal' : 'Fold the goal'} onClick=${() => expand.set(key, !stored)}>${folded ? '▸ show more' : '▾ show less'}</button>` : null}
   </div>`;
 }
 
-// A yielded child work item rendered as a flat Slack thread message (`.th-msg.is-child`, no nested box):
-// role dot in the gutter, role pill + clickable child title + time, output summary, diff/files/thread link.
+// A yielded child work item: the same row as in the main thread (story.js), found by its data-child key.
 function ChildMessage({ task, item, blk, ctx }) {
   const m = renderStoryBlock(task, blk).model;
   const human = item.role === 'human';
-  const sp = human
-    ? { person: true, name: 'You', title: 'human' }
-    : { person: false, name: m.role || 'agent', hue: m.hue, title: m.model || m.role || 'agent' };
-  const open = (e) => { e.preventDefault(); ctx.openItem(item.key); };
-  const href = '#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(item.key);
-  return html`<article class=${cx('th-msg', 'is-child', 'is-' + m.st)} data-child=${item.key} data-eid=${m.eid}>
-    <${Gutter} speaker=${sp} />
-    <div class="th-body">
-      <div class="th-msg-head">
-        ${m.ask ? html`<span class="sb-who sb-asker" style=${'--sb-hue: ' + m.ask.hue}>${m.ask.name ? m.ask.name + ' ' : ''}${m.ask.verb}</span>`
-          : html`<span class="sb-who" style=${'--sb-hue: ' + m.hue} title=${m.model || null}>${m.role}</span>`}
-        <a class="th-child-title" href=${href} onClick=${open} title="Open this item's thread">${m.title}</a>
-        ${m.tag ? html`<span class="th-tag">${m.tag}</span>` : null}
-        ${m.meta ? html`<span class="th-faint th-out-time" title=${m.metaTip || null}>${m.meta}</span>` : null}
-        ${m.files && m.files.length ? html`<${FileLinks} files=${m.files} cls="sb-files" ctx=${ctx} />` : null}
-        ${m.acts && m.acts.session ? html`<button type="button" class="sb-copy" onClick=${() => ctx.copyText(m.acts.session)}
-          title=${'Copy session: ' + m.acts.session} aria-label="Copy session"><${Icon} name="copy" /></button>` : null}
-      </div>
-      ${m.card ? html`<div class="th-child-card"><${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${true} /></div>` : null}
-      ${m.bodyHtml ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
-      ${m.diff ? html`<button type="button" class="sb-diff" data-diff=${m.diff.item} title="Open this diff in the Changes tab"
-        onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="dv-a">+${m.diff.added}</span> <span class="dv-d">−${m.diff.deleted}</span></button>` : null}
-      ${m.thread && (m.thread.label || m.thread.note) ? html`<div class="sb-thread">
-        ${m.thread.label ? html`<button type="button" class="sb-thread-link" title="Open this item's thread"
-          onClick=${() => ctx.openItem(m.thread.key)}><${Icon} name="reply" />${m.thread.label}</button>` : null}
-        ${m.thread.note ? html`<span class="sb-thread-note">${m.thread.note}</span>` : null}
-      </div>` : null}
-    </div>
-  </article>`;
+  const model = { ...m, attrs: { 'data-child': item.key }, cls: cx('is-child', human && 'is-human') };
+  return html`<${StoryBlock} model=${model} ctx=${ctx} />`;
 }
 
 // The item's output / resolution: for a single-pass item (N=0, `!inStream`), sits cleanly below the goal inside
 // `ItemFullCard`; when the subthread has yielded children or replies (`inStream`), renders as a flat Slack thread
-// message (`.th-msg.is-output`) aligned on the same gutter as children and human replies.
+// message (`.msg.is-output`) aligned on the same gutter as children and human replies.
 function ItemOutput({ task, item, thread, ctx, inStream }) {
   const human = item.role === 'human';
   const st = item.state === 'done' ? 'done' : storyState(item);
@@ -350,47 +306,45 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
   const model = pt && pt.model;
   const turns = item.turns || thread.turns.length;
   const cost = typeof item.cost_usd === 'number' && item.cost_usd > 0 ? '$' + item.cost_usd.toFixed(3) : pt && pt.cost !== null && pt.cost !== undefined ? '$' + pt.cost.toFixed(3) : '';
-  const files_ = files.length || (git && (git.files || []).length) ? html`<div class="th-files">
-    <${FileLinks} files=${files} cls="th-file-links" ctx=${ctx} /><${DiffLink} git=${git} item=${item.key} ctx=${ctx} /></div>` : null;
+  const files_ = files.length || (git && (git.files || []).length) ? html`<div class="msg-attach">
+    <${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${git} item=${item.key} ctx=${ctx} /></div>` : null;
   const sp = human
     ? { person: true, name: out && out.author && !/^human$/i.test(out.author) ? out.author : 'You', title: (out && out.author) || 'human' }
     : { person: false, name: item.role || 'agent', hue: ROLE_HUE[item.role] || 'var(--text-faint)', title: model || item.role || 'agent' };
   const resumed = !!(pt && pt.kind === 'resume');
   const wrap = (stCls, headTags, inner) => {
     if (!inStream) {
-      return html`<div class=${cx('th-card-out', stCls)}>
-        ${headTags ? html`<div class="th-card-out-head">${headTags}</div>` : null}
+      return html`<div class=${cx('msg-out', stCls)}>
+        ${headTags ? html`<div class="msg-out-head">${headTags}</div>` : null}
         ${inner}
       </div>`;
     }
-    return html`<article class=${cx('th-msg', 'is-output', 'th-card-out', stCls)}>
-      <${Gutter} speaker=${sp} />
-      <div class="th-body">
-        <div class="th-msg-head">
-          <span class="sb-who" style=${'--sb-hue: ' + (sp.person ? 'var(--person)' : sp.hue)}>${sp.person ? sp.name.toLowerCase() : sp.name}</span>
-          ${resumed ? html`<span class="th-tag" title=${pt.afterYield && pt.afterYield.length ? 'Resumed after ' + pt.afterYield.join(', ') : 'Resumed after yield'}>resumed</span>` : null}
-          ${headTags}
-          ${finishTs ? html`<span class="th-faint th-out-time">${fmtClock(finishTs)}</span>` : null}
-        </div>
-        ${inner}
-      </div>
-    </article>`;
+    const model = { speaker: sp.person ? { ...sp, name: sp.name } : sp, cls: cx('is-output', stCls), time: finishTs ? fmtClock(finishTs) : '', timeTitle: finishTs ? fmtFull(finishTs) : '',
+      chips: resumed ? [{ label: 'resumed', cls: 'is-tag', tip: pt.afterYield && pt.afterYield.length ? 'Resumed after ' + pt.afterYield.join(', ') : 'Resumed after yield' }] : [],
+      headExtra: headTags, body: inner,
+      tools: sid ? [{ icon: 'copy', title: 'Copy session: ' + sid, act: 'session', onClick: () => ctx.copyText(sid) }] : null };
+    return html`<${Message} model=${model} ctx=${ctx} />`;
   };
   if (st === 'done') {
-    const text = out ? (out.kind === 'turn' ? out.turn.report && summaryText(out.turn.report.summary) : out.text) : item.result;
+    const sum = out && out.kind === 'turn' && out.turn.report ? out.turn.report.summary : null;
+    const oc = sum ? outcomeOf(sum) : null;
+    const text = oc ? '' : out ? (out.kind === 'turn' ? '' : out.text) : item.result;
     const foot = human
       ? [finishTs ? fmtClock(finishTs) : '', out && out.author ? 'answered by ' + out.author : '', rid, nextTarget(task, item, ctx)]
       : [finishTs ? fmtClock(finishTs) : '', model, plural(turns, 'turn'), pt && pt.secs !== null ? pt.secs + 's' : '', cost,
         item.yields > 0 ? plural(item.yields, 'yield') : '', sid ? html`<${CopySid} sid=${sid} ctx=${ctx} />` : '', rid, nextTarget(task, item, ctx)];
     return wrap('is-done', html`<${FormTags} item=${item} />`, html`
-      ${text ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(lead(text))}></div>` : html`<div class="th-faint">Done.</div>`}
+      ${oc && oc.title ? html`<div class="msg-title" dangerouslySetInnerHTML=${raw(oc.titleHtml)}></div>` : null}
+      ${oc && oc.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(oc.bodyHtml)}></div>` : null}
+      ${oc && oc.quoteHtml ? html`<div class="msg-quote" dangerouslySetInnerHTML=${raw(oc.quoteHtml)}></div>` : null}
+      ${text ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(text))}></div>` : !oc || !oc.title ? html`<div class="msg-muted">Done.</div>` : null}
       <${FormValues} item=${item} />${files_}<${Foot} parts=${foot} />`);
   }
   if (st === 'blocked') {
     const b = pt && pt.blocked;
     const reason = (b && summaryText(b.summary)) || item.result || '';
     return wrap('is-blocked', null, html`
-      <div class="th-q is-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderRich(String(reason)))}></span></div>
+      <div class="msg-text is-full msg-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderRich(String(reason)))}></span></div>
       ${pt && pt.failure ? html`<${Failure} t=${pt} />` : null}${files_}
       <${Foot} parts=${[finishTs ? fmtClock(finishTs) : '', model, plural(turns, 'turn'), pt && pt.secs !== null ? pt.secs + 's' : '', cost,
         sid ? html`<${CopySid} sid=${sid} ctx=${ctx} />` : '', rid]} />`);
@@ -403,12 +357,12 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
     return wrap('is-open', null, html`<${HumanCard} task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${true} hideGoal=${true} />`);
   }
   if (open || item.waits_for) {
-    return wrap('is-waiting', null, html`<div class="th-faint">Waiting for your answer…</div>`);
+    return wrap('is-waiting', null, html`<div class="msg-muted">Waiting for your answer…</div>`);
   }
   if (item.state === 'dropped') {
-    return wrap('is-dropped', null, html`<div class="th-faint">Dropped</div>`);
+    return wrap('is-dropped', null, html`<div class="msg-muted">Dropped</div>`);
   }
-  return wrap('is-waiting', null, html`<div class="th-faint">${st === 'waiting' || (item.after || []).length && st === 'planned' ? 'Waiting for dependencies…' : 'Waiting to start…'}</div>`);
+  return wrap('is-waiting', null, html`<div class="msg-muted">${st === 'waiting' || (item.after || []).length && st === 'planned' ? 'Waiting for dependencies…' : 'Waiting to start…'}</div>`);
 }
 
 // The thread root (docs/design/work-item-ui-unification.md §4.1): header + goal matching the main timeline's
@@ -426,23 +380,23 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true }) {
   const decl = [];
   if (after.length) decl.push(html`<span key="after">after ${after.map((k, i) => html`<${Fragment} key=${k}>${i ? ', ' : ''}<a class="th-after" href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(k)}>${k}</a><//>`)}</span>`);
   if (item.template) decl.push(html`<span key="template">template ${item.template}</span>`);
-  if (item.added_at) decl.push(html`<span key="added" title=${fmtFull(item.added_at)}>${fmtClock(item.added_at)}</span>`);
-  return html`<section class=${cx('th-card', 'is-' + st)} data-card-item=${item.key}>
-    <header class="th-card-head">
-      <div class="th-head-row">
-        <i class=${cx('th-mark', tone && 'is-' + tone)} aria-hidden="true">${st === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[st] || '○'}</i>
-        <span class="sb-who" style=${'--sb-hue: ' + hue}>${who}</span>
-        ${item.group ? html`<span class="sb-who" title="Feature group">${item.group}</span>` : null}
-      </div>
-      <div class="th-card-title"><b class="th-title">${inp.first}</b></div>
-      ${decl.length ? html`<div class="th-card-decl th-faint">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</div>` : null}
-    </header>
-    <${Nest} task=${task} item=${item} />
-    ${inp.body || inp.constraints.length || inp.refs.length || inp.locked.length ? html`<${Brief} inp=${inp} itemKey=${item.key} taskId=${task.id} done=${st === 'done'} ctx=${ctx} />` : null}
-    ${includeOutput && (card.priorAttempts || []).length ? html`<div class="th-priors">${card.priorAttempts.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
-    ${st !== 'done' && !human && item.state !== 'dropped' ? html`<${FormSchema} item=${item} />` : null}
-    ${includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}
-  </section>`;
+  const speaker = { person: false, name: human ? (asker.role || item.added_by || 'agent') : item.role || 'agent', hue, title: item.role || 'agent' };
+  const badge = st === 'done' ? null : { label: st === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[st] || '○', cls: 'is-' + st, title: st };
+  const chips = [];
+  if (human) chips.push({ label: item.state === 'done' ? 'asked' : 'asks you', cls: 'is-ask' });
+  if (item.group) chips.push({ label: item.group, tip: 'Feature group' });
+  const model = {
+    speaker, cls: cx('is-root', 'st-' + st), attrs: { 'data-card-item': item.key }, time: item.added_at ? fmtClock(item.added_at) : '',
+    timeTitle: item.added_at ? fmtFull(item.added_at) : '', badge, chips,
+    headExtra: decl.length ? html`<span class="msg-decl">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</span>` : null,
+    title: { text: inp.first },
+    body: html`<${Nest} task=${task} item=${item} />
+      ${inp.body || inp.constraints.length || inp.refs.length || inp.locked.length ? html`<${Brief} inp=${inp} itemKey=${item.key} taskId=${task.id} done=${st === 'done'} ctx=${ctx} />` : null}
+      ${includeOutput && (card.priorAttempts || []).length ? html`<div class="msg-priors">${card.priorAttempts.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
+      ${st !== 'done' && !human && item.state !== 'dropped' ? html`<${FormSchema} item=${item} />` : null}
+      ${includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}`,
+  };
+  return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
 function RunningOut({ t, item, ctx, inStream, sp }) {
@@ -450,22 +404,17 @@ function RunningOut({ t, item, ctx, inStream, sp }) {
   const w = t && t.ts ? workingLine(t.ts, Date.now() / 1000) : { text: 'working…' };
   const note = t && t.notes && t.notes.length ? t.notes[t.notes.length - 1] : null;
   const inner = html`
-    <div class="th-wait"><${Icon} name="dots" /> <span class="th-faint">${w.text}</span></div>
-    ${note ? html`<div class="th-text th-faint" dangerouslySetInnerHTML=${raw(renderInline(summaryTitle(note.summary)))}></div>` : null}
+    <div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${w.text}</span></div>
+    ${note ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderInline(summaryTitle(note.summary)))}></div>` : null}
     <${Foot} parts=${[t && t.model, t ? 'turn ' + t.n : '', t && t.sid ? html`<${CopySid} sid=${t.sid} ctx=${ctx} />` : '']} />`;
-  if (!inStream) return html`<div class="th-card-out is-running">${inner}</div>`;
-  return html`<article class="th-msg is-output th-card-out is-running">
-    <${Gutter} speaker=${sp} />
-    <div class="th-body">
-      <div class="th-msg-head"><span class="sb-who" style=${'--sb-hue: ' + sp.hue}>${sp.name}</span></div>
-      ${inner}
-    </div>
-  </article>`;
+  if (!inStream) return html`<div class="msg-out is-running">${inner}</div>`;
+  const model = { speaker: sp, cls: 'is-output is-running', time: t && t.ts ? fmtClock(t.ts) : '', body: inner };
+  return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
 // Subthread view: for N=0 (no children/replies), one clean root + output. Once a thread has yielded child
 // items or discussion, the top holds Header + goal and `.th-convo` renders the entire conversation in strict
-// chronological order using one flat Slack `.th-msg` grammar: yielded children, the initiator's resumed Output,
+// chronological order using one one `.msg` row: yielded children, the initiator's resumed Output,
 // human replies, and agent comments.
 export function ItemView({ task, item, thread, composerReason, ctx }) {
   const keys = itemsOf(task).map((i) => i.key);
@@ -492,23 +441,23 @@ export function ItemView({ task, item, thread, composerReason, ctx }) {
     <div class="th-convo">
       ${n > 0 ? html`<${ReplyCount} n=${n} />` : null}
       ${timeline.map((b, bi) => html`<${Fragment} key=${b.kind + ':' + (b.kind === 'child' ? b.item.key : b.kind === 'output' ? 'out' : b.kind === 'prior' ? 'p' + b.turn.n : b.kind === 'yield' ? 'y' + b.turn.n : b.e ? b.e.id : b.turn ? b.turn.n : b.c ? b.c.id : bi)}>${(() => {
-        if (b.kind === 'prior') return html`<div class="th-priors"><${PriorAttempt} t=${b.turn} itemKey=${item.key} taskId=${task.id} /></div>`;
-        if (b.kind === 'yield') return html`<div class="th-sys">${(item.role || 'agent') + ' · ' + b.turn.yieldRec.summary}</div>`;
+        if (b.kind === 'prior') return html`<div class="msg-priors"><${PriorAttempt} t=${b.turn} itemKey=${item.key} taskId=${task.id} /></div>`;
+        if (b.kind === 'yield') return null;
         if (b.kind === 'output') return html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${true} />`;
         if (b.kind === 'child') {
           const blk = story && story.byKey[b.item.key];
           if (!blk) return null;
           return html`<${ChildMessage} task=${task} item=${b.item} blk=${blk} ctx=${ctx} />`;
         }
-        if (b.kind === 'session') return html`<div key=${'s' + b.turn.n} class="th-sys" title=${b.turn.sid}>${b.label}</div>`;
+        if (b.kind === 'session') return html`<div key=${'s' + b.turn.n} class="msg-divider" title=${b.turn.sid}>${b.label}</div>`;
         if (b.kind === 'turn') return html`<${Turn} key=${'t' + b.turn.n} t=${b.turn} folded=${b.folded} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />`;
         if (b.kind === 'comment') return html`<${Comment} key=${'c' + b.c.id} c=${b.c} keys=${keys} ctx=${ctx} />`;
-        if (b.kind === 'reply') return html`<${Reply} key=${b.e.id} r=${b} item=${item} keys=${keys} />`;
-        if (b.kind === 'exhausted') return html`<div key=${b.e.id} class="th-sys is-warn" title=${summaryText(b.e.summary)}>restarts ran out · the item waits for your reply</div>`;
-        if (b.kind === 'event') return html`<div key=${b.e.id} class="th-sys">${b.label}${b.text ? ' · ' + b.text.split('\n')[0] : ''}</div>`;
-        return html`<${Record} key=${b.e.id} e=${b.e} />`;
+        if (b.kind === 'reply') return html`<${Reply} key=${b.e.id} r=${b} item=${item} keys=${keys} ctx=${ctx} />`;
+        if (b.kind === 'exhausted') return html`<div key=${b.e.id} class="msg-divider is-warn" title=${summaryText(b.e.summary)}>restarts ran out · the item waits for your reply</div>`;
+        if (b.kind === 'event') return html`<div key=${b.e.id} class="msg-divider"><span>${b.label}${b.text ? ' · ' + b.text.split('\n')[0] : ''}</span></div>`;
+        return html`<${Record} key=${b.e.id} e=${b.e} ctx=${ctx} />`;
       })()}<//>`)}
-      ${composerReason ? html`<div class="th-sys">${composerReason}</div>` : null}
+      ${composerReason ? html`<div class="msg-divider">${composerReason}</div>` : null}
     </div>
   </div>`;
 }

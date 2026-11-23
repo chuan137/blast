@@ -27,10 +27,10 @@ await draw();
 const card = c.querySelector('.qc[data-card="q"]');
 assert.ok(card, 'an open human item with a form is one card');
 assert.equal(card.querySelector('.qc-goal'), null, 'the enclosing card shows the title: no second goal line');
-assert.match(c.querySelector('.th-card .th-title').textContent, /Which port\?/);
-assert.ok(card.closest('.th-card-out.is-open'), 'the form card is the open item card\'s output');
+assert.match(c.querySelector('.msg.is-root .msg-title').textContent, /Which port\?/);
+assert.ok(card.closest('.is-output.is-open, .msg-out.is-open'), 'the form card is the open item card\'s output');
 assert.equal(card.querySelector('.qc-discuss'), null, 'in its own thread there is no Discuss');
-assert.match(c.querySelector('.th-count').textContent, /^2 in thread$/, 'a human item counts items in thread');
+assert.match(c.querySelector('.msg-divider').textContent, /^2 replies$/, 'a human item counts items in thread');
 assert.deepEqual([...card.querySelectorAll('.qc-f')].map(f => f.dataset.type), ['choice', 'number', 'ref', 'text']);   // the note box is last
 const submit = card.querySelector('.qc-submit');
 
@@ -92,7 +92,7 @@ const q = task.items.find(i => i.key === 'q');
 q.state = 'done'; q.stored = 'done'; q.result = 'Use 8080.'; q.form.values = { proto: 'udp', port: 8080, doc: 'docs/ports.md' };
 await draw();
 assert.equal(c.querySelector('.qc'), null, 'no form card on a done item');
-const outDone = c.querySelector('.th-card-out.is-done');
+const outDone = c.querySelector('.is-output.is-done, .msg-out.is-done');
 assert.ok(outDone, 'the output section');
 assert.match(outDone.textContent, /Use 8080\./);
 assert.match(outDone.querySelector('[data-field="proto"]').textContent, /udp/);

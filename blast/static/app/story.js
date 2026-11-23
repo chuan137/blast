@@ -5,7 +5,8 @@
 import { html } from './html.js';
 import { expand } from './store.js';
 import { Icon } from './icons.js';
-import { SpeakerName } from './blocks.js';
+import { Message, SpeakerName } from './blocks.js';
+import { fmtClock } from './lib/index.js';
 import { FileLinks } from './file-link.js';
 import { HumanCard } from './question-card.js';
 
@@ -20,48 +21,20 @@ function Actions({ actions: a, ctx }) {
   const has = (act) => a.buttons.some((b) => b.act === act);
   const open = () => ctx.openItem(a.key, { focus: true });
   const act = (name) => ctx.submitItemAction(a.taskId, a.key, name);
-  return html`<div class="sb-actions" data-act-for=${a.key}>
-    ${has('approve') ? html`<button type="button" class="sb-btn is-primary" data-act="approve" onClick=${() => act('approve')}>Approve</button>` : null}
-    ${has('reply') ? html`<button type="button" class=${cx('sb-btn', !has('approve') && 'is-primary')} data-act="reply" onClick=${open}>
+  return html`<div class="msg-actions" data-act-for=${a.key}>
+    ${has('approve') ? html`<button type="button" class="msg-btn is-primary" data-act="approve" onClick=${() => act('approve')}>Approve</button>` : null}
+    ${has('reply') ? html`<button type="button" class=${cx('msg-btn', !has('approve') && 'is-primary')} data-act="reply" onClick=${open}>
       <${Icon} name="reply" />${a.human && a.waitsFor === 'answer' ? 'Answer' : 'Reply'}</button>` : null}
-    ${has('resolve') ? html`<button type="button" class="sb-btn" data-act="resolve" title=${a.buttons.find((b) => b.act === 'resolve').title}
+    ${has('resolve') ? html`<button type="button" class="msg-btn" data-act="resolve" title=${a.buttons.find((b) => b.act === 'resolve').title}
       onClick=${a.human ? () => act('resolve') : open}>${a.buttons.find((b) => b.act === 'resolve').label}</button>` : null}
-    ${has('reject') ? html`<button type="button" class="sb-btn" data-act="reject" onClick=${open}>Reject…</button>` : null}
-    ${a.session ? html`<button type="button" class="sb-btn is-ghost" data-act="session" title=${'Copy: ' + a.session} onClick=${() => ctx.copyText(a.session)}>Copy session</button>` : null}
-    ${has('retry') ? html`<button type="button" class="sb-btn" data-act="retry" onClick=${() => act('retry')}>Retry</button>` : null}
-    ${has('drop') ? html`<button type="button" class="sb-btn is-ghost" data-act="drop" onClick=${open}>Drop…</button>` : null}
+    ${has('reject') ? html`<button type="button" class="msg-btn" data-act="reject" onClick=${open}>Reject…</button>` : null}
+    ${a.session ? html`<button type="button" class="msg-btn is-ghost" data-act="session" title=${'Copy: ' + a.session} onClick=${() => ctx.copyText(a.session)}>Copy session</button>` : null}
+    ${has('retry') ? html`<button type="button" class="msg-btn" data-act="retry" onClick=${() => act('retry')}>Retry</button>` : null}
+    ${has('drop') ? html`<button type="button" class="msg-btn is-ghost" data-act="drop" onClick=${open}>Drop…</button>` : null}
   </div>`;
 }
 
-// Under an item whose thread has a conversation: "3 replies · you, implementer".
-// thread: lib/models.js threadLink
-function ThreadLine({ thread: t, ctx }) {
-  return html`<div class="sb-thread">
-    ${t.label || t.reply ? html`<button type="button" class="sb-thread-link" title=${t.label ? "Open this item's thread" : 'Open the thread and reply'}
-      onClick=${() => ctx.openItem(t.key, t.reply ? { focus: !t.label } : undefined)}>
-      <${Icon} name="reply" />${t.label || 'Reply'}</button>` : null}
-    ${t.label && (t.people || []).length ? html`<span class="sb-thread-ppl">${t.people.map((p) => html`<b key=${p.name} class=${p.person ? 'is-person' : null}
-      style=${'--hue: ' + p.hue}>${p.name}</b>`)}</span>` : null}
-    ${t.note ? html`<span class="sb-thread-note">${t.note}</span>` : null}
-  </div>`;
-}
-
-// The hover bar of an item: reply in its thread. (The session's resume command is the quiet copy icon on its first line.)
-function HoverActions({ m, ctx }) {
-  if (!m.acts || !m.acts.reply) return null;
-  return html`<div class="sb-hover" role="toolbar" aria-label="Item actions">
-    ${m.acts.reply ? html`<button type="button" onClick=${() => ctx.openItem(m.thread ? m.thread.key : m.key, { focus: true })}
-      title="Open the thread and reply"><${Icon} name="reply" />Reply in thread</button>` : null}
-  </div>`;
-}
-
-// The Result's header chips (lib/models.js resultParts): review verdict, merged <sha> / unmerged, a non-resolved status
-function ResultChips({ chips }) {
-  return html`<span class="sr-chips">${chips.map((x) => html`<span key=${x.kind} class=${cx('sr-chip', 'is-' + x.kind, x.cls)} title=${x.tip || null}>
-    ${x.label}${x.sha ? html` <code>${x.sha}</code>` : null}</span>`)}</span>`;
-}
-
-// The Result's one footer row: the compact diff stat + Review changes (only with a diff), then file links inline.
+// The Result's one footer row: the compact diff stat, which opens the task diff (only with a diff), then file links inline.
 // Nothing at all when there is neither (N=0, no documents).
 function ResultFoot({ res: r, ctx }) {
   const c = r.changes;
@@ -69,44 +42,49 @@ function ResultFoot({ res: r, ctx }) {
   const meta = c ? [c.files, c.branch].filter(Boolean) : [];
   return html`<div class="sr-foot">
     ${c ? html`<button type="button" class="sr-stat" title="Open the task diff in the Changes tab" onClick=${() => ctx.openDiff('')}>
-      <span class="sr-seg">±</span>${meta.map((x) => html`<span key=${x} class="sr-seg">${x}</span>`)}<span class="sr-seg"><span class="dv-a">+${c.added}</span> <span class="dv-d">−${c.deleted}</span></span></button>
-      <button type="button" class="sb-btn is-primary sr-review" onClick=${() => ctx.openDiff('')}>Review changes</button>` : null}
+      <span class="sr-seg">±</span>${meta.map((x) => html`<span key=${x} class="sr-seg">${x}</span>`)}<span class="sr-seg"><span class="dv-a">+${c.added}</span> <span class="dv-d">−${c.deleted}</span></span></button>` : null}
     ${r.files.length ? html`<${FileLinks} files=${r.files} cls="sr-files" ctx=${ctx} />` : null}
   </div>`;
 }
 
+// One work item of the main thread: the unified Message row (blocks.js) with the item's state as its badge
+// and its outcome, attachments and replies in the row's slots.
 export function StoryBlock({ model: m, ctx }) {
-  const cls = cx(m.isNew && 'is-new', 'sb', 'sb-' + m.st, m.ready && 'sb-ready', m.result && 'sb-result', m.logic && 'sb-logic',
-    m.acts && 'has-hover');
   const embedded = m.embedded || [];
-  return html`<article class=${cls} style=${'--sb-hue: ' + m.hue} data-eid=${m.eid} title=${m.tip}>
-    ${anchors(m.anchors)}
-    <${HoverActions} m=${m} ctx=${ctx} />
-    <header class="sb-head">
-      <i class="sb-mark" title=${m.stateTip}>${m.mark || null}</i>
-      ${m.ask ? html`<span class="sb-who sb-asker" style=${'--sb-hue: ' + m.ask.hue}>${m.ask.name ? m.ask.name + ' ' : ''}${m.ask.verb}</span>` : null}
-      ${m.role ? html`<span class="sb-who" style=${'--sb-hue: ' + m.hue} title=${m.model || null}>${m.role}</span>` : null}
-      <b class="sb-title is-link" role="link" onClick=${() => ctx.openItem(m.key)} title="Open this item's thread">${m.title}</b>
-      ${m.tag ? html`<span class="sb-tag">${m.tag}</span>` : null}
-      ${m.bad ? html`<span class="ac-bad">${m.bad}</span>` : null}
-      ${m.res && m.res.chips.length ? html`<${ResultChips} chips=${m.res.chips} />` : null}
-      ${m.meta ? html`<span class="sb-meta" title=${m.metaTip || null}>${m.meta}</span>` : null}
-      <span class="sb-end">
-        <${FileLinks} files=${m.files} cls="sb-files" ctx=${ctx} />
-        ${m.acts && m.acts.session ? html`<button type="button" class="sb-copy" onClick=${() => ctx.copyText(m.acts.session)}
-          title=${'Copy session: ' + m.acts.session} aria-label="Copy session"><${Icon} name="copy" /></button>` : null}
-      </span>
-    </header>
-    ${m.card ? html`<div class="sb-out sb-card"><${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${true} /></div>` : null}
-    ${m.bodyHtml ? html`<div class="sb-out" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
-    ${m.answer ? html`<div class="sb-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="sb-out" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}
-    ${m.res ? html`<${ResultFoot} res=${m.res} ctx=${ctx} />` : null}
-    ${m.diff ? html`<button type="button" class="sb-diff" data-diff=${m.diff.item} title="Open this diff in the Changes tab"
-      onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="dv-a">+${m.diff.added}</span> <span class="dv-d">−${m.diff.deleted}</span></button>` : null}
-    ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
-    ${embedded.length ? html`<div class="sb-embedded">${embedded.map((em) => html`<${StoryBlock} key=${em.key} model=${em} ctx=${ctx} />`)}</div>` : null}
-    ${m.thread ? html`<${ThreadLine} thread=${m.thread} ctx=${ctx} />` : null}
-  </article>`;
+  const speaker = m.ask ? { person: false, name: m.ask.name || 'agent', hue: m.ask.hue, title: m.model || m.ask.name || 'agent' }
+    : { person: false, name: m.role || 'result', hue: m.hue, title: m.model || m.role || 'result' };
+  const chips = [];
+  if (m.ask) chips.push({ label: m.ask.verb, cls: 'is-ask' });
+  if (m.tag) chips.push({ label: m.tag, cls: 'is-tag' });
+  if (m.bad) chips.push({ label: m.bad, cls: 'is-bad' });
+  // the thread: its reply count (the last reply's time in the tip) and its live note; the whole row opens it
+  const th = m.thread;
+  if (th && th.label) chips.push({ label: th.label, cls: 'is-replies', tip: th.lastTs ? 'last reply ' + fmtClock(th.lastTs) : null });
+  if (th && th.note) chips.push({ label: th.note, cls: 'is-blue' });
+  if (m.res) m.res.chips.forEach((x) => chips.push({ label: x.label, code: x.sha, cls: cx('is-' + x.kind, x.cls), tip: x.tip }));
+  const badge = m.running ? { label: html`<${Icon} name="dots" />`, cls: 'is-' + m.st, title: m.stateTip }
+    : m.mark && m.st !== 'done' ? { label: m.mark, cls: 'is-' + m.st, title: m.stateTip } : null;
+  const diff = m.diff ? html`<button type="button" class="msg-diff" data-diff=${m.diff.item} title="Open this diff in the Changes tab"
+    onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="dv-a">+${m.diff.added}</span> <span class="dv-d">−${m.diff.deleted}</span></button>` : null;
+  const attach = (m.files && m.files.length) || diff || m.res ? html`<div class="msg-attach">
+    <${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />${diff}${m.res ? html`<${ResultFoot} res=${m.res} ctx=${ctx} />` : null}</div>` : null;
+  const body = html`${m.card ? html`<div class="msg-text is-full msg-card"><${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${true} /></div>` : null}
+    ${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`;
+  const tools = [];
+  if (m.acts && m.acts.reply) tools.push({ icon: 'reply', label: 'Reply in thread', act: 'reply', onClick: () => ctx.openItem(m.thread ? m.thread.key : m.key, { focus: true }) });
+  if (m.acts && m.acts.session) tools.push({ icon: 'copy', title: 'Copy session: ' + m.acts.session, act: 'session', onClick: () => ctx.copyText(m.acts.session) });
+  if (m.diff) tools.push({ icon: 'file', title: 'Open this diff in the Changes tab', act: 'diff', onClick: () => ctx.openDiff(m.diff.item) });
+  const model = {
+    speaker, eid: m.eid, anchors: m.anchors, isNew: m.isNew, time: m.meta, timeTitle: m.metaTip,
+    cls: cx('is-item', 'st-' + m.st, m.ready && 'is-ready', m.result && 'is-result', m.logic && 'is-logic', m.cls),
+    attrs: { title: m.tip, ...(m.attrs || {}) }, badge, chips,
+    title: { text: m.title, onOpen: () => ctx.openItem(m.key) },
+    onOpen: () => (th && (th.label || th.reply) ? ctx.openItem(th.key, th.reply ? { focus: !th.label } : undefined) : ctx.openItem(m.key)),
+    bodyHtml: m.bodyHtml, body, attach, tools,
+    children: html`${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
+      ${embedded.length ? html`<div class="msg-embedded">${embedded.map((em) => html`<${StoryBlock} key=${em.key} model=${em} ctx=${ctx} />`)}</div>` : null}`,
+  };
+  return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
 // A run that belongs to no item
@@ -118,7 +96,7 @@ export function AgentCard({ model: m, ctx }) {
       ${m.working ? html`<${Icon} name="dots" /><span class="ac-model">working</span>` : null}
       ${m.bad ? html`<span class="ac-bad">${m.bad}</span>` : null}
       <span class="ac-meta">${m.meta}</span></header>
-    ${m.outHtml ? html`<div class="ac-out msg-text" dangerouslySetInnerHTML=${raw(m.outHtml)}></div>` : null}
+    ${m.outHtml ? html`<div class="ac-out msg-text is-full" dangerouslySetInnerHTML=${raw(m.outHtml)}></div>` : null}
     <${FileLinks} files=${m.files} cls="ac-files" ctx=${ctx} />
   </article>`;
 }

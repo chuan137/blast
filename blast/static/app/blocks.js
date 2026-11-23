@@ -9,31 +9,36 @@ import { FileLinks } from './file-link.js';
 
 const raw = (markup) => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
+const escapeText = (t) => String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // A day, or "Planned" above the work not started yet (cls: 'is-plan')
 export function DaySep({ model }) {
   return html`<div class=${cx('day-sep', model.cls)}><span>${model.label}</span></div>`;
 }
 
-// The rail marker of a message: a person's face (initials, or a figure for "You"), else a small dot in
-// the agent's role colour. speaker: lib/models.js speakerModel
-export function SpeakerMark({ speaker: sp }) {
-  if (sp.person) {
-    return html`<span class="face" title=${sp.title} aria-hidden="true">${sp.initials || html`<${Icon} name="person" />`}</span>`;
-  }
-  return html`<span class="msg-dot" style=${'--hue: ' + sp.hue} aria-hidden="true"></span>`;
+// The avatar of a message: a rounded square in the speaker's colour with the role's initial; a person's
+// shows their initials, or a figure for "You". speaker: lib/models.js speakerModel. size: 'sm' for a compact row.
+export function SpeakerMark({ speaker: sp, badge }) {
+  const hue = sp.person ? 'var(--person)' : sp.hue;
+  const face = sp.person ? (sp.initials || html`<${Icon} name="person" />`) : String(sp.name || '?').charAt(0).toUpperCase();
+  return html`<span class="msg-avatar" style=${'--hue: ' + hue} title=${sp.title} aria-hidden="true">${face}</span>`;
 }
 
-// Who, on the head line: a person's name (and who typed it for them), else the agent's role pill
+// Who, on the head line: the speaker's name in their colour (and who typed it for a person)
 export function SpeakerName({ speaker: sp }) {
-  if (sp.person) {
-    return html`<span class="msg-author" title=${sp.title}>${sp.name}</span>${sp.via ? html`<span class="msg-via">via ${sp.via}</span>` : null}`;
-  }
-  return html`<span class="msg-who" style=${'--hue: ' + sp.hue} title=${sp.title}>${sp.name}</span>`;
+  const hue = sp.person ? 'var(--person)' : sp.hue;
+  return html`<span class="msg-name" style=${'--hue: ' + hue} title=${sp.title}>${sp.name}</span>${sp.via ? html`<span class="msg-via">via ${sp.via}</span>` : null}`;
 }
 
-// model: { eid, cont, author, speaker (speakerModel), kind:{label,tick}, model, time, timeTitle,
-//          leadHtml, facts:[{k,v}], files, counts, foldMeta, isNew }
+// The one message row, used by the main thread, the sub thread and the Changes timeline (compact).
+// model: {
+//   speaker (speakerModel), eid, anchors:[ids], cont, compact, isNew, cls, time, timeTitle, timeIsMeta,
+//   badge:{label,cls,title}, chips:[{label,cls,title,code}], headExtra (vnode),
+//   title:{text, href, onOpen, tip} | null,
+//   leadHtml (clamped text) | bodyHtml (full text) | body (vnode), quoteHtml (a quoted block), attach (vnode),
+//   facts:[{k,v}], files, counts, foldMeta, kind:{label}, model (board entries),
+//   meta (a muted line of details, on hover), metaTip,
+//   onOpen (the whole row opens the thread), tools:[{icon, label, title, act, onClick}], children (vnode), attrs (extra DOM attributes) }
 export function Message({ model: m, ctx }) {
   const open = expand.get(m.eid) === true;
   const [clamped, setClamped] = useState(false);
@@ -42,7 +47,7 @@ export function Message({ model: m, ctx }) {
 
   // A long message shows its first lines; measure after every render and on resize
   const measure = () => {
-    if (open || !text.current) return;
+    if (open || !text.current || !m.leadHtml) return;
     const c = text.current.scrollHeight > text.current.clientHeight + 2;
     setClamped((was) => (was === c ? was : c));
   };
@@ -68,29 +73,59 @@ export function Message({ model: m, ctx }) {
     setOpen(true);
   };
 
+  // A whole row can open its thread: not when the click was on a control, a form, text being selected, or a nested row (which has its own)
+  const onRow = m.onOpen ? (e) => {
+    if (e.defaultPrevented || e.target.closest('a, button, input, textarea, select, label, .qc, .msg-text.is-clamped') || String(window.getSelection() || '')) return;
+    if (e.target.closest('.msg') !== e.currentTarget) return;
+    m.onOpen(e);
+  } : null;
+  const sp = m.speaker;
   const hasMore = open || clamped;
-  const cls = cx(m.isNew && 'is-new', 'msg', m.cont && 'is-cont', m.speaker.person && 'is-person', m.foldMeta && 'has-meta', open && 'is-open', hasMore && 'has-more');
-  return html`<article class=${cls} id=${'entry-' + m.eid} data-eid=${m.eid} ref=${root}>
-    <div class="msg-gutter">${m.cont ? null : html`<${SpeakerMark} speaker=${m.speaker} />`}</div>
+  const t = m.title;
+  const cls = cx(m.isNew && 'is-new', 'msg', m.cont && 'is-cont', m.onOpen && 'is-clickable', m.compact && 'is-compact', sp.person && 'is-person', m.cls,
+    m.foldMeta && 'has-meta', open && 'is-open', hasMore && 'has-more', m.tools && m.tools.length && 'has-tools');
+  const attrs = { ...(m.attrs || {}) };
+  if (m.eid && !m.anchors) attrs.id = 'entry-' + m.eid;
+  const timeEl = m.time ? html`<span class="msg-time" title=${m.timeTitle || null}>${m.time}</span>` : null;
+  return html`<article class=${cls} data-eid=${m.eid || null} onClick=${onRow} ref=${root} style=${'--hue: ' + (sp.person ? 'var(--person)' : sp.hue) + (m.style ? '; ' + m.style : '')} ...${attrs}>
+    ${(m.anchors || []).map((id, i) => html`<a key=${i} class="ac-anchor" id=${'entry-' + id}></a>`)}
+    ${m.tools && m.tools.length ? html`<div class="msg-tools" role="toolbar" aria-label="Message actions">
+      ${m.tools.map((x, i) => html`<button key=${i} type="button" data-act=${x.act || null} title=${x.title || x.label} aria-label=${x.title || x.label}
+        onClick=${x.onClick}><${Icon} name=${x.icon} />${x.label ? html`<span>${x.label}</span>` : null}</button>`)}
+    </div>` : null}
+    <div class="msg-gutter">${m.cont ? (timeEl ? html`<span class="msg-time is-hover" title=${m.timeTitle || null}>${m.time}</span>` : null) : html`<${SpeakerMark} speaker=${sp} />`}</div>
     <div class="msg-main">
       <header class="msg-head">
-        ${m.cont ? null : html`<${SpeakerName} speaker=${m.speaker} />`}
-        <span class="msg-kind">${m.kind.label}</span>
+        ${m.cont ? null : html`<${SpeakerName} speaker=${sp} />`}
+        ${m.kind ? html`<span class="msg-kind">${m.kind.label}</span>` : null}
         ${m.model ? html`<span class="msg-model" title="Model that wrote this">${m.model}</span>` : null}
-        <span class="msg-time" title=${m.timeTitle}>${m.time}</span>
-        ${m.eid ? html`<button type="button" class="msg-id" onClick=${() => ctx.copyText(m.eid)} title="Copy entry id">${m.eid}</button>` : null}
+        ${m.cont ? null : timeEl}
+        ${m.badge ? html`<span class=${cx('msg-badge', m.badge.cls)} title=${m.badge.title || null}>${m.badge.label}</span>` : null}
+        ${(m.chips || []).map((c, i) => html`<span key=${i} class=${cx('msg-chip', c.cls)} title=${c.tip || null}>${c.label}${c.code ? html` <code>${c.code}</code>` : null}</span>`)}
+        ${m.headExtra || null}
+        ${m.eid && m.copyId ? html`<button type="button" class="msg-id" onClick=${() => ctx.copyText(m.eid)} title="Copy entry id">${m.eid}</button>` : null}
       </header>
-      <div class=${cx('msg-text', !open && clamped && 'is-clamped')} ref=${text} onClick=${onText}
+      ${t ? (t.href || t.onOpen
+        ? html`<a class="msg-title is-link" href=${t.href || null} onClick=${t.onOpen ? (e) => { e.preventDefault(); t.onOpen(e); } : null} title=${t.tip || "Open this item's thread"}
+            dangerouslySetInnerHTML=${raw(t.html || escapeText(t.text))}></a>`
+        : html`<div class="msg-title" title=${t.tip || null} dangerouslySetInnerHTML=${raw(t.html || escapeText(t.text))}></div>`) : null}
+      ${m.leadHtml !== undefined ? html`<div class=${cx('msg-text', !open && clamped && 'is-clamped')} ref=${text} onClick=${onText}
         dangerouslySetInnerHTML=${raw(m.leadHtml || '<div class="rich-empty">No summary.</div>')}></div>
       <button type="button" class="msg-more" onClick=${() => setOpen(!open)}>
         <span class="more">Show more</span><span class="less">Show less</span>
         ${m.counts ? html`<span class="cnt">${m.counts}</span>` : null}
         <${Icon} name="chev" />
-      </button>
-      ${m.facts.length || m.files.length ? html`<div class="msg-meta">
-        ${m.facts.length ? html`<div class="msg-facts">${m.facts.map((f, i) => html`<span key=${i}>${f.k} <b>${f.v}</b></span>`)}</div>` : null}
+      </button>` : null}
+      ${m.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
+      ${m.body || null}
+      ${m.quoteHtml ? html`<div class="msg-quote" dangerouslySetInnerHTML=${raw(m.quoteHtml)}></div>` : null}
+      ${(m.facts && m.facts.length) || (m.files && m.files.length) ? html`<div class="msg-meta">
+        ${m.facts && m.facts.length ? html`<div class="msg-facts">${m.facts.map((f, i) => html`<span key=${i}>${f.k} <b>${f.v}</b></span>`)}</div>` : null}
         <${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />
       </div>` : null}
+      ${m.attach || null}
+      ${m.meta ? html`<div class="msg-details" title=${m.metaTip || null}>${m.meta}</div>` : null}
+      ${m.children || null}
     </div>
   </article>`;
 }

@@ -186,12 +186,12 @@ const story = (extra = {}) => ({ st: 'done', hue: 'red', eid: 'item:fix', tip: '
 
 // a step's diff is one button that opens the Changes tab; the timeline draws no inline diff
 stream([{ key: 's', kind: 'story', model: story({ key: 'fix', diff: { item: 'fix', files: '2 files', added: 5, deleted: 1 } }) }]); await tick();
-assert.equal(c.querySelector('.sb details'), null, 'no inline diff block');
-c.querySelector('.sb-diff').click();
+assert.equal(c.querySelector('.msg details'), null, 'no inline diff block');
+c.querySelector('.msg-diff').click();
 assert.deepEqual(calls.filter(x => x[0] === 'diff'), [['diff', 'fix', undefined]], 'the diff opens through openDiff');
 calls.length = 0;
 stream([{ key: 's', kind: 'story', model: story({ key: 'fix', diff: null }) }]); await tick();
-assert.equal(c.querySelector('.sb-diff'), null, 'a step with no diff has no Diff control');
+assert.equal(c.querySelector('.msg-diff'), null, 'a step with no diff has no Diff control');
 
 // an item that needs a person: Answer / Reject… / Drop… open its thread with the composer focused (words are
 // written there); Approve and Retry act here
@@ -201,7 +201,7 @@ const acts = { taskId: 'T', key: 'ok', id: 'T:ok', input: false, hint: 'Your ans
   buttons: [{ act: 'reply', label: 'Send answer' }, { act: 'reject', label: 'Reject' }] };
 stream([{ key: 's', kind: 'story', model: story({ st: 'you', actions: acts }) }]); await tick();
 assert.equal(c.querySelector('textarea'), null, 'no answer box on the timeline');
-let bts = [...c.querySelectorAll('.sb-actions .sb-btn')];
+let bts = [...c.querySelectorAll('.msg-actions .msg-btn')];
 assert.deepEqual(bts.map(b => [b.dataset.act, b.textContent.trim(), b.className.includes('is-primary')]),
   [['reply', 'Reply', true], ['reject', 'Reject…', false]]);
 bts[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
@@ -209,7 +209,7 @@ bts[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(openedItems.splice(0), [['ok', { focus: true }], ['ok', { focus: true }]]);
 const appr = { ...acts, input: true, waitsFor: 'approval', buttons: [{ act: 'approve', label: 'Approve' }, { act: 'reject', label: 'Reject' }] };
 stream([{ key: 's', kind: 'story', model: story({ st: 'you', actions: appr }) }]); await tick();
-bts = [...c.querySelectorAll('.sb-actions .sb-btn')];
+bts = [...c.querySelectorAll('.msg-actions .msg-btn')];
 assert.deepEqual(bts.map(b => [b.dataset.act, b.className.includes('is-primary')]), [['approve', true], ['reject', false]]);
 bts[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(calls.pop(), ['act', 'T', 'ok', 'approve'], 'Approve needs no words: it acts here');
@@ -217,7 +217,7 @@ assert.deepEqual(calls.pop(), ['act', 'T', 'ok', 'approve'], 'Approve needs no w
 const root = { ...acts, human: false, waitsFor: 'approval', buttons: [{ act: 'reply', label: 'Reply' },
   { act: 'resolve', label: 'Resolve · approve', title: 'Approve the item' }, { act: 'reject', label: 'Reject' }] };
 stream([{ key: 's', kind: 'story', model: story({ st: 'you', actions: root }) }]); await tick();
-bts = [...c.querySelectorAll('.sb-actions .sb-btn')];
+bts = [...c.querySelectorAll('.msg-actions .msg-btn')];
 assert.deepEqual(bts.map(b => [b.dataset.act, b.textContent.trim()]), [['reply', 'Reply'], ['resolve', 'Resolve · approve'], ['reject', 'Reject…']]);
 const nCalls = calls.length;
 bts[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
@@ -225,68 +225,68 @@ assert.deepEqual(openedItems.splice(0), [['ok', { focus: true }]], 'Resolve need
 assert.equal(calls.length, nCalls, 'and acts on nothing');
 const legacy = { ...root, human: true, waitsFor: 'answer', buttons: [{ act: 'reply', label: 'Reply' }, { act: 'resolve', label: 'Resolve' }] };
 stream([{ key: 's', kind: 'story', model: story({ st: 'you', actions: legacy }) }]); await tick();
-bts = [...c.querySelectorAll('.sb-actions .sb-btn')];
+bts = [...c.querySelectorAll('.msg-actions .msg-btn')];
 assert.equal(bts[0].textContent.trim(), 'Answer');
 bts[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(calls.pop(), ['act', 'T', 'ok', 'resolve'], 'a legacy question resolves here');
 const blk = { ...acts, waitsFor: null, buttons: [{ act: 'reply', label: 'Reply' }, { act: 'drop', label: 'Drop' }] };
 stream([{ key: 's', kind: 'story', model: story({ st: 'blocked', actions: blk }) }]); await tick();
-assert.deepEqual([...c.querySelectorAll('.sb-actions .sb-btn')].map(b => [b.textContent.trim(), b.className.includes('is-ghost')]),
+assert.deepEqual([...c.querySelectorAll('.msg-actions .msg-btn')].map(b => [b.textContent.trim(), b.className.includes('is-ghost')]),
   [['Reply', false], ['Drop…', true]]);
 
-// an item that waits for a person: before anyone wrote, its thread line is the Reply link (the cursor lands in the composer)
+// an item that waits for a person: before anyone wrote, a click on the row opens its thread with the cursor in the composer
 stream([{ key: 's', kind: 'story', model: story({ st: 'you', thread: { key: 'ok', label: '', people: [], lastTs: 0, note: '', reply: true } }) }]); await tick();
-assert.equal(c.querySelector('.sb-actions'), null);
-assert.equal(c.querySelector('.sb-thread-link').textContent.trim(), 'Reply');
-c.querySelector('.sb-thread-link').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+assert.equal(c.querySelector('.msg-actions'), null);
+assert.equal(c.querySelector('.msg-replies'), null, 'no separate replies row');
+c.querySelector('.msg-main').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(openedItems.splice(0), [['ok', { focus: true }]]);
 stream([{ key: 's', kind: 'story', model: story({ st: 'you', thread: { key: 'ok', label: '1 reply', people: [], lastTs: 0, note: '', reply: true } }) }]); await tick();
-assert.equal(c.querySelectorAll('.sb-thread-link').length, 1); assert.equal(c.querySelector('.sb-thread-link').textContent.trim(), '1 reply');
-c.querySelector('.sb-thread-link').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+assert.equal(c.querySelectorAll('.msg-chip.is-replies').length, 1); assert.equal(c.querySelector('.msg-chip.is-replies').textContent.trim(), '1 reply');
+c.querySelector('.msg-main').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(openedItems.splice(0), [['ok', { focus: false }]]);
 
-// a thread with a conversation: one line under the item; none without one
+// a thread with a conversation: its reply count and note are chips in the head, the row opens it; none without one
 const th = { key: 'fix', label: '3 replies', people: [{ name: 'you', hue: 'c', person: true }, { name: 'implementer', hue: 'g', person: false }],
   lastTs: Date.now() / 1000 - 600, note: '1 reply queued · runs after this turn' };
 stream([{ key: 's', kind: 'story', model: story({ thread: th }) }]); await tick();
-assert.equal(c.querySelector('.sb-thread-link').textContent.trim(), '3 replies');
-assert.deepEqual([...c.querySelectorAll('.sb-thread-ppl b')].map(e => [e.textContent, e.classList.contains('is-person')]), [['you', true], ['implementer', false]]);
-assert.equal(c.querySelector('.sb-thread-last'), null, 'no "last reply" text on the line');
-assert.equal(c.querySelector('.sb-thread-note').textContent, '1 reply queued · runs after this turn');
-c.querySelector('.sb-thread-link').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
-assert.deepEqual(openedItems.pop(), ['fix', undefined], 'the link opens the thread without grabbing the cursor');
+assert.equal(c.querySelector('.msg-chip.is-replies').textContent.trim(), '3 replies');
+assert.match(c.querySelector('.msg-chip.is-replies').title, /^last reply /, 'the time of the last reply is its tooltip');
+assert.equal(c.querySelector('.msg-head .msg-chip.is-blue').textContent, '1 reply queued · runs after this turn');
+c.querySelector('.msg-main').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+assert.deepEqual(openedItems.pop(), ['fix', undefined], 'the row opens the thread without grabbing the cursor');
 stream([{ key: 's', kind: 'story', model: story({ thread: null }) }]); await tick();
-assert.equal(c.querySelector('.sb-thread'), null);
+assert.equal(c.querySelector('.msg-chip.is-replies'), null);
 
-// the hover bar: Reply in thread (composer focused); the session's command is a quiet copy icon on the first line
+// the floating toolbar: Reply in thread (composer focused) and a copy icon for the session's command
 stream([{ key: 's', kind: 'story', model: story({ key: 'fix', acts: { reply: true, session: 'claude --resume s1' } }) }]); await tick();
-assert.ok(c.querySelector('.sb').classList.contains('has-hover'));
-const hb = [...c.querySelectorAll('.sb-hover button')];
-assert.deepEqual(hb.map(b => b.textContent.trim()), ['Reply in thread']);
+assert.ok(c.querySelector('.msg').classList.contains('has-tools'));
+const hb = [...c.querySelectorAll('.msg-tools button')];
+assert.deepEqual(hb.map(b => b.textContent.trim()), ['Reply in thread', '']);
 hb[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(openedItems.pop(), ['fix', { focus: true }]);
-const cp = c.querySelector('.sb-head .sb-copy');
-assert.equal(cp.getAttribute('aria-label'), 'Copy session'); assert.ok(cp.querySelector('svg'), 'an icon, not text');
+const cp = c.querySelector('.msg-tools [data-act="session"]');
+assert.equal(cp.getAttribute('aria-label'), 'Copy session: claude --resume s1'); assert.ok(cp.querySelector('svg'), 'an icon, not text');
 cp.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(calls.pop(), ['copy', 'claude --resume s1']);
 stream([{ key: 's', kind: 'story', model: story({ acts: null }) }]); await tick();
-assert.equal(c.querySelector('.sb-hover'), null); assert.equal(c.querySelector('.sb-copy'), null); assert.ok(!c.querySelector('.sb').classList.contains('has-hover'));
+assert.equal(c.querySelector('.msg-tools'), null); assert.ok(!c.querySelector('.msg').classList.contains('has-tools'));
 
-// messages: an agent is a role pill and a dot; a person a face, a name, who typed it, and a card
+// messages: an agent is a role-hued avatar and a name; a person an avatar with initials (a figure for You), a name, and who typed it
 const msgModel = (speaker) => ({ eid: 't1.5', cont: false, foldMeta: false, author: 'x', speaker, kind: { label: 'proposal' },
   model: '', time: '09:03', timeTitle: '', leadHtml: '<p>hi</p>', facts: [], files: [], counts: '' });
 stream([{ key: 'm', kind: 'msg', model: msgModel({ person: false, name: 'explorer', hue: 'purple', via: '', title: 'claude-explorer' }) }]); await tick();
 let msg = c.querySelector('.msg');
-assert.ok(!msg.classList.contains('is-person') && msg.querySelector('.msg-dot') && !msg.querySelector('.face'));
-assert.equal(msg.querySelector('.msg-who').textContent, 'explorer'); assert.equal(msg.querySelector('.msg-who').getAttribute('title'), 'claude-explorer');
+assert.ok(!msg.classList.contains('is-person') && !msg.querySelector('.msg-dot'));
+assert.equal(msg.querySelector('.msg-avatar').textContent, 'E');
+assert.equal(msg.querySelector('.msg-name').textContent, 'explorer'); assert.equal(msg.querySelector('.msg-name').getAttribute('title'), 'claude-explorer');
 stream([{ key: 'm', kind: 'msg', model: msgModel({ person: true, name: 'Chuan', initials: 'CH', via: 'claude', title: 'Chuan via claude' }) }]); await tick();
 msg = c.querySelector('.msg');
-assert.ok(msg.classList.contains('is-person')); assert.equal(msg.querySelector('.face').textContent, 'CH');
-assert.equal(msg.querySelector('.msg-author').textContent, 'Chuan'); assert.equal(msg.querySelector('.msg-via').textContent, 'via claude');
+assert.ok(msg.classList.contains('is-person')); assert.equal(msg.querySelector('.msg-avatar').textContent, 'CH');
+assert.equal(msg.querySelector('.msg-name').textContent, 'Chuan'); assert.equal(msg.querySelector('.msg-via').textContent, 'via claude');
 stream([{ key: 'm', kind: 'msg', model: msgModel({ person: true, name: 'You', initials: '', via: '', title: 'human' }) }]); await tick();
-assert.ok(c.querySelector('.face svg'), '"You" gets a figure'); assert.equal(c.querySelector('.msg-via'), null);
+assert.ok(c.querySelector('.msg-avatar svg'), '"You" gets a figure'); assert.equal(c.querySelector('.msg-via'), null);
 
 // a file link opens the file; one with nothing to open is plain text
 stream([{ key: 's', kind: 'story', model: story({ files: [{ path: 'a.py', key: 'a.py', modified: true, interactive: true }, { path: 'b.py', key: 'b.py', modified: false, interactive: false }] }) }]); await tick();
-const fl = c.querySelectorAll('.sb-files .file-link');
+const fl = c.querySelectorAll('.msg-files .file-link');
 assert.equal(fl[0].localName, 'button'); assert.ok(fl[0].classList.contains('is-modified')); assert.equal(fl[1].localName, 'span');
 fl[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(calls.pop(), ['open', 'a.py']);
 
@@ -663,7 +663,7 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
     row({ key: 'c', chips: [], longs: [], facts: [], owes: [] })] });
   await tick();
   assert.equal(rt.querySelector('.rt-summary').textContent, '1/2 done · $0.83 · 1m');
-  const items = rt.querySelectorAll('.rt-item');
+  const items = rt.querySelectorAll('.msg.is-row');
   assert.equal(items[0].querySelector('.rt-chip.is-pass').textContent, 'verdict: pass');
   assert.equal(items[0].querySelector('.rt-facts').textContent, '48s$0.83');
   assert.ok(!items[0].querySelector('.rt-form-body'));
@@ -671,7 +671,7 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   lb.click(); await tick();
   assert.equal(rt.querySelector('.rt-form-body li').textContent, 'one');
   assert.equal(rt.querySelector('.rt-long').textContent, 'findings ▾');
-  assert.equal(rt.querySelector('.rt-item.is-open .rt-owes').textContent, 'owes: verdict');
+  assert.equal(rt.querySelector('.msg.is-row.is-open .rt-owes').textContent, 'owes: verdict');
   assert.ok(!rt.querySelector('.rt-cnt'), 'no standalone open line');
   for (const sel of ['.rt-form', '.rt-facts', '.rt-owes', '.rt-acc', '.rt-pv']) assert.ok(!items[2].querySelector(sel), 'N=0: ' + sel);
   ui.renderRightTimeline(rt, { needs: null, rows: [], artifacts: [], onOpen() {}, onOpenFile() {} }); await tick();
@@ -695,7 +695,7 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
     title: 'Implement', files: [], thread: null, acts: null, diff: { item: 'impl', files: '3 files', added: 96, deleted: 31 } } }],
     ctx: { openDiff: k => calls.push(k), openFile() {}, copyText() {}, openItem() {} } });
   await tick();
-  const b = sb.querySelector('.sb-diff');
+  const b = sb.querySelector('.msg-diff');
   assert.ok(b, 'diff metadata shown');
   assert.match(b.textContent, /3 files.*\+96.*31/);
   b.click();

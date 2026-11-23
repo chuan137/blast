@@ -7,7 +7,7 @@ import * as F from './format.js';
 import { formShowVal, formTone, threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
 import { hasCard, cardOpen } from './cards.js';
 const { FOLDED, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
-const { cleanLead, escapeHtml, hasRef, renderInline, renderLead, renderRich, splitSummary, summaryText, summaryTitle } = T;
+const { cleanLead, escapeHtml, hasRef, renderInline, renderLead, renderRich, splitSummary, summaryPoints, summaryText, summaryTitle } = T;
 const { fmtClock, fmtFull, plural, relTime, shortAge, statusLabel, statusDot, taskLabel, isOpen } = F;
 
 let fileModel = (f) => f;
@@ -90,7 +90,7 @@ export function storyOutcome(it) {
 function prependOutcome(html, out) {
   if (!out || !html) return html;
   var tip = escapeHtml(out.k + ': ' + out.v);
-  var badge = '<i class="sb-verdict is-' + out.tone + '" data-field="' + escapeHtml(out.k) + '" title="' + tip + '" aria-label="' + tip + '">' + out.icon + '</i> ';
+  var badge = '<i class="msg-verdict is-' + out.tone + '" data-field="' + escapeHtml(out.k) + '" title="' + tip + '" aria-label="' + tip + '">' + out.icon + '</i> ';
   return /^<div class="rich"><p>/.test(html) ? html.replace(/^<div class="rich"><p>/, '<div class="rich"><p>' + badge)
     : /^<p>/.test(html) ? html.replace(/^<p>/, '<p>' + badge)
     : badge + html;
@@ -107,11 +107,8 @@ export function renderStoryBlock(task, b, opts) {
   var isLogic = role === 'planner' && st === 'done' && !isResult;
   var isReady = st === 'planned' && it.state === 'ready';
   var text = function(s) { return renderLead(cleanLead(String(s || '').trim())); };
-  // planned work says what it waits for (or that it is ready); the rest says how it stands
-  var shorten = function(t) { t = String(t || ''); return t.length > 32 ? t.slice(0, 31) + '…' : t; };
-  var waitsOn = (it.after || []).filter(function(k) { var d = itemByKey(task, k); return !d || d.state !== 'done'; })
-    .map(function(k) { var d = itemByKey(task, k); return shorten(d ? d.title || k : k); });
-  var plannedTag = isReady ? 'ready' : waitsOn.length ? 'after ' + waitsOn.join(', ') : '';
+  // planned work says whether it is ready to start or still waiting; the rest says how it stands
+  var plannedTag = isReady ? 'ready' : 'waiting';   // whether it can start now
   var tag = { blocked: 'blocked', dropped: 'dropped', running: 'working', done: '',
     planned: plannedTag }[st];   // an item that waits for a person says so with its ! marker alone
   var stateTip = { planned: isReady ? 'Ready' : 'Planned', running: 'Working', done: isResult ? 'Result' : 'Done',
@@ -129,13 +126,14 @@ export function renderStoryBlock(task, b, opts) {
   var head = function(s) { return text(splitSummary(noTitle(s)).head); };
   // a record's summary {title, points}: the compact line is its title (the points are in the thread)
   var titleOf = function(summary) { return text(noTitle(summaryTitle(summary))); };
-  var body = '', files = [], answer = null;
+  var body = '', files = [], answer = null, resultTitle = '';
   var card = question && cardOpen(it);   // an open question with a form: its card is drawn in place of the output
   if (st === 'running') {
     var note = lastOf(b.entries.filter(function(e) { return !FOLDED[e.action]; }));
     body = note ? escapeHtml(noTitle(summaryTitle(note.summary))) : '';
   } else if (st === 'done' && rep) {
-    if (isResult) body = text(summaryText(rep.summary));   // the title and its points; its files are the Result's handoff, drawn last (resultParts)
+    // the Result's headline is its title, its points the body; its files are the handoff, drawn last (resultParts)
+    if (isResult) { resultTitle = cleanLead(summaryTitle(rep.summary)); body = resultTitle ? pointsHtml(rep.summary) : text(summaryText(rep.summary)); }
     else if (!isLogic) files = entryFiles(rep);   // a step that wrote a file (a ref .md, say) shows its icon
     if (!isResult) body = isLogic ? escapeHtml(noTitle(summaryTitle(rep.summary))) : titleOf(rep.summary);
   } else if (st === 'blocked' && blk) {
@@ -149,7 +147,7 @@ export function renderStoryBlock(task, b, opts) {
     var goal = String(it.goal || '').trim();
     body = goal ? head(goal) : '';
   } else if (st === 'you' && it.question) {
-    body = '<span class="sb-asks"><b>Asks:</b> ' + head(it.question) + '</span>';
+    body = '<span class="msg-asks"><b>Asks:</b> ' + head(it.question) + '</span>';
   } else if (st === 'you' && rep) {
     body = titleOf(rep.summary);
   } else if (st === 'you') {
@@ -196,12 +194,12 @@ export function renderStoryBlock(task, b, opts) {
     st: st, ready: isReady, result: isResult, res: res, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
     key: it.key, eid: 'item:' + it.key, tip: tip, anchors: (b.priorEntries || []).concat(b.entries).map(function(e) { return e.id || ''; }),
     running: st === 'running', mark: mark, stateTip: stateTip,
-    title: isResult ? (role === 'planner' ? 'Result' : 'Result · ' + (it.title || it.key)) : (it.title || it.key),
+    title: isResult ? resultTitle || (role === 'planner' ? 'Result' : 'Result · ' + (it.title || it.key)) : (it.title || it.key),
     // a question is not an agent's work: its pill is the agent that asks, in front of the title
     role: question ? '' : role, model: run ? runModelName(run) : (it.model || ''),
     ask: question ? { name: asker.role || '', hue: asker.role && ROLE_HUE[asker.role] || 'var(--text-sub)',
       verb: st === 'done' ? 'asked' : 'asks you' } : null,
-    tag: question ? '' : tag || '', bad: bad ? run.outcome : '',
+    tag: question ? '' : isResult && resultTitle ? 'result' : tag || '', bad: bad ? run.outcome : '',
     meta: meta.join(' · '), metaTip: metaTip.join(' · '), bodyHtml: body, answer: answer,
     actions: actionsModel,
     diff: !isResult && it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
@@ -318,6 +316,11 @@ export function resultParts(task, total, own, status) {
 // A task closed by RESOLVE_TASK with no planner --close REPORT of its own (a person resolved it, or an
 // auto-resolved task): the same Result card, its summary the resolve text.
 // The harness's auto-close lines (blast/harness/handlers.py): no takeaway of their own
+// A summary's points as a list ('' for none): the headline is drawn as the card's title
+function pointsHtml(summary) {
+  var pts = summaryPoints(summary);
+  return pts.length ? renderRich(pts.map(function(p) { return p.charAt(0) === '>' ? p : '- ' + p; }).join('\n')) : '';
+}
 var GENERIC_CLOSE = /^(every route reached done\.?|every item is done or dropped\.?)$/i;
 export function isGenericClose(summary) {
   var first = summaryTitle(summary);
@@ -343,13 +346,14 @@ export function renderResolveResult(task, entry, opts) {
   var said = entry.summary;
   // an auto-closed task: its takeaway is the last step's report, not the harness's boilerplate
   if (isGenericClose(said)) said = lastStepSummary(task) || said;
-  var text = cleanLead(summaryText(said));
+  var headline = cleanLead(summaryTitle(said));
+  var text = headline ? '' : cleanLead(summaryText(said));
   return { kind: 'story', model: {
     st: 'done', ready: false, result: true, logic: false, hue: 'var(--accent-green)',
     key: '', eid: entry.id || '', tip: 'Result · ' + statusLabel(status) + (entry.author ? ' · ' + entry.author : ''),
-    anchors: [entry.id || ''], running: false, mark: '✓', stateTip: 'Result', title: 'Result', role: '', model: '',
-    ask: null, tag: '', bad: '', meta: entry.timestamp ? fmtClock(entry.timestamp) : '', metaTip: entry.author || '',
-    bodyHtml: text ? renderLead(text) : '', answer: null, actions: null, diff: null, files: [], thread: null,
+    anchors: [entry.id || ''], running: false, mark: '✓', stateTip: 'Result', title: headline || 'Result', role: '', model: '',
+    ask: null, tag: headline ? 'result' : '', bad: '', meta: entry.timestamp ? fmtClock(entry.timestamp) : '', metaTip: entry.author || '',
+    bodyHtml: headline ? pointsHtml(said) : text ? renderLead(text) : '', answer: null, actions: null, diff: null, files: [], thread: null,
     card: null, acts: null, res: resultParts(task, (opts || {}).total, own, status),
   } };
 }
@@ -380,10 +384,8 @@ export function commentCount(n) { return n + (n === 1 ? ' comment' : ' comments'
 
 export function replies(n) { return n + (n === 1 ? ' reply' : ' replies'); }
 
-export function inThread(n) { return n + ' in thread'; }
-
 // The line under an item once its thread has activity — replies, comments, or yielded child items
-// (Slack's rule: nothing in thread, no link): "3 in thread · you, explorer", plus live status when queued or working.
+// (Slack's rule: nothing in thread, no link): "3 replies · you, explorer", plus live status when queued or working.
 // Counts are cached on the task object (a refresh brings new objects). null: nothing in thread yet.
 // { key, label, people: [{ name, hue, person }], lastTs, note }
 export function threadLink(task, it) {
@@ -408,7 +410,7 @@ export function threadLink(task, it) {
     else addPerson(ch.role || 'agent', ROLE_HUE[ch.role] || 'var(--text-sub)', false);
   });
   var q = it.role === 'human';
-  return { key: it.key, label: c.count ? inThread(c.count) : '', people: people, lastTs: c.lastTs, note: note,
+  return { key: it.key, label: c.count ? replies(c.count) : '', people: people, lastTs: c.lastTs, note: note,
     last: (q || c.thread) && c.count && c.last && c.last.text ? { who: c.last.person ? (/^human$/i.test(c.last.author) ? 'you' : c.last.author) : c.last.author, text: c.last.text } : null };
 }
 
@@ -522,7 +524,7 @@ export function renderMessage(entry, cont, turnNum, opts) {
 
   var text = cleanLead(summaryText(entry.summary));
   return { kind: 'msg', model: {
-    eid: eid, cont: !!cont, foldMeta: foldMeta, author: author, speaker: speakerModel(entry), kind: kind,
+    eid: eid, copyId: true, cont: !!cont, foldMeta: foldMeta, author: author, speaker: speakerModel(entry), kind: kind,
     // a person's words have no model
     model: speakerModel(entry).person ? '' : opts.model || '', time: fmtClock(entry.timestamp), timeTitle: fmtFull(entry.timestamp),
     leadHtml: text ? renderLead(text) : '', facts: facts, files: files, counts: counts.join(' \u00b7 '),
