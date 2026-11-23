@@ -4,11 +4,10 @@
 export function isOpen(task) { return task.run !== 'closed'; }
 
 // Outcome → dot color; no outcome (an open task) is blue
-export function statusDot(outcome) {
-  if (!outcome) return 'bg-blue-400';
-  if (outcome === 'RESOLVED') return 'bg-emerald-400';
-  if (outcome === 'BUDGET_LIMITED') return 'bg-amber-400';
-  return 'bg-zinc-400';
+// The dot class of a task: its run setting (idle, running, paused), or once closed its outcome
+// (RESOLVED, ABANDONED, BUDGET_LIMITED); the colors are `.dot-*` in dashboard.html.
+export function statusDot(task) {
+  return 'dot-' + String((task.run === 'closed' ? task.outcome : task.run) || 'idle').toLowerCase();
 }
 
 // The one label of a task's state: `closed · OUTCOME`, else its run state

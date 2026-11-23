@@ -816,12 +816,12 @@ def test_ls_lists_what_needs_a_person_first_and_counts_items(run, engine):
                          "  t1/approve-fix  waits for an answer           Approve fix: Fix the cache",
                          "  t1/blk          blocked: no benchmark exists  Blocked item"]
     row = next(line for line in lines if line.startswith("t1 "))
-    assert "NEEDS PERSON  running 1/8, ready 1/8, waiting 2/8, blocked 1/8, done 1/8, dropped 1/8  $0.00/$5.00" in row
-    assert "NEEDS PERSON" in row and "Pick a cache" in row
-    assert any(line.startswith("t2 ") and "OPEN" in line for line in lines)
+    assert "running  running 1/8, ready 1/8, waiting 2/8, blocked 1/8, done 1/8, dropped 1/8  $0.00/$5.00" in row
+    assert "Pick a cache" in row
+    assert any(line.startswith("t2 ") and "idle" in line for line in lines)
     data = {t["label"]: t for t in json.loads(run("bb", "ls", "--json")[1])}
     assert data["t1"]["waiting_on_person"] == ["approve-fix"] and data["t1"]["blocked"] == ["blk"]
-    assert data["t1"]["items"]["waiting"] == 2 and data["t1"]["flag"] == "NEEDS PERSON" and "items" not in data["t2"]
+    assert data["t1"]["items"]["waiting"] == 2 and data["t1"]["flag"] == "running" and "items" not in data["t2"]
 
 
 def test_ls_items_prints_a_line_per_item_but_not_dropped_ones(run, engine):
@@ -847,7 +847,7 @@ def test_show_prints_the_items_of_a_task(run, engine):
     _every_state(engine)
     code, out, err = run("bb", "show", "t1")
     assert code == 0, err
-    assert "status NEEDS PERSON  [auto]\n" in out and "turns used" not in out
+    assert "status running  [auto]\n" in out and "turns used" not in out
     assert "goal: land one" in out
     assert "items (approve writes): spent $0.00 of $5.00" in out
     # `role  state  [key] title`, each item's records under it as `who  label  [id] text`
@@ -871,7 +871,7 @@ def test_show_says_held_and_idle(run, engine):
     _gated(engine, approve="none", items=[{"key": "a", "title": "A", "role": "explorer"}])
     engine.set_task_settings("t1", {"run": "paused"}, note="Lunch.")
     code, out, _ = run("bb", "show")
-    assert "status HELD" in out and "held: Lunch. (blast set t1 --run running)" in out and "idle:" not in out
+    assert "status paused" in out and "held: Lunch. (blast set t1 --run running)" in out and "idle:" not in out
     engine.set_task_settings("t1", {"run": "running"})
     engine.block_item("t1", "a", "dead end")
     code, out, _ = run("bb", "show")
@@ -1415,7 +1415,7 @@ def test_set_run_closed_is_refused_by_the_cli_and_resolve_closes(engine, run):
     code, out, err = run("bb", "resolve", tid, "--outcome", "ABANDONED", "--summary", "Nope.")
     assert code == 0, err
     code, out, err = run("bb", "ls", "--all")
-    assert "closed · ABANDONED" in out
+    assert "ABANDONED" in out
     code, out, err = run("set", tid, "--run", "running")
     assert code == 0, err
     assert engine.get_blackboard_state(tid)["outcome"] is None

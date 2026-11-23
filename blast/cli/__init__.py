@@ -283,13 +283,9 @@ def _label(t: Dict[str, Any]) -> str:
 
 
 def _flag(t: Dict[str, Any]) -> str:
-    if not _is_open(t):
-        return _closed_label(t["outcome"])
-    if is_auto_task(t):  # an item task: held, or something waits on a person
-        if held(t):
-            return "HELD"
-        return "NEEDS PERSON" if _on_person(t) else "OPEN"
-    return "OPEN"
+    """A task's status as the data says it: its run setting (idle, running, paused), or once
+    closed its outcome (RESOLVED, ABANDONED, BUDGET_LIMITED)."""
+    return (t["outcome"] or "closed") if t["run"] == "closed" else t["run"]
 
 
 def _roles() -> Dict[str, RoleTraits]:

@@ -432,9 +432,9 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true }) {
       <div class="th-head-row">
         <i class=${cx('th-mark', tone && 'is-' + tone)} aria-hidden="true">${st === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[st] || '○'}</i>
         <span class="sb-who" style=${'--sb-hue: ' + hue}>${who}</span>
-        <b class="th-title">${inp.first}</b>
         ${item.group ? html`<span class="sb-who" title="Feature group">${item.group}</span>` : null}
       </div>
+      <div class="th-card-title"><b class="th-title">${inp.first}</b></div>
       ${decl.length ? html`<div class="th-card-decl th-faint">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</div>` : null}
     </header>
     <${Nest} task=${task} item=${item} />
