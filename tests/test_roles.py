@@ -253,6 +253,8 @@ def test_planner_system_prompt_states_the_enforced_limits():
     assert "at most 50 items" in system and "blast bb report --summary" in system and "bb plan" not in system
     # a question for a person uses `blast bb ask`, never adding a `human` item directly
     assert "blast bb ask" in system and "`human`" not in system
+    # the question structure is demanded: background with evidence, options with notes, a recommendation
+    assert "--questions" in system and "background" in system and "recommended" in system and "Other" in system
 
 
 def test_explorer_runs_on_the_steps_model_and_resumes_its_session():
@@ -592,3 +594,9 @@ def test_worker_prompt_renders_the_goal_and_creator_inputs_and_director_renders_
     dp = planner_prompt(_item_ctx(e, "planner@unblock-2", PLANNER))
     assert "Stopped routes (no next step): `rev`" in dp
     assert "Failed reviews:\n- `rev`: missing lock" in dp
+
+
+def test_worker_system_prompt_demands_structured_questions():
+    from blast.agents.roles import worker_system
+    text = worker_system(ctx(), "implementer")
+    assert "--questions" in text and "`background`" in text and "`recommended`" in text and "Other" in text

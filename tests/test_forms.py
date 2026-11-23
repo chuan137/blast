@@ -248,3 +248,35 @@ def test_long_prose_wall_emits_structure_warning_while_structured_lists_do_not()
                   "  - Evidence: `blast/core/forms.py:124`.\n") * 4
     _, warnings = validate_form(reviewer(), {"verdict": "pass", "findings": structured}, filler="agent")
     assert warnings == []
+
+
+# -- question fields: background, option notes, Other ----------------------------------------
+
+def _q(**kw):
+    base = dict(type="choice", label="Which?", options=("a", "b"), recommended="a", background="why", fill="person")
+    base.update(kw)
+    return Field("q", **base)
+
+
+def test_question_attributes_belong_to_choice_fields_and_round_trip():
+    f = _q(option_notes={"a": "keeps it", "b": "drops it"}, allow_other=True)
+    assert Field.from_dict(f.to_dict()) == f
+    assert Field("x").to_dict() == {"name": "x", "type": "text"}  # old records stay as they were
+    for kw in ({"background": "why"}, {"allow_other": True}, {"option_notes": {"a": "x"}}):
+        with pytest.raises(ValueError):
+            Field("x", **kw)
+    with pytest.raises(ValueError):
+        _q(option_notes={"zzz": "not an option"})
+
+
+def test_other_text_answers_a_choice_only_when_allowed():
+    for allowed, ok in ((True, True), (False, False)):
+        schema = (_q(allow_other=allowed),)
+        if ok:
+            form, _ = validate_form(schema, {"q": "something else"}, filler="person")
+            assert form["q"] == "something else"
+        else:
+            with pytest.raises(FormRejected):
+                validate_form(schema, {"q": "something else"}, filler="person")
+    with pytest.raises(FormRejected):  # blank Other text is no answer
+        validate_form((_q(allow_other=True, required=True),), {"q": "   "}, filler="person")

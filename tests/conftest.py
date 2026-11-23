@@ -8,6 +8,19 @@ from blast.server import make_server
 from fakes import FakeAPI, FakeEmbedder, bound_engine
 
 
+AGENT_RUN_ENV = ("BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM", "BLAST_PLAN_ROLES", "BLAST_STEP", "BLAST_TURN",
+                 "BLAST_SESSION_ID", "CLAUDECODE")
+
+
+@pytest.fixture(autouse=True)
+def no_agent_run_env(monkeypatch):
+    """pytest run inside an agent run (a blast implementer) inherits that run's $BLAST_* variables;
+    e.g. $BLAST_PLAN_ROLES would refuse roles the test's scheduler runs. Each test starts without them
+    and sets the ones it needs."""
+    for name in AGENT_RUN_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture(autouse=True)
 def shadow_check(tmp_path):
     """The patch check of docs/design/item-state.md: after every test, each board it left under

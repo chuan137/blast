@@ -86,8 +86,18 @@ missing access, design approval, or a step only a human can execute), yield a
 question card for a person instead of writing a REPORT:
 
 ```bash
-blast bb ask "<the question, the options, your recommendation>"
+blast bb ask "<card title: what is being decided>" --questions '[{"id": "env_precedence",
+  "text": "<the question>", "background": "<why it is asked, with evidence: file:line>",
+  "options": [{"value": "<option>", "note": "<its consequence, one line>"}, ...],
+  "recommended": "<one of the option values>"}]'
 ```
+
+Every decision is one entry of `--questions` and carries, for a reader who has
+not seen this session: a `background` (why you ask, with evidence such as
+`file:line`), 2-4 `options` each with a one-line `note`, and the `recommended`
+option. The dashboard shows the options as clickable choices plus an Other
+free-text input (`allow_other`, on by default). Plain `blast bb ask "<question>"`
+is only for an open-ended question that has no options.
 
 `blast bb ask` yields a question card and ends this run; this same session
 resumes automatically with the person's filled form once they submit it, and you
