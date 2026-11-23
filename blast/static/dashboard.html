@@ -1562,8 +1562,8 @@
       window.blastUI.renderRefs(document.getElementById('task-brief-refs'), { refs: refs, ctx: ITEM_CTX });
       document.getElementById('task-brief-cons').classList.toggle('hidden', !constraints.length);
       document.getElementById('task-brief-count').innerText = constraints.length + ' constraint' + (constraints.length === 1 ? '' : 's');
-      // fold the constraints again only when another task is shown: the poll re-renders the header every second
-      if (brief.dataset.task !== task.id) toggleBriefConstraints(false);
+      // on another task, show its constraints as the reader left them (folded by default): the poll re-renders the header every second
+      if (brief.dataset.task !== task.id) showBriefConstraints(window.blastUI.store.expand.peek('constraints:' + task.id) === true);
       brief.dataset.task = task.id;
       const declares = [];
       eventsOf(task).forEach(function(e) { if (e.action === 'TASK_CREATED') declares.push(e); });
@@ -1619,12 +1619,17 @@
       return d.textContent;
     }
 
-    // The brief's constraints fold under the goal
+    // The brief's constraints fold under the goal; the reader's choice is kept per task across reloads
+    function showBriefConstraints(on) {
+      document.getElementById('task-brief-toggle').setAttribute('aria-expanded', String(on));
+      document.getElementById('task-constraints-list').classList.toggle('hidden', !on);
+    }
     function toggleBriefConstraints(force) {
       var btn = document.getElementById('task-brief-toggle');
       var on = typeof force === 'boolean' ? force : btn.getAttribute('aria-expanded') !== 'true';
-      btn.setAttribute('aria-expanded', String(on));
-      document.getElementById('task-constraints-list').classList.toggle('hidden', !on);
+      showBriefConstraints(on);
+      var task = document.getElementById('task-brief').dataset.task;
+      if (task) window.blastUI.store.expand.set('constraints:' + task, on);
     }
 
     function copyTaskId() {
@@ -2163,6 +2168,7 @@
         panelPrefWidth = Math.max(diffReadWidth(), Math.round(window.innerWidth * 0.72));
       }
       diffWidth.wide = diffIsWide();
+      window.blastUI.store.expand.set('layout:diff-wide', diffWidth.wide);
       layoutPanels('resize');
       renderActiveView();
     }
@@ -2845,7 +2851,22 @@
     function toggleLeftSidebar() {
       setSidebar(!leftSidebarOpen);
       sidebarAutoCollapsed = false;
+      window.blastUI.store.expand.set('layout:sidebar', leftSidebarOpen);   // the reader's choice; a narrow window's fold is not saved
       layoutPanels('user-sidebar');
+    }
+
+    // Before the first layout: the sidebar, file panel and wide diff as the reader last chose them
+    // (layout:* in the expand store, saved across reloads). A narrow window may still fold them for now.
+    function restorePanelLayout() {
+      var ex = window.blastUI.store.expand;
+      var side = ex.peek('layout:sidebar'), panel = ex.peek('layout:panel');
+      if (typeof side === 'boolean' && side !== leftSidebarOpen) setSidebar(side);
+      if (typeof panel === 'boolean') rightInspectorOpen = panel;
+      if (ex.peek('layout:diff-wide') === true && !diffIsWide()) {
+        diffWidth.prev = panelPrefWidth;
+        panelPrefWidth = Math.max(diffReadWidth(), Math.round(window.innerWidth * 0.72));
+        diffWidth.wide = true;
+      }
     }
 
     // Width left over for a docked file panel once the thread has its minimum.
@@ -2888,15 +2909,17 @@
       layoutPanels('resize');
     }
 
-    function toggleRightInspector() {
+    // keep: false when the panel is only dismissed for now (an overlay on a narrow window), so the saved choice stays
+    function toggleRightInspector(keep) {
       rightInspectorOpen = !rightInspectorOpen;
       inspectorAutoClosed = false;
       inspectorOverlay = false;
+      if (keep !== false) window.blastUI.store.expand.set('layout:panel', rightInspectorOpen);
       layoutPanels('user-panel');
     }
 
     function dismissInspectorOverlay() {
-      if (rightInspectorOpen && inspectorOverlay) toggleRightInspector();
+      if (rightInspectorOpen && inspectorOverlay) toggleRightInspector(false);
     }
 
     function syncThemeIcon() {
@@ -2946,6 +2969,7 @@
       function savePrefWidth(w) {
         panelPrefWidth = w;
         try { localStorage.setItem('blast_inspector_width', w + 'px'); } catch (e) {}
+        window.blastUI.store.expand.delete('layout:diff-wide');   // a dragged width replaces the Wide choice
       }
 
       let isDragging = false;
@@ -3291,6 +3315,7 @@
       populateInspectorFiles();
       initLeftSplitter();
       initRightSplitter();
+      restorePanelLayout();
       applyResponsiveLayout();
       window.addEventListener('resize', applyResponsiveLayout);
       document.getElementById('center-scroll').addEventListener('scroll', syncJumpLatest, { passive: true });

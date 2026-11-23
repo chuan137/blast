@@ -197,6 +197,19 @@ def test_the_url_names_the_task_and_item_and_follows_back_and_forward(run):
     assert "ROUTE OK" in run("route.mjs")
 
 
+def test_folds_survive_a_reload_and_a_bad_store_gives_the_defaults():
+    """store.expand hydrates from localStorage 'blast-panels', saves what is set, caps the entries, and a
+    missing, throwing or corrupt store falls back to the defaults (a stub storage; no jsdom needed)."""
+    exe = shutil.which("node")
+    if not exe:
+        pytest.skip("node is not installed")
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static"))}
+    res = subprocess.run([exe, "--import", "./register.mjs", "panel_store.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "PANELS OK" in res.stdout
+
+
 def test_a_questions_thread_draws_comments_the_working_line_and_retry(node):
     from test_dashboard_js import _question_task
     env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
