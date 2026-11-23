@@ -18,3 +18,30 @@ export function FileLinks({ files, cls, ctx }) {
   if (!files || !files.length) return null;
   return html`<div class=${cls}>${files.map((f) => html`<${FileLink} key=${f.path} f=${f} ctx=${ctx} />`)}</div>`;
 }
+
+// A typed source ref (docs/design/projects.md §4.8: {type, value, relation?}), drawn by its type: a file opens in
+// the side panel, a task or record links into the board, a url opens outside; a pr, commit or memory is a code chip.
+// The relation ("spec", "follow-up") leads the chip.
+export function RefChip({ r, ctx }) {
+  const rel = r.relation ? html`<span class="ref-rel">${r.relation}</span>` : null;
+  if (r.type === 'file') {
+    return html`<span class="ref-chip is-file">${rel}<${FileLink} f=${ctx.fileModel({ path: r.value, modified: false })} ctx=${ctx} /></span>`;
+  }
+  if (r.type === 'url') {
+    return html`<a class="ref-chip is-url" href=${r.value} target="_blank" rel="noopener noreferrer" title=${r.value}>${rel}<span class="truncate">${r.value}</span></a>`;
+  }
+  if (r.type === 'task' || r.type === 'record') {
+    const local = r.value.indexOf(':') < 0;   // <project>:t12 names another project's board
+    const task = r.value.replace(/^.*:/, '').replace(/[.#].*$/, '');
+    return local
+      ? html`<a class=${'ref-chip is-' + r.type} href=${'#' + encodeURIComponent(task)} title=${r.type + ' ' + r.value}>${rel}<code>${r.value}</code></a>`
+      : html`<span class=${'ref-chip is-' + r.type} title=${r.type + ' ' + r.value}>${rel}<code>${r.value}</code></span>`;
+  }
+  return html`<span class=${'ref-chip is-' + r.type} title=${r.type + ' ' + r.value}>${rel}<span class="ref-type">${r.type}</span> <code>${r.value}</code></span>`;
+}
+
+export function RefChips({ refs, cls, ctx }) {
+  const list = (refs || []).filter((r) => r && typeof r === 'object' && r.value);
+  if (!list.length) return null;
+  return html`<div class=${'ref-chips ' + (cls || '')}>${list.map((r) => html`<${RefChip} key=${r.type + ':' + r.value} r=${r} ctx=${ctx} />`)}</div>`;
+}

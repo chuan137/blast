@@ -92,7 +92,7 @@ def test_scenario_1_a_review_yields_a_fix_and_passes_on_resume_which_activates_m
         if k == "implement":
             bb(home, "report", "--summary", "Built it.", item=k)
         elif k == "review" and a.work.get("yielded") is None:
-            bb(home, "yield", "--items", json.dumps([{"key": "fix", "goal": "Fix the race", "role": IMPLEMENTER,
+            bb(home, "yield", "--items", json.dumps([{"key": "fix", "title": "Fix the race", "role": IMPLEMENTER,
                                                      "template": "implementer"}]), item=k)
         elif k == "review":
             seen.append(dict(a.work["yielded"]))
@@ -106,7 +106,7 @@ def test_scenario_1_a_review_yields_a_fix_and_passes_on_resume_which_activates_m
         lambda: item_state(eng.get_blackboard_state("t1"), "merge") == "done")
     assert list(seen[0]) == ["fix"]
     fix = seen[0]["fix"]
-    assert (fix["summary"], list(fix["refs"]), dict(fix["form"])) == ("Locked the cache.", [], {})
+    assert (dict(fix["summary"])["title"], list(fix["refs"]), dict(fix["form"])) == ("Locked the cache.", [], {})
     t = eng.get_blackboard_state("t1")
     assert [folded(t)["review"][f] for f in ("attempts", "yields")] == [1, 1]  # the resume cost no attempt
     assert folded(t)["review"]["form_values"]["verdict"] == "pass"
@@ -169,7 +169,7 @@ def test_scenario_3_a_stuck_item_asks_a_person_and_resumes_in_its_session_with_t
     finally:
         d.stop()
     ans = list(got[0].values())[0]
-    assert (ans["summary"], list(ans["refs"]), dict(ans["form"])) == ("9443", [], {})
+    assert (dict(ans["summary"])["title"], list(ans["refs"]), dict(ans["form"])) == ("9443", [], {})
     w = folded(eng.get_blackboard_state("t1"))["work"]
     assert w["attempts"] == 1 and w["yields"] == 1 and not _actions(eng, "t1", "BLOCKED")
 
@@ -182,7 +182,7 @@ def test_scenario_4_a_chair_runs_a_round_of_discussants_and_reports_the_decision
     def script(a, s):
         k = a.item
         if k == "meet" and a.work.get("yielded") is None:
-            kids = [{"key": f"meet-{n}", "goal": f"Argue for {n}", "role": DISCUSSANT, "template": "discussant"}
+            kids = [{"key": f"meet-{n}", "title": f"Argue for {n}", "role": DISCUSSANT, "template": "discussant"}
                     for n in ("sqlite", "files")]
             bb(home, "yield", "--items", json.dumps(kids), "--summary", "round 1", item=k)
         elif k == "meet":
@@ -195,7 +195,7 @@ def test_scenario_4_a_chair_runs_a_round_of_discussants_and_reports_the_decision
     run(home, eng, script, _specs(CHAIR, DISCUSSANT), lambda: item_state(eng.get_blackboard_state("t1"), "meet") == "done",
         timeout=10)
     assert sorted(seen[0]) == ["meet-files", "meet-sqlite"]
-    assert seen[0]["meet-files"]["summary"] == "meet-files argued."
+    assert seen[0]["meet-files"]["summary"]["title"] == "meet-files argued."
     assert seen[0]["meet-files"]["form"] == {"stance": "meet-files", "changed_mind": "no"}
     f = folded(eng.get_blackboard_state("t1"))["meet"]
     assert f["form_values"]["decision"] == "files" and f["attempts"] == 1

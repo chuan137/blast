@@ -82,7 +82,7 @@ def test_fresh_prompt_carries_the_question_and_the_thread():
 def test_fresh_prompt_for_a_persons_question_points_at_the_message_it_hangs_under():
     ctx = comment_ctx(resume=False)
     ctx = RunContext(**{**ctx.__dict__, "work": {**ctx.work, "by": None, "under": "t1.6",
-                                                 "under_refs": ["refs/t1.6.md"]}})
+                                                 "under_refs": [{"type": "file", "value": "refs/t1.6.md"}]}})
     prompt = flag(planner_spec().command(ctx), "-p")
     assert "a person wrote this question" in prompt and "asked by" not in prompt
     assert "`blast bb ref t1.6`" in prompt and "`blast bb ref refs/t1.6.md`" in prompt

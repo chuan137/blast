@@ -15,7 +15,7 @@ from ..core.items import RETRY
 def attempts_for_item(entries: Sequence[Dict[str, Any]], key: str) -> int:
     """Runs started for work item ``key`` since its last RETRY record, excluding billing failures
     (``data.billing_error`` runs are retriable once the account is topped up and burn no attempt)
-    and reply turns (``work.reply``, or ``work.answer`` on older boards: a person's reply, not a
+    and reply turns (``work.reply``: a person's reply, not a
     restart; comment turns carry ``work.reply`` too). A run that ended with the item blocked still counts."""
     last = -1
     for i, rec in enumerate(entries):
@@ -28,11 +28,10 @@ def attempts_for_item(entries: Sequence[Dict[str, Any]], key: str) -> int:
 
 
 def is_reply_turn(started: Dict[str, Any]) -> bool:
-    """An AGENT_STARTED of a reply turn: ``work.reply`` (the HUMAN_REPLY id), or ``work.answer`` as
-    older boards wrote it for an answered ASK; or ``work.yielded``, the resume of an item after its
+    """An AGENT_STARTED of a reply turn: ``work.reply`` (the HUMAN_REPLY id); or ``work.yielded``, the resume of an item after its
     yield (docs/design/work-item-forms.md §3.3): no attempt either."""
     work = started.get("work") or {}
-    return bool(work.get("reply") or work.get("answer")) or work.get("yielded") is not None
+    return bool(work.get("reply")) or work.get("yielded") is not None
 
 
 def _count_non_billing_starts(entries: Sequence[Dict[str, Any]],

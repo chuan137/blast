@@ -4,7 +4,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional, Union
 
 from ..embeddings import Embedder, default_embedder
 from .projects import (
@@ -20,8 +20,11 @@ from .projects import (
 )
 from .blackboard import BlackboardMixin
 from .common import (
+    REF_TYPES,
     TASK_ID_RE,
     TASK_PREFIX,
+    parse_ref,
+    summary_of,
     append_record,
     deterministic_learning_id,
     new_event_id,
@@ -109,11 +112,11 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
         """Return bounded context for the next turn: latest checkpoint + the messages after it (G4).
         Only messages count: events (task metadata, step and run bookkeeping) never reach a prompt.
 
-        If include_ltm is True and next_turn == 1:
+        If include_ltm is True:
         - If active memories in repo scope < 50: injects the scope memories
           from MEMORY.md / events into 'ltm_memories' with 'ltm_source': 'memory_md_scope'.
         - If active memories in repo scope >= 50: runs query_events on task title
-          and target, returning results in 'ltm_memories' with 'ltm_source': 'hybrid_query'.
+          and goal, returning results in 'ltm_memories' with 'ltm_source': 'hybrid_query'.
         """
         t = self.get_blackboard_state(task)
         messages = t["messages"]
@@ -121,32 +124,25 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
         checkpoint: Dict[str, Any] = {}
         subsequent = messages
         for i, e in enumerate(messages):
-            if e.get("action") in ("CHECKPOINT", "COMPACT_SUMMARY"):
+            if e.get("action") == "CHECKPOINT":
                 checkpoint, subsequent = e, messages[i + 1:]
-
-        next_t = t["current_turn"] if t["awaiting_decider"] else (t["current_turn"] + 1)
 
         ctx = {
             "task": task,
             "title": t["title"],
-            "target": t["target"],
+            "goal": t["goal"],
             "constraints": t["constraints"],
-            "description": t.get("description", ""),
+            "refs": list(t.get("refs") or []),
+            "summary": t.get("summary"),
             "tags": t["tags"],
-            "status": t["status"],
-            "budget_max_turns": t["budget_max_turns"],
-            "current_turn": t["current_turn"],
-            "next_turn": next_t,
-            "turns_used": t["turns_used"],
-            "turns_remaining": t["budget_remaining"],
-            "awaiting_decider": t["awaiting_decider"],
+            "run": t["run"],
+            "outcome": t["outcome"],
             "checkpoint": checkpoint,
-            "latest_summary": checkpoint.get("summary") or t.get("description") or t["target"],
+            "latest_summary": checkpoint.get("summary") or t.get("summary") or summary_of(t["goal"] or t["title"]),
             "subsequent_entries": subsequent,
-            "last_decider_check": t["last_decider_check"],
         }
 
-        if include_ltm and next_t == 1:
+        if include_ltm:
             try:
                 cache = self._get_fold_cache()
                 all_active = cache.get("active_memories", [])
@@ -159,7 +155,7 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
                     ctx["ltm_memories"] = scoped_active
                     ctx["ltm_refs"] = [m["id"] for m in scoped_active]
                 else:
-                    q = f"{t.get('title', '')}. {t.get('target', '')}".strip()
+                    q = f"{t.get('title', '')}. {t.get('goal', '')}".strip()
                     results = self.query_memories(
                         q,
                         filter_repo=repo,
@@ -175,69 +171,90 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
 
         return ctx
 
-    def resolve_ref(self, ref: str, *, _allow_project_prefix: bool = True) -> Optional[Dict[str, Any]]:
-        """Resolve a ref (G3):
+    def resolve_ref(self, ref: Union[str, Mapping[str, Any]], *,
+                    _allow_project_prefix: bool = True) -> Optional[Dict[str, Any]]:
+        """Resolve a ref (projects.md §4.8): a typed ``{"type", "value"}`` switches on its type, a string
+        is parsed first (``parse_ref``, as the CLI's ``--ref``).
 
-        - ``t12.3`` / ``t12#3``  message / event on this project's board (``#12.3`` = t12.3)
-        - ``e_...``            long-term memory event (shared by every project)
-        - ``refs/<task>/<file>`` file under that task's directory (``tasks/<task>/refs/``)
-        - ``MEMORY.md``        the shared long-term memory view
-        - ``<project>:<ref>``  any of the above, in another project of this home
-        """
-        if not isinstance(ref, str) or not ref.strip():
-            return None
-        ref = ref.strip()
-        pid, sep, rest = ref.partition(":")
-        if sep and rest and PROJECT_ID_RE.match(pid):
-            if not _allow_project_prefix:
+        - ``record`` ``t12.3`` / ``t12#3``: message / event on this project's board (``#12.3`` = t12.3)
+        - ``task`` ``t12``: the task's metadata (title, goal, constraints, refs, run, outcome)
+        - ``memory`` ``e_...``: long-term memory event (shared by every project)
+        - ``file`` ``refs/<task>/<file>``: file under that task's directory (``tasks/<task>/refs/``);
+          ``MEMORY.md``: the shared long-term memory view
+        - ``<project>:<value>``: a record, task or file in another project of this home
+        ``pr`` / ``commit`` / ``url`` do not resolve on the board: None."""
+        if isinstance(ref, str):
+            text = ref.strip()
+            if not text:
                 return None
+            pid, sep, rest = text.partition(":")
+            if sep and rest and PROJECT_ID_RE.match(pid) and pid not in REF_TYPES and not rest.startswith("//"):
+                return self._resolve_in_project(pid, rest, _allow_project_prefix)
+            if text.startswith("#") and "." in text:
+                text = TASK_PREFIX + text[1:]
             try:
-                other = self if pid == self.project_id else self.for_project(pid)
-            except UnknownProjectError:
+                ref = parse_ref(text)
+            except ValueError:
                 return None
-            res = other.resolve_ref(rest, _allow_project_prefix=False)
-            if res is not None and res.get("type") != "memory_event" and res.get("path") != "MEMORY.md":
-                res["project"] = pid
-            return res
-        if ref.startswith("e_"):
+        if not isinstance(ref, Mapping):
+            return None
+        kind, value = ref.get("type"), str(ref.get("value") or "").strip()
+        if not value:
+            return None
+        if kind in ("record", "task", "file"):
+            pid, sep, rest = value.partition(":")
+            if sep and rest and PROJECT_ID_RE.match(pid):
+                return self._resolve_in_project(pid, rest, _allow_project_prefix, kind)
+        if kind == "memory":
             with open(self.events_file, "r", encoding="utf-8", errors="replace") as f:
                 fcntl.flock(f, fcntl.LOCK_SH)
                 try:
                     memories = self._load_memories(f)
                 finally:
                     fcntl.flock(f, fcntl.LOCK_UN)
-            mem = memories.get(ref)
-            if mem:
-                return {"type": "memory_event", "id": ref, "record": mem}
-            return None
-
-        if ref == "MEMORY.md":
-            try:
-                content = self.render_memory_view()
-                return {"type": "file", "path": "MEMORY.md", "content": content}
-            except Exception:
-                return None
-
-        if "/" not in ref:
-            # Board records by id: t12.3 (message), t12#3 (event), or #12.3 for t12.3. Only t12's
-            # board is opened.
-            eid = TASK_PREFIX + ref[1:] if ref.startswith("#") else ref
-            task = re.split(r"[.#]", eid, maxsplit=1)[0]
+            mem = memories.get(value)
+            return {"type": "memory_event", "id": value, "record": mem} if mem else None
+        if kind == "record":
+            task = re.split(r"[.#]", value, maxsplit=1)[0]
             state = self._replay(task) if TASK_ID_RE.match(task) else None
-            entry = state["entries"].get(eid) if state else None
+            entry = state["entries"].get(value) if state else None
             if entry:
-                return {"type": "blackboard_entry", "id": eid, "record": entry, "project": self.project_id}
-            if ref.startswith("#") or re.fullmatch(rf"{TASK_PREFIX}\d+[.#]\d+", eid):
+                return {"type": "blackboard_entry", "id": value, "record": entry, "project": self.project_id}
+            return None
+        if kind == "task":
+            state = self._replay(value) if TASK_ID_RE.match(value) else None
+            t = (state or {}).get("tasks", {}).get(value)
+            if not t:
                 return None
-
-        target_path = self.resolve_ref_path(ref)
-        if target_path.is_file():
-            try:
-                content = target_path.read_text(encoding="utf-8", errors="replace")
-                return {"type": "file", "path": ref, "content": content, "project": self.project_id}
-            except OSError:
-                return None
+            return {"type": "task", "id": value, "project": self.project_id,
+                    "record": {k: t.get(k) for k in ("title", "goal", "constraints", "refs", "summary", "run", "outcome")}}
+        if kind == "file":
+            if value == "MEMORY.md":
+                try:
+                    return {"type": "file", "path": "MEMORY.md", "content": self.render_memory_view()}
+                except Exception:
+                    return None
+            target_path = self.resolve_ref_path(value)  # ValueError for a path that climbs out
+            if target_path.is_file():
+                try:
+                    content = target_path.read_text(encoding="utf-8", errors="replace")
+                    return {"type": "file", "path": value, "content": content, "project": self.project_id}
+                except OSError:
+                    return None
         return None
+
+    def _resolve_in_project(self, pid: str, rest: str, allowed: bool,
+                            kind: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        if not allowed:
+            return None
+        try:
+            other = self if pid == self.project_id else self.for_project(pid)
+        except UnknownProjectError:
+            return None
+        res = other.resolve_ref(rest if kind is None else {"type": kind, "value": rest}, _allow_project_prefix=False)
+        if res is not None and res.get("type") != "memory_event" and res.get("path") != "MEMORY.md":
+            res["project"] = pid
+        return res
 
     def resolve_ref_path(self, ref: str) -> Path:
         """The file ``refs/<task>/<rest>`` names: ``tasks/<task>/refs/<rest>`` of this project. ValueError

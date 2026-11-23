@@ -9,6 +9,7 @@ import pytest
 
 from importlib import resources
 
+from blast.core.common import split_summary
 from blast.dashboard import ui_html
 
 pytestmark = pytest.mark.integration
@@ -53,6 +54,16 @@ def _vars(html, *names):
     return "".join(m.group(0) for m in found if m)
 
 
+def S(text):
+    """A record's summary {title, points}: line 1 the title, the other lines points (the CLI's split)."""
+    return split_summary(text)
+
+
+def F(path, relation=None):
+    """A typed file ref."""
+    return {"type": "file", "value": path, **({"relation": relation} if relation else {})}
+
+
 STORY_STUBS = """
 // file links are resolved by the page; the models take the resolver as a host
 setModelHost({ fileModel: f => ({path: f.path, modified: !!f.modified}) });
@@ -77,14 +88,14 @@ def test_dashboard_tells_an_item_task_as_a_story():
                                                  "attempts": 0, "turns": 0, "cost_usd": 0.0, **kw}
     msg = lambda n, ts, action, author, **kw: {"id": f"t1.{n}", "seq": n, "timestamp": ts, "action": action,
                                                "author": author, "kind": "msg", **kw}
-    task = {"status": "EXPLORING", "held": None, "idle": None, "events": [], "items": [
+    task = {"run": "running", "held": None, "idle": None, "events": [], "items": [
         item("planner@init", "Plan the task", "planner", "done", cost_usd=0.03),
         item("audit", "Audit calc.py", "explorer", "done", cost_usd=0.02),
         item("fix", "Fix add()", "implementer", "running", after=["audit"]),
         item("old", "Old idea", "explorer", "dropped"),
         item("check", "Re-run tests", "explorer", "waiting", after=["fix"],
-             payload={"target": "Run pytest", "success": "0 failures"}),
-        item("ok", "Ship it", "implementer", "waiting", waits_for="approval")],
+             goal="Run pytest", constraints=["0 failures"]),
+        item("ok", "Ship it", "human", "waiting", waits_for="answer")],
       "runs": [
         {"item": "planner@init", "role": "planner", "author": "claude-planner", "started": "t1#1",
          "started_at": 10, "finished_at": 20, "cost_usd": 0.03, "outcome": "ok", "active": False},
@@ -93,14 +104,15 @@ def test_dashboard_tells_an_item_task_as_a_story():
         {"item": "fix", "role": "implementer", "author": "claude-implementer", "started": "t1#3",
          "started_at": 50, "active": True}],
       "turns": [{"entries": [
-        msg(1, 5, "ITEM", "blast", key="planner@init", summary="Plan the task"),
-        msg(2, 19, "REPORT", "claude-planner", item="planner@init", summary="Explorer audits calc.py\n\nwhy",
+        msg(1, 5, "ITEM", "blast", key="planner@init", title="Plan the task"),
+        msg(2, 19, "REPORT", "claude-planner", item="planner@init", summary=S("Explorer audits calc.py\n\nwhy"),
             items=["audit", "fix", "old", "check", "ok"]),
-        msg(3, 19.5, "ITEM", "claude-planner", key="audit", summary="Audit calc.py"),
-        msg(4, 39, "REPORT", "claude-explorer", item="audit", summary="add() subtracts <b>", refs=["refs/t4.4-handoff.md"]),
-        msg(5, 42, "COMMENT", "a person", summary="nice"),
-        msg(6, 45, "DROP", "blast", keys=["old"], reason="superseded"),
-        msg(7, 55, "NOTE", "claude-implementer", summary="editing calc.py"),
+        msg(3, 19.5, "ITEM", "claude-planner", key="audit", title="Audit calc.py"),
+        msg(4, 39, "REPORT", "claude-explorer", item="audit", summary=S("add() subtracts <b>"),
+            refs=[F("refs/t4.4-handoff.md"), {"type": "record", "value": "t1.2"}]),
+        msg(5, 42, "COMMENT", "a person", summary=S("nice")),
+        msg(6, 45, "DROP", "blast", keys=["old"], summary=S("superseded")),
+        msg(7, 55, "NOTE", "claude-implementer", summary=S("editing calc.py")),
       ]}]}
     script += f"""
 const t = {json.dumps(task)};
@@ -124,13 +136,13 @@ console.log(JSON.stringify({{
     assert b["fix"]["st"] == "running" and b["fix"]["running"] and "diting calc.py" in b["fix"]["bodyHtml"]
     assert b["fix"]["tag"] == "working"
     assert b["check"]["st"] == "planned" and b["check"]["meta"] == ""
-    assert b["check"]["spec"] is None   # its brief heads its thread
+    assert "spec" not in b["check"]   # its brief heads its thread
     assert b["ok"]["st"] == "you" and b["ok"]["tag"] == ""   # the ? marker says it; no status text
     assert b["ok"]["actions"] is None and b["ok"]["acts"] is None
     assert b["ok"]["thread"]["reply"] and b["ok"]["thread"]["label"] == ""
     drop = json.dumps(res["drop"])
     assert "dropped <b>Old idea</b>" in drop and "superseded" in drop
-    assert res["next"] == "you approve or reject <b>ok</b>"
+    assert res["next"] == "you answer <b>ok</b>"
 
 
 def test_retried_items_without_runs_stay_in_planned_board_order():
@@ -150,7 +162,7 @@ def test_retried_items_without_runs_stay_in_planned_board_order():
     msg = lambda n, ts, action, **kw: {"id": f"t1.{n}", "seq": n, "timestamp": ts, "action": action,
                                        "author": "blast", "kind": "msg", **kw}
     task = {
-        "status": "EXPLORING", "held": None, "idle": None, "events": [],
+        "run": "running", "held": None, "idle": None, "events": [],
         "items": [
             item("runner", "Build the claude runner", "running"),
             item("threads", "Keep follow-up questions in one session", "waiting", after=["runner"]),
@@ -163,10 +175,10 @@ def test_retried_items_without_runs_stay_in_planned_board_order():
              "started_at": 200, "active": True},
         ],
         "turns": [{"entries": [
-            msg(1, 100, "BLOCKED", item="runner", reason="no agent for implementer"),
-            msg(2, 101, "BLOCKED", item="gitpull", reason="no agent for implementer"),
-            msg(3, 199, "RETRY", item="runner", summary="retry runner"),
-            msg(4, 205, "RETRY", item="gitpull", summary="retry gitpull"),
+            msg(1, 100, "BLOCKED", item="runner", summary=S("no agent for implementer")),
+            msg(2, 101, "BLOCKED", item="gitpull", summary=S("no agent for implementer")),
+            msg(3, 199, "RETRY", item="runner", summary=S("retry runner")),
+            msg(4, 205, "RETRY", item="gitpull", summary=S("retry gitpull")),
         ]}],
     }
     script += f"""
@@ -181,7 +193,7 @@ console.log(JSON.stringify({{
     assert res["future"] == ["threads", "bot", "gitpull", "verify"]
 
 
-def test_story_block_leaves_its_spec_to_the_thread():
+def test_story_block_leaves_the_items_declaration_to_the_thread():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
@@ -192,16 +204,16 @@ def test_story_block_leaves_its_spec_to_the_thread():
         "runModelName", "entryFiles", "storyState", "storyItems", "lastOf", "renderStoryBlock")
     script += """
 const task = {
-  id: 't1', status: 'EXPLORING', events: [], runs: [], turns: [{entries: []}],
+  id: 't1', run: 'running', events: [], runs: [], turns: [{entries: []}],
   items: [{key: 'check', title: 'Re-run tests', role: 'explorer', state: 'waiting',
-           after: [], payload: {target: 'Run pytest', success: '0 failures'}}]
+           after: [], goal: 'Run pytest', constraints: ['0 failures']}]
 };
 const b = storyItems(task).future[0];
-console.log(JSON.stringify(renderStoryBlock(task, b).model.spec));
+console.log(JSON.stringify(renderStoryBlock(task, b).model));
 """
     res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
-    # the brief (target, success criteria) heads the item's thread, not the main timeline
-    assert res is None
+    # the brief (goal, constraints) heads the item's thread, not the main timeline
+    assert "spec" not in res and "Run pytest" not in json.dumps(res) and "0 failures" not in json.dumps(res)
 
 
 def test_untagged_manual_task_uses_plan_view_and_messages_omit_turn_tag():
@@ -214,7 +226,7 @@ def test_untagged_manual_task_uses_plan_view_and_messages_omit_turn_tag():
         "function isAutoParent(t) { return !!t.auto && !t.parent; }\n"
         "function isPlanTask(t) { return isAutoParent(t) || itemsOf(t).length > 0 || t.kind === 'manual' || t.kind === 'fixed'; }\n"
     ) + _functions(html, "itemsOf", "planNext") + """
-const manualTask = {id: 't1', label: 't1', status: 'EXPLORING', kind: 'manual', tags: [], run: 'idle',
+const manualTask = {id: 't1', label: 't1', kind: 'manual', tags: [], run: 'idle',
                     items: [{key: 'map', state: 'ready'}], runs: []};
 console.log(JSON.stringify({isPlan: isPlanTask(manualTask), next: planNext(manualTask)}));
 """
@@ -259,34 +271,37 @@ console.log(renderMarkdown(doc));
     assert "<code>handlers.py</code>" in out
 
 
-def test_render_lead_splits_inline_clauses_and_avoids_false_positive_slash_paths():
+def test_render_lead_draws_a_summarys_points_as_a_list_and_avoids_false_positive_slash_paths():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    html = ui_html().decode()
     script = (
         PRELUDE
         + """
-const r1 = renderLead(cleanLead("Mapped: hook in handlers.on_message. Plan: runner on 172.20.0.1 runs blast wrap -- claude -p, called from on_message. Blocker: claude -p fails."));
-const r2 = renderLead(cleanLead("a/b: keep gate for admins/creator with @gb_fxj_bot (admin_or_owner on on_message). c: cwd /home/chuan/gb/lynxi-hq, tools Read/Grep/Glob only, no Bash/Write/Edit. Precondition for install: restore ANTHROPIC_API_KEY."));
-const r3 = renderLead(cleanLead("The bot-mgr network gateway is 172.20.0.1, so CLAUDE_RUNNER_URL=http://172.20.0.1:8765."));
-console.log(JSON.stringify({r1, r2, r3}));
+const r1 = renderLead(cleanLead(summaryText({title: "Mapped: hook in handlers.on_message.",
+  points: ["Plan: runner on 172.20.0.1 runs blast wrap -- claude -p, called from on_message.", "Blocker: claude -p fails."]})));
+const r2 = renderLead(cleanLead(summaryText({title: "a/b: keep gate for admins/creator with @gb_fxj_bot (admin_or_owner on on_message).",
+  points: ["c: cwd /home/chuan/gb/lynxi-hq, tools Read/Grep/Glob only, no Bash/Write/Edit.", "Precondition for install: restore ANTHROPIC_API_KEY."]})));
+const r3 = renderLead(cleanLead(summaryText({title: "The bot-mgr network gateway is 172.20.0.1, so CLAUDE_RUNNER_URL=http://172.20.0.1:8765.", points: []})));
+const r4 = renderLead(cleanLead("Mapped: one line. Plan: no clause splitting."));
+console.log(JSON.stringify({r1, r2, r3, r4}));
 """
     )
     res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
-    r1, r2, r3 = res["r1"], res["r2"], res["r3"]
-    assert '<p><strong class="hl-lead">Mapped:</strong>' in r1
-    assert '<p><strong class="hl-lead">Plan:</strong>' in r1
-    assert '<p><strong class="hl-lead is-warn">Blocker:</strong>' in r1
+    r1, r2, r3, r4 = res["r1"], res["r2"], res["r3"], res["r4"]
+    assert '<p><span class="lead"><strong class="hl-lead">Mapped:</strong>' in r1 and r1.count("<li") == 2
+    assert '<strong class="hl-lead">Plan:</strong>' in r1
+    assert '<strong class="hl-lead is-warn">Blocker:</strong>' in r1
     assert "<code>on_message</code>" in r1 and "<code>blast wrap -- claude -p</code>" in r1
-    assert '<p><strong class="hl-lead">a/b:</strong>' in r2
+    assert '<p><span class="lead"><strong class="hl-lead">a/b:</strong>' in r2
     assert "<code>admins/creator</code>" not in r2
     assert "<code>Read</code>/<code>Grep</code>/<code>Glob</code>" in r2
     assert "<code>Bash</code>/<code>Write</code>/<code>Edit</code>." in r2
     assert "<code>/home/chuan/gb/lynxi-hq</code>" in r2
-    assert '<p><strong class="hl-lead is-warn">Precondition for install:</strong>' in r2
+    assert '<strong class="hl-lead is-warn">Precondition for install:</strong>' in r2
     assert '<code class="hl-env">CLAUDE_RUNNER_URL=http://172.20.0.1:8765</code>.' in r3
     assert "#0" not in r3
+    assert "<li" not in r4 and r4.count("<p>") == 1   # prose is not split into clauses: points are the list
 
 
 def test_dashboard_diff_route_and_has_changes():
@@ -443,11 +458,10 @@ const task = {id: 't1'};
 const mk = (state, waits) => ({key: 'k', state, waits_for: waits || null});
 const btns = it => { const m = itemActionsModel(task, it); return m ? m.buttons.map(b => b.act) : []; };
 const out = {};
-for (const [n, it] of Object.entries({human: mk('ready', 'answer'), approval: mk('ready', 'approval'),
+for (const [n, it] of Object.entries({human: mk('ready', 'answer'),
   blocked: mk('blocked'), done: mk('done'), running: mk('running'), dropped: mk('dropped'), ready: mk('ready'), waiting: mk('waiting')}))
   out[n] = btns(it);
 out.box = itemActionsModel(task, mk('ready', 'answer')).input === false;
-out.line = itemActionsModel(task, mk('ready', 'approval')).input === true;
 out.note = itemActionsModel(task, mk('blocked')).input === false;
 out.id = itemActionsModel(task, mk('blocked')).id;
 out.labels = itemActionsModel(task, mk('blocked')).buttons.map(b => b.label);
@@ -456,11 +470,11 @@ out.body = [itemActionBody('reply', ' hi '), itemActionBody('reply', ' '), itemA
 console.log(JSON.stringify(out));
 """
     res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, check=True).stdout)
-    assert res["human"] == ["reply", "resolve", "reject"] and res["approval"] == ["reply", "resolve", "reject"]
+    assert res["human"] == ["reply", "resolve", "reject"]
     assert res["blocked"] == ["reply", "drop"]  # a reply clears a block: the dashboard no longer writes RETRY
     for quiet in ("done", "running", "dropped", "ready", "waiting"):
         assert res[quiet] == []
-    assert res["box"] and not res["line"] and res["note"] and res["id"] == "t1:k" and res["labels"] == ["Reply", "Drop"]  # no box on the timeline: replies are written in the thread
+    assert res["box"] and res["note"] and res["id"] == "t1:k" and res["labels"] == ["Reply", "Drop"]  # no box on the timeline: replies are written in the thread
     assert res["body"] == [{"summary": "hi"}, None, None, {}, {"note": "n"},
                            {"reason": "dropped from the dashboard"}, {}]
 
@@ -476,7 +490,7 @@ def test_dashboard_task_filter_defaults_to_all_and_load_selects_top_task():
 const els = {'search-input': {value: ''}, 'task-status-filter': {value: 'ALL'}};
 const document = {getElementById: id => els[id]};
 const syncTagFilter = () => '', taskMatchesSearch = () => true;
-let TASKS_DATA = [{id: 'new', status: 'RESOLVED'}, {id: 'mid', status: 'EXPLORING'}, {id: 'old', status: 'EXPLORING'}];
+let TASKS_DATA = [{id: 'new', run: 'closed', outcome: 'RESOLVED'}, {id: 'mid', run: 'running'}, {id: 'old', run: 'running'}];
 const out = {all: topTaskId()};
 els['task-status-filter'].value = 'ACTIVE'; out.active = topTaskId();
 TASKS_DATA = []; out.none = topTaskId();
@@ -559,38 +573,39 @@ def _thread_task():
 
     for key in ("fix", "flaky", "fresh"):
         rec("msg", "ITEM", key=key, title="Do " + key, role="implementer", author="claude-planner",
-            payload={"target": "Make " + key + " work", "success": "tests pass"})
+            goal="Make " + key + " work", constraints=["tests pass"])
     s1 = start("fix", "sess-aaaaaaaa-1")
-    rec("msg", "BLOCKED", item="fix", reason="test_concurrency fails under the global lock")
+    rec("msg", "BLOCKED", item="fix", summary=S("test_concurrency fails under the global lock"))
     finish(s1, cost=0.4)
-    r1 = rec("msg", "HUMAN_REPLY", item="fix", author="Chuan", text="> [[refs/notes.md]] · L3\n> one lock per shard\n\nUse @flaky's count. [[refs/notes.md]]",
-             refs=["@flaky", "refs/notes.md"], fresh=False)
+    r1 = rec("msg", "HUMAN_REPLY", item="fix", author="Chuan",
+             summary=S("> [[refs/notes.md]] · L3\n> one lock per shard\n\nUse @flaky's count. [[refs/notes.md]]"),
+             refs=[F("refs/notes.md")], fresh=False)
     s2 = start("fix", "sess-aaaaaaaa-1", resumed=True, work={"kind": "item", "reply": r1["id"]})
-    rec("msg", "NOTE", item="fix", summary="editing")
-    rec("msg", "REPORT", item="fix", summary="Switched to shard locks", refs=["refs/t1-fix-handoff.md"])
+    rec("msg", "NOTE", item="fix", summary=S("editing"))
+    rec("msg", "REPORT", item="fix", summary=S("Switched to shard locks"), refs=[F("refs/t1-fix-handoff.md")])
     finish(s2, cost=0.5, git={"files": [{"path": "a.py"}], "added": 9, "deleted": 2, "diff_ref": "refs/t1/fix.diff"})
-    r2 = rec("msg", "HUMAN_REPLY", item="fix", author="Chuan", text="Also add a test", fresh=False)
-    s3 = start("fix", "sess-aaaaaaaa-1", resumed=True, work={"kind": "item", "answer": r2["id"]})  # an old board's work.answer
-    r3 = rec("msg", "HUMAN_REPLY", item="fix", author="Chuan", text="and a doc line", fresh=False)  # written while turn 3 runs
+    r2 = rec("msg", "HUMAN_REPLY", item="fix", author="Chuan", summary=S("Also add a test"), fresh=False)
+    s3 = start("fix", "sess-aaaaaaaa-1", resumed=True, work={"kind": "item", "reply": r2["id"]})
+    r3 = rec("msg", "HUMAN_REPLY", item="fix", author="Chuan", summary=S("and a doc line"), fresh=False)  # written while turn 3 runs
 
     f1 = start("flaky", "sess-f1")
     finish(f1, outcome="error", cost=0.01, result="connection refused", subtype="error_during_execution")
     f2 = start("flaky", "sess-f2")
     finish(f2, outcome="timeout", cost=0.02, result="")
-    rec("msg", "BLOCKED", item="flaky", author="blast", reason="Retries exhausted; last run ended timeout with no recorded output")
-    r4 = rec("msg", "HUMAN_REPLY", item="flaky", author="Chuan", text="It is up now", fresh=False)
+    rec("msg", "BLOCKED", item="flaky", author="blast", summary=S("Retries exhausted; last run ended timeout with no recorded output"))
+    r4 = rec("msg", "HUMAN_REPLY", item="flaky", author="Chuan", summary=S("It is up now"), fresh=False)
     f3 = start("flaky", "", work={"kind": "item", "reply": r4["id"]})
     finish(f3, outcome="error", cost=0.0, result="no session to resume", subtype="resume_failed")
     rec("msg", "RETRY", item="flaky", author="human", prompt="try once more")
 
-    rec("msg", "HUMAN_REPLY", item="fresh", author="Chuan", text="Use the v2 API", fresh=False)
+    rec("msg", "HUMAN_REPLY", item="fresh", author="Chuan", summary=S("Use the v2 API"), fresh=False)
     # items carry the folded fields the API now emits (docs/design/item-state.md, Reading): the dashboard
     # reads attempts / turns / cost_usd / ask / resolved off the item, not off the records
     item = lambda key, state, **kw: {"key": key, "title": "Do " + key, "role": "implementer", "state": state,
                                      "after": [], "waits_for": None, "ask": None, "resolved": None,
                                      "attempts": 0, "turns": 0, "cost_usd": 0.0,
-                                     "payload": {"target": "Make " + key + " work", "success": "tests pass"}, **kw}
-    return {"id": "t1", "status": "EXPLORING", "files": ["refs/notes.md"],
+                                     "goal": "Make " + key + " work", "constraints": ["tests pass"], **kw}
+    return {"id": "t1", "run": "running", "files": ["refs/notes.md"],
             "events": [r for r in recs if r["kind"] == "event"],
             "turns": [{"entries": [r for r in recs if r["kind"] == "msg"]}],
             "items": [item("fix", "running", attempts=3, turns=3, cost_usd=0.9, git={"diff_ref": "refs/t1/fix.diff", "added": 9, "deleted": 2}),
@@ -607,8 +622,8 @@ const view = k => {{
     blocks: th.blocks.map(b => b.kind === 'turn' ? 'turn' + b.turn.n + ':' + b.turn.kind + ':' + b.turn.outcome + (b.folded ? ':folded' : '')
       : b.kind === 'session' ? 'session:' + b.label : b.kind === 'reply' ? 'reply' + (b.queued ? ':queued' : b.pending ? ':pending' : '') + ':' + pendingLabel(b, it)
       : b.kind === 'event' ? 'event:' + b.label + ':' + b.text : b.kind),
-    turns: th.turns.map(x => ({{n: x.n, sid: x.sid, cost: x.cost, failure: x.failure, report: x.report && x.report.summary,
-      blocked: x.blocked && x.blocked.reason, notes: x.notes.length, reply: x.reply, resumeFailed: x.resumeFailed}})),
+    turns: th.turns.map(x => ({{n: x.n, sid: x.sid, cost: x.cost, failure: x.failure, report: x.report && x.report.summary.title,
+      blocked: x.blocked && x.blocked.summary.title, notes: x.notes.length, reply: x.reply, resumeFailed: x.resumeFailed}})),
     replies: th.replies.map(r => r.parts),
     header: itemHeader(t, it, th), brief: briefText(it, th.brief), arts: threadArtifacts(it, th),
     headline: th.turns.map(turnHeadline),
@@ -625,13 +640,14 @@ console.log(JSON.stringify({{fix: view('fix'), flaky: view('flaky'), fresh: view
     t1, t2, t3 = fix["turns"]
     assert t1["blocked"].startswith("test_concurrency") and t2["report"] == "Switched to shard locks" and t2["notes"] == 1
     fix_replies = [e["id"] for e in task["turns"][0]["entries"] if e["action"] == "HUMAN_REPLY" and e["item"] == "fix"]
-    assert t3["reply"] == fix_replies[1]  # work.answer of an old board still marks a reply turn
+    assert t3["reply"] == fix_replies[1]  # work.reply marks a reply turn
     assert fix["replies"][0] == [{"kind": "quote", "src": "refs/notes.md · L3", "text": "one lock per shard"},
-                                 {"kind": "text", "text": "Use @flaky's count. [[refs/notes.md]]"}]
+                                 {"kind": "text", "text": "- Use @flaky's count. [[refs/notes.md]]"}]
     h = fix["header"]
     assert h["meta"] == "3 turns · $0.900 · session sess-aaa" and h["label"] == "working"
     assert h["command"] == "cd '/repo/my tree' && claude --resume sess-aaaaaaaa-1"
-    assert fix["brief"]["text"] == "Make fix work Success: tests pass" and fix["brief"]["author"] == "claude-planner"
+    assert fix["brief"]["text"] == "Make fix work" and fix["brief"]["constraints"] == ["tests pass"]
+    assert fix["brief"]["author"] == "claude-planner"
     assert [(a["path"], a["from"], a["diff"], a["item"]) for a in fix["arts"]] == [
         ("refs/t1-fix-handoff.md", "turn 2", False, "fix"), ("refs/t1/fix.diff", "+9 −2", True, "fix"),
         ("refs/notes.md", "quoted", False, "fix")]
@@ -658,10 +674,10 @@ console.log(JSON.stringify({{fix: view('fix'), flaky: view('flaky'), fresh: view
 
 def test_item_composer_offers_the_buttons_the_state_allows():
     """Reply on every open state; Start fresh once the item has run; Open session when it has a session and
-    is neither running nor ready; Drop until done; Approve / Reject when it waits on a person. Hidden on a
+    is neither running nor ready; Drop until done; Reject when it waits on a person. Hidden on a
     closed task, a dropped item, a director item and an answered human item."""
     res = _run_node("""
-const open = {status: 'EXPLORING'}, closed = {status: 'RESOLVED'};
+const open = {run: 'running'}, closed = {run: 'closed', outcome: 'RESOLVED'};
 const ran = {turns: [{sid: 's1', cwd: '/r', resumeFailed: false}]}, never = {turns: []};
 const it = (state, o) => ({key: 'k', role: 'implementer', state, waits_for: null, ...o});
 const acts = (task, item, th) => { const m = composerModel(task, item, th); return m.visible ? m.buttons.map(b => b.act + (b.kind === 'primary' ? '*' : '')) : 'hidden: ' + m.reason; };
@@ -669,7 +685,6 @@ const out = {
   blocked: acts(open, it('blocked'), ran), done: acts(open, it('done'), ran), running: acts(open, it('running'), ran),
   readyRan: acts(open, it('ready'), ran), readyNever: acts(open, it('ready'), never), waiting: acts(open, it('waiting'), never),
   asked: acts(open, it('waiting', {waits_for: 'answer', question: 'A or B?'}), ran),
-  approval: acts(open, it('waiting', {waits_for: 'approval'}), never),
   human: acts(open, it('ready', {role: 'human', waits_for: 'answer'}), never),
   humanDone: acts(open, it('done', {role: 'human'}), never),
   dropped: acts(open, it('dropped'), ran), director: acts(open, it('done', {role: 'planner'}), ran),
@@ -689,7 +704,6 @@ console.log(JSON.stringify(out));
     assert res["readyNever"] == ["drop", "reply*"] and res["waiting"] == ["drop", "reply*"]  # never ran: no session, nothing to start fresh from
     # a root: Reply is a comment, Reply & resolve sits next to Reply; Open session is a tool above the box
     assert res["asked"] == ["drop", "session", "resolve", "reply*"]
-    assert res["approval"] == ["drop", "reject", "resolve", "reply*"]
     assert res["human"] == ["drop", "reject", "resolve", "reply*"]
     assert res["humanDone"].startswith("hidden") and res["dropped"].startswith("hidden")
     assert res["director"].startswith("hidden") and "planner" in res["director"]
@@ -749,11 +763,11 @@ def test_main_timeline_speakers_event_groups_and_no_link_for_an_item_that_only_r
     whose only activity is its own run has no thread line (Slack: no replies, no link)."""
     res = _run_node("""
 const sp = e => { const s = speakerModel(e); return [s.person, s.name, s.via, s.initials || '', !!s.hue]; };
-const t = { id: 't1', status: 'EXPLORING', items: [{ key: 'solo', role: 'implementer', state: 'done' }], turns: [{ entries: [] }],
+const t = { id: 't1', run: 'running', items: [{ key: 'solo', role: 'implementer', state: 'done' }], turns: [{ entries: [] }],
   events: [{ id: 't1#1', seq: 1, kind: 'event', action: 'AGENT_STARTED', item: 'solo', author: 'claude-implementer', timestamp: 5 }] };
 const grp = renderEventGroup([
   { id: 't1#2', action: 'TASK_UPDATED', author: 'planner', changes: { tags: ['auto'] }, timestamp: 1 },
-  { id: 't1#3', action: 'TASK_UPDATED', author: 'planner', changes: { budget_max_turns: 5 }, timestamp: 2 },
+  { id: 't1#3', action: 'TASK_UPDATED', author: 'planner', changes: { max_cost_usd: 5 }, timestamp: 2 },
   { id: 't1#4', action: 'TASK_UPDATED', author: 'human', changes: { tags: ['auto', 'infra'] }, timestamp: 3 }]).model;
 console.log(JSON.stringify({
   explorer: sp({ author: 'claude-explorer' }), agent: sp({ author: 'agent' }), human: sp({ author: 'human' }),
@@ -778,8 +792,8 @@ def test_a_question_item_names_the_agent_that_asks_and_opens_that_agents_session
     """A `human` item is a question from the director item that proposed it: its pill is that agent, a reply
     does not close it (it counts as a thread reply), Resolve does, and the answer reads as the person's."""
     reply = {"id": "t1.5", "seq": 5, "timestamp": 50, "kind": "msg", "action": "HUMAN_REPLY", "item": "q",
-             "author": "human", "text": "Use 10k.", "open": True}
-    task = {"id": "t1", "status": "EXPLORING", "events": [], "turns": [{"entries": [reply]}],
+             "author": "human", "summary": S("Use 10k."), "open": True}
+    task = {"id": "t1", "run": "running", "events": [], "turns": [{"entries": [reply]}],
             "runs": [{"item": "planner@init", "session_id": "s9", "cwd": "/r", "author": "claude-planner",
                       "started_at": 1, "finished_at": 2}],
             "items": [{"key": "planner@init", "title": "Plan", "role": "planner", "state": "done", "after": []},
@@ -821,29 +835,32 @@ def _question_task(finish_last=None, running=False):
         recs.append(r)
         return r
 
-    def comment_turn(reply, outcome="ok", result="", subtype="success", running=False):
+    def comment_turn(reply, outcome="ok", result="", subtype="success", running=False, resolution=""):
         s = rec("event", "AGENT_STARTED", item="q", role="planner", author="claude-planner", session_id="sess-p",
                 work={"kind": "comment", "reply": reply["id"]})
         if not running:
             rec("event", "AGENT_FINISHED", started=s["id"], outcome=outcome, session_id="sess-p", cost_usd=0.2,
                 data={"result": result, "subtype": subtype})
+            if outcome == "ok":  # the runner writes the agent's comment as a REPLY record (agent: true)
+                rec("msg", "HUMAN_REPLY", item="q", author="planner", agent=True, open=True, mode="comment",
+                    started=s["id"], summary=S(result), resolution=resolution)
         return s
 
-    rec("msg", "ITEM", key="q", title="Which port?", role="human", author="claude-planner", payload={})
-    r1 = rec("msg", "HUMAN_REPLY", item="q", author="Chuan", text="Why 8080?", open=True)
-    comment_turn(r1, result="Because 80 needs root.\n\n<resolution>Use 8080.</resolution>")
-    r2 = rec("msg", "HUMAN_REPLY", item="q", author="Chuan", text="And TLS?", open=True)
+    rec("msg", "ITEM", key="q", title="Which port?", role="human", author="claude-planner")
+    r1 = rec("msg", "HUMAN_REPLY", item="q", author="Chuan", summary=S("Why 8080?"), open=True)
+    comment_turn(r1, result="Because 80 needs root.", resolution="Use 8080.")
+    r2 = rec("msg", "HUMAN_REPLY", item="q", author="Chuan", summary=S("And TLS?"), open=True)
     comment_turn(r2, outcome="timeout", result="timed out after 300s\nsecond line")
-    r3 = rec("msg", "HUMAN_REPLY", item="q", author="Chuan", text="Hello?", open=True)
+    r3 = rec("msg", "HUMAN_REPLY", item="q", author="Chuan", summary=S("Hello?"), open=True)
     comment_turn(r3, outcome="error", result="no session to resume", subtype="resume_failed")
     if running:
-        r4 = rec("msg", "HUMAN_REPLY", item="q", author="Chuan", text="Retry please", open=True)
+        r4 = rec("msg", "HUMAN_REPLY", item="q", author="Chuan", summary=S("Retry please"), open=True)
         comment_turn(r4, running=True)
     # the folded fields the API emits: a human root asks nothing (ask null) and is unresolved here; its
     # comment turns count as turns but not attempts, and their cost sums into cost_usd
     item = {"key": "q", "title": "Which port?", "role": "human", "state": "waiting", "waits_for": "answer",
             "after": [], "ask": None, "resolved": None, "attempts": 0, "turns": 3, "cost_usd": 0.6}
-    return {"id": "t1", "status": "EXPLORING", "files": [], "events": [r for r in recs if r["kind"] == "event"],
+    return {"id": "t1", "run": "running", "files": [], "events": [r for r in recs if r["kind"] == "event"],
             "turns": [{"entries": [r for r in recs if r["kind"] == "msg"]}], "items": [item]}
 
 
@@ -917,7 +934,7 @@ def test_status_line_of_a_question_by_state():
 const t = {json.dumps(task)};
 const it = itemByKey(t, 'q');
 const bare = {{ ...t, events: [], turns: [{{ entries: t.turns[0].entries.filter(e => e.action === 'ITEM' || e.id === 't1.2') }}] }};
-const answered = {{ ...t, events: t.events.slice(0, 2), turns: [{{ entries: t.turns[0].entries.filter(e => e.seq <= 3) }}] }};
+const answered = {{ ...t, events: t.events.slice(0, 2), turns: [{{ entries: t.turns[0].entries.filter(e => e.seq <= 5) }}] }};
 const open = [bare, answered].map(x => questionStatus(itemByKey(x, 'q'), itemThread(x, 'q')).text);
 const spent = questionStatus(itemByKey(bare, 'q'), itemThread(bare, 'q'), {{ ...bare, max_cost_usd: 0 }}).text;
 console.log(JSON.stringify({{ open: open, spent: spent, resolved: questionStatus({{ ...it, state: 'done' }}, itemThread(t, 'q')).text }}));
@@ -925,19 +942,6 @@ console.log(JSON.stringify({{ open: open, spent: spent, resolved: questionStatus
     assert res["open"] == ["Unresolved · your reply waits for the agent", "Unresolved · awaiting your reply"]
     assert res["resolved"] == "Resolved"
     assert res["spent"] == "Unresolved · budget spent: raise it and the agent answers"
-
-
-def test_status_line_of_an_answered_ask_says_it_resumed():
-    res = _run_node("""
-const it = { key: 'a', role: 'implementer', waits_for: null, state: 'ready' };
-const th = { resolved: { how: 'answered' }, turns: [] };
-console.log(JSON.stringify([
-  questionStatus(it, th).text, questionStatus({ ...it, state: 'running' }, th).text,
-  questionStatus({ ...it, state: 'done' }, th).text,
-  questionStatus({ ...it, waits_for: 'answer', state: 'asked' }, { turns: [] }).text]));
-""")
-    assert res == ["Resumed · the item runs again next", "Resumed · the item runs again with your answer",
-                   "Resolved", "Unresolved · awaiting your reply"]
 
 
 def test_resolve_note_and_retry_requests():
@@ -965,76 +969,27 @@ console.log(JSON.stringify({{ c: {{count: c.count, answers: c.answers, last: c.l
     assert res["link"]["last"] == {"who": "Chuan", "text": "Hello?"} and res["row"] == 4
 
 
-def _root_task(resolution=None, waits="approval"):
-    """A thread root that is not a `human` item: `p` reported its findings, asked "Decide the deck's role", the person
-    commented (open reply), the agent answered in a comment turn with a proposed conclusion. ``resolution`` adds the
-    record that closes it: 'approve' | 'reply' | 'resolve'."""
-    recs, n = [], [0]
-
-    def rec(kind, action, **f):
-        n[0] += 1
-        r = {"id": f"t1{'.' if kind == 'msg' else '#'}{n[0]}", "seq": n[0], "timestamp": 1000.0 + n[0] * 10,
-             "kind": kind, "action": action, "author": f.pop("author", "agent"), **f}
-        recs.append(r)
-        return r
-
-    rec("msg", "ITEM", key="p", title="Proposal", role="proposal", author="claude-planner", payload={"target": "Propose"})
-    s = rec("event", "AGENT_STARTED", item="p", role="proposal", author="claude-proposal", session_id="sess-p", work={"kind": "item"})
-    rec("msg", "REPORT", item="p", summary="Findings: komodo is out.", author="claude-proposal")
-    ask = rec("msg", "ASK", item="p", question="Decide the deck's role", summary="Decide the deck's role", author="claude-proposal")
-    rec("event", "AGENT_FINISHED", started=s["id"], outcome="ok", session_id="sess-p", cost_usd=0.1, data={})
-    r1 = rec("msg", "HUMAN_REPLY", item="p", author="Chuan", text="what about Komodo?", open=True)
-    cs = rec("event", "AGENT_STARTED", item="p", role="proposal", author="claude-proposal", session_id="sess-p",
-             work={"kind": "comment", "reply": r1["id"]})
-    rec("event", "AGENT_FINISHED", started=cs["id"], outcome="ok", session_id="sess-p", cost_usd=0.2,
-        data={"result": "Komodo needs a license.\n\n<resolution>Use the plain deck.</resolution>", "subtype": "success"})
-    resolved = None
-    if resolution == "approve":
-        closer = rec("msg", "APPROVE", item="p", author="Chuan", text="Go with the plain deck.")
-        resolved = {"by": "Chuan", "how": "approved", "via": closer["id"]}
-    elif resolution == "reply":
-        closer = rec("msg", "HUMAN_REPLY", item="p", author="Chuan", text="Plain deck.", open=True, resolve=True)
-        resolved = {"by": "Chuan", "how": "resolved", "via": closer["id"]}
-    elif resolution == "resolve":
-        closer = rec("msg", "RESOLVE", item="p", author="Chuan", text="Closed.")
-        resolved = {"by": "Chuan", "how": "resolved", "via": closer["id"]}
-    # the folded fields: an unresolved root carries its open ASK (ask) and no resolution; a resolved one clears
-    # ask and carries resolved {by, how, via}. The report run (0.1) plus the comment turn (0.2) make cost_usd 0.3
-    it = {"key": "p", "title": "Proposal", "role": "proposal", "state": "waiting" if not resolution else "ready", "after": [],
-          "waits_for": waits if not resolution else None, "question": "Decide the deck's role",
-          "ask": ask["id"] if not resolution else None, "resolved": resolved,
-          "attempts": 1, "turns": 2, "cost_usd": 0.3,
-          "payload": {"target": "Propose"}}
-    return {"id": "t1", "status": "EXPLORING", "files": [], "events": [r for r in recs if r["kind"] == "event"],
-            "turns": [{"entries": [r for r in recs if r["kind"] == "msg"]}], "items": [it]}
-
-
 def test_composer_of_a_thread_root_replies_with_a_comment_and_resolves_with_a_note():
     res = _run_node(f"""
-const appr = {json.dumps(_root_task())}, asked = {json.dumps(_root_task(waits="answer"))};
-const m = (t) => composerModel(t, itemByKey(t, 'p'), itemThread(t, 'p'));
-const ma = m(appr), mq = m(asked);
+const t = {json.dumps(_question_task())};
+const mq = composerModel(t, itemByKey(t, 'q'), itemThread(t, 'q'));
 const lab = (x) => x.buttons.map(b => b.act + ':' + b.label + (b.kind === 'primary' ? '*' : ''));
-console.log(JSON.stringify({{ appr: lab(ma), asked: lab(mq), needA: ma.needNote, needQ: mq.needNote, root: ma.root,
-  proposal: ma.buttons.find(b => b.act === 'resolve').proposal,
+console.log(JSON.stringify({{ q: lab(mq), root: mq.root,
   req: [composerRequest('reply', ' hi ', {{open: true}}), composerRequest('fresh', 'x', {{open: true}}), composerRequest('reply', 'hi', {{}}),
     composerRequest('resolve', '', {{needNote: false}}), composerRequest('resolve', '', {{needNote: true}}),
     composerRequest('resolve', ' Use it. ', {{needNote: true}})] }}));
 """)
-    # Reply & resolve sits next to Reply and sends at once (dc1a90f); its label is the same for an approval
-    # and an asked root, and the item's needNote decides whether an empty box is allowed
-    assert "resolve:Reply & resolve" in res["appr"] and res["appr"][-1] == "reply:Reply*"
-    assert "resolve:Reply & resolve" in res["asked"] and res["asked"][-1] == "reply:Reply*"
-    assert "approve:Approve" not in res["appr"] and not res["needA"] and res["needQ"] and res["root"]
-    assert res["proposal"] == "Use the plain deck."
+    # Reply & resolve sits next to Reply and sends at once (dc1a90f); the item's needNote decides whether an
+    # empty box is allowed
+    assert "resolve:Reply & resolve" in res["q"] and res["q"][-1] == "reply:Reply*" and res["root"]
     assert res["req"] == [{"endpoint": "reply", "body": {"summary": "hi", "open": True}},
                           {"endpoint": "reply", "body": {"summary": "x", "fresh": True, "open": True}},
                           {"endpoint": "reply", "body": {"summary": "hi"}},
-                          {"endpoint": "resolve", "body": {}}, None,           # an asked item needs the note: none, no request
+                          {"endpoint": "resolve", "body": {}}, None,           # a request that needs the note: none, no request
                           {"endpoint": "resolve", "body": {"note": "Use it."}}]
 
 
-def test_a_legacy_human_thread_has_no_ask_block_and_keeps_its_comment_count():
+def test_a_human_thread_has_no_ask_block_and_keeps_its_comment_count():
     task = _question_task()
     res = _run_node(f"""
 const t = {json.dumps(task)};
@@ -1049,11 +1004,11 @@ console.log(JSON.stringify({{ kinds: [...new Set(th.blocks.map(b => b.kind))].so
 def test_compact_timeline_clusters_grouped_items_and_extracts_acceptance_lines():
     res = _run_node("""
 const t = {
-  status: 'EXPLORING', events: [], turns: [{ entries: [] }],
+  run: 'running', events: [], turns: [{ entries: [] }],
   items: [
-    { key: 'a', title: 'Audit', role: 'explorer', state: 'ready', group: 'auth', payload: { target: 'Check `jwt.py`\\nDetails' } },
-    { key: 'u', title: 'Ungrouped', role: 'explorer', state: 'ready', group: '', payload: 'Plain line' },
-    { key: 'b', title: 'Fix', role: 'implementer', state: 'waiting', group: 'auth', payload: { prompt: '\\n  Pass tests  ' } },
+    { key: 'a', title: 'Audit', role: 'explorer', state: 'ready', group: 'auth', goal: 'Details', constraints: ['Check `jwt.py`', 'later'] },
+    { key: 'u', title: 'Ungrouped', role: 'explorer', state: 'ready', group: '', constraints: ['Plain line'] },
+    { key: 'b', title: 'Fix', role: 'implementer', state: 'waiting', group: 'auth', constraints: ['  Pass tests  '] },
   ]
 };
 console.log(JSON.stringify(compactTimeline(t, null).map(r => [r.kind, r.key, r.name || r.accept || '', r.count || 0])));
@@ -1073,11 +1028,11 @@ def _card_task():
         {"id": "t1.1", "seq": 1, "timestamp": 1010.0, "kind": "msg", "action": "ITEM", "author": "claude-planner",
          "key": "q", "title": "Which port?", "role": "human"},
         {"id": "t1.2", "seq": 2, "timestamp": 1020.0, "kind": "msg", "action": "HUMAN_REPLY", "author": "Chuan",
-         "item": "q", "text": "Why 8080?", "open": True},
+         "item": "q", "summary": S("Why 8080?"), "open": True},
         {"id": "t1#3", "seq": 3, "timestamp": 1030.0, "kind": "event", "action": "AGENT_STARTED", "item": "q",
          "role": "planner", "author": "claude-planner", "work": {"kind": "comment", "reply": "t1.2"}},
         {"id": "t1.4", "seq": 4, "timestamp": 1040.0, "kind": "msg", "action": "HUMAN_REPLY", "author": "claude-planner",
-         "item": "q", "summary": "Because 80 needs root.", "open": True, "agent": True, "mode": "comment",
+         "item": "q", "summary": S("Because 80 needs root."), "open": True, "agent": True, "mode": "comment",
          "started": "t1#3", "resolution": "Use 8080."},
         {"id": "t1#5", "seq": 5, "timestamp": 1041.0, "kind": "event", "action": "AGENT_FINISHED", "started": "t1#3",
          "outcome": "ok", "data": {"result": "Because 80 needs root. <resolution>IGNORED</resolution>", "subtype": "success"}},
@@ -1087,10 +1042,10 @@ def _card_task():
         {"name": "port", "type": "number", "label": "Port", "fill": "person", "required": True},
         {"name": "doc", "type": "ref", "label": "Where it is written", "kind": "file", "fill": "person"},
     ]
-    item = {"key": "q", "title": "Which port?", "goal": "Which port?", "role": "human", "state": "waiting", "stored": "open",
+    item = {"key": "q", "title": "Which port?", "role": "human", "state": "waiting", "stored": "open",
             "waits_for": "answer", "after": [], "ask": None, "resolved": None, "attempts": 0, "turns": 0, "cost_usd": 0.0,
             "parent": None, "next": "done", "yields": 0, "form": {"fields": fields, "values": {}}}
-    return {"id": "t1", "status": "EXPLORING", "files": [], "events": [r for r in recs if r["kind"] == "event"],
+    return {"id": "t1", "run": "running", "files": [], "events": [r for r in recs if r["kind"] == "event"],
             "turns": [{"entries": [r for r in recs if r["kind"] == "msg"]}], "items": [item]}
 
 
@@ -1152,7 +1107,7 @@ console.log(JSON.stringify({ card: hasCard(ask), noneValid: none.valid, noneBody
 def test_the_compact_timeline_nests_items_under_their_container():
     res = _run_node("""
 const it = (key, parent, state) => ({ key, title: key, role: parent === undefined ? null : 'explorer', state: state || 'ready', parent: parent || null, after: [] });
-const t = { status: 'EXPLORING', events: [], turns: [{ entries: [] }],
+const t = { run: 'running', events: [], turns: [{ entries: [] }],
   items: [it('c1'), it('x', 'c1'), it('y', 'c1'), it('z', 'x'), it('solo', null)] };
 console.log(JSON.stringify(compactTimeline(t, null).map(r => [r.key, r.depth, r.kids])));
 """)
@@ -1164,9 +1119,9 @@ def test_item_thread_splits_the_card_from_the_discussion_and_counts_once():
     ts = lambda n, **f: {"id": f"t1.{n}", "seq": n, "timestamp": 2000.0 + n, "kind": "msg", "author": "agent", **f}
     ev = lambda n, **f: {"id": f"t1#{n}", "seq": n, "timestamp": 2000.0 + n, "kind": "event", "author": "agent", **f}
     # an agent item: a failed first run (prior attempt), a report run (primary), then a person's reply and a reply run
-    entries = [ts(1, action="ITEM", key="w", title="Work", role="implementer", author="human", payload={}),
-               ts(5, action="REPORT", item="w", summary="done once"), ts(8, action="HUMAN_REPLY", item="w", author="Chuan", text="more"),
-               ts(10, action="REPORT", item="w", summary="done twice")]
+    entries = [ts(1, action="ITEM", key="w", title="Work", role="implementer", author="human"),
+               ts(5, action="REPORT", item="w", summary=S("done once")), ts(8, action="HUMAN_REPLY", item="w", author="Chuan", summary=S("more")),
+               ts(10, action="REPORT", item="w", summary=S("done twice"))]
     events = [ev(2, action="AGENT_STARTED", item="w", role="implementer", session_id="s1"),
               ev(3, action="AGENT_FINISHED", started="t1#2", outcome="error", session_id="s1"),
               ev(4, action="AGENT_STARTED", item="w", role="implementer", session_id="s2"),
@@ -1175,10 +1130,10 @@ def test_item_thread_splits_the_card_from_the_discussion_and_counts_once():
               ev(11, action="AGENT_FINISHED", started="t1#9", outcome="ok", session_id="s2")]
     item = {"key": "w", "title": "Work", "role": "implementer", "state": "done", "after": []}
     # a legacy human item answered by one plain (not open) reply
-    legacy = [ts(21, action="ITEM", key="h", title="Pick", role="human", author="planner", payload={}),
-              ts(22, action="HUMAN_REPLY", item="h", author="Chuan", text="Use 8080")]
+    legacy = [ts(21, action="ITEM", key="h", title="Pick", role="human", author="planner"),
+              ts(22, action="HUMAN_REPLY", item="h", author="Chuan", summary=S("Use 8080"))]
     hitem = {"key": "h", "title": "Pick", "role": "human", "state": "done", "after": []}
-    t = {"id": "t1", "status": "EXPLORING", "files": [], "events": events, "turns": [{"entries": entries + legacy}], "items": [item, hitem]}
+    t = {"id": "t1", "run": "running", "files": [], "events": events, "turns": [{"entries": entries + legacy}], "items": [item, hitem]}
     res = _run_node(f"""
 const t = {json.dumps(t)};
 const a = itemThread(t, 'w'), h = itemThread(t, 'h');
@@ -1211,7 +1166,6 @@ console.log(JSON.stringify({{
   waiting: text(composerStatus({{ ...it }}, {{ turns: [], comments: [], replies: [{{ seq: 5, reject: false }}] }})),
   spent: text(composerStatus({{ ...it }}, {{ turns: [], comments: [], replies: [{{ seq: 5 }}] }}, {{ ...t, max_cost_usd: 0 }})),
   retry: text(composerStatus(it, {{ ...th, commentFailed: null, retryWaiting: true }})),
-  resumed: text(composerStatus({{ key: 'x', role: 'explorer', state: 'running' }}, {{ resolved: {{ how: 'answered' }}, turns: [] }})),
   composer: (() => {{ const m = composerModel(t, {{ ...it, form: {{ fields: [{{ name: 'a' }}] }} }}, th);
     return [m.placeholder, m.buttons[m.buttons.length - 1].label, m.buttons.some(b => b.act === 'resolve')]; }})(),
 }}));
@@ -1220,7 +1174,6 @@ console.log(JSON.stringify({{
     assert res["running"] is None and res["done"] is None and res["dropped"] is None and res["plain"] is None
     assert res["waiting"] == "reply waiting for agent" and res["spent"] == "budget spent: raise it and the agent answers"
     assert res["retry"] == "retrying: the agent answers next"
-    assert res["resumed"] == "Resumed · the item runs again with your answer"
     assert res["composer"] == ["Discuss with the agent before submitting…", "Comment", False]
 
 
@@ -1233,11 +1186,11 @@ def test_zero_change_diffs_merge_events_and_auto_close_result_summary():
         {"key": "doc", "title": "Doc", "role": "implementer", "state": "done", "git": {"diff_ref": "refs/t33/doc.diff", "files": [{"path": "docs/a.md", "added": 3, "deleted": 0}], "added": 3, "deleted": 0}},
         {"key": "gate", "title": "Gate", "role": "logic", "state": "done"},
     ]
-    entries = [ent(1, "REPORT", item="audit", summary="Audit found nothing."),
-               ent(2, "REPORT", item="doc", summary="Design spec written: tree-pair diffs per step."),
-               ent(3, "REPORT", item="gate", summary="routed"),
-               ent(4, "RESOLVE_TASK", status="RESOLVED", summary="Every route reached done.")]
-    task = {"id": "t33", "status": "RESOLVED", "items": items, "turns": [{"entries": entries}], "events": [], "runs": []}
+    entries = [ent(1, "REPORT", item="audit", summary=S("Audit found nothing.")),
+               ent(2, "REPORT", item="doc", summary=S("Design spec written: tree-pair diffs per step.")),
+               ent(3, "REPORT", item="gate", summary=S("routed")),
+               ent(4, "RESOLVE_TASK", outcome="RESOLVED", summary=S("Every route reached done."))]
+    task = {"id": "t33", "run": "closed", "outcome": "RESOLVED", "items": items, "turns": [{"entries": entries}], "events": [], "runs": []}
     res = _run_node(f"""
 const t = {json.dumps(task)};
 const arts = k => threadArtifacts(itemByKey(t, k), itemThread(t, k)).filter(a => a.diff).map(a => a.path);
@@ -1246,18 +1199,19 @@ console.log(JSON.stringify({{
   audit: arts('audit'), doc: arts('doc'),
   merge: changeText({{ changes: {{ merge: {{ commit: '2172036abcdef', branch: 'blast/t34' }} }} }}),
   mergeSha: changeText({{ changes: {{ merge: {{ commit: '2172036abcdef' }} }} }}),
-  other: changeText({{ changes: {{ budget_max_turns: 3, tags: ['a', 'b'], owner: null }} }}),
-  generic: lead('Every route reached done.'), dropped: lead('Every item is done or dropped.\\n\\n- doc (done)'), empty: lead(''),
-  real: lead('Shipped by hand.'),
+  other: changeText({{ changes: {{ max_cost_usd: 3, tags: ['a', 'b'], owner: null }} }}),
+  generic: lead({{title: 'Every route reached done.', points: []}}),
+  dropped: lead({{title: 'Every item is done or dropped.', points: ['doc (done)']}}), empty: lead(null),
+  real: lead({{title: 'Shipped by hand.', points: ['Merged on main.']}}),
 }}));
 """)
     assert res["audit"] == [] and res["doc"] == ["refs/t33/doc.diff"], "a +0 −0 diff is no artifact"
     assert res["merge"] == "merge blast/t34 (2172036)" and res["mergeSha"] == "merge 2172036"
-    assert res["other"] == "budget 3 turns · tags a, b · owner none"
+    assert res["other"] == "max cost usd 3 · tags a, b · owner none"
     for k in ("generic", "dropped", "empty"):
         assert "Design spec written" in res[k], (k, res[k])
         assert "Every route" not in res[k] and "routed" not in res[k]
-    assert "Shipped by hand." in res["real"]
+    assert "Shipped by hand." in res["real"] and "<li>" in res["real"] and "Merged on main." in res["real"]
 
 
 def test_merge_event_row_drops_the_repeated_reason():
@@ -1322,7 +1276,7 @@ def test_yielded_parent_time_matches_in_story_and_right_timeline():
 const it = (key, parent) => ({key, title: key, role: 'reviewer', state: 'done', after: [], parent: parent || null,
   waits_for: null, result: 'ok', attempts: 0, turns: 0, cost_usd: 0});
 const run = (item, a, b) => ({item, role: 'reviewer', author: 'x', started: item, started_at: a, finished_at: b, outcome: 'ok', active: false});
-const task = {id: 't1', status: 'EXPLORING', events: [], turns: [{entries: []}],
+const task = {id: 't1', run: 'running', events: [], turns: [{entries: []}],
   items: [it('review-2'), it('review-2/suite', 'review-2')],
   runs: [run('review-2', 3600 * 9 + 480, 3600 * 9 + 500), run('review-2/suite', 3600 * 9 + 600, 3600 * 9 + 700),
          run('review-2', 3600 * 9 + 720, 3600 * 9 + 800)]};
@@ -1384,19 +1338,18 @@ console.log(JSON.stringify({
     assert "<pre><code>let x = 1;</code></pre>" in res["c"]
 
 
-def test_rich_inline_chains_expand_to_lists():
+def test_rich_draws_markdown_lists_and_leaves_inline_chains_as_written():
+    """A summary's points are its list; the prose-splitting band-aid (expandClauses) is gone."""
     res = _node(r"""
 console.log(JSON.stringify({
-  b: renderRich('- **[PASS] a** — one - **[PASS] b** — two - **[FAIL] c** — three'),
-  s: renderRich('Findings: [ok] fine [high] bad thing [medium] meh [pass] yes [fail] no'),
+  p: renderRich(summaryText({title: 'Findings', points: ['[ok] fine', '[high] bad thing', '[medium] meh']})),
   u: renderRich('HIGH: x broke. MEDIUM: y odd. LOW: z. OK: w'),
-  n: renderRich('Steps: 1) do a 2) do b 3) do c'),
+  n: renderRich('Steps:\n1) do a\n2) do b\n3) do c'),
   link: renderRich('see [pass](http://x.io) and [fail](http://y.io)'),
 }));
 """)
-    assert res["b"].count("<li>") == 3 and res["b"].count("<ul>") == 1
-    assert res["s"].count("<li>") == 5
-    assert res["u"].count("<li>") == 4
+    assert res["p"].count("<li>") == 3 and res["p"].count("<ul>") == 1
+    assert "<li>" not in res["u"]
     assert res["n"].count("<li>") == 3 and "<ol>" in res["n"]
     assert "<li>" not in res["link"]
 
@@ -1434,15 +1387,15 @@ console.log(JSON.stringify({
 
 def test_right_timeline_form_facts_and_artifacts():
     """t43: compactTimeline carries form chips / long fields / owes / facts; taskArtifacts drops diffs and names the item."""
-    task = {"id": "t43", "status": "EXPLORING", "events": [], "turns": [{"entries": []}],
+    task = {"id": "t43", "run": "running", "events": [], "turns": [{"entries": []}],
             "items": [
                 {"key": "rev", "title": "Review", "role": "reviewer", "state": "done", "after": [], "result": "ok",
-                 "cost_usd": 0.83, "payload": "Check it",
+                 "cost_usd": 0.83, "constraints": ["Check it"],
                  "form": {"fields": [{"name": "verdict", "fill": "agent"}, {"name": "findings", "fill": "agent"}],
-                          "values": {"verdict": "pass", "findings": "- one\n- two", "summary": "s", "goal": "g"}}},
-                {"key": "impl", "title": "Impl", "role": "implementer", "state": "waiting", "after": ["rev", "p2"], "payload": "Do it",
-                 "form": {"fields": [{"name": "verdict", "fill": "agent"}, {"name": "goal", "fill": "creator"}], "values": {}}},
-                {"key": "bare", "title": "Bare", "role": "explorer", "state": "ready", "after": [], "payload": "x"},
+                          "values": {"verdict": "pass", "findings": "- one\n- two"}}},
+                {"key": "impl", "title": "Impl", "role": "implementer", "state": "waiting", "after": ["rev", "p2"], "constraints": ["Do it"],
+                 "form": {"fields": [{"name": "verdict", "fill": "agent"}, {"name": "files", "fill": "creator"}], "values": {}}},
+                {"key": "bare", "title": "Bare", "role": "explorer", "state": "ready", "after": []},
                 {"key": "p2", "title": "P2", "role": "explorer", "state": "ready", "after": []},
             ],
             "runs": [{"item": "rev", "role": "reviewer", "author": "x", "started_at": 100, "finished_at": 150, "model": "claude-opus-5-5", "outcome": "ok", "cost_usd": 0.83},
@@ -1471,7 +1424,7 @@ console.log(JSON.stringify({{ rows, summary: timelineSummary(t), arts: taskArtif
 
 def test_timeline_summary_cost_matches_plan_cost_with_planner_runs():
     """t44: the right-panel summary cost is the task header's planCost, planner/director runs included."""
-    task = {"id": "t44", "status": "EXPLORING", "events": [], "turns": [{"entries": []}],
+    task = {"id": "t44", "run": "running", "events": [], "turns": [{"entries": []}],
             "items": [{"key": "a", "title": "A", "role": "implementer", "state": "done", "after": [], "cost_usd": 0.5}],
             "runs": [{"item": "a", "role": "implementer", "started_at": 1, "finished_at": 61, "outcome": "ok", "cost_usd": 0.5},
                      {"item": "plan", "role": "planner", "started_at": 0, "finished_at": 1, "outcome": "ok", "cost_usd": 0.25}]}

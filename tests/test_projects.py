@@ -13,11 +13,10 @@ from blast.core.projects import (
     add_root,
     init_project,
     list_projects,
-    migrate_legacy,
     project_for_path,
     resolve_project,
 )
-from fakes import FakeEmbedder, legacy_decide, legacy_turn
+from fakes import FakeEmbedder
 
 
 @pytest.fixture(autouse=True)
@@ -39,8 +38,7 @@ def eng(home, pid=None):
 
 def _turn(e, tid, title="T"):
     e.declare_task(tid, title=title)
-    legacy_turn(e, tid, "PROPOSE", "idea")
-    legacy_decide(e, tid, "STOP", "done")
+    e.checkpoint_task(tid, "idea")
 
 
 # ---------------------------------------------------------------- registry & resolution
@@ -165,47 +163,6 @@ def test_explicit_learning_scope_wins(home):
     assert rec["repo"] == "other"
 
 
-# ---------------------------------------------------------------- migration
-
-def _legacy_home(home):
-    board = [
-        {"id": "t1#1", "task": "t35", "kind": "event", "action": "TASK_CREATED", "title": "Old",
-         "author": "human", "number": 1, "budget_max_turns": 3, "refs": ["refs/b_aaaa0001.md"],
-         "timestamp": 1.0},
-    ]
-    (home / "blackboard.jsonl").write_text("".join(json.dumps(r) + "\n" for r in board))
-    (home / "refs").mkdir()
-    (home / "refs" / "b_aaaa0001.md").write_text("legacy note")
-    (home / "events.jsonl").write_text("")
-    return (home / "blackboard.jsonl").read_bytes()
-
-
-def test_migrate_moves_files_byte_for_byte(home, tmp_path):
-    board_bytes = _legacy_home(home)
-    with pytest.raises(NoProjectError, match="blast project migrate"):
-        resolve_project(home, cwd=tmp_path, env={})
-    res = migrate_legacy(home, "old", roots=[tmp_path / "repo"])
-    assert sorted(res["moved"]) == ["blackboard.jsonl", "refs/b_aaaa0001.md"]
-    assert not (home / "blackboard.jsonl").exists()
-    assert not (home / "refs").exists()
-    pdir = home / "projects" / "old"  # the pre-project layout, as moved: the new engine does not read it
-    assert (pdir / "blackboard.jsonl").read_bytes() == board_bytes
-    assert (pdir / "refs" / "b_aaaa0001.md").read_text() == "legacy note"  # refs moved with the board
-    assert project_for_path(home, tmp_path / "repo").id == "old"
-
-
-def test_migrate_refuses_to_merge_into_a_busy_project(home, tmp_path):
-    _legacy_home(home)
-    init_project(home, "busy")
-    eng(home, "busy").declare_task("t52", title="x")
-    with pytest.raises(ProjectExistsError, match="already has data"):
-        migrate_legacy(home, "busy", roots=[tmp_path / "repo"])
-    assert (home / "blackboard.jsonl").exists()  # nothing moved
-    assert project_for_path(home, tmp_path / "repo") is None  # failed migration did not mutate busy's roots
-    with pytest.raises(ProjectError, match="nothing to migrate"):
-        migrate_legacy(eng(home, "busy").root.parent / "empty_home_does_not_exist", "x")
-
-
 def test_add_root(home, tmp_path):
     init_project(home, "a")
     init_project(home, "b", roots=[tmp_path / "rb"])
@@ -281,16 +238,6 @@ def test_cli_mem_query_defaults_to_project_scope(cli, home, tmp_path):
     assert "for rb" in out
 
 
-def test_cli_migrate(cli, home, tmp_path):
-    _legacy_home(home)
-    (tmp_path / "repo").mkdir()
-    code, out, _ = cli("project", "ls", cwd=tmp_path)
-    assert "pre-project board" in out
-    code, out, _ = cli("project", "migrate", "old", "--root", str(tmp_path / "repo"))
-    assert code == 0 and "moved 2 item(s)" in out
-    assert (home / "projects" / "old" / "blackboard.jsonl").is_file()  # as moved: the new engine does not read it
-
-
 def test_cli_project_init_resolves_dot_root(cli, home, tmp_path):
     repo = tmp_path / "my-repo"
     repo.mkdir()
@@ -312,12 +259,6 @@ def test_session_start_lists_only_this_projects_tasks(cli, home, tmp_path, monke
     monkeypatch.delenv("BLAST_PROJECT")
     _, out, _ = cli("hook", "session-start", stdin=json.dumps({"cwd": str(tmp_path)}))
     assert out == ""  # no project here: stay silent
-
-
-def test_session_start_points_at_migration_for_a_legacy_home(cli, home, tmp_path):
-    _legacy_home(home)
-    _, out, _ = cli("hook", "session-start", stdin=json.dumps({"cwd": str(tmp_path)}))
-    assert "blast project migrate" in out
 
 
 def test_copilot_session_start_uses_session_cwd_and_json(cli, home, tmp_path, monkeypatch):
@@ -356,7 +297,7 @@ def test_multi_repo_workdir_ltm_scope(cli, home, tmp_path):
     _, out, _ = cli("mem", "query", "auth token policy", "--repo", "user-svc", cwd=workdir)
     assert "user-svc" in out and "api-gateway" not in out
 
-    eng(home, "auth-v2").declare_task("t17", title="Auth", target="auth token policy")
+    eng(home, "auth-v2").declare_task("t17", title="Auth", goal="auth token policy")
     _, out, _ = cli("bb", "show", "t17", "--ltm", cwd=workdir)
     assert "in api-gateway" in out and "in user-svc" in out and "in billing-svc" in out
     assert "in frontend-web" not in out

@@ -10,7 +10,7 @@ import pytest
 from blast import embeddings
 from blast.dashboard import replay_blackboard, ui_html
 from blast.core.projects import Project, init_project
-from fakes import FakeEmbedder
+from fakes import FakeEmbedder, patches_for
 
 DECLARE = {
     "id": "t1#1",
@@ -19,7 +19,6 @@ DECLARE = {
     "author": "human",
     "number": 1,
     "title": "Test Task",
-    "budget_max_turns": 3,
     "timestamp": 1000.0,
 }
 
@@ -91,8 +90,9 @@ def test_state_names_each_roles_default_model(server):
 def test_replay_initial_state(home):
     state = replay_blackboard(P(home))
     [t] = state["tasks"]
-    assert (t["id"], t["budget_max_turns"], t["status"], t["total_turns"], t["total_entries"]) == (
-        "t1", 3, "EXPLORING", 0, 0)  # TASK_CREATED is an event, not a card
+    assert (t["id"], t["run"], t["outcome"], t["total_turns"], t["total_entries"]) == (
+        "t1", "idle", None, 0, 0)
+    assert not {"status", "auto", "budget_max_turns"} & set(t)  # TASK_CREATED is an event, not a card
     assert [e["action"] for e in t["events"]] == ["TASK_CREATED"] and t["label"] == "t1"
     assert state["files"]["refs/t1/b_note.md"]["lines"] == 2
 
@@ -102,7 +102,7 @@ def test_replay_skips_torn_lines_and_undeclared_tasks(home):
         f.write('{"task": "t1", "kind": "event", "action": "TASK_UPD')  # crash mid-write
         f.write("\n" + json.dumps({"task": "t29", "kind": "msg", "action": "RESOLVE_TASK"}) + "\n")
     [t] = replay_blackboard(P(home))["tasks"]
-    assert t["budget_max_turns"] == 3
+    assert t["run"] == "idle"
 
 
 def test_a_project_without_tasks_replays_empty(tmp_path):
@@ -180,17 +180,25 @@ def test_state_exposes_tags(server, home):
     updates = [e for e in t["events"] if e["action"] == "TASK_UPDATED"]
     assert [e["changes"]["tags"] for e in updates] == [["ui", "infra"], ["ui"]]
     code, html = call(server, "GET", "/")
-    assert b"task-tag-filter" in html and b"TASK_UPDATED" in html
+    assert b"task-tag-filter" in html and b"taskStateLabel" in html
 
 
-def test_resolve_task(server):
+def test_resolve_task(server, home):
     code, res = call(server, "POST", "/api/tasks/resolve",
-                     {"task": "t1", "status": "resolved", "summary": "Decision verified"})
+                     {"task": "t1", "outcome": "resolved", "summary": "Decision verified"})
     entry = res["entry"]
-    assert code == 200 and entry["status"] == "RESOLVED"
+    assert code == 200 and entry["outcome"] == "RESOLVED"
     assert (entry["kind"], entry["id"]) == ("msg", "t1.1")
     t = task(server)
-    assert (t["status"], t["conclusion"]) == ("RESOLVED", "Decision verified")
+    assert (t["run"], t["outcome"], t["conclusion"]) == ("closed", "RESOLVED", "Decision verified")
+    assert entry["run"] == "closed"  # the copy of what the file got
+    assert json.loads((home / "tasks" / "t1" / "settings.json").read_text())["outcome"] == "RESOLVED"
+    assert call(server, "POST", "/api/tasks/resolve", {"task": "t1", "outcome": "ABANDONED"})[0] == 400  # already closed
+    # Resume leaves closed and removes the outcome in the same write
+    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "resume"})[0] == 200
+    t = task(server)
+    assert (t["run"], t["outcome"]) == ("running", None)
+    assert "outcome" not in json.loads((home / "tasks" / "t1" / "settings.json").read_text())
 
 
 def test_task_config_writes_settings_tags_and_state(server, home):
@@ -200,7 +208,7 @@ def test_task_config_writes_settings_tags_and_state(server, home):
     assert code == 200, res
     t = task(server)
     assert (t["max_cost_usd"], t["max_attempts"], t["models"]) == (7.5, 2, {"implementer": "opus"})
-    assert "ui" in t["tags"] and "auto" not in t["tags"] and (t["run"], t["auto"]) == ("running", True)
+    assert "ui" in t["tags"] and "auto" not in t["tags"] and t["run"] == "running"
     settings = json.loads((home / "tasks" / "t1" / "settings.json").read_text())
     assert settings == {"max_attempts": 2, "max_cost_usd": 7.5, "models": {"implementer": "opus"}, "run": "running", "director": "planner"}
     code, res = call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "pause"})
@@ -226,7 +234,7 @@ def test_task_config_rejects_bad_input_and_writes_nothing(server, home, body):
 
 
 @pytest.mark.parametrize("path,body,code", [
-    ("/api/tasks/resolve", {"task": "t1", "status": "MAYBE"}, 400),
+    ("/api/tasks/resolve", {"task": "t1", "outcome": "MAYBE"}, 400),
     ("/api/tasks/resolve", ["not", "an", "object"], 400),
     ("/api/tasks/resolve", b"not json", 400),
     ("/api/nope", {}, 404),
@@ -274,7 +282,7 @@ def test_projects_listed_and_state_is_per_project(start_server, home, tmp_path):
 
     code, res = call(srv, "GET", "/api/projects")
     assert code == 200 and [p["id"] for p in res["projects"]] == ["demo", "other"]
-    assert all(p["open_tasks"] == 1 for p in res["projects"]) and res["legacy_board"] is None
+    assert all(p["open_tasks"] == 1 for p in res["projects"]) and "legacy_board" not in res
 
     code, res = call(srv, "GET", "/api/state")  # ambiguous now
     assert code == 400 and "project" in res["error"]
@@ -305,23 +313,23 @@ def test_state_on_an_empty_home(start_server, tmp_path):
     assert call(srv, "GET", "/api/projects")[1]["projects"] == []
 
 
-def test_replay_buckets_unturned_records_and_cross_project_refs(home, tmp_path):
+def test_replay_groups_messages_and_resolves_cross_project_refs(home, tmp_path):
     other = init_project(tmp_path, "other")
     other.refs_dir("t1").mkdir(parents=True)
     (other.refs_dir("t1") / "b_cross.md").write_text("# cross\nbody\n")
     entries = [
-        msg(1, "PROPOSE", turn=2, summary="Turn 2 proposal",
-            refs=["other:refs/t1/b_cross.md", "other:../secret.md"]),
-        event(2, "TASK_UPDATED", author="human", changes={"budget_max_turns": 5, "status": "EXPLORING"}),
-        msg(2, "RESOLVE_TASK", status="RESOLVED", summary="Resolved in turn 2"),
+        msg(1, "CHECKPOINT", summary={"title": "First checkpoint", "points": []},
+            refs=[{"type": "file", "value": "other:refs/t1/b_cross.md"}, {"type": "file", "value": "other:../secret.md"}]),
+        event(2, "TASK_UPDATED", author="human", changes={"run": "running"}),
+        msg(2, "RESOLVE_TASK", outcome="RESOLVED", summary={"title": "Resolved", "points": []}),
     ]
     with open(home / "tasks" / "t1" / "board.jsonl", "a") as f:
         f.writelines(json.dumps(r) + "\n" for r in entries)
     state = replay_blackboard(P(home))
     t = state["tasks"][0]
-    assert [turn["turn"] for turn in t["turns"]] == [2]  # an unturned message joins the current turn
+    assert [turn["turn"] for turn in t["turns"]] == [1]  # no record carries a turn: one group
     assert [e["id"] for e in t["turns"][0]["entries"]] == ["t1.1", "t1.2"]
-    assert [e["id"] for e in t["events"]] == ["t1#1", "t1#2"] and t["budget_max_turns"] == 5
+    assert [e["id"] for e in t["events"]] == ["t1#1", "t1#2"] and t["run"] == "idle"  # the file decides, not the copy
     assert [e["seq"] for e in t["turns"][0]["entries"]] == [1, 3]  # board positions, to interleave
     assert state["files"]["other:refs/t1/b_cross.md"]["content"] == "# cross\nbody\n"
     assert "other:../secret.md" not in state["files"]
@@ -406,7 +414,7 @@ def test_workspace_file_without_roots(server):
 
 
 def test_replay_lists_cited_and_modified_workspace_files(home):
-    entry = msg(1, "PROPOSE", summary="x", refs=["blast/core.py:120"],
+    entry = msg(1, "CHECKPOINT", summary={"title": "x", "points": []}, refs=[{"type": "file", "value": "blast/core.py:120"}],
                 files_modified=["blast/server.py", {"path": "tests/t.py"}])
     with open(home / "tasks" / "t1" / "board.jsonl", "a") as f:
         f.write(json.dumps(entry) + "\n")
@@ -439,9 +447,15 @@ def test_ui_derives_the_plan_link_and_says_what_comes_next(server):
     assert b"renderPlanStages" not in html and b"stepState" not in html and b"stepsOf" not in html
 
 
+def with_patches(records, task="t1"):
+    """``records`` and the ITEM_UPDATED events the write paths would have stored for them."""
+    return records + [{**p, "task": task, "id": f"{task}#{100 + i}", "timestamp": 1.0, "author": "blast"}
+                      for i, p in enumerate(patches_for(records), 1)]
+
+
 def item(n, key, role="explorer", **fields):
     rec = {"key": key, "title": f"Do {key}", "role": role, "model": None, "after": [], "max_attempts": 3,
-           "final": False, "approve": False, "payload": None, "group": None, "summary": f"Do {key}"}
+           "final": False, "group": None}
     return msg(n, "ITEM", **(rec | fields))
 
 
@@ -451,9 +465,8 @@ ITEM_RECORDS = [
     item(3, "q", role="human"),
     item(4, "c", group="measure"),
     item(5, "d", after=["c"]),
-    msg(6, "REPORT", item="a", summary="A uses 12 MB.\n\nDetails."),
-    msg(7, "BLOCKED", item="c", reason="no benchmark", summary="no benchmark"),
-    msg(8, "HOLD", reason="lunch", summary="lunch"),
+    msg(6, "REPORT", item="a", summary={"title": "A uses 12 MB.", "points": ["Details."]}),
+    msg(7, "BLOCKED", item="c", summary={"title": "no benchmark", "points": []}),
 ]
 
 
@@ -463,13 +476,15 @@ def test_replay_of_a_task_without_items(home):
 
 
 def test_state_exposes_items_and_idle(server, home):
-    records = [item(1, "a", payload={"target": "map repo", "success": "report path"}),
-               msg(2, "BLOCKED", item="a", reason="dead end", summary="dead end")]
+    records = with_patches([item(1, "a", goal="map repo", constraints=["report path"],
+                                 refs=[{"type": "task", "value": "t9", "relation": "follow-up"}]),
+                            msg(2, "BLOCKED", item="a", summary={"title": "dead end", "points": []})])
     with open(home / "tasks" / "t1" / "board.jsonl", "a") as f:
         f.writelines(json.dumps(r) + "\n" for r in records)
     t = task(server)
-    assert [(i["key"], i["state"], i["result"], i["payload"]) for i in t["items"]] == [
-        ("a", "blocked", "dead end", {"target": "map repo", "success": "report path"})]
+    assert [(i["key"], i["state"], i["result"], i["goal"], i["constraints"], i["refs"]) for i in t["items"]] == [
+        ("a", "blocked", "dead end", "map repo", ["report path"], [{"type": "task", "value": "t9", "relation": "follow-up"}])]
+    assert "payload" not in t["items"][0] and "why" not in t["items"][0]
     assert "kind" not in t and t["idle"] == "stuck" and t["held"] is None and t["waiting_on_person"] == []
 
 
@@ -569,7 +584,7 @@ def test_item_reply_settles_a_human_item(board):
     code, res = _act(srv, "reply", item="ask", summary="Use 8080.")
     assert code == 200 and res["status"] == "ok" and "next" in res
     rec = _last(eng)
-    assert (rec["action"], rec["item"], rec["author"], rec["summary"]) == ("HUMAN_REPLY", "ask", "human", "Use 8080.")
+    assert (rec["action"], rec["item"], rec["author"], rec["summary"]) == ("HUMAN_REPLY", "ask", "human", {"title": "Use 8080.", "points": []})
     assert res["id"] == rec["id"]
 
 
@@ -588,7 +603,7 @@ def test_item_reply_is_accepted_on_blocked_done_waiting_and_ready_items_and_pass
         assert code == 200, res
         rec = _last(eng)
         assert (rec["action"], rec["item"], rec["fresh"], rec["id"]) == ("HUMAN_REPLY", key, fresh, res["id"])
-        assert rec["refs"] == ["@ok", "refs/a.md"]
+        assert rec["refs"] == [{"type": "file", "value": "refs/a.md"}]  # @ok stays in the text
     assert _last(eng)["fresh"] is True
     assert _act(srv, "reply", item="bad", summary="again")[0] == 200
     assert _last(eng)["fresh"] is False
@@ -955,7 +970,7 @@ def test_items_view_carries_parent_next_form_yields_and_the_stored_state(tmp_pat
     assert (pick["parent"], pick["next"], pick["yields"], pick["stored"]) == ("box", "done", 0, "open")
     assert items["box"]["parent"] is None
     names = [f["name"] for f in pick["form"]["fields"]]
-    assert names == [] and pick["form"]["values"] == {} and pick["goal"] == "Which port?"
+    assert names == [] and pick["form"]["values"] == {} and pick["title"] == "Which port?" and pick["goal"] == ""
 
 
 def test_item_report_submits_a_person_form_and_refuses_a_bad_one(tmp_path, start_server):
@@ -966,7 +981,7 @@ def test_item_report_submits_a_person_form_and_refuses_a_bad_one(tmp_path, start
     code, res = _act(srv, "report", item="pick", summary="Use 8080.")
     assert code == 200, res
     rec = _last(eng)
-    assert (rec["action"], rec["item"], rec["summary"]) == ("REPORT", "pick", "Use 8080.")
+    assert (rec["action"], rec["item"], rec["summary"]) == ("REPORT", "pick", {"title": "Use 8080.", "points": []})
     code, state = call(srv, "GET", "/api/state")
     pick = next(i for i in state["tasks"][0]["items"] if i["key"] == "pick")
     assert pick["state"] == "done" and pick["form"]["values"] == {} and pick["result"] == "Use 8080."

@@ -12,8 +12,9 @@ your `reviewer` form.
   (`blast bb ref refs/<task>/<key>.diff`) before the summary or attachments: it
   is the ground truth of what changed. A step that claims code changes but has
   no `diff:` line changed nothing — that claim fails.
-- **Judge only against the target**: verify each upstream diff and claim
-  against the item's `goal` / acceptance criteria and the task's constraints.
+- **Judge only against the declaration**: verify each upstream diff and claim
+  against the item's `goal` and `constraints` (its acceptance criteria) and the
+  task's goal and constraints.
   - A claim holds only when backed by checkable evidence (`file:line`, attached
     logs, measured numbers). Bare claims ("done", "passes", "faster") without
     evidence fail.
@@ -28,4 +29,4 @@ your `reviewer` form.
   - A failing review is a finished review (`report --field verdict=fail`). Use
     `--blocked` only when no review was possible at all (e.g. missing
     prerequisite work or files).
-- **Summary**: start `--summary` directly with the verdict (`"Pass: ..."` or `"Fail: ..."`), not `"Review"`. Set `verdict=pass` when every acceptance criterion is met and every claim holds; `verdict=fail` only when a criterion is unmet or a claim is false or unsupported.
+- **Summary**: start the `--summary` title directly with the verdict (`"Pass: ..."` or `"Fail: ..."`), not `"Review"`; give each checked criterion or finding its own `--point`. Set `verdict=pass` when every acceptance criterion is met and every claim holds; `verdict=fail` only when a criterion is unmet or a claim is false or unsupported.

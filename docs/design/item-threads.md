@@ -20,7 +20,7 @@ Status: phases 1, 2 and 3 are built; phase 4 is not started. Follows [work-items
 
 | Term | Meaning |
 |---|---|
-| thread | the item's records: ITEM, AGENT_STARTED / AGENT_FINISHED, REPORT, BLOCKED, ASK, HUMAN_REPLY, APPROVE, RETRY, DROP (all carry the item key) |
+| thread | the item's records: ITEM, AGENT_STARTED / AGENT_FINISHED, REPORT, BLOCKED, HUMAN_REPLY, RETRY, DROP (all carry the item key) |
 | turn | one run of the item; replaces "attempt" in the UI |
 | reply | a person's accepting HUMAN_REPLY on the item |
 | pending reply | a reply with no AGENT_STARTED of the item after it |
@@ -30,14 +30,13 @@ Status: phases 1, 2 and 3 are built; phase 4 is not started. Follows [work-items
 | Item state | A reply | Next turn |
 |---|---|---|
 | waiting / ready (never ran) | adds to the brief | the first run reads it |
-| asked, or reported and awaiting approval | discusses: an `open` reply, one headless comment turn from the item's session, no state change of its own, except that on an asked item a `<resolution>` in the agent's comment makes the harness write the Resolve. Resolve answers (asked: the note is the answer) or approves | a comment turn per reply; on Resolve of an asked item, `claude --resume` of the session with the note as the answer |
+| `human` item (a question: `blast bb ask` on the item that needs the answer) | discusses: an `open` reply, one headless comment turn from the asking item's session, no state change of its own. A person closes it with a report (the form's Submit, or `blast bb report --item`); `blast bb reply --answer` writes a plain reply that closes it too | a comment turn per reply |
 | blocked | clears the block | resumes the session |
 | running | queued | starts when the run ends; that run's REPORT does not close the item |
 | done | follow-up: the item reopens | resumes the session; the new REPORT supersedes the old one |
-| `human` item (legacy; nothing new creates it: a question is `--ask` on the item that needs the answer) | a turn of the conversation with the director item that proposed it (`by`); the item stays open | `claude --resume` of that item's session; `blast bb settle` / Resolve closes it |
 | dropped, director item (any role that directs), closed task | refused | - |
 
-- A comment turn writes nothing itself; the Resolve is written by a person, or by the runner after an ok comment turn on an asked item that ends with `<resolution>` (never for approval or `human` items; no tag leaves the thread open). See `question-thread-plan.md`.
+- A comment turn writes nothing but its comment (the agent's HUMAN_REPLY); a person closes the thread. See `question-thread-plan.md`.
 - `fresh: true` starts a new session instead of resuming. This is "Start fresh" in the UI.
 - Reply turns spend the task budget and do not count toward `max_attempts`.
 - A follow-up does not re-run dependants that are already done.
@@ -61,7 +60,7 @@ Status: phases 1, 2 and 3 are built; phase 4 is not started. Follows [work-items
 | Record | Change |
 |---|---|
 | HUMAN_REPLY | allowed on blocked, done, running, waiting and ready items too. New field `fresh`. `refs` is filled from the text's tokens, after the caller's refs: `@item` is stored as `"@KEY"` when KEY is an item of the task (otherwise ignored), `[[ref]]` as its inner text. |
-| AGENT_STARTED | `work.reply` (the HUMAN_REPLY id) on a reply turn; it replaces `work.answer`, which is still read on old boards. |
+| AGENT_STARTED | `work.reply` (the HUMAN_REPLY id) on a reply turn. |
 
 Nothing else changes. RETRY stays for the CLI and the planner; the dashboard stops writing it.
 
@@ -74,8 +73,7 @@ All by board position, no timestamps:
   AGENT_STARTED is before the reply, and that run's AGENT_FINISHED is not.
 - **done**: a REPORT after the last reply, and no queued reply. (`human` items: unchanged.)
 - **blocked**: the last BLOCKED is after the last RETRY and after the last reply, and no queued reply.
-- **asked**: unchanged (a reply already answers it).
-- Otherwise as today: running, ready or waiting (waiting if dependencies, a hold or approval keep it
+- Otherwise as today: running, ready or waiting (waiting if dependencies or a hold keep it
   back). A reply after the REPORT or BLOCKED of a done or blocked item makes it ready.
 
 Why both conditions: a reply written while a run is going sits before that run's REPORT. Without
@@ -86,14 +84,12 @@ AGENT_STARTED. With "no pending reply", a reply followed by such a REPORT would 
 good. So a REPORT or BLOCKED written outside a run settles the reply before it; only a reply queued
 during a run holds the item open against that run's outcome.
 
-Approval needs no change: an item that already ran has its APPROVE on the board.
 `hooks.item_owed` reads this state and needs no change either.
 
 ## Reply turns (runner, prompting)
 
-- `item_work` hands the run `reply`, generalising today's `answer` (`pending_answer` is removed;
-  `pending_reply` and `open_reply` replace it). It carries the reply, the ASK question if the reply
-  answers one, and the earlier unsettled replies written since the item's last run (at most 5). A
+- `item_work` hands the run `reply`, (`pending_reply` and `open_reply`). It carries the reply
+  and the earlier unsettled replies written since the item's last run (at most 5). A
   resumed session already holds the rest of the thread.
 - A reply turn is a run for a pending reply on an item that has run before. Its AGENT_STARTED carries
   `work.reply`. A reply on an item that never ran is read by a normal first run: no `work.reply`, and
@@ -110,13 +106,13 @@ Approval needs no change: an item that already ran has its APPROVE on the board.
   latest REPORT summary and handoff path; `[[ref]]` → the ref path to read), plus one line: end with
   `bb report`, `--ask` or `--blocked`. A token that resolves to nothing stays plain text.
 - Prompt when fresh: today's worker prompt plus the reply, as a RETRY note is given today.
-- `attempts_for_item`: a run with `work.reply` (or the old `work.answer`) is not a new attempt. The
+- `attempts_for_item`: a run with `work.reply` is not a new attempt. The
   retry gate lets a pending reply through whatever the attempt count, so a reply on an item whose
   restarts ran out starts a turn instead of a new harness BLOCKED.
 
 ## Failed runs
 
-Unchanged behaviour, shown as a thread. A run that ends without REPORT, BLOCKED or ASK (error, timeout,
+Unchanged behaviour, shown as a thread. A run that ends without REPORT or BLOCKED (error, timeout,
 crash) is a turn in the thread with its outcome and output, not a hidden "attempt".
 
 - Automatic restarts stay as today: up to the item's `max_attempts` (default 3), each a fresh session
@@ -180,8 +176,7 @@ the item, and its last messages show indented. It reuses the phase 2 composer an
    flag is kept); `/api/items/reply` passes `fresh`. Tests in `test_blackboard.py`, `test_cli.py`,
    `test_dashboard.py` (where the `/api/items/*` tests live).
 3. `harness/runs.py` attempts; `agents/prompting.py` (`item_work`, `reply_lines`, token expansion); `agents/runner.py`:
-   a reply resumes the item's latest session whatever its outcome, and writes `work.reply`. Old boards with
-   `work.answer` keep working. Tests in `test_runs.py`, `test_handlers.py`, and an end-to-end case with
+   a reply resumes the item's latest session whatever its outcome, and writes `work.reply`. Tests in `test_runs.py`, `test_handlers.py`, and an end-to-end case with
    a scripted agent run by the scheduler (`fake_agent.py` cannot write to the board): block → reply → resumed turn → REPORT → follow-up → new REPORT, and
    failed runs until restarts run out → harness BLOCKED → reply → resumed turn.
 4. `blast/prompts/step_task.md`: a person may reply after a REPORT; answer in the same session.

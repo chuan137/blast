@@ -7,31 +7,31 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb watch [TASK ..] [--until-idle]      follow items: one line per change
     blast bb show [TASK]                        bounded context for the next turn + what to do next
     blast bb link [TASK] [--blocks T] [--part-of T] [--relates T] [--unlink TYPE=T]   typed task links
-    blast bb declare TITLE --target ... --constraint ... --tag ... [--auto [--max-cost 5]]
+    blast bb declare TITLE [--goal ...] [--constraint ...] [--ref REF] [--tag ...] [--auto [--max-cost 5]]
                      [--flow NAME] [--approve none|writes|all]
-    blast bb resolve  [TASK] --summary ... --learning ... [--status RESOLVED] [--attach TEXT|@FILE]
-    blast bb report   [TASK] [--item KEY] --summary ... [--attach TEXT|@FILE]  end a work item (REPORT)
+    blast bb resolve  [TASK] --summary TITLE [--point ...] --learning ... [--outcome RESOLVED] [--attach TEXT|@FILE]
+    blast bb report   [TASK] [--item KEY] --summary TITLE [--point ...] [--ref REF] [--attach TEXT|@FILE]  end a work item (REPORT)
     blast bb report   [TASK] [--item KEY] --blocked --reason TEXT         it cannot be met (BLOCKED)
     blast bb report   [TASK] [--item KEY] --ask TEXT                      a person's answer would unblock it (yields a human item)
-    blast bb report   [TASK] [--item KEY] --summary ... [--items JSON|FILE|-] [--retry K,..] [--drop K,..]
+    blast bb report   [TASK] [--item KEY] --summary TITLE [--items JSON|FILE|-] [--retry K,..] [--drop K,..]
                       [--close STATUS [--learning ...]]                   a director's (planner's) REPORT
-    blast bb show     [TASK] --item KEY                 one work item: payload, the reports it waits for
-    blast bb reply    [TASK] [KEY] --summary ...           reply to an item (discuss one that waits for you;
+    blast bb show     [TASK] --item KEY                 one work item: its declaration, the reports it waits for
+    blast bb reply    [TASK] [KEY] --summary TITLE [--point ...]  reply to an item (discuss one that waits for you;
                                                            otherwise unblock, follow up)
     blast bb settle   [TASK] [KEY] [--note TEXT]           alias: bb report on the human item you answer
     blast bb approve  [TASK] [KEY]                         alias: bb report answering yes on an approval card
     blast bb reject   [TASK] [KEY] --reason ...            alias: bb reply --mode reject (it becomes blocked)
-    blast bb add      [TASK] TITLE --role R [--key K] [--after K,..] [--model M] [--payload JSON|@FILE] [--group G]
-    blast bb drop     [TASK] KEY.. --reason ...            cancel items and their dependants
+    blast bb add      [TASK] TITLE --role R [--goal ...] [--constraint ...] [--ref REF] [--key K] [--after K,..] [--model M] [--group G]
+    blast bb drop     [TASK] KEY.. --summary TITLE [--point ..]  cancel items and their dependants
     blast bb retry    [TASK] KEY                           run a blocked item again
     blast set         [TASK] [--run running|paused|idle] [--director planner|chair|none] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL]
                       [--tag T] [--untag T] [--reason ...]   how a task runs (no option: show it); also blast bb set
-    blast bb checkpoint [TASK] --summary ...
+    blast bb checkpoint [TASK] --summary TITLE [--point ...]
     blast bb merged   [TASK] [--commit SHA]              record the merge of the task's branch (after a hand merge)
-    blast bb ref      t12.3 | t12#2 | e_... | refs/<task>/<file> | <project>:<ref>
+    blast bb ref      t12 | t12.3 | t12#2 | e_... | refs/<task>/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast project init ID [--root DIR] [--repo R ...]
-    blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...] | migrate ID [--root DIR]
+    blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...]
     blast hook session-start | stop              Claude Code hooks (read hook JSON on stdin)
     blast setup claude [--user] [--blast-home H] [--project ID]  configure Claude's BLAST environment
     blast wrap [--bus URL] -- claude ...          run an agent with skill + hooks injected, traffic captured
@@ -49,8 +49,11 @@ the first word is the TASK when written as one (t14, 14, #14) and the words the
 command needs follow it; every other word is a KEY. Without KEY, reply/approve/reject use
 the task's only item waiting on a person. Messages are
 numbered per task (t12.3); events (task updates, runs) separately (t12#2).
---summary is a message's only text (Markdown, max 1500 chars): the first line is the
-headline shown in bounded reads, the rest elaborates. Longer material goes in --attach.
+--summary is a message's title (one line, max 160 chars), shown in bounded reads; each --point
+adds one bullet (max 300 chars, 1500 in all). A multi-line --summary (or @file) splits: line 1 is the
+title, every other non-empty line a point. Longer material goes in --attach.
+--ref takes shorthand, typed at the write: t12 (task), t12.3 (record), e_... (memory), https://...
+(url), a path (file), pr:128, commit:SHA; a relation prefix such as follow-up:t46 or spec:docs/x.md.
 Text options accept a literal, "-" for stdin, or "@path" to read a file.
 Author defaults to $BLAST_AUTHOR (else "agent"): the agent that decides or resolves signs it.
 Agents only work on tasks tagged auto. An --auto task runs work items (docs/design/work-items.md):
@@ -77,26 +80,26 @@ from ..core import (
     BlastEngine,
     TaskClosedError,
     TaskExistsError,
-    TurnOrderError,
     entry_text,
     headline,
     normalize_tags,
 )
 from . import style
 from ..agents.prompting import (
-    after_lines, form_lines, goal_body_lines, input_lines, item_line, item_work, payload_lines, retry_lines,
-    diff_line, step_gits, task_total, total_line,
+    after_lines, declaration_lines, form_lines, input_lines, item_line, item_work, ref_text, retry_lines,
+    diff_line, step_gits, summary_lines, task_total, total_line,
 )
 from ..harness import gitstate
 from ..agents import proxycost
 from ..agents.runs import run_summary, running_keys
 from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
 from ..core import liveness
-from ..core.forms import goal_title
-from ..core.common import task_label
+from ..core.common import (
+    TITLE_MAX_CHARS, file_ref, parse_ref, split_summary, summary_of, summary_title, task_label, validate_summary,
+)
 from ..core.runs import pair_runs
 from ..core.common import TASK_APPROVE_MODES
-from ..core.settings import RUN_IDLE, RUN_PAUSED, RUN_RUNNING
+from ..core.settings import RUN_CLOSED, RUN_IDLE, RUN_PAUSED, RUN_RUNNING
 from ..core.items import (
     in_comment_turn,
     AUTO_TAG,
@@ -113,11 +116,9 @@ from ..core.items import (
     is_auto_task,
     item_state,
     items_of,
-    folded,
     over_budget,
     run_cost,
     run_costs,
-    waits_how,
     waits_on_person,
     why_idle,
 )
@@ -129,10 +130,8 @@ from ..core.projects import (
     add_root,
     default_home,
     init_project,
-    legacy_board,
     list_projects,
     load_project,
-    migrate_legacy,
     project_for_path,
     resolve_project,
 )
@@ -180,6 +179,55 @@ def _split_ids(values: Optional[List[str]]) -> List[str]:
     return out
 
 
+def _summary(text: Optional[str], points: Optional[List[str]] = None, *, what: str = "--summary",
+             required: bool = True) -> Optional[Dict[str, Any]]:
+    """``--summary TITLE`` and its ``--point``s as ``{"title", "points"}``: a multi-line text (or @file)
+    splits, line 1 the title and every other non-empty line a point. None when not ``required`` and empty.
+    A ``--reason`` or ``--note`` (``what``) may be one long line: its first sentence becomes the title
+    (``summary_of``); a ``--summary`` title over 160 chars is refused."""
+    if not (text or "").strip():
+        if points:
+            raise CliError(f"--point goes with {what}: the title comes first")
+        if required:
+            raise CliError(f"{what} is required: a one-line title (and --point for the details)")
+        return None
+    try:
+        if what == "--summary":
+            return validate_summary(split_summary(text, points))
+        s = summary_of(text)
+        return validate_summary({"title": s["title"], "points": s["points"] + [p for p in points or () if p.strip()]})
+    except ValueError as e:
+        raise CliError(f"{what}: {e}")
+
+
+def _refs(eng: Optional[BlastEngine], values: Optional[List[str]]) -> List[Dict[str, str]]:
+    """``--ref`` values (repeatable; comma-separated except in a URL) as typed refs (``parse_ref``)."""
+    projects = [p.id for p in list_projects(eng.root)] if eng is not None and values else []
+    out: List[Dict[str, str]] = []
+    for v in values or []:
+        parts = [v] if "://" in v else v.split(",")
+        for x in parts:
+            if x.strip():
+                try:
+                    out.append(parse_ref(x, projects))
+                except ValueError as e:
+                    raise CliError(f"--ref: {e}")
+    return out
+
+
+def _title_goal(text: str) -> tuple:
+    """(title, goal) of free text a person typed as one thing (a question): text that fits a title is the
+    title alone; else the title is its first line, cut at a sentence or a word, and the goal the whole text."""
+    text = (text or "").strip()
+    if "\n" not in text and len(text) <= TITLE_MAX_CHARS:
+        return text, ""
+    first = text.splitlines()[0].strip()
+    if len(first) > TITLE_MAX_CHARS:
+        m = re.search(r"[.!?](?=\s)", first[:TITLE_MAX_CHARS])
+        first = first[:m.end()] if m and m.start() >= 16 else first[:TITLE_MAX_CHARS - 1].rsplit(" ", 1)[0] + "…"
+    return first, text
+
+
 def _author(args: argparse.Namespace, default: Optional[str] = None) -> str:
     """Who writes: --author, else $BLAST_AUTHOR (set for every agent run), else ``default``."""
     return args.author or os.environ.get("BLAST_AUTHOR") or default or "agent"
@@ -204,7 +252,12 @@ def _typed_for_a_person() -> bool:
 
 
 def _is_open(t: Dict[str, Any]) -> bool:
-    return t["status"] == "EXPLORING"
+    return t["run"] != "closed"
+
+
+def _closed_label(outcome: Optional[str]) -> str:
+    """How a closed task reads everywhere: ``closed · OUTCOME``."""
+    return f"closed · {outcome}" if outcome else "closed"
 
 
 def _resolve_task(eng: BlastEngine, given: Optional[str]) -> str:
@@ -229,14 +282,9 @@ def _label(t: Dict[str, Any]) -> str:
     return task_label(t["task"])
 
 
-def _ident(t: Dict[str, Any]) -> str:
-    """The task id; a task with another stored id (an old board) shows both: `t3  t_20094df9`."""
-    return _label(t) if _label(t) == t["task"] else f"{_label(t)}  {t['task']}"
-
-
 def _flag(t: Dict[str, Any]) -> str:
     if not _is_open(t):
-        return t["status"]
+        return _closed_label(t["outcome"])
     if is_auto_task(t):  # an item task: held, or something waits on a person
         if held(t):
             return "HELD"
@@ -265,8 +313,6 @@ def _item_next(t: Dict[str, Any], key: Optional[str]) -> str:
         st = item_state(t, key, running_keys(t["entries"]))
         if st in ("done", "blocked", "dropped"):
             return f"item {key} is {st}: its run is over. Reply with one line and stop."
-        if folded(t).get(key, {}).get("ask"):
-            return f"item {key} asked a question: its run is over until a person answers. Reply with one line and stop."
         if _directs(t, key):
             return (f"end item {key} with one REPORT: blast bb report --summary \"...\" and --items '[...]', "
                     f"--retry KEY or --close STATUS")
@@ -305,9 +351,9 @@ def _on_person(t: Dict[str, Any]) -> List[Item]:
 
 
 def _last_hold(t: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The record that paused the task: a HOLD, or a settings event that set ``run`` to paused."""
+    """The record that paused the task: the TASK_UPDATED that set ``run`` to paused."""
     for e in reversed(t["entries"]):
-        if e.get("action") == "HOLD" or (e.get("action") in ("TASK_SETTINGS", "TASK_UPDATED") and (e.get("changes") or {}).get("run") == "paused"):
+        if e.get("action") == "TASK_UPDATED" and (e.get("changes") or {}).get("run") == "paused":
             return e
     return None
 
@@ -315,7 +361,7 @@ def _last_hold(t: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def _task_tags(t: Dict[str, Any]) -> List[str]:
     """The task's tags, led by ``auto`` while it runs: that is how people still say it."""
     tags = list(t.get("tags") or [])
-    return ["auto"] + tags if is_auto_task(t) and AUTO_TAG not in tags else tags
+    return ["auto"] + tags if is_auto_task(t) else tags
 
 
 def _last_of(t: Dict[str, Any], action: str, key: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -336,7 +382,7 @@ def _result_line(t: Dict[str, Any], key: str, state: str) -> Optional[str]:
         return None
     if rec is None:
         return None
-    return f"{word} {rec.get('id')}: {headline(str(rec.get('reason') or entry_text(rec)))}"
+    return f"{word} {rec.get('id')}: {headline(rec.get('summary') or entry_text(rec))}"
 
 
 def _handler_word(t: Dict[str, Any]) -> str:
@@ -394,8 +440,8 @@ def _task_hint(t: Dict[str, Any]) -> str:
 def _item_hint(t: Dict[str, Any], key: str) -> str:
     """What happens next to item ``key``, or what a person can do with it."""
     tid = _label(t)
-    if t["status"] != "EXPLORING":
-        return f"task is {t['status']}; nothing more runs."
+    if not _is_open(t):
+        return f"task is {_closed_label(t['outcome'])}; nothing more runs."
     items = items_of(t["entries"])
     it = items[key]
     st = item_state(t, key, running_keys(t["entries"]))
@@ -434,7 +480,7 @@ def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = No
     if not _is_open(t):
         mg = t.get("merge")
         if mg and mg.get("commit"):
-            msg = f"task is {t['status']}, merged as {str(mg['commit'])[:10]}"
+            msg = f"task is {_closed_label(t['outcome'])}, merged as {str(mg['commit'])[:10]}"
             if t.get("worktree"):
                 from ..harness.worktree import WORKTREES_DIR
                 path = f"{WORKTREES_DIR}/{t['task']}"
@@ -443,26 +489,21 @@ def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = No
         if t.get("worktree"):
             from ..harness.worktree import WORKTREES_DIR, branch_name
             path, branch = f"{WORKTREES_DIR}/{t['task']}", branch_name(t["task"])
-            return (f"task is {t['status']}. Its changes are uncommitted in {path}: review with "
+            return (f"task is {_closed_label(t['outcome'])}. Its changes are uncommitted in {path}: review with "
                     f"git -C {path} diff, commit there, merge {branch}; then git worktree remove {path}.")
-        return f"task is {t['status']}; nothing to do (a person can reopen it with blast set --run running)."
+        return f"task is {_closed_label(t['outcome'])}; nothing to do (a person can reopen it with blast set --run running)."
     n = len(items_of(t["entries"]))
     if n:
         return f"{n} item(s) on {tid}; blast set {tid} --run running runs them"
-    # A turn-based task from an old board: nothing records turns or decides any more.
-    return f"turn-based task: read it with blast bb show {tid}; close it: blast bb resolve {tid} --status RESOLVED|BUDGET_LIMITED|ABANDONED --summary \"...\""
+    return f"no items on {tid}: read it with blast bb show {tid}; close it: blast bb resolve {tid} --outcome RESOLVED|BUDGET_LIMITED|ABANDONED --summary \"...\""
 
 
 def _entry_line(e: Dict[str, Any]) -> str:
     act = e.get("action", "?")
     turn = f"T{e['turn']}" if isinstance(e.get("turn"), int) else "--"
     tag = ""
-    if act == "DECIDER_CHECK":
-        tag = f"[{e.get('verdict')}] "
-    elif act == "CRITIQUE":
-        tag = f"[{e.get('critique_type', 'CRITIQUE')}] "
-    elif act == "RESOLVE_TASK":
-        tag = f"[{e.get('status')}] "
+    if act == "RESOLVE_TASK":
+        tag = f"[{e.get('outcome')}] "
     links = e.get("links") or []
     if links:
         link_text = ", ".join(f"{link['relation']} {link['id']}" for link in links)
@@ -474,8 +515,8 @@ def _entry_line(e: Dict[str, Any]) -> str:
     on = f" -> {link_text}" if link_text else ""
     turn_col = f" {turn:>3}" if turn != "--" else ""   # item tasks have no turns
     line = (f"{e.get('id', '?'):<6}{turn_col} {style.action(act, 13)} {style.paint(e.get('author') or '-', 'dim')}"
-            f"{on}: {tag}{headline(entry_text(e))}")
-    refs = [r for r in (e.get("refs") or []) if r not in targets]
+            f"{on}: {tag}{headline(e.get('summary') or entry_text(e))}")
+    refs = [ref_text(r) for r in (e.get("refs") or []) if isinstance(r, dict) and r.get("value") not in targets]
     if refs:
         line += style.paint(f"  (refs: {', '.join(refs)})", "dim")
     return line
@@ -483,13 +524,11 @@ def _entry_line(e: Dict[str, Any]) -> str:
 
 def _entry_body(e: Dict[str, Any]) -> List[str]:
     out = []
-    text, head = entry_text(e), headline(entry_text(e))
-    rest = text[text.find(head) + len(head):].strip() if head in text else text
-    if rest:  # the entry line already shows the headline
-        out.append("    " + rest.replace("\n", "\n    "))
-    if e.get("target"):
-        out.append(f"    target: {e['target']}")
-    if e.get("data") and e.get("action") not in ("PROPOSE", "SPIKE_RESULT", "CRITIQUE"):
+    points = summary_lines(e.get("summary"))[1:]  # the entry line already shows the title
+    out += [f"    {p}" for p in points]
+    if e.get("goal") and e.get("action") in ("TASK_CREATED", "ITEM"):
+        out.append("    goal: " + str(e["goal"]).replace("\n", "\n    "))
+    if e.get("data"):
         out.append(f"    data: {json.dumps(e['data'], sort_keys=True)}")
     if e.get("constraints"):
         out.append(f"    constraints: {'; '.join(e['constraints'])}")
@@ -616,7 +655,7 @@ def cmd_ls(args, eng: BlastEngine) -> None:
     if want:  # every given tag must be on the task
         tasks = [t for t in tasks if set(want) <= set(_task_tags(t))]
     if args.json:
-        print(json.dumps([{k: t[k] for k in ("task", "number", "title", "status", "tags")}
+        print(json.dumps([{k: t[k] for k in ("task", "number", "title", "run", "outcome", "tags")}
                           | {"label": _label(t), "flag": _flag(t)} | _ls_items_json(t) for t in tasks], indent=2))
         return
     if not tasks:
@@ -643,15 +682,14 @@ def cmd_ls(args, eng: BlastEngine) -> None:
 
 
 def _ls_row(t: Dict[str, Any]) -> tuple:
-    """(ident, flag, progress, cost, title, tags) of one `blast bb ls` line. The auto tag is
-    left out: item counts already mark an auto task."""
-    shown = [g for g in t["tags"] if g != AUTO_TAG] if is_auto_task(t) else t["tags"]
+    """(ident, flag, progress, cost, title, tags) of one `blast bb ls` line."""
+    shown = t["tags"]
     tags = f"  [{', '.join(shown)}]" if shown else ""
     if is_auto_task(t) or items_of(t["entries"]):
         cap = t.get("max_cost_usd")
         cost = f"${run_cost(t['entries']):.2f}" + (f"/${cap:.2f}" if cap is not None else "")
-        return _ident(t), _flag(t), _state_counts(_item_states(t)) or "no items", cost, t["title"], tags
-    return (_ident(t), _flag(t), "", "", t["title"], tags)
+        return _label(t), _flag(t), _state_counts(_item_states(t)) or "no items", cost, t["title"], tags
+    return (_label(t), _flag(t), "", "", t["title"], tags)
 
 
 def _ls_items_json(t: Dict[str, Any]) -> Dict[str, Any]:
@@ -694,7 +732,7 @@ def _item_rows(t: Dict[str, Any], now: Optional[float] = None, home: Optional[Pa
         reason = None
         if st == "blocked":
             rec = _last_of(t, "BLOCKED", k) or {}
-            reason = headline(str(rec.get("reason") or rec.get("summary") or "")) or None
+            reason = headline(rec.get("summary") or "") or None
         rows.append({"key": k, "state": st, "role": it.role, "title": it.title,
                      "elapsed": elapsed, "cost_usd": round(cost, 4), "reason": reason})
     return rows
@@ -740,7 +778,7 @@ def _attention_lines(tasks: List[Dict[str, Any]]) -> List[str]:
         for k, st in _item_states(t).items():
             if st == "blocked":
                 rec = _last_of(t, "BLOCKED", k) or {}
-                reason = headline(str(rec.get("reason") or rec.get("summary") or ""))
+                reason = headline(rec.get("summary") or "")
                 reason = reason if len(reason) <= 60 else reason[:57] + "..."
                 rows.append((1, f"{_label(t)}/{k}", f"blocked: {reason}", items[k].title))
     if not rows:
@@ -765,7 +803,7 @@ def _watch_view(t: Dict[str, Any], home: Optional[Path] = None) -> Dict[str, Any
                     "reason": r["reason"], "result": line.split(": ", 1)[1] if line else None,
                     "result_id": line.split(" ")[1].rstrip(":") if line else None,
                     "waits": f"waits for {_waits_for(people[k], t)}" if k in people else None}
-    return {"label": _label(t), "status": t["status"], "held": held(t), "items": items}
+    return {"label": _label(t), "run": t["run"], "outcome": t["outcome"], "held": held(t), "items": items}
 
 
 def _watch_events(before: Optional[Dict[str, Any]], now: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -787,8 +825,8 @@ def _watch_events(before: Optional[Dict[str, Any]], now: Dict[str, Any]) -> List
         if it["waits"] and not (old and old["waits"]):
             out.append({"event": "waiting", "task": task, "key": k, "for": it["waits"][len("waits for "):],
                         "title": it["title"]})
-    if now["status"] != "EXPLORING" and (before is None or before["status"] == "EXPLORING"):
-        out.append({"event": "resolved", "task": task, "status": now["status"]})
+    if now["run"] == "closed" and (before is None or before["run"] != "closed"):
+        out.append({"event": "resolved", "task": task, "outcome": now["outcome"]})
     return out
 
 
@@ -802,7 +840,7 @@ def _watch_line(ev: Dict[str, Any]) -> str:
         return f"{who} blocked: {ev['reason']}"
     if e == "waiting":
         return f"{who} waits for {ev['for']}: {ev['title']}"
-    return f"{ev['task']} {ev['status']}"
+    return f"{ev['task']} {ev['outcome']}"
 
 
 def _watch_idle(views: Dict[str, Dict[str, Any]]) -> tuple:
@@ -813,7 +851,7 @@ def _watch_idle(views: Dict[str, Dict[str, Any]]) -> tuple:
         for k, it in v["items"].items():
             if it["state"] == "blocked" or it["waits"]:
                 attention.append(f"{v['label']}/{k}")
-            elif v["status"] == "EXPLORING" and (it["state"] == "running" or (it["state"] == "ready" and not v["held"])):
+            elif v["run"] != "closed" and (it["state"] == "running" or (it["state"] == "ready" and not v["held"])):
                 busy = True
     return not busy, attention
 
@@ -888,14 +926,14 @@ def cmd_show(args, eng: BlastEngine) -> None:
         print(json.dumps(ctx | {"next": next_step(t, board), "total": total} | extra, indent=2, default=str))
         return
     _warn_unserved([t])
-    status = f"status {style.status(_flag(t) if _is_open(t) else ctx['status'])}"
+    status = f"status {style.status(_flag(t))}"
     tags = _task_tags(t)
     if tags:
         status += style.paint(f"  [{', '.join(tags)}]", "dim")
     out = [
         style.paint(f"# {_label(t)}: {ctx['title']}" + (f" ({tid})" if _label(t) != tid else ""), "bold"),
         status,
-        *style.wrap(ctx['target'] or '-', "        ", "target: "),
+        *style.wrap(ctx['goal'] or '-', "      ", "goal: "),
     ]
     if t.get("flow"):
         out.append(f"flow: {t['flow']}")
@@ -908,14 +946,19 @@ def cmd_show(args, eng: BlastEngine) -> None:
     if ctx["constraints"]:
         out.append("constraints:")
         out += [line for c in ctx["constraints"] for line in style.wrap(c, "    ", "  - ")]
+    if ctx.get("refs"):
+        out.append("refs: " + ", ".join(ref_text(r) for r in ctx["refs"]))
+    said = summary_lines(t.get("summary"))
+    if said:
+        out += [line for x in said for line in style.wrap(x, "    ", "  " if x.startswith("- ") else "said: ")]
     stream = with_items and not args.full and not getattr(args, "all", False)
     if with_items:
         # by default one stream in time order: each item with its own records, and the task's
         # records between them; --full lists the items, then every record
         out += [""] + _items_block(t, ctx["subsequent_entries"] if stream else None)
     cp = ctx["checkpoint"] or {}
-    if cp.get("action") in ("CHECKPOINT", "COMPACT_SUMMARY"):
-        out.append(f"checkpoint {cp.get('id')} (T{cp.get('turn')}): {cp.get('summary')}")
+    if cp.get("action") == "CHECKPOINT":
+        out.append(f"checkpoint {cp.get('id')}: {summary_title(cp.get('summary'))}")
     entries = [] if stream else ctx["subsequent_entries"]
     if not stream:
         out.append("")
@@ -938,7 +981,7 @@ def cmd_show(args, eng: BlastEngine) -> None:
 
 
 def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
-    """One work item: its fields and state, payload, and the REPORTs of the items it waits for.
+    """One work item: its fields and state, its declaration, and the REPORTs of the items it waits for.
     A director item also shows ``why``, every item of the task with its state and result, and
     the spend against the budget."""
     t = eng.get_blackboard_state()["tasks"][tid]
@@ -954,8 +997,8 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
                           "next": nxt}, indent=2, default=str))
         return
     out = [style.paint(f"# {_label(t)} item {key}: {item.title}", "bold"),
-           *style.wrap(f"{t['title']} ({style.status(t['status'])})"
-                       + (f", target: {t['target']}" if t.get("target") else ""), "  ", f"task {_label(t)}: ")]
+           *style.wrap(f"{t['title']} ({style.status(_flag(t))})"
+                       + (f", goal: {t['goal']}" if t.get("goal") else ""), "  ", f"task {_label(t)}: ")]
     wt = _worktree_line(eng, t)
     if wt:
         out.append(wt + "  (work there: cd into it before editing)")
@@ -976,8 +1019,7 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
         facts.append("final")
     out.append(", ".join(facts))
     if directs:
-        why = (item.payload or {}).get("why") if isinstance(item.payload, dict) else None
-        why = why or {}
+        why = item.why or {}
         out += ["", f"why: {why.get('kind') or '-'}" + (f" (basis {why['basis_id']})" if why.get("basis_id") else "")]
         out += [f"  blocked {b.get('key')} ({b.get('role')}): {b.get('reason') or 'no reason given'}"
                 for b in why.get("blocked") or []]
@@ -990,15 +1032,12 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
         others = [it for it in work["items"] if it["key"] != key]
         out += ["", "items:" if others else "items: none yet"] + [item_line(it) for it in others]
     else:
-        gbody = goal_body_lines(work.get("goal"))
-        if gbody:
-            out += [""] + gbody
+        decl = declaration_lines(work.get("goal"), work.get("constraints"), work.get("refs"))
+        if decl:
+            out += [""] + decl
         inps = input_lines(work.get("inputs"))
         if inps:
             out += [""] + inps
-        if item.payload not in (None, "", {}, []):
-            out += ["", "payload:"] + [w for p in payload_lines(item.payload) for line in p.splitlines()
-                                       for w in style.wrap(line, "      ", "  ")]
         out += [""] + after_lines(work["after"])
         mine = form_lines(work.get("form"), work.get("next"))
         if mine:
@@ -1021,9 +1060,17 @@ def _items_json(t: Dict[str, Any]) -> Dict[str, Any]:
     return {"flow": t.get("flow"), "approve": t.get("approve"), "held": hold.get("reason") if hold else None,
             "cost_usd": round(run_cost(t["entries"]), 4), "max_cost_usd": t.get("max_cost_usd"),
             "idle": why_idle(t).kind if is_idle else None,
-            "items": [it.to_state() | {"state": states[k], "waits_for": person.get(k),
-                                        "result": _result_line(t, k, states[k])}
+            "items": [_declared(it) | {"state": states[k], "waits_for": person.get(k),
+                                       "result": _result_line(t, k, states[k])}
                       for k, it in items_of(t["entries"]).items()]}
+
+
+def _declared(it: Item) -> Dict[str, Any]:
+    """An item as `show --json` gives it: the declaration a task carries too (``title``, ``goal``,
+    ``constraints``, ``refs``; empty ones included, as on the task), then the rest of its fields."""
+    out = it.to_state()
+    return {"key": out.pop("key"), "title": out.pop("title"), "goal": out.pop("goal", ""),
+            "constraints": out.pop("constraints", []), "refs": out.pop("refs", []), **out}
 
 
 def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = None) -> List[str]:
@@ -1114,11 +1161,10 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
 
 
 # records about one item, shown under it in `blast bb show`
-_ITEM_RECORDS = {"REPORT", "BLOCKED", "APPROVE", "RETRY", "DROP", "HUMAN_REPLY", "REJECT"}
+_ITEM_RECORDS = {"REPORT", "BLOCKED", "RETRY", "DROP", "HUMAN_REPLY", "REJECT"}
 # the label a record gets in the role column; a REPORT has none (its text is cyan)
-_EVENT_LABEL = {"REPORT": "", "BLOCKED": "blocked", "APPROVE": "approved", "RETRY": "retry",
-                "DROP": "dropped", "HUMAN_REPLY": "answer", "REJECT": "rejected", "RESOLVE_TASK": "closed",
-                "HOLD": "held", "RELEASE": "released"}
+_EVENT_LABEL = {"REPORT": "", "BLOCKED": "blocked", "RETRY": "retry",
+                "DROP": "dropped", "HUMAN_REPLY": "answer", "REJECT": "rejected", "RESOLVE_TASK": "closed"}
 
 
 def _record_keys(e: Dict[str, Any]) -> List[str]:
@@ -1139,19 +1185,17 @@ def _event_row(e: Dict[str, Any], by_id: Optional[Dict[str, Dict[str, Any]]] = N
     item's own run (its REPORT or BLOCKED) has no `who`: it sits under the item it belongs to."""
     act = e.get("action", "?")
     label = _EVENT_LABEL.get(act, act.lower())
-    text = headline(str(e.get("reason") or entry_text(e)))
+    text = summary_title(e.get("summary")) if e.get("summary") else headline(entry_text(e))
     who = "" if act in ("REPORT", "BLOCKED") else _who(e)
     styles = {"blocked": ("red",), "rejected": ("red",)}.get(label, ("yellow",))
     if act == "RESOLVE_TASK":
-        label = str(e.get("status") or "closed").lower()
-        styles = style.STATUS_STYLE.get(str(e.get("status")), ("bold",))
+        label = str(e.get("outcome") or "closed").lower()
+        styles = style.STATUS_STYLE.get(str(e.get("outcome")), ("bold",))
         # a close made by a REPORT carries that report's summary, shown just above: don't repeat it
-        reports = [by_id[r] for r in e.get("refs") or [] if by_id and r in by_id
-                   and by_id[r].get("action") == "REPORT"]
-        if any(headline(entry_text(r)) == text for r in reports):
+        reports = [by_id[r["value"]] for r in e.get("refs") or [] if by_id and r.get("type") == "record"
+                   and r.get("value") in by_id and by_id[r["value"]].get("action") == "REPORT"]
+        if any(summary_title(r.get("summary")) == text for r in reports):
             text = ""
-    elif act == "APPROVE":  # read-only: an old board's record
-        text = ""
     elif act == "RETRY" and isinstance(e.get("prompt"), str) and e["prompt"].strip():
         text = f"note: {headline(e['prompt'])}"
     elif act == "DROP":
@@ -1237,9 +1281,10 @@ def cmd_declare(args, eng: BlastEngine) -> None:
     author = _author(args, "human" if _typed_for_a_person() else None)
     try:
         eid = eng.declare_task(
-            args.task or None, title=args.title, target=_text(args.target) or "",
+            args.task or None, title=args.title, goal=_text(args.goal) or "",
             constraints=args.constraint,
-            author=author, summary=_text(args.summary), refs=_split_ids(args.ref),
+            author=author, summary=_summary(_text(args.summary), args.point, required=False),
+            refs=_refs(eng, args.ref),
             tags=_tags(args.tag), auto=args.auto, max_cost_usd=args.max_cost,
             approve=args.approve, flow=args.flow, worktree=args.worktree,
             via=_via(args, author),
@@ -1279,10 +1324,10 @@ def _attacher(eng: BlastEngine, args, suffix: str = "note") -> tuple:
     copied_rels: List[str] = []
     items = list(args.attach or [])
 
-    def attach(msg_id: str) -> List[str]:  # under the board lock, once the id is assigned
+    def attach(msg_id: str) -> List[Dict[str, str]]:  # under the board lock, once the id is assigned
         rels, copied = _attach(eng, msg_id, items, suffix=suffix)
         copied_rels.extend(copied)
-        return rels
+        return [file_ref(r) for r in rels]
 
     _check_attachments(args.attach)
     return attach, copied_rels
@@ -1296,14 +1341,12 @@ def _new_tasks(eng: BlastEngine, before: set) -> List[Dict[str, Any]]:
 def cmd_resolve(args, eng):
     tid = _resolve_task(eng, args.task)
     learnings = _learnings(args)
-    board = eng.get_blackboard_state()["tasks"]
-    t = board[tid]
     attach, copied = _attacher(eng, args, "handoff")
     try:
         eid = eng.resolve_task(
-            tid, _text(args.summary), chosen_idea_id=args.chosen, status=args.status.upper(),
-            turn=t["current_turn"] or None, learnings=learnings or None,
-            refs=_split_ids(args.ref), author=_author(args), before_write=attach,
+            tid, _summary(_text(args.summary), args.point), chosen_idea_id=args.chosen, outcome=args.outcome.upper(),
+            learnings=learnings or None,
+            refs=_refs(eng, args.ref), author=_author(args), before_write=attach,
         )
     except BaseException:
         _unattach(eng, copied)
@@ -1312,7 +1355,7 @@ def cmd_resolve(args, eng):
     _wrote(args, eng, tid, eid, extra)
 
 
-ITEM_FIELDS = ("key", "goal", "title", "role", "model", "after", "max_attempts", "payload", "group",
+ITEM_FIELDS = ("key", "title", "goal", "constraints", "refs", "role", "model", "after", "max_attempts", "group",
                "parent", "next", "template", "template_diff", "form", "staged")
 
 FORM_ITEM_FIELDS = ITEM_FIELDS
@@ -1336,11 +1379,14 @@ def _items_arg(value: str, fields=FORM_ITEM_FIELDS, flag: str = "--items") -> Li
         raise CliError(f"{flag} is an empty array: leave {flag} out, or list the items to add")
     if not isinstance(items, list):
         raise CliError(f"{flag} must be a JSON array of item objects: "
-                       "[{\"key\": ..., \"goal\": ..., \"role\": ..., \"next\": ...}]")
+                       "[{\"key\": ..., \"title\": ..., \"goal\": ..., \"constraints\": [...], \"role\": ..., \"next\": ...}]")
     for i, it in enumerate(items):
         if not isinstance(it, dict):
-            raise CliError(f"{flag}[{i}] must be an object with key, goal and role, got {it!r}")
+            raise CliError(f"{flag}[{i}] must be an object with key, title and role, got {it!r}")
         name = it.get("key") or f"#{i}"
+        if "payload" in it:
+            raise CliError(f"{flag}: item {name!r} has a payload; an item has none: say what it is for in "
+                           f"title, goal and constraints")
         extra = sorted(set(it) - set(fields))
         if extra:
             raise CliError(f"{flag}: item {name!r} has unknown field(s) {', '.join(extra)}; "
@@ -1348,8 +1394,8 @@ def _items_arg(value: str, fields=FORM_ITEM_FIELDS, flag: str = "--items") -> Li
         missing = []
         if not it.get("key"):
             missing.append("key")
-        if not it.get("goal") and not it.get("title"):
-            missing.append("goal")
+        if not it.get("title"):
+            missing.append("title (one line; the rest goes in goal and constraints)")
         if "role" not in it or (it["role"] is not None and not it["role"]):
             missing.append("role")
         if missing:
@@ -1357,6 +1403,18 @@ def _items_arg(value: str, fields=FORM_ITEM_FIELDS, flag: str = "--items") -> Li
         after = it.get("after", [])
         if not isinstance(after, list) or not all(isinstance(a, str) and a for a in after):
             raise CliError(f"{flag}: item {name!r}: after must be a list of item keys, got {after!r}")
+        cons = it.get("constraints", [])
+        if not isinstance(cons, list) or not all(isinstance(c, str) for c in cons):
+            raise CliError(f"{flag}: item {name!r}: constraints must be a list of strings, got {cons!r}")
+        refs = it.get("refs", [])
+        if not isinstance(refs, list):
+            raise CliError(f"{flag}: item {name!r}: refs must be a list, got {refs!r}")
+        try:  # shorthand strings are typed here, at the write boundary
+            it["refs"] = [parse_ref(r) if isinstance(r, str) else r for r in refs]
+        except ValueError as e:
+            raise CliError(f"{flag}: item {name!r}: {e}")
+        if not it["refs"]:
+            del it["refs"]
     return items
 
 
@@ -1387,7 +1445,7 @@ def _report_effects(eng: BlastEngine, tid: str, eid: str) -> List[str]:
     if dropped:
         out.append(f"dropped: {', '.join(dropped)}")
     if closed:
-        out.append(f"task closed ({closed.get('status')})")
+        out.append(f"task closed ({closed.get('outcome')})")
     return out
 
 
@@ -1440,10 +1498,10 @@ def _add_next_arg(value: Optional[str]) -> Any:
     return _next_arg(s)
 
 
-def _warn_duplicate(eng: BlastEngine, tid: str, summary: str) -> None:
-    """A summary that opens with the item's title, an action name or a record id repeats what the
+def _warn_duplicate(eng: BlastEngine, tid: str, summary: Dict[str, Any]) -> None:
+    """A summary whose title is the item's title, an action name or a record id repeats what the
     board shows already (docs/design/work-item-forms.md §6.1): warn on stderr, write it anyway."""
-    first = (summary.strip().splitlines() or [""])[0].strip().lower()
+    first = summary_title(summary).strip().lower()
     t = eng.get_blackboard_state()["tasks"][tid]
     titles = {it.title.strip().lower() for it in items_of(t["entries"]).values() if it.title}
     actions = {"report", "reported", "blocked", "yield", "yielded", "reply", "replied", "item", "done"}
@@ -1470,7 +1528,8 @@ def cmd_yield(args, eng):
     roles = _roles()
     items = _items_arg(args.items, FORM_ITEM_FIELDS, "--items")
     _check_available(items, roles)
-    keys = eng.yield_items(tid, key, items, roles=roles, summary=_text(args.summary) if args.summary else None,
+    keys = eng.yield_items(tid, key, items, roles=roles,
+                           summary=_summary(_text(args.summary), args.point, required=False),
                            author=_author(args))
     _wrote(args, eng, tid, _last_yield(eng, tid, key),
            [f"yielded: {', '.join(keys)}; end the run now: you resume in this session with their forms."], item=key)
@@ -1479,8 +1538,9 @@ def cmd_yield(args, eng):
 def _ask_person(args, eng, tid: str, key: str, question: str) -> None:
     """A yield of one ``human`` child: a question card; the answer resumes this item's session."""
     taken = {it.key for it in items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).values()}
-    child = {"key": _derive_key(f"{key} ask {question}", taken), "goal": question, "role": HUMAN_ROLE,
-             "template": "human", "next": "done"}
+    title, goal = _title_goal(question)
+    child = {"key": _derive_key(f"{key} ask {title}", taken), "title": title, "role": HUMAN_ROLE,
+             "template": "human", "next": "done", **({"goal": goal} if goal else {})}
     keys = eng.yield_items(tid, key, [child], roles=_roles(), author=_author(args))
     _wrote(args, eng, tid, _last_yield(eng, tid, key),
            [f"asked a person: {keys[0]}; end the run now: you resume in this session with their answer."], item=key)
@@ -1523,7 +1583,7 @@ def cmd_report(args, eng):
         if args.blocked:
             raise CliError("--ask and --blocked are exclusive: ask when a person's answer unblocks the item, "
                            "block when it cannot be met")
-        others = directing + [f for f, v in (("--summary", args.summary),
+        others = directing + [f for f, v in (("--summary", args.summary), ("--point", args.point),
                                              ("--attach", args.attach), ("--reason", args.reason),
                                              ("--learning", learns)) if v]
         if others:
@@ -1537,19 +1597,20 @@ def cmd_report(args, eng):
         others = directing + [f for f, v in (("--summary", args.summary),
                                              ("--attach", args.attach), ("--learning", learns)) if v]
         if others:
-            raise CliError(f"--blocked takes only --reason, not {', '.join(others)}")
+            raise CliError(f"--blocked takes only --reason (and --point), not {', '.join(others)}")
         reason = _text(args.reason) or ""
         if not reason.strip():
             raise CliError("--blocked needs --reason: why the item's success criterion cannot be met")
-        eid = eng.block_item(tid, key, reason, author=_author(args))
+        eid = eng.block_item(tid, key, _summary(reason, args.point, what="--reason"), author=_author(args))
         _wrote(args, eng, tid, eid, item=key)
         return
     if args.reason is not None:
         raise CliError("--reason goes with --blocked; a REPORT says what was done in --summary")
     form = _form_arg(args)
-    summary = _text(args.summary)
-    if not summary or not summary.strip():
-        raise CliError("blast bb report needs --summary (or --blocked --reason ... when the item cannot be met)")
+    text = _text(args.summary)
+    if not (text or "").strip():
+        raise CliError("blast bb report needs --summary TITLE (or --blocked --reason ... when the item cannot be met)")
+    summary = _summary(text, args.point)
     if learns and not args.close:
         raise CliError("--learning and --learnings go with --close")
     cur = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
@@ -1562,11 +1623,11 @@ def cmd_report(args, eng):
     if items:
         _check_available(items, roles)
     _warn_duplicate(eng, tid, summary)
-    close = {"status": args.close, "learnings": _learnings(args) or None} if args.close else None
+    close = {"outcome": args.close, "learnings": _learnings(args) or None} if args.close else None
     attach, copied = _attacher(eng, args, "handoff")
     try:
         eid = eng.report_item(tid, key, summary, roles=roles, items=items, drop=_split_ids(args.drop),
-                              retry=_split_ids(args.retry), close=close, refs=_split_ids(args.ref),
+                              retry=_split_ids(args.retry), close=close, refs=_refs(eng, args.ref),
                               author=_author(args, "human") if cur is not None and cur.role == HUMAN_ROLE
                               else _author(args), before_write=attach,
                               form=form or None, next_=_next_arg(args.next))
@@ -1657,15 +1718,15 @@ def _wrote_item(args, eng: BlastEngine, tid: str, eid: Optional[str], hint, extr
 
 
 def cmd_reply(args, eng):
-    """Reply to an item (HUMAN_REPLY). On an item that waits for a person (asked, awaiting approval, a
+    """Reply to an item (HUMAN_REPLY). On an item that waits for a person (a
     ``human`` item) it discusses (``open``: the agent answers with a comment, nothing changes);
-    otherwise it clears a block, follows up or adds to the brief. ``--answer`` writes the old
-    answering reply on an asked item."""
+    otherwise it clears a block, follows up or adds to the brief. ``--answer`` writes a plain
+    reply (not ``open``) that closes a ``human`` item."""
     tid, words = _item_target(args, eng, args.words, need=0, most=1)
-    summary = _text(args.summary)
+    summary = _summary(_text(args.summary), args.point)
     key = _person_key(eng, tid, words[0] if words else None, "reply")
     author = _author(args, "human")
-    eid = eng.reply_task(tid, summary, author=author, refs=_split_ids(args.ref), item=key,
+    eid = eng.reply_task(tid, summary, author=author, refs=_refs(eng, args.ref), item=key,
                          fresh=args.fresh, roles=default_role_traits(), via=_via(args, author),
                          open=False if getattr(args, "answer", False) else None,
                          mode=getattr(args, "mode", None))
@@ -1685,7 +1746,7 @@ def _person_report(args, eng, form: Optional[Dict[str, Any]], note: Optional[str
                  and "yes" in (f.get("options") or ())]
         form = {names[0]: "yes"} if names else None
     author = _author(args, "human")
-    eid = eng.report_item(tid, key, note or ("approved" if cmd == "approve" else "resolved"),
+    eid = eng.report_item(tid, key, _summary(note or ("approved" if cmd == "approve" else "resolved"), what="--note"),
                           roles=_roles(), author=author, form=form)
     _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
 
@@ -1707,7 +1768,8 @@ def cmd_reject(args, eng):
         raise CliError("blast bb reject needs --reason: why the item is refused")
     key = _person_key(eng, tid, words[0] if words else None, "reject")
     author = _author(args, "human")
-    eid = eng.reply_task(tid, reason, author=author, refs=_split_ids(args.ref), item=key, reject=True,
+    eid = eng.reply_task(tid, _summary(reason, what="--reason"), author=author, refs=_refs(eng, args.ref),
+                         item=key, reject=True,
                          via=_via(args, author))
     _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
 
@@ -1731,11 +1793,12 @@ def _entry_id(tid: str, ref: Optional[str]) -> Optional[str]:
     return ref if "." in ref else f"{tid}.{ref}"
 
 
-def _add_item_dict(args, key: str, goal: str, *, after: List[str], under: Optional[str]) -> Dict[str, Any]:
+def _add_item_dict(args, eng: BlastEngine, key: str, title: str, *, after: List[str],
+                   under: Optional[str]) -> Dict[str, Any]:
     item: Dict[str, Any] = {
-        "key": key, "goal": goal, "title": goal_title(goal), "role": args.role, "model": args.model,
-        "after": after, "payload": _json_arg(args.payload, "--payload"),
-        "group": args.group, "under": under,
+        "key": key, "title": title, "goal": _text(getattr(args, "goal", None)) or "",
+        "constraints": list(getattr(args, "constraint", None) or []), "refs": _refs(eng, getattr(args, "ref", None)),
+        "role": args.role, "model": args.model, "after": after, "group": args.group, "under": under,
     }
     if getattr(args, "parent", None):
         item["parent"] = args.parent
@@ -1758,20 +1821,17 @@ def cmd_add(args, eng):
     ``--auto`` tags it auto after the item is on, so no scan sees it empty."""
     if args.new:
         return _add_new(args, eng)
-    for flag, value in (("--auto", args.auto), ("--target", args.target), ("--max-cost", args.max_cost),
+    for flag, value in (("--auto", args.auto), ("--task-goal", args.task_goal), ("--max-cost", args.max_cost),
                         ("--worktree", args.worktree)):
         if value:
             raise CliError(f"{flag} goes with --new: it creates a new task for this item")
-    raw_goal = _text(getattr(args, "goal", None))
-    tid, words = _item_target(args, eng, args.words, need=0 if raw_goal else 1, split=False)
-    words_text = " ".join(words).strip()
-    goal = (f"{words_text}\n{raw_goal}".strip() if words_text and raw_goal else (raw_goal or words_text)).strip()
-    title = goal_title(goal)
+    tid, words = _item_target(args, eng, args.words, need=1, split=False)
+    title = " ".join(words).strip()
     if not title:
-        raise CliError("blast bb add needs a TITLE (or --goal): one line for people")
+        raise CliError("blast bb add needs a TITLE: one line for people (the rest goes in --goal and --constraint)")
     t = eng.get_blackboard_state()["tasks"][tid]
     key = args.key or _derive_key(title, items_of(t["entries"]))
-    item = _add_item_dict(args, key, goal, after=_split_ids(args.after), under=_entry_id(tid, args.under))
+    item = _add_item_dict(args, eng, key, title, after=_split_ids(args.after), under=_entry_id(tid, args.under))
     roles = _roles()
     _check_available([item], roles)
     added = eng.add_items(tid, [item], roles=roles, author=_author(args, "human"))
@@ -1785,22 +1845,19 @@ def cmd_add(args, eng):
 
 def _add_new(args, eng: BlastEngine) -> None:
     """``blast bb add --new TITLE --role R [--auto]``: a new task with one item."""
-    raw_goal = _text(getattr(args, "goal", None))
-    words_text = " ".join(args.words or []).strip()
-    goal = (f"{words_text}\n{raw_goal}".strip() if words_text and raw_goal else (raw_goal or words_text)).strip()
-    title = goal_title(goal)
+    title = " ".join(args.words or []).strip()
     if not title:
-        raise CliError("blast bb add --new needs a TITLE (or --goal): one line for people")
+        raise CliError("blast bb add --new needs a TITLE: one line for people")
     if args.after or args.under:
         raise CliError("--after and --under name things of the same task; a new task has none yet")
     author = _author(args, "human")
     roles = _roles()
     key = args.key or _derive_key(title, {})
-    item = _add_item_dict(args, key, goal, after=[], under=None)
+    item = _add_item_dict(args, eng, key, title, after=[], under=None)
     _check_available([item], roles)
     _check_worktree_arg(args, eng)
     try:
-        eid = eng.declare_task(None, title=title, target=_text(args.target) or title, author=author,
+        eid = eng.declare_task(None, title=title, goal=_text(args.task_goal) or "", author=author,
                                tags=_tags(args.tag), auto=False, max_cost_usd=args.max_cost,
                                approve=args.approve, worktree=args.worktree,
                                via=_via(args, author))
@@ -1821,10 +1878,10 @@ def cmd_drop(args, eng):
     tid, keys = _item_target(args, eng, args.words, need=1)
     reason = _text(args.reason) or ""
     if not reason.strip():
-        raise CliError("blast bb drop needs --reason")
+        raise CliError("blast bb drop needs --summary: why the items go")
     before = eng.get_blackboard_state()["tasks"][tid]
     running = running_keys(before["entries"])
-    eid = eng.drop_items(tid, keys, reason, author=_author(args, "human"))
+    eid = eng.drop_items(tid, keys, _summary(reason, args.point, what="--reason"), author=_author(args, "human"))
     if eid is None:
         _emit(args, {"id": None, "task": tid}, [f"no change: {', '.join(keys)} already dropped",
                                                 f"next: {_task_hint(before)}"])
@@ -1852,8 +1909,8 @@ def cmd_retry(args, eng):
 
 def cmd_checkpoint(args, eng):
     tid = _resolve_task(eng, args.task)
-    eid = eng.checkpoint_task(tid, summary=_text(args.summary) or "",
-                               author=_author(args), refs=_split_ids(args.ref))
+    eid = eng.checkpoint_task(tid, summary=_summary(_text(args.summary), args.point),
+                               author=_author(args), refs=_refs(eng, args.ref))
     _wrote(args, eng, tid, eid)
 
 
@@ -1917,14 +1974,14 @@ def cmd_merged(args, eng):
 
 _RUN_WORDS = {"running": RUN_RUNNING, "start": RUN_RUNNING, "resume": RUN_RUNNING,
               "paused": RUN_PAUSED, "pause": RUN_PAUSED, "hold": RUN_PAUSED,
-              "idle": RUN_IDLE, "stop": RUN_IDLE}
+              "idle": RUN_IDLE, "stop": RUN_IDLE, "closed": RUN_CLOSED}
 
 
 def _settings_view(eng: BlastEngine, tid: str) -> Dict[str, Any]:
     t = eng.get_blackboard_state()["tasks"][tid]
     return {"run": eng.run_state(t), "max_cost_usd": t.get("max_cost_usd"), "spent_usd": round(run_cost(t["entries"]), 4),
             "max_attempts": t.get("max_attempts"), "director": t.get("director"), "models": dict(t.get("models") or {}),
-            "tags": [g for g in t["tags"] if g != AUTO_TAG]}
+            "tags": list(t["tags"])}
 
 
 def _settings_lines(tid: str, v: Dict[str, Any]) -> List[str]:
@@ -2082,11 +2139,7 @@ def _session_context(args, eng, data: Dict[str, Any]) -> Optional[str]:
                 cwd=data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     peng = _hook_project_engine(args, eng, data)
     if peng is None:
-        legacy = legacy_board(eng.root)
-        _hook_debug("no matching project", legacy_board=legacy)
-        if legacy:
-            return (f"blast: {legacy} is a pre-project board, and blast bb commands refuse to run until it is "
-                    f"moved into a project: blast project migrate <id> --root <repo dir>")
+        _hook_debug("no matching project")
         return
     tasks = [t for t in peng.get_blackboard_state()["tasks"].values() if _is_open(t)]
     _hook_debug("project resolved", project=peng.project_id, open_tasks=len(tasks))
@@ -2095,7 +2148,7 @@ def _session_context(args, eng, data: Dict[str, Any]) -> Optional[str]:
         return
     lines = [f"blast project {peng.project_id} ({peng.project_dir}): {len(tasks)} open task(s)"]
     for t in tasks:
-        lines.append(f"- {_ident(t)} \"{t['title']}\" {_flag(t)}")
+        lines.append(f"- {_label(t)} \"{t['title']}\" {_flag(t)}")
     lines.append("Work on a task with the blast-blackboard skill; `blast bb show <task>` gives the task and its items.")
     _hook_debug("session context emitted", tasks=[t["task"] for t in tasks])
     return "\n".join(lines)
@@ -2136,14 +2189,6 @@ def _open_count(home: Path, p: Project) -> int:
     return sum(1 for t in eng.get_blackboard_state()["tasks"].values() if _is_open(t))
 
 
-def _legacy_note(home: Path) -> List[str]:
-    legacy = legacy_board(home)
-    if not legacy:
-        return []
-    return [f"note: {legacy} is a pre-project board; move it into a project with "
-            f"`blast project migrate <id> --root <repo dir>`"]
-
-
 def _default_repos(args, roots: List[str]) -> List[str]:
     given = _split_ids(args.repo if isinstance(args.repo, list) else ([args.repo] if args.repo else []))
     if given:
@@ -2158,7 +2203,7 @@ def cmd_project_init(args) -> None:
     repos = _default_repos(args, roots)
     p = init_project(home, args.id, roots=roots, name=args.name, repos=repos)
     lines = [f"project {p.id} registered at {p.dir}", _project_line(p)]
-    _emit(args, {"project": p.to_dict(), "dir": str(p.dir)}, lines + _legacy_note(home))
+    _emit(args, {"project": p.to_dict(), "dir": str(p.dir)}, lines)
 
 
 def cmd_project_add_root(args) -> None:
@@ -2188,7 +2233,7 @@ def cmd_project_ls(args) -> None:
     lines = [_project_line(p, _open_count(home, p), p.id == current) for p in projects]
     if not projects:
         lines = [f"no projects in {home} (blast project init <id>)"]
-    print("\n".join(lines + _legacy_note(home)))
+    print("\n".join(lines))
 
 
 def cmd_project_show(args) -> None:
@@ -2198,21 +2243,6 @@ def cmd_project_show(args) -> None:
     _emit(args, {"project": p.to_dict(), "dir": str(p.dir), "resolved_by": how},
           [f"{p.id} (from {how})", f"dir       {p.dir}",
            f"repo      {repos_str}", f"roots     {', '.join(p.roots) or '-'}"])
-
-
-def cmd_project_migrate(args) -> None:
-    home = _home(args)
-    roots = _resolve_roots(args)
-    given = _split_ids(args.repo if isinstance(args.repo, list) else ([args.repo] if args.repo else []))
-    try:
-        load_project(home, args.id)
-        repos = given
-    except ValueError:
-        repos = _default_repos(args, roots)
-    res = migrate_legacy(home, args.id, roots=roots, name=args.name, repos=repos)
-    _emit(args, res, [f"moved {len(res['moved'])} item(s) into {res['dir']}"] +
-          [f"  {m}" for m in res["moved"][:20]] +
-          ([f"  ... {len(res['moved']) - 20} more"] if len(res["moved"]) > 20 else []))
 
 
 # --------------------------------------------------------------------------- parser
@@ -2229,13 +2259,18 @@ def build_parser() -> argparse.ArgumentParser:
     # Also accepted after the subcommand; a separate dest so it can't clobber the global one.
     common.add_argument("--project", dest="project_sub", metavar="ID", help=argparse.SUPPRESS)
 
+    REF_HELP = ("a typed ref (repeatable): t12 task, t12.3 record, e_... memory, https://... url, a path file, "
+                "pr:128, commit:SHA; prefix a relation: follow-up:t46, spec:docs/x.md")
+
     def write_opts(sp, task=True, summary_required=True):
         if task:
             sp.add_argument("task", nargs="?", help="t12, 12, #12, or title words (default: $BLAST_TASK or the only open task)")
-        sp.add_argument("--summary", required=summary_required,
-                        help="the entry's text, Markdown (text, -, or @file; max 1500 chars): "
-                             "headline first line, then the elaboration")
-        sp.add_argument("--ref", action="append", help="message id (t12.3), e_ id or refs/<task>/<file> path (repeat or comma-separate)")
+        sp.add_argument("--summary", required=summary_required, metavar="TITLE",
+                        help="the summary's title: one line, max 160 chars (text, -, or @file; a multi-line "
+                             "text splits: line 1 the title, the other lines points)")
+        sp.add_argument("--point", action="append", metavar="TEXT",
+                        help="one point of the summary (repeatable; max 300 chars each, 1500 with the title)")
+        sp.add_argument("--ref", action="append", metavar="REF", help=REF_HELP)
         sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
 
     def record_opts(sp):
@@ -2263,7 +2298,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("show", parents=[common], help="bounded context for the next turn, or one work item")
     sp.add_argument("task", nargs="?")
-    sp.add_argument("--item", help="show this work item: payload, the reports it waits for "
+    sp.add_argument("--item", help="show this work item: its declaration, the reports it waits for "
                                    "(default $BLAST_ITEM in an item run)")
     sp.add_argument("--full", action="store_true", help="full summaries, not just headlines")
     sp.add_argument("--last", type=int, default=0, help="only the last N records since the checkpoint")
@@ -2278,8 +2313,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session; '' for nobody)")
     # inside a Claude Code session the author defaults to 'human': the goal is the person's, Claude typed it
     sp.add_argument("--task", help="claim this task number, t<n>; refused when taken (default: the next free number)")
-    sp.add_argument("--target", help="what counts as answered")
-    sp.add_argument("--constraint", action="append", help="repeatable")
+    sp.add_argument("--goal", help="what the task is for: the body under the title (text, -, or @file)")
+    sp.add_argument("--constraint", action="append", help="a constraint or acceptance criterion (repeatable)")
     sp.add_argument("--tag", action="append", help="task tag (repeatable or comma-separated)")
     sp.add_argument("--auto", action="store_true",
                     help="hand the task to the planner: it plans, and child tasks do the work")
@@ -2298,7 +2333,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("resolve", parents=[common], help="close a task, pushing learnings to LTM")
     record_opts(sp)
-    sp.add_argument("--status", default="RESOLVED", type=str.upper,
+    sp.add_argument("--outcome", default="RESOLVED", type=str.upper,
                     choices=["RESOLVED", "ABANDONED", "BUDGET_LIMITED"])
     sp.add_argument("--chosen", help="winning idea message id (t12.3)")
     sp.add_argument("--learning", action="append", help="one distilled, reusable fact (repeatable)")
@@ -2316,21 +2351,22 @@ def build_parser() -> argparse.ArgumentParser:
                     help="attach inline markdown text (saved as refs/<task>/<entry>-handoff.md) or a file via @<path> (repeatable)")
     sp.add_argument("--blocked", action="store_true",
                     help="the goal cannot be met: write BLOCKED with --reason instead of a REPORT")
-    sp.add_argument("--reason", help="with --blocked: why (text, -, or @file)")
+    sp.add_argument("--reason", help="with --blocked: why, the summary's title (text, -, or @file); --point adds details")
     sp.add_argument("--field", action="append", metavar="NAME=VALUE",
                     help="fill a field of the item's form (repeatable); summary, refs and the role's fields")
     sp.add_argument("--form-json", metavar="JSON|@FILE|-", help="the form as a JSON object {field: value}")
     sp.add_argument("--next", help="which sibling runs next: a key, keys separated by commas, `done`, or '' for nobody "
                                    "(default: the creator's prefilled next)")
     sp.add_argument("--add", metavar="JSON|FILE|-",
-                    help="new sibling items for the route (a JSON array: key, goal, role, after, next, "
+                    help="new sibling items for the route (a JSON array: key, title, goal, constraints, refs, role, after, next, "
                          "template, form, staged, ...); they stay staged until a next names them")
     sp.add_argument("--ask", metavar="QUESTION",
                     help="(older; prefer `blast bb ask`) a person's decision would unblock the item: yield a human item with this question; "
                          "the person answers it with a REPORT and this item runs again resuming this session (text, -, or @file)")
     sp.add_argument("--items", metavar="JSON|FILE|-",
                     help="director only: a JSON array of form items to add (inline, a file, or - for stdin); "
-                         "fields key, goal, role, model, after, next, staged, template, template_diff, form, parent, max_attempts, group")
+                         "fields key, title, goal, constraints, refs, role, model, after, next, staged, template, "
+                         "template_diff, form, parent, max_attempts, group")
     sp.add_argument("--drop", action="append", metavar="KEY[,KEY]",
                     help="director only: drop these items and their dependants (repeat or comma-separate)")
     sp.add_argument("--retry", action="append", metavar="KEY[,KEY]",
@@ -2349,8 +2385,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("task", nargs="?", help="default: $BLAST_TASK")
     sp.add_argument("--item", help="the item key (default $BLAST_ITEM)")
     sp.add_argument("--items", required=True, metavar="JSON|FILE|-",
-                    help="a JSON array of child items: key, goal, role, template, form, next (default done), after, ...")
-    sp.add_argument("--summary", help="why it yields (text, -, or @file)")
+                    help="a JSON array of child items: key, title, goal, constraints, refs, role, template, form, "
+                         "next (default done), after, ...")
+    sp.add_argument("--summary", metavar="TITLE", help="why it yields, one line (text, -, or @file)")
+    sp.add_argument("--point", action="append", metavar="TEXT", help="a point of the summary (repeatable)")
     sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
     sp.set_defaults(fn=cmd_yield)
 
@@ -2371,7 +2409,7 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session; '' for nobody)")
 
     sp = bb.add_parser("reply", parents=[common], formatter_class=item_cmds,
-                       usage="blast bb reply [TASK] [KEY] --summary TEXT [--fresh] [--answer]",
+                       usage="blast bb reply [TASK] [KEY] --summary TITLE [--point TEXT] [--fresh] [--answer]",
                        help="reply to an item: discuss one that waits for you, clear a block, follow up",
                        description="Reply to an item in any open state. On an item that waits for you (it asked "
                                    "a question, reported and waits for approval, or is a human item) the reply "
@@ -2379,16 +2417,18 @@ def build_parser() -> argparse.ArgumentParser:
                                    "it with blast bb report --item KEY --summary. Otherwise it clears a block, reopens a done item, is "
                                    "queued on a running one and adds to the brief of one that has not run. "
                                    "Refused on dropped items, on planner items that do not wait for you and on a "
-                                   "closed task. @KEY and [[REF]] in the text are recorded as refs. Without KEY, "
+                                   "closed task. [[REF]] in the text is recorded as a typed ref. Without KEY, "
                                    "the task's only item waiting on a person.\n\n" + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] [KEY], or TASK/KEY", via=True)
-    sp.add_argument("--summary", required=True, help="the reply (text, -, or @file)")
+    sp.add_argument("--summary", required=True, metavar="TITLE",
+                    help="the reply: a one-line title (text, -, or @file; other lines become points)")
+    sp.add_argument("--point", action="append", metavar="TEXT", help="a point of the reply (repeatable)")
     sp.add_argument("--fresh", action="store_true", help="start a new session instead of resuming the item's")
     sp.add_argument("--mode", choices=["comment", "reject"],
                     help="comment: discuss, change nothing; reject: refuse (blocks a human item or an item awaiting approval)")
     sp.add_argument("--answer", action="store_true",
-                    help="answer an asked item without discussing (older behaviour; prefer blast bb report --item KEY --summary)")
-    sp.add_argument("--ref", action="append", help="message id, e_ id or refs/<task>/<file> path (repeat or comma-separate)")
+                    help="answer a human item without discussing (prefer blast bb report --item KEY --summary)")
+    sp.add_argument("--ref", action="append", metavar="REF", help=REF_HELP)
     sp.set_defaults(fn=cmd_reply)
 
     sp = bb.add_parser("approve", parents=[common], formatter_class=item_cmds,
@@ -2418,24 +2458,26 @@ def build_parser() -> argparse.ArgumentParser:
                                    "person.\n\n" + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] [KEY], or TASK/KEY", via=True)
     sp.add_argument("--reason", help="why (text, -, or @file)")
-    sp.add_argument("--ref", action="append", help="message id, e_ id or refs/<task>/<file> path (repeat or comma-separate)")
+    sp.add_argument("--ref", action="append", metavar="REF", help=REF_HELP)
     sp.set_defaults(fn=cmd_reject)
 
     sp = bb.add_parser("add", parents=[common], formatter_class=item_cmds,
-                       usage="blast bb add [TASK] [TITLE] --role R [--key K] [--goal TEXT] [--template T] "
+                       usage="blast bb add [TASK] TITLE --role R [--key K] [--goal TEXT] [--constraint TEXT] [--ref REF] [--template T] "
                              "[--field K=V] [--form-json JSON] [--after K,..] [--next NEXT] [--staged] [--model M]\n"
                              "       blast bb add --new TITLE --role R [--auto] [--worktree]",
                        help="add a form work item (a person's; not gated by the task's approve setting)",
                        description="Add a form work item; the scheduler starts it through the gates like any item. "
                                    "The role's default template is bound automatically unless --template or "
                                    "--form-json sets one. Director roles (planner) are refused. Without --key, "
-                                   "a key is made from the goal's first line.\n\nThe first word is the TASK when "
+                                   "a key is made from the title.\n\nThe first word is the TASK when "
                                    "it is written as one (t14, 14 or #14) and a TITLE follows; "
                                    "without a TASK: $BLAST_TASK, else the only open task.")
     person_opts(sp, "[TASK] TITLE (title words may be unquoted)", nargs="*", via=True)
     sp.add_argument("--role", required=True, help="explorer, implementer, reviewer, chair, discussant, human, ...")
     sp.add_argument("--key", help="item key (default: from the title, made unique on the task)")
-    sp.add_argument("--goal", help="full multi-line goal (text, -, or @file); first line is the title")
+    sp.add_argument("--goal", help="what the item is for: the body under the title (text, -, or @file)")
+    sp.add_argument("--constraint", action="append", help="a constraint or acceptance criterion (repeatable)")
+    sp.add_argument("--ref", action="append", metavar="REF", help=REF_HELP)
     sp.add_argument("--template", help="form template id (default: the role's built-in template, e.g. reviewer@1)")
     sp.add_argument("--form-json", metavar="JSON|@FILE|-",
                     help="creator-prefilled form values ({field: value}) or a custom schema ({fields: [...]})")
@@ -2447,14 +2489,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--parent", help="parent container item key")
     sp.add_argument("--after", action="append", metavar="K[,K]", help="keys it waits for (repeat or comma-separate)")
     sp.add_argument("--model", help="a model the role allows")
-    sp.add_argument("--payload", metavar="JSON|@FILE", help="(legacy) opaque payload JSON")
     sp.add_argument("--group", help="display-only group label")
     sp.add_argument("--under", metavar="MSG", help="the message (t14.6) this item is a subthread of: a question "
                     "for a person hangs under the proposal that raised it")
     sp.add_argument("--new", action="store_true",
                     help="create a new task holding just this item; all words are the title")
     sp.add_argument("--auto", action="store_true", help="with --new: start the new task so agents run it")
-    sp.add_argument("--target", help="with --new: what counts as done (default: the title)")
+    sp.add_argument("--task-goal", help="with --new: the new task's goal (default: none, the title says it)")
     sp.add_argument("--max-cost", type=float, metavar="USD", help="with --new: what its runs may spend")
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
                     help="with --new: the task's approve setting")
@@ -2464,12 +2505,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_add)
 
     sp = bb.add_parser("drop", parents=[common], formatter_class=item_cmds,
-                       usage="blast bb drop [TASK] KEY... --reason TEXT",
+                       usage="blast bb drop [TASK] KEY... --summary TITLE [--point TEXT]...",
                        help="cancel items and their dependants; a running item is stopped",
                        description="DROP the items and every item that depends on them; the scheduler stops "
                                    "a running one.\n\n" + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] KEY..., or TASK/KEY ...", nargs="+")
-    sp.add_argument("--reason", help="why (text, -, or @file)")
+    sp.add_argument("--summary", "--reason", dest="reason", metavar="TITLE",
+                    help="why, the summary's title (text, -, or @file; --reason is the same flag)")
+    sp.add_argument("--point", action="append", metavar="TEXT", help="a point of the summary (repeatable)")
     sp.set_defaults(fn=cmd_drop)
 
     sp = bb.add_parser("retry", parents=[common], formatter_class=item_cmds,
@@ -2562,14 +2605,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("id")
     sp.add_argument("repos", nargs="+", help="repo name(s) to include in this project's LTM scope")
     sp.set_defaults(fn=cmd_project_add_repo, no_engine=True)
-    sp = proj.add_parser("migrate", parents=[common],
-                         help="move a pre-project home's blackboard and refs/ into a project")
-    sp.add_argument("id")
-    sp.add_argument("--root", action="append", help="as for init")
-    sp.add_argument("--no-root", action="store_true")
-    sp.add_argument("--name")
-    sp.add_argument("--repo", action="append")
-    sp.set_defaults(fn=cmd_project_migrate, no_engine=True)
 
     hook = sub.add_parser("hook", help="agent hook handlers").add_subparsers(dest="cmd", required=True)
     hook.add_parser("session-start", parents=[common]).set_defaults(fn=hook_session_start, is_hook=True)
@@ -2695,7 +2730,7 @@ def main(argv: Optional[List[str]] = None, engine: Optional[BlastEngine] = None)
     except CliError as e:
         print(f"error: {e}", file=sys.stderr)
         return e.code
-    except (TurnOrderError, TaskClosedError, ItemRejected) as e:
+    except (TaskClosedError, ItemRejected) as e:
         print(f"refused: {e}" + (" (nothing was written)" if isinstance(e, ItemRejected) else ""), file=sys.stderr)
         tid = getattr(args, "task", None) or os.environ.get("BLAST_TASK")
         try:

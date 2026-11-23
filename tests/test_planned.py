@@ -54,7 +54,7 @@ def _wait(cond, timeout=10.0):
 class Agents:
     """The runner: claims the run like the real one, then lets ``act(eng, run)`` write to the
     board as the agent would, and finishes the run with the cost ``act`` returns (default 0).
-    ``run`` has the item, its role, its payload and how many runs of that item came before."""
+    ``run`` has the item, its role, its ``why`` and how many runs of that item came before."""
 
     def __init__(self, act, roles):
         self.act, self.roles = act, roles
@@ -73,7 +73,7 @@ class Agents:
         with self.lock:
             n = sum(1 for k in self.log if k == assignment.item)
             self.log.append(assignment.item)
-        run = Run(eng, assignment.task, assignment.item, spec.name, assignment.work.get("payload"), n,
+        run = Run(eng, assignment.task, assignment.item, spec.name, assignment.work.get("why"), n,
                   spec.author, self.roles)
         cost = self.act(run)
         cost = float(cost) if isinstance(cost, (int, float)) else 0.0
@@ -83,13 +83,13 @@ class Agents:
 
 
 class Run:
-    def __init__(self, eng, task, item, role, payload, n, author, roles):
-        self.eng, self.task, self.item, self.role, self.payload, self.n = eng, task, item, role, payload, n
+    def __init__(self, eng, task, item, role, why, n, author, roles):
+        self.eng, self.task, self.item, self.role, self.why_, self.n = eng, task, item, role, why, n
         self.author, self.roles = author, roles
 
     @property
     def why(self):
-        return (self.payload or {}).get("why") or {}
+        return dict(self.why_ or {})
 
     def report(self, summary="Done.", **kw):
         if "form" not in kw:
@@ -119,7 +119,8 @@ def _items(*specs):
 
 
 def _status(eng, task="t1"):
-    return eng.get_blackboard_state(task)["status"]
+    t = eng.get_blackboard_state(task)
+    return t["outcome"] if t["run"] == "closed" else "OPEN"
 
 
 def _planner_items(eng, task="t1"):
@@ -161,11 +162,11 @@ def test_each_idle_kind_adds_the_right_planner_item(home):
     start, stuck, final = _planner_items(eng)
     created = eng.get_blackboard_state("t1")["entries"][0]["id"]
     assert (start["key"], start["final"]) == ("planner@init", False)
-    assert start["payload"] == {"why": {"kind": "start", "blocked": [], "basis_id": created}}
+    assert start["why"] == {"kind": "start", "blocked": [], "basis_id": created} and "payload" not in start
     assert not stuck["final"] and stuck["key"] == "planner@unblock-2"
-    assert stuck["payload"]["why"]["kind"] == "stuck"
-    assert stuck["payload"]["why"]["blocked"] == [{"key": "a", "reason": "the API is down", "role": EXPLORER}]
-    assert final["final"] and final["payload"]["why"]["kind"] == "over_budget"
+    assert stuck["why"]["kind"] == "stuck"
+    assert stuck["why"]["blocked"] == [{"key": "a", "reason": "the API is down", "role": EXPLORER}]
+    assert final["final"] and final["why"]["kind"] == "over_budget"
     assert final["key"] == "planner@wrapup-3"
     assert agents.log == [start["key"], "a", stuck["key"], "c", final["key"]]
     assert _no_handler_errors(eng)
@@ -195,7 +196,7 @@ def test_declared_auto_task_runs_to_resolved_with_a_fake_planner(home):
     first, second = (i["key"] for i in _planner_items(eng))
     assert agents.log == [first, "a", "b", second]
     [resolved] = _actions(eng, "t1", "RESOLVE_TASK")
-    assert resolved["status"] == "RESOLVED" and resolved["summary"] == "Both done."
+    assert resolved["outcome"] == "RESOLVED" and resolved["summary"]["title"] == "Both done."
     assert _no_handler_errors(eng)
 
 
@@ -291,11 +292,11 @@ def test_over_budget_starts_no_more_work_and_a_final_planner_closes(home):
     finally:
         d.stop()
     p1, final = _planner_items(eng)
-    assert final["final"] and final["payload"]["why"]["kind"] == "over_budget"
+    assert final["final"] and final["why"]["kind"] == "over_budget"
     workers = [k for k in agents.log if k not in (p1["key"], final["key"])]
     assert len(workers) == 2 and agents.log[-1] == final["key"]
     left = ({"a", "b", "c"} - set(workers)).pop()       # never started: the task was over budget
-    assert left not in agents.log and _actions(eng, "t1", "RESOLVE_TASK")[0]["status"] == "BUDGET_LIMITED"
+    assert left not in agents.log and _actions(eng, "t1", "RESOLVE_TASK")[0]["outcome"] == "BUDGET_LIMITED"
 
 
 # -- closing instead of adding a planner -------------------------------------------------------
@@ -316,7 +317,7 @@ def test_a_blocked_planner_closes_the_task_abandoned(home):
         d.stop()
     assert len(_planner_items(eng)) == 1 and len(agents.log) == 1
     [resolved] = _actions(eng, "t1", "RESOLVE_TASK")
-    assert "cannot make sense of the task" in resolved["summary"] and resolved["author"] == "blast"
+    assert "cannot make sense of the task" in resolved["summary"]["title"] and resolved["author"] == "blast"
     assert _no_handler_errors(eng)
 
 
@@ -342,7 +343,7 @@ def test_a_blocked_final_planner_closes_budget_limited_without_another_planner(h
     p1, final = _planner_items(eng)
     assert final["final"] and agents.log == [p1["key"], "a", final["key"]]
     [resolved] = _actions(eng, "t1", "RESOLVE_TASK")
-    assert "crashed while closing" in resolved["summary"]
+    assert "crashed while closing" in resolved["summary"]["title"]
     assert _no_handler_errors(eng)
 
 
@@ -363,7 +364,7 @@ def test_the_planner_limit_closes_the_task_as_a_close_not_a_handler_error(home):
         d.stop()
     assert len(_planner_items(eng)) == 3
     [resolved] = _actions(eng, "t1", "RESOLVE_TASK")
-    assert "limit of 3 planner items" in resolved["summary"]
+    assert "limit of 3 planner items" in resolved["summary"]["title"]
     assert _no_handler_errors(eng)
 
 
@@ -590,7 +591,7 @@ def test_hold_starts_nothing_new_and_keeps_the_handler_quiet_until_release(home)
         gates["b"].set()
         assert _wait(lambda: _reported(eng, "b"))
         _settle(d)                                                     # drained, but held: no planner
-        assert len(_planner_items(eng)) == 1 and _status(eng) == "EXPLORING"
+        assert len(_planner_items(eng)) == 1 and _status(eng) == "OPEN"
         eng.set_task_settings("t1", {"run": "running"})
         assert _scan_until(d, lambda: _status(eng) == "RESOLVED")
     finally:
@@ -650,7 +651,7 @@ def test_a_persons_retry_of_a_blocked_item_restarts_its_attempt_count(home, monk
                   roles=d.roles(), author="human")
     try:
         assert _scan_until(d, lambda: item_state(_task(eng), "a") == "blocked")
-        assert agents.log == ["a"] and "Retries exhausted" in _actions(eng, "t1", "BLOCKED")[0]["summary"]
+        assert agents.log == ["a"] and "Retries exhausted" in _actions(eng, "t1", "BLOCKED")[0]["summary"]["title"]
         assert _cli(home, "retry", "a") == 0
         assert _scan_until(d, lambda: _reported(eng, "a"))
     finally:

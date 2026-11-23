@@ -6,7 +6,7 @@ selects resumable sessions, and reconciles orphaned runs through the board API.
 ``blast.reviewer``. ``prompting`` builds an item run's first prompt from the item, and
 ``traits`` holds the built-in role -> RoleTraits mapping the scheduler and ``blast bb report``
 share. Work selection, admission, scheduling, and Stop-hook policy
-belong to ``blast.harness``. The legacy ``python -m blast.agents`` CLI forwards
+belong to ``blast.harness``. The ``python -m blast.agents`` CLI forwards
 there without making the runtime depend on harness policy.
 """
 from .runner import LiveRuns, RoleSpec, RunContext, log_run

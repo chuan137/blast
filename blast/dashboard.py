@@ -12,7 +12,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from .core import SUMMARY_MAX_CHARS, compact_record, entry_text, iter_board_records, write_locked
+from .core import compact_record, entry_text, iter_board_records, summary_of, summary_title, validate_summary, write_locked
 from .core.common import (
     EVENT,
     ITEM_UPDATED,
@@ -27,7 +27,8 @@ from .core.common import (
     task_label,
 )
 from .core.blackboard import apply_tag_change, normalize_tags
-from .core.settings import (RUN_IDLE, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings,
+from .core.errors import TaskClosedError
+from .core.settings import (RUN_CLOSED, RUN_IDLE, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings,
                             model_roles, read_settings, write_settings)
 from .core.projects import PROJECT_ID_RE, TASK_DIR_RE, Project, resolve_task_ref
 from .agents.runs import run_summary, running_keys, runs_summary
@@ -48,7 +49,6 @@ from .core.items import (
 from .core.runs import pair_runs
 
 RESOLVE_STATUSES = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
-DEFAULT_BUDGET = 3
 
 
 def ui_html() -> bytes:
@@ -92,33 +92,24 @@ def _new_task(r: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": r["task"],
         "worktree": bool(r.get("worktree")),  # its items run in <root>/.worktrees/<task>
-        "max_cost_usd": r.get("max_cost_usd"),  # an auto task's cap on what its runs may spend
-        "max_attempts": r.get("max_attempts"),  # runs per item, over each item's own limit (None: theirs)
+        "max_cost_usd": None,  # the settings file's (apply_settings): the cap on what its runs may spend
+        "max_attempts": None,  # the file's: runs per item, over each item's own limit (None: theirs)
         "director": None,  # "planner" | "chair" (settings file): the role that directs the task
-        "models": dict(r.get("models") or {}),  # role -> the model its items run on unless they name one
+        "models": {},  # the file's: role -> the model its items run on unless they name one
         "title": r.get("title", r["task"]),
-        "target": r.get("target", ""),
+        "goal": r.get("goal") or "",
         "constraints": list(r.get("constraints") or []),
+        "refs": list(r.get("refs") or []),  # typed source refs (projects.md §4.8)
+        "summary": r.get("summary"),  # {"title", "points"}: what a carried task says, or None
         "tags": list(r.get("tags") or []),
         "links": [],
-        "status": "EXPLORING",
-        "budget_max_turns": r.get("budget_max_turns", DEFAULT_BUDGET),
-        "current_turn": 1,
-        "turns_map": {},
+        "run": RUN_IDLE,  # the settings file decides (apply_settings)
+        "outcome": None,
         "events": [],
+        "messages": [],  # the task's messages in board order: the one group of ``turns`` below
         "files": set(),
         "records": [],  # every record of the task, in board order (dropped after replay)
     }
-
-
-def _run_of(meta: Dict[str, Any], records: List[Dict[str, Any]]) -> str:
-    """Whether the task runs now: its settings (``meta["run"]``, laid over by apply_settings), else the
-    old mechanism: the ``auto`` tag runs it, an unreleased HOLD pauses it."""
-    if meta.get("run"):
-        return meta["run"]
-    if AUTO_TAG not in (meta.get("tags") or ()):
-        return RUN_IDLE
-    return RUN_PAUSED if held({"entries": records}) else RUN_RUNNING
 
 
 def _modified_files(r: Dict[str, Any]) -> List[str]:
@@ -128,10 +119,9 @@ def _modified_files(r: Dict[str, Any]) -> List[str]:
         f = f.get("path") if isinstance(f, dict) else f
         if isinstance(f, str) and f:
             out.append(f)
-    if r.get("action") not in ("PROPOSE", "SPIKE_RESULT", "CRITIQUE"):
-        data = r.get("data")
-        if isinstance(data, dict) and isinstance(data.get("file"), str) and data["file"]:
-            out.append(data["file"])
+    data = r.get("data")
+    if isinstance(data, dict) and isinstance(data.get("file"), str) and data["file"]:
+        out.append(data["file"])
     return out
 
 
@@ -188,52 +178,38 @@ def fold_blackboard(project: Project) -> Tuple[List[Dict[str, Any]], set[str]]:
             continue
         r = {**r, "seq": seq}
         t["records"].append(r)
+        for ref in r.get("refs") or []:  # a task's source refs, an item's, a message's attachments
+            if isinstance(ref, dict) and ref.get("type") == "file" and ref.get("value"):
+                t["files"].add(ref["value"])
+                referenced_files.add(ref["value"])
         if kind == EVENT:
             if action == ITEM_UPDATED:  # item state (docs/design/item-state.md): not a thread event
                 continue
             t["events"].append(r)
             if action == TASK_UPDATED:
-                changes = r.get("changes") or {}
-                apply_task_changes(t, changes)
-                if changes.get("status") == "EXPLORING":  # reopened: the last resolution no longer holds
-                    t.pop("conclusion", None)
+                apply_task_changes(t, r.get("changes") or {})
             continue
 
         if action == "RESOLVE_TASK":
-            t["status"] = r.get("status", "RESOLVED")
             t["conclusion"] = entry_text(r)
-        raw_turn = r.get("turn")
-        if isinstance(raw_turn, int) and not isinstance(raw_turn, bool) and raw_turn > 0:
-            turn_num = raw_turn
-            t["current_turn"] = max(t["current_turn"], turn_num)
-        else:
-            turn_num = t["current_turn"]
-        t["turns_map"].setdefault(turn_num, []).append(r)
-        for ref in r.get("refs", []):
-            if isinstance(ref, str) and ("/" in ref or ref.endswith(".md")):
-                t["files"].add(ref)
-                referenced_files.add(ref)
+        t["messages"].append(r)
         for f in _modified_files(r):
             t["files"].add(f)
 
     tasks_list = []
     for t in tasks.values():
         apply_settings(t, read_settings(project.dir, t["id"]))  # the file wins over the board
-        file_run = t.get("run")  # None: no settings file says; the old mechanism (tag, HOLD) does
-        t["run"] = _run_of(t, t["records"])
-        t["auto"] = t["run"] != RUN_IDLE
         t["number"] = task_number(t["id"])
         t["label"] = task_label(t["id"])
-        t.pop("current_turn", None)
-        turns_map = t.pop("turns_map")
-        t["turns"] = [{"turn": n, "entries": turns_map[n]} for n in sorted(turns_map)]
+        messages = t.pop("messages")
+        t["turns"] = [{"turn": 1, "entries": messages}] if messages else []  # one group: no record carries a turn
         t["total_turns"] = len(t["turns"])
-        t["total_entries"] = sum(len(e) for e in turns_map.values())
+        t["total_entries"] = len(messages)
         t["changed_files"] = []
         t["files"] = sorted(t["files"])
         t["runs"] = runs_summary(t["events"])
         t["active_run"] = next((r for r in reversed(t["runs"]) if r["active"]), None)
-        t.update(items_view(t.pop("records"), t, file_run))
+        t.update(items_view(t.pop("records"), t, t["run"]))
         t["model_roles"] = {role: list(ms) for role, ms in model_roles().items()}  # the choices for t["models"]
         tasks_list.append(t)
 
@@ -243,7 +219,7 @@ def fold_blackboard(project: Project) -> Tuple[List[Dict[str, Any]], set[str]]:
         t["linked_from"] = [{"type": x["type"], "task": o["id"]} for o in tasks_list for x in o.get("links") or []
                             if x.get("task") == t["id"]]
         t["blocked_by"] = [x["task"] for x in t["linked_from"]
-                           if x["type"] == "blocks" and by_id[x["task"]].get("status") != "RESOLVED"]
+                           if x["type"] == "blocks" and not (by_id[x["task"]]["run"] == "closed" and by_id[x["task"]]["outcome"] == "RESOLVED")]
     return tasks_list, referenced_files
 
 
@@ -263,11 +239,11 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
     """A task's work items for the dashboard (docs/design/work-items.md, Reading the board):
     ``items`` in board order, each with its ``state`` (core.items), ``waits_for`` ("answer"
     when it waits on a person, else None) and ``result`` (the REPORT or BLOCKED
-    headline); ``waiting_on_person`` (keys); ``held`` (the HOLD reason, or None); ``idle``
+    headline); ``waiting_on_person`` (keys); ``held`` (the reason the task was paused, or None); ``idle``
     (why the open task is idle, or None).
 
     The stored state is passed through: each item also carries ``attempts``, ``turns``,
-    ``cost_usd``, ``ask`` and ``resolved`` from the fold (docs/design/item-state.md, Reading).
+    ``cost_usd`` and ``resolved`` from the fold (docs/design/item-state.md, Reading).
     ``records`` holds the task's ITEM_UPDATED patches; ``entries`` leaves them out."""
     patches = [r for r in records if r.get("action") == "ITEM_UPDATED"]
     entries = [r for r in records if r.get("action") != "ITEM_UPDATED"]
@@ -298,24 +274,26 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
         state = with_runs.state(key)
         person = plain.on_person(key)
         rec = last.get(("REPORT", key)) if state == "done" else last.get(("BLOCKED", key)) if state == "blocked" else None
-        text = str((rec or {}).get("reason") or (rec or {}).get("summary") or "").strip()
-        out.append({"key": key, "title": it.title, "goal": it.goal or it.title, "role": it.role, "model": it.model, "after": list(it.after),
+        text = summary_title((rec or {}).get("summary"))
+        out.append({"key": key, "title": it.title, "goal": it.goal, "constraints": list(it.constraints),
+                    "refs": [dict(r) for r in it.refs], **({"why": dict(it.why)} if it.why else {}),
+                    "role": it.role, "model": it.model, "after": list(it.after),
                     "group": it.group, "final": it.final, "added_at": added.get(key), "added_by": added_by.get(key), "by": it.by, "under": it.under,
-                    "payload": it.payload, "state": state,
+                    "state": state,
                     "waits_for": "answer" if person else None,  # only a ``human`` item waits for a person
-                    "result": text.splitlines()[0] if text else None,
+                    "result": text or None,
                     "attempts": int(fit.get("attempts") or 0), "turns": int(fit.get("turns") or 0),
-                    "cost_usd": float(fit.get("cost_usd") or 0.0), "ask": fit.get("ask"),
+                    "cost_usd": float(fit.get("cost_usd") or 0.0),
                     "resolved": fit.get("resolved"),
                     "parent": it.parent, "next": it.next, "next_chosen": fit.get("next_chosen"),
                     "yields": int(fit.get("yields") or 0), "stored": stored_state(fit),
                     "template": it.template, "form": _form_view(it, fit),
                     "git": git.get(key)})
-    hold = next((r for r in reversed(entries) if r.get("action") in ("HOLD", "RELEASE")
-                 or (r.get("action") in ("TASK_SETTINGS", TASK_UPDATED) and (r.get("changes") or {}).get("run"))), None)
-    is_idle = meta.get("status") == "EXPLORING" and idle(task, running)
+    hold = next((r for r in reversed(entries)
+                 if r.get("action") == TASK_UPDATED and (r.get("changes") or {}).get("run")), None)
+    is_idle = meta.get("run") != "closed" and idle(task, running)
     return {"items": out, "waiting_on_person": [i["key"] for i in out if i["waits_for"]],
-            "held": (hold.get("reason") or hold.get("summary") or "Paused") if held(task) and hold else None,
+            "held": (hold.get("reason") or "Paused") if held(task) and hold else None,
             "idle": why_idle(task).kind if is_idle else None}
 
 
@@ -640,19 +618,22 @@ def _append_action(project: Project, task: str, build: Any) -> Dict[str, Any]:
             if meta is None:
                 raise ValueError(f"unknown task {task!r}")
             label = task_label(task)
-            kind, action, fields = build(meta, label, records)
+            kind, action, fields, *after = build(meta, label, records)
             entry = new_record(kind, action, next_record_id(label, records, kind), task, **fields)
             write_locked(f, compact_record(entry))
+            for step in after:  # the settings file, written after its copy on the board
+                step()
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
     return entry
 
 
-def _human_summary(summary: Optional[str], default: str) -> str:
-    text = (summary or "").strip() or default
-    if len(text) > SUMMARY_MAX_CHARS:
-        raise ValueError(f"summary is {len(text)} chars (max {SUMMARY_MAX_CHARS})")
-    return text
+def _human_summary(summary: Any, default: str) -> Dict[str, Any]:
+    """What a person typed as a summary: ``{"title", "points"}`` as it is, or a note split into one
+    (line 1 the title, the other lines points)."""
+    if isinstance(summary, dict):
+        return validate_summary(summary)
+    return validate_summary(summary_of((summary or "").strip() or default))
 
 
 TASK_STATES = ("start", "pause", "resume")
@@ -718,7 +699,7 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
         def build_settings(meta, label, records):
             current = read_settings(project.dir, task)
             apply_settings(meta, current)
-            now = {"run": _run_of(meta, records), "max_cost_usd": meta.get("max_cost_usd"),
+            now = {"run": meta["run"], "max_cost_usd": meta.get("max_cost_usd"),
                    "max_attempts": meta.get("max_attempts"), "models": meta.get("models") or {},
                    "director": meta.get("director")}
             want = dict(changes)
@@ -728,9 +709,12 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
                     raise ValueError("the task already runs automatically" if run == RUN_RUNNING
                                      else "the task is paused: resume it")
                 if state == "pause" and run != RUN_RUNNING:
-                    raise ValueError("the task is already paused" if run == RUN_PAUSED else "the task is not started")
-                if state == "resume" and run != RUN_PAUSED:
-                    raise ValueError("the task is not paused")
+                    raise ValueError("the task is already paused" if run == RUN_PAUSED else
+                                     "the task is closed: resume it" if run == RUN_CLOSED else "the task is not started")
+                if state == "start" and run == RUN_CLOSED:
+                    raise ValueError("the task is closed: resume it")
+                if state == "resume" and run not in (RUN_PAUSED, RUN_CLOSED):
+                    raise ValueError("the task is not paused or closed")
                 want["run"] = RUN_PAUSED if state == "pause" else RUN_RUNNING
                 if state == "start":
                     want["director"] = changes.get("director") or now["director"] or "planner"
@@ -738,23 +722,28 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
             diff = {k: v for k, v in want.items() if now.get(k) != v and not (v is None and now.get(k) in (None, {}))}
             if not diff:
                 raise ValueError("nothing to change")
-            write_settings(project.dir, task, merge_settings(current, diff))
             fields = {"author": author, "changes": diff}
             note = {"start": "Started: the planner runs it", "pause": "Paused", "resume": "Resumed"}.get(state)
             if note:
                 fields["reason"] = note
-            return EVENT, TASK_UPDATED, fields
+            return EVENT, TASK_UPDATED, fields, lambda: write_settings(project.dir, task, merge_settings(current, diff))
         last = _append_action(project, task, build_settings)
     return last
 
 
-def resolve_task(project: Project, task: str, status: str = "RESOLVED",
-                  summary: Optional[str] = None, author: str = "human") -> Dict[str, Any]:
+def resolve_task(project: Project, task: str, outcome: str = "RESOLVED",
+                  summary: Any = None, author: str = "human") -> Dict[str, Any]:
     if not task:
         raise ValueError("missing task")
-    status = str(status).upper()
-    if status not in RESOLVE_STATUSES:
-        raise ValueError(f"status must be one of {', '.join(RESOLVE_STATUSES)}")
-    text = _human_summary(summary, f"Task resolved as {status}")
-    return _append_action(project, task, lambda meta, label, records: (
-        MSG, "RESOLVE_TASK", {"author": author, "status": status, "summary": text}))
+    outcome = str(outcome).upper()
+    if outcome not in RESOLVE_STATUSES:
+        raise ValueError(f"outcome must be one of {', '.join(RESOLVE_STATUSES)}")
+    text = _human_summary(summary, f"Task resolved as {outcome}")
+
+    def build(meta, label, records):
+        current = read_settings(project.dir, task)
+        if current.get("run") == RUN_CLOSED:
+            raise TaskClosedError(f"task {task!r} is already closed ({current.get('outcome')})")
+        return (MSG, "RESOLVE_TASK", {"author": author, "outcome": outcome, "run": RUN_CLOSED, "summary": text},
+                lambda: write_settings(project.dir, task, merge_settings(current, {"run": RUN_CLOSED, "outcome": outcome})))
+    return _append_action(project, task, build)

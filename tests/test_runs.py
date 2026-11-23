@@ -36,7 +36,7 @@ def engine(tmp_path):
 
 
 def _task(engine, tid="t44", budget=4):
-    engine.declare_task(tid, title="Runs", budget_max_turns=budget)
+    engine.declare_task(tid, title="Runs")
     return tid
 
 
@@ -85,7 +85,7 @@ def test_run_records_do_not_change_turn_state_or_context(engine):
     s = _start(engine, tid)
     engine.finish_run(tid, s["id"], "error")
     after = _state(engine, tid)
-    for k in ("current_turn", "turns_used", "awaiting_decider", "halted_by_decider", "status"):
+    for k in ("run", "outcome"):
         assert after[k] == before[k]
     ctx = engine.get_task_turn_context(tid)
     assert not any(e.get("action") in (AGENT_STARTED, AGENT_FINISHED) for e in ctx["subsequent_entries"])
@@ -763,7 +763,6 @@ def test_block_reply_report_follow_up_report_in_one_session(engine, turns):
     assert resume is True and prompt.startswith("A person replied on this item")
     assert "Postgres." in prompt and "`refs/db.md`: read it with `blast bb ref refs/db.md`" in prompt
     assert "`@work`: item `work` has no REPORT yet." in prompt and "blast bb report" in prompt
-    assert "The item's payload" not in prompt
     assert item_state(_state(engine, tid), "work") == "done"
 
     r2 = engine.reply_task(tid, "Also add an index.", item="work")
@@ -774,7 +773,7 @@ def test_block_reply_report_follow_up_report_in_one_session(engine, turns):
     t = _state(engine, tid)
     assert item_state(t, "work") == "done"
     reports = [e for e in t["entries"] if e["action"] == "REPORT"]
-    assert [r["summary"] for r in reports] == ["report 1", "report 2"]
+    assert [r["summary"]["title"] for r in reports] == ["report 1", "report 2"]
     assert [r.get("work") for r in _runs(engine, tid)] == [
         {"kind": "item"}, {"kind": "item", "reply": r1}, {"kind": "item", "reply": r2}]
     assert attempts_for_item(t["entries"], "work") == 1
@@ -790,7 +789,7 @@ def test_failed_runs_exhaust_restarts_then_a_reply_resumes_the_last_session(engi
     assert not denied["ran"]
     t = _state(engine, tid)
     assert item_state(t, "work") == "blocked"
-    assert t["entries"][-1]["action"] == "BLOCKED" and "Retries exhausted" in t["entries"][-1]["summary"]
+    assert t["entries"][-1]["action"] == "BLOCKED" and t["entries"][-1]["summary"]["title"].startswith("Retries exhausted")
 
     engine.reply_task(tid, "The port is 8443; carry on.", item="work")
     out = run("report")
@@ -896,7 +895,7 @@ def test_a_comment_turn_resumes_the_asking_items_session_and_is_no_attempt(tmp_p
     assert started["item"] == "q" and started["role"] == "planner"
     assert started["work"] == {"kind": "comment", "reply": work["reply"]["reply"]}
     reply = t["entries"][-1]  # the answer is written to the board as an agent REPLY (mode: comment)
-    assert reply["action"] == "HUMAN_REPLY" and reply["mode"] == "comment" and reply["agent"] and reply["summary"] == "Use 9443."
+    assert reply["action"] == "HUMAN_REPLY" and reply["mode"] == "comment" and reply["agent"] and reply["summary"] == {"title": "Use 9443.", "points": []}
     assert item_state(t, "q") == "waiting"
     assert finished["data"]["result"] == "Use 9443." and finished["data"]["subtype"] == "success"
     assert "git" not in finished["data"]
@@ -1165,7 +1164,7 @@ def test_proxy_recovered_turn_then_resume_records_delta_against_recovered_cost(t
     assert run_cost(entries) == pytest.approx(0.3)
 
 
-def _legacy_board():
+def _cost_board():
     def s(i, sid, resumed):
         return {"id": f"s{i}", "action": AGENT_STARTED, "session_id": sid, "resumed": resumed, "item": "review" if i == 1 else "review-2"}
 
@@ -1175,36 +1174,12 @@ def _legacy_board():
     return [s(1, "A", False), f(1, "A", 0.83), s(2, "A", True), f(2, "A", 1.19), s(3, "A", True), f(3, "A", 1.26)]
 
 
-def test_legacy_cumulative_resume_costs_are_normalized_everywhere():
-    from blast.agents.runs import runs_summary
-    from blast.core.items import fold, run_costs
-    entries = _legacy_board()
-    costs = run_costs(entries)
-    assert [round(costs[k], 7) for k in ("f1", "f2", "f3")] == [0.83, 0.36, 0.07]
-    assert run_cost(entries) == pytest.approx(1.26)
-    assert [r["cost_usd"] for r in runs_summary(entries)] == pytest.approx([0.83, 0.36, 0.07])
-    items = fold([{"action": "ITEM", "key": "review"}, {"action": "ITEM", "key": "review-2"},
-                  {"action": "ITEM_UPDATED", "item": "review", "changes": {"state": "done", "cost_usd": 0.83}},
-                  {"action": "ITEM_UPDATED", "item": "review-2", "changes": {"state": "done", "cost_usd": 2.45}}, *entries])
-    assert items["review"]["cost_usd"] == pytest.approx(0.83) and items["review-2"]["cost_usd"] == pytest.approx(0.43)
-
-
-def test_new_style_records_pass_through_unchanged():
+def test_run_costs_read_each_finish_as_it_stands():
     from blast.core.items import run_costs
-    entries = _legacy_board()
+    entries = _cost_board()
     entries[3]["data"] = {"session_total_cost_usd": 1.19}
     entries[3]["cost_usd"] = 0.36
     entries[5]["data"] = {"session_total_cost_usd": 1.26}
     entries[5]["cost_usd"] = 0.07
     assert [run_costs(entries)[k] for k in ("f1", "f2", "f3")] == [0.83, 0.36, 0.07]
     assert run_cost(entries) == pytest.approx(1.26)
-
-
-def test_legacy_resume_with_smaller_or_unresumed_cost_is_untouched():
-    from blast.core.items import run_costs
-    entries = _legacy_board()
-    entries[3]["cost_usd"] = 0.2   # lower than the prior run: not cumulative
-    assert run_costs(entries)["f2"] == 0.2
-    entries[4]["resumed"] = False
-    entries[5]["cost_usd"] = 1.5
-    assert run_costs(entries)["f3"] == 1.5

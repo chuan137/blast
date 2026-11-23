@@ -1,9 +1,11 @@
 """Work items: item state, idle, why_idle and add validation as pure functions of the board."""
 import pytest
 
-from blast.core.common import AGENT_FINISHED, AGENT_STARTED, MESSAGE_ACTIONS
+from fakes import patches_for
+
+from blast.core.common import AGENT_FINISHED, summary_of, AGENT_STARTED, MESSAGE_ACTIONS
 from blast.core.items import (
-    Item, ItemLimits, ItemRejected, RoleTraits, comment_due, comment_responder, comment_role, comment_work, thread_comments, comments_due, dependants,
+    Item, ItemLimits, ItemRejected, RoleTraits, comment_due, comment_responder, comment_role, comment_work, comments_due, dependants,
     held, idle, item_state, items_of, open_reply, over_budget, ready, validate_add, waits_on_person, why_idle,
 )
 
@@ -24,6 +26,8 @@ class Board:
         self.max_cost_usd = max_cost_usd
 
     def add(self, action, **kw):
+        if isinstance(kw.get("summary"), str):  # the engine's writers split text the same way
+            kw["summary"] = summary_of(kw["summary"])
         self.entries.append({"id": f"t1.{len(self.entries) + 1}", "kind": "msg", "action": action, **kw})
         return self
 
@@ -31,13 +35,13 @@ class Board:
         return self.add("ITEM", key=key, title=key, role=role, after=list(after), **kw)
 
     def report(self, key):
-        return self.add("REPORT", item=key, summary="done")
+        return self.add("REPORT", item=key, summary={"title": "done", "points": []})
 
     def blocked(self, key, reason="no"):
-        return self.add("BLOCKED", item=key, reason=reason)
+        return self.add("BLOCKED", item=key, summary={"title": reason, "points": []})
 
     def reply(self, key, text="more", **kw):
-        return self.add("HUMAN_REPLY", item=key, text=text, reject=False, author="me", **kw)
+        return self.add("HUMAN_REPLY", item=key, summary={"title": text, "points": []}, reject=False, author="me", **kw)
 
     def start(self, key):
         self.entries.append({"id": f"t1#{len(self.entries) + 1}", "kind": "event", "action": AGENT_STARTED,
@@ -57,7 +61,8 @@ class Board:
 
     @property
     def task(self):
-        return {"task": "t1", "entries": self.entries, "max_cost_usd": self.max_cost_usd}
+        return {"task": "t1", "entries": self.entries, "patches": patches_for(self.entries),
+                "max_cost_usd": self.max_cost_usd}
 
 
 def state(b, key, running=()):
@@ -84,11 +89,11 @@ def test_new_actions_are_message_actions():
 
 
 def test_items_of_reads_fields_in_board_order():
-    b = Board().item("b", model="opus", after=["a"], final=True, payload={"x": 1}, group="g").item("a")
+    b = Board().item("b", model="opus", after=["a"], final=True, goal="G", constraints=["c"], group="g").item("a")
     got = items_of(b.entries)
     assert list(got) == ["b", "a"]
     assert got["b"] == Item(key="b", title="b", role="explorer", model="opus", after=("a",), final=True,
-                            payload={"x": 1}, group="g")
+                            goal="G", constraints=("c",), group="g")
     assert got["a"].after == () and got["a"].max_attempts == 3
 
 
@@ -108,10 +113,10 @@ def test_state_human_item_is_never_ready():
 
 
 def test_state_held_task_has_no_ready_items():
-    b = Board().item("a").add("HOLD", reason="wait")
-    assert state(b, "a") == "waiting" and ready(b.task) == []
-    b.add("RELEASE", reason="go")
+    b = Board().item("a")
+    paused = {**b.task, "run": "paused"}
     assert state(b, "a") == "ready"
+    assert item_state(paused, "a") == "waiting" and ready(paused) == []
 
 
 # -- replies (docs/design/item-threads.md, Derived state) ------------------------------------
@@ -183,7 +188,7 @@ def test_no_comment_turn_on_a_done_dropped_blocked_or_unasked_question():
 
 
 def test_a_question_no_item_asked_is_answered_by_the_default_role():
-    b = Board().add("PROPOSE", summary="findings", refs=["refs/t1.1.md"]).item("deck", role="human", under="t1.1")
+    b = Board().add("CHECKPOINT", summary="findings", refs=["refs/t1.1.md"]).item("deck", role="human", under="t1.1")
     b.reply("deck", "Short?", open=True)
     assert comment_role(b.entries, "deck") is None and not comment_due(b.task, "deck")
     assert comment_responder(b.entries, "deck", "planner") == "planner"
@@ -217,15 +222,11 @@ def test_unknown_key_is_a_key_error():
 
 # -- held, budget, ready ----------------------------------------------------------------------
 
-def test_held_follows_last_hold_or_release():
+def test_held_follows_the_run_setting():
     b = Board()
     assert not held(b.task)
-    b.add("HOLD", reason="x")
-    assert held(b.task)
-    b.add("RELEASE", reason="x")
-    assert not held(b.task)
-    b.add("HOLD", reason="y")
-    assert held(b.task)
+    assert held({**b.task, "run": "paused"})
+    assert not held({**b.task, "run": "running"})
 
 
 def test_over_budget_reuses_run_cost():
@@ -263,7 +264,6 @@ def test_idle_empty_task_and_busy_tasks():
     b = Board().item("a")
     assert not idle(b.task)  # a is ready
     assert not idle(b.task, {"a"})  # a is running
-    assert not idle(Board().item("a").add("HOLD", reason="x").task)
 
 
 def test_idle_when_everything_is_finished():
@@ -439,7 +439,7 @@ def test_add_binds_default_template_and_validates_prefilled_form():
 
 
 def test_add_skips_an_identical_item_already_on_the_board():
-    b = Board().item("a", payload={"x": 1})
+    b = Board().item("a", goal="G")
     same = Item.from_record(b.entries[0])
     assert add(b, same, mk("b")) == [mk("b", template="explorer@1")]
     assert add(b, same) == []
@@ -452,7 +452,7 @@ def test_add_skips_an_identical_item_repeated_in_the_batch():
 def test_add_rejects_same_key_with_different_content():
     b = Board().item("a")
     with pytest.raises(ItemRejected, match="different content"):
-        add(b, mk("a", payload="other"))
+        add(b, mk("a", goal="other"))
     with pytest.raises(ItemRejected, match="different content"):
         add(Board(), mk("a"), Item(key="a", title="changed", role="explorer"))
 
@@ -465,8 +465,10 @@ def test_add_rejects_nothing_partially():
 
 
 def test_item_round_trips_through_to_fields():
-    it = mk("a", model="opus", after=("x",), final=True, payload=[1], group="g", max_attempts=2)
-    assert Item.from_record(it.to_fields()) == it
+    it = mk("a", model="opus", after=("x",), final=True, goal="G", constraints=("c",), group="g", max_attempts=2,
+            refs=({"type": "task", "value": "t2", "relation": "follow-up"},), why={"kind": "start"})
+    back = Item.from_record(it.to_fields())
+    assert back == it and back.refs == it.refs and back.why == it.why
 
 
 def test_a_done_item_whose_run_is_still_open_keeps_the_task_from_idling():
@@ -478,23 +480,11 @@ def test_a_done_item_whose_run_is_still_open_keeps_the_task_from_idling():
 
 # -- record fields are not form fields (work-item-forms §4) -----------------------------------
 
-def test_an_old_report_with_record_fields_in_its_form_folds_without_them():
-    from blast.core.items import branch_returns, folded, item_result
-    b = Board().item("p", role="human", next="done", parent="c")
-    b.item("c", role=None)
-    b.add("REPORT", item="p", summary="Use 8080.", refs=["refs/x.md"], next=["done"],
-          form={"goal": "g", "summary": "Use 8080.", "refs": ["refs/x.md"], "port": 8080})
-    b.entries[-1]["id"] = "t1.9"
-    assert folded(b.task)["p"]["form_values"] == {"port": 8080}
-    assert item_result(b.task, "p") == {"summary": "Use 8080.", "refs": ["refs/x.md"], "form": {"port": 8080}}
-    assert branch_returns(b.task, "c") == {"p": {"summary": "Use 8080.", "refs": ["refs/x.md"], "form": {"port": 8080}}}
-
-
 def test_a_question_without_fields_returns_its_answer_in_the_summary():
     from blast.core.items import branch_returns
     b = Board().item("c", role=None).item("q", role="human", parent="c", next="done")
     b.add("REPORT", item="q", summary="Port 9443.", form={}, next=["done"])
-    assert branch_returns(b.task, "c") == {"q": {"summary": "Port 9443.", "refs": [], "form": {}}}
+    assert branch_returns(b.task, "c") == {"q": {"summary": {"title": "Port 9443.", "points": []}, "refs": [], "form": {}}}
 
 
 def test_a_container_keeps_its_returns_as_is_even_for_a_child_keyed_like_a_record_field():
@@ -518,21 +508,3 @@ def test_a_new_item_cannot_carry_a_record_field_in_its_form():
         with pytest.raises(ItemRejected, match=f"{name}: reserved"):
             bind_form(mk("a", template="explorer", form={name: "x"}))
     assert bind_form(mk("a")).template == "explorer@1"
-
-
-def test_an_old_item_with_record_fields_in_its_form_still_reads():
-    from blast.core.items import item_schema
-    old = mk("a", form={"fields": [{"name": "goal", "fill": "creator"}, {"name": "summary"}, {"name": "x"}]})
-    assert [f.name for f in item_schema(old)] == ["x"]
-    old = mk("a", template="explorer", template_diff={"added": [{"name": "refs", "type": "ref", "multi": True}]},
-             form={"goal": "g", "findings": "f"})
-    assert [f.name for f in item_schema(old)] == ["findings", "recommendation"]
-
-
-def test_fold_drops_record_fields_from_old_form_values_patches():
-    from blast.core.items import folded, item_result
-    b = Board().item("a").report("a")
-    b.add("ITEM_UPDATED", item="a", changes={"state": "done", "result": "t1.2", "form_values": {
-        "goal": "g", "summary": "s", "refs": ["r"], "port": 8080}})
-    assert folded(b.task)["a"]["form_values"] == {"port": 8080}
-    assert item_result(b.task, "a")["form"] == {"port": 8080}

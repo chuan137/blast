@@ -39,8 +39,7 @@ def status(_a) -> None:
                                          plan=intent.step.plan if intent.step else None)})
         runs = [run_summary(r) for r in pair_runs(t["entries"])]
         active = next((r for r in runs if r["active"]), None)
-        print(f"{tid}  {t['status']}  turns {t['turns_used']}/{t['budget_max_turns']}"
-              f"  awaiting_decider={t['awaiting_decider']}  halted={t['halted_by_decider']}")
+        print(f"{tid}  {t['status']}")
         print(f"    open for: {', '.join(due) or '-'}")
         if active:
             print(f"    ACTIVE: {active['role']} pid {active['pid']} started {_ago(active['started_at'])}")

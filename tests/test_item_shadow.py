@@ -1,8 +1,7 @@
-"""The shadow test of docs/design/item-state.md: the stored item state (ITEM_UPDATED patches, as the
-write paths append them and as the transition table gives them) against today's derivation from the
-record order. ``conftest.py`` runs the same check on every board any test leaves behind; here are
-random walks through the write paths, and the cases where the two are
-known to differ."""
+"""The patch test of docs/design/item-state.md: the stored item state (ITEM_UPDATED patches, as the
+write paths append them) against the transition table. ``conftest.py`` runs the same check on every
+board any test leaves behind; here are random walks through the write paths, and the case the
+table's guard may refuse."""
 import random
 
 import pytest
@@ -10,7 +9,6 @@ import pytest
 import shadow
 from blast.core.common import AGENT_FINISHED, AGENT_STARTED
 from blast.core.items import Item, ItemRejected, RoleTraits, fold, item_state
-from blast.core.items import _derived_state
 
 ROLES = {"explorer": RoleTraits(), "human": RoleTraits(), "planner": RoleTraits(directs="planned")}
 
@@ -65,8 +63,7 @@ def _walk(engine, rng, steps):
 
 @pytest.mark.parametrize("seed", range(60))
 def test_random_walks_through_the_write_paths_agree(engine, seed):
-    """Whatever order the write paths are called in, what they store is what the record order says
-    (but for the known case below, which the check leaves out)."""
+    """Whatever order the write paths are called in, what they store is what the transition table gives."""
     tid = _walk(engine, random.Random(seed), 80)
     assert shadow.check_board(engine.board_file("t1")) == []
     t = engine.get_blackboard_state(tid)
@@ -74,8 +71,8 @@ def test_random_walks_through_the_write_paths_agree(engine, seed):
 
 
 # -- the known case: a reply queued on a run that then reports or blocks -------------------------
-# docs/design/item-state.md, Consistency. Today's derivation holds the reply "queued" until the
-# item's next run starts; the stored state until the run it was queued on ends.
+# docs/design/item-state.md, Consistency. The stored state holds the reply "queued" until the
+# run it was queued on ends.
 
 def _records(*steps):
     """A board in memory: ("ITEM" | "REPORT" | "BLOCKED" | "reply" | "start" | "finish") for item a."""
@@ -107,43 +104,30 @@ def _live(records):
     return item_state(task, "a", {"a"} if rep.items["a"].get("run") else ())
 
 
-def _derived(records):
-    """The old derivation's state of item a (the migration oracle), the open run counted as
-    running: what the live readers gave before phase 3."""
-    stored = shadow.replay(records)["a"]
-    return _derived_state({"entries": records}, "a", {"a"} if stored.get("run") else ())
-
-
 def _both(records):
-    """(stored state, live reader). Since phase 3 the live readers read the stored fold, so the two
-    agree even in the queued case the old derivation read differently (``_derived``)."""
+    """(stored state, live reader): the live readers read the stored fold, so the two agree."""
     return shadow.replay(records)["a"]["state"], _live(records)
 
 
-def test_known_case_the_queued_on_runs_report_counts_in_the_stored_state_not_in_the_old_derivation():
+def test_known_case_a_reply_queued_on_a_run_that_then_reports_keeps_the_item_open():
     # docs/design/item-state.md, Consistency: a reply queued on a run that then reports. The stored
-    # state (and, since phase 3, the live reader) ignore that run's REPORT; the old derivation let it
-    # stand once the reply's own turn started. This is the one documented behaviour change of phase 3.
+    # state (and the live reader) ignore that run's REPORT.
     queued = _records("ITEM", "start", "reply", "REPORT", "finish")
     assert _both(queued) == ("open", "ready") and shadow.queued_outcome(queued, "a")  # the REPORT closed nothing
     turn = queued + _records("start")[:1]
     turn[-1]["id"] = "t1#9"
     assert _both(turn) == ("running", "running")  # the live reader keeps the reply open; the run is its turn
-    assert _derived(turn) == "done"               # the old derivation let the first run's REPORT stand
-    assert shadow.shadow(turn) == []              # the shadow check leaves the case out
     blocked = _records("ITEM", "start", "reply", "BLOCKED", "finish")
     assert _both(blocked) == ("open", "ready")
-    assert _both(blocked + turn[-1:]) == ("running", "running") and _derived(blocked + turn[-1:]) == "blocked"
+    assert _both(blocked + turn[-1:]) == ("running", "running")
 
 
-def test_known_case_a_report_after_the_queued_on_run_ended_counts_at_once_in_the_stored_state():
-    # The stored state (and the live reader) count a REPORT written after the queued-on run ended at
-    # once; the old derivation ignored it until the next run. Here the run ends before the REPORT, so
-    # both read it done -- the reply is settled by it.
+def test_known_case_a_report_after_the_queued_on_run_ended_counts_at_once():
+    # The stored state counts a REPORT written after the queued-on run ended at once: the run ends
+    # before the REPORT, so the item is done -- the reply is settled by it.
     records = _records("ITEM", "start", "reply", "finish", "REPORT")
     assert _both(records) == ("done", "done")
-    assert shadow.replay(records)["a"].get("reply") is None  # both read the reply as settled by it
-    assert shadow.shadow(records) == []
+    assert shadow.replay(records)["a"].get("reply") is None  # the reply is settled by the REPORT
     assert _both(_records("ITEM", "start", "reply", "finish", "BLOCKED")) == ("blocked", "blocked")
 
 
@@ -163,7 +147,6 @@ def test_the_check_reports_a_wrong_a_missing_and_a_disagreeing_patch(engine):
     assert shadow.check_board(path) == []
     path.write_text(good.replace('"state": "blocked"', '"state": "done"'))
     assert any("the table gives" in line for line in shadow.check_board(path))
-    assert any("state: stored 'done', derived 'blocked'" in line for line in shadow.check_board(path))
     path.write_text("".join(good.splitlines(keepends=True)[:-1]))  # the BLOCKED without its patch
     assert any("BLOCKED t1.2 changed item 'a' and wrote no patch" in line for line in shadow.check_board(path))
     path.write_text(good)  # the board as written, for the check after the test

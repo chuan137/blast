@@ -441,15 +441,6 @@
     .sb-out .rich > p:first-child { color: inherit; }
     .sb-out .rich > * + * { margin-top: 5px; }
     .sb-out .rich + .rich { margin-top: 6px; }
-    .sb-spec { margin-top: 4px; font-size: 12.5px; color: var(--text-sub); }
-    .sb-spec > summary { cursor: pointer; color: var(--text-faint); display: flex; align-items: center; gap: 6px; line-height: 1.5; }
-    .sb-spec > summary:hover { color: var(--text-main); }
-    .sb-spec > summary::before { content: '▸'; font-size: 10px; transition: transform .15s; flex-shrink: 0; }
-    .sb-spec[open] > summary::before { transform: rotate(90deg); }
-    .sb-spec > summary .sb-spec-preview { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .sb-spec[open] > summary .sb-spec-preview { white-space: normal; color: var(--text-sub); font-weight: 500; }
-    .sb-spec-body { margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); font-size: 12.5px; line-height: 1.55; user-select: text; }
-    .sb-spec-body > * + * { margin-top: 6px; }
     /* An item that needs a person: buttons on its card. Words (reply, reject, drop) are written in its thread. */
     .sb-actions { margin-top: 10px; display: flex; align-items: center; gap: 6px; }
     .sb-btn { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px; border-radius: 7px; font-size: 12.5px; font-weight: 500;
@@ -459,7 +450,6 @@
     .sb-btn.is-primary { background: var(--text-main); border-color: var(--text-main); color: var(--bg-canvas); }
     .sb-btn.is-ghost { border-color: transparent; background: transparent; color: var(--text-faint); }
     .sb-btn.is-ghost:hover { color: var(--text-main); }
-    .sb-spec-label { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 2px; }
     .sb-files { margin: 8px 0 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
     /* Tier 1: Logic / planner routing steps — hidden by default once real steps exist; toggled via View menu (P) */
     .sb-logic { padding-top: 3px; padding-bottom: 5px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
@@ -555,7 +545,7 @@
     .sb-logic .sb-mark { left: calc(var(--rail) - 5px); top: 9px; width: 8px; height: 8px; background: var(--bg-canvas); border: 1.5px solid var(--text-faint); }
     .sb-prior .sb-mark { top: 11px; width: 10px; height: 10px; left: calc(var(--rail) - 6px); font-size: 0; background: var(--bg-canvas); border: 1.5px solid var(--accent-amber); }
     /* Planned work: one line each on a dashed rail; what it is for opens in its thread */
-    .sb-planned .sb-spec, .sb-planned .sb-out { display: none; }
+    .sb-planned .sb-out { display: none; }
     .sb-planned { padding-top: 6px; padding-bottom: 6px; }
     .sb-planned .sb-who { opacity: .8; }
     .day-sep.is-plan { justify-content: flex-start; margin: 16px 0 4px var(--text-x); letter-spacing: .05em; text-transform: uppercase; }
@@ -750,6 +740,14 @@
     .brief-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
     .brief .goal-constraints { margin-top: 6px; font-size: 13.5px; line-height: 1.6; }
     .brief .goal-constraints.hidden { display: none; }
+    /* typed refs (projects.md §4.8): a chip per ref, its relation first; a file ref is a file link */
+    .ref-chips { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 6px; font-size: 12.5px; }
+    .ref-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: var(--text-sub); }
+    a.ref-chip:hover { color: var(--text-main); }
+    .ref-chip code { font-size: 12px; }
+    .ref-rel, .ref-type { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); }
+    .brief-said { margin-top: 6px; font-size: 13.5px; color: var(--text-sub); }
+    .th-card-cons, .th-card-refs { margin-top: 6px; }
     .goal-constraints { list-style: none; margin: 0; padding: 0; counter-reset: c; }
     .goal-constraints li { position: relative; padding: 5px 0 5px 28px; color: var(--text-sub); counter-increment: c; }
     .goal-constraints li + li { border-top: 1px solid var(--border-subtle); }
@@ -1388,6 +1386,8 @@
                 <span id="task-brief-time" class="msg-time"></span>
               </header>
               <div id="task-brief-text" class="brief-text"></div>
+              <div id="task-brief-said" class="brief-said hidden"></div>
+              <div id="task-brief-refs" class="brief-refs"></div>
               <div id="task-brief-cons">
                 <button type="button" id="task-brief-toggle" class="brief-toggle" onclick="toggleBriefConstraints()" aria-expanded="false" aria-controls="task-constraints-list">
                   <svg viewBox="0 0 24 24"><path d="M10 7l5 5-5 5"/></svg><span id="task-brief-count"></span></button>
@@ -1566,13 +1566,13 @@
         tip: t.title + ' · ' + taskLabel(t) + (t.number ? ' · ' + t.id : '') +
           (t.tags && t.tags.length ? '\nTags: ' + t.tags.join(', ') : '') +
           (last ? '\nLast activity ' + fmtFull(last) : ''),
-        dot: statusDot(t.status),
+        dot: statusDot(t.run === 'closed' ? t.outcome : null),
         active: t.id === currentTaskId,
         waits: waits.length,
         waitsTitle: waits.length ? 'Waits for you: ' + waits.join(', ') : '',
         runningTitle: t.active_run ? t.active_run.role + ' working' : '',
-        mode: t.status === 'RESOLVED' ? 'resolved' : t.status === 'BUDGET_LIMITED' ? 'budget limited' :
-          t.held ? 'held' : t.auto ? 'auto' : '',
+        mode: t.run === 'closed' ? 'closed · ' + t.outcome :
+          t.held ? 'held' : t.run === 'running' ? 'auto' : '',
         items: (t.items || []).length,
         links: taskLinkChips(t),
         last: last,
@@ -1590,8 +1590,8 @@
         if (search && !taskMatchesSearch(t, search) &&
             !tags.some(function(g) { return g.includes(search.trim()); })) return false;
         if (tag && tags.indexOf(tag) === -1) return false;
-        if (filter === 'ACTIVE') return t.status === 'EXPLORING';
-        if (filter === 'RESOLVED') return t.status === 'RESOLVED';
+        if (filter === 'ACTIVE') return t.run !== 'closed';
+        if (filter === 'RESOLVED') return t.run === 'closed' && t.outcome === 'RESOLVED';
         return true;
       }
       return TASKS_DATA.filter(matches);
@@ -1667,7 +1667,7 @@
     // recently active one still being explored, else the most recent of all.
     function defaultTaskId() {
       var t = TASKS_DATA.find(function(x) { return x.active_run; }) ||
-              TASKS_DATA.find(function(x) { return x.status === 'EXPLORING'; }) ||
+              TASKS_DATA.find(function(x) { return x.run !== 'closed'; }) ||
               TASKS_DATA[0];
       return t ? t.id : null;
     }
@@ -1731,9 +1731,9 @@
       titleEl.innerText = task.title;
       titleEl.title = task.title;
       document.title = task.title + ' · BLAST';
-      document.getElementById('task-status-text').innerText = statusLabel(task.status);
+      document.getElementById('task-status-text').innerText = taskStateLabel(task);
       document.getElementById('task-status-pill').className = 'status-quiet ' +
-        ({ RESOLVED: 's-resolved', EXPLORING: 's-exploring', BUDGET_LIMITED: 's-budget' }[task.status] || '');
+        (task.run !== 'closed' ? 's-exploring' : { RESOLVED: 's-resolved', BUDGET_LIMITED: 's-budget' }[task.outcome] || '');
       // One short fact beside the status: the agent at work, else a plan's progress; details go in the tooltip
       const entriesCount = task.total_entries || 0;
       const fact = statusFact(task);
@@ -1752,22 +1752,28 @@
 
       const constraints = task.constraints || [];
       window.blastUI.renderTags(document.getElementById('task-tags'), { tags: task.tags || [], onPick: filterByTag });
-      // The goal opens the thread; one that only repeats the title, with no constraints, adds nothing
+      // The goal opens the thread (title, goal, constraints and source refs, as an item declares them); a task
+      // with only a title adds nothing. A carried task's summary says what is done so far.
+      const goal = String(task.goal || '').trim(), refs = task.refs || [], said = summaryText(task.summary);
       const brief = document.getElementById('task-brief');
-      brief.classList.toggle('hidden', !constraints.length && (!task.target || task.target.trim() === (task.title || '').trim()));
-      document.getElementById('task-brief-text').innerText = task.target || 'No goal recorded.';
+      brief.classList.toggle('hidden', !constraints.length && !refs.length && !said && (!goal || goal === (task.title || '').trim()));
+      document.getElementById('task-brief-text').innerText = goal || 'No goal recorded.';
+      const saidEl = document.getElementById('task-brief-said');
+      saidEl.classList.toggle('hidden', !said);
+      window.blastUI.renderHtml(saidEl, said ? renderRich(said) : '');
+      window.blastUI.renderRefs(document.getElementById('task-brief-refs'), { refs: refs, ctx: ITEM_CTX });
       document.getElementById('task-brief-cons').classList.toggle('hidden', !constraints.length);
       document.getElementById('task-brief-count').innerText = constraints.length + ' constraint' + (constraints.length === 1 ? '' : 's');
       // fold the constraints again only when another task is shown: the poll re-renders the header every second
       if (brief.dataset.task !== task.id) toggleBriefConstraints(false);
       brief.dataset.task = task.id;
       const declares = [];
-      eventsOf(task).forEach(function(e) { if (e.action === 'TASK_CREATED' || (e.action === 'TASK_UPDATED' && (e.changes || {}).status === 'EXPLORING')) declares.push(e); });
+      eventsOf(task).forEach(function(e) { if (e.action === 'TASK_CREATED') declares.push(e); });
       const fmtWhen = function(ts) {
         return ts ? new Date(ts * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
       };
       // Who opened the task: in the status tooltip
-      var tip = [statusLabel(task.status)];
+      var tip = [taskStateLabel(task)];
       var opened = [];
       if (declares.length) {
         const first = declares[0], last = declares[declares.length - 1];
@@ -1799,7 +1805,7 @@
       if (!runs.length && task.active_run) runs = [task.active_run.role];
       if (runs.length) return { text: runs.join(', ') + ' working', running: true };
       var its = workItemsOf(task);
-      if (task.status !== 'RESOLVED' && its.length) return { text: countItems(its, 'done') + '/' + its.length + ' done', running: false };
+      if (task.outcome !== 'RESOLVED' && its.length) return { text: countItems(its, 'done') + '/' + its.length + ' done', running: false };
       return { text: '', running: false };
     }
 
@@ -2001,11 +2007,6 @@
           if (entry.kind === 'event') {
             out = renderEventRow(entry);
             prev = null;
-          } else if (entry.action === 'DECIDER_CHECK') {
-            // A close right after says it all: the STOP then stays folded
-            var closedNext = timeline.slice(idx + 1).some(function(e) { return e.action === 'RESOLVE_TASK'; });
-            out = renderDeciderRow(entry, closedNext);
-            prev = null;
           } else {
             // Consecutive messages by one author read as one speaker
             var cont = !!prev && prev.author === (entry.author || 'agent');
@@ -2027,7 +2028,7 @@
 
       if (switched) {
         // A live task opens at its newest entry, a closed one at its start
-        scroller.scrollTop = task.status === 'EXPLORING' ? scroller.scrollHeight : 0;
+        scroller.scrollTop = task.run !== 'closed' ? scroller.scrollHeight : 0;
         streamState.pendingNew = 0;
       } else if (fresh && nearBottom) {
         scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
@@ -2132,22 +2133,19 @@
         var out, key;
         if (it.kind === 'entry' && it.e.kind === 'event' && it.e.id && !(it.e.reason || '').trim()) { pend.push(it.e); return; }
         flush();
-        if (it.kind === 'entry' && it.e.action === 'RESOLVE_TASK' && (it.e === resolve || (it.e.refs || []).some(function(r) { return closes[r]; }))) {
+        if (it.kind === 'entry' && it.e.action === 'RESOLVE_TASK' && (it.e === resolve || Object.keys(closes).some(function(id) { return hasRef(it.e.refs, id); }))) {
           return;   // the close is the Result card at the bottom (or the planner's Result block already says it)
         }
         if (it.kind === 'block') {
           out = renderStoryBlock(task, it, ropts); key = 'item:' + it.it.key;
           // a resolved task ends with its Result
-          if (out.model.result && task.status !== 'EXPLORING') { resultOut = { key: key, out: out }; return; }
-        } else if (it.kind === 'card') {
-          out = renderAgentCard(task, it); key = it.run.started;
+          if (out.model.result && task.run === 'closed') { resultOut = { key: key, out: out }; return; }
         } else if (it.kind === 'quiet') {
           out = renderQuietRow(task, it.e); key = it.e.id;
         } else {
           var e = it.e;
           key = e.id;
           if (e.kind === 'event') out = renderEventRow(e);
-          else if (e.action === 'DECIDER_CHECK') out = renderDeciderRow(e, false);
           else out = renderMessage(e, false, null, { model: entryModel(task, e) });
         }
         blocks.add(key ? 'p:' + key : 'x', key ? mark(out, key) : out);
@@ -2176,14 +2174,14 @@
         });
       }
       blocks.add('tail', renderPlanTail(task));
-      if (task.status === 'EXPLORING') blocks.add('planner-box', { kind: 'planner', model: plannerBoxModel(task) });
+      blocks.add('planner-box', { kind: 'planner', model: plannerBoxModel(task) });
 
       drawStream(container, task, blocks);
       streamState.seen[task.id] = nextSeen;
       streamState.taskId = task.id;
 
       if (switched) {
-        scroller.scrollTop = task.status === 'EXPLORING' ? scroller.scrollHeight : 0;
+        scroller.scrollTop = task.run !== 'closed' ? scroller.scrollHeight : 0;
         streamState.pendingNew = 0;
       } else if (fresh && nearBottom) {
         scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
@@ -2503,10 +2501,10 @@
 
     // The Director bar: run state and who directs the task (planner / chair), from the settings file.
     function plannerBoxModel(task) {
-      var run = task.run || (task.auto ? 'running' : 'idle');
+      var run = task.run || 'idle';
       var roles = (task.items || []).map(function(i) { return i.role; });
       var hasDirector = !!task.director || roles.indexOf('planner') >= 0 || roles.indexOf('chair') >= 0;
-      return { run: run, director: task.director || null, hasDirector: hasDirector };
+      return { run: run, outcome: task.outcome || null, director: task.director || null, hasDirector: hasDirector };
     }
 
     // ---- Quote in reply: text selected in a ref while an item is open --------------------------------
@@ -2672,9 +2670,8 @@
             title: g.title,
             count: g.entries.length,
             rows: g.entries.map(function(e) {
-              var kind = e.action === 'DECIDER_CHECK' ? 'decider · ' + String(e.verdict || '').toLowerCase()
-                : entryKind(e).label;
-              var head = splitSummary(String(e.summary || '').replace(/^(?:\[Mechanical Stop: [A-Z_]+\]\s*)+/, '')).head;
+              var kind = entryKind(e).label;
+              var head = summaryTitle(e.summary);
               return { id: e.id, kind: kind, headHtml: renderInline(head || ''), author: e.author || '' };
             }),
           };
@@ -2940,7 +2937,7 @@
       const entryPrefix = selfId.replace(/-[A-Za-z0-9_-]+$/, '');
       const curTask = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       const refEntry = curTask ? entriesOf(curTask).find(function(e) {
-        return e.id === selfId || e.id === entryPrefix || (e.refs || []).indexOf(key) !== -1 || (e.refs || []).indexOf(file.path) !== -1;
+        return e.id === selfId || e.id === entryPrefix || hasRef(e.refs, key) || hasRef(e.refs, file.path);
       }) : null;
       const refItem = (curTask && refEntry && refEntry.item) ? itemByKey(curTask, refEntry.item) : null;
 
@@ -2970,7 +2967,7 @@
           if (prose) {
             const role = (refItem && refItem.role) || (refEntry && refEntry.author) || 'agent';
             const hue = ROLE_HUE[role] || 'var(--text-sub)';
-            const docTitle = refItem ? (refItem.title || refItem.key) : splitSummary(cleanLead((refEntry && refEntry.summary) || '')).head;
+            const docTitle = refItem ? (refItem.title || refItem.key) : cleanLead(summaryTitle(refEntry && refEntry.summary));
             const headEl = document.createElement('div');
             headEl.className = 'doc-head';
             // the one metadata line, essentials only: file, who wrote it, when (the file panel's meta row is hidden)
@@ -3295,7 +3292,7 @@
           body: JSON.stringify({
             project: currentProjectId,
             task: task.id,
-            status: chosenResolveStatus,
+            outcome: chosenResolveStatus,
             summary: conclusion,
             author: 'human'
           })
@@ -3310,13 +3307,13 @@
           showToast('Server error: ' + err.message);
         });
       } else {
-        task.status = chosenResolveStatus;
+        task.run = 'closed'; task.outcome = chosenResolveStatus;
         task.conclusion = conclusion;
         renderTasksList();
         renderTaskHeader();
 
         const projFlag = currentProjectId ? ' --project ' + currentProjectId : '';
-        const cliCmd = 'blast' + projFlag + ' bb resolve ' + task.id + ' --status ' + chosenResolveStatus;
+        const cliCmd = 'blast' + projFlag + ' bb resolve ' + task.id + ' --outcome ' + chosenResolveStatus;
         navigator.clipboard.writeText(cliCmd).catch(function() {});
         showToast('✓ Resolved in memory · Copied CLI command to clipboard');
       }
@@ -3364,9 +3361,6 @@
             currentProjectId = projects.length ? projects[0].id : null;
           }
           renderProjectPicker(projects);
-          if (!projects.length && data && data.legacy_board) {
-            showToast('This home has a pre-project board: run blast project migrate <id>');
-          }
         })
         .catch(function() {});
     }

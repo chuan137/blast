@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 from ..agents import PLANNER
+from ..core.common import TITLE_MAX_CHARS, summary_text, summary_title
 from ..core.items import DEFAULT_LIMITS, DONE, STAGED, Item, Why, folded, items_of, stored_state, why_idle
 from .flowspec import FLOWS, Flow, next_items
 
@@ -31,8 +32,8 @@ RESOLVED, ABANDONED, BUDGET_LIMITED = "RESOLVED", "ABANDONED", "BUDGET_LIMITED"
 
 @dataclass(frozen=True)
 class Close:
-    """Resolve the task: ``status`` is RESOLVED, ABANDONED or BUDGET_LIMITED."""
-    status: str
+    """Resolve the task: ``outcome`` is RESOLVED, ABANDONED or BUDGET_LIMITED."""
+    outcome: str
     summary: str
     learnings: Optional[List[Dict[str, Any]]] = None
 
@@ -67,9 +68,8 @@ def director_key(role: str, kind: str, n: int) -> str:
 
 
 def challenges(entries: Sequence[Mapping[str, Any]]) -> List[Dict[str, str]]:
-    """The failed reviews still standing, each as ``{"item", "summary"}`` (the summary's first
-    line): a REPORT whose form has ``verdict == "fail"`` (or, on historical boards, legacy
-    ``verdict == "CHALLENGE"``). A failed review is answered by a later ITEM (fix work was added),
+    """The failed reviews still standing, each as ``{"item", "summary"}`` (the summary's
+    title): a REPORT whose form has ``verdict == "fail"``. A failed review is answered by a later ITEM (fix work was added),
     by a RETRY of the item that made it, or by that item's next REPORT (a re-review that passes
     replaces it)."""
     standing: Dict[str, Mapping[str, Any]] = {}
@@ -81,15 +81,13 @@ def challenges(entries: Sequence[Mapping[str, Any]]) -> List[Dict[str, str]]:
             standing.pop(key, None)
         elif action == "REPORT":
             form_verdict = str((e.get("form") or {}).get("verdict") or "").lower()
-            legacy_verdict = str(e.get("verdict") or "").upper()
-            if form_verdict == "fail" or legacy_verdict == "CHALLENGE":
+            if form_verdict == "fail":
                 standing[key] = e
             else:
                 standing.pop(key, None)
     out: List[Dict[str, str]] = []
     for key, e in standing.items():
-        text = str(e.get("summary") or "").strip()
-        out.append({"item": key, "summary": text.splitlines()[0][:200] if text else ""})
+        out.append({"item": key, "summary": summary_title(e.get("summary"))})
     return out
 
 
@@ -131,7 +129,7 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
             flows: Optional[Mapping[str, Flow]] = None) -> Result:
     """What an idle ``task`` needs next (module doc: the table). ``why`` defaults to ``why_idle(task)``.
 
-    A plain task adds one director item (``role``, default ``planner``) with ``why`` in its payload,
+    A plain task adds one director item (``role``, default ``planner``) with its top-level ``why``,
     ``final`` when over budget; it closes instead (BUDGET_LIMITED over budget, else ABANDONED) when a
     ``role`` item is blocked, or when it already holds ``max_directors`` items of ``role``, so a
     director that keeps failing ends the task. ``max_directors`` may not exceed ``ItemLimits.directors``,
@@ -164,7 +162,7 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     if why.kind == "drained" and not dead_ends(task) and not challenges(entries) and routes_done(task):
         return Close(RESOLVED, _conclusion(task))
     for it in mine:
-        if isinstance(it.payload, dict) and (it.payload.get("why") or {}).get("basis_id") == why.basis_id:
+        if (it.why or {}).get("basis_id") == why.basis_id:
             return [it]
     held = len(mine)
     if held >= max_directors:
@@ -172,23 +170,25 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     kind = why.kind
     if kind == "drained" and dead_ends(task):
         kind = "stuck"  # the route stopped without a successor: the director picks it up
-    payload = {"why": {
+    reason: Dict[str, Any] = {
         "kind": kind,
         "blocked": [{"key": b.key, "reason": b.reason, "role": b.role} for b in why.blocked],
         "basis_id": why.basis_id,
-    }}
+    }
     if kind != why.kind or dead_ends(task):
-        payload["why"]["dead_ends"] = dead_ends(task)
+        reason["dead_ends"] = dead_ends(task)
     challenged = challenges(task.get("entries") or ())
     if challenged:
-        payload["why"]["challenged"] = challenged
+        reason["challenged"] = challenged
     title = _TITLES[kind]
     if kind == "stuck" and why.blocked:
         title += ": " + ", ".join(b.key for b in why.blocked)
-    elif kind == "stuck" and payload["why"].get("dead_ends"):
-        title += ": " + ", ".join(payload["why"]["dead_ends"])
+    elif kind == "stuck" and reason.get("dead_ends"):
+        title += ": " + ", ".join(reason["dead_ends"])
+    if len(title) > TITLE_MAX_CHARS:
+        title = title[:TITLE_MAX_CHARS - 1].rsplit(",", 1)[0] + "…"
     return [Item(key=director_key(role, kind, held + 1), title=title,
-                 role=role, final=kind == "over_budget", payload=payload)]
+                 role=role, final=kind == "over_budget", why=reason)]
 
 
 def _conclusion(task: Mapping[str, Any]) -> str:
@@ -199,15 +199,14 @@ def _conclusion(task: Mapping[str, Any]) -> str:
         it = items.get(e.get("item") or "")
         if e.get("action") != "REPORT" or it is None or it.get("role") == "logic" or stored_state(it) != DONE:
             continue
-        best = str(e.get("summary") or "").strip() or best
+        best = summary_text(e.get("summary")) or best
     return best or "Every route reached done."
 
 
 def _headlines(task: Mapping[str, Any]) -> str:
     lines = []
     for key, it in folded(task).items():
-        text = str(it.get("summary") or it.get("title") or "").strip()
-        head = text.splitlines()[0][:200] if text else ""
+        head = str(it.get("title") or "").strip()
         lines.append(f"- {key} ({stored_state(it)})" + (f": {head}" if head else ""))
     return "\n".join(lines)
 

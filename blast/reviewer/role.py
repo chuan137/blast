@@ -77,7 +77,7 @@ def system_prompt(ctx: RunContext) -> str:
 
 
 def reviewer_prompt(ctx: RunContext) -> str:
-    """The first prompt, built from the item (title, payload, the reports of the items under review)."""
+    """The first prompt, built from the item (title, goal, constraints, the reports of the items under review)."""
     if not is_item_run(ctx):
         raise ValueError("the reviewer runs work items only")
     return worker_prompt(ctx)

@@ -95,19 +95,21 @@ def paint(text: str, *styles: str) -> str:
 
 
 STATUS_STYLE = {"RESOLVED": ("green",), "ABANDONED": ("red",), "BUDGET_LIMITED": ("yellow",),
-                "OPEN": ("cyan",), "EXPLORING": ("cyan",), "HELD": ("yellow", "bold"),
+                "OPEN": ("cyan",), "HELD": ("yellow", "bold"),
                 "NEEDS PERSON": ("yellow", "bold")}
 
 STATE_STYLE = {"running": ("blue", "bold"), "ready": ("cyan",), "waiting": ("dim",),
                "blocked": ("red", "bold"), "done": ("green",), "dropped": ("dim",)}
 
 ACTION_STYLE = {"REPORT": ("green",), "BLOCKED": ("red",), "DROP": ("dim",), "RETRY": ("yellow",),
-                "APPROVE": ("yellow",), "HOLD": ("yellow",), "RELEASE": ("yellow",),
                 "RESOLVE_TASK": ("bold",), "HUMAN_REPLY": ("yellow",), "ITEM": ("dim",)}
 
 
 def status(text: str, width: int = 0) -> str:
-    return paint(f"{text:<{width}}", *STATUS_STYLE.get(text.strip(), ()))
+    word = text.strip()
+    if word.startswith("closed · "):  # a closed task is styled by its outcome
+        word = word[len("closed · "):]
+    return paint(f"{text:<{width}}", *STATUS_STYLE.get(word, ()))
 
 
 def state(text: str, width: int = 0) -> str:

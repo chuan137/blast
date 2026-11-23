@@ -3,11 +3,11 @@ import json
 
 import pytest
 
-from blast.core.common import AGENT_FINISHED
+from blast.core.common import AGENT_FINISHED, summary_of
 from blast.core.items import (DEFAULT_LIMITS, Blocked, Item, ItemRejected, RoleTraits, Why, idle, item_state,
                               ready, validate_add, why_idle)
 from blast.harness.handlers import Close, Wait, director_key, on_idle
-from fakes import FakeEmbedder, bound_engine
+from fakes import FakeEmbedder, bound_engine, patches_for
 
 ROLES = {"explorer": RoleTraits(), "implementer": RoleTraits(writes=True),
          "planner": RoleTraits(directs="planned"), "human": RoleTraits()}
@@ -23,6 +23,8 @@ class Board:
 
     def add(self, action, **kw):
         n = sum(1 for e in self.entries if e["kind"] == "msg") + 1
+        if isinstance(kw.get("summary"), str):  # the engine's writers split text the same way
+            kw["summary"] = summary_of(kw["summary"])
         self.entries.append({"id": f"t1.{n}", "kind": "msg", "action": action, **kw})
         return self
 
@@ -34,13 +36,15 @@ class Board:
         return self.add("ITEM", key=key, title=key, role=role, after=list(after), **kw)
 
     def report(self, key):
-        return self.add("REPORT", item=key, summary="done")
+        return self.add("REPORT", item=key, summary={"title": "done", "points": []})
 
     def verdict(self, key, verdict, summary="review"):
-        return self.add("REPORT", item=key, summary=summary, verdict=verdict)
+        """A review's REPORT: its form says ``fail`` for a CHALLENGE, ``pass`` for an ENDORSE."""
+        return self.add("REPORT", item=key, summary={"title": summary, "points": []},
+                        form={"verdict": "fail" if verdict == "CHALLENGE" else "pass"})
 
     def blocked(self, key, reason="no way"):
-        return self.add("BLOCKED", item=key, reason=reason)
+        return self.add("BLOCKED", item=key, summary={"title": reason, "points": []})
 
     def cost(self, usd):
         n = sum(1 for e in self.entries if e["kind"] == "event") + 1
@@ -50,8 +54,8 @@ class Board:
 
     @property
     def task(self):
-        return {"task": "t1", "entries": self.entries, "max_cost_usd": self.max_cost_usd,
-                "director": self.director}
+        return {"task": "t1", "entries": self.entries, "patches": patches_for(self.entries),
+                "max_cost_usd": self.max_cost_usd, "director": self.director}
 
 
 def fire(board, **kw):
@@ -62,7 +66,7 @@ def fire(board, **kw):
 def test_start_adds_one_planner_item_keyed_init():
     [item] = fire(Board())
     assert item == Item(key="planner@init", title="Plan the task", role="planner", final=False,
-                        payload={"why": {"kind": "start", "blocked": [], "basis_id": "t1#1"}})
+                        why={"kind": "start", "blocked": [], "basis_id": "t1#1"})
 
 
 def test_drained_adds_a_planner_to_re_plan():
@@ -70,18 +74,18 @@ def test_drained_adds_a_planner_to_re_plan():
     [item] = fire(b)
     assert item.key == "planner@replan-2" and item.role == "planner" and not item.final
     assert "Re-plan" in item.title
-    assert item.payload == {"why": {"kind": "drained", "blocked": [], "basis_id": "t1.4"}}
+    assert item.why == {"kind": "drained", "blocked": [], "basis_id": "t1.4"}
 
 
-def test_stuck_carries_the_blocked_items_in_the_payload():
+def test_stuck_carries_the_blocked_items_in_its_why():
     b = Board().planned()
     b.item("a").item("b", after=["a"]).blocked("a", "needs a token")
     [item] = fire(b)
     assert item.key == "planner@unblock-2" and not item.final
     assert item.title == "Handle blocked items: a"
-    assert item.payload == {"why": {"kind": "stuck", "basis_id": "t1.5",
-                                    "blocked": [{"key": "a", "reason": "needs a token", "role": "explorer"}]}}
-    json.dumps(item.payload)  # plain data
+    assert item.why == {"kind": "stuck", "basis_id": "t1.5",
+                        "blocked": [{"key": "a", "reason": "needs a token", "role": "explorer"}]}
+    json.dumps(item.why)  # plain data
 
 
 def test_over_budget_adds_a_final_planner_with_the_blocked_items():
@@ -89,14 +93,14 @@ def test_over_budget_adds_a_final_planner_with_the_blocked_items():
     [item] = fire(b)
     assert item.key == "planner@wrapup-2" and item.final
     assert "over budget" in item.title
-    assert item.payload["why"] == {"kind": "over_budget", "basis_id": "t1#2",
+    assert item.why == {"kind": "over_budget", "basis_id": "t1#2",
                                    "blocked": [{"key": "b", "reason": "flaky", "role": "explorer"}]}
 
 
 def test_a_blocked_planner_closes_the_task_abandoned_with_its_reason():
     b = Board().item("planner@t1#1", role="planner").blocked("planner@t1#1", "cannot read the repo")
     result = fire(b)
-    assert isinstance(result, Close) and result.status == "ABANDONED"
+    assert isinstance(result, Close) and result.outcome == "ABANDONED"
     assert "planner@t1#1" in result.summary and "cannot read the repo" in result.summary
 
 
@@ -105,11 +109,11 @@ def test_a_blocked_planner_closes_the_task_whatever_the_kind():
     b = Board().item("x").report("x").item("planner@t1.2", role="planner").item("w")
     b.blocked("w", "worker").blocked("planner@t1.2", "planner gave up")
     result = fire(b)
-    assert result.status == "ABANDONED" and "planner gave up" in result.summary
+    assert result.outcome == "ABANDONED" and "planner gave up" in result.summary
     # The handler reads why.blocked, not the board: any kind with a planner in it closes.
     for kind in ("start", "drained", "stuck"):
         why = Why(kind, (Blocked("planner@t1.9", "no", "planner"),), "t1.10")
-        assert on_idle(b.task, why).status == "ABANDONED"
+        assert on_idle(b.task, why).outcome == "ABANDONED"
 
 
 def test_a_blocked_final_planner_closes_budget_limited_instead_of_adding_another():
@@ -125,13 +129,13 @@ def test_the_planner_limit_closes_the_task():
     for n in range(DEFAULT_LIMITS.directors):
         b.item(f"planner@p{n}", role="planner").report(f"planner@p{n}")
     result = fire(b)
-    assert isinstance(result, Close) and result.status == "ABANDONED"
+    assert isinstance(result, Close) and result.outcome == "ABANDONED"
     assert f"limit of {DEFAULT_LIMITS.directors} planner items" in result.summary
     # ...before `add` would have rejected the next planner as a handler error:
     with pytest.raises(ItemRejected, match="at most"):
         validate_add(b.task, [Item("planner@next", "next", "planner")], roles=ROLES, from_handler=True)
     over = Board(max_cost_usd=0.5).item("planner@p", role="planner").report("planner@p").cost(1.0)
-    assert fire(over, max_directors=1).status == "BUDGET_LIMITED"
+    assert fire(over, max_directors=1).outcome == "BUDGET_LIMITED"
 
 
 def test_one_below_the_limit_still_adds_a_planner():
@@ -159,7 +163,7 @@ def test_the_director_role_is_a_parameter():
     [item] = fire(Board(), **lead)
     assert (item.key, item.role) == ("lead@init", "lead")
     b = Board().item("lead@t1#1", role="lead").blocked("lead@t1#1", "stuck")
-    assert fire(b, **lead).status == "ABANDONED"
+    assert fire(b, **lead).outcome == "ABANDONED"
     # A blocked `planner` is just a worker to a handler whose director is `lead`.
     b = Board().item("planner@x", role="planner").item("w").report("w").blocked("planner@x")
     b.item("lead@t1#9", role="lead").report("lead@t1#9")
@@ -209,7 +213,7 @@ def test_every_route_at_done_closes_resolved_and_staged_items_do_not_count():
     b = Board().item("a", next="b").item("b", after=["a"], next="done").item("spare", staged=True)
     b.add("REPORT", item="a", summary="ok", next=["b"]).add("REPORT", item="b", summary="ok", next=["done"])
     res = fire(b)
-    assert isinstance(res, Close) and res.status == "RESOLVED"
+    assert isinstance(res, Close) and res.outcome == "RESOLVED"
 
 
 def test_route_close_summary_is_the_latest_non_logic_report():
@@ -223,7 +227,7 @@ def test_a_done_item_whose_next_came_out_empty_calls_the_planner():
     b = Board().planned().item("review", role="reviewer", next={"pass": "merge", "fail": None})
     b.item("merge", staged=True).add("REPORT", item="review", summary="fails", next=None, form={"verdict": "fail"})
     [item] = fire(b)
-    assert item.key == "planner@unblock-2" and item.payload["why"]["dead_ends"] == ["review"]
+    assert item.key == "planner@unblock-2" and item.why["dead_ends"] == ["review"]
     assert item.title == "Handle blocked items: review"
 
 
@@ -243,7 +247,7 @@ def test_a_flow_task_waits_instead_of_closing_abandoned_on_a_blocked_item():
 def test_a_flow_task_over_budget_closes_budget_limited():
     b = Board(max_cost_usd=1.0).item("a").cost(2.0)
     task = {**b.task, "flow": "f"}
-    assert on_idle(task, why_idle(task), flows={"f": object()}).status == "BUDGET_LIMITED"
+    assert on_idle(task, why_idle(task), flows={"f": object()}).outcome == "BUDGET_LIMITED"
 
 
 # -- replies (docs/design/item-threads.md) ---------------------------------------------------
@@ -258,7 +262,7 @@ def test_a_follow_up_reopens_only_its_item_not_its_done_dependants():
     b.report("a")  # the follow-up's REPORT supersedes the first; b and c stay done
     assert [item_state(b.task, k) for k in "abc"] == ["done"] * 3 and ready(b.task) == []
     [item] = fire(b)  # drained again: a new planner judges the new report
-    assert item.key == "planner@replan-2" and item.payload["why"]["basis_id"] == b.entries[-1]["id"]
+    assert item.key == "planner@replan-2" and item.why["basis_id"] == b.entries[-1]["id"]
 
 
 def test_a_reply_on_a_blocked_item_takes_it_out_of_stuck():
@@ -276,20 +280,20 @@ def test_a_retried_review_answers_its_challenge():
     assert challenges(board.entries) == []  # the retry answers it: a re-review is pending
 
 
-def test_planned_payload_carries_the_unanswered_challenge():
+def test_planned_why_carries_the_unanswered_challenge():
     board = Board().planned().item("a").item("review", role="reviewer", after=["a"]).report("a")
     board.verdict("review", "CHALLENGE", "claim is false")
     [item] = fire(board)
-    assert item.payload["why"]["challenged"] == [{"item": "review", "summary": "claim is false"}]
+    assert item.why["challenged"] == [{"item": "review", "summary": "claim is false"}]
     ok = Board().planned().item("a").report("a")
-    assert "challenged" not in fire(ok)[0].payload["why"]
+    assert "challenged" not in fire(ok)[0].why
 
 
 # -- human-seeded tasks: items added by a person, no planner item (never spawn one) ------------
 
 def test_a_human_seeded_task_resolves_when_every_item_is_done():
     res = fire(Board().item("a").item("b", after=["a"]).report("a").report("b"))
-    assert isinstance(res, Close) and res.status == "RESOLVED"
+    assert isinstance(res, Close) and res.outcome == "RESOLVED"
     assert res.summary.startswith("Every item is done or dropped.") and "- a (done)" in res.summary
 
 
@@ -328,7 +332,7 @@ def test_an_unanswered_challenge_stops_a_planned_task_closing_via_routes_done():
     b = Board().planned().item("a", next="done").item("review", role="reviewer", after=["a"])
     b.add("REPORT", item="a", summary="ok", next=["done"]).verdict("review", "CHALLENGE", "nope")
     [item] = fire(b)
-    assert item.key.startswith("planner@") and item.payload["why"]["challenged"]
+    assert item.key.startswith("planner@") and item.why["challenged"]
 
 
 # -- a director setting hands a manual task to a planner or chair -------------------------------

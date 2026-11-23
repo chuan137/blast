@@ -28,7 +28,6 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
 PROJECT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 PROJECT_FILE = "project.json"
-BOARD_FILES = ("blackboard.jsonl",)  # the pre-project layout only (migrate_legacy)
 TASK_DIR_RE = re.compile(r"^t[1-9][0-9]*$")  # the only task id: t<n>, claimed with mkdir
 
 
@@ -281,123 +280,7 @@ def resolve_project(home: Path, explicit: Optional[str] = None, cwd: Optional[An
 
 def no_project_hint(home: Path, cwd: Any) -> str:
     msg = f"no blast project for {_norm(cwd)}"
-    legacy = legacy_board(home)
-    if legacy:
-        return (f"{msg}; {home} still has a pre-project board ({legacy}). "
-                f"Move it into a project with: blast project migrate <id> --root <repo dir>")
     known = [p.id for p in list_projects(home)]
     if known:
         msg += f" (known: {', '.join(known)})"
     return msg + ". Register this directory with `blast project init <id>`, or pass --project / set $BLAST_PROJECT"
-
-
-# --------------------------------------------------------------------------- legacy layout
-
-def _nonempty(path: Path) -> bool:
-    try:
-        return path.is_file() and path.stat().st_size > 0
-    except OSError:
-        return False
-
-
-def legacy_board(home: Path) -> Optional[Path]:
-    """The pre-project blackboard.jsonl at the home root, if it holds anything."""
-    f = Path(home) / "blackboard.jsonl"
-    return f if _nonempty(f) else None
-
-
-def _legacy_items(home: Path) -> List[Path]:
-    home = Path(home)
-    items = [home / n for n in BOARD_FILES if _nonempty(home / n)]
-    refs = home / "refs"
-    if refs.is_dir():
-        items += sorted(p for p in refs.iterdir() if p.is_file())
-    return items
-
-
-def migrate_legacy(home: Path, pid: str, roots: Optional[List[str]] = None, name: Optional[str] = None,
-                   repo: Optional[Any] = None, repos: Optional[List[str]] = None) -> Dict[str, Any]:
-    """Move a pre-project home's blackboard.jsonl and refs/* into projects/<pid>/.
-
-    Files are renamed, never rewritten, so every record and every `refs/...` string stays
-    byte-identical and still resolves (refs/ moves with its board). The target project is
-    created if needed; an existing one is used only while its board and refs are empty."""
-    home = Path(home)
-    validate_id(pid)
-    norm_roots = _norm_roots(roots)
-    norm_repos = _norm_repos(repos, repo)
-    with _registry_lock(home):
-        items = _legacy_items(home)
-        if not items:
-            raise ProjectError(f"nothing to migrate: {home} has no pre-project blackboard or refs")
-        existing = list_projects(home)
-        for r in norm_roots:
-            owner = _root_owner(existing, r, exclude_id=pid)
-            if owner:
-                raise ProjectExistsError(f"{r} already belongs to project {owner.id!r}")
-
-        pdir = projects_dir(home) / pid
-        if (pdir / PROJECT_FILE).is_file():
-            p = _read_project(pdir)
-            busy = [f.name for f in (p.dir / n for n in BOARD_FILES) if _nonempty(f)]
-            if (p.dir / "refs").is_dir():
-                busy += [f"refs/{x.name}" for x in sorted((p.dir / "refs").iterdir())]
-            if p.tasks_dir.is_dir():
-                busy += [f"tasks/{x.name}" for x in sorted(p.tasks_dir.iterdir())]
-            if busy:
-                raise ProjectExistsError(
-                    f"project {pid!r} already has data ({', '.join(busy[:3])}); migrate into a new project id")
-            changed = False
-            for r in norm_roots:
-                if r not in p.roots:
-                    p.roots.append(r)
-                    changed = True
-            if name is not None and name != p.name:
-                p.name = name
-                changed = True
-            for rp in norm_repos:
-                if rp not in p.repos:
-                    p.repos.append(rp)
-                    changed = True
-            p.repo = p.repos[0] if p.repos else None
-            p.ensure_files()
-            if changed:
-                _write_project(p)
-        else:
-            pdir.mkdir(exist_ok=True)
-            p = Project(id=pid, dir=pdir, name=name or pid, repos=norm_repos,
-                        roots=norm_roots, created=time.time())
-            p.ensure_files()
-            _write_project(p)
-
-        moved: List[str] = []
-        for src in items:
-            rel = src.relative_to(home)
-            dst = p.dir / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            if src.name in BOARD_FILES and src.parent == home:
-                # Hold the old file's lock while renaming so no writer is mid-append.
-                with open(src, "a+") as f:
-                    fcntl.flock(f, fcntl.LOCK_EX)
-                    try:
-                        os.replace(src, dst)
-                    finally:
-                        fcntl.flock(f, fcntl.LOCK_UN)
-            else:
-                os.replace(src, dst)
-            moved.append(str(rel))
-
-        for n in BOARD_FILES:
-            placeholder = home / n
-            if placeholder.is_file() and not _nonempty(placeholder):
-                try:
-                    placeholder.unlink()
-                except OSError:
-                    pass
-        legacy_refs = home / "refs"
-        if legacy_refs.is_dir():
-            try:
-                legacy_refs.rmdir()
-            except OSError:
-                pass
-    return {"project": p.id, "dir": str(p.dir), "moved": moved}

@@ -5,7 +5,7 @@ import pytest
 from blast.core.common import expand_record
 from blast.core.forms import (
     BUILTIN_TEMPLATES, Field, FormRejected, Template, apply_template_diff, diff_template, get_template,
-    RESERVED_FIELDS, check_reserved, goal_title, load_templates, parse_template_id, resolve_next_value, validate_form,
+    RESERVED_FIELDS, check_reserved, load_templates, parse_template_id, resolve_next_value, validate_form,
 )
 from blast.core.items import Item
 
@@ -225,20 +225,18 @@ def test_choice_mapped_next_follows_the_form_answer():
     assert resolve_next_value({"pass": ["a", "b"]}, {"verdict": "pass"}) == ["a", "b"]
 
 
-# -- goal is the title -----------------------------------------------------------------------
+# -- the item declaration is its own record fields -------------------------------------------
 
-def test_the_title_is_the_goals_first_line():
-    assert goal_title("\n  Find the leak  \nlook at pool.py") == "Find the leak" and goal_title(None) == ""
-    long_line = ("Round 1 on t30 (simplify the blast bb CLI surface; design only, no code changes). "
-                 "Your angle: Minimalist: the fewest verbs and flags that still cover every use.")
-    assert goal_title(long_line) == "Round 1 on t30 (simplify the blast bb CLI surface; design only, no code changes)"
-    it = Item.from_record({"key": "a", "role": "explorer", "goal": "Find the leak\nin pool.py"})
-    assert it.title == "Find the leak" and it.to_fields()["goal"] == "Find the leak\nin pool.py"
-    assert "title" not in it.to_fields() and it.to_state()["title"] == "Find the leak"
-    old = Item.from_record({"key": "a", "role": "explorer", "title": "Old"})  # an old board's ITEM
-    assert old.title == "Old" and old.to_fields()["goal"] == "Old"
-    rec = expand_record({"kind": "msg", "action": "ITEM", "key": "a", "goal": "G\nmore"})
-    assert rec["title"] == "G"
+def test_an_item_declares_title_goal_constraints_and_refs_at_the_top_level():
+    it = Item.from_record({"key": "a", "role": "explorer", "title": "Find the leak", "goal": "in pool.py",
+                           "constraints": ["no new deps"], "refs": [{"type": "file", "value": "pool.py"}]})
+    assert it.to_fields() | {} == {"key": "a", "title": "Find the leak", "goal": "in pool.py",
+                                  "constraints": ["no new deps"], "refs": [{"type": "file", "value": "pool.py"}],
+                                  "role": "explorer", "model": None, "after": [], "max_attempts": 3,
+                                  "final": False, "group": None}
+    bare = Item.from_record({"key": "b", "role": "explorer", "title": "T"}).to_fields()
+    assert not {"goal", "constraints", "refs", "why", "payload"} & set(bare)
+    assert expand_record({"kind": "msg", "action": "ITEM", "key": "a", "goal": "G\nmore"}).get("title") is None
 
 
 def test_long_prose_wall_emits_structure_warning_while_structured_lists_do_not():

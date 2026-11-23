@@ -25,7 +25,7 @@ def _events(e):
 def test_concurrent_resolve_loser_leaves_no_learnings(engine):
     """A second resolver arriving after the first has committed (but before its pushes
     finish) is refused and writes nothing; the events match the committed record."""
-    engine.declare_task("t1", title="T", budget_max_turns=3)
+    engine.declare_task("t1", title="T")
     real_push = engine.push_event
     refused = []
 
@@ -50,7 +50,7 @@ def test_concurrent_resolve_loser_leaves_no_learnings(engine):
 
 
 def test_crash_after_commit_recovers_each_id_once(engine):
-    engine.declare_task("t1", title="T", budget_max_turns=3)
+    engine.declare_task("t1", title="T")
     real_push = engine.push_event
 
     def boom(*a, **kw):
@@ -120,7 +120,7 @@ def test_post_commit_window_foreign_memory_kept(tmp_path):
     """w1 has committed RESOLVE_TASK; while its pushes run, another process writes."""
     e = bound_engine(str(tmp_path), embedder=FakeEmbedder())
     e.push_event("pre-existing fact")
-    e.declare_task("t1", title="T", budget_max_turns=3)
+    e.declare_task("t1", title="T")
     real_push, state = e.push_event, {}
 
     def hooked(*a, **kw):
@@ -142,7 +142,7 @@ def test_post_commit_window_foreign_memory_kept(tmp_path):
 
 def test_spawn_concurrent_resolve_exactly_one_winner(tmp_path):
     root = str(tmp_path)
-    bound_engine(root, embedder=FakeEmbedder()).declare_task("t1", title="T", budget_max_turns=3)
+    bound_engine(root, embedder=FakeEmbedder()).declare_task("t1", title="T")
     barrier, out = ctx.Barrier(2), ctx.Queue()
     procs = [ctx.Process(target=_resolver, args=(root, n, barrier, out)) for n in ("a", "b")]
     for p in procs:
@@ -158,7 +158,7 @@ def test_spawn_concurrent_resolve_exactly_one_winner(tmp_path):
 def test_spawn_recovery_racing_recovery_and_live_pushes(tmp_path):
     root = str(tmp_path)
     e = bound_engine(root, embedder=FakeEmbedder())
-    e.declare_task("t1", title="T", budget_max_turns=3)
+    e.declare_task("t1", title="T")
     real_push = e.push_event
 
     def boom(*a, **kw):
@@ -195,7 +195,7 @@ def test_T6_blocked_writer_survives_complete_first(tmp_path):
 
     e = bound_engine(str(tmp_path), embedder=FakeEmbedder())
     e.push_event("pre-existing fact")
-    e.declare_task("t1", title="T", budget_max_turns=3)
+    e.declare_task("t1", title="T")
     real_push, state = e.push_event, {}
     ino = os.stat(e.events_file).st_ino
 

@@ -11,14 +11,13 @@ from blast.core import (
     BlastEngine,
     TaskClosedError,
     TaskExistsError,
-    TurnOrderError,
     entry_text,
     headline,
 )
 from blast.core.items import Item, ItemRejected, RoleTraits, item_state, items_of
 from blast.core.settings import read_settings
 from blast.dashboard import replay_blackboard
-from fakes import FakeEmbedder, bound_engine, legacy_decide, legacy_turn, reopen_task
+from fakes import FakeEmbedder, bound_engine, reopen_task
 
 
 @pytest.fixture
@@ -31,9 +30,8 @@ def test_declare_task_bookend_and_exist_ok(engine):
     eid = engine.declare_task(
         tid,
         title="Cache Eviction Policy",
-        target="Choose an optimal eviction policy under 16MB RAM",
+        goal="Choose an optimal eviction policy under 16MB RAM",
         constraints=["16MB RAM", "Pure Python"],
-        budget_max_turns=3,
     )
     assert eid == "t1#1"  # the task is numbered 1; its TASK_CREATED is its first event
 
@@ -48,10 +46,8 @@ def test_declare_task_bookend_and_exist_ok(engine):
     # Verify bookend on disk: no 'turn' key by default
     state = engine.get_blackboard_state(tid)
     assert state["task"] == tid
-    assert state["budget_max_turns"] == 3
-    assert state["current_turn"] == 0
-    assert state["turns_used"] == 0
-    assert state["status"] == "EXPLORING"
+    assert "budget_max_turns" not in state and "status" not in state
+    assert state["run"] == "idle" and state["outcome"] is None
 
 
 def test_tags_replay_from_declare_and_tag_entries(engine):
@@ -76,7 +72,6 @@ def test_tags_replay_from_declare_and_tag_entries(engine):
     assert state["messages"] == []
 
     # Tags are metadata: no turn is taken, and the dashboard replay agrees
-    assert state["current_turn"] == 0 and state["turns_used"] == 0
     [t] = replay_blackboard(engine.project)["tasks"]
     assert t["tags"] == ["cli", "perf"]
 
@@ -110,48 +105,47 @@ def test_tag_changes_are_idempotent_and_validated(engine):
         engine.tag_task("t33", add=["x"])
 
 
-def test_tags_change_during_pending_turn_and_on_closed_tasks(engine):
+def test_tags_change_on_open_and_on_closed_tasks(engine):
     tid = "t1"
-    engine.declare_task(tid, title="Tags", budget_max_turns=1)
-    legacy_turn(engine, tid, "PROPOSE", "Idea")
-    engine.tag_task(tid, add=["pending"])  # no TurnOrderError while awaiting the decider
-    legacy_decide(engine, tid, "STOP", "Done")
+    engine.declare_task(tid, title="Tags")
+    engine.checkpoint_task(tid, "Idea")
+    engine.tag_task(tid, add=["pending"])
     engine.resolve_task(tid, summary="Resolved")
 
     engine.tag_task(tid, add=["archived"])
     state = engine.get_blackboard_state(tid)
     assert state["tags"] == ["pending", "archived"]
-    assert state["status"] == "RESOLVED"  # tagging never reopens a task
+    assert state["outcome"] == "RESOLVED"  # tagging never reopens a task
+
+
+def _add_a(engine, tid):
+    engine.add_items(tid, [Item("a", "A", "explorer")], roles=ITEM_ROLES)
+    return "a"
 
 
 def test_checkpoint_and_bounded_turn_context_g4(engine):
     tid = "t1"
-    engine.declare_task(tid, title="Checkpoint Test", budget_max_turns=4)
+    engine.declare_task(tid, title="Checkpoint Test")
 
-    t1_id = legacy_turn(engine, tid, "PROPOSE", "Proposal 1")
-    with pytest.raises(TurnOrderError, match="awaiting a decision"):
-        engine.checkpoint_task(tid, summary="Incomplete checkpoint")
-    legacy_decide(engine, tid, "CONTINUE", "Ok")
-
-    t2_id = legacy_turn(engine, tid, "SPIKE_RESULT", "Spike 1")
-    legacy_decide(engine, tid, "CONTINUE", "Ok")
+    c1_id = engine.checkpoint_task(tid, summary="Proposal 1")
+    c2_id = engine.checkpoint_task(tid, summary="Spike 1")
 
     # Checkpoint turns 1-2 with a cumulative summary.
     c_id = engine.checkpoint_task(tid, summary="Turns 1-2: Proposal 1 verified by Spike 1.")
     assert c_id.startswith("t1.")  # readable ids: the task is numbered 1, entries are t1.<seq>
 
-    # Turn 3 occurs after the checkpoint.
-    t3_id = legacy_turn(engine, tid, "CRITIQUE", "Critique after compaction")
+    # A report after the checkpoint.
+    r_id = engine.block_item(tid, _add_a(engine, tid), "after the checkpoint")
 
     ctx = engine.get_task_turn_context(tid)
-    assert ctx["latest_summary"] == "Turns 1-2: Proposal 1 verified by Spike 1."
+    assert ctx["latest_summary"] == {"title": "Turns 1-2: Proposal 1 verified by Spike 1.", "points": []}
     # Earlier entries are represented by the checkpoint; the raw log remains intact.
     subsequent_ids = [e["id"] for e in ctx["subsequent_entries"]]
-    assert t1_id not in subsequent_ids
-    assert t2_id not in subsequent_ids
-    assert t3_id in subsequent_ids
+    assert c1_id not in subsequent_ids
+    assert c2_id not in subsequent_ids
+    assert r_id in subsequent_ids
     raw_ids = {entry["id"] for entry in engine.get_blackboard_state(tid)["entries"]}
-    assert {t1_id, t2_id}.issubset(raw_ids)
+    assert {c1_id, c2_id}.issubset(raw_ids)
 
 
 def test_checkpoint_requires_nonempty_summary(engine):
@@ -163,16 +157,15 @@ def test_checkpoint_requires_nonempty_summary(engine):
 
 def test_resolve_task_2phase_consolidation(engine):
     tid = "t1"
-    engine.declare_task(tid, title="Consolidation Test", budget_max_turns=2)
-    p_id = legacy_turn(engine, tid, "PROPOSE", "Final candidate")
-    legacy_decide(engine, tid, "STOP", "Target resolved")
+    engine.declare_task(tid, title="Consolidation Test")
+    p_id = engine.checkpoint_task(tid, "Final candidate")
 
     # Phase 1 + 2: resolve_task consolidates learnings into events.jsonl
     res_id = engine.resolve_task(
         tid,
         summary="Adopt final candidate.",
         chosen_idea_id=p_id,
-        status="RESOLVED",
+        outcome="RESOLVED",
         learnings=[
             {"summary": "NPU DMA requires 64-byte alignment", "category": "constraint", "repo": "driver"},
             {"summary": "Port 9443 is default gRPC endpoint", "category": "config", "repo": "server"},
@@ -181,7 +174,7 @@ def test_resolve_task_2phase_consolidation(engine):
     assert res_id.startswith("t1.")  # readable ids: the task is numbered 1, entries are t1.<seq>
 
     state = engine.get_blackboard_state(tid)
-    assert state["status"] == "RESOLVED"
+    assert state["outcome"] == "RESOLVED"
     assert len(state["learning_ids"]) == 2
 
     # Verify Phase 1 memories exist in events.jsonl and are queryable
@@ -194,7 +187,7 @@ def test_resolve_ref_dual_target_g3(engine, tmp_path):
     # 1. Blackboard entry reference
     tid = "t1"
     engine.declare_task(tid, title="Ref Test")
-    eid = legacy_turn(engine, tid, "PROPOSE", "Idea to reference")
+    eid = engine.checkpoint_task(tid, "Idea to reference")
     ref_b = engine.resolve_ref(eid)
     assert ref_b["type"] == "blackboard_entry"
     assert ref_b["record"]["id"] == eid
@@ -222,34 +215,32 @@ def test_resolve_ref_dual_target_g3(engine, tmp_path):
 def test_torn_line_recovery_on_blackboard(engine):
     tid = "t1"
     engine.declare_task(tid, title="Torn Line Test")
-    legacy_turn(engine, tid, "PROPOSE", "Clean idea")
+    engine.checkpoint_task(tid, "Clean idea")
 
     # Simulate process crash mid-write without trailing newline
     with open(engine.board_file("t1"), "a") as f:
-        f.write('{"task": "t1", "action": "SPIKE_')
+        f.write('{"task": "t1", "action": "CHECK')
 
     # M4: subsequent append must repair the newline so the new record is not lost
-    legacy_decide(engine, tid, "CONTINUE", "Decider after crash")
+    cid = engine.checkpoint_task(tid, "Checkpoint after crash")
     state = engine.get_blackboard_state(tid)
-    assert state["last_decider_check"]["verdict"] == "CONTINUE"
+    assert state["latest_checkpoint"]["id"] == cid
 
 
 def test_dashboard_replay_compatibility(engine):
     tid = "t1"
-    engine.declare_task(tid, title="Dashboard Compatibility", budget_max_turns=3)
-    p_id = legacy_turn(engine, tid, "PROPOSE", "Prop", refs=["refs/b_spec.md"])
-    legacy_decide(engine, tid, "CONTINUE", "Next")
-    legacy_turn(engine, tid, "SPIKE_RESULT", "Spike")
-    legacy_decide(engine, tid, "STOP", "Done")
+    engine.declare_task(tid, title="Dashboard Compatibility")
+    engine.checkpoint_task(tid, "Prop", refs=[{"type": "file", "value": "refs/t1/b_spec.md"}])
+    engine.checkpoint_task(tid, "Spike")
     engine.resolve_task(tid, summary="All good")
 
     # Verify blast.dashboard.replay_blackboard parses the file without errors
     dash_state = replay_blackboard(engine.project)
     assert len(dash_state["tasks"]) >= 1
     t = next(x for x in dash_state["tasks"] if x["id"] == tid)
-    assert t["status"] == "RESOLVED"
-    assert t["total_turns"] == 2
-    assert "refs/b_spec.md" in t["files"]
+    assert t["outcome"] == "RESOLVED"
+    assert t["total_entries"] == 3
+    assert "refs/t1/b_spec.md" in t["files"]
 
 
 def test_bb1_resolve_task_pre_validation_prevents_orphan_learnings(engine):
@@ -267,8 +258,7 @@ def test_bb1_resolve_task_pre_validation_prevents_orphan_learnings(engine):
     # 2. Resolving already closed task raises TaskClosedError without pushing duplicate events
     tid = "t1"
     engine.declare_task(tid, title="Closed Guard")
-    legacy_turn(engine, tid, "PROPOSE", "Solution")
-    legacy_decide(engine, tid, "STOP", "Done")
+    engine.checkpoint_task(tid, "Solution")
     engine.resolve_task(
         tid,
         summary="Initial resolution",
@@ -279,7 +269,7 @@ def test_bb1_resolve_task_pre_validation_prevents_orphan_learnings(engine):
         events_before = [json.loads(line) for line in f if line.strip()]
     assert len(events_before) == 1
 
-    with pytest.raises(TaskClosedError, match="already RESOLVED"):
+    with pytest.raises(TaskClosedError, match=r"already closed \(RESOLVED\)"):
         engine.resolve_task(
             tid,
             summary="Second illegal resolution",
@@ -294,9 +284,8 @@ def test_bb1_resolve_task_pre_validation_prevents_orphan_learnings(engine):
 def test_bb2_reopen_and_re_resolve_learning_ids_and_cleared_fields(engine):
     """BB2: Reopen + re-resolve must clear stale fields and produce distinct learning IDs."""
     tid = "t1"
-    engine.declare_task(tid, title="Reopen Test", budget_max_turns=1)
-    p_id = legacy_turn(engine, tid, "PROPOSE", "Candidate 1")
-    legacy_decide(engine, tid, "STOP", "Close turn 1")
+    engine.declare_task(tid, title="Reopen Test")
+    p_id = engine.checkpoint_task(tid, "Candidate 1")
 
     # Resolution 1
     engine.resolve_task(
@@ -306,25 +295,20 @@ def test_bb2_reopen_and_re_resolve_learning_ids_and_cleared_fields(engine):
         learnings=[{"summary": "Learning from round 1"}],
     )
     state1 = engine.get_blackboard_state(tid)
-    assert state1["status"] == "RESOLVED"
+    assert state1["outcome"] == "RESOLVED"
     assert state1["conclusion"] == "Resolution 1 conclusion"
     assert state1["chosen_idea_id"] == p_id
     assert len(state1["learning_ids"]) == 1
     lid1 = state1["learning_ids"][0]
 
-    # Reopen the task: a TASK_UPDATED event with status EXPLORING
+    # A person reopens the task: set --run running leaves closed and removes the outcome
     reopen_task(engine, tid)
 
     state_reopened = engine.get_blackboard_state(tid)
-    assert state_reopened["status"] == "EXPLORING"
-    assert state_reopened["halted_by_decider"] is False
-    assert state_reopened["conclusion"] is None
-    assert state_reopened["chosen_idea_id"] is None
-    assert state_reopened["learning_ids"] == []
+    assert (state_reopened["run"], state_reopened["outcome"]) == ("running", None)
 
     # Turn 2 in round 2
-    s_id = legacy_turn(engine, tid, "SPIKE_RESULT", "Spike round 2")
-    legacy_decide(engine, tid, "STOP", "Close turn 2")
+    s_id = engine.checkpoint_task(tid, "Spike round 2")
 
     # Resolution 2
     engine.resolve_task(
@@ -334,7 +318,7 @@ def test_bb2_reopen_and_re_resolve_learning_ids_and_cleared_fields(engine):
         learnings=[{"summary": "Learning from round 2"}],
     )
     state2 = engine.get_blackboard_state(tid)
-    assert state2["status"] == "RESOLVED"
+    assert state2["outcome"] == "RESOLVED"
     assert state2["conclusion"] == "Resolution 2 conclusion"
     assert state2["chosen_idea_id"] == s_id
     assert len(state2["learning_ids"]) == 1
@@ -361,7 +345,8 @@ def test_headline_is_first_line_or_first_sentence():
 
 
 def test_entry_text_is_the_summary_or_an_event_description():
-    assert entry_text({"kind": "msg", "action": "PROPOSE", "summary": " Gist.\n\nMore. "}) == "Gist.\n\nMore."
+    assert entry_text({"kind": "msg", "action": "CHECKPOINT", "summary": {"title": "Gist.", "points": ["More."]}}) \
+        == "Gist.\n- More."
     run = {"kind": "event", "action": "AGENT_STARTED", "role": "explorer", "pid": 7, "item": "a", "model": "haiku"}
     assert entry_text(run) == "explorer run started (pid 7, item a, haiku)"
     assert entry_text({"kind": "event", "action": "TASK_UPDATED", "changes": {"tags": ["a", "b"]},
@@ -446,7 +431,7 @@ def test_add_items_writes_one_item_per_new_key_and_is_idempotent(engine):
     assert engine.add_items(tid, [_it("a"), _it("b", after=("a",))], roles=ITEM_ROLES) == ["a", "b"]
     t = engine.get_blackboard_state(tid)
     a = t["entries"][-2]
-    assert a["action"] == "ITEM" and a["summary"] == "do a" and a["author"] == "agent"
+    assert a["action"] == "ITEM" and a["title"] == "do a" and "summary" not in a and a["author"] == "agent"
     assert list(items_of(t["entries"])) == ["a", "b"]
     assert _patch(engine, tid, a["id"]) == {"a": {"state": "open", "attempts": 0, "turns": 0, "cost_usd": 0.0}}
     assert all(p["kind"] == "event" and p["action"] == "ITEM_UPDATED" and p["author"] == "agent" for p in t["patches"])
@@ -484,7 +469,7 @@ def test_drop_items_takes_dependants(engine):
     did = engine.drop_items(tid, ["a"], "Not needed.", author="human")
     rec = engine.get_blackboard_state(tid)["entries"][-1]
     assert rec["id"] == did and rec["action"] == "DROP"
-    assert rec["keys"] == ["a", "b", "c"] and rec["summary"] == "Not needed."
+    assert rec["keys"] == ["a", "b", "c"] and rec["summary"] == {"title": "Not needed.", "points": []}
     assert _patch(engine, tid, did) == {k: {"state": "dropped"} for k in "abc"}
     # Everything named is dropped already: nothing to write.
     before = _bytes(engine)
@@ -512,7 +497,7 @@ def test_retry_only_a_blocked_item(engine):
     engine.block_item(tid, "a", "Cannot reach the server.")
     rid = engine.retry_item(tid, "a", author="human")
     rec = engine.get_blackboard_state(tid)["entries"][-1]
-    assert rec["id"] == rid and (rec["action"], rec["item"], rec["summary"]) == ("RETRY", "a", "retry a")
+    assert rec["id"] == rid and (rec["action"], rec["item"], rec["summary"]["title"]) == ("RETRY", "a", "retry a")
     assert "prompt" not in rec  # a plain retry writes the RETRY as before
     assert _patch(engine, tid, rid) == {"a": {"state": "open", "block": None}}
     assert item_state(engine.get_blackboard_state(tid), "a") == "ready"
@@ -528,7 +513,7 @@ def test_retry_with_a_prompt_stores_the_note_on_the_retry(engine):
     entries = engine.get_blackboard_state(tid)["entries"]
     rec = entries[-1]
     assert rec["id"] == rid and (rec["action"], rec["item"]) == ("RETRY", "a")
-    assert rec["prompt"] == "The server is up again; use port 8080." and rec["summary"] == "retry a"
+    assert rec["prompt"] == "The server is up again; use port 8080." and rec["summary"]["title"] == "retry a"
     assert entries[:len(before)] == before and blocked in entries  # append-only: past entries untouched
     engine.block_item(tid, "a", "again")
     assert "prompt" not in engine.get_blackboard_state(tid)["entries"][-1]
@@ -545,7 +530,7 @@ def test_block_item_validate_callback_and_states(engine):
     assert seen == [tid] and _bytes(engine) == before
     bid = engine.block_item(tid, "a", "No access.", validate=lambda t: True)
     rec = engine.get_blackboard_state(tid)["entries"][-1]
-    assert rec["id"] == bid and (rec["item"], rec["summary"]) == ("a", "No access.")
+    assert rec["id"] == bid and (rec["item"], rec["summary"]["title"]) == ("a", "No access.")
     assert _patch(engine, tid, bid) == {"a": {"state": "blocked", "block": bid}}
     with pytest.raises(ItemRejected, match="already blocked"):
         engine.block_item(tid, "a", "Again.")
@@ -563,7 +548,7 @@ def test_a_human_item_stays_open_through_its_replies_until_it_is_resolved(engine
     t = engine.get_blackboard_state(tid)
     rec = t["entries"][-1]
     assert rec["id"] == rid and rec["action"] == "HUMAN_REPLY"
-    assert (rec["item"], rec["summary"], rec["reject"]) == ("q", "Use port 9443.", False)
+    assert (rec["item"], rec["summary"]["title"], rec["reject"]) == ("q", "Use port 9443.", False)
     assert rec["fresh"] is False and rec["refs"] == [] and rec["open"] is True
     assert item_state(t, "q") == "waiting"                      # a reply is a turn of the conversation
     assert _patch(engine, tid, rid) == {"q": {"comment": rid}}  # and changes no state
@@ -635,7 +620,7 @@ def test_a_person_closes_a_human_item_with_a_report(engine):
     engine.add_items(tid, [_it("q", "human"), _it("r", "human")], roles=ITEM_ROLES)
     rid = engine.report_item(tid, "q", "Use 9443; keep the pool at 10.", roles=ITEM_ROLES, author="Chuan")
     rec = engine.get_blackboard_state(tid)["entries"][-1]
-    assert (rec["id"], rec["action"], rec["summary"], rec["author"]) == (rid, "REPORT", "Use 9443; keep the pool at 10.", "Chuan")
+    assert (rec["id"], rec["action"], rec["summary"]["title"], rec["author"]) == (rid, "REPORT", "Use 9443; keep the pool at 10.", "Chuan")
     assert item_state(engine.get_blackboard_state(tid), "q") == "done"
     with pytest.raises(ItemRejected, match="already done"):
         engine.report_item(tid, "q", "Again.", roles=ITEM_ROLES, author="Chuan")
@@ -744,9 +729,11 @@ def test_reply_task_refs_come_from_the_tokens(engine):
     engine.add_items(tid, [_it("a"), _it("lru"), _it("b")], roles=ITEM_ROLES)
     text = ("See @lru, then @b. and @lru again; mail me@b, ignore @ghost. Read [[refs/notes.md]] and "
             "[[ e_12 ]], [[]].")
-    engine.reply_task(tid, text, item="a", refs=["m_1"])
+    engine.reply_task(tid, text, item="a", refs=[{"type": "record", "value": "t1.1"}])
     rec = engine.get_blackboard_state(tid)["entries"][-1]
-    assert rec["refs"] == ["m_1", "@lru", "@b", "refs/notes.md", "e_12"]
+    # [[REF]] tokens become typed refs; @KEY mentions stay in the text
+    assert rec["refs"] == [{"type": "record", "value": "t1.1"}, {"type": "file", "value": "refs/notes.md"},
+                           {"type": "memory", "value": "e_12"}]
 
 
 def test_reply_task_reject_needs_a_gated_item(engine):
@@ -759,10 +746,11 @@ def test_reply_task_reject_needs_a_gated_item(engine):
 def test_worker_report_marks_the_item_done(engine):
     tid = _items_task(engine)
     engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
-    rid = _report(engine, tid, "a", "Found it.", refs=["refs/x.md"], author="claude-explorer")
+    ref = {"type": "file", "value": "refs/t1/x.md"}
+    rid = _report(engine, tid, "a", "Found it.", refs=[ref], author="claude-explorer")
     t = engine.get_blackboard_state(tid)
     rec = t["entries"][-1]
-    assert rec["id"] == rid and (rec["action"], rec["item"], rec["refs"]) == ("REPORT", "a", ["refs/x.md"])
+    assert rec["id"] == rid and (rec["action"], rec["item"], rec["refs"]) == ("REPORT", "a", [ref])
     assert "items" not in rec and item_state(t, "a") == "done"
     assert _patch(engine, tid, rid) == {
         "a": {"state": "done", "result": rid,
@@ -920,26 +908,27 @@ def test_director_close_resolves_the_task_in_the_same_append(engine):
     engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
     engine.block_item(tid, "a", "x")
     rid = _report(engine, tid, p, "Goal met.",
-                  close={"status": "resolved", "learnings": [{"summary": "Port 9443 is free on CI."}]})
+                  close={"outcome": "resolved", "learnings": [{"summary": "Port 9443 is free on CI."}]})
     t = engine.get_blackboard_state(tid)
     rep, drop, res = t["entries"][-3:]
     assert rep["id"] == rid and rep["close"] == "RESOLVED"
     assert drop["action"] == "DROP" and drop["keys"] == ["a"]
-    assert res["action"] == "RESOLVE_TASK" and res["status"] == "RESOLVED" and res["summary"] == "Goal met."
-    assert rid in res["refs"] and len(res["learning_ids"]) == 1 and res["learning_ids"][0] in res["refs"]
-    assert t["status"] == "RESOLVED"
+    assert res["action"] == "RESOLVE_TASK" and res["outcome"] == "RESOLVED" and res["summary"]["title"] == "Goal met."
+    assert {"type": "record", "value": rid} in res["refs"] and len(res["learning_ids"]) == 1
+    assert {"type": "memory", "value": res["learning_ids"][0]} in res["refs"]
+    assert t["outcome"] == "RESOLVED"
     pushed = [json.loads(line) for line in Path(engine.events_file).read_text().splitlines() if line.strip()]
     assert [(e["id"], e["summary"]) for e in pushed] == [(res["learning_ids"][0], "Port 9443 is free on CI.")]
 
 
 def test_director_close_rules(engine):
     tid, p = _with_planner(engine)
-    with pytest.raises(ItemRejected, match="close status"):
+    with pytest.raises(ItemRejected, match="close outcome"):
         _report(engine, tid, p, close="DONE")
     with pytest.raises(ItemRejected, match="may not add or retry"):
         _report(engine, tid, p, close="RESOLVED", items=[_it("x")])
     _report(engine, tid, p, close="ABANDONED")
-    assert engine.get_blackboard_state(tid)["status"] == "ABANDONED"
+    assert engine.get_blackboard_state(tid)["outcome"] == "ABANDONED"
 
 
 def test_final_director_report_must_close(engine):
@@ -947,7 +936,7 @@ def test_final_director_report_must_close(engine):
     with pytest.raises(ItemRejected, match="final"):
         _report(engine, tid, p, items=[_it("x")])
     _report(engine, tid, p, "Out of budget.", close="BUDGET_LIMITED")
-    assert engine.get_blackboard_state(tid)["status"] == "BUDGET_LIMITED"
+    assert engine.get_blackboard_state(tid)["outcome"] == "BUDGET_LIMITED"
 
 
 def test_worktree_flag_round_trips(engine):
@@ -981,21 +970,6 @@ def test_patches_are_no_part_of_the_record_stream(engine):
     assert task["items"][0]["state"] == "blocked"
     from blast.core.blackboard import event_text
     assert event_text(t["patches"][-1]) == f"item a: state=blocked, block={t['entries'][-1]['id']}"
-
-
-def test_an_item_from_before_patches_gets_none(engine):
-    from blast.core.items import fold
-    tid = _items_task(engine)
-    with open(engine.board_file("t1"), "a") as f:  # an old board: the ITEM is there, no state was ever stored
-        f.write(json.dumps({"id": "t1.1", "task": tid, "kind": "msg", "action": "ITEM", "author": "agent",
-                            "summary": "do old", "key": "old", "title": "do old", "role": "explorer",
-                            "timestamp": 1.0}) + "\n")
-    engine.block_item(tid, "old", "No access.")
-    engine.add_items(tid, [_it("new")], roles=ITEM_ROLES)
-    t = engine.get_blackboard_state(tid)
-    assert item_state(t, "old") == "blocked" and [p["item"] for p in t["patches"]] == ["new"]
-    folded = fold(t["entries"] + t["patches"])
-    assert "state" not in folded["old"] and folded["new"]["state"] == "open"
 
 
 def _tasks(eng):

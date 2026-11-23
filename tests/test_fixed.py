@@ -8,6 +8,7 @@ from blast.core.items import Item, why_idle
 from blast.flows import item, par, retry, seq, switch, when
 from blast.harness.flowspec import FLOWS, next_items, reports_of
 from blast.harness.handlers import Close, Wait, on_idle
+from fakes import patches_for
 from test_handlers import Board
 from test_planned import _actions, _eng, _no_handler_errors, _scheduler, _status, _wait, home  # noqa: F401
 
@@ -17,7 +18,7 @@ def leaf(key, **kw):
 
 
 A, B, C, D, E = (leaf(k) for k in "abcde")
-SAYS_YES = lambda r: r.summary("a") == "yes"  # noqa: E731
+SAYS_YES = lambda r: (r.summary("a") or {}).get("title") == "yes"  # noqa: E731
 BRANCHY = seq(A, when(SAYS_YES, B, C), D)
 THEN_B, ELSE_C = "when.1.then/b", "when.1.else/c"
 
@@ -31,7 +32,7 @@ class FlowBoard(Board):
 
     @property
     def task(self):
-        return {"entries": self.entries, "max_cost_usd": self.max_cost_usd, "flow": self.flow}
+        return {"entries": self.entries, "patches": patches_for(self.entries), "max_cost_usd": self.max_cost_usd, "flow": self.flow}
 
     def add_items(self, items):
         for it in items:
@@ -39,7 +40,7 @@ class FlowBoard(Board):
         return self
 
     def done(self, key, summary="done"):
-        return self.add("REPORT", item=key, summary=summary)
+        return self.add("REPORT", item=key, summary={"title": summary, "points": []})
 
 
 def idle(flows, board):
@@ -95,7 +96,7 @@ def test_a_false_when_without_otherwise_is_skipped_in_the_same_call():
     assert graph(idle(h, board)) == {"d": ()}
     nothing_after = fixed(seq(A, when(SAYS_YES, B)))
     board = FlowBoard().add_items(idle(nothing_after, FlowBoard())).done("a", "no")
-    assert idle(nothing_after, board).status == "RESOLVED"
+    assert idle(nothing_after, board).outcome == "RESOLVED"
 
 
 def test_a_skipped_branch_point_stays_decided_when_later_reports_would_flip_it():
@@ -107,7 +108,7 @@ def test_a_skipped_branch_point_stays_decided_when_later_reports_would_flip_it()
     nxt = idle(h, board)
     assert graph(nxt) == {"c": (), "d": ("c",)}
     board.add_items(nxt).done("c").done("d")
-    assert idle(h, board).status == "RESOLVED"
+    assert idle(h, board).outcome == "RESOLVED"
 
 
 def test_nested_branch_points_take_one_idle_each():
@@ -120,7 +121,7 @@ def test_nested_branch_points_take_one_idle_each():
     third = idle(h, board)
     assert graph(third) == {"when.1.then/when.1.then/c": (), "d": ("when.1.then/when.1.then/c",)}
     board.add_items(third).done("when.1.then/when.1.then/c").done("d")
-    assert idle(h, board).status == "RESOLVED"
+    assert idle(h, board).outcome == "RESOLVED"
 
 
 def test_a_branch_inside_par_is_decided_when_the_other_arms_are_done():
@@ -133,7 +134,7 @@ def test_a_branch_inside_par_is_decided_when_the_other_arms_are_done():
 
 
 def test_switch_takes_the_matching_case_else_the_default_else_nothing():
-    pick = lambda r: r.summary("a")  # noqa: E731
+    pick = lambda r: r.summary("a")["title"]  # noqa: E731
 
     def after_a(flow, says):
         h = fixed(flow)
@@ -158,7 +159,7 @@ def test_a_dropped_item_takes_the_flow_items_that_would_wait_for_it():
     board = FlowBoard().add_items(idle(h, FlowBoard()))
     assert graph(items_on(board)) == {"a": (), "par.1/b": ("a",), "par.1/c": ("a",)}
     board.add("DROP", keys=["par.1/b"], reason="not needed").done("a").done("par.1/c")
-    assert idle(h, board).status == "RESOLVED"
+    assert idle(h, board).outcome == "RESOLVED"
 
 
 def test_the_handler_is_a_function_of_the_board():
@@ -180,7 +181,7 @@ def test_close_status_follows_why(make, status):
     if status == "WAIT":    # a blocked item stops the flow for a person, it no longer closes the task
         assert isinstance(result, Wait) and "a: no access" in result.reason
     else:
-        assert isinstance(result, Close) and result.status == status
+        assert isinstance(result, Close) and result.outcome == status
 
 
 def test_unknown_flow_and_raising_predicate_raise():
@@ -194,10 +195,10 @@ def test_unknown_flow_and_raising_predicate_raise():
 def test_reports_map_full_keys_to_the_record_that_made_the_item_done():
     board = FlowBoard().add_items([Item(key="par.1/b", title="b", role=EXPLORER),
                                    Item(key="q", title="ask", role="human"), Item(key="z", title="z", role=EXPLORER)])
-    board.done("par.1/b", "found it").add("HUMAN_REPLY", item="q", text="go").add("DROP", keys=["z"], reason="x")
+    board.done("par.1/b", "found it").add("HUMAN_REPLY", item="q", summary={"title": "go", "points": []}).add("DROP", keys=["z"], summary={"title": "x", "points": []})
     r = reports_of(board.task)
     assert set(r) == {"par.1/b", "q"} and r.dropped == {"z"}
-    assert r.summary("b") == "found it" and r.summary("q") == "go" and r.report("missing") is None
+    assert r.summary("b")["title"] == "found it" and r.summary("q")["title"] == "go" and r.report("missing") is None
     with pytest.raises(TypeError):
         r["q"]["text"] = "changed"
 
@@ -236,7 +237,7 @@ def test_a_fixed_task_runs_its_flow_to_resolved(home, branchy, says, branch):
     assert agents.log == ["a", branch, "d"]
     assert [i["key"] for i in _actions(eng, "t1", "ITEM")] == ["a", branch, "d"]
     [resolved] = _actions(eng, "t1", "RESOLVE_TASK")
-    assert resolved["summary"] == "Flow branchy is done." and resolved["author"] == "blast"
+    assert resolved["summary"] == {"title": "Flow branchy is done.", "points": []} and resolved["author"] == "blast"
     assert _no_handler_errors(eng)
 
 
@@ -255,7 +256,7 @@ def test_a_blocked_item_stops_the_fixed_task_for_a_person(home, branchy):
     finally:
         d.stop()
     assert agents.log == ["a"]
-    assert _status(eng) == "EXPLORING" and not _actions(eng, "t1", "RESOLVE_TASK")   # it waits, nothing closes it
+    assert _status(eng) == "OPEN" and not _actions(eng, "t1", "RESOLVE_TASK")   # it waits, nothing closes it
     assert _no_handler_errors(eng)
 
 
@@ -285,7 +286,7 @@ def test_an_unknown_flow_is_a_handler_error(home):
         assert d.scan() == []
     finally:
         d.stop()
-    assert _actions(eng, "t1", "HARNESS_STEP") == [] and _status(eng) == "EXPLORING"  # logged, not written
+    assert _actions(eng, "t1", "HARNESS_STEP") == [] and _status(eng) == "OPEN"  # logged, not written
     assert d.scan() == []  # and skipped until a newer record lands
 
 

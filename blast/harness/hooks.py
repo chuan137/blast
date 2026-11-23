@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from ..agents import EXPLORER, PLANNER
 from ..agents.traits import default_role_traits
 from ..core import BlastEngine
+from ..core.forms import RESERVED_FIELDS
 from ..core.items import HUMAN_ROLE, RoleTraits, folded, in_comment_turn, item_schema, items_of, stored_state, waits_how
 
 
@@ -47,7 +48,7 @@ def _required_flags(item: Any) -> str:
     except ValueError:
         return ""
     return "".join(" " + field_flag(f.to_dict()) for f in fields
-                   if f.fill == "agent" and f.required and f.name not in ("summary", "refs", "goal"))
+                   if f.fill == "agent" and f.required and f.name not in RESERVED_FIELDS)
 
 
 def item_owed(t: Dict[str, Any], task: str, key: str,
@@ -55,7 +56,7 @@ def item_owed(t: Dict[str, Any], task: str, key: str,
     """Why the run of item ``key`` on ``task`` may not stop yet, or None: the task is open and
     the item has neither a REPORT, a BLOCKED nor a YIELD (and was not dropped). A ``human`` item owes
     nothing: it only ever runs comment turns, which answer a person and change nothing on the board."""
-    if t["status"] != "EXPLORING":
+    if t["run"] == "closed":
         return None
     item = items_of(t.get("entries") or []).get(key)
     fit = folded(t).get(key) or {}
@@ -66,10 +67,10 @@ def item_owed(t: Dict[str, Any], task: str, key: str,
         return None  # done, blocked or dropped
     traits = (roles if roles is not None else default_role_traits()).get(item.role)
     if traits is not None and traits.directs:
-        ends = ("`blast bb report --summary \"...\"` with `--items '[...]'`, `--retry KEY` or "
+        ends = ("`blast bb report --summary \"TITLE\" [--point \"...\"]` with `--items '[...]'`, `--retry KEY` or "
                 "`--close STATUS` (or `blast bb report --blocked --reason \"...\"` if you cannot decide)")
     else:
-        ends = (f"`blast bb report --summary \"...\"{_required_flags(item)}` when its success criterion is met (the diff is recorded for you), or "
+        ends = (f"`blast bb report --summary \"TITLE\" [--point \"...\"]{_required_flags(item)}` when its success criterion is met (the diff is recorded for you), or "
                 "`blast bb yield` (or `blast bb ask \"...\"` for a person) when the form needs other results first, or "
                 "`blast bb report --blocked --reason \"...\"` when it cannot be met")
     return f"{task} item {key!r} has no REPORT, no BLOCKED and no YIELD. End it with {ends}."

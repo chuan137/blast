@@ -20,11 +20,3 @@ class TaskExistsError(ValueError):
 
 class TaskClosedError(ValueError):
     """An operation was attempted on a task that is resolved, abandoned, budget-limited, or halted."""
-
-
-class TurnOrderError(ValueError):
-    """Turn lifecycle invariant was violated (e.g. action when awaiting decision or invalid turn order)."""
-
-
-class RunConflictError(ValueError):
-    """Legacy scheduler-conflict error; run assignment is now external to the board."""

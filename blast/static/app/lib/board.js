@@ -36,7 +36,7 @@ export function sortTasksByActivity(tasks) {
 }
 
 // ---- Item tasks: tasks with work items or auto/manual/fixed tasks (docs/design/work-items.md) --
-export function isAutoParent(t) { return !!t.auto && !t.parent; }
+export function isAutoParent(t) { return (t.run === 'running' || t.run === 'paused') && !t.parent; }
 
 export function isPlanTask(t) { return isAutoParent(t) || itemsOf(t).length > 0 || t.kind === 'manual' || t.kind === 'fixed'; }
 
@@ -121,10 +121,10 @@ export function planItems(task) {
   return items;
 }
 
-// An ASK / YIELD folds too: they belong to their item (a run's question or delegation, or one written outside a run)
-export const FOLDED = { REPORT: 1, BLOCKED: 1, HUMAN_REPLY: 1, APPROVE: 1, RESOLVE: 1, RETRY: 1, ASK: 1, YIELD: 1 };
+// A YIELD folds too: it belongs to its item (a run's delegation, or one written outside a run)
+export const FOLDED = { REPORT: 1, BLOCKED: 1, HUMAN_REPLY: 1, RETRY: 1, YIELD: 1 };
 
-export const QUIET = { DROP: 1, HOLD: 1, RELEASE: 1 };
+export const QUIET = { DROP: 1 };
 
 export function storyState(it) {
   var s = itemStateKey(it);
@@ -144,9 +144,8 @@ export function subthreadOf(task, it) {
 
 // A comment turn (work.kind 'comment'): the agent answers a person's comment in the item's thread. It is not
 // an attempt at the item; the thread line counts it as a reply.
-export function isCommentRun(r, startWork) {
-  var w = (r && r.work) || (startWork && r && startWork[r.started]) || null;
-  return !!(w && w.kind === 'comment');
+export function isCommentRun(r) {
+  return !!(r && r.work && r.work.kind === 'comment');
 }
 
 export function storyItems(task) {
@@ -158,18 +157,10 @@ export function storyItems(task) {
     var ts = e.timestamp || 0;
     return e.author === r.author && ts >= (r.started_at || 0) - 1 && ts <= (r.finished_at ? r.finished_at + 1 : Infinity);
   };
-  var cards = [], startItem = {}, startWork = {};  // a server older than run.item / run.work: read AGENT_STARTED
-  eventsOf(task).forEach(function(e) {
-    if (e.action !== 'AGENT_STARTED') return;
-    if (e.item) startItem[e.id] = e.item;
-    if (e.work) startWork[e.id] = e.work;
-  });
   runs.forEach(function(r) {
-    var key = r.item || startItem[r.started];
-    var b = key && byKey[key];
-    if (b && isCommentRun(r, startWork)) b.turns.push(r);
+    var b = r.item && byKey[r.item];
+    if (b && isCommentRun(r)) b.turns.push(r);
     else if (b) b.runs.push(r);
-    else cards.push({ kind: 'card', ts: r.started_at || 0, run: r, owner: task, rows: [] });
   });
   entriesOf(task).forEach(function(e) {
     if (e.action === 'ITEM') { used[e.id] = 1; return; }
@@ -180,7 +171,6 @@ export function storyItems(task) {
       return byKey[k].runs.concat(byKey[k].turns).some(function(r) { if (within(r, e)) { owner = byKey[k]; return true; } });
     });
     if (owner) { owner.entries.push(e); used[e.id] = 1; return; }
-    cards.some(function(c) { if (within(c.run, e)) { c.rows.push({ e: e, t: task }); used[e.id] = 1; return true; } });
   });
   var topAncestor = function(key) {
     var cur = byKey[key] && byKey[key].it, anc = null, steps = 0;
@@ -223,7 +213,7 @@ export function storyItems(task) {
     } else if (b.entries.length) {
       // what it said with no run of its own (a report or question written outside a run) dates it; else a
       // person answered or blocked it
-      var said = b.entries.filter(function(e) { return e.action === 'REPORT' || e.action === 'BLOCKED' || e.action === 'ASK'; })[0];
+      var said = b.entries.filter(function(e) { return e.action === 'REPORT' || e.action === 'BLOCKED'; })[0];
       b.ts = (said || b.entries[b.entries.length - 1]).timestamp || 0;
     }
     // A yielded child item belongs to its parent's subthread (not the top-level main stream). If it currently
@@ -236,7 +226,7 @@ export function storyItems(task) {
       }
       return;
     }
-    // Legacy boards: a question under a message hangs after that message via `under`
+    // a question under a message hangs after that message via `under`
     var parent = subthreadOf(task, b.it);
     if (parent) { (nested[parent] = nested[parent] || []).push(b); return; }
     if (b.runs.length) {
@@ -247,7 +237,6 @@ export function storyItems(task) {
     past.push(b);
   });
   Object.keys(embedded).forEach(function(k) { if (byKey[k]) byKey[k].embedded = embedded[k]; });
-  cards.forEach(function(c) { past.push(c); });
   timelineOf(task).forEach(function(e) {
     if (used[e.id] || e.action === 'TASK_CREATED') return;
     past.push({ kind: QUIET[e.action] ? 'quiet' : 'entry', ts: e.timestamp || 0, e: e });
@@ -274,13 +263,12 @@ export function lastOf(list, action) {
   return null;
 }
 
-// A person's actions on an item, by state: an answer box (human item), Approve / Reject
-// (waiting for approval), Reply / Drop (blocked: a reply clears the block and resumes the session;
+// A person's actions on an item, by state: an answer box (human item), Reply / Drop (blocked: a reply clears the block and resumes the session;
 // the dashboard no longer writes RETRY). POST /api/items/<action>.
 export function itemActions(it) {
   // a question for a person: talk it over (reply), close it when it is good (resolve), or refuse it
   // an item that waits for a person is a thread root: Reply is a comment, Resolve closes it with a note
-  if (it.waits_for === 'answer' || it.waits_for === 'approval') return ['reply', 'resolve', 'reject'];
+  if (it.waits_for === 'answer') return ['reply', 'resolve', 'reject'];
   if (it.state === 'blocked') return ['reply', 'drop'];
   return [];
 }
@@ -294,7 +282,7 @@ export function itemActionBody(action, text) {
   return {};
 }
 
-// Files an entry touches: refs it cites, plus files it says it modified.
+// Files an entry touches: the file refs it cites, plus files it says it modified.
 export function entryFiles(entry) {
   var out = [], seen = {};
   function add(path, modified) {
@@ -306,10 +294,9 @@ export function entryFiles(entry) {
   [].concat(entry.files_modified || [], entry.changed_files || []).forEach(function(f) {
     add(typeof f === 'object' && f ? f.path : f, true);
   });
-    if (!['PROPOSE', 'SPIKE_RESULT', 'CRITIQUE'].includes(entry.action)
-      && entry.data && typeof entry.data.file === 'string') add(entry.data.file, true);
-  (entry.refs || []).forEach(function(r) {
-    if (typeof r === 'string' && (r.includes('/') || /\.[a-z0-9]+$/i.test(r))) add(r, false);
+    if (entry.data && typeof entry.data.file === 'string') add(entry.data.file, true);
+  (entry.refs || []).forEach(function(r) {   // typed refs: only a file ref names a file
+    if (r && typeof r === 'object' && r.type === 'file') add(r.value, false);
   });
   return out;
 }
@@ -317,31 +304,16 @@ export function entryFiles(entry) {
 // What kind of message an entry is, as a word and a colored tick
 export function entryKind(entry) {
   var a = entry.action || '';
-  if (a === 'PROPOSE') {
-    var links = entry.links || [];
-    var refines = links.some(function(link) { return link.relation === 'refines'; }) || (!links.length && entry.parent_id);
-    return { label: refines ? 'revised proposal' : 'proposal', tick: 'var(--accent-blue)' };
-  }
-  if (a === 'SPIKE_RESULT') return { label: 'spike result', tick: 'var(--accent-purple)' };
-  if (a === 'CRITIQUE') {
-    var ct = String(entry.critique_type || '').toUpperCase();
-    if (ct === 'ENDORSEMENT') return { label: 'endorsement', tick: 'var(--accent-green)' };
-    if (ct === 'CHALLENGE') return { label: 'challenge', tick: 'var(--accent-amber)' };
-    return { label: 'critique', tick: 'var(--accent-amber)' };
-  }
   if (a === 'REPORT') return { label: 'report', tick: 'var(--accent-green)' };
   if (a === 'BLOCKED') return { label: '✕ blocked', tick: 'var(--accent-amber)' };
   if (a === 'HUMAN_REPLY') return { label: 'reply', tick: 'var(--accent-blue)' };
   if (a === 'RESOLVE_TASK') {
-    var st = entry.status || 'RESOLVED';
+    var st = entry.outcome || 'RESOLVED';
     return { label: 'closed · ' + statusLabel(st).toLowerCase(),
              tick: st === 'RESOLVED' ? 'var(--accent-green)' : st === 'BUDGET_LIMITED' ? 'var(--accent-amber)' : 'var(--text-faint)' };
   }
   return { label: a.toLowerCase().replace(/_/g, ' ') || 'entry', tick: '' };
 }
-
-// Rules that force a STOP without the question being answered
-export const FORCED_STOPS = { BUDGET_EXHAUSTED: 'budget exhausted', STAGNATION: 'stagnated' };
 
 // "tags a, b · budget 5 turns" for a TASK_UPDATED event
 // One changed value as words: a merge as "blast/t34 (2172036)", lists comma-joined, other objects key=value
@@ -360,9 +332,8 @@ function changeValue(k, v) {
 
 export function changeText(entry) {
   var c = entry.changes || {};
-  return Object.keys(c).filter(function(k) { return k !== 'status'; }).map(function(k) {
+  return Object.keys(c).map(function(k) {
     var v = c[k];
-    if (k === 'budget_max_turns') return 'budget ' + v + (v === 1 ? ' turn' : ' turns');
     return k.replace(/_/g, ' ') + ' ' + changeValue(k, v);
   }).join(' · ');
 }

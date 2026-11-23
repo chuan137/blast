@@ -60,7 +60,7 @@ calls.length = 0;
 const done = JSON.parse(JSON.stringify(task));
 const di = done.items.find(i => i.key === 'q');
 di.state = 'done'; di.stored = 'done'; di.waits_for = null;
-done.turns[0].entries.push({ id: 't1.9', seq: 9, timestamp: 1100, kind: 'msg', action: 'REPORT', author: 'human', item: 'q', summary: 'Use 8080 over tcp.' });
+done.turns[0].entries.push({ id: 't1.9', seq: 9, timestamp: 1100, kind: 'msg', action: 'REPORT', author: 'human', item: 'q', summary: { title: 'Use 8080 over tcp.', points: [] } });
 sb = await draw(done, 'q');
 assert.equal(sb.querySelector('.qc'), null, 'no form once answered');
 assert.match(sb.querySelector('.sb-asker').textContent, /asked/);
@@ -68,7 +68,7 @@ assert.equal(sb.querySelector('.sb-mark').textContent, '✓');
 assert.match(sb.querySelector('.sb-out').textContent, /Use 8080 over tcp/);
 
 // criterion 4: no form, open: the text after the title and a Reply link; answered the old way (HUMAN_REPLY / RESOLVE): `↳ answer`
-const plain = { id: 't1', status: 'EXPLORING', files: [], events: [],
+const plain = { id: 't1', run: 'running', files: [], events: [],
   turns: [{ entries: [{ id: 't1.1', seq: 1, timestamp: 1000, kind: 'msg', action: 'ITEM', author: 'claude-planner', key: 'p', title: 'Drop the shim?', role: 'human' }] }],
   items: [{ key: 'p', title: 'Drop the shim?', role: 'human', state: 'waiting', stored: 'open', waits_for: 'answer', by: 'planner@init', after: [], ask: null, resolved: null,
     attempts: 0, turns: 0, cost_usd: 0, parent: null, next: null, yields: 0 },
@@ -81,7 +81,7 @@ click(sb.querySelector('.sb-thread-link'));
 assert.deepEqual(calls.pop(), ['open', 'p', { focus: true }]);
 const legacy = JSON.parse(JSON.stringify(plain));
 legacy.items[0].state = 'done'; legacy.items[0].stored = 'done'; legacy.items[0].waits_for = null;
-legacy.turns[0].entries.push({ id: 't1.2', seq: 2, timestamp: 1010, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'p', text: 'Yes, drop it.' });
+legacy.turns[0].entries.push({ id: 't1.2', seq: 2, timestamp: 1010, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'p', summary: { title: 'Yes, drop it.', points: [] } });
 sb = await draw(legacy, 'p');
 assert.match(sb.querySelector('.sb-out').textContent, /Yes, drop it/);
 assert.match(sb.querySelector('.sb-asker').textContent, /planner asked/);
@@ -107,7 +107,7 @@ assert.equal(sb.querySelector('.sb-diff'), null);
   const t2 = JSON.parse(JSON.stringify(withDiff));
   const it = t2.items.find(i => i.key === 'p');
   const setForm = (values, fields = []) => { it.form = { fields, values }; };
-  setForm({ goal: 'g', summary: 's', verdict: 'fail', recommendation: 'stop', changed_mind: 'no', locked_in: 'x', findings: '- **[PASS] 16 MB cap** — `calc.py:12`.\n\n| a | b |\n|---|---|\n| 1 | 2 |', note: '' },
+  setForm({ verdict: 'fail', recommendation: 'stop', changed_mind: 'no', locked_in: 'x', findings: '- **[PASS] 16 MB cap** — `calc.py:12`.\n\n| a | b |\n|---|---|\n| 1 | 2 |', note: '' },
     [{ name: 'locked_in', fill: 'creator' }]);
   sb = await draw(t2, 'p');
   const chips = [...sb.querySelectorAll('.sb-form-chips .sb-chip')];
@@ -122,14 +122,14 @@ assert.equal(sb.querySelector('.sb-diff'), null);
   setForm({ verdict: 'pass' });
   sb = await draw(t2, 'p');
   assert.ok(sb.querySelector('.sb-chip.is-pass') && !sb.querySelector('.sb-form-fold'));
-  setForm({ goal: 'g', summary: 's' });
+  setForm({});
   sb = await draw(t2, 'p');
   assert.equal(sb.querySelector('.sb-form'), null, 'N=0: nothing extra');
 }
 // yielded child items live in their parent's subthread (not top-level); open human / blocked descendants embed inside the parent
 {
   const ytask = {
-    id: 't44', status: 'EXPLORING', files: [], events: [],
+    id: 't44', run: 'running', files: [], events: [],
     runs: [
       { item: 'review', role: 'reviewer', author: 'r', started: 's1', started_at: 1000, finished_at: 1020, outcome: 'ok', active: false },
       { item: 'review/verify', role: 'explorer', author: 'e', started: 's2', started_at: 1030, finished_at: 0, outcome: '', active: true },
@@ -144,7 +144,7 @@ assert.equal(sb.querySelector('.sb-diff'), null);
       { key: 'review', title: 'Review fix', role: 'reviewer', state: 'waiting', stored: 'open', after: [], parent: null, yields: 1, cost_usd: 0.2 },
       { key: 'review/verify', title: 'Rerun tests', role: 'explorer', state: 'running', stored: 'running', after: [], parent: 'review', yields: 1, cost_usd: 0.1 },
       { key: 'review/verify/ask', title: 'Use port 8080?', role: 'human', state: 'waiting', stored: 'open', waits_for: 'answer', by: 'review/verify', parent: 'review/verify', after: [],
-        form: { fields: [{ name: 'goal', fill: 'creator', value: 'Use port 8080?' }, { name: 'answer', type: 'choice', options: ['yes', 'no'], fill: 'person', required: true }], values: {} } },
+        form: { fields: [{ name: 'port', fill: 'creator', value: '8080' }, { name: 'answer', type: 'choice', options: ['yes', 'no'], fill: 'person', required: true }], values: {} } },
     ],
   };
   const s = L.storyItems(ytask);

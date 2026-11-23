@@ -20,7 +20,10 @@ function PlannerBox({ model: m, ctx }) {
   const act = (change) => () => Promise.resolve(ctx.configTask(change)).catch(() => {});
   const auto = m.run === 'running' && m.hasDirector;
   let body;
-  if (m.run === 'paused') {
+  if (m.run === 'closed') {
+    body = html`<span class="planner-box-s">Closed · ${m.outcome}</span><span class="cmp-gap"></span>
+      <button type="button" data-act="resume" class="cmp-btn is-primary" onClick=${act({ state: 'resume' })}>Resume</button>`;
+  } else if (m.run === 'paused') {
     body = html`<span class="planner-box-s">Paused</span><span class="cmp-gap"></span>
       <button type="button" data-act="resume" class="cmp-btn is-primary" onClick=${act({ state: 'resume' })}>Resume</button>`;
   } else if (auto) {

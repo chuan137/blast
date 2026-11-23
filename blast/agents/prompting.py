@@ -2,9 +2,10 @@
 
 An item run starts knowing what to do, without a "read it with ``blast bb show``" turn:
 
-    worker    the item's title and payload, the task's target and constraints, and what the items
-              it waits for left: summary, diff ref and stats, form fields, handoff (``step_output_lines``)
-    director  why it was started (``why`` in its payload: the kind and the blocked items with
+    worker    the item's title, goal, constraints and refs, the task's goal and constraints, and what
+              the items it waits for left: summary, diff ref and stats, form fields, handoff
+              (``step_output_lines``)
+    director  why it was started (the item's ``why``: the kind and the blocked items with
               their reasons), every item of the task with its state and one-line result, the
               spend against the budget, and what its REPORT must contain for this kind
 
@@ -19,7 +20,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from ..core import headline
 from ..core.blackboard import _reply_refs
-from ..core.forms import GOAL_TITLE_MAX_CHARS, goal_title
+from ..core.common import summary_points, summary_title
 from ..core.items import (BLOCKED, REPORT, RETRY, Item, folded, item_result, item_schema, item_state, items_of, open_reply,
                           run_cost, yield_return)
 from ..core.runs import pair_runs
@@ -51,7 +52,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
 
     def line(key: str, state: str) -> Optional[str]:
         rec = reports.get(key) if state == "done" else blocks.get(key) if state == "blocked" else None
-        return headline(rec.get("reason") or rec.get("summary") or "") if rec else None
+        return headline(rec.get("summary")) if rec else None
 
     running = set(running)
     yielded = yield_return(task, item.key)  # {child: form} when the item resumes after a yield, else None
@@ -62,12 +63,14 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
         git = gits.get(key) if state == "done" else None
         items.append({"key": key, "title": it.title, "role": it.role, "after": list(it.after),
                       "state": state, "result": line(key, state), **({"git": git} if git else {})})
-    return {"kind": "item", "entry": None, "item": item.key, "title": item.title, "goal": item.goal or item.title,
-            "role": item.role, "template": item.template, "final": item.final, "payload": item.payload,
+    return {"kind": "item", "entry": None, "item": item.key, "title": item.title, "goal": item.goal,
+            "constraints": list(item.constraints), "refs": [dict(r) for r in item.refs],
+            "role": item.role, "template": item.template, "final": item.final,
+            **({"why": dict(item.why)} if item.why else {}),
             "after": [report(k) for k in item.after],
-            "task": {"title": task.get("title"), "target": task.get("target"),
-                     "description": task.get("description"),
-                     "constraints": list(task.get("constraints") or [])},
+            "task": {"title": task.get("title"), "goal": task.get("goal"),
+                     "constraints": list(task.get("constraints") or []),
+                     "refs": list(task.get("refs") or []), "summary": task.get("summary")},
             "items": items, "retry_note": note, "reply": _reply(task, item.key, reports),
             "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")},
             "total": task_total(gits),
@@ -120,19 +123,35 @@ def step_output_lines(out: Any, indent: str = "    ") -> List[str]:
     ``item_work`` ``after`` entry or a reply expansion (``summary``, ``git``, ``form``, ``refs``,
     ``report``). Used by ``after_lines``, ``expanded_lines`` and so ``blast bb show``."""
     out = thaw(out) or {}
-    lines = [_indent(out.get("summary") or "(no summary)", indent)]
+    lines = [_indent(l, indent) for l in summary_lines(out.get("summary"))] or [indent + "(no summary)"]
     d = diff_line(out.get("git"))
     if d:
         lines.append(indent + d)
     for name, value in (out.get("form") or {}).items():  # the latest snapshot of its form
         lines.append(_indent(f"{name}: {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}", indent))
-    refs = [str(r) for r in out.get("refs") or [] if r != out.get("report")]
-    files = [r for r in refs if "/" in r]   # attached docs (refs/<task>/<file>); the rest cite board records
+    refs = [r for r in out.get("refs") or [] if isinstance(r, Mapping) and r.get("value") != out.get("report")]
+    files = [r for r in refs if r.get("type") == "file"]   # attached docs (refs/<task>/<file>)
     if files:
-        lines.append(f"{indent}handoff: {', '.join(files)}")
-    if len(files) < len(refs):
-        lines.append(f"{indent}refs: {', '.join(r for r in refs if '/' not in r)}")
+        lines.append(f"{indent}handoff: {', '.join(ref_text(r) for r in files)}")
+    others = [r for r in refs if r.get("type") != "file"]  # board records, tasks, memories, PRs, ...
+    if others:
+        lines.append(f"{indent}refs: {', '.join(ref_text(r) for r in others)}")
     return lines
+
+
+def summary_lines(summary: Any) -> List[str]:
+    """A ``{"title", "points"}`` summary as lines: the title, then one ``- point`` per point ([] for none)."""
+    summary = thaw(summary)
+    title = summary_title(summary)
+    return [title] + [f"- {p}" for p in summary_points(summary)] if title else []
+
+
+def ref_text(ref: Any) -> str:
+    """A typed ref for a prompt: its value, with its type unless it is a file, and its relation:
+    ``refs/t1/t1.3-handoff.md``, ``t46 (task, follow-up)``."""
+    ref = thaw(ref) or {}
+    bits = [b for b in (None if ref.get("type") == "file" else ref.get("type"), ref.get("relation")) if b]
+    return str(ref.get("value") or "") + (f" ({', '.join(bits)})" if bits else "")
 
 
 def _own_form(item: Item) -> List[Dict[str, Any]]:
@@ -162,15 +181,16 @@ def _creator_inputs(item: Item) -> Dict[str, Any]:
 def _reply(task: Mapping[str, Any], key: str,
            reports: Mapping[str, Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
     """``core.items.open_reply`` with its tokens resolved: ``expanded`` holds, for each ``@KEY``
-    and ``[[REF]]`` of the reply and the earlier replies (the records' ``refs``, plus the text's
-    tokens for records written without them), ``{"ref": "@KEY", "item", "report", "summary",
-    "refs"}`` (the item's latest REPORT, its fields None when it has none) or ``{"ref": REF}``."""
+    and ``[[REF]]`` of the reply and the earlier replies (the text's tokens in order, then the records'
+    other ``refs``), ``{"ref": "@KEY", "item", "report", "summary", "refs"}`` (the item's latest REPORT, its
+    fields None when it has none) or ``{"ref": VALUE}`` for a typed ref of the record or a ``[[REF]]``."""
     got = open_reply(task, key)
     if got is None:
         return None
     items = items_of(task.get("entries") or [])
     refs: List[str] = []
-    for r in list(got["refs"]) + [x for e in got["earlier"] + [got] for x in _reply_refs(e.get("text") or "", items)]:
+    for r in ([x for e in got["earlier"] + [got] for x in _reply_refs(e.get("text") or "", items)]
+              + [str(x.get("value")) for x in got["refs"] if isinstance(x, Mapping)]):
         if r not in refs:
             refs.append(r)
     expanded = []
@@ -180,7 +200,7 @@ def _reply(task: Mapping[str, Any], key: str,
             rep = reports.get(r[1:]) or {}
             git = gits.get(r[1:])
             expanded.append({"ref": r, "item": r[1:], "report": rep.get("id"), "summary": rep.get("summary"),
-                             "refs": [x for x in rep.get("refs") or [] if x != rep.get("id")],
+                             "refs": [x for x in rep.get("refs") or [] if x.get("value") != rep.get("id")],
                              **({"git": git} if git else {})})
         else:
             expanded.append({"ref": r})
@@ -257,7 +277,8 @@ def comment_prompt(ctx: RunContext) -> str:
     if not ctx.resume and work.get("under"):
         out += [f"The item hangs under board message `{work['under']}`: read it first with "
                 f"`blast bb ref {work['under']}`."]
-        out += [f"Attached to it: `{r}`, read it with `blast bb ref {r}`." for r in work.get("under_refs") or ()]
+        out += [f"Attached to it: `{r['value']}`, read it with `blast bb ref {r['value']}`."
+                for r in work.get("under_refs") or () if isinstance(r, Mapping) and r.get("value")]
         out.append("")
     unanswered = list(reply.get("earlier") or []) + [reply]
     out.append("New comment:" if len(unanswered) == 1 else "New comments, oldest first:")
@@ -288,29 +309,28 @@ def _indent(text: str, prefix: str = "  ") -> str:
 
 def task_lines(task_id: str, task: Mapping[str, Any]) -> List[str]:
     out = [f"Task {task_id}: {task.get('title') or task_id}"]
-    if task.get("target"):
-        out.append(f"Target: {task['target']}")
-    if task.get("constraints"):
-        out.append("Constraints:")
-        out += [f"- {c}" for c in task["constraints"]]
-    if task.get("description"):
-        out += ["", str(task["description"])]
+    out += declaration_lines(task.get("goal"), task.get("constraints"), task.get("refs"))
+    said = summary_lines(task.get("summary"))
+    if said:
+        out += ["", "What the task's declaration says so far:"] + [_indent(l) for l in said]
     return out
 
 
-def payload_lines(payload: Any) -> List[str]:
-    payload = thaw(payload)
-    if payload in (None, "", {}, []):
-        return ["(empty)"]
-    if isinstance(payload, str):
-        return [payload]
-    if isinstance(payload, dict) and all(isinstance(v, (str, int, float)) for v in payload.values()):
-        out = []
-        for k, v in payload.items():
-            text = str(v)
-            out.append(f"- {k}: {text}" if "\n" not in text else f"- {k}:\n{_indent(text, '    ')}")
-        return out
-    return [json.dumps(payload, indent=2, ensure_ascii=False)]
+def declaration_lines(goal: Any, constraints: Any, refs: Any) -> List[str]:
+    """The declaration a task and an item share (docs/design/work-item-forms.md §4), after the title:
+    ``Goal:``, ``Constraints:`` and ``Refs:``, each only when set."""
+    out: List[str] = []
+    if str(goal or "").strip():
+        out += ["Goal:", _indent(str(goal).strip())]
+    cons = [c for c in thaw(constraints) or [] if str(c).strip()]
+    if cons:
+        out.append("Constraints:")
+        out += [f"- {c}" for c in cons]
+    refs = [r for r in thaw(refs) or [] if isinstance(r, Mapping)]
+    if refs:
+        out.append("Refs (`blast bb ref <value>` reads a record, task or file):")
+        out += [f"- {ref_text(r)}" for r in refs]
+    return out
 
 
 def after_lines(after: Any) -> List[str]:
@@ -335,7 +355,8 @@ def report_skeleton(form: Any) -> List[str]:
     """A ready-to-run ``blast bb report`` skeleton from the fields an agent fills: required fields
     bare, optional ones in brackets."""
     form = thaw(form) or []
-    lines = ['blast bb report \\', '  --summary "<why, and the takeaway for whoever comes next>"']
+    lines = ['blast bb report \\', '  --summary "<one-line title: the takeaway for whoever comes next>" \\',
+             '  [--point "<a detail: why, evidence, what is left>" ...]']
     for f in form:
         flag = field_flag(f)
         lines[-1] += " \\"
@@ -443,24 +464,8 @@ def yield_lines(yielded: Mapping[str, Any], resumed: bool) -> List[str]:
     return out
 
 
-def goal_body_lines(goal: Any) -> List[str]:
-    """Lines of ``goal`` after its title (the first non-empty line, or its truncated prefix when
-    the first line exceeds ``GOAL_TITLE_MAX_CHARS``), when any exist."""
-    lines = str(goal or "").splitlines()
-    for i, line in enumerate(lines):
-        s = line.strip()
-        if s:
-            rest = "\n".join(lines[i + 1:]).strip()
-            if len(s) > GOAL_TITLE_MAX_CHARS:
-                prefix = goal_title(s).rstrip("…")
-                leftover = s[len(prefix):].lstrip(" .!?;:,-–—").strip() if s.startswith(prefix) else s
-                rest = "\n\n".join(p for p in (leftover, rest) if p)
-            return ["Goal:", _indent(rest)] if rest else []
-    return []
-
-
 def input_lines(inputs: Any) -> List[str]:
-    """Creator-prefilled form fields other than ``goal``."""
+    """Creator-prefilled form fields (``files``, ``topic``, ...)."""
     inputs = thaw(inputs) or {}
     if not inputs:
         return []
@@ -487,14 +492,12 @@ def worker_prompt(ctx: RunContext) -> str:
     if ctx.resume and yielded is not None:
         return "\n".join(yield_lines(yielded, True))
     lines = task_lines(ctx.task, work.get("task") or {})
-    gbody = goal_body_lines(work.get("goal"))
-    if gbody:
-        lines += [""] + gbody
+    decl = declaration_lines(work.get("goal"), work.get("constraints"), work.get("refs"))
+    if decl:
+        lines += ["", "This item:"] + decl
     inps = input_lines(work.get("inputs"))
     if inps:
         lines += [""] + inps
-    if work.get("payload") not in (None, "", {}, []):
-        lines += ["", "The item's payload:"] + payload_lines(work.get("payload"))
     lines += [""] + after_lines(work.get("after"))
     mine = form_lines(work.get("form"), work.get("next"))
     if mine:
@@ -521,11 +524,11 @@ _WHY = {
 }
 
 _REPORT = {
-    "start": ("Plan the work as form items (`goal`, `role`, `next`, `staged` where needed). End with one "
+    "start": ("Plan the work as form items (`title`, `goal`, `constraints`, `role`, `next`, `staged` where needed). End with one "
               "REPORT: `blast bb report --summary \"...\" --items '[...]'`, or `--close RESOLVED|ABANDONED` "
               "if there is nothing to do."),
-    "drained": ("Judge the reports against the task's target. End with one REPORT: `--close RESOLVED` when the "
-                "target is met, `--items` for the work still needed, or `--close ABANDONED` when it cannot "
+    "drained": ("Judge the reports against the task's goal. End with one REPORT: `--close RESOLVED` when the "
+                "goal is met, `--items` for the work still needed, or `--close ABANDONED` when it cannot "
                 "be met."),
     "stuck": ("End with one REPORT that settles the stopped route: `--retry KEY[,KEY]` runs a blocked item "
               "again as it is (it keeps its key and its dependants). Every blocked item you do not retry is "
@@ -534,7 +537,7 @@ _REPORT = {
 }
 
 _FINAL = ("This item is final: your REPORT must close the task, `--close BUDGET_LIMITED`, or `--close RESOLVED` "
-          "if the target is already met. `--items` and `--retry` are refused.")
+          "if the goal is already met. `--items` and `--retry` are refused.")
 
 
 def _money(value: Any) -> str:
@@ -564,11 +567,10 @@ def total_line(total: Any) -> Optional[str]:
 
 
 def director_prompt(ctx: RunContext) -> str:
-    """The first prompt of a director item's run (the planner): ``why`` from its payload, the
+    """The first prompt of a director item's run (the planner): the item's ``why``, the
     task's items and spend, and what its REPORT must contain."""
     work = ctx.work or {}
-    payload = thaw(work.get("payload")) or {}
-    why = (payload.get("why") if isinstance(payload, dict) else None) or {}
+    why = thaw(work.get("why")) or {}
     kind: str = why.get("kind") or "start"
     final = bool(work.get("final")) or kind == "over_budget"
     spend = work.get("spend") or {}
@@ -598,7 +600,8 @@ def director_prompt(ctx: RunContext) -> str:
         task=ctx.task, item=ctx.item or work.get("item"), kind=kind, details="\n".join(lines), required=required)
 
 
-__all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "field_flag", "form_lines", "report_skeleton", "goal_body_lines",
-           "input_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "payload_lines",
+__all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "field_flag", "form_lines", "report_skeleton",
+           "declaration_lines", "input_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_text",
+           "summary_lines",
            "reply_lines", "read_prompt", "retry_lines", "retry_note", "step_gits", "step_output_lines",
            "task_lines", "task_total", "thaw", "total_line", "worker_prompt"]

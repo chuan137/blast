@@ -419,7 +419,7 @@ def test_turn_1_ltm_injection_and_dashboard_memory_md(engine):
     engine.declare_task(
         task="t46",
         title="Fix Direct I/O",
-        target="Ensure disk write speed reaches target throughput",
+        goal="Ensure disk write speed reaches target throughput",
     )
 
     # 3. get_task_turn_context without include_ltm

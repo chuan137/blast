@@ -6,9 +6,9 @@ import * as T from './text.js';
 import * as F from './format.js';
 import { formShowVal, formTone, threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
 import { hasCard, cardOpen } from './cards.js';
-const { FOLDED, FORCED_STOPS, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
-const { cleanLead, escapeHtml, renderInline, renderLead, renderRich, splitSummary } = T;
-const { fmtClock, fmtFull, plural, relTime, shortAge, statusLabel, statusDot, taskLabel } = F;
+const { FOLDED, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
+const { cleanLead, escapeHtml, hasRef, renderInline, renderLead, renderRich, splitSummary, summaryText, summaryTitle } = T;
+const { fmtClock, fmtFull, plural, relTime, shortAge, statusLabel, statusDot, taskLabel, isOpen } = F;
 
 let fileModel = (f) => f;
 export function setModelHost(host) { if (host.fileModel) fileModel = host.fileModel; }
@@ -16,11 +16,9 @@ export function setModelHost(host) { if (host.fileModel) fileModel = host.fileMo
 // ---- The story line: one block per work item, in time order -----------------------------------
 // A block holds the item's runs, its REPORT / BLOCKED / reply and the notes its runs wrote.
 // Blocks sit where their first run started; items nothing has started yet follow at the end
-// as "planned". Harness bookkeeping (ITEM, RETRY, APPROVE) folds into blocks; DROP, HOLD and
-// RELEASE are one quiet line. Runs not tied to an item (older boards) keep their agent card.
+// as "planned". Harness bookkeeping (ITEM, RETRY) folds into blocks; DROP is one quiet line.
 export var ROLE_HUE = { planner: '#4f7cf5', explorer: '#8b5cf6', implementer: '#2fa36b', reviewer: '#d9528b', human: '#f59e0b' };
 
-// A run not tied to an item: one card with its report (or its last note).
 export var ITEM_MARK = { planned: '○', waiting: '○', ready: '◐', you: '!', running: '◐', done: '●', blocked: '✕', dropped: '–' };
 
 export var ICON_NEXT = 'next';
@@ -38,11 +36,11 @@ export var AVATAR_HUES = ['--accent-blue', '--accent-purple', '--accent-green', 
 
 // What the task does next, in words ('' when an agent is running and nothing waits for a person).
 export function planNext(task) {
-  if (task.status !== 'EXPLORING') return '';
+  if (!isOpen(task)) return '';
   var its = itemsOf(task), you = its.filter(function(i) { return i.waits_for; });
   if (task.held) return 'held: nothing new starts until a person releases the task (' + escapeHtml(task.held) + ')';
   if (you.length) return 'you ' + you.map(function(i) {
-    return (i.waits_for === 'answer' ? 'answer ' : 'approve or reject ') + '<b>' + escapeHtml(i.key) + '</b>';
+    return 'answer <b>' + escapeHtml(i.key) + '</b>';
   }).join(', ');
   if ((task.runs || []).some(function(r) { return r.active; })) return '';
   if (task.run === 'idle') {
@@ -58,7 +56,7 @@ export function planNext(task) {
 
 // The end of the stream, when no agent is running: what the open task waits for.
 export function renderPlanTail(task) {
-  if (activePlanRuns(task).length || task.status !== 'EXPLORING') return '';
+  if (activePlanRuns(task).length || !isOpen(task)) return '';
   var next = planNext(task);
   var items = planItems(task), lastTs = items.length ? items[items.length - 1].ts : 0;
   var untagged = task.run === 'idle';
@@ -69,9 +67,8 @@ export function renderPlanTail(task) {
   });
 }
 
-// The filled output fields of a done item (not goal / summary / refs / creator-locked inputs), split into
+// The filled output fields of a done item (role fields, not the creator-locked inputs), split into
 // short chips (<= 40 chars, one line) and long text folds. null when there is nothing to show.
-var FORM_SKIP = { goal: 1, summary: 1, refs: 1 };
 export { formShowVal, formTone };
 function storyFormParts(task, it) {
   var f = it.form; if (!f) return null;
@@ -80,7 +77,7 @@ function storyFormParts(task, it) {
   var chips = [], folds = [];
   Object.keys(vals).forEach(function(k) {
     var v = vals[k];
-    if (FORM_SKIP[k] || locked[k] || v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) return;
+    if (locked[k] || v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) return;
     var s = formShowVal(v);
     if (s.length <= 40 && s.indexOf('\n') < 0) chips.push({ k: k, v: s, tone: formTone(k, s) });
     else {
@@ -102,7 +99,6 @@ export function renderStoryBlock(task, b, opts) {
   var it = b.it, st = storyState(it), role = it.role || 'agent', runs = b.runs, run = runs[runs.length - 1];
   var attempt = b.attempt || 1;
   var rep = lastOf(b.entries, 'REPORT'), blk = currentBlock(b.entries), reply = lastOf(b.entries.filter(function(e) { return !e.agent; }), 'HUMAN_REPLY');
-  var appr = lastOf(b.entries, 'APPROVE');
   // An item that ran and wrote BLOCKED is auto-dropped when a director closes the task;
   // keep it as 'blocked' so the story shows what it hit instead of striking it through.
   if (st === 'dropped' && blk) st = 'blocked';
@@ -120,7 +116,7 @@ export function renderStoryBlock(task, b, opts) {
     planned: plannedTag }[st];   // an item that waits for a person says so with its ? marker alone
   var stateTip = { planned: isReady ? 'Ready' : 'Planned', running: 'Working', done: isResult ? 'Result' : 'Done',
     blocked: 'Blocked', dropped: 'Dropped',
-    you: it.waits_for === 'answer' ? 'Needs your answer' : 'Needs your approval' }[st] || st;
+    you: 'Needs your answer' }[st] || st;
 
   var question = role === 'human';
   var asker = question ? askerOf(task, it) : null;
@@ -131,36 +127,35 @@ export function renderStoryBlock(task, b, opts) {
   // a report no longer repeats the title: the CLI warns when it does, so the line shows the text as written
   var noTitle = function(s) { return cleanLead(String(s || '').trim()); };
   var head = function(s) { return text(splitSummary(noTitle(s)).head); };
+  // a record's summary {title, points}: the compact line is its title (the points are in the thread)
+  var titleOf = function(summary) { return text(noTitle(summaryTitle(summary))); };
   var body = '', files = [], answer = null;
   var card = question && cardOpen(it);   // an open question with a form: its card is drawn in place of the output
   if (st === 'running') {
     var note = lastOf(b.entries.filter(function(e) { return !FOLDED[e.action]; }));
-    body = note ? escapeHtml(splitSummary(noTitle(note.summary)).head) : '';
+    body = note ? escapeHtml(noTitle(summaryTitle(note.summary))) : '';
   } else if (st === 'done' && rep) {
-    if (isResult) body = text(rep.summary);   // its files are the Result's handoff, drawn last (resultParts)
+    if (isResult) body = text(summaryText(rep.summary));   // the title and its points; its files are the Result's handoff, drawn last (resultParts)
     else if (!isLogic) files = entryFiles(rep);   // a step that wrote a file (a ref .md, say) shows its icon
-    if (!isResult) body = isLogic ? escapeHtml(splitSummary(noTitle(rep.summary)).head) : head(rep.summary);
+    if (!isResult) body = isLogic ? escapeHtml(noTitle(summaryTitle(rep.summary))) : titleOf(rep.summary);
   } else if (st === 'blocked' && blk) {
-    body = head(blk.reason || blk.summary);
+    body = titleOf(blk.summary);
   } else if (question && st === 'done') {
-    // an answered question: the REPORT's summary (above), else, on an older board, the person's last answer
-    var ans = lastOf(b.entries.filter(function(e) { return (e.action === 'HUMAN_REPLY' && !e.reject && !e.agent) || e.action === 'RESOLVE'; }));
-    var ansText = ans ? String(ans.text || ans.summary || '').trim() : '';
-    body = ansText ? head(ansText) : '';
+    // an answered question: the REPORT's summary (above), else the person's last (plain) answer
+    var ans = lastOf(b.entries.filter(function(e) { return e.action === 'HUMAN_REPLY' && !e.reject && !e.agent; }));
+    body = ans ? titleOf(ans.summary) : '';
   } else if (question && !card) {
-    // an open question without a form: the text after its title (the title is already the headline)
-    var rest = String(it.goal || '').split('\n').slice(1).join('\n').trim();
-    body = rest ? head(rest) : '';
+    // an open question without a form: its goal (the title is already the headline)
+    var goal = String(it.goal || '').trim();
+    body = goal ? head(goal) : '';
   } else if (st === 'you' && it.question) {
     body = '<span class="sb-asks"><b>Asks:</b> ' + head(it.question) + '</span>';
   } else if (st === 'you' && rep) {
-    body = head(rep.summary);
+    body = titleOf(rep.summary);
   } else if (st === 'you') {
-    body = escapeHtml(it.waits_for === 'answer' ? 'Waiting for a person to answer.' : 'Starts once a person approves it.');
+    body = escapeHtml('Waiting for a person to answer.');
   }
 
-
-  var spec = null;   // the brief heads the item's thread, not the timeline
 
   var meta = [], metaTip = [];
   if (runs.length) {
@@ -179,7 +174,6 @@ export function renderStoryBlock(task, b, opts) {
   }
   var bad = run && run.outcome && run.outcome !== 'ok' && st !== 'done';
   var tip = [stateTip, it.key, (it.after || []).length ? 'after ' + it.after.join(', ') : '',
-    appr ? 'approved by ' + (appr.author || 'a person') : '',
     run && run.session_id ? 'session ' + run.session_id : ''].filter(Boolean).join(' · ');
   // the rail marker's glyph; its shape and colour come from the state (CSS)
   var mark = isResult || st === 'done' ? (isLogic ? '' : '✓') : { blocked: '!', you: '!', dropped: '–' }[st] || '';
@@ -196,7 +190,7 @@ export function renderStoryBlock(task, b, opts) {
 
   // a done worker's filled output fields: short values as chips, long text under one fold (N=0: nothing)
   var formParts = st === 'done' && !isResult && !isLogic ? storyFormParts(task, it) : null;
-  var res = isResult ? resultParts(task, (opts || {}).total, entryFiles(rep), task.status) : null;
+  var res = isResult ? resultParts(task, (opts || {}).total, entryFiles(rep), task.outcome) : null;
   return { kind: 'story', model: {
     st: st, ready: isReady, result: isResult, res: res, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
     key: it.key, eid: 'item:' + it.key, tip: tip, anchors: (b.priorEntries || []).concat(b.entries).map(function(e) { return e.id || ''; }),
@@ -207,7 +201,7 @@ export function renderStoryBlock(task, b, opts) {
     ask: question ? { name: asker.role || '', hue: asker.role && ROLE_HUE[asker.role] || 'var(--text-sub)',
       verb: st === 'done' ? 'asked' : 'asks you' } : null,
     tag: question ? '' : tag || '', bad: bad ? run.outcome : '',
-    meta: meta.join(' · '), metaTip: metaTip.join(' · '), bodyHtml: body, answer: answer, spec: spec,
+    meta: meta.join(' · '), metaTip: metaTip.join(' · '), bodyHtml: body, answer: answer,
     actions: actionsModel,
     diff: !isResult && it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
@@ -313,7 +307,7 @@ export function resultParts(task, total, own, status) {
   var commit = (task.merge && task.merge.commit) || (d.state === 'merged' && total && total.commit) || '';
   if (commit) chips.push({ kind: 'merge', label: 'merged', sha: String(commit).slice(0, 7), tip: String(commit), cls: 'is-merge' });
   else if (n && d.state === 'unmerged') chips.push({ kind: 'unmerged', label: 'unmerged', cls: 'is-warn' });
-  if (status && status !== 'RESOLVED' && status !== 'EXPLORING') chips.push({ kind: 'status', label: statusLabel(status).toLowerCase(), cls: 'is-warn' });
+  if (status && status !== 'RESOLVED') chips.push({ kind: 'status', label: statusLabel(status).toLowerCase(), cls: 'is-warn' });
   return {
     changes: n ? { added: d.added, deleted: d.deleted, files: plural(n, 'file'), branch: d.branch, state: d.state, loading: d.loading } : null,
     chips: chips, files: files,
@@ -325,36 +319,36 @@ export function resultParts(task, total, own, status) {
 // The harness's auto-close lines (blast/harness/handlers.py): no takeaway of their own
 var GENERIC_CLOSE = /^(every route reached done\.?|every item is done or dropped\.?)$/i;
 export function isGenericClose(summary) {
-  var first = String(summary || '').trim().split('\n')[0].trim();
+  var first = summaryTitle(summary);
   return !first || GENERIC_CLOSE.test(first);
 }
 
-// The latest REPORT summary of a done step that is not routing logic (nor the planner or a person), '' when none
+// The latest REPORT summary ({title, points}) of a done step that is not routing logic (nor the planner or a
+// person), null when none
 export function lastStepSummary(task) {
-  var best = '';
+  var best = null;
   entriesOf(task).forEach(function(e) {
     if (e.action !== 'REPORT' || !e.item) return;
     var it = itemByKey(task, e.item);
     if (!it || it.state !== 'done' || it.role === 'logic' || it.role === 'planner' || it.role === 'human') return;
-    var s = String(e.summary || '').trim();
-    if (s) best = s;
+    if (summaryTitle(e.summary)) best = e.summary;
   });
   return best;
 }
 
 export function renderResolveResult(task, entry, opts) {
-  var status = entry.status || 'RESOLVED';
+  var status = entry.outcome || 'RESOLVED';
   var own = entryFiles(entry);
-  var said = String(entry.summary || '').trim();
+  var said = entry.summary;
   // an auto-closed task: its takeaway is the last step's report, not the harness's boilerplate
   if (isGenericClose(said)) said = lastStepSummary(task) || said;
-  var text = cleanLead(said);
+  var text = cleanLead(summaryText(said));
   return { kind: 'story', model: {
     st: 'done', ready: false, result: true, logic: false, hue: 'var(--accent-green)',
     key: '', eid: entry.id || '', tip: 'Result · ' + statusLabel(status) + (entry.author ? ' · ' + entry.author : ''),
     anchors: [entry.id || ''], running: false, mark: '✓', stateTip: 'Result', title: 'Result', role: '', model: '',
     ask: null, tag: '', bad: '', meta: entry.timestamp ? fmtClock(entry.timestamp) : '', metaTip: entry.author || '',
-    bodyHtml: text ? renderLead(text) : '', answer: null, spec: null, actions: null, diff: null, files: [], thread: null,
+    bodyHtml: text ? renderLead(text) : '', answer: null, actions: null, diff: null, files: [], thread: null,
     card: null, acts: null, res: resultParts(task, (opts || {}).total, own, status),
   } };
 }
@@ -362,12 +356,12 @@ export function renderResolveResult(task, entry, opts) {
 // The RESOLVE_TASK that closes a task with no planner Result of its own: the last one, unless it closes a
 // planner --close REPORT (its refs name the report) or the task was reopened since. null otherwise.
 export function closingResolve(task) {
-  if (task.status === 'EXPLORING') return null;
+  if (isOpen(task)) return null;
   var ents = entriesOf(task), res = lastOf(ents, 'RESOLVE_TASK');
   if (!res) return null;
   var reports = {};
   ents.forEach(function(e) { if (e.action === 'REPORT' && e.close) reports[e.id] = 1; });
-  if ((res.refs || []).some(function(r) { return reports[r]; })) return null;
+  if (Object.keys(reports).some(function(id) { return hasRef(res.refs, id); })) return null;
   return res;
 }
 
@@ -428,50 +422,18 @@ export function itemActionsModel(task, it) {
   };
 }
 
-// DROP / HOLD / RELEASE: harness bookkeeping, one faint line
+// DROP: harness bookkeeping, one faint line
 export function renderQuietRow(task, e) {
   var what;
   if (e.action === 'DROP') {
     what = 'dropped ' + (e.keys || []).map(function(k) { var i = itemByKey(task, k); return '<b>' + escapeHtml(i ? i.title || k : k) + '</b>'; }).join(', ');
-  } else {
-    what = e.action === 'HOLD' ? 'held the task' : 'released the task';
   }
-  var reason = String(e.reason || '').trim();
+  var reason = summaryText(e.summary);
   return eventRow({
     cls: 'is-quiet', eid: e.id, title: (e.id || '') + (e.timestamp ? ' · ' + fmtFull(e.timestamp) : ''),
     icon: ICON_PLUS, label: escapeHtml(e.author || 'blast') + ' ' + what + (reason ? ' ·' : ''),
     headHtml: escapeHtml(splitSummary(reason).head), expandable: false,
   });
-}
-
-export function renderAgentCard(task, it) {
-  var run = it.run, rows = it.rows;
-  var role = run.role || run.author || 'agent';
-  var lastOf = function(f) { var m = rows.filter(function(x) { return f(x.e); }); return m.length ? m[m.length - 1].e : null; };
-  var rep = lastOf(function(e) { return e.action === 'REPORT'; });
-  var text = function(e) { return renderLead(cleanLead(((e && e.summary) || '').trim())); };
-
-  var out = '', files = [];
-  if (rep) {
-    out = text(rep);
-    files = entryFiles(rep);
-  } else if (rows.length) {
-    out = text(rows[rows.length - 1].e);
-  }
-
-  var secs = run.finished_at && run.started_at ? Math.round(run.finished_at - run.started_at) : null;
-  var meta = [fmtClock(run.started_at)];
-  if (secs !== null) meta.push(secs + 's');
-  if (typeof run.cost_usd === 'number') meta.push('$' + run.cost_usd.toFixed(3));
-  var bad = run.outcome && run.outcome !== 'ok';
-  var m = runModelName(run);
-
-  return { kind: 'card', model: {
-    working: !!run.active, hue: ROLE_HUE[role] || 'var(--border-subtle)', eid: run.started || '',
-    tip: [run.author, run.session_id ? 'session ' + run.session_id : '', run.started].filter(Boolean).join(' · '),
-    anchors: rows.map(function(x) { return x.e.id || ''; }), role: role, model: m, bad: bad ? run.outcome : '',
-    meta: meta.join(' · '), outHtml: out, files: files.map(fileModel),
-  } };
 }
 
 // The header line of an item task: items by state, spend, held; and who is running.
@@ -490,7 +452,7 @@ export function planBadge(task) {
     parts.push(summary);
   }
   if (task.held) parts.push('held');
-  else if (task.status === 'EXPLORING' && task.run === 'idle') parts.push('not started');
+  else if (isOpen(task) && task.run === 'idle') parts.push('not started');
   parts.push('$' + planCost(task).toFixed(2) + (task.max_cost_usd ? ' of $' + Number(task.max_cost_usd).toFixed(2) : ''));
   if (act.length) {
     parts.push(act.map(function(x) { return runWho(x.run); }).join(', ') + ' running');
@@ -543,7 +505,7 @@ export function renderMessage(entry, cont, turnNum, opts) {
   var kind = entryKind(entry);
 
   var facts = [];
-  var actionData = ['PROPOSE', 'SPIKE_RESULT', 'CRITIQUE'].includes(entry.action) ? null : entry.data;
+  var actionData = entry.data;
   if (actionData) Object.keys(actionData).forEach(function(k) {
     var v = actionData[k];
     if (k !== 'file' && v !== null && typeof v !== 'object') facts.push({ k: k, v: String(v) });
@@ -557,7 +519,7 @@ export function renderMessage(entry, cont, turnNum, opts) {
   if (foldMeta && facts.length) counts.push(facts.length + (facts.length === 1 ? ' fact' : ' facts'));
   if (foldMeta && files.length) counts.push(files.length + (files.length === 1 ? ' file' : ' files'));
 
-  var text = cleanLead((entry.summary || '').trim());
+  var text = cleanLead(summaryText(entry.summary));
   return { kind: 'msg', model: {
     eid: eid, cont: !!cont, foldMeta: foldMeta, author: author, speaker: speakerModel(entry), kind: kind,
     // a person's words have no model
@@ -576,70 +538,19 @@ export function eventRow(o) {
   } };
 }
 
-// CONTINUE is routine: one quiet line. STOP is the turn's outcome: it reads
-// brighter and starts open; amber when a rule forced it.
-export function renderDeciderRow(entry, closedNext) {
-  var isStop = entry.verdict === 'STOP';
-  var text = (entry.summary || '').trim() || 'Decider judgment recorded.';
-  // The engine prefixes mechanical stops with "[Mechanical Stop: RULE] "; the rule goes in the label
-  var m = /^(?:\[Mechanical Stop: ([A-Z_]+)\]\s*)+/.exec(text);  // some records repeat it
-  var rule = m ? m[1] : null;
-  if (m) text = text.slice(m[0].length);
-  // ...and the label already says "Turn N · Decider: stop"
-  text = text.replace(/^Turn\s+\d+\s+Decider:\s*(STOP|CONTINUE)\.?\s*/i, '') || 'Decider judgment recorded.';
-  var forced = !!FORCED_STOPS[rule];
-  var ruleLabel = rule ? (FORCED_STOPS[rule] || rule.toLowerCase().replace(/_/g, ' ')) : '';
-  var left = entry.budget_remaining !== undefined
-    ? entry.budget_remaining + (entry.budget_remaining === 1 ? ' turn left' : ' turns left') : '';
-  var label = 'Decider: ' + escapeHtml(isStop ? 'stop' : String(entry.verdict || 'continue').toLowerCase()) +
-    (ruleLabel ? ' · <span class="rule-tag">' + escapeHtml(ruleLabel) + '</span>' : '') +
-    (left ? ' · ' + left : '');
-  // The one-line view leads with the reason, not the rule check the label already sums up
-  var head = text.replace(/^Mechanical rules pass(?:ed)?\s*(?:\([^)]*\))?\s*[.;:,]?\s*/i, '');
-  if (ruleLabel) head = head.replace(/^Mechanical hard[- ]stop[^:]*:\s*[^.]*\.\s*/i, '');
-  return eventRow({
-    headHtml: renderInline(splitSummary(head || text).head),
-    cls: 'is-decider' + (isStop ? ' is-stop' : '') + (forced ? ' is-forced' : ''),
-    eid: entry.id, title: (entry.id || '') + (entry.timestamp ? ' · ' + fmtFull(entry.timestamp) : ''),
-    icon: isStop ? (forced ? ICON_HALT : ICON_CHECK) : ICON_NEXT,
-    label: label, text: text, expandable: true, open: isStop && !closedNext,
-  });
-}
-
-// "started the task · set cost cap $7.5": what a TASK_SETTINGS event changed. A run that goes to running
-// is a start, or a resume when its note says so.
-function settingsText(entry, note) {
-  var c = entry.changes || {}, parts = [];
-  if (c.run === 'running') parts.push(/^Resumed/i.test(note) ? 'resumed the task' : 'started the task');
-  else if (c.run === 'paused') parts.push('paused the task');
-  else if (c.run === 'idle') parts.push('stopped the task');
-  if ('max_cost_usd' in c) parts.push('set cost cap $' + Number(c.max_cost_usd));
-  if ('max_attempts' in c) parts.push(c.max_attempts ? 'set attempts per item ' + c.max_attempts : 'reset attempts per item');
-  if ('models' in c) {
-    var ms = Object.keys(c.models || {}).sort().map(function(r) { return r + '=' + c.models[r]; });
-    parts.push(ms.length ? 'set models ' + ms.join(', ') : 'reset models');
-  }
-  return parts.join(' · ') || 'changed the settings';
-}
-
 // Task updates (budget, tags, reopening): one line each
 export function renderEventRow(entry) {
   var who = '<b>' + escapeHtml(entry.author || 'blast') + '</b>';
   var label = '', icon = ICON_PLUS, text = (entry.reason || '').trim();
   if (entry.action === 'TASK_UPDATED') {
-    var reopened = (entry.changes || {}).status === 'EXPLORING';
     var what = changeText(entry);
     if ((entry.changes || {}).merge && /^merged as [0-9a-f]+$/i.test(text)) {  // the label already names the commit
       what = what.replace(/(^| · )merge /, '$1merged ').replace(/^merged /, 'merged ');
       text = '';
       label = who + ' ' + escapeHtml(what);
     }
-    if (!label) label = who + (reopened ? ' reopened the task' + (what ? ' · ' + escapeHtml(what) : '') : ' set ' + escapeHtml(what));
-    if (reopened) icon = ICON_REOPEN;
+    if (!label) label = who + ' set ' + escapeHtml(what);
     if (/^Budget extended by \d+ turn/i.test(text)) text = '';  // the default text repeats the label
-  } else if (entry.action === 'TASK_SETTINGS') {
-    label = who + ' ' + escapeHtml(settingsText(entry, text));
-    if (/^(Started: the planner runs it|Paused|Resumed)$/.test(text)) text = '';  // the label already says it
   } else {
     label = who + ' ' + escapeHtml(String(entry.action || '').toLowerCase().replace(/_/g, ' '));
   }
@@ -684,7 +595,7 @@ export function renderLiveTail(task) {
       expandable: false,
     });
   }
-  if (task.status !== 'EXPLORING') return '';
+  if (!isOpen(task)) return '';
   var last = null, lastTs = 0;
   timelineOf(task).forEach(function(e) {
     last = e;

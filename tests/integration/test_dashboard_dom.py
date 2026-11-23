@@ -18,10 +18,38 @@ pytestmark = pytest.mark.integration
 JS = Path(__file__).parent / "js"
 
 
+def _shaped(f):
+    """Record fields as the writers store them: a summary written as text is split into {title, points}
+    (the CLI's split) and each ref given as shorthand is typed (``parse_ref``, the CLI's boundary)."""
+    from blast.core.common import parse_ref, split_summary
+    if isinstance(f.get("summary"), str):
+        f["summary"] = split_summary(f["summary"])
+    if f.get("refs"):
+        f["refs"] = [r if isinstance(r, dict) else parse_ref(r) for r in f["refs"]]
+    return f
+
+
+def _with_patches(recs):
+    """``recs`` with the ITEM_UPDATED each record's write would have appended right after it (the
+    transition table's patches, ``items.Replay``), as a board the engine writes has them."""
+    from blast.core.items import Replay
+    rep, out = Replay(), []
+    for r in recs:
+        out.append(r)
+        before = len(rep.patches)
+        rep.add(r)
+        tag = str(r["id"]).replace("#", ".").split(".")[0]
+        out += [{"id": f"{tag}#{9000 + before + i}", "task": r["task"], "kind": "event", "action": "ITEM_UPDATED",
+                 "timestamp": r.get("timestamp"), "author": "blast", "item": p["item"], "changes": p["changes"],
+                 "cause": r["id"]} for i, p in enumerate(rep.patches[before:], 1)]
+    return out
+
+
 def replay_records(recs):
     """The dashboard's replay of ``recs``, written as one board per task under a scratch project
     (tasks/t<n>/board.jsonl). A task name that is not t<n> is renumbered by first appearance."""
     from blast.core.projects import Project
+    from blast.core.settings import write_settings
     names = {}
     for r in recs:
         names.setdefault(r["task"], f"t{len(names) + 1}" if r["task"] not in {f"t{i}" for i in range(1, 99)} else r["task"])
@@ -29,7 +57,11 @@ def replay_records(recs):
         project = Project(id="scratch", dir=Path(d))
         for name, tid in names.items():
             project.board_file(tid).parent.mkdir(parents=True, exist_ok=True)
-            project.board_file(tid).write_text("".join(json.dumps({**r, "task": tid}) + "\n" for r in recs if r["task"] == name))
+            project.board_file(tid).write_text("".join(json.dumps(r) + "\n" for r in _with_patches(
+                [{**r, "task": tid} for r in recs if r["task"] == name])))
+            closing = [r for r in recs if r["task"] == name and r.get("action") == "RESOLVE_TASK"]
+            if closing:  # the file is the task's state: a RESOLVE_TASK on the board is only its copy
+                write_settings(project.dir, tid, {"run": "closed", "outcome": closing[-1].get("outcome", "RESOLVED")})
         state = replay_blackboard(project)
     back = {tid: name for name, tid in names.items()}
     for t in state["tasks"]:  # the pages under test name these tasks by their fixture names
@@ -45,25 +77,25 @@ def board_state():
     def rec(task, tag, n, kind, action, ts, **f):
         sep = '.' if kind == 'msg' else '#'
         return {"id": f"{tag}{sep}{n}", "task": task, "kind": kind, "action": action, "timestamp": ts,
-                "author": f.pop("author", "agent"), **f}
+                "author": f.pop("author", "agent"), **_shaped(f)}
 
     recs = []
     # ---- task 1: an item task with agents, reports, a question, a block, a drop
     P = "t_plan"
-    recs += [rec(P, "t1", 1, "event", "TASK_CREATED", T0, author="human", number=1, title="Speed up calc", budget_max_turns=3,
-                 tags=["auto"], target="Make add() fast", success="0 failures")]
+    recs += [rec(P, "t1", 1, "event", "TASK_CREATED", T0, author="human", number=1, title="Speed up calc",
+                 tags=["auto"], goal="Make add() fast", constraints=["0 failures"])]
     def item(n, key, role="explorer", ts=T0, **f):
         base = {"key": key, "title": f"Do {key}", "role": role, "model": None, "after": [], "max_attempts": 3,
-                "final": False, "approve": False, "payload": None, "group": None, "summary": f"Do {key}"}
+                "final": False, "group": None}
         return rec(P, "t1", n, "msg", "ITEM", ts + n, author="claude-planner", **(base | f))
     recs += [
-      item(2, "planner@init", "planner", title="Plan the task", summary="Plan the task"),
-      item(3, "audit", title="Audit calc.py", summary="Audit calc.py", group="measure"),
-      item(4, "fix", "implementer", title="Fix add()", after=["audit"], summary="Fix add()"),
-      item(5, "q", "human", title="Which API?", summary="Which API?"),
-      item(6, "ok", "implementer", title="Ship it", after=["fix"], summary="Ship it"),
-      item(7, "old", title="Old idea", summary="Old idea"),
-      item(8, "chk", title="Check <perf> & more", after=["fix"], summary="Check", payload={"target": "Run pytest", "success": "0 failures"}),
+      item(2, "planner@init", "planner", title="Plan the task"),
+      item(3, "audit", title="Audit calc.py", group="measure"),
+      item(4, "fix", "implementer", title="Fix add()", after=["audit"]),
+      item(5, "q", "human", title="Which API?"),
+      item(6, "ok", "implementer", title="Ship it", after=["fix"]),
+      item(7, "old", title="Old idea"),
+      item(8, "chk", title="Check <perf> & more", after=["fix"], goal="Run pytest", constraints=["0 failures"]),
     ]
     recs += [
       rec(P, "t1", 10, "event", "AGENT_STARTED", T0 + 10, role="planner", item="planner@init", pid=1, session_id="sess-1", model="opus", author="claude-planner"),
@@ -78,12 +110,10 @@ def board_state():
       rec(P, "t1", 16, "event", "AGENT_FINISHED", T0 + 41, started="t1#13", outcome="ok", cost_usd=0.02, author="claude-explorer",
           data={"models": {"claude-sonnet-5-5": 0.02}}),
       rec(P, "t1", 17, "msg", "COMMENT", T0 + 45, author="a person", summary="nice, thanks"),
-      rec(P, "t1", 18, "msg", "DROP", T0 + 46, author="blast", keys=["old"], reason="superseded", summary="dropped old"),
-      rec(P, "t1", 19, "msg", "HOLD", T0 + 47, author="blast", reason="lunch", summary="lunch"),
-      rec(P, "t1", 20, "msg", "BLOCKED", T0 + 48, item="chk", author="claude-explorer", reason="no benchmark", summary="no benchmark"),
+      rec(P, "t1", 18, "msg", "DROP", T0 + 46, author="blast", keys=["old"], summary="superseded"),
+      rec(P, "t1", 20, "msg", "BLOCKED", T0 + 48, item="chk", author="claude-explorer", summary="no benchmark"),
       rec(P, "t1", 21, "event", "AGENT_STARTED", T0 + 50, role="implementer", item="fix", pid=3, session_id="sess-3", model="sonnet", author="claude-implementer"),
       rec(P, "t1", 22, "msg", "NOTE", T0 + 55, item="fix", author="claude-implementer", summary="editing calc.py"),
-      rec(P, "t1", 23, "msg", "ASK", T0 + 56, item="q", author="claude-implementer", summary="Use the old API or the new one?"),
       # chk is retried after its block: the first attempt becomes a collapsed "prior" block
       rec(P, "t1", 30, "msg", "RETRY", T0 + 49, item="chk", author="human", note="try with a benchmark", summary="retry"),
       rec(P, "t1", 31, "event", "AGENT_STARTED", T0 + 52, role="explorer", item="chk", pid=4, session_id="sess-4", model="sonnet", author="claude-explorer"),
@@ -92,21 +122,21 @@ def board_state():
       rec(P, "t1", 33, "event", "AGENT_STARTED", T0 + 61, role="reviewer", pid=5, session_id="sess-5", model="opus", author="claude-reviewer"),
       rec(P, "t1", 34, "msg", "REPORT", T0 + 62, author="claude-reviewer", refs=["refs/t1.34-review.md"], summary="Looks fine.\n\nOne nit."),
       rec(P, "t1", 35, "event", "AGENT_FINISHED", T0 + 63, started="t1#33", outcome="ok", cost_usd=0.015, author="claude-reviewer"),
-      rec(P, "t1", 24, "msg", "DECIDER_CHECK", T0 + 60, author="claude-planner", verdict="CONTINUE", summary="Keep going: the fix is in progress."),
+      rec(P, "t1", 24, "msg", "CHECKPOINT", T0 + 60, author="claude-planner", summary="Keep going: the fix is in progress."),
     ]
     # ---- task 2: a plain deliberation across two days
     C = "t_chat"
-    recs += [rec(C, "t2", 1, "event", "TASK_CREATED", T0 + 100, author="human", number=2, title="Pick a cache", budget_max_turns=3)]
+    recs += [rec(C, "t2", 1, "event", "TASK_CREATED", T0 + 100, author="human", number=2, title="Pick a cache")]
     for n, (act, who, text, ts) in enumerate([
-        ("PROPOSE", "agent-a", "Use an LRU cache.\n\nIt is simple and **fast**; see `cache.py`.", T0 + 110),
-        ("CRITIQUE", "agent-b", "LRU ignores cost. What about [ARC](https://example.com/arc)?", T0 + 120),
-        ("PROPOSE", "agent-b", "Then ARC, with a size cap of 1_000.", T0 + 125),
-        ("SPIKE_RESULT", "agent-a", "ARC hit rate 91% vs 84%.\n\n| a | b |\n|---|---|\n| 1 | 2 |", T0 + DAY + 130),
+        ("CHECKPOINT", "agent-a", "Use an LRU cache.\n\nIt is simple and **fast**; see `cache.py`.", T0 + 110),
+        ("CHECKPOINT", "agent-b", "LRU ignores cost. What about [ARC](https://example.com/arc)?", T0 + 120),
+        ("CHECKPOINT", "agent-b", "Then ARC, with a size cap of 1_000.", T0 + 125),
+        ("CHECKPOINT", "agent-a", "ARC hit rate 91% vs 84%.\n\n- ARC: 91% on the trace\n- LRU: 84%", T0 + DAY + 130),
     ], start=2):
         recs.append(rec(C, "t2", n, "msg", act, ts, author=who, summary=text))
     recs += [
-      rec(C, "t2", 7, "event", "TASK_UPDATED", T0 + DAY + 135, author="human", changes={"budget_max_turns": 5, "status": "EXPLORING"}, reason="Deep spike required"),
-      rec(C, "t2", 8, "msg", "DECIDER_CHECK", T0 + DAY + 140, author="decider", verdict="STOP", summary="Settled on ARC."),
+      rec(C, "t2", 7, "event", "TASK_UPDATED", T0 + DAY + 135, author="human", changes={"run": "running"}, reason="Deep spike required"),
+      rec(C, "t2", 8, "msg", "CHECKPOINT", T0 + DAY + 140, author="decider", summary="Settled on ARC."),
       rec(C, "t2", 9, "msg", "RESOLVE_TASK", T0 + DAY + 141, author="decider", summary="ARC it is."),
     ]
     state = replay_records(recs)
@@ -187,16 +217,6 @@ def test_an_open_human_item_is_one_form_card_with_four_field_types(node):
     assert "CARD OK" in res.stdout
 
 
-def test_a_thread_root_draws_its_ask_as_a_comment_and_the_resolved_line(node):
-    from test_dashboard_js import _root_task
-    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
-           "OPEN": json.dumps(_root_task()), "DONE": json.dumps(_root_task("approve")), "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
-    res = subprocess.run([node, "--import", "./register.mjs", "root_thread.mjs"], cwd=JS, env=env,
-                         capture_output=True, text=True, timeout=120)
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert "ROOT OK" in res.stdout
-
-
 def _item_card_task():
     def item(key, state, role="implementer", **kw):
         base = {"key": key, "title": key, "role": role, "state": state, "stored": state, "waits_for": None, "after": [],
@@ -213,23 +233,23 @@ def _item_card_task():
                        "outcome": outcome, "session_id": sid, "cost_usd": cost, "data": {"models": {"sonnet-5-5": {}}}})
     def msg(i, seq, ts, action, key, **kw):
         msgs.append({"id": i, "seq": seq, "timestamp": ts, "kind": "msg", "action": action, "item": key,
-                     "author": "claude-implementer", **kw})
+                     "author": "claude-implementer", **_shaped(kw)})
     start("t1#1", 1, "a", 1000, "sid123456789"); msg("t1.2", 2, 1010, "REPORT", "a", summary="Phase 0 is done: all gone."); finish("t1#3", 3, 1020, "t1#1")
     start("t1#4", 4, "retry", 1100, "s-r1"); finish("t1#5", 5, 1110, "t1#4", outcome="error", sid="s-r1")
     start("t1#6", 6, "retry", 1120, "s-r2"); msg("t1.7", 7, 1125, "REPORT", "retry", summary="Second try worked."); finish("t1#8", 8, 1130, "t1#6", sid="s-r2")
-    start("t1#9", 9, "blk", 1200, "s-b"); msg("t1.10", 10, 1205, "BLOCKED", "blk", reason="no benchmark", summary="no benchmark"); finish("t1#11", 11, 1210, "t1#9", sid="s-b")
+    start("t1#9", 9, "blk", 1200, "s-b"); msg("t1.10", 10, 1205, "BLOCKED", "blk", summary="no benchmark"); finish("t1#11", 11, 1210, "t1#9", sid="s-b")
     start("t1#12", 12, "run", 1300, "s-run")
     items = [
         item("a", "done", title="Phase 0: first", after=["init"], template="implementer@1", added_at=900, turns=1, cost_usd=0.5, next_chosen="review",
-             payload={"target": "Do the first phase.", "success": "tests pass"},
+             goal="Do the first phase.", constraints=["tests pass"],
+             refs=[{"type": "file", "value": "docs/design/projects.md", "relation": "spec"}, {"type": "task", "value": "t46"}],
              form={"fields": [], "values": {"verdict": "pass", "summary": "x", "findings": "### Key findings\n- **Root cause** — missing check.\n  - Evidence: `blast/core/forms.py:124`."}}),
         item("init", "done"), item("review", "waiting"),
         item("retry", "done", turns=2), item("blk", "blocked", turns=1), item("wait", "waiting", after=["init"]),
         item("drop", "dropped"), item("run", "running", turns=1), item("start", "ready"),
         item("hq", "waiting", role="human", waits_for="answer", by="a"),
-        item("appr", "waiting", waits_for="approval"),
     ]
-    return {"id": "t1", "status": "EXPLORING", "files": [], "events": events, "turns": [{"entries": msgs}], "items": items}
+    return {"id": "t1", "run": "running", "files": [], "events": events, "turns": [{"entries": msgs}], "items": items}
 
 
 def test_the_item_thread_opens_with_one_item_card_whose_output_covers_every_state(node):
@@ -260,11 +280,11 @@ def result_state():
 
     def rec(task, n, kind, action, ts, **f):
         return {"id": f"{task}{'.' if kind == 'msg' else '#'}{n}", "task": task, "kind": kind, "action": action,
-                "timestamp": T0 + ts, "author": f.pop("author", "agent"), **f}
+                "timestamp": T0 + ts, "author": f.pop("author", "agent"), **_shaped(f)}
 
     def item(task, n, key, role, **f):
         base = {"key": key, "title": f.pop("title", f"Do {key}"), "role": role, "model": None, "after": [], "max_attempts": 3,
-                "final": False, "approve": False, "payload": None, "group": None, "summary": f"Do {key}"}
+                "final": False, "group": None}
         return rec(task, n, "msg", "ITEM", n, author="claude-planner", **(base | f))
 
     def ran(task, n, key, role, ts, git=None, said=()):   # a run with what it wrote (its REPORT at ts + 3)
@@ -287,8 +307,8 @@ def result_state():
     recs += ran(C, 30, "planner@close", "planner", 30, None, [
         rec(C, 32, "msg", "REPORT", 33, item="planner@close", author="claude-planner", close="RESOLVED",
             summary="Tree-pair diffs for every step; the cache now fits.", refs=["refs/t_close.32-handoff.md"]),
-        rec(C, 33, "msg", "RESOLVE_TASK", 33.5, author="claude-planner", status="RESOLVED",
-            summary="Tree-pair diffs for every step; the cache now fits.", refs=["t_close.32"])])
+        rec(C, 33, "msg", "RESOLVE_TASK", 33.5, author="claude-planner", outcome="RESOLVED",
+            summary="Tree-pair diffs for every step; the cache now fits.", refs=[{"type": "record", "value": "t_close.32"}])])
 
     D = "t_docs"
     recs += [rec(D, 1, "event", "TASK_CREATED", 100, author="human", number=2, title="Survey caches", tags=["auto"]),
@@ -296,14 +316,14 @@ def result_state():
     recs += ran(D, 10, "scan", "explorer", 110, {"files": [], "added": 0, "deleted": 0}, [
         rec(D, 12, "msg", "REPORT", 113, item="scan", author="claude-explorer", summary="ARC beats LRU on hit rate.",
             refs=["refs/t_docs.12-handoff.md"], form={"findings": "ARC 91% vs LRU 84% on the trace", "recommendation": "proceed"})])
-    recs += [rec(D, 13, "msg", "RESOLVE_TASK", 120, author="human", status="RESOLVED", summary="Go with ARC; the survey settles it.")]
+    recs += [rec(D, 13, "msg", "RESOLVE_TASK", 120, author="human", outcome="RESOLVED", summary="Go with ARC; the survey settles it.")]
 
     B = "t_bare"
     recs += [rec(B, 1, "event", "TASK_CREATED", 200, author="human", number=3, title="Nothing to do", tags=["auto"]),
              item(B, 2, "look", "planner", title="Plan")]
     recs += ran(B, 10, "look", "planner", 210, None, [rec(B, 12, "msg", "REPORT", 213, item="look", author="claude-planner",
                                                           summary="Nothing needed.")])
-    recs += [rec(B, 13, "msg", "RESOLVE_TASK", 220, author="blast", status="RESOLVED", summary="Already done upstream.")]
+    recs += [rec(B, 13, "msg", "RESOLVE_TASK", 220, author="blast", outcome="RESOLVED", summary="Already done upstream.")]
     state = replay_records(recs)
     forms = {"rev": {"verdict": "pass"}, "scan": {"findings": "ARC 91% vs LRU 84% on the trace", "recommendation": "proceed"}}
     for t in state["tasks"]:   # as the server attaches each item's latest run git summary and its form's values

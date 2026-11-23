@@ -6,17 +6,14 @@ or a file. Which roles direct or write, and which models a role allows, is not k
 core: callers pass it as ``roles`` (see ``RoleTraits``).
 
 Record fields used (all messages on the task):
-  ITEM        key, goal (its first line is the title), role, model, after, max_attempts, final, payload, group
+  ITEM        key, title, goal, constraints, refs, why (director items), role, model, after, max_attempts,
+              final, group
   REPORT      item (the item key)
   BLOCKED     item, reason
-  ASK         item, question          (a run asks a person; the item waits for an answer: Resolve)
-  HUMAN_REPLY item, text, reject, fresh, open, resolve
-                                      (``open``: a comment that only discusses; ``resolve``: a
-                                      person's Resolve of an asked item, the answer in ``text``)
-  RESOLVE     item                    (a person closes a ``human`` item they were asking about)
+  HUMAN_REPLY item, text, reject, fresh, open
+                                      (``open``: a comment that only discusses)
   RETRY       item
   DROP        keys, reason
-  HOLD / RELEASE
   AGENT_STARTED item             (an event: a run of the item began; on a ``human`` item, a comment
                                  turn: ``work.kind == "comment"``, see ``comment_due``)
   ITEM_UPDATED item, changes, cause   (an event: the item's stored state, see ``fold``; nothing above
@@ -33,22 +30,17 @@ import os
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, FrozenSet, Iterable, List, Literal, Mapping, Optional, Sequence, Set, Tuple
 
-from .common import AGENT_FINISHED, AGENT_STARTED, ITEM_UPDATED
+from .common import AGENT_FINISHED, AGENT_STARTED, ITEM_UPDATED, summary_text
 from .forms import (
-    RESERVED_FIELDS, Field, FormRejected, apply_template_diff, check_reserved, default_template_for, get_template,
-    goal_title, prefill_schema,
+    Field, FormRejected, apply_template_diff, check_reserved, default_template_for, get_template,
+    prefill_schema,
 )
 
 ITEM = "ITEM"
 DROP = "DROP"
 RETRY = "RETRY"
-HOLD = "HOLD"
-RELEASE = "RELEASE"
-APPROVE = "APPROVE"
-RESOLVE = "RESOLVE"
 REPORT = "REPORT"
 BLOCKED = "BLOCKED"
-ASK = "ASK"
 YIELD = "YIELD"  # a running item hands sub-items to the harness and waits for them (work-item-forms.md §3.3)
 HUMAN_REPLY = "HUMAN_REPLY"
 
@@ -81,7 +73,6 @@ class Item:
     after: Tuple[str, ...] = ()
     max_attempts: int = DEFAULT_MAX_ATTEMPTS
     final: bool = False
-    payload: Any = None  # role-specific, opaque to the harness
     group: Optional[str] = None  # display only
     by: Optional[str] = None  # the director item whose REPORT proposed it (set by the engine)
     under: Optional[str] = None  # the message it is a subthread of: a question hangs under the proposal that raised it
@@ -95,28 +86,44 @@ class Item:
     template_diff: Optional[Dict[str, Any]] = None
     form: Optional[Dict[str, Any]] = None
     staged: bool = False
-    goal: Optional[str] = field(default=None, compare=False)  # the item's goal, several lines allowed; ``title`` is its first line (docs/design/work-item-forms.md §4)
+    # The declaration a task carries too (docs/design/work-item-forms.md §4): ``title`` (above, one line),
+    # ``goal`` (the body, may be empty), ``constraints`` (acceptance criteria) and typed source ``refs``.
+    goal: str = ""
+    constraints: Tuple[str, ...] = ()
+    refs: Tuple[Dict[str, str], ...] = field(default=(), compare=False)
+    # Why the harness started a director item (``kind``, ``blocked``, ``basis_id``, ...); None on other items.
+    why: Optional[Dict[str, Any]] = field(default=None, compare=False)
 
     @classmethod
     def from_record(cls, rec: Mapping[str, Any]) -> "Item":
         """Build an Item from an ITEM record or from a plain dict of its fields."""
         mx = rec.get("max_attempts")
         return cls(
-            key=rec.get("key"), title=rec.get("title") or goal_title(rec.get("goal")), role=rec.get("role"),
+            key=rec.get("key"), title=rec.get("title") or "", role=rec.get("role"),
             model=rec.get("model"), after=tuple(rec.get("after") or ()),
             max_attempts=DEFAULT_MAX_ATTEMPTS if mx is None else mx,
             final=bool(rec.get("final")),
-            payload=rec.get("payload"), group=rec.get("group"), by=rec.get("by") or None,
-            under=rec.get("under") or None, goal=rec.get("goal") or None,
+            group=rec.get("group"), by=rec.get("by") or None,
+            under=rec.get("under") or None, goal=rec.get("goal") or "",
+            constraints=tuple(rec.get("constraints") or ()), refs=tuple(dict(r) for r in rec.get("refs") or ()),
+            why=dict(rec["why"]) if rec.get("why") else None,
             parent=rec.get("parent") or None, next=rec.get("next"), template=rec.get("template") or None,
             template_diff=rec.get("template_diff") or None, form=rec.get("form") or None,
             staged=bool(rec.get("staged")))
 
     def to_fields(self) -> Dict[str, Any]:
         """The item's fields as they are written on an ITEM record."""
-        out = {"key": self.key, "goal": self.goal or self.title, "role": self.role, "model": self.model,
-               "after": list(self.after), "max_attempts": self.max_attempts, "final": self.final,
-               "payload": self.payload, "group": self.group}
+        out: Dict[str, Any] = {"key": self.key, "title": self.title}
+        if self.goal:
+            out["goal"] = self.goal
+        if self.constraints:
+            out["constraints"] = list(self.constraints)
+        if self.refs:
+            out["refs"] = [dict(r) for r in self.refs]
+        if self.why:
+            out["why"] = dict(self.why)
+        out.update({"role": self.role, "model": self.model, "after": list(self.after),
+                    "max_attempts": self.max_attempts, "final": self.final, "group": self.group})
         if self.by:
             out["by"] = self.by
         if self.under:
@@ -130,8 +137,8 @@ class Item:
 
 
     def to_state(self) -> Dict[str, Any]:
-        """``to_fields`` plus the ``title`` (the goal's first line): the item as readers of the fold see it."""
-        return {**self.to_fields(), "title": self.title}
+        """``to_fields``: the item as readers of the fold see it."""
+        return self.to_fields()
 
 
 @dataclass(frozen=True)
@@ -191,16 +198,17 @@ def limits_from_env(env: Optional[Mapping[str, str]] = None, base: PlanLimits = 
 
 
 def is_auto_task(t: Dict[str, Any]) -> bool:
-    """Whether this task participates in planner-managed automatic execution."""
-    return bool(t.get("auto"))
+    """Whether the task is run by the planner and the scheduler: its ``run`` is not idle (a paused or
+    closed task was started once)."""
+    return t.get("run") in ("running", "paused", "closed")
 
 
 def blocked_by_tasks(task_id: str, tasks: Mapping[str, Any]) -> List[str]:
-    """Ids of the tasks holding ``task_id`` back: those with a ``blocks`` link to it that are not RESOLVED.
+    """Ids of the tasks holding ``task_id`` back: those with a ``blocks`` link to it that are not closed with outcome RESOLVED.
     part-of and relates links never hold a task back. Only tasks of ``tasks`` (one project) count."""
     out = []
     for k, t in tasks.items():
-        if k == task_id or t.get("status") == "RESOLVED":
+        if k == task_id or (t.get("run") == "closed" and t.get("outcome") == "RESOLVED"):
             continue
         if any(x.get("type") == "blocks" and x.get("task") == task_id for x in t.get("links") or []):
             out.append(k)
@@ -212,37 +220,10 @@ def _num(c: Any) -> Optional[float]:
 
 
 def run_costs(entries: Entries) -> Dict[Any, Optional[float]]:
-    """{AGENT_FINISHED id: effective incremental cost} over ``entries`` (None: the run has no cost).
-
-    Claude Code reports a *cumulative* session ``total_cost_usd`` on ``--resume``. Since the fix, the
-    runner records the per-run delta as ``cost_usd`` and keeps the raw figure as
-    ``data.session_total_cost_usd`` (a proxy-recovered run has ``data.cost_estimated``): those pass
-    through. A legacy finish has neither marker; when its AGENT_STARTED was ``resumed`` and an earlier
-    run of the same session cost less, it is read as cumulative and reduced to the delta."""
-    starts: Dict[Any, Mapping[str, Any]] = {}
-    prev: Dict[Any, float] = {}
-    out: Dict[Any, Optional[float]] = {}
-    for r in entries:
-        act = r.get("action")
-        if act == AGENT_STARTED:
-            starts[r.get("id")] = r
-        elif act == AGENT_FINISHED:
-            cur = _num(r.get("cost_usd"))
-            if cur is None:
-                out[r.get("id")] = None
-                continue
-            data = r.get("data") or {}
-            st = starts.get(r.get("started")) or {}
-            sid = r.get("session_id") or st.get("session_id")
-            eff = cur
-            marked = data.get("session_total_cost_usd") is not None or data.get("cost_estimated") is not None
-            if not marked and st.get("resumed") and sid in prev and cur > prev[sid]:
-                eff = round(cur - prev[sid], 7)
-            if sid is not None:
-                tot = _num(data.get("session_total_cost_usd"))
-                prev[sid] = cur if not marked else (tot if tot is not None else prev.get(sid, 0.0) + cur)
-            out[r.get("id")] = eff
-    return out
+    """{AGENT_FINISHED id: its incremental cost} over ``entries`` (None: the run has no cost). The runner
+    records the per-run delta as ``cost_usd`` (the session's cumulative figure is in
+    ``data.session_total_cost_usd``), so it is read as it stands."""
+    return {r.get("id"): _num(r.get("cost_usd")) for r in entries if r.get("action") == AGENT_FINISHED}
 
 
 def run_cost(entries: Entries) -> float:
@@ -306,21 +287,6 @@ def _dropped(entries: Entries) -> Set[str]:
     return out
 
 
-def _is_comment_retry(r: Mapping[str, Any]) -> bool:
-    """A RETRY a person wrote to run a failed comment turn again (``comment: true``): it touches
-    nothing else (no block cleared, no ASK closed, no attempt count restarted)."""
-    return r.get("action") == RETRY and bool(r.get("comment"))
-
-
-def _last_retry(entries: Entries, key: str) -> int:
-    """The position of the item's last RETRY that is not a comment turn's, or -1."""
-    for i in range(len(entries) - 1, -1, -1):
-        r = entries[i]
-        if r.get("action") == RETRY and r.get("item") == key and not r.get("comment"):
-            return i
-    return -1
-
-
 def _last_reply(entries: Entries, key: str) -> int:
     """The position of the item's last acting reply (an accepting HUMAN_REPLY that is not ``open``),
     or -1. An ``open`` reply only discusses: it is a comment in the item's thread (``_last_comment``)."""
@@ -352,75 +318,6 @@ def _last_start(entries: Entries, key: str) -> int:
     return -1
 
 
-def _last_comment_start(entries: Entries, key: str) -> int:
-    """The position of the item's last comment turn's AGENT_STARTED, or -1: the comment cursor."""
-    for i in range(len(entries) - 1, -1, -1):
-        r = entries[i]
-        if r.get("action") == AGENT_STARTED and r.get("item") == key and is_comment_run(r):
-            return i
-    return -1
-
-
-def pending(entries: Entries, key: str) -> bool:
-    """The item's last acting reply has no AGENT_STARTED of the item after it (comment turns aside)."""
-    reply = _last_reply(entries, key)
-    return reply >= 0 and reply > _last_start(entries, key)
-
-
-def _queued(entries: Entries, key: str) -> bool:
-    """The item's pending reply was written while a run of the item was open (its AGENT_STARTED
-    before the reply, its AGENT_FINISHED not): that run's REPORT or BLOCKED does not settle it.
-    A REPORT or BLOCKED written outside a run (a person's own session) does."""
-    if not pending(entries, key):
-        return False
-    reply = _last_reply(entries, key)
-    start = _last_start(entries[:reply], key)
-    if start < 0:
-        return False
-    sid = entries[start].get("id")
-    return not any(r.get("action") == AGENT_FINISHED and r.get("started") == sid for r in entries[start + 1:reply])
-
-
-def _reported(entries: Entries, key: str) -> bool:
-    """A REPORT of the item came after its last acting reply, and no reply is queued on it."""
-    return _last_index(entries, REPORT, key) > _last_reply(entries, key) and not _queued(entries, key)
-
-
-def _is_done(entries: Entries, item: Item) -> bool:
-    if item.role == HUMAN_ROLE:
-        # a question stays open through the conversation (replies written ``open``) until a person
-        # resolves it; a reply without the flag (older boards) settled it by itself
-        return (_last_index(entries, REPORT, item.key) >= 0 or _last_index(entries, RESOLVE, item.key) >= 0
-                or any(r.get("action") == HUMAN_REPLY and r.get("item") == item.key and not r.get("reject")
-                       and not r.get("open") for r in entries))
-    return _reported(entries, item.key)
-
-
-def _is_blocked(entries: Entries, key: str, human: bool = False) -> bool:
-    """The last BLOCKED is after the last RETRY and the last acting reply (for a ``human`` item, any
-    accepting reply, as before replies were ``open``), and no reply is queued."""
-    last = _last_index(entries, BLOCKED, key)
-    return (last > _last_retry(entries, key) and last > _last_reply(entries, key)
-            and (not human or last > _last_comment(entries, key)) and not _queued(entries, key))
-
-
-def is_asked(entries: Entries, key: str) -> bool:
-    """The item's latest ASK has no answer after it: an acting reply (an accepting HUMAN_REPLY that is
-    not ``open``; Resolve writes one with ``resolve: true``), an APPROVE, or a RETRY (not a comment
-    turn's). A person's ``open`` reply only discusses the question."""
-    ask = _last_index(entries, ASK, key)
-    if ask < 0:
-        return False
-    for r in entries[ask + 1:]:
-        if r.get("item") != key:
-            continue
-        act = r.get("action")
-        if (act == APPROVE or (act == RETRY and not r.get("comment"))
-                or (act == HUMAN_REPLY and not r.get("reject") and not r.get("open"))):
-            return False
-    return True
-
-
 def _settled(entries: Entries, key: str, i: int) -> bool:
     """Reply ``i`` of the item is settled: a REPORT or BLOCKED of the item came after it, other
     than one the run open at the reply wrote (a queued reply outlives that run's outcome)."""
@@ -436,70 +333,29 @@ def _settled(entries: Entries, key: str, i: int) -> bool:
 
 
 EARLIER_REPLIES = 5  # earlier replies handed to a run with the reply (open_reply)
-THREAD_COMMENTS = 12  # comments of a thread handed to the run after its Resolve (open_reply)
-
-
-def _comment_results(entries: Entries, key: str) -> Dict[str, Mapping[str, Any]]:
-    """The AGENT_FINISHED of each comment turn on ``key``, by its AGENT_STARTED id."""
-    starts = {r.get("id"): r for r in entries
-              if r.get("action") == AGENT_STARTED and r.get("item") == key and is_comment_run(r)}
-    return {r.get("started"): r for r in entries if r.get("action") == AGENT_FINISHED and r.get("started") in starts}
-
-
-def thread_comments(entries: Entries, key: str, start: int = 0, end: Optional[int] = None) -> List[Dict[str, Any]]:
-    """The comments in the item's thread between positions ``start`` and ``end``, in board order:
-    a person's ``open`` replies and the agent's comments (the ``result`` of each comment turn that
-    ended ``ok``). Each is ``{"id", "author", "text", "agent"}``."""
-    end = len(entries) if end is None else end
-    results = _comment_results(entries, key)
-    written = {r.get("started") for r in entries[start:end]
-               if r.get("action") == HUMAN_REPLY and r.get("item") == key and r.get("agent") and r.get("started")}
-    out: List[Dict[str, Any]] = []
-    for r in entries[start:end]:
-        if r.get("action") == HUMAN_REPLY and r.get("item") == key and r.get("open") and not r.get("reject"):
-            c = {"id": r.get("id"), "author": r.get("author"), "text": r.get("text") or r.get("summary"),
-                 "agent": bool(r.get("agent"))}
-            if r.get("resolution"):
-                c["resolution"] = r["resolution"]
-            out.append(c)
-        elif r.get("action") == AGENT_STARTED and r.get("item") == key and is_comment_run(r):
-            if r.get("id") in written:  # the agent's REPLY (mode: comment) is the comment
-                continue
-            fin = results.get(r.get("id")) or {}
-            text = (fin.get("data") or {}).get("result")
-            if fin.get("outcome") == "ok" and text:
-                out.append({"id": fin.get("id"), "author": r.get("author") or r.get("role"), "text": text,
-                            "agent": True})
-    return out
 
 
 def _reply_prompt(entries: Entries, key: str, i: int) -> Dict[str, Any]:
     """Build the prompt an open reply at position ``i`` carries (``open_reply``'s fields): the
-    reply itself, whether its turn is pending, the ASK it answers and the thread comments since it,
-    and the earlier unsettled replies. Shared by the stored and derived readers."""
+    reply itself, whether its turn is pending, and the earlier unsettled replies."""
     reply = entries[i]
     last_start = _last_start(entries, key)
-    out: Dict[str, Any] = {"ask": None, "question": None, "reply": reply.get("id"),
-                           "text": reply.get("text") or reply.get("summary"), "author": reply.get("author"),
+    out: Dict[str, Any] = {"reply": reply.get("id"),
+                           "text": summary_text(reply.get("summary")), "author": reply.get("author"),
                            "fresh": bool(reply.get("fresh")), "refs": list(reply.get("refs") or []),
                            "pending": i > last_start, "ran": _last_start(entries[:i], key) >= 0,
-                           "resolve": bool(reply.get("resolve")), "earlier": [], "comments": []}
+                           "earlier": []}
     earlier: List[Dict[str, Any]] = []
     for j in range(i - 1, -1, -1):
         r = entries[j]
         if r.get("item") != key:
             continue
         act = r.get("action")
-        if act == ASK:
-            if out["ask"] is None:
-                out["ask"], out["question"] = r.get("id"), r.get("question") or r.get("summary")
-                out["comments"] = thread_comments(entries, key, j + 1, i)[-THREAD_COMMENTS:]
-            break
         if (act == AGENT_STARTED and not is_comment_run(r)) or (act == RETRY and not r.get("comment")):
             break
         if act == HUMAN_REPLY and not r.get("reject") and not r.get("open") and not _settled(entries, key, j):
             earlier.append({"reply": r.get("id"), "author": r.get("author"),
-                            "text": r.get("text") or r.get("summary")})
+                            "text": summary_text(r.get("summary"))})
     out["earlier"] = list(reversed(earlier[:EARLIER_REPLIES]))
     return out
 
@@ -507,10 +363,10 @@ def _reply_prompt(entries: Entries, key: str, i: int) -> Dict[str, Any]:
 def open_reply(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:
     """The reply the item's next run must read, with the prompt it carries, or None: starts from the
     stored ``reply`` field (docs/design/item-state.md, Reading) and builds the earlier replies, the
-    ASK it answers and the thread's comments by walking the records back from it. Fields: ``reply``
-    (the HUMAN_REPLY id), ``text``, ``author``, ``fresh``, ``refs``, ``ask`` / ``question``,
+    earlier replies by walking the records back from it. Fields: ``reply``
+    (the HUMAN_REPLY id), ``text``, ``author``, ``fresh``, ``refs``,
     ``pending`` (the next run is the reply's turn), ``ran``, ``earlier`` (the last ``EARLIER_REPLIES``
-    unsettled replies before it), ``resolve`` and ``comments`` (the last ``THREAD_COMMENTS``).
+    unsettled replies before it).
 
     A reply stays open after a run that failed, so the restart reads it too (as a RETRY note)."""
     it = folded(task).get(key)
@@ -524,15 +380,6 @@ def open_reply(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:
     return _reply_prompt(entries, key, i)
 
 
-def _derived_open_reply(entries: Entries, key: str) -> Optional[Dict[str, Any]]:
-    """The old derivation of ``open_reply`` (``_last_reply`` / ``_settled`` window scans), for the
-    migration oracle only."""
-    i = _last_reply(entries, key)
-    if i < 0 or _settled(entries, key, i):
-        return None
-    return _reply_prompt(entries, key, i)
-
-
 def pending_reply(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:
     """The item's pending reply: ``open_reply`` when no run of the item has started since the
     reply (the next run is the reply's turn), None otherwise."""
@@ -541,13 +388,12 @@ def pending_reply(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]
 
 
 # -- threads on items that wait for a person, and comment turns ------------------------------
-# docs/design/question-thread-plan.md. A root is an item that waits for a person: it is asked (an
-# unanswered ASK: the agent's question, shown as its comment), it awaits approval (an ``approve``
-# item that reported without its APPROVE), or it is a legacy ``human`` item. A person's ``open``
+# docs/design/question-thread-plan.md. A root is an item that waits for a person: a ``human`` item
+# (a question or an approval card). A person's ``open``
 # reply on a root is a comment; each gets one comment turn: a run whose AGENT_STARTED carries the
 # root's key and ``work: {"kind": "comment", "reply": <id>}``, in the root's role (a ``human``
 # item: its asker's). The agent's comment is that run's AGENT_FINISHED ``data.result``. A comment
-# turn changes no item state and is no attempt; only a person's Resolve (``resolve_item``) does.
+# turn changes no item state and is no attempt; only a person's report on the item does.
 
 COMMENT = "comment"  # ``work.kind`` of a comment turn
 # Set to ``COMMENT`` in a comment turn's environment: the CLI then refuses every command that writes
@@ -588,34 +434,10 @@ def is_comment_run(started: Mapping[str, Any]) -> bool:
 
 
 def root_kind(task: Mapping[str, Any], key: str) -> Optional[str]:
-    """How item ``key`` waits for a person, if it does: ``"question"`` (a legacy ``human`` item that
-    is not done), ``"approval"`` (``awaits_approval``) or ``"asked"`` (an unanswered ASK); None
-    otherwise. A dropped or blocked item is no root. From the stored fields (``waits_how``)."""
+    """How item ``key`` waits for a person, if it does: ``"question"`` (a ``human`` item that
+    is not done); None otherwise. A dropped or blocked item is no root. From the stored fields (``waits_how``)."""
     it = folded(task).get(key)
     return None if it is None else waits_how(it)
-
-
-def _derived_root_kind(task: Mapping[str, Any], key: str) -> Optional[str]:
-    """The old derivation of ``root_kind``, for the migration oracle only."""
-    b = _DerivedBoard(task, ())
-    it = b.items.get(key)
-    if it is None:
-        return None
-    st = b.state(key)
-    if st in ("done", "dropped", "blocked"):
-        return None
-    if it.role == HUMAN_ROLE:
-        return "question"
-    return "asked" if is_asked(b.entries, key) else None
-
-
-def _opened(entries: Entries, key: str, kind: str) -> int:
-    """Where the root's present wait began: its last ASK (asked) or REPORT (approval); -1 for a question."""
-    if kind == "asked":
-        return _last_index(entries, ASK, key)
-    if kind == "approval":
-        return max(_last_index(entries, REPORT, key), _last_index(entries, ASK, key))
-    return -1
 
 
 def comment_due(task: Mapping[str, Any], key: str, running: Iterable[str] = (),
@@ -638,25 +460,6 @@ def comment_due(task: Mapping[str, Any], key: str, running: Iterable[str] = (),
     return bool(it.get("comment")) and it.get("comment") != it.get("comment_seen")
 
 
-def _derived_comment_due(task: Mapping[str, Any], key: str, running: Iterable[str] = (),
-                         default_role: Optional[str] = None) -> bool:
-    """The old derivation of ``comment_due``, for the migration oracle only."""
-    entries = _entries(task)
-    kind = _derived_root_kind(task, key)
-    if kind is None or comment_responder(entries, key, default_role) is None:
-        return False
-    if key in set(running):
-        return False
-    reply = _last_comment(entries, key)
-    if reply < 0 or reply < _opened(entries, key, kind):
-        return False
-    last = _last_comment_start(entries, key)
-    human = kind == "question"  # on a legacy ``human`` item any RETRY retries its comment turn
-    retry = max((i for i, r in enumerate(entries) if r.get("item") == key
-                 and (_is_comment_retry(r) or (human and r.get("action") == RETRY))), default=-1)
-    return reply > last or retry > last
-
-
 def comments_due(task: Mapping[str, Any], running: Iterable[str] = (),
                  default_role: Optional[str] = None) -> List[Item]:
     """The roots with a comment turn due (``comment_due``), in board order."""
@@ -667,15 +470,14 @@ def comments_due(task: Mapping[str, Any], running: Iterable[str] = (),
 def open_comment(entries: Entries, key: str) -> Optional[Dict[str, Any]]:
     """The person's last comment on the item and the ones before it a comment turn has not seen,
     for the item's next comment turn; None without one. Fields as ``open_reply``: ``reply`` (its
-    HUMAN_REPLY id), ``text``, ``author``, ``fresh``, ``refs``, ``ask`` / ``question`` (the ASK
-    it discusses, if any), and ``earlier``: the comments since the last comment turn (or ASK) before
-    it (the last ``EARLIER_REPLIES``)."""
+    HUMAN_REPLY id), ``text``, ``author``, ``fresh``, ``refs``, and ``earlier``: the comments since
+    the last comment turn before it (the last ``EARLIER_REPLIES``)."""
     i = _last_comment(entries, key)
     if i < 0:
         return None
     reply = entries[i]
-    out: Dict[str, Any] = {"ask": None, "question": None, "reply": reply.get("id"),
-                           "text": reply.get("text") or reply.get("summary"), "author": reply.get("author"),
+    out: Dict[str, Any] = {"reply": reply.get("id"),
+                           "text": summary_text(reply.get("summary")), "author": reply.get("author"),
                            "fresh": bool(reply.get("fresh")), "refs": list(reply.get("refs") or []),
                            "earlier": []}
     earlier: List[Dict[str, Any]] = []
@@ -684,26 +486,18 @@ def open_comment(entries: Entries, key: str) -> Optional[Dict[str, Any]]:
         if r.get("item") != key:
             continue
         act = r.get("action")
-        if act == ASK:
-            out["ask"], out["question"] = r.get("id"), r.get("question") or r.get("summary")
-            break
         if act in (AGENT_STARTED, REPORT) or (act == RETRY and not r.get("comment")):
             break
         if act == HUMAN_REPLY and not r.get("reject") and r.get("open") and not r.get("agent"):
             earlier.append({"reply": r.get("id"), "author": r.get("author"),
-                            "text": r.get("text") or r.get("summary")})
-    if out["ask"] is None:  # the ASK the thread discusses, when an earlier turn cut the walk short
-        a = _last_index(entries[:i], ASK, key)
-        if a >= 0 and a > _last_start(entries[:i], key):
-            out["ask"], out["question"] = entries[a].get("id"), entries[a].get("question") or entries[a].get("summary")
+                            "text": summary_text(r.get("summary"))})
     out["earlier"] = list(reversed(earlier[:EARLIER_REPLIES]))
     return out
 
 
 def comment_work(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
     """What a comment turn on root ``key`` is given (``RunContext.work``): ``kind``, ``item`` (the
-    root's key), ``root`` (``root_kind``), ``title`` (the item's), ``question`` (the ASK it
-    discusses, else the item's title), ``by`` (a ``human`` item's asking item; None otherwise, or
+    root's key), ``root`` (``root_kind``), ``title`` (the item's), ``question`` (the item's title), ``by`` (a ``human`` item's asking item; None otherwise, or
     when it names none), ``under`` (the message the item hangs under, or None), ``under_refs`` (the
     refs attached to that message), ``report`` / ``report_refs`` (the id of the item's last REPORT and
     the refs attached to it, or None / empty) and ``reply`` (``open_comment``: the comment it answers
@@ -716,92 +510,22 @@ def comment_work(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
     by = it.by if it.role == HUMAN_ROLE and it.by in items else None
     i = _last_index(entries, REPORT, key)
     report = entries[i] if i >= 0 else {}
-    return {"report": report.get("id"), "report_refs": [r for r in report.get("refs") or () if isinstance(r, str)],
+    return {"report": report.get("id"), "report_refs": list(report.get("refs") or ()),
             "kind": COMMENT, "item": key, "root": root_kind(task, key), "title": it.title,
-            "question": (reply or {}).get("question") or it.title, "by": by,
-            "under": it.under, "under_refs": [r for r in under.get("refs") or () if isinstance(r, str)],
+            "question": it.title, "by": by,
+            "under": it.under, "under_refs": list(under.get("refs") or ()),
             "reply": reply}
 
 
 def held(task: Mapping[str, Any]) -> bool:
-    """Whether the task is paused: its settings file says so (``run``), else the last HOLD has no
-    RELEASE after it (a board from before the settings file)."""
-    run = task.get("run")
-    if run:
-        return run == "paused"
-    for r in reversed(_entries(task)):
-        if r.get("action") == RELEASE:
-            return False
-        if r.get("action") == HOLD:
-            return True
-    return False
+    """Whether the task is paused: its settings file says so (``run``)."""
+    return task.get("run") == "paused"
 
 
 def over_budget(task: Mapping[str, Any]) -> bool:
     """The task's run cost has reached its ``max_cost_usd`` (a task without a cap never is)."""
     cap = task.get("max_cost_usd")
     return cap is not None and run_cost(list(_entries(task))) >= cap
-
-
-class _DerivedBoard:
-    """The old derivation kept as the migration oracle (docs/design/item-state.md, Migration):
-    one pass over a task's records, items and the facts item state needs, worked out from the
-    record order. Production reads the stored fold instead (``_Board`` below); this stays only so
-    ``tests/shadow.py`` and the migration tests can cross-check what the table stores."""
-
-    def __init__(self, task: Mapping[str, Any], running: Iterable[str]):
-        self.entries = _entries(task)
-        self.items = items_of(self.entries)
-        self.running = set(running)
-        self.dropped = _dropped(self.entries)
-        self.held = held(task)
-        self.over_budget = over_budget(task)
-        self.done = {k for k, it in self.items.items() if _is_done(self.entries, it)}
-
-    def state(self, key: str) -> ItemState:
-        item = self.items[key]
-        if key in self.done:
-            return "done"
-        if key in self.dropped:
-            return "dropped"
-        if _is_blocked(self.entries, key, item.role == HUMAN_ROLE):
-            return "blocked"
-        if key in self.running:
-            return "running"
-        if is_asked(self.entries, key):
-            return "waiting"
-        if (self._deps_done(item) and item.role != HUMAN_ROLE and not self.held
-                ):
-            return "ready"
-        return "waiting"
-
-    def _deps_done(self, item: Item) -> bool:
-        return all(k in self.done for k in item.after)
-
-    def on_person(self, key: str) -> bool:
-        item = self.items[key]
-        return (self.state(key) == "waiting" and self._deps_done(item)
-                and (item.role == HUMAN_ROLE or is_asked(self.entries, key)))
-
-    def ready(self) -> List[Item]:
-        return [it for k, it in self.items.items()
-                if self.state(k) == "ready" and (it.final or not self.over_budget)]
-
-
-def _derived_board(task: Mapping[str, Any], running: Iterable[str] = ()) -> _DerivedBoard:
-    """The old derivation's board, for the migration oracle only."""
-    return _DerivedBoard(task, running)
-
-
-def _derived_state(task: Mapping[str, Any], key: str, running: Iterable[str] = ()) -> ItemState:
-    """The old derivation of an item's state, for the migration oracle only."""
-    return _DerivedBoard(task, running).state(key)
-
-
-def _derived_block_reason(entries: Entries, key: str) -> str:
-    i = _last_index(entries, BLOCKED, key)
-    rec = entries[i] if i >= 0 else {}
-    return str(rec.get("reason") or rec.get("summary") or "")
 
 
 def dependants(task: Mapping[str, Any], keys: Iterable[str]) -> Set[str]:
@@ -822,10 +546,8 @@ def dependants(task: Mapping[str, Any], keys: Iterable[str]) -> Set[str]:
 # -- item state on the board ----------------------------------------------------------------
 # docs/design/item-state.md. Where an item is now is written on the board as ITEM_UPDATED events
 # (``item``, ``changes``, ``cause``): each write path appends, after its message, the patch
-# ``next_state`` gives for it. Reading is ``fold`` (``folded`` for a task). An item of a board from
-# before patches gets its whole state in one patch (``replay``, ``Blackboard.migrate_items``).
-# The readers above (``item_state``, ``board``, ``root_kind``, ``open_reply``, ...) consume the fold;
-# the old record-order derivation stays only as the migration oracle (``_derived_*``, used by tests).
+# ``next_state`` gives for it. Reading is ``fold`` (``folded`` for a task). The readers above
+# (``item_state``, ``board``, ``root_kind``, ``open_reply``, ...) consume the fold.
 
 ItemFields = Dict[str, Any]  # an item as ``fold`` gives it: its ITEM fields and its stored state
 
@@ -837,11 +559,11 @@ DONE = "done"
 DROPPED = "dropped"
 STORED_STATES = (STAGED, OPEN, RUNNING, DONE, BLOCKED_STATE, DROPPED)
 # The stored fields of an item (ItemFields has them next to the ITEM's own).
-STATE_FIELDS = ("state", "attempts", "turns", "cost_usd", "session", "run", "ask", "reply", "queued",
-                "result", "block", "resolved", "approved", "comment", "comment_seen", "comment_run",
+STATE_FIELDS = ("state", "attempts", "turns", "cost_usd", "session", "run", "reply", "queued",
+                "result", "block", "resolved", "comment", "comment_seen", "comment_run",
                 "comment_failed", "staged", "yields", "form_values", "next_chosen")
-ITEM_ACTIONS = frozenset({ITEM, REPORT, YIELD, BLOCKED, ASK, HUMAN_REPLY, RESOLVE, APPROVE, RETRY, DROP,
-                          AGENT_STARTED, AGENT_FINISHED})  # ASK / RESOLVE / APPROVE: read-only, old boards only  # the records that can change an item
+# the records that can change an item
+ITEM_ACTIONS = frozenset({ITEM, REPORT, YIELD, BLOCKED, HUMAN_REPLY, RETRY, DROP, AGENT_STARTED, AGENT_FINISHED})
 
 
 def _merge(item: ItemFields, changes: Mapping[str, Any]) -> None:
@@ -850,9 +572,7 @@ def _merge(item: ItemFields, changes: Mapping[str, Any]) -> None:
         if v is None:
             item.pop(k, None)
         else:
-            # old patches kept goal/summary/refs in a form; a role-less container's form_values are its
-            # returns, keyed by child item keys, and stay as they are
-            item[k] = _role_values(v) if k == "form_values" and item.get("role") else v
+            item[k] = v
 
 
 def _fold_into(items: Dict[str, ItemFields], rec: Mapping[str, Any]) -> None:
@@ -866,32 +586,11 @@ def _fold_into(items: Dict[str, ItemFields], rec: Mapping[str, Any]) -> None:
 def fold(entries: Entries) -> Dict[str, ItemFields]:
     """The items on the board by key, in board order, each with its stored state: the fields of
     its ITEM, then the ``changes`` of each of its ITEM_UPDATED merged in board order (the last
-    value wins, ``null`` clears a field, fields unknown here are kept). An item no patch was
-    written for (a board from before patches) has no ``state``."""
+    value wins, ``null`` clears a field, fields unknown here are kept)."""
     out: Dict[str, ItemFields] = {}
     for rec in entries:
         _fold_into(out, rec)
-    _normalize_costs(out, entries)
     return out
-
-
-def _normalize_costs(items: Dict[str, ItemFields], entries: Entries) -> None:
-    """Correct each item's stored ``cost_usd`` for legacy cumulative resumes: add (effective - raw) of
-    every finish ``run_costs`` reduced. The stored sum of raw costs stays the base, so a finish whose
-    patch is not written yet is not counted twice."""
-    costs = run_costs(entries)
-    starts = {r.get("id"): r for r in entries if r.get("action") == AGENT_STARTED}
-    delta: Dict[Any, float] = {}
-    for r in entries:
-        if r.get("action") != AGENT_FINISHED:
-            continue
-        eff, raw = costs.get(r.get("id")), _num(r.get("cost_usd"))
-        k = (starts.get(r.get("started")) or {}).get("item")
-        if eff is not None and raw is not None and eff != raw and isinstance(k, str):
-            delta[k] = delta.get(k, 0.0) + (eff - raw)
-    for k, d in delta.items():
-        if k in items and "state" in items[k]:
-            items[k]["cost_usd"] = round(_number(items[k].get("cost_usd")) + d, 7)
 
 
 def stored_state(item: Mapping[str, Any], *, running: bool = True) -> str:
@@ -924,10 +623,10 @@ def waits_how(item: Mapping[str, Any]) -> Optional[str]:
 
 
 def _is_reply_turn(started: Mapping[str, Any]) -> bool:
-    """An AGENT_STARTED of a reply turn (``work.reply``; ``work.answer`` on older boards) or of the
+    """An AGENT_STARTED of a reply turn (``work.reply``) or of the
     resume of an item that yielded (``work.yielded``, even with nothing to return): no attempt."""
     work = started.get("work") or {}
-    return bool(work.get("reply") or work.get("answer")) or work.get("yielded") is not None
+    return bool(work.get("reply")) or work.get("yielded") is not None
 
 
 def _number(v: Any) -> float:
@@ -994,7 +693,7 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
         if human or not cur.get("queued"):
             new["result"] = rid
             if "form" in event or "next" in event:
-                new["form_values"] = _role_values(event.get("form"))
+                new["form_values"] = event.get("form")
                 new["next_chosen"] = event.get("next")
             if event.get("returns") is not None:  # a container closed by the harness: what its branch returned
                 new["form_values"] = event["returns"]  # {child_key: result}: keys are item keys, not fields
@@ -1005,9 +704,6 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
     elif act == BLOCKED:
         if not cur.get("queued"):
             new["block"], new["reply"] = rid, None
-    elif act == ASK:
-        new["ask"], new["resolved"] = rid, None
-        new["comment"] = new["comment_seen"] = None
     elif act == HUMAN_REPLY and not event.get("reject"):
         if event.get("agent"):  # an agent's comment-turn answer: a record of the thread, no state
             return {}
@@ -1017,26 +713,18 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
                 new["block"] = None
         else:
             new["reply"], new["queued"] = rid, bool(cur.get("run"))
-            if cur.get("ask") or (human and not cur.get("resolved")):
-                new["resolved"] = {"by": event.get("author"), "via": rid,
-                                   "how": "resolved" if event.get("resolve") else "answered"}
-            new["ask"] = new["block"] = None
+            if human and not cur.get("resolved"):
+                new["resolved"] = {"by": event.get("author"), "via": rid, "how": "answered"}
+            new["block"] = None
             if not human:
                 new["result"] = None  # a follow-up reopens a done item
             if event.get("fresh"):
                 new["session"] = None
-    elif act == RESOLVE:
-        if human:
-            new["resolved"] = {"by": event.get("author"), "via": rid, "how": "resolved"}
-    elif act == APPROVE:
-        new["approved"], new["ask"] = rid, None
-        if not human:  # a ``human`` item is closed by its RESOLVE alone
-            new["resolved"] = {"by": event.get("author"), "via": rid, "how": "approved"}
     elif act == RETRY:
         if event.get("comment"):  # the failed comment turn is due again; nothing else moves
             new["comment_failed"] = new["comment_seen"] = None
         else:
-            new["block"] = new["ask"] = None
+            new["block"] = None
             new["attempts"] = 0
             if human:
                 new["comment_seen"] = None  # on a ``human`` item any RETRY retries its comment turn
@@ -1113,8 +801,8 @@ def item_changes(items: Mapping[str, Mapping[str, Any]], rec: Mapping[str, Any],
 def unpatched(entries: Entries) -> List[Tuple[Any, str, Dict[str, Any]]]:
     """The records whose patch is missing (a batch torn by a crash: the message is on the board,
     its ITEM_UPDATED is not): ``(record, item key, changes)`` for each record that changes an item
-    with a stored state while no ITEM_UPDATED of that item names it as ``cause``. An item that
-    never got a patch (a board from before patches) is not looked at."""
+    with a stored state while no ITEM_UPDATED of that item names it as ``cause``. An item
+    whose own patch is missing too (it has no stored state) is not looked at."""
     items: Dict[str, ItemFields] = {}
     starts: Dict[Any, Mapping[str, Any]] = {}
     want: Dict[Tuple[Any, Any], Tuple[Any, str, Dict[str, Any]]] = {}
@@ -1169,38 +857,17 @@ def replay(entries: Entries) -> Dict[str, ItemFields]:
     return Replay().feed(entries).items
 
 
-def whole_state(item: Mapping[str, Any]) -> Dict[str, Any]:
-    """Every stored field of a folded item: the ``changes`` of the one ITEM_UPDATED that gives an
-    item without patches its state."""
-    return {k: item[k] for k in STATE_FIELDS if item.get(k) is not None}
-
-
-def unmigrated(task: Mapping[str, Any]) -> List[str]:
-    """The keys of the task's items that have no stored state: items of a board from before
-    patches, which the write paths leave alone until ``migrate-items`` wrote their state."""
-    records = list(task.get("entries") or ()) + list(task.get("patches") or ())
-    return [k for k, it in fold(records).items() if not it.get("state")]
-
-
 def folded(task: Mapping[str, Any]) -> Dict[str, ItemFields]:
-    """The task's items with their stored state, for readers: ``fold`` of its records and patches.
-    An item that is not migrated yet reads as ``migrate-items`` would write it (``replay``), so a
-    reader never sees an item without state and never has to write to read."""
-    records = list(task.get("entries") or ()) + list(task.get("patches") or ())
-    items = fold(records)
-    if any(not it.get("state") for it in items.values()):
-        old = replay(records)
-        items = {k: it if it.get("state") else old[k] for k, it in items.items()}
-    return items
+    """The task's items with their stored state, for readers: ``fold`` of its records and patches."""
+    return fold(list(task.get("entries") or ()) + list(task.get("patches") or ()))
 
 
 # -- readers over the stored state (docs/design/item-state.md, Reading) --------------------
 # The scheduler, the gates, ``bb`` and the dashboard read the fold: ``item_state`` and the board
-# below take an item's ``state`` / ``ask`` / ``reply`` / ``resolved`` / ``approved`` straight from
+# below take an item's ``state`` / ``reply`` / ``resolved`` straight from
 # ``folded`` (``stored_state`` folds the finer state into the six names people see). What stays
 # derived is only what depends on other items or the task: ready vs waiting, held, over budget,
-# idle / why_idle, dependants, "waits for you". The derived oracle these replace lives in
-# ``tests/shadow.py``'s imports under its own names (``_derived_*``), run on migration.
+# idle / why_idle, dependants, "waits for you".
 
 class _Board:
     """One pass over a task's stored item state: ``state(key)``, ``on_person(key)`` and
@@ -1279,20 +946,13 @@ def waits_on_person(task: Mapping[str, Any], key: str) -> bool:
     return _Board(task, ()).on_person(key)
 
 
-def _role_values(form: Any) -> Any:
-    """A REPORT's form without the record fields an old record kept in it."""
-    if not isinstance(form, Mapping):
-        return form
-    return {k: v for k, v in form.items() if k not in RESERVED_FIELDS}
-
-
 def item_result(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
     """An item's result, the one shape everywhere (docs/design/work-item-forms.md §4):
-    ``{"summary", "refs", "form"}``. ``summary`` / ``refs`` come from the top level of its latest
-    REPORT, ``form`` from its folded ``form_values`` (role fields only; ``{}`` without a report)."""
+    ``{"summary", "refs", "form"}``. ``summary`` (``{"title", "points"}``, None without a report) and the
+    typed ``refs`` come from the top level of its latest REPORT, ``form`` from its folded ``form_values`` (role fields only; ``{}`` without a report)."""
     it = folded(task).get(key) or {}
     rec = next((r for r in _entries(task) if r.get("id") == it.get("result")), None) or {}
-    return {"summary": rec.get("summary") or "", "refs": list(rec.get("refs") or []),
+    return {"summary": rec.get("summary"), "refs": list(rec.get("refs") or []),
             "form": dict(it.get("form_values") or {})}
 
 
@@ -1373,7 +1033,7 @@ def _block_reason(rec: Optional[Mapping[str, Any]]) -> str:
     """The reason text of the BLOCKED record that blocks an item (its ``block`` id looked up in
     the task's records), or empty when it is not at hand."""
     rec = rec or {}
-    return str(rec.get("reason") or rec.get("summary") or "")
+    return summary_text(rec.get("summary"))
 
 
 # -- validation of ``add`` ------------------------------------------------------------------
@@ -1381,7 +1041,7 @@ def _block_reason(rec: Optional[Mapping[str, Any]]) -> str:
 def item_schema(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Optional[Tuple[Field, ...]]:
     """The form an item carries as its fields: its own ``form`` schema (``{"fields": [...]}``), or its
     ``template`` with the creator's ``template_diff`` and prefilled creator values applied; None for a
-    container or historical item without a form. Reserved record fields an old ITEM still carries are dropped."""
+    container without a form."""
     if isinstance(item.form, Mapping) and "fields" in item.form:
         raw = item.form.get("fields")
         if not isinstance(raw, list) or not raw:
@@ -1390,18 +1050,16 @@ def item_schema(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Op
             fields = tuple(Field.from_dict(f) for f in raw)
         except (TypeError, ValueError) as e:
             raise ItemRejected(f"item {item.key!r}: invalid form field: {e}")
-        return tuple(f for f in fields if f.name not in RESERVED_FIELDS)
+        return fields
     if item.template:
         try:
             base = get_template(item.template, templates)
             fields = apply_template_diff(base, item.template_diff or {})
         except (TypeError, ValueError) as e:
             raise ItemRejected(f"item {item.key!r}: {e}")
-        fields = tuple(f for f in fields if f.name not in RESERVED_FIELDS)
         if isinstance(item.form, Mapping) and item.form:
             try:
-                fields = prefill_schema(
-                    fields, {k: v for k, v in item.form.items() if k not in RESERVED_FIELDS})
+                fields = prefill_schema(fields, item.form)
             except (FormRejected, ValueError) as e:
                 raise ItemRejected(f"item {item.key!r}: invalid prefilled form values: {e}")
         return fields
@@ -1410,7 +1068,7 @@ def item_schema(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Op
 
 def _check_new_reserved(item: Item) -> None:
     """Refuse record fields in a new item's form: custom ``form.fields``, ``template_diff.added`` and
-    prefilled values (before ``item_schema``, which drops them for old records)."""
+    prefilled values."""
     try:
         if isinstance(item.form, Mapping):
             check_reserved(item.form.get("fields") or ())
@@ -1628,15 +1286,15 @@ def _check_acyclic(new: Mapping[str, Item], every: Optional[Mapping[str, Item]] 
 
 
 __all__ = [
-    "APPROVE", "RESOLVE", "ASK", "YIELD", "STAGED", "ready_containers", "AUTO_TAG", "BLOCKED", "Blocked", "CLOSED", "COMMENT", "DEFAULT_HARNESS_AUTHOR",
+    "YIELD", "STAGED", "ready_containers", "AUTO_TAG", "BLOCKED", "Blocked", "CLOSED", "COMMENT", "DEFAULT_HARNESS_AUTHOR",
     "DEFAULT_LIMITS", "comment_due", "comment_responder", "comment_role", "comment_work", "comments_due",
-    "in_comment_turn", "is_comment_run", "open_comment", "root_kind", "thread_comments", "TURN_ENV",
+    "in_comment_turn", "is_comment_run", "open_comment", "root_kind", "TURN_ENV",
     "DEFAULT_MAX_ATTEMPTS", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR", "DEFAULT_PLAN_LIMITS",
-    "DEFAULT_STEP_ROLES", "DROP", "HOLD", "HUMAN_REPLY", "HUMAN_ROLE", "ITEM", "Item", "ItemLimits",
-    "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "RELEASE", "REPORT", "RETRY",
+    "DEFAULT_STEP_ROLES", "DROP", "HUMAN_REPLY", "HUMAN_ROLE", "ITEM", "Item", "ItemLimits",
+    "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "REPORT", "RETRY",
     "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "held", "idle", "is_auto_task", "blocked_by_tasks",
     "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
-    "is_asked", "open_reply", "bind_form", "item_schema", "next_targets", "depth_of", "pending", "pending_reply", "validate_add", "waits_on_person", "why_idle",
+    "open_reply", "bind_form", "item_schema", "next_targets", "depth_of", "pending_reply", "validate_add", "waits_on_person", "why_idle",
     "ITEM_UPDATED", "ItemFields", "STATE_FIELDS", "STORED_STATES", "fold", "item_changes", "next_state",
-    "branch_returns", "item_result", "yield_return", "stored_state", "unpatched", "waits_how", "Replay", "folded", "replay", "unmigrated", "whole_state",
+    "branch_returns", "item_result", "yield_return", "stored_state", "unpatched", "waits_how", "Replay", "folded", "replay",
 ]

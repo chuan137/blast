@@ -8,7 +8,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import IO, Any, Dict, Iterable, Iterator, List, Optional, Set
+from typing import IO, Any, Dict, Iterable, Iterator, List, Mapping, Optional, Set
 
 log = logging.getLogger(__name__)
 
@@ -83,24 +83,26 @@ TASK_CREATED = "TASK_CREATED"
 TASK_UPDATED = "TASK_UPDATED"
 AGENT_STARTED = "AGENT_STARTED"
 AGENT_FINISHED = "AGENT_FINISHED"
-# Read-only names: old boards hold these records, nothing writes them any more. HARNESS_STEP was a
-# flow step or handler error; TASK_SETTINGS a settings change (now a TASK_UPDATED with ``run`` etc.).
-HARNESS_STEP = "HARNESS_STEP"
-TASK_SETTINGS = "TASK_SETTINGS"
 ITEM_UPDATED = "ITEM_UPDATED"  # where a work item is now: a patch of its stored state (core/items.py, fold)
 EVENT_ACTIONS = frozenset({TASK_CREATED, TASK_UPDATED, AGENT_STARTED, AGENT_FINISHED, ITEM_UPDATED})
 MESSAGE_ACTIONS = frozenset({
     "CHECKPOINT", "REPORT", "YIELD", "BLOCKED", "HUMAN_REPLY", "RESOLVE_TASK",
     "ITEM", "DROP", "RETRY",
 })
-# Old boards also hold ASK / APPROVE / RESOLVE (now a yield of a human item, and REPORT on it), PROPOSE / SPIKE_RESULT / CRITIQUE / DECIDER_CHECK, HOLD / RELEASE, COMPACT_SUMMARY, HARNESS_STEP
-# and TASK_SETTINGS records: they load and render, ``new_record`` refuses to write them.
 ACTIONS_BY_KIND = {MSG: MESSAGE_ACTIONS, EVENT: EVENT_ACTIONS}
 # Required fields per kind, beyond what new_record always sets (id, task, kind, action, timestamp).
-REQUIRED_FIELDS = {MSG: ("author", "summary"), EVENT: ()}
+REQUIRED_FIELDS = {MSG: ("author",), EVENT: ()}
+# The messages that say something carry a structured ``summary`` {"title", "points"} (work-item-forms.md §4).
+# An ITEM declares (``title``, ``goal``, ``constraints``) instead and has no summary.
+SUMMARY_ACTIONS = frozenset({"REPORT", "RESOLVE_TASK", "BLOCKED", "HUMAN_REPLY", "DROP", "CHECKPOINT", "YIELD",
+                             "RETRY"})
+SUMMARY_TITLE_MAX_CHARS = 160
+SUMMARY_POINT_MAX_CHARS = 300
+SUMMARY_MAX_CHARS = 1500  # title and points together
+TITLE_MAX_CHARS = 120  # a task's or an item's title
 # Per-action required fields of events, checked on write.
 EVENT_FIELDS = {
-    TASK_CREATED: ("title", "author", "budget_max_turns"),
+    TASK_CREATED: ("title", "author"),
     TASK_UPDATED: ("changes",),
     AGENT_STARTED: ("role",),
     AGENT_FINISHED: ("started", "outcome"),
@@ -114,8 +116,11 @@ TASK_APPROVE_MODES = ("none", "writes", "all")
 # Task metadata a TASK_UPDATED event may change ({field: new value}).
 # ``max_attempts`` (runs per item before giving up; replaces every item's own limit) and ``models``
 # ({role: model} a role runs on unless its item names one) are the task's run settings.
-TASK_FIELDS = ("title", "target", "constraints", "tags", "budget_max_turns", "max_cost_usd", "status",
+TASK_FIELDS = ("title", "goal", "constraints", "tags", "max_cost_usd",
                "max_attempts", "models", "merge", "links", "run", "director")
+# The settings fields among them are copies of what the task's settings.json got: the file is the truth and
+# replay does not fold them (board-messages-events.md, Task state and settings).
+SETTINGS_COPIES = ("max_cost_usd", "max_attempts", "models", "run", "director")
 # ``links``: [{"type": one of LINK_TYPES, "task": id}] from this task to another. Only ``blocks`` holds a
 # task back (the target does not start until this task is RESOLVED); part-of and relates are display only.
 LINK_TYPES = ("blocks", "part-of", "relates")
@@ -125,6 +130,218 @@ _NUMBERED_TASK_RE = re.compile(rf"^{TASK_PREFIX}(\d+)$")
 _NUMBER_QUERY_RE = re.compile(rf"^(?:#|{TASK_PREFIX})?(\d+)$")
 # A task id is t<n> and nothing else (projects.md §4.2): the number is the id.
 TASK_ID_RE = re.compile(r"^t[1-9][0-9]*$")
+
+
+# Structured summaries (work-item-forms.md §4): ``{"title": one line, "points": [str, ...]}``.
+_BULLET_RE = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+")
+
+
+def split_summary(text: Any, points: Optional[Iterable[Any]] = None) -> Dict[str, Any]:
+    """A summary from text: its first non-empty line is the ``title``, every later non-empty line a
+    point (a leading list marker dropped), then ``points`` (the CLI's ``--point``s). Not validated."""
+    lines = [ln.strip() for ln in str(text or "").splitlines() if ln.strip()]
+    title = lines[0].lstrip("#").strip() if lines else ""
+    pts = [_BULLET_RE.sub("", ln).strip() for ln in lines[1:]]
+    pts += [str(p).strip() for p in points or () if str(p).strip()]
+    return {"title": title, "points": [p for p in pts if p]}
+
+
+def validate_summary(summary: Any) -> Dict[str, Any]:
+    """``summary`` checked and copied: a ``{"title", "points"}`` object with a one-line title of at most
+    SUMMARY_TITLE_MAX_CHARS, points of at most SUMMARY_POINT_MAX_CHARS each and SUMMARY_MAX_CHARS
+    in all. ValueError otherwise."""
+    if not isinstance(summary, Mapping):
+        raise ValueError('summary must be an object {"title": str, "points": [str, ...]}')
+    extra = sorted(set(summary) - {"title", "points"})
+    if extra:
+        raise ValueError(f"summary has unknown fields {', '.join(extra)} (fields: title, points)")
+    title = summary.get("title")
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("summary needs a title: one line that says what was done or decided")
+    title = title.strip()
+    if "\n" in title:
+        raise ValueError("the summary title is one line; put the rest in points (--point)")
+    if len(title) > SUMMARY_TITLE_MAX_CHARS:
+        raise ValueError(f"the summary title is {len(title)} chars (max {SUMMARY_TITLE_MAX_CHARS}); "
+                         f"keep the headline short and put the details in points (--point)")
+    points = summary.get("points") or []
+    if not isinstance(points, (list, tuple)) or not all(isinstance(p, str) for p in points):
+        raise ValueError("summary points must be a list of strings")
+    points = [p.strip() for p in points if p.strip()]
+    long = [i + 1 for i, p in enumerate(points) if len(p) > SUMMARY_POINT_MAX_CHARS]
+    if long:
+        raise ValueError(f"summary point {long[0]} is over {SUMMARY_POINT_MAX_CHARS} chars; "
+                         f"split it, or put the details in an attached refs/ file")
+    total = len(title) + sum(len(p) for p in points)
+    if total > SUMMARY_MAX_CHARS:
+        raise ValueError(f"summary is {total} chars (max {SUMMARY_MAX_CHARS}); "
+                         f"keep the gist here and put the details in an attached refs/ file")
+    return {"title": title, "points": points}
+
+
+def _chunks(text: str, limit: int) -> List[str]:
+    """``text`` in pieces of at most ``limit`` chars, cut after a sentence where one is near, else at a word."""
+    out: List[str] = []
+    while len(text) > limit:
+        head = text[:limit]
+        m = max((m.end() for m in re.finditer(r"[.!?;:](?=\s)", head)), default=0)
+        cut = m if m >= limit // 3 else (head.rfind(" ") if head.rfind(" ") > 0 else limit)
+        out.append(text[:cut].strip())
+        text = text[cut:].strip()
+    return out + ([text] if text else [])
+
+
+def summary_of(text: Any) -> Dict[str, Any]:
+    """A summary the code writes from text it was given (a reason, an agent's comment): ``split_summary``,
+    with a first line too long for a title cut at its first sentence (else at a word, the whole line then
+    kept as points), and every point over SUMMARY_POINT_MAX_CHARS split into several."""
+    s = split_summary(text)
+    title, points = s["title"], s["points"]
+    if len(title) > SUMMARY_TITLE_MAX_CHARS:
+        m = re.search(r"[.!?;:](?=\s)", title[:SUMMARY_TITLE_MAX_CHARS])
+        if m and m.start() >= 16:
+            title, rest = title[:m.start() + 1].strip(), title[m.start() + 1:].strip()
+            points = ([rest] if rest else []) + points
+        else:
+            points = [title] + points
+            title = title[:SUMMARY_TITLE_MAX_CHARS - 1].rsplit(" ", 1)[0] + "…"
+    return {"title": title, "points": [c for p in points for c in _chunks(p, SUMMARY_POINT_MAX_CHARS)]}
+
+
+def summary_title(summary: Any) -> str:
+    """A summary's title ('' for none)."""
+    return str(summary.get("title") or "") if isinstance(summary, Mapping) else ""
+
+
+def summary_points(summary: Any) -> List[str]:
+    return [str(p) for p in summary.get("points") or []] if isinstance(summary, Mapping) else []
+
+
+def summary_text(summary: Any, bullet: str = "- ") -> str:
+    """A summary as Markdown: the title, then one bulleted line per point ('' for none). A point that is a
+    quote line (``> ...``, a reply quoting a file) stays one, so the quote reads back as written."""
+    title = summary_title(summary)
+    return "\n".join([title] + [p if p.startswith(">") else bullet + p for p in summary_points(summary)]) if title else ""
+
+
+# Typed refs (projects.md §4.8): ``{"type": one of REF_TYPES, "value": str, "relation"?: str}``.
+REF_TYPES = ("file", "task", "record", "memory", "pr", "commit", "url")
+_REF_PREFIX_RE = re.compile(r"^([a-z][a-z0-9_-]*):(?!//)(.+)$")
+_TASK_REF_RE = re.compile(r"^(?:[A-Za-z0-9][\w-]*:)?t[1-9][0-9]*$")
+_RECORD_REF_RE = re.compile(r"^(?:[A-Za-z0-9][\w-]*:)?t[1-9][0-9]*[.#][0-9]+$")
+_MEMORY_REF_RE = re.compile(r"^e_[0-9a-f]+$")
+_PR_REF_RE = re.compile(r"^#[0-9]+$")
+_RELATION_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+
+
+def _bare_ref(value: str) -> Dict[str, str]:
+    if value.startswith(("http://", "https://")):
+        return {"type": "url", "value": value}
+    if _MEMORY_REF_RE.match(value):
+        return {"type": "memory", "value": value}
+    if _RECORD_REF_RE.match(value):
+        return {"type": "record", "value": value}
+    if _TASK_REF_RE.match(value):
+        return {"type": "task", "value": value}
+    if _PR_REF_RE.match(value):
+        return {"type": "pr", "value": value}
+    return {"type": "file", "value": value}
+
+
+def parse_ref(text: Any, projects: Iterable[str] = ()) -> Dict[str, str]:
+    """A typed ref from the CLI's shorthand: ``t12`` a task, ``t12.3`` / ``t12#3`` a record (either with
+    a ``<project>:`` prefix, ``projects`` naming the project ids), ``e_...`` a memory, ``https://...`` a url,
+    ``#128`` a pr, anything else a file. An explicit ``<type>:`` prefix (``pr:128``, ``commit:c053ee5``)
+    sets the type; any other ``<relation>:`` prefix (``follow-up:t46``, ``spec:docs/x.md``) sets the
+    relation. ValueError for an empty ref."""
+    s = str(text or "").strip()
+    if not s:
+        raise ValueError("a ref must not be empty")
+    relation: Optional[str] = None
+    projects = set(projects)
+    m = _REF_PREFIX_RE.match(s)
+    if m and m.group(1) not in REF_TYPES and m.group(1) not in projects:
+        relation, s = m.group(1), m.group(2).strip()
+        m = _REF_PREFIX_RE.match(s)
+    if m and m.group(1) in REF_TYPES:
+        kind, value = m.group(1), m.group(2).strip()
+        if kind == "pr" and value.isdigit():
+            value = "#" + value
+        ref = {"type": kind, "value": value}
+    else:
+        ref = _bare_ref(s)
+    if relation:
+        ref["relation"] = relation
+    return ref
+
+
+def validate_refs(refs: Any) -> List[Dict[str, str]]:
+    """``refs`` checked and copied: a list of ``{"type", "value", "relation"?}`` with ``type`` one of
+    REF_TYPES, without repeats (same type and value). ValueError otherwise."""
+    if refs is None:
+        return []
+    if not isinstance(refs, (list, tuple)):
+        raise ValueError("refs must be a list of {type, value, relation?} objects")
+    out: List[Dict[str, str]] = []
+    for r in refs:
+        if not isinstance(r, Mapping):
+            raise ValueError(f"ref {r!r} must be an object {{type, value, relation?}}; "
+                             f"the CLI's --ref parses shorthand (parse_ref)")
+        extra = sorted(set(r) - {"type", "value", "relation"})
+        if extra:
+            raise ValueError(f"ref has unknown fields {', '.join(extra)} (fields: type, value, relation)")
+        if r.get("type") not in REF_TYPES:
+            raise ValueError(f"ref type must be one of {', '.join(REF_TYPES)}, got {r.get('type')!r}")
+        value = r.get("value")
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("a ref needs a value")
+        ref = {"type": r["type"], "value": value.strip()}
+        rel = r.get("relation")
+        if rel is not None:
+            if not isinstance(rel, str) or not _RELATION_RE.match(rel):
+                raise ValueError(f"ref relation must be a lowercase word (e.g. spec, follow-up), got {rel!r}")
+            ref["relation"] = rel
+        same = next((o for o in out if o["type"] == ref["type"] and o["value"] == ref["value"]), None)
+        if same is None:
+            out.append(ref)
+        elif "relation" in ref and "relation" not in same:  # the same ref again, now saying how it relates
+            same["relation"] = ref["relation"]
+    return out
+
+
+def file_ref(value: str, relation: Optional[str] = None) -> Dict[str, str]:
+    return {"type": "file", "value": value, **({"relation": relation} if relation else {})}
+
+
+def merge_refs(*groups: Iterable[Mapping[str, str]]) -> List[Dict[str, str]]:
+    """The refs of every group in order, without repeats (same type and value)."""
+    return validate_refs([r for g in groups for r in g or ()])
+
+
+def ref_values(refs: Any, *types: str) -> List[str]:
+    """The values of ``refs`` (of the given ``types``, or all)."""
+    return [str(r.get("value")) for r in refs or () if isinstance(r, Mapping) and (not types or r.get("type") in types)]
+
+
+def validate_title(title: Any, what: str = "title") -> str:
+    """A task's or an item's title: one non-empty line of at most TITLE_MAX_CHARS."""
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError(f"{what} is required: one short line")
+    t = title.strip()
+    if "\n" in t:
+        raise ValueError(f"{what} is one line; put the rest in the goal (--goal) or constraints (--constraint)")
+    if len(t) > TITLE_MAX_CHARS:
+        raise ValueError(f"{what} is {len(t)} chars (max {TITLE_MAX_CHARS}); keep it short and put the rest in the goal")
+    return t
+
+
+def validate_constraints(constraints: Any) -> List[str]:
+    if constraints is None:
+        return []
+    if isinstance(constraints, str) or not isinstance(constraints, (list, tuple)) or not all(
+            isinstance(c, str) for c in constraints):
+        raise ValueError("constraints must be a list of strings")
+    return [c.strip() for c in constraints if c.strip()]
 
 
 def is_message(rec: Dict[str, Any]) -> bool:
@@ -242,25 +459,15 @@ def next_record_id(label: str, records: Iterable[Dict[str, Any]], kind: str) -> 
 # Each fact is written once (docs/design/board-messages-events.md). Readers get every record
 # whole: they read the board through iter_board_records, which puts back what a line leaves out.
 #
-# - A message's text is its ``summary`` and nothing else is written. Old boards hold records whose
-#   text sits in an action-specific field (TEXT_FIELD): expand_record puts it back as ``summary``
-#   on read; nothing writes it any more.
+# - A message's text is its ``summary`` and nothing else is written.
 # - AGENT_FINISHED does not repeat what its AGENT_STARTED says: ``role``, and ``author`` /
 #   ``session_id`` unless they changed during the run.
-TEXT_FIELD = {"ASK": "question", "BLOCKED": "reason", "HUMAN_REPLY": "text", "DROP": "reason",
-              "RESOLVE": "text", "APPROVE": "text"}
 FINISH_FROM_START = ("role", "author", "session_id")
-
-
-def record_text(rec: Dict[str, Any]) -> str:
-    """A message's text: its ``summary``, else its action's own text field."""
-    field = TEXT_FIELD.get(rec.get("action"))  # type: ignore[arg-type]
-    return str(rec.get("summary") or (rec.get(field) if field else "") or "")
 
 
 def compact_record(rec: Dict[str, Any], started: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The record as written to the board: without the fields a reader can put back
-    (see TEXT_FIELD; for AGENT_FINISHED, ``started`` is its AGENT_STARTED). ``rec`` is unchanged."""
+    (for AGENT_FINISHED, ``started`` is its AGENT_STARTED). ``rec`` is unchanged."""
     out = dict(rec)
     if out.get("action") == AGENT_FINISHED and started is not None:
         for k in FINISH_FROM_START:
@@ -273,12 +480,6 @@ def expand_record(rec: Dict[str, Any], starts: Optional[Dict[str, Dict[str, Any]
     """The record whole: ``rec`` with what compact_record left out put back (``starts``: the
     AGENT_STARTED records read so far, by id). Returns ``rec`` itself when nothing is missing."""
     action = rec.get("action")
-    if action == "ITEM" and not rec.get("title") and rec.get("goal"):
-        # a new ITEM stores its ``goal`` only; its title is the goal's first line
-        rec = {**rec, "title": next((ln.strip() for ln in str(rec["goal"]).splitlines() if ln.strip()), "")}
-    field = TEXT_FIELD.get(action)  # type: ignore[arg-type]
-    if rec.get("kind") == MSG and field and not rec.get("summary") and rec.get(field):
-        rec = {**rec, "summary": rec[field]}
     if action == AGENT_FINISHED and starts:
         s = starts.get(rec.get("started"))  # type: ignore[arg-type]
         missing = [k for k in FINISH_FROM_START if rec.get(k) is None and s and s.get(k) is not None]
@@ -319,10 +520,21 @@ def new_record(kind: str, action: str, rid: str, task: str, **fields: Any) -> Di
     rec.update(fields)
     rec.setdefault("timestamp", time.time())
     required = REQUIRED_FIELDS[kind] + (EVENT_FIELDS.get(action, ()) if kind == EVENT else ())
-    missing = [k for k in required if rec.get(k) in (None, "")
-               and not (k == "summary" and kind == MSG and record_text(rec))]
+    missing = [k for k in required if rec.get(k) in (None, "")]
     if missing:
         raise ValueError(f"{action} needs {', '.join(missing)}")
+    if kind == MSG and action in SUMMARY_ACTIONS:
+        if rec.get("summary") is None:
+            raise ValueError(f"{action} needs a summary")
+        rec["summary"] = validate_summary(rec["summary"])
+    elif action == TASK_CREATED and rec.get("summary") is not None:
+        rec["summary"] = validate_summary(rec["summary"])
+    elif "summary" in rec:
+        raise ValueError(f"{action} has no summary")
+    if "refs" in rec:
+        rec["refs"] = validate_refs(rec["refs"])
+    if action in (TASK_CREATED, "ITEM"):
+        _check_declaration(action, rec)
     if action == TASK_UPDATED:
         changes = rec["changes"]
         if not isinstance(changes, dict) or not changes:
@@ -330,6 +542,12 @@ def new_record(kind: str, action: str, rid: str, task: str, **fields: Any) -> Di
         unknown = sorted(set(changes) - set(TASK_FIELDS))
         if unknown:
             raise ValueError(f"TASK_UPDATED cannot change {', '.join(unknown)} (fields: {', '.join(TASK_FIELDS)})")
+        if "title" in changes:
+            changes["title"] = validate_title(changes["title"], "the task title")
+        if "goal" in changes and not isinstance(changes["goal"], str):
+            raise ValueError("goal must be text")
+        if "constraints" in changes:
+            changes["constraints"] = validate_constraints(changes["constraints"])
         if changes.get("run") not in (None, "idle", "running", "paused"):
             raise ValueError("run must be idle, running or paused")
         mx = changes.get("max_attempts")
@@ -352,10 +570,39 @@ def new_record(kind: str, action: str, rid: str, task: str, **fields: Any) -> Di
     return rec
 
 
+def _check_declaration(action: str, rec: Dict[str, Any]) -> None:
+    """The declaration both a TASK_CREATED and an ITEM carry at the top level: ``title`` (one line),
+    ``goal`` (text, may be empty) and ``constraints`` (a list of strings). An ITEM has no payload."""
+    what = "the task title" if action == TASK_CREATED else "the item title"
+    rec["title"] = validate_title(rec.get("title"), what)
+    goal = rec.get("goal", "")
+    if goal is None:
+        goal = ""
+    if not isinstance(goal, str):
+        raise ValueError("goal must be text")
+    if action == TASK_CREATED or goal:
+        rec["goal"] = goal.strip()
+    else:
+        rec.pop("goal", None)
+    cons = validate_constraints(rec.get("constraints"))
+    if action == TASK_CREATED or cons:
+        rec["constraints"] = cons
+    else:
+        rec.pop("constraints", None)
+    if action == "ITEM":
+        for gone in ("payload", "target", "summary"):
+            if gone in rec:
+                raise ValueError(f"an ITEM has no {gone}: declare it with title, goal, constraints and refs")
+        if not rec.get("refs"):
+            rec.pop("refs", None)
+    elif "target" in rec:
+        raise ValueError("a task has no target: its goal says what it is for")
+
+
 def apply_task_changes(meta: Dict[str, Any], changes: Dict[str, Any]) -> Dict[str, Any]:
     """Fold a TASK_UPDATED ``changes`` object into task metadata ``meta`` (in place)."""
     for k, v in changes.items():
-        if k in TASK_FIELDS:
+        if k in TASK_FIELDS and k not in SETTINGS_COPIES:
             meta[k] = list(v) if isinstance(v, list) else dict(v) if isinstance(v, dict) else v
     return meta
 

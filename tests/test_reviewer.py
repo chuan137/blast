@@ -48,12 +48,12 @@ ROLES = {"explorer": RoleTraits(), REVIEWER: RoleTraits()}
 
 
 def _item_task(engine):
-    engine.declare_task(None, title="Pick a cache", target="land one", auto=True)
+    engine.declare_task(None, title="Pick a cache", goal="land one", auto=True)
     engine.add_items("t1", [Item("lru", "Measure LRU", "explorer"),
                             Item("check", "Check the LRU numbers", REVIEWER, after=("lru",),
-                                 payload={"target": "verify the RSS claim", "success": "a verdict per claim"})],
+                                 goal="verify the RSS claim", constraints=("a verdict per claim",))],
                      roles=ROLES)
-    return engine.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=["t1.1"], roles=ROLES,
+    return engine.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=[{"type": "record", "value": "t1.1"}], roles=ROLES,
                               form={"findings": "11.8 MB RSS"})
 
 
@@ -71,8 +71,8 @@ def test_item_run_prompt_is_built_from_the_item(engine, tmp_path, monkeypatch):
     cmd = build_command(ctx)
     prompt, system = cmd[2], cmd[cmd.index("--append-system-prompt") + 1]
     assert prompt.startswith("Do item `check` on blast task t1 as the reviewer: Check the LRU numbers")
-    assert "- target: verify the RSS claim" in prompt and "- success: a verdict per claim" in prompt
-    assert f"`lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.\n" in prompt and "    refs: t1.1" in prompt
+    assert "Goal:\n  verify the RSS claim\nConstraints:\n- a verdict per claim" in prompt
+    assert f"`lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.\n" in prompt and "    refs: t1.1 (record)" in prompt
     assert cmd[cmd.index("--session-id") + 1] == "sid-1"
     for flag in ("--strict-mcp-config", "--disable-slash-commands"):
         assert flag in cmd

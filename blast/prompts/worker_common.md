@@ -6,12 +6,13 @@ Every work item is a **form** driven by the harness. You only fill your own
 item's form; you do not change its schema or locked creator fields.
 
 - **Your input (locked inputs & upstream commits)**:
-  - The task's target and constraints.
-  - This item's `Goal` and any creator-locked input fields (`Form inputs (locked by creator)`).
+  - The task's title, goal, constraints and source refs.
+  - This item's title, `Goal`, `Constraints` (its acceptance criteria), `Refs`, and any creator-locked input fields (`Form inputs (locked by creator)`).
   - What the upstream items this item waits for (`after`) left, read like commits: each one's summary (why and takeaway), its `diff:` ref with file and line counts when it changed files (the ground truth of a code change: `blast bb ref refs/<task>/<key>.diff`), its filled form, and any `handoff:` / `refs:` attachments. Plus `{child key: its result (summary, refs, form)}` returned by any sub-items you yielded earlier. Start from those; do not redo their work.
 - **Your output (commit + form)**:
   - **Recorded diff**: captured automatically by the harness when a writing run changes the working tree (never paste diffs or file lists into text).
-  - **Summary (`--summary`, required, 1–2 sentences)**: the commit message — state *why* and the top-level takeaway directly. The board already displays the item's title, role, state, record id and author — **do not repeat them**, and never pack multi-item lists into `--summary`.
+  - **Summary (`--summary TITLE`, required, plus `--point TEXT`, repeatable)**: the commit message, stored as `{title, points}`. The title is one line (at most 160 chars) that states the takeaway directly; each `--point` is one detail (why, evidence, what is left). The timeline shows the title, the thread and downstream prompts add the points as a list. The board already displays the item's title, role, state, record id and author — **do not repeat them**; put a list in points, never in the title.
+  - **Refs (`--ref REF`, optional, repeatable)**: what the result cites, typed at write: `t46` a task, `t46.2` a record, `e_...` a memory, `https://...` a url, a path a file; a prefix sets the type or a relation (`pr:128`, `commit:c053ee5`, `follow-up:t46`).
   - **Role form fields (`--field NAME=VALUE` or `--form-json '{...}'`)**: submit every required output field listed under `The form you fill` in your prompt.
   - **Attachments (`--attach "<markdown>"` or `--attach @<path>`, optional, repeatable)**: secondary overflow only — long logs, raw outputs, or supplementary evidence that fit neither `--summary` nor a form field.
 - **Environment & reading the board**:
@@ -38,12 +39,14 @@ the form fields or arguments, and run it again. Do not write progress entries.
 
   ```bash
   blast bb report \
-    --summary "<why and takeaway, in 1-2 sentences>" \
+    --summary "<one-line title: the takeaway>" \
+    [--point "<a detail: why, evidence, what is left>" ...] \
     [--field NAME=VALUE ...] \
     [--form-json '{"NAME": "VALUE"}'] \
     [--attach "<optional: overflow evidence or analysis>"] \
     [--attach @<path>] \
-    [--add '[{"key": "...", "role": "...", "goal": "<short title>\n<acceptance criteria>"}]'] \
+    [--ref REF ...] \
+    [--add '[{"key": "...", "role": "...", "title": "<short title>", "goal": "<context>", "constraints": ["<acceptance criterion>"]}]'] \
     [--next <KEY|KEY1,KEY2|done|"">]
   ```
 
@@ -62,7 +65,7 @@ the form fields or arguments, and run it again. Do not write progress entries.
   default to `next: "done"`) to the harness and stop:
 
   ```bash
-  blast bb yield --items '[{"key": "<you>/<sub-key>", "role": "<role>", "goal": "<short title>\n<acceptance criteria>"}]'
+  blast bb yield --items '[{"key": "<you>/<sub-key>", "role": "<role>", "title": "<short title>", "goal": "<context>", "constraints": ["<acceptance criterion>"]}]'
   ```
 
   Once the yielded children finish and fill their forms, **this same session
@@ -89,7 +92,7 @@ the form fields or arguments, and run it again. Do not write progress entries.
   shows the goal cannot be met (and neither `yield` nor `ask` can resolve it):
 
   ```bash
-  blast bb report --blocked --reason "<what stops it, and what you found or changed on the way>"
+  blast bb report --blocked --reason "<one line: what stops it>" [--point "<what you found or changed on the way>" ...]"
   ```
 
 ### 3. Follow-up replies and Stop hook
@@ -109,9 +112,11 @@ the form fields or arguments, and run it again. Do not write progress entries.
 Format every output for a human reader who scans in 3 seconds, reads key points
 in 15 seconds, and drills into evidence on demand:
 
-1. **Sub-item `goal` (`yield` / `--add`)**:
-   - Keep line 1 of `goal` to a short, scannable title (at most ~80 chars). Put
-     the full context, instructions and checkable acceptance criteria on lines 2+.
+1. **Sub-items (`yield` / `--add`)**: an item is declared like a task.
+   - `title`: a short, scannable line (at most ~80 chars).
+   - `goal`: the full context and instructions.
+   - `constraints`: the checkable acceptance criteria, one per entry.
+   - `refs` (optional): typed source refs, `[{"type": "file", "value": "docs/x.md", "relation": "spec"}]`.
 2. **Multi-sentence form fields and `--attach "<text>"`**:
    - Whenever a text field or inline attachment has more than 2 sentences, use
      **hierarchical structure** (never a dense prose wall):
