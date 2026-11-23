@@ -86,8 +86,9 @@ def test_format_banner_color():
 
 
 def test_banner_prints_to_stderr(monkeypatch):
+    monkeypatch.setenv("NO_COLOR", "1")
     ex = _fake_extractor()
-    err = _FakeStream(encoding="utf-8")
+    err = _FakeStream(encoding="utf-8", isatty=True)
     monkeypatch.setattr("sys.stderr", err)
 
     _banner(ex, Path("/tmp/blast-home"), log_enabled=False)
@@ -97,6 +98,41 @@ def test_banner_prints_to_stderr(monkeypatch):
     assert "project  blast@/tmp/blast-home" in output
     assert "╭" in output
     assert output.endswith("\n\n")  # empty line below banner
+
+
+def test_banner_suppressed_on_non_tty_stderr(monkeypatch):
+    err = _FakeStream(encoding="utf-8", isatty=False)
+    monkeypatch.setattr("sys.stderr", err)
+    _banner(_fake_extractor(), Path("/tmp/blast-home"), log_enabled=False)
+    assert err.getvalue() == ""
+
+
+def _reason(result, outcome="error", subtype=None):
+    from blast.harness import admit
+    data = {"result": result}
+    if subtype:
+        data["subtype"] = subtype
+    runs = [{"finish_idx": 1, "finished": {"outcome": outcome, "data": data}}]
+    orig = admit.pair_runs
+    admit.pair_runs = lambda e, item=None: runs
+    try:
+        return admit.failed_item_reason([], "k")
+    finally:
+        admit.pair_runs = orig
+
+
+def test_reason_ignores_banner_borders_and_names_outcome():
+    banner = "╭─ blast wrap ───╮\n│ project  x │\n╰────────────────╯\n"
+    r = _reason(banner, outcome="abandoned", subtype="exit_-9")
+    assert r.splitlines()[0] == "Retries exhausted (abandoned, exit_-9)"
+    assert "╭" not in r and "╰" not in r
+
+
+def test_reason_first_line_has_no_dangling_last_run_output():
+    r = _reason("some output\nAPI Error: 502 bad")
+    first = r.splitlines()[0]
+    assert first == "Retries exhausted (API Error: 502 bad)"
+    assert not first.endswith("last run output:")
 
 
 def test_format_banner_shows_blast_home_without_log_path():

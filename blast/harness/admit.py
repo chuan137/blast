@@ -13,6 +13,8 @@ so the scheduler does it after admission.
 """
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, FrozenSet, Mapping, Optional, Sequence
 
@@ -69,10 +71,28 @@ def role_traits(specs: Mapping[str, Any]) -> Dict[str, RoleTraits]:
     return out
 
 
+_BORDER_ONLY = re.compile(r"^[\s\u2500-\u257f+\-|=_*]*$")  # box-drawing / ascii border lines
+
+
+def _meaningful_lines(result: str) -> list:
+    """Non-empty lines of a run's output without banner borders (``╭─ ╮``, ``│ ... │`` rows keep
+    their text out: a banner row is dropped with its box)."""
+    out = []
+    for ln in result.splitlines():
+        ln = ln.strip()
+        if not ln or _BORDER_ONLY.match(ln):
+            continue
+        if ln[0] in "\u256d\u2570\u2502" or ln.startswith(("+-", "| ")) and ln.endswith(("+", "|")):
+            continue  # a blast wrap banner row
+        out.append(ln)
+    return out
+
+
 def _error_line(result: str) -> str:
     """The line of a run's output that names the failure ("API Error: 502 ..."), so a reason cut
-    to its head (a banner) still carries it; the last non-empty line when none says "error"."""
-    lines = [ln.strip() for ln in result.splitlines() if ln.strip()]
+    to its head still carries it; the last meaningful line when none says "error". Border-only
+    and banner lines never count."""
+    lines = _meaningful_lines(result)
     for ln in reversed(lines):
         if "error" in ln.lower():
             return ln[:300]
@@ -80,17 +100,23 @@ def _error_line(result: str) -> str:
 
 
 def failed_item_reason(entries: Sequence[Mapping[str, Any]], key: str) -> str:
-    """Why an item ran out of retries: the last run's output, if it recorded any."""
+    """Why an item ran out of retries: a self-contained first line (the error text, else the run's
+    outcome/subtype), then the last run's output when it recorded any."""
     for run in reversed(pair_runs(entries, item=key)):
         if run["finish_idx"] is None:
             continue
         finished = run["finished"] or {}
-        result = (finished.get("data") or {}).get("result")
-        if isinstance(result, str) and result.strip():
-            detail = _error_line(result)
-            head = f"Retries exhausted ({detail}); " if detail else "Retries exhausted; "
-            return f"{head}last run output:\n{result[:RUN_RESULT_MAX_CHARS]}"
-        return f"Retries exhausted; last run ended {finished.get('outcome') or 'without an outcome'} with no recorded output"
+        data = finished.get("data") or {}
+        result = data.get("result")
+        detail = _error_line(result) if isinstance(result, str) else ""
+        if not detail:
+            tags = [str(t) for t in (finished.get("outcome"), data.get("subtype")) if t]
+            detail = ", ".join(dict.fromkeys(tags))
+        head = f"Retries exhausted ({detail})" if detail else "Retries exhausted"
+        body = "\n".join(_meaningful_lines(result)) if isinstance(result, str) else ""
+        if body:
+            return f"{head}\nlast run output:\n{body[:RUN_RESULT_MAX_CHARS]}"
+        return head if detail else f"{head}; last run ended without an outcome"
     return "Retries exhausted; no AGENT_FINISHED output was recorded."
 
 
