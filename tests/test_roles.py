@@ -592,3 +592,29 @@ def test_worker_prompt_renders_the_goal_and_creator_inputs_and_director_renders_
     dp = planner_prompt(_item_ctx(e, "planner@unblock-2", PLANNER))
     assert "Stopped routes (no next step): `rev`" in dp
     assert "Failed reviews:\n- `rev`: missing lock" in dp
+
+
+def test_project_env_is_merged_between_os_environ_and_blast_vars(monkeypatch, tmp_path):
+    import pytest
+    from blast.agents.roles import SPECS, role_env
+    from blast.core.projects import ProjectError, init_project, set_env, unset_env, load_project
+
+    init_project(tmp_path, "p", roots=[])
+    set_env(tmp_path, "p", "FOO", "project")
+    set_env(tmp_path, "p", "FROM_OS", "project")
+    with pytest.raises(ProjectError):
+        set_env(tmp_path, "p", "BLAST_TASK", "x")
+    # a hand-edited project.json cannot override BLAST_* either
+    pj = tmp_path / "projects" / "p" / "project.json"
+    import json
+    d = json.loads(pj.read_text()); d["env"]["BLAST_TASK"] = "evil"; pj.write_text(json.dumps(d))
+    monkeypatch.setenv("FROM_OS", "os")
+    monkeypatch.setenv("ONLY_OS", "os")
+    c = ctx(EXPLORER, "t3", {"kind": "item", "entry": None, "item": "a"}, item="a")
+    c.home = tmp_path
+    for spec in (planner_spec(), *(f() for f in [SPECS[r] for r in SPECS])):
+        env = spec.env(c)
+        assert env["FOO"] == "project" and env["FROM_OS"] == "project" and env["ONLY_OS"] == "os"
+        assert env["BLAST_TASK"] == "t3"
+    unset_env(tmp_path, "p", "FOO")
+    assert "FOO" not in load_project(tmp_path, "p").env

@@ -31,6 +31,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb ref      t12 | t12.3 | t12#2 | e_... | refs/<task>/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast project init ID [--root DIR] [--repo R ...]
+    blast project env set|unset|ls ...  env every agent run inherits (never BLAST_*)
     blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...]
     blast hook session-start | stop              Claude Code hooks (read hook JSON on stdin)
     blast setup claude [--user] [--blast-home H] [--project ID]  configure Claude's BLAST environment
@@ -128,6 +129,8 @@ from ..core.projects import (
     ProjectError,
     add_repo,
     add_root,
+    set_env,
+    unset_env,
     default_home,
     init_project,
     list_projects,
@@ -2214,6 +2217,25 @@ def cmd_project_add_repo(args) -> None:
     _emit(args, {"project": p.to_dict()}, [_project_line(p)])
 
 
+def cmd_project_env(args) -> None:
+    home = _home(args)
+    pid = args.id or resolve_project(home, explicit=_project_arg(args))[0].id
+    if args.action == "set":
+        if not args.assignment or any("=" not in a for a in args.assignment):
+            raise CliError("blast project env set NAME=VALUE [...]")
+        for a in args.assignment:
+            k, v = a.split("=", 1)
+            p = set_env(home, pid, k, v)
+    elif args.action == "unset":
+        if not args.assignment:
+            raise CliError("blast project env unset NAME [...]")
+        for k in args.assignment:
+            p = unset_env(home, pid, k)
+    else:
+        p = load_project(home, pid)
+    _emit(args, {"env": dict(p.env)}, [f"{k}={v}" for k, v in sorted(p.env.items())] or ["(no env)"])
+
+
 def cmd_project_ls(args) -> None:
     home = _home(args)
     try:
@@ -2596,6 +2618,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("id")
     sp.add_argument("dir", nargs="?", help="default: the git root, else cwd")
     sp.set_defaults(fn=cmd_project_add_root, no_engine=True)
+    sp = proj.add_parser("env", parents=[common], help="env inherited by every agent run: set NAME=VALUE | unset NAME | ls")
+    sp.add_argument("action", choices=["set", "unset", "ls"])
+    sp.add_argument("assignment", nargs="*", help="NAME=VALUE (set) or NAME (unset)")
+    sp.add_argument("--id", help="project id (default: the current project)")
+    sp.set_defaults(fn=cmd_project_env, no_engine=True)
     sp = proj.add_parser("add-repo", parents=[common], help="associate additional LTM repo name(s) with a project")
     sp.add_argument("id")
     sp.add_argument("repos", nargs="+", help="repo name(s) to include in this project's LTM scope")

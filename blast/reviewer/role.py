@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 from ..agents import REVIEWER, REVIEWER_AUTHOR
 from ..agents.prompting import is_comment_turn, is_item_run, read_prompt, worker_prompt
 from ..agents.runner import RoleSpec, RunContext
+from ..core.projects import project_env
 from ..core.items import COMMENT, TURN_ENV
 
 STEP_INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "step.md"
@@ -46,7 +47,9 @@ def _blast_bin_dir() -> Optional[str]:
 
 
 def reviewer_env(ctx: RunContext) -> Dict[str, str]:
+    # one merge point: os.environ, then the project's env, then the BLAST_* system variables last
     env = {k: v for k, v in os.environ.items() if k not in PARENT_ENV and k not in RUN_ENV}
+    env.update(project_env(Path(ctx.home), ctx.project))
     env.update(
         BLAST_HOME=str(Path(ctx.home).resolve()),
         BLAST_PROJECT=ctx.project,
