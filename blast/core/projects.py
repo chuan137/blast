@@ -101,6 +101,7 @@ class Project:
     repos: List[str] = field(default_factory=list)
     roots: List[str] = field(default_factory=list)
     created: float = 0.0
+    env: Dict[str, str] = field(default_factory=dict)  # inherited by every agent run (never BLAST_*)
 
     def __post_init__(self) -> None:
         self.repos = _norm_repos(self.repos, self.repo)
@@ -123,7 +124,8 @@ class Project:
 
     def to_dict(self) -> Dict[str, Any]:
         return {"id": self.id, "name": self.name or self.id,
-                "repo": self.repo, "repos": list(self.repos), "roots": list(self.roots), "created": self.created}
+                "repo": self.repo, "repos": list(self.repos), "roots": list(self.roots), "created": self.created,
+                "env": dict(self.env)}
 
     def ensure_files(self) -> None:
         self.tasks_dir.mkdir(parents=True, exist_ok=True)
@@ -161,6 +163,7 @@ def _read_project(pdir: Path) -> Project:
         id=pdir.name, dir=pdir, name=data.get("name") or pdir.name,
         repo=data.get("repo"), repos=data.get("repos") or [],
         roots=[str(r) for r in data.get("roots") or []], created=float(data.get("created") or 0),
+        env={str(k): str(v) for k, v in (data.get("env") or {}).items()},
     )
 
 
@@ -247,6 +250,45 @@ def add_repo(home: Path, pid: str, repo: Any) -> Project:
         if changed:
             _write_project(p)
         return p
+
+
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _check_env_name(name: str) -> str:
+    if not isinstance(name, str) or not ENV_NAME_RE.match(name):
+        raise ProjectError(f"invalid env name {name!r}: letters, digits and _, not starting with a digit")
+    if name.startswith("BLAST_"):
+        raise ProjectError(f"{name}: BLAST_* variables are set by the system and cannot be set in a project's env")
+    return name
+
+
+def set_env(home: Path, pid: str, name: str, value: str) -> Project:
+    _check_env_name(name)
+    with _registry_lock(home):
+        p = load_project(home, pid)
+        p.env[name] = str(value)
+        _write_project(p)
+        return p
+
+
+def unset_env(home: Path, pid: str, name: str) -> Project:
+    with _registry_lock(home):
+        p = load_project(home, pid)
+        if name not in p.env:
+            raise ProjectError(f"{name} is not set in project {pid!r}")
+        del p.env[name]
+        _write_project(p)
+        return p
+
+
+def project_env(home: Path, pid: str) -> Dict[str, str]:
+    """The project's env, without any BLAST_* name; {} when the project is gone."""
+    try:
+        env = load_project(home, pid).env
+    except (ProjectError, OSError, ValueError):
+        return {}
+    return {k: v for k, v in env.items() if not k.startswith("BLAST_")}
 
 
 def project_for_path(home: Path, path: Any) -> Optional[Project]:
