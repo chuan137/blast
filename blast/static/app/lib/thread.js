@@ -104,24 +104,25 @@ function lastAction(list, action) {
   return null;
 }
 
-function turnModel(start, finish, records, n) {
+function turnModel(start, finish, records, n, afterYield) {
   const data = (finish && finish.data) || {};
-  const report = lastAction(records, 'REPORT'), blocked = lastAction(records, 'BLOCKED');
+  const report = lastAction(records, 'REPORT'), blocked = lastAction(records, 'BLOCKED'), yieldRec = lastAction(records, 'YIELD');
   const failure = finish && finish.outcome && finish.outcome !== 'ok'
     ? { outcome: finish.outcome, subtype: data.subtype || '' } : null;
   const reply = replyOfStart(start);
-  const outcome = !finish ? 'running' : report ? 'done' : blocked ? 'blocked' : failure ? failure.outcome : 'ran';
+  const outcome = !finish ? 'running' : report ? 'done' : yieldRec ? 'yielded' : blocked ? 'blocked' : failure ? failure.outcome : 'ran';
   return {
     n: n, id: start.id, start: start, finish: finish, records: records,
     sid: (finish && finish.session_id) || start.session_id || '', resumed: !!start.resumed, cwd: start.cwd || '',
-    reply: reply, kind: reply ? 'reply' : n === 1 ? 'first' : 'restart',
+    reply: reply, kind: reply ? 'reply' : afterYield ? 'resume' : n === 1 ? 'first' : 'restart',
+    afterYield: afterYield || null, yieldRec: yieldRec,
     role: start.role || '', author: start.author || start.role || 'agent',
     model: runModelName({ models: data.models, model: start.model }),
     ts: start.timestamp || 0, secs: finish && finish.timestamp && start.timestamp ? Math.round(finish.timestamp - start.timestamp) : null,
     cost: finish && typeof finish.cost_usd === 'number' ? finish.cost_usd : null,
     report: report, blocked: blocked, failure: failure, git: data.git || null,
     resumeFailed: !!(failure && failure.subtype === 'resume_failed'),
-    notes: records.filter(function(r) { return r !== report && r !== blocked; }),
+    notes: records.filter(function(r) { return r !== report && r !== blocked && r !== yieldRec; }),
     outcome: outcome,
   };
 }
@@ -157,7 +158,22 @@ export function itemThread(task, key) {
     }
     loose.push(r);
   });
-  const turns = runs.map(function(x, i) { return turnModel(x.start, x.finish, x.records, i + 1); });
+  // Associate any YIELD written right after a run closed (before the next run started) with that run
+  for (let li = loose.length - 1; li >= 0; li--) {
+    const r = loose[li];
+    if (r.action !== 'YIELD') continue;
+    const prevRun = runs.filter(function(x) { return x.start.seq < r.seq; }).pop();
+    if (prevRun && !lastAction(prevRun.records, 'YIELD')) {
+      prevRun.records.push(r);
+      loose.splice(li, 1);
+    }
+  }
+  let prevYield = null;
+  const turns = runs.map(function(x, i) {
+    const t = turnModel(x.start, x.finish, x.records, i + 1, prevYield);
+    prevYield = t.yieldRec ? (t.yieldRec.children || []) : null;
+    return t;
+  });
   const lastTurn = turns[turns.length - 1] || null;
   // a reply waits for the next attempt of either kind: a run, or a comment turn (the cursor is the last attempt)
   const lastAttempt = starts[starts.length - 1] ? { start: starts[starts.length - 1], finish: finishes[starts[starts.length - 1].id] || null } : null;
@@ -221,7 +237,8 @@ export function itemThread(task, key) {
   const firstReply = personReplies.filter(function(r) { return r !== plainAnswer; })[0] || null;
   const primary = turns.filter(function(t) { return !firstReply || t.start.seq < firstReply.seq; });
   const primaryTurn = primary[primary.length - 1] || null;
-  const priorAttempts = primary.slice(0, -1);
+  const priorAttempts = primary.slice(0, -1).filter(function(t) { return !t.yieldRec; });
+  const yieldTurns = primary.slice(0, -1).filter(function(t) { return !!t.yieldRec; });
   const inCard = {};
   primary.forEach(function(t) { inCard[t.n] = 1; });
   // a human item's report written outside a run (the form's Submit) is its output too
@@ -269,7 +286,7 @@ export function itemThread(task, key) {
     : plainAnswer && typeof plainAnswer.seq === 'number' ? plainAnswer.seq
     : reportRec && typeof reportRec.seq === 'number' ? reportRec.seq
     : Number.MAX_SAFE_INTEGER;
-  const card = { primaryTurn: primaryTurn, priorAttempts: priorAttempts, outputSeq: outputSeq,
+  const card = { primaryTurn: primaryTurn, priorAttempts: priorAttempts, yieldTurns: yieldTurns, outputSeq: outputSeq,
     output: primaryTurn ? { kind: 'turn', turn: primaryTurn }
       : plainAnswer ? { kind: 'reply', e: plainAnswer.e, text: plainAnswer.text, author: plainAnswer.e.author || '' }
       : reportRec ? { kind: 'report', e: reportRec.e, text: summaryText(reportRec.e.summary), author: reportRec.e.author || '' }

@@ -29,9 +29,9 @@ Nov 21, 2026
    - **未回答（`open`）且带表单（`hasCard(item)`）**：在主页面和 Subthread View 的卡片输出区统一渲染 `<HumanCard />`（嵌入时抑制 `.qc-goal` 避免重复标题）。主页提供 `[Submit]`（原地提交 `REPORT`）与 `[Discuss]`（跳入 `#<task>/<item>` 并聚焦底部评论框）；子页只留 `[Submit]`。
    - **未回答（`open`）且无表单（`!hasCard(item)`，含无表 `human` 项）**：主页展示目标正文与 `↩ Reply`，子页卡片输出区展示 `Waiting for your answer…`，通过底部 Composer 的 `Reply` / `Reply & resolve` / `Reject` 完成讨论或结项。
    - **已回答（`done`）**：无论有无表单，卡片收起为与普通工作项完全一致的 **`↳` 输出**。
-3. **类 Slack Subthread 模型：`yield` 子项与人类回复共处父项 Subthread，单一计数源 `<n> in thread`**：
-   - 无人类回复穿插的自动重试或 `yield` 恢复前的早期尝试属于工作项自身，折叠在 `ItemFullCard` 的 `↳` 上方，**不计入 `messageCount`，也不触发分割线**。
-   - 带 `parent` 的 `yield` 子项不作为平级顶层卡片出现在主时间线，也不融入父项自身输出，而是作为父项 Subthread 的一员（`kind: 'child'`）与人类回复、Agent 评论回合按时间顺序混排在 `discussionBlocks` 中，在父项 Subthread 内以独立 `StoryBlock` 卡片展现（点击可继续钻入 `#<task>/<child>`）；**若后代子项正等待人类处理（`open` `role: human` 或活跃 `blocked`），则原地嵌入其顶层父项卡片内（`.sb-embedded`），处理完毕后自动退回父项 Subthread**；**右侧 Timeline 面板保持缩进树形（`is-nested`）作为全局大纲**。
+3. **类 Slack Subthread 模型：`yield` 子项、发起者 `resumed` 最终输出与人类回复共处同一扁平消息流**：
+   - `turnModel` 识别 `YIELD` 与 `resumed`：只有真正的失败重试折叠为 `priorAttempts`（不计入 `messageCount`）；正常 `yield` 挂起不当作失败重试。
+   - 带 `parent` 的 `yield` 子项不作为平级顶层卡片出现在主时间线，也不融入父项自身输出，而是与发起者 `resumed` 后的最终 Output、人类回复、Agent 评论回合统一以**扁平 `.th-msg` 消息**（共享左侧圆点 gutter，无嵌套外框）按 `seq` 时间顺序排在 Subthread 流中；**若后代子项正等待人类处理（`open` `role: human` 或活跃 `blocked`），则原地嵌入其顶层父项卡片内（`.sb-embedded`），处理完毕后自动退回父项 Subthread**；**右侧 Timeline 面板保持缩进树形（`is-nested`）作为全局大纲**。
    - 主页底栏 `↩ <n> in thread` 与子页分割线 `── <n> in thread ──` 统一调用 `inThread(n)`，数字 `<n>` 严格取自 `itemThread(task, key).messageCount`（即 `discussionBlocks.filter(isMessageBlock).length`，同时计入直接子项与讨论消息）。
 
 ---
@@ -45,11 +45,11 @@ Nov 21, 2026
 ### 3.1 普通 Agent 工作项（`role != 'human'`）
 ```text
 ✓  implementer  Phase 0: remove dead actions and commands              10:04 PM  📄 ❐
-   ↳ Phase 0 is done: the HOLD/RELEASE, COMPACT_SUMMARY, HARNESS_STEP...
+   ↳ ✓ Phase 0 is done: the HOLD/RELEASE, COMPACT_SUMMARY, HARNESS_STEP...
    ± 29 files · +378 −1527   ↩ 2 in thread · you, implementer
 ```
-- **第 1 行（Header）**：状态标记（`✓` / `◐` / `!` / `○`）+ 角色徽标 + 标题（`goal` 首行，**可点击进入 `#<task>/<item>`**）+ 时间 + 右侧文件图标与 Copy session 按钮。
-- **第 2 行（`↳` Output）**：`done` / `blocked` 时展示 `summary` 首段摘要（`Result` 终点项展示全文）；`waits_for` 项（`human` 项）保持对应提示。
+- **第 1 行（Header）**：状态标记（`✓` / `◐` / `!` / `○`）+ 角色徽标 + 标题（`item.title`，**可点击进入 `#<task>/<item>`**）+ 时间 + 右侧文件图标与 Copy session 按钮（已完成项不显示 `attempt N`）。
+- **第 2 行（`↳` Output）**：`done` / `blocked` 时展示 `summary.title`（`Result` 终点项同时展示 `summary.points` 列表）；若已完成工作项存在语义化表单结果（如 `verdict: pass`/`fail`、`recommendation: rework`），在摘要文字正前方内联一个极简状态图标（`.sb-verdict`：`✓` / `✕` / `!`，悬停提示完整键值），不另起胶囊行也不展示 `findings` 折叠条。
 - **第 3 行（内嵌待处理子项 + Diff & Subthread 入口）**：若有未回答 `role: human` 或活跃 `blocked` 后代，渲染 `.sb-embedded`；Diff 按钮（仅当该步骤有 diff 时显示）调用统一入口 `openDiff(item)`；当 `messageCount > 0` 时显示 `↩ <n> in thread · <participants>`（含人类回复者、Agent 答复者与直接子项角色），当 `blocked` 或 `waits_for` 且尚无内容时显示 `↩ Reply`，点击跳转到 `#<task>/<item>`。
 
 ### 3.2 互动工作项（`role: human`，提问 / 审批 / 手工确认）
@@ -76,7 +76,7 @@ Nov 21, 2026
    ↳ Target / extra context from payload (only if distinct from title)…
    ↩ Reply
 ```
-- 若 `payload` / `goal` 有标题之外的正文说明，在 `.sb-out` 展示首段摘要；底部展示 `↩ Reply`（或 `↩ <n> in thread · …`），点击进入 Subthread View 用底部 Composer 回复或结项。
+- 若 `goal` 有正文说明，在 `.sb-out` 展示首段摘要；底部展示 `↩ Reply`（或 `↩ <n> in thread · …`），点击进入 Subthread View 用底部 Composer 回复或结项。
 
 #### 状态 B：已回答（`done`）—— 收起为统一的 `↳` 输出
 ```text
@@ -132,23 +132,21 @@ Work-item forms / Phase 0: remove dead actions…          ← Back to timeline 
 1. **卡片区域自上而下为四区：抬头（含 Nest）→ 安静的 Brief → 焦点 Output → 分隔的 Metadata 页脚。**
 2. **嵌套定位（`Nest`）**：仅在子项卡片抬头下方显示父项返回链接（`Inside <parent>`）；父项卡片不再重复列出子项清单，其直接子项统一作为独立卡片展现在下方 Subthread 流中。
 3. **卡片抬头（Card Header，建项即有）**：
-   - 状态圆点 + 角色徽标（`role === 'human'` 时显示 `<asker> asks you` / `<asker> asked`）+ 完整标题（`goal` 首行）+ 分组标签（如有）。
+   - 状态圆点 + 角色徽标（`role === 'human'` 时显示 `<asker> asks you` / `<asker> asked`）+ 完整标题（`item.title`）+ 分组标签（如有）。
    - 淡色声明副行（按需显示已有字段）：上游依赖（`after <k1>, <k2>`，可点击跳转）、表单模板版本（`template <name@v>`）、建项时间（`added_at`）。不再把尚未发生的执行耗时/花费/session 堆在抬头，也去掉独立一行文字状态标签。
-4. **输入区（Brief，`.th-card-in`）**：
-   - 以弱化的次级表面呈现（淡底色 + 细边框 + 小号大写 `BRIEF` eyebrow），不使用 `— human, 10:03 PM` 聊天式署名。
-   - 已完成且正文较长（>320 字符或 >4 行）时默认折叠（渐隐裁切 + `▸ show` / `▾ fold`，状态持久化于 `expand` store），让视线直接落到 Output。
-   - 展示 `goal` 除首行外的正文（或完整 Target / Success criteria）以及创建者锁定的其他输入字段（如 `files`）。
-   - Success criterion 以独立结构行呈现。
-5. **早期尝试折叠行（Prior Attempts，仅当存在无回复穿插的早期尝试时显示）**：
-   - 以淡虚线条带位于 Brief 与 Output 之间。
-   - 凡是在工作项主输出之前发生的自动重试或 `yield` 恢复前的早期 Turn（即不含前置人类回复的 `priorAttempts`），以紧凑单行折叠在 `↳` 输出区上方：`▸ turn 1 · failed · 10:01 PM — <headline>`，点击可就地展开详情。
+4. **目标正文（`.th-card-in`）**：
+   - 采用与主时间线一致的无外框排版直接平铺在标题下方（不加灰色外框，也不加 `BRIEF` eyebrow 或 `— human` 聊天署名）。
+   - 已完成且正文较长（>320 字符或 >4 行）时默认折叠（渐隐裁切 + 底部 `▸ show more` / `▾ show less` 按钮，状态持久化于 `expand` store），让视线直接落到对话流或输出。
+   - 展示顶层 `item.goal` 正文、`item.constraints` 约束列表（与 Task 顶层 Brief 共用同一渲染语法；空时隐藏）以及创建者锁定的其他输入字段（如 `files`）。不再解析 `payload.target` / `payload.success`。
+5. **早期失败尝试折叠行（Prior Attempts，仅当存在无回复穿插且非 `YIELD` 的失败重试时显示）**：
+   - 仅真正的失败/重启尝试折叠为单行 `▸ turn 1 · failed · 10:01 PM — <headline>`；正常 `YIELD` 挂起回合不再误标为失败重试。
    - 这些早期尝试归属卡片自身，**不计入下方 `messageCount`，也不触发 `── <n> in thread ──` 分割线**。
-6. **输出区（`.th-card-out`，焦点区；Output Section，按状态完备覆盖 + 结尾详细 Metadata）**：
-   - 以带状态色左侧强调条与清晰边框的表面承接在输入区下方（不画左侧 `th-gutter` 圆点，也不重复角色徽标）。头部行为 `OUTPUT` eyebrow + 紧随其后的短值表单结果标签（如 `[verdict: fail]`，保留 `.th-card-tag[data-field]`）；其后依次为 Markdown 摘要、长表单字段分节（`.th-card-sec`，完整 Markdown 排版）、Artifacts & Changes（`.th-files`）、以细分隔线隔开的 Metadata 页脚（`.th-card-foot`：时间、模型、轮次、耗时、花费、session、记录 id、next）：
+6. **输出区（`.th-card-out` / `.th-msg.is-output`）**：
+   - 无 Subthread 内容（`N = 0`）时直接承接在目标正文下方；有 Subthread 内容（存在 `yield` 子项或回复）时，作为一条**扁平 `.th-msg.is-output` 消息**（共享左侧圆点 gutter，无独立卡片边框）排在 `card.outputSeq` 对应的真实时刻；若由 `yield` 恢复（`pt.kind === 'resume'`），头部带 `resumed` 标签与语义表单标签（如 `[verdict: pass]`），其后依次为 Markdown 摘要、长表单字段分节（`.th-card-sec`，如 `FINDINGS`）、Artifacts & Changes（`.th-files`）及 Metadata 页脚（`.th-card-foot`）：
 
    | 工作项状态 | `ItemFullCard` 输出区渲染内容 |
    | :--- | :--- |
-   | `done`（普通项 & 已答 `human` 项） | 1. **主体输出**：最新 `REPORT` 的完整 `summary`（`human` 项无 `REPORT` 时，展示结项的 `HUMAN_REPLY` 文本）。<br>2. **结构化表单字段**：展示 `item.form.values` 中除 `goal` / `summary` / `refs` 外的非空输出字段（如 `verdict`、`findings`、`pr`、`recommendation`、`merged`，短值用紧凑标签，长文本用键值对行）。<br>3. **产出附件与变更**：`FileLinks` + `▸ Changes · N files +A −D` 按钮（调用 `openDiff(item)`，不在卡片内展开；该步骤无 diff 时不显示）。`Result` 终点项（`--close` REPORT 与 `RESOLVE_TASK` 结项统一）在任务范围使用同一 Result 卡：摘要 → Changes 行 + `Review all changes`（`openDiff(task)`）→ Deliverables → 标签 → Handoff。<br>4. **输出尾注 Metadata**（均来自现有 `items_view` 与 `turnModel`，无需新增后端字段）：<br>&nbsp;&nbsp;• **Agent 项**：完成时间 · `model` · `N turns` · 耗时（`Xs`）· 花费（`$Y.YYY`）· `yields` 次数（>0 时）· `session <sid> [copy]` · 记录 ID（如 `t24.13`）· 交棒去向（`next → <key>` 可点击跳转 / `next → done` / `next → planner` 当 `next_chosen` 为空）。<br>&nbsp;&nbsp;• **`human` 项**：提交时间 · `answered by <author>` · 记录 ID · 交棒去向（`next → …`），自然不含 model / cost / session。 |
+   | `done`（普通项 & 已答 `human` 项） | 1. **主体输出**：最新 `REPORT` 的结构化 `summary`（`summary.title` 为主行，`summary.points` 非空时渲染为 `<ul>` 要点列表；`N = 0` 时仅渲染标题行）。<br>2. **结构化表单字段**：展示 `item.form.values` 中除保留记录字段外的非空输出字段（如 `verdict`、`findings`、`pr`、`recommendation`、`merged`，短值用紧凑标签，长文本用键值对行）。<br>3. **产出附件与变更**：`FileLinks` + `▸ Changes · N files +A −D` 按钮（调用 `openDiff(item)`，不在卡片内展开；该步骤无 diff 时不显示）。`Result` 终点项（`--close` REPORT 与 `RESOLVE_TASK` 结项统一）在任务范围使用同一 Result 卡：摘要 → Changes 行 + `Review all changes`（`openDiff(task)`）→ Deliverables → 标签 → Handoff。<br>4. **输出尾注 Metadata**（均来自现有 `items_view` 与 `turnModel`，无需新增后端字段）：<br>&nbsp;&nbsp;• **Agent 项**：完成时间 · `model` · `N turns` · 耗时（`Xs`）· 花费（`$Y.YYY`）· `yields` 次数（>0 时）· `session <sid> [copy]` · 记录 ID（如 `t24.13`）· 交棒去向（`next → <key>` 可点击跳转 / `next → done` / `next → planner` 当 `next_chosen` 为空）。<br>&nbsp;&nbsp;• **`human` 项**：提交时间 · `answered by <author>` · 记录 ID · 交棒去向（`next → …`），自然不含 model / cost / session。 |
    | `blocked` | 琥珀色 `Blocked · <reason/summary>` + 失败详情（`Failure`）+ 尾注（时间 · `model` · `N turns` · 耗时 · 花费 · `session [copy]` · 记录 ID）。 |
    | `running` | `working… Xs` 动态计时与最新进度 note + 运行中尾注（`model` · `turn N` · `session [copy]`）。 |
    | `role === 'human'` & `open` & `hasCard` | 直接渲染 `<HumanCard inThread=${true} hideGoal=${true} />`（隐藏 `[Discuss]` 按钮，保留 `[Submit]`，自动响应下方评论回合产出的 `thread.proposal` 预填值）。 |
@@ -159,7 +157,7 @@ Work-item forms / Phase 0: remove dead actions…          ← Back to timeline 
 **Markdown 渲染统一**：输出区主体、长表单字段、输入区正文以及讨论流中的回复/评论（`renderReplyText`）全部经 `renderRich()` 渲染完整 Markdown：
 
 - 标题为真实 `<h1>`–`<h4>`（`.rich-h1`…`.rich-h4`，字号/字重/间距逐级区分）；围栏代码块经 `highlightLines(code, lang)` 语法高亮（与 `renderMarkdown()` 一致）；表格包在 `.rich-table`（`overflow-x:auto`，表头底色同时适配明暗主题）。
-- 单行结构化文本在 `expandClauses()` 中拆行：内联 `- **a** … - **b** …` 项目符号链、`[ok] … [high] …` 方括号状态、`HIGH:/MEDIUM:/LOW:/OK:` 大写严重度标签、`1) … 2) …` 内联步骤，均拆成独立列表项。
+- 结构化要点由 `summary.points` 直接渲染为 `<ul>`，删除 `lib/text.js` 里从单行文本正则拆列表的 `expandClauses()` 补丁。
 - 回复中的 `@item` 与 `[[ref]]` 仍以 `.th-ref` 标记（先占位再渲染）。
 - 内联高亮的约束：`*…*` 斜体不匹配 glob 通配（`Bash(blast bb drop:*)`）；`branch`/`tag`/`user` 等后接普通英文单词（`against`、`CLI`）不包 `<code>`；`e.g.`/`i.e.` 不作为点号标识符。
 - `/api/file?path=refs/<name>` 直接从项目 `refs_dir` 读取任意附件（`.log`、`.md`、`.diff` 等），不存在时才回退到工作区文件。
@@ -179,7 +177,7 @@ Work-item forms / Phase 0: remove dead actions…          ← Back to timeline 
 
 **渲染与计数规则**：
 - **无 Subthread 内容（`discussionBlocks.length === 0`，如单次完成的 `implement`）**：`ItemFullCard` 保持单卡完整形态（Header → Brief → 折叠的 `priorAttempts` → `Output`），下方无分割线直达 Composer。
-- **有 Subthread 内容（存在 `yield` 子项或讨论消息）**：顶部 `ItemFullCard` 仅展示建项声明（Header + `Inside <parent>` + Brief），下方 `.th-convo` 按 **`seq` 严格时间线顺序**混排全部事件：`priorAttempts`（如 `yield` 前的 Turn 1）→ `yield` 子项卡片（`.th-child > StoryBlock`）→ 本项自身的 **Output 消息**（`.th-card-out`，头部带角色徽标与时间，排在 `card.outputSeq` 对应的真实产出时刻；例如 `explorer` 排在 `reviewer` Output 之前）→ 后续人类回复、Agent 评论与追问 Turn。
+- **有 Subthread 内容（存在 `yield` 子项或讨论消息）**：顶部 `ItemFullCard` 仅展示建项声明（Header + `Inside <parent>` + 无外框 `goal` 正文），下方 `.th-convo` 以**统一的扁平 Slack `.th-msg` 语言**按 `seq` 严格时间线顺序混排全部事件：`yield` 子项消息（`.th-msg.is-child`，带可点击标题跳入 `#<task>/<child>`）→ 发起者恢复后的最终 Output 消息（`.th-msg.is-output`，带角色徽标、`resumed` 标签、表单标签与时间）→ 后续人类回复、Agent 评论与追问 Turn；仅真正失败的早期尝试折叠为 `.th-priors`。
 - 当 `messageCount > 0` 时，在 `.th-convo` 顶部渲染分割线 `── <n> in thread ──`；当 `discussionBlocks.length > 0 && messageCount === 0`（如仅有一条运行中/失败的评论回合）时，不显示 `"0 in thread"` 分割线。
 - `threadCounts(task)` 的 `count` 直接取 `itemThread(task, k).messageCount`，并汇总直接子项角色与活跃执行中的后代角色（用于主时间线底栏 `↩ <n> in thread · <participants>` 与 `<role> working…` 实时提示）。
 

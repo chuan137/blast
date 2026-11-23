@@ -102,29 +102,29 @@ assert.deepEqual(calls.pop(), ['diff', 'p', undefined]);
 delete withDiff.items[0].git.diff_ref;
 sb = await draw(withDiff, 'p');
 assert.equal(sb.querySelector('.sb-diff'), null);
-// a done worker's filled form: chips for short values, one fold for long text; nothing when there is none
+// a done worker's semantic outcome shows inline as a micro-icon before `.sb-out` text; no separate form row, findings fold, or attempt tag
 {
   const t2 = JSON.parse(JSON.stringify(withDiff));
   const it = t2.items.find(i => i.key === 'p');
   const setForm = (values, fields = []) => { it.form = { fields, values }; };
-  setForm({ verdict: 'fail', recommendation: 'stop', changed_mind: 'no', locked_in: 'x', findings: '- **[PASS] 16 MB cap** — `calc.py:12`.\n\n| a | b |\n|---|---|\n| 1 | 2 |', note: '' },
+  setForm({ verdict: 'fail', recommendation: 'stop', changed_mind: 'no', locked_in: 'x', findings: '- **[PASS] 16 MB cap** — `calc.py:12`.', note: '' },
     [{ name: 'locked_in', fill: 'creator' }]);
   sb = await draw(t2, 'p');
-  const chips = [...sb.querySelectorAll('.sb-form-chips .sb-chip')];
-  assert.deepEqual(chips.map(e => e.dataset.field), ['verdict', 'recommendation', 'changed_mind']);
-  assert.ok(chips[0].classList.contains('is-fail') && chips[1].classList.contains('is-warn') && !chips[2].className.match(/is-(pass|fail|warn)/));
-  const fold = sb.querySelector('details.sb-form-fold');
-  assert.ok(fold && !fold.open, 'long text is folded');
-  assert.match(fold.querySelector('summary').textContent, /findings — \[PASS\] 16 MB cap — calc\.py:12\./);
-  assert.doesNotMatch(fold.querySelector('summary').textContent, /\*\*|`/);
-  assert.equal(fold.querySelector('.sb-form-k'), null, 'single-field fold omits redundant inner label');
-  assert.ok(fold.querySelector('[data-field=findings] table'), 'rich text renders tables');
+  assert.equal(sb.querySelector('.sb-form'), null, 'no separate form chips or findings fold on main timeline');
+  assert.equal(sb.querySelector('.sb-tag'), null, 'no attempt tag on done item');
+  const vFail = sb.querySelector('.sb-out .sb-verdict.is-fail');
+  assert.ok(vFail && vFail.dataset.field === 'verdict' && vFail.textContent === '✕', 'fail verdict renders inline icon before output text');
   setForm({ verdict: 'pass' });
   sb = await draw(t2, 'p');
-  assert.ok(sb.querySelector('.sb-chip.is-pass') && !sb.querySelector('.sb-form-fold'));
+  const vPass = sb.querySelector('.sb-out .sb-verdict.is-pass');
+  assert.ok(vPass && vPass.dataset.field === 'verdict' && vPass.textContent === '✓');
+  setForm({ recommendation: 'rework' });
+  sb = await draw(t2, 'p');
+  const vWarn = sb.querySelector('.sb-out .sb-verdict.is-warn');
+  assert.ok(vWarn && vWarn.dataset.field === 'recommendation' && vWarn.textContent === '!');
   setForm({});
   sb = await draw(t2, 'p');
-  assert.equal(sb.querySelector('.sb-form'), null, 'N=0: nothing extra');
+  assert.equal(sb.querySelector('.sb-verdict'), null, 'N=0: no outcome icon when no semantic field');
 }
 // yielded child items live in their parent's subthread (not top-level); open human / blocked descendants embed inside the parent
 {
