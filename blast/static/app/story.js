@@ -7,23 +7,11 @@ import { expand } from './store.js';
 import { Icon } from './icons.js';
 import { SpeakerName } from './blocks.js';
 import { FileLinks } from './file-link.js';
-import { Block } from './html-bridge.js';
 import { HumanCard } from './question-card.js';
 
 const raw = (markup) => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const anchors = (ids) => ids.map((id, i) => html`<a key=${i} class="ac-anchor" id=${'entry-' + id}></a>`);
-
-// "Target" / "Success criteria" folded under the item's headline
-function Spec({ spec }) {
-  const open = expand.get(spec.key) === true;
-  return html`<details class="sb-spec" open=${open} onToggle=${(e) => expand.set(spec.key, e.currentTarget.open)}>
-    <summary><span class="sb-spec-preview">${spec.preview}</span></summary>
-    <div class="sb-spec-body">
-      ${spec.targetHtml ? html`<div><div class="sb-spec-label">Target</div><${Block} html=${spec.targetHtml} /></div>` : null}
-      ${spec.successHtml ? html`<div><div class="sb-spec-label">Success criteria</div><${Block} html=${spec.successHtml} /></div>` : null}
-    </div></details>`;
-}
 
 // What a blocked item offers on its amber card. Replying and dropping take words, so they open the item's
 // thread with the composer focused; Retry takes none and acts here. An item that waits for a person has no
@@ -113,7 +101,6 @@ export function StoryBlock({ model: m, ctx }) {
     ${m.bodyHtml ? html`<div class="sb-out" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
     ${m.answer ? html`<div class="sb-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="sb-out" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}
     ${m.res ? html`<${ResultFoot} res=${m.res} ctx=${ctx} />` : null}
-    ${m.spec ? html`<${Spec} spec=${m.spec} />` : null}
     ${m.diff ? html`<button type="button" class="sb-diff" data-diff=${m.diff.item} title="Open this diff in the Changes tab"
       onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="dv-a">+${m.diff.added}</span> <span class="dv-d">−${m.diff.deleted}</span></button>` : null}
     ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}

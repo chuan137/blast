@@ -6,6 +6,7 @@ from blast.harness.admit import (
     item_throttle_gate, role_traits, run_item_gates, session_gate, writer_gate,
 )
 from blast.harness.scheduling import Throttle
+from fakes import patches_for
 
 _NO_RUN = lambda ctx: []  # noqa: E731
 
@@ -33,7 +34,7 @@ def _gates(**kw):
 
 
 def _verdict(entries, key, running=(), gates=None):
-    task = {"entries": entries}
+    task = {"entries": entries, "patches": patches_for(entries)}
     item = Item.from_record(next(e for e in entries if e.get("action") == "ITEM" and e["key"] == key))
     return run_item_gates(gates or _gates(), item, task, frozenset(running))
 
@@ -71,7 +72,7 @@ def test_second_writer_deferred_when_first_only_in_running():
 
 def test_retry_gate_limit_is_task_then_server_default_then_the_items_own():
     entries = [_rec("w", "explorer", max_attempts=5), _start("w", 1, "explorer"), _finish(1)]
-    task = {"entries": entries}
+    task = {"entries": entries, "patches": patches_for(entries)}
     item = Item.from_record(entries[0])
     assert item_retry_gate()(item, task, frozenset()).kind == ALLOW                    # the item's own 5
     assert item_retry_gate(lambda: 1)(item, task, frozenset()).kind == DENY            # the server default 1
@@ -86,9 +87,10 @@ def test_attempts_beyond_two_are_honoured():
     for n in (1, 2, 3):
         entries += [_start("w", n, "explorer"), _finish(n)]
     item = Item.from_record(entries[0])
-    task = {"entries": entries, "max_attempts": 4}
+    task = {"entries": entries, "patches": patches_for(entries), "max_attempts": 4}
     assert item_retry_gate()(item, task, frozenset()).kind == ALLOW        # 3 attempts used of 4
     task["entries"] = entries + [_start("w", 4, "explorer"), _finish(4)]
+    task["patches"] = patches_for(task["entries"])
     assert item_retry_gate()(item, task, frozenset()).kind == DENY
 
 
@@ -145,8 +147,7 @@ def test_comment_gates_skip_what_is_not_due_and_defer_on_the_task_budget():
     assert _verdict(entries, "q", running={"q"}, gates=comment).kind == SKIP        # its turn is reserved
     ran = entries + [{**_start("q", 1, "planner"), "work": {"kind": "comment", "reply": "t1.9"}}, _finish(1)]
     assert _verdict(ran, "q", gates=comment).kind == SKIP                           # answered (or failed)
-    assert _verdict(entries + [{"action": "HOLD", "kind": "msg"}], "q", gates=comment).kind == SKIP
-    task = {"entries": entries + [{"action": "AGENT_FINISHED", "kind": "event", "started": "x", "cost_usd": 3}],
+    task = {"entries": entries + [{"action": "AGENT_FINISHED", "kind": "event", "started": "x", "cost_usd": 3}], "patches": patches_for(entries),
             "max_cost_usd": 2}
     item = Item.from_record(entries[3])
     assert run_item_gates(comment, item, task, frozenset()).kind == DEFER
@@ -155,8 +156,8 @@ def test_comment_gates_skip_what_is_not_due_and_defer_on_the_task_budget():
 def test_retry_gate_takes_the_tasks_attempts_over_the_items_own():
     entries = [_rec("w", "explorer", max_attempts=5), _start("w", 1, "explorer"), _finish(1)]
     item = Item.from_record(entries[0])
-    assert item_retry_gate()(item, {"entries": entries, "max_attempts": 1}, frozenset()).kind == DENY
-    assert item_retry_gate()(item, {"entries": entries, "max_attempts": 3}, frozenset()).kind == ALLOW
+    assert item_retry_gate()(item, {"entries": entries, "patches": patches_for(entries), "max_attempts": 1}, frozenset()).kind == DENY
+    assert item_retry_gate()(item, {"entries": entries, "patches": patches_for(entries), "max_attempts": 3}, frozenset()).kind == ALLOW
 
 
 def test_a_resume_after_a_yield_is_no_attempt_even_at_the_limit():

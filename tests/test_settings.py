@@ -1,9 +1,11 @@
-"""A task's run settings file (core/settings.py): what it says wins over the board, and a board
-from before it still runs the old way."""
+"""A task's run settings file (core/settings.py): what it says is the task's state (run, and outcome
+while closed); the board only keeps copies of it for the thread."""
+
 import json
 
 import pytest
 
+from blast.core import TaskClosedError
 from blast.core.items import ItemRejected
 from blast.core.settings import (clean_settings, merge_settings, read_settings, settings_path, write_settings)
 from fakes import FakeEmbedder, bound_engine
@@ -15,7 +17,7 @@ def engine(tmp_path):
 
 
 def _task(engine, **kw):
-    engine.declare_task(None, title="T", target="x", **kw)
+    engine.declare_task(None, title="T", goal="x", **kw)
     return "t1"
 
 
@@ -37,9 +39,10 @@ def test_the_file_is_rewritten_whole_and_unknown_or_bad_fields_are_ignored(engin
 def test_declaring_with_auto_starts_it_through_the_file_not_a_tag(engine):
     tid = _task(engine, auto=True)
     t = engine.get_blackboard_state(tid)
-    assert (t["run"], t["auto"], t["tags"]) == ("running", True, [])
-    assert read_settings(engine.project_dir, tid) == {"run": "running"}
+    assert (t["run"], t["tags"]) == ("running", [])
+    assert read_settings(engine.project_dir, tid)["run"] == "running"
     assert [e["action"] for e in t["entries"]] == ["TASK_CREATED"]  # declaring says it all: no extra line
+    assert t["entries"][0]["run"] == "running"  # the starting settings are copied onto TASK_CREATED
 
 
 def test_pause_and_resume_write_the_file_and_one_thread_line_each(engine):
@@ -66,21 +69,14 @@ def test_auto_is_a_setting_and_no_longer_a_tag(engine):
         engine.set_task_settings(tid, {"run": "dancing"})
 
 
-def test_a_board_from_before_the_file_runs_by_its_tag_and_its_holds(engine):
+def test_a_task_without_a_run_in_its_file_is_idle(engine):
     tid = _task(engine)
     engine.tag_task(tid, add=["ui"])
-    # the old mechanism, written by hand: the tag, then a HOLD
-    with open(engine.board_file("t1"), "a") as f:
-        f.write(json.dumps({"id": "t1#9", "task": tid, "kind": "event", "action": "TASK_UPDATED", "author": "x",
-                            "changes": {"tags": ["ui", "auto"]}, "timestamp": 5.0}) + "\n")
-    assert engine.run_state(engine.get_blackboard_state(tid)) == "running" and "run" not in engine.get_blackboard_state(tid)
-    with open(engine.board_file("t1"), "a") as f:
-        f.write(json.dumps({"id": "t1.9", "task": tid, "kind": "msg", "action": "HOLD", "author": "human",
-                            "reason": "wait", "summary": "wait", "timestamp": 6.0}) + "\n")
     t = engine.get_blackboard_state(tid)
-    assert (engine.run_state(t), t["auto"]) == ("paused", True)
-    engine.set_task_settings(tid, {"run": "running"})  # the file takes over from here
-    assert engine.get_blackboard_state(tid)["run"] == "running"
+    assert engine.run_state(t) == "idle" and t["outcome"] is None
+    engine.set_task_settings(tid, {"run": "running"})  # the file decides from here
+    t = engine.get_blackboard_state(tid)
+    assert engine.run_state(t) == "running"
     assert engine.set_task_settings(tid, {"run": "running"}) is None
 
 
@@ -106,3 +102,70 @@ def test_director_is_a_setting_that_none_clears(engine):
     assert engine.get_blackboard_state()["tasks"]["t1"]["director"] == "chair"
     engine.set_task_settings("t1", {"director": None})
     assert not engine.get_blackboard_state()["tasks"]["t1"]["director"]
+
+
+# -- one task state: run, and outcome while closed (board-messages-events.md, Task state and settings) --
+
+def _records(engine, task, action):
+    return [json.loads(x) for x in engine.board_file(task).read_text().splitlines() if f'"{action}"' in x]
+
+
+def test_closing_writes_run_closed_and_outcome_to_the_file_and_outcome_on_the_record(engine):
+    tid = _task(engine, auto=True, max_cost_usd=5)
+    rid = engine.resolve_task(tid, "Done.", outcome="BUDGET_LIMITED")
+    assert read_settings(engine.project_dir, tid) == {"run": "closed", "outcome": "BUDGET_LIMITED", "max_cost_usd": 5.0}
+    [res] = _records(engine, tid, "RESOLVE_TASK")
+    assert (res["id"], res["outcome"], res["run"]) == (rid, "BUDGET_LIMITED", "closed") and "status" not in res
+    t = engine.get_blackboard_state(tid)
+    assert (t["run"], t["outcome"]) == ("closed", "BUDGET_LIMITED") and "status" not in t
+
+
+def test_set_run_running_on_a_closed_task_reopens_it_and_removes_the_outcome(engine):
+    tid = _task(engine, auto=True)
+    engine.resolve_task(tid, "Done.", outcome="ABANDONED")
+    eid = engine.set_task_settings(tid, {"run": "running"}, note="reopened")
+    assert read_settings(engine.project_dir, tid)["run"] == "running" and "outcome" not in read_settings(engine.project_dir, tid)
+    assert [r for r in _records(engine, tid, "TASK_UPDATED") if r["id"] == eid][0]["changes"] == {"run": "running"}
+    t = engine.get_blackboard_state(tid)
+    assert (t["run"], t["outcome"]) == ("running", None)
+    for run in ("paused", "idle"):  # any person's run state leaves closed
+        engine.resolve_task(tid, "Again.")
+        engine.set_task_settings(tid, {"run": run})
+        assert engine.get_blackboard_state(tid)["run"] == run
+        assert "outcome" not in read_settings(engine.project_dir, tid)
+
+
+def test_set_run_closed_and_a_second_resolve_are_refused(engine):
+    tid = _task(engine, auto=True)
+    before = engine.board_file(tid).read_text()
+    with pytest.raises(ValueError, match="resolving"):
+        engine.set_task_settings(tid, {"run": "closed"})
+    assert engine.board_file(tid).read_text() == before and read_settings(engine.project_dir, tid)["run"] == "running"
+    engine.resolve_task(tid, "Done.")
+    with pytest.raises(TaskClosedError, match="already closed"):
+        engine.resolve_task(tid, "Twice.", outcome="ABANDONED")
+    assert len(_records(engine, tid, "RESOLVE_TASK")) == 1
+    assert read_settings(engine.project_dir, tid)["outcome"] == "RESOLVED"
+
+
+def test_state_is_read_from_the_file_even_when_the_boards_copies_disagree(engine):
+    tid = _task(engine, auto=True, max_cost_usd=5)
+    engine.resolve_task(tid, "Done.")
+    with open(engine.board_file(tid), "a") as f:  # copies on the board that say otherwise
+        f.write(json.dumps({"id": f"{tid}#9", "task": tid, "kind": "event", "action": "TASK_UPDATED", "author": "human",
+                            "changes": {"run": "idle", "max_cost_usd": 99.0}, "timestamp": 1.0}) + "\n")
+    t = engine.get_blackboard_state(tid)
+    assert (t["run"], t["outcome"], t["max_cost_usd"]) == ("closed", "RESOLVED", 5.0)
+    write_settings(engine.project_dir, tid, {"run": "paused"})  # and the file alone moves it
+    t = engine.get_blackboard_state(tid)
+    assert (t["run"], t["outcome"]) == ("paused", None)
+
+
+def test_a_settings_change_is_copied_onto_the_board_before_the_file_is_written(engine, monkeypatch):
+    tid = _task(engine, auto=True)
+    seen = []
+    import blast.core.blackboard as bb
+    real = bb.write_settings
+    monkeypatch.setattr(bb, "write_settings", lambda *a, **k: (seen.append(len(_records(engine, tid, "TASK_UPDATED"))), real(*a, **k)))
+    engine.set_task_settings(tid, {"run": "paused"})
+    assert seen == [1]  # the TASK_UPDATED was on the board when the file was written

@@ -1,6 +1,6 @@
 # Board: messages and events in one log
 
-Status: accepted 2026-11-07. Alpha: no backward compatibility, old boards are not migrated.
+Status: accepted 2026-11-07. The code reads only the current shapes; boards of an earlier generation are archived, and a task carried across is converted once ([projects.md](projects.md) §4.11).
 
 ## Problem
 
@@ -9,6 +9,10 @@ bookkeeping (AGENT_STARTED/FINISHED, STEP_START) and task metadata changes (TAG_
 EXTEND_BUDGET). All share one id counter, so `bb show` (which hides bookkeeping) shows
 gaps (t1.2, t1.4, t1.6 ...), STEP_START prints as an empty message, and readers filter
 by hard-coded action lists (`RUN_ACTIONS` in engine.py and dashboard.py).
+
+Whether a task runs was decided by two fields: `status` on the board (`EXPLORING` or a closing)
+and `run` in `settings.json`. They contradicted each other: a task closed `BUDGET_LIMITED` still
+said `run: running`, `set --run running` changed nothing, and no command could reopen it.
 
 ## Design
 
@@ -24,22 +28,21 @@ Both series are per task and independent. The id field is `id` (replaces `entry_
 
 ### Messages (`kind: "msg"`)
 
-PROPOSE, SPIKE_RESULT, CRITIQUE, DECIDER_CHECK, REPORT, BLOCKED, ASK, HUMAN_REPLY, CHECKPOINT
-(and COMPACT_SUMMARY, still read), RESOLVE_TASK (carries the conclusion text), and the work-item
-messages ITEM, DROP, RETRY, HOLD, RELEASE, APPROVE, RESOLVE (the set is `MESSAGE_ACTIONS` in
-`blast/core/common.py`).
-Required: `id`, `task`, `kind`, `action`, `author`, `timestamp`. Messages that carry an outcome or note (`REPORT`, `RESOLVE_TASK`, `BLOCKED`, `REPLY`, `DROP`, `CHECKPOINT`, `YIELD`) carry a structured `summary: {"title": str, "points": List[str]}` (`title` required single-line headline; `points` optional list of bullet points, default `[]`). `ITEM` carries the same top-level declaration fields as `TASK_CREATED` (`title`, `goal`, `constraints`), plus optional top-level `why` on director items (no `payload`). Links are `{"relation", "id"}`.
+REPORT, BLOCKED, YIELD, HUMAN_REPLY, CHECKPOINT, RESOLVE_TASK (carries the `outcome` and the conclusion; Task state and settings below), and the
+work-item messages ITEM, DROP, RETRY (the set is `MESSAGE_ACTIONS` in `blast/core/common.py`).
+The turn-based kinds (PROPOSE, SPIKE_RESULT, CRITIQUE, DECIDER_CHECK, COMPACT_SUMMARY), the
+ASK / APPROVE / RESOLVE / HOLD / RELEASE records and the TASK_SETTINGS and HARNESS_STEP events are
+not written and not read: `new_record` refuses them and no reader folds them.
+Required: `id`, `task`, `kind`, `action`, `author`, `timestamp`. Messages that carry an outcome or note (`REPORT`, `RESOLVE_TASK`, `BLOCKED`, `REPLY`, `DROP`, `CHECKPOINT`, `YIELD`) carry a structured `summary: {"title": str, "points": List[str]}` (`title` required single-line headline; `points` optional list of bullet points, default `[]`). `ITEM` carries the same top-level declaration fields as `TASK_CREATED` (`title`, `goal`, `constraints`, optional `refs`), plus optional top-level `why` on director items (no `payload`). `refs` on `TASK_CREATED`, `ITEM`, and message records is a list of typed objects `{"type": "file"|"task"|"record"|"memory"|"pr"|"commit"|"url", "value": str}` with optional `"relation"` (e.g. `"spec"`, `"follow-up"`). Links (`TASK_UPDATED.changes.links`) remain task-to-task scheduling edges (`{"type": "blocks"|..., "task": id}`).
 
 ### Events (`kind: "event"`)
 
 | action          | meaning |
 |-----------------|---------|
-| `TASK_CREATED`  | replaces DECLARE_TASK: `title`, `goal`, `constraints`, `tags`, `budget_max_turns`, `max_cost_usd`, `author`; optional `summary` (`{"title", "points"}`), `refs`, `metadata` |
-| `TASK_UPDATED`  | metadata change: `changes` = `{field: new value}` over `title`, `goal`, `constraints`, `tags`, `budget_max_turns`, `max_cost_usd`, `status`, and settings; optional `reason` |
-| `TASK_SETTINGS` | task settings changed (see `EVENT_FIELDS` in `blast/core/common.py`) |
+| `TASK_CREATED`  | replaces DECLARE_TASK: `title`, `goal`, `constraints`, `tags`, `author`, and a copy of the starting settings (`run`, `max_cost_usd`, ...); optional `summary` (`{"title", "points"}`), `refs`, `metadata` |
+| `TASK_UPDATED`  | a change: `changes` = `{field: new value}` over `title`, `goal`, `constraints`, `tags`, or a copy of a settings change (`run` and the knobs); optional `reason` |
 | `AGENT_STARTED` | runner started a process (`role`, `pid`, `cwd`, `session_id`, ...) |
 | `AGENT_FINISHED`| runner process ended (`started` = event id of its AGENT_STARTED, `outcome`) |
-| `HARNESS_STEP`  | an in-process step of a flow acted on the task (`name`, `outcome`, optional `detail`) |
 | `ITEM_UPDATED`  | where a work item is now: `item`, `changes` = {field: new value, `null` clears}, `author`, optional `cause` = the record that caused it ([item-state.md](item-state.md)). Not shown in the thread or by `bb show --all` |
 
 Required: `id`, `task`, `kind`, `action`, `timestamp`; per-action fields validated on write
@@ -55,13 +58,53 @@ which puts the left-out fields back (a message's `summary`, a finish's `role` / 
 `session_id` from its start), so the engine, the dashboard API and `bb` see every record whole.
 Writers write through `compact_record`.
 
+### Task state and settings
+
+A task is in exactly one state, `run`, kept in its `settings.json` beside the board
+(`projects/<id>/tasks/t<n>/settings.json`, `core/settings.py`):
+
+| `run` | meaning | entered by |
+|---|---|---|
+| `idle` | declared; nothing starts, so items can be added first | declaring without `--auto`; a person's `set --run idle` |
+| `running` | the scheduler starts ready items and wakes the director | declaring with `--auto`; a person's `set --run running` |
+| `paused` | nothing new starts; runs in flight finish | a person's `set --run paused` |
+| `closed` | the task has ended; nothing new starts; runs in flight finish | `RESOLVE_TASK`, and nothing else |
+
+While `run` is `closed`, the file also holds `outcome` (`RESOLVED`, `ABANDONED` or
+`BUDGET_LIMITED`): how the task ended. A closed task's file reads, for example,
+`{"run": "closed", "outcome": "BUDGET_LIMITED", "max_cost_usd": 70.0, "director": "planner"}`.
+The same file holds the knobs: `max_cost_usd`, `max_attempts`, `director`, `models`.
+
+- **The file is the truth; the board keeps the history.** Every write to `settings.json` is
+  copied onto the board record that caused it: `TASK_CREATED` for the settings a task starts with,
+  `TASK_UPDATED.changes` for a person's change (with its `reason`), `RESOLVE_TASK` for a closing.
+  The thread renders these copies. Nothing reads them back: the scheduler, gates, CLI and
+  dashboard read the file. The file and the record are written under the same `LOCK_EX`, record
+  first. A crash between the two leaves the file unchanged, so the task is as before, and the
+  thread holds one line too many.
+- **The outcome goes with `closed`.** The file holds `outcome` exactly while `run` is `closed`:
+  closing writes both, and leaving `closed` removes it in the same write. Its copy is on the
+  `RESOLVE_TASK`, with the summary; readers take only the conclusion's text from the last
+  `RESOLVE_TASK`. A `blocks` link is cleared only by a blocker whose file says `closed` with
+  outcome `RESOLVED`.
+- **One way in, one way out.** Only `RESOLVE_TASK` enters `closed`, so a closing always has an
+  outcome and a summary. `set --run closed` is refused, and so is a `RESOLVE_TASK` on a closed
+  task. Only a person leaves `closed`, with `set --run running|paused|idle` or the dashboard's
+  Resume: the same change that resumes a paused task.
+- **Readers ask the file only.** "Open" means `run != "closed"`; the scheduler starts work only when
+  `run == "running"`. `/api/state` gives each task `run` and `outcome` (`null` unless closed).
+  `bb ls`, `bb show` and the dashboard label a closed task the same way: `closed · <OUTCOME>`.
+- **Removed:** the task field `status`, the value `EXPLORING`, `changes.status` on `TASK_UPDATED`,
+  the reopening branch of the fold, the dashboard's derived `auto`, and the turn budget
+  (`budget_max_turns`), whose turn-based tasks are gone.
+
 ### Rules
 
 - Events may reference messages; messages never
   reference events.
-- Task metadata (`title`, `goal`, `constraints`, `tags`, budgets, `status`) is derived by replaying
-  `TASK_CREATED`/`TASK_UPDATED` (and status transitions implied by messages). There is
-  no separate metadata file.
+- A task's declaration (`title`, `goal`, `constraints`, `tags`) is derived by replaying
+  `TASK_CREATED` and `TASK_UPDATED`. How it runs (`run` and the knobs) is read from
+  `settings.json`, never from the board (Task state and settings above).
 - Turn accounting, agent prompts, `bb show`, and anything "the board says" read only
   `kind == "msg"`. Filters key on `kind`, never on action lists.
 - `bb show` prints messages only; `bb show --all` interleaves events. A STEP_START event line
@@ -73,19 +116,16 @@ Writers write through `compact_record`.
 
 Choices made while implementing, beyond the design above:
 
-- **Task state.** A replayed task keeps `entries` (all its records, messages and events,
+- **Replayed task.** A replayed task keeps `entries` (all its records, messages and events,
   in board order: run pairing and plan state need the order), plus `messages` and `events`
   split by kind. Turn accounting, the stagnation rule and `get_task_turn_context` read
   `messages`. The board-wide `state["entries"]` maps every record id to its record.
-- **Reopening.** `TASK_UPDATED` with `changes.status == "EXPLORING"` reopens the task: it also
-  clears a decider's STOP, the conclusion, the chosen idea and the learning ids (what
-  EXTEND_BUDGET did). `blast bb extend` always writes it with the new budget.
 - **Numbers.** Every task is numbered when it is created (tN, or `number` in TASK_CREATED for
   a hand-written id), so the NUMBER_TASKS alias record, `b_<8hex>` ids and the positional
   `tN.k` fallback are gone; `blast bb number` stays as a command with nothing to do.
   Hand-written ids may not contain `#`. `declare_task` returns the TASK_CREATED id (`tN#1`);
   a task's first message is `tN.1`.
-- **Legacy reading removed.** The topic-era alias map (`upgrade_board_record`), the folding of
+- **Reading of earlier shapes removed.** The topic-era alias map (`upgrade_board_record`), the folding of
   pre-`summary` text fields in `entry_text`, REPORT/BLOCKED without `plan`, and step runs
   without a `step` tag are no longer read. `pair_runs(step_id=, plan=)` and
   `attempts_for_step` keep only runs tagged with that step and plan.
@@ -103,5 +143,5 @@ Choices made while implementing, beyond the design above:
 
 ## Out of scope
 
-Migration of existing boards (alpha: delete old `~/.blast` project boards), a metadata
-cache file, renaming the file.
+Migration code in `blast/` (a cutover archives the old home and converts carried tasks with a
+one-off script, [projects.md](projects.md) §4.11), renaming the file.

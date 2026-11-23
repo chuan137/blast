@@ -2,7 +2,7 @@
 
 A flow is built from
 
-    item(key, role, title, *, model=None, payload=None, max_attempts=None)   one work item
+    item(key, role, title, *, model=None, goal="", constraints=(), max_attempts=None)   one work item
     seq(*parts)                              each part after the one before it
     par(*parts)                              the parts side by side
     retry(part, n)                           ``max_attempts = n`` on the items of ``part``
@@ -90,12 +90,12 @@ class Leaf:
     role: str
     title: str
     model: Optional[str] = None
-    payload: Any = None
     max_attempts: Optional[int] = None  # None: the closest retry's, else the default
     template: Optional[str] = None
     form: Optional[Dict[str, Any]] = None
     next: Any = None
-    goal: Optional[str] = None
+    goal: str = ""
+    constraints: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -144,18 +144,20 @@ def _positive(what: str, n: Any) -> int:
     return n
 
 
-def item(key: str, role: str, title: str, *, model: Optional[str] = None, payload: Any = None,
+def item(key: str, role: str, title: str, *, model: Optional[str] = None,
          max_attempts: Optional[int] = None, template: Optional[str] = None,
-         form: Optional[Dict[str, Any]] = None, next: Any = None, goal: Optional[str] = None) -> Leaf:
-    """One work item. ``key`` is the leaf key (see *Keys*); ``goal`` / ``form`` / ``template`` set its form."""
+         form: Optional[Dict[str, Any]] = None, next: Any = None, goal: str = "",
+         constraints: Sequence[str] = ()) -> Leaf:
+    """One work item. ``key`` is the leaf key (see *Keys*); ``title`` / ``goal`` / ``constraints`` declare
+    it as a task is declared, ``form`` / ``template`` set its form."""
     if not isinstance(role, str) or not role:
         raise ValueError(f"item {key!r}: role must be a non-empty string")
     if not isinstance(title, str) or not title.strip():
         raise ValueError(f"item {key!r}: title must be a non-empty string")
     if max_attempts is not None:
         _positive(f"item {key!r}: max_attempts", max_attempts)
-    return Leaf(_check_name("item key", key), role, title, model, payload, max_attempts,
-                template, form, next, goal)
+    return Leaf(_check_name("item key", key), role, title, model, max_attempts,
+                template, form, next, goal or "", tuple(constraints or ()))
 
 
 def seq(*parts: Flow) -> Seq:
@@ -233,12 +235,12 @@ class Reports(Mapping[str, Mapping[str, Any]]):
             raise ValueError(f"{key!r} is ambiguous: {', '.join(hits)}")
         return self._records[hits[0]] if hits else None
 
-    def summary(self, key: str) -> Optional[str]:
-        """The summary (or reply text) of ``report(key)``, or None."""
+    def summary(self, key: str) -> Optional[Dict[str, Any]]:
+        """The ``{"title", "points"}`` summary of ``report(key)``, or None."""
         rec = self.report(key)
         if rec is None:
             return None
-        return rec.get("summary") or rec.get("text")
+        return rec.get("summary")
 
     def __repr__(self) -> str:
         return f"Reports({dict(self._records)!r}, dropped={sorted(self.dropped)!r})"
@@ -291,8 +293,8 @@ def _keyed(flow: Flow, path: Tuple[str, ...], index: int, root: bool, attempts: 
     if isinstance(flow, Leaf):
         mx = flow.max_attempts or attempts or DEFAULT_MAX_ATTEMPTS
         return _KLeaf(Item(key="/".join(path + (flow.key,)), title=flow.title, role=flow.role, model=flow.model,
-                           max_attempts=mx, payload=flow.payload, template=flow.template, form=flow.form,
-                           next=flow.next, goal=flow.goal))
+                           max_attempts=mx, template=flow.template, form=flow.form,
+                           next=flow.next, goal=flow.goal, constraints=flow.constraints))
     if isinstance(flow, Retry):
         return _keyed(flow.part, path, index, root, flow.n)
     if isinstance(flow, (Seq, Par)):

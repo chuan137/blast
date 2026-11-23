@@ -105,11 +105,11 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 | `constraints` | `List[str]`（可选，默认 `[]`） | `TASK_CREATED`、`ITEM` | 创建者 | 结构化的约束与验收标准列表（取代工作项旧的 `payload.success` 与混写在正文里的 `Acceptance:`）。空列表时不渲染该区块。 |
 | `why` | `object`（仅 director 项） | `ITEM`（`planner` / `chair`） | harness | 调度器唤醒 director 的原因（`kind`、`blocked`、`basis_id` 等），直接置于顶层，非 director 项不出现。 |
 | `summary` | `{"title": str, "points": List[str]}` | `REPORT`、`RESOLVE_TASK`、`BLOCKED`、`REPLY`、`DROP`、`CHECKPOINT`、`YIELD` | 写记录的一方 | `title`（必填，单行，≤160 字）为结论抬头，用于主时间线 `↳` 行与 `bb show` 紧凑视图；`points`（可选，默认 `[]`，单条 ≤300 字，总字符 ≤1500）为结构化要点列表，用于 Subthread 展开态、`Result` 卡、`bb show --full` 及下游 prompt。 |
-| `refs` | `List[str]`（可选，默认 `[]`） | 同 `summary` | 写记录的一方 | `--attach`、`--ref` |
+| `refs` | `List[{"type", "value", "relation"?}]`（可选，默认 `[]`） | `TASK_CREATED`、`ITEM` 及所有带 `summary` 的消息记录 | 写记录的一方 | 统一的结构化引用（在 `TASK_CREATED` / `ITEM` 上表示来源/上下文，在 `REPORT` 等消息上表示产出/附件）。`type` 为枚举 `file` / `task` / `record` / `memory` / `pr` / `commit` / `url`；`value` 为规范标识（仓库相对路径、`refs/<task>/<file>`、`t46`、`t46.2`、`blast:t46`、`e_...`、PR、SHA、URL）；可选 `relation` 标注关系（如 `spec`、`follow-up`、`replaces`），无特殊关系时省略。CLI `--ref` / `--attach` 在写入边界将简写解析为对象。 |
 | `form` | `object` | `ITEM`（schema 与预填值）、`REPORT`（填好的快照） | 创建者预填，执行者填写 | `--field NAME=VALUE`、`--form-json`；问题卡里的角色字段 |
 
-- **Task 与 Item 顶层对称**：`blast bb declare TITLE [--goal TEXT] [--constraint TEXT]...` 与 `blast bb add [TASK] TITLE --role R [--goal TEXT] [--constraint TEXT]...` 使用完全一致的参数与顶层 JSON key；`--items` JSON 数组中的每一项也使用顶层 `title`、`goal`、`constraints`（拒绝 `payload`）。
-- **一条命令写两类字段**：`blast bb report` 用 `--summary TITLE`、可重复的 `--point TEXT`、`--attach` / `--ref` 写记录字段，用 `--field` / `--form-json` 写表单字段（`--summary @file` 或多行文本时，首行为 `summary.title`，其余非空行去掉前导列表符号后落入 `summary.points`；无 `--point` 时 `points: []`）。`blast bb resolve` 与 `--blocked` 沿用同一 `--summary` + `--point` 写法。
+- **Task 与 Item 顶层对称**：`blast bb declare TITLE [--goal TEXT] [--constraint TEXT]... [--ref REF]...` 与 `blast bb add [TASK] TITLE --role R [--goal TEXT] [--constraint TEXT]... [--ref REF]...` 使用完全一致的参数与顶层 JSON key（`title`、`goal`、`constraints`、`refs`）；`--items` JSON 数组中的每一项也使用顶层 `title`、`goal`、`constraints`、`refs`（拒绝 `payload`）。
+- **一条命令写两类字段**：`blast bb report` 用 `--summary TITLE`、可重复的 `--point TEXT`、`--attach` / `--ref` 写记录字段，用 `--field` / `--form-json` 写表单字段（`--summary @file` 或多行文本时，首行为 `summary.title`，其余非空行去掉前导列表符号后落入 `summary.points`；无 `--point` 时 `points: []`；`--ref` 在 CLI 边界把简写如 `t46`、`t46.2`、`e_...`、`https://...`、`docs/design/x.md`、`follow-up:t46`、`pr:128` 解析为 `{"type", "value", "relation"?}`）。`blast bb resolve` 与 `--blocked` 沿用同一 `--summary` + `--point` 写法。
 - **保留名**：模板、项目模板覆写、`template_diff`、自定义 `form.fields` 以及 `report` 提交的表单值都不得使用 `title`、`goal`、`constraints`、`summary`、`refs`，写入时拒绝，并提示改用对应的记录字段参数。
 - **`REPORT.form` 只含角色字段**：创建者预填值叠加执行者填的值，形成不可变快照。`next` 的 `{choice: next}` 映射因此只在角色字段里找选项值，不会误读记录字段。
 - **项的结果只有一种形状**：`{summary: {title, points}, refs, form}`（交给 agent 的 prompt 里另加 `git`）。上游 `after` 项的结果、`yield` 返回给父项的结果、无 `role` 容器的 `returns`（`{child_key: {summary, refs, form}}`）都用它。纯提问的回答只在 `summary` 里，所以返回值必须带上 `summary`。
@@ -195,7 +195,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 | 有未答复的评审 `CHALLENGE` | `Wait`，等人加修复项或自行结项 |
 | 其余（所有项都 done / dropped） | 关闭（`RESOLVED`），摘要列出各项要点 |
 
-**director 设置**：任务设置（`settings.json` 的 `director`，`"planner"` 或 `"chair"`；`blast set --director planner|chair|none`，`/api/tasks/config` 的 `director` 字段）决定谁来接管。线程底部的 Director 栏提供 [Auto Start]（选 planner / chair，调用 `state=start` + `director`）、[Pause]、[Resume]。有效 director 角色：设置里的 `director`；否则任务里有 `chair` 项而没有 `planner` 项时为 `chair`；否则 `planner`。任务**由人直接管理**（走上表“人工播种”）当且仅当：`why.kind != "start"`、没有有效角色的项、且未设置 `director`。设置了 `director`、`why.kind == "start"` 或已有该角色的项时，`on_idle` 照常升级给 director（`director_key(role, kind, held + 1)`）。任务已 `running` 但尚无 director 时，`state=start` 仍被接受（把已有工作项的手动任务交给 director）。
+**director 设置**：任务设置（`settings.json` 的 `director`，`"planner"` 或 `"chair"`；`blast set --director planner|chair|none`，`/api/tasks/config` 的 `director` 字段）决定谁来接管。线程底部的 Director 栏提供 [Auto Start]（选 planner / chair，调用 `state=start` + `director`）、[Pause]、[Resume]（Resume 也重新打开已关闭的任务，见 [board-messages-events.md](board-messages-events.md) Task state and settings）。有效 director 角色：设置里的 `director`；否则任务里有 `chair` 项而没有 `planner` 项时为 `chair`；否则 `planner`。任务**由人直接管理**（走上表“人工播种”）当且仅当：`why.kind != "start"`、没有有效角色的项、且未设置 `director`。设置了 `director`、`why.kind == "start"` 或已有该角色的项时，`on_idle` 照常升级给 director（`director_key(role, kind, held + 1)`）。任务已 `running` 但尚无 director 时，`state=start` 仍被接受（把已有工作项的手动任务交给 director）。
 
 planner 主导的任务在“所有路线走到 `done`”直接关闭前，还要求没有未答复的 `CHALLENGE`；有则仍唤醒 planner。
 
@@ -211,4 +211,4 @@ planner 主导的任务在“所有路线走到 `done`”直接关闭前，还�
   - 同工作区多 writer 并行（保持现有 `writer_gate` 互斥，未来需要并行写时按子项开独立 worktree）。
   - `fill: harness` 自动轮询检查（如自动查 `gh pr view`）。
   - 字段级 `from` 精确映射（先传递整份结果）。
-- **兼容性**：t21 暂不合并，等本设计实现时复用其卡片 UI 与表单校验；旧看板记录只读展示，不做数据迁移。
+- **兼容性**：t21 暂不合并，等本设计实现时复用其卡片 UI 与表单校验；不读取旧形状的记录，也不做数据迁移（见 §4）。

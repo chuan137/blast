@@ -1,4 +1,5 @@
 """Scheduler: the reconciler scan on work items, task handlers, capacity, ad hoc runs, shutdown."""
+from blast.core.common import summary_text
 import os
 import subprocess
 import sys
@@ -349,7 +350,7 @@ def test_item_with_no_agent_is_blocked_once(home):
         blocks = _actions(eng, "t21", "BLOCKED")
         assert len(blocks) == 1
         assert blocks[0]["item"] == "a" and blocks[0]["author"] == "blast"
-        assert blocks[0]["summary"] == "no agent for implementer"
+        assert blocks[0]["summary"] == {"title": "no agent for implementer", "points": []}
     finally:
         runner.release.set()
         scheduler.stop()
@@ -544,7 +545,7 @@ def test_exhausted_retries_write_blocked_once_with_last_output(home):
     blocked = _actions(eng, "t1", "BLOCKED")
     assert len(blocked) == 1
     assert blocked[0]["author"] == "blast" and blocked[0]["item"] == "a"
-    assert "failure output 1" in blocked[0]["summary"]
+    assert "failure output 1" in summary_text(blocked[0]["summary"])
     d.stop()
 
 
@@ -572,7 +573,7 @@ def test_failed_run_is_retried_then_blocked_with_its_last_output(home):
         assert runs == ["a", "a"]                                  # retried once, then denied
         blocked = _actions(eng, "t1", "BLOCKED")
         assert len(blocked) == 1 and blocked[0]["item"] == "a"
-        assert "last run output:\nfailure 2" in blocked[0]["summary"]
+        assert "last run output:\n- failure 2" in summary_text(blocked[0]["summary"])
     finally:
         d.stop()
 
@@ -615,7 +616,7 @@ def test_the_handler_fires_once_per_idle_period_and_never_while_running_or_held(
         assert d.scan() == []
         assert [why.kind for why in handler.calls] == ["start", "drained"]
         state = eng.get_blackboard_state("t1")
-        assert state["status"] == "RESOLVED"
+        assert state["outcome"] == "RESOLVED"
         assert _actions(eng, "t1", "RESOLVE_TASK")[0]["author"] == "blast"
         assert d.scan() == [] and len(handler.calls) == 2         # closed tasks are not scanned
     finally:
@@ -673,7 +674,7 @@ def test_hand_added_items_run_to_completion_under_the_scanner(home):
     d.subscribe(_spec(max_running=2, max_per_cwd=2)).subscribe(_spec(IMPLEMENTER))
     d.start()
     try:
-        assert _wait(lambda: eng.get_blackboard_state("t1")["status"] == "RESOLVED")
+        assert _wait(lambda: eng.get_blackboard_state("t1")["outcome"] == "RESOLVED")
         order = [c[4].item for c in runner.calls]
         assert order[0] == "a" and sorted(order) == ["a", "b", "w"]
         assert [why.kind for why in handler.calls] == ["drained"]
@@ -1001,10 +1002,10 @@ def test_a_task_whose_routes_all_reach_done_is_closed_resolved_by_the_idle_step(
     try:
         eng.add_items("t1", [Item("a", "A", EXPLORER, next="b"), Item("b", "B", EXPLORER, after=("a",), next="done")],
                       roles=ROLES, author="human")
-        assert _wait(lambda: (d.scan() or True) and eng.get_blackboard_state("t1")["status"] != "EXPLORING")
+        assert _wait(lambda: (d.scan() or True) and eng.get_blackboard_state("t1")["run"] == "closed")
         assert [c[4].item for c in runner.calls] == ["a", "b"]
         state = eng.get_blackboard_state("t1")
-        assert state["status"] == "RESOLVED"
+        assert state["outcome"] == "RESOLVED"
         assert not [e for e in state["entries"] if e.get("role") == PLANNER]
     finally:
         d.stop()
@@ -1193,14 +1194,15 @@ def test_a_container_whose_branch_is_complete_is_closed_by_the_harness_with_the_
     runner.release.set()
     d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=2))
     try:
-        assert _scan_wait(d, lambda: eng.get_blackboard_state("t1")["status"] == "RESOLVED")
+        assert _scan_wait(d, lambda: eng.get_blackboard_state("t1")["outcome"] == "RESOLVED")
     finally:
         d.stop()
     state = eng.get_blackboard_state("t1")
     assert sorted(c[4].item for c in runner.calls) == ["c1", "c2"]          # no agent ran the container
     grp = _fold(eng, "t1", "grp")
-    assert grp["form_values"] == {"c1": {"summary": "ok.", "refs": [], "form": {"answer": "from c1"}},
-                                  "c2": {"summary": "ok.", "refs": [], "form": {"answer": "from c2"}}}
+    ok = {"title": "ok.", "points": []}
+    assert grp["form_values"] == {"c1": {"summary": ok, "refs": [], "form": {"answer": "from c1"}},
+                                  "c2": {"summary": ok, "refs": [], "form": {"answer": "from c2"}}}
     assert grp["next_chosen"] == ["done"]
     [rep] = [e for e in _actions(eng, "t1", "REPORT") if e["item"] == "grp"]
     assert rep["author"] == "blast" and rep["returns"] == grp["form_values"]
@@ -1236,8 +1238,9 @@ def test_a_parent_resumes_once_with_the_forms_of_parallel_children_and_it_costs_
     finally:
         d.stop()
     assert [c[4].item for c in runner.calls].count("p") == 2 and len(runner.calls) == 4
-    assert seen == [{"c1": {"summary": "ok.", "refs": (), "form": {"answer": "from c1"}},
-                     "c2": {"summary": "ok.", "refs": (), "form": {"answer": "from c2"}}}]
+    ok = {"title": "ok.", "points": ()}
+    assert seen == [{"c1": {"summary": ok, "refs": (), "form": {"answer": "from c1"}},
+                     "c2": {"summary": ok, "refs": (), "form": {"answer": "from c2"}}}]
     p = _fold(eng, "t1", "p")
     assert p["attempts"] == 1 and p["yields"] == 1                           # max_attempts is 1: the resume is no attempt
     starts = [s for s in _actions(eng, "t1", "AGENT_STARTED") if s["item"] == "p"]

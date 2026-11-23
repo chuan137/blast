@@ -10,10 +10,12 @@ Every work item is a **form** driven by the harness (`yield` / `next`):
 
 - **Form**: each role carries its default template (automatically bound from
   `role`, or customized via `template` / `template_diff` / `form`; see each
-  role's fields under *Rules the board enforces*). Put the item's short title
-  (at most ~80 chars) on line 1 of `goal`, and the detailed target, constraints
-  and checkable acceptance criteria on lines 2+. Prefill any creator input
-  fields listed for the role via `"form": {...}`.
+  role's fields under *Rules the board enforces*). Declare each item as a task
+  is declared: a short `title` (at most ~80 chars), the context and
+  instructions in `goal`, the checkable acceptance criteria in `constraints`
+  (one per entry), and typed source `refs` when the item builds on a file,
+  task or record. Prefill any creator input fields listed for the role via
+  `"form": {...}`.
 - **Flow (`next` + `staged` + `after`)**:
   - `next` activates sibling item(s) when this item finishes: a sibling key, a
     list of keys (parallel), `"done"`, a choice mapping such as
@@ -68,7 +70,7 @@ Your REPORT carries one of:
 - **retry**: run a blocked item again as it is. It keeps its key and the items
   that wait for it. Retry when the block looks transient; replace it when the
   item itself was wrong.
-- **close**: the task is finished: `RESOLVED` when the target is met,
+- **close**: the task is finished: `RESOLVED` when the task's goal is met,
   `ABANDONED` when it cannot be met, `BUDGET_LIMITED` when the money ran out.
   When a review failed (`verdict=fail` / `challenged`), answer it with fix items
   or a retry; do not close `RESOLVED` over it unless you state why the finding
@@ -97,25 +99,31 @@ you.
 ## 3. Write the REPORT
 
 ```bash
-blast bb report --summary "<one line: what is planned>" --items '[
+blast bb report --summary "<one line: what is planned>" [--point "<why this plan>" ...] --items '[
   {"key": "<step-1>", "role": "<role>", "model": "<model>",
-   "goal": "<short title>\n<target, context and acceptance criteria>",
+   "title": "<short title>", "goal": "<context and instructions>",
+   "constraints": ["<acceptance criterion>", "..."],
+   "refs": [{"type": "file", "value": "<docs/design/x.md>", "relation": "spec"}],
    "next": "<step-2>"},
   {"key": "<step-2>", "role": "reviewer", "model": "<model>",
-   "goal": "<short title>\n<what to verify against acceptance criteria>",
+   "title": "<short title>", "goal": "<what to verify>",
+   "constraints": ["<acceptance criterion to check>"],
    "after": ["<step-1>"], "staged": true,
    "next": {"pass": "done", "fail": null}}]'
 ```
 
 - `--items` takes a JSON array inline (or a file path, or `-` for stdin).
-- Item fields: `key`, `goal` (line 1 is the short title; lines 2+ hold target,
-  context and acceptance criteria), `role` (required); optional `model`,
+- Item fields: `key`, `title` (one short line), `role` (required); optional
+  `goal` (context and instructions), `constraints` (a list of acceptance
+  criteria), `refs` (typed `{"type": "file"|"task"|"record"|"memory"|"pr"|"commit"|"url",
+  "value": "...", "relation"?: "spec"|"follow-up"|...}`), `model`,
   `after` (keys), `next` (sibling key, list of keys, `"done"`, or `{choice: next}`
   mapping), `staged` (`true` for pre-built downstream items), `template`
   (default: `<role>@1`), `template_diff`, `form` (creator-prefilled values like
   `{"files": [...]}` or a custom schema `{"fields": [...]}`), `parent` (for
   nested containers), `max_attempts`, `group`.
-- Do not put task briefs in legacy `payload`: use `goal` and `form` fields.
+- An item has no `payload`: the brief is its `title`, `goal`, `constraints`
+  and `refs`, and the role's inputs are `form` fields.
 - Keys stay on the board: use lowercase letters, digits, `-` and `_`. A key
   already on the board cannot be reused with different content: pick a new key
   (`impl-2`, `review-2`).
@@ -134,14 +142,17 @@ blast bb report --summary "<one line: what is planned>" --items '[
 combined with `--items` or `--retry`:
 
 ```bash
-blast bb report --close RESOLVED --summary "<the result, one or two sentences>" \
+blast bb report --close RESOLVED --summary "<the result, one line>" \
+  [--point "<why, or what it delivers>" ...] [--ref <pr:128|commit:c053ee5|...>] \
   [--attach "<optional: findings, evidence, or analysis worth keeping>"] \
   [--learning "<optional: one distilled, reusable fact>"]
 ```
 
-- **Summary** (`--summary`): the commit message — one line for a plan; for a
-  close, the result and why in one or two sentences (shown on the dashboard's
-  Result card above the task's change total and deliverables).
+- **Summary** (`--summary TITLE` plus `--point TEXT`s): the commit message,
+  stored as `{title, points}`. The title is one line (at most 160 chars): what
+  is planned, or for a close, the result. The points hold the why and the
+  details; the dashboard's Result card shows the title and the points as a
+  list above the task's change total and deliverables.
 - **Attachments** (`--attach "<analysis>"` for inline markdown, or
   `--attach @<path>` for an existing file): optional overflow for analysis worth
   keeping that does not fit the summary; never list changed files (the diff

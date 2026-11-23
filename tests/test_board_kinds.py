@@ -10,7 +10,7 @@ import pytest
 from blast.cli import main
 from blast.core.common import new_record
 from blast.core.items import Item, RoleTraits
-from fakes import FakeEmbedder, bound_engine, legacy_decide, legacy_turn, reopen_task
+from fakes import FakeEmbedder, bound_engine, reopen_task
 
 
 @pytest.fixture
@@ -72,7 +72,7 @@ def test_agent_finished_references_its_start_by_event_id(engine):
 def test_messages_and_events_cannot_be_written_as_the_other_kind():
     with pytest.raises(ValueError, match="CHECKPOINT is a msg, not a event"):
         new_record("event", "CHECKPOINT", "t1#1", "t1", author="a", summary="s")
-    # old boards hold these; nothing writes them any more
+    # nothing writes these
     for gone in ("PROPOSE", "DECIDER_CHECK", "HOLD", "COMPACT_SUMMARY"):
         with pytest.raises(ValueError, match="unknown action"):
             new_record("msg", gone, "t1.1", "t1", author="a", summary="s")
@@ -85,8 +85,15 @@ def test_messages_and_events_cannot_be_written_as_the_other_kind():
         new_record("msg", "DECLARE_TASK", "t1.1", "t1", author="a", summary="s")
     with pytest.raises(ValueError, match="form tN#k"):  # an event id uses '#'
         new_record("event", "TASK_UPDATED", "t1.1", "t1", changes={"tags": []})
-    with pytest.raises(ValueError, match="needs summary"):
+    with pytest.raises(ValueError, match="needs a summary"):
         new_record("msg", "CHECKPOINT", "t1.1", "t1", author="a")
+    with pytest.raises(ValueError, match="summary must be an object"):  # a plain string is no summary
+        new_record("msg", "CHECKPOINT", "t1.1", "t1", author="a", summary="s")
+    with pytest.raises(ValueError, match="no payload"):
+        new_record("msg", "ITEM", "t1.1", "t1", author="a", key="k", title="T", payload={})
+    with pytest.raises(ValueError, match="ref type"):
+        new_record("msg", "CHECKPOINT", "t1.1", "t1", author="a", summary={"title": "s", "points": []},
+                   refs=[{"type": "path", "value": "x"}])
     with pytest.raises(ValueError, match="cannot change"):
         new_record("event", "TASK_UPDATED", "t1#2", "t1", changes={"entries": []})
     with pytest.raises(ValueError, match="set by the board"):
@@ -95,41 +102,38 @@ def test_messages_and_events_cannot_be_written_as_the_other_kind():
     assert (rec["id"], rec["kind"], rec["action"]) == ("t1#2", "event", "AGENT_STARTED")
 
 
-def test_tags_and_budget_are_replayed_from_task_updated(engine):
-    engine.declare_task("t1", title="Hand", tags=["a"], budget_max_turns=2)
+def test_tags_are_replayed_from_task_updated(engine):
+    engine.declare_task("t1", title="Hand", tags=["a"])
     with open(engine.board_file("t1"), "a") as f:
-        for n, changes in ((2, {"tags": ["a", "b"]}), (3, {"budget_max_turns": 4}),
+        for n, changes in ((2, {"tags": ["a", "b"]}), (3, {"goal": "g"}),
                            (4, {"tags": ["b"], "title": "Renamed"})):
             f.write(json.dumps({"id": f"t1#{n}", "task": "t1", "kind": "event", "action": "TASK_UPDATED",
                                 "author": "human", "changes": changes, "timestamp": 1.0}) + "\n")
     t = engine.get_blackboard_state("t1")
-    assert (t["tags"], t["budget_max_turns"], t["title"], t["budget_remaining"]) == (["b"], 4, "Renamed", 4)
-    assert t["messages"] == [] and t["turns_used"] == 0
+    assert (t["tags"], t["goal"], t["title"]) == (["b"], "g", "Renamed")
+    assert t["messages"] == []
     # The CLI's writes are TASK_UPDATED events with the new values
     engine.tag_task("t1", add=["c"])
-    reopen_task(engine, "t1", 2)
+    engine.set_task_settings("t1", {"run": "running"})
     t = engine.get_blackboard_state("t1")
-    assert (t["tags"], t["budget_max_turns"]) == (["b", "c"], 6)
+    assert t["tags"] == ["b", "c"] and t["run"] == "running"
     last = _board(engine)[-1]
-    assert last["changes"] == {"budget_max_turns": 6, "status": "EXPLORING"}
+    assert last["changes"] == {"run": "running"}
 
 
 def test_turn_context_for_prompts_has_messages_only(engine):
-    engine.declare_task(None, title="Turns", budget_max_turns=3)
+    engine.declare_task(None, title="Turns")
     engine.tag_task("t1", add=["x"])
     engine.start_run("t1", "explorer", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60)
-    legacy_turn(engine, "t1", "PROPOSE", "Use an LRU.")
-    reopen_task(engine, "t1")
+    engine.checkpoint_task("t1", "Use an LRU.")
     ctx = engine.get_task_turn_context("t1")
-    assert [e["id"] for e in ctx["subsequent_entries"]] == ["t1.1"]
-    assert all(e["kind"] == "msg" for e in ctx["subsequent_entries"])
-    assert ctx["checkpoint"] == {} and ctx["latest_summary"] == ctx["target"]
-    assert (ctx["turns_used"], ctx["budget_max_turns"], ctx["tags"]) == (1, 4, ["x"])
-    legacy_decide(engine, "t1", "CONTINUE", "go on")
+    assert [e["id"] for e in ctx["subsequent_entries"]] == []
+    assert ctx["checkpoint"]["id"] == "t1.1" and ctx["latest_summary"] == {"title": "Use an LRU.", "points": []}
+    assert (ctx["run"], ctx["outcome"], ctx["tags"]) == ("idle", None, ["x"])
     engine.checkpoint_task("t1", "So far: LRU.")
     engine.tag_task("t1", add=["y"])
     ctx = engine.get_task_turn_context("t1")
-    assert ctx["checkpoint"]["id"] == "t1.3" and ctx["subsequent_entries"] == []
+    assert ctx["checkpoint"]["id"] == "t1.2" and ctx["subsequent_entries"] == []
 
 
 def test_bb_show_hides_events_and_all_shows_them(run, engine):
@@ -164,7 +168,7 @@ def test_bb_show_json_all_includes_events(run, engine):
 
 
 def test_turn_context_carries_declare_summary(engine):
-    engine.declare_task(None, title="Desc", target="Fix it", summary="Background: slug.py drops dashes.")
+    engine.declare_task(None, title="Desc", goal="Fix it", summary="Background: slug.py drops dashes.")
     ctx = engine.get_task_turn_context("t1")
-    assert ctx["description"] == "Background: slug.py drops dashes."
-    assert ctx["latest_summary"] == "Background: slug.py drops dashes."
+    said = {"title": "Background: slug.py drops dashes.", "points": []}
+    assert (ctx["goal"], ctx["summary"], ctx["latest_summary"]) == ("Fix it", said, said)

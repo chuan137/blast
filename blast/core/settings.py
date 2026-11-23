@@ -2,17 +2,19 @@
 
 ``<project>/tasks/<task>/settings.json`` holds what a person sets to steer how a task runs:
 
-  run           "idle" (nothing starts), "running" (the planner runs it) or "paused"
-                (nothing new starts; runs in flight finish)
+  run           "idle" (nothing starts), "running" (the planner runs it), "paused"
+                (nothing new starts; runs in flight finish) or "closed" (the task has ended;
+                only RESOLVE_TASK enters it)
+  outcome       how a closed task ended: RESOLVED, ABANDONED or BUDGET_LIMITED (kept only while closed)
   max_cost_usd  the cap on what its runs may spend
   max_attempts  runs per item, over each item's own limit
   director      "planner" or "chair": the role that directs the task (absent: a person does)
   models        {role: model} a role runs on unless its item names one
 
 The board is the record of what happened, the file is the current setting. A change writes the
-file and, for the thread, one TASK_UPDATED event (old boards hold TASK_SETTINGS) that nothing reads back. Replay lays
-the file over the task (``apply_settings``). A task without a ``run`` in its file keeps the old
-mechanism: the ``auto`` tag runs it and an unreleased HOLD pauses it.
+board record that caused it (copy first), then the file, under one lock; nothing reads the copies
+back. Replay lays the file over the task (``apply_settings``). A task without a ``run`` in its
+file is idle.
 
 This module reads and writes the file and nothing else: it imports nothing from the board.
 """
@@ -24,12 +26,14 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
-RUN_IDLE, RUN_RUNNING, RUN_PAUSED = "idle", "running", "paused"
-RUN_STATES = (RUN_IDLE, RUN_RUNNING, RUN_PAUSED)
+RUN_IDLE, RUN_RUNNING, RUN_PAUSED, RUN_CLOSED = "idle", "running", "paused", "closed"
+RUN_STATES = (RUN_IDLE, RUN_RUNNING, RUN_PAUSED, RUN_CLOSED)
+OUTCOMES = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
+PERSON_RUN_STATES = (RUN_IDLE, RUN_RUNNING, RUN_PAUSED)  # what a person may set
 SETTINGS_DIR = "tasks"
 SETTINGS_FILE = "settings.json"
 DIRECTORS = ("planner", "chair")
-SETTINGS_FIELDS = ("run", "max_cost_usd", "max_attempts", "models", "director")
+SETTINGS_FIELDS = ("run", "outcome", "max_cost_usd", "max_attempts", "models", "director")
 _TASK_RE = re.compile(r"^t[1-9][0-9]*$")
 
 
@@ -51,6 +55,8 @@ def clean_settings(raw: Any) -> Dict[str, Any]:
         return out
     if raw.get("run") in RUN_STATES:
         out["run"] = raw["run"]
+        if raw["run"] == RUN_CLOSED and raw.get("outcome") in OUTCOMES:
+            out["outcome"] = raw["outcome"]
     if _number(raw.get("max_cost_usd")) and raw["max_cost_usd"] > 0:
         out["max_cost_usd"] = float(raw["max_cost_usd"])
     mx = raw.get("max_attempts")
@@ -94,8 +100,10 @@ def check_changes(changes: Mapping[str, Any]) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     for k, v in changes.items():
         if k == "run":
-            if v not in RUN_STATES:
-                raise ValueError(f"run must be one of {', '.join(RUN_STATES)}")
+            if v == RUN_CLOSED:
+                raise ValueError("a task is closed by resolving it (RESOLVE_TASK), not by a setting")
+            if v not in PERSON_RUN_STATES:
+                raise ValueError(f"run must be one of {', '.join(PERSON_RUN_STATES)}")
             out[k] = v
         elif k == "director":
             if v in (None, "", "none"):
@@ -141,16 +149,16 @@ def merge_settings(current: Mapping[str, Any], changes: Mapping[str, Any]) -> Di
             out.pop(k, None)
         else:
             out[k] = v
+    if out.get("run") != RUN_CLOSED:  # the outcome goes with ``closed``: leaving it removes the outcome
+        out.pop("outcome", None)
     return out
 
 
 def apply_settings(t: Dict[str, Any], settings: Mapping[str, Any]) -> None:
-    """Lay the file over a replayed task ``t`` (in place): a ``run`` decides ``auto`` and
-    ``held``'s answer; the others replace what TASK_CREATED and TASK_UPDATED set."""
-    run = settings.get("run")
-    if run:
-        t["run"] = run
-        t["auto"] = run != RUN_IDLE
+    """Lay the file over a replayed task ``t`` (in place): ``run`` (idle without one) and, while
+    closed, ``outcome`` come from the file only; the others replace what the board's copies set."""
+    t["run"] = settings.get("run") or RUN_IDLE
+    t["outcome"] = settings.get("outcome") if t["run"] == RUN_CLOSED else None
     for k in ("max_cost_usd", "max_attempts"):
         if k in settings:
             t[k] = settings[k]
@@ -165,7 +173,8 @@ def describe(diff: Mapping[str, Any]) -> str:
     parts = []
     run = diff.get("run")
     if run:
-        parts.append({RUN_RUNNING: "run: running", RUN_PAUSED: "run: paused", RUN_IDLE: "run: not started"}[run])
+        parts.append({RUN_RUNNING: "run: running", RUN_PAUSED: "run: paused", RUN_IDLE: "run: not started",
+                      RUN_CLOSED: "run: closed"}[run])
     if "director" in diff:
         parts.append("director " + (diff["director"] or "none (a person)"))
     if "max_cost_usd" in diff:
@@ -177,5 +186,5 @@ def describe(diff: Mapping[str, Any]) -> str:
     return "; ".join(parts)
 
 
-__all__ = ["DIRECTORS", "RUN_IDLE", "RUN_PAUSED", "RUN_RUNNING", "RUN_STATES", "SETTINGS_FIELDS", "apply_settings",
+__all__ = ["DIRECTORS", "OUTCOMES", "PERSON_RUN_STATES", "RUN_CLOSED", "RUN_IDLE", "RUN_PAUSED", "RUN_RUNNING", "RUN_STATES", "SETTINGS_FIELDS", "apply_settings",
            "check_changes", "clean_settings", "describe", "model_roles", "merge_settings", "read_settings", "settings_path", "write_settings"]

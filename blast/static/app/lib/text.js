@@ -251,56 +251,31 @@ export function renderInline(t) {
   return t;
 }
 
-// Break single-line summaries with multiple inline labels ("Mapped: … . Plan: … . Blocker: …",
-// "a/b: … . c: … . d: …", or numbered/coded clauses like "(1) … (2) …", "F1 HIGH … . F2 MED …")
-// into separate lines so each clause reads as its own row.
-var SEV_BRACKET = '\\[(?:ok|pass|fail|high|medium|med|low|info|warn|warning|error|blocker|critical|nit)\\](?!\\()';
-var SEV_UPPER = '(?:HIGH|MEDIUM|MED|LOW|OK|PASS|FAIL|INFO|WARN|CRITICAL|BLOCKER):';
-
-// Split single-line chains ("- **a** — … - **b** — …", "[ok] … [high] …", "HIGH: … LOW: …",
-// "1) … 2) … 3) …") into one line per entry so they render as real lists.
-function splitInlineChains(line) {
-  if (/^\s*```/.test(line)) return line;
-  var m;
-  if (/^\s*[-*+]\s/.test(line) && /\s[-*+]\s+(?=\*\*|\[)/.test(line)) {
-    return line.replace(/\s+([-*+])\s+(?=\*\*|\[)/g, '\n$1 ');
-  }
-  var br = new RegExp(SEV_BRACKET, 'gi');
-  if ((line.match(br) || []).length >= 2) {
-    return line.replace(new RegExp('(^|\\s)(?=' + SEV_BRACKET + ')', 'gi'), function(_, sp, off) {
-      return off === 0 && !sp ? '- ' : '\n- ';
-    }).replace(/^\n- /, '\n- ');
-  }
-  var up = new RegExp('(?:^|\\s)' + SEV_UPPER, 'g');
-  if ((line.match(up) || []).length >= 2) {
-    return line.replace(new RegExp('(^|\\s)(?=' + SEV_UPPER + ')', 'g'), function(_, sp, off) {
-      return off === 0 && !sp ? '- ' : '\n- ';
-    });
-  }
-  if (/(?:^|[\s:;.])1\)\s/.test(line) && /\s2\)\s/.test(line)) {
-    return line.replace(/(^|[\s:;.])(\d{1,2}\))\s/g, function(_, sp, n) { return (sp === '' ? '' : sp.replace(/[ \t]+$/, '') + '\n') + n + ' '; });
-  }
-  return line;
+// A message's summary is {title, points} (docs/design/work-item-forms.md §4): the title is the one-line
+// headline the compact views show, the points the list the expanded views add under it.
+export function summaryTitle(s) { return s && typeof s === 'object' ? String(s.title || '').trim() : ''; }
+export function summaryPoints(s) {
+  return s && typeof s === 'object' && Array.isArray(s.points) ? s.points.map(function(p) { return String(p).trim(); }).filter(Boolean) : [];
+}
+// The summary as Markdown: the title, then one "- point" line per point ('' for none). A quote line
+// ("> ...", a reply quoting a file) stays one, so the quote reads back as written (core.common.summary_text).
+export function summaryText(s) {
+  var t = summaryTitle(s);
+  return t ? [t].concat(summaryPoints(s).map(function(p) { return p.charAt(0) === '>' ? p : '- ' + p; })).join('\n') : '';
 }
 
-export function expandClauses(text) {
-  var inFence = false;
-  text = String(text || '').split('\n').map(function(l) {
-    if (/^\s*```/.test(l)) { inFence = !inFence; return l; }
-    return inFence ? l : splitInlineChains(l);
-  }).join('\n');
-  return text
-    .replace(
-      /([.;])\s+(?=(?:[a-z](?:\/[a-z])?:|\([a-z0-9]{1,2}\)|\b(?:[FBMP]\d+\s+(?:HIGH|MED(?:IUM)?|LOW)\b|Mapped|Plan|Blocker|Precondition[^:.\n]{0,24}|Finding|Findings|Fix|Result|Outcome|Cause|Root cause|Note|Warning|Error|Caveat|Risk|Next|Decision|Scope|Trigger|Context|Timeout|Auth):?)\s)/g,
-      '$1\n'
-    )
-    .replace(/([:;])\s+(\(1\)\s)/g, '$1\n$2');
+// Typed refs (docs/design/projects.md §4.8): {type, value, relation?}; readers switch on the type.
+export function refValue(r) { return r && typeof r === 'object' ? String(r.value || '') : ''; }
+export function refsOfType(refs, type) {
+  return (refs || []).filter(function(r) { return r && typeof r === 'object' && r.type === type && r.value; })
+    .map(function(r) { return String(r.value); });
 }
+export function hasRef(refs, value) { return (refs || []).some(function(r) { return refValue(r) === value; }); }
 
 // Block-level Markdown for entry summaries and form fields: paragraphs, headings,
 // nested lists, horizontal rules, fenced code, quotes and pipe tables. Everything is escaped first.
 export function renderRich(md) {
-  var lines = expandClauses(md || '').replace(/\r\n?/g, '\n').split('\n');
+  var lines = String(md || '').replace(/\r\n?/g, '\n').split('\n');
   var out = [], i = 0;
   var isList = function(l) { return /^\s*([-*+]|\d+[.)])\s+/.test(l); };
   var isTable = function(l) { return /^\s*\|.*\|\s*$/.test(l); };
@@ -378,14 +353,18 @@ export function cleanLead(text) {
 // as one paragraph; it keeps its own line only when it is a Markdown heading or the
 // rest opens with a list, table, quote or code block.
 export function renderLead(text) {
-  text = expandClauses(text);
+  text = String(text || '');
   var head = text, rest = '', isHeading = false;
   var nl = text.indexOf('\n');
   if (nl !== -1) {
     isHeading = /^#+\s/.test(text);
     head = text.slice(0, nl).replace(/^#+\s*/, '').trim();
     rest = text.slice(nl + 1).trim();
-    if (!isHeading && /^(?:[a-z](?:\/[a-z])?:|[A-Z][A-Za-z0-9 /_-]{1,36}:|\([a-z0-9]\)|[-*+]|\d+[.)])\s/.test(rest)) {
+    // a summary's points (or any list under the headline): the headline stays the lead, the list follows
+    if (!isHeading && /^(?:[-*+]|\d+[.)])\s/.test(rest)) {
+      return '<div class="rich"><p><span class="lead">' + renderInline(head) + '</span></p></div>' + renderRich(rest);
+    }
+    if (!isHeading && /^(?:[a-z](?:\/[a-z])?:|[A-Z][A-Za-z0-9 /_-]{1,36}:|\([a-z0-9]\))\s/.test(rest)) {
       return renderRich(text);
     }
   } else {

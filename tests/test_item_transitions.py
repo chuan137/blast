@@ -34,7 +34,6 @@ def finish(rid="t1#6", started="t1#5", outcome="ok", **fields):
 
 COMMENT = {"work": {"kind": "comment", "reply": "t1.7"}}
 RUNNING = {"state": "running", "run": "t1#5", "session": "s1", "turns": 1, "attempts": 1}
-ASKED = {"state": "open", "ask": "t1.4", "session": "s1", "turns": 1, "attempts": 1}
 BLOCKED = {"state": "blocked", "block": "t1.4"}
 DONE = {"state": "done", "result": "t1.4"}
 GATED = {"state": "open"}
@@ -53,8 +52,6 @@ ROWS = [
      {"state": "running", "run": "t1#8", "session": "s2", "turns": 2, "attempts": 2}),
     ("run start, a reply turn: no attempt", item(turns=1, attempts=1, session="s1", reply="t1.7"),
      start("t1#8", work={"kind": "item", "reply": "t1.7"}), None, {"state": "running", "run": "t1#8", "turns": 2}),
-    ("run start, an answer turn of an old board: no attempt", item(turns=1, attempts=1, session="s1"),
-     start("t1#8", work={"kind": "item", "answer": "t1.7"}), None, {"state": "running", "run": "t1#8", "turns": 2}),
     # run finish
     ("run finish, nothing written: open again", item(**RUNNING), finish(cost_usd=0.5), start(),
      {"state": "open", "run": None, "cost_usd": 0.5}),
@@ -81,11 +78,6 @@ ROWS = [
     ("REPORT of the run a reply is queued on", item(**RUNNING, reply="t1.7", queued=True), msg("REPORT"), None, {}),
     ("REPORT of a blocked item", item(**BLOCKED), msg("REPORT"), None, {"state": "done", "result": "t1.9"}),
     ("REPORT on a human item", item(**HUMAN), msg("REPORT"), None, {"state": "done", "result": "t1.9"}),
-    # ASK
-    ("ASK in a run: asked at its finish", item(**RUNNING), msg("ASK"), None, {"ask": "t1.9"}),
-    ("ASK again: the last answer and thread are closed",
-     item(**RUNNING, resolved={**BY_ME, "how": "resolved"}, comment="t1.6", comment_seen="t1.6"), msg("ASK"), None,
-     {"ask": "t1.9", "resolved": None, "comment": None, "comment_seen": None}),
     # BLOCKED
     ("BLOCKED", item(), msg("BLOCKED"), None, {"state": "blocked", "block": "t1.9"}),
     ("BLOCKED in a run", item(**RUNNING), msg("BLOCKED"), None, {"state": "blocked", "block": "t1.9"}),
@@ -95,22 +87,17 @@ ROWS = [
     # replies
     ("reply on a blocked item", item(**BLOCKED), reply(), None, {"state": "open", "block": None, "reply": "t1.9"}),
     ("reply on a running item: queued", item(**RUNNING), reply(), None, {"reply": "t1.9", "queued": True}),
-    ("reply on a running item that asked", item(**RUNNING, ask="t1.4"), reply(), None,
-     {"ask": None, "reply": "t1.9", "queued": True, "resolved": {**BY_ME, "how": "answered"}}),
     ("reply on a done item: a follow-up", item(**DONE), reply(), None,
      {"state": "open", "result": None, "reply": "t1.9"}),
     ("reply on an open item: more brief", item(), reply(), None, {"reply": "t1.9"}),
     ("reply after a queued one whose run ended", item(reply="t1.7"), reply(), None, {"reply": "t1.9"}),
-    ("reply without ``open`` on a human item (an old board): done", item(**HUMAN), reply(), None,
+    ("reply without ``open`` on a human item (``bb reply --answer``): done", item(**HUMAN), reply(), None,
      {"state": "done", "reply": "t1.9", "resolved": {**BY_ME, "how": "answered"}}),
     ("comment on a human item", item(**HUMAN), reply(open=True), None, {"comment": "t1.9"}),
     ("comment on a blocked human item lifts the block", item(**{**HUMAN, **BLOCKED}), reply(open=True), None,
      {"state": "open", "block": None, "comment": "t1.9"}),
-    # Resolve / APPROVE
     # RETRY
     ("RETRY", item(**BLOCKED, attempts=3, turns=3), msg("RETRY"), None, {"state": "open", "block": None, "attempts": 0}),
-    ("RETRY closes the question", item(**BLOCKED, ask="t1.3"), msg("RETRY"), None,
-     {"state": "open", "block": None, "ask": None}),
     ("RETRY keeps the open reply", item(**BLOCKED, reply="t1.7", attempts=1), msg("RETRY"), None,
      {"state": "open", "block": None, "attempts": 0}),
     ("RETRY of a blocked human item: its comment turn too", item(**{**HUMAN, **BLOCKED}, comment="t1.7", comment_seen="t1.7"),
@@ -176,18 +163,10 @@ def test_stored_state_first_match_wins():
     assert stored_state(item(**HUMAN, run="t1#5")) == "running"
 
 
-def test_the_retired_states_and_flags_read_as_open():
-    """An old board's ASK / approve fields (read-only) make no state of their own: an item is open."""
-    assert stored_state(item(run="t1#5", ask="t1.4"), running=False) == "open"
-    assert stored_state(item(result="t1.4", ask="t1.3")) == "done"
-    assert stored_state(item(ask="t1.3")) == "open"
-    assert stored_state(item(**HUMAN, ask="t1.3")) == "open"
-
-
 def test_waits_how_names_the_root():
     assert waits_how(item(**HUMAN)) == "question"
     assert waits_how(item()) is None and waits_how(item(**DONE)) is None
-    assert waits_how(item(ask="t1.4")) is None and waits_how(item(**GATED, result="t1.4")) is None
+    assert waits_how(item(**GATED, result="t1.4")) is None
     assert waits_how(item(**{**HUMAN, **BLOCKED})) is None and waits_how(item(**{**HUMAN, **DROPPED})) is None
 
 
@@ -208,8 +187,8 @@ def test_fold_merges_the_patches_in_board_order():
                patch(4, {"state": "open"}, key="b")]
     got = fold(entries)
     assert list(got) == ["a", "b"]
-    assert got["a"] == {"key": "a", "title": "A", "goal": "A", "role": "explorer", "model": None, "after": ["z"],
-                        "max_attempts": 3, "final": False, "payload": None, "group": None,
+    assert got["a"] == {"key": "a", "title": "A", "role": "explorer", "model": None, "after": ["z"],
+                        "max_attempts": 3, "final": False, "group": None,
                         "state": "open", "run": "t1#9", "attempts": 1, "ask": "t1.3"}
     assert got["b"]["state"] == "open" and got["b"]["role"] == "human"
 
@@ -273,10 +252,10 @@ def test_item_updated_is_an_event_with_item_changes_and_author():
 def test_unpatched_finds_the_record_whose_patch_is_missing():
     entries = [msg("ITEM", "t1.1", key="a", title="A", role="explorer"),
                patch(1, {"state": "open", "attempts": 0, "turns": 0, "cost_usd": 0.0}, cause="t1.1"),
-               msg("ITEM", "t1.2", key="old", title="Old", role="explorer"),  # never patched: not looked at
+               msg("ITEM", "t1.2", key="old", title="Old", role="explorer"),  # its ITEM patch was torn off: not looked at
                msg("REPORT", "t1.3", item="old"),
-               msg("ASK", "t1.4"),
-               patch(2, {"state": "open", "ask": "t1.4"}, cause="t1.4"),
+               msg("REPORT", "t1.4", item="a"),
+               patch(2, {"state": "done", "result": "t1.4"}, cause="t1.4"),
                reply("t1.5", open=True)]
     assert [(rec["id"], key, changes) for rec, key, changes in unpatched(entries)] == [("t1.5", "a", {"comment": "t1.5"})]
     assert unpatched(entries + [patch(3, {"comment": "t1.5"}, cause="t1.5")]) == []

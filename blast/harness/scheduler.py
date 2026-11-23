@@ -23,7 +23,7 @@ revalidated against the board under its lock when it is claimed. Besides item ru
 caller may run one item (``submit``, ``run_once``); there is no item-less run.
 
 A comment turn (docs/design/question-thread-plan.md) answers a person's comment (an ``open``
-reply) on an item that waits for a person (asked, awaiting approval, or a legacy ``human`` item), in
+reply) on an item that waits for a person (a ``human`` item), in
 that item's session: a run keyed by the item, in its role (a ``human`` item: its asker's; with no
 subscribed spec, the directing role), through the same reservation and claim as an item run. It
 resumes a session other runs of that role on the task may resume too, so it starts only while no
@@ -459,9 +459,9 @@ class Scheduler:
             checked = check_batch(result)
             if isinstance(checked, Close):
                 self._drop_staged(eng, task, "the task closes")
-                eng.resolve_task(task, checked.summary, status=checked.status, learnings=checked.learnings,
+                eng.resolve_task(task, checked.summary, outcome=checked.outcome, learnings=checked.learnings,
                                  author=DEFAULT_HARNESS_AUTHOR)
-                _tlog(logging.INFO, project, task, "task handler closed it %s", checked.status)
+                _tlog(logging.INFO, project, task, "task handler closed it %s", checked.outcome)
                 return True
             written = eng.add_items(task, checked, roles=self.roles(), author=DEFAULT_HARNESS_AUTHOR,
                                     from_handler=True)
@@ -601,7 +601,7 @@ class Scheduler:
                     continue
                 if self.is_owned(project.id, task):
                     continue
-                if is_auto_task(state) and state.get("status") == "EXPLORING" and blocked_by_tasks(task, tasks):
+                if is_auto_task(state) and state.get("run") != "closed" and blocked_by_tasks(task, tasks):
                     continue  # a task that blocks this one is not resolved yet: nothing of it starts
                 if not is_auto_task(state):
                     continue  # a task nobody started: nothing of it runs, its threads included
@@ -634,7 +634,7 @@ class Scheduler:
 
         if reconcile_runs(board, task, alive=self.alive):
             state = reload()
-        if state is None or not is_auto_task(state) or state["status"] != "EXPLORING":
+        if state is None or not is_auto_task(state) or state["run"] == "closed":
             return None
         if self._stop_dropped(project, board, task, state):
             state = reload()
@@ -642,13 +642,13 @@ class Scheduler:
                 return None
         if self._close_containers(project, board, task, state):
             state = reload()
-            if state is None or state["status"] != "EXPLORING":
+            if state is None or state["run"] == "closed":
                 return None
         running = self._running(project, task, state["entries"])
         if idle(state, running) and not self._handler_failed(project, task, state) and not self._is_waiting(project, task, state):
             self._on_idle(project, task, state)
             state = reload()
-            if state is None or state["status"] != "EXPLORING":
+            if state is None or state["run"] == "closed":
                 return None
             running = self._running(project, task, state["entries"])
         return state, running
@@ -783,7 +783,7 @@ class Scheduler:
             # creates the child process: the item must still be ready, and pass the
             # deterministic gates, given what runs then (excluding its own reservation).
             def validate_run(t: Dict[str, Any]) -> bool:
-                if t.get("status") != "EXPLORING" or not _same_item(items_of(t["entries"]).get(item.key), item):
+                if t.get("run") == "closed" or not _same_item(items_of(t["entries"]).get(item.key), item):
                     return False
                 others = self._running(project, task, t["entries"], but=item.key)
                 return (run_item_gates(self._item_gates(), item, t, frozenset(others)).allowed
@@ -825,15 +825,15 @@ class Scheduler:
     def _role_live(self, project: str, task: str, role: str, entries: Sequence[Dict[str, Any]], *,
                    but: Optional[str] = None) -> Optional[str]:
         """What of ``role`` is live on the task (a reservation here, or an active run on the board),
-        other than on key ``but``: its item key (the role for a run with no item, on an old board); None."""
+        other than on key ``but``: its item key; None."""
         with self._lock:
             for key, lease in self._leases.items():
                 if key[:2] == (project, task) and key[2] != but and lease.role == role:
-                    return key[2] or role
+                    return key[2]
         for run in pair_runs(entries):
             s = run["started"]
             if s.get("role") == role and s.get("item") != but and run_is_active(run, alive=self.alive):
-                return s.get("item") or role
+                return s.get("item")
         return None
 
     def _comment_spec(self, entries: Sequence[Dict[str, Any]], key: str) -> Optional[RoleSpec]:
@@ -873,7 +873,7 @@ class Scheduler:
         submitted = False
         try:
             def validate_run(t: Dict[str, Any]) -> bool:
-                if t.get("status") != "EXPLORING" or not _same_item(items_of(t["entries"]).get(root.key), root):
+                if t.get("run") == "closed" or not _same_item(items_of(t["entries"]).get(root.key), root):
                     return False
                 others = self._running(project, task, t["entries"], but=root.key)
                 return (run_item_gates(gates, root, t, frozenset(others)).allowed

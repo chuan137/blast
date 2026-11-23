@@ -25,7 +25,7 @@ When invoked as `/blast $ARGUMENTS`:
 
 2. **`<task>` or `show <task>` (e.g. `/blast t12` or `/blast show t12`):**
    - Run `blast bb show <task>`.
-   - Summarize the task's target, status, and work items (done, ready/planned, blocked, or items waiting for a person: asked a question or awaiting approval).
+   - Summarize the task's goal, status, and work items (done, ready/planned, blocked, or items waiting for a person: asked a question or awaiting approval).
    - If the task has actionable items, call `AskUserQuestion` so the user can pick:
      - A planned/ready item to work on now (`<task>/<key>`)
      - A `human` question card (an agent ran `blast bb ask`): discuss it (`blast bb reply <task>/<key> --summary "..."`; the session answers once, nothing changes) or answer it (`blast bb report <task> --item <card-key> --summary "..."`; the asking item then resumes with the answer)
@@ -34,15 +34,15 @@ When invoked as `/blast $ARGUMENTS`:
      - Any other open item to reply to: clear a block, or follow up on a done one (`blast bb reply <task>/<key> --summary "..." [--fresh]`)
 
 3. **`<task>/<key>` or `work <task>/<key>` (e.g. `/blast t12/audit`):**
-   - Run `blast bb show <task> --item <key>` to load the item's payload (target, `Success:` criterion) and the reports of the items it waits for; open cited handoffs or attachments with `blast bb ref refs/<task>/<file>`.
+   - Run `blast bb show <task> --item <key>` to load the item's declaration (goal, constraints, refs) and the reports of the items it waits for; open cited handoffs or attachments with `blast bb ref refs/<task>/<file>`.
    - If it prints a `worktree:` line, `cd` into that path before editing, so the item's changes land with the rest of the task. If the worktree is not made yet, create it with `git worktree add <path> -b blast/<task>` (or check out the existing branch).
    - If the item is waiting for a person (it asked, or awaits approval), ask the user what they decide (if not already given), then resolve it: `blast bb settle <task>/<key> --note "<answer>"`, or `blast bb approve <task>/<key>`. A `blast bb reply` only discusses it.
-   - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "..."` (the summary is the commit message; the harness records the diff; `--attach "..."` only for evidence that does not fit) (or `blast bb ask "..."` when a person's decision would unblock it: it yields a `human` question card, the person may discuss it with `blast bb reply` and answers by reporting the card, and your item then resumes in this session with the answer; or `--blocked --reason "..."` when the success criterion cannot be met).
+   - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "<title>" [--point "..."]` (the summary is the commit message, a one-line title plus points; the harness records the diff; `--attach "..."` only for evidence that does not fit) (or `blast bb ask "..."` when a person's decision would unblock it: it yields a `human` question card, the person may discuss it with `blast bb reply` and answers by reporting the card, and your item then resumes in this session with the answer; or `--blocked --reason "..."` when the success criterion cannot be met).
 
 4. **`new [title]` or `declare ...`:**
    - Choose the right shape under **Putting work on the board** below (quick 1-item task via `blast bb add --new`, co-planned DAG, or planner-driven `--auto` task).
    - Choose where it runs (**Where it runs** below): add `--worktree` or not. You decide this when filing; the planner never does.
-   - Ask with one `AskUserQuestion` if the target, the shape or the place is unclear.
+   - Ask with one `AskUserQuestion` if the goal, the shape or the place is unclear.
 
 ## Project selection
 
@@ -55,7 +55,7 @@ register one; never use `--project` to bypass that safeguard.
 
 Tasks are numbered per project: `t12` (type it as `t12`, `12`, `#12`, or words
 of its title). An item is written `t12/<key>`. A message (ITEM, REPORT,
-PROPOSE, ...) has the id `t12.3`; an event (TASK_CREATED, TASK_UPDATED,
+CHECKPOINT, ...) has the id `t12.3`; an event (TASK_CREATED, TASK_UPDATED,
 AGENT_STARTED/FINISHED) has the id `t12#2`. `blast bb show` prints messages;
 `--all` adds events. Cite messages, not events, and cite another project's
 message as `<project>:t12.3`. When you write an id for a person, pair it with
@@ -70,9 +70,9 @@ blast bb watch [TASK ..] [--until-idle] [--interval S] [--json]   # follow auto 
 # ls/show/watch/set say 'start (or restart) blast-server' instead of 'the scheduler starts ...' when no live, current server runs auto tasks
 blast bb show <task> [--item k] [--full] [--all]     # items, states, reports, spend
 blast bb add --new "Title" --role R [--auto] [--worktree]   # a new 1-item task, no planner
-blast bb declare "Title" --target "..." [--worktree]   # a task whose items you add
-blast bb declare "Title" --target "..." --auto [--max-cost 5] [--approve none|writes|all]  # the planner plans it
-blast bb add <task> "Title" --role R [--key k] [--after k1,k2] [--payload JSON]
+blast bb declare "Title" [--goal "..."] [--constraint "..."]... [--ref REF]... [--worktree]   # a task whose items you add
+blast bb declare "Title" --goal "..." --auto [--max-cost 5] [--approve none|writes|all]  # the planner plans it
+blast bb add <task> "Title" --role R [--key k] [--after k1,k2] [--goal "..."] [--constraint "..."]... [--ref REF]...
 blast set <task> --run running                       # hand a task to the agents
 blast set <task> --run paused|running                # pause / resume: nothing new starts
 blast set <task> [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL] [--tag T] [--untag T]   # how it runs; no option shows it
@@ -80,13 +80,13 @@ blast bb report <task> --item <card-key> --summary "..."   # a person answers a 
 blast bb reply <task>/<key> --mode reject --summary "..."   # refuse (approve|settle|reject remain as aliases)
 blast bb reply <task>/<key> --summary "..." [--fresh]   # reply to any open item (see below)
 blast bb drop|retry <task>/<key>                     # cancel with dependants / re-run a blocked item
-blast bb report [task] [--item k] --summary "..." [--attach "..."]  # end an item ($BLAST_ITEM or --item); --blocked --reason; `blast bb ask "..."` yields a question for a person
+blast bb report [task] [--item k] --summary "<title>" [--point "..."]... [--ref REF]... [--attach "..."]  # end an item ($BLAST_ITEM or --item); --blocked --reason; `blast bb ask "..."` yields a question for a person
 blast bb ref t12.3|e_...|refs/<task>/<file>                 # open cited evidence
 blast mem query "..." [--scope all]                  # search long-term memory
 ```
 
 Roles: `explorer` (reads and measures), `implementer` (writes code),
-`reviewer`, and legacy `human` items (not recommended: a question for a person is `blast bb ask` from the item that needs the answer). Agents
+`reviewer`, and `human` items (a question for a person is `blast bb ask` from the item that needs the answer). Agents
 (`blast-server`) only work on tasks whose run state is `running` (`blast set <task> --run running`); implementer items run by default; with `blast-server --no-implementer` they sit ready.
 
 ## Putting work on the board
@@ -105,7 +105,8 @@ Agents start the ready items; the task resolves when every item is done or
 dropped. A blocked item waits for a person to `retry` or `drop` it.
 
 ```bash
-blast bb declare "Auth refactor" --target "Tokens parsed and verified in one module"
+blast bb declare "Auth refactor" --goal "Tokens parsed and verified in one module" \
+  --constraint "Every caller goes through the parser" --ref docs/design/auth.md
 blast bb add t15 "Map current token handling" --role explorer --key map
 blast bb add t15 "Add token parser" --role implementer --key parser --after map
 blast bb add t15 "Move verification behind parser" --role implementer --key verify --after parser
@@ -113,8 +114,14 @@ blast bb add t15 "Review the refactor" --role reviewer --key review --after veri
 blast set t15 --run running
 ```
 
-Give each item a payload when the title alone is ambiguous:
-`--payload '{"target": "...", "success": "..."}'`.
+Declare an item like a task when the title alone is ambiguous: `--goal "..."`
+for the context, a `--constraint "..."` per acceptance criterion, and `--ref`
+for what it builds on.
+
+A `--ref` is typed where it is written: `t12` a task, `t12.3` (or `t12#3`) a
+record, `e_...` a memory, `https://...` a url, a path or `MEMORY.md` a file.
+A prefix sets the type (`pr:128`, `commit:c053ee5`) or a relation
+(`spec:docs/x.md`, `follow-up:t46`); `<project>:t12` names another project.
 
 **A plan the planner designs** (kind `planned`): `blast bb declare ... --auto`.
 The planner adds items, re-plans when they drain, and handles blocked items.
@@ -152,13 +159,15 @@ start.
 Each item is done in one run of its role (with its key in `$BLAST_ITEM` or
 passed via `--item <key>`):
 
-- Its first prompt holds its payload (target, `Success:` criterion) and the
+- Its first prompt holds its declaration (title, goal, constraints, refs) and the
   reports of the items it waits for; `blast bb show <task> --item <key>` prints them again.
 - Do the work without writing progress entries: an item writes exactly one
   thing, its report. An item takes no decider checks. People commands (`add`,
   `approve`, `drop`, ...) are refused inside an item run.
-- End it with `blast bb report [task] [--item <key>] --summary "..."`: a report is a
-  commit. The summary is its message (why, and the takeaway for whoever comes next);
+- End it with `blast bb report [task] [--item <key>] --summary "<title>" [--point "..."]...`:
+  a report is a commit. The summary is its message, stored as `{title, points}`: a
+  one-line title (at most 160 chars) with the takeaway, and a `--point` per detail
+  (why, evidence, what is left); `--ref` cites what it builds on (`--ref t12.3`);
   the harness records the diff of your changes by itself. Submit any required role form
   fields (`--field NAME=VALUE`), and add `--attach "..."` (or `--attach @<path>`) only
   for overflow evidence that does not fit the summary or form. Structure multi-sentence
@@ -187,12 +196,11 @@ Turn-based deliberation (`record`, `check`, `decide`, `extend`) is gone: work go
 Two commands remain for a task you drive by hand:
 
 ```bash
-blast bb checkpoint <task> --summary "..."          # cumulative context for a cold reader
+blast bb checkpoint <task> --summary "<title>" [--point "..."]...   # cumulative context for a cold reader
 blast bb merged <task> [--commit SHA]               # humans only: record the hand merge of its branch {commit, from, base, branch}
 ```
 
-Old boards still show their earlier PROPOSE / SPIKE_RESULT / CRITIQUE / DECIDER_CHECK records; read them
-with `blast bb show <task>`. The summary is at most 1500 characters; put plans, logs and diffs in files
+The summary (title and points) is at most 1500 characters; put plans, logs and diffs in files
 under the task's `refs/` and cite them by their `refs/<task>/<file>`.
 
 ## Writing style

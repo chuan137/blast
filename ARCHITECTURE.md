@@ -62,7 +62,7 @@ $BLAST_HOME/
 5. **Ids are per project.** Task and entry ids are unique only within a project. `deterministic_learning_id` is therefore seeded with `<project>/<task or task id>`: without it, two projects resolving a task of the same name derive the same learning ids, and the second project's learnings are skipped as already written.
 6. **Refs:** entry ids (`t12.3`, older `b_...`) resolve on that task's board only (`t12`'s `board.jsonl` is the one opened), and `refs/<task>/<file>` resolves to `tasks/<task>/refs/<file>`; any other relative path, and path traversal out of the task's `refs/`, is refused; `e_...` and `MEMORY.md` resolve in the shared LTM; `<project>:<ref>` reaches another project of the same home.
 7. **Agents and humans:** `blast wrap` appends the session's project and open tasks to Claude's system prompt; the `Stop` hook checks every project, since a session may write to another project with `--project`. One `blast-server` serves all projects: `/api/projects`, and `?project=` (or a `project` body field) on state, live and write endpoints, optional while the home has a single project.
-8. **Migration (pre-project layout, deleted in projects-plan Phase 3):** `blast project migrate <id>` renames a pre-project home's root `blackboard.jsonl` and `refs/*` into `projects/<id>/` (under the old file's lock), so records and `refs/...` strings stay byte-identical and valid. It refuses to merge into a project that already holds data.
+8. **No migration.** A home in the pre-project layout (a `blackboard.jsonl` at the home root) is not read and not moved; it stays where it is, and a new home starts from `blast project init`.
 
 ---
 
@@ -153,10 +153,10 @@ Every record in a task's `board.jsonl` has a `kind` (design: [`docs/design/board
 
 | kind    | what | actions | id |
 |---------|------|---------|----|
-| `msg`   | what an agent or person said or decided | `PROPOSE`, `SPIKE_RESULT`, `CRITIQUE`, `DECIDER_CHECK`, `CHECKPOINT`, `COMPACT_SUMMARY`, `REPORT`, `BLOCKED`, `ASK`, `HUMAN_REPLY`, `ITEM`, `DROP`, `RETRY`, `HOLD`, `RELEASE`, `APPROVE`, `RESOLVE`, `RESOLVE_TASK` (authoritative list: `blast/core/common.py`) | `tN.1`, `tN.2`, ... (no gaps) |
-| `event` | task metadata and runtime bookkeeping | `TASK_CREATED`, `TASK_UPDATED`, `TASK_SETTINGS`, `ITEM_UPDATED`, `HARNESS_STEP`, `AGENT_STARTED`, `AGENT_FINISHED` | `tN#1`, `tN#2`, ... |
+| `msg`   | what an agent or person said or decided | `CHECKPOINT`, `REPORT`, `YIELD`, `BLOCKED`, `HUMAN_REPLY`, `ITEM`, `DROP`, `RETRY`, `RESOLVE_TASK` (authoritative list: `blast/core/common.py`) | `tN.1`, `tN.2`, ... (no gaps) |
+| `event` | task metadata and runtime bookkeeping | `TASK_CREATED`, `TASK_UPDATED`, `ITEM_UPDATED`, `AGENT_STARTED`, `AGENT_FINISHED` | `tN#1`, `tN#2`, ... |
 
-Both series are per task and independent; the id field is `id`. `blast.core.common.new_record` refuses a message written as an event and the other way round, and checks each kind's and action's required fields. Turn accounting, agent prompts and `blast bb show` read messages only (`bb show --all` interleaves events); readers filter on `kind`, never on action lists. Task metadata (title, target, constraints, tags, budget, `max_cost_usd`, status) is replayed from `TASK_CREATED` and `TASK_UPDATED`, plus the status changes messages imply (`RESOLVE_TASK`). References use `started` (the AGENT_STARTED event id, on AGENT_FINISHED). Events may reference messages; messages never reference events. No backward compatibility: boards written before this scheme are not read.
+Both series are per task and independent; the id field is `id`. `blast.core.common.new_record` refuses a message written as an event and the other way round, and checks each kind's and action's required fields. Turn accounting, agent prompts and `blast bb show` read messages only (`bb show --all` interleaves events); readers filter on `kind`, never on action lists. Task metadata (title, goal, constraints, tags) is replayed from `TASK_CREATED` and `TASK_UPDATED`; how a task runs (`run`, `outcome`, `max_cost_usd`, ...) is read from its `settings.json`, whose changes the board keeps as copies. References use `started` (the AGENT_STARTED event id, on AGENT_FINISHED). Events may reference messages; messages never reference events. No backward compatibility: boards written before this scheme are not read.
 
 Every message carries:
 * **`turn` (integer, optional):** The 1-indexed turn number within the task.
@@ -191,11 +191,11 @@ Creates a task (`budget_max_turns` is the standard field name).
 ```
 
 #### `TASK_UPDATED` (event)
-Changes task metadata: `changes` maps each changed field to its new value (`blast bb set --tag/--untag` writes the new `tags`; on old boards, the removed `blast bb extend` wrote the new `budget_max_turns` and `status: EXPLORING`; `blast bb merged` the `merge` record `{commit, from, base, branch}`). An optional `reason` keeps the person's note.
+Changes task metadata: `changes` maps each changed field to its new value (`blast bb set --tag/--untag` writes the new `tags`; `blast set --run ...` and the other settings put a copy of the `settings.json` change here, for the thread only; `blast bb merged` the `merge` record `{commit, from, base, branch}`). An optional `reason` keeps the person's note.
 
 ```json
 {"id": "t3#2", "task": "t3", "kind": "event", "action": "TASK_UPDATED", "author": "human",
- "changes": {"budget_max_turns": 5, "status": "EXPLORING"}, "reason": "One more spike", "timestamp": 1792008500.0}
+ "changes": {"run": "running"}, "reason": "Resumed", "timestamp": 1792008500.0}
 ```
 
 #### `PROPOSE`
@@ -299,7 +299,8 @@ Terminates task deliberation and establishes the canonical solution.
   "kind": "msg",
   "action": "RESOLVE_TASK",
   "author": "claude-explorer",
-  "status": "RESOLVED",
+  "outcome": "RESOLVED",
+  "run": "closed",
   "chosen_idea_id": "t3.1",
   "turn": 2,
   "summary": "Adopt OrderedDict LRU with periodic compaction.",
@@ -478,8 +479,7 @@ class BlastEngine(BlackboardMixin, MemoryMixin):
 When `get_blackboard_state()` replays a task's `board.jsonl`:
 - **Current Turn:** Highest `turn` recorded on any record for the task.
 - **Active Ideas:** Status is taken from the `PROPOSE` record itself and never changed afterwards.
-- **Task Status:** `EXPLORING` until a `RESOLVE_TASK` record sets its `status` (`RESOLVED`, `ABANDONED` or `BUDGET_LIMITED`); a budget extension reopens it.
-- **Turns Remaining:** $\max(0, \text{budget\_max\_turns} - \text{turns\_used})$ (`turns_used` counts distinct action turns)..
+- **Task state:** `run` (`idle`, `running`, `paused`, `closed`) and, while closed, `outcome` (`RESOLVED`, `ABANDONED` or `BUDGET_LIMITED`) come from the task's `settings.json` only. `RESOLVE_TASK` is the one way into `closed` and carries `outcome` (copied from what the file got); a person's `set --run running|paused|idle` leaves `closed` and removes the outcome.
 
 When LTM folds `events.jsonl` (`BlastEngine._load_memories`):
 - **Active Memories:** Every `MEMORY` record starts as `ACTIVE`. Each validated `SUPERSEDE` record marks `old` as `SUPERSEDED` (when `new` is an event ID) or `DEPRECATED` (when `new` is `null`).

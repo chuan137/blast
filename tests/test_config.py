@@ -80,13 +80,14 @@ def test_attempts_default_precedence_end_to_end(tmp_path):
     from blast.harness.admit import ALLOW, DENY, item_retry_gate
 
     import tests.test_admit as ta
+    from fakes import patches_for
     entries = [ta._rec("w", "explorer", max_attempts=5)]
     for n in range(1, 4):
         entries += [ta._start("w", n, "explorer"), ta._finish(n)]
     item = Item.from_record(entries[0])
 
     def gate(cfg, task_max=None):
-        task = {"entries": entries, **({"max_attempts": task_max} if task_max else {})}
+        task = {"entries": entries, "patches": patches_for(entries), **({"max_attempts": task_max} if task_max else {})}
         return item_retry_gate(lambda: config.attempts_default(cfg))(item, task, frozenset()).kind
 
     assert config.attempts_default({}) is None and gate({}) == ALLOW            # empty file: the item's own 5

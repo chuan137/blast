@@ -7,10 +7,10 @@ import { useState } from 'preact/hooks';
 import { html } from './html.js';
 
 const AUTO = 'auto';  // a task written before the settings file may still carry it as a tag
-const STATES = [['idle', 'Not started'], ['running', 'Running'], ['paused', 'Paused']];
+const STATES = [['idle', 'Not started'], ['running', 'Running'], ['paused', 'Paused'], ['closed', 'Closed']];
 
 export function taskState(task) {
-  return task.run || (task.auto ? 'running' : 'idle');
+  return task.run || 'idle';
 }
 
 export function spentUsd(task) {

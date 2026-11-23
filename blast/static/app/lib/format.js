@@ -1,11 +1,20 @@
 // How times, counts and task states read on the page. Pure functions.
 
-// Status → dot color, used everywhere a task status is shown
-export function statusDot(status) {
-  if (status === 'RESOLVED') return 'bg-emerald-400';
-  if (status === 'EXPLORING') return 'bg-blue-400';
-  if (status === 'BUDGET_LIMITED') return 'bg-amber-400';
+// A task is open unless its settings say run: closed (an outcome goes with closed)
+export function isOpen(task) { return task.run !== 'closed'; }
+
+// Outcome → dot color; no outcome (an open task) is blue
+export function statusDot(outcome) {
+  if (!outcome) return 'bg-blue-400';
+  if (outcome === 'RESOLVED') return 'bg-emerald-400';
+  if (outcome === 'BUDGET_LIMITED') return 'bg-amber-400';
   return 'bg-zinc-400';
+}
+
+// The one label of a task's state: `closed · OUTCOME`, else its run state
+export function taskStateLabel(task) {
+  if (task.run === 'closed') return 'closed · ' + (task.outcome || '');
+  return statusLabel(task.run || 'idle');
 }
 
 export function statusLabel(status) {

@@ -4,7 +4,7 @@
 // records that carry the item key.
 
 import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runModelName, itemActions, planCost } from './board.js';
-import { escapeHtml, splitSummary, cleanLead, renderRich } from './text.js';
+import { escapeHtml, splitSummary, cleanLead, renderRich, summaryText, summaryTitle, refsOfType } from './text.js';
 import { fmtClock, plural } from './format.js';
 
 export function formShowVal(v) { return Array.isArray(v) ? v.join(', ') : typeof v === 'object' && v ? JSON.stringify(v) : String(v); }
@@ -18,14 +18,14 @@ export function formTone(k, v) {
 export const DIRECTOR_ROLES = { planner: 1 };
 
 // What a person writes on an item; never part of an agent's turn.
-const PERSON_ACTIONS = { HUMAN_REPLY: 1, RETRY: 1, APPROVE: 1, RESOLVE: 1, DROP: 1, HOLD: 1, RELEASE: 1 };
+const PERSON_ACTIONS = { HUMAN_REPLY: 1, RETRY: 1, DROP: 1 };
 
 const bySeq = (a, b) => (a.seq || 0) - (b.seq || 0);
 
 export function shortSession(sid) { return sid ? String(sid).slice(0, 8) : ''; }
 
 // The records that carry the item key, in board order: its ITEM, runs (AGENT_STARTED and their
-// AGENT_FINISHED), REPORT / BLOCKED / ASK / notes, replies, RETRY, APPROVE, and a DROP naming it.
+// AGENT_FINISHED), REPORT / BLOCKED / notes, replies, RETRY, and a DROP naming it.
 export function itemRecords(task, key) {
   const out = [], starts = {};
   eventsOf(task).forEach(function(e) {
@@ -40,10 +40,10 @@ export function itemRecords(task, key) {
   return out.sort(bySeq);
 }
 
-// The HUMAN_REPLY a reply turn answers (work.reply; work.answer on old boards), or null.
+// The HUMAN_REPLY a reply turn answers (work.reply), or null.
 export function replyOfStart(start) {
   const w = (start && start.work) || {};
-  return w.reply || w.answer || null;
+  return w.reply || null;
 }
 
 // A comment turn (work.kind 'comment'): the agent answers a person's reply in a question's thread with one
@@ -76,13 +76,12 @@ export function firstLine(text) {
 export function isAgentReply(e) { return !!e && e.action === 'HUMAN_REPLY' && !!e.agent; }
 
 // A comment turn as a thread block: running, a comment (ok), or failed (outcome, subtype). The comment is the
-// agent's REPLY record; a board from before that record is read the old way, from the run's result (read-only).
+// agent's REPLY record.
 function commentModel(start, finish, n, reply) {
   const data = (finish && finish.data) || {};
-  const legacy = !reply && typeof data.result === 'string' ? data.result.trim() : '';
-  const ok = !!reply || (!!finish && finish.outcome === 'ok' && !!legacy);
-  const x = reply ? { body: String(reply.summary || reply.text || '').trim(), resolution: String(reply.resolution || '').trim() }
-    : ok ? extractResolution(legacy) : { body: '', resolution: '' };
+  const ok = !!reply;
+  const x = reply ? { body: summaryText(reply.summary), resolution: String(reply.resolution || '').trim() }
+    : { body: '', resolution: '' };
   const failed = !!finish && !ok;
   return {
     n: n, id: start.id, start: start, finish: finish, reply: replyOfStart(start), written: reply || null,
@@ -97,7 +96,7 @@ function commentModel(start, finish, n, reply) {
 
 // "Retries exhausted" BLOCKED the scheduler writes once automatic restarts ran out.
 export function isRestartsExhausted(e) {
-  return e.action === 'BLOCKED' && e.author === 'blast' && /^Retries exhausted/.test(String(e.reason || e.summary || ''));
+  return e.action === 'BLOCKED' && e.author === 'blast' && /^Retries exhausted/.test(summaryTitle(e.summary));
 }
 
 function lastAction(list, action) {
@@ -107,12 +106,11 @@ function lastAction(list, action) {
 
 function turnModel(start, finish, records, n, afterYield) {
   const data = (finish && finish.data) || {};
-  const report = lastAction(records, 'REPORT'), blocked = lastAction(records, 'BLOCKED'), ask = lastAction(records, 'ASK'),
-    yieldRec = lastAction(records, 'YIELD');
+  const report = lastAction(records, 'REPORT'), blocked = lastAction(records, 'BLOCKED'), yieldRec = lastAction(records, 'YIELD');
   const failure = finish && finish.outcome && finish.outcome !== 'ok'
     ? { outcome: finish.outcome, subtype: data.subtype || '' } : null;
   const reply = replyOfStart(start);
-  const outcome = !finish ? 'running' : report ? 'done' : yieldRec ? 'yielded' : ask ? 'asked' : blocked ? 'blocked' : failure ? failure.outcome : 'ran';
+  const outcome = !finish ? 'running' : report ? 'done' : yieldRec ? 'yielded' : blocked ? 'blocked' : failure ? failure.outcome : 'ran';
   return {
     n: n, id: start.id, start: start, finish: finish, records: records,
     sid: (finish && finish.session_id) || start.session_id || '', resumed: !!start.resumed, cwd: start.cwd || '',
@@ -122,16 +120,11 @@ function turnModel(start, finish, records, n, afterYield) {
     model: runModelName({ models: data.models, model: start.model }),
     ts: start.timestamp || 0, secs: finish && finish.timestamp && start.timestamp ? Math.round(finish.timestamp - start.timestamp) : null,
     cost: finish && typeof finish.cost_usd === 'number' ? finish.cost_usd : null,
-    report: report, blocked: blocked, ask: ask, failure: failure, git: data.git || null,
+    report: report, blocked: blocked, failure: failure, git: data.git || null,
     resumeFailed: !!(failure && failure.subtype === 'resume_failed'),
-    notes: records.filter(function(r) { return r !== report && r !== blocked && r !== ask && r !== yieldRec; }),
+    notes: records.filter(function(r) { return r !== report && r !== blocked && r !== yieldRec; }),
     outcome: outcome,
   };
-}
-
-// A finished turn that only asked (no report, block or failure): the ask is its whole outcome.
-function askOnly(t) {
-  return t.outcome === 'asked' && !t.report && !t.blocked && !t.failure;
 }
 
 // The thread, grouped: { brief, turns, replies, blocks } where blocks are in board order:
@@ -139,11 +132,8 @@ function askOnly(t) {
 //   { kind: 'turn', turn, folded }        one run; all but the latest fold to one line
 //   { kind: 'reply', e, parts, pending, queued }
 //   { kind: 'exhausted', e }              restarts ran out (the harness BLOCKED)
-//   { kind: 'record', e }                 a REPORT / BLOCKED / ASK / note written outside a run
-//   { kind: 'event', e, label }           RETRY, APPROVE, DROP
-//   { kind: 'ask', e, text, author, turn } the agent's question to the person: a comment addressed to @you;
-//                                         turn: the run it ended, when asking was all that run did (no turn block then)
-//   { kind: 'resolved', e, who, how, note }  a person closed the thread (APPROVE, RESOLVE, or a reply with resolve)
+//   { kind: 'record', e }                 a REPORT / BLOCKED / note written outside a run
+//   { kind: 'event', e, label }           RETRY, DROP
 //   { kind: 'comment', c }                a comment turn (running, ok = the agent's comment, or failed); not a turn
 // A record written while a run is open belongs to that turn, except what a person writes: a reply
 // written during a run is its own block after the turn (it is queued).
@@ -156,12 +146,6 @@ export function itemThread(task, key) {
   const starts = recs.filter(function(r) { return r.action === 'AGENT_STARTED'; });
   const written = {};
   recs.forEach(function(r) { if (isAgentReply(r) && typeof r.started === 'string' && !written[r.started]) written[r.started] = r; });
-  // the server's runs carry the effective (incremental) cost; a finish record may hold a legacy cumulative one
-  const runCost = {};
-  ((task && task.runs) || []).forEach(function(r) { if (r.started && typeof r.cost_usd === 'number') runCost[r.started] = r.cost_usd; });
-  Object.keys(finishes).forEach(function(id) {
-    if (typeof runCost[id] === 'number') finishes[id] = Object.assign({}, finishes[id], { cost_usd: runCost[id] });
-  });
   const comments = starts.filter(isCommentStart).map(function(s, i) { return commentModel(s, finishes[s.id] || null, i + 1, written[s.id]); });
   const runs = starts.filter(function(s) { return !isCommentStart(s); })
     .map(function(s) { return { start: s, finish: finishes[s.id] || null, records: [] }; });
@@ -205,20 +189,16 @@ export function itemThread(task, key) {
       blocks.push({ kind: 'session', seq: t.start.seq, turn: t,
         label: 'turn ' + t.n + ' · ' + what + (t.kind === 'restart' ? ' · automatic restart' : '') });
     }
-    // a turn whose only outcome is a question is drawn as that question (the ask carries the turn's meta)
-    if (!askOnly(t)) blocks.push({ kind: 'turn', seq: t.start.seq, turn: t, folded: i < turns.length - 1 });
+    blocks.push({ kind: 'turn', seq: t.start.seq, turn: t, folded: i < turns.length - 1 });
   });
   const replies = [];
   loose.forEach(function(e) {
-    if (e.action === 'RESOLVE' || e.action === 'APPROVE' || (e.action === 'HUMAN_REPLY' && e.resolve)) {
-      // a person closes the thread: a small line with the note (the note is `text` on all three records)
-      blocks.push({ kind: 'resolved', seq: e.seq, e: e, who: e.author || 'a person', note: String(e.text || '').trim(),
-        how: e.action === 'APPROVE' ? 'approved' : e.action === 'HUMAN_REPLY' ? 'answered' : 'resolved' });
-    } else if (e.action === 'HUMAN_REPLY') {
+    if (e.action === 'HUMAN_REPLY') {
       const accepting = !e.reject;
       const pending = accepting && (!lastAttempt || e.seq > lastAttempt.start.seq);
       const queued = pending && !!lastAttempt && (!lastAttempt.finish || lastAttempt.finish.seq > e.seq);
-      const b = { kind: 'reply', seq: e.seq, e: e, text: e.text || e.summary || '', parts: parseReply(e.text || e.summary || ''),
+      const said = summaryText(e.summary);
+      const b = { kind: 'reply', seq: e.seq, e: e, text: said, parts: parseReply(said),
         fresh: !!e.fresh, refs: e.refs || [], reject: !!e.reject, pending: pending, queued: queued };
       replies.push(b);
       blocks.push(b);
@@ -231,21 +211,10 @@ export function itemThread(task, key) {
       const commentRetry = human || (before && isCommentStart(before));
       const label = e.action === 'RETRY' ? who + (commentRetry ? " retried the agent's answer" : ' retried the item')
         : e.action === 'DROP' ? who + ' dropped the item' : who + ' ' + String(e.action).toLowerCase();
-      blocks.push({ kind: 'event', seq: e.seq, e: e, label: label, text: String(e.prompt || e.reason || '').trim() });
-    } else if (e.action !== 'ASK' && e.action !== 'YIELD') {   // an ASK is drawn once below; YIELD is shown via its child items
+      blocks.push({ kind: 'event', seq: e.seq, e: e, label: label, text: String(e.prompt || summaryText(e.summary)).trim() });
+    } else if (e.action !== 'YIELD') {   // YIELD is shown via its child items
       blocks.push({ kind: 'record', seq: e.seq, e: e });
     }
-  });
-  // the agent's questions to the person are comments in the thread, addressed to @you
-  recs.forEach(function(r) {
-    if (r.action !== 'ASK') return;
-    const ri = runs.findIndex(function(x) { return r.seq > x.start.seq && (!x.finish || r.seq < x.finish.seq); });
-    const run = ri >= 0 ? runs[ri] : null, turn = ri >= 0 ? turns[ri] : null;
-    blocks.push({ kind: 'ask', seq: r.seq, e: r, text: String(r.question || r.summary || '').trim(),
-      author: run ? run.start.role || run.start.author || r.author : r.author || 'agent',
-      turn: turn && askOnly(turn) && turn.ask === r ? turn : null,
-      // the item's diff is one file each run rewrites: a later turn that shows it shows the newer version
-      git: turn && turn.git && !turns.some(function(u) { return u.n > turn.n && u.git && u.git.diff_ref === turn.git.diff_ref; }) ? turn.git : null });
   });
   comments.forEach(function(c) {
     // the one a person can still act on: the last, and not already retried
@@ -259,20 +228,14 @@ export function itemThread(task, key) {
   // a RETRY after the last comment turn made it due again: the failure line has nothing left to offer
   const retried = !!lastComment && loose.some(function(r) { return r.action === 'RETRY' && r.seq > lastComment.start.seq; });
   const okComments = comments.filter(function(c) { return c.ok; });
-  const lastAsk = blocks.filter(function(b) { return b.kind === 'ask'; }).pop();
-  // the closing record is grouped into the thread for display (the Resolved line); whether the thread
-  // is resolved comes from the stored fold (item.resolved), not from re-reading the records
-  const resolvedBlock = blocks.filter(function(b) { return b.kind === 'resolved' && (!lastAsk || b.seq > lastAsk.seq); }).pop() || null;
-  const it = itemByKey(task, key);
-  const resolved = (it && it.resolved) ? resolvedBlock : null;
   // The card (what the item itself produced) and the discussion (what people and the agent said after).
   // Primary turns: the runs before any person's reply; the last of them is the card's output, the earlier
   // ones are its prior attempts. A turn after a reply is part of the discussion.
   const personReplies = replies.filter(function(r) { return !r.e.agent; });
-  // an old board's question was closed by one plain (not open) reply: that is the card's answer, not a comment
-  const legacyAnswer = human ? personReplies.filter(function(r) { return !r.e.open && !r.reject && !r.e.resolve; }).pop() || null : null;
-  const firstReply = personReplies.filter(function(r) { return r !== legacyAnswer; })[0] || null;
-  const primary = turns.filter(function(t) { return !askOnly(t) && (!firstReply || t.start.seq < firstReply.seq); });
+  // a question closed by one plain (not open) reply (`blast bb reply --answer`): that is the card's answer, not a comment
+  const plainAnswer = human ? personReplies.filter(function(r) { return !r.e.open && !r.reject; }).pop() || null : null;
+  const firstReply = personReplies.filter(function(r) { return r !== plainAnswer; })[0] || null;
+  const primary = turns.filter(function(t) { return !firstReply || t.start.seq < firstReply.seq; });
   const primaryTurn = primary[primary.length - 1] || null;
   const priorAttempts = primary.slice(0, -1).filter(function(t) { return !t.yieldRec; });
   const yieldTurns = primary.slice(0, -1).filter(function(t) { return !!t.yieldRec; });
@@ -286,7 +249,7 @@ export function itemThread(task, key) {
     return b.kind === 'record' && (b.e.action === 'REPORT' || b.e.action === 'BLOCKED') && (!firstReply || b.seq < firstReply.seq);
   };
   const discussionBlocks = blocks.filter(function(b) {
-    if (b === legacyAnswer || b === reportRec || ownRecord(b)) return false;
+    if (b === plainAnswer || b === reportRec || ownRecord(b)) return false;
     if (b.kind === 'turn') return !inCard[b.turn.n];
     if (b.kind === 'session') return !inCard[b.turn.n];
     return true;
@@ -320,16 +283,16 @@ export function itemThread(task, key) {
       : primaryTurn.report && typeof primaryTurn.report.seq === 'number' ? primaryTurn.report.seq
       : primaryTurn.blocked && typeof primaryTurn.blocked.seq === 'number' ? primaryTurn.blocked.seq
       : primaryTurn.start.seq)
-    : legacyAnswer && typeof legacyAnswer.seq === 'number' ? legacyAnswer.seq
+    : plainAnswer && typeof plainAnswer.seq === 'number' ? plainAnswer.seq
     : reportRec && typeof reportRec.seq === 'number' ? reportRec.seq
     : Number.MAX_SAFE_INTEGER;
   const card = { primaryTurn: primaryTurn, priorAttempts: priorAttempts, yieldTurns: yieldTurns, outputSeq: outputSeq,
     output: primaryTurn ? { kind: 'turn', turn: primaryTurn }
-      : legacyAnswer ? { kind: 'reply', e: legacyAnswer.e, text: legacyAnswer.text, author: legacyAnswer.e.author || '' }
-      : reportRec ? { kind: 'report', e: reportRec.e, text: String(reportRec.e.summary || reportRec.e.text || '').trim(), author: reportRec.e.author || '' }
+      : plainAnswer ? { kind: 'reply', e: plainAnswer.e, text: plainAnswer.text, author: plainAnswer.e.author || '' }
+      : reportRec ? { kind: 'report', e: reportRec.e, text: summaryText(reportRec.e.summary), author: reportRec.e.author || '' }
       : null };
   const discussionCount = discussionBlocks.filter(function(b) { return b.kind !== 'child' && isMessageBlock(b); }).length;
-  return { resolved: resolved, key: key, brief: brief, turns: turns, replies: replies, blocks: blocks, comments: comments,
+  return { key: key, brief: brief, turns: turns, replies: replies, blocks: blocks, comments: comments,
     card: card, discussionBlocks: discussionBlocks, messageCount: discussionBlocks.filter(isMessageBlock).length,
     childCount: childItems.length, discussionCount: discussionCount,
     // the comment turn in flight, the failed one that is the latest attempt, the conclusion the last agent comment proposes
@@ -339,14 +302,13 @@ export function itemThread(task, key) {
     proposal: okComments.length ? okComments[okComments.length - 1].resolution : '' };
 }
 
-// The messages of a thread, as its blocks show them: a run's report (or block), the agent's ask and answers, the
-// people's replies, yielded child items, and the note that closes it. A comment still running or failed is no message yet.
+// The messages of a thread, as its blocks show them: a run's report (or block), the agent's answers, the
+// people's replies and yielded child items. A comment still running or failed is no message yet.
 export function isMessageBlock(b) {
   if (b.kind === 'child') return true;
   if (b.kind === 'turn') return !!(b.turn && (b.turn.report || b.turn.blocked));
   if (b.kind === 'comment') return !!b.c && !b.c.running && !b.c.failure;
-  if (b.kind === 'resolved') return !!b.note;
-  return b.kind === 'ask' || b.kind === 'reply' || b.kind === 'record';   // a record: a report written outside a run
+  return b.kind === 'reply' || b.kind === 'record';   // a record: a report written outside a run
 }
 
 // A pending reply reads as "queued" while a run is open, else "waiting for its turn"; a reply a
@@ -373,12 +335,12 @@ export function threadCounts(task) {
   itemsOf(task).forEach(function(it) {
     out[it.key] = { turns: 0, replies: 0, answers: 0, pending: 0, queued: 0, count: 0, discussionCount: 0,
       children: [], childRunning: '', people: [], lastTs: 0, last: null,
-      thread: roleOf[it.key] === 'human', openReplies: 0, comments: 0, closing: 0 };
+      thread: roleOf[it.key] === 'human', openReplies: 0, comments: 0 };
   });
   eventsOf(task).forEach(function(e) { if (e.action === 'AGENT_FINISHED' && e.started) { finished[e.started] = 1; finishOf[e.started] = e; } });
   // every message of the conversation counts: the person's replies, the agent's answers, and the note that closes it
   entriesOf(task).filter(function(e) {
-    return out[e.item] && !isAgentReply(e) && (e.action === 'HUMAN_REPLY' || ((e.action === 'APPROVE' || e.action === 'RESOLVE') && String(e.text || e.summary || '').trim()));
+    return out[e.item] && !isAgentReply(e) && e.action === 'HUMAN_REPLY';
   })
     .concat(eventsOf(task).filter(function(e) { return e.action === 'AGENT_STARTED' && out[e.item]; }))
     .sort(bySeq).forEach(function(r) {
@@ -387,9 +349,9 @@ export function threadCounts(task) {
         // a comment turn is an answer once it gave a comment; running or failed it is not one
         c.thread = true; c.queued = 0; c.pending = 0; last[r.item] = r;
         const w = agentReplies[r.id], f = finishOf[r.id];
-        const res = w ? String(w.summary || '') : f && f.outcome === 'ok' && f.data && typeof f.data.result === 'string' ? f.data.result : '';   // old boards: the run's result
+        const res = w ? summaryText(w.summary) : '';
         if (res.trim()) {
-          c.answers++; c.comments++; c.lastTs = Math.max(c.lastTs, (w ? w.timestamp : f.timestamp) || 0);
+          c.answers++; c.comments++; c.lastTs = Math.max(c.lastTs, w.timestamp || 0);
           c.last = { author: r.role || r.author || 'agent', person: false, text: firstLine(extractResolution(res).body) };
         }
         return;
@@ -399,23 +361,13 @@ export function threadCounts(task) {
         if (c.replies) { c.answers++; c.lastTs = Math.max(c.lastTs, r.timestamp || 0); }
         return;
       }
-      if (r.resolve || r.action === 'APPROVE' || r.action === 'RESOLVE') {
-        // it closes the thread: its note is the person's last message there (a close without a note is no message)
-        if (String(r.text || r.summary || '').trim()) {
-          c.closing++; c.lastTs = Math.max(c.lastTs, r.timestamp || 0);
-          const by = r.author || 'human';
-          if (c.people.indexOf(by) === -1) c.people.push(by);
-          c.last = { author: by, person: true, text: firstLine(r.text || r.summary || '') };
-        }
-        return;
-      }
       c.replies++;
       if (r.open && !r.reject) { c.thread = true; c.openReplies++; }
       c.lastTs = Math.max(c.lastTs, r.timestamp || 0);
       const who = r.author || 'human';
       if (c.people.indexOf(who) === -1) c.people.push(who);
       if (r.reject) return;
-      c.last = { author: who, person: true, text: firstLine(r.text || r.summary || '') };
+      c.last = { author: who, person: true, text: summaryTitle(r.summary) };
       c.pending++;
       if (last[r.item] && !finished[last[r.item].id]) c.queued++;
     });
@@ -471,11 +423,7 @@ export function resumeCommand(thread) {
 export function questionStatus(it, thread, task) {
   const th = thread || {};
   if (it.state === 'dropped') return { tone: 'off', text: 'Dropped' };
-  // an answered ask resumes on its own: say so while the item runs again (no Resolve press is needed)
-  if (it.role !== 'human' && !!th.resolved && !it.waits_for && th.resolved.how !== 'approved' && (it.state === 'ready' || it.state === 'running')) {
-    return { tone: 'working', text: it.state === 'running' ? 'Resumed · the item runs again with your answer' : 'Resumed · the item runs again next' };
-  }
-  if (it.role === 'human' ? it.state === 'done' : !!th.resolved && !it.waits_for) return { tone: 'done', text: 'Resolved' };
+  if (it.role === 'human' && it.state === 'done') return { tone: 'done', text: 'Resolved' };
   if (it.role !== 'human' && !it.waits_for) return null;   // a root that stopped waiting without a resolution has no line
   if (th.commentRunning) return { tone: 'working', text: 'Unresolved · agent session working' };
   const turns = th.turns || [], last = turns[turns.length - 1] || null;
@@ -501,10 +449,6 @@ export function questionStatus(it, thread, task) {
 export function composerStatus(it, thread, task) {
   const th = thread || {};
   if (!it || it.state === 'dropped') return null;
-  // an answered ask resumes on its own: say so while the item runs again (no Resolve press is needed)
-  if (it.role !== 'human' && !!th.resolved && !it.waits_for && th.resolved.how !== 'approved' && (it.state === 'ready' || it.state === 'running')) {
-    return { tone: 'working', text: it.state === 'running' ? 'Resumed · the item runs again with your answer' : 'Resumed · the item runs again next' };
-  }
   if (it.role === 'human' && it.state === 'done') return null;
   const comments = th.comments || [];
   const root = it.role === 'human' || !!it.waits_for || comments.length > 0;
@@ -536,7 +480,6 @@ export function workingLine(startTs, nowSecs) {
 
 export function itemStateLabel(it) {
   if (it.waits_for === 'answer') return it.question ? 'asks you' : 'needs your answer';
-  if (it.waits_for === 'approval') return 'needs your approval';
   return STATE_LABEL[it.state] || it.state || '';
 }
 
@@ -555,23 +498,17 @@ export function itemHeader(task, it, thread) {
   };
 }
 
-// The brief: the item's target and success criterion as one text, who planned it and when.
+// The brief: the item's goal (its title when it has none) and constraints, who planned it and when.
 export function briefText(it, brief) {
-  const p = it.payload;
-  let target = '', success = '';
-  if (typeof p === 'string') target = p;
-  else if (p && typeof p === 'object') { target = p.target || p.prompt || ''; success = p.success || ''; }
-  const text = [target || it.title || it.key, success ? 'Success: ' + success : ''].filter(Boolean).join(' ');
-  return { text: text, author: (brief && brief.author) || '', ts: (brief && brief.timestamp) || 0 };
+  return { text: String(it.goal || '').trim() || it.title || it.key, constraints: (it.constraints || []).slice(),
+    author: (brief && brief.author) || '', ts: (brief && brief.timestamp) || 0 };
 }
 
 // ---- Composer -----------------------------------------------------------------------------------
 
-// What Resolve does on a thread root, said on its button: an approval item starts, an asked item takes the
-// note as its answer and runs again (so the note is required), a legacy question just closes.
+// What Resolve does on a thread root, said on its button: a question closes and the work after it may go on.
 export function resolveKind(it) {
   if (it.role === 'human') return { label: 'Resolve', needNote: false, title: 'Close the question: the work after it may go on' };
-  if (it.waits_for === 'approval') return { label: 'Resolve · approve', needNote: false, title: 'Approve the item: it starts and the work after it may go on (the note is optional)' };
   return { label: 'Resolve · answer', needNote: true, title: 'Answer with the note: the item runs again with it (the note is required)' };
 }
 
@@ -583,10 +520,7 @@ export function rootConsequences(task, it) {
   const names = next.join(', '), one = next.length === 1;
   const then = next.length ? ' ' + names + (one ? ' no longer waits' : ' no longer wait') + ' for it.' : '';
   const held = next.length ? ' ' + names + (one ? ' stays' : ' stay') + ' waiting.' : '';
-  const reported = (task.turns ? entriesOf(task) : []).some(function(e) { return e.item === it.key && e.action === 'REPORT'; });
   const resolve = it.role === 'human' ? 'Closes this question; the text in the box is kept as the conclusion.' + then
-    : it.waits_for === 'approval' ? (reported ? 'Approves this result and marks the item done; the text in the box is kept as your note.' + then
-      : 'Approves this item: it starts; the text in the box is kept as your note.')
     : 'Sends the text in the box as your answer: the agent runs again with it.';
   return { resolve: resolve + ' The thread closes.', reject: 'Blocks this item with the text in the box as the reason.' + held };
 }
@@ -596,7 +530,7 @@ export function rootConsequences(task, it) {
 // act: reply | fresh | session | drop | approve | reject. 'session' copies `command`.
 export function composerModel(task, it, thread) {
   if (!it) return { visible: false, reason: '', buttons: [] };
-  if (task.status !== 'EXPLORING') return { visible: false, reason: 'The task is closed: it takes no replies.', buttons: [] };
+  if (task.run === 'closed') return { visible: false, reason: 'The task is closed: it takes no replies.', buttons: [] };
   if (it.state === 'dropped') return { visible: false, reason: 'This item is dropped.', buttons: [] };
   if (DIRECTOR_ROLES[it.role]) return { visible: false, reason: "The planner's item takes no replies: message the planner from the timeline.", buttons: [] };
   const human = it.role === 'human';
@@ -606,7 +540,7 @@ export function composerModel(task, it, thread) {
   const command = thread ? resumeCommand(thread) : '';
   const b = [];
   if (it.state !== 'done') b.push({ act: 'drop', label: 'Drop', kind: 'ghost', title: 'Drop the item (the text is the reason)' });
-  // a root waits for a person (or is a legacy question): Reply is a comment, Resolve closes it with a note
+  // a root waits for a person (a question): Reply is a comment, Resolve closes it with a note
   const root = human || !!it.waits_for;
   const proposal = root && thread ? thread.proposal : '';
   const kind = resolveKind(it);
@@ -615,7 +549,7 @@ export function composerModel(task, it, thread) {
   // when the box is empty; it sits next to Reply, after the other buttons
   const resolveBtn = root && !card && it.state !== 'done' ? { act: 'resolve', label: 'Reply & resolve', kind: '', proposal: proposal,
     needNote: kind.needNote, title: 'Manual override: ' + does.resolve + (proposal ? " With an empty box the note is the agent's proposed conclusion." : '') } : null;
-  if ((it.waits_for === 'approval' || human) && !card) b.push({ act: 'reject', label: 'Reject', kind: '', confirm: does.reject, title: 'Block the item with the text as the reason' });
+  if (human && !card) b.push({ act: 'reject', label: 'Reject', kind: '', confirm: does.reject, title: 'Block the item with the text as the reason' });
   const sessionLost = root && !!(thread && thread.commentFailed && thread.commentFailed.resumeFailed);
   if ((ran && !root) || sessionLost) b.push({ act: 'fresh', label: 'Start fresh', kind: '', title: 'Reply in a new session instead of resuming the last one' });
   if (command && it.state !== 'running' && it.state !== 'ready') b.push({ act: 'session', label: 'Open session', kind: '', title: 'Copy: ' + command, command: command });
@@ -634,7 +568,7 @@ export function composerModel(task, it, thread) {
 }
 
 // How a turn's outcome reads in a thread.
-export const OUTCOME_WORD = { done: 'report', asked: 'asked', blocked: 'blocked', running: 'working', ran: 'ended without a report' };
+export const OUTCOME_WORD = { done: 'report', blocked: 'blocked', running: 'working', ran: 'ended without a report' };
 
 // The request for a composer button: { endpoint, body } for POST /api/items/<endpoint>, or null when
 // the button needs text it does not have. 'session' sends nothing.
@@ -734,7 +668,7 @@ export function completionCandidates(task, files, trigger, query, limit) {
     all = itemsOf(task).map(function(it) { return { value: '@' + it.key, label: it.key, hint: it.title || '' }; });
   } else if (trigger === '#') {
     all = entriesOf(task).filter(function(e) { return e.id && e.action !== 'ITEM'; }).reverse().map(function(e) {
-      return { value: e.id, label: e.id, hint: (e.action || '').toLowerCase() + ' · ' + splitSummary(cleanLead(String(e.summary || e.reason || e.text || ''))).head };
+      return { value: e.id, label: e.id, hint: (e.action || '').toLowerCase() + ' · ' + cleanLead(summaryTitle(e.summary)) };
     });
   } else if (trigger === '[[') {
     const seen = {};
@@ -763,7 +697,7 @@ export function applyCompletion(text, token, value) {
 
 // ---- The right panel ----------------------------------------------------------------------------
 
-// Items that wait on a person: asked, waiting for approval, blocked.
+// Items that wait on a person: questions and blocked items.
 export function needsYou(task) {
   return itemsOf(task).filter(function(it) {
     return it.state !== 'dropped' && (it.waits_for || it.state === 'blocked') && !DIRECTOR_ROLES[it.role];
@@ -772,7 +706,7 @@ export function needsYou(task) {
 
 export function needsYouModel(task) {
   const its = needsYou(task);
-  if (!its.length || task.status !== 'EXPLORING') return null;
+  if (!its.length || task.run === 'closed') return null;
   return { count: its.length, label: plural(its.length, 'item') + (its.length === 1 ? ' waits' : ' wait') + ' for your reply',
     items: its.map(function(it) { return { key: it.key, title: it.title || it.key }; }) };
 }
@@ -792,7 +726,6 @@ const runSecs = function(runs) {
   runs.forEach(function(r) { if (r && r.finished_at && r.started_at) s += r.finished_at - r.started_at; });
   return s;
 };
-const ROW_SKIP = { goal: 1, summary: 1, refs: 1 };
 
 // A done item's filled output fields for the right timeline: short values as chips, long ones as
 // expandable entries ({ k, html }). Creator-locked inputs and built-ins are left out.
@@ -804,7 +737,7 @@ export function rowFormParts(it) {
   const chips = [], longs = [];
   Object.keys(vals).forEach(function(k) {
     const v = vals[k];
-    if (ROW_SKIP[k] || locked[k] || v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) return;
+    if (locked[k] || v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) return;
     const s = formShowVal(v);
     if (s.length <= 40 && s.indexOf('\n') < 0) chips.push({ k: k, v: s, tone: formTone(k, s) });
     else longs.push({ k: k, html: renderRich(s) });
@@ -848,7 +781,6 @@ export function compactTimeline(task, openKey) {
     let preview = '', tone = '';
     if (it.role === 'human' && it.waits_for) { /* flagged on the row: it asks you */ }
     else if (it.waits_for === 'answer' && it.question) { preview = 'Asks: ' + it.question; tone = 'amber'; }
-    else if (it.waits_for === 'approval') { preview = 'Starts once a person approves it'; tone = 'amber'; }
     else if (c.queued) preview = plural(c.queued, 'reply') + ' queued · runs after this turn';
     else if (c.pending && (it.state === 'ready' || it.state === 'waiting')) preview = plural(c.pending, 'reply') + ' waiting for its turn';
     else if (it.result) { preview = it.result; tone = st === 'blocked' ? 'amber' : ''; }
@@ -862,7 +794,7 @@ export function compactTimeline(task, openKey) {
     const parts = st === 'done' && it.role !== 'human' ? rowFormParts(it) : { chips: [], longs: [] };
     const owes = st !== 'done' && st !== 'dropped' && it.role !== 'human' && it.form
       ? (it.form.fields || []).filter(function(x) {
-        return !ROW_SKIP[x.name] && x.fill !== 'creator' && x.fill !== 'person' && !(x.locked !== undefined && x.locked) &&
+        return x.fill !== 'creator' && x.fill !== 'person' && !(x.locked !== undefined && x.locked) &&
           ((it.form.values || {})[x.name] === undefined || (it.form.values || {})[x.name] === '');
       }).map(function(x) { return x.name; }) : [];
     const facts = [];
@@ -918,12 +850,9 @@ export function nestRows(rows) {
   return out;
 }
 
-// The first non-empty line of an item's payload (its target or prompt; the string itself): the acceptance line.
+// The item's first constraint (its acceptance criterion), '' when it has none.
 export function acceptLine(it) {
-  const p = it.payload;
-  const text = typeof p === 'string' ? p : p && typeof p === 'object' ? p.target || p.prompt || '' : '';
-  const line = String(text).split('\n').map(function(l) { return l.trim(); }).filter(Boolean)[0] || '';
-  return line.replace(/`/g, '');
+  return String((it.constraints || [])[0] || '').trim().replace(/`/g, '');
 }
 
 // Cluster work items of one group next to its first member and put a header row before each cluster:
@@ -954,7 +883,7 @@ export function threadArtifacts(it, thread) {
       kind: /\.log$/.test(path) ? 'log' : /handoff/.test(path) || /\.md$/.test(path) ? 'doc' : 'file' });
   };
   thread.turns.slice().reverse().forEach(function(t) {
-    [t.report, t.blocked, t.ask].forEach(function(e) {
+    [t.report, t.blocked].forEach(function(e) {
       if (e) entryFiles(e).forEach(function(f) { if (!f.modified) add(f.path, 'turn ' + t.n); });
     });
   });
@@ -962,16 +891,15 @@ export function threadArtifacts(it, thread) {
   if (g && g.diff_ref && ((g.files || []).length || g.added || g.deleted)) add(g.diff_ref, '+' + (g.added || 0) + ' −' + (g.deleted || 0), true);
   thread.replies.forEach(function(r) {
     r.parts.forEach(function(p) { if (p.kind === 'quote' && p.src) add(p.src.split(' · ')[0], 'quoted'); });
-    r.refs.forEach(function(ref) { if (typeof ref === 'string' && ref[0] !== '@') add(ref, 'cited'); });
+    refsOfType(r.refs, 'file').forEach(function(path) { add(path, 'cited'); });
   });
   return out;
 }
 
 // The one line a folded turn shows: its outcome's headline.
 export function turnHeadline(t) {
-  const e = t.report || t.blocked || t.ask;
-  const raw = e ? (e.action === 'ASK' ? e.question || e.summary : e.reason || e.summary) : t.failure ? t.failure.subtype : '';
-  return splitSummary(String(raw || '').trim()).head;
+  const e = t.report || t.blocked;
+  return e ? summaryTitle(e.summary) : t.failure ? splitSummary(String(t.failure.subtype || '').trim()).head : '';
 }
 
 // ---- Route ----------------------------------------------------------------------------------------

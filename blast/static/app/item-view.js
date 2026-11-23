@@ -8,14 +8,14 @@ import { html } from './html.js';
 import { expand } from './store.js';
 import { useTick } from './hooks.js';
 import { Icon } from './icons.js';
-import { FileLinks } from './file-link.js';
+import { FileLinks, RefChips } from './file-link.js';
 import { HumanCard } from './question-card.js';
 import { SpeakerMark, SpeakerName } from './blocks.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
   formTone, speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard,
-  storyItems, renderStoryBlock, inThread,
+  storyItems, renderStoryBlock, inThread, summaryText, summaryTitle,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -83,10 +83,10 @@ function Turn({ t, folded, itemKey, taskId, ctx }) {
         ${t.outcome === 'running' ? html`<span class="th-working"><${Icon} name="dots" /> working</span>` : null}
         ${folded ? html`<button type="button" class="th-fold-btn" title="Fold this turn" onClick=${() => expand.set(key, false)}>▾</button>` : null}
       </div>
-      ${rep ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(lead(rep.summary))}></div>` : null}
-      ${t.blocked ? html`<div class="th-q is-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderInline(String(t.blocked.reason || t.blocked.summary || '')))}></span></div>` : null}
+      ${rep ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(lead(summaryText(rep.summary)))}></div>` : null}
+      ${t.blocked ? html`<div class="th-q is-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderRich(summaryText(t.blocked.summary)))}></span></div>` : null}
       ${t.failure ? html`<${Failure} t=${t} />` : null}
-      ${note ? html`<div class="th-text th-faint" dangerouslySetInnerHTML=${raw(renderInline(String(note.summary || '')))}></div>` : null}
+      ${note ? html`<div class="th-text th-faint" dangerouslySetInnerHTML=${raw(renderInline(summaryTitle(note.summary)))}></div>` : null}
       ${t.outcome === 'ran' && !t.failure ? html`<div class="th-faint">The run ended without a report.</div>` : null}
       ${files.length || (t.git && (t.git.files || []).length) ? html`<div class="th-files">
         <${FileLinks} files=${files} cls="th-file-links" ctx=${ctx} /><${DiffLink} git=${t.git} item=${itemKey} ctx=${ctx} /></div>` : null}
@@ -150,46 +150,6 @@ function Comment({ c, keys, ctx }) {
   </article>`;
 }
 
-// The agent's question to the person, a comment addressed to @you (its result above it is the thread's head)
-// When asking was all its run did, the ask stands for that turn: the turn's meta in the head, its files below.
-function Ask({ b, keys, itemKey, ctx }) {
-  const sp = speakerModel({ author: b.author === 'planner' ? 'claude-planner' : b.author });
-  const t = b.turn;
-  const files = t ? entryFiles(b.e).map(ctx.fileModel) : [];
-  return html`<article class="th-msg is-ask" data-ask=${b.e.id} data-turn=${t ? t.n : null} title=${t && t.sid ? 'session ' + t.sid : null}>
-    <${Gutter} speaker=${sp} />
-    <div class="th-body">
-      <div class="th-msg-head"><${SpeakerName} speaker=${sp} />
-        ${t && t.model ? html`<span class="th-faint">${t.model}</span>` : null}
-        <span class="th-faint" title=${fmtFull(b.e.timestamp)}>${t ? 'turn ' + t.n + ' · asks · ' + turnMeta(t) : 'asks · ' + fmtClock(b.e.timestamp)}</span></div>
-      <div class="th-text"><span class="mention">@you</span> <span dangerouslySetInnerHTML=${raw(renderReplyText(b.text, keys))}></span></div>
-      ${files.length || (t && b.git && (b.git.files || []).length) ? html`<div class="th-files">
-        <${FileLinks} files=${files} cls="th-file-links" ctx=${ctx} /><${DiffLink} git=${t && b.git} item=${itemKey} ctx=${ctx} /></div>` : null}
-    </div>
-  </article>`;
-}
-
-// A person closed the thread. Their note is a message like any other (name pill, time, text); a close
-// without a note is one small line.
-function Resolved({ b, keys }) {
-  const sp = speakerModel(b.e);
-  if (!b.note) {
-    return html`<div class="th-resolved" data-resolved=${b.e.id} title=${fmtFull(b.e.timestamp)}>
-      <span>Resolved · ${b.how} by ${sp.person ? 'you' : sp.name} · ${fmtClock(b.e.timestamp)}</span></div>`;
-  }
-  return html`<article class="th-msg is-resolved" data-resolved=${b.e.id}>
-    <${Gutter} speaker=${sp} />
-    <div class="th-body">
-      <div class="th-msg-head">
-        <${SpeakerName} speaker=${sp} />
-        <span class="th-faint" title=${fmtFull(b.e.timestamp)}>${fmtClock(b.e.timestamp)}</span>
-        <span class="th-tag is-green" title="Closed the thread">${b.how}</span>
-      </div>
-      <div class="th-text" dangerouslySetInnerHTML=${raw(renderReplyText(b.note, keys))}></div>
-    </div>
-  </article>`;
-}
-
 // Slack's line under a thread's first message: "4 in thread" and a rule
 function ReplyCount({ n }) {
   return html`<div class="th-count"><span>${inThread(n)}</span></div>`;
@@ -197,7 +157,7 @@ function ReplyCount({ n }) {
 
 function Record({ e }) {
   const sp = speakerModel(e);
-  const text = e.action === 'ASK' ? e.question || e.summary : e.reason || e.summary || e.text;
+  const text = summaryText(e.summary);
   return html`<article class="th-msg">
     <${Gutter} speaker=${sp} />
     <div class="th-body">
@@ -219,39 +179,17 @@ function Nest({ task, item }) {
   </div>`;
 }
 
-const goalOf = (item) => String(item.goal || item.title || item.key);
-
-// The declared input of the item: the goal after its title (first line or truncated prefix), else the payload's target and success
-// criterion, then the creator-locked fields other than the goal.
+// The declared input of the item (docs/design/work-item-forms.md §4), as a task declares it too: its title, goal,
+// constraints and source refs, then the creator-locked form fields.
 function inputOf(item) {
-  const fullGoal = goalOf(item).trim();
-  const rawFirstLine = fullGoal.split('\n')[0].trim();
-  let first = String(item.title || rawFirstLine || item.key).trim();
-  let restLines = fullGoal.split('\n').slice(1).join('\n').trim();
-  if (rawFirstLine.length > 120) {
-    if (first === rawFirstLine) {
-      const m = /[.!?](?=\s)/.exec(rawFirstLine.slice(0, 120));
-      if (m && m.index >= 16) first = rawFirstLine.slice(0, m.index).trim();
-      else {
-        const cut = rawFirstLine.slice(0, 121), at = cut.lastIndexOf(' ');
-        first = (at >= 24 ? cut.slice(0, at) : rawFirstLine.slice(0, 120)).replace(/[\s,;:.\-–—]+$/, '') + '…';
-      }
-    }
-    const prefix = first.replace(/…$/, '');
-    const leftover = rawFirstLine.startsWith(prefix) ? rawFirstLine.slice(prefix.length).replace(/^[\s.!?;:,\-–—]+/, '').trim() : rawFirstLine;
-    restLines = [leftover, restLines].filter(Boolean).join('\n\n');
-  }
-  const goal = restLines;
-  const p = item.payload;
-  const target = typeof p === 'string' ? p : p && typeof p === 'object' ? p.target || p.prompt || '' : '';
-  const success = p && typeof p === 'object' ? p.success || '' : '';
-  const body = goal || (String(target).trim() !== first ? String(target).trim() : '');
   const values = (item.form && item.form.values) || {};
   const isLocked = (f) => (f.locked !== undefined ? !!f.locked : f.fill === 'creator');
   const locked = ((item.form && item.form.fields) || []).filter((f) => isLocked(f) && f.fill !== 'person')
     .map((f) => ({ name: f.label || f.name, value: f.value !== undefined && f.value !== null && f.value !== '' ? f.value : values[f.name] }))
     .filter((f) => !(f.value === undefined || f.value === null || f.value === '' || (Array.isArray(f.value) && !f.value.length)));
-  return { first, body, success: String(success).trim(), locked };
+  return { first: String(item.title || item.key).trim(), body: String(item.goal || '').trim(),
+    constraints: (item.constraints || []).map((c) => String(c).trim()).filter(Boolean),
+    refs: (item.refs || []).filter((r) => r && typeof r === 'object' && r.value), locked };
 }
 
 const showVal = (v) => (Array.isArray(v) ? v.join(', ') : typeof v === 'object' && v ? JSON.stringify(v) : String(v));
@@ -308,7 +246,7 @@ function PriorAttempt({ t, itemKey, taskId }) {
       ${turnHeadline(t) ? html`<span class="th-fold-pv">— ${turnHeadline(t)}</span>` : null}
     </div>
     ${open ? html`<div class="th-prior-body">
-      ${e ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(lead(e.reason || e.summary))}></div>` : null}
+      ${e ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(lead(summaryText(e.summary)))}></div>` : null}
       ${t.failure ? html`<${Failure} t=${t} />` : null}
       ${!e && !t.failure ? html`<div class="th-faint">The run ended without a report.</div>` : null}
     </div>` : null}
@@ -336,8 +274,8 @@ const shortSid = (sid) => String(sid || '').slice(0, 8);
 
 // The declared goal body directly under the title (same plain style as the main timeline; no boxed BRIEF chrome).
 // A long goal of a finished item folds quietly with an inline toggle so the eye lands on the thread/output.
-function Brief({ inp, itemKey, taskId, done }) {
-  const len = (inp.body || '').length + (inp.success || '').length;
+function Brief({ inp, itemKey, taskId, done, ctx }) {
+  const len = (inp.body || '').length + inp.constraints.join('').length;
   const long = len > 320 || (inp.body || '').split('\n').length > 4;
   const key = 'brief:' + taskId + ':' + itemKey;
   const stored = expand.get(key);
@@ -345,7 +283,9 @@ function Brief({ inp, itemKey, taskId, done }) {
   return html`<div class=${cx('th-card-in', folded && 'is-folded')}>
     <div class="th-card-in-body">
     ${inp.body ? html`<div class="th-text" dangerouslySetInnerHTML=${raw(renderRich(cleanLead(inp.body)))}></div>` : null}
-    ${inp.success ? html`<div class="th-card-success"><span class="th-card-k">Success criterion</span> <span dangerouslySetInnerHTML=${raw(renderInline(inp.success))}></span></div>` : null}
+    ${inp.constraints.length ? html`<div class="th-card-cons"><span class="th-card-k">Constraints</span>
+      <ol class="goal-constraints">${inp.constraints.map((c, i) => html`<li key=${i} dangerouslySetInnerHTML=${raw(renderInline(c))}></li>`)}</ol></div>` : null}
+    ${inp.refs.length ? html`<div class="th-card-refs"><span class="th-card-k">Refs</span><${RefChips} refs=${inp.refs} ctx=${ctx} /></div>` : null}
     ${inp.locked.map((f) => {
       const v = showVal(f.value);
       return v.length <= 60 && v.indexOf('\n') < 0
@@ -437,7 +377,7 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
     </article>`;
   };
   if (st === 'done') {
-    const text = out ? (out.kind === 'turn' ? (out.turn.report && out.turn.report.summary) : out.text) : item.result;
+    const text = out ? (out.kind === 'turn' ? out.turn.report && summaryText(out.turn.report.summary) : out.text) : item.result;
     const foot = human
       ? [finishTs ? fmtClock(finishTs) : '', out && out.author ? 'answered by ' + out.author : '', rid, nextTarget(task, item, ctx)]
       : [finishTs ? fmtClock(finishTs) : '', model, plural(turns, 'turn'), pt && pt.secs !== null ? pt.secs + 's' : '', cost,
@@ -448,9 +388,9 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
   }
   if (st === 'blocked') {
     const b = pt && pt.blocked;
-    const reason = (b && (b.reason || b.summary)) || item.result || '';
+    const reason = (b && summaryText(b.summary)) || item.result || '';
     return wrap('is-blocked', null, html`
-      <div class="th-q is-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderInline(String(reason)))}></span></div>
+      <div class="th-q is-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderRich(String(reason)))}></span></div>
       ${pt && pt.failure ? html`<${Failure} t=${pt} />` : null}${files_}
       <${Foot} parts=${[finishTs ? fmtClock(finishTs) : '', model, plural(turns, 'turn'), pt && pt.secs !== null ? pt.secs + 's' : '', cost,
         sid ? html`<${CopySid} sid=${sid} ctx=${ctx} />` : '', rid]} />`);
@@ -463,8 +403,7 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
     return wrap('is-open', null, html`<${HumanCard} task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${true} hideGoal=${true} />`);
   }
   if (open || item.waits_for) {
-    const approval = item.waits_for === 'approval';
-    return wrap('is-waiting', null, html`<div class="th-faint">${approval ? 'Waiting for your approval…' : 'Waiting for your answer…'}</div>`);
+    return wrap('is-waiting', null, html`<div class="th-faint">Waiting for your answer…</div>`);
   }
   if (item.state === 'dropped') {
     return wrap('is-dropped', null, html`<div class="th-faint">Dropped</div>`);
@@ -499,7 +438,7 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true }) {
       ${decl.length ? html`<div class="th-card-decl th-faint">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</div>` : null}
     </header>
     <${Nest} task=${task} item=${item} />
-    ${inp.body || inp.success || inp.locked.length ? html`<${Brief} inp=${inp} itemKey=${item.key} taskId=${task.id} done=${st === 'done'} />` : null}
+    ${inp.body || inp.constraints.length || inp.refs.length || inp.locked.length ? html`<${Brief} inp=${inp} itemKey=${item.key} taskId=${task.id} done=${st === 'done'} ctx=${ctx} />` : null}
     ${includeOutput && (card.priorAttempts || []).length ? html`<div class="th-priors">${card.priorAttempts.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
     ${st !== 'done' && !human && item.state !== 'dropped' ? html`<${FormSchema} item=${item} />` : null}
     ${includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}
@@ -512,7 +451,7 @@ function RunningOut({ t, item, ctx, inStream, sp }) {
   const note = t && t.notes && t.notes.length ? t.notes[t.notes.length - 1] : null;
   const inner = html`
     <div class="th-wait"><${Icon} name="dots" /> <span class="th-faint">${w.text}</span></div>
-    ${note ? html`<div class="th-text th-faint" dangerouslySetInnerHTML=${raw(renderInline(String(note.summary || '')))}></div>` : null}
+    ${note ? html`<div class="th-text th-faint" dangerouslySetInnerHTML=${raw(renderInline(summaryTitle(note.summary)))}></div>` : null}
     <${Foot} parts=${[t && t.model, t ? 'turn ' + t.n : '', t && t.sid ? html`<${CopySid} sid=${t.sid} ctx=${ctx} />` : '']} />`;
   if (!inStream) return html`<div class="th-card-out is-running">${inner}</div>`;
   return html`<article class="th-msg is-output th-card-out is-running">
@@ -564,10 +503,8 @@ export function ItemView({ task, item, thread, composerReason, ctx }) {
         if (b.kind === 'session') return html`<div key=${'s' + b.turn.n} class="th-sys" title=${b.turn.sid}>${b.label}</div>`;
         if (b.kind === 'turn') return html`<${Turn} key=${'t' + b.turn.n} t=${b.turn} folded=${b.folded} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />`;
         if (b.kind === 'comment') return html`<${Comment} key=${'c' + b.c.id} c=${b.c} keys=${keys} ctx=${ctx} />`;
-        if (b.kind === 'ask') return html`<${Ask} key=${b.e.id} b=${b} keys=${keys} itemKey=${item.key} ctx=${ctx} />`;
-        if (b.kind === 'resolved') return html`<${Resolved} key=${b.e.id} b=${b} keys=${keys} />`;
         if (b.kind === 'reply') return html`<${Reply} key=${b.e.id} r=${b} item=${item} keys=${keys} />`;
-        if (b.kind === 'exhausted') return html`<div key=${b.e.id} class="th-sys is-warn" title=${b.e.reason || ''}>restarts ran out · the item waits for your reply</div>`;
+        if (b.kind === 'exhausted') return html`<div key=${b.e.id} class="th-sys is-warn" title=${summaryText(b.e.summary)}>restarts ran out · the item waits for your reply</div>`;
         if (b.kind === 'event') return html`<div key=${b.e.id} class="th-sys">${b.label}${b.text ? ' · ' + b.text.split('\n')[0] : ''}</div>`;
         return html`<${Record} key=${b.e.id} e=${b.e} />`;
       })()}<//>`)}

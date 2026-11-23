@@ -4,6 +4,7 @@ A task id is t<n>, claimed by creating tasks/t<n>/ (a declare takes the next num
 takes that one). Messages of task tN
 are tN.1, tN.2, ... and events tN#1, tN#2, ...: two independent series without gaps."""
 import json
+import os
 import multiprocessing as mp
 
 import pytest
@@ -12,7 +13,7 @@ from blast.cli import main
 from blast.core import TaskExistsError, new_task_id
 from blast.core.common import match_task, next_record_id, record_seq
 from blast.dashboard import task_config
-from fakes import FakeEmbedder, bound_engine, legacy_decide, legacy_turn, reopen_task
+from fakes import FakeEmbedder, bound_engine, reopen_task
 
 ctx = mp.get_context("spawn")
 
@@ -69,7 +70,7 @@ def test_match_task_rules():
 # --------------------------------------------------------------------------- engine
 
 def test_message_ids_have_no_gaps_when_events_interleave(engine):
-    assert engine.declare_task(None, title="Cache policy", budget_max_turns=1) == "t1#1"
+    assert engine.declare_task(None, title="Cache policy") == "t1#1"
     assert engine.tag_task("t1", add=["perf"]) == "t1#2"
     assert engine.checkpoint_task("t1", "first") == "t1.1"
     assert engine.checkpoint_task("t1", "second") == "t1.2"
@@ -193,8 +194,8 @@ def test_find_task_by_id_number_or_title(engine):
 
 def _extend_worker(root, project, task, n):
     eng = bound_engine(root, embedder=FakeEmbedder(), project=project)
-    for _ in range(n):
-        reopen_task(eng, task)
+    for i in range(n):  # each a settings change of its own: one TASK_UPDATED per call
+        eng.set_task_settings(task, {"max_cost_usd": float(os.getpid()) + i / 100})
 
 
 def _checkpoint_worker(root, project, task, n):
@@ -257,7 +258,7 @@ def test_cli_ls_shows_a_task_by_its_number(run, engine):
 def test_cli_declares_numbered_tasks_and_finds_them(run, engine, tmp_path):
     engine.declare_task("t1", title="Written cache task")
     engine.checkpoint_task("t1", "LRU")
-    code, out, _ = run("bb", "declare", "Readable ids", "--target", "t", "--json")
+    code, out, _ = run("bb", "declare", "Readable ids", "--goal", "t", "--json")
     assert code == 0 and json.loads(out)["task"] == "t2" and json.loads(out)["id"] == "t2#1"
 
     for query in ("t2", "#2", "2", "readable"):

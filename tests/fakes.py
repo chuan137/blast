@@ -170,55 +170,17 @@ def bound_engine(root, embedder=None, project=TEST_PROJECT):
     return BlastEngine(str(root), embedder=embedder, project=project)
 
 
-# Old boards hold turn-based debate records (PROPOSE / SPIKE_RESULT / CRITIQUE / DECIDER_CHECK) that nothing
-# writes any more. These helpers write them by hand, so the readers' compatibility with an old board stays tested.
-def legacy_msg(engine, task, action, **fields):
-    """Append a message record of any ``action`` (as an old writer did) and return its id."""
-    import fcntl
-    import time
-
-    from blast.core.common import MSG, write_locked
-
-    with open(engine.board_file(task), "a+", encoding="utf-8") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        try:
-            state = engine._load_for_write(f, task)
-            rid = engine._next_id(state, task, MSG)
-            write_locked(f, {"id": rid, "task": task, "kind": MSG, "action": action,
-                             "timestamp": time.time(), "author": "agent", **fields})
-            return rid
-        finally:
-            fcntl.flock(f, fcntl.LOCK_UN)
+def reopen_task(engine, task):
+    """What a person's Resume does to a closed task: ``set --run running`` (leaves closed, drops the outcome)."""
+    return engine.set_task_settings(task, {"run": "running"}, author="human", note="reopened")
 
 
-def legacy_turn(engine, task, action, summary, **fields):
-    """An old PROPOSE / SPIKE_RESULT / CRITIQUE on the task's next turn."""
-    turn = engine.get_blackboard_state(task)["current_turn"] + 1
-    fields.setdefault("links", [])
-    fields.setdefault("refs", [])
-    return legacy_msg(engine, task, action, turn=turn, summary=summary, **fields)
+def patches_for(entries):
+    """The ITEM_UPDATED events the write paths would have stored for hand-written ``entries``: the
+    patches of the transition table (``items.Replay``). A task dict built by hand needs them next to
+    its ``entries``, as a board written by the engine has them."""
+    from blast.core.items import Replay
 
-
-def legacy_decide(engine, task, verdict, summary, **fields):
-    """An old DECIDER_CHECK that ends the current turn."""
-    t = engine.get_blackboard_state(task)
-    rem = max(0, t["budget_max_turns"] - t["turns_used"])
-    return legacy_msg(engine, task, "DECIDER_CHECK", verdict=verdict.upper(), turn=t["current_turn"],
-                      budget_remaining=rem, summary=summary, refs=[], **fields)
-
-
-def reopen_task(engine, task, extra_turns=1):
-    """What a person's budget extension wrote: a TASK_UPDATED with more turns and status EXPLORING."""
-    import fcntl
-
-    with open(engine.board_file(task), "a+", encoding="utf-8") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        try:
-            state = engine._load_for_write(f, task)
-            budget = state["tasks"][task]["budget_max_turns"] + extra_turns
-            entry = engine._event(state, task, "TASK_UPDATED", author="human",
-                                  changes={"budget_max_turns": budget, "status": "EXPLORING"}, reason="reopened")
-            engine._commit(f, state, entry)
-            return entry["id"]
-        finally:
-            fcntl.flock(f, fcntl.LOCK_UN)
+    return [{"id": f"p{i}", "kind": "event", "action": "ITEM_UPDATED", "item": p["item"],
+             "changes": p["changes"], "cause": p["cause"]}
+            for i, p in enumerate(Replay().feed(entries).patches, 1)]

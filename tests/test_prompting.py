@@ -22,19 +22,22 @@ def run(n, item, git=None):
 
 
 def test_step_output_with_diff_form_and_handoff_in_commit_order():
-    lines = step_output_lines({"summary": "Swap the cache.\n\nLRU fits.", "report": "t1.4", "git": GIT,
-                               "form": {"findings": "11.8 MB", "n": 3}, "refs": ["t1.4", "refs/t1.4-handoff.md", "t1.2"]})
-    assert lines == ["    Swap the cache.\n\n    LRU fits.",
+    lines = step_output_lines({"summary": {"title": "Swap the cache.", "points": ["LRU fits."]}, "report": "t1.4",
+                               "git": GIT, "form": {"findings": "11.8 MB", "n": 3},
+                               "refs": [{"type": "record", "value": "t1.4"},
+                                        {"type": "file", "value": "refs/t1.4-handoff.md"},
+                                        {"type": "record", "value": "t1.2", "relation": "follow-up"}]})
+    assert lines == ["    Swap the cache.", "    - LRU fits.",
                      "    diff: refs/t1/impl.diff (2 files, +42/-7)",
                      "    findings: 11.8 MB", "    n: 3",
-                     "    handoff: refs/t1.4-handoff.md", "    refs: t1.2"]
+                     "    handoff: refs/t1.4-handoff.md", "    refs: t1.2 (record, follow-up)"]
 
 
 def test_step_output_without_diff_or_handoff_is_the_summary_alone():
-    assert step_output_lines({"summary": "Nothing to change."}) == ["    Nothing to change."]
+    assert step_output_lines({"summary": {"title": "Nothing to change.", "points": []}}) == ["    Nothing to change."]
     assert step_output_lines({}) == ["    (no summary)"]
     # a step that changed no file: no diff line, no "+0"
-    assert step_output_lines({"summary": "s", "git": {"files": [], "added": 0, "deleted": 0}}) == ["    s"]
+    assert step_output_lines({"summary": {"title": "s", "points": []}, "git": {"files": [], "added": 0, "deleted": 0}}) == ["    s"]
     assert diff_line({"files": [], "diff_ref": "refs/t1/x.diff"}) is None
     assert diff_line({"files": ["a"], "added": 1}) is None   # no diff ref recorded
     assert diff_line({"files": ["a"], "added": 1, "deleted": 0, "diff_ref": "refs/t1/x.diff"}) == \
@@ -68,7 +71,7 @@ def _task_with_runs(e):
     e.add_items("t1", [Item("impl", "Swap the cache", "implementer"), Item("audit", "Audit it", EXPLORER),
                        Item("check", "Check it", EXPLORER, after=("impl", "audit"))], roles=ROLES)
     rep = e.report_item("t1", "impl", "Swap to LRU: it fits the 16 MB cap.", roles=ROLES)
-    e.report_item("t1", "audit", "No change needed in the config.", refs=["refs/audit.md"], roles=ROLES,
+    e.report_item("t1", "audit", "No change needed in the config.", refs=[{"type": "file", "value": "refs/audit.md"}], roles=ROLES,
                   form={"findings": "config is fine"})
     t = dict(e.get_blackboard_state()["tasks"]["t1"])
     t["entries"] = list(t["entries"]) + run(1, "impl", GIT) + run(2, "audit", {"files": [], "added": 0, "deleted": 0})
@@ -119,17 +122,22 @@ def test_a_zero_field_form_still_prints_the_report_skeleton():
     from blast.agents.prompting import form_lines
     text = "\n".join(form_lines([], None))
     assert "The form you fill" not in text
-    assert 'blast bb report \\\n  --summary "<why, and the takeaway for whoever comes next>"' in text
+    assert ('blast bb report \\\n  --summary "<one-line title: the takeaway for whoever comes next>" \\\n'
+            '  [--point "<a detail: why, evidence, what is left>" ...]') in text
 
 
 def test_upstream_results_and_yield_returns_share_one_shape():
     from blast.agents.prompting import yield_lines
     from blast.core.items import branch_returns, item_result
-    t = {"entries": [
+    from fakes import patches_for
+    entries = [
         {"id": "t1.1", "action": "ITEM", "key": "c", "title": "c", "role": None},
         {"id": "t1.2", "action": "ITEM", "key": "a", "title": "a", "role": "explorer", "parent": "c"},
-        {"id": "t1.3", "action": "REPORT", "item": "a", "summary": "Found.", "refs": ["t1.1"],
-         "form": {"findings": "f"}, "next": ["done"]}]}
-    shape = {"summary": "Found.", "refs": ["t1.1"], "form": {"findings": "f"}}
+        {"id": "t1.3", "action": "REPORT", "item": "a", "summary": {"title": "Found.", "points": []},
+         "refs": [{"type": "record", "value": "t1.1"}],
+         "form": {"findings": "f"}, "next": ["done"]}]
+    t = {"entries": entries, "patches": patches_for(entries)}
+    shape = {"summary": {"title": "Found.", "points": []}, "refs": [{"type": "record", "value": "t1.1"}],
+             "form": {"findings": "f"}}
     assert item_result(t, "a") == shape and branch_returns(t, "c") == {"a": shape}
     assert "{child key: {summary, refs, form}}" in "\n".join(yield_lines(branch_returns(t, "c"), True))

@@ -2,7 +2,7 @@
 (docs/design/work-item-forms.md section 4).
 
 Every work item carries one form. A creator (planner or parent agent) fills the locked input
-fields (``goal``, ``files``) when it adds the item, optionally edits the template's fields
+fields (``files``, ``topic``) when it adds the item, optionally edits the template's fields
 (recorded by ``diff_template``), and the executing agent fills the rest and reports it. This module
 is pure data: it does not read the board and the scheduler does not look inside a form.
 """
@@ -15,9 +15,8 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 FIELD_TYPES = ("text", "choice", "number", "ref")
 REF_KINDS = ("file", "record", "url", "pr", "commit")
 FILLERS = ("creator", "agent", "person")
-RESERVED_FIELDS = ("goal", "summary", "refs")
+RESERVED_FIELDS = ("title", "goal", "constraints", "summary", "refs")
 PROSE_WALL_CHARS = 350
-GOAL_TITLE_MAX_CHARS = 120
 DONE = "done"
 
 _URL_RE = re.compile(r"^https?://\S+$")
@@ -26,7 +25,8 @@ _STRUCTURED_TEXT_RE = re.compile(r"(?:^|\n)\s*(?:[-*+]|\d+[.)]|#{1,6}|[|])\s")
 
 
 def check_reserved(fields: Sequence[Any]) -> None:
-    """Refuse record fields in a form: ``goal`` lives on the ITEM, ``summary`` / ``refs`` on the REPORT."""
+    """Refuse record fields in a form: ``title`` / ``goal`` / ``constraints`` live on the ITEM, ``summary``
+    on the REPORT, ``refs`` on either."""
     for f in fields or ():
         name = f.get("name") if isinstance(f, Mapping) else getattr(f, "name", f)
         if name in RESERVED_FIELDS:
@@ -34,7 +34,8 @@ def check_reserved(fields: Sequence[Any]) -> None:
 
 
 def _reserved_msg(name: str) -> str:
-    use = {"goal": "the item goal", "summary": "--summary", "refs": "--attach / --ref"}[name]
+    use = {"title": "the item title", "goal": "the item goal (--goal)", "constraints": "--constraint",
+           "summary": "--summary / --point", "refs": "--attach / --ref"}[name]
     return f"{name}: reserved record field, not a form field; use {use}"
 
 
@@ -239,24 +240,6 @@ def apply_template_diff(base: Template, diff: Mapping[str, Any]) -> Tuple[Field,
         out.append(f)
     out.extend(Field.from_dict(d) for d in diff.get("added") or ())
     return tuple(out)
-
-
-def goal_title(goal: Any) -> str:
-    """An item's title: the first non-empty line of its goal. When the first line is an inline prompt
-    (> GOAL_TITLE_MAX_CHARS), cut cleanly at the first sentence or clause boundary so titles stay scannable."""
-    for line in str(goal or "").splitlines():
-        s = line.strip()
-        if not s:
-            continue
-        if len(s) <= GOAL_TITLE_MAX_CHARS:
-            return s
-        m = re.search(r"[.!?](?=\s)", s[:GOAL_TITLE_MAX_CHARS])
-        if m and m.start() >= 16:
-            return s[:m.start()].strip()
-        cut = s[:GOAL_TITLE_MAX_CHARS + 1]
-        at = cut.rfind(" ")
-        return (cut[:at] if at >= 24 else s[:GOAL_TITLE_MAX_CHARS]).rstrip(" ,;:.-–—") + "…"
-    return ""
 
 
 def _empty(v: Any) -> bool:

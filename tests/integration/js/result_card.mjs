@@ -73,7 +73,7 @@ function result(w, id) {
   assert.ok(card.querySelector('.sb-head .sb-meta'), 'timestamp in the header');
   const foot = card.querySelector('.sr-foot');
   const stat = text(foot.querySelector('.sr-stat'));
-  assert.match(stat, /± 3 files blast\/t_close \+50 −6/, 'compact stat reads the task total: ' + stat);
+  assert.match(stat, /±\s*3 files\s*blast\/t_close\s*\+50 −6/, 'compact stat reads the task total: ' + stat);
   assert.equal(text(foot.querySelector('.sr-review')), 'Review changes');
   for (const gone of ['.sr-changes', '.sr-deliv', '.sr-file', '.sr-field', '.sr-handoff', '.sr-label', '.sr-more']) assert.equal(card.querySelector(gone), null, gone + ' is gone');
   assert.equal(card.querySelectorAll('.sr-chips').length, 1, 'one chips row, in the header');

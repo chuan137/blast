@@ -67,13 +67,11 @@ assert.match(q('.th-card-out.is-running').textContent, /working… .*sonnet-5-5.
 await draw(base, 'start');
 assert.match(q('.th-card-out').textContent, /Waiting to start…/);
 
-// human items without a form: Waiting for your answer…; old waits_for approval
+// human items without a form: Waiting for your answer…
 await draw(base, 'hq');
 assert.match(q('.th-card-out.is-waiting').textContent, /Waiting for your answer…/);
 assert.match(q('.th-card .sb-who').textContent, /asks you/);
 assert.equal(q('.qc'), null);
-await draw(base, 'appr');
-assert.match(q('.th-card-out.is-waiting').textContent, /Waiting for your approval…/);
 // a step with a diff: one button opens it in the Changes tab (openDiff), no raw ref; no diff_ref, no button
 {
   const withGit = (git) => ({ ...base, items: base.items.map(i => i.key === 'a' ? { ...i, git } : i) });
@@ -111,7 +109,7 @@ assert.match(q('.th-card-out.is-waiting').textContent, /Waiting for your approva
   const opened = [];
   const subCtx = { ...ctx, openItem: (k, o) => opened.push([k, o]), submitItemAction() {}, submitForm: () => Promise.resolve(true) };
   const t = {
-    id: 't44', status: 'EXPLORING', files: [],
+    id: 't44', run: 'running', files: [],
     events: [
       { id: 't44#1', seq: 2, timestamp: 1000, kind: 'event', action: 'AGENT_STARTED', item: 'review', role: 'reviewer', author: 'r', session_id: 'sid-r', work: { kind: 'item' } },
       { id: 't44#2', seq: 4, timestamp: 1020, kind: 'event', action: 'AGENT_FINISHED', started: 't44#1', outcome: 'abandoned', session_id: 'sid-r', cost_usd: 0.2, data: { subtype: 'orphaned_run' } },
@@ -125,11 +123,11 @@ assert.match(q('.th-card-out.is-waiting').textContent, /Waiting for your approva
     ],
     turns: [{ entries: [
       { id: 't44.1', seq: 1, timestamp: 1000, kind: 'msg', action: 'ITEM', author: 'blast', key: 'review', title: 'Review cost fix', role: 'reviewer' },
-      { id: 't44.2', seq: 3, timestamp: 1018, kind: 'msg', action: 'YIELD', author: 'r', item: 'review', children: ['review/verify'], summary: 'review yields review/verify' },
+      { id: 't44.2', seq: 3, timestamp: 1018, kind: 'msg', action: 'YIELD', author: 'r', item: 'review', children: ['review/verify'], summary: { title: 'review yields review/verify', points: [] } },
       { id: 't44.3', seq: 5, timestamp: 1025, kind: 'msg', action: 'ITEM', author: 'r', key: 'review/verify', title: 'Rerun t44 tests', role: 'explorer', parent: 'review' },
-      { id: 't44.4', seq: 6, timestamp: 1090, kind: 'msg', action: 'REPORT', author: 'e', item: 'review/verify', summary: '1357 pytest passed.' },
-      { id: 't44.5', seq: 8, timestamp: 1108, kind: 'msg', action: 'REPORT', author: 'r', item: 'review', summary: 'Pass: all checks green.' },
-      { id: 't44.6', seq: 10, timestamp: 1120, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'review', text: 'Looks thorough!' },
+      { id: 't44.4', seq: 6, timestamp: 1090, kind: 'msg', action: 'REPORT', author: 'e', item: 'review/verify', summary: { title: '1357 pytest passed.', points: [] } },
+      { id: 't44.5', seq: 8, timestamp: 1108, kind: 'msg', action: 'REPORT', author: 'r', item: 'review', summary: { title: 'Pass: all checks green.', points: [] } },
+      { id: 't44.6', seq: 10, timestamp: 1120, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'review', summary: { title: 'Looks thorough!', points: [] } },
     ] }],
     items: [
       { key: 'review', title: 'Review cost fix', role: 'reviewer', state: 'done', stored: 'done', after: [], parent: null, yields: 1, cost_usd: 0.71,

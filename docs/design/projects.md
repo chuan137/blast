@@ -43,7 +43,7 @@ $BLAST_HOME/
       tasks/
         t<n>/                                  one task: everything it owns (§4.2)
           board.jsonl                          its records (append-only)
-          settings.json                        how it runs (core/settings.py)
+          settings.json                        its state and how it runs (core/settings.py)
           refs/                                its companion files
 ```
 
@@ -68,7 +68,7 @@ A project carries `repos` (and `repo`, its primary/first entry), which is its de
 
 ### 4.2 Physical partition: a directory per project, a directory per task
 
-Each project has its own directory. Each task in it has its own directory, which holds everything the task owns: its records (`board.jsonl`), its run settings (`settings.json`) and its companion files (`refs/`).
+Each project has its own directory. Each task in it has its own directory, which holds everything the task owns: its records (`board.jsonl`), its state and run settings (`settings.json`) and its companion files (`refs/`).
 
 *Why:*
 - **Isolation by construction.** A record can't land on the wrong board because of a missing or wrong field, and a filter bug can't leak another project's or another task's records into a turn's context.
@@ -130,15 +130,21 @@ A number is claimed by creating its directory: `mkdir tasks/t<n>`, with n one pa
 
 ### 4.8 Refs
 
-| Ref | Resolves in |
-|---|---|
-| `t12.3`, `t12#3` | the board of task t12 in this project |
-| `refs/<task>/<file>` | `tasks/<task>/refs/<file>` in this project (traversal out of it is refused) |
-| `e_...` | shared LTM |
-| `MEMORY.md` | shared LTM view (rendered from the home root) |
-| `<project>:<any of the above>` | another project of the same home |
+Every `refs` entry on `TASK_CREATED`, `ITEM` (source/context references) and message records (`REPORT`, etc.) is a typed object `{"type": ..., "value": ...}` with optional `"relation"` (e.g. `"spec"`, `"follow-up"`, `"replaces"`), omitted when plain context:
 
-Every ref the code writes names its task: an attachment is `refs/<task>/<message id>-<suffix>.md`, or the copied file under its own name, and a run's diff is `refs/<task>/<item>.diff`. A ref string is an id, not a path, so it stays the same wherever the task's directory sits. An archived home resolves its own `refs/...` strings through its tag (§4.11).
+| `type` | `value` example | Resolves in |
+|---|---|---|
+| `file` | `docs/design/projects.md`, `refs/t12/t12.3-handoff.md`, `MEMORY.md` | repo-relative file in the project root, `tasks/<task>/refs/<file>` (traversal refused), or shared LTM view `MEMORY.md` |
+| `task` | `t12`, `blast:t12` | task `t12` in this project (or another project of the same home) |
+| `record` | `t12.3`, `t12#3`, `blast:t12.3` | the board of task `t12` in this project (or another project) |
+| `memory` | `e_a1b2c3` | shared LTM |
+| `pr` | `#128` | pull request reference |
+| `commit` | `c053ee5` | git commit SHA |
+| `url` | `https://...` | external URL |
+
+CLI `--ref` parses shorthand strings at the write boundary (`t12` → `task`, `t12.3`/`t12#3` → `record`, `e_...` → `memory`, `https://...` → `url`, paths/`MEMORY.md` → `file`; explicit prefix when needed: `pr:128`, `commit:c053ee5`, `follow-up:t46`). Readers switch on `ref["type"]` instead of guessing from string syntax.
+
+Every attachment the code writes names its task: `refs/<task>/<message id>-<suffix>.md`, or the copied file under its own name, and a run's diff is `refs/<task>/<item>.diff` (stored as `{"type": "file", "value": "refs/<task>/..."}`). An archived home resolves its own `refs/...` values through its tag (§4.11).
 
 *Why `:` and not `/`:* a `/` prefix cannot be told apart from a path (`benchmarks/ltm_eval.py`). A project id never contains `:`, and paths in practice don't.
 
@@ -234,7 +240,7 @@ CLI additions: `blast project init | ls | show | add-root | add-repo`, a global 
 - A write takes `LOCK_EX` on its task's `board.jsonl`, and no write spans two tasks. A reader takes `LOCK_SH` on each board it reads, one board at a time, so it sees each task in a consistent state but not the whole project at one instant.
 - Declaring claims its number with `mkdir tasks/t<n>` (§4.7), which needs no lock.
 - Registry changes (`init`, `add-root`) serialise on `projects/.lock`. `init` creates the project directory with `mkdir` (atomic), and `project.json` is written to a temp file and `os.replace`d.
-- `project.json` and each task's `settings.json` are the mutable files. They are configuration, not history, so they don't need an append-only log. A reader that hits a half-written or hand-broken `project.json` skips that project instead of failing the listing.
+- `project.json` and each task's `settings.json` are the mutable files. They hold the current configuration and task state; the board keeps the history, so they don't need an append-only log ([board-messages-events.md](board-messages-events.md), Task state and settings). A reader that hits a half-written or hand-broken `project.json` skips that project instead of failing the listing.
 - LTM is unchanged: `events.jsonl` and its sidecar are still single files under the home, shared by all projects.
 
 ## 7. Compatibility

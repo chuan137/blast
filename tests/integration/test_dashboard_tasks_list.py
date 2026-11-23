@@ -70,7 +70,7 @@ console.log(JSON.stringify({{ok: got.container === els['nav-view-tasks'], rows: 
 
 
 def test_a_task_row_carries_what_the_sidebar_shows():
-    t = {"id": "t_abc", "number": 7, "title": "Fix <b>it</b>", "status": "EXPLORING", "tags": ["x", "y"],
+    t = {"id": "t_abc", "number": 7, "title": "Fix <b>it</b>", "run": "idle", "tags": ["x", "y"],
          "last": 100, "waiting_on_person": ["review"], "active_run": {"role": "planner"}}
     res = _run_render([t], current="t_abc")
     row = res["rows"][0]
@@ -78,14 +78,14 @@ def test_a_task_row_carries_what_the_sidebar_shows():
     assert row == {
         "id": "t_abc", "number": 7, "title": "Fix <b>it</b>",  # plain text: the component escapes it
         "tip": "Fix <b>it</b> · label · t_abc\nTags: x, y\nLast activity T100",
-        "dot": "dot-EXPLORING", "active": True,
+        "dot": "dot-null", "active": True,
         "waits": 1, "waitsTitle": "Waits for you: review", "runningTitle": "planner working",
         "mode": "", "items": 0, "links": [], "last": 100}
     assert res["fns"] == ["select", "all", "5s"]
 
 
 def test_a_task_row_carries_its_own_links_and_incoming_links_and_flags_unresolved_blockers():
-    t = {"id": "t2", "title": "Target", "status": "EXPLORING",
+    t = {"id": "t2", "title": "Target", "run": "running",
          "links": [{"type": "part-of", "task": "t0"}, {"type": "relates", "task": "t3"}],
          "linked_from": [{"type": "blocks", "task": "t1"}, {"type": "blocks", "task": "t4"}],
          "blocked_by": ["t1"]}
@@ -99,21 +99,21 @@ def test_a_task_row_carries_its_own_links_and_incoming_links_and_flags_unresolve
 
 
 def test_a_quiet_task_has_no_badges_and_no_number():
-    row = _run_render([{"id": "t_q", "title": "Quiet", "status": "RESOLVED"}])["rows"][0]
+    row = _run_render([{"id": "t_q", "title": "Quiet", "run": "closed", "outcome": "RESOLVED"}])["rows"][0]
     assert (row["number"], row["waitsTitle"], row["runningTitle"], row["active"]) == (0, "", "", False)
     assert row["tip"] == "Quiet · label"
-    assert (row["mode"], row["waits"], row["items"]) == ("resolved", 0, 0)
+    assert (row["mode"], row["waits"], row["items"]) == ("closed · RESOLVED", 0, 0)
 
 
 def test_the_meta_line_names_the_mode_and_counts_the_items():
-    base = {"title": "T", "status": "EXPLORING"}
+    base = {"title": "T", "run": "running"}
     rows = _run_render([
-        dict(base, id="a", auto=True, items=[{}, {}]),
-        dict(base, id="b", held="waiting on CI", auto=True),
-        dict(base, id="c", status="BUDGET_LIMITED"),
-        dict(base, id="d", tags=["backlog"], items=[{}]),
+        dict(base, id="a", items=[{}, {}]),
+        dict(base, id="b", held="waiting on CI"),
+        dict(base, id="c", run="closed", outcome="BUDGET_LIMITED"),
+        dict(base, id="d", run="idle", tags=["backlog"], items=[{}]),
     ])["rows"]
-    assert [(r["mode"], r["items"]) for r in rows] == [("auto", 2), ("held", 0), ("budget limited", 0), ("", 1)]
+    assert [(r["mode"], r["items"]) for r in rows] == [("auto", 2), ("held", 0), ("closed · BUDGET_LIMITED", 0), ("", 1)]
 
 
 def _meta(row, age):
@@ -136,7 +136,7 @@ def test_the_list_says_why_it_is_empty():
 
 
 def _many(n):
-    return [{"id": f"t{i}", "title": f"T{i}", "status": "EXPLORING"} for i in range(n)]
+    return [{"id": f"t{i}", "title": f"T{i}", "run": "running"} for i in range(n)]
 
 
 def test_a_long_list_is_cut_and_offers_to_show_all_but_keeps_the_open_task():
@@ -202,10 +202,10 @@ console.log(JSON.stringify({props_js}));
 TIMELINE_STATE = """
 let currentTaskId = 't1';
 const TASKS_DATA = [{id: 't1', plan: false, entries: [
-  {id: 'e1', action: 'REPORT', summary: '[Mechanical Stop: X_Y] Did it.\\nMore', author: 'explorer'},
-  {id: 'e2', action: 'DECIDER_CHECK', verdict: 'STOP', summary: '', author: ''}]}];
+  {id: 'e1', action: 'REPORT', summary: {title: 'Did it.', points: ['More']}, author: 'explorer'},
+  {id: 'e2', action: 'CHECKPOINT', summary: null, author: ''}]}];
 const isPlanTask = t => t.plan, entriesOf = t => t.entries, entryKind = e => ({label: 'kind-' + e.action});
-const splitSummary = s => ({head: s.split('\\n')[0]}), renderInline = s => '<i>' + s + '</i>';
+const summaryTitle = s => s ? s.title : '', renderInline = s => '<i>' + s + '</i>';
 const jumpToEntry = id => 'jump:' + id;
 """
 
@@ -217,8 +217,8 @@ def test_the_timeline_hands_over_one_row_per_entry():
     (group,) = res["g"]
     assert (group["title"], group["count"]) == ("Entries", 2)
     assert group["rows"] == [
-        {"id": "e1", "kind": "kind-REPORT", "headHtml": "<i>Did it.</i>", "author": "explorer"},  # stop prefix dropped
-        {"id": "e2", "kind": "decider · stop", "headHtml": "<i></i>", "author": ""}]
+        {"id": "e1", "kind": "kind-REPORT", "headHtml": "<i>Did it.</i>", "author": "explorer"},
+        {"id": "e2", "kind": "kind-CHECKPOINT", "headHtml": "<i></i>", "author": ""}]
 
 
 def test_the_timeline_of_a_plan_task_is_titled_plan_and_an_empty_one_has_no_groups():
@@ -254,13 +254,13 @@ console.log(JSON.stringify(statusFact({json.dumps(task)})));
 
 def test_the_title_bar_shows_one_short_fact_beside_the_status():
     items = [{"state": "done"}, {"state": "done"}, {"state": "blocked"}, {"state": "planned"}]
-    assert _run_status_fact({"status": "EXPLORING", "items": items}) == {"text": "2/4 done", "running": False}
-    assert _run_status_fact({"status": "EXPLORING", "items": items, "plan_runs": ["explorer", "reviewer"]}) == \
+    assert _run_status_fact({"run": "running", "items": items}) == {"text": "2/4 done", "running": False}
+    assert _run_status_fact({"run": "running", "items": items, "plan_runs": ["explorer", "reviewer"]}) == \
         {"text": "explorer, reviewer working", "running": True}
-    assert _run_status_fact({"status": "EXPLORING", "active_run": {"role": "planner"}}) == {"text": "planner working", "running": True}
+    assert _run_status_fact({"run": "running", "active_run": {"role": "planner"}}) == {"text": "planner working", "running": True}
     # no entry counts, and a resolved task needs no progress
-    assert _run_status_fact({"status": "RESOLVED", "items": items}) == {"text": "", "running": False}
-    assert _run_status_fact({"status": "EXPLORING", "total_entries": 9}) == {"text": "", "running": False}
+    assert _run_status_fact({"run": "closed", "outcome": "RESOLVED", "items": items}) == {"text": "", "running": False}
+    assert _run_status_fact({"run": "running", "total_entries": 9}) == {"text": "", "running": False}
 
 
 def _run_cost_fact(task):

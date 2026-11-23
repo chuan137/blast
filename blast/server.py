@@ -43,10 +43,11 @@ Dashboard (one server serves every project of the home):
                                     one of the project's roots (or absolute inside one); hidden
                                     paths, binaries and files over 512 KB are refused
     POST /api/items/<reply|approve|resolve|reject|retry|retry-comment|drop>
-                                   {"project", "task", "item", "summary"? (reply), "reason"? (reject, drop),
+                                   {"project", "task", "item", "summary"? (reply, report: {"title", "points"} or a note,
+                                    whose line 1 is the title), "reason"? (reject, drop),
                                     "note"? (retry, resolve), "open"? (reply: a comment on a thread root), "author"?}  -> same core calls and refusals as
                                    blast bb reply|approve|reject|retry|drop; a refusal is a 409 with "next"
-    POST /api/tasks/resolve        {"project", "task", "status"?, "summary"?, "author"?}
+    POST /api/tasks/resolve        {"project", "task", "outcome"?, "summary"? ({"title", "points"} or a note), "author"?}
     POST /api/tasks/config         {"project", "task", "state"? ("start"|"pause"|"resume"), "max_cost_usd"?,
                                     "max_attempts"? (number or null), "models"? ({role: model}),
                                     "add_tags"?, "remove_tags"?, "author"?}  -> one board record per change
@@ -88,7 +89,7 @@ from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
 from .core import config, liveness
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmbedder
-from .core.projects import Project, ProjectError, UnknownProjectError, legacy_board, list_projects, load_project
+from .core.projects import Project, ProjectError, UnknownProjectError, list_projects, load_project
 from .core.settings import DIRECTORS
 
 log = logging.getLogger("blast.server")
@@ -374,9 +375,8 @@ class _Handler(BaseHTTPRequestHandler):
         out = []
         for p in list_projects(self.server.home):
             tasks, _ = dashboard.cached_fold(p)
-            out.append(p.to_dict() | {"open_tasks": sum(1 for t in tasks if t["status"] == "EXPLORING")})
-        legacy = legacy_board(self.server.home)
-        self._json(200, {"projects": out, "legacy_board": str(legacy) if legacy else None})
+            out.append(p.to_dict() | {"open_tasks": sum(1 for t in tasks if t["run"] != "closed")})
+        self._json(200, {"projects": out})
 
     def _state(self) -> None:
         srv = self.server
@@ -635,7 +635,7 @@ class _Handler(BaseHTTPRequestHandler):
         b, p = self._task_body()
         self._task_action(
             p, dashboard.resolve_task, task=b["task"],
-            status=b.get("status", "RESOLVED"),
+            outcome=b.get("outcome", "RESOLVED"),
             summary=b.get("summary"), author=str(b.get("author", "human")),
         )
 
@@ -643,7 +643,8 @@ class _Handler(BaseHTTPRequestHandler):
         """A person's item action: the same engine calls and refusals as the blast bb command."""
         from .agents.traits import default_role_traits
         from .cli import _item_hint, next_step
-        from .core import BlastEngine, TaskClosedError, TurnOrderError
+        from .core import BlastEngine, TaskClosedError
+        from .core.common import summary_text
         from .core.items import HUMAN_ROLE, ItemRejected, items_of
         b, p = self._task_body()
         key = b.get("item")
@@ -651,8 +652,12 @@ class _Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "missing item")
         author = str(b.get("author") or "human")
 
-        def text(name: str, need: bool) -> str:
+        def text(name: str, need: bool) -> Any:
             v = b.get(name)
+            if name == "summary" and isinstance(v, dict):  # {"title", "points"}: the engine validates it
+                if need and not str(v.get("title") or "").strip():
+                    raise HTTPError(400, f"{action} needs a summary title")
+                return v
             if v is not None and not isinstance(v, str):
                 raise HTTPError(400, f"{name} must be a string")
             v = (v or "").strip()
@@ -695,7 +700,8 @@ class _Handler(BaseHTTPRequestHandler):
                     task = eng.get_blackboard_state()["tasks"][tid]
                     cur = items_of(task["entries"]).get(key)
                     if cur is not None and cur.role == HUMAN_ROLE and not cur.next:
-                        nxt = guess_next(self.server.next_engine, summary, candidates(task, key))
+                        nxt = guess_next(self.server.next_engine, summary_text(summary) if isinstance(summary, dict)
+                                         else summary, candidates(task, key))
                 eid = eng.report_item(tid, key, summary, roles=default_role_traits(), author=author,
                                       form=form or None, next_=nxt)
             elif action == "reject":
@@ -719,7 +725,7 @@ class _Handler(BaseHTTPRequestHandler):
                 eid = eng.retry_item(tid, key, author=author, prompt=text("note", False) or None)
             else:
                 eid = eng.drop_items(tid, [key], text("reason", True), author=author)
-        except (TurnOrderError, TaskClosedError, ItemRejected) as e:
+        except (TaskClosedError, ItemRejected) as e:
             nxt = None
             try:
                 tasks = eng.get_blackboard_state()["tasks"]
@@ -939,10 +945,6 @@ def main(argv=None) -> None:
         sys.exit(1)
     log.info("serving on %s (blast home: %s, projects: %s)", server.url, server.home,
              ", ".join(p.id for p in list_projects(server.home)) or "none yet")
-    legacy = legacy_board(server.home)
-    if legacy:
-        log.warning("%s is a pre-project board and is not shown; move it into a project with "
-                    "`blast project migrate <id> --root <repo dir>`", legacy)
     if args.host in ("0.0.0.0", "::", ""):
         ip = lan_address()
         log.warning("reachable from your local network%s; there is no auth, so anyone on it can "

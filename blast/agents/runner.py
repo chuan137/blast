@@ -482,7 +482,7 @@ def _execute(
 
 def _prior_session_total(eng: Any, task: str, sid: str) -> float:
     """What session ``sid`` had cost before this run: the highest ``session_total_cost_usd`` of its
-    earlier AGENT_FINISHED on the task (any item), else the highest ``cost_usd`` (a legacy or
+    earlier AGENT_FINISHED on the task (any item), else the highest ``cost_usd`` (a
     proxy-recovered finish)."""
     try:
         entries = eng.get_blackboard_state(task).get("entries") or []

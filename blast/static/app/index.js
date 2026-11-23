@@ -12,6 +12,7 @@ import { Stream } from './stream.js';
 import * as store from './store.js';
 import * as lib from './lib/index.js';
 import { TagChips, Constraints, Options, FileTabs, ThemeIcon } from './chrome.js';
+import { RefChips } from './file-link.js';
 import { ItemView, ItemCrumb } from './item-view.js';
 import { Composer } from './composer.js';
 import { RightTimeline, RightTabs } from './right-timeline.js';
@@ -44,6 +45,8 @@ window.blastUI = {
   },
   renderTags(container, props) { render(html`<${TagChips} ...${props} />`, container); },
   renderConstraints(container, props) { render(html`<${Constraints} ...${props} />`, container); },
+  // A task's typed source refs (projects.md §4.8): props { refs, ctx }
+  renderRefs(container, props) { render(html`<${RefChips} ...${props} />`, container); },
   renderOptions(container, options) { render(html`<${Options} options=${options} />`, container); },
   renderTabs(container, props) { render(html`<${FileTabs} ...${props} />`, container); },
   renderThemeIcon(container, dark) { render(html`<${ThemeIcon} dark=${dark} />`, container); },
