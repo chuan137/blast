@@ -655,25 +655,23 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   assert.equal(rt.querySelectorAll('.rt-art').length, 2);
   assert.ok(!/This item/.test(rt.textContent));
 
-  // Form chips, expandable long fields, owes hint, facts, summary; N=0 renders none of them
+  // The verdict icon (no pill, no findings), owes hint, run numbers in the head, summary; N=0 renders none of them
   const row = (o) => ({ kind: 'item', key: 'a', title: 'Audit', role: 'explorer', st: 'done', meta: '1m', accept: '', preview: '', tone: '', count: 0, open: false, question: false, ...o });
   ui.renderRightTimeline(rt, { needs: null, summary: '1/2 done · $0.83 · 1m', taskId: 'tC', artifacts: [], onOpen() {}, onOpenFile() {}, rows: [
-    row({ chips: [{ k: 'verdict', v: 'pass', tone: 'pass' }], longs: [{ k: 'findings', html: '<ul><li>one</li></ul>' }], facts: [{ k: 'dur', v: '48s' }, { k: 'cost', v: '$0.83' }] }),
+    row({ verdict: { v: 'pass', tone: 'pass', icon: '✓' }, facts: [{ k: 'replies', v: '2 replies' }] }),
     row({ key: 'b', st: 'running', owes: ['verdict'], open: true }),
-    row({ key: 'c', chips: [], longs: [], facts: [], owes: [] })] });
+    row({ key: 'c', verdict: null, facts: [], owes: [] })] });
   await tick();
   assert.equal(rt.querySelector('.rt-summary').textContent, '1/2 done · $0.83 · 1m');
   const items = rt.querySelectorAll('.msg.is-row');
-  assert.equal(items[0].querySelector('.rt-chip.is-pass').textContent, 'verdict: pass');
-  assert.equal(items[0].querySelector('.rt-facts').textContent, '48s$0.83');
-  assert.ok(!items[0].querySelector('.rt-form-body'));
-  const lb = items[0].querySelector('.rt-long'); assert.equal(lb.textContent, 'findings ▸');
-  lb.click(); await tick();
-  assert.equal(rt.querySelector('.rt-form-body li').textContent, 'one');
-  assert.equal(rt.querySelector('.rt-long').textContent, 'findings ▾');
+  const vd = items[0].querySelector('.msg-head .msg-verdict.is-pass');
+  assert.equal(vd.textContent, '✓'); assert.equal(vd.getAttribute('title'), 'verdict: pass');
+  assert.ok(!items[0].querySelector('.rt-chip, .rt-long, .rt-form'), 'no pills on a row');
+  assert.equal(items[0].querySelector('.rt-facts').textContent, '2 replies');
+  assert.ok(!items[0].querySelector('.msg-stats'), 'a run\'s numbers are not on the timeline');
   assert.equal(rt.querySelector('.msg.is-row.is-open .rt-owes').textContent, 'owes: verdict');
   assert.ok(!rt.querySelector('.rt-cnt'), 'no standalone open line');
-  for (const sel of ['.rt-form', '.rt-facts', '.rt-owes', '.rt-acc', '.rt-pv']) assert.ok(!items[2].querySelector(sel), 'N=0: ' + sel);
+  for (const sel of ['.msg-verdict', '.msg-stats', '.rt-facts', '.rt-owes', '.rt-acc', '.rt-pv']) assert.ok(!items[2].querySelector(sel), 'N=0: ' + sel);
   ui.renderRightTimeline(rt, { needs: null, rows: [], artifacts: [], onOpen() {}, onOpenFile() {} }); await tick();
   assert.ok(!rt.querySelector('.rt-summary'));
 

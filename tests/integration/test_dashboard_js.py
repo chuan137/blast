@@ -132,7 +132,7 @@ console.log(JSON.stringify({{
     assert "why" not in b["planner@init"]["bodyHtml"]
     assert b["audit"]["st"] == "done" and "subtracts &lt;b&gt;" in b["audit"]["bodyHtml"]
     assert [f["path"] for f in b["audit"]["files"]] == ["refs/t4.4-handoff.md"]   # a done step shows its file icons, bare, on its first line
-    assert b["audit"]["meta"] == "12:00 AM" and b["audit"]["metaTip"].startswith("10s · $0.020") and b["audit"]["title"] == "Audit calc.py"
+    assert b["audit"]["meta"] == "12:00 AM" and b["audit"]["stats"] == "10s · $0.020" and b["audit"]["title"] == "Audit calc.py"
     assert b["fix"]["st"] == "running" and b["fix"]["running"] and "diting calc.py" in b["fix"]["bodyHtml"]
     assert b["fix"]["tag"] == "working"
     assert b["check"]["st"] == "planned" and b["check"]["meta"] == ""
@@ -1386,7 +1386,7 @@ console.log(JSON.stringify({
 
 
 def test_right_timeline_form_facts_and_artifacts():
-    """t43: compactTimeline carries form chips / long fields / owes / facts; taskArtifacts drops diffs and names the item."""
+    """t43: compactTimeline carries the verdict icon / owes / facts (replies, after); taskArtifacts drops diffs and names the item."""
     task = {"id": "t43", "run": "running", "events": [], "turns": [{"entries": []}],
             "items": [
                 {"key": "rev", "title": "Review", "role": "reviewer", "state": "done", "after": [], "result": "ok",
@@ -1397,6 +1397,7 @@ def test_right_timeline_form_facts_and_artifacts():
                  "form": {"fields": [{"name": "verdict", "fill": "agent"}, {"name": "files", "fill": "creator"}], "values": {}}},
                 {"key": "bare", "title": "Bare", "role": "explorer", "state": "ready", "after": []},
                 {"key": "p2", "title": "P2", "role": "explorer", "state": "ready", "after": []},
+                {"key": "live", "title": "Live", "role": "explorer", "state": "running", "after": [], "constraints": ["Verify it"], "result": "earlier try"},
             ],
             "runs": [{"item": "rev", "role": "reviewer", "author": "x", "started_at": 100, "finished_at": 150, "model": "claude-opus-5-5", "outcome": "ok", "cost_usd": 0.83},
                      {"item": "rev", "role": "reviewer", "author": "x", "started_at": 200, "finished_at": 210, "model": "claude-opus-5-5", "outcome": "ok"}]}
@@ -1408,16 +1409,17 @@ console.log(JSON.stringify({{ rows, summary: timelineSummary(t), arts: taskArtif
   withDiff: mk('rev', {{ diff_ref: 'refs/t43/rev.diff', files: ['a'], added: 1, deleted: 0 }}).map(a => [a.path, a.diff, a.item]) }}));
 """)
     rev = res["rows"]["rev"]
-    assert [c["k"] for c in rev["chips"]] == ["verdict"] and rev["chips"][0]["tone"] == "pass"
-    assert [x["k"] for x in rev["longs"]] == ["findings"] and "<li>" in rev["longs"][0]["html"]
-    facts = {f["k"]: f["v"] for f in rev["facts"]}
-    assert facts["dur"] == "1m" and facts["cost"] == "$0.83" and facts["model"] == "opus" and facts["turns"] == "2 turns"
+    assert rev["verdict"] == {"v": "pass", "tone": "pass", "icon": "✓"}
+    assert "chips" not in rev and "longs" not in rev, "findings (and any other output field) stay in the thread, not on the row"
+    assert rev["facts"] == [], "a run's numbers (model, duration, cost, turns) are not on the timeline"
     assert rev["accept"] == ""
     impl = res["rows"]["impl"]
     assert impl["owes"] == ["verdict"] and impl["facts"] == [{"k": "after", "v": "after p2"}] and impl["accept"] == "Do it"
     bare = res["rows"]["bare"]
-    assert bare["facts"] == [] and bare["chips"] == [] and bare["longs"] == [] and bare["owes"] == []
-    assert res["summary"] == "1/4 done · $0.83 · 1m"
+    assert bare["facts"] == [] and bare["verdict"] is None and bare["owes"] == []
+    live = res["rows"]["live"]
+    assert live["st"] == "running" and live["accept"] == "" and live["preview"] == "", "a working item shows no text under its title"
+    assert res["summary"] == "1/5 done · $0.83 · 1m"
     assert all(not a["diff"] for a in res["arts"])
     assert res["withDiff"] == [["refs/t43/rev.diff", True, "rev"]], "threadArtifacts keeps diffs for its callers"
 

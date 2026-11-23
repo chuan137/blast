@@ -37,6 +37,7 @@ export function SpeakerName({ speaker: sp }) {
 //   title:{text, href, onOpen, tip} | null,
 //   leadHtml (clamped text) | bodyHtml (full text) | body (vnode), quoteHtml (a quoted block), attach (vnode),
 //   facts:[{k,v}], files, counts, foldMeta, kind:{label}, model (board entries),
+//   stats (muted numbers in the head, after the time: 'sonnet-5-5 · 48s · $0.83'),
 //   meta (a muted line of details, on hover), metaTip,
 //   onOpen (the whole row opens the thread), tools:[{icon, label, title, act, onClick}], children (vnode), attrs (extra DOM attributes) }
 export function Message({ model: m, ctx }) {
@@ -100,6 +101,7 @@ export function Message({ model: m, ctx }) {
         ${m.kind ? html`<span class="msg-kind">${m.kind.label}</span>` : null}
         ${m.model ? html`<span class="msg-model" title="Model that wrote this">${m.model}</span>` : null}
         ${m.cont ? null : timeEl}
+        ${m.stats ? html`<span class="msg-stats">${m.stats}</span>` : null}
         ${m.badge ? html`<span class=${cx('msg-badge', m.badge.cls)} title=${m.badge.title || null}>${m.badge.label}</span>` : null}
         ${(m.chips || []).map((c, i) => html`<span key=${i} class=${cx('msg-chip', c.cls)} title=${c.tip || null}>${c.label}${c.code ? html` <code>${c.code}</code>` : null}</span>`)}
         ${m.headExtra || null}

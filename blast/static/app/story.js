@@ -62,8 +62,8 @@ export function StoryBlock({ model: m, ctx }) {
   if (th && th.label) chips.push({ label: th.label, cls: 'is-replies', tip: th.lastTs ? 'last reply ' + fmtClock(th.lastTs) : null });
   if (th && th.note) chips.push({ label: th.note, cls: 'is-blue' });
   if (m.res) m.res.chips.forEach((x) => chips.push({ label: x.label, code: x.sha, cls: cx('is-' + x.kind, x.cls), tip: x.tip }));
-  const badge = m.running ? { label: html`<${Icon} name="dots" />`, cls: 'is-' + m.st, title: m.stateTip }
-    : m.mark && m.st !== 'done' ? { label: m.mark, cls: 'is-' + m.st, title: m.stateTip } : null;
+  // a running item says so once, in its `working` chip (models.js tag): no dots badge beside it
+  const badge = m.mark && m.st !== 'done' && !m.running ? { label: m.mark, cls: 'is-' + m.st, title: m.stateTip } : null;
   const diff = m.diff ? html`<button type="button" class="msg-diff" data-diff=${m.diff.item} title="Open this diff in the Changes tab"
     onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="dv-a">+${m.diff.added}</span> <span class="dv-d">−${m.diff.deleted}</span></button>` : null;
   const attach = (m.files && m.files.length) || diff || m.res ? html`<div class="msg-attach">
@@ -75,7 +75,7 @@ export function StoryBlock({ model: m, ctx }) {
   if (m.acts && m.acts.session) tools.push({ icon: 'copy', title: 'Copy session: ' + m.acts.session, act: 'session', onClick: () => ctx.copyText(m.acts.session) });
   if (m.diff) tools.push({ icon: 'file', title: 'Open this diff in the Changes tab', act: 'diff', onClick: () => ctx.openDiff(m.diff.item) });
   const model = {
-    speaker, eid: m.eid, anchors: m.anchors, isNew: m.isNew, time: m.meta, timeTitle: m.metaTip,
+    speaker, eid: m.eid, anchors: m.anchors, isNew: m.isNew, time: m.meta, timeTitle: m.metaTip, stats: m.stats,
     cls: cx('is-item', 'st-' + m.st, m.ready && 'is-ready', m.result && 'is-result', m.logic && 'is-logic', m.cls),
     attrs: { title: m.tip, ...(m.attrs || {}) }, badge, chips,
     title: { text: m.title, onOpen: () => ctx.openItem(m.key) },

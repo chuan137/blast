@@ -331,8 +331,11 @@
     .msg-main { min-width: 0; }
     .msg-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; line-height: 20px; }
     .msg-name { min-width: 0; font-weight: 700; color: var(--hue); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .msg-via, .msg-kind, .msg-time, .msg-decl { flex-shrink: 0; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
-    .msg-time { font-variant-numeric: tabular-nums; }
+    .msg-via, .msg-kind, .msg-time, .msg-stats, .msg-decl { flex-shrink: 0; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
+    .msg-time, .msg-stats { font-variant-numeric: tabular-nums; }
+    /* an item's operation data (model, duration, cost): in the head beside the time; no space until the row is hovered or focused */
+    .msg-stats { display: none; }
+    .msg:hover > .msg-main > .msg-head .msg-stats, .msg:focus-within > .msg-main > .msg-head .msg-stats { display: block; }
     .msg-model, .msg-id { flex-shrink: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-small); color: var(--text-faint); white-space: nowrap; }
     .msg-id { margin-left: auto; opacity: 0; transition: opacity .15s, color .15s; }
     .msg:hover .msg-id, .msg-id:focus-visible { opacity: 1; }
@@ -360,6 +363,8 @@
     .msg-text, .msg-quote { overflow-wrap: anywhere; }
     .msg-text { position: relative; max-height: calc(1.55em * 6); overflow: hidden; margin-top: 2px; font-size: var(--fs-body); line-height: 1.55; color: var(--text-main); user-select: text; }
     .msg-title + .msg-text { margin-top: 0; }
+    /* on the main thread an item's report is greyer than its title (a form card keeps full ink) */
+    .stream .msg.is-item > .msg-main > .msg-text:not(.msg-card) { color: var(--text-sub); }
     .msg-text.is-full { max-height: none; overflow: visible; }
     .msg-text .rich p, .msg-text p { margin: 0; }
     .msg-text .rich > * + * { margin-top: 6px; }
@@ -471,6 +476,15 @@
     .msg.is-folded .msg-main { flex-wrap: nowrap; }
     .msg.is-row { cursor: pointer; }
     .msg.is-row.is-open { background: var(--bg-elevated); box-shadow: inset 3px 0 0 var(--accent-blue); }
+    /* the Timeline is quiet: the avatar keeps the role's colour; names, status pills, the open mark and a passing verdict go neutral; what needs you (amber) and a failure stay coloured */
+    .rt-list .msg-name { color: var(--text-sub); }
+    .rt-list .msg-badge:is(.is-done, .is-green, .is-running, .is-blue) { --c: var(--text-faint); }
+    .rt-list .msg.is-row.is-open { box-shadow: inset 3px 0 0 var(--text-faint); }
+    .rt-list .msg-verdict.is-pass, .rt-list .msg-verdict.is-warn { color: var(--text-sub); background: var(--bg-elevated); }
+    /* name, status, title, then the time at the end of the line; the full-width lines (acceptance, preview, owes, facts) stay below */
+    .rt-list .msg.is-compact .msg-time { order: 1; }
+    .rt-list .msg.is-compact .msg-main > :not(.msg-head):not(.msg-title) { order: 2; }
+    .rt-list .msg.is-compact .msg-title { font-weight: 400; }
     .msg.is-nested { margin-left: calc(var(--depth, 0) * 14px - 8px); }
     .msg.is-planned .msg-title { color: var(--text-sub); font-weight: 500; }
     .rt-fold { width: 16px; padding: 0; font-size: var(--fs-meta); line-height: 1; text-align: center; color: var(--text-sub); cursor: pointer; flex-shrink: 0; }
@@ -1036,14 +1050,7 @@
     .rt-art b { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 500; color: var(--text-main); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .rt-art-from { margin-left: auto; color: var(--text-faint); font-size: 11px; white-space: nowrap; }
     .rt-summary { margin: 6px 14px 0; padding: 5px 8px; font-size: 11.5px; color: var(--text-sub); background: var(--bg-elevated); border-radius: 6px; font-variant-numeric: tabular-nums; }
-    .rt-form, .rt-facts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; min-width: 0; }
-    .rt-chip { font: inherit; font-size: 11px; line-height: 1.5; padding: 0 7px; border-radius: 999px; color: var(--text-sub); background: var(--bg-surface); border: 1px solid var(--border-medium); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .rt-chip b { font-weight: 600; color: var(--text-main); }
-    .rt-chip.is-pass b { color: var(--accent-green); } .rt-chip.is-fail b { color: var(--accent-red, #dc2626); } .rt-chip.is-warn b { color: var(--accent-amber); }
-    button.rt-long { cursor: pointer; } button.rt-long:hover, .rt-long.is-on { color: var(--text-main); border-color: var(--text-faint); background: var(--bg-elevated); }
-    .rt-form-body { margin-top: 6px; padding: 6px 8px; font-size: 12px; line-height: 1.5; color: var(--text-main); background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 6px; cursor: default; max-height: 320px; overflow: auto; }
-    .rt-form-k { font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-faint); margin-bottom: 2px; }
-    .rt-form-body p { margin: 0 0 6px; } .rt-form-body ul, .rt-form-body ol { margin: 0 0 6px; padding-left: 18px; }
+    .rt-facts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; min-width: 0; }
     .rt-owes { margin-top: 2px; font-size: 11.5px; font-style: italic; color: var(--text-faint); }
     .rt-fact { font-size: 11px; color: var(--text-faint); }
     .rt-fact + .rt-fact::before { content: '·'; margin-right: 4px; }

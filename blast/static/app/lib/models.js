@@ -4,7 +4,7 @@
 import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
-import { formShowVal, formTone, threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
+import { OUTCOME_ICON, fmtSpan, formShowVal, formTone, threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
 import { hasCard, cardOpen } from './cards.js';
 const { FOLDED, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
 const { cleanLead, escapeHtml, hasRef, renderInline, renderLead, renderRich, splitSummary, summaryPoints, summaryText, summaryTitle } = T;
@@ -69,7 +69,6 @@ export function renderPlanTail(task) {
 
 // First semantic outcome field of a done item (pass / fail / warn, e.g. verdict=pass|fail, recommendation=rework),
 // rendered inline as a tiny icon right before the `↳` output text on the main timeline. null when none.
-var OUTCOME_ICON = { pass: '✓', fail: '✕', warn: '!' };
 export { formShowVal, formTone };
 export function storyOutcome(it) {
   var f = it.form; if (!f) return null;
@@ -155,18 +154,19 @@ export function renderStoryBlock(task, b, opts) {
   }
 
 
-  var meta = [], metaTip = [];
+  var meta = [], stats = [];
   if (runs.length) {
     var secs = 0, timed = false;
     runs.forEach(function(r) {
       if (r.finished_at && r.started_at) { secs += r.finished_at - r.started_at; timed = true; }
     });
     meta.push(fmtClock(b.firstStart || runs[0].started_at || run.started_at));   // first run: where the block sits   // the row shows only the time; the rest is its hover
-    if (timed) metaTip.push(Math.round(secs) + 's');
+    // the head's numbers (blocks.js `stats`), next to the time: model · duration · cost · attempts, the order of a turn's own line
+    if (run && runModelName(run)) stats.push(runModelName(run));
+    if (timed && fmtSpan(secs)) stats.push(fmtSpan(secs));
     // the item's cost comes from the stored fold (the total across its attempts), not summed from runs here
-    if (typeof it.cost_usd === 'number' && it.cost_usd > 0) metaTip.push('$' + it.cost_usd.toFixed(3));
-    if (runs.length > 1) metaTip.push(runs.length + ' attempts');
-    if (run && runModelName(run)) metaTip.push(runModelName(run));
+    if (typeof it.cost_usd === 'number' && it.cost_usd > 0) stats.push('$' + it.cost_usd.toFixed(3));
+    if (runs.length > 1) stats.push(runs.length + ' attempts');
   } else if (b.ts && st !== 'planned' && st !== 'you') {
     meta.push(fmtClock(b.ts));   // no run of its own (a report written outside a run): when it said it
   }
@@ -200,7 +200,7 @@ export function renderStoryBlock(task, b, opts) {
     ask: question ? { name: asker.role || '', hue: asker.role && ROLE_HUE[asker.role] || 'var(--text-sub)',
       verb: st === 'done' ? 'asked' : 'asks you' } : null,
     tag: question ? '' : isResult && resultTitle ? 'result' : tag || '', bad: bad ? run.outcome : '',
-    meta: meta.join(' · '), metaTip: metaTip.join(' · '), bodyHtml: body, answer: answer,
+    meta: meta.join(' · '), stats: stats.join(' · '), bodyHtml: body, answer: answer,
     actions: actionsModel,
     diff: !isResult && it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,

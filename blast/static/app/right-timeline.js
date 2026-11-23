@@ -26,20 +26,7 @@ export function NeedsYou({ needs, onOpen, compact }) {
   </div>`;
 }
 
-const formKey = (taskId, r, k) => 'rt-form:' + taskId + ':' + r.key + ':' + k;
-function formLine(r, taskId) {
-  const chips = r.chips || [], longs = r.longs || [];
-  if (!chips.length && !longs.length) return null;
-  return html`<div class="rt-form">
-    ${chips.map((c) => html`<span key=${c.k} class=${cx('rt-chip', c.tone && 'is-' + c.tone)} data-field=${c.k}>${c.k}: <b>${c.v}</b></span>`)}
-    ${longs.map((x) => { const k = formKey(taskId, r, x.k), on = expand.get(k) === true;
-      return html`<button type="button" key=${x.k} class=${cx('rt-chip', 'rt-long', on && 'is-on')} data-field=${x.k} aria-expanded=${String(on)}
-        onClick=${(e) => { e.stopPropagation(); expand.set(k, expand.peek(k) !== true); }}>${x.k} ${on ? '▾' : '▸'}</button>`; })}
-  </div>`;
-}
-
-function Row({ r, onOpen, fold, taskId }) {
-  const longs = r.longs || [];
+function Row({ r, onOpen, fold }) {
   if (r.kind === 'group') {
     return html`<div class="rt-group" title="Feature group"><span class="rt-group-n">${r.name}</span><span class="rt-group-c">${r.count}</span></div>`;
   }
@@ -48,11 +35,12 @@ function Row({ r, onOpen, fold, taskId }) {
     return html`<${Message} model=${model} ctx=${{}} />`;
   }
   const tone = MARK_TONE[r.st] || '';
+  const facts = r.facts || [];   // replies and what it waits for; a run's numbers (model, duration, cost) are on the main thread's rows
   const hue = ROLE_HUE[r.role] || 'var(--text-faint)';
   const badge = r.question
     ? { label: r.st === 'done' ? '✓' : r.st === 'dropped' ? '–' : '!', cls: 'is-' + (r.st === 'done' ? 'done' : r.st === 'dropped' || r.st === 'blocked' ? 'off' : 'open'),
       title: r.st === 'done' ? 'Resolved' : 'Waits for your answer' }
-    : r.st === 'done' ? null : { label: r.st === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[r.st] || '○', cls: tone && 'is-' + tone };
+    : r.st === 'done' || r.st === 'running' ? null : { label: ITEM_MARK[r.st] || '○', cls: tone && 'is-' + tone };   // a running row says `working` in its time slot
   const model = {
     speaker: r.question ? { person: true, name: 'You', title: 'human' } : { person: false, name: r.role || 'item', hue, title: r.role || 'item' },
     compact: true, eid: null, cls: cx('is-row', r.open && 'is-open', r.st === 'planned' && 'is-planned', r.depth && 'is-nested'),
@@ -60,16 +48,17 @@ function Row({ r, onOpen, fold, taskId }) {
     attrs: { role: 'button', tabindex: 0, 'data-key': r.key, 'data-depth': r.depth || 0, 'aria-expanded': r.kids ? String(!fold.folded) : null,
       onClick: () => onOpen(r.key), onKeyDown: (e) => { if (e.key === 'Enter') onOpen(r.key); } },
     time: r.meta, badge,
-    headExtra: r.kids ? html`<button type="button" class="rt-fold" title=${fold.folded ? 'Show the ' + r.kids + ' inside' : 'Fold the ' + r.kids + ' inside'}
-        onClick=${(e) => { e.stopPropagation(); fold.toggle(); }}>${fold.folded ? '▸' : '▾'}</button>` : null,
+    // a reviewer's verdict is an icon (no pill); a container carries its fold button
+    headExtra: r.verdict || r.kids ? html`${r.verdict ? html`<i class=${'msg-verdict is-' + r.verdict.tone} data-field="verdict" title=${'verdict: ' + r.verdict.v}
+        aria-label=${'verdict: ' + r.verdict.v}>${r.verdict.icon}</i>` : null}
+      ${r.kids ? html`<button type="button" class="rt-fold" title=${fold.folded ? 'Show the ' + r.kids + ' inside' : 'Fold the ' + r.kids + ' inside'}
+        onClick=${(e) => { e.stopPropagation(); fold.toggle(); }}>${fold.folded ? '▸' : '▾'}</button>` : null}` : null,
     title: { text: r.title, tip: r.title },
     body: html`${r.accept ? html`<div class="rt-acc" title="Acceptance: the item's first constraint">${r.accept}</div>` : null}
       ${r.preview ? html`<div class=${cx('rt-pv', r.tone && 'is-' + r.tone)}>${r.preview}</div>` : null}
-      ${formLine(r, taskId)}
       ${r.owes && r.owes.length ? html`<div class="rt-owes">owes: ${r.owes.join(', ')}</div>` : null}
-      ${r.facts && r.facts.length ? html`<div class="rt-facts">${r.facts.map((f) => html`<span key=${f.k} class=${'rt-fact is-' + f.k}>${f.v}</span>`)}</div>` : null}
-      ${longs.filter((x) => expand.get(formKey(taskId, r, x.k)) === true).map((x) => html`<div key=${x.k} class="rt-form-body" data-field=${x.k}
-        onClick=${(e) => e.stopPropagation()}><div class="rt-form-k">${x.k}</div><div class="md" dangerouslySetInnerHTML=${{ __html: x.html }}></div></div>`)}`,
+      ${facts.length ? html`<div class="rt-facts">${facts.map((f) => html`<span key=${f.k} class=${'rt-fact is-' + f.k}>${f.v}</span>`)}</div>` : null}
+`,
   };
   return html`<${Message} model=${model} ctx=${{}} />`;
 }
@@ -113,7 +102,7 @@ export function RightTimeline({ needs, rows, artifacts, title, taskId, openKey, 
   const arts = (artifacts || []).filter((a) => !a.diff);
   const fold = (r) => { const k = 'fold:' + taskId + ':' + r.key; return { folded: expand.get(k) === true, toggle: () => expand.set(k, expand.peek(k) !== true) }; };
   return html`<div class="rt">
-    <div class="rt-list">${visibleRows(rows, taskId).map((r) => html`<${Row} key=${r.key} r=${r} onOpen=${onOpen} fold=${fold(r)} taskId=${taskId} />`)}</div>
+    <div class="rt-list">${visibleRows(rows, taskId).map((r) => html`<${Row} key=${r.key} r=${r} onOpen=${onOpen} fold=${fold(r)} />`)}</div>
     ${summary ? html`<div class="rt-summary">${summary}</div>` : null}
     ${sections(arts, openKey, taskId, title, onOpenFile)}
   </div>`;

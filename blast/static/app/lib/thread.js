@@ -727,22 +727,16 @@ const runSecs = function(runs) {
   return s;
 };
 
-// A done item's filled output fields for the right timeline: short values as chips, long ones as
-// expandable entries ({ k, html }). Creator-locked inputs and built-ins are left out.
-export function rowFormParts(it) {
-  const f = it.form;
-  if (!f) return { chips: [], longs: [] };
-  const vals = f.values || {}, locked = {};
-  (f.fields || []).forEach(function(x) { if (x.locked !== undefined ? x.locked : x.fill === 'creator') locked[x.name] = 1; });
-  const chips = [], longs = [];
-  Object.keys(vals).forEach(function(k) {
-    const v = vals[k];
-    if (locked[k] || v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) return;
-    const s = formShowVal(v);
-    if (s.length <= 40 && s.indexOf('\n') < 0) chips.push({ k: k, v: s, tone: formTone(k, s) });
-    else longs.push({ k: k, html: renderRich(s) });
-  });
-  return { chips: chips, longs: longs };
+// The glyph of an outcome tone: a verdict's icon on a row, a micro-icon in a message
+export const OUTCOME_ICON = { pass: '✓', fail: '✕', warn: '!' };
+
+// A done item's verdict (pass / fail) for the right timeline row, drawn as an icon: { v, tone, icon } or null.
+// The rest of its output (findings, recommendation, ...) is in the item's thread, not on the row.
+export function rowVerdict(it) {
+  const v = it.form && it.form.values ? it.form.values.verdict : undefined;
+  if (v === undefined || v === null || v === '') return null;
+  const s = formShowVal(v), tone = formTone('verdict', s);
+  return tone ? { v: s, tone: tone, icon: OUTCOME_ICON[tone] } : null;
 }
 
 // The one-line summary over the timeline: "6/6 done · $5.62 · 14m"; '' with no work items.
@@ -775,7 +769,7 @@ export function compactTimeline(task, openKey) {
   const rows = its.filter(function(it) { return it.state !== 'dropped' || it.key === openKey; }).map(function(it) {
     const c = counts[it.key] || { count: 0, queued: 0 };
     if (DIRECTOR_ROLES[it.role] && it.key !== openKey) {
-      return { kind: 'plan', key: it.key, text: it.result || it.title || it.key, st: storyState(it) };
+      return { kind: 'plan', key: it.key, text: it.title || it.key, st: storyState(it) };
     }
     const st = storyState(it);
     let preview = '', tone = '';
@@ -783,40 +777,33 @@ export function compactTimeline(task, openKey) {
     else if (it.waits_for === 'answer' && it.question) { preview = 'Asks: ' + it.question; tone = 'amber'; }
     else if (c.queued) preview = plural(c.queued, 'reply') + ' queued · runs after this turn';
     else if (c.pending && (it.state === 'ready' || it.state === 'waiting')) preview = plural(c.pending, 'reply') + ' waiting for its turn';
-    else if (it.result) { preview = it.result; tone = st === 'blocked' ? 'amber' : ''; }
+    else if (it.result && st === 'blocked') { preview = it.result; tone = 'amber'; }   // the reason it stops; a finished item's report stays in its thread
     else if (it.state === 'waiting') {
       const left = (it.after || []).filter(function(k) { const d = itemByKey(task, k); return !d || d.state !== 'done'; });
       preview = left.length ? 'waits for ' + left.map(title).join(', ') : 'waiting';
     } else if (it.state === 'ready') preview = 'ready to start';
     const meta = st === 'running' ? 'working' : st === 'planned' ? (it.state === 'ready' ? 'ready' : 'planned')
       : firstRun[it.key] ? fmtClock(firstRun[it.key]) : lastTs[it.key] ? fmtClock(lastTs[it.key]) : '';
-    const myRuns = ((task && task.runs) || []).filter(function(r) { return r && r.item === it.key; });
-    const parts = st === 'done' && it.role !== 'human' ? rowFormParts(it) : { chips: [], longs: [] };
+    const verdict = st === 'done' && it.role !== 'human' ? rowVerdict(it) : null;
     const owes = st !== 'done' && st !== 'dropped' && it.role !== 'human' && it.form
       ? (it.form.fields || []).filter(function(x) {
         return x.fill !== 'creator' && x.fill !== 'person' && !(x.locked !== undefined && x.locked) &&
           ((it.form.values || {})[x.name] === undefined || (it.form.values || {})[x.name] === '');
       }).map(function(x) { return x.name; }) : [];
     const facts = [];
-    const dur = fmtSpan(runSecs(myRuns));
-    if (dur) facts.push({ k: 'dur', v: dur });
-    if (typeof it.cost_usd === 'number' && it.cost_usd > 0) facts.push({ k: 'cost', v: fmtCost(it.cost_usd) });
-    const lastRun = myRuns[myRuns.length - 1];
-    const mdl = lastRun ? runModelName(lastRun).replace(/-\d.*$/, '') : '';
-    if (mdl) facts.push({ k: 'model', v: mdl });
-    if (myRuns.length > 1) facts.push({ k: 'turns', v: myRuns.length + ' turns' });
     if (c.discussionCount > 0) facts.push({ k: 'replies', v: plural(c.discussionCount, 'reply') });
     if (it.state === 'waiting') {
       const left = (it.after || []).filter(function(k) { const d = itemByKey(task, k); return !d || d.state !== 'done'; });
       if (left.length) facts.push({ k: 'after', v: 'after ' + left.join(', ') });
     }
     return {
+      // accept: a planned item says what it will check; once it works or ends, no text under its title
       // a question is the agent's to the person: no 'human' role pill
       kind: 'item', key: it.key, title: it.title || it.key, role: it.role === 'human' ? '' : it.role || 'agent', st: st, meta: meta,
       preview: preview.replace(/`/g, ''), tone: tone, count: c.count, open: it.key === openKey,
       question: it.role === 'human',  // its marker is the question badge: ? while open, ✓ once resolved
-      group: it.group || '', accept: st === 'done' || st === 'blocked' ? '' : acceptLine(it), parent: it.parent || '',
-      chips: parts.chips, longs: parts.longs, owes: owes, facts: facts,
+      group: it.group || '', accept: st === 'done' || st === 'blocked' || st === 'running' ? '' : acceptLine(it), parent: it.parent || '',
+      verdict: verdict, owes: owes, facts: facts,
     };
   });
   return nestRows(groupRows(rows));
