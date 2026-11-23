@@ -1454,3 +1454,63 @@ def test_the_card_can_be_answered_with_an_option_or_other_text(run, engine):
     code, _, err = run("bb", "report", "--item", key, "--summary", "q: my own", "--form-json", '{"q": "my own"}')
     assert code == 0, err
     assert _state(engine, key) == "done"
+
+
+def _fields(data):
+    return {f["name"]: f for f in data["fields"]}
+
+
+def test_show_item_shorthand_matches_item_option(run, engine):
+    _items_task(engine, Item("a", "Measure A", "explorer", goal="g", constraints=("c1",)))
+    _, short, err = run("bb", "show", "t1/a")
+    assert err == ""
+    _, long, _ = run("bb", "show", "t1", "--item", "a")
+    assert short == long and short.startswith("# t1 item a: Measure A")
+    _, js, _ = run("bb", "show", "t1/a", "--json")
+    assert json.loads(js)["item"] == "a"
+    _, planner, _ = run("bb", "show", "t1/" + PLANNER_KEY)
+    assert planner.startswith(f"# t1 item {PLANNER_KEY}")
+    code, _, err = run("bb", "show", "t1/zz")
+    assert code == 2 and "has no item 'zz'" in err
+
+
+def test_show_explorer_item_fields(run, engine):
+    _items_task(engine, Item("a", "Measure A", "explorer", goal="find it", constraints=("a table", "cite"),
+                             refs=({"type": "file", "value": "x.py"},)))
+    _, out, _ = run("bb", "show", "t1/a")
+    assert "Goal:\n  find it\nConstraints:\n- a table\n- cite" in out
+    assert "fields:\n  findings (output, " in out and "(unset)" in out
+    _, js, _ = run("bb", "show", "t1/a", "--json")
+    d = json.loads(js)
+    assert d["title"] == "Measure A" and d["goal"] == "find it" and d["constraints"] == ["a table", "cite"]
+    assert d["refs"][0]["value"] == "x.py" and d["state"] == "ready" and "work" in d
+    f = _fields(d)["findings"]
+    assert f["kind"] == "output" and isinstance(f["required"], bool) and f["value"] is None
+    run("bb", "report", "--summary", "Done.", "--field", "findings=12 MB", item="a")
+    _, js, _ = run("bb", "show", "t1/a", "--json")
+    assert _fields(json.loads(js))["findings"]["value"] == "12 MB"
+
+
+@pytest.mark.parametrize("role", ["implementer", "reviewer"])
+def test_show_role_items_list_required_and_optional(run, engine, role):
+    _items_task(engine, Item("w", "Work", role, goal="do it", constraints=("ok",)))
+    _, out, _ = run("bb", "show", "t1/w")
+    assert "fields:\n" in out and "(output, required" in out or "(output, optional" in out
+    _, js, _ = run("bb", "show", "t1/w", "--json")
+    fields = json.loads(js)["fields"]
+    assert fields and all(f["kind"] in ("input", "output") and isinstance(f["required"], bool) for f in fields)
+    assert any(f["kind"] == "output" for f in fields)
+    if role == "implementer":
+        assert _fields(json.loads(js))["pr"]["required"] is False
+    assert f"Goal:\n  do it" in out
+
+
+def test_show_planner_item_declaration_and_fields(run, engine):
+    _items_task(engine)
+    _, out, _ = run("bb", "show", "t1/" + PLANNER_KEY)
+    assert out.startswith(f"# t1 item {PLANNER_KEY}: Plan the task")
+    _, js, _ = run("bb", "show", "t1/" + PLANNER_KEY, "--json")
+    d = json.loads(js)
+    for k in ("title", "goal", "constraints", "refs", "fields", "directs", "work"):
+        assert k in d
+    assert d["title"] == "Plan the task"
