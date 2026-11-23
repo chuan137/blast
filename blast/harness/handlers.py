@@ -50,9 +50,16 @@ Result = Union[Sequence[Item], Close, Wait]
 
 _TITLES = {
     "start": "Plan the task",
-    "drained": "Re-plan: every item is done or dropped",
-    "stuck": "Handle blocked items",
-    "over_budget": "Close the task: it is over budget",
+    "drained": "Re-plan the task",
+    "stuck": "Unblock the task",
+    "over_budget": "Wrap up the task",
+}
+
+# why the director was added, as the item's goal: the title says what to do, the goal the trigger
+_GOALS = {
+    "drained": "Every item is done or dropped: add the next items, or close the task.",
+    "stuck": "Items are blocked, or the route stopped without a successor: unblock them.",
+    "over_budget": "The task is over budget: close it.",
 }
 
 # the word in a director key: why the director was added
@@ -188,7 +195,7 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     if len(title) > TITLE_MAX_CHARS:
         title = title[:TITLE_MAX_CHARS - 1].rsplit(",", 1)[0] + "…"
     return [Item(key=director_key(role, kind, held + 1), title=title,
-                 role=role, final=kind == "over_budget", why=reason)]
+                 role=role, final=kind == "over_budget", why=reason, goal=_GOALS.get(kind, ""))]
 
 
 def _conclusion(task: Mapping[str, Any]) -> str:

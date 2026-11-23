@@ -82,7 +82,7 @@ def test_stuck_carries_the_blocked_items_in_its_why():
     b.item("a").item("b", after=["a"]).blocked("a", "needs a token")
     [item] = fire(b)
     assert item.key == "planner@unblock-2" and not item.final
-    assert item.title == "Handle blocked items: a"
+    assert item.title == "Unblock the task: a"
     assert item.why == {"kind": "stuck", "basis_id": "t1.5",
                         "blocked": [{"key": "a", "reason": "needs a token", "role": "explorer"}]}
     json.dumps(item.why)  # plain data
@@ -92,7 +92,7 @@ def test_over_budget_adds_a_final_planner_with_the_blocked_items():
     b = Board(max_cost_usd=1.0).planned().item("a").item("b").blocked("b", "flaky").cost(2.0)
     [item] = fire(b)
     assert item.key == "planner@wrapup-2" and item.final
-    assert "over budget" in item.title
+    assert "Wrap up" in item.title
     assert item.why == {"kind": "over_budget", "basis_id": "t1#2",
                                    "blocked": [{"key": "b", "reason": "flaky", "role": "explorer"}]}
 
@@ -228,7 +228,7 @@ def test_a_done_item_whose_next_came_out_empty_calls_the_planner():
     b.item("merge", staged=True).add("REPORT", item="review", summary="fails", next=None, form={"verdict": "fail"})
     [item] = fire(b)
     assert item.key == "planner@unblock-2" and item.why["dead_ends"] == ["review"]
-    assert item.title == "Handle blocked items: review"
+    assert item.title == "Unblock the task: review"
 
 
 def test_a_done_item_that_never_had_a_next_is_no_dead_end():
