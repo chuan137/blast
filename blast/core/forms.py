@@ -58,6 +58,9 @@ class Field:
     kind: Optional[str] = None  # ref fields: one of REF_KINDS
     options: Tuple[str, ...] = ()  # choice fields
     recommended: Optional[str] = None
+    background: str = ""  # choice fields: why it is asked, with evidence (file:line); Markdown
+    option_notes: Optional[Dict[str, str]] = None  # choice fields: option -> its consequence, one line
+    allow_other: bool = False  # choice fields: a person may answer with free text instead of an option
     required: bool = False
     fill: str = "agent"
     locked: Optional[bool] = None  # None: locked when ``fill`` is creator
@@ -76,8 +79,13 @@ class Field:
                 raise ValueError(f"choice field {self.name!r} needs options")
             if self.recommended is not None and self.recommended not in self.options:
                 raise ValueError(f"field {self.name!r}: recommended {self.recommended!r} is not an option")
+            notes = self.option_notes or {}
+            if not isinstance(notes, Mapping) or any(k not in self.options or not isinstance(v, str) for k, v in notes.items()):
+                raise ValueError(f"field {self.name!r}: option_notes must map options to text")
         elif self.options:
             raise ValueError(f"field {self.name!r}: only choice fields have options")
+        if self.type != "choice" and (self.background or self.option_notes or self.allow_other):
+            raise ValueError(f"field {self.name!r}: background, option_notes and allow_other are for choice fields")
         if self.type == "ref":
             if self.kind is not None and self.kind not in REF_KINDS:
                 raise ValueError(f"field {self.name!r}: kind must be one of {', '.join(REF_KINDS)}, got {self.kind!r}")
@@ -258,6 +266,8 @@ def _check_scalar(f: Field, v: Any, errors: List[str], warnings: Optional[List[s
                         f"{f.name}: long prose wall ({len(s)} chars without bullets or headings); "
                         "prefer bold-lead bullets (`- **Point** — detail`) and nested sub-bullets")
     elif f.type == "choice":
+        if f.allow_other and isinstance(v, str) and v.strip():
+            return  # Other: the free text is the answer
         if v not in f.options:
             errors.append(f"{f.name}: {v!r} is not one of {', '.join(f.options)}")
     elif f.type == "number":

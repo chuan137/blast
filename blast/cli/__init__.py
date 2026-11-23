@@ -75,6 +75,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from blast.core.forms import Field
 
 from ..core import (
     BlastEngine,
@@ -1530,12 +1531,66 @@ def cmd_yield(args, eng):
            [f"yielded: {', '.join(keys)}; end the run now: you resume in this session with their forms."], item=key)
 
 
-def _ask_person(args, eng, tid: str, key: str, question: str) -> None:
+def questions_to_fields(raw: Any) -> List[Dict[str, Any]]:
+    """``blast bb ask --questions``: a JSON array of ``{id, text, background, options: [{value, note}],
+    recommended, allow_other}`` compiled to the person-filled choice fields of the card's form. Every
+    question needs its background and at least two options; ``allow_other`` defaults to true."""
+    if not isinstance(raw, list) or not raw:
+        raise CliError("--questions must be a non-empty JSON array of questions")
+    fields: List[Dict[str, Any]] = []
+    for i, q in enumerate(raw):
+        if not isinstance(q, dict):
+            raise CliError(f"--questions[{i}] must be an object, got {q!r}")
+        extra = sorted(set(q) - {"id", "text", "background", "options", "recommended", "allow_other"})
+        if extra:
+            raise CliError(f"--questions[{i}]: unknown attributes {', '.join(extra)}")
+        qid = q.get("id") or ""
+        if not str(q.get("text") or "").strip():
+            raise CliError(f"--questions[{i}] ({qid or '?'}): text is required")
+        if not str(q.get("background") or "").strip():
+            raise CliError(f"--questions[{i}] ({qid or '?'}): background is required: say why it is asked, with evidence (file:line)")
+        opts = q.get("options")
+        if not isinstance(opts, list) or len(opts) < 2:
+            raise CliError(f"--questions[{i}] ({qid or '?'}): give at least two options")
+        values: List[str] = []
+        notes: Dict[str, str] = {}
+        for o in opts:
+            v, n = (o, "") if isinstance(o, str) else ((o.get("value"), o.get("note") or "") if isinstance(o, dict) else (None, ""))
+            if not isinstance(v, str) or not v.strip():
+                raise CliError(f"--questions[{i}] ({qid or '?'}): an option is a text or {{value, note}}, got {o!r}")
+            values.append(v)
+            if n:
+                notes[v] = str(n)
+        rec = q.get("recommended")
+        if rec not in values:
+            raise CliError(f"--questions[{i}] ({qid or '?'}): recommended must be one of the options")
+        fld: Dict[str, Any] = {"name": qid, "type": "choice", "label": str(q["text"]).strip(),
+                               "background": str(q["background"]).strip(), "options": values, "recommended": rec,
+                               "required": True, "fill": "person"}
+        if notes:
+            fld["option_notes"] = notes
+        if q.get("allow_other", True):
+            fld["allow_other"] = True
+        try:
+            Field.from_dict(fld)
+        except ValueError as e:
+            raise CliError(f"--questions[{i}]: {e}")
+        fields.append(fld)
+    names = [f["name"] for f in fields]
+    if len(set(names)) != len(names):
+        raise CliError("--questions: ids must be unique")
+    return fields
+
+
+def _ask_person(args, eng, tid: str, key: str, question: str, fields: Optional[List[Dict[str, Any]]] = None) -> None:
     """A yield of one ``human`` child: a question card; the answer resumes this item's session."""
     taken = {it.key for it in items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).values()}
     title, goal = _title_goal(question)
     child = {"key": _derive_key(f"{key} ask {title}", taken), "title": title, "role": HUMAN_ROLE,
              "template": "human", "next": "done", **({"goal": goal} if goal else {})}
+    if fields:
+        child.pop("template")
+        child["form"] = {"fields": fields}
     keys = eng.yield_items(tid, key, [child], roles=_roles(), author=_author(args))
     _wrote(args, eng, tid, _last_yield(eng, tid, key),
            [f"asked a person: {keys[0]}; end the run now: you resume in this session with their answer."], item=key)
@@ -1552,7 +1607,13 @@ def cmd_ask(args, eng):
     question = (_text(" ".join(args.question)) if args.question else None) or ""
     if not question.strip():
         raise CliError("blast bb ask needs the question for a person")
-    _ask_person(args, eng, tid, key, question)
+    fields = None
+    if getattr(args, "questions", None) is not None:
+        try:
+            fields = questions_to_fields(json.loads(_text(args.questions) or ""))
+        except json.JSONDecodeError as e:
+            raise CliError(f"--questions is not valid JSON: {e}")
+    _ask_person(args, eng, tid, key, question, fields)
 
 
 def cmd_report(args, eng):
@@ -2389,7 +2450,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("ask", parents=[common],
                        help="yield one question card for a person; you resume in this session with their answer")
-    sp.add_argument("question", nargs="*", help="the question (or -, @file)")
+    sp.add_argument("question", nargs="*", help="the card's title and context (or -, @file)")
+    sp.add_argument("--questions", metavar="JSON|@FILE|-",
+                    help="structured questions: [{id, text, background, options: [{value, note}], recommended, "
+                         "allow_other}]; each is a card with its background, clickable options and Other")
     sp.add_argument("--task", help="default: $BLAST_TASK")
     sp.add_argument("--item", help="the item key (default $BLAST_ITEM)")
     sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")

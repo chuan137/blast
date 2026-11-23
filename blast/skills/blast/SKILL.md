@@ -37,7 +37,7 @@ When invoked as `/blast $ARGUMENTS`:
    - Run `blast bb show <task> --item <key>` to load the item's declaration (goal, constraints, refs) and the reports of the items it waits for; open cited handoffs or attachments with `blast bb ref refs/<task>/<file>`.
    - If it prints a `worktree:` line, `cd` into that path before editing, so the item's changes land with the rest of the task. If the worktree is not made yet, create it with `git worktree add <path> -b blast/<task>` (or check out the existing branch).
    - If the item is waiting for a person (it asked, or awaits approval), ask the user what they decide (if not already given), then resolve it: `blast bb settle <task>/<key> --note "<answer>"`, or `blast bb approve <task>/<key>`. A `blast bb reply` only discusses it.
-   - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "<title>" [--point "..."]` (the summary is the commit message, a one-line title plus points; the harness records the diff; `--attach "..."` only for evidence that does not fit) (or `blast bb ask "..."` when a person's decision would unblock it: it yields a `human` question card, the person may discuss it with `blast bb reply` and answers by reporting the card, and your item then resumes in this session with the answer; or `--blocked --reason "..."` when the success criterion cannot be met).
+   - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "<title>" [--point "..."]` (the summary is the commit message, a one-line title plus points; the harness records the diff; `--attach "..."` only for evidence that does not fit) (or `blast bb ask "<card title>" --questions '[...]'` when a person's decision would unblock it; each question carries `background` (why, evidence `file:line`), 2-4 `options` with a one-line `note`, and the `recommended` option, and the dashboard adds an Other input: it yields a `human` question card, the person may discuss it with `blast bb reply` and answers by reporting the card, and your item then resumes in this session with the answer; or `--blocked --reason "..."` when the success criterion cannot be met).
 
 4. **`new [title]` or `declare ...`:**
    - Choose the right shape under **Putting work on the board** below (quick 1-item task via `blast bb add --new`, co-planned DAG, or planner-driven `--auto` task).
@@ -80,13 +80,13 @@ blast bb report <task> --item <card-key> --summary "..."   # a person answers a 
 blast bb reply <task>/<key> --mode reject --summary "..."   # refuse (approve|settle|reject remain as aliases)
 blast bb reply <task>/<key> --summary "..." [--fresh]   # reply to any open item (see below)
 blast bb drop|retry <task>/<key>                     # cancel with dependants / re-run a blocked item
-blast bb report [task] [--item k] --summary "<title>" [--point "..."]... [--ref REF]... [--attach "..."]  # end an item ($BLAST_ITEM or --item); --blocked --reason; `blast bb ask "..."` yields a question for a person
+blast bb report [task] [--item k] --summary "<title>" [--point "..."]... [--ref REF]... [--attach "..."]  # end an item ($BLAST_ITEM or --item); --blocked --reason; `blast bb ask "<card title>" --questions '[{"id","text","background","options":[{"value","note"}],"recommended"}]'` yields a structured question card for a person
 blast bb ref t12.3|e_...|refs/<task>/<file>                 # open cited evidence
 blast mem query "..." [--scope all]                  # search long-term memory
 ```
 
 Roles: `explorer` (reads and measures), `implementer` (writes code),
-`reviewer`, and `human` items (a question for a person is `blast bb ask` from the item that needs the answer). Agents
+`reviewer`, and `human` items (a question for a person is `blast bb ask "<card title>" --questions [...]` from the item that needs the answer, each question with background, options, notes and the recommended option). Agents
 (`blast-server`) only work on tasks whose run state is `running` (`blast set <task> --run running`); implementer items run by default; with `blast-server --no-implementer` they sit ready.
 
 ## Putting work on the board
@@ -175,7 +175,7 @@ passed via `--item <key>`):
   bullets `- **[<tag>] <takeaway>** — <explanation>` with 2-space nested evidence
   sub-bullets, and compact Markdown tables).
   When a person's decision would unblock the work, prefer
-  `blast bb ask "..."`: it yields a `human` question card; the person may discuss
+  `blast bb ask "<card title>" --questions '[{"id","text","background","options":[{"value","note"}],"recommended"}]'` (each question: `background` with evidence `file:line`, 2-4 `options` with notes, the `recommended` one; Other input is on by default; plain `ask "..."` only for an open-ended question): it yields a `human` question card; the person may discuss
   it with `blast bb reply` and answers by reporting the card; the run then resumes with the answer. When the success
   criterion cannot be met at all, end with
   `blast bb report [task] [--item <key>] --blocked --reason "..."` instead.
@@ -188,7 +188,7 @@ passed via `--item <key>`):
   session instead. In the text, `@key` points at another item's latest report and `[[refs/<task>/<file>]]`
   at a ref to read.
 - A reply after your REPORT comes back to you in the same session: answer it and end with a new
-  `blast bb report` (it supersedes the earlier one), `blast bb ask` or `--blocked`.
+  `blast bb report` (it supersedes the earlier one), `blast bb ask --questions` or `--blocked`.
 
 ## Checkpoints and merges
 

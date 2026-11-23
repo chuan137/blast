@@ -49,7 +49,7 @@ export function fieldError(f, v) {
   if (isEmpty(v)) return f.required ? 'Required' : '';
   const list = Array.isArray(v) ? v : [v];
   if (f.type === 'number' && list.some(function(x) { return x === '' || isNaN(Number(x)); })) return 'A number';
-  if (f.type === 'choice' && list.some(function(x) { return (f.options || []).indexOf(x) === -1; })) return 'Pick one of the options';
+  if (f.type === 'choice' && !f.allow_other && list.some(function(x) { return (f.options || []).indexOf(x) === -1; })) return 'Pick one of the options';
   return '';
 }
 

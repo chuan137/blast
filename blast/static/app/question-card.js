@@ -11,14 +11,33 @@ import { cardModel, submitBody } from './lib/cards.js';
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const show = (v) => (Array.isArray(v) ? v.join(', ') : String(v === undefined || v === null ? '' : v));
 
+// A choice: one clickable row per option (its note under it, the recommended one marked), then, when the field
+// allows it, an Other row with a free-text input. A value outside the options is the Other text.
 function Choice({ f, set }) {
+  const [other, setOther] = useState(false);
   const picked = Array.isArray(f.value) ? f.value : f.value ? [f.value] : [];
-  const toggle = (o) => set(f.multi ? (picked.indexOf(o) >= 0 ? picked.filter((x) => x !== o) : picked.concat([o])) : o);
+  const offList = picked.filter((x) => f.options.indexOf(x) < 0);
+  const otherOn = f.allow_other && (other || offList.length > 0);
+  const notes = f.option_notes || {};
+  const toggle = (o) => {
+    if (f.multi) return set(picked.indexOf(o) >= 0 ? picked.filter((x) => x !== o) : picked.concat([o]));
+    setOther(false); set(o);
+  };
+  const pickOther = () => { setOther(true); if (!f.multi) set(''); };
+  const text = offList[0] || '';
+  const setText = (t) => set(f.multi ? picked.filter((x) => f.options.indexOf(x) >= 0).concat(t ? [t] : []) : t);
   return html`<div class="qc-opts" role=${f.multi ? 'group' : 'radiogroup'}>${f.options.map((o) => html`<label key=${o}
       class=${cx('qc-opt', picked.indexOf(o) >= 0 && 'is-on', !f.editable && 'is-off')}>
       <input type=${f.multi ? 'checkbox' : 'radio'} name=${'qc-' + f.name} value=${o} checked=${picked.indexOf(o) >= 0}
         disabled=${!f.editable} onChange=${() => toggle(o)} />
-      <span>${o}</span>${f.recommended === o ? html`<span class="qc-rec">recommended</span>` : null}</label>`)}</div>`;
+      <span class="qc-ot"><span>${o}</span>${notes[o] ? html`<span class="qc-note">${notes[o]}</span>` : null}</span>${f.recommended === o ? html`<span class="qc-rec">recommended</span>` : null}</label>`)}
+    ${f.allow_other ? html`<label class=${cx('qc-opt', 'qc-other', otherOn && 'is-on', !f.editable && 'is-off')}>
+      <input type=${f.multi ? 'checkbox' : 'radio'} name=${'qc-' + f.name} value="__other__" checked=${otherOn}
+        disabled=${!f.editable} onChange=${() => (otherOn && f.multi ? (setOther(false), setText('')) : pickOther())} />
+      <span>Other</span>
+      <input class="qc-in qc-other-in" type="text" name=${f.name + '_other'} value=${text} placeholder="your own answer"
+        disabled=${!f.editable} onFocus=${() => { if (!otherOn) pickOther(); }} onInput=${(e) => { setOther(true); setText(e.target.value); }} />
+    </label>` : null}</div>`;
 }
 
 function Input({ f, set }) {
@@ -60,6 +79,7 @@ export function HumanCard({ task, item, thread, ctx, inThread = false, hideGoal 
     ${model.fields.map((f) => html`<div key=${f.name} class=${cx('qc-f', f.error && 'has-error')} data-field=${f.name} data-type=${f.type}>
       <label class="qc-l">${f.label || f.name}${f.required ? html`<span class="qc-req" title="Required">*</span>` : null}
         ${f.prefilled ? html`<span class="qc-pre" title="The agent proposed this: edit it, then submit">proposed by the agent</span>` : null}</label>
+      ${f.background ? html`<div class="qc-bg" data-bg=${f.name}>${f.background}</div>` : null}
       <${Input} f=${f} set=${set(f.name)} />
       ${f.error && model.open && edits[f.name] !== undefined ? html`<div class="qc-err">${f.error}</div>` : null}
     </div>`)}

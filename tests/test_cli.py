@@ -1419,3 +1419,38 @@ def test_set_run_closed_is_refused_by_the_cli_and_resolve_closes(engine, run):
     code, out, err = run("set", tid, "--run", "running")
     assert code == 0, err
     assert engine.get_blackboard_state(tid)["outcome"] is None
+
+
+def test_ask_questions_builds_a_card_with_background_options_and_other(run, engine):
+    _form_task(engine, Item("w", "Work", "explorer", next="done"))
+    qs = [{"id": "env", "text": "Does project env override the shell?", "background": "runner inherits os.environ (runner.py:12)",
+           "options": [{"value": "fill_gaps", "note": "keep the shell's values"}, "override"], "recommended": "fill_gaps"}]
+    code, out, err = run("bb", "ask", "Env semantics", "--questions", json.dumps(qs), item="w")
+    assert code == 0, err
+    [q] = [v for v in items_of(_entries(engine)).values() if v.role == "human"]
+    [fld] = q.form["fields"]
+    assert fld["background"].startswith("runner inherits") and fld["options"] == ["fill_gaps", "override"]
+    assert fld["option_notes"] == {"fill_gaps": "keep the shell's values"} and fld["allow_other"] is True
+    assert fld["recommended"] == "fill_gaps" and fld["fill"] == "person" and fld["required"] is True
+
+
+def test_ask_questions_refuses_a_question_without_background_options_or_recommendation(run, engine):
+    _form_task(engine, Item("w", "Work", "explorer", next="done"))
+    good = {"id": "q", "text": "T?", "background": "b", "options": ["a", "b"], "recommended": "a"}
+    for bad, msg in (({"background": ""}, "background is required"), ({"options": ["a"]}, "at least two options"),
+                     ({"recommended": "z"}, "recommended must be one of"), ({"text": ""}, "text is required"),
+                     ({"nope": 1}, "unknown attributes")):
+        code, _, err = run("bb", "ask", "Card", "--questions", json.dumps([{**good, **bad}]), item="w")
+        assert code == 2 and msg in err, (bad, err)
+    code, _, err = run("bb", "ask", "Card", "--questions", "not json", item="w")
+    assert code == 2 and "not valid JSON" in err
+
+
+def test_the_card_can_be_answered_with_an_option_or_other_text(run, engine):
+    _form_task(engine, Item("w", "Work", "explorer", next="done"))
+    qs = [{"id": "q", "text": "T?", "background": "b", "options": ["a", "b"], "recommended": "a"}]
+    run("bb", "ask", "Card", "--questions", json.dumps(qs), item="w")
+    [key] = [k for k, v in items_of(_entries(engine)).items() if v.role == "human"]
+    code, _, err = run("bb", "report", "--item", key, "--summary", "q: my own", "--form-json", '{"q": "my own"}')
+    assert code == 0, err
+    assert _state(engine, key) == "done"
