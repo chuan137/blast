@@ -14,7 +14,7 @@ from ..core.items import RETRY
 
 def attempts_for_item(entries: Sequence[Dict[str, Any]], key: str) -> int:
     """Runs started for work item ``key`` since its last RETRY record, excluding billing failures
-    (``data.billing_error`` runs are retriable once the account is topped up and burn no attempt)
+    (``data.billing_error`` and ``abandoned`` runs are retriable once the account is topped up and burn no attempt)
     and reply turns (``work.reply``: a person's reply, not a
     restart; comment turns carry ``work.reply`` too). A run that ended with the item blocked still counts."""
     last = -1
@@ -37,7 +37,7 @@ def is_reply_turn(started: Dict[str, Any]) -> bool:
 def _count_non_billing_starts(entries: Sequence[Dict[str, Any]],
                               starts: Sequence[Dict[str, Any]]) -> int:
     finished_data = {
-        rec.get("started"): rec.get("data") or {}
+        rec.get("started"): {**(rec.get("data") or {}), **({"billing_error": True} if rec.get("outcome") == "abandoned" else {})}
         for rec in entries if rec.get("action") == AGENT_FINISHED and rec.get("started")
     }
     billing_ids = {

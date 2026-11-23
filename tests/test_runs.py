@@ -612,6 +612,18 @@ def test_attempts_for_item_counts_since_retry_and_skips_billing():
     assert attempts_for_item(entries[:4] + [{"action": "RETRY", "item": "a"}], "a") == 0
 
 
+def test_attempts_for_item_refunds_abandoned_not_error_or_timeout():
+    from blast.harness.runs import attempts_for_item
+    def start(i):
+        return {"action": "AGENT_STARTED", "role": "implementer", "item": "a", "id": f"r{i}"}
+    def fin(i, outcome):
+        return {"action": "AGENT_FINISHED", "started": f"r{i}", "outcome": outcome}
+    entries = [start(1), fin(1, "abandoned"), start(2), fin(2, "abandoned")]
+    assert attempts_for_item(entries, "a") == 0
+    entries += [start(3), fin(3, "error"), start(4), fin(4, "timeout")]
+    assert attempts_for_item(entries, "a") == 2
+
+
 GIT_AGENT = """
 import subprocess
 open('a.txt', 'w').write('one\\ntwo\\n')

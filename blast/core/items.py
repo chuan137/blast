@@ -750,8 +750,9 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
                 new["run"], new["queued"] = None, False
             if event.get("session_id"):
                 new["session"] = event["session_id"]
-            if (event.get("data") or {}).get("billing_error") and not _is_reply_turn(started):
-                new["attempts"] = max(0, int(cur.get("attempts") or 0) - 1)  # a billing failure burns no attempt
+            if ((event.get("data") or {}).get("billing_error") or event.get("outcome") == "abandoned") \
+                    and not _is_reply_turn(started):
+                new["attempts"] = max(0, int(cur.get("attempts") or 0) - 1)  # billing failure / abandoned run: no attempt
     new["state"] = stored_state(new)
     return {k: new.get(k) for k in STATE_FIELDS if not _same(new.get(k), cur.get(k))}
 

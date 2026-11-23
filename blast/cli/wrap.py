@@ -97,7 +97,10 @@ def format_banner(ex, home: Path, log_enabled: bool,
 
 
 def _banner(ex, home: Path, log_enabled: bool, capture: Optional[str] = None) -> None:
-    """The boxed startup summary on stderr."""
+    """The boxed startup summary on stderr, only when stderr is a TTY: under blast's runner
+    (captured()) stderr is a pipe and is recorded, so the box would pollute the run output."""
+    if not sys.stderr.isatty():
+        return
     print(format_banner(ex, home, log_enabled, capture=capture), file=sys.stderr)
 
 
