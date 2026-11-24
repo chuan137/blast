@@ -26,7 +26,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from ..core import BlastEngine
 from ..core.items import COMMENT, ItemRejected
@@ -122,7 +122,23 @@ class LiveRuns:
         self._lock = threading.Lock()
         self._procs: Dict[Any, subprocess.Popen] = {}
         self._stopped: Dict[Any, str] = {}  # key -> the outcome its run is to be finished with
+        # Runs this runner will still finish: from AGENT_STARTED until its AGENT_FINISHED is written,
+        # which outlives the process (git snapshot, proxy cost lookups). reconcile_runs skips them.
+        self._owned: Set[Any] = set()
         self.abandoning = threading.Event()
+
+    def own(self, key: Any) -> None:
+        with self._lock:
+            self._owned.add(key)
+
+    def release(self, key: Any) -> None:
+        with self._lock:
+            self._owned.discard(key)
+
+    def owns(self, key: Any) -> bool:
+        """True while this runner has run ``key`` and has not yet written its AGENT_FINISHED."""
+        with self._lock:
+            return key in self._owned
 
     def add(self, key: Any, proc: subprocess.Popen) -> None:
         with self._lock:
@@ -378,7 +394,14 @@ def _run(
                 "result": str(error), "started": started["id"], "finished": finished,
                 "session_id": box["ctx"].session_id, "resumed": box["ctx"].resume}
 
-    return _execute(eng, box["ctx"], box["proc"], started, spec, live=live, base=base, tok=_tok)
+    key = (project, task, started["id"])
+    if live is not None:
+        live.own(key)
+    try:
+        return _execute(eng, box["ctx"], box["proc"], started, spec, live=live, base=base, tok=_tok)
+    finally:
+        if live is not None:
+            live.release(key)
 
 
 def _execute(
