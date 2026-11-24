@@ -633,60 +633,64 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
     { path: 'refs/t1-handoff.md', from: 'turn 1', diff: false, item: 'review', kind: 'doc' },
     { path: 'refs/t1/impl.diff', from: '+96 −31', diff: true, item: 'impl' },
     { path: 'refs/t1/run.log', from: 'turn 1', diff: false, item: 'impl', kind: 'log' }];
-  ui.renderRightTimeline(rt, { needs: null, rows: [], title: 'Artifacts', artifacts: arts, onOpen() {}, onOpenFile: p => calls.push('file:' + p) });
+  ui.renderRightTimeline(rt, { needs: null, rows: [], artifacts: arts, onOpen() {}, onOpenFile: p => calls.push('file:' + p) });
   await tick();
   let els = rt.querySelectorAll('.rt-art');
-  assert.equal(els.length, 2, 'no diff entry in the right panel');
+  assert.equal(els.length, 2, 'no diff entry in fallback artifacts');
   assert.equal(els[0].querySelector('.rt-art-from').textContent, 'review');
   assert.equal(rt.querySelectorAll('.rt-art.is-log').length, 1);
   els[0].click();
   assert.deepEqual(calls, ['file:refs/t1-handoff.md']);
-  // an open item: This item, and Other task artifacts collapsed while This item has files
-  ui.renderRightTimeline(rt, { needs: null, rows: [], title: 'Artifacts', openKey: 'impl', taskId: 'tA', artifacts: arts, onOpen() {}, onOpenFile() {} });
+  // an open item: only its own Output (no Other task artifacts)
+  ui.renderRightTimeline(rt, { needs: null, rows: [], openKey: 'impl', taskId: 'tA', artifacts: arts, onOpen() {}, onOpenFile() {} });
   await tick();
   const secs = [...rt.querySelectorAll('.rt-sec')].map(e => e.textContent.replace(/\s+/g, ' ').trim());
-  assert.match(secs[0], /This item.*1/);
-  assert.match(secs[1], /Other task artifacts.*1/);
-  assert.equal(rt.querySelectorAll('.rt-art').length, 1, 'other artifacts collapsed');
-  rt.querySelector('.rt-sec-btn').click(); await tick();
-  assert.equal(rt.querySelectorAll('.rt-art').length, 2, 'toggle expands');
-  // nothing of its own: Other opens by default
+  assert.equal(secs.length, 1);
+  assert.match(secs[0], /^Output\s*1$/);
+  assert.equal(rt.querySelectorAll('.rt-art').length, 1, 'only this item artifacts shown');
+  assert.ok(!/Other task artifacts/.test(rt.textContent));
+  // nothing of its own: card is hidden
   ui.renderRightTimeline(rt, { needs: null, rows: [], openKey: 'zzz', taskId: 'tB', artifacts: arts, onOpen() {}, onOpenFile() {} });
   await tick();
-  assert.equal(rt.querySelectorAll('.rt-art').length, 2);
-  assert.ok(!/This item/.test(rt.textContent));
+  assert.equal(rt.querySelectorAll('.rt-art').length, 0);
+  assert.ok(!rt.querySelector('.rt-io-card'));
 
-  // Strictly 1-line restrained checklist rows (no inline metadata sub-lines, no rt-card)
+  // Strictly 1-line restrained checklist rows (no inline metadata sub-lines, no summary footer)
   const row = (o) => ({ kind: 'item', key: 'a', title: 'Audit', role: 'explorer', st: 'done', meta: '1m', accept: '', preview: '', tone: '', count: 0, open: false, question: false, ...o });
-  ui.renderRightTimeline(rt, { needs: null, summary: '1/2 done · $0.83 · 1m', taskId: 'tC', artifacts: [], onOpen() {}, onOpenFile() {}, rows: [
+  ui.renderRightTimeline(rt, { needs: null, taskId: 'tC', artifacts: [], onOpen() {}, onOpenFile() {}, rows: [
     row({ verdict: { v: 'pass', tone: 'pass', icon: '✓' }, facts: [{ k: 'replies', v: '2 replies' }], diff: { item: 'a', files: '2 files', added: 17, deleted: 0 } }),
     row({ key: 'b', title: 'Implement', st: 'running', meta: 'working', open: true }),
     row({ key: 'c', title: 'Review', st: 'done', verdict: { v: 'fail', tone: 'fail', icon: '✕' } })] });
   await tick();
-  assert.equal(rt.querySelector('.rt-summary').textContent, '1/2 done · $0.83 · 1m');
   const items = rt.querySelectorAll('.rt-row');
   assert.equal(items.length, 3);
   assert.ok(items[0].classList.contains('is-done') && items[0].querySelector('.rt-glyph.is-done'));
   assert.ok(items[1].classList.contains('is-open') && items[1].querySelector('.rt-trail.is-running').textContent === 'working');
   assert.ok(items[2].querySelector('.rt-glyph.is-fail'));
-  for (const sel of ['.rt-sub', '.rt-diff', '.rt-fact', '.rt-card', '.rt-owes', '.rt-acc']) assert.ok(!rt.querySelector(sel), 'restrained 1-line rows omit ' + sel);
+  for (const sel of ['.rt-summary', '.rt-sub', '.rt-diff', '.rt-fact', '.rt-card', '.rt-owes', '.rt-acc']) assert.ok(!rt.querySelector(sel), 'restrained 1-line rows omit ' + sel);
 
-  // Input context section (recorded prompt, source refs, upstream items)
+  // Unified Input / Output card (prompt, upstream item, source refs + diff and output files)
   const ctxCalls = [];
   const ctx = [
     { kind: 'prompt', path: 'refs/t1/impl-1-prompt.md', label: 'impl-1-prompt.md', note: 'prompt' },
     { kind: 'after', key: 'audit', label: 'Audit', note: 'after' },
     { kind: 'ref', path: 'docs/design/spec.md', label: 'spec.md', note: 'spec' },
   ];
-  ui.renderRightTimeline(rt, { needs: null, rows: [], context: ctx, artifacts: [], onOpen: k => ctxCalls.push('item:' + k), onOpenFile: p => ctxCalls.push('file:' + p) });
+  const outs = [
+    { kind: 'diff', item: 'impl', files: '21 files', added: 900, deleted: 489 },
+    { kind: 'file', path: 'refs/t1/handoff.md', label: 'handoff.md', note: 'handoff', fileKind: 'doc' },
+  ];
+  ui.renderRightTimeline(rt, { needs: null, rows: [], context: ctx, outputs: outs, artifacts: [],
+    onOpen: k => ctxCalls.push('item:' + k), onOpenFile: p => ctxCalls.push('file:' + p), onOpenDiff: k => ctxCalls.push('diff:' + k) });
   await tick();
-  const ctxBtns = rt.querySelectorAll('.rt-ctx .rt-art');
-  assert.equal(ctxBtns.length, 3);
-  ctxBtns[0].click(); ctxBtns[1].click(); ctxBtns[2].click();
-  assert.deepEqual(ctxCalls, ['file:refs/t1/impl-1-prompt.md', 'item:audit', 'file:docs/design/spec.md']);
+  assert.equal(rt.querySelectorAll('.rt-ctx .rt-art').length, 3);
+  assert.equal(rt.querySelectorAll('.rt-out .rt-art').length, 2);
+  rt.querySelectorAll('.rt-ctx .rt-art').forEach(b => b.click());
+  rt.querySelectorAll('.rt-out .rt-art').forEach(b => b.click());
+  assert.deepEqual(ctxCalls, ['file:refs/t1/impl-1-prompt.md', 'item:audit', 'file:docs/design/spec.md', 'diff:impl', 'file:refs/t1/handoff.md']);
 
   ui.renderRightTimeline(rt, { needs: null, rows: [], artifacts: [], onOpen() {}, onOpenFile() {} }); await tick();
-  assert.ok(!rt.querySelector('.rt-summary') && !rt.querySelector('.rt-list') && !rt.querySelector('.rt-ctx'));
+  assert.ok(!rt.querySelector('.rt-summary') && !rt.querySelector('.rt-list') && !rt.querySelector('.rt-io-card'));
 
   // Feature group header rows in the right timeline
   ui.renderRightTimeline(rt, { needs: null, rows: [

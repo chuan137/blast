@@ -1,10 +1,9 @@
-// The right panel's Timeline tab: a restrained 1-line checklist of items (click to switch),
-// followed by the task summary, input context (recorded prompt, source refs, upstream items),
-// and non-diff output artifacts.
+// The right panel's Timeline tab: a restrained 1-line checklist of items (click to switch) with
+// a quiet summary footer, followed by a unified Input / Output card for the selected item (or task).
 //
-// RightTimeline props: { needs (lib/thread.js needsYouModel), rows (compactTimeline), artifacts
-//   (threadArtifacts / taskArtifacts; diffs are dropped here), context (inputContext), title,
-//   openKey, summary (timelineSummary), onOpen(key), onOpenFile(path) }
+// RightTimeline props: { needs (lib/thread.js needsYouModel), rows (compactTimeline), context
+//   (inputContext), outputs (outputContext), artifacts (fallback when outputs is omitted),
+//   taskId, openKey, summary (timelineSummary), onOpen(key), onOpenFile(path), onOpenDiff(itemKey) }
 import { html } from './html.js';
 import { Icon } from './icons.js';
 import { expand } from './store.js';
@@ -75,67 +74,65 @@ export function visibleRows(rows, taskId) {
   return out;
 }
 
-const KIND_MARK = { log: 'log', doc: 'md', file: '' };
-function artRows(list, onOpenFile) {
-  return html`<div class="rt-arts">${list.map((a) => html`<button type="button" key=${a.path} class=${cx('rt-art', 'is-' + (a.kind || 'file'))}
-    title=${a.path + (a.from ? ' · ' + a.from : '') + (a.itemTitle ? ' · ' + a.itemTitle : '')} data-item=${a.item || null} onClick=${() => onOpenFile(a.path)}>
-    ${KIND_MARK[a.kind] ? html`<span class="rt-art-k">${KIND_MARK[a.kind]}</span>` : html`<${Icon} name="file" />`}
-    <b>${a.path.split('/').pop()}</b>${a.item ? html`<span class="rt-art-from">${a.item}</span>` : null}</button>`)}</div>`;
-}
-function Other({ list, taskId, openKey, onOpenFile, expandedByDefault }) {
-  const k = 'rt-other:' + taskId + ':' + openKey;
-  const v = expand.get(k);
-  const on = v === undefined ? expandedByDefault : v;
-  return html`<button type="button" class="rt-sec rt-sec-btn" aria-expanded=${String(on)} onClick=${() => expand.set(k, !on)}>
-      <span>${on ? '▾' : '▸'} Other task artifacts</span><span>${list.length}</span></button>
-    ${on ? artRows(list, onOpenFile) : null}`;
-}
-function sections(arts, openKey, taskId, title, onOpenFile) {
-  if (!arts.length) return null;
-  if (!openKey) {
-    return html`<div class="rt-sec"><span>${title || 'Artifacts'}</span><span>${arts.length}</span></div>${artRows(arts, onOpenFile)}`;
-  }
-  const mine = arts.filter((a) => a.item === openKey), other = arts.filter((a) => a.item !== openKey);
-  return html`${mine.length ? html`<div class="rt-sec"><span>This item</span><span>${mine.length}</span></div>${artRows(mine, onOpenFile)}` : null}
-    ${other.length ? html`<${Other} list=${other} taskId=${taskId} openKey=${openKey} onOpenFile=${onOpenFile} expandedByDefault=${!mine.length} />` : null}`;
-}
-
-function contextSection(context, onOpen, onOpenFile) {
-  const list = context || [];
-  if (!list.length) return null;
-  return html`<div class="rt-sec"><span>Context</span><span>${list.length}</span></div>
+function inputRows(list, onOpen, onOpenFile) {
+  return html`<div class="rt-sec"><span>Input</span><span>${list.length}</span></div>
     <div class="rt-arts rt-ctx">${list.map((c) => {
       if (c.kind === 'after') {
         return html`<button type="button" key=${'after:' + c.key} class="rt-art is-after" title=${'Upstream item: ' + c.label}
           onClick=${() => onOpen && onOpen(c.key)}>
-          <span class="rt-art-k">in</span>
-          <b>${c.label}</b><span class="rt-art-from">${c.note || 'after'}</span></button>`;
+          <span class="rt-io-ic" aria-hidden="true">↳</span>
+          <span class="rt-art-label">${c.label}</span>${c.note ? html`<span class="rt-art-from">${c.note}</span>` : null}</button>`;
       }
-      const isPrompt = c.kind === 'prompt';
-      return html`<button type="button" key=${c.path} class=${cx('rt-art', isPrompt ? 'is-doc' : 'is-file')}
+      return html`<button type="button" key=${c.path} class=${cx('rt-art', c.kind === 'prompt' ? 'is-prompt' : 'is-file')}
         title=${c.path + (c.note ? ' · ' + c.note : '')} onClick=${() => onOpenFile && onOpenFile(c.path)}>
-        ${isPrompt ? html`<span class="rt-art-k">md</span>` : html`<${Icon} name="file" />`}
-        <b>${c.label}</b>${c.note ? html`<span class="rt-art-from">${c.note}</span>` : null}</button>`;
+        <span class="rt-io-ic" aria-hidden="true"><${Icon} name="file" /></span>
+        <span class="rt-art-label">${c.label}</span>${c.note ? html`<span class="rt-art-from">${c.note}</span>` : null}</button>`;
     })}</div>`;
 }
 
-function ioCard(context, arts, openKey, taskId, title, onOpen, onOpenFile) {
-  const ctxList = context || [];
-  if (!ctxList.length && !arts.length) return null;
+function outputRows(list, onOpenFile, onOpenDiff) {
+  return html`<div class="rt-sec"><span>Output</span><span>${list.length}</span></div>
+    <div class="rt-arts rt-out">${list.map((o) => {
+      if (o.kind === 'diff') {
+        return html`<button type="button" key=${'diff:' + (o.item || 'task')} class="rt-art is-diff" title="Open diff in Changes tab"
+          onClick=${() => onOpenDiff && onOpenDiff(o.item || '')}>
+          <span class="rt-io-ic" aria-hidden="true">±</span>
+          <span class="rt-art-label">${o.files} changed</span>
+          <span class="rt-art-from rt-io-stat"><span class="dv-a">+${o.added}</span> <span class="dv-d">-${o.deleted}</span><span class="rt-io-chev">›</span></span></button>`;
+      }
+      return html`<button type="button" key=${o.path} class=${cx('rt-art', o.fileKind ? 'is-' + o.fileKind : 'is-file')}
+        title=${o.path + (o.note ? ' · ' + o.note : '')} onClick=${() => onOpenFile && onOpenFile(o.path)}>
+        <span class="rt-io-ic" aria-hidden="true"><${Icon} name="file" /></span>
+        <span class="rt-art-label">${o.label}</span>${o.note ? html`<span class="rt-art-from">${o.note}</span>` : null}</button>`;
+    })}</div>`;
+}
+
+function fallbackOutputs(artifacts, openKey) {
+  const arts = (artifacts || []).filter((a) => !a.diff);
+  const pick = openKey ? arts.filter((a) => a.item === openKey) : arts;
+  return pick.map((a) => ({
+    kind: 'file', path: a.path, label: a.path.split('/').pop(),
+    note: openKey ? (a.kind === 'log' ? 'log' : /handoff/.test(a.path) ? 'handoff' : '') : (a.item || ''),
+    fileKind: a.kind || 'file',
+  }));
+}
+
+function ioCard(context, outList, onOpen, onOpenFile, onOpenDiff) {
+  const inList = context || [];
+  if (!inList.length && !outList.length) return null;
   return html`<section class="rt-io-card">
-    ${ctxList.length ? html`<div class="rt-io-part">${contextSection(ctxList, onOpen, onOpenFile)}</div>` : null}
-    ${arts.length ? html`<div class="rt-io-part">${sections(arts, openKey, taskId, title, onOpenFile)}</div>` : null}
+    ${inList.length ? html`<div class="rt-io-part">${inputRows(inList, onOpen, onOpenFile)}</div>` : null}
+    ${outList.length ? html`<div class="rt-io-part">${outputRows(outList, onOpenFile, onOpenDiff)}</div>` : null}
   </section>`;
 }
 
-export function RightTimeline({ needs, rows, artifacts, context, title, taskId, openKey, summary, onOpen, onOpenFile }) {
-  const arts = (artifacts || []).filter((a) => !a.diff);
+export function RightTimeline({ needs, rows, artifacts, context, outputs, taskId, openKey, onOpen, onOpenFile, onOpenDiff }) {
+  const outList = outputs !== undefined ? (outputs || []) : fallbackOutputs(artifacts, openKey);
   const fold = (r) => { const k = 'fold:' + taskId + ':' + r.key; return { folded: expand.get(k) === true, toggle: () => expand.set(k, expand.peek(k) !== true) }; };
   const list = visibleRows(rows || [], taskId);
   return html`<div class="rt">
     ${list.length ? html`<div class="rt-list">${list.map((r) => html`<${Row} key=${r.key} r=${r} onOpen=${onOpen} fold=${fold(r)} />`)}</div>` : null}
-    ${summary ? html`<div class="rt-summary">${summary}</div>` : null}
-    ${ioCard(context, arts, openKey, taskId, title, onOpen, onOpenFile)}
+    ${ioCard(context, outList, onOpen, onOpenFile, onOpenDiff)}
   </div>`;
 }
 

@@ -942,6 +942,61 @@ export function inputContext(task, openKey) {
   return out;
 }
 
+// Output of the open item (or whole task on main view): its diff entry (if any) + its own non-diff
+// artifacts. Does not include other items' artifacts when an item is selected.
+// [{ kind: 'diff', item, files, added, deleted } | { kind: 'file', path, label, note, fileKind }]
+export function outputContext(task, openKey, artifacts) {
+  const out = [];
+  const arts = (artifacts || []).filter(function(a) { return !a.diff; });
+  if (openKey) {
+    const it = task ? itemByKey(task, openKey) : null;
+    const g = it && it.git;
+    if (g && g.diff_ref && ((g.files || []).length || g.added || g.deleted)) {
+      out.push({ kind: 'diff', item: it.key, files: plural((g.files || []).length, 'file'), added: g.added || 0, deleted: g.deleted || 0 });
+    }
+    arts.filter(function(a) { return a.item === openKey; }).forEach(function(a) {
+      const label = a.path.split('/').pop();
+      const note = a.kind === 'log' ? 'log' : /handoff/.test(a.path) ? 'handoff' : '';
+      out.push({ kind: 'file', path: a.path, label: label, note: note, fileKind: a.kind || 'file' });
+    });
+    return out;
+  }
+  if (task) {
+    const by = {};
+    let pick = null;
+    itemsOf(task).forEach(function(it) {
+      if (DIRECTOR_ROLES[it.role] || !(it.git && it.git.diff_ref && (it.git.files || []).length)) return;
+      if (task.worktree || task.merge) pick = it;
+      else (it.git.files || []).forEach(function(f) {
+        const p = typeof f === 'string' ? f : f && f.path;
+        if (!p) return;
+        if (!by[p]) by[p] = { added: 0, deleted: 0 };
+        by[p].added += (typeof f === 'object' && f ? f.added || 0 : 0);
+        by[p].deleted += (typeof f === 'object' && f ? f.deleted || 0 : 0);
+      });
+    });
+    if (pick) {
+      Object.keys(by).forEach(function(k) { delete by[k]; });
+      (pick.git.files || []).forEach(function(f) {
+        const p = typeof f === 'string' ? f : f && f.path;
+        if (p) by[p] = { added: typeof f === 'object' && f ? f.added || 0 : 0, deleted: typeof f === 'object' && f ? f.deleted || 0 : 0 };
+      });
+    }
+    const keys = Object.keys(by);
+    if (keys.length) {
+      out.push({
+        kind: 'diff', item: '', files: plural(keys.length, 'file'),
+        added: keys.reduce(function(n, k) { return n + by[k].added; }, 0),
+        deleted: keys.reduce(function(n, k) { return n + by[k].deleted; }, 0),
+      });
+    }
+  }
+  arts.forEach(function(a) {
+    out.push({ kind: 'file', path: a.path, label: a.path.split('/').pop(), note: a.item || '', fileKind: a.kind || 'file' });
+  });
+  return out;
+}
+
 // The one line a folded turn shows: its outcome's headline.
 export function turnHeadline(t) {
   const e = t.report || t.blocked;
