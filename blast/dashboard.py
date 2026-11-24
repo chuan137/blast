@@ -263,10 +263,10 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
             added_by.setdefault(r["key"], r.get("author"))
         if r.get("action") in ("REPORT", "BLOCKED") and isinstance(r.get("item"), str):
             last[(r["action"], r["item"])] = r
-    git: Dict[str, Any] = {}  # each item's latest finished run's git snapshot
+    git: Dict[str, Any] = {}  # each item's latest finished run's git snapshot (keep earlier diff if a later turn changed nothing)
     for run in pair_runs(entries):
         k, g = run["started"].get("item"), ((run["finished"] or {}).get("data") or {}).get("git")
-        if isinstance(k, str) and g:
+        if isinstance(k, str) and g and (g.get("diff_ref") or k not in git):
             git[k] = g
     out = []
     for key, it in items.items():

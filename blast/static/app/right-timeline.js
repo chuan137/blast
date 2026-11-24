@@ -1,18 +1,15 @@
-// The right panel's Timeline tab while an item is open: the main timeline compact (two lines per
-// item, the open item highlighted, click to switch), and the open thread's artifacts. Also the
-// "Needs you" banner, which the main timeline shows too.
+// The right panel's Timeline tab: a restrained 1-line checklist of items (click to switch),
+// followed by the task summary, input context (recorded prompt, source refs, upstream items),
+// and non-diff output artifacts.
 //
 // RightTimeline props: { needs (lib/thread.js needsYouModel), rows (compactTimeline), artifacts
-//   (threadArtifacts / taskArtifacts; diffs are dropped here), title, openKey, summary (timelineSummary), onOpen(key),
-//   onOpenFile(path) }
+//   (threadArtifacts / taskArtifacts; diffs are dropped here), context (inputContext), title,
+//   openKey, summary (timelineSummary), onOpen(key), onOpenFile(path) }
 import { html } from './html.js';
 import { Icon } from './icons.js';
-import { ROLE_HUE, ITEM_MARK } from './lib/index.js';
 import { expand } from './store.js';
-import { Message } from './blocks.js';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
-const MARK_TONE = { done: 'green', blocked: 'amber', you: 'amber', running: 'blue' };
 
 // needs: { count, label, items: [{ key, title }] }; compact: the right panel's one-line form
 export function NeedsYou({ needs, onOpen, compact }) {
@@ -26,46 +23,51 @@ export function NeedsYou({ needs, onOpen, compact }) {
   </div>`;
 }
 
+function StatusGlyph({ r }) {
+  if (r.st === 'running') {
+    return html`<span class="rt-glyph is-running" title="Running" aria-hidden="true"><${Icon} name="dots" /></span>`;
+  }
+  if (r.st === 'done') {
+    const failed = r.verdict && r.verdict.tone === 'fail';
+    return html`<span class=${cx('rt-glyph', failed ? 'is-fail' : 'is-done')} title=${failed ? 'verdict: fail' : 'Done'} aria-hidden="true">
+      ${failed ? '✕' : html`<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" /><path d="M5.2 8.2l1.9 1.9 3.7-3.9" /></svg>`}
+    </span>`;
+  }
+  if (r.st === 'blocked' || (r.question && r.st !== 'dropped')) {
+    return html`<span class="rt-glyph is-amber" title=${r.st === 'blocked' ? 'Blocked' : 'Waits for your answer'} aria-hidden="true">!</span>`;
+  }
+  return html`<span class="rt-glyph is-idle" title=${r.st || 'planned'} aria-hidden="true">
+    <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /></svg>
+  </span>`;
+}
+
 function Row({ r, onOpen, fold }) {
   if (r.kind === 'group') {
     return html`<div class="rt-group" title="Feature group"><span class="rt-group-n">${r.name}</span><span class="rt-group-c">${r.count}</span></div>`;
   }
   if (r.kind === 'plan') {
-    const model = { speaker: { person: false, name: 'plan', hue: ROLE_HUE.planner, title: 'planner' }, compact: true, cls: 'is-plan', title: { text: r.text } };
-    return html`<${Message} model=${model} ctx=${{}} />`;
+    return html`<div class="rt-row is-plan" data-key=${r.key} role="button" tabindex="0"
+      onClick=${() => onOpen(r.key)} onKeyDown=${(e) => { if (e.key === 'Enter') onOpen(r.key); }}>
+      <span class="rt-glyph is-done" aria-hidden="true"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" /><path d="M5.2 8.2l1.9 1.9 3.7-3.9" /></svg></span>
+      <span class="rt-title">${r.text}</span>
+    </div>`;
   }
-  const tone = MARK_TONE[r.st] || '';
-  const facts = r.facts || [];   // replies and what it waits for; a run's numbers (model, duration, cost) are on the main thread's rows
-  const hue = ROLE_HUE[r.role] || 'var(--text-faint)';
-  const badge = r.question
-    ? { label: r.st === 'done' ? '✓' : r.st === 'dropped' ? '–' : '!', cls: 'is-' + (r.st === 'done' ? 'done' : r.st === 'dropped' || r.st === 'blocked' ? 'off' : 'open'),
-      title: r.st === 'done' ? 'Resolved' : 'Waits for your answer' }
-    : r.st === 'done' || r.st === 'running' ? null : { label: ITEM_MARK[r.st] || '○', cls: tone && 'is-' + tone };   // a running row says `working` in its time slot
-  const model = {
-    speaker: r.question ? { person: true, name: 'You', title: 'human' } : { person: false, name: r.role || 'item', hue, title: r.role || 'item' },
-    compact: true, eid: null, cls: cx('is-row', r.open && 'is-open', r.st === 'planned' && 'is-planned', r.depth && 'is-nested'),
-    style: r.depth ? '--depth: ' + r.depth : null,
-    attrs: { role: 'button', tabindex: 0, 'data-key': r.key, 'data-depth': r.depth || 0, 'aria-expanded': r.kids ? String(!fold.folded) : null,
-      onClick: () => onOpen(r.key), onKeyDown: (e) => { if (e.key === 'Enter') onOpen(r.key); } },
-    time: r.meta, badge,
-    // a reviewer's verdict is an icon (no pill); a container carries its fold button
-    headExtra: r.verdict || r.kids ? html`${r.verdict ? html`<i class=${'msg-verdict is-' + r.verdict.tone} data-field="verdict" title=${'verdict: ' + r.verdict.v}
-        aria-label=${'verdict: ' + r.verdict.v}>${r.verdict.icon}</i>` : null}
-      ${r.kids ? html`<button type="button" class="rt-fold" title=${fold.folded ? 'Show the ' + r.kids + ' inside' : 'Fold the ' + r.kids + ' inside'}
-        onClick=${(e) => { e.stopPropagation(); fold.toggle(); }}>${fold.folded ? '▸' : '▾'}</button>` : null}` : null,
-    title: { text: r.title, tip: r.title },
-    body: html`${r.accept ? html`<div class="rt-acc" title="Acceptance: the item's first constraint">${r.accept}</div>` : null}
-      ${r.preview ? html`<div class=${cx('rt-pv', r.tone && 'is-' + r.tone)}>${r.preview}</div>` : null}
-      ${r.owes && r.owes.length ? html`<div class="rt-owes">owes: ${r.owes.join(', ')}</div>` : null}
-      ${facts.length ? html`<div class="rt-facts">${facts.map((f) => html`<span key=${f.k} class=${'rt-fact is-' + f.k}>${f.v}</span>`)}</div>` : null}
-`,
-  };
-  return html`<${Message} model=${model} ctx=${{}} />`;
+  const active = r.st === 'running' || r.st === 'blocked' || (r.question && r.st !== 'done' && r.st !== 'dropped');
+  return html`<div class=${cx('rt-row', r.open && 'is-open', r.st === 'done' && 'is-done', active && 'is-active', r.st === 'planned' && 'is-planned', r.depth && 'is-nested')}
+    style=${r.depth ? '--depth: ' + r.depth : null} role="button" tabindex="0" data-key=${r.key} data-depth=${r.depth || 0}
+    aria-expanded=${r.kids ? String(!fold.folded) : null} title=${r.title}
+    onClick=${() => onOpen(r.key)} onKeyDown=${(e) => { if (e.key === 'Enter') onOpen(r.key); }}>
+    <${StatusGlyph} r=${r} />
+    <span class="rt-title">${r.title}</span>
+    ${r.st === 'running' && r.meta ? html`<span class="rt-trail is-running">${r.meta}</span>` : null}
+    ${r.kids ? html`<button type="button" class="rt-fold" title=${fold.folded ? 'Show the ' + r.kids + ' inside' : 'Fold the ' + r.kids + ' inside'}
+      onClick=${(e) => { e.stopPropagation(); fold.toggle(); }}>${fold.folded ? '▸' : '▾'}</button>` : null}
+  </div>`;
 }
 
 // Rows inside a folded container are hidden; the fold lives in the store, per task and container.
 export function visibleRows(rows, taskId) {
-  const folded = {}, out = [];
+  const out = [];
   const parentOf = {};
   rows.forEach((r) => { if (r.kind === 'item') parentOf[r.key] = r.parent; });
   const hidden = (r) => { for (let k = r.parent, n = 0; k && n < 50; k = parentOf[k], n++) if (expand.get('fold:' + taskId + ':' + k) === true) return true; return false; };
@@ -74,7 +76,7 @@ export function visibleRows(rows, taskId) {
 }
 
 const KIND_MARK = { log: 'log', doc: 'md', file: '' };
-function artRows(list, onOpenFile, showItem) {
+function artRows(list, onOpenFile) {
   return html`<div class="rt-arts">${list.map((a) => html`<button type="button" key=${a.path} class=${cx('rt-art', 'is-' + (a.kind || 'file'))}
     title=${a.path + (a.from ? ' · ' + a.from : '') + (a.itemTitle ? ' · ' + a.itemTitle : '')} data-item=${a.item || null} onClick=${() => onOpenFile(a.path)}>
     ${KIND_MARK[a.kind] ? html`<span class="rt-art-k">${KIND_MARK[a.kind]}</span>` : html`<${Icon} name="file" />`}
@@ -98,12 +100,33 @@ function sections(arts, openKey, taskId, title, onOpenFile) {
     ${other.length ? html`<${Other} list=${other} taskId=${taskId} openKey=${openKey} onOpenFile=${onOpenFile} expandedByDefault=${!mine.length} />` : null}`;
 }
 
-export function RightTimeline({ needs, rows, artifacts, title, taskId, openKey, summary, onOpen, onOpenFile }) {
+function contextSection(context, onOpen, onOpenFile) {
+  const list = context || [];
+  if (!list.length) return null;
+  return html`<div class="rt-sec"><span>Context</span><span>${list.length}</span></div>
+    <div class="rt-arts rt-ctx">${list.map((c) => {
+      if (c.kind === 'after') {
+        return html`<button type="button" key=${'after:' + c.key} class="rt-art is-after" title=${'Upstream item: ' + c.label}
+          onClick=${() => onOpen && onOpen(c.key)}>
+          <span class="rt-art-k">in</span>
+          <b>${c.label}</b><span class="rt-art-from">${c.note || 'after'}</span></button>`;
+      }
+      const isPrompt = c.kind === 'prompt';
+      return html`<button type="button" key=${c.path} class=${cx('rt-art', isPrompt ? 'is-doc' : 'is-file')}
+        title=${c.path + (c.note ? ' · ' + c.note : '')} onClick=${() => onOpenFile && onOpenFile(c.path)}>
+        ${isPrompt ? html`<span class="rt-art-k">md</span>` : html`<${Icon} name="file" />`}
+        <b>${c.label}</b>${c.note ? html`<span class="rt-art-from">${c.note}</span>` : null}</button>`;
+    })}</div>`;
+}
+
+export function RightTimeline({ needs, rows, artifacts, context, title, taskId, openKey, summary, onOpen, onOpenFile }) {
   const arts = (artifacts || []).filter((a) => !a.diff);
   const fold = (r) => { const k = 'fold:' + taskId + ':' + r.key; return { folded: expand.get(k) === true, toggle: () => expand.set(k, expand.peek(k) !== true) }; };
+  const list = visibleRows(rows || [], taskId);
   return html`<div class="rt">
-    <div class="rt-list">${visibleRows(rows, taskId).map((r) => html`<${Row} key=${r.key} r=${r} onOpen=${onOpen} fold=${fold(r)} />`)}</div>
+    ${list.length ? html`<div class="rt-list">${list.map((r) => html`<${Row} key=${r.key} r=${r} onOpen=${onOpen} fold=${fold(r)} />`)}</div>` : null}
     ${summary ? html`<div class="rt-summary">${summary}</div>` : null}
+    ${contextSection(context, onOpen, onOpenFile)}
     ${sections(arts, openKey, taskId, title, onOpenFile)}
   </div>`;
 }

@@ -796,6 +796,9 @@ export function compactTimeline(task, openKey) {
       const left = (it.after || []).filter(function(k) { const d = itemByKey(task, k); return !d || d.state !== 'done'; });
       if (left.length) facts.push({ k: 'after', v: 'after ' + left.join(', ') });
     }
+    const g = it.git;
+    const diff = g && g.diff_ref && ((g.files || []).length || g.added || g.deleted)
+      ? { item: it.key, files: plural((g.files || []).length, 'file'), added: g.added || 0, deleted: g.deleted || 0 } : null;
     return {
       // accept: a planned item says what it will check; once it works or ends, no text under its title
       // a question is the agent's to the person: no 'human' role pill
@@ -803,7 +806,7 @@ export function compactTimeline(task, openKey) {
       preview: preview.replace(/`/g, ''), tone: tone, count: c.count, open: it.key === openKey,
       question: it.role === 'human',  // its marker is the question badge: ? while open, ✓ once resolved
       group: it.group || '', accept: st === 'done' || st === 'blocked' || st === 'running' ? '' : acceptLine(it), parent: it.parent || '',
-      verdict: verdict, owes: owes, facts: facts,
+      verdict: verdict, owes: owes, facts: facts, diff: diff,
     };
   });
   return nestRows(groupRows(rows));
@@ -879,6 +882,62 @@ export function threadArtifacts(it, thread) {
   thread.replies.forEach(function(r) {
     r.parts.forEach(function(p) { if (p.kind === 'quote' && p.src) add(p.src.split(' · ')[0], 'quoted'); });
     refsOfType(r.refs, 'file').forEach(function(path) { add(path, 'cited'); });
+  });
+  return out;
+}
+
+// Input context handed to an item (or task): recorded prompt snapshots, declared source file refs
+// (item refs, locked creator file inputs, task refs), and upstream `after` items.
+// [{ kind: 'prompt'|'ref'|'after', path?, key?, label, note }]
+export function inputContext(task, openKey) {
+  if (!task) return [];
+  const out = [], seenPath = {}, seenKey = {};
+  const addFile = function(kind, path, note) {
+    const p = String(path || '').trim();
+    if (!p || seenPath[p]) return;
+    seenPath[p] = 1;
+    out.push({ kind: kind, path: p, label: p.split('/').pop(), note: note || '' });
+  };
+  if (openKey) {
+    const it = itemByKey(task, openKey);
+    if (!it) return [];
+    // Recorded verbatim prompt snapshots (newest first)
+    const prompts = eventsOf(task).filter(function(e) {
+      return e.action === 'AGENT_STARTED' && e.item === openKey && e.prompt_ref;
+    });
+    prompts.slice().reverse().forEach(function(e, idx) {
+      const n = prompts.length - idx;
+      addFile('prompt', e.prompt_ref, prompts.length > 1 ? 'prompt #' + n : 'prompt');
+    });
+    // Upstream `after` items
+    (it.after || []).forEach(function(depKey) {
+      if (!depKey || seenKey[depKey]) return;
+      seenKey[depKey] = 1;
+      const dep = itemByKey(task, depKey);
+      out.push({ kind: 'after', key: depKey, label: (dep && dep.title) || depKey, note: 'after' });
+    });
+    // Declared source file refs on the item
+    (it.refs || []).forEach(function(r) {
+      if (r && r.type === 'file' && r.value) addFile('ref', r.value, r.relation || 'ref');
+    });
+    // Creator-locked input file fields on the form
+    if (it.form && Array.isArray(it.form.fields)) {
+      it.form.fields.forEach(function(f) {
+        if (!f || f.fill !== 'creator' || f.type !== 'ref') return;
+        const vals = Array.isArray(f.value) ? f.value : (f.value ? [f.value] : []);
+        vals.forEach(function(v) {
+          if (typeof v === 'string' && !/^(https?:|t\d|e_)/.test(v)) addFile('ref', v, f.name);
+        });
+      });
+    }
+    // Task-level source file refs (inherited context)
+    (task.refs || []).forEach(function(r) {
+      if (r && r.type === 'file' && r.value) addFile('ref', r.value, r.relation || 'task');
+    });
+    return out;
+  }
+  (task.refs || []).forEach(function(r) {
+    if (r && r.type === 'file' && r.value) addFile('ref', r.value, r.relation || 'spec');
   });
   return out;
 }

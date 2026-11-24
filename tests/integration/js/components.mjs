@@ -656,27 +656,39 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   assert.equal(rt.querySelectorAll('.rt-art').length, 2);
   assert.ok(!/This item/.test(rt.textContent));
 
-  // The verdict icon (no pill, no findings), owes hint, run numbers in the head, summary; N=0 renders none of them
+  // Strictly 1-line restrained checklist rows (no inline metadata sub-lines, no rt-card)
   const row = (o) => ({ kind: 'item', key: 'a', title: 'Audit', role: 'explorer', st: 'done', meta: '1m', accept: '', preview: '', tone: '', count: 0, open: false, question: false, ...o });
   ui.renderRightTimeline(rt, { needs: null, summary: '1/2 done · $0.83 · 1m', taskId: 'tC', artifacts: [], onOpen() {}, onOpenFile() {}, rows: [
-    row({ verdict: { v: 'pass', tone: 'pass', icon: '✓' }, facts: [{ k: 'replies', v: '2 replies' }] }),
-    row({ key: 'b', st: 'running', owes: ['verdict'], open: true }),
-    row({ key: 'c', verdict: null, facts: [], owes: [] })] });
+    row({ verdict: { v: 'pass', tone: 'pass', icon: '✓' }, facts: [{ k: 'replies', v: '2 replies' }], diff: { item: 'a', files: '2 files', added: 17, deleted: 0 } }),
+    row({ key: 'b', title: 'Implement', st: 'running', meta: 'working', open: true }),
+    row({ key: 'c', title: 'Review', st: 'done', verdict: { v: 'fail', tone: 'fail', icon: '✕' } })] });
   await tick();
   assert.equal(rt.querySelector('.rt-summary').textContent, '1/2 done · $0.83 · 1m');
-  const items = rt.querySelectorAll('.msg.is-row');
-  const vd = items[0].querySelector('.msg-head .msg-verdict.is-pass');
-  assert.equal(vd.textContent, '✓'); assert.equal(vd.getAttribute('title'), 'verdict: pass');
-  assert.ok(!items[0].querySelector('.rt-chip, .rt-long, .rt-form'), 'no pills on a row');
-  assert.equal(items[0].querySelector('.rt-facts').textContent, '2 replies');
-  assert.ok(!items[0].querySelector('.msg-stats'), 'a run\'s numbers are not on the timeline');
-  assert.equal(rt.querySelector('.msg.is-row.is-open .rt-owes').textContent, 'owes: verdict');
-  assert.ok(!rt.querySelector('.rt-cnt'), 'no standalone open line');
-  for (const sel of ['.msg-verdict', '.msg-stats', '.rt-facts', '.rt-owes', '.rt-acc', '.rt-pv']) assert.ok(!items[2].querySelector(sel), 'N=0: ' + sel);
-  ui.renderRightTimeline(rt, { needs: null, rows: [], artifacts: [], onOpen() {}, onOpenFile() {} }); await tick();
-  assert.ok(!rt.querySelector('.rt-summary'));
+  const items = rt.querySelectorAll('.rt-row');
+  assert.equal(items.length, 3);
+  assert.ok(items[0].classList.contains('is-done') && items[0].querySelector('.rt-glyph.is-done'));
+  assert.ok(items[1].classList.contains('is-open') && items[1].querySelector('.rt-trail.is-running').textContent === 'working');
+  assert.ok(items[2].querySelector('.rt-glyph.is-fail'));
+  for (const sel of ['.rt-sub', '.rt-diff', '.rt-fact', '.rt-card', '.rt-owes', '.rt-acc']) assert.ok(!rt.querySelector(sel), 'restrained 1-line rows omit ' + sel);
 
-  // Feature group header rows and item acceptance lines in the right timeline
+  // Input context section (recorded prompt, source refs, upstream items)
+  const ctxCalls = [];
+  const ctx = [
+    { kind: 'prompt', path: 'refs/t1/impl-1-prompt.md', label: 'impl-1-prompt.md', note: 'prompt' },
+    { kind: 'after', key: 'audit', label: 'Audit', note: 'after' },
+    { kind: 'ref', path: 'docs/design/spec.md', label: 'spec.md', note: 'spec' },
+  ];
+  ui.renderRightTimeline(rt, { needs: null, rows: [], context: ctx, artifacts: [], onOpen: k => ctxCalls.push('item:' + k), onOpenFile: p => ctxCalls.push('file:' + p) });
+  await tick();
+  const ctxBtns = rt.querySelectorAll('.rt-ctx .rt-art');
+  assert.equal(ctxBtns.length, 3);
+  ctxBtns[0].click(); ctxBtns[1].click(); ctxBtns[2].click();
+  assert.deepEqual(ctxCalls, ['file:refs/t1/impl-1-prompt.md', 'item:audit', 'file:docs/design/spec.md']);
+
+  ui.renderRightTimeline(rt, { needs: null, rows: [], artifacts: [], onOpen() {}, onOpenFile() {} }); await tick();
+  assert.ok(!rt.querySelector('.rt-summary') && !rt.querySelector('.rt-list') && !rt.querySelector('.rt-ctx'));
+
+  // Feature group header rows in the right timeline
   ui.renderRightTimeline(rt, { needs: null, rows: [
     { kind: 'group', key: 'group:auth', name: 'auth', count: 2 },
     { kind: 'item', key: 'a', title: 'Audit', role: 'explorer', st: 'done', meta: '1m', accept: 'Verify token expiry', preview: '', tone: '', count: 0, open: false, question: false }
@@ -684,7 +696,7 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   await tick();
   assert.equal(rt.querySelector('.rt-group-n').textContent, 'auth');
   assert.equal(rt.querySelector('.rt-group-c').textContent, '2');
-  assert.equal(rt.querySelector('.rt-acc').textContent, 'Verify token expiry');
+  assert.equal(rt.querySelector('.rt-title').textContent, 'Audit');
 }
 // Story block: item diff metadata that opens the Changes tab
 {
