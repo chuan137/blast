@@ -1028,9 +1028,7 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
                           "prompt_ref": prompt_ref, "prompt": prompt, "next": nxt},
                          indent=2, default=str))
         return
-    out = [style.paint(f"# {_label(t)} item {key}: {item.title}", "bold"),
-           *style.wrap(f"{t['title']} ({style.status(_flag(t))})"
-                       + (f", goal: {t['goal']}" if t.get("goal") else ""), "  ", f"task {_label(t)}: ")]
+    out = [style.paint(f"# {_label(t)} item {key}: {item.title}", "bold")]
     wt = _worktree_line(eng, t)
     if wt:
         out.append(wt + "  (work there: cd into it before editing)")
