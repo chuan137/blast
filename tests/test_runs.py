@@ -1279,3 +1279,23 @@ def test_reconcile_skips_an_owned_run_until_released(engine):
     assert reconcile_runs(engine, tid, alive=DEAD, owned=owned) == 0
     live.release(key)  # the runner died without finishing (or the server restarted): reconciled
     assert reconcile_runs(engine, tid, alive=DEAD, owned=owned) == 1
+
+
+def test_runner_records_verbatim_prompt_snapshot(tmp_path, engine, project_root):
+    from blast.agents.prompting import item_work
+    from blast.core.items import items_of
+    tid = _item_task(engine)
+    cwd = str(project_root.resolve())
+    t = _state(engine, tid)
+    work = item_work(items_of(t["entries"])["work"], t)
+
+    def command(ctx):
+        return [sys.executable, "-c", 'import json, sys; print(json.dumps({"subtype": "success", "is_error": False, "result": "ok"}))',
+                "-p", "Exact prompt for work item."]
+
+    spec = RoleSpec(name=EXPLORER, author="claude-explorer", timeout=30.0, command=command, resume=False)
+    out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="work"), spec)
+    assert out["outcome"] == "ok"
+    started = next(e for e in _state(engine, tid)["entries"] if e.get("action") == "AGENT_STARTED" and e.get("item") == "work")
+    assert started["prompt_ref"] == f"refs/{tid}/work-1-prompt.md"
+    assert engine.resolve_ref_path(started["prompt_ref"]).read_text(encoding="utf-8") == "Exact prompt for work item.\n"

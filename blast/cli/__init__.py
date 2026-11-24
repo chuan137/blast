@@ -990,10 +990,25 @@ def cmd_show(args, eng: BlastEngine) -> None:
     print("\n".join(style.fit(out)))
 
 
+def _recorded_prompt(eng: BlastEngine, entries: List[Dict[str, Any]], key: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """The latest recorded verbatim prompt for item ``key``: ``(run_id, prompt_ref, text)``,
+    or ``(None, None, None)`` if no run recorded one (or the file is missing)."""
+    for e in reversed(entries):
+        if e.get("action") == "AGENT_STARTED" and e.get("item") == key and e.get("prompt_ref"):
+            rel = str(e["prompt_ref"])
+            try:
+                path = eng.resolve_ref_path(rel)
+                if path.is_file():
+                    return str(e.get("id") or ""), rel, path.read_text(encoding="utf-8").rstrip("\n")
+            except OSError:
+                continue
+    return None, None, None
+
+
 def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
-    """One work item: its prompt (declaration and upstream context), its form key-values,
-    and its own records (reports, blocks, replies, diff). A director item also shows ``why``,
-    every item of the task with its state and result, and the spend against the budget."""
+    """One work item: its declaration and upstream context, its form key-values, its own records
+    (reports, blocks, replies, diff), and the verbatim recorded prompt if it ran. A director item
+    also shows ``why``, every item of the task with its state and result, and the spend."""
     t = eng.get_blackboard_state()["tasks"][tid]
     item = items_of(t["entries"]).get(key)
     if item is None:
@@ -1005,10 +1020,12 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     fields = _item_fields(t, item)
     records = [e for e in t["entries"]
                if e.get("action") in _ITEM_RECORDS | {"YIELD"} and key in _record_keys(e)]
+    prompt_run, prompt_ref, prompt = _recorded_prompt(eng, t["entries"], key)
     if args.json:
         print(json.dumps({"task": tid, "item": key, "state": state, "directs": directs, "work": work,
                           "title": item.title, "goal": item.goal, "constraints": list(item.constraints),
-                          "refs": [dict(r) for r in item.refs], "fields": fields, "records": records, "next": nxt},
+                          "refs": [dict(r) for r in item.refs], "fields": fields, "records": records,
+                          "prompt_ref": prompt_ref, "prompt": prompt, "next": nxt},
                          indent=2, default=str))
         return
     out = [style.paint(f"# {_label(t)} item {key}: {item.title}", "bold"),
@@ -1067,6 +1084,9 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
             out += ["  " + line for line in _entry_body(e)]
         if dl:
             out.append("  " + style.paint(dl, "dim"))
+    if prompt is not None:
+        meta = ", ".join(x for x in (prompt_run, prompt_ref) if x)
+        out += ["", f"prompt ({meta}):" if meta else "prompt:"] + prompt.splitlines()
     out += [""] + style.wrap(nxt, "      ", f"{_next_label()} ")
     print("\n".join(style.fit(out)))
 

@@ -30,6 +30,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from ..core import BlastEngine
 from ..core.items import COMMENT, ItemRejected
+from ..core.runs import AGENT_STARTED
 from . import gitsnap, proxycost
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, last_comment_session, last_session
@@ -254,10 +255,40 @@ def captured(cmd: List[str], env: Mapping[str, str]) -> List[str]:
     return [sys.executable, "-m", "blast.cli", "wrap", "--", *cmd]
 
 
-def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Popen]) -> subprocess.Popen:
+def _cmd_prompt(cmd: List[str]) -> Optional[str]:
+    """Extract the verbatim ``-p <prompt>`` argument from a built agent command, if present."""
+    for i, arg in enumerate(cmd[:-1]):
+        if arg in ("-p", "--print") and not cmd[i + 1].startswith("--"):
+            return cmd[i + 1]
+    return None
+
+
+def _save_prompt(eng: BlastEngine, task: str, item: Optional[str], role: str, entries: List[Dict[str, Any]],
+                 cmd: List[str]) -> Optional[str]:
+    """Save the verbatim prompt from ``cmd`` into ``refs/<task>/<name>-<n>-prompt.md`` and return
+    its relative ref path, or None if ``cmd`` carries no ``-p`` prompt or saving fails."""
+    try:
+        text = _cmd_prompt(cmd)
+        if not text:
+            return None
+        base = (item or role).replace("/", "_")
+        n = sum(1 for e in entries if e.get("action") == AGENT_STARTED and e.get("item") == item) + 1
+        rel = f"refs/{task}/{base}-{n}-prompt.md"
+        path = eng.resolve_ref_path(rel)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text.rstrip("\n") + "\n", encoding="utf-8")
+        return rel
+    except Exception:
+        log.exception("task %s item %s: failed to save prompt snapshot", task, item)
+        return None
+
+
+def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Popen],
+           cmd: Optional[List[str]] = None) -> subprocess.Popen:
     try:
         env = spec.env(ctx)
-        return popen(captured(spec.command(ctx), env), cwd=ctx.cwd, env=env, stdin=subprocess.DEVNULL,
+        built = spec.command(ctx) if cmd is None else cmd
+        return popen(captured(built, env), cwd=ctx.cwd, env=env, stdin=subprocess.DEVNULL,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     except Exception as e:
         raise SpawnFailed(str(e)) from e
@@ -355,11 +386,15 @@ def _run(
             box.update(ctx=ctx, spawn_error=SpawnFailed(cannot_resume), subtype="resume_failed")
             return fields
         try:
-            proc = _spawn(ctx, spec, popen)
-        except SpawnFailed as exc:
+            cmd = spec.command(ctx)
+            proc = _spawn(ctx, spec, popen, cmd=cmd)
+        except Exception as exc:
             fields["pid"] = None
-            box.update(ctx=ctx, spawn_error=exc)
+            box.update(ctx=ctx, spawn_error=exc if isinstance(exc, SpawnFailed) else SpawnFailed(str(exc)))
             return fields
+        prompt_ref = _save_prompt(eng, task, assignment.item, spec.name, t.get("entries") or [], cmd)
+        if prompt_ref:
+            fields["prompt_ref"] = prompt_ref
         box.update(proc=proc, ctx=ctx)
         fields["pid"] = proc.pid
         return fields

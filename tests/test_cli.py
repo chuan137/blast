@@ -1489,6 +1489,7 @@ def test_show_explorer_item_fields(run, engine):
     run("bb", "report", "--summary", "Done.", "--point", "Measured 12 MB.", "--field", "findings=12 MB", item="a")
     _, out, _ = run("bb", "show", "t1/a")
     assert "Report skeleton" not in out and "The form you fill" not in out
+    assert "prompt (" not in out and "\nprompt:\n" not in out
     assert "fields:\n  findings (output, " in out and "12 MB" in out
     assert "activity:\n" in out and "REPORT" in out and "Done." in out and "- Measured 12 MB." in out
     run("bb", "reply", "t1/a", "--summary", "Double check peak memory.")
@@ -1498,6 +1499,20 @@ def test_show_explorer_item_fields(run, engine):
     d = json.loads(js)
     assert _fields(d)["findings"]["value"] == "12 MB"
     assert [r["action"] for r in d["records"]] == ["REPORT", "HUMAN_REPLY"]
+    assert d["prompt"] is None and d["prompt_ref"] is None
+    # when a run recorded its verbatim prompt, show prints it verbatim
+    rel = "refs/t1/a-1-prompt.md"
+    p = engine.resolve_ref_path(rel)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("Verbatim prompt sent at run time.\n", encoding="utf-8")
+    started = engine.start_run("t1", "explorer", lambda t, ts: {"pid": os.getpid(), "session_id": "s", "prompt_ref": rel},
+                               timeout=60, author="claude-explorer", item="a")
+    engine.finish_run("t1", started["id"], "ok", session_id="s")
+    _, out, _ = run("bb", "show", "t1/a")
+    assert f"prompt ({started['id']}, {rel}):\nVerbatim prompt sent at run time." in out
+    _, js, _ = run("bb", "show", "t1/a", "--json")
+    d = json.loads(js)
+    assert d["prompt_ref"] == rel and d["prompt"] == "Verbatim prompt sent at run time."
 
 
 @pytest.mark.parametrize("role", ["implementer", "reviewer"])
