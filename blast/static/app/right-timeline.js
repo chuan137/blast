@@ -119,6 +119,15 @@ function contextSection(context, onOpen, onOpenFile) {
     })}</div>`;
 }
 
+function ioCard(context, arts, openKey, taskId, title, onOpen, onOpenFile) {
+  const ctxList = context || [];
+  if (!ctxList.length && !arts.length) return null;
+  return html`<section class="rt-io-card">
+    ${ctxList.length ? html`<div class="rt-io-part">${contextSection(ctxList, onOpen, onOpenFile)}</div>` : null}
+    ${arts.length ? html`<div class="rt-io-part">${sections(arts, openKey, taskId, title, onOpenFile)}</div>` : null}
+  </section>`;
+}
+
 export function RightTimeline({ needs, rows, artifacts, context, title, taskId, openKey, summary, onOpen, onOpenFile }) {
   const arts = (artifacts || []).filter((a) => !a.diff);
   const fold = (r) => { const k = 'fold:' + taskId + ':' + r.key; return { folded: expand.get(k) === true, toggle: () => expand.set(k, expand.peek(k) !== true) }; };
@@ -126,8 +135,7 @@ export function RightTimeline({ needs, rows, artifacts, context, title, taskId, 
   return html`<div class="rt">
     ${list.length ? html`<div class="rt-list">${list.map((r) => html`<${Row} key=${r.key} r=${r} onOpen=${onOpen} fold=${fold(r)} />`)}</div>` : null}
     ${summary ? html`<div class="rt-summary">${summary}</div>` : null}
-    ${contextSection(context, onOpen, onOpenFile)}
-    ${sections(arts, openKey, taskId, title, onOpenFile)}
+    ${ioCard(context, arts, openKey, taskId, title, onOpen, onOpenFile)}
   </div>`;
 }
 
