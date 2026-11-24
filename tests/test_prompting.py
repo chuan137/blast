@@ -107,23 +107,19 @@ def test_reply_expansions_use_the_same_formatter(e):
                                    "    Swap to LRU: it fits the 16 MB cap.", "    diff: refs/t1/impl.diff (2 files, +42/-7)"]
 
 
-def test_form_lines_render_fields_and_a_matching_report_skeleton():
+def test_form_lines_render_fields_and_prefilled_next_without_report_skeleton():
     from blast.agents.prompting import form_lines
     form = [{"name": "verdict", "type": "choice", "required": True, "options": ["pass", "fail"], "label": "Does it pass?"},
             {"name": "findings", "type": "text", "label": "What you found."}]
     text = "\n".join(form_lines(form, "done"))
     assert "The form you fill" in text and "prefilled next =" in text
     assert "`verdict` (choice, required, one of pass/fail)" in text and "`findings` (text, optional)" in text
-    assert '  --field verdict=pass|fail' in text and '[--field findings="<...>"]' in text
-    assert "blast bb report" in text and "\n  [--field" not in text.split("--field verdict")[0]
+    assert "Report skeleton" not in text and "leave them out of the summary" not in text
 
 
-def test_a_zero_field_form_still_prints_the_report_skeleton():
+def test_a_zero_field_form_with_no_next_renders_no_form_lines():
     from blast.agents.prompting import form_lines
-    text = "\n".join(form_lines([], None))
-    assert "The form you fill" not in text
-    assert ('blast bb report \\\n  --summary "<one-line title: the takeaway for whoever comes next>" \\\n'
-            '  [--point "<a detail: why, evidence, what is left>" ...]') in text
+    assert form_lines([], None) == []
 
 
 def test_upstream_results_and_yield_returns_share_one_shape():

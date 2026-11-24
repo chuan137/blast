@@ -1486,9 +1486,18 @@ def test_show_explorer_item_fields(run, engine):
     assert d["refs"][0]["value"] == "x.py" and d["state"] == "ready" and "work" in d
     f = _fields(d)["findings"]
     assert f["kind"] == "output" and isinstance(f["required"], bool) and f["value"] is None
-    run("bb", "report", "--summary", "Done.", "--field", "findings=12 MB", item="a")
+    run("bb", "report", "--summary", "Done.", "--point", "Measured 12 MB.", "--field", "findings=12 MB", item="a")
+    _, out, _ = run("bb", "show", "t1/a")
+    assert "Report skeleton" not in out and "The form you fill" not in out
+    assert "fields:\n  findings (output, " in out and "12 MB" in out
+    assert "activity:\n" in out and "REPORT" in out and "Done." in out and "- Measured 12 MB." in out
+    run("bb", "reply", "t1/a", "--summary", "Double check peak memory.")
+    _, out, _ = run("bb", "show", "t1/a")
+    assert "HUMAN_REPLY" in out and "Double check peak memory." in out
     _, js, _ = run("bb", "show", "t1/a", "--json")
-    assert _fields(json.loads(js))["findings"]["value"] == "12 MB"
+    d = json.loads(js)
+    assert _fields(d)["findings"]["value"] == "12 MB"
+    assert [r["action"] for r in d["records"]] == ["REPORT", "HUMAN_REPLY"]
 
 
 @pytest.mark.parametrize("role", ["implementer", "reviewer"])

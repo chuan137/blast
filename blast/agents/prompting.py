@@ -351,23 +351,8 @@ def field_flag(f: Mapping[str, Any]) -> str:
     return f"--field {f['name']}=" + ("|".join(opts) if opts else '"<...>"')
 
 
-def report_skeleton(form: Any) -> List[str]:
-    """A ready-to-run ``blast bb report`` skeleton from the fields an agent fills: required fields
-    bare, optional ones in brackets."""
-    form = thaw(form) or []
-    lines = ['blast bb report \\', '  --summary "<one-line title: the takeaway for whoever comes next>" \\',
-             '  [--point "<a detail: why, evidence, what is left>" ...]']
-    for f in form:
-        flag = field_flag(f)
-        lines[-1] += " \\"
-        lines.append("  " + (flag if f.get("required") else f"[{flag}]"))
-    return lines
-
-
 def form_lines(form: Any, nxt: Any) -> List[str]:
-    """The form this run fills and how its ``next`` is set (docs/design/work-item-forms.md §3.1, §4), a
-    ``blast bb report`` skeleton built from the same fields, and what the board shows by itself (so a
-    summary does not repeat it)."""
+    """The form this run fills and how its ``next`` is set (docs/design/work-item-forms.md §3.1, §4)."""
     form, out = thaw(form) or [], []
     if form:
         out.append("The form you fill (`--field NAME=VALUE` on `blast bb report`):")
@@ -376,13 +361,9 @@ def form_lines(form: Any, nxt: Any) -> List[str]:
             if f.get("options"):
                 bits.append("one of " + "/".join(f["options"]))
             out.append(f"- `{f['name']}` ({', '.join(bits)}){': ' + f['label'] if f.get('label') else ''}")
-    out += ["Report skeleton (required fields bare, optional in brackets; `--attach` is optional overflow):",
-            "```bash", *report_skeleton(form), "```"]
     if nxt not in (None, "", {}):
         out.append(f"The creator prefilled next = {json.dumps(thaw(nxt), ensure_ascii=False)}: it applies unless "
                    f"you pass `--next` (a sibling that has not run yet; `done` only where the prefill has it).")
-    if out:
-        out.append("The board shows the item's title, role, state, record id and author by itself: leave them out of the summary.")
     return out
 
 
@@ -600,7 +581,7 @@ def director_prompt(ctx: RunContext) -> str:
         task=ctx.task, item=ctx.item or work.get("item"), kind=kind, details="\n".join(lines), required=required)
 
 
-__all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "field_flag", "form_lines", "report_skeleton",
+__all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "field_flag", "form_lines",
            "declaration_lines", "input_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_text",
            "summary_lines",
            "reply_lines", "read_prompt", "retry_lines", "retry_note", "step_gits", "step_output_lines",

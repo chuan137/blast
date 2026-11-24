@@ -88,7 +88,7 @@ from ..core import (
 )
 from . import style
 from ..agents.prompting import (
-    after_lines, declaration_lines, form_lines, input_lines, item_line, item_work, ref_text, retry_lines,
+    after_lines, declaration_lines, item_line, item_work, ref_text, retry_lines,
     diff_line, step_gits, summary_lines, task_total, total_line,
 )
 from ..harness import gitstate
@@ -991,9 +991,9 @@ def cmd_show(args, eng: BlastEngine) -> None:
 
 
 def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
-    """One work item: its fields and state, its declaration, and the REPORTs of the items it waits for.
-    A director item also shows ``why``, every item of the task with its state and result, and
-    the spend against the budget."""
+    """One work item: its prompt (declaration and upstream context), its form key-values,
+    and its own records (reports, blocks, replies, diff). A director item also shows ``why``,
+    every item of the task with its state and result, and the spend against the budget."""
     t = eng.get_blackboard_state()["tasks"][tid]
     item = items_of(t["entries"]).get(key)
     if item is None:
@@ -1003,10 +1003,12 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     directs = _directs(t, key)
     nxt = next_step(t, None, key)
     fields = _item_fields(t, item)
+    records = [e for e in t["entries"]
+               if e.get("action") in _ITEM_RECORDS | {"YIELD"} and key in _record_keys(e)]
     if args.json:
         print(json.dumps({"task": tid, "item": key, "state": state, "directs": directs, "work": work,
                           "title": item.title, "goal": item.goal, "constraints": list(item.constraints),
-                          "refs": [dict(r) for r in item.refs], "fields": fields, "next": nxt},
+                          "refs": [dict(r) for r in item.refs], "fields": fields, "records": records, "next": nxt},
                          indent=2, default=str))
         return
     out = [style.paint(f"# {_label(t)} item {key}: {item.title}", "bold"),
@@ -1051,18 +1053,20 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
         decl = declaration_lines(work.get("goal"), work.get("constraints"), work.get("refs"))
         if decl:
             out += [""] + decl
-        inps = input_lines(work.get("inputs"))
-        if inps:
-            out += [""] + inps
         out += [""] + after_lines(work["after"])
-        mine = form_lines(work.get("form"), work.get("next"))
-        if mine:
-            out += [""] + mine
         guidance = retry_lines(work.get("retry_note"))
         if guidance:
             out += [""] + guidance
     if fields:
         out += ["", "fields:"] + _field_lines(fields)
+    dl = diff_line(step_gits(t["entries"]).get(key))
+    if records or dl:
+        out += ["", "activity:"]
+        for e in records:
+            out.append("  " + _entry_line(e))
+            out += ["  " + line for line in _entry_body(e)]
+        if dl:
+            out.append("  " + style.paint(dl, "dim"))
     out += [""] + style.wrap(nxt, "      ", f"{_next_label()} ")
     print("\n".join(style.fit(out)))
 
