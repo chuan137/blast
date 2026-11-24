@@ -625,6 +625,10 @@ class Scheduler:
                                   for q in questions)
         return candidates
 
+    def _runner_holds(self, project: str, task: str) -> Callable[[Dict[str, Any]], bool]:
+        """Whether a run of ``task`` is still held by this server's runner (it will finish it)."""
+        return lambda started: self.live.owns((project, task, started.get("id")))
+
     def _tend(self, project: str, board: BlastEngine, task: str,
               state: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], Set[str]]]:
         """One task's reconcile step; returns its fresh state and running set, or None when it is
@@ -632,7 +636,7 @@ class Scheduler:
         def reload() -> Optional[Dict[str, Any]]:
             return board.get_blackboard_state()["tasks"].get(task)
 
-        if reconcile_runs(board, task, alive=self.alive):
+        if reconcile_runs(board, task, alive=self.alive, owned=self._runner_holds(project, task)):
             state = reload()
         if state is None or not is_auto_task(state) or state["run"] == "closed":
             return None
@@ -724,7 +728,8 @@ class Scheduler:
         if state is None:
             return Refusal(SKIPPED, f"task {task} not found")
         try:
-            if reconcile_runs(board, task, alive=self.alive):   # dead runs must not count as running
+            if reconcile_runs(board, task, alive=self.alive,   # dead runs must not count as running
+                              owned=self._runner_holds(project, task)):
                 state = board.get_blackboard_state()["tasks"][task]
         except Exception as exc:  # noqa: BLE001
             _tlog(logging.WARNING, project, task, "cannot reconcile runs: %s", exc)

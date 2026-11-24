@@ -1195,3 +1195,87 @@ def test_run_costs_read_each_finish_as_it_stands():
     entries[5]["cost_usd"] = 0.07
     assert [run_costs(entries)[k] for k in ("f1", "f2", "f3")] == [0.83, 0.36, 0.07]
     assert run_cost(entries) == pytest.approx(1.26)
+
+
+# -- reconcile vs. the runner's own finish -----------------------------------------
+
+API_ERROR = "API Error: 502 blast learn proxy: upstream: Connection refused"
+FAST_FAIL = f"""
+import json, sys
+print(json.dumps({{"type": "result", "is_error": True, "result": {API_ERROR!r}, "session_id": sys.argv[1]}}))
+sys.exit(1)
+"""
+
+
+def _reconcile_before_finish(monkeypatch, scheds, engine, tid):
+    """Run the scheduler's reconcile scan after the process exited and before the runner's
+    finish_run (at its git snapshot), as the server does from another thread. ``scheds[-1]``
+    is the scheduler running the current run."""
+    from blast.agents.runs import run_is_active
+    scans = []
+    record_git = agent_runner._record_git
+    def scan_then_record(eng, ctx, started, *args, **kwargs):
+        run = next(r for r in pair_runs(_state(engine, tid)["entries"]) if r["started"]["id"] == started["id"])
+        assert run["finished"] is None and not run_is_active(run)  # pid gone, no finish yet: the race window
+        sched = scheds[-1]
+        scans.append(reconcile_runs(engine, tid, alive=sched.alive, owned=sched._runner_holds(TEST_PROJECT, tid)))
+        return record_git(eng, ctx, started, *args, **kwargs)
+    monkeypatch.setattr(agent_runner, "_record_git", scan_then_record)
+    return scans
+
+
+def test_fast_failing_run_is_finished_by_its_runner_not_reconciled(tmp_path, engine, project_root, monkeypatch):
+    from blast.harness.runs import attempts_for_item
+    tid = _item_task(engine)
+    sched = Scheduler(tmp_path)  # real pid liveness
+    scans = _reconcile_before_finish(monkeypatch, [sched], engine, tid)
+    out = sched.run_once(TEST_PROJECT, tid, _spec(FAST_FAIL))
+    assert scans == [0] and out["outcome"] == "error"
+    t = _state(engine, tid)
+    finished = [e for e in t["entries"] if e["action"] == AGENT_FINISHED]
+    assert len(finished) == 1
+    assert finished[0]["outcome"] == "error" and finished[0]["data"]["subtype"] == "exit_1"
+    assert API_ERROR in finished[0]["data"]["result"]
+    assert attempts_for_item(t["entries"], "work") == 1
+    assert len(sched.live) == 0 and not sched.live.owns((TEST_PROJECT, tid, out["started"]))
+
+
+def test_fast_failing_runs_exhaust_attempts_and_block_with_the_error(tmp_path, engine, project_root, monkeypatch):
+    tid = _item_task(engine)
+    scheds = []
+    scans = _reconcile_before_finish(monkeypatch, scheds, engine, tid)
+    def run():
+        scheds.append(Scheduler(tmp_path))  # run_once stops its scheduler: one per run, as the server's rounds
+        return scheds[-1].run_once(TEST_PROJECT, tid, _spec(FAST_FAIL))
+    outs = [run() for _ in range(3)]  # the item's max_attempts
+    assert [o["outcome"] for o in outs] == ["error"] * 3 and scans == [0, 0, 0]
+    denied = run()
+    assert not denied["ran"]
+    t = _state(engine, tid)
+    assert item_state(t, "work") == "blocked"
+    blocked = t["entries"][-1]
+    assert blocked["action"] == "BLOCKED"
+    assert blocked["summary"]["title"] == f"Retries exhausted ({API_ERROR})"
+    assert not any(e.get("outcome") == "abandoned" for e in t["entries"])
+
+
+def test_reconcile_still_finishes_runs_without_a_live_owner(engine):
+    tid = _item_task(engine)
+    started = engine.start_run(tid, EXPLORER, _launch(pid=999999), timeout=60, item="work")
+    live = LiveRuns()
+    live.own((TEST_PROJECT, tid, "b_other"))  # this server owns some other run only
+    owned = lambda s: live.owns((TEST_PROJECT, tid, s["id"]))  # noqa: E731
+    assert reconcile_runs(engine, tid, alive=DEAD, owned=owned) == 1
+    finished = next(e for e in _state(engine, tid)["entries"] if e.get("started") == started["id"])
+    assert finished["outcome"] == "abandoned" and finished["data"]["subtype"] == "orphaned_run"
+
+
+def test_reconcile_skips_an_owned_run_until_released(engine):
+    tid = _item_task(engine)
+    started = engine.start_run(tid, EXPLORER, _launch(pid=999999), timeout=60, item="work")
+    live, key = LiveRuns(), (TEST_PROJECT, tid, started["id"])
+    owned = lambda s: live.owns((TEST_PROJECT, tid, s["id"]))  # noqa: E731
+    live.own(key)
+    assert reconcile_runs(engine, tid, alive=DEAD, owned=owned) == 0
+    live.release(key)  # the runner died without finishing (or the server restarted): reconciled
+    assert reconcile_runs(engine, tid, alive=DEAD, owned=owned) == 1

@@ -144,12 +144,17 @@ def last_comment_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Opti
 
 
 def reconcile_runs(board: BlastEngine, task: str, *, now: Optional[float] = None,
-                   alive: Alive = pid_alive) -> int:
+                   alive: Alive = pid_alive,
+                   owned: Optional[Callable[[Dict[str, Any]], bool]] = None) -> int:
     """Finish unmatched runs whose process exited or whose timeout expired. Their cost is recovered
-    from the capture proxy (estimated, see ``proxycost``): the process never printed a result."""
+    from the capture proxy (estimated, see ``proxycost``): the process never printed a result.
+
+    ``owned(started)``: True for a run a live runner of this server still holds (``LiveRuns.owns``).
+    Its process may have exited, but that runner writes the real AGENT_FINISHED; it is skipped."""
     task_state = board.get_blackboard_state(task)
     runs = pair_runs(task_state["entries"])
-    stale_runs = [run["started"] for run in runs if run["finished"] is None and not run_is_active(run, now, alive)]
+    stale_runs = [run["started"] for run in runs if run["finished"] is None and not run_is_active(run, now, alive)
+                  and not (owned is not None and owned(run["started"]))]
     for started in stale_runs:
         sid = started.get("session_id")
         t0 = started.get("timestamp")
