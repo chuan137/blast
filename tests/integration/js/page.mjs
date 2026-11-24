@@ -215,6 +215,26 @@ assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
 }
 
 {
+  // 10. task brief renders rich Markdown and folds long goals with a persisted toggle
+  w.selectTask('t_plan'); await settle();
+  const goalEl = w.document.getElementById('task-brief-text');
+  const toggleBtn = w.document.getElementById('task-brief-goal-toggle');
+  assert.ok(goalEl.querySelector('.rich p'), 'short task goal renders via renderRich');
+  assert.ok(toggleBtn.classList.contains('hidden'), 'short task goal has no fold toggle');
+  const tPlan = state.tasks.find(t => t.id === 't_plan');
+  const origGoal = tPlan.goal;
+  tPlan.goal = 'Fix `add()` perf:\n\n- ' + 'a'.repeat(220) + '\n- ' + 'b'.repeat(220);
+  w.renderTaskHeader(); await settle();
+  assert.equal(goalEl.querySelector('code').textContent, 'add()', 'inline code renders in task goal');
+  assert.equal(goalEl.querySelectorAll('li').length, 2, 'markdown list renders in task goal');
+  assert.ok(!toggleBtn.classList.contains('hidden') && goalEl.classList.contains('is-folded'), 'long goal folds by default');
+  toggleBtn.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
+  assert.ok(!goalEl.classList.contains('is-folded') && w.blastUI.store.expand.peek('goal:t_plan') === true, 'toggle expands and persists');
+  tPlan.goal = origGoal;
+  w.renderTaskHeader(); await settle();
+}
+
+{
   const key = k => w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: k, bubbles: true }));
   const sb = () => w.document.getElementById('left-sidebar').style.marginLeft !== '';
   const before = sb(); key('['); assert.equal(before, false); assert.equal(sb(), true, '[ folds the sidebar away');

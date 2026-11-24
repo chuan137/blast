@@ -6,7 +6,10 @@ import io
 import pytest
 
 from blast.cli import main
-from blast.core.common import (MSG, new_record, parse_ref, split_summary, summary_text, validate_refs,
+from blast.cli import style
+from blast.core.common import (CONSTRAINT_MAX_CHARS, CONSTRAINTS_MAX_CHARS, GOAL_MAX_CHARS,
+                               GOAL_PARAGRAPH_MAX_CHARS, MSG, new_record, parse_ref, split_summary,
+                               summary_text, validate_constraints, validate_goal, validate_refs,
                                validate_summary)
 from blast.core.items import Item
 from fakes import FakeEmbedder, bound_engine
@@ -207,3 +210,95 @@ def test_items_json_refuses_a_payload_and_takes_the_declaration(run, engine):
     rec = _last(engine, "ITEM")
     assert (rec["title"], rec["goal"], rec["constraints"], rec["refs"]) == (
         "A", "g", ["c"], [{"type": "task", "value": "t2", "relation": "follow-up"}])
+
+
+# -- goal and constraints readability checks -------------------------------------------------
+
+def test_validate_goal_bounds_total_length_and_paragraph_walls():
+    assert validate_goal(None) == ""
+    assert validate_goal("  \n ") == ""
+    structured = (
+        "Fix blocked item reporting.\n\n"
+        "- " + "a" * 300 + "\n"
+        "- " + "b" * 300 + "\n"
+        "- " + "c" * 300
+    )
+    assert validate_goal(structured) == structured
+    # Fenced code blocks bypass the per-paragraph cap (still subject to GOAL_MAX_CHARS)
+    with_code = "Run:\n```sh\n" + "x" * (GOAL_PARAGRAPH_MAX_CHARS + 50) + "\n```"
+    assert validate_goal(with_code) == with_code
+    # Single prose wall (one line or hard-wrapped without blank lines/bullets) is rejected
+    with pytest.raises(ValueError, match=f"max {GOAL_PARAGRAPH_MAX_CHARS}"):
+        validate_goal("w " * (GOAL_PARAGRAPH_MAX_CHARS // 2 + 5))
+    wrapped_wall = "\n".join(["word " * 16] * 6)  # ~480 chars joined into one paragraph
+    with pytest.raises(ValueError, match=f"max {GOAL_PARAGRAPH_MAX_CHARS}"):
+        validate_goal(wrapped_wall)
+    # Single overlong bullet is also rejected
+    with pytest.raises(ValueError, match=f"max {GOAL_PARAGRAPH_MAX_CHARS}"):
+        validate_goal("- " + "b" * (GOAL_PARAGRAPH_MAX_CHARS + 1))
+    # Total goal length cap
+    too_long = "\n\n".join(["p" * 350] * 5)
+    assert len(too_long) > GOAL_MAX_CHARS
+    with pytest.raises(ValueError, match=f"max {GOAL_MAX_CHARS}"):
+        validate_goal(too_long)
+
+
+def test_validate_constraints_bounds_each_line_and_total():
+    assert validate_constraints(None) == []
+    assert validate_constraints([" a ", "", " b "]) == ["a", "b"]
+    with pytest.raises(ValueError, match="list of strings"):
+        validate_constraints("not a list")
+    with pytest.raises(ValueError, match="one line"):
+        validate_constraints(["line one\nline two"])
+    with pytest.raises(ValueError, match=f"max {CONSTRAINT_MAX_CHARS}"):
+        validate_constraints(["c" * (CONSTRAINT_MAX_CHARS + 1)])
+    many = ["c" * CONSTRAINT_MAX_CHARS] * (CONSTRAINTS_MAX_CHARS // CONSTRAINT_MAX_CHARS + 1)
+    with pytest.raises(ValueError, match=f"max {CONSTRAINTS_MAX_CHARS}"):
+        validate_constraints(many)
+
+
+def test_declare_and_add_refuse_unreadable_brief_without_burning_task_ids(run, engine):
+    wall = "x" * (GOAL_PARAGRAPH_MAX_CHARS + 20)
+    code, _, err = run("bb", "declare", "Wall task", "--goal", wall)
+    assert code == 2 and f"max {GOAL_PARAGRAPH_MAX_CHARS}" in err
+    assert engine.get_blackboard_state()["tasks"] == {}
+    assert list(engine._bound().tasks_dir.iterdir()) == []
+
+    code, _, err = run("bb", "declare", "Long constraint", "--constraint", "c" * (CONSTRAINT_MAX_CHARS + 1))
+    assert code == 2 and f"max {CONSTRAINT_MAX_CHARS}" in err
+    assert engine.get_blackboard_state()["tasks"] == {}
+
+    # add --new with an invalid item constraint also leaves no orphan task behind
+    code, _, err = run("bb", "add", "--new", "Quick fix", "--role", "explorer",
+                       "--constraint", "c" * (CONSTRAINT_MAX_CHARS + 1))
+    assert code == 2 and f"max {CONSTRAINT_MAX_CHARS}" in err
+    assert engine.get_blackboard_state()["tasks"] == {}
+
+    # A valid declare still claims t1 (no burned task id)
+    structured_goal = "Lead sentence.\n\n- First point\n- Second point"
+    code, _, err = run("bb", "declare", "Clean task", "--goal", structured_goal, "--constraint", "Tests pass")
+    assert code == 0, err
+    assert "t1" in engine.get_blackboard_state()["tasks"]
+
+    # Adding an item with an overlong goal or multi-line constraint is refused (exit 3)
+    code, _, err = run("bb", "add", "t1", "Bad item", "--role", "explorer", "--key", "bad", "--goal", wall)
+    assert code == 3 and f"max {GOAL_PARAGRAPH_MAX_CHARS}" in err
+    code, _, err = run("bb", "add", "t1", "Bad cons", "--role", "explorer", "--key", "bad2",
+                       "--constraint", "one\ntwo")
+    assert code == 3 and "one line" in err
+
+    # bb show preserves newlines and indentation on multi-line goals
+    code, out, err = run("bb", "show", "t1")
+    assert code == 0, err
+    assert "goal: Lead sentence.\n\n      - First point\n      - Second point" in out
+
+
+def test_style_wrap_preserves_explicit_newlines_in_tty(monkeypatch):
+    monkeypatch.setattr(style, "width", lambda: 50)
+    monkeypatch.setattr(style, "enabled", lambda: False)
+    lines = style.wrap("Lead line.\n\n- First bullet with enough words to wrap cleanly here.\n- Second.", "      ", "goal: ")
+    assert lines[0] == "goal: Lead line."
+    assert lines[1] == ""
+    assert lines[2].startswith("      - First bullet")
+    assert lines[3].startswith("        ")
+    assert lines[-1] == "      - Second."

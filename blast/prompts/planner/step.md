@@ -123,9 +123,10 @@ blast bb report --summary "<one line: what is planned>" [--point "<why this plan
 ```
 
 - `--items` takes a JSON array inline (or a file path, or `-` for stdin).
-- Item fields: `key`, `title` (one short line), `role` (required); optional
-  `goal` (context and instructions), `constraints` (a list of acceptance
-  criteria), `refs` (typed `{"type": "file"|"task"|"record"|"memory"|"pr"|"commit"|"url",
+- Item fields: `key`, `title` (one short line, max 120 chars), `role` (required); optional
+  `goal` (context and instructions: max 1500 chars, short paragraphs or `- ` bullets of max
+  400 chars each; put long specs in a file cited via `refs`), `constraints` (single-line
+  acceptance criteria, max 240 chars each, max 1500 chars total), `refs` (typed `{"type": "file"|"task"|"record"|"memory"|"pr"|"commit"|"url",
   "value": "...", "relation"?: "spec"|"follow-up"|...}`), `model`,
   `after` (keys), `next` (sibling key, list of keys, `"done"`, or `{choice: next}`
   mapping), `staged` (`true` for pre-built downstream items), `template`

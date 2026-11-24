@@ -301,8 +301,9 @@ ui.renderTags(tg, { tags: [], onPick() {} }); await tick(); assert.equal(tg.chil
 
 const cs = box('ol');  // the goal card's numbered list: one <li> per constraint, none when empty
 ui.renderConstraints(cs, { list: [] }); await tick(); assert.equal(cs.children.length, 0);
-ui.renderConstraints(cs, { list: ['x < y', 'z'] }); await tick();
-assert.deepEqual([...cs.children].map(e => [e.localName, e.textContent]), [['li', 'x < y'], ['li', 'z']]);
+ui.renderConstraints(cs, { list: ['x < y', 'run `pytest`'] }); await tick();
+assert.deepEqual([...cs.children].map(e => [e.localName, e.textContent]), [['li', 'x < y'], ['li', 'run pytest']]);
+assert.equal(cs.children[1].querySelector('code').textContent, 'pytest');
 
 const sel = box('select');
 ui.renderOptions(sel, [{ value: '', label: 'Any tag' }, { value: 'a', label: 'a' }, { value: 'b', label: 'b', selected: true }]); await tick();

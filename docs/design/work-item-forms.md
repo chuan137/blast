@@ -101,8 +101,8 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 | 字段 | 类型 | 所在记录 | 谁写 | 说明 |
 | --- | --- | --- | --- | --- |
 | `title` | `str`（必填，单行，≤120 字） | `TASK_CREATED`、`ITEM` | 创建者 | 面向人的短标题；列表、时间线抬头与 `bb ls` / `bb show` 直接读取，不再从 `goal` 首行拆分。 |
-| `goal` | `str`（可选，默认 `""`） | `TASK_CREATED`、`ITEM` | 创建者 | 目标正文与背景说明（取代任务顶层旧的 `target` 与工作项旧的多行 `goal` / `payload.target`）。标题自解释时可留空。 |
-| `constraints` | `List[str]`（可选，默认 `[]`） | `TASK_CREATED`、`ITEM` | 创建者 | 结构化的约束与验收标准列表（取代工作项旧的 `payload.success` 与混写在正文里的 `Acceptance:`）。空列表时不渲染该区块。 |
+| `goal` | `str`（可选，默认 `""`，总长 ≤1500 字，单段/单条 ≤400 字） | `TASK_CREATED`、`ITEM` | 创建者 | 目标正文与背景说明（支持 Markdown 段落与 `- ` 列表；长规格放文件并通过 `--ref` 引用）。标题自解释时可留空。 |
+| `constraints` | `List[str]`（可选，默认 `[]`，单行且 ≤240 字/条，总长 ≤1500 字） | `TASK_CREATED`、`ITEM` | 创建者 | 结构化的约束与验收标准列表（每条一行、支持行内 Markdown）。空列表时不渲染该区块。 |
 | `why` | `object`（仅 director 项） | `ITEM`（`planner` / `chair`） | harness | 调度器唤醒 director 的原因（`kind`、`blocked`、`basis_id` 等），直接置于顶层，非 director 项不出现。 |
 | `summary` | `{"title": str, "points": List[str]}` | `REPORT`、`RESOLVE_TASK`、`BLOCKED`、`REPLY`、`DROP`、`CHECKPOINT`、`YIELD` | 写记录的一方 | `title`（必填，单行，≤160 字）为结论抬头，用于主时间线 `↳` 行与 `bb show` 紧凑视图；`points`（可选，默认 `[]`，单条 ≤300 字，总字符 ≤1500）为结构化要点列表，用于 Subthread 展开态、`Result` 卡、`bb show --full` 及下游 prompt。 |
 | `refs` | `List[{"type", "value", "relation"?}]`（可选，默认 `[]`） | `TASK_CREATED`、`ITEM` 及所有带 `summary` 的消息记录 | 写记录的一方 | 统一的结构化引用（在 `TASK_CREATED` / `ITEM` 上表示来源/上下文，在 `REPORT` 等消息上表示产出/附件）。`type` 为枚举 `file` / `task` / `record` / `memory` / `pr` / `commit` / `url`；`value` 为规范标识（仓库相对路径、`refs/<task>/<file>`、`t46`、`t46.2`、`blast:t46`、`e_...`、PR、SHA、URL）；可选 `relation` 标注关系（如 `spec`、`follow-up`、`replaces`），无特殊关系时省略。CLI `--ref` / `--attach` 在写入边界将简写解析为对象。 |

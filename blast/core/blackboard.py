@@ -36,8 +36,11 @@ from .common import (
     summary_of,
     summary_text,
     summary_title,
+    validate_constraints,
+    validate_goal,
     validate_refs,
     validate_summary,
+    validate_title,
     deterministic_learning_id,
     TASK_ID_RE,
     claim_task_dir,
@@ -517,6 +520,11 @@ class BlackboardMixin:
         if max_cost_usd is not None and (isinstance(max_cost_usd, bool) or not isinstance(max_cost_usd, (int, float))
                                          or max_cost_usd <= 0):
             raise ValueError("max_cost_usd must be a positive number")
+        title = validate_title(title, "the task title")
+        goal = validate_goal(goal)
+        constraints = validate_constraints(constraints)
+        checked_summary = _require_summary(summary) if summary else None
+        checked_refs = validate_refs(refs) if refs else None
         tags = [g for g in normalize_tags(tags) if g != AUTO_TAG]  # running is a setting, not a tag
 
         # The number is claimed with mkdir before anything is written: of two declares that want the
@@ -556,10 +564,10 @@ class BlackboardMixin:
                     fields["worktree"] = True
                 if via:
                     fields["via"] = via
-                if summary:
-                    fields["summary"] = _require_summary(summary)
-                if refs:
-                    fields["refs"] = validate_refs(refs)
+                if checked_summary:
+                    fields["summary"] = checked_summary
+                if checked_refs:
+                    fields["refs"] = checked_refs
                 if metadata:
                     fields["metadata"] = metadata
                 # A task that runs items is capped even when it is tagged auto later (a person adds

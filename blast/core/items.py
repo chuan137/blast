@@ -30,7 +30,10 @@ import os
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, FrozenSet, Iterable, List, Literal, Mapping, Optional, Sequence, Set, Tuple
 
-from .common import AGENT_FINISHED, AGENT_STARTED, ITEM_UPDATED, summary_text
+from .common import (
+    AGENT_FINISHED, AGENT_STARTED, ITEM_UPDATED, summary_text, validate_constraints, validate_goal,
+    validate_refs, validate_title,
+)
 from .forms import (
     Field, FormRejected, apply_template_diff, check_reserved, default_template_for, get_template,
     prefill_schema,
@@ -1254,6 +1257,13 @@ def _check_item(it: Item, roles: Mapping[str, RoleTraits], from_handler: bool) -
         raise ItemRejected(f"item {it.key!r}: max_attempts must be a positive integer")
     if it.key in it.after:
         raise ItemRejected(f"item {it.key!r} waits for itself")
+    try:
+        validate_title(it.title, "the item title")
+        validate_goal(it.goal)
+        validate_constraints(it.constraints)
+        validate_refs(it.refs)
+    except ValueError as e:
+        raise ItemRejected(f"item {it.key!r}: {e}")
 
 
 def _check_acyclic(new: Mapping[str, Item], every: Optional[Mapping[str, Item]] = None) -> None:

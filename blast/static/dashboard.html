@@ -717,6 +717,10 @@
     .st-ro { font-family: ui-monospace, monospace; font-size: 12.5px; color: var(--text-sub); }
     .ts-reset { margin-left: 10px; font-size: 12px; color: var(--accent-blue, var(--text-sub)); cursor: pointer; }
     .brief-text { margin-top: 1px; font-size: 14px; line-height: 1.65; color: var(--text-body); }
+    .brief-text.is-folded { max-height: 6.6em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
+    .brief-goal-toggle { display: inline-flex; align-items: center; margin-top: 3px; padding: 0; border: 0; background: none;
+      font-size: 11.5px; color: var(--text-faint); cursor: pointer; }
+    .brief-goal-toggle:hover { color: var(--text-main); }
     .brief-toggle { display: inline-flex; align-items: center; gap: 4px; margin-top: 6px; padding: 0; border: 0; background: none;
       font-size: 12.5px; color: var(--text-faint); cursor: pointer; }
     .brief-toggle:hover { color: var(--text-main); }
@@ -738,6 +742,8 @@
     .goal-constraints li::before { content: counter(c); position: absolute; left: 0; top: 7px; width: 18px; height: 18px; border-radius: 999px;
       display: flex; align-items: center; justify-content: center; font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
       color: var(--text-faint); background: var(--bg-elevated); }
+    .goal-constraints code { padding: 0 3px; margin: 0; word-break: keep-all; border-radius: 4px; background: var(--code-bg);
+      border: 1px solid var(--code-border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--code-fg); }
     #center-bar .status-quiet .fact.is-running { color: var(--accent-blue); }
 
     /* View menu (three-dot) */
@@ -1183,7 +1189,8 @@
                 <span class="msg-kind">goal</span>
                 <span id="task-brief-time" class="msg-time"></span>
               </header>
-              <div id="task-brief-text" class="brief-text"></div>
+              <div id="task-brief-text" class="brief-text msg-text is-full"></div>
+              <button type="button" id="task-brief-goal-toggle" class="brief-goal-toggle hidden" onclick="toggleBriefGoal()" aria-expanded="false"></button>
               <div id="task-brief-said" class="brief-said hidden"></div>
               <div id="task-brief-refs" class="brief-refs"></div>
               <div id="task-brief-cons">
@@ -1509,7 +1516,9 @@
       window.blastUI.clear(document.getElementById('task-cost-badge'));
       document.getElementById('task-status-pill').className = 'status-quiet hidden';
       document.getElementById('task-id-text').innerText = '';
-      document.getElementById('task-brief-text').innerText = '';
+      window.blastUI.clear(document.getElementById('task-brief-text'));
+      document.getElementById('task-brief-text').classList.remove('is-folded');
+      document.getElementById('task-brief-goal-toggle').classList.add('hidden');
       window.blastUI.clear(document.getElementById('task-tags'));
       window.blastUI.clear(document.getElementById('task-constraints-list'));
       document.getElementById('task-brief').classList.add('hidden');
@@ -1555,7 +1564,12 @@
       const goal = String(task.goal || '').trim(), refs = task.refs || [], said = summaryText(task.summary);
       const brief = document.getElementById('task-brief');
       brief.classList.toggle('hidden', !constraints.length && !refs.length && !said && (!goal || goal === (task.title || '').trim()));
-      document.getElementById('task-brief-text').innerText = goal || 'No goal recorded.';
+      const goalEl = document.getElementById('task-brief-text');
+      goalEl.classList.toggle('hidden', !goal);
+      window.blastUI.renderHtml(goalEl, goal ? renderRich(goal) : '');
+      const longGoal = !!goal && (goal.length > 420 || goal.split('\n').length > 6);
+      document.getElementById('task-brief-goal-toggle').classList.toggle('hidden', !longGoal);
+      showBriefGoal(!longGoal || window.blastUI.store.expand.peek('goal:' + task.id) === true);
       const saidEl = document.getElementById('task-brief-said');
       saidEl.classList.toggle('hidden', !said);
       window.blastUI.renderHtml(saidEl, said ? renderRich(said) : '');
@@ -1617,6 +1631,23 @@
       var d = document.createElement('div');
       d.innerHTML = h;
       return d.textContent;
+    }
+
+    // A long task goal folds like a long item brief; the reader's choice is kept per task across reloads
+    function showBriefGoal(on) {
+      var el = document.getElementById('task-brief-text');
+      var btn = document.getElementById('task-brief-goal-toggle');
+      el.classList.toggle('is-folded', !on);
+      btn.setAttribute('aria-expanded', String(on));
+      btn.textContent = on ? '▾ show less' : '▸ show more';
+      btn.title = on ? 'Fold the goal' : 'Show the full goal';
+    }
+    function toggleBriefGoal(force) {
+      var btn = document.getElementById('task-brief-goal-toggle');
+      var on = typeof force === 'boolean' ? force : btn.getAttribute('aria-expanded') !== 'true';
+      showBriefGoal(on);
+      var task = document.getElementById('task-brief').dataset.task;
+      if (task) window.blastUI.store.expand.set('goal:' + task, on);
     }
 
     // The brief's constraints fold under the goal; the reader's choice is kept per task across reloads

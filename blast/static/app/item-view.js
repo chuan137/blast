@@ -9,6 +9,7 @@ import { expand } from './store.js';
 import { useTick } from './hooks.js';
 import { Icon } from './icons.js';
 import { FileLinks, RefChips } from './file-link.js';
+import { Constraints } from './chrome.js';
 import { HumanCard } from './question-card.js';
 import { Message } from './blocks.js';
 import { StoryBlock } from './story.js';
@@ -268,7 +269,7 @@ function Brief({ inp, itemKey, taskId, done, ctx }) {
     <div class="th-card-in-body">
     ${inp.body ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderRich(cleanLead(inp.body)))}></div>` : null}
     ${inp.constraints.length ? html`<div class="th-card-cons"><span class="th-card-k">Constraints</span>
-      <ol class="goal-constraints">${inp.constraints.map((c, i) => html`<li key=${i} dangerouslySetInnerHTML=${raw(renderInline(c))}></li>`)}</ol></div>` : null}
+      <ol class="goal-constraints"><${Constraints} list=${inp.constraints} /></ol></div>` : null}
     ${inp.refs.length ? html`<div class="th-card-refs"><span class="th-card-k">Refs</span><${RefChips} refs=${inp.refs} ctx=${ctx} /></div>` : null}
     ${inp.locked.map((f) => {
       const v = showVal(f.value);

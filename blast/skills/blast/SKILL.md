@@ -115,8 +115,10 @@ blast set t15 --run running
 ```
 
 Declare an item like a task when the title alone is ambiguous: `--goal "..."`
-for the context, a `--constraint "..."` per acceptance criterion, and `--ref`
-for what it builds on.
+for concise context (max 1500 chars; use short paragraphs or `- ` bullets of
+max 400 chars each, and move long specs into a `--ref` file), one single-line
+`--constraint "..."` per acceptance criterion (max 240 chars each, max 1500
+chars total), and `--ref` for what it builds on.
 
 A `--ref` is typed where it is written: `t12` a task, `t12.3` (or `t12#3`) a
 record, `e_...` a memory, `https://...` a url, a path or `MEMORY.md` a file.

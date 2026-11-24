@@ -97,7 +97,8 @@ from ..agents.runs import run_summary, running_keys
 from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
 from ..core import liveness
 from ..core.common import (
-    TITLE_MAX_CHARS, file_ref, parse_ref, split_summary, summary_of, summary_title, task_label, validate_summary,
+    TITLE_MAX_CHARS, file_ref, parse_ref, split_summary, summary_of, summary_title, task_label,
+    validate_constraints, validate_goal, validate_summary, validate_title,
 )
 from ..core.runs import pair_runs
 from ..core.common import TASK_APPROVE_MODES
@@ -1966,6 +1967,9 @@ def _add_new(args, eng: BlastEngine) -> None:
     _check_available([item], roles)
     _check_worktree_arg(args, eng)
     try:
+        validate_title(item["title"], "the item title")
+        validate_goal(item.get("goal", ""))
+        validate_constraints(item.get("constraints"))
         eid = eng.declare_task(None, title=title, goal=_text(args.task_goal) or "", author=author,
                                tags=_tags(args.tag), auto=False, max_cost_usd=args.max_cost,
                                approve=args.approve, worktree=args.worktree,
