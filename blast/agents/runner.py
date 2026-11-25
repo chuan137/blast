@@ -322,6 +322,13 @@ def _run(
         elif work.get("yielded") is not None:  # resumes after a yield: the item's own latest session
             sess = last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True)
             resume = sess is not None   # none (a lost session): a fresh run that is handed the return
+        elif turn and spec.directs:  # a planner reply turn: its session while it is warm (resume_within), unless fresh;
+            # a cold or lost session starts a new one that is handed the whole task
+            sess = (None if reply.get("fresh") or not spec.resume
+                    else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
+                                      max_age=spec.resume_within,
+                                      model=(assignment.model or spec.model) if spec.resume_within is not None else None))
+            resume = sess is not None
         elif turn:  # a reply turn: resume the item's latest session whatever its outcome, unless fresh
             sess = (None if reply.get("fresh")
                     else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True))

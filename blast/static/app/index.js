@@ -14,7 +14,7 @@ import * as lib from './lib/index.js';
 import { TagChips, Constraints, Options, FileTabs, ThemeIcon } from './chrome.js';
 import { RefChips } from './file-link.js';
 import { ItemView, ItemCrumb } from './item-view.js';
-import { Composer } from './composer.js';
+import { Composer, TaskDock } from './composer.js';
 import { RightTimeline, RightTabs } from './right-timeline.js';
 import { Diff, changesKey, changesMenuOpen } from './changes.js';
 import { SettingsPage } from './settings-page.js';
@@ -56,6 +56,7 @@ window.blastUI = {
   // The thread view of one item (#<task>/<item>): the thread, its docked composer, the crumb in the
   // center bar, and the right panel's Timeline tab
   renderItemView(container, props) { render(html`<${ItemView} ...${props} />`, container); },
+  renderTaskDock(container, props) { render(html`<${TaskDock} ...${props} />`, container); },
   renderComposer(container, props) { render(html`<${Composer} ...${props} />`, container); },
   renderItemCrumb(container, props) { render(html`<${ItemCrumb} ...${props} />`, container); },
   renderRightTimeline(container, props) { render(html`<${RightTimeline} ...${props} />`, container); },

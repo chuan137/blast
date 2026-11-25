@@ -55,7 +55,13 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
         return headline(rec.get("summary")) if rec else None
 
     running = set(running)
+    woken = folded(task).get(item.key) or {}  # a director the harness woke: why (WAKE), over the ITEM's own
+    wake = woken.get("wake") or item.why
     yielded = yield_return(task, item.key)  # {child: form} when the item resumes after a yield, else None
+    last_start = max((i for i, r in enumerate(entries) if r.get("action") == "AGENT_STARTED" and r.get("item") == item.key),
+                     default=-1)
+    changed = [r.get("item") for r in entries[last_start + 1:]
+               if r.get("action") in (REPORT, BLOCKED) and r.get("item") and r.get("item") != item.key]
     note = retry_note(entries, item.key)
     items = []
     for key, it in items_of(entries).items():
@@ -65,13 +71,13 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
                       "state": state, "result": line(key, state), **({"git": git} if git else {})})
     return {"kind": "item", "entry": None, "item": item.key, "title": item.title, "goal": item.goal,
             "constraints": list(item.constraints), "refs": [dict(r) for r in item.refs],
-            "role": item.role, "template": item.template, "final": item.final,
-            **({"why": dict(item.why)} if item.why else {}),
+            "role": item.role, "template": item.template, "final": bool(woken.get("final")) or item.final,
+            **({"why": dict(wake)} if wake else {}),
             "after": [report(k) for k in item.after],
             "task": {"title": task.get("title"), "goal": task.get("goal"),
                      "constraints": list(task.get("constraints") or []),
                      "refs": list(task.get("refs") or []), "summary": task.get("summary")},
-            "items": items, "retry_note": note, "reply": _reply(task, item.key, reports),
+            "items": items, "changed": list(dict.fromkeys(changed)), "retry_note": note, "reply": _reply(task, item.key, reports),
             "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")},
             "total": task_total(gits),
             "yielded": yielded, "inputs": _creator_inputs(item), "form": _own_form(item), "next": item.next}
@@ -566,10 +572,53 @@ def total_line(total: Any) -> Optional[str]:
             f" across {k} step{'' if k == 1 else 's'} (each step's `diff:` ref has its part)")
 
 
+_ANSWER = ("A person is messaging you; this turn answers them. A discussion-only REPORT is valid: "
+           "`blast bb report --summary \"...\" --point \"...\"` with no `--items`, `--retry` or `--close` when "
+           "the answer is all they need. Otherwise plan the next step as the person asks. Do not `--close` "
+           "unless they asked you to (or this item is final).")
+
+
+def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapping[str, Any]) -> str:
+    """A planner turn that answers a person's message (not an autonomous WAKE). Resumed, the session
+    knows the task: the message and the items that reported since its last turn. Fresh: the task, every
+    item and the message."""
+    me = ctx.item or work.get("item")
+    items = [it for it in thaw(work.get("items") or []) if it.get("key") != me]
+    resumed = bool(ctx.resume and reply.get("ran"))
+    if resumed:
+        lines = reply_lines(reply, True)
+        changed = [k for k in thaw(work.get("changed") or [])]
+        by_key = {it.get("key"): it for it in items}
+        delta = [by_key[k] for k in changed if k in by_key]
+        if delta:
+            lines += ["", "Items that changed since your last turn:"] + [item_line(it) for it in delta]
+        tl = total_line(work.get("total"))
+        if tl and delta:
+            lines.append(tl)
+        lines += ["", _ANSWER]
+        return "\n".join(lines)
+    spend = work.get("spend") or {}
+    lines = task_lines(ctx.task, work.get("task") or {})
+    cap = spend.get("max_cost_usd")
+    lines.append(f"Spend: {_money(spend.get('cost_usd') or 0.0)}"
+                 + (f" of {_money(cap)}" if cap is not None else " (no budget set)"))
+    lines += ["", "Items on the task:"] + ([item_line(it) for it in items] or ["(none yet)"])
+    tl = total_line(work.get("total"))
+    if tl:
+        lines.append(tl)
+    lines += [""] + reply_lines(reply, False)
+    details = "\n".join(lines)
+    return read_prompt("planner", "plan_task.md").format(task=ctx.task, item=me, kind="message", details=details,
+                                                         required=_ANSWER)
+
+
 def director_prompt(ctx: RunContext) -> str:
     """The first prompt of a director item's run (the planner): the item's ``why``, the
     task's items and spend, and what its REPORT must contain."""
     work = ctx.work or {}
+    reply = thaw(work.get("reply"))
+    if reply and reply.get("text") and reply.get("pending"):
+        return _director_reply_prompt(ctx, work, reply)
     why = thaw(work.get("why")) or {}
     kind: str = why.get("kind") or "start"
     final = bool(work.get("final")) or kind == "over_budget"

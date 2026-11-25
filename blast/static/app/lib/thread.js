@@ -752,6 +752,34 @@ export function timelineSummary(task) {
   return parts.join(' · ');
 }
 
+// The docked Task Composer on the main timeline (docs/design/interactive-planner.md §3.6): what the footer says,
+// the play/pause drive buttons (each a /api/tasks/config change), whether the box shows, and the drained strip.
+// { state: 'interactive' | 'auto' | 'paused' | 'closed', status, placeholder, input, drive: [{ act, label, change, kind }],
+//   drained: bool, buttons: composer buttons }
+export function taskDockModel(task) {
+  const run = (task && task.run) || 'running';
+  const auto = !!(task && task.auto);
+  const busy = itemsOf(task).some(function(it) { return !DIRECTOR_ROLES[it.role] && (it.state === 'running' || it.state === 'ready' || it.state === 'waiting'); });
+  const send = [{ act: 'send', label: 'Send', kind: 'primary' }, { act: 'fresh', label: 'Start fresh', kind: 'ghost' }];
+  if (run === 'closed') {
+    return { state: 'closed', status: 'Closed · ' + ((task && task.outcome) || 'RESOLVED'), placeholder: '', input: false, buttons: [], drained: false,
+      drive: [{ act: 'resume', label: 'Resume', change: { state: 'resume', auto: false }, kind: 'primary' }] };
+  }
+  if (run === 'paused') {
+    return { state: 'paused', status: 'Paused · nothing new starts', placeholder: '', input: false, buttons: [], drained: false,
+      drive: [{ act: 'resume', label: '▶ Resume', change: { state: 'resume', auto: false }, kind: 'primary' },
+        { act: 'auto', label: '▶ Auto', change: { state: 'resume', auto: true }, kind: '' }] };
+  }
+  if (auto) {
+    return { state: 'auto', status: 'Planner · Auto driving', placeholder: 'Message planner… (queues after current turn)', input: true, buttons: send, drained: false,
+      drive: [{ act: 'pause-auto', label: '⏸ Pause auto', change: { auto: false }, kind: '' }] };
+  }
+  const drive = [{ act: 'auto', label: '▶ Auto', change: { auto: true }, kind: '' }];
+  if (busy) drive.push({ act: 'pause', label: 'Pause', change: { state: 'pause' }, kind: '' });
+  return { state: 'interactive', status: 'Planner · Interactive', placeholder: 'Message planner… (@item, [[ref]])', input: true, buttons: send,
+    drained: !!(task && task.drained_waiting), drive: drive };
+}
+
 // The main timeline, compact: a "Plan" line per planner report, then two lines per work item.
 // [{ kind: 'plan', key, text } | { kind: 'item', key, title, role, st, mark, meta, preview, tone, count, open }]
 export function compactTimeline(task, openKey) {

@@ -69,8 +69,43 @@ def test_auto_is_a_setting_and_no_longer_a_tag(engine):
         engine.set_task_settings(tid, {"run": "dancing"})
 
 
-def test_a_task_without_a_run_in_its_file_is_idle(engine):
+def test_declare_starts_running_and_not_auto(engine):
     tid = _task(engine)
+    t = engine.get_blackboard_state(tid)
+    assert (t["run"], t["auto"]) == ("running", False)
+    assert read_settings(engine.project_dir, tid)["run"] == "running"
+    assert "auto" not in read_settings(engine.project_dir, tid)
+    engine.declare_task(None, title="Driven", auto=True)
+    t2 = engine.get_blackboard_state("t2")
+    assert (t2["run"], t2["auto"]) == ("running", True)
+    engine.declare_task(None, title="Draft", idle=True)
+    assert engine.get_blackboard_state("t3")["run"] == "idle"
+
+
+def test_auto_is_a_bool_setting_cleaned_checked_merged_and_described(engine):
+    from blast.core.settings import apply_settings, check_changes, describe, merge_settings
+    assert clean_settings({"auto": True}) == {"auto": True}
+    assert clean_settings({"auto": "yes"}) == {}
+    assert check_changes({"auto": False}) == {"auto": False}
+    with pytest.raises(ValueError, match="auto must be"):
+        check_changes({"auto": "on"})
+    assert merge_settings({"run": "running"}, {"auto": True}) == {"run": "running", "auto": True}
+    t = {}
+    apply_settings(t, {"run": "running"})
+    assert t["auto"] is False
+    apply_settings(t, {"run": "running", "auto": True})
+    assert t["auto"] is True
+    assert describe({"auto": True}) == "auto: on" and describe({"auto": False}) == "auto: off"
+    tid = _task(engine)
+    eid = engine.set_task_settings(tid, {"auto": True})
+    assert eid and engine.get_blackboard_state(tid)["auto"] is True
+    assert engine.set_task_settings(tid, {"auto": True}) is None  # nothing changed
+    engine.set_task_settings(tid, {"auto": False})
+    assert engine.get_blackboard_state(tid)["auto"] is False
+
+
+def test_a_task_without_a_run_in_its_file_is_idle(engine):
+    tid = _task(engine, idle=True)
     engine.tag_task(tid, add=["ui"])
     t = engine.get_blackboard_state(tid)
     assert engine.run_state(t) == "idle" and t["outcome"] is None
@@ -113,7 +148,8 @@ def _records(engine, task, action):
 def test_closing_writes_run_closed_and_outcome_to_the_file_and_outcome_on_the_record(engine):
     tid = _task(engine, auto=True, max_cost_usd=5)
     rid = engine.resolve_task(tid, "Done.", outcome="BUDGET_LIMITED")
-    assert read_settings(engine.project_dir, tid) == {"run": "closed", "outcome": "BUDGET_LIMITED", "max_cost_usd": 5.0}
+    assert read_settings(engine.project_dir, tid) == {"run": "closed", "outcome": "BUDGET_LIMITED", "max_cost_usd": 5.0,
+                                                      "auto": True}
     [res] = _records(engine, tid, "RESOLVE_TASK")
     assert (res["id"], res["outcome"], res["run"]) == (rid, "BUDGET_LIMITED", "closed") and "status" not in res
     t = engine.get_blackboard_state(tid)

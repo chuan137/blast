@@ -1,6 +1,6 @@
 # Item threads: reply to any item, a thread view, a session later
 
-Status: phases 1, 2 and 3 are built; phase 4 is not started. Follows [work-items.md](work-items.md) (*People*). The design mocks (v1 to v4) were removed once the page was built; the dashboard under `blast/static` is the reference. Item state now lives on the board as `ITEM_UPDATED` events ([item-state.md](item-state.md)), so the "derived state" rules below describe what that state means, not how it is computed. Later changes: the main timeline shows one plain line per item (so the "main timeline: unchanged" and inline quick reply notes below are stale), and the thread view also has a "Reply & resolve" button. The "Message the planner" box is drawn but disabled (no endpoint).
+Status: phases 1, 2 and 3 are built, and the task-level message to the planner is live; phase 4 is not started. Follows [work-items.md](work-items.md) (*People*). The design mocks (v1 to v4) were removed once the page was built; the dashboard under `blast/static` is the reference. Item state now lives on the board as `ITEM_UPDATED` events ([item-state.md](item-state.md)), so the "derived state" rules below describe what that state means, not how it is computed. Later changes: the main timeline shows one plain line per item (so the "main timeline: unchanged" and inline quick reply notes below are stale), and the thread view also has a "Reply & resolve" button.
 
 ## Problem
 
@@ -34,7 +34,8 @@ Status: phases 1, 2 and 3 are built; phase 4 is not started. Follows [work-items
 | blocked | clears the block | resumes the session |
 | running | queued | starts when the run ends; that run's REPORT does not close the item |
 | done | follow-up: the item reopens | resumes the session; the new REPORT supersedes the old one |
-| dropped, director item (any role that directs), closed task | refused | - |
+| director item (`planner` / `chair`) | same rules as any item: done or blocked reopens it, running queues the message. A task-level message (`blast bb msg`, `POST /api/tasks/message`) creates the item on first use | the turn resumes the director's session |
+| dropped, closed or paused task | refused | - |
 
 - A comment turn writes nothing but its comment (the agent's HUMAN_REPLY); a person closes the thread. See `question-thread-plan.md`.
 - `fresh: true` starts a new session instead of resuming. This is "Start fresh" in the UI.
@@ -47,7 +48,6 @@ Status: phases 1, 2 and 3 are built; phase 4 is not started. Follows [work-items
 |---|---|---|
 | `interrupt` on a running item | replies queue | stop the run, then start the reply turn |
 | replies on a closed task | refused; the dashboard hides the composer | a REOPENED record |
-| replies on the planner's item | refused. A task-level message does not exist yet: no endpoint, and the planner's prompt does not read one | a task-level message, or reopen the planner on its session |
 | structured `refs` and quote records | tokens in the reply text: `@item`, `[[ref]]`, and a quote as a `>` block with its source | structured refs |
 | a new record for "Start fresh" | a `fresh` field on HUMAN_REPLY | - |
 | session fallback logic after a failed run | automatic restarts as today; once they run out, the item waits in its thread (*Failed runs*) | - |
@@ -152,8 +152,8 @@ switches the center to that item; Esc goes back.
   The page has no Refs tab: changes open from a turn's "Changes" link and the Changes tab.
 - Main timeline (no item open): unchanged, plus a "Needs you" banner, a "N messages" link on each
   item, and a reply (not a RETRY) from a blocked item's box. A BLOCKED cleared by a reply is no longer
-  shown as current. The "Message the planner" box is drawn but disabled: it needs the task-level
-  message above. Remove it or build the backend for it.
+  shown as current. The docked `#item-dock` holds the task composer ("Message planner…", same `@` / `#` / `[[`
+  completion, Send) and the Auto play/pause control; a message becomes a HUMAN_REPLY on the `planner` item.
 - `#` completes the task's board record ids (for example `t1.15`).
 - Approve and Reject stay in the composer for `human` items and items waiting for approval.
 - Completion needs no endpoint: the task's items and refs are already in the page's data.
@@ -171,7 +171,7 @@ the item, and its last messages show indented. It reuses the phase 2 composer an
    Tests in `test_items.py`: reply on blocked, asked, done, running (queued), never-ran;
    reply then RETRY; reply then DROP; a REPORT after a queued reply keeps the item open;
    a REPORT or BLOCKED outside a run settles the reply.
-2. `core/blackboard.py` `reply_task`: accept the new states, refuse dropped and director items, take `fresh`,
+2. `core/blackboard.py` `reply_task`: accept the new states, refuse dropped items, take `fresh`,
    fill `refs` from tokens. CLI `blast bb reply <task>/<item> --summary TEXT [--fresh]` (the existing
    flag is kept); `/api/items/reply` passes `fresh`. Tests in `test_blackboard.py`, `test_cli.py`,
    `test_dashboard.py` (where the `/api/items/*` tests live).
@@ -183,8 +183,7 @@ the item, and its last messages show indented. It reuses the phase 2 composer an
    The `/blast` skill: document `bb reply` on any item.
 
 **Phase 2: v4 thread view (Preact).** Route `#<task>/<item>`, item header, thread, docked composer,
-right Timeline tab, quote from refs, "N messages" link on the main timeline. Done, except
-"Message the planner" (disabled, see *Dashboard*). A queued reply on a running item and Open session's copy
+right Timeline tab, quote from refs, "N messages" link on the main timeline. Done. A queued reply on a running item and Open session's copy
 were first checked in a browser in phase 3 (see below).
 `test_dashboard_js.py` for the thread grouping and the composer's buttons per state.
 
@@ -216,6 +215,4 @@ item, turns resume a session per thread, and nothing assumes one thread per item
 
 ## Open questions
 
-- A task-level message to the planner: a new record and endpoint, and the planner reading it?
 - Follow-ups on closed tasks: worth a REOPENED record, or start a new task that cites the old one?
-- Replies on the planner's item, to steer a plan in place: phase 3 or never?

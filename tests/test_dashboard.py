@@ -92,7 +92,8 @@ def test_replay_initial_state(home):
     [t] = state["tasks"]
     assert (t["id"], t["run"], t["outcome"], t["total_turns"], t["total_entries"]) == (
         "t1", "idle", None, 0, 0)
-    assert not {"status", "auto", "budget_max_turns"} & set(t)  # TASK_CREATED is an event, not a card
+    assert not {"status", "budget_max_turns"} & set(t)  # TASK_CREATED is an event, not a card
+    assert t["auto"] is False  # a setting (settings.json), off unless set
     assert [e["action"] for e in t["events"]] == ["TASK_CREATED"] and t["label"] == "t1"
     assert state["files"]["refs/t1/b_note.md"]["lines"] == 2
 
@@ -609,7 +610,7 @@ def test_item_reply_is_accepted_on_blocked_done_waiting_and_ready_items_and_pass
     assert _last(eng)["fresh"] is False
 
 
-def test_item_reply_refuses_a_settled_human_item_a_dropped_item_and_a_planner_item(board):
+def test_item_reply_refuses_a_settled_human_item_and_a_dropped_item_but_takes_a_planner_item(board):
     srv, eng = board
     assert _act(srv, "reply", item="ask", summary="8080")[0] == 200
     assert _act(srv, "reply", item="ask", summary="or 9090?")[0] == 200            # still open: the talk goes on
@@ -621,9 +622,9 @@ def test_item_reply_refuses_a_settled_human_item_a_dropped_item_and_a_planner_it
     assert code == 409 and "done" in res["error"] and res["next"]
     eng.add_items("t1", [Item(key="plan", title="Plan", role="planner")],
                   roles={**_ROLES, "planner": RoleTraits(directs="planned")}, from_handler=True)
-    n += 1
     code, res = _act(srv, "reply", item="plan", summary="hi")
-    assert code == 409 and "planner's" in res["error"]
+    assert code == 200  # a message to the director (interactive-planner.md §3.2)
+    n += 2  # the ITEM and the HUMAN_REPLY
     eng.drop_items("t1", ["later"], "x")
     n += 1
     code, res = _act(srv, "reply", item="later", summary="hi")
@@ -1176,3 +1177,28 @@ def test_diff_api_excludes_director_items(git_project):
             event(5, "AGENT_FINISHED", started="t1#4", outcome="ok", cost_usd=0.1, data={"git": git})])
     code, res = call(srv, "GET", "/api/diff?project=demo&task=t1")
     assert code == 200 and [i["item"] for i in res["items"]] == ["work"]
+
+
+def _append(home, records):
+    with open(home / "tasks" / "t1" / "board.jsonl", "a") as f:
+        f.writelines(json.dumps(r) + "\n" for r in records)
+
+
+def test_state_tasks_carry_auto_and_drained_waiting(server, home):
+    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "start"})[0] == 200
+    _append(home, with_patches([item(1, "a"), item(2, "planner", role="planner"),
+                                msg(3, "REPORT", item="a", summary={"title": "done a", "points": []}),
+                                msg(4, "REPORT", item="planner", summary={"title": "planned", "points": []})]))
+    t = task(server)
+    assert t["auto"] is False and t["drained_waiting"] is True  # runs, finished, no auto: waits on a person
+    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "auto": True})[0] == 200
+    t = task(server)
+    assert t["auto"] is True and t["drained_waiting"] is False  # the harness wakes the planner itself
+
+
+def test_work_item_counts_excludes_the_director_item(server, home):
+    _append(home, with_patches([item(1, "a"), item(2, "b"), item(3, "planner", role="planner"),
+                                msg(4, "REPORT", item="a", summary={"title": "done a", "points": []}),
+                                msg(5, "REPORT", item="planner", summary={"title": "planned", "points": []})]))
+    t = task(server)
+    assert len(t["items"]) == 3 and t["work_item_counts"] == {"done": 1, "total": 2}

@@ -47,7 +47,7 @@ def test_declare_task_bookend_and_exist_ok(engine):
     state = engine.get_blackboard_state(tid)
     assert state["task"] == tid
     assert "budget_max_turns" not in state and "status" not in state
-    assert state["run"] == "idle" and state["outcome"] is None
+    assert state["run"] == "running" and state["auto"] is False and state["outcome"] is None
 
 
 def test_tags_replay_from_declare_and_tag_entries(engine):
@@ -702,11 +702,10 @@ def test_reply_task_on_a_running_item_is_queued(engine):
     assert _reply_state(engine, tid, "a") != "done"  # the run's REPORT does not close the item
 
 
-def test_reply_task_refuses_dropped_director_and_closed_task(engine):
+def test_reply_task_takes_a_director_reply_and_refuses_dropped_and_closed(engine):
     tid = _items_task(engine)
     engine.add_items(tid, [_it("a"), _it("p", "planner")], roles=ITEM_ROLES, from_handler=True)
-    with pytest.raises(ItemRejected, match="planner's"):
-        engine.reply_task(tid, "Plan B.", item="p", roles=ITEM_ROLES)
+    engine.reply_task(tid, "Plan B.", item="p", roles=ITEM_ROLES)  # a message to the director
     engine.drop_items(tid, ["a"], "not needed")
     with pytest.raises(ItemRejected, match="dropped"):
         engine.reply_task(tid, "Hi.", item="a", roles=ITEM_ROLES)
@@ -987,3 +986,106 @@ def test_declare_without_a_cap_uses_the_configured_default(tmp_path):
     tasks = _tasks(eng)
     assert tasks["t2"]["max_cost_usd"] == 12.5 and tasks["t3"]["max_cost_usd"] == 2.0
     assert tasks["t1"]["max_cost_usd"] == 5.0                                  # existing tasks keep theirs
+
+
+# -- the one persistent director item (docs/design/interactive-planner.md §3.2) ------------------
+
+def test_message_planner_creates_the_planner_lazily_and_makes_it_ready(engine):
+    tid = _items_task(engine)
+    rid = engine.message_planner(tid, "Map how runs are isolated.", fresh=True,
+                                 refs=[{"type": "file", "value": "docs/x.md"}])
+    t = engine.get_blackboard_state(tid)
+    item_rec, reply = t["entries"][-2:]
+    assert (item_rec["action"], item_rec["key"], item_rec["role"], item_rec["title"]) == (
+        "ITEM", "planner", "planner", "Planner")
+    assert (reply["id"], reply["action"], reply["item"], reply["fresh"]) == (rid, "HUMAN_REPLY", "planner", True)
+    assert reply["refs"] == [{"type": "file", "value": "docs/x.md"}]
+    assert item_state(t, "planner") == "ready"
+    from blast.core.items import pending_reply
+    assert pending_reply(t, "planner")["reply"] == rid
+    engine.message_planner(tid, "And the second thing.")       # the item is there: one ITEM only
+    t = engine.get_blackboard_state(tid)
+    assert [e["key"] for e in t["entries"] if e["action"] == "ITEM"] == ["planner"]
+
+
+def test_message_planner_follows_the_director_setting_and_refuses_a_paused_task(engine):
+    tid = _items_task(engine)
+    engine.set_task_settings(tid, {"director": "chair"})
+    engine.message_planner(tid, "Chair this.")
+    assert items_of(engine.get_blackboard_state(tid)["entries"])["chair"].role == "chair"
+    engine.set_task_settings(tid, {"run": "paused"})
+    with pytest.raises(ItemRejected, match="paused"):
+        engine.message_planner(tid, "Hello?")
+
+
+def test_a_text_only_director_report_answers_a_message_but_not_a_wake(engine):
+    tid = _items_task(engine)
+    engine.message_planner(tid, "Compare A and B before we code.")
+    engine.report_item(tid, "planner", "Option B avoids the lock.", roles=ITEM_ROLES, author="claude-planner")
+    t = engine.get_blackboard_state(tid)
+    assert item_state(t, "planner") == "done"
+    # the harness wakes it: a woken turn must move the task
+    wid = engine.wake_director(tid, "planner", {"kind": "drained", "blocked": [], "basis_id": "x"})
+    t = engine.get_blackboard_state(tid)
+    assert t["entries"][-1]["id"] == wid and item_state(t, "planner") == "ready"
+    with pytest.raises(ItemRejected, match="text-only report answers a person's message only"):
+        engine.report_item(tid, "planner", "Nothing to add.", roles=ITEM_ROLES, author="claude-planner")
+    engine.report_item(tid, "planner", "Explore first.", roles=ITEM_ROLES, author="claude-planner",
+                       items=[_it("explore")])
+    assert item_state(engine.get_blackboard_state(tid), "planner") == "done"
+
+
+def test_a_final_wake_must_close_the_task(engine):
+    tid = _items_task(engine)
+    engine.wake_director(tid, "planner", {"kind": "over_budget", "blocked": [], "basis_id": "x"}, final=True)
+    with pytest.raises(ItemRejected, match="final"):
+        engine.report_item(tid, "planner", "More.", roles=ITEM_ROLES, author="claude-planner", items=[_it("a")])
+    engine.report_item(tid, "planner", "Spent.", roles=ITEM_ROLES, author="claude-planner", close="BUDGET_LIMITED")
+    assert engine.get_blackboard_state(tid)["outcome"] == "BUDGET_LIMITED"
+
+
+def test_wake_director_is_idempotent_per_basis_and_refuses_a_worker(engine):
+    tid = _items_task(engine)
+    why = {"kind": "start", "blocked": [], "basis_id": "t1#1"}
+    first = engine.wake_director(tid, "planner", why, summary="Plan the task")
+    assert first and engine.wake_director(tid, "planner", why) is None
+    rec = engine.get_blackboard_state(tid)["entries"][-1]
+    assert (rec["action"], rec["author"], rec["why"], rec["final"], rec["summary"]["title"]) == (
+        "WAKE", "blast", why, False, "Plan the task")
+    engine.add_items(tid, [_it("a")], roles=ITEM_ROLES)
+    with pytest.raises(ItemRejected):
+        engine.wake_director(tid, "a", why)
+
+
+def test_a_woken_director_may_not_close_resolved_until_a_person_confirms(engine):
+    tid = _items_task(engine)
+    why = {"kind": "drained", "blocked": [], "basis_id": "x"}
+    engine.wake_director(tid, "planner", why)
+    with pytest.raises(ItemRejected, match="may not close the task RESOLVED on its own"):
+        engine.report_item(tid, "planner", "All done.", roles=ITEM_ROLES, author="claude-planner", close="RESOLVED")
+    # it asks; the person answers; the resumed turn may close
+    [ask] = engine.yield_items(tid, "planner", [{"key": "confirm", "title": "Close the task?", "role": "human"}],
+                               roles=ITEM_ROLES, author="claude-planner")
+    with pytest.raises(ItemRejected, match="on its own"):               # asked, but not answered yet
+        engine.report_item(tid, "planner", "All done.", roles=ITEM_ROLES, author="claude-planner", close="RESOLVED")
+    engine.report_item(tid, ask, "Yes, close it.", roles=ITEM_ROLES, author="human")
+    engine.report_item(tid, "planner", "All done.", roles=ITEM_ROLES, author="claude-planner", close="RESOLVED")
+    assert engine.get_blackboard_state(tid)["outcome"] == "RESOLVED"
+
+
+def test_a_director_answering_a_persons_message_may_close_resolved(engine):
+    tid = _items_task(engine)
+    engine.wake_director(tid, "planner", {"kind": "start", "blocked": [], "basis_id": "x"})
+    engine.report_item(tid, "planner", "Explore.", roles=ITEM_ROLES, author="claude-planner", items=[_it("a")])
+    engine.message_planner(tid, "Looks good, merge and close.")         # the person asks to close
+    engine.report_item(tid, "planner", "Closing.", roles=ITEM_ROLES, author="claude-planner", close="RESOLVED")
+    assert engine.get_blackboard_state(tid)["outcome"] == "RESOLVED"
+
+
+def test_a_final_bare_wake_closes_budget_limited_but_not_resolved(engine):
+    tid = _items_task(engine)
+    engine.wake_director(tid, "planner", {"kind": "over_budget", "blocked": [], "basis_id": "x"}, final=True)
+    with pytest.raises(ItemRejected, match="on its own"):
+        engine.report_item(tid, "planner", "Done.", roles=ITEM_ROLES, author="claude-planner", close="RESOLVED")
+    engine.report_item(tid, "planner", "Spent.", roles=ITEM_ROLES, author="claude-planner", close="BUDGET_LIMITED")
+    assert engine.get_blackboard_state(tid)["outcome"] == "BUDGET_LIMITED"

@@ -12,6 +12,7 @@ Record fields used (all messages on the task):
   BLOCKED     item, reason
   HUMAN_REPLY item, text, reject, fresh, open
                                       (``open``: a comment that only discusses)
+  WAKE        item, why, final        (the harness wakes the task's director item, ``auto`` tasks only)
   RETRY       item
   DROP        keys, reason
   AGENT_STARTED item             (an event: a run of the item began; on a ``human`` item, a comment
@@ -46,6 +47,8 @@ REPORT = "REPORT"
 BLOCKED = "BLOCKED"
 YIELD = "YIELD"  # a running item hands sub-items to the harness and waits for them (work-item-forms.md §3.3)
 HUMAN_REPLY = "HUMAN_REPLY"
+WAKE = "WAKE"  # the harness wakes a task's director item (docs/design/interactive-planner.md §3.2)
+DIRECTOR_ROLES = ("planner", "chair")  # the roles of a task's one persistent director item (key = role)
 
 HUMAN_ROLE = "human"
 DEFAULT_MAX_ATTEMPTS = 3
@@ -200,10 +203,47 @@ def limits_from_env(env: Optional[Mapping[str, str]] = None, base: PlanLimits = 
     return base if raw is None else limits_for_roles(raw.split(","), base)
 
 
-def is_auto_task(t: Dict[str, Any]) -> bool:
-    """Whether the task is run by the planner and the scheduler: its ``run`` is not idle (a paused or
-    closed task was started once)."""
-    return t.get("run") in ("running", "paused", "closed")
+def is_runnable_task(t: Mapping[str, Any]) -> bool:
+    """Whether the scheduler executes the task's ready items, comment turns and pending director
+    turns: its ``run`` is ``running`` (docs/design/interactive-planner.md §3.1)."""
+    return t.get("run") == "running"
+
+
+def is_auto_driven(t: Mapping[str, Any]) -> bool:
+    """Whether ``on_idle`` may wake the task's director on its own (start, drained, stuck, over
+    budget): the task runs and its ``auto`` setting is on."""
+    return is_runnable_task(t) and bool(t.get("auto"))
+
+
+def is_director_item(item: Any) -> bool:
+    """Whether ``item`` (an ``Item`` or its dict) is the task's persistent director item: a director
+    role whose key is the role itself (``planner``), not a per-wake planner step."""
+    get = item.get if isinstance(item, Mapping) else lambda k: getattr(item, k, None)
+    return get("role") in DIRECTOR_ROLES and get("key") == get("role")
+
+
+def drained_waiting(task: Mapping[str, Any], running: Iterable[str] = ()) -> bool:
+    """An interactive task that is waiting on a person: it runs, ``auto`` is off, it has worker items,
+    and every one is done or dropped (the harness does not wake the director: a message does)."""
+    if not is_runnable_task(task) or task.get("auto") or not idle(task, running):
+        return False
+    items = items_of(_entries(task))
+    workers = [k for k, it in items.items() if not is_director_item(it)]
+    return bool(workers) and why_idle(task).kind == "drained"
+
+
+def consecutive_auto_wakes(entries: Entries, key: str) -> int:
+    """The WAKEs of director item ``key`` since the last person's HUMAN_REPLY on the task (any item;
+    an agent's comment-turn answer does not count): how many times in a row the harness woke the
+    director without a person stepping in. ``on_idle`` caps it (``ItemLimits.directors``)."""
+    n = 0
+    for r in reversed(entries):
+        act = r.get("action")
+        if act == HUMAN_REPLY and not r.get("agent"):
+            break
+        if act == WAKE and r.get("item") == key:
+            n += 1
+    return n
 
 
 def blocked_by_tasks(task_id: str, tasks: Mapping[str, Any]) -> List[str]:
@@ -564,9 +604,10 @@ STORED_STATES = (STAGED, OPEN, RUNNING, DONE, BLOCKED_STATE, DROPPED)
 # The stored fields of an item (ItemFields has them next to the ITEM's own).
 STATE_FIELDS = ("state", "attempts", "turns", "cost_usd", "session", "run", "reply", "queued",
                 "result", "block", "resolved", "comment", "comment_seen", "comment_run",
-                "comment_failed", "staged", "yields", "form_values", "next_chosen")
+                "comment_failed", "staged", "yields", "form_values", "next_chosen", "wake", "final")
 # the records that can change an item
-ITEM_ACTIONS = frozenset({ITEM, REPORT, YIELD, BLOCKED, HUMAN_REPLY, RETRY, DROP, AGENT_STARTED, AGENT_FINISHED})
+ITEM_ACTIONS = frozenset({ITEM, REPORT, YIELD, BLOCKED, HUMAN_REPLY, RETRY, DROP, AGENT_STARTED, AGENT_FINISHED,
+                          WAKE})
 
 
 def _merge(item: ItemFields, changes: Mapping[str, Any]) -> None:
@@ -668,6 +709,11 @@ def _refuse(item: Mapping[str, Any], event: Mapping[str, Any], state: str) -> No
         raise ItemRejected(f"item {key!r} is {state} and cannot be dropped")
     if act == AGENT_STARTED and state in (DONE, DROPPED, BLOCKED_STATE):
         raise ItemRejected(f"item {key!r} is {state}")
+    if act == WAKE:
+        if item.get("role") not in DIRECTOR_ROLES:
+            raise ItemRejected(f"item {key!r} is no director item: only a director is woken")
+        if state not in (OPEN, DONE):
+            raise ItemRejected(f"item {key!r} is {state}: only an open or done director is woken")
 
 
 def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
@@ -723,6 +769,15 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
                 new["result"] = None  # a follow-up reopens a done item
             if event.get("fresh"):
                 new["session"] = None
+            if cur.get("role") in DIRECTOR_ROLES and not cur.get("run"):
+                # a person's message starts a new director turn: its delegation budget and the
+                # last wake's reason go (interactive-planner.md §3.2)
+                new["yields"], new["wake"], new["final"] = None, None, None
+    elif act == WAKE:
+        # the harness wakes the director: a done one reopens, with why it was woken
+        new["result"], new["reply"], new["yields"], new["attempts"] = None, None, None, 0
+        new["wake"] = dict(event.get("why") or {})
+        new["final"] = bool(event.get("final"))
     elif act == RETRY:
         if event.get("comment"):  # the failed comment turn is due again; nothing else moves
             new["comment_failed"] = new["comment_seen"] = None
@@ -750,6 +805,9 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
             new["comment_failed"] = None if event.get("outcome") == "ok" else rid
         else:
             if cur.get("run") == started.get("id"):
+                if cur.get("queued") and cur.get("role") in DIRECTOR_ROLES:
+                    # a message queued behind this run starts its turn now: same reset as above
+                    new["yields"], new["wake"], new["final"] = None, None, None
                 new["run"], new["queued"] = None, False
             if event.get("session_id"):
                 new["session"] = event["session_id"]
@@ -1303,7 +1361,8 @@ __all__ = [
     "DEFAULT_MAX_ATTEMPTS", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR", "DEFAULT_PLAN_LIMITS",
     "DEFAULT_STEP_ROLES", "DROP", "HUMAN_REPLY", "HUMAN_ROLE", "ITEM", "Item", "ItemLimits",
     "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "REPORT", "RETRY",
-    "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "held", "idle", "is_auto_task", "blocked_by_tasks",
+    "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "held", "idle", "is_runnable_task", "is_auto_driven",
+    "consecutive_auto_wakes", "drained_waiting", "is_director_item", "DIRECTOR_ROLES", "WAKE", "blocked_by_tasks",
     "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
     "open_reply", "bind_form", "item_schema", "next_targets", "depth_of", "pending_reply", "validate_add", "waits_on_person", "why_idle",
     "ITEM_UPDATED", "ItemFields", "STATE_FIELDS", "STORED_STATES", "fold", "item_changes", "next_state",

@@ -58,7 +58,7 @@ def run(engine, capsys, monkeypatch):
 
 
 def _declare(run, budget=3):
-    code, out, _ = run("bb", "declare", "Cache policy", "--goal", "pick one",
+    code, out, _ = run("bb", "declare", "Cache policy", "--goal", "pick one", "--idle",
                        "--constraint", "16MB", "--json")
     assert code == 0
     return json.loads(out)["task"]
@@ -808,7 +808,7 @@ def _every_state(engine):
 
 def test_ls_lists_what_needs_a_person_first_and_counts_items(run, engine):
     _every_state(engine)
-    engine.declare_task(None, title="By hand")
+    engine.declare_task(None, title="By hand", idle=True)
     code, out, err = run("bb", "ls")
     assert code == 0, err
     lines = out.splitlines()
@@ -1029,10 +1029,10 @@ def test_a_person_s_words_typed_by_a_claude_session_record_who_typed_them(run, e
     assert (created["author"], "via" in created) == ("claude-explorer", False)
 
 
-def test_reply_refuses_the_planner_item_and_a_closed_task(run, engine):
+def test_reply_takes_the_planner_item_and_refuses_a_closed_task(run, engine):
     _items_task(engine, Item("a", "A", "explorer"))
     code, _, err = run("bb", "reply", f"t1/{PLANNER_KEY}", "--summary", "Hi.")
-    assert code == 3 and "planner's" in err
+    assert code == 0, err  # a message to the director (interactive-planner.md §3.2)
     engine.resolve_task("t1", "over")
     code, _, err = run("bb", "reply", "t1/a", "--summary", "Hi.")
     assert code != 0 and "closed" in err
@@ -1514,3 +1514,69 @@ def test_show_planner_item_declaration_and_fields(run, engine):
     for k in ("title", "goal", "constraints", "refs", "fields", "directs", "work"):
         assert k in d
     assert d["title"] == "Plan the task"
+
+
+def test_declare_runs_by_default_and_auto_and_idle_are_separate_flags(run, engine):
+    def settings(task):
+        t = engine.get_blackboard_state()["tasks"][task]
+        return t["run"], t["auto"]
+    assert run("bb", "declare", "Plain", "--json")[0] == 0 and settings("t1") == ("running", False)
+    assert run("bb", "declare", "Driven", "--auto", "--json")[0] == 0 and settings("t2") == ("running", True)
+    assert run("bb", "declare", "Draft", "--idle", "--json")[0] == 0 and settings("t3") == ("idle", False)
+
+
+def test_set_auto_on_off(run, engine):
+    run("bb", "declare", "Plain", "--json")
+    code, out, err = run("set", "t1", "--auto", "on")
+    assert code == 0, err
+    assert engine.get_blackboard_state()["tasks"]["t1"]["auto"] is True and "auto" in out
+    code, out, _ = run("set", "t1", "--auto", "off")
+    assert code == 0 and engine.get_blackboard_state()["tasks"]["t1"]["auto"] is False
+    with pytest.raises(SystemExit):
+        run("set", "t1", "--auto", "maybe")
+
+
+def test_bb_msg_makes_the_planner_and_messages_it(run, engine):
+    run("bb", "declare", "Plain", "--json")
+    code, out, err = run("bb", "msg", "t1", "Plan the cache.", "--ref", "t1#1")
+    assert code == 0, err
+    entries = engine.get_blackboard_state()["tasks"]["t1"]["entries"]
+    reply = [e for e in entries if e["action"] == "HUMAN_REPLY"][-1]
+    assert (reply["item"], reply["summary"]["title"], bool(reply.get("fresh"))) == ("planner", "Plan the cache.", False)
+    assert "recorded" in out and "next:" in out
+    code, _, _ = run("bb", "msg", "t1", "Start over", "--fresh")
+    assert code == 0 and [e for e in engine.get_blackboard_state()["tasks"]["t1"]["entries"]
+                          if e["action"] == "HUMAN_REPLY"][-1]["fresh"] is True
+
+
+def test_bb_msg_refuses_a_paused_task_and_empty_text(run, engine):
+    run("bb", "declare", "Plain", "--json")
+    assert run("bb", "msg", "t1", "")[0] == 2
+    run("set", "t1", "--run", "paused")
+    code, _, err = run("bb", "msg", "t1", "hello")
+    assert code == 2 and "paused" in err
+
+
+def test_show_and_ls_hint_what_a_person_can_do_on_an_interactive_task(run, engine):
+    run("bb", "declare", "Plain", "--json")
+    run("bb", "msg", "t1", "Plan it.")
+    code, out, err = run("bb", "show", "t1")
+    assert code == 0, err
+    assert code == 0 and "Plan it." in out  # the planner's turn is inline
+    nxt = out.split("next:")[1]
+    assert 'blast bb msg t1' in nxt and "--auto on" in nxt and "blast bb resolve t1" in nxt
+    run("set", "t1", "--auto", "on")
+    assert "--auto off" in run("bb", "show", "t1")[1].split("next:")[1]
+
+
+def test_ls_surfaces_a_drained_interactive_task_as_waiting_on_you(run, engine):
+    engine.declare_task(None, title="Pick a cache", goal="land one")
+    engine.message_planner("t1", {"title": "Plan it", "points": []})
+    engine.add_items("t1", [Item("a", "A", "explorer")], roles=ROLES, author="planner")
+    engine.report_item("t1", "planner", "planned", roles=ROLES)
+    engine.report_item("t1", "a", "done a", roles=ROLES, form={"findings": "x"})
+    code, out, _ = run("bb", "ls")
+    assert code == 0 and "waiting on you" in out and "done 1/1" in out  # the planner item is not counted
+    engine.set_task_settings("t1", {"auto": True})
+    assert "waiting on you" not in run("bb", "ls")[1]
+    assert json.loads(run("bb", "ls", "--json")[1])[0]["drained_waiting"] is False

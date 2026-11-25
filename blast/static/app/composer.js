@@ -12,6 +12,7 @@
 //   candidates    (trigger, query) => [{ value, label, hint }], or null for no completion
 //   status        { tone, text }: a line above the box (a question's state); Start fresh and Open session
 //                 sit on its right as icon buttons whose label shows on hover
+//   lead          nodes in the footer row before the buttons (the Task Composer's play/pause drive control)
 //   placeholder, compact (one line: Enter sends), disabled, note (a line under the box), autoFocus,
 //   onEscape      Esc in the box (with no completion list open) calls this instead of leaving the box
 import { useState, useRef, useEffect } from 'preact/hooks';
@@ -26,7 +27,7 @@ const TRIGGER_TIP = { '@': 'Mention an item', '#': 'Cite a record', '[[': 'Cite 
 // Session tools sit above the box on the right, as icons; the label slides out on hover / focus
 const TOOL_ACTS = { fresh: true, session: true };
 
-export function Composer({ status, draftKey, buttons, onAction, candidates, placeholder, compact, disabled, note, autoFocus, onEscape }) {
+export function Composer({ lead, status, draftKey, buttons, onAction, candidates, placeholder, compact, disabled, note, autoFocus, onEscape }) {
   const value = drafts.get(draftKey);
   const quote = quotes.get(draftKey);
   const [popState, setPop] = useState(null);   // { key, token, list, sel }: a list for another draft is not shown
@@ -133,6 +134,7 @@ export function Composer({ status, draftKey, buttons, onAction, candidates, plac
         disabled=${!!disabled} onClick=${() => insertTrigger(t)}>${t}</button>`) : null}
       ${notes.get(draftKey) ? html`<span class="cmp-err" role="alert">${notes.get(draftKey)}</span>` : null}
       ${note ? html`<span class="cmp-note">${note}</span>` : null}
+      ${lead || null}
       <span class="cmp-gap"></span>
       ${actions.map((b) => html`<button type="button" key=${b.act} data-act=${b.act} title=${b.title || null}
         class=${cx('cmp-btn', b.kind === 'primary' && 'is-primary', b.kind === 'ghost' && 'is-ghost')}
@@ -140,4 +142,18 @@ export function Composer({ status, draftKey, buttons, onAction, candidates, plac
         ${b.label}${b.kind === 'primary' ? ' ↵' : null}</button>`)}
     </div>
   </div>`;
+}
+
+// The docked Task Composer (#item-dock on the Main Timeline): the drained strip, the box that messages the planner,
+// and the play/pause drive control in its footer. model: lib/thread.js taskDockModel.
+// props: model, strip ({ text, diff, actions: [{ act, label, onClick }] } | null), onDrive(change), plus Composer's own
+export function TaskDock({ model, strip, onDrive, ...composer }) {
+  const drive = html`<span class="cmp-drive"><span class="cmp-drive-s">${model.status}</span>
+    ${model.drive.map((d) => html`<button type="button" key=${d.act} data-act=${d.act} class=${cx('cmp-btn', d.kind === 'primary' && 'is-primary')}
+      onClick=${() => onDrive(d.change)}>${d.label}</button>`)}</span>`;
+  const stripEl = strip ? html`<div class="cmp-strip"><span class="cmp-strip-t">${strip.text}</span>
+    ${strip.diff ? html`<span class="cmp-strip-d">${strip.diff}</span>` : null}<span class="cmp-gap"></span>
+    ${strip.actions.map((a) => html`<button type="button" key=${a.act} data-act=${a.act} class="cmp-btn is-ghost" onClick=${a.onClick}>${a.label}</button>`)}</div>` : null;
+  if (!model.input) return html`${stripEl}<div class="cmp cmp-drive-only">${drive}</div>`;
+  return html`${stripEl}<${Composer} ...${composer} lead=${drive} buttons=${model.buttons} placeholder=${model.placeholder} />`;
 }
