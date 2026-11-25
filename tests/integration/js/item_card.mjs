@@ -40,14 +40,14 @@ const out = q('.th-convo > .msg.is-output.is-done');
 assert.ok(out, 'output renders as a reply message in .th-convo');
 assert.match(out.textContent, /Phase 0 is done/);
 assert.match(out.querySelector('[data-field="verdict"]').textContent, /pass/);
-assert.ok(out.querySelector('.msg-head [data-field="verdict"]'), 'outcome chips sit in the Output message header');
+assert.ok(out.querySelector('.msg-tags [data-field="verdict"]'), 'outcome chips sit in .msg-tags below the body');
 const findingsSec = out.querySelector('.th-card-sec[data-field="findings"]');
 assert.ok(findingsSec, 'long form field renders as a structured section');
 assert.match(findingsSec.querySelector('.rich-h').textContent, /Key findings/);
 assert.equal(findingsSec.querySelectorAll('ul > li > ul > li').length, 1, 'nested sub-bullets render inside top-level bullet');
-assert.match(out.querySelector('.msg-details').textContent, /sonnet-5-5.*1 turn.*\$0\.500.*session sid12345.*next → review/);
-assert.equal(out.querySelector('.th-next').getAttribute('href'), '#t1/review');
-out.querySelector('.th-copy').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+assert.match(out.querySelector('.msg-head .msg-stats').textContent, /sonnet-5-5.*\$0\.500/);
+assert.equal(out.querySelector('.th-next'), null);
+out.querySelector('.msg-tools [data-act="session"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(copied, ['sid123456789']);
 
 // prior attempts fold above the output reply and are not counted as replies
@@ -70,7 +70,8 @@ assert.equal(q('.msg-divider'), null);
 assert.match(q('.msg-out').textContent, /Dropped/);
 await draw(base, 'run');
 assert.equal(q('.msg-divider'), null);
-assert.match(q('.msg-out.is-running').textContent, /working… .*sonnet-5-5.*turn 1/);
+assert.match(q('.th-convo > .msg.is-output.is-running .msg-head .msg-stats').textContent, /sonnet-5-5 · turn 1/);
+assert.match(q('.th-convo > .msg.is-output.is-running .msg-wait').textContent, /working…/);
 await draw(base, 'start');
 assert.equal(q('.msg-divider'), null);
 assert.match(q('.msg-out').textContent, /Waiting to start…/);
@@ -95,20 +96,13 @@ assert.equal(q('.qc'), null);
   await draw(withGit({ files: [{ path: 'a.py', added: 3, deleted: 1 }], added: 3, deleted: 1 }), 'a');
   assert.equal(q('.msg-diff'), null, 'no diff ref, no Diff control');
 }
-// an unfinished agent item shows what it still owes; N=0 and done items show no strip
-// Note: Field.to_dict() omits default fill="agent" and locked=None, so tests match the real /api/state payload.
+// Form-to-fill schema strip is omitted from the root card (internal agent contract); done form chips stay semantic.
 {
   const fields = [{ name: 'files', fill: 'creator' }, { name: 'verdict', type: 'choice', options: ['pass', 'fail'], required: true },
     { name: 'pr' }, { name: 'note', fill: 'person' }];
   const withForm = (key, form) => ({ ...base, items: base.items.map(i => i.key === key ? { ...i, form } : i) });
   await draw(withForm('run', { fields, values: {} }), 'run');
-  const strip = q('.th-form-schema');
-  assert.ok(strip, 'a running item shows the schema strip');
-  assert.deepEqual([...strip.querySelectorAll('.th-form-field')].map(e => e.dataset.field), ['verdict', 'pr']);
-  assert.match(strip.querySelector('[data-field=verdict]').textContent, /verdict\*.*\(pass\|fail\)/);
-  assert.doesNotMatch(strip.querySelector('[data-field=pr]').textContent, /\*/);
-  await draw(withForm('run', { fields: fields.slice(0, 1), values: {} }), 'run');
-  assert.equal(q('.th-form-schema'), null, 'N=0: no agent fields, no strip');
+  assert.equal(q('.th-form-schema'), null, 'a running item omits the form-to-fill strip');
   await draw(withForm('a', { fields, values: { verdict: 'pass' } }), 'a');
   assert.equal(q('.th-form-schema'), null, 'a done item has no strip');
   assert.ok(q('.msg-chip[data-field=verdict].is-pass'), 'verdict=pass chip is semantic');
@@ -165,7 +159,7 @@ assert.equal(q('.qc'), null);
   assert.ok(outEl && outEl.querySelector('.msg-gutter'), 'Output sits chronologically in .th-convo as a flat .msg row');
   assert.equal(q('.msg.is-root .msg-out'), null, 'top root holds Header + goal only');
   assert.match(outEl.querySelector('.msg-head .msg-name').textContent, /reviewer/, 'Output message shows the role as its speaker');
-  assert.match(outEl.querySelector('.msg-head .msg-chip').textContent, /resumed/, 'resumed output connects to yield');
+  assert.equal(outEl.querySelector('.msg-head .msg-chip'), null, 'no internal resumed pill in output header');
   assert.ok(childEl.compareDocumentPosition(outEl) & 4, 'yielded child appears BEFORE parent Output');
   assert.ok(outEl.compareDocumentPosition(q('.msg.is-reply')) & 4, 'parent Output appears BEFORE post-output human reply');
   childEl.querySelector('a.msg-title').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));

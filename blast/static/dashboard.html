@@ -335,11 +335,11 @@
     .msg-main { min-width: 0; }
     .msg-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; line-height: 20px; }
     .msg-name { min-width: 0; font-weight: 700; color: var(--hue); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .msg-via, .msg-kind, .msg-time, .msg-stats, .msg-decl { flex-shrink: 0; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
+    .msg-via, .msg-kind, .msg-time, .msg-decl { flex-shrink: 0; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
     .msg-time, .msg-stats { font-variant-numeric: tabular-nums; }
-    /* an item's operation data (model, duration, cost): in the head beside the time; no space until the row is hovered or focused */
-    .msg-stats { display: none; }
-    .msg:hover > .msg-main > .msg-head .msg-stats, .msg:focus-within > .msg-main > .msg-head .msg-stats { display: block; }
+    /* an item's operation data (model, duration, cost): in the head beside the time; shrinks to stay on one line, never wraps on hover */
+    .msg-stats { display: none; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
+    .msg:hover > .msg-main > .msg-head .msg-stats, .msg:focus-within > .msg-main > .msg-head .msg-stats { display: inline-block; }
     .msg-model, .msg-id { flex-shrink: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-small); color: var(--text-faint); white-space: nowrap; }
     .msg-id { margin-left: auto; opacity: 0; transition: opacity .15s, color .15s; }
     .msg:hover .msg-id, .msg-id:focus-visible { opacity: 1; }
@@ -407,7 +407,8 @@
     .msg-verdict.is-pass { color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 14%, transparent); }
     .msg-verdict.is-fail { color: var(--accent-pink); background: color-mix(in srgb, var(--accent-pink) 14%, transparent); }
     .msg-verdict.is-warn { color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 16%, transparent); }
-    /* attachments: file links, the diff stat, a result's footer: small cards under the body, never in the header */
+    /* attachments & form tags: small cards/chips under the body, never crowding the header */
+    .msg-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; min-width: 0; }
     .msg-attach, .sr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; min-width: 0; }
     .msg-files, .sr-files { display: contents; }
     .msg-attach .file-link, .msg-diff, .sr-stat { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 9px; border: 1px solid var(--border-medium); border-radius: 8px;
@@ -488,9 +489,14 @@
     .msg-sys-why { max-width: 60ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .msg-sys-btn { color: var(--accent-blue); font-weight: 600; }
     .msg-sys-btn:hover { text-decoration: underline; text-underline-offset: 2px; }
-    /* Planned work is one quiet line; the logic steps of the planner dissolve once work steps exist (View menu, P) */
+    /* Planned work is one quiet line; staged items read as a muted/dashed blueprint; logic steps dissolve once work steps exist (View menu, P) */
     .msg.st-planned .msg-text { display: none; }
     .msg.st-planned .msg-title { color: var(--text-sub); font-weight: 500; }
+    .msg.is-staged { opacity: .72; }
+    .msg.is-staged:hover { opacity: 1; }
+    .msg.is-staged .msg-av { background: transparent; color: var(--text-faint); border: 1px dashed var(--border-main); }
+    .msg.is-staged .msg-name, .msg.is-staged .msg-title { color: var(--text-faint); font-weight: 400; }
+    .msg.is-staged .msg-badge.is-planned { background: transparent; border: 1px dashed var(--border-main); }
     body:not(.show-logic) .stream:has(.msg:not(.is-logic)) .msg.is-logic, body.hide-logic .msg.is-logic, body.hide-logic .stream .evt { display: none; }
     .msg.is-logic .msg-title, .msg.is-logic .msg-text { font-size: var(--fs-meta); color: var(--text-faint); font-weight: 400; }
     /* The Changes tab's Timeline: the same row, compact. Avatar 20px; name, time, badge and the title share one line; what follows is one quiet line each. */
@@ -563,8 +569,9 @@
 
     .sr-seg { white-space: nowrap; }
     .evt.is-quiet { margin-top: 4px; margin-bottom: 4px; opacity: .7; }
-    .day-sep.is-plan { justify-content: flex-start; margin: 16px 0 4px var(--text-x); letter-spacing: .05em; text-transform: uppercase; }
+    .day-sep.is-plan { justify-content: flex-start; margin: 22px 0 8px; padding-left: var(--text-x); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-faint); }
     .day-sep.is-plan::before { display: none; }
+    .day-sep.is-plan::after { height: 0; background: none; border-top: 1px dashed var(--border-main); }
 
     /* Plan tasks, agent cards: one card per agent run -- what it did, what it reported. */
     .ac { margin: 14px 0; padding: 12px 14px 12px; border-radius: 12px; background: var(--bg-elevated); box-shadow: inset 3px 0 0 var(--ac-hue, var(--border-subtle)); }
@@ -2015,11 +2022,12 @@
         } else if (it.kind === 'quiet') {
           out = renderQuietRow(task, it.e); key = it.e.id;
         } else if (it.kind === 'planner-msg' || it.kind === 'planner-reply') {
-          // the planner's chat: a person's message / a WAKE, and its reply (the items it planned follow as cards)
+          // the planner's chat: a person's message and its reply (the items it planned follow as cards)
           key = it.e.id;
           out = renderMessage(it.e, false, null, { model: entryModel(task, it.e) });
           out.model.plannerKind = it.kind;
           out.model.spawned = it.spawned || [];
+          if (it.logic) out.model.cls = (out.model.cls ? out.model.cls + ' ' : '') + 'is-logic';
         } else {
           var e = it.e;
           key = e.id;
@@ -2029,7 +2037,7 @@
         blocks.add(key ? 'p:' + key : 'x', key ? mark(out, key) : out);
         // the questions this message (or the director item's folded report) raised: story blocks like any item,
         // right after it, each opening its thread
-        var under = it.kind === 'block' ? 'item:' + it.it.key : it.kind === 'planner-reply' ? 'item:' + it.it.key : it.kind === 'entry' ? 'msg:' + it.e.id : '';
+        var under = it.kind === 'block' ? 'item:' + it.it.key : (it.kind === 'planner-reply' || it.kind === 'entry') ? 'msg:' + it.e.id : '';
         if (under && story.nested[under]) {
           placed[under] = 1;
           story.nested[under].forEach(function(qb) {

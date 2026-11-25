@@ -192,7 +192,7 @@ export function renderStoryBlock(task, b, opts) {
   if (outcome && body) body = prependOutcome(body, outcome);
   var res = isResult ? resultParts(task, (opts || {}).total, entryFiles(rep), task.outcome) : null;
   return { kind: 'story', model: {
-    st: st, ready: isReady, result: isResult, res: res, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
+    st: st, ready: isReady, staged: isStaged, result: isResult, res: res, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
     key: it.key, eid: 'item:' + it.key, tip: tip, anchors: (b.priorEntries || []).concat(b.entries).map(function(e) { return e.id || ''; }),
     running: st === 'running', mark: mark, stateTip: stateTip,
     title: isResult ? resultTitle || (role === 'planner' ? 'Result' : 'Result · ' + (it.title || it.key)) : (it.title || it.key),

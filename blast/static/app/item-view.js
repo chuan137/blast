@@ -93,7 +93,7 @@ function Turn({ t, folded, itemKey, taskId, ctx }) {
       ${note ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderInline(summaryTitle(note.summary)))}></div>` : null}
       ${t.outcome === 'ran' && !t.failure ? html`<div class="msg-muted">The run ended without a report.</div>` : null}`,
     attach: hasAttach ? html`<div class="msg-attach"><${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${t.git} item=${itemKey} ctx=${ctx} /></div>` : null,
-    meta: turnMeta(t) || null,
+    stats: turnMeta(t) || null,
     tools: t.sid ? [{ icon: 'copy', title: 'Copy session: ' + t.sid, act: 'session', onClick: () => ctx.copyText(t.sid) }] : null,
   };
   return html`<${Message} model=${model} ctx=${ctx} />`;
@@ -189,10 +189,11 @@ function formRows(item) {
   return { short: rows.filter(isShort), long: rows.filter((r) => !isShort(r)) };
 }
 
-// Short outcome values as chips (the Output header row); long text as structured sections below the lead.
+// Short outcome values as chips (a quiet row below the body, above attachments); long text as structured sections.
 function FormTags({ item }) {
   const { short } = formRows(item);
-  return short.length ? short.map(([k, v]) => html`<span key=${k} class=${cx('msg-chip', formTone(k, v) && 'is-' + formTone(k, v))} data-field=${k}>${k}: ${v}</span>`) : null;
+  if (!short.length) return null;
+  return html`<div class="msg-tags">${short.map(([k, v]) => html`<span key=${k} class=${cx('msg-chip', formTone(k, v) && 'is-' + formTone(k, v))} data-field=${k}>${k}: ${v}</span>`)}</div>`;
 }
 function FormValues({ item }) {
   const { long } = formRows(item);
@@ -203,19 +204,6 @@ function FormValues({ item }) {
       <div class="th-card-v msg-text is-full" dangerouslySetInnerHTML=${raw(renderRich(v))}></div>
     </div>`)}
   </div>`;
-}
-
-// What an unfinished item still owes: its agent-fillable output fields (quiet strip; nothing when it has none).
-// Note: Field.to_dict() omits defaults (fill="agent", locked=None), so missing fill means agent.
-function FormSchema({ item }) {
-  const fields = ((item.form && item.form.fields) || []).filter((f) => {
-    const fill = f.fill || 'agent';
-    const locked = f.locked !== undefined ? !!f.locked : fill === 'creator';
-    return fill === 'agent' && !locked;
-  });
-  if (!fields.length) return null;
-  return html`<div class="th-form-schema"><span class="th-form-schema-l">Form to fill</span>
-    ${fields.map((f) => html`<span key=${f.name} class="th-form-field" data-field=${f.name} title=${f.label || null}>${f.name}${f.required ? html`<b>*</b>` : null}${f.type === 'choice' && (f.options || []).length ? html`<i> (${f.options.join('|')})</i>` : null}</span>`)}</div>`;
 }
 
 function PriorAttempt({ t, itemKey, taskId }) {
@@ -238,28 +226,17 @@ function PriorAttempt({ t, itemKey, taskId }) {
   </div>`;
 }
 
-// One line of execution facts under the output. parts: strings or vnodes.
-function Foot({ parts }) {
+// Inline operational facts for `.msg-head .msg-stats` (shown on hover, matching the main timeline).
+function statParts(parts) {
   const ps = parts.filter(Boolean);
-  return ps.length ? html`<div class="msg-details">${ps.map((p, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${p}<//>`)}</div>` : null;
+  return ps.length ? ps.map((p, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${p}<//>`) : null;
 }
-
-function nextTarget(task, item, ctx) {
-  const n = item.next_chosen;
-  const key = Array.isArray(n) ? n[0] : n;
-  if (!key) return html`<span class="th-next" data-next="planner">next → planner</span>`;
-  if (key === 'done') return html`<span class="th-next" data-next="done">next → done</span>`;
-  return html`<a class="th-next" data-next=${key} href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(key)}>next → ${key}</a>`;
-}
-
-function CopySid({ sid, ctx }) {
-  return html`<${Fragment}>session ${shortSid(sid)} <button type="button" class="th-copy" title=${'Copy ' + sid} onClick=${() => ctx.copyText(sid)}>copy</button><//>`;
-}
-const shortSid = (sid) => String(sid || '').slice(0, 8);
 
 // The declared goal body directly under the title (same plain style as the main timeline; no boxed BRIEF chrome).
+// File refs live in the right inspector's Input card; non-file refs (URLs, records) stay here if present.
 // A long goal of a finished item folds quietly with an inline toggle so the eye lands on the thread/output.
 function Brief({ inp, itemKey, taskId, done, ctx }) {
+  const inlineRefs = (inp.refs || []).filter((r) => r && r.type !== 'file');
   const len = (inp.body || '').length + inp.constraints.join('').length;
   const long = len > 320 || (inp.body || '').split('\n').length > 4;
   const key = 'brief:' + taskId + ':' + itemKey;
@@ -270,7 +247,7 @@ function Brief({ inp, itemKey, taskId, done, ctx }) {
     ${inp.body ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderRich(cleanLead(inp.body)))}></div>` : null}
     ${inp.constraints.length ? html`<div class="th-card-cons"><span class="th-card-k">Constraints</span>
       <ol class="goal-constraints"><${Constraints} list=${inp.constraints} /></ol></div>` : null}
-    ${inp.refs.length ? html`<div class="th-card-refs"><span class="th-card-k">Refs</span><${RefChips} refs=${inp.refs} ctx=${ctx} /></div>` : null}
+    ${inlineRefs.length ? html`<div class="th-card-refs"><span class="th-card-k">Refs</span><${RefChips} refs=${inlineRefs} ctx=${ctx} /></div>` : null}
     ${inp.locked.map((f) => {
       const v = showVal(f.value);
       return v.length <= 60 && v.indexOf('\n') < 0
@@ -312,8 +289,7 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
   const sp = human
     ? { person: true, name: out && out.author && !/^human$/i.test(out.author) ? out.author : 'You', title: (out && out.author) || 'human' }
     : { person: false, name: item.role || 'agent', hue: ROLE_HUE[item.role] || 'var(--text-faint)', title: model || item.role || 'agent' };
-  const resumed = !!(pt && pt.kind === 'resume');
-  const wrap = (stCls, headTags, inner) => {
+  const wrap = (stCls, headTags, inner, stats) => {
     if (!inStream) {
       return html`<div class=${cx('msg-out', stCls)}>
         ${headTags ? html`<div class="msg-out-head">${headTags}</div>` : null}
@@ -321,7 +297,7 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
       </div>`;
     }
     const model = { speaker: sp.person ? { ...sp, name: sp.name } : sp, cls: cx('is-output', stCls), time: finishTs ? fmtClock(finishTs) : '', timeTitle: finishTs ? fmtFull(finishTs) : '',
-      chips: resumed ? [{ label: 'resumed', cls: 'is-tag', tip: pt.afterYield && pt.afterYield.length ? 'Resumed after ' + pt.afterYield.join(', ') : 'Resumed after yield' }] : [],
+      stats: stats || null,
       headExtra: headTags, body: inner,
       tools: sid ? [{ icon: 'copy', title: 'Copy session: ' + sid, act: 'session', onClick: () => ctx.copyText(sid) }] : null };
     return html`<${Message} model=${model} ctx=${ctx} />`;
@@ -330,27 +306,25 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
     const sum = out && out.kind === 'turn' && out.turn.report ? out.turn.report.summary : null;
     const oc = sum ? outcomeOf(sum) : null;
     const text = oc ? '' : out ? (out.kind === 'turn' ? '' : out.text) : item.result;
-    const foot = human
-      ? [finishTs ? fmtClock(finishTs) : '', out && out.author ? 'answered by ' + out.author : '', rid, nextTarget(task, item, ctx)]
-      : [finishTs ? fmtClock(finishTs) : '', model, plural(turns, 'turn'), pt && pt.secs !== null ? pt.secs + 's' : '', cost,
-        item.yields > 0 ? plural(item.yields, 'yield') : '', sid ? html`<${CopySid} sid=${sid} ctx=${ctx} />` : '', rid, nextTarget(task, item, ctx)];
-    return wrap('is-done', html`<${FormTags} item=${item} />`, html`
+    const stats = statParts(human
+      ? [out && out.author ? 'answered by ' + out.author : '']
+      : [model, pt && pt.secs !== null ? pt.secs + 's' : '', cost, turns > 1 ? plural(turns, 'turn') : '']);
+    return wrap('is-done', null, html`
       ${oc && oc.title ? html`<div class="msg-title" dangerouslySetInnerHTML=${raw(oc.titleHtml)}></div>` : null}
       ${oc && oc.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(oc.bodyHtml)}></div>` : null}
       ${oc && oc.quoteHtml ? html`<div class="msg-quote" dangerouslySetInnerHTML=${raw(oc.quoteHtml)}></div>` : null}
       ${text ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(text))}></div>` : !oc || !oc.title ? html`<div class="msg-muted">Done.</div>` : null}
-      <${FormValues} item=${item} />${files_}<${Foot} parts=${foot} />`);
+      <${FormValues} item=${item} /><${FormTags} item=${item} />${files_}`, stats);
   }
   if (st === 'blocked') {
     // the BLOCKED of this turn, else the item's last BLOCKED (the harness writes it outside a run turn
     // when retries ran out), else the title alone
     const b = (pt && pt.blocked) || lastOf(entriesOf(task).filter((e) => e.item === item.key), 'BLOCKED');
     const reason = (b && summaryText(b.summary)) || item.result || '';
+    const stats = statParts([model, pt && pt.secs !== null ? pt.secs + 's' : '', cost, turns > 1 ? plural(turns, 'turn') : '']);
     return wrap('is-blocked', null, html`
       <div class="msg-text is-full msg-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderRich(String(reason)))}></span></div>
-      ${pt && pt.failure ? html`<${Failure} t=${pt} />` : null}${files_}
-      <${Foot} parts=${[finishTs ? fmtClock(finishTs) : '', model, plural(turns, 'turn'), pt && pt.secs !== null ? pt.secs + 's' : '', cost,
-        sid ? html`<${CopySid} sid=${sid} ctx=${ctx} />` : '', rid]} />`);
+      ${pt && pt.failure ? html`<${Failure} t=${pt} />` : null}${files_}`, stats);
   }
   if (st === 'running') {
     const run = thread.turns[thread.turns.length - 1] || null;
@@ -384,7 +358,7 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true }) {
   if (after.length) decl.push(html`<span key="after">after ${after.map((k, i) => html`<${Fragment} key=${k}>${i ? ', ' : ''}<a class="th-after" href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(k)}>${k}</a><//>`)}</span>`);
   if (item.template) decl.push(html`<span key="template">template ${item.template}</span>`);
   const speaker = { person: false, name: human ? (asker.role || item.added_by || 'agent') : item.role || 'agent', hue, title: item.role || 'agent' };
-  const badge = st === 'done' ? null : { label: st === 'running' ? html`<${Icon} name="dots" />` : ITEM_MARK[st] || '○', cls: 'is-' + st, title: st };
+  const badge = st === 'done' || st === 'running' ? null : { label: ITEM_MARK[st] || '○', cls: 'is-' + st, title: st };
   const chips = [];
   if (human) chips.push({ label: item.state === 'done' ? 'asked' : 'asks you', cls: 'is-ask' });
   if (item.group) chips.push({ label: item.group, tip: 'Feature group' });
@@ -394,9 +368,8 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true }) {
     headExtra: decl.length ? html`<span class="msg-decl">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</span>` : null,
     title: { text: inp.first },
     body: html`<${Nest} task=${task} item=${item} />
-      ${inp.body || inp.constraints.length || inp.refs.length || inp.locked.length ? html`<${Brief} inp=${inp} itemKey=${item.key} taskId=${task.id} done=${st === 'done'} ctx=${ctx} />` : null}
+      ${inp.body || inp.constraints.length || (inp.refs || []).some((r) => r && r.type !== 'file') || inp.locked.length ? html`<${Brief} inp=${inp} itemKey=${item.key} taskId=${task.id} done=${st === 'done'} ctx=${ctx} />` : null}
       ${includeOutput && (card.priorAttempts || []).length ? html`<div class="msg-priors">${card.priorAttempts.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
-      ${st !== 'done' && !human && item.state !== 'dropped' ? html`<${FormSchema} item=${item} />` : null}
       ${includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}`,
   };
   return html`<${Message} model=${model} ctx=${ctx} />`;
@@ -408,10 +381,11 @@ function RunningOut({ t, item, ctx, inStream, sp }) {
   const note = t && t.notes && t.notes.length ? t.notes[t.notes.length - 1] : null;
   const inner = html`
     <div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${w.text}</span></div>
-    ${note ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderInline(summaryTitle(note.summary)))}></div>` : null}
-    <${Foot} parts=${[t && t.model, t ? 'turn ' + t.n : '', t && t.sid ? html`<${CopySid} sid=${t.sid} ctx=${ctx} />` : '']} />`;
+    ${note ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderInline(summaryTitle(note.summary)))}></div>` : null}`;
   if (!inStream) return html`<div class="msg-out is-running">${inner}</div>`;
-  const model = { speaker: sp, cls: 'is-output is-running', time: t && t.ts ? fmtClock(t.ts) : '', body: inner };
+  const stats = statParts([t && t.model, t ? 'turn ' + t.n : '']);
+  const model = { speaker: sp, cls: 'is-output is-running', time: t && t.ts ? fmtClock(t.ts) : '', stats, body: inner,
+    tools: t && t.sid ? [{ icon: 'copy', title: 'Copy session: ' + t.sid, act: 'session', onClick: () => ctx.copyText(t.sid) }] : null };
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
@@ -423,7 +397,8 @@ export function ItemView({ task, item, thread, composerReason, ctx }) {
   const keys = itemsOf(task).map((i) => i.key);
   const n = thread.messageCount;
   const blocks = thread.discussionBlocks;
-  const outputInStream = !!thread.outputIsReply;
+  const isRunning = item.state !== 'done' && storyState(item) === 'running';
+  const outputInStream = !!thread.outputIsReply || isRunning;
   const story = blocks.some((b) => b.kind === 'child') ? storyItems(task) : null;
   const card = thread.card || {};
   let timeline = blocks;

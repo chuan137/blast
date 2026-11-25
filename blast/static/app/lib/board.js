@@ -306,14 +306,16 @@ export function logicalItemOrder(task, list, detours) {
   return out;
 }
 
-// Where a question item hangs as a subthread: 'msg:<id>' for the message it is under (``under``), or
-// 'item:<key>' for the director item whose report raised it when that report is folded into its block.
-// null: it is not a subthread and stays a block of its own.
+// Where a question item hangs as a subthread: 'msg:<id>' for the message it is under (``under``) — including a
+// persistent director's REPORT rendered as its own planner-reply — or 'item:<key>' for a legacy director block
+// whose report is folded into it. Worker items stay cards of their own (null).
 export function subthreadOf(task, it) {
-  if (!it || !it.under) return null;
+  if (!it || !it.under || it.role !== 'human') return null;
   var e = entriesOf(task).find(function(x) { return x.id === it.under; });
   if (e && !FOLDED[e.action] && e.action !== 'ITEM' && e.kind !== 'event') return 'msg:' + e.id;
-  if (it.by && itemByKey(task, it.by)) return 'item:' + it.by;
+  if (e && e.action === 'REPORT' && isDirectorItem(itemByKey(task, e.item))) return 'msg:' + e.id;
+  var by = it.by && itemByKey(task, it.by);
+  if (by && !isDirectorItem(by)) return 'item:' + it.by;
   return null;
 }
 
@@ -418,20 +420,25 @@ export function storyItems(task) {
     past.push(b);
   });
   Object.keys(embedded).forEach(function(k) { if (byKey[k]) byKey[k].embedded = embedded[k]; });
-  // The director's turns, chronological: what a person said / the harness woke it with (planner-msg), and what it
-  // answered (planner-reply, with the items it planned since the last reply). Worker items stay cards of their own.
+  // The director's turns, chronological: what a person said (planner-msg) and what it answered
+  // (planner-reply, with the items it planned since the last reply). Harness WAKEs stay in the log,
+  // not in the main chat stream; a planner-reply not answering a person's message is marked `logic`
+  // so it hides by default and reveals on P (show-logic). Worker items stay cards of their own.
   directors.forEach(function(d) {
     var spawned = itemsOf(task).filter(function(w) { return w.by === d.it.key && !isDirectorItem(w); });
     var replies = d.entries.filter(function(e) { return e.action === 'REPORT'; });
+    var lastTrigger = null;
     d.entries.forEach(function(e) {
       var ts = e.timestamp || 0;
-      if (e.action === 'HUMAN_REPLY' || e.action === 'WAKE') past.push({ kind: 'planner-msg', ts: ts, e: e, it: d.it });
+      if (e.action === 'WAKE') { lastTrigger = 'WAKE'; return; }
+      if (e.action === 'HUMAN_REPLY') { lastTrigger = 'HUMAN_REPLY'; past.push({ kind: 'planner-msg', ts: ts, e: e, it: d.it }); }
       else if (e.action === 'REPORT') {
         var mine = spawned.filter(function(w) {
           var at = w.added_at || 0, next = replies.filter(function(r) { return (r.timestamp || 0) >= at; })[0];
           return next === e;
         }).map(function(w) { return w.key; });
-        past.push({ kind: 'planner-reply', ts: ts, e: e, it: d.it, spawned: mine });
+        past.push({ kind: 'planner-reply', ts: ts, e: e, it: d.it, spawned: mine, logic: lastTrigger !== 'HUMAN_REPLY' });
+        lastTrigger = null;
       } else past.push({ kind: 'entry', ts: ts, e: e });
     });
   });

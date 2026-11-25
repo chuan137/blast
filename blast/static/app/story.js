@@ -99,7 +99,7 @@ export function StoryBlock({ model: m, ctx }) {
   if (m.diff) tools.push({ icon: 'file', title: 'Open this diff in the Changes tab', act: 'diff', onClick: () => ctx.openDiff(m.diff.item) });
   const model = {
     speaker, eid: m.eid, anchors: m.anchors, isNew: m.isNew, time: m.meta, timeTitle: m.metaTip, stats: m.stats,
-    cls: cx('is-item', 'st-' + m.st, m.ready && 'is-ready', m.result && 'is-result', m.logic && 'is-logic', m.cls),
+    cls: cx('is-item', 'st-' + m.st, m.ready && 'is-ready', m.staged && 'is-staged', m.result && 'is-result', m.logic && 'is-logic', m.cls),
     attrs: { title: m.tip, ...(m.attrs || {}) }, badge, chips,
     title: { text: m.title, onOpen: () => ctx.openItem(m.key) },
     onOpen: () => (th && (th.label || th.reply) ? ctx.openItem(th.key, th.reply ? { focus: !th.label } : undefined) : ctx.openItem(m.key)),
