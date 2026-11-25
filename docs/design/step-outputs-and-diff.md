@@ -37,6 +37,29 @@ One entity, one model: the **Diff** is a single object (`{files[{path,status,add
 - **Task total** is one derived function `gitstate.task_total` with a fixed source priority: (1) the merge commit (base → merge commit); (2) the active worktree (merge-base of the base branch → current worktree tree, via `gitsnap.tree`); (3) the unmerged branch (merge-base → branch tip); (4) none. It returns the same file shape through the same `parse_diff`. Never stored per step. (Chosen over "first step's base_tree → latest tree" because it also covers commits made outside steps.)
 - **No git / non-repo cwd**: `step.git` is absent. No placeholders.
 
+### Multi-turn items: one cumulative diff per item
+
+An item is one deliverable, so its `git` is cumulative over all its non-comment turns (reply turns,
+the resume after a yield, restarts), not the latest turn's delta. At launch the runner reads the
+item's git so far (`prev_git`, from `core.runs.item_gits`) beside `turn_base = tree(cwd)`; at finish
+`runner._record_git` writes `AGENT_FINISHED.data.git` and `refs/<task>/<key>.diff` by case:
+
+| Case | Test | `git` and `refs/<task>/<key>.diff` |
+|---|---|---|
+| First turn | no `prev_git` | `turn_base` → now, as above; pins `pre` / `post` |
+| Contiguous turn | `prev_git.tree == turn_base` (nothing else touched cwd in between) | one snapshot `prev_git.base_tree` (`T_0`) → now: net reverts cancel, a turn that edits nothing keeps the whole earlier diff; pins `pre = T_0`, `post = T_n` |
+| Disjoint turn | `prev_git.tree != turn_base` (another item, such as a yielded child, edited cwd in between), or `prev_git.merged` | the turn's own changes only. 0 files: `prev_git` carried forward unchanged. Otherwise the turn diff is kept at `refs/<task>/<key>.turn-<n>.diff` (`turn_diff_ref`, pinned at `.../turn-<n>/pre`, `post`) and `gitsnap.merge_snapshots` merges it onto `prev_git` (stats summed by `path`, patches concatenated in turn order); `merged: true` |
+
+- Every new record carries `turn_files`, the files the latest turn alone changed.
+- A child's or sibling's edits are never attributed to the parent: a parent that edited nothing
+  across a yield has no diff, however much its children changed.
+- Once merged, an item stays merged: its next turns merge too, since `T_0 → now` would take in the
+  intervening edits.
+- **One reader.** `core.runs.item_gits(entries)` returns each item's latest finished run's `git`; it
+  feeds `prompting.step_gits` (prompts and `blast bb show`), the CLI and `dashboard.items_view`
+  (`/api/state`), so every view shows the same diff. On a board from before cumulative diffs (no
+  `turn_files`), a later run that changed nothing does not replace an earlier run's diff.
+
 ### One Diff component (UI)
 
 - Lives in `changes.js`; mounted **only** in the right Changes tab. There is no second renderer.
@@ -117,7 +140,8 @@ Consistency: Timeline, Item Thread, Right Timeline and Result show the same obje
 
 Backend (`blast/agents/gitsnap.py`, `blast/agents/runner.py`, `blast/harness/gitstate.py`):
 - `gitsnap`: the `commits` loop, `head`/`base` commit fields, diff-against-`HEAD`.
-- `runner.py`: the `HEAD` base read at launch (`gitsnap.head(cwd)`); the flat writer in `_record_git`.
+- `runner.py`: the `HEAD` base read at launch (`gitsnap.head(cwd)`); the flat writer in `_record_git`; the per-turn overwrite of `refs/<task>/<key>.diff`.
+- `dashboard.py`: its own `pair_runs` loop picking each item's `git` (now `core.runs.item_gits`).
 - `gitstate.task_diff`: the three-way sources collapse into one path.
 
 Frontend:

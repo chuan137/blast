@@ -95,15 +95,42 @@ def snapshot(cwd: str, base_tree: Optional[str]) -> Optional[Tuple[Dict[str, Any
         return None
 
 
+def merge_snapshots(prev: Dict[str, Any], prev_diff: str, cur: Dict[str, Any],
+                    cur_diff: str) -> Tuple[Dict[str, Any], str]:
+    """One item's changes over two turns another item's edits sit between (``prev["tree"] !=
+    cur["base_tree"]``), so no single tree pair holds only this item's work: file stats merged by
+    ``path`` (``added`` / ``deleted`` summed; a file the first turn added stays ``added``), the two
+    turn patches concatenated in order. ``base_tree`` is the first turn's, ``tree`` the latest."""
+    files: Dict[str, Dict[str, Any]] = {f["path"]: dict(f) for f in prev.get("files") or [] if isinstance(f, dict)}
+    for f in cur.get("files") or []:
+        old = files.get(f["path"])
+        if old is None:
+            files[f["path"]] = dict(f)
+            continue
+        status = "added" if old.get("status") == "added" and f.get("status") != "deleted" else f.get("status")
+        files[f["path"]] = {**old, "status": status, "added": int(old.get("added") or 0) + int(f.get("added") or 0),
+                            "deleted": int(old.get("deleted") or 0) + int(f.get("deleted") or 0)}
+    merged = list(files.values())
+    stat = "\n".join(f" {f['path']} | +{f['added']} -{f['deleted']}" for f in merged)
+    if merged:
+        stat += (f"\n {len(merged)} file{'s' if len(merged) != 1 else ''} changed, "
+                 f"{sum(f['added'] for f in merged)} insertions(+), {sum(f['deleted'] for f in merged)} deletions(-)")
+    summary = {"base_tree": prev.get("base_tree"), "tree": cur.get("tree"), "files": merged,
+               "added": sum(f["added"] for f in merged), "deleted": sum(f["deleted"] for f in merged), "stat": stat}
+    parts = [d if d.endswith("\n") else d + "\n" for d in (prev_diff, cur_diff) if d]
+    return summary, "".join(parts)
+
+
 def _ref_part(s: str) -> str:
     s = re.sub(r"[^A-Za-z0-9._-]", "_", s).lstrip(".-") or "_"
     return s[:-5] + "_lock" if s.endswith(".lock") else s
 
 
-def pin_refs(cwd: str, task: str, item: str, base_tree: str, post_tree: str) -> bool:
-    """Pin both trees so ``git gc`` keeps them: ``refs/blast/<task>/<item>/pre`` and ``.../post``.
+def pin_refs(cwd: str, task: str, item: str, base_tree: str, post_tree: str, turn: Optional[int] = None) -> bool:
+    """Pin both trees so ``git gc`` keeps them: ``refs/blast/<task>/<item>/pre`` and ``.../post``
+    (``.../turn-<n>/pre`` and ``.../post`` for one turn of a disjoint multi-turn item).
     Item keys are sanitised into valid ref names (``/``, ``@`` and the like become ``_``)."""
-    prefix = f"refs/blast/{_ref_part(task)}/{_ref_part(item)}"
+    prefix = f"refs/blast/{_ref_part(task)}/{_ref_part(item)}" + (f"/turn-{turn}" if turn is not None else "")
     ok = True
     for name, obj in (("pre", base_tree), ("post", post_tree)):
         ok = _git(cwd, "update-ref", f"{prefix}/{name}", obj) is not None and ok

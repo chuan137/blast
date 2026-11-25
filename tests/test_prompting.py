@@ -188,3 +188,12 @@ def test_planner_step_prompt_teaches_incremental_planning_and_human_confirmed_cl
     assert "Incremental planning" in text and "One phase at a time" in text
     assert "Linear pipeline with auto-close" not in text
     assert "blast bb ask" in text and "do not\n  `--close RESOLVED`" in text
+
+
+def test_item_gits_latest_cumulative_run_wins_and_a_legacy_empty_turn_keeps_the_earlier_diff():
+    from blast.core.runs import item_gits
+    a = {"files": [{"path": "a.py"}], "added": 1, "deleted": 0, "diff_ref": "refs/t/x.diff"}
+    legacy_empty = {"files": [], "added": 0, "deleted": 0}
+    reverted = {"files": [], "added": 0, "deleted": 0, "turn_files": 1}
+    assert item_gits(run(1, "x", a) + run(2, "x", legacy_empty))["x"] == a
+    assert item_gits(run(1, "x", a) + run(2, "x", reverted))["x"] == reverted

@@ -422,8 +422,8 @@ def test_the_item_limit_applies_to_report_siblings(engine):
 
 def test_next_state_rows_for_the_new_records():
     base = {"key": "a", "role": "explorer", "state": "open", "attempts": 0, "turns": 0, "cost_usd": 0.0}
-    assert next_state(base, {"action": "YIELD", "id": "t1.5", "item": "a"}) == {"yields": 1}
-    assert next_state({**base, "yields": 1}, {"action": "YIELD", "id": "t1.6", "item": "a"}) == {"yields": 2}
+    assert next_state(base, {"action": "YIELD", "id": "t1.5", "item": "a"}) == {"yields": 1, "yielding": "t1.5"}
+    assert next_state({**base, "yields": 1}, {"action": "YIELD", "id": "t1.6", "item": "a"}) == {"yields": 2, "yielding": "t1.6"}
     ch = next_state(base, {"action": "REPORT", "id": "t1.7", "item": "a", "form": {"x": 1}, "next": ["b"]})
     assert ch == {"state": "done", "result": "t1.7", "form_values": {"x": 1}, "next_chosen": ["b"]}
     new = next_state(None, {"action": "ITEM", "id": "t1.2", "key": "s", "title": "s", "role": "explorer", "staged": True})
@@ -432,7 +432,7 @@ def test_next_state_rows_for_the_new_records():
         with pytest.raises(ItemRejected, match="only an open or running"):
             next_state({**base, "state": st}, {"action": "YIELD", "id": "t1.8", "item": "a"})
     running = {**base, "state": "running", "run": "t1#5"}
-    assert next_state(running, {"action": "YIELD", "id": "t1.9", "item": "a"}) == {"yields": 1}
+    assert next_state(running, {"action": "YIELD", "id": "t1.9", "item": "a"}) == {"yields": 1, "yielding": "t1.9"}
 
 
 def test_activation_patch_only_touches_staged_items():

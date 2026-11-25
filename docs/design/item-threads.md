@@ -110,6 +110,27 @@ during a run holds the item open against that run's outcome.
   retry gate lets a pending reply through whatever the attempt count, so a reply on an item whose
   restarts ran out starts a turn instead of a new harness BLOCKED.
 
+### Continuation turns (yield return, reply, wake)
+
+A reply turn is one kind of continuation turn. The others: the resume after a `blast bb yield`
+(the item's stored `yielding` is set and its children have settled: item-state.md) and a
+director's wake. One pipeline handles them, so inputs that arrive together are all delivered:
+
+- **Inputs combine.** A reply written while the item waits on its yielded children (or queued on
+  the run that then yields) is not a separate turn: once the children settle, one run starts with
+  both `work.yielded` (the children's returns) and `work.reply`, and its AGENT_STARTED records
+  both. Neither counts as an attempt. No synthetic reply is written for the yield return: the
+  children's own REPORTs are the record.
+- **Session.** `fresh` on the reply starts a new session even with a yield return. Otherwise the
+  turn resumes the item's latest session. A missing session fails fast (`resume_failed`) only
+  when a reply asked for it; a yield return alone starts fresh with the whole brief.
+- **Prompt.** Resumed: the yield return section (`yield_lines`), then the reply section
+  (`reply_lines`), in that order, never one dropping the other. Fresh: the full item brief
+  followed by both sections.
+- **Output.** Every continuation turn adds to the item's one deliverable: its REPORT supersedes
+  the earlier one, and its git diff is cumulative over the item's turns
+  (step-outputs-and-diff.md, Multi-turn items).
+
 ## Failed runs
 
 Unchanged behaviour, shown as a thread. A run that ends without REPORT or BLOCKED (error, timeout,
