@@ -52,10 +52,11 @@ function Row({ r, onOpen, fold }) {
     </div>`;
   }
   const active = r.st === 'running' || r.st === 'blocked' || (r.question && r.st !== 'done' && r.st !== 'dropped');
-  return html`<div class=${cx('rt-row', r.open && 'is-open', r.st === 'done' && 'is-done', active && 'is-active', r.st === 'planned' && 'is-planned', r.depth && 'is-nested')}
+  return html`<div class=${cx('rt-row', r.open && 'is-open', r.st === 'done' && 'is-done', active && 'is-active', r.st === 'planned' && 'is-planned', r.depth && 'is-nested', r.detour && 'is-detour')}
     style=${r.depth ? '--depth: ' + r.depth : null} role="button" tabindex="0" data-key=${r.key} data-depth=${r.depth || 0}
-    aria-expanded=${r.kids ? String(!fold.folded) : null} title=${r.title}
+    aria-expanded=${r.kids ? String(!fold.folded) : null} title=${(r.detour ? 'Detour · ' : '') + r.title}
     onClick=${() => onOpen(r.key)} onKeyDown=${(e) => { if (e.key === 'Enter') onOpen(r.key); }}>
+    ${r.detour ? html`<span class="rt-branch" aria-hidden="true">↳</span>` : null}
     <${StatusGlyph} r=${r} />
     <span class="rt-title">${r.title}</span>
     ${r.st === 'running' && r.meta ? html`<span class="rt-trail is-running">${r.meta}</span>` : null}
