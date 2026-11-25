@@ -82,15 +82,12 @@ export function StoryBlock({ model: m, ctx }) {
   const attach = (m.files && m.files.length) || diff || m.res ? html`<div class="msg-attach">
     <${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />${diff}${m.res ? html`<${ResultFoot} res=${m.res} ctx=${ctx} />` : null}</div>` : null;
   const hasReplyBar = !!(th && (th.label || th.note));
-  const usePreview = !m.result && !m.card && (m.bodyHtml || attach || hasReplyBar || m.running);
+  const usePreview = !m.result && !m.card && (m.bodyHtml || m.running);
   const body = m.result ? html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`
-    : m.card ? html`<div class="msg-text is-full msg-card"><${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${true} /></div>
-      ${hasReplyBar ? html`<${ReplyBar} th=${th} />` : null}`
+    : m.card ? html`<div class="msg-text is-full msg-card"><${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${true} /></div>`
     : usePreview ? html`<div class="msg-thread-preview">
       ${m.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
-      ${attach}
       ${m.running ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">working…</span></div>` : null}
-      ${hasReplyBar ? html`<${ReplyBar} th=${th} />` : null}
     </div>`
     : html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`;
   const tools = [];
@@ -103,8 +100,9 @@ export function StoryBlock({ model: m, ctx }) {
     attrs: { title: m.tip, ...(m.attrs || {}) }, badge, chips,
     title: { text: m.title, onOpen: () => ctx.openItem(m.key) },
     onOpen: () => (th && (th.label || th.reply) ? ctx.openItem(th.key, th.reply ? { focus: !th.label } : undefined) : ctx.openItem(m.key)),
-    bodyHtml: m.result ? m.bodyHtml : '', body, attach: usePreview ? null : attach, tools,
-    children: html`${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
+    bodyHtml: m.result ? m.bodyHtml : '', body, attach, tools,
+    children: html`${!m.result && hasReplyBar ? html`<${ReplyBar} th=${th} />` : null}
+      ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
       ${embedded.length ? html`<div class="msg-embedded">${embedded.map((em) => html`<${StoryBlock} key=${em.key} model=${em} ctx=${ctx} />`)}</div>` : null}`,
   };
   return html`<${Message} model=${model} ctx=${ctx} />`;

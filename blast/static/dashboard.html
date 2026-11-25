@@ -408,11 +408,12 @@
     .msg-verdict.is-fail { color: var(--accent-pink); background: color-mix(in srgb, var(--accent-pink) 14%, transparent); }
     .msg-verdict.is-warn { color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 16%, transparent); }
     /* attachments & form tags: small cards/chips under the body, never crowding the header */
-    .msg-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; min-width: 0; }
-    .msg-attach, .sr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; min-width: 0; }
+    .msg-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; min-width: 0; }
+    .msg-attach, .sr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 6px; min-width: 0; }
     .msg-files, .sr-files { display: contents; }
-    .msg-attach .file-link, .msg-diff, .sr-stat { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 9px; border: 1px solid var(--border-medium); border-radius: 8px;
-      background: var(--bg-surface); font-size: var(--fs-meta); line-height: 18px; color: var(--text-sub); }
+    .msg-attach .file-link, .msg-diff, .sr-stat { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 1px 7px; border: 1px solid var(--border-subtle); border-radius: 6px;
+      background: var(--bg-surface); font-size: var(--fs-small); line-height: 18px; color: var(--text-sub); }
+    .msg-attach .file-link svg { width: 12px; height: 12px; }
     .msg-attach button.file-link, .msg-diff, .sr-stat { cursor: pointer; }
     .msg-attach button.file-link:hover, .msg-diff:hover, .sr-stat:hover { color: var(--text-main); border-color: var(--text-faint); text-decoration: none; }
     .msg-diff:focus-visible, .sr-stat:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 1px; }
@@ -454,8 +455,7 @@
     .msg-thread-preview > .msg-text .rich strong { font-weight: 500; color: inherit; }
     .msg-thread-preview > .msg-text .rich code { color: var(--text-sub); background: transparent; border-color: var(--border-subtle); font-weight: 400; }
     .msg-thread-preview > .msg-text .rich .hl-loc { color: var(--text-sub); font-weight: 400; }
-    .msg-thread-preview > .msg-attach { margin-top: 2px; }
-    .msg-replies { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; font-size: var(--fs-meta); line-height: 18px; color: var(--text-faint); }
+    .msg-replies { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: var(--fs-meta); line-height: 18px; color: var(--text-faint); }
     .msg-reply-avatars { display: inline-flex; align-items: center; gap: 3px; }
     .msg-reply-av { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; background: color-mix(in srgb, var(--hue) 16%, transparent); color: var(--hue); font-size: 9px; font-weight: 700; line-height: 1; user-select: none; }
     .msg-reply-av svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }

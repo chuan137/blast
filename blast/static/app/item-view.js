@@ -51,7 +51,6 @@ function turnMeta(t) {
 
 const normText = (s) => String(s || '').toLowerCase().replace(/[\s*_`:.\u2013\u2014\u2026-]+/g, ' ').trim();
 // A record's summary as a headline and a body, the headline never said twice: a first point that repeats it is dropped.
-// Three or more points read as findings: a quoted block.
 function outcomeOf(summary) {
   const title = cleanLead(summaryTitle(summary));
   let pts = summaryPoints(summary);
@@ -59,7 +58,7 @@ function outcomeOf(summary) {
   if (pts.length && nt && (normText(pts[0]).startsWith(nt) || nt.startsWith(normText(pts[0])))) pts = pts.slice(1);
   const md = pts.map((p) => (p.charAt(0) === '>' ? p : '- ' + p)).join('\n');
   const body = md ? renderRich(md) : '';
-  return { title, titleHtml: title ? renderInline(title) : '', bodyHtml: pts.length < 3 ? body : '', quoteHtml: pts.length >= 3 ? body : '' };
+  return { title, titleHtml: title ? renderInline(title) : '', bodyHtml: body };
 }
 
 function Turn({ t, folded, itemKey, taskId, ctx }) {
@@ -87,7 +86,7 @@ function Turn({ t, folded, itemKey, taskId, ctx }) {
     badge: t.outcome === 'running' ? { label: html`<${Icon} name="dots" /> working`, cls: 'is-running' } : null,
     headExtra: folded ? html`<button type="button" class="msg-fold-btn" title="Fold this turn" onClick=${() => expand.set(key, false)}>▾</button>` : null,
     title: out && out.title ? { html: out.titleHtml } : null,
-    bodyHtml: out ? out.bodyHtml : '', quoteHtml: out ? out.quoteHtml : '',
+    bodyHtml: out ? out.bodyHtml : '',
     body: html`${t.blocked ? html`<div class="msg-text is-full msg-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderRich(summaryText(t.blocked.summary)))}></span></div>` : null}
       ${t.failure ? html`<${Failure} t=${t} />` : null}
       ${note ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderInline(summaryTitle(note.summary)))}></div>` : null}
@@ -312,7 +311,6 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
     return wrap('is-done', null, html`
       ${oc && oc.title ? html`<div class="msg-title" dangerouslySetInnerHTML=${raw(oc.titleHtml)}></div>` : null}
       ${oc && oc.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(oc.bodyHtml)}></div>` : null}
-      ${oc && oc.quoteHtml ? html`<div class="msg-quote" dangerouslySetInnerHTML=${raw(oc.quoteHtml)}></div>` : null}
       ${text ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(text))}></div>` : !oc || !oc.title ? html`<div class="msg-muted">Done.</div>` : null}
       <${FormValues} item=${item} /><${FormTags} item=${item} />${files_}`, stats);
   }

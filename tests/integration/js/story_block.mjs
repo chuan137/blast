@@ -90,7 +90,7 @@ legacy.items[0].state = 'done'; legacy.items[0].stored = 'done'; legacy.items[0]
 legacy.turns[0].entries.push({ id: 't1.2', seq: 2, timestamp: 1010, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'p', summary: { title: 'Yes, drop it.', points: [] } });
 sb = await draw(legacy, 'p');
 assert.match(sb.querySelector('.msg-thread-preview .msg-text').textContent, /Yes, drop it/);
-assert.match(sb.querySelector('.msg-thread-preview .msg-replies .msg-reply-count').textContent, /1 reply/);
+assert.match(sb.querySelector('.msg-replies .msg-reply-count').textContent, /1 reply/);
 assert.match(sb.querySelector('.msg-head').textContent, /planner.*asked/);
 
 // the asker falls back to the item's parent
@@ -157,8 +157,8 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const s = L.storyItems(ytask);
   assert.deepEqual(s.past.concat(s.future).filter(x => x.kind === 'block').map(x => x.it.key), ['review'], 'only top-level item appears on main stream');
   const rev = await draw(ytask, 'review');
-  assert.match(rev.querySelector(':scope > .msg-main > .msg-thread-preview .msg-replies .msg-reply-count').textContent, /1 reply/);
-  assert.equal(rev.querySelector(':scope > .msg-main > .msg-thread-preview .msg-replies .msg-reply-note').textContent, 'explorer working…');
+  assert.match(rev.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /1 reply/);
+  assert.equal(rev.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note').textContent, 'explorer working…');
   const emb = rev.querySelector('.msg-embedded');
   assert.ok(emb && emb.querySelector('.qc[data-card="review/verify/ask"]'), 'open human descendant embeds inside top-level ancestor');
   assert.match(emb.querySelector('.msg-head').textContent, /explorer.*asks you/);
@@ -171,7 +171,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   ydone.items.find(i => i.key === 'review').state = 'done';
   const revDone = await draw(ydone, 'review');
   assert.equal(revDone.querySelector('.msg-embedded'), null, 'answered descendant is no longer embedded');
-  assert.equal(revDone.querySelector(':scope > .msg-main > .msg-thread-preview .msg-replies .msg-reply-note'), null, 'no working note once child is done');
-  assert.match(revDone.querySelector(':scope > .msg-main > .msg-thread-preview .msg-replies .msg-reply-count').textContent, /2 replies/);
+  assert.equal(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note'), null, 'no working note once child is done');
+  assert.match(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /2 replies/);
 }
 console.log('STORY OK');
