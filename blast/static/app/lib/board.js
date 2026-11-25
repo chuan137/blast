@@ -128,7 +128,182 @@ export const QUIET = { DROP: 1 };
 
 export function storyState(it) {
   var s = itemStateKey(it);
-  return s === 'waiting' || s === 'ready' ? 'planned' : s;
+  return s === 'waiting' || s === 'ready' || s === 'staged' ? 'planned' : s;
+}
+
+// Item keys reachable from an item's `next` or `next_chosen` field (string, array, or choice map), excluding 'done'.
+export function itemNextTargets(spec) {
+  if (!spec) return [];
+  var raw = typeof spec === 'string' ? [spec]
+    : Array.isArray(spec) ? spec
+    : typeof spec === 'object' ? Object.keys(spec).map(function(k) { return spec[k]; }) : [];
+  var out = [], seen = {};
+  raw.forEach(function(v) {
+    (Array.isArray(v) ? v : v ? [v] : []).forEach(function(t) {
+      var k = String(t || '').trim();
+      if (k && k !== 'done' && !seen[k]) { seen[k] = 1; out.push(k); }
+    });
+  });
+  return out;
+}
+
+// Whether an item halted its forward route (blocked, failed review verdict, or ended without activating its declared `next`).
+export function isHaltedItem(it) {
+  if (!it) return false;
+  if (it.state === 'blocked') return true;
+  if (it.state !== 'done') return false;
+  var vals = (it.form && it.form.values) || {};
+  if (vals.verdict === 'fail' || vals.recommendation === 'rework' || vals.recommendation === 'stop') return true;
+  return itemNextTargets(it.next).length > 0 && itemNextTargets(it.next_chosen).length === 0;
+}
+
+// Map replanned fix/rework chains to the halted trunk item they branch off (`{ fix1: 'review1', review1b: 'review1' }`),
+// so the right timeline nests them as a detour branch under that item instead of appending them after staged later phases.
+export function detourParents(task) {
+  var its = itemsOf(task).filter(function(i) { return i && !isDirectorItem(i) && i.state !== 'dropped'; });
+  var idx = {}, byKey = {}, incoming = {};
+  its.forEach(function(it, i) { idx[it.key] = i; byKey[it.key] = it; incoming[it.key] = []; });
+  its.forEach(function(it) {
+    itemNextTargets(it.next).concat(itemNextTargets(it.next_chosen)).forEach(function(t) {
+      if (byKey[t] && incoming[t].indexOf(it.key) < 0) incoming[t].push(it.key);
+    });
+  });
+  var entryItem = {}, wakes = [];
+  entriesOf(task).forEach(function(e) {
+    if (e && e.id && typeof e.item === 'string') entryItem[e.id] = e.item;
+    if (e && e.action === 'WAKE') wakes.push(e);
+  });
+  var detour = {};
+  var rootAnchor = function(k) {
+    var cur = k, guard = 0;
+    while (detour[cur] && guard++ < 20) cur = detour[cur];
+    return cur;
+  };
+  its.forEach(function(c0, i0) {
+    if (c0.parent || detour[c0.key]) return;
+    // An item already targeted by an earlier item's `next` or depending on an earlier non-halted item is part of the main graph.
+    if (incoming[c0.key].some(function(u) { return idx[u] < i0; })) return;
+    var earlierDeps = (c0.after || []).filter(function(d) { return byKey[d] && idx[d] < i0; });
+    if (earlierDeps.some(function(d) { return !isHaltedItem(byKey[d]); })) return;
+    // Collect the connected chain added at/after c0 (`fix1 -> review1b`), stopping where it rejoins earlier items (`phase2`).
+    var chain = [], inChain = {}, rejoins = [], q = [c0.key];
+    while (q.length) {
+      var k = q.shift(), cur = byKey[k];
+      if (!cur || cur.parent || inChain[k]) continue;
+      if (idx[k] < i0) { if (rejoins.indexOf(k) < 0) rejoins.push(k); continue; }
+      inChain[k] = 1;
+      chain.push(cur);
+      itemNextTargets(cur.next).concat(itemNextTargets(cur.next_chosen)).forEach(function(t) {
+        if (!byKey[t]) return;
+        if (idx[t] < i0) { if (rejoins.indexOf(t) < 0) rejoins.push(t); }
+        else if (!inChain[t]) q.push(t);
+      });
+      its.forEach(function(other) {
+        if (!other.parent && idx[other.key] >= i0 && !inChain[other.key] && (other.after || []).indexOf(k) >= 0) q.push(other.key);
+      });
+    }
+    var anchor = null;
+    // 1. Direct `after` on an earlier halted item
+    if (earlierDeps.length === 1 && isHaltedItem(byKey[earlierDeps[0]])) anchor = earlierDeps[0];
+    // 2. Diamond rejoin: the chain's `next` reconnects to the unreached target (`phase2`) of an earlier halted item (`review1`)
+    if (!anchor && rejoins.length) {
+      for (var hi = i0 - 1; hi >= 0; hi--) {
+        var cand = its[hi];
+        if (!cand.parent && isHaltedItem(cand)) {
+          var candTargets = itemNextTargets(cand.next);
+          if (rejoins.some(function(r) { return candTargets.indexOf(r) >= 0 || ((byKey[r].after || []).indexOf(cand.key) >= 0); })) {
+            anchor = cand.key;
+            break;
+          }
+        }
+      }
+    }
+    // 3. Explicit record `ref` citing an earlier halted item's REPORT / BLOCKED
+    if (!anchor) {
+      chain.some(function(ci) {
+        return (ci.refs || []).some(function(r) {
+          var owner = r && r.type === 'record' && entryItem[r.value];
+          if (owner && byKey[owner] && !byKey[owner].parent && idx[owner] < i0 && isHaltedItem(byKey[owner])) {
+            anchor = owner;
+            return true;
+          }
+          return false;
+        });
+      });
+    }
+    // 4. Explicit WAKE unblock naming the halted item right before this chain was added
+    if (!anchor && typeof c0.added_at === 'number') {
+      var wake = wakes.filter(function(w) { return typeof w.timestamp === 'number' && w.timestamp <= c0.added_at; }).pop();
+      var title = wake && wake.summary && typeof wake.summary === 'object' ? String(wake.summary.title || '') : '';
+      var m = /^Unblock the task:\s*(\S+)/.exec(title);
+      var wk = m && m[1].replace(/[,;]+$/, '');
+      if (wk && byKey[wk] && !byKey[wk].parent && idx[wk] < i0 && isHaltedItem(byKey[wk])) anchor = wk;
+    }
+    if (anchor) {
+      var root = rootAnchor(anchor);
+      chain.forEach(function(ci) { detour[ci.key] = root; });
+    }
+  });
+  return detour;
+}
+
+// Order items topologically along `after` + `next` edges (lifting detour rejoin edges to their trunk anchor),
+// keeping started work above unstarted work and staged items last among independent roots.
+export function logicalItemOrder(task, list, detours) {
+  var det = detours || detourParents(task);
+  var items = list || [];
+  if (items.length <= 1) return items.slice();
+  var idx = {}, byKey = {};
+  items.forEach(function(it, i) { idx[it.key] = i; byKey[it.key] = it; });
+  var repOf = function(k) {
+    if (byKey[k] && !det[k]) return k;
+    var p = det[k];
+    return p && byKey[p] ? p : (byKey[k] ? k : null);
+  };
+  var adj = {}, indeg = {};
+  items.forEach(function(it) { adj[it.key] = []; indeg[it.key] = 0; });
+  var addEdge = function(u, v) {
+    if (!u || !v || u === v || !adj[u] || indeg[v] === undefined) return;
+    if (adj[u].indexOf(v) >= 0) return;
+    adj[u].push(v);
+    indeg[v]++;
+  };
+  // Include edges from all task items (so a detour `review1b -> phase2` orders `review1 -> phase2` or `review1b -> phase2` in `future`).
+  itemsOf(task).forEach(function(it) {
+    if (!it || it.state === 'dropped') return;
+    var u = byKey[it.key] ? it.key : repOf(it.key);
+    (it.after || []).forEach(function(dep) {
+      var d = byKey[dep] ? dep : repOf(dep);
+      if (d && u) addEdge(d, u);
+    });
+    itemNextTargets(it.next).concat(itemNextTargets(it.next_chosen)).forEach(function(nxt) {
+      var v = byKey[nxt] ? nxt : repOf(nxt);
+      if (u && v) addEdge(u, v);
+    });
+  });
+  var rank = function(it) {
+    if (isDirectorItem(it)) return 0;
+    var st = storyState(it);
+    if (st !== 'planned' && st !== 'you') return 0;
+    return it.state === 'staged' ? 2 : 1;
+  };
+  var out = [], used = {};
+  while (out.length < items.length) {
+    var pick = null;
+    for (var i = 0; i < items.length; i++) {
+      var cand = items[i];
+      if (used[cand.key] || indeg[cand.key] > 0) continue;
+      if (!pick || rank(cand) < rank(pick) || (rank(cand) === rank(pick) && idx[cand.key] < idx[pick.key])) pick = cand;
+    }
+    if (!pick) {
+      // Cycle fallback: pick earliest remaining item so nothing is ever dropped
+      for (var j = 0; j < items.length; j++) if (!used[items[j].key]) { pick = items[j]; break; }
+    }
+    used[pick.key] = 1;
+    out.push(pick);
+    (adj[pick.key] || []).forEach(function(v) { indeg[v]--; });
+  }
+  return out;
 }
 
 // Where a question item hangs as a subthread: 'msg:<id>' for the message it is under (``under``), or
@@ -266,7 +441,12 @@ export function storyItems(task) {
   });
   past.forEach(function(x) { x.n = n++; });
   past.sort(function(a, b) { return (a.ts - b.ts) || (a.n - b.n); });
-  return { past: past, future: future, nested: nested, byKey: byKey };  // future stays in board order
+  if (future.length > 1) {
+    var fOrder = {};
+    logicalItemOrder(task, future.map(function(b) { return b.it; })).forEach(function(it, i) { fOrder[it.key] = i; });
+    future.sort(function(a, b) { return (fOrder[a.it.key] || 0) - (fOrder[b.it.key] || 0); });
+  }
+  return { past: past, future: future, nested: nested, byKey: byKey };  // future follows logical route order
 }
 
 // The item's BLOCKED that still holds: the last one, unless a RETRY or an accepting reply came after it
