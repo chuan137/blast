@@ -9,7 +9,7 @@ import pytest
 from blast.agents import EXPLORER, IMPLEMENTER, PLANNER, REVIEWER
 from blast.agents.runner import RoleSpec
 from blast.core import BlastEngine
-from blast.core.items import Item, item_state
+from blast.core.items import Item, folded, item_state
 from blast.core.projects import init_project
 from blast.harness.handlers import on_idle
 from blast.harness.scheduler import HANDLER_STEP, Scheduler
@@ -301,23 +301,31 @@ def test_over_budget_starts_no_more_work_and_a_final_planner_closes(home):
 
 # -- closing instead of adding a planner -------------------------------------------------------
 
-def test_a_blocked_planner_closes_the_task_abandoned(home):
+def test_a_blocked_planner_leaves_the_task_open_and_a_retry_resumes_it(home):
     eng = _eng(home)
     eng.declare_task(None, title="Fails", auto=True)
 
     def act(run):
         assert run.role == PLANNER
-        run.block("cannot make sense of the task")
+        if run.n == 0:
+            return run.block("cannot make sense of the task")
+        run.report("Nothing to do.", close="RESOLVED")
 
     d, agents = _scheduler(home, act)
     d.start()
     try:
-        assert _wait(lambda: _status(eng) == "ABANDONED")
+        assert _wait(lambda: (folded(eng.get_blackboard_state("t1")).get("planner@init") or {}).get("state")
+                     == "blocked")
+        time.sleep(0.3)  # a few idle scans: the blocked planner waits, the task is not closed
+        assert _status(eng) == "OPEN" and not _actions(eng, "t1", "RESOLVE_TASK")
+        assert len(_planner_items(eng)) == 1 and agents.log == ["planner@init"]
+        assert folded(eng.get_blackboard_state("t1"))["planner@init"]["attempts"] == 1
+        eng.retry_item("t1", "planner@init", author="person")
+        assert folded(eng.get_blackboard_state("t1"))["planner@init"]["attempts"] == 0  # a fresh attempt count
+        assert _wait(lambda: _status(eng) == "RESOLVED")
     finally:
         d.stop()
-    assert len(_planner_items(eng)) == 1 and len(agents.log) == 1
-    [resolved] = _actions(eng, "t1", "RESOLVE_TASK")
-    assert "cannot make sense of the task" in resolved["summary"]["title"] and resolved["author"] == "blast"
+    assert agents.log == ["planner@init", "planner@init"] and len(_planner_items(eng)) == 1
     assert _no_handler_errors(eng)
 
 

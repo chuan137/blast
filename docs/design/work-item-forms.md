@@ -181,6 +181,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 | `idle` 原因 | 普通任务 | flow 任务 |
 | --- | --- | --- |
 | 超预算 | 加 `final` planner 项收尾（达上限则关闭为 `BUDGET_LIMITED`） | 关闭（`BUDGET_LIMITED`） |
+| director 项（planner / chair）自身 `blocked` | 停下等人重试或丢弃（`Wait`，不再关成 `ABANDONED`；超预算仍关闭为 `BUDGET_LIMITED`） | （无 director） |
 | 有项 `blocked`，或有已完成项 `next` 为空 | 加 planner 项（`unblock` / `replan`） | 停下等人（`Wait`，不再关成 `ABANDONED`） |
 | 所有激活路线走到 `next = done` | 直接关闭（`RESOLVED`） | 推进 flow 下一步；走完则关闭（`RESOLVED`） |
 | 尚无任何项 | 加 `planner@init` | 生成 flow 初始项 |

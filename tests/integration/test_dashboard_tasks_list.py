@@ -54,6 +54,7 @@ const els = {{'nav-view-tasks': {{}}, 'search-input': {{value: search}}, 'nav-co
 const document = {{getElementById: id => els[id]}};
 const filteredTasks = () => TASKS_DATA;
 const taskLastActivity = t => t.last || 0, taskLabel = t => 'label', statusDot = s => 'dot-' + s;
+const isBlocked = t => t.run !== 'closed' && (t.blocked || []).length > 0;
 const fmtFull = ts => 'T' + ts, shortAge = ts => ts + 's';
 const selectTask = () => 'select', setTasksShowAll = () => 'all';
 let got = null;
@@ -115,6 +116,17 @@ def test_the_meta_line_names_the_mode_and_counts_the_items():
     ])["rows"]
     assert [(r["mode"], r["items"]) for r in rows] == [("auto", 2), ("held", 0), ("closed · BUDGET_LIMITED", 0), ("", 1)]
 
+
+
+def test_a_blocked_task_waits_for_you_and_reads_blocked():
+    """docs/design/blocked-item-report.md §4: a blocked planner counts in the badge and names the mode."""
+    rows = _run_render([
+        {"id": "t5", "title": "T", "run": "running", "blocked": ["planner@init"], "waiting_on_person": ["q"]},
+        {"id": "t6", "title": "T", "run": "closed", "outcome": "ABANDONED", "blocked": ["x"]},
+    ])["rows"]
+    assert (rows[0]["mode"], rows[0]["waits"], rows[0]["waitsTitle"]) == (
+        "blocked", 2, "Waits for you: q, planner@init (blocked)")
+    assert (rows[1]["mode"], rows[1]["waits"]) == ("closed · ABANDONED", 0)  # a closed task waits for nobody
 
 def _meta(row, age):
     src = (Path(__file__).parents[2] / "blast/static/app/tasks-list.js").read_text()

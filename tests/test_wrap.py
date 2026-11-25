@@ -131,7 +131,8 @@ def test_reason_ignores_banner_borders_and_names_outcome():
 def test_reason_first_line_has_no_dangling_last_run_output():
     r = _reason("some output\nAPI Error: 502 bad")
     first = r.splitlines()[0]
-    assert first == "Retries exhausted (API Error: 502 bad)"
+    assert first == "API Error: 502 bad"  # the error is the title; the attempt count is the first point
+    assert r.splitlines()[1] == "Retries exhausted after 1 attempt"
     assert not first.endswith("last run output:")
 
 

@@ -11,9 +11,11 @@ It is pure: it reads its arguments and returns a value. A task with a ``flow`` r
 first match wins (``why_idle`` says which):
 
     over budget         task: a ``final`` planner item (Close BUDGET_LIMITED at the limit)   flow: Close BUDGET_LIMITED
+    blocked director    task: Wait for a person to retry or drop it                          flow: (no director)
     blocked item, or a  task: a planner item (unblock / replan)                              flow: Wait
     done item whose
     next came out empty
+    max_directors held  task: Close ABANDONED (BUDGET_LIMITED over budget)
     every route done    task: Close RESOLVED                                                 flow: its next step, or Close
     no items            task: ``planner@init``                                               flow: its first items
 """
@@ -137,9 +139,10 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     """What an idle ``task`` needs next (module doc: the table). ``why`` defaults to ``why_idle(task)``.
 
     A plain task adds one director item (``role``, default ``planner``) with its top-level ``why``,
-    ``final`` when over budget; it closes instead (BUDGET_LIMITED over budget, else ABANDONED) when a
-    ``role`` item is blocked, or when it already holds ``max_directors`` items of ``role``, so a
-    director that keeps failing ends the task. ``max_directors`` may not exceed ``ItemLimits.directors``,
+    ``final`` when over budget. A blocked ``role`` item makes it Wait for a person to retry or drop it
+    (Close BUDGET_LIMITED instead when over budget: a retry would spend past the cap). It closes
+    (BUDGET_LIMITED over budget, else ABANDONED) when it already holds ``max_directors`` items of
+    ``role``, so a director that keeps being dropped and replaced ends the task. ``max_directors`` may not exceed ``ItemLimits.directors``,
     which ``add`` enforces. A firing replayed for the same idle period (same ``basis_id``) gets the item
     already added back, a duplicate ``add`` skips.
 
@@ -162,7 +165,10 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     failed = next((b for b in why.blocked if b.role == role), None)
     if failed is not None:
         reason = failed.reason or "no reason given"
-        return Close(status, f"Director item {failed.key} ({role}) is blocked: {reason}")
+        if why.kind == "over_budget":
+            return Close(BUDGET_LIMITED, f"Director item {failed.key} ({role}) is blocked: {reason}")
+        return Wait(f"Director item {failed.key} ({role}) is blocked, waiting for a person to retry or "
+                    f"drop it: {reason.splitlines()[0].rstrip('.')}.")
     mine = [it for it in items_of(entries).values() if it.role == role]
     if why.kind != "start" and not mine and not task.get("director"):
         return _human_idle(task, why)

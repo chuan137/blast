@@ -170,3 +170,31 @@ def test_a_resume_after_a_yield_is_no_attempt_even_at_the_limit():
     again = entries + [_start("w", 2, "explorer"), {"action": "AGENT_FINISHED", "kind": "event",
                                                     "started": "r2", "outcome": "error", "data": {}}]
     assert _verdict(again, "w").kind == DENY                         # a run that did not yield again is an attempt
+
+
+T5_ERROR = ("API Error: 502 blast learn proxy: upstream: <urlopen error [Errno 61] Connection refused>. This is a "
+            "server-side issue, usually temporary — try again in a moment. If it persists, check your inference "
+            "gateway (127.0.0.1:58321).")
+
+
+def test_failed_item_reason_titles_the_t5_error_and_keeps_the_rest_as_points():
+    from blast.core.common import summary_of
+    from blast.harness.admit import failed_item_reason
+    entries = [_rec("planner@init", role="planner")]
+    for i in range(3):
+        entries += [_start("planner@init", i, role="planner"), _finish(i, result=T5_ERROR)]
+    s = summary_of(failed_item_reason(entries, "planner@init"))
+    assert s["title"] == "API Error: 502 blast learn proxy: upstream: <urlopen error [Errno 61] Connection refused>"
+    assert s["points"][:2] == ["Retries exhausted after 3 attempts", "last run output:"]
+    assert " ".join(s["points"][2:]) == T5_ERROR  # the full run output, split into points
+    # the gate passes the folded attempt count (since the last RETRY), not every run on the board
+    assert summary_of(failed_item_reason(entries, "planner@init", 2))["points"][0] == "Retries exhausted after 2 attempts"
+
+
+def test_error_line_prefers_a_line_that_starts_with_an_error_marker():
+    from blast.harness.admit import _error_line
+    out = "API Error: 529 overloaded\nretrying; no error on our side\nsee the log"
+    assert _error_line(out) == "API Error: 529 overloaded"
+    assert _error_line("ValueError: bad input\nthe error is above") == "ValueError: bad input"
+    assert _error_line("hmm, an error happened\ndone") == "hmm, an error happened"
+    assert _error_line("nothing\nlast line") == "last line"

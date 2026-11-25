@@ -1030,6 +1030,13 @@ def why_idle(task: Mapping[str, Any]) -> Why:
     return Why(kind, blocked, last)
 
 
+def blocked_items(task: Mapping[str, Any]) -> List[Blocked]:
+    """The task's live blocked items (state ``blocked``: not dropped, not cleared by a later RETRY),
+    each with its BLOCKED reason. An open task holding one reads as *blocked*: it waits for a person
+    to retry or drop it (docs/design/blocked-item-report.md §2.3). Derived, never stored."""
+    return list(why_idle(task).blocked)
+
+
 def _block_reason(rec: Optional[Mapping[str, Any]]) -> str:
     """The reason text of the BLOCKED record that blocks an item (its ``block`` id looked up in
     the task's records), or empty when it is not at hand."""
@@ -1296,6 +1303,6 @@ __all__ = [
     "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "held", "idle", "is_auto_task", "blocked_by_tasks",
     "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
     "open_reply", "bind_form", "item_schema", "next_targets", "depth_of", "pending_reply", "validate_add", "waits_on_person", "why_idle",
-    "ITEM_UPDATED", "ItemFields", "STATE_FIELDS", "STORED_STATES", "fold", "item_changes", "next_state",
+    "blocked_items", "ITEM_UPDATED", "ItemFields", "STATE_FIELDS", "STORED_STATES", "fold", "item_changes", "next_state",
     "branch_returns", "item_result", "yield_return", "stored_state", "unpatched", "waits_how", "Replay", "folded", "replay",
 ]

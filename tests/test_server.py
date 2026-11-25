@@ -272,3 +272,45 @@ def test_a_stale_server_json_reports_not_running_and_its_pins_do_not_apply(serve
     status, view = _settings(server.url)
     assert view["server"]["running"] is False and view["server"]["stale"] is True
     assert _row(view, "roles.explorer.model")["source"] == "default"
+
+
+# -- /api/state: a planner blocked by exhausted retries (docs/design/blocked-item-report.md §3) --
+
+T5_ERROR = ("API Error: 502 blast learn proxy: upstream: <urlopen error [Errno 61] Connection refused>. This is a "
+            "server-side issue, usually temporary — try again in a moment. If it persists, check your inference "
+            "gateway (127.0.0.1:58321).")
+
+
+def _blocked_planner_home(tmp_path):
+    """A project whose task t1 has planner@init blocked by the harness after three failed runs."""
+    from blast.core.items import Item, RoleTraits
+    from blast.core.projects import init_project
+    from blast.harness.admit import failed_item_reason
+    from fakes import bound_engine
+
+    init_project(tmp_path, "alpha")
+    eng = bound_engine(str(tmp_path), embedder=FakeEmbedder(), project="alpha")
+    eng.declare_task(None, title="Gateway down")
+    tid = "t1"  # the project's first task
+    eng.add_items(tid, [Item("planner@init", "Plan the task", "planner")],
+                  roles={"planner": RoleTraits(directs="planned")}, from_handler=True)
+    runs = [{"action": "ITEM", "key": "planner@init", "role": "planner"}]
+    for i in range(3):
+        runs += [{"action": "AGENT_STARTED", "kind": "event", "id": f"r{i}", "item": "planner@init", "role": "planner"},
+                 {"action": "AGENT_FINISHED", "kind": "event", "started": f"r{i}", "outcome": "error",
+                  "data": {"result": T5_ERROR}}]
+    eng.block_item(tid, "planner@init", failed_item_reason(runs, "planner@init", 3), author="blast")
+    return tid
+
+
+def test_state_shows_a_blocked_planner_task_as_open_with_its_error(start_server, tmp_path):
+    tid = _blocked_planner_home(tmp_path)
+    srv = start_server(None, home=tmp_path)
+    with embeddings._DIRECT.open(srv.url + "/api/state?project=alpha", timeout=5) as r:
+        [t] = [t for t in json.loads(r.read())["tasks"] if t["id"] == tid]
+    assert t["run"] != "closed" and t["blocked"] == ["planner@init"] and t["waiting_on_person"] == []
+    [it] = t["items"]
+    assert it["state"] == "blocked"
+    assert it["result"] == "API Error: 502 blast learn proxy: upstream: <urlopen error [Errno 61] Connection refused>"
+    assert it["result_points"][0] == "Retries exhausted after 3 attempts"
+    assert T5_ERROR in " ".join(it["result_points"])  # the run output, whole

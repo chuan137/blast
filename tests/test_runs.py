@@ -801,7 +801,8 @@ def test_failed_runs_exhaust_restarts_then_a_reply_resumes_the_last_session(engi
     assert not denied["ran"]
     t = _state(engine, tid)
     assert item_state(t, "work") == "blocked"
-    assert t["entries"][-1]["action"] == "BLOCKED" and t["entries"][-1]["summary"]["title"].startswith("Retries exhausted")
+    assert t["entries"][-1]["action"] == "BLOCKED" and t["entries"][-1]["summary"]["title"] == "boom"
+    assert t["entries"][-1]["summary"]["points"][0] == f"Retries exhausted after {DEFAULT_MAX_ATTEMPTS} attempts"
 
     engine.reply_task(tid, "The port is 8443; carry on.", item="work")
     out = run("report")
@@ -1255,7 +1256,8 @@ def test_fast_failing_runs_exhaust_attempts_and_block_with_the_error(tmp_path, e
     assert item_state(t, "work") == "blocked"
     blocked = t["entries"][-1]
     assert blocked["action"] == "BLOCKED"
-    assert blocked["summary"]["title"] == f"Retries exhausted ({API_ERROR})"
+    assert blocked["summary"]["title"] == API_ERROR
+    assert blocked["summary"]["points"][:2] == ["Retries exhausted after 3 attempts", "last run output:"]
     assert not any(e.get("outcome") == "abandoned" for e in t["entries"])
 
 

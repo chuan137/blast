@@ -97,23 +97,26 @@ def test_over_budget_adds_a_final_planner_with_the_blocked_items():
                                    "blocked": [{"key": "b", "reason": "flaky", "role": "explorer"}]}
 
 
-def test_a_blocked_planner_closes_the_task_abandoned_with_its_reason():
+def test_a_blocked_planner_waits_for_a_person_with_its_reason():
     b = Board().item("planner@t1#1", role="planner").blocked("planner@t1#1", "cannot read the repo")
     result = fire(b)
-    assert isinstance(result, Close) and result.outcome == "ABANDONED"
-    assert "planner@t1#1" in result.summary and "cannot read the repo" in result.summary
+    assert isinstance(result, Wait)
+    assert "waiting for a person to retry or drop it" in result.reason
+    assert "planner@t1#1" in result.reason and "cannot read the repo" in result.reason
 
 
-def test_a_blocked_planner_closes_the_task_whatever_the_kind():
+def test_a_blocked_planner_waits_whatever_the_kind():
     # Drained apart from the blocked planner is still `stuck`; a blocked worker beside it changes nothing.
     b = Board().item("x").report("x").item("planner@t1.2", role="planner").item("w")
     b.blocked("w", "worker").blocked("planner@t1.2", "planner gave up")
     result = fire(b)
-    assert result.outcome == "ABANDONED" and "planner gave up" in result.summary
-    # The handler reads why.blocked, not the board: any kind with a planner in it closes.
+    assert isinstance(result, Wait) and "planner gave up" in result.reason
+    # The handler reads why.blocked, not the board: any kind but over budget with a planner in it waits.
     for kind in ("start", "drained", "stuck"):
         why = Why(kind, (Blocked("planner@t1.9", "no", "planner"),), "t1.10")
-        assert on_idle(b.task, why).outcome == "ABANDONED"
+        assert isinstance(on_idle(b.task, why), Wait)
+    over = Why("over_budget", (Blocked("planner@t1.9", "no", "planner"),), "t1.10")
+    assert on_idle(b.task, over).outcome == "BUDGET_LIMITED"
 
 
 def test_a_blocked_final_planner_closes_budget_limited_instead_of_adding_another():
@@ -163,7 +166,7 @@ def test_the_director_role_is_a_parameter():
     [item] = fire(Board(), **lead)
     assert (item.key, item.role) == ("lead@init", "lead")
     b = Board().item("lead@t1#1", role="lead").blocked("lead@t1#1", "stuck")
-    assert fire(b, **lead).outcome == "ABANDONED"
+    assert isinstance(fire(b, **lead), Wait)
     # A blocked `planner` is just a worker to a handler whose director is `lead`.
     b = Board().item("planner@x", role="planner").item("w").report("w").blocked("planner@x")
     b.item("lead@t1#9", role="lead").report("lead@t1#9")

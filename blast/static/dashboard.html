@@ -249,6 +249,8 @@
     .task-row-dot.dot-idle { box-shadow: inset 0 0 0 1.5px var(--text-faint); }
     .task-row-dot.dot-running { background: var(--accent-blue); }
     .task-row-dot.dot-paused { background: var(--accent-amber); }
+    /* blocked: the paused amber plus a ring, so a task that waits for a retry or drop stands out */
+    .task-row-dot.dot-blocked { background: var(--accent-amber); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-amber) 35%, transparent); }
     .task-row-dot.dot-resolved { background: var(--accent-green); }
     .task-row-dot.dot-abandoned { background: var(--text-faint); }
     .task-row-dot.dot-budget_limited { background: var(--accent-pink); }
@@ -654,6 +656,9 @@
     .status-quiet.s-resolved { --dot: var(--accent-green); }
     .status-quiet.s-exploring { --dot: var(--accent-blue); }
     .status-quiet.s-budget { --dot: var(--accent-amber); }
+    .status-quiet.s-blocked { --dot: var(--accent-amber); color: #b45309; padding: 0 7px; border-radius: 999px;
+      border: 1px solid color-mix(in srgb, var(--accent-amber) 45%, transparent); }
+    html.dark .status-quiet.s-blocked { color: var(--accent-amber); }
     @container centerbar (max-width: 460px) { #center-bar .status-quiet .sep, #task-turns-badge, #task-cost-badge { display: none; } }
     #center-bar .status-quiet .fact.is-over { color: var(--accent-amber); }
     .pane-title { flex: 1; min-width: 0; padding-left: 6px; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1108,6 +1113,7 @@
             <select id="task-status-filter" onchange="handleFilterChange()" class="quiet-select" title="Filter tasks">
               <option value="ALL" selected>All</option>
               <option value="ACTIVE">Active</option>
+              <option value="BLOCKED">Blocked</option>
               <option value="RESOLVED">Resolved</option>
             </select>
           </span>
@@ -1356,7 +1362,9 @@
     // What the sidebar needs to draw one task, as plain data (app/tasks-list.js draws it).
     function taskRowModel(t) {
       const last = taskLastActivity(t);
-      const waits = t.waiting_on_person || [];
+      // a person answers a question or retries/drops a blocked item: both wait for you
+      const waits = (t.waiting_on_person || []).concat(
+        isBlocked(t) ? t.blocked.map(function(k) { return k + ' (blocked)'; }) : []);
       return {
         id: t.id,
         number: t.number || 0,
@@ -1370,7 +1378,7 @@
         waitsTitle: waits.length ? 'Waits for you: ' + waits.join(', ') : '',
         runningTitle: t.active_run ? t.active_run.role + ' working' : '',
         mode: t.run === 'closed' ? 'closed · ' + t.outcome :
-          t.held ? 'held' : t.run === 'running' ? 'auto' : '',
+          isBlocked(t) ? 'blocked' : t.held ? 'held' : t.run === 'running' ? 'auto' : '',
         items: (t.items || []).length,
         links: taskLinkChips(t),
         last: last,
@@ -1389,6 +1397,7 @@
             !tags.some(function(g) { return g.includes(search.trim()); })) return false;
         if (tag && tags.indexOf(tag) === -1) return false;
         if (filter === 'ACTIVE') return t.run !== 'closed';
+        if (filter === 'BLOCKED') return isBlocked(t);
         if (filter === 'RESOLVED') return t.run === 'closed' && t.outcome === 'RESOLVED';
         return true;
       }
@@ -1531,7 +1540,7 @@
       document.title = task.title + ' · BLAST';
       document.getElementById('task-status-text').innerText = taskStateLabel(task);
       document.getElementById('task-status-pill').className = 'status-quiet ' +
-        (task.run !== 'closed' ? 's-exploring' : { RESOLVED: 's-resolved', BUDGET_LIMITED: 's-budget' }[task.outcome] || '');
+        (isBlocked(task) ? 's-blocked' : task.run !== 'closed' ? 's-exploring' : { RESOLVED: 's-resolved', BUDGET_LIMITED: 's-budget' }[task.outcome] || '');
       // One short fact beside the status: the agent at work, else a plan's progress; details go in the tooltip
       const entriesCount = task.total_entries || 0;
       const fact = statusFact(task);

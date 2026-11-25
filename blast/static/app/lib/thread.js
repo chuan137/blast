@@ -94,9 +94,10 @@ function commentModel(start, finish, n, reply) {
   };
 }
 
-// "Retries exhausted" BLOCKED the scheduler writes once automatic restarts ran out.
+// The BLOCKED the harness (author `blast`) writes once automatic restarts ran out; its title is the
+// run's error (admit.failed_item_reason), so it is matched by author, not by title.
 export function isRestartsExhausted(e) {
-  return e.action === 'BLOCKED' && e.author === 'blast' && /^Retries exhausted/.test(summaryTitle(e.summary));
+  return e.action === 'BLOCKED' && e.author === 'blast';
 }
 
 function lastAction(list, action) {
@@ -532,6 +533,11 @@ export function composerModel(task, it, thread) {
   if (!it) return { visible: false, reason: '', buttons: [] };
   if (task.run === 'closed') return { visible: false, reason: 'The task is closed: it takes no replies.', buttons: [] };
   if (it.state === 'dropped') return { visible: false, reason: 'This item is dropped.', buttons: [] };
+  // a blocked planner item takes no replies either, but waits for a person: Retry (a fresh attempt count) or Drop
+  if (DIRECTOR_ROLES[it.role] && it.state === 'blocked') return { visible: true, reason: 'The planner is blocked: retry or drop it.',
+    placeholder: 'The planner is blocked: retry or drop it (optional note)…', root: false, needNote: false,
+    buttons: [{ act: 'drop', label: 'Drop', kind: 'ghost', title: 'Drop the item (the text is the reason): the harness plans anew' },
+              { act: 'retry', label: 'Retry', kind: 'primary', title: 'Run the item again with a fresh attempt count (the text is a note)' }] };
   if (DIRECTOR_ROLES[it.role]) return { visible: false, reason: "The planner's item takes no replies: message the planner from the timeline.", buttons: [] };
   const human = it.role === 'human';
   const card = human && !!(it.form && (it.form.fields || []).length);   // a form card submits and closes it (question-card.js)
@@ -583,6 +589,7 @@ export function composerRequest(act, text, opts) {
   if (act === 'approve') return { endpoint: 'approve', body: {} };
   if (act === 'resolve') return opts.needNote && !text ? null : { endpoint: 'resolve', body: text ? { note: text } : {} };
   if (act === 'retry_comment') return { endpoint: 'retry-comment', body: {} };
+  if (act === 'retry') return { endpoint: 'retry', body: text ? { note: text } : {} };
   return null;
 }
 
@@ -697,10 +704,12 @@ export function applyCompletion(text, token, value) {
 
 // ---- The right panel ----------------------------------------------------------------------------
 
-// Items that wait on a person: questions and blocked items.
+// Items that wait on a person: questions (not a director's) and blocked items (a blocked planner too:
+// it waits for a retry or a drop).
 export function needsYou(task) {
   return itemsOf(task).filter(function(it) {
-    return it.state !== 'dropped' && (it.waits_for || it.state === 'blocked') && !DIRECTOR_ROLES[it.role];
+    if (it.state === 'dropped') return false;
+    return it.state === 'blocked' || (it.waits_for && !DIRECTOR_ROLES[it.role]);
   });
 }
 
