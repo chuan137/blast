@@ -612,7 +612,7 @@ class Scheduler:
                 if self.is_owned(project.id, task):
                     continue
                 if not (is_runnable_task(state) or held(state)):
-                    continue  # a task not running (idle or closed): nothing of it runs, its threads included
+                    continue  # a task not running (draft or closed): nothing of it runs, its threads included
                 if blocked_by_tasks(task, tasks):
                     continue  # a task that blocks this one is not resolved yet: nothing of it starts
                 try:
@@ -649,7 +649,7 @@ class Scheduler:
         if reconcile_runs(board, task, alive=self.alive, owned=self._runner_holds(project, task)):
             state = reload()
         if state is None or not (is_runnable_task(state) or held(state)):
-            return None  # idle or closed; a paused task is tended (dead runs, drops) but starts nothing
+            return None  # draft or closed; a paused task is tended (dead runs, drops) but starts nothing
         if self._stop_dropped(project, board, task, state):
             state = reload()
             if state is None:

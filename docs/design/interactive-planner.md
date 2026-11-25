@@ -20,7 +20,7 @@ Every task has **one persistent Director** (default `planner`, or `chair`) backe
 
 | Axis | Values | Default (`bb declare`) | Controls |
 |---|---|---|---|
-| `run` | `running` \| `paused` \| `idle` \| `closed` | `running` (`--idle` for `idle`) | Whether the scheduler executes ready worker items and pending director turns. |
+| `run` | `draft` \| `running` \| `paused` \| `closed` | `draft` (`--running` or `--auto` start it) | Whether the scheduler executes ready worker items and pending director turns. |
 | `auto` | `false` \| `true` | `false` (`--auto` for `true`) | Whether `on_idle` automatically wakes the director when items start, drain, or block. |
 
 ```text
@@ -49,14 +49,15 @@ One mental model across CLI, backend, and Dashboard: **the task timeline is a co
 
 | Setting | Type | Default | Notes |
 |---|---|---|---|
-| `run` | `idle` \| `running` \| `paused` \| `closed` | `running` | `bb declare` starts `running` so manually added items execute immediately; `--idle` holds execution while drafting. Only `RESOLVE_TASK` enters `closed`. |
+| `run` | `draft` \| `running` \| `paused` \| `closed` | `draft` | `bb declare` makes a draft (not started, nothing executes). `--running` starts it with `auto: false`; `--auto` starts it with `auto: true`. A legacy `idle` on disk reads as `draft`. Only `RESOLVE_TASK` enters `closed`. |
 | `auto` | `bool` | `false` | `--auto` sets `auto: true`. Toggleable at any time via `blast set <task> --auto on\|off` or Dashboard toggle. |
 | `director` | `"planner"` \| `"chair"` | `"planner"` | Which director role owns the task's persistent director item. Flow tasks (`flow` set) do not use a director. |
 
 - **Scheduler scope**: replaces `is_auto_task(t)` with two explicit predicates:
   - `is_runnable_task(t)`: `t.get("run") == "running"` — scheduler executes ready worker items, comment turns, and pending director turns.
   - `is_auto_driven(t)`: `t.get("run") == "running" and bool(t.get("auto"))` — `on_idle` may autonomously wake the director on `start`, non-done `drained`, `stuck`, or `over_budget`.
-- Existing `closed` / `paused` / `idle` semantics are unchanged: `paused` lets in-flight runs finish and starts nothing new; `closed` refuses writes until a person explicitly runs `Resume` / `set --run running`.
+- **Starting a draft** (`blast set --run running`, the dashboard's Start): `auto` stays `false`. A draft with no work items (no flow, director not `none`) gets one `WAKE(kind=start)` on its director, so the planner takes one step and then waits (`on_idle` returns `Wait`); a draft with items just runs them. A message (`blast bb msg`, the Task Composer) starts a draft with `auto: false`; `--auto on` / the dashboard's Auto starts it with `auto: true` (`on_idle` wakes the planner itself).
+- Existing `closed` / `paused` semantics are unchanged; a task never goes back to `draft` when its turns finish (`on_idle` / `drained_waiting` handle waiting): `paused` lets in-flight runs finish and starts nothing new; `closed` refuses writes until a person explicitly runs `Resume` / `set --run running`.
 
 ### 3.2 One Persistent Director Item (`core/items.py`, `core/blackboard.py`)
 

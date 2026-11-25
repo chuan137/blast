@@ -63,14 +63,14 @@ def test_auto_is_a_setting_and_no_longer_a_tag(engine):
         engine.tag_task(tid, add=["auto", "ui"])
     assert engine.get_blackboard_state(tid)["tags"] == []
     engine.set_task_settings(tid, {"run": "running"})
-    engine.set_task_settings(tid, {"run": "idle"})
-    assert engine.get_blackboard_state(tid)["run"] == "idle"
+    engine.set_task_settings(tid, {"run": "draft"})
+    assert engine.get_blackboard_state(tid)["run"] == "draft"
     with pytest.raises(ValueError, match="run must be"):
         engine.set_task_settings(tid, {"run": "dancing"})
 
 
-def test_declare_starts_running_and_not_auto(engine):
-    tid = _task(engine)
+def test_declare_drafts_and_running_or_auto_starts(engine):
+    tid = _task(engine, run="running")
     t = engine.get_blackboard_state(tid)
     assert (t["run"], t["auto"]) == ("running", False)
     assert read_settings(engine.project_dir, tid)["run"] == "running"
@@ -78,8 +78,8 @@ def test_declare_starts_running_and_not_auto(engine):
     engine.declare_task(None, title="Driven", auto=True)
     t2 = engine.get_blackboard_state("t2")
     assert (t2["run"], t2["auto"]) == ("running", True)
-    engine.declare_task(None, title="Draft", idle=True)
-    assert engine.get_blackboard_state("t3")["run"] == "idle"
+    engine.declare_task(None, title="Draft")
+    assert engine.get_blackboard_state("t3")["run"] == "draft"
 
 
 def test_auto_is_a_bool_setting_cleaned_checked_merged_and_described(engine):
@@ -104,11 +104,11 @@ def test_auto_is_a_bool_setting_cleaned_checked_merged_and_described(engine):
     assert engine.get_blackboard_state(tid)["auto"] is False
 
 
-def test_a_task_without_a_run_in_its_file_is_idle(engine):
-    tid = _task(engine, idle=True)
+def test_a_task_without_a_run_in_its_file_is_a_draft(engine):
+    tid = _task(engine)
     engine.tag_task(tid, add=["ui"])
     t = engine.get_blackboard_state(tid)
-    assert engine.run_state(t) == "idle" and t["outcome"] is None
+    assert engine.run_state(t) == "draft" and t["outcome"] is None
     engine.set_task_settings(tid, {"run": "running"})  # the file decides from here
     t = engine.get_blackboard_state(tid)
     assert engine.run_state(t) == "running"
@@ -164,7 +164,7 @@ def test_set_run_running_on_a_closed_task_reopens_it_and_removes_the_outcome(eng
     assert [r for r in _records(engine, tid, "TASK_UPDATED") if r["id"] == eid][0]["changes"] == {"run": "running"}
     t = engine.get_blackboard_state(tid)
     assert (t["run"], t["outcome"]) == ("running", None)
-    for run in ("paused", "idle"):  # any person's run state leaves closed
+    for run in ("paused", "draft"):  # any person's run state leaves closed
         engine.resolve_task(tid, "Again.")
         engine.set_task_settings(tid, {"run": run})
         assert engine.get_blackboard_state(tid)["run"] == run
@@ -205,3 +205,69 @@ def test_a_settings_change_is_copied_onto_the_board_before_the_file_is_written(e
     monkeypatch.setattr(bb, "write_settings", lambda *a, **k: (seen.append(len(_records(engine, tid, "TASK_UPDATED"))), real(*a, **k)))
     engine.set_task_settings(tid, {"run": "paused"})
     assert seen == [1]  # the TASK_UPDATED was on the board when the file was written
+
+
+def test_a_legacy_idle_run_in_the_file_reads_as_draft(engine):
+    assert clean_settings({"run": "idle"}) == {"run": "draft"}
+    tid = _task(engine)
+    write_settings(engine.project_dir, tid, {"run": "idle"})
+    assert engine.get_blackboard_state(tid)["run"] == "draft"
+    with pytest.raises(ValueError, match="run must be"):
+        engine.set_task_settings(tid, {"run": "idle"})  # only the CLI's word maps it
+
+
+def _wakes(engine, tid):
+    return [e for e in engine.get_blackboard_state(tid)["entries"] if e.get("action") == "WAKE"]
+
+
+def test_starting_an_empty_draft_wakes_its_director_once(engine):
+    tid = _task(engine)
+    assert _wakes(engine, tid) == []
+    engine.set_task_settings(tid, {"run": "running"})
+    t = engine.get_blackboard_state(tid)
+    [wake] = _wakes(engine, tid)
+    assert (wake["item"], wake["why"]["kind"]) == ("planner", "start")
+    assert (t["run"], t["auto"]) == ("running", False)
+    engine.set_task_settings(tid, {"run": "draft"})
+    engine.set_task_settings(tid, {"run": "running"})  # a second start writes no second wake
+    assert len(_wakes(engine, tid)) == 1
+    engine.set_task_settings(tid, {"run": "paused"})
+    engine.set_task_settings(tid, {"run": "running"})  # resume is no start
+    assert len(_wakes(engine, tid)) == 1
+
+
+def test_the_start_wake_follows_the_director_setting(engine):
+    tid = _task(engine)
+    engine.set_task_settings(tid, {"run": "running", "director": "chair"})
+    assert [w["item"] for w in _wakes(engine, tid)] == ["chair"]
+
+
+def test_no_start_wake_with_items_a_flow_auto_or_no_director(engine):
+    from blast.core.items import Item, RoleTraits
+    engine.declare_task(None, title="With items")
+    engine.add_items("t1", [Item(key="explore", title="Look", role="explorer")],
+                     roles={"explorer": RoleTraits()}, author="human")
+    engine.set_task_settings("t1", {"run": "running"})
+    engine.declare_task(None, title="Flow", flow="review")
+    engine.set_task_settings("t2", {"run": "running"})
+    engine.declare_task(None, title="Driven")
+    engine.set_task_settings("t3", {"run": "running", "director": None})
+    for tid in ("t1", "t2", "t3"):
+        assert _wakes(engine, tid) == [] and engine.get_blackboard_state(tid)["run"] == "running"
+    engine.declare_task(None, title="Auto")
+    engine.set_task_settings("t4", {"auto": True})  # auto on starts a draft; its on_idle wakes it
+    t = engine.get_blackboard_state("t4")
+    assert (t["run"], t["auto"]) == ("running", True) and _wakes(engine, "t4") == []
+
+
+def test_a_message_starts_a_draft_without_auto(engine):
+    tid = _task(engine)
+    engine.message_planner(tid, "Plan the cache.")
+    t = engine.get_blackboard_state(tid)
+    assert (t["run"], t["auto"]) == ("running", False)
+    assert read_settings(engine.project_dir, tid)["run"] == "running"
+    started = [e for e in t["events"] if e["action"] == "TASK_UPDATED"]
+    assert [e["changes"] for e in started] == [{"run": "running"}]
+    assert _wakes(engine, tid) == []  # the message is the wake
+    engine.message_planner(tid, "More.")  # already running: no second TASK_UPDATED
+    assert len([e for e in engine.get_blackboard_state(tid)["events"] if e["action"] == "TASK_UPDATED"]) == 1

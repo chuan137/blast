@@ -724,8 +724,8 @@ def new_record(kind: str, action: str, rid: str, task: str, **fields: Any) -> Di
             changes["goal"] = validate_goal(changes["goal"])
         if "constraints" in changes:
             changes["constraints"] = validate_constraints(changes["constraints"])
-        if changes.get("run") not in (None, "idle", "running", "paused"):
-            raise ValueError("run must be idle, running or paused")
+        if changes.get("run") not in (None, "draft", "running", "paused"):
+            raise ValueError("run must be draft, running or paused")
         mx = changes.get("max_attempts")
         if mx is not None and (isinstance(mx, bool) or not isinstance(mx, int) or mx < 1):
             raise ValueError("max_attempts must be a positive integer (or null to use each item's own)")

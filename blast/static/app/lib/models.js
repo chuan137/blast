@@ -43,7 +43,7 @@ export function planNext(task) {
     return 'answer <b>' + escapeHtml(i.key) + '</b>';
   }).join(', ');
   if ((task.runs || []).some(function(r) { return r.active; })) return '';
-  if (task.run === 'idle') {
+  if (task.run === 'draft') {
     var tid = escapeHtml(task.label || task.id || 'TASK');
     return 'not started yet — set Run to Running in the Audit settings, or run <code>blast set ' + tid + ' --run running</code>';
   }
@@ -59,7 +59,7 @@ export function renderPlanTail(task) {
   if (activePlanRuns(task).length || !isOpen(task)) return '';
   var next = planNext(task);
   var items = planItems(task), lastTs = items.length ? items[items.length - 1].ts : 0;
-  var untagged = task.run === 'idle';
+  var untagged = task.run === 'draft';
   var label = (task.waiting_on_person || []).length ? 'Waiting for you' : task.held ? 'Held' : untagged ? 'Not started' : next ? 'Next' : 'Idle';
   return eventRow({
     cls: 'is-live', icon: 'dots', label: label, expandable: false,
@@ -460,7 +460,7 @@ export function planBadge(task) {
     parts.push(summary);
   }
   if (task.held) parts.push('held');
-  else if (isOpen(task) && task.run === 'idle') parts.push('not started');
+  else if (isOpen(task) && task.run === 'draft') parts.push('not started');
   parts.push('$' + planCost(task).toFixed(2) + (task.max_cost_usd ? ' of $' + Number(task.max_cost_usd).toFixed(2) : ''));
   if (act.length) {
     parts.push(act.map(function(x) { return runWho(x.run); }).join(', ') + ' running');

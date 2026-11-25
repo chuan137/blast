@@ -479,7 +479,7 @@ class BlastEngine(BlackboardMixin, MemoryMixin):
 When `get_blackboard_state()` replays a task's `board.jsonl`:
 - **Current Turn:** Highest `turn` recorded on any record for the task.
 - **Active Ideas:** Status is taken from the `PROPOSE` record itself and never changed afterwards.
-- **Task state:** `run` (`idle`, `running`, `paused`, `closed`) and, while closed, `outcome` (`RESOLVED`, `ABANDONED` or `BUDGET_LIMITED`) come from the task's `settings.json` only. `RESOLVE_TASK` is the one way into `closed` and carries `outcome` (copied from what the file got); a person's `set --run running|paused|idle` leaves `closed` and removes the outcome.
+- **Task state:** `run` (`draft`, `running`, `paused`, `closed`) and, while closed, `outcome` (`RESOLVED`, `ABANDONED` or `BUDGET_LIMITED`) come from the task's `settings.json` only. `RESOLVE_TASK` is the one way into `closed` and carries `outcome` (copied from what the file got); a person's `set --run running|paused|draft` leaves `closed` and removes the outcome.
 
 When LTM folds `events.jsonl` (`BlastEngine._load_memories`):
 - **Active Memories:** Every `MEMORY` record starts as `ACTIVE`. Each validated `SUPERSEDE` record marks `old` as `SUPERSEDED` (when `new` is an event ID) or `DEPRECATED` (when `new` is `null`).

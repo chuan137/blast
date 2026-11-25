@@ -70,8 +70,8 @@ blast bb watch [TASK ..] [--until-idle] [--interval S] [--json]   # follow auto 
 # ls/show/watch/set say 'start (or restart) blast-server' instead of 'the scheduler starts ...' when no live, current server runs auto tasks
 blast bb show <task> [--item k] [--full] [--all]     # items, states, reports, spend
 blast bb add --new "Title" --role R [--auto] [--worktree]   # a new 1-item task, no planner
-blast bb declare "Title" [--goal "..."] [--constraint "..."]... [--ref REF]... [--worktree] [--idle]   # a running task whose items you add (--idle: a draft until --run running)
-blast bb declare "Title" --goal "..." --auto [--max-cost 5] [--approve none|writes|all]  # + auto: the harness wakes the planner itself
+blast bb declare "Title" [--goal "..."] [--constraint "..."]... [--ref REF]... [--worktree] [--running]   # a draft by default (not started); --running: run=running, auto=false, so the items you add execute
+blast bb declare "Title" --goal "..." --auto [--max-cost 5] [--approve none|writes|all]  # run=running + auto: the harness wakes the planner itself
 blast bb add <task> "Title" --role R [--key k] [--after k1,k2] [--goal "..."] [--constraint "..."]... [--ref REF]...
 blast set <task> --run running                       # hand a task to the agents
 blast set <task> --auto on|off                       # wake the planner when the task drains or a route stops

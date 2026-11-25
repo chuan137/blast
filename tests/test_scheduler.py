@@ -517,7 +517,7 @@ def test_only_a_blocks_link_holds_a_task_back_until_the_blocker_is_resolved(home
 
 def test_hand_driven_tasks_are_not_scanned(home):
     eng = _eng(home, "alpha")
-    eng.declare_task("t31", "Manual", idle=True)
+    eng.declare_task("t31", "Manual")
     eng.add_items("t31", [_item("a")], roles=ROLES, author="human")
     handler = Stub(Close("RESOLVED", "Done."))
     d = Scheduler(home, runner=FakeRunner(), alive=DEAD, on_idle=handler.on_idle).subscribe(_spec())
@@ -977,7 +977,7 @@ def test_stop_waits_for_completion_handler_and_then_releases_lock(home):
 
 def test_a_task_that_is_not_auto_is_left_alone_with_its_threads(home):
     eng = _eng(home, "alpha")
-    eng.declare_task(None, title="By hand", idle=True)
+    eng.declare_task(None, title="By hand")
     eng.add_items("t1", [_item("impl", IMPLEMENTER), _item("deck", "human", title="Which deck?")],
                   roles=ROLES, author="human")
     eng.reply_task("t1", "Use the short one?", item="deck")
@@ -1323,7 +1323,7 @@ def test_respec_max_running_follows_and_sets_the_default_attempts(home):
 
 def test_a_declared_task_runs_its_explorer_then_waits_without_closing_or_waking_a_planner(home):
     eng = _eng(home, "alpha")
-    eng.declare_task(None, title="Interactive")
+    eng.declare_task(None, title="Interactive", run="running")
     state = eng.get_blackboard_state("t1")
     assert (state["run"], state["auto"]) == ("running", False)
     eng.add_items("t1", [_item("explore")], roles=ROLES, author="human")
@@ -1349,3 +1349,39 @@ def test_a_declared_task_runs_its_explorer_then_waits_without_closing_or_waking_
     assert seen and all(isinstance(r, Wait) for r in seen) and "All items done" in seen[-1].reason
     assert state["run"] == "running" and state["outcome"] is None
     assert not [e for e in state["entries"] if e.get("action") == "WAKE" or e.get("role") == PLANNER]
+
+
+def test_a_started_draft_wakes_its_planner_once_then_waits(home):
+    eng = _eng(home, "alpha")
+    eng.declare_task(None, title="Draft")
+    assert eng.get_blackboard_state("t1")["run"] == "draft"
+
+    def plan(home_, project, assignment, spec):  # the planner's one step: ask a person, nothing to run
+        BlastEngine(str(home_), project=project).report_item(
+            assignment.task, assignment.item, "Asked.", roles=ROLES, author=spec.author,
+            items=[Item(key="ask", title="Pick a cache", role="human")])
+
+    runner = FakeRunner(before_run=plan)
+    runner.release.set()
+    seen = []
+
+    def handler(task, why):
+        res = default_on_idle(task, why)
+        seen.append(res)
+        return res
+
+    d = Scheduler(home, runner=runner, alive=DEAD, on_idle=handler).subscribe(_spec()).subscribe(
+        _spec(PLANNER, directs="planned"))
+    try:
+        d.scan()
+        assert runner.calls == []  # a draft runs nothing
+        eng.set_task_settings("t1", {"run": "running"})  # Start: auto stays off
+        assert _wait(lambda: (d.scan() or True) and item_state(eng.get_blackboard_state("t1"), PLANNER) == "done")
+        for _ in range(3):
+            d.scan()
+    finally:
+        d.stop()
+    state = eng.get_blackboard_state("t1")
+    assert [c[4].item for c in runner.calls] == [PLANNER]  # one step
+    assert len([e for e in state["entries"] if e.get("action") == "WAKE"]) == 1
+    assert (state["run"], state["auto"]) == ("running", False)  # never back to draft

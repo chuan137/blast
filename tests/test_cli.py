@@ -58,7 +58,7 @@ def run(engine, capsys, monkeypatch):
 
 
 def _declare(run, budget=3):
-    code, out, _ = run("bb", "declare", "Cache policy", "--goal", "pick one", "--idle",
+    code, out, _ = run("bb", "declare", "Cache policy", "--goal", "pick one",
                        "--constraint", "16MB", "--json")
     assert code == 0
     return json.loads(out)["task"]
@@ -808,7 +808,7 @@ def _every_state(engine):
 
 def test_ls_lists_what_needs_a_person_first_and_counts_items(run, engine):
     _every_state(engine)
-    engine.declare_task(None, title="By hand", idle=True)
+    engine.declare_task(None, title="By hand")
     code, out, err = run("bb", "ls")
     assert code == 0, err
     lines = out.splitlines()
@@ -818,7 +818,7 @@ def test_ls_lists_what_needs_a_person_first_and_counts_items(run, engine):
     row = next(line for line in lines if line.startswith("t1 "))
     assert "blocked  running 1/8, ready 1/8, waiting 2/8, blocked 1/8, done 1/8, dropped 1/8  $0.00/$5.00" in row
     assert "Pick a cache" in row
-    assert any(line.startswith("t2 ") and "idle" in line for line in lines)
+    assert any(line.startswith("t2 ") and "draft" in line for line in lines)
     data = {t["label"]: t for t in json.loads(run("bb", "ls", "--json")[1])}
     assert data["t1"]["waiting_on_person"] == ["approve-fix"] and data["t1"]["blocked"] == ["blk"]
     assert data["t1"]["items"]["waiting"] == 2 and data["t1"]["flag"] == "blocked" and "items" not in data["t2"]
@@ -926,7 +926,7 @@ def test_add_new_files_a_one_item_task_and_tags_it_auto_last(run, engine):
     assert "task t1: Fix typo in README" in out and "added item fix-typo-in-readme" in out
     code, _, err = run("bb", "add", "--new", "Look around", "--role", "explorer")
     assert code == 0, err
-    assert engine.get_blackboard_state("t2")["run"] == "idle"
+    assert engine.get_blackboard_state("t2")["run"] == "draft"
 
 
 def test_add_task_flags_need_new(run, engine):
@@ -1566,13 +1566,15 @@ def test_a_harness_blocked_planner_shows_its_error_report_and_flags_the_task_blo
     assert t1["flag"] == "blocked" and t1["run"] != "closed" and t1["blocked"] == ["planner@init"]
     engine.retry_item("t1", "planner@init", author="person")  # a RETRY clears the derived flag
     assert json.loads(run("bb", "ls", "--json")[1])[0]["flag"] != "blocked"
-def test_declare_runs_by_default_and_auto_and_idle_are_separate_flags(run, engine):
+def test_declare_drafts_by_default_and_auto_and_running_are_separate_flags(run, engine):
     def settings(task):
         t = engine.get_blackboard_state()["tasks"][task]
         return t["run"], t["auto"]
-    assert run("bb", "declare", "Plain", "--json")[0] == 0 and settings("t1") == ("running", False)
+    assert run("bb", "declare", "Draft", "--json")[0] == 0 and settings("t1") == ("draft", False)
     assert run("bb", "declare", "Driven", "--auto", "--json")[0] == 0 and settings("t2") == ("running", True)
-    assert run("bb", "declare", "Draft", "--idle", "--json")[0] == 0 and settings("t3") == ("idle", False)
+    assert run("bb", "declare", "Started", "--running", "--json")[0] == 0 and settings("t3") == ("running", False)
+    with pytest.raises(SystemExit):  # --idle is gone: a draft is the default
+        run("bb", "declare", "Old", "--idle", "--json")
 
 
 def test_set_auto_on_off(run, engine):
@@ -1597,6 +1599,20 @@ def test_bb_msg_makes_the_planner_and_messages_it(run, engine):
     code, _, _ = run("bb", "msg", "t1", "Start over", "--fresh")
     assert code == 0 and [e for e in engine.get_blackboard_state()["tasks"]["t1"]["entries"]
                           if e["action"] == "HUMAN_REPLY"][-1]["fresh"] is True
+
+
+def test_bb_msg_and_auto_on_start_a_draft(run, engine):
+    def settings(task):
+        t = engine.get_blackboard_state()["tasks"][task]
+        return t["run"], t["auto"]
+    run("bb", "declare", "Msg", "--json")
+    run("bb", "declare", "Auto", "--json")
+    assert settings("t1") == settings("t2") == ("draft", False)
+    assert run("bb", "msg", "t1", "Plan it.")[0] == 0 and settings("t1") == ("running", False)
+    assert run("set", "t2", "--auto", "on")[0] == 0 and settings("t2") == ("running", True)
+    run("bb", "declare", "Idle word", "--json")
+    assert run("set", "t3", "--run", "running")[0] == 0 and settings("t3") == ("running", False)
+    assert run("set", "t3", "--run", "idle")[0] == 0 and settings("t3") == ("draft", False)  # idle: the old word
 
 
 def test_bb_msg_refuses_a_paused_task_and_empty_text(run, engine):

@@ -10,7 +10,7 @@ By default the server also runs the agents (blast/agents, docs/design/work-items
 project's running tasks (`blast set TASK --run running`, or the dashboard's Audit page): the
 planner item the task handler adds, and the explorer and reviewer on the work items it emits.
 Tasks that are not started are never touched; `--run paused` stops new items from starting and
-`--run idle` takes a task out. A task's run state, cost cap, attempts and models live in
+`--run draft` takes a task out. A task's run state, cost cap, attempts and models live in
 <project>/tasks/<task>/settings.json (blast/core/settings.py).
 
 The dashboard is up as soon as the port is bound; the model loads in a

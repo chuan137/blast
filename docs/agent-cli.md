@@ -113,7 +113,7 @@ item and models per role (the dashboard's Audit page edits all of them):
 {"run": "running", "max_cost_usd": 5, "max_attempts": 3, "models": {"implementer": "opus"}}
 ```
 
-`run` is `idle`, `running` or `paused`; the file wins over the board. A change
+`run` is `draft`, `running` or `paused`; the file wins over the board. A change
 also leaves one informational `TASK_SETTINGS` event, which the thread shows as a
 line ("planner started the task"). `blast set` is the one command for all of it:
 
@@ -182,7 +182,7 @@ blast bb retry t15/parser           # re-run a blocked item
 blast bb drop t15/parser --reason "..."       # cancel it and its dependants
 blast set t15 --run paused --reason "..."   # pause: nothing new starts
 blast set t15 --run running                 # resume
-blast set t15 --run idle                    # take it out of auto mode
+blast set t15 --run draft                   # take it out of auto mode
 ```
 
 When a worktree task finishes, its changes are left uncommitted. Merge them
@@ -224,6 +224,6 @@ environment to run them unwrapped.
 |---|---|
 | `no blast project for <dir>` | `blast project init <id> --root .` |
 | Exit code 3 | The board rules refused the write. Read the error and its `next:` line |
-| Agents ignore a task | Check `blast set TASK` shows run `running` (not paused or idle), and `blast-server` runs without `--no-agents` |
+| Agents ignore a task | Check `blast set TASK` shows run `running` (not paused or a draft), and `blast-server` runs without `--no-agents` |
 | Implementer items never start | Start the server without `--no-implementer` |
 | `/blast` asks for permission on every command | Re-run `blast setup claude` and restart Claude Code |
