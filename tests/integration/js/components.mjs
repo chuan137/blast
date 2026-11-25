@@ -146,29 +146,6 @@ assert.equal(ac.querySelectorAll('.ts-models select')[1].value, 'sonnet', 'an ov
 
 assert.ok(![...ac.querySelectorAll('.ts-label')].some(l => l.textContent === 'Run'), 'the Run row moved to the thread bottom');
 
-// --- Director bar at the thread's end
-{
-  const box = document.createElement('div');
-  const calls = [];
-  const draw = async (model) => { ui.renderStream(box, { blocks: [{ key: 'pb', kind: 'planner', model }], taskId: 'tx', emptyHtml: '', ctx: { configTask: (c) => { calls.push(c); return Promise.resolve(); } } }); await tick(); };
-  await draw({ run: 'idle', director: null, hasDirector: false });
-  assert.match(box.textContent, /No planner/);
-  box.querySelector('select').value = 'chair'; box.querySelector('select').dispatchEvent(new window.Event('change', { bubbles: true })); await tick();
-  box.querySelector('[data-act="auto-start"]').click();
-  assert.deepEqual(calls.pop(), { state: 'start', director: 'chair' });
-  assert.equal(box.querySelector('[data-act="pause"]'), null);
-  await draw({ run: 'running', director: null, hasDirector: false });
-  assert.ok(box.querySelector('[data-act="auto-start"]') && box.querySelector('[data-act="pause"]'));
-  await draw({ run: 'running', director: 'chair', hasDirector: true });
-  assert.match(box.textContent, /Auto · chair active/);
-  box.querySelector('[data-act="pause"]').click();
-  assert.deepEqual(calls.pop(), { state: 'pause' });
-  await draw({ run: 'paused', director: 'chair', hasDirector: true });
-  assert.match(box.textContent, /Paused/);
-  box.querySelector('[data-act="resume"]').click();
-  assert.deepEqual(calls.pop(), { state: 'resume' });
-}
-
 // --- clear
 ui.clear(ac);
 assert.equal(ac.innerHTML, '');
@@ -237,25 +214,27 @@ assert.deepEqual([...c.querySelectorAll('.msg-actions .msg-btn')].map(b => [b.te
 // an item that waits for a person: before anyone wrote, a click on the row opens its thread with the cursor in the composer
 stream([{ key: 's', kind: 'story', model: story({ st: 'you', thread: { key: 'ok', label: '', people: [], lastTs: 0, note: '', reply: true } }) }]); await tick();
 assert.equal(c.querySelector('.msg-actions'), null);
-assert.equal(c.querySelector('.msg-replies'), null, 'no separate replies row');
+assert.equal(c.querySelector('.msg-replies'), null, 'no replies bar at 0 replies');
 c.querySelector('.msg-main').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(openedItems.splice(0), [['ok', { focus: true }]]);
 stream([{ key: 's', kind: 'story', model: story({ st: 'you', thread: { key: 'ok', label: '1 reply', people: [], lastTs: 0, note: '', reply: true } }) }]); await tick();
-assert.equal(c.querySelectorAll('.msg-chip.is-replies').length, 1); assert.equal(c.querySelector('.msg-chip.is-replies').textContent.trim(), '1 reply');
+assert.equal(c.querySelectorAll('.msg-replies').length, 1); assert.equal(c.querySelector('.msg-reply-count').textContent.trim(), '1 reply');
 c.querySelector('.msg-main').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(openedItems.splice(0), [['ok', { focus: false }]]);
 
-// a thread with a conversation: its reply count and note are chips in the head, the row opens it; none without one
+// a thread with a conversation: its reply bar sits with the summary below the title, with participant avatars and note; none without one
 const th = { key: 'fix', label: '3 replies', people: [{ name: 'you', hue: 'c', person: true }, { name: 'implementer', hue: 'g', person: false }],
   lastTs: Date.now() / 1000 - 600, note: '1 reply queued · runs after this turn' };
 stream([{ key: 's', kind: 'story', model: story({ thread: th }) }]); await tick();
-assert.equal(c.querySelector('.msg-chip.is-replies').textContent.trim(), '3 replies');
-assert.match(c.querySelector('.msg-chip.is-replies').title, /^last reply /, 'the time of the last reply is its tooltip');
-assert.equal(c.querySelector('.msg-head .msg-chip.is-blue').textContent, '1 reply queued · runs after this turn');
+assert.equal(c.querySelector('.msg-head .msg-chip.is-replies'), null, 'replies link is not in the header');
+assert.equal(c.querySelector('.msg-replies .msg-reply-count').textContent.trim(), '3 replies');
+assert.equal(c.querySelectorAll('.msg-replies .msg-reply-av').length, 2, 'participant mini-avatars');
+assert.match(c.querySelector('.msg-replies').title, /^last reply /, 'the time of the last reply is its tooltip');
+assert.equal(c.querySelector('.msg-replies .msg-reply-note').textContent, '1 reply queued · runs after this turn');
 c.querySelector('.msg-main').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(openedItems.pop(), ['fix', undefined], 'the row opens the thread without grabbing the cursor');
 stream([{ key: 's', kind: 'story', model: story({ thread: null }) }]); await tick();
-assert.equal(c.querySelector('.msg-chip.is-replies'), null);
+assert.equal(c.querySelector('.msg-replies'), null);
 
 // the floating toolbar: Reply in thread (composer focused) and a copy icon for the session's command
 stream([{ key: 's', kind: 'story', model: story({ key: 'fix', acts: { reply: true, session: 'claude --resume s1' } }) }]); await tick();
@@ -301,8 +280,9 @@ ui.renderTags(tg, { tags: [], onPick() {} }); await tick(); assert.equal(tg.chil
 
 const cs = box('ol');  // the goal card's numbered list: one <li> per constraint, none when empty
 ui.renderConstraints(cs, { list: [] }); await tick(); assert.equal(cs.children.length, 0);
-ui.renderConstraints(cs, { list: ['x < y', 'z'] }); await tick();
-assert.deepEqual([...cs.children].map(e => [e.localName, e.textContent]), [['li', 'x < y'], ['li', 'z']]);
+ui.renderConstraints(cs, { list: ['x < y', 'run `pytest`'] }); await tick();
+assert.deepEqual([...cs.children].map(e => [e.localName, e.textContent]), [['li', 'x < y'], ['li', 'run pytest']]);
+assert.equal(cs.children[1].querySelector('code').textContent, 'pytest');
 
 const sel = box('select');
 ui.renderOptions(sel, [{ value: '', label: 'Any tag' }, { value: 'a', label: 'a' }, { value: 'b', label: 'b', selected: true }]); await tick();
@@ -632,50 +612,66 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
     { path: 'refs/t1-handoff.md', from: 'turn 1', diff: false, item: 'review', kind: 'doc' },
     { path: 'refs/t1/impl.diff', from: '+96 −31', diff: true, item: 'impl' },
     { path: 'refs/t1/run.log', from: 'turn 1', diff: false, item: 'impl', kind: 'log' }];
-  ui.renderRightTimeline(rt, { needs: null, rows: [], title: 'Artifacts', artifacts: arts, onOpen() {}, onOpenFile: p => calls.push('file:' + p) });
+  ui.renderRightTimeline(rt, { needs: null, rows: [], artifacts: arts, onOpen() {}, onOpenFile: p => calls.push('file:' + p) });
   await tick();
   let els = rt.querySelectorAll('.rt-art');
-  assert.equal(els.length, 2, 'no diff entry in the right panel');
+  assert.equal(els.length, 2, 'no diff entry in fallback artifacts');
   assert.equal(els[0].querySelector('.rt-art-from').textContent, 'review');
   assert.equal(rt.querySelectorAll('.rt-art.is-log').length, 1);
   els[0].click();
   assert.deepEqual(calls, ['file:refs/t1-handoff.md']);
-  // an open item: This item, and Other task artifacts collapsed while This item has files
-  ui.renderRightTimeline(rt, { needs: null, rows: [], title: 'Artifacts', openKey: 'impl', taskId: 'tA', artifacts: arts, onOpen() {}, onOpenFile() {} });
+  // an open item: only its own Output (no Other task artifacts)
+  ui.renderRightTimeline(rt, { needs: null, rows: [], openKey: 'impl', taskId: 'tA', artifacts: arts, onOpen() {}, onOpenFile() {} });
   await tick();
   const secs = [...rt.querySelectorAll('.rt-sec')].map(e => e.textContent.replace(/\s+/g, ' ').trim());
-  assert.match(secs[0], /This item.*1/);
-  assert.match(secs[1], /Other task artifacts.*1/);
-  assert.equal(rt.querySelectorAll('.rt-art').length, 1, 'other artifacts collapsed');
-  rt.querySelector('.rt-sec-btn').click(); await tick();
-  assert.equal(rt.querySelectorAll('.rt-art').length, 2, 'toggle expands');
-  // nothing of its own: Other opens by default
+  assert.equal(secs.length, 1);
+  assert.match(secs[0], /^Output\s*1$/);
+  assert.equal(rt.querySelectorAll('.rt-art').length, 1, 'only this item artifacts shown');
+  assert.ok(!/Other task artifacts/.test(rt.textContent));
+  // nothing of its own: card is hidden
   ui.renderRightTimeline(rt, { needs: null, rows: [], openKey: 'zzz', taskId: 'tB', artifacts: arts, onOpen() {}, onOpenFile() {} });
   await tick();
-  assert.equal(rt.querySelectorAll('.rt-art').length, 2);
-  assert.ok(!/This item/.test(rt.textContent));
+  assert.equal(rt.querySelectorAll('.rt-art').length, 0);
+  assert.ok(!rt.querySelector('.rt-io-card'));
 
-  // The verdict icon (no pill, no findings), owes hint, run numbers in the head, summary; N=0 renders none of them
+  // Strictly 1-line restrained checklist rows (no inline metadata sub-lines, no summary footer)
   const row = (o) => ({ kind: 'item', key: 'a', title: 'Audit', role: 'explorer', st: 'done', meta: '1m', accept: '', preview: '', tone: '', count: 0, open: false, question: false, ...o });
-  ui.renderRightTimeline(rt, { needs: null, summary: '1/2 done · $0.83 · 1m', taskId: 'tC', artifacts: [], onOpen() {}, onOpenFile() {}, rows: [
-    row({ verdict: { v: 'pass', tone: 'pass', icon: '✓' }, facts: [{ k: 'replies', v: '2 replies' }] }),
-    row({ key: 'b', st: 'running', owes: ['verdict'], open: true }),
-    row({ key: 'c', verdict: null, facts: [], owes: [] })] });
+  ui.renderRightTimeline(rt, { needs: null, taskId: 'tC', artifacts: [], onOpen() {}, onOpenFile() {}, rows: [
+    row({ verdict: { v: 'pass', tone: 'pass', icon: '✓' }, facts: [{ k: 'replies', v: '2 replies' }], diff: { item: 'a', files: '2 files', added: 17, deleted: 0 } }),
+    row({ key: 'b', title: 'Implement', st: 'running', meta: 'working', open: true }),
+    row({ key: 'c', title: 'Review', st: 'done', verdict: { v: 'fail', tone: 'fail', icon: '✕' } })] });
   await tick();
-  assert.equal(rt.querySelector('.rt-summary').textContent, '1/2 done · $0.83 · 1m');
-  const items = rt.querySelectorAll('.msg.is-row');
-  const vd = items[0].querySelector('.msg-head .msg-verdict.is-pass');
-  assert.equal(vd.textContent, '✓'); assert.equal(vd.getAttribute('title'), 'verdict: pass');
-  assert.ok(!items[0].querySelector('.rt-chip, .rt-long, .rt-form'), 'no pills on a row');
-  assert.equal(items[0].querySelector('.rt-facts').textContent, '2 replies');
-  assert.ok(!items[0].querySelector('.msg-stats'), 'a run\'s numbers are not on the timeline');
-  assert.equal(rt.querySelector('.msg.is-row.is-open .rt-owes').textContent, 'owes: verdict');
-  assert.ok(!rt.querySelector('.rt-cnt'), 'no standalone open line');
-  for (const sel of ['.msg-verdict', '.msg-stats', '.rt-facts', '.rt-owes', '.rt-acc', '.rt-pv']) assert.ok(!items[2].querySelector(sel), 'N=0: ' + sel);
-  ui.renderRightTimeline(rt, { needs: null, rows: [], artifacts: [], onOpen() {}, onOpenFile() {} }); await tick();
-  assert.ok(!rt.querySelector('.rt-summary'));
+  const items = rt.querySelectorAll('.rt-row');
+  assert.equal(items.length, 3);
+  assert.ok(items[0].classList.contains('is-done') && items[0].querySelector('.rt-glyph.is-done'));
+  assert.ok(items[1].classList.contains('is-open') && items[1].querySelector('.rt-trail.is-running').textContent === 'working');
+  assert.ok(items[2].querySelector('.rt-glyph.is-fail'));
+  for (const sel of ['.rt-summary', '.rt-sub', '.rt-diff', '.rt-fact', '.rt-card', '.rt-owes', '.rt-acc']) assert.ok(!rt.querySelector(sel), 'restrained 1-line rows omit ' + sel);
 
-  // Feature group header rows and item acceptance lines in the right timeline
+  // Unified Input / Output card (prompt, upstream item, source refs + diff and output files)
+  const ctxCalls = [];
+  const ctx = [
+    { kind: 'prompt', path: 'refs/t1/impl-1-prompt.md', label: 'impl-1-prompt.md', note: 'prompt' },
+    { kind: 'after', key: 'audit', label: 'Audit', note: 'after' },
+    { kind: 'ref', path: 'docs/design/spec.md', label: 'spec.md', note: 'spec' },
+  ];
+  const outs = [
+    { kind: 'diff', item: 'impl', files: '21 files', added: 900, deleted: 489 },
+    { kind: 'file', path: 'refs/t1/handoff.md', label: 'handoff.md', note: 'handoff', fileKind: 'doc' },
+  ];
+  ui.renderRightTimeline(rt, { needs: null, rows: [], context: ctx, outputs: outs, artifacts: [],
+    onOpen: k => ctxCalls.push('item:' + k), onOpenFile: p => ctxCalls.push('file:' + p), onOpenDiff: k => ctxCalls.push('diff:' + k) });
+  await tick();
+  assert.equal(rt.querySelectorAll('.rt-ctx .rt-art').length, 3);
+  assert.equal(rt.querySelectorAll('.rt-out .rt-art').length, 2);
+  rt.querySelectorAll('.rt-ctx .rt-art').forEach(b => b.click());
+  rt.querySelectorAll('.rt-out .rt-art').forEach(b => b.click());
+  assert.deepEqual(ctxCalls, ['file:refs/t1/impl-1-prompt.md', 'item:audit', 'file:docs/design/spec.md', 'diff:impl', 'file:refs/t1/handoff.md']);
+
+  ui.renderRightTimeline(rt, { needs: null, rows: [], artifacts: [], onOpen() {}, onOpenFile() {} }); await tick();
+  assert.ok(!rt.querySelector('.rt-summary') && !rt.querySelector('.rt-list') && !rt.querySelector('.rt-io-card'));
+
+  // Feature group header rows in the right timeline
   ui.renderRightTimeline(rt, { needs: null, rows: [
     { kind: 'group', key: 'group:auth', name: 'auth', count: 2 },
     { kind: 'item', key: 'a', title: 'Audit', role: 'explorer', st: 'done', meta: '1m', accept: 'Verify token expiry', preview: '', tone: '', count: 0, open: false, question: false }
@@ -683,7 +679,19 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   await tick();
   assert.equal(rt.querySelector('.rt-group-n').textContent, 'auth');
   assert.equal(rt.querySelector('.rt-group-c').textContent, '2');
-  assert.equal(rt.querySelector('.rt-acc').textContent, 'Verify token expiry');
+  assert.equal(rt.querySelector('.rt-title').textContent, 'Audit');
+  // Detour branch rows (`is-detour` + `↳` marker) and planned/staged dimming
+  ui.renderRightTimeline(rt, { needs: null, taskId: 'tDet', rows: [
+    row({ key: 'rev1', title: 'Review Phase 1', st: 'done', kids: 1, verdict: { v: 'fail', tone: 'fail', icon: '✕' } }),
+    row({ key: 'fix1', title: 'Fix Phase 1', st: 'running', meta: 'working', parent: 'rev1', depth: 1, detour: true }),
+    row({ key: 'p2', title: 'Phase 2', st: 'planned', meta: 'staged' }),
+  ], artifacts: [], onOpen() {}, onOpenFile() {}, onOpenDiff() {} });
+  await tick();
+  const detRows = rt.querySelectorAll('.rt-row');
+  assert.equal(detRows.length, 3);
+  assert.ok(detRows[1].classList.contains('is-detour') && detRows[1].classList.contains('is-nested'));
+  assert.equal(detRows[1].querySelector('.rt-branch').textContent, '↳');
+  assert.ok(detRows[2].classList.contains('is-planned'), 'staged row dims with is-planned');
 }
 // Story block: item diff metadata that opens the Changes tab
 {

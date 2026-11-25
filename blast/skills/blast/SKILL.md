@@ -34,13 +34,13 @@ When invoked as `/blast $ARGUMENTS`:
      - Any other open item to reply to: clear a block, or follow up on a done one (`blast bb reply <task>/<key> --summary "..." [--fresh]`)
 
 3. **`<task>/<key>` or `work <task>/<key>` (e.g. `/blast t12/audit`):**
-   - Run `blast bb show <task> --item <key>` to load the item's declaration (goal, constraints, refs) and the reports of the items it waits for; open cited handoffs or attachments with `blast bb ref refs/<task>/<file>`.
+   - Run `blast bb show <task> --item <key>` to load the item's declaration (goal, constraints, refs) and the reports of the items it waits for; open cited attachments with `blast bb ref refs/<task>/<file>`.
    - If it prints a `worktree:` line, `cd` into that path before editing, so the item's changes land with the rest of the task. If the worktree is not made yet, create it with `git worktree add <path> -b blast/<task>` (or check out the existing branch).
    - If the item is waiting for a person (it asked, or awaits approval), ask the user what they decide (if not already given), then resolve it: `blast bb settle <task>/<key> --note "<answer>"`, or `blast bb approve <task>/<key>`. A `blast bb reply` only discusses it.
    - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "<title>" [--point "..."]` (the summary is the commit message, a one-line title plus points; the harness records the diff; `--attach "..."` only for evidence that does not fit) (or `blast bb ask "<card title>" --questions '[...]'` when a person's decision would unblock it; each question carries `background` (why, evidence `file:line`), 2-4 `options` with a one-line `note`, and the `recommended` option, and the dashboard adds an Other input: it yields a `human` question card, the person may discuss it with `blast bb reply` and answers by reporting the card, and your item then resumes in this session with the answer; or `--blocked --reason "..."` when the success criterion cannot be met).
 
 4. **`new [title]` or `declare ...`:**
-   - Choose the right shape under **Putting work on the board** below (quick 1-item task via `blast bb add --new`, co-planned DAG, or planner-driven `--auto` task).
+   - Choose the right shape under **Putting work on the board** below (quick 1-item task via `blast bb add --new`, steps you file one at a time, or a planner you message or run with `--auto`).
    - Choose where it runs (**Where it runs** below): add `--worktree` or not. You decide this when filing; the planner never does.
    - Ask with one `AskUserQuestion` if the goal, the shape or the place is unclear.
 
@@ -70,10 +70,12 @@ blast bb watch [TASK ..] [--until-idle] [--interval S] [--json]   # follow auto 
 # ls/show/watch/set say 'start (or restart) blast-server' instead of 'the scheduler starts ...' when no live, current server runs auto tasks
 blast bb show <task> [--item k] [--full] [--all]     # items, states, reports, spend
 blast bb add --new "Title" --role R [--auto] [--worktree]   # a new 1-item task, no planner
-blast bb declare "Title" [--goal "..."] [--constraint "..."]... [--ref REF]... [--worktree]   # a task whose items you add
-blast bb declare "Title" --goal "..." --auto [--max-cost 5] [--approve none|writes|all]  # the planner plans it
+blast bb declare "Title" [--goal "..."] [--constraint "..."]... [--ref REF]... [--worktree] [--idle]   # a running task whose items you add (--idle: a draft until --run running)
+blast bb declare "Title" --goal "..." --auto [--max-cost 5] [--approve none|writes|all]  # + auto: the harness wakes the planner itself
 blast bb add <task> "Title" --role R [--key k] [--after k1,k2] [--goal "..."] [--constraint "..."]... [--ref REF]...
 blast set <task> --run running                       # hand a task to the agents
+blast set <task> --auto on|off                       # wake the planner when the task drains or a route stops
+blast bb msg <task> "<text>" [--fresh] [--ref REF]... # message the task's planner (@key points at an item's report)
 blast set <task> --run paused|running                # pause / resume: nothing new starts
 blast set <task> [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL] [--tag T] [--untag T]   # how it runs; no option shows it
 blast bb report <task> --item <card-key> --summary "..."   # a person answers a question / approval card
@@ -91,44 +93,46 @@ Roles: `explorer` (reads and measures), `implementer` (writes code),
 
 ## Putting work on the board
 
-Choose the shape by who designs the plan:
-
-**A quick item** (a bug, a chore): one command, one worker, no planner.
-
-```bash
-blast bb add --new "Fix typo in README" --role implementer --auto
-```
-
-**A plan you design with the user**: declare it without
-`--auto`, add the items with their dependencies, and set `blast set <task> --run running` **last**.
-Agents start the ready items; the task resolves when every item is done or
-dropped. A blocked item waits for a person to `retry` or `drop` it.
+**File one step at a time.** Declare the task, add only the next step whose inputs
+are known (usually one `explorer`), let it finish, read its report, then add the
+next step or message the planner. Never file a whole multi-phase pipeline up
+front: later steps depend on what earlier ones find. For a multi-phase goal,
+file and drive only the current phase.
 
 ```bash
 blast bb declare "Auth refactor" --goal "Tokens parsed and verified in one module" \
   --constraint "Every caller goes through the parser" --ref docs/design/auth.md
 blast bb add t15 "Map current token handling" --role explorer --key map
+blast set t15 --run running                          # agents start the explorer
+blast bb show t15                                    # read its report, then:
 blast bb add t15 "Add token parser" --role implementer --key parser --after map
-blast bb add t15 "Move verification behind parser" --role implementer --key verify --after parser
-blast bb add t15 "Review the refactor" --role reviewer --key review --after verify
-blast set t15 --run running
 ```
 
+Choose who plans the next step:
+
+- **You, with the user:** `bb declare` (no planner), add one step, inspect, add the next.
+  Set `--run running` after the first step is on. A blocked item waits for a person to
+  `retry` or `drop` it.
+- **The planner, interactively:** message it with `blast bb msg <task> "<text>"`. The planner
+  is one persistent item per task, created on the first message; it adds the next step(s),
+  answers questions with a discussion-only REPORT, and never closes the task unless you ask.
+  `@key` in the text points at an item's latest report.
+- **The planner, autonomously:** `blast set <task> --auto on` lets the harness wake the
+  planner whenever the task drains or a route stops (`--auto off` stops waking it). It
+  plans one phase, reports back, and asks you (`blast bb ask`) before closing.
+- **A quick item** (a bug, a chore): `blast bb add --new "Fix typo in README" --role implementer --auto`.
+
 Declare an item like a task when the title alone is ambiguous: `--goal "..."`
-for the context, a `--constraint "..."` per acceptance criterion, and `--ref`
-for what it builds on.
+for concise context (max 1500 chars; use short paragraphs or `- ` bullets of
+max 400 chars each, and move long specs into a `--ref` file), one single-line
+`--constraint "..."` per acceptance criterion (max 240 chars each, max 1500
+chars total), `--ref` for what it builds on, and `--attach "..."` (or
+`--attach @<path>`) on a report for evidence that does not fit the summary.
 
 A `--ref` is typed where it is written: `t12` a task, `t12.3` (or `t12#3`) a
 record, `e_...` a memory, `https://...` a url, a path or `MEMORY.md` a file.
 A prefix sets the type (`pr:128`, `commit:c053ee5`) or a relation
 (`spec:docs/x.md`, `follow-up:t46`); `<project>:t12` names another project.
-
-**A plan the planner designs** (kind `planned`): `blast bb declare ... --auto`.
-The planner adds items, re-plans when they drain, and handles blocked items.
-To seed items yourself and still keep the planner's review, declare without
-`--auto` but with `--max-cost` (so the task keeps a budget), add the items,
-then run `blast set <task> --run running`. Never start the task before your items
-are on, or the planner starts from an empty task.
 
 ### Where it runs
 

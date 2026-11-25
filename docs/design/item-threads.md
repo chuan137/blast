@@ -1,6 +1,6 @@
 # Item threads: reply to any item, a thread view, a session later
 
-Status: phases 1, 2 and 3 are built; phase 4 is not started. Follows [work-items.md](work-items.md) (*People*). The design mocks (v1 to v4) were removed once the page was built; the dashboard under `blast/static` is the reference. Item state now lives on the board as `ITEM_UPDATED` events ([item-state.md](item-state.md)), so the "derived state" rules below describe what that state means, not how it is computed. Later changes: the main timeline shows one plain line per item (so the "main timeline: unchanged" and inline quick reply notes below are stale), and the thread view also has a "Reply & resolve" button. The "Message the planner" box is drawn but disabled (no endpoint).
+Status: phases 1, 2 and 3 are built, and the task-level message to the planner is live; phase 4 is not started. Follows [work-items.md](work-items.md) (*People*). The design mocks (v1 to v4) were removed once the page was built; the dashboard under `blast/static` is the reference. Item state now lives on the board as `ITEM_UPDATED` events ([item-state.md](item-state.md)), so the "derived state" rules below describe what that state means, not how it is computed. Later changes: the main timeline shows one plain line per item (so the "main timeline: unchanged" and inline quick reply notes below are stale), and the thread view also has a "Reply & resolve" button.
 
 ## Problem
 
@@ -34,7 +34,8 @@ Status: phases 1, 2 and 3 are built; phase 4 is not started. Follows [work-items
 | blocked | clears the block | resumes the session |
 | running | queued | starts when the run ends; that run's REPORT does not close the item |
 | done | follow-up: the item reopens | resumes the session; the new REPORT supersedes the old one |
-| dropped, director item (any role that directs), closed task | refused | - |
+| director item (`planner` / `chair`) | same rules as any item: done or blocked reopens it, running queues the message. A task-level message (`blast bb msg`, `POST /api/tasks/message`) creates the item on first use | the turn resumes the director's session |
+| dropped, closed or paused task | refused | - |
 
 - A comment turn writes nothing but its comment (the agent's HUMAN_REPLY); a person closes the thread. See `question-thread-plan.md`.
 - `fresh: true` starts a new session instead of resuming. This is "Start fresh" in the UI.
@@ -47,7 +48,6 @@ Status: phases 1, 2 and 3 are built; phase 4 is not started. Follows [work-items
 |---|---|---|
 | `interrupt` on a running item | replies queue | stop the run, then start the reply turn |
 | replies on a closed task | refused; the dashboard hides the composer | a REOPENED record |
-| replies on the planner's item | refused. A task-level message does not exist yet: no endpoint, and the planner's prompt does not read one | a task-level message, or reopen the planner on its session |
 | structured `refs` and quote records | tokens in the reply text: `@item`, `[[ref]]`, and a quote as a `>` block with its source | structured refs |
 | a new record for "Start fresh" | a `fresh` field on HUMAN_REPLY | - |
 | session fallback logic after a failed run | automatic restarts as today; once they run out, the item waits in its thread (*Failed runs*) | - |
@@ -110,6 +110,27 @@ during a run holds the item open against that run's outcome.
   retry gate lets a pending reply through whatever the attempt count, so a reply on an item whose
   restarts ran out starts a turn instead of a new harness BLOCKED.
 
+### Continuation turns (yield return, reply, wake)
+
+A reply turn is one kind of continuation turn. The others: the resume after a `blast bb yield`
+(the item's stored `yielding` is set and its children have settled: item-state.md) and a
+director's wake. One pipeline handles them, so inputs that arrive together are all delivered:
+
+- **Inputs combine.** A reply written while the item waits on its yielded children (or queued on
+  the run that then yields) is not a separate turn: once the children settle, one run starts with
+  both `work.yielded` (the children's returns) and `work.reply`, and its AGENT_STARTED records
+  both. Neither counts as an attempt. No synthetic reply is written for the yield return: the
+  children's own REPORTs are the record.
+- **Session.** `fresh` on the reply starts a new session even with a yield return. Otherwise the
+  turn resumes the item's latest session. A missing session fails fast (`resume_failed`) only
+  when a reply asked for it; a yield return alone starts fresh with the whole brief.
+- **Prompt.** Resumed: the yield return section (`yield_lines`), then the reply section
+  (`reply_lines`), in that order, never one dropping the other. Fresh: the full item brief
+  followed by both sections.
+- **Output.** Every continuation turn adds to the item's one deliverable: its REPORT supersedes
+  the earlier one, and its git diff is cumulative over the item's turns
+  (step-outputs-and-diff.md, Multi-turn items).
+
 ## Failed runs
 
 Unchanged behaviour, shown as a thread. A run that ends without REPORT or BLOCKED (error, timeout,
@@ -152,8 +173,8 @@ switches the center to that item; Esc goes back.
   The page has no Refs tab: changes open from a turn's "Changes" link and the Changes tab.
 - Main timeline (no item open): unchanged, plus a "Needs you" banner, a "N messages" link on each
   item, and a reply (not a RETRY) from a blocked item's box. A BLOCKED cleared by a reply is no longer
-  shown as current. The "Message the planner" box is drawn but disabled: it needs the task-level
-  message above. Remove it or build the backend for it.
+  shown as current. The docked `#item-dock` holds the task composer ("Message planner…", same `@` / `#` / `[[`
+  completion, Send) and the Auto play/pause control; a message becomes a HUMAN_REPLY on the `planner` item.
 - `#` completes the task's board record ids (for example `t1.15`).
 - Approve and Reject stay in the composer for `human` items and items waiting for approval.
 - Completion needs no endpoint: the task's items and refs are already in the page's data.
@@ -171,7 +192,7 @@ the item, and its last messages show indented. It reuses the phase 2 composer an
    Tests in `test_items.py`: reply on blocked, asked, done, running (queued), never-ran;
    reply then RETRY; reply then DROP; a REPORT after a queued reply keeps the item open;
    a REPORT or BLOCKED outside a run settles the reply.
-2. `core/blackboard.py` `reply_task`: accept the new states, refuse dropped and director items, take `fresh`,
+2. `core/blackboard.py` `reply_task`: accept the new states, refuse dropped items, take `fresh`,
    fill `refs` from tokens. CLI `blast bb reply <task>/<item> --summary TEXT [--fresh]` (the existing
    flag is kept); `/api/items/reply` passes `fresh`. Tests in `test_blackboard.py`, `test_cli.py`,
    `test_dashboard.py` (where the `/api/items/*` tests live).
@@ -183,8 +204,7 @@ the item, and its last messages show indented. It reuses the phase 2 composer an
    The `/blast` skill: document `bb reply` on any item.
 
 **Phase 2: v4 thread view (Preact).** Route `#<task>/<item>`, item header, thread, docked composer,
-right Timeline tab, quote from refs, "N messages" link on the main timeline. Done, except
-"Message the planner" (disabled, see *Dashboard*). A queued reply on a running item and Open session's copy
+right Timeline tab, quote from refs, "N messages" link on the main timeline. Done. A queued reply on a running item and Open session's copy
 were first checked in a browser in phase 3 (see below).
 `test_dashboard_js.py` for the thread grouping and the composer's buttons per state.
 
@@ -216,6 +236,4 @@ item, turns resume a session per thread, and nothing assumes one thread per item
 
 ## Open questions
 
-- A task-level message to the planner: a new record and endpoint, and the planner reading it?
 - Follow-ups on closed tasks: worth a REOPENED record, or start a new task that cites the old one?
-- Replies on the planner's item, to steer a plan in place: phase 3 or never?

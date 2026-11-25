@@ -23,7 +23,7 @@ from blast.agents import EXPLORER, IMPLEMENTER, PLANNER, REVIEWER, REVIEWER_AUTH
 from blast.agents.runner import RoleSpec
 from blast.agents.runs import pid_alive
 from blast.core.items import Item, RoleTraits, item_state
-from blast.harness.handlers import Close, Wait
+from blast.harness.handlers import Close, Wait, on_idle as default_on_idle
 from blast.harness.scheduling import Throttle
 from blast.dashboard import replay_blackboard
 from blast.core import BlastEngine
@@ -517,7 +517,7 @@ def test_only_a_blocks_link_holds_a_task_back_until_the_blocker_is_resolved(home
 
 def test_hand_driven_tasks_are_not_scanned(home):
     eng = _eng(home, "alpha")
-    eng.declare_task("t31", "Manual")
+    eng.declare_task("t31", "Manual", idle=True)
     eng.add_items("t31", [_item("a")], roles=ROLES, author="human")
     handler = Stub(Close("RESOLVED", "Done."))
     d = Scheduler(home, runner=FakeRunner(), alive=DEAD, on_idle=handler.on_idle).subscribe(_spec())
@@ -977,7 +977,7 @@ def test_stop_waits_for_completion_handler_and_then_releases_lock(home):
 
 def test_a_task_that_is_not_auto_is_left_alone_with_its_threads(home):
     eng = _eng(home, "alpha")
-    eng.declare_task(None, title="By hand")
+    eng.declare_task(None, title="By hand", idle=True)
     eng.add_items("t1", [_item("impl", IMPLEMENTER), _item("deck", "human", title="Which deck?")],
                   roles=ROLES, author="human")
     eng.reply_task("t1", "Use the short one?", item="deck")
@@ -993,7 +993,7 @@ def test_a_task_that_is_not_auto_is_left_alone_with_its_threads(home):
         d.stop()
 
 
-def test_a_task_whose_routes_all_reach_done_is_closed_resolved_by_the_idle_step(home):
+def test_a_task_whose_routes_all_reach_done_waits_open_for_a_person_to_close(home):
     eng = _eng(home, "alpha")
     eng.declare_task(None, title="Route", auto=True)
     runner = FakeRunner(report=True)
@@ -1002,11 +1002,13 @@ def test_a_task_whose_routes_all_reach_done_is_closed_resolved_by_the_idle_step(
     try:
         eng.add_items("t1", [Item("a", "A", EXPLORER, next="b"), Item("b", "B", EXPLORER, after=("a",), next="done")],
                       roles=ROLES, author="human")
-        assert _wait(lambda: (d.scan() or True) and eng.get_blackboard_state("t1")["run"] == "closed")
+        assert _wait(lambda: (d.scan() or True) and item_state(eng.get_blackboard_state("t1"), "b") == "done")
+        d.scan()
+        d.scan()
         assert [c[4].item for c in runner.calls] == ["a", "b"]
         state = eng.get_blackboard_state("t1")
-        assert state["outcome"] == "RESOLVED"
-        assert not [e for e in state["entries"] if e.get("role") == PLANNER]
+        assert state["run"] == "running" and state["outcome"] is None  # never closed behind a person's back
+        assert not [e for e in state["entries"] if e.get("role") == PLANNER or e.get("action") == "WAKE"]
     finally:
         d.stop()
 
@@ -1194,10 +1196,11 @@ def test_a_container_whose_branch_is_complete_is_closed_by_the_harness_with_the_
     runner.release.set()
     d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=2))
     try:
-        assert _scan_wait(d, lambda: eng.get_blackboard_state("t1")["outcome"] == "RESOLVED")
+        assert _scan_wait(d, lambda: item_state(eng.get_blackboard_state("t1"), "grp") == "done")
     finally:
         d.stop()
     state = eng.get_blackboard_state("t1")
+    assert state["run"] == "running"                                        # every route done: it waits for a person
     assert sorted(c[4].item for c in runner.calls) == ["c1", "c2"]          # no agent ran the container
     grp = _fold(eng, "t1", "grp")
     ok = {"title": "ok.", "points": []}
@@ -1314,3 +1317,35 @@ def test_respec_max_running_follows_and_sets_the_default_attempts(home):
     runner.release.set()
     assert _wait(lambda: not d.running())
     d.stop()
+
+
+# -- run vs auto (docs/design/interactive-planner.md §3.1, §3.3) -----------------------------------
+
+def test_a_declared_task_runs_its_explorer_then_waits_without_closing_or_waking_a_planner(home):
+    eng = _eng(home, "alpha")
+    eng.declare_task(None, title="Interactive")
+    state = eng.get_blackboard_state("t1")
+    assert (state["run"], state["auto"]) == ("running", False)
+    eng.add_items("t1", [_item("explore")], roles=ROLES, author="human")
+    runner = FakeRunner(report=True)
+    runner.release.set()
+    seen = []
+
+    def handler(task, why):
+        res = default_on_idle(task, why)
+        seen.append(res)
+        return res
+
+    d = Scheduler(home, runner=runner, alive=DEAD, on_idle=handler).subscribe(_spec()).subscribe(
+        _spec(PLANNER, directs="planned"))
+    try:
+        assert _wait(lambda: (d.scan() or True) and item_state(eng.get_blackboard_state("t1"), "explore") == "done")
+        for _ in range(3):
+            d.scan()
+    finally:
+        d.stop()
+    state = eng.get_blackboard_state("t1")
+    assert [c[4].item for c in runner.calls] == ["explore"]
+    assert seen and all(isinstance(r, Wait) for r in seen) and "All items done" in seen[-1].reason
+    assert state["run"] == "running" and state["outcome"] is None
+    assert not [e for e in state["entries"] if e.get("action") == "WAKE" or e.get("role") == PLANNER]

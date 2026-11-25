@@ -314,3 +314,59 @@ def test_state_shows_a_blocked_planner_task_as_open_with_its_error(start_server,
     assert it["result"] == "API Error: 502 blast learn proxy: upstream: <urlopen error [Errno 61] Connection refused>"
     assert it["result_points"][0] == "Retries exhausted after 3 attempts"
     assert T5_ERROR in " ".join(it["result_points"])  # the run output, whole
+def _task_server(start_server, tmp_path, **declare):
+    from fakes import bound_engine
+    eng = bound_engine(str(tmp_path), embedder=FakeEmbedder())
+    eng.declare_task(None, title="Pick a cache", goal="land one", **declare)
+    return start_server(FakeEmbedder("served-model")), eng
+
+
+def _api(srv, path, body):
+    req = urllib.request.Request(srv.url + path, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with embeddings._DIRECT.open(req, timeout=5) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def test_post_tasks_message_makes_the_planner_and_queues_the_message(start_server, tmp_path):
+    srv, eng = _task_server(start_server, tmp_path)
+    code, res = _api(srv, "/api/tasks/message", {"task": "t1", "text": "Plan the cache.\nUse 8080.", "refs": ["t1#1"]})
+    assert code == 200 and res["status"] == "ok", res
+    entries = eng.get_blackboard_state()["tasks"]["t1"]["entries"]
+    reply = next(e for e in entries if e["id"] == res["id"])
+    assert (reply["action"], reply["item"], reply["author"]) == ("HUMAN_REPLY", "planner", "human")
+    assert reply["summary"]["title"] == "Plan the cache."
+    assert any(e["action"] == "ITEM" and e["key"] == "planner" for e in entries)
+    code, res = _api(srv, "/api/tasks/message", {"task": "t1", "text": "again", "fresh": True})
+    assert code == 200
+    assert [e for e in eng.get_blackboard_state()["tasks"]["t1"]["entries"]
+            if e["action"] == "HUMAN_REPLY"][-1]["fresh"] is True
+
+
+@pytest.mark.parametrize("body,code", [
+    ({"task": "t1"}, 400), ({"task": "t1", "text": "  "}, 400), ({"task": "t1", "text": "x", "fresh": "yes"}, 400),
+    ({"task": "t1", "text": "x", "refs": "t1"}, 400), ({"task": "t9", "text": "x"}, 404),
+])
+def test_post_tasks_message_refuses_bad_input(start_server, tmp_path, body, code):
+    srv, _ = _task_server(start_server, tmp_path)
+    assert _api(srv, "/api/tasks/message", body)[0] == code
+
+
+def test_post_tasks_message_to_a_paused_task_is_409(start_server, tmp_path):
+    srv, eng = _task_server(start_server, tmp_path)
+    eng.set_task_settings("t1", {"run": "paused"})
+    code, res = _api(srv, "/api/tasks/message", {"task": "t1", "text": "hello"})
+    assert code == 409 and "paused" in res["error"]
+
+
+def test_post_tasks_config_toggles_auto(start_server, tmp_path):
+    srv, eng = _task_server(start_server, tmp_path)
+    assert _api(srv, "/api/tasks/config", {"task": "t1", "auto": True})[0] == 200
+    assert eng.get_blackboard_state()["tasks"]["t1"]["auto"] is True
+    assert _api(srv, "/api/tasks/config", {"task": "t1", "auto": True})[0] == 400  # no change
+    assert _api(srv, "/api/tasks/config", {"task": "t1", "auto": "yes"})[0] == 400
+    assert _api(srv, "/api/tasks/config", {"task": "t1", "auto": False})[0] == 200
+    assert eng.get_blackboard_state()["tasks"]["t1"]["auto"] is False

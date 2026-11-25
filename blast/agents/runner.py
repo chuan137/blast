@@ -30,6 +30,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from ..core import BlastEngine
 from ..core.items import COMMENT, ItemRejected
+from ..core.runs import AGENT_STARTED, item_gits, pair_runs
 from . import gitsnap, proxycost
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, last_comment_session, last_session
@@ -254,10 +255,40 @@ def captured(cmd: List[str], env: Mapping[str, str]) -> List[str]:
     return [sys.executable, "-m", "blast.cli", "wrap", "--", *cmd]
 
 
-def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Popen]) -> subprocess.Popen:
+def _cmd_prompt(cmd: List[str]) -> Optional[str]:
+    """Extract the verbatim ``-p <prompt>`` argument from a built agent command, if present."""
+    for i, arg in enumerate(cmd[:-1]):
+        if arg in ("-p", "--print") and not cmd[i + 1].startswith("--"):
+            return cmd[i + 1]
+    return None
+
+
+def _save_prompt(eng: BlastEngine, task: str, item: Optional[str], role: str, entries: List[Dict[str, Any]],
+                 cmd: List[str]) -> Optional[str]:
+    """Save the verbatim prompt from ``cmd`` into ``refs/<task>/<name>-<n>-prompt.md`` and return
+    its relative ref path, or None if ``cmd`` carries no ``-p`` prompt or saving fails."""
+    try:
+        text = _cmd_prompt(cmd)
+        if not text:
+            return None
+        base = (item or role).replace("/", "_")
+        n = sum(1 for e in entries if e.get("action") == AGENT_STARTED and e.get("item") == item) + 1
+        rel = f"refs/{task}/{base}-{n}-prompt.md"
+        path = eng.resolve_ref_path(rel)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text.rstrip("\n") + "\n", encoding="utf-8")
+        return rel
+    except Exception:
+        log.exception("task %s item %s: failed to save prompt snapshot", task, item)
+        return None
+
+
+def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Popen],
+           cmd: Optional[List[str]] = None) -> subprocess.Popen:
     try:
         env = spec.env(ctx)
-        return popen(captured(spec.command(ctx), env), cwd=ctx.cwd, env=env, stdin=subprocess.DEVNULL,
+        built = spec.command(ctx) if cmd is None else cmd
+        return popen(captured(built, env), cwd=ctx.cwd, env=env, stdin=subprocess.DEVNULL,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     except Exception as e:
         raise SpawnFailed(str(e)) from e
@@ -304,6 +335,7 @@ def _run(
         reply = work.get("reply") if assignment.item else None
         comment = is_comment(work) and reply is not None
         turn = comment or bool(reply and reply.get("pending") and reply.get("ran"))
+        yielded = work.get("yielded") is not None and not comment
         cannot_resume = None
         by = work.get("by")
         if comment and not by:  # a root (or a question no item asked): the item's own latest session,
@@ -319,13 +351,19 @@ def _run(
                 cannot_resume = (f"question {assignment.item}: the item that asked it ({by or 'none'}) has no "
                                  f"session of {spec.name} in {cwd} to resume; reply with fresh to start a new session")
             resume = sess is not None
-        elif work.get("yielded") is not None:  # resumes after a yield: the item's own latest session
-            sess = last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True)
-            resume = sess is not None   # none (a lost session): a fresh run that is handed the return
-        elif turn:  # a reply turn: resume the item's latest session whatever its outcome, unless fresh
-            sess = (None if reply.get("fresh")
-                    else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True))
-            if sess is None and not reply.get("fresh"):
+        elif turn and spec.directs:  # a planner reply turn: its session while it is warm (resume_within), unless fresh;
+            # a cold or lost session starts a new one that is handed the whole task
+            sess = (None if reply.get("fresh") or not spec.resume
+                    else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
+                                      max_age=spec.resume_within,
+                                      model=(assignment.model or spec.model) if spec.resume_within is not None else None))
+            resume = sess is not None
+        elif turn or yielded:  # a continuation (a reply turn, a resume after a yield, or both): the item's
+            # latest session whatever its outcome, unless the reply asks for a fresh one
+            fresh = bool(turn and reply.get("fresh"))
+            sess = None if fresh else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True)
+            if sess is None and turn and not fresh:  # a person expects the session; a lost one after a yield
+                # alone starts fresh, handed the return
                 cannot_resume = (f"item {assignment.item} has no session of {spec.name} in {cwd} to resume; "
                                  f"reply with fresh to start a new session")
             resume = sess is not None
@@ -335,6 +373,10 @@ def _run(
                     if spec.resume else None)
             resume = sess is not None and sess[1] < spec.max_rounds_per_session
         sid = sess[0] if resume else str(uuid.uuid4())
+        if assignment.item and not comment:  # the item's git so far: this turn's diff accumulates onto it
+            box["prev_git"] = item_gits(t["entries"]).get(assignment.item)
+            box["turn_no"] = 1 + sum(1 for r in pair_runs(t["entries"], item=assignment.item)
+                                     if r["finished"] is not None and (r["started"].get("work") or {}).get("kind") != COMMENT)
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=spec.author,
                          cwd=cwd, work=work, session_id=sid, resume=resume, model=assignment.model,
                          item=assignment.item)
@@ -355,11 +397,15 @@ def _run(
             box.update(ctx=ctx, spawn_error=SpawnFailed(cannot_resume), subtype="resume_failed")
             return fields
         try:
-            proc = _spawn(ctx, spec, popen)
-        except SpawnFailed as exc:
+            cmd = spec.command(ctx)
+            proc = _spawn(ctx, spec, popen, cmd=cmd)
+        except Exception as exc:
             fields["pid"] = None
-            box.update(ctx=ctx, spawn_error=exc)
+            box.update(ctx=ctx, spawn_error=exc if isinstance(exc, SpawnFailed) else SpawnFailed(str(exc)))
             return fields
+        prompt_ref = _save_prompt(eng, task, assignment.item, spec.name, t.get("entries") or [], cmd)
+        if prompt_ref:
+            fields["prompt_ref"] = prompt_ref
         box.update(proc=proc, ctx=ctx)
         fields["pid"] = proc.pid
         return fields
@@ -398,7 +444,8 @@ def _run(
     if live is not None:
         live.own(key)
     try:
-        return _execute(eng, box["ctx"], box["proc"], started, spec, live=live, base=base, tok=_tok)
+        return _execute(eng, box["ctx"], box["proc"], started, spec, live=live, base=base, tok=_tok,
+                        prev_git=box.get("prev_git"), turn_no=box.get("turn_no", 1))
     finally:
         if live is not None:
             live.release(key)
@@ -414,6 +461,8 @@ def _execute(
     live: Optional[LiveRuns],
     base: Optional[str] = None,
     tok: int = 0,
+    prev_git: Optional[Dict[str, Any]] = None,
+    turn_no: int = 1,
 ) -> Dict[str, Any]:
     project, task = ctx.project, ctx.task
     t0 = time.monotonic()
@@ -476,7 +525,8 @@ def _execute(
             prior = _prior_session_total(eng, task, sid)
             if prior > 0 and session_total >= prior:
                 cost = round(session_total - prior, 7)
-    git = None if is_comment(ctx.work) else _record_git(eng, ctx, started, base, _shared(tok))  # a comment turn writes nothing
+    git = None if is_comment(ctx.work) else _record_git(eng, ctx, started, base, _shared(tok),
+                                                           prev_git=prev_git, turn_no=turn_no)  # a comment turn writes nothing
     finished = eng.finish_run(task, started["id"], outcome, session_id=sid, cost_usd=cost,
                               data={"subtype": res.get("subtype"), "seconds": seconds,
                                     "returncode": proc.returncode,
@@ -589,25 +639,69 @@ def _untrack(tok: int) -> None:
         _ACTIVE.pop(tok, None)
 
 
-def _record_git(eng: BlastEngine, ctx: RunContext, started: Dict[str, Any],
-                base: Optional[str], shared: bool = False) -> Optional[Dict[str, Any]]:
-    """Harness-side git capture of the run's cwd: the tree pair and file summary for AGENT_FINISHED,
-    the full diff in refs/<task>/<key>.diff (only when something changed), both trees pinned under
-    refs/blast/. Nothing for a non-git cwd; never fails the run."""
+def _record_git(eng: BlastEngine, ctx: RunContext, started: Dict[str, Any], base: Optional[str],
+                shared: bool = False, *, prev_git: Optional[Dict[str, Any]] = None,
+                turn_no: int = 1) -> Optional[Dict[str, Any]]:
+    """Harness-side git capture of the run's cwd: the item's cumulative tree pair and file summary
+    for AGENT_FINISHED, its full diff in refs/<task>/<key>.diff (only when something changed), the
+    trees pinned under refs/blast/. Nothing for a non-git cwd; never fails the run.
+
+    ``prev_git`` is the item's git so far (``core.runs.item_gits``), None on its first turn
+    (docs/design/step-outputs-and-diff.md, Multi-turn items):
+
+    - first turn: this turn's snapshot, ``base`` to now;
+    - contiguous turn (``prev_git["tree"] == base``, no other item touched cwd between turns) of an
+      unmerged item: one snapshot from the item's first tree ``T_0`` to now;
+    - disjoint turn (another item, say a yielded child, edited cwd in between) or an item already
+      merged: this turn's own diff kept at refs/<task>/<key>.turn-<n>.diff and merged onto
+      ``prev_git`` (``gitsnap.merge_snapshots``); a turn that changed nothing carries ``prev_git``
+      forward. Either way ``turn_files`` counts the files this turn changed."""
     try:
-        snap = gitsnap.snapshot(ctx.cwd, base)
-        if snap is None:
+        turn = gitsnap.snapshot(ctx.cwd, base)
+        if turn is None:
             return None
-        summary, diff = snap
+        turn_summary, turn_diff = turn
         name = (ctx.item or started["id"]).replace("/", "_")
-        if summary["files"]:
-            rel = f"refs/{ctx.task}/{name}.diff"
-            path = eng.resolve_ref_path(rel)
+        pin_as = ctx.item or started["id"]
+        rel = f"refs/{ctx.task}/{name}.diff"
+
+        def write(ref: str, text: str) -> None:
+            path = eng.resolve_ref_path(ref)
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(diff, encoding="utf-8")
+            path.write_text(text, encoding="utf-8")
+
+        prev = prev_git if isinstance(prev_git, dict) and prev_git.get("base_tree") and prev_git.get("tree") else None
+        n_turn = len(turn_summary["files"])
+        if prev is not None and prev["tree"] == base and not prev.get("merged"):  # contiguous: T_0 -> T_n
+            snap = gitsnap.snapshot(ctx.cwd, prev["base_tree"])
+            if snap is None:
+                return None
+            summary, diff = snap
+        elif prev is not None:  # disjoint (or already merged): only this item's own changes
+            if not n_turn:
+                return {**prev, "turn_files": 0, "shared": shared or bool(prev.get("shared"))}
+            prev_diff = ""
+            if prev.get("diff_ref"):
+                try:
+                    prev_diff = eng.resolve_ref_path(prev["diff_ref"]).read_text(encoding="utf-8")
+                except OSError:
+                    prev_diff = ""
+            turn_rel = f"refs/{ctx.task}/{name}.turn-{turn_no}.diff"
+            write(turn_rel, turn_diff)
+            summary, diff = gitsnap.merge_snapshots(prev, prev_diff, turn_summary, turn_diff)
+            summary.update(merged=True, turn_diff_ref=turn_rel)
+            gitsnap.pin_refs(ctx.cwd, ctx.task, pin_as, turn_summary["base_tree"], turn_summary["tree"], turn=turn_no)
+            write(rel, diff)
+            summary.update(diff_ref=rel, turn_files=n_turn, shared=shared or bool(prev.get("shared")))
+            return summary
+        else:  # the item's first turn
+            summary, diff = turn_summary, turn_diff
+        if summary["files"]:
+            write(rel, diff)
             summary["diff_ref"] = rel
+        summary["turn_files"] = n_turn
         summary["shared"] = shared
-        gitsnap.pin_refs(ctx.cwd, ctx.task, ctx.item or started["id"], summary["base_tree"], summary["tree"])
+        gitsnap.pin_refs(ctx.cwd, ctx.task, pin_as, summary["base_tree"], summary["tree"])
         return summary
     except Exception:
         log.exception("run %s: git snapshot failed", started.get("id"))

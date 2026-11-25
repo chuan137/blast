@@ -2,6 +2,7 @@
 // <select> options, the theme icon. Each is drawn into an element that already exists in the page.
 import { html } from './html.js';
 import { h } from 'preact';
+import { renderInline } from './lib/text.js';
 
 export function TagChips({ tags, onPick }) {
   return tags.map((g) => html`<button type="button" key=${g} class="tag-chip" title=${'Show tasks tagged ' + g}
@@ -10,7 +11,7 @@ export function TagChips({ tags, onPick }) {
 
 // The goal card's numbered list (drawn into an <ol>); the page hides the section when there are none
 export function Constraints({ list }) {
-  return list.map((c, i) => html`<li key=${i}>${c}</li>`);
+  return list.map((c, i) => html`<li key=${i} dangerouslySetInnerHTML=${{ __html: renderInline(c) }}></li>`);
 }
 
 // options: [{ value, label, selected?, disabled?, hidden? }]

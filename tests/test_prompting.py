@@ -107,23 +107,19 @@ def test_reply_expansions_use_the_same_formatter(e):
                                    "    Swap to LRU: it fits the 16 MB cap.", "    diff: refs/t1/impl.diff (2 files, +42/-7)"]
 
 
-def test_form_lines_render_fields_and_a_matching_report_skeleton():
+def test_form_lines_render_fields_and_prefilled_next_without_report_skeleton():
     from blast.agents.prompting import form_lines
     form = [{"name": "verdict", "type": "choice", "required": True, "options": ["pass", "fail"], "label": "Does it pass?"},
             {"name": "findings", "type": "text", "label": "What you found."}]
     text = "\n".join(form_lines(form, "done"))
     assert "The form you fill" in text and "prefilled next =" in text
     assert "`verdict` (choice, required, one of pass/fail)" in text and "`findings` (text, optional)" in text
-    assert '  --field verdict=pass|fail' in text and '[--field findings="<...>"]' in text
-    assert "blast bb report" in text and "\n  [--field" not in text.split("--field verdict")[0]
+    assert "Report skeleton" not in text and "leave them out of the summary" not in text
 
 
-def test_a_zero_field_form_still_prints_the_report_skeleton():
+def test_a_zero_field_form_with_no_next_renders_no_form_lines():
     from blast.agents.prompting import form_lines
-    text = "\n".join(form_lines([], None))
-    assert "The form you fill" not in text
-    assert ('blast bb report \\\n  --summary "<one-line title: the takeaway for whoever comes next>" \\\n'
-            '  [--point "<a detail: why, evidence, what is left>" ...]') in text
+    assert form_lines([], None) == []
 
 
 def test_upstream_results_and_yield_returns_share_one_shape():
@@ -141,3 +137,63 @@ def test_upstream_results_and_yield_returns_share_one_shape():
              "form": {"findings": "f"}}
     assert item_result(t, "a") == shape and branch_returns(t, "c") == {"a": shape}
     assert "{child key: {summary, refs, form}}" in "\n".join(yield_lines(branch_returns(t, "c"), True))
+
+
+# -- planner reply turns (docs/design/interactive-planner.md §4) -------------------------------------
+
+def _planner_ctx(e, resume, text, ran=True):
+    """A planner whose first turn ran, then ``impl`` reported, then a person messaged it."""
+    from pathlib import Path
+
+    from blast.agents.runner import RunAssignment
+    from blast.agents.runner import RunContext
+    e.declare_task(None, title="Pick a cache")
+    e.add_items("t1", [Item("impl", "Swap the cache", "implementer"), Item("audit", "Audit it", EXPLORER)], roles=ROLES)
+    e.message_planner("t1", "Start with the audit.")
+    if ran:
+        e.start_run("t1", "planner", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60, item="planner")
+        e.report_item("t1", "planner", "Filed the audit.", roles=ROLES)
+    e.report_item("t1", "impl", "Swapped to LRU.", roles=ROLES)
+    e.message_planner("t1", text)
+    t = e.get_blackboard_state()["tasks"]["t1"]
+    work = RunAssignment(task="t1", cwd="/c", work=item_work(items_of(t["entries"])["planner"], t), item="planner").work
+    return RunContext(home=Path("/h"), project="p", task="t1", role="planner", author="a", cwd="/c", work=work,
+                      session_id="sid", resume=resume, item="planner")
+
+
+def test_resumed_planner_reply_turn_sends_the_message_and_what_changed_since(e):
+    from blast.agents.prompting import director_prompt
+    ctx = _planner_ctx(e, True, "Is the cache change ready? See @impl.")
+    out = director_prompt(ctx)
+    assert "Is the cache change ready? See @impl." in out
+    assert "`@impl`" in out and "Swapped to LRU." in out        # the @item expansion
+    assert "changed since your last turn" in out and "`impl`" in out
+    assert "`audit`" not in out                                  # unchanged items are not repeated
+    assert "Pick a cache" not in out                             # the session knows the task
+    assert "discussion-only" in out
+
+
+def test_fresh_planner_reply_turn_sends_the_whole_task_and_allows_a_discussion_only_report(e):
+    from blast.agents.prompting import director_prompt
+    ctx = _planner_ctx(e, False, "Is the cache change ready?")
+    out = director_prompt(ctx)
+    assert "Pick a cache" in out and "`impl`" in out and "`audit`" in out
+    assert "Is the cache change ready?" in out
+    assert "discussion-only REPORT is valid" in out
+
+
+def test_planner_step_prompt_teaches_incremental_planning_and_human_confirmed_closing():
+    from blast.agents.prompting import read_prompt
+    text = read_prompt("planner", "step.md")
+    assert "Incremental planning" in text and "One phase at a time" in text
+    assert "Linear pipeline with auto-close" not in text
+    assert "blast bb ask" in text and "do not\n  `--close RESOLVED`" in text
+
+
+def test_item_gits_latest_cumulative_run_wins_and_a_legacy_empty_turn_keeps_the_earlier_diff():
+    from blast.core.runs import item_gits
+    a = {"files": [{"path": "a.py"}], "added": 1, "deleted": 0, "diff_ref": "refs/t/x.diff"}
+    legacy_empty = {"files": [], "added": 0, "deleted": 0}
+    reverted = {"files": [], "added": 0, "deleted": 0, "turn_files": 1}
+    assert item_gits(run(1, "x", a) + run(2, "x", legacy_empty))["x"] == a
+    assert item_gits(run(1, "x", a) + run(2, "x", reverted))["x"] == reverted

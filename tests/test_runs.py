@@ -24,7 +24,7 @@ from blast.core.items import Item, ItemRejected, RoleTraits, item_state, run_cos
 from blast.core.projects import add_root
 from blast.core.runs import pair_runs
 from blast.harness.scheduler import Scheduler
-from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
+from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, legacy_board
 
 ALIVE = lambda pid: True  # noqa: E731
 DEAD = lambda pid: False  # noqa: E731
@@ -1114,6 +1114,112 @@ print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
     assert attempts_for_item(_state(engine, tid)["entries"], "work") == 1
 
 
+# -- yield + reply in one continuation turn (docs/design/turn-continuations.md §3.2) -------------
+
+def _yield_and_reply(tmp_path, engine, project_root, *, queued, fresh=False):
+    """``work`` runs once and yields ``try-a``; a person replies on ``work`` (while its run is open,
+    before the YIELD, when ``queued``; else while it waits on the child); the child reports. Returns
+    the task, the first run's session and what each spawned run was given."""
+    from blast.agents.prompting import worker_prompt
+    from blast.core.items import folded, yield_return
+    tid = _item_task(engine)
+    seen = []
+    spec = _spec("""import json, sys
+print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
+""", resume=False)
+    command = spec.command
+
+    def capture(ctx):
+        seen.append((ctx.resume, ctx.session_id, worker_prompt(ctx)))
+        return command(ctx)
+    spec.command = capture
+    roles = {EXPLORER: RoleTraits()}
+    form = {"fields": [{"name": "answer", "type": "text", "fill": "agent", "required": True}]}
+    child = [Item("try-a", "Try A", EXPLORER, form=form)]
+    if queued:
+        s = _start(engine, tid, item="work", cwd=str(project_root), launch=_launch(session_id="s-first"))
+        engine.reply_task(tid, "Also check B.", item="work", fresh=fresh)
+        engine.yield_items(tid, "work", child, roles=roles, author="claude-explorer")
+        engine.finish_run(tid, s["id"], "ok", session_id="s-first")
+        first = "s-first"
+    else:
+        out = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
+        first = out["session_id"]
+        engine.yield_items(tid, "work", child, roles=roles, author="claude-explorer")
+    yid = next(e["id"] for e in _state(engine, tid)["entries"] if e["action"] == "YIELD")
+    assert folded(_state(engine, tid))["work"]["yielding"] == yid
+    assert yield_return(_state(engine, tid), "work") is not None
+    if not queued:
+        engine.reply_task(tid, "Also check B.", item="work", fresh=fresh)
+    assert item_state(_state(engine, tid), "work") == "waiting"  # the child is not settled yet
+    assert Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec, item="try-a")["outcome"] == "ok"
+    engine.report_item(tid, "try-a", "A works.", roles=roles, author="claude-explorer", form={"answer": "A is fine"})
+    assert item_state(_state(engine, tid), "work") == "ready"
+    second = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec, item="work")
+    assert second["outcome"] == "ok"
+    t = _state(engine, tid)
+    assert folded(t)["work"].get("yielding") is None and yield_return(t, "work") is None
+    return tid, first, seen
+
+
+@pytest.mark.parametrize("queued", [False, True], ids=["while-waiting", "queued-before-yield"])
+def test_a_reply_and_a_yield_return_resume_one_turn_with_both(tmp_path, engine, project_root, queued):
+    tid, first, seen = _yield_and_reply(tmp_path, engine, project_root, queued=queued)
+    resume, sid, prompt = seen[-1]
+    assert resume is True and sid == first
+    assert '"try-a"' in prompt and "A is fine" in prompt and "Also check B." in prompt
+    assert prompt.index("A is fine") < prompt.index("Also check B.")  # causal order: return, then reply
+    started = [e for e in _state(engine, tid)["entries"] if e["action"] == AGENT_STARTED and e["item"] == "work"][-1]
+    assert started["work"]["yielded"] == ["try-a"] and started["work"]["reply"]
+    from blast.harness.runs import attempts_for_item
+    assert attempts_for_item(_state(engine, tid)["entries"], "work") == 1
+
+
+@pytest.mark.parametrize("queued", [False, True], ids=["while-waiting", "queued-before-yield"])
+def test_a_fresh_reply_with_a_yield_return_starts_a_new_session_with_both(tmp_path, engine, project_root, queued):
+    tid, first, seen = _yield_and_reply(tmp_path, engine, project_root, queued=queued, fresh=True)
+    resume, sid, prompt = seen[-1]
+    assert resume is False and sid != first
+    assert '"try-a"' in prompt and "A is fine" in prompt and "Also check B." in prompt
+    started = [e for e in _state(engine, tid)["entries"] if e["action"] == AGENT_STARTED and e["item"] == "work"][-1]
+    assert started["work"]["yielded"] == ["try-a"] and started["work"]["reply"] and started["resumed"] is False
+
+
+def test_a_legacy_board_yield_resumes_with_its_return(tmp_path, engine, project_root):
+    from blast.agents.prompting import worker_prompt
+    from blast.core.items import folded, yield_return
+    tid = _item_task(engine)
+    seen = []
+    spec = _spec("""import json, sys
+print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
+""", resume=False)
+    command = spec.command
+
+    def capture(ctx):
+        seen.append((ctx.resume, worker_prompt(ctx)))
+        return command(ctx)
+    spec.command = capture
+    roles = {EXPLORER: RoleTraits()}
+    form = {"fields": [{"name": "answer", "type": "text", "fill": "agent", "required": True}]}
+    Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
+    engine.yield_items(tid, "work", [Item("try-a", "Try A", EXPLORER, form=form)], roles=roles, author="claude-explorer")
+    legacy_board(tmp_path)
+    t = _state(engine, tid)
+    assert not any("yielding" in p["changes"] for p in t["patches"])  # the board holds no stored field
+    yid = next(e["id"] for e in t["entries"] if e["action"] == "YIELD")
+    assert folded(t)["work"]["yielding"] == yid and yield_return(t, "work") is not None
+    assert Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec, item="try-a")["outcome"] == "ok"
+    engine.report_item(tid, "try-a", "A works.", roles=roles, author="claude-explorer", form={"answer": "A is fine"})
+    legacy_board(tmp_path)
+    assert "try-a" in yield_return(_state(engine, tid), "work")
+    assert Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec, item="work")["outcome"] == "ok"
+    resume, prompt = seen[-1]
+    assert resume is True and '"try-a"' in prompt and "A is fine" in prompt
+    legacy_board(tmp_path)  # the resuming AGENT_STARTED's patch, without the field, still clears it
+    t = _state(engine, tid)
+    assert folded(t)["work"].get("yielding") is None and yield_return(t, "work") is None
+
+
 # -- t44: --resume reports Claude's cumulative session total; record the per-run delta ------------
 
 CUMULATIVE_AGENT = """import json, sys, os
@@ -1281,3 +1387,105 @@ def test_reconcile_skips_an_owned_run_until_released(engine):
     assert reconcile_runs(engine, tid, alive=DEAD, owned=owned) == 0
     live.release(key)  # the runner died without finishing (or the server restarted): reconciled
     assert reconcile_runs(engine, tid, alive=DEAD, owned=owned) == 1
+
+
+def test_runner_records_verbatim_prompt_snapshot(tmp_path, engine, project_root):
+    from blast.agents.prompting import item_work
+    from blast.core.items import items_of
+    tid = _item_task(engine)
+    cwd = str(project_root.resolve())
+    t = _state(engine, tid)
+    work = item_work(items_of(t["entries"])["work"], t)
+
+    def command(ctx):
+        return [sys.executable, "-c", 'import json, sys; print(json.dumps({"subtype": "success", "is_error": False, "result": "ok"}))',
+                "-p", "Exact prompt for work item."]
+
+    spec = RoleSpec(name=EXPLORER, author="claude-explorer", timeout=30.0, command=command, resume=False)
+    out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="work"), spec)
+    assert out["outcome"] == "ok"
+    started = next(e for e in _state(engine, tid)["entries"] if e.get("action") == "AGENT_STARTED" and e.get("item") == "work")
+    assert started["prompt_ref"] == f"refs/{tid}/work-1-prompt.md"
+    assert engine.resolve_ref_path(started["prompt_ref"]).read_text(encoding="utf-8") == "Exact prompt for work item.\n"
+
+
+# -- cumulative per-item git diffs across turns (docs/design/step-outputs-and-diff.md, Multi-turn items) --
+
+EDIT_AGENT = """
+import sys
+for path in sys.argv[1:]:
+    open(path, 'a').write(path + ' edit\\n')
+print('{}')
+"""
+
+
+def _git_repo(root):
+    _git(root, "init", "-q")
+    (root / "base.txt").write_text("base\n")
+    _git(root, "add", "base.txt")
+    _git(root, "commit", "-qm", "init")
+
+
+def _turn(engine, tmp_path, tid, root, item, *files):
+    assignment = RunAssignment(task=tid, cwd=str(root), work={"kind": "x"}, item=item)
+    script = EDIT_AGENT if files else "print('{}')"
+    out = agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec(script, *files) if files else _spec(script))
+    assert out["outcome"] == "ok", out
+    return _state(engine, tid)["entries"][-1]["data"].get("git")
+
+
+def _views(engine, tid, key):
+    """What the diff ref, step_gits (prompts and `bb show`) and /api/state (dashboard) say of ``key``."""
+    from blast.agents.prompting import step_gits
+    from blast.dashboard import replay_blackboard
+    entries = _state(engine, tid)["entries"]
+    view = next(t for t in replay_blackboard(engine.project)["tasks"] if t["id"] == tid)
+    item = next(i for i in view["items"] if i["key"] == key)
+    return step_gits(entries).get(key), item.get("git")
+
+
+@pytest.mark.parametrize("second", [("c.txt",), ()])
+def test_contiguous_turns_record_the_items_whole_diff(tmp_path, engine, project_root, second):
+    """Turn 1 edits A and B; Turn 2 (a reply turn, no other item in between) edits C or nothing:
+    the item's diff is T_0 -> T_2 everywhere, never Turn 2's delta alone."""
+    _git_repo(project_root)
+    tid = _item_task(engine)
+    g1 = _turn(engine, tmp_path, tid, project_root, "work", "a.txt", "b.txt")
+    g2 = _turn(engine, tmp_path, tid, project_root, "work", *second)
+    want = {"a.txt", "b.txt", *second}
+    assert {f["path"] for f in g2["files"]} == want and g2["base_tree"] == g1["base_tree"]
+    assert g2["turn_files"] == len(second) and not g2.get("merged")
+    diff = engine.resolve_ref_path(g2["diff_ref"]).read_text()
+    assert all(f"+{p} edit" in diff for p in want)
+    step, api = _views(engine, tid, "work")
+    assert set(step["files"]) == want and step["diff_ref"] == f"refs/{tid}/work.diff"
+    assert {f["path"] for f in api["files"]} == want and api["diff_ref"] == step["diff_ref"]
+    from blast.agents.prompting import diff_line
+    assert f"({len(want)} files" in diff_line(step)  # the line `bb show` prints
+
+
+@pytest.mark.parametrize("first,last", [((), ()), (("a.txt",), ("c.txt",)), ((), ("c.txt",)), (("a.txt",), ())])
+def test_disjoint_turns_across_a_yield_keep_only_the_items_own_changes(tmp_path, engine, project_root, first, last):
+    """Parent Turn 1 edits ``first``, a yielded child edits B, parent Turn 2 edits ``last``: the child's
+    diff holds B; the parent's holds only its own files and never B (none at all when it edited nothing)."""
+    _git_repo(project_root)
+    tid = _item_task(engine)
+    engine.add_items(tid, [Item("work/child", "Child", EXPLORER, parent="work")], roles={EXPLORER: RoleTraits()},
+                     author="claude-explorer")
+    _turn(engine, tmp_path, tid, project_root, "work", *first)
+    gc = _turn(engine, tmp_path, tid, project_root, "work/child", "b.txt")
+    g2 = _turn(engine, tmp_path, tid, project_root, "work", *last)
+    assert [f["path"] for f in gc["files"]] == ["b.txt"]
+    own = {*first, *last}
+    assert {f["path"] for f in g2["files"]} == own
+    step, api = _views(engine, tid, "work")
+    assert set(step["files"]) == own and {f["path"] for f in api["files"]} == own
+    if own:
+        diff = engine.resolve_ref_path(g2["diff_ref"]).read_text()
+        assert "b.txt" not in diff and all(f"+{p} edit" in diff for p in own)
+    else:
+        assert "diff_ref" not in step and not api.get("diff_ref")
+    if last:
+        assert g2["merged"] and g2["turn_diff_ref"] == f"refs/{tid}/work.turn-2.diff"
+        assert "+c.txt edit" in engine.resolve_ref_path(g2["turn_diff_ref"]).read_text()
+    assert set(_views(engine, tid, "work/child")[0]["files"]) == {"b.txt"}

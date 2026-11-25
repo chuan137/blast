@@ -3,7 +3,8 @@
 // server sends: the item's state comes from the server (items_view); the rest is read off the
 // records that carry the item key.
 
-import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runModelName, itemActions, planCost } from './board.js';
+import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runModelName, itemActions, planCost,
+  isDirectorItem, itemNextTargets, isHaltedItem, detourParents, logicalItemOrder } from './board.js';
 import { escapeHtml, splitSummary, cleanLead, renderRich, summaryText, summaryTitle, refsOfType } from './text.js';
 import { fmtClock, plural } from './format.js';
 
@@ -279,6 +280,7 @@ export function itemThread(task, key) {
     discussionBlocks.forEach(function(b, i) { b._di = i; });
     discussionBlocks.sort(function(a, b) { return ((a.seq || 0) - (b.seq || 0)) || (a._di - b._di); });
   }
+  const item = itemByKey(task, key);
   const outputSeq = primaryTurn
     ? (primaryTurn.finish && typeof primaryTurn.finish.seq === 'number' ? primaryTurn.finish.seq
       : primaryTurn.report && typeof primaryTurn.report.seq === 'number' ? primaryTurn.report.seq
@@ -287,14 +289,27 @@ export function itemThread(task, key) {
     : plainAnswer && typeof plainAnswer.seq === 'number' ? plainAnswer.seq
     : reportRec && typeof reportRec.seq === 'number' ? reportRec.seq
     : Number.MAX_SAFE_INTEGER;
-  const card = { primaryTurn: primaryTurn, priorAttempts: priorAttempts, yieldTurns: yieldTurns, outputSeq: outputSeq,
+  const hasTurnReply = !!(primaryTurn && (primaryTurn.report || primaryTurn.blocked));
+  const outputIsReply = hasTurnReply || !!plainAnswer || !!reportRec || !!(item && (item.state === 'done' || item.state === 'blocked'));
+  const outputTs = primaryTurn
+    ? ((primaryTurn.finish && primaryTurn.finish.timestamp) || (primaryTurn.report && primaryTurn.report.timestamp) || (primaryTurn.blocked && primaryTurn.blocked.timestamp) || primaryTurn.ts || 0)
+    : plainAnswer ? (plainAnswer.e.timestamp || 0)
+    : reportRec ? (reportRec.e.timestamp || 0)
+    : 0;
+  const outputAuthor = plainAnswer ? (plainAnswer.e.author || 'human')
+    : reportRec ? (reportRec.e.author || (human ? 'human' : (item && item.role) || 'agent'))
+    : primaryTurn ? (primaryTurn.role || primaryTurn.author || (item && item.role) || 'agent')
+    : (human ? 'human' : (item && item.role) || 'agent');
+  const card = { primaryTurn: primaryTurn, priorAttempts: priorAttempts, yieldTurns: yieldTurns,
+    outputSeq: outputSeq, outputTs: outputTs, outputAuthor: outputAuthor, outputIsReply: outputIsReply,
     output: primaryTurn ? { kind: 'turn', turn: primaryTurn }
       : plainAnswer ? { kind: 'reply', e: plainAnswer.e, text: plainAnswer.text, author: plainAnswer.e.author || '' }
       : reportRec ? { kind: 'report', e: reportRec.e, text: summaryText(reportRec.e.summary), author: reportRec.e.author || '' }
       : null };
   const discussionCount = discussionBlocks.filter(function(b) { return b.kind !== 'child' && isMessageBlock(b); }).length;
+  const messageCount = discussionBlocks.filter(isMessageBlock).length + (outputIsReply ? 1 : 0);
   return { key: key, brief: brief, turns: turns, replies: replies, blocks: blocks, comments: comments,
-    card: card, discussionBlocks: discussionBlocks, messageCount: discussionBlocks.filter(isMessageBlock).length,
+    card: card, discussionBlocks: discussionBlocks, outputIsReply: outputIsReply, messageCount: messageCount,
     childCount: childItems.length, discussionCount: discussionCount,
     // the comment turn in flight, the failed one that is the latest attempt, the conclusion the last agent comment proposes
     commentRunning: lastComment && lastComment.running ? lastComment : null,
@@ -379,6 +394,9 @@ export function threadCounts(task) {
     const th = itemThread(task, k);
     c.count = th.messageCount;
     c.discussionCount = th.discussionCount;
+    c.outputReply = th.outputIsReply;
+    c.outputAuthor = th.card.outputAuthor || '';
+    if (th.outputIsReply && th.card.outputTs) c.lastTs = Math.max(c.lastTs, th.card.outputTs);
     c.children = th.discussionBlocks.filter(function(b) { return b.kind === 'child'; }).map(function(b) { return b.item; });
     th.discussionBlocks.forEach(function(b) { if (b.kind === 'child' && b.ts) c.lastTs = Math.max(c.lastTs, b.ts); });
   });
@@ -761,6 +779,34 @@ export function timelineSummary(task) {
   return parts.join(' · ');
 }
 
+// The docked Task Composer on the main timeline (docs/design/interactive-planner.md §3.6): what the footer says,
+// the play/pause drive buttons (each a /api/tasks/config change), whether the box shows, and the drained strip.
+// { state: 'interactive' | 'auto' | 'paused' | 'closed', status, placeholder, input, drive: [{ act, label, change, kind }],
+//   drained: bool, buttons: composer buttons }
+export function taskDockModel(task) {
+  const run = (task && task.run) || 'running';
+  const auto = !!(task && task.auto);
+  const busy = itemsOf(task).some(function(it) { return !DIRECTOR_ROLES[it.role] && (it.state === 'running' || it.state === 'ready' || it.state === 'waiting'); });
+  const send = [{ act: 'send', label: 'Send', kind: 'primary' }, { act: 'fresh', label: 'Start fresh', kind: 'ghost' }];
+  if (run === 'closed') {
+    return { state: 'closed', status: 'Closed · ' + ((task && task.outcome) || 'RESOLVED'), placeholder: '', input: false, buttons: [], drained: false,
+      drive: [{ act: 'resume', label: 'Resume', change: { state: 'resume', auto: false }, kind: 'primary' }] };
+  }
+  if (run === 'paused') {
+    return { state: 'paused', status: 'Paused · nothing new starts', placeholder: '', input: false, buttons: [], drained: false,
+      drive: [{ act: 'resume', label: '▶ Resume', change: { state: 'resume', auto: false }, kind: 'primary' },
+        { act: 'auto', label: '▶ Auto', change: { state: 'resume', auto: true }, kind: '' }] };
+  }
+  if (auto) {
+    return { state: 'auto', status: 'Planner · Auto driving', placeholder: 'Message planner… (queues after current turn)', input: true, buttons: send, drained: false,
+      drive: [{ act: 'pause-auto', label: '⏸ Pause auto', change: { auto: false }, kind: '' }] };
+  }
+  const drive = [{ act: 'auto', label: '▶ Auto', change: { auto: true }, kind: '' }];
+  if (busy) drive.push({ act: 'pause', label: 'Pause', change: { state: 'pause' }, kind: '' });
+  return { state: 'interactive', status: 'Planner · Interactive', placeholder: 'Message planner… (@item, [[ref]])', input: true, buttons: send,
+    drained: !!(task && task.drained_waiting), drive: drive };
+}
+
 // The main timeline, compact: a "Plan" line per planner report, then two lines per work item.
 // [{ kind: 'plan', key, text } | { kind: 'item', key, title, role, st, mark, meta, preview, tone, count, open }]
 export function compactTimeline(task, openKey) {
@@ -775,12 +821,20 @@ export function compactTimeline(task, openKey) {
     if (r && r.item && r.started_at && (!firstRun[r.item] || r.started_at < firstRun[r.item])) firstRun[r.item] = r.started_at;
   });
   const title = function(k) { const i = itemByKey(task, k); return i ? i.title || k : k; };
-  const rows = its.filter(function(it) { return it.state !== 'dropped' || it.key === openKey; }).map(function(it) {
+  const detours = detourParents(task);
+  const visible = its.filter(function(it) {
+    if (it.key === openKey) return true;
+    if (it.state === 'dropped' || isDirectorItem(it)) return false;
+    return true;
+  });
+  const ordered = logicalItemOrder(task, visible, detours);
+  const rows = ordered.map(function(it) {
     const c = counts[it.key] || { count: 0, queued: 0 };
     if (DIRECTOR_ROLES[it.role] && it.key !== openKey) {
       return { kind: 'plan', key: it.key, text: it.title || it.key, st: storyState(it) };
     }
     const st = storyState(it);
+    const detourOf = !it.parent ? (detours[it.key] || '') : '';
     let preview = '', tone = '';
     if (it.role === 'human' && it.waits_for) { /* flagged on the row: it asks you */ }
     else if (it.waits_for === 'answer' && it.question) { preview = 'Asks: ' + it.question; tone = 'amber'; }
@@ -791,7 +845,7 @@ export function compactTimeline(task, openKey) {
       const left = (it.after || []).filter(function(k) { const d = itemByKey(task, k); return !d || d.state !== 'done'; });
       preview = left.length ? 'waits for ' + left.map(title).join(', ') : 'waiting';
     } else if (it.state === 'ready') preview = 'ready to start';
-    const meta = st === 'running' ? 'working' : st === 'planned' ? (it.state === 'ready' ? 'ready' : 'planned')
+    const meta = st === 'running' ? 'working' : st === 'planned' ? (it.state === 'ready' ? 'ready' : it.state === 'staged' ? 'staged' : 'planned')
       : firstRun[it.key] ? fmtClock(firstRun[it.key]) : lastTs[it.key] ? fmtClock(lastTs[it.key]) : '';
     const verdict = st === 'done' && it.role !== 'human' ? rowVerdict(it) : null;
     const owes = st !== 'done' && st !== 'dropped' && it.role !== 'human' && it.form
@@ -805,14 +859,18 @@ export function compactTimeline(task, openKey) {
       const left = (it.after || []).filter(function(k) { const d = itemByKey(task, k); return !d || d.state !== 'done'; });
       if (left.length) facts.push({ k: 'after', v: 'after ' + left.join(', ') });
     }
+    const g = it.git;
+    const diff = g && g.diff_ref && ((g.files || []).length || g.added || g.deleted)
+      ? { item: it.key, files: plural((g.files || []).length, 'file'), added: g.added || 0, deleted: g.deleted || 0 } : null;
     return {
       // accept: a planned item says what it will check; once it works or ends, no text under its title
       // a question is the agent's to the person: no 'human' role pill
       kind: 'item', key: it.key, title: it.title || it.key, role: it.role === 'human' ? '' : it.role || 'agent', st: st, meta: meta,
       preview: preview.replace(/`/g, ''), tone: tone, count: c.count, open: it.key === openKey,
       question: it.role === 'human',  // its marker is the question badge: ? while open, ✓ once resolved
-      group: it.group || '', accept: st === 'done' || st === 'blocked' || st === 'running' ? '' : acceptLine(it), parent: it.parent || '',
-      verdict: verdict, owes: owes, facts: facts,
+      group: it.group || '', accept: st === 'done' || st === 'blocked' || st === 'running' ? '' : acceptLine(it),
+      parent: it.parent || detourOf, detour: !!detourOf,
+      verdict: verdict, owes: owes, facts: facts, diff: diff,
     };
   });
   return nestRows(groupRows(rows));
@@ -888,6 +946,126 @@ export function threadArtifacts(it, thread) {
   thread.replies.forEach(function(r) {
     r.parts.forEach(function(p) { if (p.kind === 'quote' && p.src) add(p.src.split(' · ')[0], 'quoted'); });
     refsOfType(r.refs, 'file').forEach(function(path) { add(path, 'cited'); });
+  });
+  return out;
+}
+
+// Input context handed to an item (or task): recorded prompt snapshots, declared source file refs
+// (item refs, locked creator file inputs, task refs), and upstream `after` items.
+// [{ kind: 'prompt'|'ref'|'after', path?, key?, label, note }]
+export function inputContext(task, openKey) {
+  if (!task) return [];
+  const out = [], seenPath = {}, seenKey = {};
+  const addFile = function(kind, path, note) {
+    const p = String(path || '').trim();
+    if (!p || seenPath[p]) return;
+    seenPath[p] = 1;
+    out.push({ kind: kind, path: p, label: p.split('/').pop(), note: note || '' });
+  };
+  if (openKey) {
+    const it = itemByKey(task, openKey);
+    if (!it) return [];
+    // Recorded verbatim prompt snapshots (newest first)
+    const prompts = eventsOf(task).filter(function(e) {
+      return e.action === 'AGENT_STARTED' && e.item === openKey && e.prompt_ref;
+    });
+    prompts.slice().reverse().forEach(function(e, idx) {
+      const n = prompts.length - idx;
+      addFile('prompt', e.prompt_ref, prompts.length > 1 ? 'prompt #' + n : 'prompt');
+    });
+    // Upstream `after` items and active `next` activators (so staged steps show which step unlocks them)
+    (it.after || []).forEach(function(depKey) {
+      if (!depKey || seenKey[depKey]) return;
+      seenKey[depKey] = 1;
+      const dep = itemByKey(task, depKey);
+      out.push({ kind: 'after', key: depKey, label: (dep && dep.title) || depKey, note: 'after' });
+    });
+    itemsOf(task).forEach(function(u) {
+      if (!u || u.key === openKey || u.state === 'dropped' || seenKey[u.key]) return;
+      const chosen = itemNextTargets(u.next_chosen).indexOf(openKey) >= 0;
+      const pendingNext = it.state === 'staged' && !isHaltedItem(u) && itemNextTargets(u.next).indexOf(openKey) >= 0;
+      if (chosen || pendingNext) {
+        seenKey[u.key] = 1;
+        out.push({ kind: 'after', key: u.key, label: u.title || u.key, note: 'next' });
+      }
+    });
+    // Declared source file refs on the item
+    (it.refs || []).forEach(function(r) {
+      if (r && r.type === 'file' && r.value) addFile('ref', r.value, r.relation || 'ref');
+    });
+    // Creator-locked input file fields on the form
+    if (it.form && Array.isArray(it.form.fields)) {
+      it.form.fields.forEach(function(f) {
+        if (!f || f.fill !== 'creator' || f.type !== 'ref') return;
+        const vals = Array.isArray(f.value) ? f.value : (f.value ? [f.value] : []);
+        vals.forEach(function(v) {
+          if (typeof v === 'string' && !/^(https?:|t\d|e_)/.test(v)) addFile('ref', v, f.name);
+        });
+      });
+    }
+    // Task-level source file refs (inherited context)
+    (task.refs || []).forEach(function(r) {
+      if (r && r.type === 'file' && r.value) addFile('ref', r.value, r.relation || 'task');
+    });
+    return out;
+  }
+  (task.refs || []).forEach(function(r) {
+    if (r && r.type === 'file' && r.value) addFile('ref', r.value, r.relation || 'spec');
+  });
+  return out;
+}
+
+// Output of the open item (or whole task on main view): its diff entry (if any) + its own non-diff
+// artifacts. Does not include other items' artifacts when an item is selected.
+// [{ kind: 'diff', item, files, added, deleted } | { kind: 'file', path, label, note, fileKind }]
+export function outputContext(task, openKey, artifacts) {
+  const out = [];
+  const arts = (artifacts || []).filter(function(a) { return !a.diff; });
+  if (openKey) {
+    const it = task ? itemByKey(task, openKey) : null;
+    const g = it && it.git;
+    if (g && g.diff_ref && ((g.files || []).length || g.added || g.deleted)) {
+      out.push({ kind: 'diff', item: it.key, files: plural((g.files || []).length, 'file'), added: g.added || 0, deleted: g.deleted || 0 });
+    }
+    arts.filter(function(a) { return a.item === openKey; }).forEach(function(a) {
+      const label = a.path.split('/').pop();
+      const note = a.kind === 'log' ? 'log' : /handoff/.test(a.path) ? 'handoff' : '';
+      out.push({ kind: 'file', path: a.path, label: label, note: note, fileKind: a.kind || 'file' });
+    });
+    return out;
+  }
+  if (task) {
+    const by = {};
+    let pick = null;
+    itemsOf(task).forEach(function(it) {
+      if (DIRECTOR_ROLES[it.role] || !(it.git && it.git.diff_ref && (it.git.files || []).length)) return;
+      if (task.worktree || task.merge) pick = it;
+      else (it.git.files || []).forEach(function(f) {
+        const p = typeof f === 'string' ? f : f && f.path;
+        if (!p) return;
+        if (!by[p]) by[p] = { added: 0, deleted: 0 };
+        by[p].added += (typeof f === 'object' && f ? f.added || 0 : 0);
+        by[p].deleted += (typeof f === 'object' && f ? f.deleted || 0 : 0);
+      });
+    });
+    if (pick) {
+      Object.keys(by).forEach(function(k) { delete by[k]; });
+      (pick.git.files || []).forEach(function(f) {
+        const p = typeof f === 'string' ? f : f && f.path;
+        if (p) by[p] = { added: typeof f === 'object' && f ? f.added || 0 : 0, deleted: typeof f === 'object' && f ? f.deleted || 0 : 0 };
+      });
+    }
+    const keys = Object.keys(by);
+    if (keys.length) {
+      out.push({
+        kind: 'diff', item: '', files: plural(keys.length, 'file'),
+        added: keys.reduce(function(n, k) { return n + by[k].added; }, 0),
+        deleted: keys.reduce(function(n, k) { return n + by[k].deleted; }, 0),
+      });
+    }
+  }
+  arts.forEach(function(a) {
+    out.push({ kind: 'file', path: a.path, label: a.path.split('/').pop(), note: a.item || '', fileKind: a.kind || 'file' });
   });
   return out;
 }

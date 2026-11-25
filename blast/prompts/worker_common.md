@@ -123,9 +123,9 @@ Format every output for a human reader who scans in 3 seconds, reads key points
 in 15 seconds, and drills into evidence on demand:
 
 1. **Sub-items (`yield` / `--add`)**: an item is declared like a task.
-   - `title`: a short, scannable line (at most ~80 chars).
-   - `goal`: the full context and instructions.
-   - `constraints`: the checkable acceptance criteria, one per entry.
+   - `title`: a short, scannable line (max 120 chars; aim for ~80).
+   - `goal`: concise context and instructions (max 1500 chars; break into short paragraphs or `- ` bullets of max 400 chars each; put long specs in a file cited via `refs`).
+   - `constraints`: single-line checkable acceptance criteria, one per entry (max 240 chars each, max 1500 chars total).
    - `refs` (optional): typed source refs, `[{"type": "file", "value": "docs/x.md", "relation": "spec"}]`.
 2. **Multi-sentence form fields and `--attach "<text>"`**:
    - Whenever a text field or inline attachment has more than 2 sentences, use

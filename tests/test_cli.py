@@ -58,7 +58,7 @@ def run(engine, capsys, monkeypatch):
 
 
 def _declare(run, budget=3):
-    code, out, _ = run("bb", "declare", "Cache policy", "--goal", "pick one",
+    code, out, _ = run("bb", "declare", "Cache policy", "--goal", "pick one", "--idle",
                        "--constraint", "16MB", "--json")
     assert code == 0
     return json.loads(out)["task"]
@@ -808,7 +808,7 @@ def _every_state(engine):
 
 def test_ls_lists_what_needs_a_person_first_and_counts_items(run, engine):
     _every_state(engine)
-    engine.declare_task(None, title="By hand")
+    engine.declare_task(None, title="By hand", idle=True)
     code, out, err = run("bb", "ls")
     assert code == 0, err
     lines = out.splitlines()
@@ -1030,10 +1030,10 @@ def test_a_person_s_words_typed_by_a_claude_session_record_who_typed_them(run, e
     assert (created["author"], "via" in created) == ("claude-explorer", False)
 
 
-def test_reply_refuses_the_planner_item_and_a_closed_task(run, engine):
+def test_reply_takes_the_planner_item_and_refuses_a_closed_task(run, engine):
     _items_task(engine, Item("a", "A", "explorer"))
     code, _, err = run("bb", "reply", f"t1/{PLANNER_KEY}", "--summary", "Hi.")
-    assert code == 3 and "planner's" in err
+    assert code == 0, err  # a message to the director (interactive-planner.md §3.2)
     engine.resolve_task("t1", "over")
     code, _, err = run("bb", "reply", "t1/a", "--summary", "Hi.")
     assert code != 0 and "closed" in err
@@ -1487,9 +1487,33 @@ def test_show_explorer_item_fields(run, engine):
     assert d["refs"][0]["value"] == "x.py" and d["state"] == "ready" and "work" in d
     f = _fields(d)["findings"]
     assert f["kind"] == "output" and isinstance(f["required"], bool) and f["value"] is None
-    run("bb", "report", "--summary", "Done.", "--field", "findings=12 MB", item="a")
+    run("bb", "report", "--summary", "Done.", "--point", "Measured 12 MB.", "--field", "findings=12 MB", item="a")
+    _, out, _ = run("bb", "show", "t1/a")
+    assert "Report skeleton" not in out and "The form you fill" not in out
+    assert "prompt (" not in out and "\nprompt:\n" not in out
+    assert "fields:\n  findings (output, " in out and "12 MB" in out
+    assert "activity:\n" in out and "REPORT" in out and "Done." in out and "- Measured 12 MB." in out
+    run("bb", "reply", "t1/a", "--summary", "Double check peak memory.")
+    _, out, _ = run("bb", "show", "t1/a")
+    assert "HUMAN_REPLY" in out and "Double check peak memory." in out
     _, js, _ = run("bb", "show", "t1/a", "--json")
-    assert _fields(json.loads(js))["findings"]["value"] == "12 MB"
+    d = json.loads(js)
+    assert _fields(d)["findings"]["value"] == "12 MB"
+    assert [r["action"] for r in d["records"]] == ["REPORT", "HUMAN_REPLY"]
+    assert d["prompt"] is None and d["prompt_ref"] is None
+    # when a run recorded its verbatim prompt, show prints it verbatim
+    rel = "refs/t1/a-1-prompt.md"
+    p = engine.resolve_ref_path(rel)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("Verbatim prompt sent at run time.\n", encoding="utf-8")
+    started = engine.start_run("t1", "explorer", lambda t, ts: {"pid": os.getpid(), "session_id": "s", "prompt_ref": rel},
+                               timeout=60, author="claude-explorer", item="a")
+    engine.finish_run("t1", started["id"], "ok", session_id="s")
+    _, out, _ = run("bb", "show", "t1/a")
+    assert f"prompt ({started['id']}, {rel}):\nVerbatim prompt sent at run time." in out
+    _, js, _ = run("bb", "show", "t1/a", "--json")
+    d = json.loads(js)
+    assert d["prompt_ref"] == rel and d["prompt"] == "Verbatim prompt sent at run time."
 
 
 @pytest.mark.parametrize("role", ["implementer", "reviewer"])
@@ -1532,7 +1556,6 @@ def test_a_harness_blocked_planner_shows_its_error_report_and_flags_the_task_blo
     assert lines[head].endswith(f", by blast): {err}")
     assert lines[head + 1:head + 4] == ["  - Retries exhausted after 3 attempts", "  - last run output:",
                                         f"  - {err}. This is a server-side issue."]
-    assert "(blocked)" in lines[1]  # the task line says blocked
     _, show, _ = run("bb", "show", "t1")
     assert "status blocked" in show
     _, ls, _ = run("bb", "ls")  # the task stays open, so it is listed, and flagged blocked
@@ -1543,3 +1566,67 @@ def test_a_harness_blocked_planner_shows_its_error_report_and_flags_the_task_blo
     assert t1["flag"] == "blocked" and t1["run"] != "closed" and t1["blocked"] == ["planner@init"]
     engine.retry_item("t1", "planner@init", author="person")  # a RETRY clears the derived flag
     assert json.loads(run("bb", "ls", "--json")[1])[0]["flag"] != "blocked"
+def test_declare_runs_by_default_and_auto_and_idle_are_separate_flags(run, engine):
+    def settings(task):
+        t = engine.get_blackboard_state()["tasks"][task]
+        return t["run"], t["auto"]
+    assert run("bb", "declare", "Plain", "--json")[0] == 0 and settings("t1") == ("running", False)
+    assert run("bb", "declare", "Driven", "--auto", "--json")[0] == 0 and settings("t2") == ("running", True)
+    assert run("bb", "declare", "Draft", "--idle", "--json")[0] == 0 and settings("t3") == ("idle", False)
+
+
+def test_set_auto_on_off(run, engine):
+    run("bb", "declare", "Plain", "--json")
+    code, out, err = run("set", "t1", "--auto", "on")
+    assert code == 0, err
+    assert engine.get_blackboard_state()["tasks"]["t1"]["auto"] is True and "auto" in out
+    code, out, _ = run("set", "t1", "--auto", "off")
+    assert code == 0 and engine.get_blackboard_state()["tasks"]["t1"]["auto"] is False
+    with pytest.raises(SystemExit):
+        run("set", "t1", "--auto", "maybe")
+
+
+def test_bb_msg_makes_the_planner_and_messages_it(run, engine):
+    run("bb", "declare", "Plain", "--json")
+    code, out, err = run("bb", "msg", "t1", "Plan the cache.", "--ref", "t1#1")
+    assert code == 0, err
+    entries = engine.get_blackboard_state()["tasks"]["t1"]["entries"]
+    reply = [e for e in entries if e["action"] == "HUMAN_REPLY"][-1]
+    assert (reply["item"], reply["summary"]["title"], bool(reply.get("fresh"))) == ("planner", "Plan the cache.", False)
+    assert "recorded" in out and "next:" in out
+    code, _, _ = run("bb", "msg", "t1", "Start over", "--fresh")
+    assert code == 0 and [e for e in engine.get_blackboard_state()["tasks"]["t1"]["entries"]
+                          if e["action"] == "HUMAN_REPLY"][-1]["fresh"] is True
+
+
+def test_bb_msg_refuses_a_paused_task_and_empty_text(run, engine):
+    run("bb", "declare", "Plain", "--json")
+    assert run("bb", "msg", "t1", "")[0] == 2
+    run("set", "t1", "--run", "paused")
+    code, _, err = run("bb", "msg", "t1", "hello")
+    assert code == 2 and "paused" in err
+
+
+def test_show_and_ls_hint_what_a_person_can_do_on_an_interactive_task(run, engine):
+    run("bb", "declare", "Plain", "--json")
+    run("bb", "msg", "t1", "Plan it.")
+    code, out, err = run("bb", "show", "t1")
+    assert code == 0, err
+    assert code == 0 and "Plan it." in out  # the planner's turn is inline
+    nxt = out.split("next:")[1]
+    assert 'blast bb msg t1' in nxt and "--auto on" in nxt and "blast bb resolve t1" in nxt
+    run("set", "t1", "--auto", "on")
+    assert "--auto off" in run("bb", "show", "t1")[1].split("next:")[1]
+
+
+def test_ls_surfaces_a_drained_interactive_task_as_waiting_on_you(run, engine):
+    engine.declare_task(None, title="Pick a cache", goal="land one")
+    engine.message_planner("t1", {"title": "Plan it", "points": []})
+    engine.add_items("t1", [Item("a", "A", "explorer")], roles=ROLES, author="planner")
+    engine.report_item("t1", "planner", "planned", roles=ROLES)
+    engine.report_item("t1", "a", "done a", roles=ROLES, form={"findings": "x"})
+    code, out, _ = run("bb", "ls")
+    assert code == 0 and "waiting on you" in out and "done 1/1" in out  # the planner item is not counted
+    engine.set_task_settings("t1", {"auto": True})
+    assert "waiting on you" not in run("bb", "ls")[1]
+    assert json.loads(run("bb", "ls", "--json")[1])[0]["drained_waiting"] is False

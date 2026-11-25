@@ -37,3 +37,18 @@ def pair_runs(entries: Sequence[Dict[str, Any]], *, item: Optional[str] = None) 
     if item is not None:
         runs = [run for run in runs if run["started"].get("item") == item]
     return runs
+
+
+def item_gits(entries: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Each work item's git summary: the ``data.git`` of its latest finished run that carries one
+    (``runner._record_git`` writes it cumulative over the item's turns: docs/design/step-outputs-and-diff.md).
+
+    The one reader behind ``prompting.step_gits``, the CLI and the dashboard. A later run that
+    changed nothing (no ``diff_ref``) and is not cumulative (no ``turn_files``: a board written
+    before cumulative diffs) does not replace an earlier run's diff."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for run in pair_runs(entries):
+        key, g = run["started"].get("item"), ((run["finished"] or {}).get("data") or {}).get("git")
+        if isinstance(key, str) and isinstance(g, dict) and (g.get("diff_ref") or "turn_files" in g or key not in out):
+            out[key] = g
+    return out

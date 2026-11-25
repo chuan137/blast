@@ -40,7 +40,7 @@ for (let i = 0; i < 100 && !last; i++) await new Promise(r => setTimeout(r, 20))
 for (const k of Object.getOwnPropertyNames(w)) if (!(k in globalThis) && ['function', 'object'].includes(typeof w[k])) globalThis[k] = w[k];
 
 // text that depends on the clock, locale or time zone is not part of the structure
-const DYNAMIC = /(^|\s)(msg-time|day-sep|ac-meta)(\s|$)/;
+const DYNAMIC = /(^|\s)(msg-time|msg-reply-time|day-sep|ac-meta)(\s|$)/;
 // Adjacent text nodes read as one (a component may draw "a b" as two nodes)
 function kids(node, dyn) {
   const out = []; let text = null;
@@ -144,15 +144,14 @@ if (spec) {
   assert.equal(you.querySelector('.msg-actions'), null, 'no Resolve / Reject on the timeline');
   assert.equal(you.querySelector('.msg-tools'), null, 'and no second reply button');
   const btn = you.querySelector('.msg-main');
-  const chip = you.querySelector('.msg-chip.is-replies');
-  assert.ok(!chip || /^\d+ repl(y|ies)$/.test(chip.textContent.trim()), 'a waiting item shows its reply count as a chip, or none yet');
-  assert.equal(you.querySelector('.msg-replies'), null, 'no separate replies row');
+  const replyCount = you.querySelector('.msg-replies .msg-reply-count');
+  assert.ok(!replyCount || /^\d+ repl(y|ies)$/.test(replyCount.textContent.trim()), 'a waiting item shows its reply count in the reply bar, or none yet');
   const k = you.dataset.eid.replace('item:', '');
   btn.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
   assert.equal(w.location.hash, '#t_plan/' + k, 'the item thread opens');
   const dockBox = w.document.querySelector('#item-dock textarea');
   // a "Reply" link opens the thread with the cursor in the composer; a comment-count link just opens it
-  const focuses = !chip;
+  const focuses = !replyCount;
   assert.ok(dockBox, 'the thread docks its composer');
   assert.ok(!focuses || w.document.activeElement === dockBox, 'a Reply link puts the cursor in the composer');
   w.closeItem(); await settle();
@@ -212,6 +211,26 @@ assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
   assert.equal(posted[0][1].item, k); assert.equal(posted[0][1].summary, 'also check the edge case');
   w.fetch = realFetch;
   w.closeItem(); await settle();
+}
+
+{
+  // 10. task brief renders rich Markdown and folds long goals with a persisted toggle
+  w.selectTask('t_plan'); await settle();
+  const goalEl = w.document.getElementById('task-brief-text');
+  const toggleBtn = w.document.getElementById('task-brief-goal-toggle');
+  assert.ok(goalEl.querySelector('.rich p'), 'short task goal renders via renderRich');
+  assert.ok(toggleBtn.classList.contains('hidden'), 'short task goal has no fold toggle');
+  const tPlan = state.tasks.find(t => t.id === 't_plan');
+  const origGoal = tPlan.goal;
+  tPlan.goal = 'Fix `add()` perf:\n\n- ' + 'a'.repeat(220) + '\n- ' + 'b'.repeat(220);
+  w.renderTaskHeader(); await settle();
+  assert.equal(goalEl.querySelector('code').textContent, 'add()', 'inline code renders in task goal');
+  assert.equal(goalEl.querySelectorAll('li').length, 2, 'markdown list renders in task goal');
+  assert.ok(!toggleBtn.classList.contains('hidden') && goalEl.classList.contains('is-folded'), 'long goal folds by default');
+  toggleBtn.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
+  assert.ok(!goalEl.classList.contains('is-folded') && w.blastUI.store.expand.peek('goal:t_plan') === true, 'toggle expands and persists');
+  tPlan.goal = origGoal;
+  w.renderTaskHeader(); await settle();
 }
 
 {

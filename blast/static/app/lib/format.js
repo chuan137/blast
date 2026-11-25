@@ -43,7 +43,10 @@ export function shortAge(ts) {
   return Math.round(s / (86400 * 30)) + 'mo';
 }
 
-export function plural(n, w) { return n + ' ' + w + (n === 1 ? '' : 's'); }
+export function plural(n, w) {
+  if (n === 1) return '1 ' + w;
+  return n + ' ' + (/[^aeiou]y$/i.test(w) ? w.slice(0, -1) + 'ies' : w + 's');
+}
 
 export function fmtClock(ts) {
   return ts ? new Date(ts * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : '';

@@ -70,7 +70,7 @@ def test_match_task_rules():
 # --------------------------------------------------------------------------- engine
 
 def test_message_ids_have_no_gaps_when_events_interleave(engine):
-    assert engine.declare_task(None, title="Cache policy") == "t1#1"
+    assert engine.declare_task(None, title="Cache policy", idle=True) == "t1#1"
     assert engine.tag_task("t1", add=["perf"]) == "t1#2"
     assert engine.checkpoint_task("t1", "first") == "t1.1"
     assert engine.checkpoint_task("t1", "second") == "t1.2"
@@ -250,15 +250,15 @@ def run(engine, capsys, monkeypatch):
 
 
 def test_cli_ls_shows_a_task_by_its_number(run, engine):
-    engine.declare_task("t1", title="Claimed")
+    engine.declare_task("t1", title="Claimed", idle=True)
     code, out, _ = run("bb", "ls")
     assert out.startswith("t1  ") and "Claimed" in out
 
 
 def test_cli_declares_numbered_tasks_and_finds_them(run, engine, tmp_path):
-    engine.declare_task("t1", title="Written cache task")
+    engine.declare_task("t1", title="Written cache task", idle=True)
     engine.checkpoint_task("t1", "LRU")
-    code, out, _ = run("bb", "declare", "Readable ids", "--goal", "t", "--json")
+    code, out, _ = run("bb", "declare", "Readable ids", "--goal", "t", "--idle", "--json")
     assert code == 0 and json.loads(out)["task"] == "t2" and json.loads(out)["id"] == "t2#1"
 
     for query in ("t2", "#2", "2", "readable"):

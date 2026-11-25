@@ -29,7 +29,14 @@ Both series are per task and independent. The id field is `id` (replaces `entry_
 ### Messages (`kind: "msg"`)
 
 REPORT, BLOCKED, YIELD, HUMAN_REPLY, CHECKPOINT, RESOLVE_TASK (carries the `outcome` and the conclusion; Task state and settings below), and the
-work-item messages ITEM, DROP, RETRY (the set is `MESSAGE_ACTIONS` in `blast/core/common.py`).
+work-item messages ITEM, DROP, RETRY, WAKE (the set is `MESSAGE_ACTIONS` in `blast/core/common.py`).
+
+`WAKE` is the harness's turn for the task's director: `item` is the director's key (`planner` or `chair`),
+`author` is `blast`, `why` is `{kind, blocked, dead_ends, challenged, basis_id}`, `final` is true for an
+over-budget closing turn, and the `summary` names the reason. A person's counterpart is `HUMAN_REPLY` on the
+same item (`blast bb msg`, `POST /api/tasks/message`). Both write the director's ITEM first when the task has
+none yet, in the same locked write, and both reopen it to `ready`. A `WAKE` whose `basis_id` the director's
+last `WAKE` already has writes nothing.
 The turn-based kinds (PROPOSE, SPIKE_RESULT, CRITIQUE, DECIDER_CHECK, COMPACT_SUMMARY), the
 ASK / APPROVE / RESOLVE / HOLD / RELEASE records and the TASK_SETTINGS and HARNESS_STEP events are
 not written and not read: `new_record` refuses them and no reader folds them.
@@ -65,15 +72,21 @@ A task is in exactly one state, `run`, kept in its `settings.json` beside the bo
 
 | `run` | meaning | entered by |
 |---|---|---|
-| `idle` | declared; nothing starts, so items can be added first | declaring without `--auto`; a person's `set --run idle` |
-| `running` | the scheduler starts ready items and wakes the director | declaring with `--auto`; a person's `set --run running` |
+| `idle` | declared; nothing starts, so items can be added first | declaring with `--idle`; a person's `set --run idle` |
+| `running` | the scheduler starts ready items and pending director turns | declaring (the default); a person's `set --run running` |
 | `paused` | nothing new starts; runs in flight finish | a person's `set --run paused` |
 | `closed` | the task has ended; nothing new starts; runs in flight finish | `RESOLVE_TASK`, and nothing else |
 
+`auto` (`true` / `false`, default `false`) is a second, independent setting. It decides whether `on_idle`
+wakes the director by itself when the task starts, drains or is stuck; it never changes what `run` allows.
+Only a person sets it (`declare --auto`, `blast set --auto on|off`, the dashboard's Auto control).
+A task that is `running` with `auto: false` waits for a person whenever it drains; it is never closed behind
+their back.
+
 While `run` is `closed`, the file also holds `outcome` (`RESOLVED`, `ABANDONED` or
 `BUDGET_LIMITED`): how the task ended. A closed task's file reads, for example,
-`{"run": "closed", "outcome": "BUDGET_LIMITED", "max_cost_usd": 70.0, "director": "planner"}`.
-The same file holds the knobs: `max_cost_usd`, `max_attempts`, `director`, `models`.
+`{"run": "closed", "outcome": "BUDGET_LIMITED", "auto": false, "max_cost_usd": 70.0, "director": "planner"}`.
+The same file holds the knobs: `auto`, `max_cost_usd`, `max_attempts`, `director`, `models`.
 
 - **The file is the truth; the board keeps the history.** Every write to `settings.json` is
   copied onto the board record that caused it: `TASK_CREATED` for the settings a task starts with,
@@ -92,10 +105,10 @@ The same file holds the knobs: `max_cost_usd`, `max_attempts`, `director`, `mode
   task. Only a person leaves `closed`, with `set --run running|paused|idle` or the dashboard's
   Resume: the same change that resumes a paused task.
 - **Readers ask the file only.** "Open" means `run != "closed"`; the scheduler starts work only when
-  `run == "running"`. `/api/state` gives each task `run` and `outcome` (`null` unless closed).
+  `run == "running"`, and `on_idle` wakes the director by itself only when `auto` is also true. `/api/state` gives each task `run` and `outcome` (`null` unless closed).
   `bb ls`, `bb show` and the dashboard label a closed task the same way: `closed · <OUTCOME>`.
 - **Removed:** the task field `status`, the value `EXPLORING`, `changes.status` on `TASK_UPDATED`,
-  the reopening branch of the fold, the dashboard's derived `auto`, and the turn budget
+  the reopening branch of the fold, the dashboard's old derived `auto` (now the stored setting), and the turn budget
   (`budget_max_turns`), whose turn-based tasks are gone.
 
 ### Rules

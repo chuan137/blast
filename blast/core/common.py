@@ -87,19 +87,27 @@ ITEM_UPDATED = "ITEM_UPDATED"  # where a work item is now: a patch of its stored
 EVENT_ACTIONS = frozenset({TASK_CREATED, TASK_UPDATED, AGENT_STARTED, AGENT_FINISHED, ITEM_UPDATED})
 MESSAGE_ACTIONS = frozenset({
     "CHECKPOINT", "REPORT", "YIELD", "BLOCKED", "HUMAN_REPLY", "RESOLVE_TASK",
-    "ITEM", "DROP", "RETRY",
+    "ITEM", "DROP", "RETRY", "WAKE",
 })
 ACTIONS_BY_KIND = {MSG: MESSAGE_ACTIONS, EVENT: EVENT_ACTIONS}
 # Required fields per kind, beyond what new_record always sets (id, task, kind, action, timestamp).
 REQUIRED_FIELDS = {MSG: ("author",), EVENT: ()}
+# Per-action required fields of messages beyond ``author`` (and ``summary``, SUMMARY_ACTIONS). A WAKE is the
+# harness waking a task's director item (docs/design/interactive-planner.md §3.2): ``item``, ``why`` and an
+# optional ``final``.
+MESSAGE_FIELDS = {"WAKE": ("item", "why")}
 # The messages that say something carry a structured ``summary`` {"title", "points"} (work-item-forms.md §4).
 # An ITEM declares (``title``, ``goal``, ``constraints``) instead and has no summary.
 SUMMARY_ACTIONS = frozenset({"REPORT", "RESOLVE_TASK", "BLOCKED", "HUMAN_REPLY", "DROP", "CHECKPOINT", "YIELD",
-                             "RETRY"})
+                             "RETRY", "WAKE"})
 SUMMARY_TITLE_MAX_CHARS = 160
 SUMMARY_POINT_MAX_CHARS = 300
 SUMMARY_MAX_CHARS = 1500  # title and points together
 TITLE_MAX_CHARS = 120  # a task's or an item's title
+GOAL_MAX_CHARS = 1500  # a task's or an item's goal in all
+GOAL_PARAGRAPH_MAX_CHARS = 400  # one prose paragraph or list item in a goal
+CONSTRAINT_MAX_CHARS = 240  # one constraint (single line)
+CONSTRAINTS_MAX_CHARS = 1500  # all constraints of a task or item together
 # Per-action required fields of events, checked on write.
 EVENT_FIELDS = {
     TASK_CREATED: ("title", "author"),
@@ -117,10 +125,10 @@ TASK_APPROVE_MODES = ("none", "writes", "all")
 # ``max_attempts`` (runs per item before giving up; replaces every item's own limit) and ``models``
 # ({role: model} a role runs on unless its item names one) are the task's run settings.
 TASK_FIELDS = ("title", "goal", "constraints", "tags", "max_cost_usd",
-               "max_attempts", "models", "merge", "links", "run", "director")
+               "max_attempts", "models", "merge", "links", "run", "director", "auto")
 # The settings fields among them are copies of what the task's settings.json got: the file is the truth and
 # replay does not fold them (board-messages-events.md, Task state and settings).
-SETTINGS_COPIES = ("max_cost_usd", "max_attempts", "models", "run", "director")
+SETTINGS_COPIES = ("max_cost_usd", "max_attempts", "models", "run", "director", "auto")
 # ``links``: [{"type": one of LINK_TYPES, "task": id}] from this task to another. Only ``blocks`` holds a
 # task back (the target does not start until this task is RESOLVED); part-of and relates are display only.
 LINK_TYPES = ("blocks", "part-of", "relates")
@@ -417,13 +425,98 @@ def validate_title(title: Any, what: str = "title") -> str:
     return t
 
 
+_GOAL_FENCE_RE = re.compile(r"^\s*```")
+_GOAL_LIST_RE = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+")
+_GOAL_STANDALONE_RE = re.compile(r"^\s*(?:#{1,6}\s+|>\s?|---\s*$|\*\*\*\s*$|\|.*\|\s*$)")
+
+
+def validate_goal(goal: Any) -> str:
+    """A task's or an item's goal: optional text of at most GOAL_MAX_CHARS, with no prose
+    paragraph or list item over GOAL_PARAGRAPH_MAX_CHARS (fenced code blocks are exempt from the
+    paragraph cap, though they still count toward GOAL_MAX_CHARS)."""
+    if goal is None:
+        return ""
+    if not isinstance(goal, str):
+        raise ValueError("goal must be text")
+    t = goal.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not t:
+        return ""
+    if len(t) > GOAL_MAX_CHARS:
+        raise ValueError(
+            f"goal is {len(t)} chars (max {GOAL_MAX_CHARS}); "
+            f"keep the brief concise and put long specs in a file cited with --ref"
+        )
+    in_code = False
+    para: List[str] = []
+
+    def flush() -> None:
+        if not para:
+            return
+        joined = " ".join(para)
+        para.clear()
+        if len(joined) > GOAL_PARAGRAPH_MAX_CHARS:
+            raise ValueError(
+                f"goal has a {len(joined)}-char paragraph (max {GOAL_PARAGRAPH_MAX_CHARS}); "
+                f"break it into short paragraphs or '-' bullets, or move details to a file cited with --ref"
+            )
+
+    for raw in t.split("\n"):
+        if _GOAL_FENCE_RE.match(raw):
+            flush()
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        line = raw.strip()
+        if not line:
+            flush()
+            continue
+        if _GOAL_STANDALONE_RE.match(raw):
+            flush()
+            if len(line) > GOAL_PARAGRAPH_MAX_CHARS:
+                raise ValueError(
+                    f"goal has a {len(line)}-char line (max {GOAL_PARAGRAPH_MAX_CHARS}); "
+                    f"break it into shorter bullets or paragraphs, or move details to a file cited with --ref"
+                )
+            continue
+        if _GOAL_LIST_RE.match(raw):
+            flush()
+            para.append(line)
+            continue
+        para.append(line)
+    flush()
+    return t
+
+
 def validate_constraints(constraints: Any) -> List[str]:
+    """Acceptance criteria / constraints on a task or item: list of non-empty single-line strings,
+    each at most CONSTRAINT_MAX_CHARS and at most CONSTRAINTS_MAX_CHARS in all."""
     if constraints is None:
         return []
     if isinstance(constraints, str) or not isinstance(constraints, (list, tuple)) or not all(
             isinstance(c, str) for c in constraints):
         raise ValueError("constraints must be a list of strings")
-    return [c.strip() for c in constraints if c.strip()]
+    out: List[str] = []
+    for c in constraints:
+        s = c.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not s:
+            continue
+        idx = len(out) + 1
+        if "\n" in s:
+            raise ValueError(f"constraint {idx} must be one line; pass each criterion as its own --constraint")
+        if len(s) > CONSTRAINT_MAX_CHARS:
+            raise ValueError(
+                f"constraint {idx} is {len(s)} chars (max {CONSTRAINT_MAX_CHARS}); "
+                f"split it into separate --constraint entries or put detail in a --ref file"
+            )
+        out.append(s)
+    total = sum(len(c) for c in out)
+    if total > CONSTRAINTS_MAX_CHARS:
+        raise ValueError(
+            f"constraints total {total} chars (max {CONSTRAINTS_MAX_CHARS}); "
+            f"keep criteria concise and put detailed specs in a --ref file"
+        )
+    return out
 
 
 def is_message(rec: Dict[str, Any]) -> bool:
@@ -601,7 +694,8 @@ def new_record(kind: str, action: str, rid: str, task: str, **fields: Any) -> Di
         raise ValueError(f"fields {', '.join(clash)} are set by the board, not the caller")
     rec.update(fields)
     rec.setdefault("timestamp", time.time())
-    required = REQUIRED_FIELDS[kind] + (EVENT_FIELDS.get(action, ()) if kind == EVENT else ())
+    required = REQUIRED_FIELDS[kind] + (EVENT_FIELDS.get(action, ()) if kind == EVENT
+                                        else MESSAGE_FIELDS.get(action, ()))
     missing = [k for k in required if rec.get(k) in (None, "")]
     if missing:
         raise ValueError(f"{action} needs {', '.join(missing)}")
@@ -626,8 +720,8 @@ def new_record(kind: str, action: str, rid: str, task: str, **fields: Any) -> Di
             raise ValueError(f"TASK_UPDATED cannot change {', '.join(unknown)} (fields: {', '.join(TASK_FIELDS)})")
         if "title" in changes:
             changes["title"] = validate_title(changes["title"], "the task title")
-        if "goal" in changes and not isinstance(changes["goal"], str):
-            raise ValueError("goal must be text")
+        if "goal" in changes:
+            changes["goal"] = validate_goal(changes["goal"])
         if "constraints" in changes:
             changes["constraints"] = validate_constraints(changes["constraints"])
         if changes.get("run") not in (None, "idle", "running", "paused"):
@@ -657,13 +751,9 @@ def _check_declaration(action: str, rec: Dict[str, Any]) -> None:
     ``goal`` (text, may be empty) and ``constraints`` (a list of strings). An ITEM has no payload."""
     what = "the task title" if action == TASK_CREATED else "the item title"
     rec["title"] = validate_title(rec.get("title"), what)
-    goal = rec.get("goal", "")
-    if goal is None:
-        goal = ""
-    if not isinstance(goal, str):
-        raise ValueError("goal must be text")
+    goal = validate_goal(rec.get("goal", ""))
     if action == TASK_CREATED or goal:
-        rec["goal"] = goal.strip()
+        rec["goal"] = goal
     else:
         rec.pop("goal", None)
     cons = validate_constraints(rec.get("constraints"))

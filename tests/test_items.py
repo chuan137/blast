@@ -535,3 +535,23 @@ def test_error_title_of_a_long_line_keeps_status_and_cause_with_balanced_bracket
     for limit in range(40, SUMMARY_TITLE_MAX_CHARS + 1, 7):  # whatever the cut, the brackets stay balanced
         cut = error_title(line, limit)
         assert len(cut) <= limit and balanced(cut), (limit, cut)
+# -- run vs auto, and the wake count (interactive-planner.md §3.1) -------------------------------
+
+def test_runnable_and_auto_driven_split_run_from_auto():
+    from blast.core.items import is_auto_driven, is_runnable_task
+    assert is_runnable_task({"run": "running"}) and not is_auto_driven({"run": "running"})
+    assert is_auto_driven({"run": "running", "auto": True})
+    for run in ("idle", "paused", "closed"):
+        assert not is_runnable_task({"run": run}) and not is_auto_driven({"run": run, "auto": True})
+
+
+def test_consecutive_auto_wakes_count_since_a_persons_message():
+    from blast.core.items import consecutive_auto_wakes
+    w = lambda key="planner": {"action": "WAKE", "item": key}  # noqa: E731
+    entries = [w(), {"action": "REPORT", "item": "planner"}, w(), w("chair")]
+    assert consecutive_auto_wakes(entries, "planner") == 2 and consecutive_auto_wakes(entries, "chair") == 1
+    entries.append({"action": "HUMAN_REPLY", "item": "a"})           # a person's message anywhere resets it
+    assert consecutive_auto_wakes(entries, "planner") == 0
+    entries += [{"action": "HUMAN_REPLY", "item": "q", "agent": True}, w()]  # an agent's comment does not
+    assert consecutive_auto_wakes(entries, "planner") == 1
+    assert "WAKE" in MESSAGE_ACTIONS

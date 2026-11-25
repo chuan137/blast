@@ -24,10 +24,10 @@ Every work item is a **form** driven by the harness (`yield` / `next`):
     upstream `next` activates them.
   - Use `after` when an item must wait for multiple upstream items to finish
     (fan-in join).
-  - When every activated route reaches `next = "done"`, the harness closes the
-    task `RESOLVED` by itself — you are **only** woken again when a route stops
-    (`blocked`, a failed review / empty `next`, or an exploratory step you
-    intentionally left without `next`), or when the budget is spent.
+  - When every activated route reaches `next = "done"` the task goes idle, not
+    closed: you are woken again when it drains, a route stops (`blocked`, a
+    failed review / empty `next`, or an exploratory step you left without
+    `next`), or when the budget is spent.
 
 ## 1. Read
 
@@ -53,13 +53,19 @@ items for other agents to run; which fits is yours to judge.
 Your REPORT carries one of:
 
 - **items**: the form items to run next.
-  - **Linear pipeline with auto-close**: chain steps with `next` and mark
-    downstream items `staged: true` (with `after` if joining). Put
-    `"next": {"pass": "done", "fail": null}` on the terminal `reviewer` item so
-    a passing review closes the task without another planner run, while a
-    failing review stops and wakes you.
-  - **Plan-then-replan** (e.g. investigate or draft a design first): omit `next`
-    on the checkpoint item so the harness wakes you once it finishes.
+  - **Incremental planning (default)**: add only the immediate unblocked
+    step(s) whose inputs are known. Omit `next` on exploratory or design steps
+    so the harness wakes you with their report; plan the follow-up then.
+    **One phase at a time**: for a multi-phase goal, file and drive only the
+    current phase, report back, and plan the next one only after it passes;
+    never pre-file all phases.
+  - **Fixed chain** (the steps are certain): `report --items` with `next` and
+    `staged: true` downstream items (with `after` if joining). For adaptive
+    loops such as `impl → review → fix`, use `blast bb yield --items` and end
+    with a summary `REPORT`. In interactive mode do not close the task: end
+    with a summary `REPORT` and no `--close`. Put `"next": {"pass": "done",
+    "fail": null}` on a terminal `reviewer` only when the person asked for an
+    unattended run.
   - **Fan-out / join**: start independent items without `staged`, then put a
     join item `staged: true` with `after` listing all branches and `next`
     pointing to it from each branch.
@@ -70,7 +76,13 @@ Your REPORT carries one of:
 - **retry**: run a blocked item again as it is. It keeps its key and the items
   that wait for it. Retry when the block looks transient; replace it when the
   item itself was wrong.
-- **close**: the task is finished: `RESOLVED` when the task's goal is met,
+- **discussion-only REPORT**: when your prompt says a person is messaging you,
+  answering them is a valid turn: `blast bb report --summary "..."` with no
+  `--items`, `--retry` or `--close`.
+- **close**: only when the person asked you to close, or on a `final` budget
+  wrap-up. On a turn the harness woke (not a person's message), do not
+  `--close RESOLVED` (the engine refuses it): yield a `blast bb ask` card
+  ("done? merge? next step?") and let the person decide. The task is finished: `RESOLVED` when the task's goal is met,
   `ABANDONED` when it cannot be met, `BUDGET_LIMITED` when the money ran out.
   When a review failed (`verdict=fail` / `challenged`), answer it with fix items
   or a retry; do not close `RESOLVED` over it unless you state why the finding
@@ -123,9 +135,10 @@ blast bb report --summary "<one line: what is planned>" [--point "<why this plan
 ```
 
 - `--items` takes a JSON array inline (or a file path, or `-` for stdin).
-- Item fields: `key`, `title` (one short line), `role` (required); optional
-  `goal` (context and instructions), `constraints` (a list of acceptance
-  criteria), `refs` (typed `{"type": "file"|"task"|"record"|"memory"|"pr"|"commit"|"url",
+- Item fields: `key`, `title` (one short line, max 120 chars), `role` (required); optional
+  `goal` (context and instructions: max 1500 chars, short paragraphs or `- ` bullets of max
+  400 chars each; put long specs in a file cited via `refs`), `constraints` (single-line
+  acceptance criteria, max 240 chars each, max 1500 chars total), `refs` (typed `{"type": "file"|"task"|"record"|"memory"|"pr"|"commit"|"url",
   "value": "...", "relation"?: "spec"|"follow-up"|...}`), `model`,
   `after` (keys), `next` (sibling key, list of keys, `"done"`, or `{choice: next}`
   mapping), `staged` (`true` for pre-built downstream items), `template`

@@ -45,20 +45,34 @@ def visible_len(text: str) -> int:
 
 
 def wrap(text: str, indent: str = "", first: str = "", *styles: str) -> List[str]:
-    """``first + text`` wrapped to the terminal, later lines indented by ``indent``; one line
-    when stdout is not a terminal. ``styles`` color the text (each line's part), not the prefix."""
+    """``first + text`` wrapped to the terminal, later lines indented by ``indent``; explicit
+    newlines are kept (each later line prefixed with ``indent``, blank lines left empty).
+    ``styles`` color the text (each line's part), not the prefix."""
     w = width()
-    if w is None or visible_len(first) + len(text) <= w:
-        return [first + paint(text, *styles)]
-    rows: List[List[str]] = [[]]
-    used = visible_len(first)
-    for word in text.split():
-        if rows[-1] and used + 1 + len(word) > w:
-            rows.append([])
-            used = len(indent)
-        used += len(word) + (1 if rows[-1] else 0)
-        rows[-1].append(word)
-    return [(first if i == 0 else indent) + paint(" ".join(r), *styles) for i, r in enumerate(rows)]
+    raw_lines = text.splitlines() if "\n" in text else [text]
+    out: List[str] = []
+    for li, ln in enumerate(raw_lines):
+        prefix = first if li == 0 else indent
+        if not ln.strip():
+            out.append(first.rstrip() if li == 0 and first.strip() else "")
+            continue
+        if w is None or visible_len(prefix) + len(ln) <= w:
+            out.append(prefix + paint(ln, *styles))
+            continue
+        lead = ln[:len(ln) - len(ln.lstrip(" "))]
+        cont = indent + lead + ("  " if re.match(r"^(?:[-*+•]|\d+[.)])\s+", ln.lstrip(" ")) else "")
+        rows: List[List[str]] = [[]]
+        used = visible_len(prefix) + len(lead)
+        for word in ln.split():
+            if rows[-1] and used + 1 + len(word) > w:
+                rows.append([])
+                used = len(cont)
+            used += len(word) + (1 if rows[-1] else 0)
+            rows[-1].append(word)
+        for ri, r in enumerate(rows):
+            p = (prefix + lead) if ri == 0 else cont
+            out.append(p + paint(" ".join(r), *styles))
+    return out
 
 
 def fit(lines: List[str]) -> List[str]:

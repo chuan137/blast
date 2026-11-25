@@ -35,6 +35,8 @@ from .agents.runs import run_summary, running_keys, runs_summary
 from .core.items import (
     HUMAN_ROLE,
     AUTO_TAG,
+    drained_waiting,
+    is_director_item,
     DEFAULT_STEP_ROLES,
     board,
     folded,
@@ -46,7 +48,7 @@ from .core.items import (
     waits_how,
     why_idle,
 )
-from .core.runs import pair_runs
+from .core.runs import item_gits
 
 RESOLVE_STATUSES = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
 
@@ -94,6 +96,7 @@ def _new_task(r: Dict[str, Any]) -> Dict[str, Any]:
         "worktree": bool(r.get("worktree")),  # its items run in <root>/.worktrees/<task>
         "max_cost_usd": None,  # the settings file's (apply_settings): the cap on what its runs may spend
         "max_attempts": None,  # the file's: runs per item, over each item's own limit (None: theirs)
+        "auto": False,  # the settings file's: the harness wakes the director on its own
         "director": None,  # "planner" | "chair" (settings file): the role that directs the task
         "models": {},  # the file's: role -> the model its items run on unless they name one
         "title": r.get("title", r["task"]),
@@ -235,6 +238,13 @@ def _form_view(it: Any, fit: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"fields": [f.to_dict() for f in schema], "values": dict(fit.get("form_values") or {})}
 
 
+def work_item_counts(items: List[Dict[str, Any]]) -> Dict[str, int]:
+    """``{"done", "total"}`` over the task's worker items: the director item (the planner) and dropped
+    items are left out, so progress reads ``N/M done``."""
+    work = [i for i in items if not is_director_item(i) and i.get("state") != "dropped"]
+    return {"done": sum(1 for i in work if i.get("state") == "done"), "total": len(work)}
+
+
 def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optional[str] = None) -> Dict[str, Any]:
     """A task's work items for the dashboard (docs/design/work-items.md, Reading the board):
     ``items`` in board order, each with its ``state`` (core.items), ``waits_for`` ("answer"
@@ -251,7 +261,8 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
     task = {"entries": entries, "patches": patches, "max_cost_usd": meta.get("max_cost_usd"), "run": run}
     items = items_of(entries)
     if not items:
-        return {"items": [], "waiting_on_person": [], "blocked": [], "held": None, "idle": None}
+        return {"items": [], "waiting_on_person": [], "blocked": [], "held": None, "idle": None, "drained_waiting": False,
+                "work_item_counts": work_item_counts([])}
     running = running_keys(entries)
     with_runs, plain = board(task, running), board(task, ())  # one pass each, not one per item
     stored = folded(task)
@@ -264,11 +275,7 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
             added_by.setdefault(r["key"], r.get("author"))
         if r.get("action") in ("REPORT", "BLOCKED") and isinstance(r.get("item"), str):
             last[(r["action"], r["item"])] = r
-    git: Dict[str, Any] = {}  # each item's latest finished run's git snapshot
-    for run in pair_runs(entries):
-        k, g = run["started"].get("item"), ((run["finished"] or {}).get("data") or {}).get("git")
-        if isinstance(k, str) and g:
-            git[k] = g
+    git = item_gits(entries)  # each item's cumulative git summary (the reader step_gits and the CLI use)
     out = []
     for key, it in items.items():
         fit = stored.get(key, {})
@@ -294,7 +301,9 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
     hold = next((r for r in reversed(entries)
                  if r.get("action") == TASK_UPDATED and (r.get("changes") or {}).get("run")), None)
     is_idle = meta.get("run") != "closed" and idle(task, running)
-    return {"items": out, "waiting_on_person": [i["key"] for i in out if i["waits_for"]],
+    task["auto"] = bool(meta.get("auto"))
+    return {"items": out, "drained_waiting": meta.get("run") != "closed" and drained_waiting(task, running),
+            "work_item_counts": work_item_counts(out), "waiting_on_person": [i["key"] for i in out if i["waits_for"]],
             "blocked": [i["key"] for i in out if i["state"] == "blocked"],  # each waits for a retry or a drop
             "held": (hold.get("reason") or "Paused") if held(task) and hold else None,
             "idle": why_idle(task).kind if is_idle else None}
@@ -644,7 +653,7 @@ TASK_STATES = ("start", "pause", "resume")
 
 def task_config(project: Project, task: str, *, state: Optional[str] = None,
                 max_cost_usd: Any = None, max_attempts: Any = ..., models: Any = None, director: Any = ...,
-                add_tags: Any = None, remove_tags: Any = None, author: str = "human") -> Dict[str, Any]:
+                add_tags: Any = None, remove_tags: Any = None, auto: Any = None, author: str = "human") -> Dict[str, Any]:
     """A person's settings for one task, each change one record of the board.
 
     ``state``: "start" makes it an auto task (the tag the scheduler looks for), "pause" holds it
@@ -668,6 +677,8 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
         raw["models"] = models
     if director is not ...:
         raw["director"] = director
+    if auto is not None:
+        raw["auto"] = auto
     changes = check_changes(raw)
     tags_add, tags_remove = [], []
     if add_tags or remove_tags:
@@ -704,7 +715,7 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
             apply_settings(meta, current)
             now = {"run": meta["run"], "max_cost_usd": meta.get("max_cost_usd"),
                    "max_attempts": meta.get("max_attempts"), "models": meta.get("models") or {},
-                   "director": meta.get("director")}
+                   "director": meta.get("director"), "auto": bool(meta.get("auto"))}
             want = dict(changes)
             if state is not None:
                 run = now["run"]

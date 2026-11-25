@@ -184,3 +184,18 @@ def patches_for(entries):
     return [{"id": f"p{i}", "kind": "event", "action": "ITEM_UPDATED", "item": p["item"],
              "changes": p["changes"], "cause": p["cause"]}
             for i, p in enumerate(Replay().feed(entries).patches, 1)]
+
+
+def legacy_board(tmp_path):
+    """Rewrite every board under ``tmp_path`` as written before ``yielding`` was stored: no
+    ITEM_UPDATED patch carries the field (``items._legacy_yielding`` folds it back)."""
+    import json
+    for path in tmp_path.rglob("board.jsonl"):
+        lines = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            rec = json.loads(line) if line.strip() else None
+            if isinstance(rec, dict) and rec.get("action") == "ITEM_UPDATED":
+                rec["changes"].pop("yielding", None)
+                line = json.dumps(rec)
+            lines.append(line)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
