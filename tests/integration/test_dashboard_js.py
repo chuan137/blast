@@ -662,10 +662,10 @@ console.log(JSON.stringify({{fix: view('fix'), flaky: view('flaky'), fresh: view
     assert f2["failure"]["outcome"] == "timeout" and f3["resumeFailed"] and not f1["resumeFailed"]
     assert flaky["header"]["meta"] == "3 turns · $0.030 · session sess-f2"  # a turn that resumed nothing names no session
     assert fresh["blocks"] == ["reply:pending:waiting for its turn"] and fresh["header"]["meta"] == "0 turns"
-    # count: the thread's messages after its first (replyCount): turn 1 (blocked), turn 2 (report) and the
-    # three replies are messages; turn 3 is still running, so it is not one yet. 5 messages − the head = 4
+    # count: all thread messages including the agent's primary output: turn 1 (blocked), turn 2 (report) and the
+    # three replies are messages; turn 3 is still running, so it is not one yet → 5 replies
     pick = lambda c: {k: c[k] for k in ("turns", "replies", "answers", "pending", "queued", "count", "people")}
-    assert pick(res["counts"]["fix"]) == {"turns": 3, "replies": 3, "answers": 2, "pending": 1, "queued": 1, "count": 4, "people": ["Chuan"]}
+    assert pick(res["counts"]["fix"]) == {"turns": 3, "replies": 3, "answers": 2, "pending": 1, "queued": 1, "count": 5, "people": ["Chuan"]}
     assert res["counts"]["fix"]["lastTs"] == max(e["timestamp"] for e in task["turns"][0]["entries"] + task["events"]
                                                 if e.get("item") == "fix" and e["action"] in ("HUMAN_REPLY", "AGENT_STARTED"))
     assert pick(res["counts"]["fresh"]) == {"turns": 0, "replies": 1, "answers": 0, "pending": 1, "queued": 0, "count": 1, "people": ["Chuan"]}
@@ -759,11 +759,14 @@ console.log(JSON.stringify({{
 
 def test_main_timeline_speakers_event_groups_and_no_link_for_an_item_that_only_ran():
     """Agents are named by their role pill and get no face; a person (human, a HUMAN_REPLY, anything typed via
-    someone) gets one, with "via" kept; consecutive events read as one line, the author named once; an item
-    whose only activity is its own run has no thread line (Slack: no replies, no link)."""
+    someone) gets one, with "via" kept; consecutive events read as one line, the author named once; a done item's
+    answer counts as 1 reply, while a running item with no replies yet has no thread link."""
     res = _run_node("""
 const sp = e => { const s = speakerModel(e); return [s.person, s.name, s.via, s.initials || '', !!s.hue]; };
-const t = { id: 't1', run: 'running', items: [{ key: 'solo', role: 'implementer', state: 'done' }], turns: [{ entries: [] }],
+const t = { id: 't1', run: 'running', items: [
+    { key: 'solo', role: 'implementer', state: 'done' },
+    { key: 'wip', role: 'implementer', state: 'running' },
+  ], turns: [{ entries: [] }],
   events: [{ id: 't1#1', seq: 1, kind: 'event', action: 'AGENT_STARTED', item: 'solo', author: 'claude-implementer', timestamp: 5 }] };
 const grp = renderEventGroup([
   { id: 't1#2', action: 'TASK_UPDATED', author: 'planner', changes: { tags: ['auto'] }, timestamp: 1 },
@@ -772,7 +775,8 @@ const grp = renderEventGroup([
 console.log(JSON.stringify({
   explorer: sp({ author: 'claude-explorer' }), agent: sp({ author: 'agent' }), human: sp({ author: 'human' }),
   reply: sp({ author: 'Chuan', action: 'HUMAN_REPLY' }), via: sp({ author: 'Chuan', via: 'claude' }),
-  solo: threadLink(t, t.items[0]), one: renderEventGroup([{ id: 'x', action: 'TASK_UPDATED', author: 'planner', changes: { tags: ['a'] } }]).model.labelHtml,
+  solo: threadLink(t, t.items[0]), wip: threadLink(t, t.items[1]),
+  one: renderEventGroup([{ id: 'x', action: 'TASK_UPDATED', author: 'planner', changes: { tags: ['a'] } }]).model.labelHtml,
   grp: [grp.labelHtml, grp.eid, grp.title.split('\\n').length, grp.icon],
 }));
 """)
@@ -781,7 +785,8 @@ console.log(JSON.stringify({
     assert res["human"] == [True, "You", "", "", False]
     assert res["reply"] == [True, "Chuan", "", "CH", False]
     assert res["via"] == [True, "Chuan", "claude", "CH", False]
-    assert res["solo"] is None
+    assert res["solo"]["label"] == "1 reply" and [p["name"] for p in res["solo"]["people"]] == ["implementer"]
+    assert res["wip"] is None
     label, eid, n, icon = res["grp"]
     assert label.count("<b>planner</b>") == 1 and label.count("<b>human</b>") == 1 and label.count(" · ") == 2
     assert eid == "t1#4" and n == 3 and icon == "dot"
@@ -1145,10 +1150,10 @@ console.log(JSON.stringify({{
 }}));
 """)
     assert res["prim"] == 2 and res["prior"] == [1] and res["out"] == "turn" and not res["isRoot"]
-    # the reply and the reply turn (with its session divider, not counted) are the discussion; the report counts
-    assert res["disc"] == ["reply", "session:3", "turn:3"] and res["n"] == 2 and res["counts"][0] == 2
+    # primary report + human reply + reply turn = 3 replies (session divider is not counted)
+    assert res["disc"] == ["reply", "session:3", "turn:3"] and res["n"] == 3 and res["counts"][0] == 3
     assert res["hOut"]["kind"] == "reply" and res["hOut"]["text"] == "Use 8080" and res["hOut"]["author"] == "Chuan"
-    assert res["hDisc"] == 0 and res["hN"] == 0 and res["counts"][1] == 0
+    assert res["hDisc"] == 0 and res["hN"] == 1 and res["counts"][1] == 1
 
 
 def test_composer_status_is_only_the_live_reply_pipeline():
@@ -1295,7 +1300,7 @@ console.log(JSON.stringify({pastKeys, story, rows, depths, parentThread: renderS
     assert res["story"]["review-2"] == "09:08 AM" and res["story"]["review-2/suite"] == "09:10 AM"
     assert res["rows"] == res["story"]
     assert res["depths"] == {"review-2": 0, "review-2/suite": 1}  # right timeline keeps indented tree
-    assert res["parentThread"]["label"] == "1 reply"
+    assert res["parentThread"]["label"] == "2 replies"
     assert [p["name"] for p in res["parentThread"]["people"]] == ["reviewer"]
 
 
@@ -1485,3 +1490,82 @@ console.log(JSON.stringify({{sum: timelineSummary(t), inter: dock({{}}), auto: d
     assert [d["change"] for d in res["paused"]["drive"]] == [{"state": "resume", "auto": False}, {"state": "resume", "auto": True}]
     assert not res["paused"]["input"] and not res["closed"]["input"]
     assert res["closed"]["drive"][0]["change"] == {"state": "resume", "auto": False} and "RESOLVED" in res["closed"]["status"]
+
+
+def test_staged_items_sink_to_planned_and_fix_detours_nest_logically_before_later_phases():
+    """t62 topology: staged later phases map to planned (with a 'staged' chip) at the bottom of the main timeline,
+    and replanned fix -> re-review chains nest as a detour branch under the failed review before Phase 2 in RightTimeline."""
+    task = {
+        "id": "t62", "run": "running", "auto": True,
+        "items": [
+            {"key": "phase1", "title": "Phase 1", "role": "implementer", "state": "done", "after": [], "next": "review1", "next_chosen": "review1"},
+            {"key": "review1", "title": "Review 1", "role": "reviewer", "state": "done", "after": ["phase1"],
+             "next": {"pass": "phase2", "fail": None}, "next_chosen": None,
+             "form": {"fields": [{"name": "verdict", "fill": "agent"}], "values": {"verdict": "fail"}}},
+            {"key": "phase2", "title": "Phase 2", "role": "implementer", "state": "staged", "stored": "staged", "after": [], "next": "review2"},
+            {"key": "review2", "title": "Review 2", "role": "reviewer", "state": "staged", "stored": "staged", "after": ["phase2"], "next": "done"},
+            {"key": "review1/run-tests", "title": "Run tests", "role": "implementer", "state": "done", "parent": "review1", "after": []},
+            {"key": "planner", "title": "Planner", "role": "planner", "state": "done", "after": []},
+            {"key": "fix1", "title": "Phase 1 fix", "role": "implementer", "state": "done", "after": [], "next": "review1b", "next_chosen": "review1b",
+             "refs": [{"type": "record", "value": "t62.19"}]},
+            {"key": "review1b", "title": "Re-review 1", "role": "reviewer", "state": "waiting", "after": ["fix1"],
+             "next": {"pass": "phase2", "fail": None}},
+        ],
+        "runs": [
+            {"item": "phase1", "role": "implementer", "started_at": 10, "finished_at": 20, "outcome": "ok"},
+            {"item": "review1", "role": "reviewer", "started_at": 21, "finished_at": 40, "outcome": "ok"},
+            {"item": "review1/run-tests", "role": "implementer", "started_at": 25, "finished_at": 35, "outcome": "ok"},
+            {"item": "fix1", "role": "implementer", "started_at": 50, "finished_at": 60, "outcome": "ok"},
+        ],
+        "turns": [{"entries": [
+            {"id": "t62.19", "seq": 19, "timestamp": 40, "kind": "msg", "action": "REPORT", "item": "review1",
+             "author": "claude-reviewer", "summary": {"title": "Fail", "points": []}},
+        ]}],
+        "events": [],
+    }
+    res = _node_json(f"""
+const t = {json.dumps(task)};
+const s = storyItems(t);
+const p2Block = renderStoryBlock(t, s.byKey['phase2']).model;
+const rows = compactTimeline(t, '');
+const p2In = inputContext(t, 'phase2');
+// Final-step detour (no downstream phase to rejoin, cites failed report) + N=0 normal sequential step (not halted)
+const tEnd = {{
+  id: 'tEnd', run: 'running', events: [], runs: [
+    {{ item: 'r', role: 'reviewer', started_at: 1, finished_at: 2, outcome: 'ok' }},
+    {{ item: 'ok1', role: 'explorer', started_at: 3, finished_at: 4, outcome: 'ok' }},
+  ],
+  turns: [{{ entries: [{{ id: 'tEnd.1', seq: 1, timestamp: 2, kind: 'msg', action: 'REPORT', item: 'r', summary: {{ title: 'Fail', points: [] }} }}] }}],
+  items: [
+    {{ key: 'r', title: 'Final review', role: 'reviewer', state: 'done', after: [], next: 'done', next_chosen: null,
+       form: {{ fields: [{{ name: 'verdict', fill: 'agent' }}], values: {{ verdict: 'fail' }} }} }},
+    {{ key: 'f', title: 'Final fix', role: 'implementer', state: 'running', after: [], refs: [{{ type: 'record', value: 'tEnd.1' }}] }},
+    {{ key: 'ok1', title: 'Explore', role: 'explorer', state: 'done', after: [], next: 'done', next_chosen: 'done' }},
+    {{ key: 'ok2', title: 'Implement next', role: 'implementer', state: 'ready', after: [], added_at: 10 }},
+  ],
+}};
+console.log(JSON.stringify({{
+  p2StoryState: storyState(s.byKey['phase2'].it),
+  futureKeys: s.future.map(b => b.it.key),
+  p2Tag: p2Block.tag,
+  p2StateTip: p2Block.stateTip,
+  rows: rows.map(r => [r.key, r.depth, !!r.detour, r.st, r.meta]),
+  p2In: p2In.map(c => [c.kind, c.key, c.note]),
+  endRows: compactTimeline(tEnd, '').map(r => [r.key, r.depth, !!r.detour]),
+}}));
+""")
+    assert res["p2StoryState"] == "planned"
+    assert res["futureKeys"] == ["review1b", "phase2", "review2"]
+    assert res["p2Tag"] == "staged" and res["p2StateTip"] == "Staged"
+    assert [r[:3] for r in res["rows"]] == [
+        ["phase1", 0, False],
+        ["review1", 0, False],
+        ["review1/run-tests", 1, False],
+        ["fix1", 1, True],
+        ["review1b", 1, True],
+        ["phase2", 0, False],
+        ["review2", 0, False],
+    ]
+    assert res["rows"][5][3:] == ["planned", "staged"]
+    assert res["p2In"] == [["after", "review1b", "next"]]
+    assert res["endRows"] == [["r", 0, False], ["f", 1, True], ["ok1", 0, False], ["ok2", 0, False]]

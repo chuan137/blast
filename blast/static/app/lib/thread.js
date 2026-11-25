@@ -3,7 +3,8 @@
 // server sends: the item's state comes from the server (items_view); the rest is read off the
 // records that carry the item key.
 
-import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runModelName, itemActions, planCost } from './board.js';
+import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runModelName, itemActions, planCost,
+  isDirectorItem, itemNextTargets, isHaltedItem, detourParents, logicalItemOrder } from './board.js';
 import { escapeHtml, splitSummary, cleanLead, renderRich, summaryText, summaryTitle, refsOfType } from './text.js';
 import { fmtClock, plural } from './format.js';
 
@@ -278,6 +279,7 @@ export function itemThread(task, key) {
     discussionBlocks.forEach(function(b, i) { b._di = i; });
     discussionBlocks.sort(function(a, b) { return ((a.seq || 0) - (b.seq || 0)) || (a._di - b._di); });
   }
+  const item = itemByKey(task, key);
   const outputSeq = primaryTurn
     ? (primaryTurn.finish && typeof primaryTurn.finish.seq === 'number' ? primaryTurn.finish.seq
       : primaryTurn.report && typeof primaryTurn.report.seq === 'number' ? primaryTurn.report.seq
@@ -286,14 +288,27 @@ export function itemThread(task, key) {
     : plainAnswer && typeof plainAnswer.seq === 'number' ? plainAnswer.seq
     : reportRec && typeof reportRec.seq === 'number' ? reportRec.seq
     : Number.MAX_SAFE_INTEGER;
-  const card = { primaryTurn: primaryTurn, priorAttempts: priorAttempts, yieldTurns: yieldTurns, outputSeq: outputSeq,
+  const hasTurnReply = !!(primaryTurn && (primaryTurn.report || primaryTurn.blocked));
+  const outputIsReply = hasTurnReply || !!plainAnswer || !!reportRec || !!(item && (item.state === 'done' || item.state === 'blocked'));
+  const outputTs = primaryTurn
+    ? ((primaryTurn.finish && primaryTurn.finish.timestamp) || (primaryTurn.report && primaryTurn.report.timestamp) || (primaryTurn.blocked && primaryTurn.blocked.timestamp) || primaryTurn.ts || 0)
+    : plainAnswer ? (plainAnswer.e.timestamp || 0)
+    : reportRec ? (reportRec.e.timestamp || 0)
+    : 0;
+  const outputAuthor = plainAnswer ? (plainAnswer.e.author || 'human')
+    : reportRec ? (reportRec.e.author || (human ? 'human' : (item && item.role) || 'agent'))
+    : primaryTurn ? (primaryTurn.role || primaryTurn.author || (item && item.role) || 'agent')
+    : (human ? 'human' : (item && item.role) || 'agent');
+  const card = { primaryTurn: primaryTurn, priorAttempts: priorAttempts, yieldTurns: yieldTurns,
+    outputSeq: outputSeq, outputTs: outputTs, outputAuthor: outputAuthor, outputIsReply: outputIsReply,
     output: primaryTurn ? { kind: 'turn', turn: primaryTurn }
       : plainAnswer ? { kind: 'reply', e: plainAnswer.e, text: plainAnswer.text, author: plainAnswer.e.author || '' }
       : reportRec ? { kind: 'report', e: reportRec.e, text: summaryText(reportRec.e.summary), author: reportRec.e.author || '' }
       : null };
   const discussionCount = discussionBlocks.filter(function(b) { return b.kind !== 'child' && isMessageBlock(b); }).length;
+  const messageCount = discussionBlocks.filter(isMessageBlock).length + (outputIsReply ? 1 : 0);
   return { key: key, brief: brief, turns: turns, replies: replies, blocks: blocks, comments: comments,
-    card: card, discussionBlocks: discussionBlocks, messageCount: discussionBlocks.filter(isMessageBlock).length,
+    card: card, discussionBlocks: discussionBlocks, outputIsReply: outputIsReply, messageCount: messageCount,
     childCount: childItems.length, discussionCount: discussionCount,
     // the comment turn in flight, the failed one that is the latest attempt, the conclusion the last agent comment proposes
     commentRunning: lastComment && lastComment.running ? lastComment : null,
@@ -378,6 +393,9 @@ export function threadCounts(task) {
     const th = itemThread(task, k);
     c.count = th.messageCount;
     c.discussionCount = th.discussionCount;
+    c.outputReply = th.outputIsReply;
+    c.outputAuthor = th.card.outputAuthor || '';
+    if (th.outputIsReply && th.card.outputTs) c.lastTs = Math.max(c.lastTs, th.card.outputTs);
     c.children = th.discussionBlocks.filter(function(b) { return b.kind === 'child'; }).map(function(b) { return b.item; });
     th.discussionBlocks.forEach(function(b) { if (b.kind === 'child' && b.ts) c.lastTs = Math.max(c.lastTs, b.ts); });
   });
@@ -794,12 +812,20 @@ export function compactTimeline(task, openKey) {
     if (r && r.item && r.started_at && (!firstRun[r.item] || r.started_at < firstRun[r.item])) firstRun[r.item] = r.started_at;
   });
   const title = function(k) { const i = itemByKey(task, k); return i ? i.title || k : k; };
-  const rows = its.filter(function(it) { return it.state !== 'dropped' || it.key === openKey; }).map(function(it) {
+  const detours = detourParents(task);
+  const visible = its.filter(function(it) {
+    if (it.key === openKey) return true;
+    if (it.state === 'dropped' || isDirectorItem(it)) return false;
+    return true;
+  });
+  const ordered = logicalItemOrder(task, visible, detours);
+  const rows = ordered.map(function(it) {
     const c = counts[it.key] || { count: 0, queued: 0 };
     if (DIRECTOR_ROLES[it.role] && it.key !== openKey) {
       return { kind: 'plan', key: it.key, text: it.title || it.key, st: storyState(it) };
     }
     const st = storyState(it);
+    const detourOf = !it.parent ? (detours[it.key] || '') : '';
     let preview = '', tone = '';
     if (it.role === 'human' && it.waits_for) { /* flagged on the row: it asks you */ }
     else if (it.waits_for === 'answer' && it.question) { preview = 'Asks: ' + it.question; tone = 'amber'; }
@@ -810,7 +836,7 @@ export function compactTimeline(task, openKey) {
       const left = (it.after || []).filter(function(k) { const d = itemByKey(task, k); return !d || d.state !== 'done'; });
       preview = left.length ? 'waits for ' + left.map(title).join(', ') : 'waiting';
     } else if (it.state === 'ready') preview = 'ready to start';
-    const meta = st === 'running' ? 'working' : st === 'planned' ? (it.state === 'ready' ? 'ready' : 'planned')
+    const meta = st === 'running' ? 'working' : st === 'planned' ? (it.state === 'ready' ? 'ready' : it.state === 'staged' ? 'staged' : 'planned')
       : firstRun[it.key] ? fmtClock(firstRun[it.key]) : lastTs[it.key] ? fmtClock(lastTs[it.key]) : '';
     const verdict = st === 'done' && it.role !== 'human' ? rowVerdict(it) : null;
     const owes = st !== 'done' && st !== 'dropped' && it.role !== 'human' && it.form
@@ -833,7 +859,8 @@ export function compactTimeline(task, openKey) {
       kind: 'item', key: it.key, title: it.title || it.key, role: it.role === 'human' ? '' : it.role || 'agent', st: st, meta: meta,
       preview: preview.replace(/`/g, ''), tone: tone, count: c.count, open: it.key === openKey,
       question: it.role === 'human',  // its marker is the question badge: ? while open, ✓ once resolved
-      group: it.group || '', accept: st === 'done' || st === 'blocked' || st === 'running' ? '' : acceptLine(it), parent: it.parent || '',
+      group: it.group || '', accept: st === 'done' || st === 'blocked' || st === 'running' ? '' : acceptLine(it),
+      parent: it.parent || detourOf, detour: !!detourOf,
       verdict: verdict, owes: owes, facts: facts, diff: diff,
     };
   });
@@ -937,12 +964,21 @@ export function inputContext(task, openKey) {
       const n = prompts.length - idx;
       addFile('prompt', e.prompt_ref, prompts.length > 1 ? 'prompt #' + n : 'prompt');
     });
-    // Upstream `after` items
+    // Upstream `after` items and active `next` activators (so staged steps show which step unlocks them)
     (it.after || []).forEach(function(depKey) {
       if (!depKey || seenKey[depKey]) return;
       seenKey[depKey] = 1;
       const dep = itemByKey(task, depKey);
       out.push({ kind: 'after', key: depKey, label: (dep && dep.title) || depKey, note: 'after' });
+    });
+    itemsOf(task).forEach(function(u) {
+      if (!u || u.key === openKey || u.state === 'dropped' || seenKey[u.key]) return;
+      const chosen = itemNextTargets(u.next_chosen).indexOf(openKey) >= 0;
+      const pendingNext = it.state === 'staged' && !isHaltedItem(u) && itemNextTargets(u.next).indexOf(openKey) >= 0;
+      if (chosen || pendingNext) {
+        seenKey[u.key] = 1;
+        out.push({ kind: 'after', key: u.key, label: u.title || u.key, note: 'next' });
+      }
     });
     // Declared source file refs on the item
     (it.refs || []).forEach(function(r) {

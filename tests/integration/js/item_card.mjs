@@ -23,7 +23,7 @@ const draw = async (task, key) => {
 const T = (task) => c.querySelector('.msg.is-root').textContent;
 const q = (sel) => c.querySelector(sel);
 
-// done agent item, one run, no replies: one card, no BRIEF, no gutter, no divider; footer metadata
+// done agent item, one run: starter root + 1 reply message in .th-convo; footer metadata on the reply
 let th = await draw(base, 'a');
 assert.equal(c.querySelectorAll('.msg.is-root').length, 1);
 assert.match(q('.msg.is-root .msg-title').textContent, /Phase 0/);
@@ -31,44 +31,53 @@ assert.match(q('.msg.is-root .msg-decl').textContent, /after init.*template impl
 assert.ok(!/brief\s*—/i.test(c.textContent), 'no chat-style BRIEF — signature');
 assert.equal(q('.th-card-in .th-card-eyebrow'), null, 'no boxed BRIEF eyebrow: goal renders plain under header');
 assert.ok(q('.msg.is-root .msg-head').compareDocumentPosition(q('.th-card-in')) & 4, 'goal body follows header');
-assert.equal(c.querySelectorAll('.msg').length, 1, 'no chat message for the first run: the root alone');
-assert.equal(q('.msg-divider'), null, 'no divider at 0 messages');
+assert.equal(c.querySelectorAll('.msg').length, 2, 'starter root + 1 output reply');
+assert.equal(th.messageCount, 1, 'done agent output counts as 1 reply');
+assert.equal(q('.msg-divider').textContent.trim(), '1 reply');
+assert.equal(q('.msg.is-root .msg-out'), null, 'top root holds Header + goal only');
 assert.match(q('.th-card-in').textContent, /Do the first phase\./);
-const out = q('.msg-out.is-done');
+const out = q('.th-convo > .msg.is-output.is-done');
+assert.ok(out, 'output renders as a reply message in .th-convo');
 assert.match(out.textContent, /Phase 0 is done/);
 assert.match(out.querySelector('[data-field="verdict"]').textContent, /pass/);
-assert.ok(out.querySelector('.msg-out-head [data-field="verdict"]'), 'outcome chips sit in the Output header row');
+assert.ok(out.querySelector('.msg-head [data-field="verdict"]'), 'outcome chips sit in the Output message header');
 const findingsSec = out.querySelector('.th-card-sec[data-field="findings"]');
 assert.ok(findingsSec, 'long form field renders as a structured section');
 assert.match(findingsSec.querySelector('.rich-h').textContent, /Key findings/);
 assert.equal(findingsSec.querySelectorAll('ul > li > ul > li').length, 1, 'nested sub-bullets render inside top-level bullet');
-assert.match(q('.msg.is-root .msg-details').textContent, /sonnet-5-5.*1 turn.*\$0\.500.*session sid12345.*next → review/);
+assert.match(out.querySelector('.msg-details').textContent, /sonnet-5-5.*1 turn.*\$0\.500.*session sid12345.*next → review/);
 assert.equal(out.querySelector('.th-next').getAttribute('href'), '#t1/review');
 out.querySelector('.th-copy').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(copied, ['sid123456789']);
 
-// prior attempts fold above the output and are not messages
+// prior attempts fold above the output reply and are not counted as replies
 th = await draw(base, 'retry');
-assert.equal(th.messageCount, 0);
+assert.equal(th.messageCount, 1);
 assert.equal(c.querySelectorAll('.th-prior').length, 1);
 assert.match(q('.th-prior').textContent, /turn 1 · error/);
-assert.equal(q('.msg-divider'), null);
-assert.match(q('.msg-out.is-done').textContent, /Second try worked/);
+assert.equal(q('.msg-divider').textContent.trim(), '1 reply');
+assert.match(q('.th-convo > .msg.is-output.is-done').textContent, /Second try worked/);
 
-// blocked, waiting, dropped, running
+// blocked (1 reply), waiting, dropped, running, start (0 replies: status stays in root)
 await draw(base, 'blk');
-assert.match(q('.msg-out.is-blocked').textContent, /Blocked · no benchmark/);
+assert.equal(q('.msg-divider').textContent.trim(), '1 reply');
+assert.match(q('.th-convo > .msg.is-output.is-blocked').textContent, /Blocked · no benchmark/);
 await draw(base, 'wait');
+assert.equal(q('.msg-divider'), null);
 assert.match(q('.msg-out').textContent, /Waiting for dependencies…/);
 await draw(base, 'drop');
+assert.equal(q('.msg-divider'), null);
 assert.match(q('.msg-out').textContent, /Dropped/);
 await draw(base, 'run');
+assert.equal(q('.msg-divider'), null);
 assert.match(q('.msg-out.is-running').textContent, /working… .*sonnet-5-5.*turn 1/);
 await draw(base, 'start');
+assert.equal(q('.msg-divider'), null);
 assert.match(q('.msg-out').textContent, /Waiting to start…/);
 
 // human items without a form: Waiting for your answer…
 await draw(base, 'hq');
+assert.equal(q('.msg-divider'), null);
 assert.match(q('.msg-out.is-waiting').textContent, /Waiting for your answer…/);
 assert.match(q('.msg.is-root .msg-chip.is-ask').textContent, /asks you/);
 assert.equal(q('.qc'), null);
@@ -77,7 +86,7 @@ assert.equal(q('.qc'), null);
   const withGit = (git) => ({ ...base, items: base.items.map(i => i.key === 'a' ? { ...i, git } : i) });
   await draw(withGit({ files: [{ path: 'a.py', added: 3, deleted: 1 }, { path: 'b.py', added: 1, deleted: 0 }], added: 4, deleted: 1,
     diff_ref: 'refs/t1/a.diff' }), 'a');
-  const b = q('.msg.is-root .msg-diff');
+  const b = q('.msg.is-output .msg-diff');
   assert.ok(b, 'the card offers the diff');
   assert.match(b.textContent, /2 files.*\+4.*−1/);
   b.click();
@@ -143,10 +152,10 @@ assert.equal(q('.qc'), null);
     return thread;
   };
   const pth = await drawSub('review');
-  assert.equal(pth.messageCount, 2, '1 yielded child + 1 human reply = 2 in thread');
+  assert.equal(pth.messageCount, 3, '1 yielded child + 1 resumed output + 1 human reply = 3 replies');
   assert.equal(q('.th-nest'), null, 'parent card does not repeat child list in Nest');
   assert.equal(q('.th-prior'), null, 'a normal YIELD turn is not mislabeled as a failed priorAttempt');
-  assert.equal(q('.msg-divider').textContent.trim(), '2 replies');
+  assert.equal(q('.msg-divider').textContent.trim(), '3 replies');
   const childEl = q('.msg.is-child[data-child="review/verify"]');
   assert.ok(childEl && childEl.querySelector('.msg-gutter'), 'yielded child renders as a flat .msg row');
   assert.match(childEl.querySelector('a.msg-title').textContent, /Rerun t44 tests/);

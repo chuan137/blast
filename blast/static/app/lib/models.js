@@ -105,12 +105,13 @@ export function renderStoryBlock(task, b, opts) {
   var isResult = st === 'done' && !!((rep && rep.close) || it.final);
   var isLogic = role === 'planner' && st === 'done' && !isResult;
   var isReady = st === 'planned' && it.state === 'ready';
+  var isStaged = st === 'planned' && it.state === 'staged';
   var text = function(s) { return renderLead(cleanLead(String(s || '').trim())); };
-  // planned work says whether it is ready to start or still waiting; the rest says how it stands
-  var plannedTag = isReady ? 'ready' : 'waiting';   // whether it can start now
+  // planned work says whether it is ready, waiting or staged; the rest says how it stands
+  var plannedTag = isReady ? 'ready' : isStaged ? 'staged' : 'waiting';   // whether it can start now
   var tag = { blocked: 'blocked', dropped: 'dropped', running: 'working', done: '',
     planned: plannedTag }[st];   // an item that waits for a person says so with its ! marker alone
-  var stateTip = { planned: isReady ? 'Ready' : 'Planned', running: 'Working', done: isResult ? 'Result' : 'Done',
+  var stateTip = { planned: isReady ? 'Ready' : isStaged ? 'Staged' : 'Planned', running: 'Working', done: isResult ? 'Result' : 'Done',
     blocked: 'Blocked', dropped: 'Dropped',
     you: 'Needs your answer' }[st] || st;
 
@@ -181,7 +182,7 @@ export function renderStoryBlock(task, b, opts) {
   // thread's composer holds Reply, Resolve, Reject and Drop.
   var actionsModel = null;
   var needsYou = st === 'you' || st === 'blocked';
-  var link = threadLink(task, it);
+  var link = isResult ? null : threadLink(task, it);
   if (!link && needsYou && itemActions(it).length) link = { key: it.key, label: '', people: [], lastTs: 0, note: '', last: null };
   if (link && needsYou && !card) link.reply = true;
   if (link && !link.label && !link.note && !link.reply) link = null;
@@ -403,6 +404,10 @@ export function threadLink(task, it) {
     seenPpl[name] = 1;
     people.push({ name: name, hue: hue, person: person });
   };
+  if (c.outputReply) {
+    if (it.role === 'human') addPerson(/^human$/i.test(c.outputAuthor || 'human') ? 'you' : c.outputAuthor, 'var(--person)', true);
+    else addPerson(it.role || 'agent', ROLE_HUE[it.role] || 'var(--text-sub)', false);
+  }
   c.people.forEach(function(a) { addPerson(/^human$/i.test(a) ? 'you' : a, 'var(--person)', true); });
   if (c.answers) addPerson(it.role || 'agent', ROLE_HUE[it.role] || 'var(--text-sub)', false);
   (c.children || []).forEach(function(ch) {

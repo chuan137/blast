@@ -37,7 +37,7 @@ const card = sb.querySelector('.qc[data-card="q"]');
 assert.ok(card, 'the form card is drawn on the main timeline');
 assert.equal(card.querySelector('.qc-goal'), null, 'no duplicate goal line');
 assert.ok(card.querySelector('.qc-foot .qc-submit') && card.querySelector('.qc-foot .qc-discuss'), '[Submit] and [Discuss]');
-assert.match(sb.querySelector('.msg-chip.is-replies').textContent, /2 replies/, 'the replies chip uses itemThread.messageCount');
+assert.match(sb.querySelector('.msg-replies .msg-reply-count').textContent, /2 replies/, 'the replies bar uses itemThread.messageCount');
 assert.equal(model(task, 'q').thread.label, '2 replies');
 assert.equal(L.itemThread(task, 'q').messageCount, 2);
 
@@ -81,14 +81,16 @@ const plain = { id: 't1', run: 'running', files: [], events: [],
 sb = await draw(plain, 'p');
 assert.equal(sb.querySelector('.qc'), null, 'no card without a form');
 assert.match(sb.querySelector('.msg-head').textContent, /planner.*asks you/);
-assert.equal(sb.querySelector('.msg-chip.is-replies'), null, 'nothing in the thread yet: no count');
+assert.equal(sb.querySelector('.msg-replies'), null, 'nothing in the thread yet: no count');
 click(sb.querySelector('.msg-main'));
 assert.deepEqual(calls.pop(), ['open', 'p', { focus: true }]);
 const legacy = JSON.parse(JSON.stringify(plain));
+delete legacy._threadCounts;
 legacy.items[0].state = 'done'; legacy.items[0].stored = 'done'; legacy.items[0].waits_for = null;
 legacy.turns[0].entries.push({ id: 't1.2', seq: 2, timestamp: 1010, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'p', summary: { title: 'Yes, drop it.', points: [] } });
 sb = await draw(legacy, 'p');
-assert.match(sb.querySelector('.msg-text').textContent, /Yes, drop it/);
+assert.match(sb.querySelector('.msg-thread-preview .msg-text').textContent, /Yes, drop it/);
+assert.match(sb.querySelector('.msg-thread-preview .msg-replies .msg-reply-count').textContent, /1 reply/);
 assert.match(sb.querySelector('.msg-head').textContent, /planner.*asked/);
 
 // the asker falls back to the item's parent
@@ -155,8 +157,8 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const s = L.storyItems(ytask);
   assert.deepEqual(s.past.concat(s.future).filter(x => x.kind === 'block').map(x => x.it.key), ['review'], 'only top-level item appears on main stream');
   const rev = await draw(ytask, 'review');
-  assert.match(rev.querySelector(':scope > .msg-main > .msg-head .msg-chip.is-replies').textContent, /1 reply/);
-  assert.equal(rev.querySelector(':scope > .msg-main > .msg-head .msg-chip.is-blue').textContent, 'explorer working…');
+  assert.match(rev.querySelector(':scope > .msg-main > .msg-thread-preview .msg-replies .msg-reply-count').textContent, /1 reply/);
+  assert.equal(rev.querySelector(':scope > .msg-main > .msg-thread-preview .msg-replies .msg-reply-note').textContent, 'explorer working…');
   const emb = rev.querySelector('.msg-embedded');
   assert.ok(emb && emb.querySelector('.qc[data-card="review/verify/ask"]'), 'open human descendant embeds inside top-level ancestor');
   assert.match(emb.querySelector('.msg-head').textContent, /explorer.*asks you/);
@@ -169,6 +171,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   ydone.items.find(i => i.key === 'review').state = 'done';
   const revDone = await draw(ydone, 'review');
   assert.equal(revDone.querySelector('.msg-embedded'), null, 'answered descendant is no longer embedded');
-  assert.equal(revDone.querySelector(':scope > .msg-main > .msg-head .msg-chip.is-blue'), null, 'no working note once child is done');
+  assert.equal(revDone.querySelector(':scope > .msg-main > .msg-thread-preview .msg-replies .msg-reply-note'), null, 'no working note once child is done');
+  assert.match(revDone.querySelector(':scope > .msg-main > .msg-thread-preview .msg-replies .msg-reply-count').textContent, /2 replies/);
 }
 console.log('STORY OK');

@@ -40,7 +40,7 @@ for (let i = 0; i < 100 && !last; i++) await new Promise(r => setTimeout(r, 20))
 for (const k of Object.getOwnPropertyNames(w)) if (!(k in globalThis) && ['function', 'object'].includes(typeof w[k])) globalThis[k] = w[k];
 
 // text that depends on the clock, locale or time zone is not part of the structure
-const DYNAMIC = /(^|\s)(msg-time|day-sep|ac-meta)(\s|$)/;
+const DYNAMIC = /(^|\s)(msg-time|msg-reply-time|day-sep|ac-meta)(\s|$)/;
 // Adjacent text nodes read as one (a component may draw "a b" as two nodes)
 function kids(node, dyn) {
   const out = []; let text = null;
@@ -144,15 +144,14 @@ if (spec) {
   assert.equal(you.querySelector('.msg-actions'), null, 'no Resolve / Reject on the timeline');
   assert.equal(you.querySelector('.msg-tools'), null, 'and no second reply button');
   const btn = you.querySelector('.msg-main');
-  const chip = you.querySelector('.msg-chip.is-replies');
-  assert.ok(!chip || /^\d+ repl(y|ies)$/.test(chip.textContent.trim()), 'a waiting item shows its reply count as a chip, or none yet');
-  assert.equal(you.querySelector('.msg-replies'), null, 'no separate replies row');
+  const replyCount = you.querySelector('.msg-replies .msg-reply-count');
+  assert.ok(!replyCount || /^\d+ repl(y|ies)$/.test(replyCount.textContent.trim()), 'a waiting item shows its reply count in the reply bar, or none yet');
   const k = you.dataset.eid.replace('item:', '');
   btn.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
   assert.equal(w.location.hash, '#t_plan/' + k, 'the item thread opens');
   const dockBox = w.document.querySelector('#item-dock textarea');
   // a "Reply" link opens the thread with the cursor in the composer; a comment-count link just opens it
-  const focuses = !chip;
+  const focuses = !replyCount;
   assert.ok(dockBox, 'the thread docks its composer');
   assert.ok(!focuses || w.document.activeElement === dockBox, 'a Reply link puts the cursor in the composer');
   w.closeItem(); await settle();

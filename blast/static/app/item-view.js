@@ -363,7 +363,7 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
   if (item.state === 'dropped') {
     return wrap('is-dropped', null, html`<div class="msg-muted">Dropped</div>`);
   }
-  return wrap('is-waiting', null, html`<div class="msg-muted">${st === 'waiting' || (item.after || []).length && st === 'planned' ? 'Waiting for dependencies…' : 'Waiting to start…'}</div>`);
+  return wrap('is-waiting', null, html`<div class="msg-muted">${item.state === 'staged' ? 'Staged · waiting for upstream step…' : st === 'waiting' || (item.after || []).length && st === 'planned' ? 'Waiting for dependencies…' : 'Waiting to start…'}</div>`);
 }
 
 // The thread root (docs/design/work-item-ui-unification.md §4.1): header + goal matching the main timeline's
@@ -413,37 +413,31 @@ function RunningOut({ t, item, ctx, inStream, sp }) {
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
-// Subthread view: for N=0 (no children/replies), one clean root + output. Once a thread has yielded child
-// items or discussion, the top holds Header + goal and `.th-convo` renders the entire conversation in strict
-// chronological order using one one `.msg` row: yielded children, the initiator's resumed Output,
-// human replies, and agent comments.
+// Subthread view: the top holds the starter message (Header + goal; plus pending status / open HumanCard when
+// the item has not answered yet). Once the item has answered (done/blocked) or has yielded children/replies,
+// `.th-convo` renders the entire conversation in strict chronological order using one `.msg` row: folded prior
+// attempts, yielded children, the initiator's Output reply, human replies, and agent comments.
 export function ItemView({ task, item, thread, composerReason, ctx }) {
   const keys = itemsOf(task).map((i) => i.key);
   const n = thread.messageCount;
   const blocks = thread.discussionBlocks;
-  const hasThread = blocks.length > 0;
+  const outputInStream = !!thread.outputIsReply;
   const story = blocks.some((b) => b.kind === 'child') ? storyItems(task) : null;
   const card = thread.card || {};
   let timeline = blocks;
-  if (hasThread) {
-    const customYields = (card.yieldTurns || []).filter((t) => {
-      const s = String((t.yieldRec && t.yieldRec.summary) || '').trim();
-      return s && !/^\S+\s+yields\s+/.test(s);
-    }).map((t) => ({ kind: 'yield', seq: (t.yieldRec && t.yieldRec.seq) || (t.start && t.start.seq) || 0, turn: t }));
+  if (outputInStream) {
     timeline = (card.priorAttempts || []).map((t) => ({ kind: 'prior', seq: (t.start && t.start.seq) || 0, turn: t }))
-      .concat(customYields)
       .concat(blocks)
       .concat([{ kind: 'output', seq: card.outputSeq != null ? card.outputSeq : Number.MAX_SAFE_INTEGER }]);
     timeline = timeline.map((b, i) => Object.assign({}, b, { _ti: i }))
       .sort((a, b) => ((a.seq || 0) - (b.seq || 0)) || (a._ti - b._ti));
   }
   return html`<div class="th-view" key=${task.id + '/' + item.key}>
-    <${ItemFullCard} task=${task} item=${item} thread=${thread} ctx=${ctx} includeOutput=${!hasThread} />
+    <${ItemFullCard} task=${task} item=${item} thread=${thread} ctx=${ctx} includeOutput=${!outputInStream} />
     <div class="th-convo">
       ${n > 0 ? html`<${ReplyCount} n=${n} />` : null}
-      ${timeline.map((b, bi) => html`<${Fragment} key=${b.kind + ':' + (b.kind === 'child' ? b.item.key : b.kind === 'output' ? 'out' : b.kind === 'prior' ? 'p' + b.turn.n : b.kind === 'yield' ? 'y' + b.turn.n : b.e ? b.e.id : b.turn ? b.turn.n : b.c ? b.c.id : bi)}>${(() => {
+      ${timeline.map((b, bi) => html`<${Fragment} key=${b.kind + ':' + (b.kind === 'child' ? b.item.key : b.kind === 'output' ? 'out' : b.kind === 'prior' ? 'p' + b.turn.n : b.e ? b.e.id : b.turn ? b.turn.n : b.c ? b.c.id : bi)}>${(() => {
         if (b.kind === 'prior') return html`<div class="msg-priors"><${PriorAttempt} t=${b.turn} itemKey=${item.key} taskId=${task.id} /></div>`;
-        if (b.kind === 'yield') return null;
         if (b.kind === 'output') return html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${true} />`;
         if (b.kind === 'child') {
           const blk = story && story.byKey[b.item.key];

@@ -146,29 +146,6 @@ assert.equal(ac.querySelectorAll('.ts-models select')[1].value, 'sonnet', 'an ov
 
 assert.ok(![...ac.querySelectorAll('.ts-label')].some(l => l.textContent === 'Run'), 'the Run row moved to the thread bottom');
 
-// --- Director bar at the thread's end
-{
-  const box = document.createElement('div');
-  const calls = [];
-  const draw = async (model) => { ui.renderStream(box, { blocks: [{ key: 'pb', kind: 'planner', model }], taskId: 'tx', emptyHtml: '', ctx: { configTask: (c) => { calls.push(c); return Promise.resolve(); } } }); await tick(); };
-  await draw({ run: 'idle', director: null, hasDirector: false });
-  assert.match(box.textContent, /No planner/);
-  box.querySelector('select').value = 'chair'; box.querySelector('select').dispatchEvent(new window.Event('change', { bubbles: true })); await tick();
-  box.querySelector('[data-act="auto-start"]').click();
-  assert.deepEqual(calls.pop(), { state: 'start', director: 'chair' });
-  assert.equal(box.querySelector('[data-act="pause"]'), null);
-  await draw({ run: 'running', director: null, hasDirector: false });
-  assert.ok(box.querySelector('[data-act="auto-start"]') && box.querySelector('[data-act="pause"]'));
-  await draw({ run: 'running', director: 'chair', hasDirector: true });
-  assert.match(box.textContent, /Auto · chair active/);
-  box.querySelector('[data-act="pause"]').click();
-  assert.deepEqual(calls.pop(), { state: 'pause' });
-  await draw({ run: 'paused', director: 'chair', hasDirector: true });
-  assert.match(box.textContent, /Paused/);
-  box.querySelector('[data-act="resume"]').click();
-  assert.deepEqual(calls.pop(), { state: 'resume' });
-}
-
 // --- clear
 ui.clear(ac);
 assert.equal(ac.innerHTML, '');
@@ -237,25 +214,27 @@ assert.deepEqual([...c.querySelectorAll('.msg-actions .msg-btn')].map(b => [b.te
 // an item that waits for a person: before anyone wrote, a click on the row opens its thread with the cursor in the composer
 stream([{ key: 's', kind: 'story', model: story({ st: 'you', thread: { key: 'ok', label: '', people: [], lastTs: 0, note: '', reply: true } }) }]); await tick();
 assert.equal(c.querySelector('.msg-actions'), null);
-assert.equal(c.querySelector('.msg-replies'), null, 'no separate replies row');
+assert.equal(c.querySelector('.msg-replies'), null, 'no replies bar at 0 replies');
 c.querySelector('.msg-main').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(openedItems.splice(0), [['ok', { focus: true }]]);
 stream([{ key: 's', kind: 'story', model: story({ st: 'you', thread: { key: 'ok', label: '1 reply', people: [], lastTs: 0, note: '', reply: true } }) }]); await tick();
-assert.equal(c.querySelectorAll('.msg-chip.is-replies').length, 1); assert.equal(c.querySelector('.msg-chip.is-replies').textContent.trim(), '1 reply');
+assert.equal(c.querySelectorAll('.msg-replies').length, 1); assert.equal(c.querySelector('.msg-reply-count').textContent.trim(), '1 reply');
 c.querySelector('.msg-main').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(openedItems.splice(0), [['ok', { focus: false }]]);
 
-// a thread with a conversation: its reply count and note are chips in the head, the row opens it; none without one
+// a thread with a conversation: its reply bar sits with the summary below the title, with participant avatars and note; none without one
 const th = { key: 'fix', label: '3 replies', people: [{ name: 'you', hue: 'c', person: true }, { name: 'implementer', hue: 'g', person: false }],
   lastTs: Date.now() / 1000 - 600, note: '1 reply queued · runs after this turn' };
 stream([{ key: 's', kind: 'story', model: story({ thread: th }) }]); await tick();
-assert.equal(c.querySelector('.msg-chip.is-replies').textContent.trim(), '3 replies');
-assert.match(c.querySelector('.msg-chip.is-replies').title, /^last reply /, 'the time of the last reply is its tooltip');
-assert.equal(c.querySelector('.msg-head .msg-chip.is-blue').textContent, '1 reply queued · runs after this turn');
+assert.equal(c.querySelector('.msg-head .msg-chip.is-replies'), null, 'replies link is not in the header');
+assert.equal(c.querySelector('.msg-replies .msg-reply-count').textContent.trim(), '3 replies');
+assert.equal(c.querySelectorAll('.msg-replies .msg-reply-av').length, 2, 'participant mini-avatars');
+assert.match(c.querySelector('.msg-replies').title, /^last reply /, 'the time of the last reply is its tooltip');
+assert.equal(c.querySelector('.msg-replies .msg-reply-note').textContent, '1 reply queued · runs after this turn');
 c.querySelector('.msg-main').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(openedItems.pop(), ['fix', undefined], 'the row opens the thread without grabbing the cursor');
 stream([{ key: 's', kind: 'story', model: story({ thread: null }) }]); await tick();
-assert.equal(c.querySelector('.msg-chip.is-replies'), null);
+assert.equal(c.querySelector('.msg-replies'), null);
 
 // the floating toolbar: Reply in thread (composer focused) and a copy icon for the session's command
 stream([{ key: 's', kind: 'story', model: story({ key: 'fix', acts: { reply: true, session: 'claude --resume s1' } }) }]); await tick();
@@ -701,6 +680,18 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   assert.equal(rt.querySelector('.rt-group-n').textContent, 'auth');
   assert.equal(rt.querySelector('.rt-group-c').textContent, '2');
   assert.equal(rt.querySelector('.rt-title').textContent, 'Audit');
+  // Detour branch rows (`is-detour` + `↳` marker) and planned/staged dimming
+  ui.renderRightTimeline(rt, { needs: null, taskId: 'tDet', rows: [
+    row({ key: 'rev1', title: 'Review Phase 1', st: 'done', kids: 1, verdict: { v: 'fail', tone: 'fail', icon: '✕' } }),
+    row({ key: 'fix1', title: 'Fix Phase 1', st: 'running', meta: 'working', parent: 'rev1', depth: 1, detour: true }),
+    row({ key: 'p2', title: 'Phase 2', st: 'planned', meta: 'staged' }),
+  ], artifacts: [], onOpen() {}, onOpenFile() {}, onOpenDiff() {} });
+  await tick();
+  const detRows = rt.querySelectorAll('.rt-row');
+  assert.equal(detRows.length, 3);
+  assert.ok(detRows[1].classList.contains('is-detour') && detRows[1].classList.contains('is-nested'));
+  assert.equal(detRows[1].querySelector('.rt-branch').textContent, '↳');
+  assert.ok(detRows[2].classList.contains('is-planned'), 'staged row dims with is-planned');
 }
 // Story block: item diff metadata that opens the Changes tab
 {
