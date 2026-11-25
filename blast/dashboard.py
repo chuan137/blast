@@ -28,7 +28,7 @@ from .core.common import (
 )
 from .core.blackboard import apply_tag_change, normalize_tags
 from .core.errors import TaskClosedError
-from .core.settings import (RUN_CLOSED, RUN_IDLE, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings,
+from .core.settings import (RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings,
                             model_roles, read_settings, write_settings)
 from .core.projects import PROJECT_ID_RE, TASK_DIR_RE, Project, resolve_task_ref
 from .agents.runs import run_summary, running_keys, runs_summary
@@ -106,7 +106,7 @@ def _new_task(r: Dict[str, Any]) -> Dict[str, Any]:
         "summary": r.get("summary"),  # {"title", "points"}: what a carried task says, or None
         "tags": list(r.get("tags") or []),
         "links": [],
-        "run": RUN_IDLE,  # the settings file decides (apply_settings)
+        "run": RUN_DRAFT,  # the settings file decides (apply_settings)
         "outcome": None,
         "events": [],
         "messages": [],  # the task's messages in board order: the one group of ``turns`` below
@@ -709,6 +709,7 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
         except ValueError:
             if not changes and state is None:
                 raise
+    started: Dict[str, Any] = {}  # the diff of a draft -> running start (it may get its one start WAKE)
     if changes or state is not None:
         def build_settings(meta, label, records):
             current = read_settings(project.dir, task)
@@ -717,6 +718,8 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
                    "max_attempts": meta.get("max_attempts"), "models": meta.get("models") or {},
                    "director": meta.get("director"), "auto": bool(meta.get("auto"))}
             want = dict(changes)
+            if changes.get("auto") is True and now["run"] == RUN_DRAFT and state is None:
+                want["run"] = RUN_RUNNING  # auto on starts a draft
             if state is not None:
                 run = now["run"]
                 if state == "start" and (run == RUN_PAUSED or (run == RUN_RUNNING and now["director"])):
@@ -736,12 +739,20 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
             diff = {k: v for k, v in want.items() if now.get(k) != v and not (v is None and now.get(k) in (None, {}))}
             if not diff:
                 raise ValueError("nothing to change")
+            if now["run"] == RUN_DRAFT and diff.get("run") == RUN_RUNNING:
+                started.update(diff)
             fields = {"author": author, "changes": diff}
             note = {"start": "Started: the planner runs it", "pause": "Paused", "resume": "Resumed"}.get(state)
             if note:
                 fields["reason"] = note
             return EVENT, TASK_UPDATED, fields, lambda: write_settings(project.dir, task, merge_settings(current, diff))
         last = _append_action(project, task, build_settings)
+        if started:  # same as set_task_settings: an empty non-auto draft wakes its director once
+            from .core import BlastEngine
+            eng = BlastEngine(str(project.dir.parent.parent), project=project.id)
+            role = eng._start_wake_role(eng.get_blackboard_state(task), started)
+            if role:
+                eng.start_wake(task, role)
     return last
 
 

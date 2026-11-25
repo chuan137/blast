@@ -781,7 +781,7 @@ export function timelineSummary(task) {
 
 // The docked Task Composer on the main timeline (docs/design/interactive-planner.md §3.6): what the footer says,
 // the play/pause drive buttons (each a /api/tasks/config change), whether the box shows, and the drained strip.
-// { state: 'interactive' | 'auto' | 'paused' | 'closed', status, placeholder, input, drive: [{ act, label, change, kind }],
+// { state: 'draft' | 'interactive' | 'auto' | 'paused' | 'closed', status, placeholder, input, drive: [{ act, label, change, kind }],
 //   drained: bool, buttons: composer buttons }
 export function taskDockModel(task) {
   const run = (task && task.run) || 'running';
@@ -796,6 +796,11 @@ export function taskDockModel(task) {
     return { state: 'paused', status: 'Paused · nothing new starts', placeholder: '', input: false, buttons: [], drained: false,
       drive: [{ act: 'resume', label: '▶ Resume', change: { state: 'resume', auto: false }, kind: 'primary' },
         { act: 'auto', label: '▶ Auto', change: { state: 'resume', auto: true }, kind: '' }] };
+  }
+  if (run === 'draft') {
+    return { state: 'draft', status: 'Draft · not started', placeholder: 'Message planner… (a message starts the task)', input: true, buttons: send, drained: false,
+      drive: [{ act: 'start', label: '▶ Start', change: { state: 'start' }, kind: 'primary' },
+        { act: 'auto', label: '▶ Auto', change: { auto: true }, kind: '' }] };
   }
   if (auto) {
     return { state: 'auto', status: 'Planner · Auto driving', placeholder: 'Message planner… (queues after current turn)', input: true, buttons: send, drained: false,

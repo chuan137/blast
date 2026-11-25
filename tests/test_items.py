@@ -541,7 +541,7 @@ def test_runnable_and_auto_driven_split_run_from_auto():
     from blast.core.items import is_auto_driven, is_runnable_task
     assert is_runnable_task({"run": "running"}) and not is_auto_driven({"run": "running"})
     assert is_auto_driven({"run": "running", "auto": True})
-    for run in ("idle", "paused", "closed"):
+    for run in ("draft", "paused", "closed"):
         assert not is_runnable_task({"run": run}) and not is_auto_driven({"run": run, "auto": True})
 
 

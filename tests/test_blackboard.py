@@ -47,7 +47,7 @@ def test_declare_task_bookend_and_exist_ok(engine):
     state = engine.get_blackboard_state(tid)
     assert state["task"] == tid
     assert "budget_max_turns" not in state and "status" not in state
-    assert state["run"] == "running" and state["auto"] is False and state["outcome"] is None
+    assert state["run"] == "draft" and state["auto"] is False and state["outcome"] is None
 
 
 def test_tags_replay_from_declare_and_tag_entries(engine):

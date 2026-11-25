@@ -13,7 +13,7 @@ from blast.cli import main
 from blast.core import TaskExistsError, new_task_id
 from blast.core.common import match_task, next_record_id, record_seq
 from blast.dashboard import task_config
-from fakes import FakeEmbedder, bound_engine, reopen_task
+from fakes import FakeEmbedder, bound_engine
 
 ctx = mp.get_context("spawn")
 
@@ -70,11 +70,11 @@ def test_match_task_rules():
 # --------------------------------------------------------------------------- engine
 
 def test_message_ids_have_no_gaps_when_events_interleave(engine):
-    assert engine.declare_task(None, title="Cache policy", idle=True) == "t1#1"
+    assert engine.declare_task(None, title="Cache policy", run="running") == "t1#1"
     assert engine.tag_task("t1", add=["perf"]) == "t1#2"
     assert engine.checkpoint_task("t1", "first") == "t1.1"
     assert engine.checkpoint_task("t1", "second") == "t1.2"
-    assert reopen_task(engine, "t1") == "t1#3"
+    assert engine.set_task_settings("t1", {"run": "paused"}) == "t1#3"
     assert engine.checkpoint_task("t1", "so far") == "t1.3"
     assert engine.tag_task("t1", remove=["perf"]) == "t1#4"
     assert engine.resolve_task("t1", "done") == "t1.4"
@@ -250,15 +250,15 @@ def run(engine, capsys, monkeypatch):
 
 
 def test_cli_ls_shows_a_task_by_its_number(run, engine):
-    engine.declare_task("t1", title="Claimed", idle=True)
+    engine.declare_task("t1", title="Claimed")
     code, out, _ = run("bb", "ls")
     assert out.startswith("t1  ") and "Claimed" in out
 
 
 def test_cli_declares_numbered_tasks_and_finds_them(run, engine, tmp_path):
-    engine.declare_task("t1", title="Written cache task", idle=True)
+    engine.declare_task("t1", title="Written cache task")
     engine.checkpoint_task("t1", "LRU")
-    code, out, _ = run("bb", "declare", "Readable ids", "--goal", "t", "--idle", "--json")
+    code, out, _ = run("bb", "declare", "Readable ids", "--goal", "t", "--json")
     assert code == 0 and json.loads(out)["task"] == "t2" and json.loads(out)["id"] == "t2#1"
 
     for query in ("t2", "#2", "2", "readable"):

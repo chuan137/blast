@@ -71,7 +71,7 @@ console.log(JSON.stringify({{ok: got.container === els['nav-view-tasks'], rows: 
 
 
 def test_a_task_row_carries_what_the_sidebar_shows():
-    t = {"id": "t_abc", "number": 7, "title": "Fix <b>it</b>", "run": "idle", "tags": ["x", "y"],
+    t = {"id": "t_abc", "number": 7, "title": "Fix <b>it</b>", "run": "draft", "tags": ["x", "y"],
          "last": 100, "waiting_on_person": ["review"], "active_run": {"role": "planner"}}
     res = _run_render([t], current="t_abc")
     row = res["rows"][0]
@@ -112,7 +112,7 @@ def test_the_meta_line_names_the_mode_and_counts_the_items():
         dict(base, id="a", items=[{}, {}]),
         dict(base, id="b", held="waiting on CI"),
         dict(base, id="c", run="closed", outcome="BUDGET_LIMITED"),
-        dict(base, id="d", run="idle", tags=["backlog"], items=[{}]),
+        dict(base, id="d", run="draft", tags=["backlog"], items=[{}]),
     ])["rows"]
     assert [(r["mode"], r["items"]) for r in rows] == [("auto", 2), ("held", 0), ("closed · BUDGET_LIMITED", 0), ("", 1)]
 

@@ -24,7 +24,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb add      [TASK] TITLE --role R [--goal ...] [--constraint ...] [--ref REF] [--key K] [--after K,..] [--model M] [--group G]
     blast bb drop     [TASK] KEY.. --summary TITLE [--point ..]  cancel items and their dependants
     blast bb retry    [TASK] KEY                           run a blocked item again
-    blast set         [TASK] [--run running|paused|idle] [--director planner|chair|none] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL]
+    blast set         [TASK] [--run running|paused|draft] [--director planner|chair|none] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL]
                       [--tag T] [--untag T] [--reason ...]   how a task runs (no option: show it); also blast bb set
     blast bb checkpoint [TASK] --summary TITLE [--point ...]
     blast bb merged   [TASK] [--commit SHA]              record the merge of the task's branch (after a hand merge)
@@ -102,7 +102,7 @@ from ..core.common import (
 )
 from ..core.runs import pair_runs
 from ..core.common import TASK_APPROVE_MODES
-from ..core.settings import RUN_CLOSED, RUN_IDLE, RUN_PAUSED, RUN_RUNNING
+from ..core.settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING
 from ..core.items import (
     in_comment_turn,
     AUTO_TAG,
@@ -294,7 +294,7 @@ def _label(t: Dict[str, Any]) -> str:
 def _flag(t: Dict[str, Any]) -> str:
     """A task's status as the data says it: ``blocked`` for an open task holding a live blocked item
     (it waits for a person to retry or drop it; derived, docs/design/blocked-item-report.md §2.3), else
-    its run setting (idle, running, paused), or once closed its outcome (RESOLVED, ABANDONED,
+    its run setting (draft, running, paused), or once closed its outcome (RESOLVED, ABANDONED,
     BUDGET_LIMITED)."""
     if t["run"] == "closed":
         return t["outcome"] or "closed"
@@ -375,7 +375,7 @@ def _last_hold(t: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def _started(t: Dict[str, Any]) -> bool:
-    """The task was started once: its ``run`` is running, paused or closed (not idle)."""
+    """The task was started once: its ``run`` is running, paused or closed (not a draft)."""
     return t.get("run") in ("running", "paused", "closed")
 
 
@@ -1408,7 +1408,8 @@ def cmd_declare(args, eng: BlastEngine) -> None:
             constraints=args.constraint,
             author=author, summary=_summary(_text(args.summary), args.point, required=False),
             refs=_refs(eng, args.ref),
-            tags=_tags(args.tag), auto=args.auto, idle=args.idle, max_cost_usd=args.max_cost,
+            tags=_tags(args.tag), auto=args.auto,
+            run="running" if (args.auto or args.running) else None, max_cost_usd=args.max_cost,
             approve=args.approve, flow=args.flow, worktree=args.worktree,
             via=_via(args, author),
         )
@@ -2059,7 +2060,7 @@ def _add_new(args, eng: BlastEngine) -> None:
         validate_goal(item.get("goal", ""))
         validate_constraints(item.get("constraints"))
         eid = eng.declare_task(None, title=title, goal=_text(args.task_goal) or "", author=author,
-                               tags=_tags(args.tag), auto=False, idle=True, max_cost_usd=args.max_cost,
+                               tags=_tags(args.tag), auto=False, max_cost_usd=args.max_cost,
                                approve=args.approve, worktree=args.worktree,
                                via=_via(args, author))
     except (TaskExistsError, ValueError) as e:
@@ -2175,7 +2176,7 @@ def cmd_merged(args, eng):
 
 _RUN_WORDS = {"running": RUN_RUNNING, "start": RUN_RUNNING, "resume": RUN_RUNNING,
               "paused": RUN_PAUSED, "pause": RUN_PAUSED, "hold": RUN_PAUSED,
-              "idle": RUN_IDLE, "stop": RUN_IDLE, "closed": RUN_CLOSED}
+              "draft": RUN_DRAFT, "idle": RUN_DRAFT, "stop": RUN_DRAFT, "closed": RUN_CLOSED}
 
 
 def _settings_view(eng: BlastEngine, tid: str) -> Dict[str, Any]:
@@ -2539,10 +2540,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--constraint", action="append", help="a constraint or acceptance criterion (repeatable)")
     sp.add_argument("--tag", action="append", help="task tag (repeatable or comma-separated)")
     sp.add_argument("--auto", action="store_true",
-                    help="drive mode: the harness wakes the planner when the task starts, drains or is stuck "
-                         "(default: the task runs, and only `blast bb msg` wakes the planner)")
-    sp.add_argument("--idle", action="store_true",
-                    help="draft the task: it does not run until `blast set TASK --run running`")
+                    help="start it in drive mode: the harness wakes the planner when the task starts, drains or "
+                         "is stuck (default: a draft that runs once started: `blast set TASK --run running`, "
+                         "`blast bb msg` or the dashboard's Start)")
+    sp.add_argument("--running", action="store_true",
+                    help="start it at once without drive mode: its items run, only `blast bb msg` wakes the planner")
     sp.add_argument("--max-cost", type=float, metavar="USD",
                     help="what all its agent runs may spend (default 5)")
     sp.add_argument("--flow", metavar="NAME",
@@ -2789,8 +2791,9 @@ def build_parser() -> argparse.ArgumentParser:
         sp = parent.add_parser("set", parents=[common], usage=f"{usage_prefix} set [TASK] [--run R] [--director D] [--auto on|off] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL] [--tag T] [--untag T] [--reason TEXT]",
                                help="how a task runs: run state, cost cap, attempts, models, tags (no option: show them)")
         sp.add_argument("task", nargs="?", help="t12, 12, #12, or title words (default: $BLAST_TASK or the only open task)")
-        sp.add_argument("--run", choices=sorted(_RUN_WORDS), metavar="{running,paused,idle}",
-                        help="running: the scheduler runs it; paused: nothing new starts, running items finish; idle: not started")
+        sp.add_argument("--run", choices=sorted(_RUN_WORDS), metavar="{running,paused,draft}",
+                        help="running: the scheduler runs it (a draft with no items wakes its director once); "
+                             "paused: nothing new starts, running items finish; draft: not started")
         sp.add_argument("--director", choices=["planner", "chair", "none"],
                         help="the role that directs the task when it idles (none: a person does)")
         sp.add_argument("--auto", choices=["on", "off"],

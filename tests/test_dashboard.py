@@ -91,7 +91,7 @@ def test_replay_initial_state(home):
     state = replay_blackboard(P(home))
     [t] = state["tasks"]
     assert (t["id"], t["run"], t["outcome"], t["total_turns"], t["total_entries"]) == (
-        "t1", "idle", None, 0, 0)
+        "t1", "draft", None, 0, 0)
     assert not {"status", "budget_max_turns"} & set(t)  # TASK_CREATED is an event, not a card
     assert t["auto"] is False  # a setting (settings.json), off unless set
     assert [e["action"] for e in t["events"]] == ["TASK_CREATED"] and t["label"] == "t1"
@@ -103,7 +103,7 @@ def test_replay_skips_torn_lines_and_undeclared_tasks(home):
         f.write('{"task": "t1", "kind": "event", "action": "TASK_UPD')  # crash mid-write
         f.write("\n" + json.dumps({"task": "t29", "kind": "msg", "action": "RESOLVE_TASK"}) + "\n")
     [t] = replay_blackboard(P(home))["tasks"]
-    assert t["run"] == "idle"
+    assert t["run"] == "draft"
 
 
 def test_a_project_without_tasks_replays_empty(tmp_path):
@@ -330,7 +330,7 @@ def test_replay_groups_messages_and_resolves_cross_project_refs(home, tmp_path):
     t = state["tasks"][0]
     assert [turn["turn"] for turn in t["turns"]] == [1]  # no record carries a turn: one group
     assert [e["id"] for e in t["turns"][0]["entries"]] == ["t1.1", "t1.2"]
-    assert [e["id"] for e in t["events"]] == ["t1#1", "t1#2"] and t["run"] == "idle"  # the file decides, not the copy
+    assert [e["id"] for e in t["events"]] == ["t1#1", "t1#2"] and t["run"] == "draft"  # the file decides, not the copy
     assert [e["seq"] for e in t["turns"][0]["entries"]] == [1, 3]  # board positions, to interleave
     assert state["files"]["other:refs/t1/b_cross.md"]["content"] == "# cross\nbody\n"
     assert "other:../secret.md" not in state["files"]
@@ -1232,10 +1232,10 @@ def _append(home, records):
 
 
 def test_state_tasks_carry_auto_and_drained_waiting(server, home):
-    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "start"})[0] == 200
     _append(home, with_patches([item(1, "a"), item(2, "planner", role="planner"),
                                 msg(3, "REPORT", item="a", summary={"title": "done a", "points": []}),
                                 msg(4, "REPORT", item="planner", summary={"title": "planned", "points": []})]))
+    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "start"})[0] == 200  # items exist: no start wake
     t = task(server)
     assert t["auto"] is False and t["drained_waiting"] is True  # runs, finished, no auto: waits on a person
     assert call(server, "POST", "/api/tasks/config", {"task": "t1", "auto": True})[0] == 200
@@ -1249,3 +1249,20 @@ def test_work_item_counts_excludes_the_director_item(server, home):
                                 msg(5, "REPORT", item="planner", summary={"title": "planned", "points": []})]))
     t = task(server)
     assert len(t["items"]) == 3 and t["work_item_counts"] == {"done": 1, "total": 2}
+
+
+def test_ui_start_of_empty_draft_wakes_planner_once_without_auto(server, home):
+    assert task(server)["run"] == "draft"
+    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "start"})[0] == 200
+    t = task(server)
+    assert t["run"] == "running" and not t.get("auto")
+    board = (home / "tasks" / "t1" / "board.jsonl").read_text()
+    wakes = [json.loads(l) for l in board.splitlines() if '"WAKE"' in l]
+    assert len(wakes) == 1 and wakes[0]["why"]["kind"] == "start"
+
+
+def test_ui_auto_from_draft_starts_running_with_auto(server, home):
+    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "auto": True})[0] == 200
+    t = task(server)
+    assert t["run"] == "running" and t["auto"] is True
+    assert "WAKE" not in (home / "tasks" / "t1" / "board.jsonl").read_text()  # on_idle wakes an auto task

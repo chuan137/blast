@@ -11,18 +11,18 @@ export function isBlocked(task) {
 
 // Outcome → dot color; no outcome (an open task) is blue
 // The dot class of a task: `blocked` for an open task with a blocked item, else its run setting
-// (idle, running, paused), or once closed its outcome (RESOLVED, ABANDONED, BUDGET_LIMITED);
+// (draft, running, paused), or once closed its outcome (RESOLVED, ABANDONED, BUDGET_LIMITED);
 // the colors are `.dot-*` in dashboard.html.
 export function statusDot(task) {
   if (isBlocked(task)) return 'dot-blocked';
-  return 'dot-' + String((task.run === 'closed' ? task.outcome : task.run) || 'idle').toLowerCase();
+  return 'dot-' + String((task.run === 'closed' ? task.outcome : task.run) || 'draft').toLowerCase();
 }
 
 // The one label of a task's state: `closed · OUTCOME`, `Blocked`, else its run state
 export function taskStateLabel(task) {
   if (task.run === 'closed') return 'closed · ' + (task.outcome || '');
   if (isBlocked(task)) return 'Blocked';
-  return statusLabel(task.run || 'idle');
+  return statusLabel(task.run || 'draft');
 }
 
 export function statusLabel(status) {

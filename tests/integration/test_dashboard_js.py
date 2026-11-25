@@ -226,7 +226,7 @@ def test_untagged_manual_task_uses_plan_view_and_messages_omit_turn_tag():
         "function isAutoParent(t) { return !!t.auto && !t.parent; }\n"
         "function isPlanTask(t) { return isAutoParent(t) || itemsOf(t).length > 0 || t.kind === 'manual' || t.kind === 'fixed'; }\n"
     ) + _functions(html, "itemsOf", "planNext") + """
-const manualTask = {id: 't1', label: 't1', kind: 'manual', tags: [], run: 'idle',
+const manualTask = {id: 't1', label: 't1', kind: 'manual', tags: [], run: 'draft',
                     items: [{key: 'map', state: 'ready'}], runs: []};
 console.log(JSON.stringify({isPlan: isPlanTask(manualTask), next: planNext(manualTask)}));
 """
@@ -1478,7 +1478,7 @@ def test_planner_is_not_counted_in_done_total_and_task_dock_model_follows_run_an
     res = _node_json(f"""
 const t = {json.dumps(task)};
 const dock = (o) => taskDockModel(Object.assign({{}}, t, o));
-console.log(JSON.stringify({{sum: timelineSummary(t), inter: dock({{}}), auto: dock({{auto: true}}), paused: dock({{run: 'paused'}}),
+console.log(JSON.stringify({{sum: timelineSummary(t), inter: dock({{}}), auto: dock({{auto: true}}), paused: dock({{run: 'paused'}}), draft: dock({{run: 'draft'}}),
   closed: dock({{run: 'closed', outcome: 'RESOLVED'}}), busy: dock({{items: t.items.concat([{{key: 'b', role: 'implementer', state: 'running'}}])}})}}));
 """)
     assert res["sum"].startswith("1/1 done") and "$3.00" in res["sum"]   # planner out of done/total, in the spend
@@ -1488,6 +1488,9 @@ console.log(JSON.stringify({{sum: timelineSummary(t), inter: dock({{}}), auto: d
     assert [d["change"] for d in res["busy"]["drive"]] == [{"auto": True}, {"state": "pause"}]
     assert res["auto"]["drive"][0]["change"] == {"auto": False} and "queues" in res["auto"]["placeholder"]
     assert [d["change"] for d in res["paused"]["drive"]] == [{"state": "resume", "auto": False}, {"state": "resume", "auto": True}]
+    d = res["draft"]
+    assert d["state"] == "draft" and d["status"] == "Draft · not started" and d["input"]
+    assert [(x["label"], x["change"]) for x in d["drive"]] == [("▶ Start", {"state": "start"}), ("▶ Auto", {"auto": True})]
     assert not res["paused"]["input"] and not res["closed"]["input"]
     assert res["closed"]["drive"][0]["change"] == {"state": "resume", "auto": False} and "RESOLVED" in res["closed"]["status"]
 

@@ -2,7 +2,7 @@
 
 ``<project>/tasks/<task>/settings.json`` holds what a person sets to steer how a task runs:
 
-  run           "idle" (nothing starts), "running" (the planner runs it), "paused"
+  run           "draft" (not started yet: nothing runs), "running" (the planner runs it), "paused"
                 (nothing new starts; runs in flight finish) or "closed" (the task has ended;
                 only RESOLVE_TASK enters it)
   outcome       how a closed task ended: RESOLVED, ABANDONED or BUDGET_LIMITED (kept only while closed)
@@ -16,7 +16,7 @@
 The board is the record of what happened, the file is the current setting. A change writes the
 board record that caused it (copy first), then the file, under one lock; nothing reads the copies
 back. Replay lays the file over the task (``apply_settings``). A task without a ``run`` in its
-file is idle.
+file is a draft (``run: idle`` from older files reads as draft).
 
 This module reads and writes the file and nothing else: it imports nothing from the board.
 """
@@ -28,10 +28,11 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
-RUN_IDLE, RUN_RUNNING, RUN_PAUSED, RUN_CLOSED = "idle", "running", "paused", "closed"
-RUN_STATES = (RUN_IDLE, RUN_RUNNING, RUN_PAUSED, RUN_CLOSED)
+RUN_DRAFT, RUN_RUNNING, RUN_PAUSED, RUN_CLOSED = "draft", "running", "paused", "closed"
+_LEGACY_RUN = {"idle": RUN_DRAFT}  # older settings files wrote ``run: idle`` for a draft
+RUN_STATES = (RUN_DRAFT, RUN_RUNNING, RUN_PAUSED, RUN_CLOSED)
 OUTCOMES = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
-PERSON_RUN_STATES = (RUN_IDLE, RUN_RUNNING, RUN_PAUSED)  # what a person may set
+PERSON_RUN_STATES = (RUN_DRAFT, RUN_RUNNING, RUN_PAUSED)  # what a person may set
 SETTINGS_DIR = "tasks"
 SETTINGS_FILE = "settings.json"
 DIRECTORS = ("planner", "chair")
@@ -55,9 +56,10 @@ def clean_settings(raw: Any) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     if not isinstance(raw, dict):
         return out
-    if raw.get("run") in RUN_STATES:
-        out["run"] = raw["run"]
-        if raw["run"] == RUN_CLOSED and raw.get("outcome") in OUTCOMES:
+    run = _LEGACY_RUN.get(raw.get("run"), raw.get("run"))
+    if run in RUN_STATES:
+        out["run"] = run
+        if run == RUN_CLOSED and raw.get("outcome") in OUTCOMES:
             out["outcome"] = raw["outcome"]
     if _number(raw.get("max_cost_usd")) and raw["max_cost_usd"] > 0:
         out["max_cost_usd"] = float(raw["max_cost_usd"])
@@ -163,9 +165,9 @@ def merge_settings(current: Mapping[str, Any], changes: Mapping[str, Any]) -> Di
 
 
 def apply_settings(t: Dict[str, Any], settings: Mapping[str, Any]) -> None:
-    """Lay the file over a replayed task ``t`` (in place): ``run`` (idle without one) and, while
+    """Lay the file over a replayed task ``t`` (in place): ``run`` (draft without one) and, while
     closed, ``outcome`` come from the file only; the others replace what the board's copies set."""
-    t["run"] = settings.get("run") or RUN_IDLE
+    t["run"] = settings.get("run") or RUN_DRAFT
     t["outcome"] = settings.get("outcome") if t["run"] == RUN_CLOSED else None
     for k in ("max_cost_usd", "max_attempts"):
         if k in settings:
@@ -182,7 +184,7 @@ def describe(diff: Mapping[str, Any]) -> str:
     parts = []
     run = diff.get("run")
     if run:
-        parts.append({RUN_RUNNING: "run: running", RUN_PAUSED: "run: paused", RUN_IDLE: "run: not started",
+        parts.append({RUN_RUNNING: "run: running", RUN_PAUSED: "run: paused", RUN_DRAFT: "run: not started",
                       RUN_CLOSED: "run: closed"}[run])
     if "auto" in diff:
         parts.append("auto: on" if diff["auto"] else "auto: off")
@@ -197,5 +199,5 @@ def describe(diff: Mapping[str, Any]) -> str:
     return "; ".join(parts)
 
 
-__all__ = ["DIRECTORS", "OUTCOMES", "PERSON_RUN_STATES", "RUN_CLOSED", "RUN_IDLE", "RUN_PAUSED", "RUN_RUNNING", "RUN_STATES", "SETTINGS_FIELDS", "apply_settings",
+__all__ = ["DIRECTORS", "OUTCOMES", "PERSON_RUN_STATES", "RUN_CLOSED", "RUN_DRAFT", "RUN_PAUSED", "RUN_RUNNING", "RUN_STATES", "SETTINGS_FIELDS", "apply_settings",
            "check_changes", "clean_settings", "describe", "model_roles", "merge_settings", "read_settings", "settings_path", "write_settings"]
