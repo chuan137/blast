@@ -465,7 +465,11 @@
     .msg-card + .msg-replies { margin-top: 6px; }
     .msg-out { margin-top: 8px; }
     .msg-out-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 4px; }
-    .msg-wait { display: flex; align-items: center; gap: 6px; }
+    .msg-wait { display: flex; align-items: center; gap: 6px; font-size: var(--fs-meta); line-height: 18px; color: var(--text-faint); }
+    .msg-wait .dots i { background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
+    .msg-wait .dots i:nth-child(2) { animation-delay: .16s; }
+    .msg-wait .dots i:nth-child(3) { animation-delay: .32s; }
+    @media (prefers-reduced-motion: reduce) { .msg-wait .dots i { animation: none; } }
     .msg-priors { margin-top: 6px; }
     .th-convo > .msg-priors { margin-left: var(--text-x); }
     .msg-fold-btn { margin-left: auto; font-size: var(--fs-small); color: var(--text-faint); }

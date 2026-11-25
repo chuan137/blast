@@ -109,8 +109,8 @@ export function renderStoryBlock(task, b, opts) {
   var text = function(s) { return renderLead(cleanLead(String(s || '').trim())); };
   // planned work says whether it is ready, waiting or staged; the rest says how it stands
   var plannedTag = isReady ? 'ready' : isStaged ? 'staged' : 'waiting';   // whether it can start now
-  var tag = { blocked: 'blocked', dropped: 'dropped', running: 'working', done: '',
-    planned: plannedTag }[st];   // an item that waits for a person says so with its ! marker alone
+  var tag = { blocked: 'blocked', dropped: 'dropped', running: '', done: '',
+    planned: plannedTag }[st];   // running shows its live indicator in the reply preview area; an item that waits for a person says so with its ! marker alone
   var stateTip = { planned: isReady ? 'Ready' : isStaged ? 'Staged' : 'Planned', running: 'Working', done: isResult ? 'Result' : 'Done',
     blocked: 'Blocked', dropped: 'Dropped',
     you: 'Needs your answer' }[st] || st;

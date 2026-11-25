@@ -82,13 +82,14 @@ export function StoryBlock({ model: m, ctx }) {
   const attach = (m.files && m.files.length) || diff || m.res ? html`<div class="msg-attach">
     <${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />${diff}${m.res ? html`<${ResultFoot} res=${m.res} ctx=${ctx} />` : null}</div>` : null;
   const hasReplyBar = !!(th && (th.label || th.note));
-  const usePreview = !m.result && !m.card && (m.bodyHtml || attach || hasReplyBar);
+  const usePreview = !m.result && !m.card && (m.bodyHtml || attach || hasReplyBar || m.running);
   const body = m.result ? html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`
     : m.card ? html`<div class="msg-text is-full msg-card"><${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${true} /></div>
       ${hasReplyBar ? html`<${ReplyBar} th=${th} />` : null}`
     : usePreview ? html`<div class="msg-thread-preview">
       ${m.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
       ${attach}
+      ${m.running ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">working…</span></div>` : null}
       ${hasReplyBar ? html`<${ReplyBar} th=${th} />` : null}
     </div>`
     : html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`;

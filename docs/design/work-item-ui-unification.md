@@ -52,9 +52,9 @@ Nov 21, 2026
     │ 📄 refs/t24.13-handoff.md   ± 29 files · +378 −1527
     │ [I][R][You]  3 replies · 10:08 PM ›
 ```
-- **主楼（Header + Title）**：左侧角色头像 + 角色名 + 时间（hover 显示 model / duration / cost）+ 状态标签（`working` / `blocked` / `planned` 等，已完成不显示多余徽标）+ 完整标题（`item.title`，可点击进入 `#<task>/<item>`）。顶行不放 `replies` 胶囊。
+- **主楼（Header + Title）**：左侧角色头像 + 角色名 + 时间（hover 显示 model / duration / cost）+ 状态标签（`blocked` / `planned` 等，进行中与已完成均不在顶行堆叠胶囊）+ 完整标题（`item.title`，可点击进入 `#<task>/<item>`）。顶行不放 `replies` 或 `working` 胶囊。
 - **回复预览块（`.msg-thread-preview`，两行布局，左侧柔和竖线归组）**：
-  - **第 1 行（总结 + 附件/Diff）**：`done` / `blocked` 时展示 `summary.title`（带语义表单微图标 `.msg-verdict`：`✓` / `✕` / `!`）；`running` 时展示最新进度 note；紧跟产出文件链接与 Diff 按钮（`openDiff(item)`）。
+  - **第 1 行（总结 + 附件/Diff）**：`done` / `blocked` 时展示 `summary.title`（带语义表单微图标 `.msg-verdict`：`✓` / `✕` / `!`）；`running` 时展示最新进度 note 与动态 `••• working…` 标记（`.msg-wait`）；紧跟产出文件链接与 Diff 按钮（`openDiff(item)`）。
   - **第 2 行（回复条 `.msg-replies`）**：当 `messageCount > 0` 或存在实时状态时展示——参与者迷你头像（最多 4 个）+ 蓝色 `<n> replies` 链接 + 最新回复时间 + 实时状态胶囊（如 `explorer working…` / `1 reply queued`）+ 悬停右箭头 `›`。`planned` 或 `0 replies` 且无进度 note 时不渲染空回复块。
 - **内嵌待处理子项（`.msg-embedded`）**：若有未回答 `role: human` 或活跃 `blocked` 后代，渲染在回复预览块下方。
 
