@@ -48,8 +48,11 @@ Dashboard (one server serves every project of the home):
                                     "note"? (retry, resolve), "open"? (reply: a comment on a thread root), "author"?}  -> same core calls and refusals as
                                    blast bb reply|approve|reject|retry|drop; a refusal is a 409 with "next"
     POST /api/tasks/resolve        {"project", "task", "outcome"?, "summary"? ({"title", "points"} or a note), "author"?}
+    POST /api/tasks/message        {"project", "task", "text" ({"title", "points"} or a note), "fresh"?, "refs"?,
+                                    "author"?}  -> a person's message to the task's planner (made on the first one)
     POST /api/tasks/config         {"project", "task", "state"? ("start"|"pause"|"resume"), "max_cost_usd"?,
                                     "max_attempts"? (number or null), "models"? ({role: model}),
+                                    "auto"? (bool: the harness wakes the planner on its own),
                                     "add_tags"?, "remove_tags"?, "author"?}  -> one board record per change
 project may be omitted while the home has exactly one project.
 
@@ -91,6 +94,7 @@ from .core import config, liveness
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmbedder
 from .core.projects import Project, ProjectError, UnknownProjectError, list_projects, load_project
 from .core.settings import DIRECTORS
+from .core.common import parse_ref
 
 log = logging.getLogger("blast.server")
 
@@ -279,6 +283,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/embed": self._embed,
             "/api/tasks/resolve": self._resolve,
             "/api/tasks/config": self._task_config,
+            "/api/tasks/message": self._task_message,
             "/api/settings": self._settings_change,
             "/api/items/reply": lambda: self._item_action("reply"),
             "/api/items/report": lambda: self._item_action("report"),
@@ -629,7 +634,43 @@ class _Handler(BaseHTTPRequestHandler):
         kw: Dict[str, Any] = {k: b[k] for k in ("state", "max_cost_usd", "models", "director", "add_tags", "remove_tags") if k in b}
         if "max_attempts" in b:
             kw["max_attempts"] = b["max_attempts"]
+        if "auto" in b:
+            kw["auto"] = b["auto"]
         self._task_action(p, dashboard.task_config, task=b["task"], author=str(b.get("author", "human")), **kw)
+
+    def _task_message(self) -> None:
+        """A person's message to the task's planner: the same engine call and refusals as blast bb msg."""
+        from .core import BlastEngine, TaskClosedError
+        from .core.common import summary_of, validate_summary
+        from .core.items import ItemRejected
+        b, p = self._task_body()
+        text = b.get("text")
+        if isinstance(text, str):
+            text = text.strip()
+        if not text:
+            raise HTTPError(400, "missing text")
+        if not isinstance(text, (str, dict)):
+            raise HTTPError(400, "text must be a string or {title, points}")
+        if b.get("fresh") is not None and not isinstance(b["fresh"], bool):
+            raise HTTPError(400, "fresh must be true or false")
+        refs = b.get("refs")
+        if refs is not None and not isinstance(refs, list):
+            raise HTTPError(400, "refs must be a list")
+        author = str(b.get("author") or "human")
+        eng = BlastEngine(str(self.server.home), project=p.id)
+        try:
+            summary = validate_summary(text if isinstance(text, dict) else summary_of(text))
+            eid = eng.message_planner(b["task"], summary, author=author, fresh=bool(b.get("fresh")),
+                                      refs=[parse_ref(r) if isinstance(r, str) else r for r in refs or []])
+        except (TaskClosedError, ItemRejected) as e:
+            self._json(409, {"status": "refused", "error": str(e)})
+            return
+        except (ValueError, KeyError) as e:
+            raise HTTPError(400, str(e))
+        log.info("message %s:%s (record %s)", p.id, b["task"], eid)
+        if self.server.scheduler is not None:
+            self.server.scheduler.poke()
+        self._json(200, {"status": "ok", "project": p.id, "id": eid})
 
     def _resolve(self) -> None:
         b, p = self._task_body()

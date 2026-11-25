@@ -87,15 +87,19 @@ ITEM_UPDATED = "ITEM_UPDATED"  # where a work item is now: a patch of its stored
 EVENT_ACTIONS = frozenset({TASK_CREATED, TASK_UPDATED, AGENT_STARTED, AGENT_FINISHED, ITEM_UPDATED})
 MESSAGE_ACTIONS = frozenset({
     "CHECKPOINT", "REPORT", "YIELD", "BLOCKED", "HUMAN_REPLY", "RESOLVE_TASK",
-    "ITEM", "DROP", "RETRY",
+    "ITEM", "DROP", "RETRY", "WAKE",
 })
 ACTIONS_BY_KIND = {MSG: MESSAGE_ACTIONS, EVENT: EVENT_ACTIONS}
 # Required fields per kind, beyond what new_record always sets (id, task, kind, action, timestamp).
 REQUIRED_FIELDS = {MSG: ("author",), EVENT: ()}
+# Per-action required fields of messages beyond ``author`` (and ``summary``, SUMMARY_ACTIONS). A WAKE is the
+# harness waking a task's director item (docs/design/interactive-planner.md §3.2): ``item``, ``why`` and an
+# optional ``final``.
+MESSAGE_FIELDS = {"WAKE": ("item", "why")}
 # The messages that say something carry a structured ``summary`` {"title", "points"} (work-item-forms.md §4).
 # An ITEM declares (``title``, ``goal``, ``constraints``) instead and has no summary.
 SUMMARY_ACTIONS = frozenset({"REPORT", "RESOLVE_TASK", "BLOCKED", "HUMAN_REPLY", "DROP", "CHECKPOINT", "YIELD",
-                             "RETRY"})
+                             "RETRY", "WAKE"})
 SUMMARY_TITLE_MAX_CHARS = 160
 SUMMARY_POINT_MAX_CHARS = 300
 SUMMARY_MAX_CHARS = 1500  # title and points together
@@ -121,10 +125,10 @@ TASK_APPROVE_MODES = ("none", "writes", "all")
 # ``max_attempts`` (runs per item before giving up; replaces every item's own limit) and ``models``
 # ({role: model} a role runs on unless its item names one) are the task's run settings.
 TASK_FIELDS = ("title", "goal", "constraints", "tags", "max_cost_usd",
-               "max_attempts", "models", "merge", "links", "run", "director")
+               "max_attempts", "models", "merge", "links", "run", "director", "auto")
 # The settings fields among them are copies of what the task's settings.json got: the file is the truth and
 # replay does not fold them (board-messages-events.md, Task state and settings).
-SETTINGS_COPIES = ("max_cost_usd", "max_attempts", "models", "run", "director")
+SETTINGS_COPIES = ("max_cost_usd", "max_attempts", "models", "run", "director", "auto")
 # ``links``: [{"type": one of LINK_TYPES, "task": id}] from this task to another. Only ``blocks`` holds a
 # task back (the target does not start until this task is RESOLVED); part-of and relates are display only.
 LINK_TYPES = ("blocks", "part-of", "relates")
@@ -608,7 +612,8 @@ def new_record(kind: str, action: str, rid: str, task: str, **fields: Any) -> Di
         raise ValueError(f"fields {', '.join(clash)} are set by the board, not the caller")
     rec.update(fields)
     rec.setdefault("timestamp", time.time())
-    required = REQUIRED_FIELDS[kind] + (EVENT_FIELDS.get(action, ()) if kind == EVENT else ())
+    required = REQUIRED_FIELDS[kind] + (EVENT_FIELDS.get(action, ()) if kind == EVENT
+                                        else MESSAGE_FIELDS.get(action, ()))
     missing = [k for k in required if rec.get(k) in (None, "")]
     if missing:
         raise ValueError(f"{action} needs {', '.join(missing)}")

@@ -174,30 +174,36 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 ### 6.3 任务级调度：`on_idle(task)`
 
-第 3 节的写入激活和扫描收尾负责工作项层面的流转；当整个任务没有 `running`、`ready` 或等人的项而进入空闲时，由调度器调用任务级的 `on_idle(task)` 决定下一步（收尾关单、推进 flow，或在冷启动 / `blocked` / `next` 为空时按需加一个 planner 项）。
+第 3 节的写入激活和扫描收尾负责工作项层面的流转；当整个任务没有 `running`、`ready` 或等人的项而进入空闲时，由调度器调用任务级的 `on_idle(task)` 决定下一步（推进 flow、唤醒 director，或停下等人）。设计见 [interactive-planner.md](interactive-planner.md)。
 
-删掉 `TaskHandler` 协议、`TASK_HANDLERS` 注册表和 `Planned` / `Fixed` / `Manual` 三个类，收成单个 `on_idle(task)`（内部自己调 `why_idle(task)`，保留 `max_directors` 和 `basis_id` 防重）：
+删掉 `TaskHandler` 协议、`TASK_HANDLERS` 注册表、`Planned` / `Fixed` / `Manual` 三个类和 `_human_idle`，收成单个 `on_idle(task)`（内部自己调 `why_idle(task)`，保留 `max_directors` 和 `basis_id` 防重）。
 
-| `idle` 原因 | 普通任务 | flow 任务 |
-| --- | --- | --- |
-| 超预算 | 加 `final` planner 项收尾（达上限则关闭为 `BUDGET_LIMITED`） | 关闭（`BUDGET_LIMITED`） |
-| 有项 `blocked`，或有已完成项 `next` 为空 | 加 planner 项（`unblock` / `replan`） | 停下等人（`Wait`，不再关成 `ABANDONED`） |
-| 所有激活路线走到 `next = done` | 直接关闭（`RESOLVED`） | 推进 flow 下一步；走完则关闭（`RESOLVED`） |
-| 尚无任何项 | 加 `planner@init` | 生成 flow 初始项 |
+**两个互相独立的设置**（`settings.json`）：
 
-上表“普通任务”指由 planner 主导的任务：从空任务起步（`planner@init`），已有 planner 项。**由人（或交互式 CLI 用 `bb add`）直接加项、没有任何 planner 项的任务**不会再生出 planner 项，`on_idle` 改为：
+- `run`（`idle` / `running` / `paused` / `closed`）：调度器是否执行就绪的工作项和待处理的 director 回合。`bb declare` 默认 `running`，`--idle` 先不执行。
+- `auto`（`false` / `true`，默认 `false`）：`on_idle` 是否自动唤醒 director。`--auto` 或 `blast set --auto on|off`。
 
-| `idle` 原因 | 人工播种的任务 |
-| --- | --- |
-| 超预算 | 关闭（`BUDGET_LIMITED`） |
-| 有项 `blocked` | `Wait`，等人重试或丢弃 |
-| 有已完成项 `next` 为空（如 `verdict=fail`） | `Wait`，等人处理 |
-| 有未答复的评审 `CHALLENGE` | `Wait`，等人加修复项或自行结项 |
-| 其余（所有项都 done / dropped） | 关闭（`RESOLVED`），摘要列出各项要点 |
+**一个常驻 director 项**：每个任务至多一个 director 项，key 就是角色名（`planner` 或 `chair`），第一次被用到时才创建（人发消息，或 `on_idle` 唤醒）。不再生成 `planner@init` / `planner@replan-N`。人发的消息是 `HUMAN_REPLY`（`blast bb msg`、`POST /api/tasks/message`），harness 的唤醒是 `WAKE` 消息（带 `why`、`final`，同一 `basis_id` 幂等）；两者都让该项回到 `ready` 并续用同一会话。从未发过消息的任务不会有 director 项。
 
-**director 设置**：任务设置（`settings.json` 的 `director`，`"planner"` 或 `"chair"`；`blast set --director planner|chair|none`，`/api/tasks/config` 的 `director` 字段）决定谁来接管。线程底部的 Director 栏提供 [Auto Start]（选 planner / chair，调用 `state=start` + `director`）、[Pause]、[Resume]（Resume 也重新打开已关闭的任务，见 [board-messages-events.md](board-messages-events.md) Task state and settings）。有效 director 角色：设置里的 `director`；否则任务里有 `chair` 项而没有 `planner` 项时为 `chair`；否则 `planner`。任务**由人直接管理**（走上表“人工播种”）当且仅当：`why.kind != "start"`、没有有效角色的项、且未设置 `director`。设置了 `director`、`why.kind == "start"` 或已有该角色的项时，`on_idle` 照常升级给 director（`director_key(role, kind, held + 1)`）。任务已 `running` 但尚无 director 时，`state=start` 仍被接受（把已有工作项的手动任务交给 director）。
+`on_idle` 决策表（所有任务共用一张）：
 
-planner 主导的任务在“所有路线走到 `done`”直接关闭前，还要求没有未答复的 `CHALLENGE`；有则仍唤醒 planner。
+| `idle` 原因 | flow 任务 | `auto: false`（交互，默认） | `auto: true`（自主） |
+| --- | --- | --- | --- |
+| 超预算 | 关闭（`BUDGET_LIMITED`） | `Wait`，等人加预算或结项 | `Wake(final)` 收尾（达唤醒上限则关闭为 `BUDGET_LIMITED`） |
+| director 项 `blocked` | - | `Wait` | `Wait` |
+| 有项 `blocked`、有已完成项 `next` 为空，或有未答复的 `CHALLENGE`（stuck） | `Wait` | `Wait` | `Wake(stuck)` |
+| 所有激活路线走到 `next = done` | 推进 flow 下一步；走完则关闭（`RESOLVED`） | `Wait`，等人审阅后结项或加下一步 | `Wait`（同左） |
+| 所有项 done / dropped，但没有显式 `done` | 推进 flow 下一步；走完则关闭（`RESOLVED`） | `Wait`，等人发消息或结项 | `Wake(drained)` |
+| 尚无任何项 | 生成 flow 初始项 | `Wait`，等人加项或发消息 | `Wake(start)` |
+
+- **非 flow 任务永远不会被 `on_idle` 静默关成 `RESOLVED`**：worktree 分支不会自动合并，结项总是明确的决定（人点 Close / `bb resolve`、人要求下的 `--close`，或确定性的 flow）。
+- **`auto: false` 从不自动唤醒 director**，但仍能按需多步驱动：固定的 `next` 链由 harness 跑完后停在 `Wait`；自适应循环由 director 调 `blast bb yield`，子项结束后调度器自动恢复它（即使 `auto: false`），最后不带 `--close` 汇报。
+- **director 的 `REPORT` 规则**：回应人的消息时可以只讨论，也可以加项、`--retry`、`--drop`、`yield` 或 `ask`；回应 `WAKE` 时必须带 `--items`、`--retry`、`--close` 或 `yield` / `ask`；裸 `WAKE` 回合不能 `--close RESOLVED`（要么 yield 一张 `human` 确认卡，要么加下一步），`BUDGET_LIMITED` 和 `ABANDONED` 仍可。
+- **计数**：连续无人干预的 `WAKE` 受 `DEFAULT_LIMITS.directors` 约束；人的消息清零该计数，也不占 `max_attempts`。每个新的 `HUMAN_REPLY` / `WAKE` 回合重置 `yields` 计数。
+
+**director 设置**：任务设置（`settings.json` 的 `director`，`"planner"` 或 `"chair"`；`blast set --director planner|chair|none`，`/api/tasks/config` 的 `director` 字段）决定谁接管。有效 director 角色：设置里的 `director`；否则任务里有 `chair` 项而没有 `planner` 项时为 `chair`；否则 `planner`。flow 任务不用 director。
+
+**Dashboard**：时间线底部固定的 `#item-dock` 里是常驻的任务 Composer（给 planner 发消息，支持 `@item` / `[[ref]]`），底栏带一个播放 / 暂停控件：`▶ Auto` / `⏸ Pause auto`（`/api/tasks/config` 的 `auto`）、`Pause` / `▶ Resume`（`state`）、全部完成时的 `Close`。`auto` 只由人切换，harness 从不替人开关。
 
 *(因为只有创建者预填的 `next` 包含 `done` 的终点项才能结项，中间项及其顺手新建的后续项都不能私自选 `done`，这里不再需要特判 `reviewer` 角色。)*
 

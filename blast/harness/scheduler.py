@@ -50,7 +50,7 @@ from ..agents.traits import default_role_traits
 from ..core import BlastEngine
 from ..core.common import MSG
 from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks, Item, RoleTraits, branch_returns,
-                          comment_responder, comment_work, comments_due, idle, is_auto_task, is_comment_run,
+                          comment_responder, comment_work, comments_due, held, idle, is_comment_run, is_runnable_task,
                           item_state, items_of, ready, ready_containers, why_idle)
 from ..core.projects import list_projects
 from ..core.runs import pair_runs
@@ -67,7 +67,7 @@ from .admit import (
     run_item_gates,
 )
 from .calls import DEFERRED, DENIED, SKIPPED, AgentCall, Effect, run_entries
-from .handlers import Close, Result, Wait, on_idle as default_on_idle
+from .handlers import Close, Result, Wait, Wake, on_idle as default_on_idle
 from .worktree import WorktreeError, task_cwd
 from .scheduling import (
     BILLING_BACKOFF_INITIAL,
@@ -131,8 +131,10 @@ def check_batch(result: Any) -> Union[List[Item], Close]:
 
 def _same_item(on_board: Optional[Item], item: Item) -> bool:
     """``item`` (as the fold reads it) is the item the ITEM record wrote. ``staged`` is the record's
-    state at creation: a ``next`` that activated the item cleared it in the fold only."""
-    return on_board is not None and replace(on_board, staged=False) == replace(item, staged=False)
+    state at creation: a ``next`` that activated the item cleared it in the fold only; ``final`` a
+    WAKE sets on a director in the fold only."""
+    return on_board is not None and replace(on_board, staged=False, final=False) == replace(item, staged=False,
+                                                                                            final=False)
 
 
 def _last_message(entries: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -356,7 +358,7 @@ class Scheduler:
                         "skipped": f"project {project} has no root directory (blast project add-root)"}
             if item is None:
                 state = BlastEngine(str(self.home), project=project).get_blackboard_state()["tasks"].get(task)
-                if state is not None and is_auto_task(state):
+                if state is not None and is_runnable_task(state):
                     running = self._running(project, task, state["entries"])
                     item = next((it.key for it in ready(state, running) if it.role == spec.name), None)
                     if item is None:
@@ -366,7 +368,7 @@ class Scheduler:
             if item is None:
                 return {"project": project, "task": task, "role": spec.name, "ran": False,
                         "skipped": "nothing to do", "outcome": SKIPPED,
-                        "reason": f"{task} is not an auto task: there is no item to run"}
+                        "reason": f"{task} is not running: there is no item to run"}
             effect = self.submit(project, task, spec.name, cwd=cwd, item=item).result()
             if effect.refused or not effect.raw:
                 return {"project": project, "task": task, "role": spec.name, "ran": False,
@@ -456,6 +458,14 @@ class Scheduler:
             if isinstance(result, Wait):
                 _tlog(logging.INFO, project, task, "task handler waits: %s", result.reason)
                 return False
+            if isinstance(result, Wake):
+                wid = eng.wake_director(task, result.role, result.why, final=result.final,
+                                        summary=result.summary or None, author=DEFAULT_HARNESS_AUTHOR)
+                if wid is None:
+                    raise HandlerError(f"the {result.role} was already woken for this board state")
+                _tlog(logging.INFO, project, task, "task handler woke %s (%s)", result.role,
+                      result.why.get("kind"))
+                return True
             checked = check_batch(result)
             if isinstance(checked, Close):
                 self._drop_staged(eng, task, "the task closes")
@@ -601,10 +611,10 @@ class Scheduler:
                     continue
                 if self.is_owned(project.id, task):
                     continue
-                if is_auto_task(state) and state.get("run") != "closed" and blocked_by_tasks(task, tasks):
+                if not (is_runnable_task(state) or held(state)):
+                    continue  # a task not running (idle or closed): nothing of it runs, its threads included
+                if blocked_by_tasks(task, tasks):
                     continue  # a task that blocks this one is not resolved yet: nothing of it starts
-                if not is_auto_task(state):
-                    continue  # a task nobody started: nothing of it runs, its threads included
                 try:
                     tended = self._tend(project.id, board, task, state)
                 except Exception as exc:  # noqa: BLE001 - a broken task must not stop other projects
@@ -638,8 +648,8 @@ class Scheduler:
 
         if reconcile_runs(board, task, alive=self.alive, owned=self._runner_holds(project, task)):
             state = reload()
-        if state is None or not is_auto_task(state) or state["run"] == "closed":
-            return None
+        if state is None or not (is_runnable_task(state) or held(state)):
+            return None  # idle or closed; a paused task is tended (dead runs, drops) but starts nothing
         if self._stop_dropped(project, board, task, state):
             state = reload()
             if state is None:

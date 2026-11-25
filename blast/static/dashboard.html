@@ -847,7 +847,10 @@
     .cmp-err { font-size: 12px; color: var(--accent-amber); }
     /* the docked composer */
     .item-dock { flex-shrink: 0; border-top: 1px solid var(--border-subtle); background: var(--bg-canvas); padding: 10px 24px 14px; }
-    .item-dock > .cmp, .item-dock > .cmp-status, .item-dock > .cmp-top { max-width: 760px; margin: 0 auto; }
+    .cmp-strip { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 0 2px 8px; }
+    .cmp-strip-d, .cmp-drive-s { color: var(--text-faint); font-size: 12px; }
+    .cmp-drive { display: inline-flex; align-items: center; gap: 6px; }
+    .item-dock > .cmp, .item-dock > .cmp-strip, .item-dock > .cmp-status, .item-dock > .cmp-top { max-width: 760px; margin: 0 auto; }
     .cmp-top { display: flex; align-items: center; gap: 4px; padding-bottom: 6px; min-height: 26px; }
     .cmp-top .cmp-status { padding: 0 2px; }
     .cmp-status { padding: 0 2px 6px; font-size: 12px; color: var(--text-faint); }
@@ -916,10 +919,6 @@
     html.dark .needs-go { color: var(--accent-amber); }
     .needs-you.is-compact { margin: 12px 14px 4px; padding: 6px 10px; font-size: 12px; }
     .needs-you.is-compact .needs-go { margin-left: auto; }
-    .planner-box { margin: 18px 0 4px; }
-    .planner-box-bar { display: flex; align-items: center; gap: 8px; }
-    .planner-box-s { font-size: 13px; color: var(--text-dim, inherit); }
-    .planner-box-l { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 6px; }
     /* right panel: Timeline tab */
     .rt-tabs { display: flex; align-self: stretch; gap: 14px; padding: 0 12px 0 4px; flex-shrink: 0; }
     /* The header's hairline anchors the tabs: the active tab's underline lies over it, rounded at the top, a little
@@ -1732,7 +1731,7 @@
       if (!itemOpen) currentItemKey = null;
       syncItemMode(itemOpen);
       if (itemOpen) { renderItemView(itask); syncJumpLatest(); return; }
-      if (currentViewMode === 'THREAD') renderThread();
+      if (currentViewMode === 'THREAD') { renderThread(); renderTaskDock(); }
       else if (currentViewMode === 'TIMELINE') renderTimeline();
       else if (currentViewMode === 'AUDIT') renderAudit();
       else if (currentViewMode === 'SETTINGS') renderSettings();
@@ -1979,6 +1978,12 @@
           if (out.model.result && task.run === 'closed') { resultOut = { key: key, out: out }; return; }
         } else if (it.kind === 'quiet') {
           out = renderQuietRow(task, it.e); key = it.e.id;
+        } else if (it.kind === 'planner-msg' || it.kind === 'planner-reply') {
+          // the planner's chat: a person's message / a WAKE, and its reply (the items it planned follow as cards)
+          key = it.e.id;
+          out = renderMessage(it.e, false, null, { model: entryModel(task, it.e) });
+          out.model.plannerKind = it.kind;
+          out.model.spawned = it.spawned || [];
         } else {
           var e = it.e;
           key = e.id;
@@ -1988,7 +1993,7 @@
         blocks.add(key ? 'p:' + key : 'x', key ? mark(out, key) : out);
         // the questions this message (or the director item's folded report) raised: story blocks like any item,
         // right after it, each opening its thread
-        var under = it.kind === 'block' ? 'item:' + it.it.key : it.kind === 'entry' ? 'msg:' + it.e.id : '';
+        var under = it.kind === 'block' ? 'item:' + it.it.key : it.kind === 'planner-reply' ? 'item:' + it.it.key : it.kind === 'entry' ? 'msg:' + it.e.id : '';
         if (under && story.nested[under]) {
           placed[under] = 1;
           story.nested[under].forEach(function(qb) {
@@ -2011,7 +2016,6 @@
         });
       }
       blocks.add('tail', renderPlanTail(task));
-      blocks.add('planner-box', { kind: 'planner', model: plannerBoxModel(task) });
 
       drawStream(container, task, blocks);
       streamState.seen[task.id] = nextSeen;
@@ -2140,8 +2144,13 @@
       document.getElementById('right-changes').classList.toggle('hidden', !changes);
       if (!on) {
         itemViewState.key = null;
-        ['view-item', 'item-dock', 'item-crumb'].concat(rtOn ? [] : ['right-tabs', 'right-timeline', 'right-changes']).forEach(function(id) { window.blastUI.clear(document.getElementById(id)); });
-        document.getElementById('item-dock').classList.add('hidden');
+        // the main timeline of a planned task keeps the docked Task Composer: renderTaskDock draws or clears it
+        var keepDock = rtOn && currentViewMode === 'THREAD';
+        ['view-item', 'item-dock', 'item-crumb'].concat(rtOn ? [] : ['right-tabs', 'right-timeline', 'right-changes']).forEach(function(id) {
+          if (id === 'item-dock' && keepDock) return;
+          window.blastUI.clear(document.getElementById(id));
+        });
+        if (!keepDock) document.getElementById('item-dock').classList.add('hidden');
         hideQuotePop();
       }
     }
@@ -2305,6 +2314,55 @@
       else if (grew && nearBottom) scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
     }
 
+    // The docked Task Composer on the Main Timeline (no item open): message the planner, drive Auto / Pause
+    function renderTaskDock() {
+      var dock = document.getElementById('item-dock');
+      var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      if (!task || !isPlanTask(task) || currentItemKey || currentViewMode !== 'THREAD' || !isServerMode) {
+        dock.classList.add('hidden'); window.blastUI.clear(dock); return;
+      }
+      var model = taskDockModel(task), strip = null;
+      if (model.drained) {
+        var ch = CHANGES[task.id], d = resultDiff(task, ch && ch.total && !ch.total.error ? ch.total : null);
+        var actions = [];
+        if (d.files.length) actions.push({ act: 'review', label: 'Review changes', onClick: function() { rightTab = 'changes'; syncRoute(); renderActiveView(); } });
+        actions.push({ act: 'close', label: 'Close', onClick: function() { resolveTaskFromDock(task.id); } });
+        strip = { text: 'All steps finished', actions: actions,
+          diff: d.files.length ? '+' + d.added + ' −' + d.deleted + (d.state === 'merged' ? ' (merged)' : ' (unmerged)') : '' };
+      }
+      dock.classList.remove('hidden');
+      window.blastUI.renderTaskDock(dock, {
+        model: model, strip: strip, draftKey: task.id + ':planner',
+        candidates: function(trigger, query) { return completionCandidates(task, FILES_DATA, trigger, query); },
+        onDrive: function(change) { configTask(change).catch(function(err) { showToast(err.message); }); },
+        onAction: function(act, text) { return sendPlannerMessage(task.id, act, text); },
+      });
+    }
+
+    // POST /api/tasks/message: Send, or Start fresh (the planner begins a new session). True when the server took it.
+    function sendPlannerMessage(taskId, act, text) {
+      if (!String(text || '').trim()) { showToast('Write a message first'); return false; }
+      return fetch('/api/tasks/message', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: currentProjectId, task: taskId, text: text, fresh: act === 'fresh', author: 'human' }),
+      }).then(function(res) {
+        return res.json().catch(function() { return {}; }).then(function(b) {
+          if (res.ok) showToast('✓ messaged the planner'); else showToast(b.error || 'Failed');
+          loadLiveState();
+          return res.ok;
+        });
+      }).catch(function(err) { showToast('Server error: ' + err.message); return false; });
+    }
+
+    function resolveTaskFromDock(taskId) {
+      fetch('/api/tasks/resolve', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: currentProjectId, task: taskId, outcome: 'RESOLVED', summary: 'Closed from the dashboard', author: 'human' }),
+      }).then(function(res) { return res.json().catch(function() { return {}; }).then(function(b) {
+        showToast(res.ok ? '✓ closed ' + taskId : b.error || 'Failed'); loadLiveState();
+      }); }).catch(function(err) { showToast('Server error: ' + err.message); });
+    }
+
     // A composer button: POST /api/items/<reply|drop|approve|reject>, or copy the session command.
     // Resolves true when the server took it (the composer then clears the draft and the quote).
     function itemComposerAction(taskId, key, act, text, comp) {
@@ -2336,14 +2394,6 @@
         loadLiveState();
         return r.ok;
       }).catch(function(err) { showToast('Server error: ' + err.message); return false; });
-    }
-
-    // The Director bar: run state and who directs the task (planner / chair), from the settings file.
-    function plannerBoxModel(task) {
-      var run = task.run || 'idle';
-      var roles = (task.items || []).map(function(i) { return i.role; });
-      var hasDirector = !!task.director || roles.indexOf('planner') >= 0 || roles.indexOf('chair') >= 0;
-      return { run: run, outcome: task.outcome || null, director: task.director || null, hasDirector: hasDirector };
     }
 
     // ---- Quote in reply: text selected in a ref while an item is open --------------------------------

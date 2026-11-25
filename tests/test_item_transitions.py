@@ -264,3 +264,55 @@ def test_unpatched_finds_the_record_whose_patch_is_missing():
     assert [(rec["id"], key, changes) for rec, key, changes in unpatched(entries)] == [("t1.5", "a", {"comment": "t1.5"})]
     assert unpatched(entries + [patch(3, {"comment": "t1.5"}, cause="t1.5")]) == []
     assert unpatched(entries[:6] + [reply("t1.5", reject=True)]) == []  # a record that changes nothing owes no patch
+
+
+# -- the persistent director item: WAKE and per-turn counters (interactive-planner.md §3.2) -----
+
+def planner(**fields):
+    return item(key="planner", title="Planner", role="planner", **fields)
+
+
+def wake(rid="t1.20", final=False, **why):
+    return {"id": rid, "kind": "msg", "action": "WAKE", "item": "planner", "author": "blast",
+            "why": {"kind": "drained", "basis_id": "t1.19", **why}, "final": final,
+            "summary": {"title": "Re-plan the task", "points": []}}
+
+
+def test_a_wake_reopens_a_done_director_with_its_why_and_a_fresh_turn():
+    before = planner(state="done", result="t1.10", reply="t1.8", yields=4, attempts=3, session="s1")
+    changes = next_state(before, wake(final=True))
+    assert changes == {"state": "open", "result": None, "reply": None, "yields": None, "attempts": 0,
+                       "wake": {"kind": "drained", "basis_id": "t1.19"}, "final": True}
+    assert "session" not in changes                       # the planner resumes its session
+
+
+def test_a_wake_is_refused_on_a_worker_and_on_a_running_or_blocked_director():
+    with pytest.raises(ItemRejected, match="no director"):
+        next_state(item(state="done", result="t1.3"), {**wake(), "item": "a"})
+    with pytest.raises(ItemRejected, match="running"):
+        next_state(planner(state="running", run="t1#4"), wake())
+    with pytest.raises(ItemRejected, match="blocked"):
+        next_state(planner(state="blocked", block="t1.4"), wake())
+
+
+def test_a_persons_message_starts_a_new_director_turn_and_resets_its_yields():
+    before = planner(state="done", result="t1.10", yields=5, wake={"kind": "drained"}, final=True)
+    changes = next_state(before, {**reply(), "item": "planner"})
+    assert changes["state"] == "open" and changes["reply"] == "t1.9"
+    assert changes["yields"] is None and changes["wake"] is None and changes["final"] is None
+    # a worker's reply keeps its yields: only the director's turn budget is per turn
+    assert "yields" not in next_state(item(state="done", result="t1.3", yields=2), reply())
+
+
+def test_a_message_queued_behind_a_director_run_resets_the_turn_when_that_run_finishes():
+    started = {**start("planner#5"), "item": "planner", "role": "planner"}
+    running = planner(state="running", run="planner#5", yields=5, wake={"kind": "drained"}, final=True)
+    queued = {**running, **next_state(running, {**reply(), "item": "planner"})}
+    assert queued["queued"] is True and queued["yields"] == 5   # still the old turn's counters
+    done = {**finish("planner#6", "planner#5"), "item": "planner"}
+    changes = next_state(queued, done, started)
+    assert changes["run"] is None and changes["queued"] is False
+    assert changes["yields"] is None and changes["wake"] is None and changes["final"] is None
+    # a worker's queued reply keeps its yields
+    w = item(state="running", run="a#5", yields=2, queued=True)
+    assert "yields" not in next_state(w, {**done, "item": "a"}, start("a#5"))

@@ -8,7 +8,9 @@
   outcome       how a closed task ended: RESOLVED, ABANDONED or BUDGET_LIMITED (kept only while closed)
   max_cost_usd  the cap on what its runs may spend
   max_attempts  runs per item, over each item's own limit
-  director      "planner" or "chair": the role that directs the task (absent: a person does)
+  auto          true: the harness wakes the task's director when it starts, drains or is stuck
+                (``on_idle``); false (the default): only a person's message starts a director turn
+  director      "planner" or "chair": the role that directs the task (absent: the planner)
   models        {role: model} a role runs on unless its item names one
 
 The board is the record of what happened, the file is the current setting. A change writes the
@@ -33,7 +35,7 @@ PERSON_RUN_STATES = (RUN_IDLE, RUN_RUNNING, RUN_PAUSED)  # what a person may set
 SETTINGS_DIR = "tasks"
 SETTINGS_FILE = "settings.json"
 DIRECTORS = ("planner", "chair")
-SETTINGS_FIELDS = ("run", "outcome", "max_cost_usd", "max_attempts", "models", "director")
+SETTINGS_FIELDS = ("run", "outcome", "auto", "max_cost_usd", "max_attempts", "models", "director")
 _TASK_RE = re.compile(r"^t[1-9][0-9]*$")
 
 
@@ -62,6 +64,8 @@ def clean_settings(raw: Any) -> Dict[str, Any]:
     mx = raw.get("max_attempts")
     if isinstance(mx, int) and not isinstance(mx, bool) and mx >= 1:
         out["max_attempts"] = mx
+    if isinstance(raw.get("auto"), bool):
+        out["auto"] = raw["auto"]
     if raw.get("director") in DIRECTORS:
         out["director"] = raw["director"]
     models = raw.get("models")
@@ -104,6 +108,10 @@ def check_changes(changes: Mapping[str, Any]) -> Dict[str, Any]:
                 raise ValueError("a task is closed by resolving it (RESOLVE_TASK), not by a setting")
             if v not in PERSON_RUN_STATES:
                 raise ValueError(f"run must be one of {', '.join(PERSON_RUN_STATES)}")
+            out[k] = v
+        elif k == "auto":
+            if not isinstance(v, bool):
+                raise ValueError("auto must be true or false")
             out[k] = v
         elif k == "director":
             if v in (None, "", "none"):
@@ -162,6 +170,7 @@ def apply_settings(t: Dict[str, Any], settings: Mapping[str, Any]) -> None:
     for k in ("max_cost_usd", "max_attempts"):
         if k in settings:
             t[k] = settings[k]
+    t["auto"] = bool(settings.get("auto"))
     if "director" in settings:
         t["director"] = settings["director"]
     if "models" in settings:
@@ -175,6 +184,8 @@ def describe(diff: Mapping[str, Any]) -> str:
     if run:
         parts.append({RUN_RUNNING: "run: running", RUN_PAUSED: "run: paused", RUN_IDLE: "run: not started",
                       RUN_CLOSED: "run: closed"}[run])
+    if "auto" in diff:
+        parts.append("auto: on" if diff["auto"] else "auto: off")
     if "director" in diff:
         parts.append("director " + (diff["director"] or "none (a person)"))
     if "max_cost_usd" in diff:

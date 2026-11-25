@@ -1436,3 +1436,52 @@ console.log(JSON.stringify({{ summary: timelineSummary(t), plan: planCost(t) }})
 """)
     assert res["plan"] == 0.75
     assert "$0.75" in res["summary"] and "$0.5" not in res["summary"].replace("$0.75", "")
+
+
+def _node_json(script):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    out = subprocess.run([node, "--input-type=module", "-e", PRELUDE + script], env={**os.environ, "TZ": "UTC"},
+                         capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+
+def test_planner_turns_are_chronological_chat_blocks_and_workers_stay_cards():
+    task = {"id": "t1", "runs": [], "items": [
+        {"key": "planner", "role": "planner", "title": "planner", "state": "done", "after": []},
+        {"key": "fix", "role": "implementer", "title": "Fix", "state": "ready", "after": [], "by": "planner", "added_at": 12}],
+        "turns": [{"entries": [
+        {"id": "t1.1", "seq": 1, "timestamp": 10, "action": "HUMAN_REPLY", "author": "human", "item": "planner", "kind": "msg", "summary": {"title": "do it", "points": []}},
+        {"id": "t1.2", "seq": 2, "timestamp": 11, "action": "WAKE", "author": "blast", "item": "planner", "kind": "msg", "why": "idle"},
+        {"id": "t1.3", "seq": 3, "timestamp": 15, "action": "REPORT", "author": "planner", "item": "planner", "kind": "msg", "summary": {"title": "planned", "points": []}},
+        {"id": "t1.4", "seq": 4, "timestamp": 20, "action": "REPORT", "author": "planner", "item": "planner", "kind": "msg", "summary": {"title": "again", "points": []}}]}]}
+    res = _node_json(f"""
+const s = storyItems({json.dumps(task)});
+console.log(JSON.stringify({{past: s.past.map(x => x.kind + ':' + (x.e ? x.e.action : x.it.key)),
+  spawned: s.past.filter(x => x.kind === 'planner-reply').map(x => x.spawned), future: s.future.map(b => b.it.key)}}));
+""")
+    assert res["past"] == ["planner-msg:HUMAN_REPLY", "planner-msg:WAKE", "planner-reply:REPORT", "planner-reply:REPORT"]
+    assert res["spawned"] == [["fix"], []]   # fix (planned at 12) belongs to the first reply after it (15)
+    assert res["future"] == ["fix"]   # the worker item stays a StoryBlock card
+
+
+def test_planner_is_not_counted_in_done_total_and_task_dock_model_follows_run_and_auto():
+    task = {"id": "t1", "run": "running", "auto": False, "drained_waiting": True,
+            "items": [{"key": "planner", "role": "planner", "state": "done"}, {"key": "a", "role": "implementer", "state": "done"}],
+            "runs": [{"item": "planner", "cost_usd": 1.0}, {"item": "a", "cost_usd": 2.0}]}
+    res = _node_json(f"""
+const t = {json.dumps(task)};
+const dock = (o) => taskDockModel(Object.assign({{}}, t, o));
+console.log(JSON.stringify({{sum: timelineSummary(t), inter: dock({{}}), auto: dock({{auto: true}}), paused: dock({{run: 'paused'}}),
+  closed: dock({{run: 'closed', outcome: 'RESOLVED'}}), busy: dock({{items: t.items.concat([{{key: 'b', role: 'implementer', state: 'running'}}])}})}}));
+""")
+    assert res["sum"].startswith("1/1 done") and "$3.00" in res["sum"]   # planner out of done/total, in the spend
+    i = res["inter"]
+    assert i["state"] == "interactive" and i["drained"] and i["input"]
+    assert [(d["label"], d["change"]) for d in i["drive"]] == [("▶ Auto", {"auto": True})]
+    assert [d["change"] for d in res["busy"]["drive"]] == [{"auto": True}, {"state": "pause"}]
+    assert res["auto"]["drive"][0]["change"] == {"auto": False} and "queues" in res["auto"]["placeholder"]
+    assert [d["change"] for d in res["paused"]["drive"]] == [{"state": "resume", "auto": False}, {"state": "resume", "auto": True}]
+    assert not res["paused"]["input"] and not res["closed"]["input"]
+    assert res["closed"]["drive"][0]["change"] == {"state": "resume", "auto": False} and "RESOLVED" in res["closed"]["status"]

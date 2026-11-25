@@ -103,7 +103,7 @@ def test_messages_and_events_cannot_be_written_as_the_other_kind():
 
 
 def test_tags_are_replayed_from_task_updated(engine):
-    engine.declare_task("t1", title="Hand", tags=["a"])
+    engine.declare_task("t1", title="Hand", tags=["a"], idle=True)
     with open(engine.board_file("t1"), "a") as f:
         for n, changes in ((2, {"tags": ["a", "b"]}), (3, {"goal": "g"}),
                            (4, {"tags": ["b"], "title": "Renamed"})):
@@ -122,7 +122,7 @@ def test_tags_are_replayed_from_task_updated(engine):
 
 
 def test_turn_context_for_prompts_has_messages_only(engine):
-    engine.declare_task(None, title="Turns")
+    engine.declare_task(None, title="Turns", idle=True)
     engine.tag_task("t1", add=["x"])
     engine.start_run("t1", "explorer", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60)
     engine.checkpoint_task("t1", "Use an LRU.")

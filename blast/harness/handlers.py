@@ -1,30 +1,35 @@
 """The task-level idle step: one function, ``on_idle(task)``, decides how a task starts, continues and ends.
 
 The scheduler calls it only when the task is idle (``blast.core.items.idle``): nothing running, ready or
-waiting for a person. It returns a batch of items to add, ``Close`` to resolve the task, or ``Wait``
-(nothing until a person acts). The scheduler's ``apply`` checks the batch rules and writes the result; a
-function that raises or returns a result ``apply`` rejects is logged as a handler error, and the task is
-skipped until a newer record lands on it. Design: docs/design/work-item-forms.md §6.3.
+waiting for a person. It returns ``Wake`` (wake the task's one director item), ``Close`` to resolve the
+task, ``Wait`` (nothing until a person acts), or, for a flow, a batch of items to add. The scheduler's
+``apply`` writes the result; a function that raises or returns a result ``apply`` rejects is logged as a
+handler error, and the task is skipped until a newer record lands on it. Design:
+docs/design/interactive-planner.md §3.3.
 
 It is pure: it reads its arguments and returns a value. A task with a ``flow`` runs that registered flow
-(``blast.harness.flowspec``, no director); any other task has the planner (``role``) direct it. The rows,
-first match wins (``why_idle`` says which):
+(``blast.harness.flowspec``, no director). Any other task has one persistent director item (key = its
+role, ``planner`` or ``chair``), which only an ``auto`` task's idle step wakes (``is_auto_driven``); a
+person's message wakes it on any task (``message_planner``). No task is closed here behind a person's
+back. The rows, first match wins (``why_idle`` says which):
 
-    over budget         task: a ``final`` planner item (Close BUDGET_LIMITED at the limit)   flow: Close BUDGET_LIMITED
-    blocked item, or a  task: a planner item (unblock / replan)                              flow: Wait
-    done item whose
-    next came out empty
-    every route done    task: Close RESOLVED                                                 flow: its next step, or Close
-    no items            task: ``planner@init``                                               flow: its first items
+    why                 flow                         auto: false        auto: true
+    over budget         Close BUDGET_LIMITED         Wait               Wake final (Close BUDGET_LIMITED at the wake cap)
+    director blocked    -                            Wait               Wait
+    stuck               Wait                         Wait               Wake stuck
+    every route done    next flow step, or Close     Wait               Wait
+    drained             next flow step, or Close     Wait               Wake drained
+    no items            first flow items             Wait               Wake start
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 from ..agents import PLANNER
-from ..core.common import TITLE_MAX_CHARS, summary_text, summary_title
-from ..core.items import DEFAULT_LIMITS, DONE, STAGED, Item, Why, folded, items_of, stored_state, why_idle
+from ..core.common import TITLE_MAX_CHARS, summary_title
+from ..core.items import (DEFAULT_LIMITS, DONE, STAGED, Item, Why, consecutive_auto_wakes, folded, is_auto_driven,
+                          items_of, stored_state, why_idle)
 from .flowspec import FLOWS, Flow, next_items
 
 RESOLVED, ABANDONED, BUDGET_LIMITED = "RESOLVED", "ABANDONED", "BUDGET_LIMITED"
@@ -40,12 +45,24 @@ class Close:
 
 @dataclass(frozen=True)
 class Wait:
-    """Nothing to do until a person acts (adds, retries or drops an item). The scheduler writes
-    nothing and leaves the task alone until a newer record lands on it."""
+    """Nothing to do until a person acts (messages the director, adds, retries or drops an item, or
+    closes the task). The scheduler writes nothing and leaves the task alone until a newer record
+    lands on it."""
     reason: str
 
 
-Result = Union[Sequence[Item], Close, Wait]
+@dataclass(frozen=True)
+class Wake:
+    """Wake the task's director item ``role`` (created on first use): a WAKE message with ``why``
+    (``kind``, ``blocked``, ``basis_id``, ``dead_ends``, ``challenged``) and ``final`` (over budget:
+    its report must close the task). ``summary`` is the WAKE's one-line title."""
+    role: str
+    why: Dict[str, Any] = field(default_factory=dict)
+    final: bool = False
+    summary: str = ""
+
+
+Result = Union[Sequence[Item], Close, Wait, Wake]
 
 
 _TITLES = {
@@ -54,24 +71,6 @@ _TITLES = {
     "stuck": "Unblock the task",
     "over_budget": "Wrap up the task",
 }
-
-# why the director was added, as the item's goal: the title says what to do, the goal the trigger
-_GOALS = {
-    "drained": "Every item is done or dropped: add the next items, or close the task.",
-    "stuck": "Items are blocked, or the route stopped without a successor: unblock them.",
-    "over_budget": "The task is over budget: close it.",
-}
-
-# the word in a director key: why the director was added
-_KEY_WORDS = {"start": "init", "drained": "replan", "stuck": "unblock", "over_budget": "wrapup"}
-
-
-def director_key(role: str, kind: str, n: int) -> str:
-    """``<role>@<word>``, the key of the ``n``-th director item of ``role`` on a task, the word
-    saying why it was added: ``planner@init``, then ``planner@replan-2``, ``planner@unblock-3``,
-    ``planner@wrapup-4``. ``n`` keeps keys unique; the first one has no number."""
-    word = _KEY_WORDS.get(kind, kind)
-    return f"{role}@{word}" if n <= 1 else f"{role}@{word}-{n}"
 
 
 def challenges(entries: Sequence[Mapping[str, Any]]) -> List[Dict[str, str]]:
@@ -131,17 +130,26 @@ def _as_list(v: Any) -> List[str]:
     return [v] if isinstance(v, str) else [x for x in v if isinstance(x, str)]
 
 
+def director_role(task: Mapping[str, Any], default: str = PLANNER) -> str:
+    """The role of the task's director: its ``director`` setting, else ``chair`` when the task holds a
+    chair item and no planner item, else ``default``."""
+    if task.get("director") in ("planner", "chair"):
+        return task["director"]
+    roles = {it.role for it in items_of(task.get("entries") or ()).values()}
+    return "chair" if "chair" in roles and "planner" not in roles else default
+
+
 def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = PLANNER,
             max_directors: int = DEFAULT_LIMITS.directors,
             flows: Optional[Mapping[str, Flow]] = None) -> Result:
     """What an idle ``task`` needs next (module doc: the table). ``why`` defaults to ``why_idle(task)``.
 
-    A plain task adds one director item (``role``, default ``planner``) with its top-level ``why``,
-    ``final`` when over budget; it closes instead (BUDGET_LIMITED over budget, else ABANDONED) when a
-    ``role`` item is blocked, or when it already holds ``max_directors`` items of ``role``, so a
-    director that keeps failing ends the task. ``max_directors`` may not exceed ``ItemLimits.directors``,
-    which ``add`` enforces. A firing replayed for the same idle period (same ``basis_id``) gets the item
-    already added back, a duplicate ``add`` skips.
+    A plain task waits for a person unless it is ``auto`` (``is_auto_driven``); then it wakes its one
+    director item (``role``: the task's ``director``, default ``planner``) with its ``why``, ``final``
+    when over budget. ``max_directors`` caps the wakes in a row without a person's message
+    (``consecutive_auto_wakes``): at the cap the task waits (over budget: closes BUDGET_LIMITED). It may
+    not exceed ``ItemLimits.directors``. A director item that is blocked, or still open (it yielded and
+    waits on its children), is not woken.
 
     A task with a ``flow`` looks it up in ``flows`` (default: ``flowspec.FLOWS``, read at each call); an
     unknown name or a predicate that raises is a handler error (it raises)."""
@@ -152,88 +160,67 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     name = task.get("flow")
     if name:
         return _flow_idle(task, why, name, FLOWS if flows is None else flows)
-    status = BUDGET_LIMITED if why.kind == "over_budget" else ABANDONED
     entries = task.get("entries") or ()
-    roles = {it.role for it in items_of(entries).values()}
-    if task.get("director") in ("planner", "chair"):
-        role = task["director"]
-    elif "chair" in roles and "planner" not in roles:
-        role = "chair"
-    failed = next((b for b in why.blocked if b.role == role), None)
-    if failed is not None:
-        reason = failed.reason or "no reason given"
-        return Close(status, f"Director item {failed.key} ({role}) is blocked: {reason}")
-    mine = [it for it in items_of(entries).values() if it.role == role]
-    if why.kind != "start" and not mine and not task.get("director"):
-        return _human_idle(task, why)
-    if why.kind == "drained" and not dead_ends(task) and not challenges(entries) and routes_done(task):
-        return Close(RESOLVED, _conclusion(task))
-    for it in mine:
-        if (it.why or {}).get("basis_id") == why.basis_id:
-            return [it]
-    held = len(mine)
-    if held >= max_directors:
-        return Close(status, f"The task has reached its limit of {max_directors} {role} items ({why.kind}).")
+    role = director_role(task, role)
+    auto = is_auto_driven(task)
+    if any(b.role == role for b in why.blocked):
+        return Wait("Director blocked; reply, retry, or drop.")
     kind = why.kind
-    if kind == "drained" and dead_ends(task):
-        kind = "stuck"  # the route stopped without a successor: the director picks it up
+    ends = dead_ends(task)
+    challenged = challenges(entries)
+    if kind == "drained" and (ends or challenged):
+        kind = "stuck"  # the route stopped without a successor, or a review failed: a decision is needed
+    if not auto:
+        return Wait(_interactive_reason(task, why, kind, ends, challenged))
+    if kind == "drained" and routes_done(task):
+        return Wait("All routes finished; review changes and close or add next step.")
+    mine = folded(task).get(role)
+    if mine is not None and stored_state(mine) != DONE:
+        return Wait(f"Director {role} is {stored_state(mine)}; waiting for it to finish its turn.")
+    if consecutive_auto_wakes(entries, role) >= max_directors:
+        if kind == "over_budget":
+            return Close(BUDGET_LIMITED, f"The task is over budget and its {role} was woken "
+                                         f"{max_directors} times without finishing it.")
+        return Wait(f"The {role} was woken {max_directors} times in a row; message it or close the task.")
     reason: Dict[str, Any] = {
         "kind": kind,
         "blocked": [{"key": b.key, "reason": b.reason, "role": b.role} for b in why.blocked],
         "basis_id": why.basis_id,
     }
-    if kind != why.kind or dead_ends(task):
-        reason["dead_ends"] = dead_ends(task)
-    challenged = challenges(task.get("entries") or ())
+    if ends:
+        reason["dead_ends"] = ends
     if challenged:
         reason["challenged"] = challenged
     title = _TITLES[kind]
     if kind == "stuck" and why.blocked:
         title += ": " + ", ".join(b.key for b in why.blocked)
-    elif kind == "stuck" and reason.get("dead_ends"):
-        title += ": " + ", ".join(reason["dead_ends"])
+    elif kind == "stuck" and ends:
+        title += ": " + ", ".join(ends)
     if len(title) > TITLE_MAX_CHARS:
         title = title[:TITLE_MAX_CHARS - 1].rsplit(",", 1)[0] + "…"
-    return [Item(key=director_key(role, kind, held + 1), title=title,
-                 role=role, final=kind == "over_budget", why=reason, goal=_GOALS.get(kind, ""))]
+    return Wake(role=role, why=reason, final=kind == "over_budget", summary=title)
 
 
-def _conclusion(task: Mapping[str, Any]) -> str:
-    """The latest finished non-logic item's REPORT summary, else the generic line."""
-    items = folded(task)
-    best = ""
-    for e in task.get("entries") or ():
-        it = items.get(e.get("item") or "")
-        if e.get("action") != "REPORT" or it is None or it.get("role") == "logic" or stored_state(it) != DONE:
-            continue
-        best = summary_text(e.get("summary")) or best
-    return best or "Every route reached done."
-
-
-def _headlines(task: Mapping[str, Any]) -> str:
-    lines = []
-    for key, it in folded(task).items():
-        head = str(it.get("title") or "").strip()
-        lines.append(f"- {key} ({stored_state(it)})" + (f": {head}" if head else ""))
-    return "\n".join(lines)
-
-
-def _human_idle(task: Mapping[str, Any], why: Why) -> Result:
-    """A task whose items a person added (no director item): never spawns a planner."""
-    if why.kind == "over_budget":
-        return Close(BUDGET_LIMITED, "The task is over budget.")
-    if why.kind == "stuck":
-        return Wait(f"blocked, waiting for a person to retry or drop: {_blocked_line(why)}.")
-    ends = dead_ends(task)
-    if ends:
-        return Wait(f"no next step after {', '.join(ends)}, waiting for a person.")
-    challenged = challenges(task.get("entries") or ())
-    if challenged:
-        line = "; ".join(f"{c['item']}: {c['summary']}" for c in challenged)
-        return Wait(f"a review CHALLENGEd the work, waiting for a person to add fix items or resolve: {line}")
-    if routes_done(task):
-        return Close(RESOLVED, _conclusion(task))
-    return Close(RESOLVED, "Every item is done or dropped.\n\n" + _headlines(task))
+def _interactive_reason(task: Mapping[str, Any], why: Why, kind: str, ends: List[str],
+                        challenged: List[Dict[str, str]]) -> str:
+    """What an idle task that is not ``auto`` waits for, in one line."""
+    if kind == "over_budget":
+        return "Task reached cost cap; raise budget or close."
+    if kind == "stuck":
+        if why.blocked:
+            detail = _blocked_line(why)
+        elif ends:
+            detail = "no next step after " + ", ".join(ends)
+        elif challenged:
+            detail = "a review failed: " + "; ".join(f"{c['item']}: {c['summary']}" for c in challenged)
+        else:
+            detail = "items wait"
+        return f"Blocked / needs decision ({detail}); message planner or retry/drop."
+    if kind == "drained" and routes_done(task):
+        return "All items done; review changes and close or add next step."
+    if kind == "drained":
+        return "All items done; message planner for next step or close."
+    return "Ready; add an item or message planner to start."
 
 
 def _flow_idle(task: Mapping[str, Any], why: Why, name: str, registry: Mapping[str, Flow]) -> Result:
@@ -253,4 +240,4 @@ def _flow_idle(task: Mapping[str, Any], why: Why, name: str, registry: Mapping[s
     return Close(RESOLVED, f"Flow {name} is done.")
 
 
-__all__ = ["Close", "Result", "Wait", "dead_ends", "director_key", "on_idle", "routes_done"]
+__all__ = ["Close", "Result", "Wait", "Wake", "challenges", "dead_ends", "director_role", "on_idle", "routes_done"]

@@ -86,7 +86,8 @@ from .items import (
     dependants,
     fold,
     folded,
-    is_auto_task,
+    DIRECTOR_ROLES,
+    WAKE,
     item_schema,
     next_targets,
     depth_of,
@@ -489,6 +490,7 @@ class BlackboardMixin:
         flow: Optional[str] = None,
         worktree: bool = False,
         via: Optional[str] = None,
+        idle: bool = False,
     ) -> str:
         """Initialize an exploration task. Task declaration is a bookend and does
         not consume a numbered turn. Rejects duplicates unless exist_ok=True (R4).
@@ -496,10 +498,12 @@ class BlackboardMixin:
         ``task=None`` takes the project's next task number (t1, t2, ...) under the lock.
         Writes a TASK_CREATED event and returns its id (``tN#1`` for a new task).
 
-        ``auto=True`` starts it (``run: running`` in its settings), which hands it to the planner and the scheduler
-        (docs/design/work-items.md): its work is done by work items (entries on this task),
-        with ``max_cost_usd`` (default DEFAULT_MAX_COST_USD) capping total spend. A task with a ``flow`` gets the same cap without ``auto``, so starting it
-        later still runs it under a budget; ``max_cost_usd`` may be given for any task.
+        A task starts ``run: running`` (its settings file): the scheduler runs the items added to it
+        (docs/design/interactive-planner.md §3.1). ``idle=True`` holds it (``run: idle``) while it is
+        drafted. ``auto=True`` also sets ``auto: true``: the harness wakes the task's director when it
+        starts, drains or is stuck; without it only a person's message (``message_planner``) does.
+        A running or flow task gets ``max_cost_usd`` (default ``new_task_max_cost``) as its spend cap,
+        and so does an idle one that names a cap; ``max_cost_usd`` may be given for any task.
 
         ``approve`` (none | writes | all) says which items a
         director emits wait for a person's approval (docs/design/work-items.md). A flow task
@@ -570,16 +574,19 @@ class BlackboardMixin:
                     fields["refs"] = checked_refs
                 if metadata:
                     fields["metadata"] = metadata
-                # A task that runs items is capped even when it is tagged auto later (a person adds
-                # the items first): auto tasks and flow tasks.
-                if auto or max_cost_usd is not None or flow is not None:
+                # A task that runs items is capped: running tasks and flow tasks (an idle one runs later).
+                if not idle or auto or max_cost_usd is not None or flow is not None:
                     fields["max_cost_usd"] = float(max_cost_usd if max_cost_usd is not None
                                                   else new_task_max_cost(self.root))
                 # The starting settings are copied onto the record, written first; then the file.
-                start = {"run": RUN_RUNNING if auto else RUN_IDLE}
+                start: Dict[str, Any] = {"run": RUN_IDLE if idle else RUN_RUNNING}
+                if auto:
+                    start["auto"] = True
                 if "max_cost_usd" in fields:
                     start["max_cost_usd"] = fields["max_cost_usd"]
                 fields["run"] = start["run"]
+                if auto:
+                    fields["auto"] = True
                 entry = new_record(EVENT, TASK_CREATED, eid, task, **fields)
                 self._commit(f, state, entry)
                 write_settings(self.project_dir, task, merge_settings(read_settings(self.project_dir, task), start))
@@ -808,8 +815,8 @@ class BlackboardMixin:
         asked, it reported and awaits approval, or it is a ``human`` item) and not otherwise, where the
         reply keeps the meaning below. A rejecting reply is never open.
 
-        An accepting reply is taken on any item that is not dropped and not a director's (``roles``
-        says which roles direct): it goes on the conversation of a ``human`` item (which stays open until
+        An accepting reply is taken on any item that is not dropped (a director item's reply is a
+        message to the task's director, see ``message_planner``): it goes on the conversation of a ``human`` item (which stays open until
         ``resolve_item``), answers an asked item, clears a block,
         reopens a done item, is queued on a running item and adds to the brief of a waiting or
         ready one. A closed task refuses it. ``fresh`` is recorded on the record: the next run starts
@@ -830,13 +837,9 @@ class BlackboardMixin:
             reject, open = mode == "reject", (True if mode == "comment" else open)
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            it = self._item_of(t, item)
+            self._item_of(t, item)  # ItemRejected for an unknown key
             root = root_kind(t, item) is not None
             discuss = (not reject) and (root if open is None else bool(open))
-            if not reject:
-                if roles and it.role in roles and roles[it.role].directs and not (root and discuss):
-                    raise ItemRejected(f"item {item!r} is the planner's: send a task-level message instead "
-                                       f"of replying to it")
             found = [parse_ref(r) for r in _reply_refs(summary_text(summary), items_of(t["entries"]))
                      if not r.startswith("@")]
             extra = {"via": via} if via else {}
@@ -853,6 +856,69 @@ class BlackboardMixin:
             return writes
 
         return self._write_items(task, build)[0]["id"]
+
+    def _ensure_director(self, state: Dict[str, Any], task: str, t: Dict[str, Any], role: str,
+                         author: str) -> List[Dict[str, Any]]:
+        """The ITEM of ``task``'s one director item (key and role ``role``) when it is not on the board
+        yet (docs/design/interactive-planner.md §3.2), folded into ``state``; [] when it is."""
+        if role not in DIRECTOR_ROLES:
+            raise ItemRejected(f"director must be one of {', '.join(DIRECTOR_ROLES)}, got {role!r}")
+        have = items_of(t["entries"]).get(role)
+        if have is not None:
+            if have.role != role:
+                raise ItemRejected(f"item {role!r} is a {have.role!r} item, not the task's {role}")
+            return []
+        it = Item(key=role, role=role, title=role.title())
+        new = validate_add(t, [it], roles={role: RoleTraits(directs="planned")}, from_handler=True)
+        return [self._put_item(state, task, x, author) for x in new]
+
+    def message_planner(self, task: str, summary: Summary, *, author: str = "human", fresh: bool = False,
+                        refs: Optional[List[Mapping[str, str]]] = None, role: Optional[str] = None,
+                        via: Optional[str] = None) -> str:
+        """A person's message to ``task``'s director (docs/design/interactive-planner.md §3.2): in one
+        append, the director item (key = role: ``role``, else the task's ``director``, else
+        ``planner``) when the task has none yet, then a HUMAN_REPLY on it. The item reopens (done or
+        blocked), queues the message behind a run in flight, or is ready to run it. A closed or
+        paused task refuses it (resume it first). Returns the HUMAN_REPLY id."""
+        summary = _require_summary(summary)
+
+        def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
+            if t.get("run") == "paused":
+                raise ItemRejected(f"task {task!r} is paused: resume it before messaging its director")
+            who = role or t.get("director") or "planner"
+            writes = self._ensure_director(state, task, t, who, DEFAULT_HARNESS_AUTHOR)
+            found = [parse_ref(r) for r in _reply_refs(summary_text(summary), items_of(t["entries"]))
+                     if not r.startswith("@")]
+            extra = {"via": via} if via else {}
+            writes.append(self._put(state, task, HUMAN_REPLY, author=author, item=who, reject=False,
+                                    fresh=bool(fresh), summary=summary,
+                                    refs=merge_refs(validate_refs(refs), found), **extra))
+            return writes
+
+        return next(w["id"] for w in self._write_items(task, build) if w.get("action") == HUMAN_REPLY)
+
+    def wake_director(self, task: str, role: str, why: Mapping[str, Any], *, final: bool = False,
+                      summary: Optional[Summary] = None, author: str = DEFAULT_HARNESS_AUTHOR) -> Optional[str]:
+        """The harness wakes ``task``'s director (an ``auto`` task's ``on_idle`` result ``Wake``): in one
+        append, the director item (key = ``role``) when the task has none yet, then a WAKE on it with
+        ``why`` (``kind``, ``blocked``, ``basis_id``, ...) and ``final``. A done director reopens. A wake
+        whose ``basis_id`` the director's last WAKE already has writes nothing (None). Returns the WAKE id."""
+        why = dict(why or {})
+        text = _require_summary(summary or f"Wake the {role}: {why.get('kind') or 'start'}")
+
+        def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
+            last = next((r for r in reversed(t["entries"]) if r.get("action") == WAKE and r.get("item") == role),
+                        None)
+            if last is not None and why.get("basis_id") is not None and \
+                    (last.get("why") or {}).get("basis_id") == why["basis_id"]:
+                return []
+            writes = self._ensure_director(state, task, t, role, author)
+            writes.append(self._put(state, task, WAKE, author=author, item=role, why=why, final=bool(final),
+                                    summary=text))
+            return writes
+
+        writes = self._write_items(task, build)
+        return next((w["id"] for w in writes if w.get("action") == WAKE), None)
 
     # -- work items (ITEM / REPORT / BLOCKED / DROP / RETRY / APPROVE / HOLD / RELEASE) --------
     # docs/design/work-items.md. Validation is in blast.core.items; these methods apply it to
@@ -1105,7 +1171,7 @@ class BlackboardMixin:
                 current = read_settings(self.project_dir, task)
                 now = {"run": self.run_state(t), "max_cost_usd": t.get("max_cost_usd"),
                        "max_attempts": t.get("max_attempts"), "models": t.get("models") or {},
-                       "director": t.get("director")}
+                       "director": t.get("director"), "auto": bool(t.get("auto"))}
                 diff = {k: v for k, v in changes.items() if now.get(k) != v and not (v is None and now.get(k) in (None, {}))}
                 if not diff:
                     return None
@@ -1443,6 +1509,23 @@ class BlackboardMixin:
         return [e["key"] for e in self._write_items(task, build) if e.get("action") == ITEM]
 
     @staticmethod
+    def _asked_since_wake(t: Dict[str, Any], key: str) -> bool:
+        """Director item ``key`` yielded a ``human`` ask card since its last WAKE and the person settled
+        it (done): what lets a woken turn close the task RESOLVED (interactive-planner.md §3.2)."""
+        entries = t["entries"]
+        since = next((i for i in range(len(entries) - 1, -1, -1)
+                      if entries[i].get("action") == WAKE and entries[i].get("item") == key), -1)
+        items = folded(t)
+        for r in entries[since + 1:]:
+            if r.get("action") != YIELD or r.get("item") != key:
+                continue
+            for child in r.get("children") or ():
+                it = items.get(child) or {}
+                if it.get("role") == HUMAN_ROLE and stored_state(it) == DONE_KEY:
+                    return True
+        return False
+
+    @staticmethod
     def _check_director_report(t: Dict[str, Any], item: Item, batch: List[Item], drop: List[str],
                                retry: List[str], closing: Optional[Tuple[str, str, Any]],
                                roles: Mapping[str, RoleTraits]) -> List[str]:
@@ -1450,9 +1533,21 @@ class BlackboardMixin:
         Returns the keys its DROP names: ``drop`` and every blocked item not in ``retry``,
         with their dependants."""
         key = item.key
-        if not (batch or retry or closing):
-            raise ItemRejected(f"the report of director item {key!r} must carry items, retry or close")
-        if item.final and not closing:
+        cur = folded(t).get(key) or {}
+        # a reply turn (a person's message the run answers, not one queued behind it) may only
+        # discuss; a turn the harness woke must move the task (interactive-planner.md §3.2)
+        answering = bool(cur.get("reply")) and not cur.get("queued")
+        if not (batch or retry or closing or answering):
+            raise ItemRejected(f"the report of director item {key!r} must carry items, retry or close "
+                               f"(a text-only report answers a person's message only)")
+        if (closing and closing[0] == "RESOLVED" and cur.get("wake") and not answering
+                and not BlackboardMixin._asked_since_wake(t, key)):
+            raise ItemRejected(
+                f"director item {key!r} was woken by the harness, not asked by a person: it may not close "
+                f"the task RESOLVED on its own. Yield a `blast bb ask` card so the person confirms closing "
+                f"(then close once it is answered), or add the next step; a task whose routes all reach "
+                f"done waits for the person by itself")
+        if (item.final or cur.get("final")) and not closing:
             raise ItemRejected(f"item {key!r} is final: its report must close the task")
         if closing and (batch or retry):
             raise ItemRejected("a report that closes the task may not add or retry items")
