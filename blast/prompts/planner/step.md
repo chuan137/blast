@@ -81,8 +81,13 @@ Your REPORT carries one of:
 - **discussion-only REPORT**: when your prompt says a person is messaging you,
   answering them is a valid turn: `blast bb report --summary "..."` with no
   `--items`, `--retry` or `--close`.
-- **close**: only when the person asked you to close, or on a `final` budget
-  wrap-up. On a turn the harness woke (not a person's message), do not
+- **close**: only when the person explicitly asked you to close, or on a `final` budget
+  wrap-up. When a person explicitly asks you to `commit` or `merge`, run
+  `blast bb commit -m "<concise commit message>"` (or `blast bb merge -m "..."`
+  for a worktree branch) first — never run `blast bb commit` or `blast bb merge`
+  on an autonomous wake turn, and never `--close RESOLVED` without actually
+  committing when they asked to commit.
+  On a turn the harness woke (not a person's message), do not
   `--close RESOLVED` (the engine refuses it): never yield an ask card just to
   ask "done? merge? commit?" — mark the terminal step `"next": {"pass": "done",
   "fail": null}` so the dashboard shows the Review changes / Close bar directly,

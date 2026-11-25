@@ -370,3 +370,50 @@ def test_post_tasks_config_toggles_auto(start_server, tmp_path):
     assert _api(srv, "/api/tasks/config", {"task": "t1", "auto": "yes"})[0] == 400
     assert _api(srv, "/api/tasks/config", {"task": "t1", "auto": False})[0] == 200
     assert eng.get_blackboard_state()["tasks"]["t1"]["auto"] is False
+
+
+def test_post_tasks_commit_and_merge_worktree_end_to_end(start_server, tmp_path):
+    import subprocess
+    from blast.agents.roles import PLANNER_ALLOWED
+    from blast.core import BlastEngine
+    from blast.core.projects import init_project
+    from blast.harness.worktree import ensure_worktree
+
+    assert "Bash(blast bb commit:*)" in PLANNER_ALLOWED
+    assert "Bash(blast bb merge:*)" in PLANNER_ALLOWED
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True)
+    git("init", "-b", "main")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    (repo / "a.txt").write_text("base\n")
+    git("add", "a.txt")
+    git("commit", "-m", "init")
+
+    home = tmp_path
+    init_project(home, "p", roots=[str(repo)])
+    eng = BlastEngine(home, project="p")
+    eng.declare_task("t1", title="Add feature", worktree=True)
+    wt = ensure_worktree(str(repo), "t1")
+    (wt / "a.txt").write_text("base\nfeature\n")
+
+    srv = start_server(FakeEmbedder("served-model"))
+    # Commit inside the worktree
+    code, res = _api(srv, "/api/tasks/commit", {"project": "p", "task": "t1", "message": "Add feature line"})
+    assert code == 200 and res["status"] == "ok" and res["branch"] == "blast/t1", res
+    # Clean tree refuses a second commit
+    code2, res2 = _api(srv, "/api/tasks/commit", {"project": "p", "task": "t1"})
+    assert code2 == 400 and "clean" in res2["error"]
+    # Dirty main checkout refuses merge
+    (repo / "dirty.txt").write_text("wip\n")
+    code3, res3 = _api(srv, "/api/tasks/merge", {"project": "p", "task": "t1"})
+    assert code3 == 400 and "uncommitted" in res3["error"]
+    (repo / "dirty.txt").unlink()
+    # Clean main checkout merges cleanly, records merge on the board, and removes worktree
+    code4, res4 = _api(srv, "/api/tasks/merge", {"project": "p", "task": "t1"})
+    assert code4 == 200 and res4["status"] == "ok" and res4["worktree_removed"] is True, res4
+    assert (repo / "a.txt").read_text() == "base\nfeature\n"
+    assert not wt.exists()
+    assert eng.get_blackboard_state()["tasks"]["t1"]["merge"]["commit"] == res4["commit"]

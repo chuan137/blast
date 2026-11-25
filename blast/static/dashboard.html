@@ -886,6 +886,7 @@
     .item-dock { flex-shrink: 0; border-top: 1px solid var(--border-subtle); background: var(--bg-canvas); padding: 10px 24px 14px; }
     .cmp-strip { border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-surface); margin-bottom: 8px; overflow: hidden; }
     .cmp-strip.is-in-stream { margin: 14px 0 6px; }
+    .cmp-strip-confirm { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-top: 1px solid var(--border-subtle); background: var(--bg-elevated); font-size: 12px; color: var(--text-sub); }
     .cmp-strip-head { display: flex; align-items: center; gap: 6px; padding: 5px 8px 5px 10px; font-size: 12.5px; min-height: 32px; }
     .cmp-strip-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 2px 4px; margin-left: -4px; border-radius: 6px; color: var(--text-main); cursor: pointer; }
     .cmp-strip-toggle:hover { background: var(--bg-elevated); }
@@ -2082,6 +2083,14 @@
         var d = resultDiff(task, ropts.total);
         var actions = [];
         if (d.files.length) actions.push({ act: 'review', label: 'Review', onClick: function() { rightTab = 'changes'; syncRoute(); renderActiveView(); } });
+        if (isServerMode && d.files.length && d.state !== 'merged') {
+          actions.push({ act: 'commit', label: 'Commit', confirm: 'Commit changes' + (d.branch ? ' on ' + d.branch : '') + '?',
+            onClick: function() { return taskGitAction(task.id, 'commit'); } });
+        }
+        if (isServerMode && task.worktree && d.state !== 'merged') {
+          actions.push({ act: 'merge', label: 'Merge', confirm: 'Merge ' + (d.branch || 'blast/' + task.id) + ' into main and remove worktree?',
+            onClick: function() { return taskGitAction(task.id, 'merge'); } });
+        }
         if (isServerMode) actions.push({ act: 'close', label: 'Close', onClick: function() { resolveTaskFromDock(task.id); } });
         blocks.add('changes-card', { kind: 'changes', model: {
           text: d.files.length ? plural(d.files.length, 'file') : 'All steps finished',
@@ -2409,6 +2418,25 @@
         onDrive: function(change) { configTask(change).catch(function(err) { showToast(err.message); }); },
         onAction: function(act, text) { return sendPlannerMessage(task.id, act, text); },
       });
+    }
+
+    function taskGitAction(taskId, kind) {
+      return fetch('/api/tasks/' + kind, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: currentProjectId, task: taskId, author: 'human' }),
+      }).then(function(res) {
+        return res.json().catch(function() { return {}; }).then(function(b) {
+          if (res.ok) {
+            showToast(kind === 'merge' ? '✓ merged ' + (b.branch || taskId) + ' (' + String(b.commit || '').slice(0, 8) + ')'
+              : '✓ committed ' + String(b.commit || '').slice(0, 8));
+            delete CHANGES[taskId];
+            loadLiveState();
+          } else {
+            showToast(b.error || ('Failed to ' + kind));
+          }
+          return res.ok;
+        });
+      }).catch(function(e) { showToast(String(e)); return false; });
     }
 
     // POST /api/tasks/message: Send, or Start fresh (the planner begins a new session). True when the server took it.

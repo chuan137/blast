@@ -48,7 +48,8 @@ PLANNER_TOOLS = EXPLORER_TOOLS = READ_ONLY_TOOLS
 # The planner reads the board and ends with one REPORT, or yields / asks a person.
 PLANNER_ALLOWED = ["Bash(blast bb report:*)", "Bash(blast bb ask:*)", "Bash(blast bb yield:*)",
                    "Bash(blast bb show:*)", "Bash(blast bb ref:*)",
-                   "Bash(blast bb ls:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
+                   "Bash(blast bb ls:*)", "Bash(blast bb commit:*)", "Bash(blast bb merge:*)",
+                   "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
 EXPLORER_ALLOWED = ["Bash", "Read", "Grep", "Glob"]
 
 # The implementer changes the working tree: file tools and any command (tests, builds).

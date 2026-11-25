@@ -282,6 +282,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._dispatch({
             "/embed": self._embed,
             "/api/tasks/resolve": self._resolve,
+            "/api/tasks/commit": self._task_commit,
+            "/api/tasks/merge": self._task_merge,
             "/api/tasks/config": self._task_config,
             "/api/tasks/message": self._task_message,
             "/api/settings": self._settings_change,
@@ -679,6 +681,31 @@ class _Handler(BaseHTTPRequestHandler):
             outcome=b.get("outcome", "RESOLVED"),
             summary=b.get("summary"), author=str(b.get("author", "human")),
         )
+
+    def _task_commit(self) -> None:
+        b, p = self._task_body()
+        try:
+            rec = dashboard.commit_task_action(
+                p, task=b["task"], message=str(b.get("message") or ""),
+                author=str(b.get("author", "human")),
+            )
+        except ValueError as e:
+            raise HTTPError(400, str(e))
+        log.info("commit %s:%s -> %s", p.id, b["task"], rec["commit"][:10])
+        self._json(200, {"status": "ok", "project": p.id, **rec})
+
+    def _task_merge(self) -> None:
+        b, p = self._task_body()
+        try:
+            rec = dashboard.merge_task_action(
+                p, task=b["task"], message=str(b.get("message") or ""),
+                keep_worktree=bool(b.get("keep_worktree", False)),
+                author=str(b.get("author", "human")),
+            )
+        except ValueError as e:
+            raise HTTPError(400, str(e))
+        log.info("merge %s:%s -> %s", p.id, b["task"], rec["commit"][:10])
+        self._json(200, {"status": "ok", "project": p.id, **rec})
 
     def _item_action(self, action: str) -> None:
         """A person's item action: the same engine calls and refusals as the blast bb command."""

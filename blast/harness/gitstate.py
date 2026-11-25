@@ -1,9 +1,10 @@
-"""Live git state of a task's working tree for the dashboard: read-only, no git writes."""
+"""Live git state and explicit human/planner commit & merge operations for a task's working tree."""
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from ..agents.gitsnap import _git, head, tree
 from .worktree import branch_name, worktree_path
@@ -218,3 +219,65 @@ def merge_record(roots: List[str], task: str, commit: "str | None" = None) -> Di
             raise ValueError(f"no merge of {branch} into {base} found in {root}; pass --commit SHA")
     parent = (_git(root, "rev-parse", "--verify", "--quiet", f"{full}^1") or "").strip()
     return {"commit": full, "from": parent or None, "base": base, "branch": branch}
+
+
+def _run_git(cwd: str, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
+
+
+def commit_task(roots: List[str], task: str, worktree: bool, message: str) -> Dict[str, Any]:
+    """Stage all changes and commit in ``task``'s checkout (its worktree if ``worktree``, else the
+    project's git root). Raises ValueError on clean tree, missing checkout, or git failure."""
+    msg = str(message or "").strip()
+    if not msg:
+        raise ValueError("commit message is required")
+    st = task_git_state(roots, task, worktree)
+    cwd = st.get("path")
+    if not cwd or not st.get("exists"):
+        raise ValueError(f"worktree for {task} does not exist" if worktree else "no git checkout among the project's roots")
+    if not _status_files(cwd):
+        raise ValueError("nothing to commit (working tree is clean)")
+    add = _run_git(cwd, "add", "-A")
+    if add.returncode != 0:
+        raise ValueError(f"git add failed: {(add.stderr or add.stdout).strip()}")
+    com = _run_git(cwd, "commit", "-m", msg)
+    if com.returncode != 0:
+        raise ValueError(f"git commit failed: {(com.stderr or com.stdout).strip()}")
+    sha = (_git(cwd, "rev-parse", "HEAD") or "").strip()
+    branch = (_git(cwd, "rev-parse", "--abbrev-ref", "HEAD") or "").strip() or st.get("branch")
+    return {"commit": sha, "branch": branch, "cwd": cwd, "message": msg}
+
+
+def merge_task(roots: List[str], task: str, worktree: bool, *,
+               commit_message: Optional[str] = None, remove_worktree: bool = True) -> Dict[str, Any]:
+    """Merge ``blast/<task>`` into the main checkout's current branch. If the worktree has
+    uncommitted changes and ``commit_message`` is given, commits them first. Refuses if the main
+    checkout is dirty; aborts cleanly on merge conflict. Returns ``merge_record`` fields plus
+    ``worktree_removed`` and optional ``committed`` sha."""
+    if not worktree:
+        raise ValueError("only worktree tasks have a branch to merge")
+    st = task_git_state(roots, task, True)
+    root, base, branch = st.get("root"), st.get("base"), st.get("branch")
+    if not root or not base or not branch:
+        raise ValueError("no git checkout among the project's roots")
+    if _status_files(root):
+        raise ValueError(f"main checkout ({base}) has uncommitted changes; commit or stash them before merging")
+    committed = None
+    if st.get("exists") and st.get("path") and _status_files(st["path"]):
+        if not commit_message:
+            raise ValueError(f"worktree for {task} has uncommitted changes; commit them first or pass a message")
+        committed = commit_task(roots, task, True, commit_message)["commit"]
+    # Verify the branch exists and has something to merge
+    if _run_git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode != 0:
+        raise ValueError(f"branch {branch!r} does not exist in {root}")
+    m = _run_git(root, "merge", branch, "-m", f"Merge {branch}")
+    if m.returncode != 0:
+        _run_git(root, "merge", "--abort")
+        raise ValueError(f"merge conflict merging {branch} into {base}: {(m.stderr or m.stdout).strip()}")
+    head_sha = (_git(root, "rev-parse", "HEAD") or "").strip()
+    rec = merge_record(roots, task, commit=head_sha)
+    wt_removed = False
+    if remove_worktree and st.get("exists") and st.get("path"):
+        rm = _run_git(root, "worktree", "remove", st["path"])
+        wt_removed = rm.returncode == 0
+    return {**rec, "worktree_removed": wt_removed, "committed": committed}

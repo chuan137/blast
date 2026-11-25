@@ -2173,6 +2173,51 @@ def cmd_merged(args, eng):
                                  f"of {rec['branch']} into {rec['base']}"], payload={"merge": rec})
 
 
+def cmd_commit(args, eng):
+    """Commit uncommitted changes in a task's checkout (its worktree if --worktree, else project root)."""
+    from ..harness.gitstate import commit_task
+    if in_comment_turn():
+        raise CliError("blast bb commit is not allowed in a comment turn", code=3)
+    tid = _resolve_task(eng, args.task)
+    t = eng.get_blackboard_state()["tasks"][tid]
+    roots = list(eng.project.roots) if eng.project is not None else []
+    msg = (_text(args.message) or "").strip() or f"{tid}: {t.get('title') or 'changes'}"
+    try:
+        rec = commit_task(roots, tid, bool(t.get("worktree")), msg)
+    except ValueError as e:
+        raise CliError(str(e), code=3)
+    if args.json:
+        _print_json({"task": tid, **rec})
+    else:
+        print(f"committed {rec['commit'][:10]} on {rec['branch']}: {rec['message']}")
+
+
+def cmd_merge(args, eng):
+    """Commit (if dirty) and merge a worktree task's branch into the main checkout, recording the merge."""
+    from ..harness.gitstate import merge_task
+    if in_comment_turn():
+        raise CliError("blast bb merge is not allowed in a comment turn", code=3)
+    tid = _resolve_task(eng, args.task)
+    t = eng.get_blackboard_state()["tasks"][tid]
+    roots = list(eng.project.roots) if eng.project is not None else []
+    msg = (_text(args.message) or "").strip() or f"{tid}: {t.get('title') or 'changes'}"
+    try:
+        rec = merge_task(roots, tid, bool(t.get("worktree")),
+                         commit_message=msg, remove_worktree=not args.keep_worktree)
+    except ValueError as e:
+        raise CliError(str(e), code=3)
+    eid = eng.record_merge(tid, rec["commit"], base=rec["base"] or "", branch=rec["branch"] or "",
+                           from_sha=rec["from"] or "", author=args.author or _author(args, "human"))
+    lines = [f"merged {rec['branch']} into {rec['base']} ({rec['commit'][:10]})"]
+    if rec.get("worktree_removed"):
+        lines.append("removed worktree")
+    if args.json:
+        _print_json({"task": tid, "id": eid, **rec})
+    else:
+        for line in lines:
+            print(line)
+
+
 _RUN_WORDS = {"running": RUN_RUNNING, "start": RUN_RUNNING, "resume": RUN_RUNNING,
               "paused": RUN_PAUSED, "pause": RUN_PAUSED, "hold": RUN_PAUSED,
               "idle": RUN_IDLE, "stop": RUN_IDLE, "closed": RUN_CLOSED}
@@ -2774,6 +2819,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--commit", help="the merge commit (default: found in the checkout by ancestry)")
     sp.add_argument("--author", help="default 'human'")
     sp.set_defaults(fn=cmd_merged)
+
+    sp = bb.add_parser("commit", parents=[common], help="commit uncommitted changes in a task's checkout or worktree")
+    sp.add_argument("task", nargs="?", help="task id (default: $BLAST_TASK or the only open task)")
+    sp.add_argument("-m", "--message", help="commit message (default: '<task>: <title>')")
+    sp.add_argument("--author", help="default 'human'")
+    sp.set_defaults(fn=cmd_commit)
+
+    sp = bb.add_parser("merge", parents=[common], help="commit (if dirty) and merge a worktree task's branch into main")
+    sp.add_argument("task", nargs="?", help="task id (default: $BLAST_TASK or the only open task)")
+    sp.add_argument("-m", "--message", help="commit message if worktree has uncommitted changes")
+    sp.add_argument("--keep-worktree", action="store_true", help="keep the .worktrees/<task> directory after merging")
+    sp.add_argument("--author", help="default 'human'")
+    sp.set_defaults(fn=cmd_merge)
 
     sp = bb.add_parser("link", parents=[common], help="typed links to other tasks: blocks (holds the other back), part-of, relates")
     sp.add_argument("task", nargs="?", help="the task the link starts from (default: $BLAST_TASK or the only open task); no option: show its links")

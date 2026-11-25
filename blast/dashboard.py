@@ -761,3 +761,38 @@ def resolve_task(project: Project, task: str, outcome: str = "RESOLVED",
         return (MSG, "RESOLVE_TASK", {"author": author, "outcome": outcome, "run": RUN_CLOSED, "summary": text},
                 lambda: write_settings(project.dir, task, merge_settings(current, {"run": RUN_CLOSED, "outcome": outcome})))
     return _append_action(project, task, build)
+
+
+def commit_task_action(project: Project, task: str, *, message: str = "", author: str = "human") -> Dict[str, Any]:
+    """Commit uncommitted changes in ``task``'s checkout (its worktree if worktree task, else repo root)."""
+    from .core import BlastEngine
+    from .harness.gitstate import commit_task
+    if not task:
+        raise ValueError("missing task")
+    eng = BlastEngine(project.dir.parent.parent, project=project.id)
+    tasks = eng.get_blackboard_state()["tasks"]
+    if task not in tasks:
+        raise ValueError(f"unknown task {task!r}")
+    t = tasks[task]
+    msg = (message or "").strip() or f"{task}: {t.get('title') or 'changes'}"
+    return commit_task(list(project.roots), task, bool(t.get("worktree")), msg)
+
+
+def merge_task_action(project: Project, task: str, *, message: str = "", keep_worktree: bool = False,
+                      author: str = "human") -> Dict[str, Any]:
+    """Commit (if dirty) and merge a worktree task's branch into the main checkout, recording the merge."""
+    from .core import BlastEngine
+    from .harness.gitstate import merge_task
+    if not task:
+        raise ValueError("missing task")
+    eng = BlastEngine(project.dir.parent.parent, project=project.id)
+    tasks = eng.get_blackboard_state()["tasks"]
+    if task not in tasks:
+        raise ValueError(f"unknown task {task!r}")
+    t = tasks[task]
+    msg = (message or "").strip() or f"{task}: {t.get('title') or 'changes'}"
+    rec = merge_task(list(project.roots), task, bool(t.get("worktree")),
+                     commit_message=msg, remove_worktree=not keep_worktree)
+    eng.record_merge(task, rec["commit"], base=rec["base"] or "", branch=rec["branch"] or "",
+                     from_sha=rec["from"] or "", author=author)
+    return rec
