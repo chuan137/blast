@@ -144,16 +144,12 @@ export function Composer({ lead, status, draftKey, buttons, onAction, candidates
   </div>`;
 }
 
-// The docked Task Composer (#item-dock on the Main Timeline): the drained strip, the box that messages the planner,
+// The docked Task Composer (#item-dock on the Main Timeline): the box that messages the planner
 // and the play/pause drive control in its footer. model: lib/thread.js taskDockModel.
-// props: model, strip ({ text, diff, actions: [{ act, label, onClick }] } | null), onDrive(change), plus Composer's own
-export function TaskDock({ model, strip, onDrive, ...composer }) {
+export function TaskDock({ model, onDrive, ...composer }) {
   const drive = html`<span class="cmp-drive"><span class="cmp-drive-s">${model.status}</span>
     ${model.drive.map((d) => html`<button type="button" key=${d.act} data-act=${d.act} class=${cx('cmp-btn', d.kind === 'primary' && 'is-primary')}
       onClick=${() => onDrive(d.change)}>${d.label}</button>`)}</span>`;
-  const stripEl = strip ? html`<div class="cmp-strip"><span class="cmp-strip-t">${strip.text}</span>
-    ${strip.diff ? html`<span class="cmp-strip-d">${strip.diff}</span>` : null}<span class="cmp-gap"></span>
-    ${strip.actions.map((a) => html`<button type="button" key=${a.act} data-act=${a.act} class="cmp-btn is-ghost" onClick=${a.onClick}>${a.label}</button>`)}</div>` : null;
-  if (!model.input) return html`${stripEl}<div class="cmp cmp-drive-only">${drive}</div>`;
-  return html`${stripEl}<${Composer} ...${composer} lead=${drive} buttons=${model.buttons} placeholder=${model.placeholder} />`;
+  if (!model.input) return html`<div class="cmp cmp-drive-only">${drive}</div>`;
+  return html`<${Composer} ...${composer} lead=${drive} buttons=${model.buttons} placeholder=${model.placeholder} />`;
 }
