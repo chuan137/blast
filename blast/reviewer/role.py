@@ -23,7 +23,7 @@ from ..agents.runner import RoleSpec, RunContext
 from ..core.projects import project_env
 from ..core.items import COMMENT, TURN_ENV
 
-STEP_INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "step.md"
+ROLE_INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "ROLE.md"
 TOOLS = "Bash,Read,Grep,Glob"
 ALLOWED = ["Bash(blast bb:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
 ISOLATION = ["--strict-mcp-config", "--setting-sources", "project", "--disable-slash-commands"]
@@ -76,7 +76,8 @@ def system_prompt(ctx: RunContext) -> str:
     """The review procedure: review the items the item waits for, then report."""
     return (f"You are {ctx.author}, the reviewer for blast task {ctx.task}. You run headless: "
             f"nobody answers in this session, so a question goes to a person with `blast bb ask`.\n\n"
-            f"{STEP_INSTRUCTIONS.read_text(encoding='utf-8').rstrip()}\n\n{read_prompt('worker_common.md')}")
+            f"{ROLE_INSTRUCTIONS.read_text(encoding='utf-8').rstrip()}\n\n"
+            f"{read_prompt('WORKER.md')}\n\n{read_prompt('PROTOCOL.md')}")
 
 
 def reviewer_prompt(ctx: RunContext) -> str:

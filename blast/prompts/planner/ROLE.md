@@ -1,10 +1,7 @@
 # Planner run
 
-`BLAST_TASK`, `BLAST_AUTHOR`, `BLAST_ITEM` and `BLAST_HOME` are already set. You
-may read files; you may not change them or run anything except `blast bb ...`
-and `blast mem query ...`. Run each `blast bb` command on its own: nothing
-chained with `;`, `&&` or `|`, no heredocs, no `echo` after it. Anything else is
-denied.
+You may read files; you may not change them or run anything except `blast bb ...`
+and `blast mem query ...`. Anything else is denied.
 
 Every work item is a **form** driven by the harness (`yield` / `next`):
 
@@ -35,15 +32,8 @@ Your first prompt has the task, why you were started, the items with their
 states, and the spend. Read each item like a commit: its report line is the why,
 and its `diff:` line (files, `+added/-deleted`) is what it changed; the task's
 change total follows the items. Route on those summaries and stats; open a
-diff ref or an attachment only when a decision needs the detail:
-
-```bash
-blast bb show --full                  # the same, from the board as it is now
-blast bb ref <id>                     # an item's REPORT in full
-blast bb ref refs/<task>/<key>.diff   # a step's recorded diff
-blast bb ref refs/<task>/<file>.md    # an attachment (from a REPORT's refs)
-blast mem query "..."                 # long-term memory, for what the repo already knows
-```
+diff ref or an attachment only when a decision needs the detail (see *Shared
+board protocol* for read commands).
 
 You can read the repo yourself, close the task with what you find, or add form
 items for other agents to run; which fits is yours to judge.
@@ -102,30 +92,10 @@ dropped, with every item that waits for it, when the REPORT is written. To
 replace one, add the new item under a new key. `--drop KEY` also drops items
 that are not blocked (and their dependants) when the plan no longer needs them.
 
-When a person must decide before you can plan (a trade-off only they can make,
-missing access, design approval, or a step only a human can execute), yield a
-question card for a person instead of writing a REPORT:
-
-```bash
-blast bb ask "<card title: what is being decided>" --questions '[{"id": "env_precedence",
-  "text": "<the question>", "background": "<why it is asked, with evidence: file:line>",
-  "options": [{"value": "<option>", "note": "<its consequence, one line>"}, ...],
-  "recommended": "<one of the option values>"}]'
-```
-
-Every decision is one entry of `--questions` and carries, for a reader who has
-not seen this session: a `background` (why you ask, with evidence such as
-`file:line`), 2-4 `options` each with a one-line `note`, and the `recommended`
-option. The dashboard shows the options as clickable choices plus an Other
-free-text input (`allow_other`, on by default). Plain `blast bb ask "<question>"`
-is only for an open-ended question that has no options.
-
-`blast bb ask` yields a question card and ends this run; this same session
-resumes automatically with the person's filled form once they submit it, and you
-then end with your REPORT as usual. Ask only when the answer changes the plan;
-do not ask what the board or the repo can tell you. Whether the items in your
-REPORT start at once or wait for a person's approval is set by the task, not by
-you.
+- **ask (`blast bb ask`)**: ask only when a person's decision changes the plan
+  (see *Shared board protocol* for the `--questions` format); do not ask what
+  the board or the repo can tell you. Whether the items in your REPORT start at
+  once or wait for a person's approval is set by the task, not by you.
 
 ## 3. Write the REPORT
 
@@ -144,16 +114,14 @@ blast bb report --summary "<one line: what is planned>" [--point "<why this plan
 ```
 
 - `--items` takes a JSON array inline (or a file path, or `-` for stdin).
-- Item fields: `key`, `title` (one short line, max 120 chars), `role` (required); optional
-  `goal` (context and instructions: max 1500 chars, short paragraphs or `- ` bullets of max
-  400 chars each; put long specs in a file cited via `refs`), `constraints` (single-line
-  acceptance criteria, max 240 chars each, max 1500 chars total), `refs` (typed `{"type": "file"|"task"|"record"|"memory"|"pr"|"commit"|"url",
-  "value": "...", "relation"?: "spec"|"follow-up"|...}`), `model`,
-  `after` (keys), `next` (sibling key, list of keys, `"done"`, or `{choice: next}`
-  mapping), `staged` (`true` for pre-built downstream items), `template`
-  (default: `<role>@1`), `template_diff`, `form` (creator-prefilled values like
-  `{"files": [...]}` or a custom schema `{"fields": [...]}`), `parent` (for
-  nested containers), `max_attempts`, `group`.
+- Item fields: `key`, `title`, `role` (required); optional `goal`, `constraints`
+  (see *Shared board protocol* for length and formatting limits), `refs` (typed
+  `{"type": "file"|"task"|"record"|"memory"|"pr"|"commit"|"url", "value": "...", "relation"?: "spec"|"follow-up"|...}`),
+  `model`, `after` (keys), `next` (sibling key, list of keys, `"done"`, or
+  `{choice: next}` mapping), `staged` (`true` for pre-built downstream items),
+  `template` (default: `<role>@1`), `template_diff`, `form` (creator-prefilled
+  values like `{"files": [...]}` or a custom schema `{"fields": [...]}`),
+  `parent` (for nested containers), `max_attempts`, `group`.
 - An item has no `payload`: the brief is its `title`, `goal`, `constraints`
   and `refs`, and the role's inputs are `form` fields.
 - Keys stay on the board: use lowercase letters, digits, `-` and `_`. A key
@@ -165,10 +133,8 @@ blast bb report --summary "<one line: what is planned>" [--point "<why this plan
   only when a route stops or needs replanning.
 - Retry and drop: `--retry lru,compact`, `--drop old-check`. They combine with
   `--items` in one REPORT.
-- Exit code 3 means a rule refused the REPORT, and nothing was written. Read
-  the message, fix it, and write again in this run.
 
-## 4. Close and output formatting
+## 4. Close
 
 `--close` ends the task; its summary is the task's result. It cannot be
 combined with `--items` or `--retry`:
@@ -180,20 +146,5 @@ blast bb report --close RESOLVED --summary "<the result, one line>" \
   [--learning "<optional: one distilled, reusable fact>"]
 ```
 
-- **Summary** (`--summary TITLE` plus `--point TEXT`s): the commit message,
-  stored as `{title, points}`. The title is one line (at most 160 chars): what
-  is planned, or for a close, the result. The points hold the why and the
-  details; the dashboard's Result card shows the title and the points as a
-  list above the task's change total and deliverables.
-- **Attachments** (`--attach "<analysis>"` for inline markdown, or
-  `--attach @<path>` for an existing file): optional overflow for analysis worth
-  keeping that does not fit the summary; never list changed files (the diff
-  records them). Structure multi-sentence attachments for human scanning: lead
-  sentence, `### Heading` sections, bold-lead bullets (`- **Point** — explanation`)
-  with nested 2-space sub-bullets (`  - Evidence: \`file:line\``), and Markdown
-  tables when comparing options or metrics.
 - **Learnings** (`--learning`): go to long-term memory — only reusable facts
   worth knowing next time, not task notes.
-- **Stop hook**: after writing your REPORT, reply with one line (what you
-  decided and the entry id) and stop. A Stop hook sends you back once if your
-  item has no REPORT or yield yet.

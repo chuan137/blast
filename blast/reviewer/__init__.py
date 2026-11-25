@@ -9,7 +9,7 @@ AGENT_FINISHED when it exits. The reviewer ends its item with a REPORT or ``--bl
 
 Modules:
     role                           the ``claude -p`` command and environment, ``reviewer_spec``
-    prompts/reviewer/step.md       the review procedure, appended to the reviewer's system prompt
+    prompts/reviewer/ROLE.md       the review procedure, appended to the reviewer's system prompt
     hook            the Stop hook (passed to the child with ``--settings``)
     __main__        ``python -m blast.reviewer round|watch|hook-stop``
 """

@@ -171,7 +171,8 @@ def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_PLAN_LIMITS) ->
     return (f"You are {ctx.author}, the planner for blast task {ctx.task}. You run headless: nobody will "
             f"answer questions except a person, through `blast bb ask \"...\"`. "
             f"Never modify files.\n\n"
-            f"{read_prompt('planner', 'step.md')}\n\n## Rules the board enforces\n\n{plan_rules(limits)}")
+            f"{read_prompt('planner', 'ROLE.md')}\n\n{read_prompt('PROTOCOL.md')}\n\n"
+            f"## Rules the board enforces\n\n{plan_rules(limits)}")
 
 
 def planner_prompt(ctx: RunContext) -> str:
@@ -216,7 +217,7 @@ def _item_prompt(ctx: RunContext, role: str) -> str:
 def worker_system(ctx: RunContext, role: str) -> str:
     return (f"You are {ctx.author}, the {role} for blast task {ctx.task}. You run headless: nobody answers "
             f"in this session, so a question goes to a person with `blast bb ask`.\n\n"
-            f"{read_prompt(role, 'step.md')}\n\n{read_prompt('worker_common.md')}")
+            f"{read_prompt(role, 'ROLE.md')}\n\n{read_prompt('WORKER.md')}\n\n{read_prompt('PROTOCOL.md')}")
 
 
 # -- explorer ---------------------------------------------------------------------------

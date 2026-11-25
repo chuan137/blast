@@ -213,15 +213,16 @@ def test_no_agent_prompt_points_at_the_plan_protocol():
     from blast.agents.roles import SPECS
     from blast.reviewer import reviewer_spec
 
-    for name in ("step_task.md", "worker_common.md", "explorer/step.md", "implementer/step.md",
-                 "reviewer/step.md", "chair/step.md", "discussant/step.md",
-                 "planner/plan_task.md", "planner/step.md"):
+    for name in ("step_task.md", "PROTOCOL.md", "WORKER.md", "explorer/ROLE.md", "implementer/ROLE.md",
+                 "reviewer/ROLE.md", "chair/ROLE.md", "discussant/ROLE.md",
+                 "planner/plan_task.md", "planner/ROLE.md"):
         text = (PROMPTS / name).read_text()
         for old in ("bb plan", "--step", "BLAST_STEP", "STEP_START", "bb block"):
             assert old not in text, (name, old)
         assert not re.search(r"\bstage\b", text), (name, "stage")
 
-    # Every worker gets the shared protocol in its system prompt and stays free of unsubscribed sibling role names.
+    # Every worker gets WORKER.md + PROTOCOL.md and stays free of unsubscribed sibling role names;
+    # planner gets PROTOCOL.md without WORKER.md.
     all_workers = {EXPLORER, IMPLEMENTER, REVIEWER, CHAIR, DISCUSSANT}
     allowed_mentions = {
         EXPLORER: {EXPLORER},
@@ -234,12 +235,17 @@ def test_no_agent_prompt_points_at_the_plan_protocol():
     for role, spec in specs.items():
         c = ctx(role, "t1", {"kind": "item", "item": "x", "title": "X"}, item="x")
         sys_prompt = flag(spec.command(c), "--append-system-prompt")
-        assert "## Shared work-item protocol" in sys_prompt
+        assert "## Worker protocol" in sys_prompt and "## Shared board protocol" in sys_prompt
         for flag_name in ("--summary", "--field", "--form-json", "--next", "--attach", "blast bb yield",
                           "blast bb ask", "--blocked"):
             assert flag_name in sys_prompt, (role, flag_name)
         for other in all_workers - allowed_mentions[role]:
             assert not re.search(rf"\b{other}\b", sys_prompt), (role, other)
+
+    planner_sys = flag(planner_spec().command(ctx()), "--append-system-prompt")
+    assert "## Shared board protocol" in planner_sys and "## Worker protocol" not in planner_sys
+    for flag_name in ("--summary", "--attach", "blast bb yield", "blast bb ask"):
+        assert flag_name in planner_sys, ("planner", flag_name)
 
 
 def test_planner_system_prompt_states_the_enforced_limits():

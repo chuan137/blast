@@ -112,7 +112,7 @@ def test_reviewer_verdict_is_a_required_form_field_and_out_of_scope_notes_do_not
 
 
 def test_reviewer_prompts_judge_only_against_the_target():
-    for name in ("step.md",):
+    for name in ("ROLE.md",):
         text = (Path(__file__).parent.parent / "blast" / "prompts" / "reviewer" / name).read_text()
         assert "only against" in text and "never changes the verdict" in text
         assert "verdict=pass" in text and "verdict=fail" in text and ("out-of-scope" in text or "out of scope" in text)
