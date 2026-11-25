@@ -635,3 +635,16 @@ def test_upstream_keeps_a_real_proxy_and_a_non_wrap_environment(monkeypatch):
     srv = px.CaptureProxy(("127.0.0.1", 0), "https://api.anthropic.com", None)
     srv.server_close()
     assert _opener_proxies(srv.opener) == [{"https": "http://corp-proxy.example:3128"}]
+
+
+def test_proxy_502_names_the_upstream_that_refused(tmp_path):
+    ex = Extractor(LocalBus(tmp_path))
+    proxy = start_proxy(ex, "http://127.0.0.1:9")  # discard port: nothing listens
+    try:
+        status, data = post(proxy.url + "/v1/messages", body([user("x")]))
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+    msg = json.loads(data)["error"]["message"]
+    assert status == 502 and msg.startswith("blast learn proxy: upstream http://127.0.0.1:9 unreachable: ")
+    assert "<urlopen error" not in msg and proxy.url.rsplit(":", 1)[1] not in msg.rsplit("unreachable", 1)[0]

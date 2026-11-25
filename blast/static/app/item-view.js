@@ -17,7 +17,7 @@ import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
   formTone, speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard,
-  storyItems, renderStoryBlock, replies as replyLabel, summaryText, summaryTitle, summaryPoints,
+  storyItems, renderStoryBlock, replies as replyLabel, summaryText, summaryTitle, summaryPoints, entriesOf, lastOf,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -342,7 +342,9 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
       <${FormValues} item=${item} />${files_}<${Foot} parts=${foot} />`);
   }
   if (st === 'blocked') {
-    const b = pt && pt.blocked;
+    // the BLOCKED of this turn, else the item's last BLOCKED (the harness writes it outside a run turn
+    // when retries ran out), else the title alone
+    const b = (pt && pt.blocked) || lastOf(entriesOf(task).filter((e) => e.item === item.key), 'BLOCKED');
     const reason = (b && summaryText(b.summary)) || item.result || '';
     return wrap('is-blocked', null, html`
       <div class="msg-text is-full msg-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderRich(String(reason)))}></span></div>
@@ -448,7 +450,7 @@ export function ItemView({ task, item, thread, composerReason, ctx }) {
         if (b.kind === 'turn') return html`<${Turn} key=${'t' + b.turn.n} t=${b.turn} folded=${b.folded} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />`;
         if (b.kind === 'comment') return html`<${Comment} key=${'c' + b.c.id} c=${b.c} keys=${keys} ctx=${ctx} />`;
         if (b.kind === 'reply') return html`<${Reply} key=${b.e.id} r=${b} item=${item} keys=${keys} ctx=${ctx} />`;
-        if (b.kind === 'exhausted') return html`<div key=${b.e.id} class="msg-divider is-warn" title=${summaryText(b.e.summary)}>restarts ran out · the item waits for your reply</div>`;
+        if (b.kind === 'exhausted') return html`<div key=${b.e.id} class="msg-divider is-warn" title=${summaryText(b.e.summary)}>restarts ran out · ${summaryTitle(b.e.summary) || 'the item is blocked'}${item.role === 'planner' ? ' · Retry or drop it' : ' · the item waits for your reply'}</div>`;
         if (b.kind === 'event') return html`<div key=${b.e.id} class="msg-divider"><span>${b.label}${b.text ? ' · ' + b.text.split('\n')[0] : ''}</span></div>`;
         return html`<${Record} key=${b.e.id} e=${b.e} ctx=${ctx} />`;
       })()}<//>`)}

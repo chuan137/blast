@@ -472,6 +472,8 @@ export function itemActions(it) {
   // a question for a person: talk it over (reply), close it when it is good (resolve), or refuse it
   // an item that waits for a person is a thread root: Reply is a comment, Resolve closes it with a note
   if (it.waits_for === 'answer') return ['reply', 'resolve', 'reject'];
+  // a blocked planner takes no replies: Retry it (a fresh attempt count) or Drop it
+  if (it.state === 'blocked' && it.role === 'planner') return ['retry', 'drop'];   // thread.js DIRECTOR_ROLES
   if (it.state === 'blocked') return ['reply', 'drop'];
   return [];
 }

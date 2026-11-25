@@ -209,8 +209,10 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         except urllib.error.HTTPError as e:  # 4xx/5xx/3xx: still a reply to pass through
             resp, status = e, e.code
         except (urllib.error.URLError, OSError) as e:
-            msg = json.dumps({"type": "error", "error": {"type": "proxy_error",
-                                                         "message": f"blast learn proxy: upstream: {e}"}})
+            # name the host that refused, not this proxy's own port (which is what the client sees)
+            why = getattr(e, "reason", None) or e
+            msg = json.dumps({"type": "error", "error": {
+                "type": "proxy_error", "message": f"blast learn proxy: upstream {srv.upstream} unreachable: {why}"}})
             data = msg.encode()
             self.send_response(502)
             self.send_header("Content-Type", "application/json")

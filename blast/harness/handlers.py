@@ -163,8 +163,10 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     entries = task.get("entries") or ()
     role = director_role(task, role)
     auto = is_auto_driven(task)
-    if any(b.role == role for b in why.blocked):
-        return Wait("Director blocked; reply, retry, or drop.")
+    failed = next((b for b in why.blocked if b.role == role), None)
+    if failed is not None:  # waits for a person whatever the budget (docs/design/blocked-item-report.md)
+        reason = (failed.reason or "no reason given").splitlines()[0].rstrip(".")
+        return Wait(f"Director blocked; reply, retry, or drop. {failed.key} ({role}): {reason}.")
     kind = why.kind
     ends = dead_ends(task)
     challenged = challenges(entries)

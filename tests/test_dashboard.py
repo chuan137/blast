@@ -474,6 +474,24 @@ ITEM_RECORDS = [
 def test_replay_of_a_task_without_items(home):
     [t] = replay_blackboard(P(home))["tasks"]
     assert (t["items"], t["waiting_on_person"], t["held"], t["idle"]) == ([], [], None, None)
+    assert t["blocked"] == []
+
+
+def test_replay_lists_blocked_items_with_their_points(home):
+    """docs/design/blocked-item-report.md §3: ``blocked`` lists the live blocked items, and each item
+    carries its BLOCKED/REPORT points as ``result_points``; a dropped or retried item is not listed."""
+    records = with_patches(ITEM_RECORDS + [
+        msg(8, "BLOCKED", item="d", author="blast",
+            summary={"title": "API Error: 502 upstream refused", "points": ["Retries exhausted after 3 attempts", "the output"]}),
+    ])
+    with open(home / "tasks" / "t1" / "board.jsonl", "a") as f:
+        f.writelines(json.dumps(r) + "\n" for r in records)
+    [t] = replay_blackboard(P(home))["tasks"]
+    by = {i["key"]: i for i in t["items"]}
+    assert t["blocked"] == ["c", "d"] and t["waiting_on_person"] == ["q"]
+    assert (by["d"]["result"], by["d"]["result_points"]) == (
+        "API Error: 502 upstream refused", ["Retries exhausted after 3 attempts", "the output"])
+    assert by["a"]["result_points"] == ["Details."] and by["b"]["result_points"] == []
 
 
 def test_state_exposes_items_and_idle(server, home):
@@ -487,6 +505,7 @@ def test_state_exposes_items_and_idle(server, home):
         ("a", "blocked", "dead end", "map repo", ["report path"], [{"type": "task", "value": "t9", "relation": "follow-up"}])]
     assert "payload" not in t["items"][0] and "why" not in t["items"][0]
     assert "kind" not in t and t["idle"] == "stuck" and t["held"] is None and t["waiting_on_person"] == []
+    assert t["blocked"] == ["a"] and t["items"][0]["result_points"] == []  # a blocked item waits for a retry or a drop
 
 
 def _sh(cwd, *args):
@@ -550,7 +569,7 @@ def test_git_state_plain_task_and_unknown(git_project):
 
 # -- person actions on items (POST /api/items/*) ---------------------------------------------
 
-from blast.core.items import Item, RoleTraits  # noqa: E402
+from blast.core.items import Item, RoleTraits, folded  # noqa: E402
 from fakes import bound_engine  # noqa: E402
 
 _ROLES = {"explorer": RoleTraits(), "human": RoleTraits()}
@@ -673,6 +692,34 @@ def test_item_retry_on_a_done_item_is_refused_with_next(board):
     code, res = _act(srv, "retry", item="ok", note="again")
     assert code == 409 and "not blocked" in res["error"] and res["next"]
     assert len(eng.get_blackboard_state("t1")["entries"]) == n
+
+
+def test_retry_unblocks_a_blocked_planner(tmp_path, start_server):
+    """A planner blocked by the harness waits for a person: POST /api/items/retry clears the block
+    and restarts its attempt count (docs/design/blocked-item-report.md §2.2, §4)."""
+    eng = bound_engine(str(tmp_path))
+    eng.declare_task(None, title="Gateway down")
+    eng.add_items("t1", [Item(key="planner@init", title="Plan", role="planner")],
+                  roles={**_ROLES, "planner": RoleTraits(directs="planned")}, from_handler=True)
+    eng.block_item("t1", "planner@init", {"title": "API Error: 502 refused", "points": ["Retries exhausted after 3 attempts"]},
+                   author="blast")
+    srv = start_server(None, home=tmp_path)
+    t = task(srv)
+    assert t["run"] != "closed" and t["blocked"] == ["planner@init"]
+    code, res = _act(srv, "retry", item="planner@init")
+    assert code == 200 and _last(eng)["action"] == "RETRY"
+    t = task(srv)
+    assert t["blocked"] == [] and t["items"][0]["state"] == "ready"
+    assert folded(eng.get_blackboard_state("t1"))["planner@init"]["attempts"] == 0
+
+
+def test_ui_has_the_blocked_task_state(server):
+    """The page draws a blocked task: its own amber dot, the Blocked pill, and a Blocked filter."""
+    _, page = call(server, "GET", "/")
+    assert b".task-row-dot.dot-blocked" in page and b".status-quiet.s-blocked" in page
+    assert b'<option value="BLOCKED">Blocked</option>' in page and b"filter === 'BLOCKED'" in page
+    _, fmt = call(server, "GET", "/static/app/lib/format.js")
+    assert b"'dot-blocked'" in fmt and b"'Blocked'" in fmt
 
 
 def test_item_drop(board):

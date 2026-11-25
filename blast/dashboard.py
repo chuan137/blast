@@ -12,7 +12,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from .core import compact_record, entry_text, iter_board_records, summary_of, summary_title, validate_summary, write_locked
+from .core import compact_record, entry_text, iter_board_records, summary_of, summary_points, summary_title, validate_summary, write_locked
 from .core.common import (
     EVENT,
     ITEM_UPDATED,
@@ -144,7 +144,7 @@ def board_files(project: Project) -> List[Path]:
 def replay_blackboard(project: Project, memory_md: Optional[Path] = None) -> Dict[str, Any]:
     """Fold every ``tasks/*/board.jsonl`` of one project into {"tasks": [...], "files": {...}}.
 
-    Each task also gets its work items (``items``, ``waiting_on_person``, ``held``, ``idle``;
+    Each task also gets its work items (``items``, ``waiting_on_person``, ``blocked``, ``held``, ``idle``;
     see ``items_view``).
 
     Each task gets its messages as ``turns`` (the cards) and its events as ``events``
@@ -249,7 +249,8 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
     """A task's work items for the dashboard (docs/design/work-items.md, Reading the board):
     ``items`` in board order, each with its ``state`` (core.items), ``waits_for`` ("answer"
     when it waits on a person, else None) and ``result`` (the REPORT or BLOCKED
-    headline); ``waiting_on_person`` (keys); ``held`` (the reason the task was paused, or None); ``idle``
+    headline, with its ``result_points``); ``waiting_on_person`` (keys); ``blocked`` (keys of the
+    blocked items, each waiting for a person to retry or drop it); ``held`` (the reason the task was paused, or None); ``idle``
     (why the open task is idle, or None).
 
     The stored state is passed through: each item also carries ``attempts``, ``turns``,
@@ -260,7 +261,7 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
     task = {"entries": entries, "patches": patches, "max_cost_usd": meta.get("max_cost_usd"), "run": run}
     items = items_of(entries)
     if not items:
-        return {"items": [], "waiting_on_person": [], "held": None, "idle": None, "drained_waiting": False,
+        return {"items": [], "waiting_on_person": [], "blocked": [], "held": None, "idle": None, "drained_waiting": False,
                 "work_item_counts": work_item_counts([])}
     running = running_keys(entries)
     with_runs, plain = board(task, running), board(task, ())  # one pass each, not one per item
@@ -282,13 +283,14 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
         person = plain.on_person(key)
         rec = last.get(("REPORT", key)) if state == "done" else last.get(("BLOCKED", key)) if state == "blocked" else None
         text = summary_title((rec or {}).get("summary"))
+        points = summary_points((rec or {}).get("summary"))
         out.append({"key": key, "title": it.title, "goal": it.goal, "constraints": list(it.constraints),
                     "refs": [dict(r) for r in it.refs], **({"why": dict(it.why)} if it.why else {}),
                     "role": it.role, "model": it.model, "after": list(it.after),
                     "group": it.group, "final": it.final, "added_at": added.get(key), "added_by": added_by.get(key), "by": it.by, "under": it.under,
                     "state": state,
                     "waits_for": "answer" if person else None,  # only a ``human`` item waits for a person
-                    "result": text or None,
+                    "result": text or None, "result_points": points,
                     "attempts": int(fit.get("attempts") or 0), "turns": int(fit.get("turns") or 0),
                     "cost_usd": float(fit.get("cost_usd") or 0.0),
                     "resolved": fit.get("resolved"),
@@ -302,6 +304,7 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
     task["auto"] = bool(meta.get("auto"))
     return {"items": out, "drained_waiting": meta.get("run") != "closed" and drained_waiting(task, running),
             "work_item_counts": work_item_counts(out), "waiting_on_person": [i["key"] for i in out if i["waits_for"]],
+            "blocked": [i["key"] for i in out if i["state"] == "blocked"],  # each waits for a retry or a drop
             "held": (hold.get("reason") or "Paused") if held(task) and hold else None,
             "idle": why_idle(task).kind if is_idle else None}
 

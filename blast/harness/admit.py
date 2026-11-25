@@ -22,6 +22,7 @@ from ..agents.limits import DEFAULT_MAX_ATTEMPTS
 from ..agents.runner import RUN_RESULT_MAX_CHARS
 from ..core.items import (HUMAN_ROLE, Item, RoleTraits, comment_due, comment_responder, folded, held, items_of,
                           over_budget, pending_reply, ready, yield_return)
+from ..core.common import error_title
 from ..core.runs import pair_runs
 from .scheduling import Throttle
 
@@ -88,35 +89,48 @@ def _meaningful_lines(result: str) -> list:
     return out
 
 
+_ERROR_START = re.compile(r"^(API Error|Error|error|[A-Z]\w*Error|fatal|panic)\b[:\s]")
+
+
 def _error_line(result: str) -> str:
-    """The line of a run's output that names the failure ("API Error: 502 ..."), so a reason cut
-    to its head still carries it; the last meaningful line when none says "error". Border-only
-    and banner lines never count."""
+    """The line of a run's output that names the failure ("API Error: 502 ..."), in this order: the
+    last line that starts with an error marker (``API Error:``, ``Error:``, ``ValueError:``, ``fatal``,
+    ``panic``), else the last line that says "error", else the last meaningful line. Border-only and
+    banner lines never count."""
     lines = _meaningful_lines(result)
+    for ln in reversed(lines):
+        if _ERROR_START.match(ln):
+            return ln[:300]
     for ln in reversed(lines):
         if "error" in ln.lower():
             return ln[:300]
     return lines[-1][:300] if lines else ""
 
 
-def failed_item_reason(entries: Sequence[Mapping[str, Any]], key: str) -> str:
-    """Why an item ran out of retries: a self-contained first line (the error text, else the run's
-    outcome/subtype), then the last run's output when it recorded any."""
-    for run in reversed(pair_runs(entries, item=key)):
-        if run["finish_idx"] is None:
-            continue
+def failed_item_reason(entries: Sequence[Mapping[str, Any]], key: str, attempts: Optional[int] = None) -> str:
+    """Why an item ran out of retries, as summary text (docs/design/blocked-item-report.md §1.2): the
+    error itself as a title that fits (``error_title``), then the attempt count, then the last run's
+    output when it recorded any. A run with no output falls back to ``Retries exhausted (<outcome>)``.
+    ``attempts`` is the item's count since its last RETRY (default: its finished runs)."""
+    runs = [r for r in pair_runs(entries, item=key) if r["finish_idx"] is not None]
+    n = len(runs) if attempts is None else attempts
+    count = f"Retries exhausted after {n} attempt{'s' if n != 1 else ''}"
+    for run in reversed(runs):
         finished = run["finished"] or {}
         data = finished.get("data") or {}
         result = data.get("result")
         detail = _error_line(result) if isinstance(result, str) else ""
-        if not detail:
-            tags = [str(t) for t in (finished.get("outcome"), data.get("subtype")) if t]
-            detail = ", ".join(dict.fromkeys(tags))
-        head = f"Retries exhausted ({detail})" if detail else "Retries exhausted"
         body = "\n".join(_meaningful_lines(result)) if isinstance(result, str) else ""
+        if detail:
+            head = f"{error_title(detail)}\n{count}"
+        else:
+            tags = [str(t) for t in (finished.get("outcome"), data.get("subtype")) if t]
+            tags = ", ".join(dict.fromkeys(tags))
+            head = f"Retries exhausted ({tags})" if tags else "Retries exhausted"
+            head += f"\n{count}" if tags else f"; last run ended without an outcome\n{count}"
         if body:
             return f"{head}\nlast run output:\n{body[:RUN_RESULT_MAX_CHARS]}"
-        return head if detail else f"{head}; last run ended without an outcome"
+        return head
     return "Retries exhausted; no AGENT_FINISHED output was recorded."
 
 
@@ -223,9 +237,9 @@ def item_retry_gate(default_attempts: Optional[Callable[[], Optional[int]]] = No
         # a reply the next run must read is its turn, not an attempt: allow it whatever the count, until a
         # run of the item has started since (``pending_reply``: the stored ``reply`` with no run after it)
         # a resume after a yield is no attempt either (``yield_return``)
-        if (int(fit.get("attempts") or 0) >= limit and pending_reply(t, item.key) is None
-                and yield_return(t, item.key) is None):
-            return deny(failed_item_reason(entries, item.key))
+        attempts = int(fit.get("attempts") or 0)
+        if attempts >= limit and pending_reply(t, item.key) is None and yield_return(t, item.key) is None:
+            return deny(failed_item_reason(entries, item.key, attempts))
         return ALLOWED
 
     return gate

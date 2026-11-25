@@ -4,7 +4,7 @@ import json
 import pytest
 
 from blast.core.common import AGENT_FINISHED, summary_of
-from blast.core.items import DEFAULT_LIMITS, RoleTraits, idle, item_state, items_of, ready, why_idle
+from blast.core.items import DEFAULT_LIMITS, Blocked, RoleTraits, Why, idle, item_state, items_of, ready, why_idle
 from blast.harness.handlers import Close, Wait, Wake, on_idle
 from fakes import FakeEmbedder, bound_engine, patches_for
 
@@ -122,6 +122,17 @@ def test_a_blocked_director_waits_in_both_modes():
         b.item("planner", role="planner").blocked("planner", "cannot read the repo")
         res = fire(b)
         assert isinstance(res, Wait) and "Director blocked" in res.reason
+
+
+def test_a_blocked_director_says_which_item_and_why_whatever_the_kind():
+    b = auto().item("x").report("x").item("planner", role="planner").item("w")
+    b.blocked("w", "worker").blocked("planner", "planner gave up.\nmore output")
+    res = fire(b)
+    assert isinstance(res, Wait) and "planner (planner): planner gave up." in res.reason
+    assert "more output" not in res.reason  # only the first line; the report holds the rest
+    for kind in ("start", "drained", "stuck", "over_budget"):  # over budget waits too: a person decides
+        why = Why(kind, (Blocked("planner", "no", "planner"),), "t1.10")
+        assert isinstance(on_idle(b.task, why), Wait)
 
 
 # -- auto: true: wakes the one planner item ---------------------------------------------------

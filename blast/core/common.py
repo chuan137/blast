@@ -216,6 +216,88 @@ def summary_of(text: Any) -> Dict[str, Any]:
     return {"title": title, "points": [c for p in points for c in _chunks(p, SUMMARY_POINT_MAX_CHARS)]}
 
 
+_BRACKETS = {"(": ")", "[": "]", "<": ">"}
+_CLOSERS = {v: k for k, v in _BRACKETS.items()}
+
+
+def _first_unclosed(text: str) -> int:
+    """Index of the earliest opener in ``text`` that no later closer matches, -1 when all close."""
+    stack: List[int] = []
+    for i, ch in enumerate(text):
+        if ch in _BRACKETS:
+            stack.append(i)
+        elif ch in _CLOSERS and stack and text[stack[-1]] == _CLOSERS[ch]:
+            stack.pop()
+    return stack[0] if stack else -1
+
+
+def _last_unopened(text: str) -> int:
+    """Index of the latest closer in ``text`` that no earlier opener matches, -1 when none."""
+    stack: List[str] = []
+    last = -1
+    for i, ch in enumerate(text):
+        if ch in _BRACKETS:
+            stack.append(ch)
+        elif ch in _CLOSERS:
+            if stack and stack[-1] == _CLOSERS[ch]:
+                stack.pop()
+            else:
+                last = i
+    return last
+
+
+def balanced(text: str) -> bool:
+    """Every ``()``, ``[]`` and ``<>`` in ``text`` opens and closes in order."""
+    stack: List[str] = []
+    for ch in text:
+        if ch in _BRACKETS:
+            stack.append(ch)
+        elif ch in _CLOSERS:
+            if not stack or stack[-1] != _CLOSERS[ch]:
+                return False
+            stack.pop()
+    return not stack
+
+
+def _strip_brackets(text: str) -> str:
+    """``text`` with every bracket char dropped: the last resort for a title that stays unbalanced."""
+    return re.sub(r"\s+", " ", re.sub(r"[()\[\]<>]", "", text)).strip()
+
+
+def error_title(line: Any, limit: int = SUMMARY_TITLE_MAX_CHARS) -> str:
+    """A one-line title from an error line (docs/design/blocked-item-report.md §1.2): its first sentence
+    (a ``[.!?]`` then a space and a capital; a colon never cuts), whole when it fits ``limit``, else a head
+    (~60%, keeps the status) and a tail (~40%, keeps the cause) cut at words and joined by `` … ``. An
+    opener left unclosed in the head, or a closer left unopened in the tail, is cut away; the result
+    always has balanced ``()``, ``[]`` and ``<>``."""
+    text = " ".join(str(line or "").split())
+    m = re.search(r"[.!?](?=\s+[A-Z])", text)
+    if m:
+        text = text[:m.start() + 1]
+    text = text.rstrip(".").strip()
+    if len(text) <= limit:
+        return text if balanced(text) else _strip_brackets(text)[:limit]
+    sep = " … "
+    room = limit - len(sep)
+    head_n = room * 6 // 10
+    tail_n = room - head_n
+    head = text[:head_n]
+    if " " in head and not text[head_n:head_n + 1].isspace():
+        head = head.rsplit(" ", 1)[0]
+    tail = text[-tail_n:]
+    if " " in tail and not text[-tail_n - 1:-tail_n].isspace():
+        tail = tail.split(" ", 1)[1]
+    cut = _first_unclosed(head)
+    if cut >= 0:
+        head = head[:cut]
+    cut = _last_unopened(tail)
+    if cut >= 0:
+        tail = tail[cut + 1:]
+    head, tail = head.strip(" ,;:-"), tail.strip(" ,;:-")
+    out = sep.join(p for p in (head, tail) if p) or text[:limit]
+    return out if balanced(out) and len(out) <= limit else _strip_brackets(out)[:limit]
+
+
 def summary_title(summary: Any) -> str:
     """A summary's title ('' for none)."""
     return str(summary.get("title") or "") if isinstance(summary, Mapping) else ""

@@ -510,6 +510,31 @@ def test_a_new_item_cannot_carry_a_record_field_in_its_form():
     assert bind_form(mk("a")).template == "explorer@1"
 
 
+# -- error_title: the title of a harness BLOCKED (docs/design/blocked-item-report.md §1.2) ------------------
+
+def test_error_title_keeps_the_first_sentence_whole_and_never_cuts_at_a_colon():
+    from blast.core.common import error_title
+    t5 = ("API Error: 502 blast learn proxy: upstream: <urlopen error [Errno 61] Connection refused>. This is a "
+          "server-side issue, usually temporary — try again in a moment. If it persists, check your inference "
+          "gateway (127.0.0.1:58321).")
+    assert error_title(t5) == "API Error: 502 blast learn proxy: upstream: <urlopen error [Errno 61] Connection refused>"
+    assert error_title("API Error: 502 bad") == "API Error: 502 bad"
+    assert summary_of(error_title(t5))["title"] == error_title(t5)  # summary_of leaves it untouched
+
+
+def test_error_title_of_a_long_line_keeps_status_and_cause_with_balanced_brackets():
+    from blast.core.common import SUMMARY_TITLE_MAX_CHARS, balanced, error_title
+    detail = ", ".join(f"attempt {i} on node-{i:02d} [shard <{i}>]" for i in range(8))
+    line = f"API Error: 500 upstream overloaded (request req_123, region eu-west-1, {detail}) after 3 tries: Connection reset"
+    line = line[:line.index("(") + 1] + "x" * max(0, 300 - len(line)) + line[line.index("(") + 1:]
+    assert len(line) >= 300
+    title = error_title(line)
+    assert len(title) <= SUMMARY_TITLE_MAX_CHARS
+    assert title.startswith("API Error: 500") and title.endswith("Connection reset")
+    assert " … " in title and balanced(title)
+    for limit in range(40, SUMMARY_TITLE_MAX_CHARS + 1, 7):  # whatever the cut, the brackets stay balanced
+        cut = error_title(line, limit)
+        assert len(cut) <= limit and balanced(cut), (limit, cut)
 # -- run vs auto, and the wake count (interactive-planner.md §3.1) -------------------------------
 
 def test_runnable_and_auto_driven_split_run_from_auto():

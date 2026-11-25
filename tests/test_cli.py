@@ -816,12 +816,13 @@ def test_ls_lists_what_needs_a_person_first_and_counts_items(run, engine):
                          "  t1/approve-fix  waits for an answer           Approve fix: Fix the cache",
                          "  t1/blk          blocked: no benchmark exists  Blocked item"]
     row = next(line for line in lines if line.startswith("t1 "))
-    assert "running  running 1/8, ready 1/8, waiting 2/8, blocked 1/8, done 1/8, dropped 1/8  $0.00/$5.00" in row
+    assert "blocked  running 1/8, ready 1/8, waiting 2/8, blocked 1/8, done 1/8, dropped 1/8  $0.00/$5.00" in row
     assert "Pick a cache" in row
     assert any(line.startswith("t2 ") and "idle" in line for line in lines)
     data = {t["label"]: t for t in json.loads(run("bb", "ls", "--json")[1])}
     assert data["t1"]["waiting_on_person"] == ["approve-fix"] and data["t1"]["blocked"] == ["blk"]
-    assert data["t1"]["items"]["waiting"] == 2 and data["t1"]["flag"] == "running" and "items" not in data["t2"]
+    assert data["t1"]["items"]["waiting"] == 2 and data["t1"]["flag"] == "blocked" and "items" not in data["t2"]
+    assert data["t1"]["run"] == "running"  # derived: the stored run setting is unchanged
 
 
 def test_ls_items_prints_a_line_per_item_but_not_dropped_ones(run, engine):
@@ -847,7 +848,7 @@ def test_show_prints_the_items_of_a_task(run, engine):
     _every_state(engine)
     code, out, err = run("bb", "show", "t1")
     assert code == 0, err
-    assert "status running  [auto]\n" in out and "turns used" not in out
+    assert "status blocked  [auto]\n" in out and "turns used" not in out
     assert "goal: land one" in out
     assert "items (approve writes): spent $0.00 of $5.00" in out
     # `role  state  [key] title`, each item's records under it as `who  label  [id] text`
@@ -1540,6 +1541,31 @@ def test_show_planner_item_declaration_and_fields(run, engine):
     assert d["title"] == "Plan the task"
 
 
+def test_a_harness_blocked_planner_shows_its_error_report_and_flags_the_task_blocked(run, engine):
+    engine.declare_task(None, title="Gateway down", auto=True)
+    why = {"kind": "start", "blocked": [], "basis_id": "t1.0"}
+    engine.add_items("t1", [Item("planner@init", "Plan the task", "planner", why=why)],
+                     roles=ROLES, author="blast", from_handler=True)
+    err = "API Error: 502 blast learn proxy: upstream: <urlopen error [Errno 61] Connection refused>"
+    engine.block_item("t1", "planner@init", f"{err}\nRetries exhausted after 3 attempts\nlast run output:\n{err}. "
+                      "This is a server-side issue.", author="blast")
+    code, out, e = run("bb", "show", "t1/planner@init")
+    assert code == 0, e
+    lines = out.splitlines()
+    head = next(i for i, ln in enumerate(lines) if ln.startswith("blocked ("))
+    assert lines[head].endswith(f", by blast): {err}")
+    assert lines[head + 1:head + 4] == ["  - Retries exhausted after 3 attempts", "  - last run output:",
+                                        f"  - {err}. This is a server-side issue."]
+    _, show, _ = run("bb", "show", "t1")
+    assert "status blocked" in show
+    _, ls, _ = run("bb", "ls")  # the task stays open, so it is listed, and flagged blocked
+    assert ls.splitlines()[0] == "blocked or waiting on a person:"
+    assert "t1/planner@init  blocked: API Error: 502 blast learn proxy: upstream: <urlopen erro..." in ls
+    assert any(ln.startswith("t1  blocked ") for ln in ls.splitlines())
+    [t1] = json.loads(run("bb", "ls", "--json")[1])
+    assert t1["flag"] == "blocked" and t1["run"] != "closed" and t1["blocked"] == ["planner@init"]
+    engine.retry_item("t1", "planner@init", author="person")  # a RETRY clears the derived flag
+    assert json.loads(run("bb", "ls", "--json")[1])[0]["flag"] != "blocked"
 def test_declare_runs_by_default_and_auto_and_idle_are_separate_flags(run, engine):
     def settings(task):
         t = engine.get_blackboard_state()["tasks"][task]

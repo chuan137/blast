@@ -9,7 +9,7 @@ import pytest
 from blast.agents import EXPLORER, IMPLEMENTER, PLANNER, REVIEWER
 from blast.agents.runner import RoleSpec
 from blast.core import BlastEngine
-from blast.core.items import Item, item_state
+from blast.core.items import Item, folded, item_state
 from blast.core.projects import init_project
 from blast.harness.handlers import Wake, on_idle
 from blast.harness.scheduler import HANDLER_STEP, Scheduler
@@ -317,22 +317,28 @@ def test_over_budget_starts_no_more_work_and_a_final_planner_closes(home):
 
 # -- waiting instead of closing behind a person's back ------------------------------------------
 
-def test_a_blocked_planner_leaves_the_task_open_for_a_person(home):
+def test_a_blocked_planner_leaves_the_task_open_and_a_retry_resumes_it(home):
     eng = _eng(home)
     eng.declare_task(None, title="Fails", auto=True)
 
     def act(run):
         assert run.role == PLANNER
-        run.block("cannot make sense of the task")
+        if run.n == 0:
+            return run.block("cannot make sense of the task")
+        run.report("Cannot be done.", close="ABANDONED")  # a woken turn may not close RESOLVED
 
     d, agents = _scheduler(home, act)
     try:
         assert _scan_until(d, lambda: item_state(_task(eng), PLANNER) == "blocked")
         _settle(d)
+        assert len(_planner_items(eng)) == 1 and len(agents.log) == 1 and len(_wakes(eng)) == 1
+        assert _status(eng) == "OPEN" and _actions(eng, "t1", "RESOLVE_TASK") == []
+        eng.retry_item("t1", PLANNER, author="person")
+        assert folded(_task(eng))[PLANNER]["attempts"] == 0  # a fresh attempt count
+        assert _scan_until(d, lambda: _status(eng) == "ABANDONED")
     finally:
         d.stop()
-    assert len(_planner_items(eng)) == 1 and len(agents.log) == 1 and len(_wakes(eng)) == 1
-    assert _status(eng) == "OPEN" and _actions(eng, "t1", "RESOLVE_TASK") == []
+    assert len(_planner_items(eng)) == 1 and len(agents.log) == 2  # the same planner item ran again
     assert _no_handler_errors(eng)
 
 

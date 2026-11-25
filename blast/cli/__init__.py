@@ -107,6 +107,7 @@ from ..core.items import (
     in_comment_turn,
     AUTO_TAG,
     DEFAULT_HARNESS_AUTHOR,
+    blocked_items,
     DROP,
     HUMAN_ROLE,
     ITEM,
@@ -291,9 +292,13 @@ def _label(t: Dict[str, Any]) -> str:
 
 
 def _flag(t: Dict[str, Any]) -> str:
-    """A task's status as the data says it: its run setting (idle, running, paused), or once
-    closed its outcome (RESOLVED, ABANDONED, BUDGET_LIMITED)."""
-    return (t["outcome"] or "closed") if t["run"] == "closed" else t["run"]
+    """A task's status as the data says it: ``blocked`` for an open task holding a live blocked item
+    (it waits for a person to retry or drop it; derived, docs/design/blocked-item-report.md §2.3), else
+    its run setting (idle, running, paused), or once closed its outcome (RESOLVED, ABANDONED,
+    BUDGET_LIMITED)."""
+    if t["run"] == "closed":
+        return t["outcome"] or "closed"
+    return "blocked" if blocked_items(t) else t["run"]
 
 
 def _roles() -> Dict[str, RoleTraits]:
@@ -1101,6 +1106,8 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
         guidance = retry_lines(work.get("retry_note"))
         if guidance:
             out += [""] + guidance
+    if state == "blocked":
+        out += [""] + _blocked_lines(t, key)
     if fields:
         out += ["", "fields:"] + _field_lines(fields)
     dl = diff_line(step_gits(t["entries"]).get(key))
@@ -1116,6 +1123,21 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
         out += ["", f"prompt ({meta}):" if meta else "prompt:"] + prompt.splitlines()
     out += [""] + style.wrap(nxt, "      ", f"{_next_label()} ")
     print("\n".join(style.fit(out)))
+
+
+def _blocked_lines(t: Dict[str, Any], key: str) -> List[str]:
+    """`blocked (t5.2, by blast): <title>` and one `  - <point>` line per point: the BLOCKED record
+    that blocks item ``key`` (`bb show <task>/<item>` of a blocked item)."""
+    rec = _last_of(t, "BLOCKED", key)
+    if rec is None:
+        return [style.paint("blocked:", "red", "bold") + " (no BLOCKED record)"]
+    summary = rec.get("summary") if isinstance(rec.get("summary"), dict) else split_summary(entry_text(rec))
+    who = ", ".join(x for x in (rec.get("id"), f"by {rec['author']}" if rec.get("author") else "") if x)
+    out = style.wrap(str(summary.get("title") or "(no title)"), "  ",
+                     style.paint("blocked", "red", "bold") + (f" ({who})" if who else "") + ": ")
+    for p in summary.get("points") or []:
+        out += style.wrap(str(p), "    ", "  - ")
+    return out
 
 
 def _item_fields(t: Dict[str, Any], item: Item) -> List[Dict[str, Any]]:
