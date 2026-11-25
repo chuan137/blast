@@ -30,14 +30,12 @@ def _input(stdin) -> Dict[str, Any]:
 
 
 def _yielded(t: Dict[str, Any], key: str) -> bool:
-    """The item yielded in its current run: a YIELD record after its last AGENT_STARTED, with a
-    child that is not done or dropped."""
-    entries = t.get("entries") or []
-    last_start = max((i for i, e in enumerate(entries) if e.get("action") == "AGENT_STARTED"
-                      and e.get("item") == key), default=-1)
-    if not any(e.get("action") == "YIELD" and e.get("item") == key for e in entries[last_start + 1:]):
+    """The item yielded in its current run: its stored ``yielding`` is set (a YIELD no run has
+    resumed from yet), with a child that is not done or dropped."""
+    items = folded(t)
+    if not (items.get(key) or {}).get("yielding"):
         return False
-    return any(v.get("parent") == key and stored_state(v) not in ("done", "dropped") for v in folded(t).values())
+    return any(v.get("parent") == key and stored_state(v) not in ("done", "dropped") for v in items.values())
 
 
 def _required_flags(item: Any) -> str:

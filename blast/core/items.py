@@ -604,7 +604,7 @@ STORED_STATES = (STAGED, OPEN, RUNNING, DONE, BLOCKED_STATE, DROPPED)
 # The stored fields of an item (ItemFields has them next to the ITEM's own).
 STATE_FIELDS = ("state", "attempts", "turns", "cost_usd", "session", "run", "reply", "queued",
                 "result", "block", "resolved", "comment", "comment_seen", "comment_run",
-                "comment_failed", "staged", "yields", "form_values", "next_chosen", "wake", "final")
+                "comment_failed", "staged", "yields", "form_values", "next_chosen", "wake", "final", "yielding")
 # the records that can change an item
 ITEM_ACTIONS = frozenset({ITEM, REPORT, YIELD, BLOCKED, HUMAN_REPLY, RETRY, DROP, AGENT_STARTED, AGENT_FINISHED,
                           WAKE})
@@ -619,21 +619,50 @@ def _merge(item: ItemFields, changes: Mapping[str, Any]) -> None:
             item[k] = v
 
 
-def _fold_into(items: Dict[str, ItemFields], rec: Mapping[str, Any]) -> None:
+def _fold_into(items: Dict[str, ItemFields], rec: Mapping[str, Any],
+               causes: Optional[Dict[Any, Mapping[str, Any]]] = None) -> None:
+    """Fold one record into ``items``. With ``causes`` (the records seen so far that can set or
+    clear ``yielding``, by id; filled here) a patch written before ``yielding`` was stored gets it
+    from its cause (``_legacy_yielding``)."""
     act = rec.get("action")
     if act == ITEM and isinstance(rec.get("key"), str) and rec["key"] not in items:
         items[rec["key"]] = Item.from_record(rec).to_state()
     elif act == ITEM_UPDATED and rec.get("item") in items and isinstance(rec.get("changes"), dict):
-        _merge(items[rec["item"]], rec["changes"])
+        changes = rec["changes"]
+        if causes is not None and "yielding" not in changes:
+            changes = _legacy_yielding(items[rec["item"]], rec["item"], changes, causes.get(rec.get("cause")))
+        _merge(items[rec["item"]], changes)
+    elif causes is not None and act in _YIELDING_CAUSES:
+        causes[rec.get("id")] = rec
+
+
+# the records that set (YIELD) or clear the stored ``yielding`` (next_state)
+_YIELDING_CAUSES = frozenset({YIELD, AGENT_STARTED, REPORT, BLOCKED, WAKE, DROP})
+
+
+def _legacy_yielding(item: ItemFields, key: str, changes: Mapping[str, Any],
+                     cause: Optional[Mapping[str, Any]]) -> Mapping[str, Any]:
+    """A patch without ``yielding``, as boards written before the field hold them: the ``yielding``
+    the transition table gives for its cause (a YIELD sets it; a non-comment AGENT_STARTED, a
+    terminal REPORT / BLOCKED, a WAKE or a DROP clears it), so such an item still folds as
+    yielding. Board files are not rewritten; a patch that has the field is taken as it is."""
+    if cause is None or (cause.get("action") != YIELD and not item.get("yielding")):
+        return changes
+    if cause.get("item") != key and key not in (cause.get("keys") or ()):
+        return changes
+    want = next_state(item, cause, guard=False)
+    return {**changes, "yielding": want["yielding"]} if "yielding" in want else changes
 
 
 def fold(entries: Entries) -> Dict[str, ItemFields]:
     """The items on the board by key, in board order, each with its stored state: the fields of
     its ITEM, then the ``changes`` of each of its ITEM_UPDATED merged in board order (the last
-    value wins, ``null`` clears a field, fields unknown here are kept)."""
+    value wins, ``null`` clears a field, fields unknown here are kept). A patch from before the
+    stored ``yielding`` gets it from its cause (``_legacy_yielding``)."""
     out: Dict[str, ItemFields] = {}
+    causes: Dict[Any, Mapping[str, Any]] = {}
     for rec in entries:
-        _fold_into(out, rec)
+        _fold_into(out, rec, causes)
     return out
 
 
@@ -738,6 +767,7 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
     human = cur.get("role") == HUMAN_ROLE
     if act == YIELD:
         new["yields"] = int(cur.get("yields") or 0) + 1
+        new["yielding"] = rid  # the item waits on its children; its next run resumes with their return
     elif act == REPORT:
         if human or not cur.get("queued"):
             new["result"] = rid
@@ -747,12 +777,12 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
             if event.get("returns") is not None:  # a container closed by the harness: what its branch returned
                 new["form_values"] = event["returns"]  # {child_key: result}: keys are item keys, not fields
         if not cur.get("queued"):
-            new["reply"] = None
+            new["reply"], new["yielding"] = None, None
             if not human:  # a reported ``approve`` item waits anew: comments before it are not its thread's
                 new["comment"] = new["comment_seen"] = None
     elif act == BLOCKED:
         if not cur.get("queued"):
-            new["block"], new["reply"] = rid, None
+            new["block"], new["reply"], new["yielding"] = rid, None, None
     elif act == HUMAN_REPLY and not event.get("reject"):
         if event.get("agent"):  # an agent's comment-turn answer: a record of the thread, no state
             return {}
@@ -776,6 +806,7 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
     elif act == WAKE:
         # the harness wakes the director: a done one reopens, with why it was woken
         new["result"], new["reply"], new["yields"], new["attempts"] = None, None, None, 0
+        new["yielding"] = None
         new["wake"] = dict(event.get("why") or {})
         new["final"] = bool(event.get("final"))
     elif act == RETRY:
@@ -787,13 +818,14 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
             if human:
                 new["comment_seen"] = None  # on a ``human`` item any RETRY retries its comment turn
     elif act == DROP:
-        new["state"] = DROPPED
+        new["state"], new["yielding"] = DROPPED, None
     elif act == AGENT_STARTED:
         new["turns"] = int(cur.get("turns") or 0) + 1
         if is_comment_run(event):
             new["comment_run"], new["comment_seen"] = rid, cur.get("comment")
         else:
             new["run"], new["session"] = rid, event.get("session_id")
+            new["yielding"] = None  # this run is the resume: it consumes the yield's return
             if not _is_reply_turn(event):
                 new["attempts"] = int(cur.get("attempts") or 0) + 1
     elif act == AGENT_FINISHED:
@@ -866,6 +898,7 @@ def unpatched(entries: Entries) -> List[Tuple[Any, str, Dict[str, Any]]]:
     with a stored state while no ITEM_UPDATED of that item names it as ``cause``. An item
     whose own patch is missing too (it has no stored state) is not looked at."""
     items: Dict[str, ItemFields] = {}
+    causes: Dict[Any, Mapping[str, Any]] = {}
     starts: Dict[Any, Mapping[str, Any]] = {}
     want: Dict[Tuple[Any, Any], Tuple[Any, str, Dict[str, Any]]] = {}
     for rec in entries:
@@ -877,7 +910,7 @@ def unpatched(entries: Entries) -> List[Tuple[Any, str, Dict[str, Any]]]:
         if act not in (ITEM, ITEM_UPDATED):
             for key, changes in item_changes(items, rec, starts.get(rec.get("started")), guard=False).items():
                 want[(rec.get("id"), key)] = (rec, key, changes)
-        _fold_into(items, rec)
+        _fold_into(items, rec, causes)
     return list(want.values())
 
 
@@ -1035,11 +1068,11 @@ def branch_returns(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
 
 def yield_return(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:
     """The ``yield`` return handed to item ``key`` when it resumes, or None when it is not a resume:
-    its latest run yielded (a YIELD of ``key`` after its last non-comment AGENT_STARTED) and no run
-    of it has started since. ``{}`` is a resume with nothing to return (every child was dropped, or none
-    ended the branch). Such a start is no attempt (``next_state``, ``item_retry_gate``)."""
-    entries = _entries(task)
-    if _last_index(entries, YIELD, key) <= _last_start(entries, key):
+    its stored ``yielding`` is set (a YIELD no run has resumed from yet) and no run of it is open.
+    ``{}`` is a resume with nothing to return (every child was dropped, or none ended the branch).
+    Such a start is no attempt (``next_state``, ``item_retry_gate``)."""
+    it = folded(task).get(key) or {}
+    if not it.get("yielding") or it.get("run"):
         return None
     return branch_returns(task, key)
 

@@ -23,7 +23,7 @@ from ..core.blackboard import _reply_refs
 from ..core.common import summary_points, summary_title
 from ..core.items import (BLOCKED, REPORT, RETRY, Item, folded, item_result, item_schema, item_state, items_of, open_reply,
                           run_cost, yield_return)
-from ..core.runs import pair_runs
+from ..core.runs import item_gits
 from .runner import RunContext
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
@@ -84,16 +84,13 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
 
 
 def step_gits(entries: Iterable[Mapping[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """Each item's latest finished run's git summary (``AGENT_FINISHED`` ``data.git``, written by
-    ``runner._record_git``), cut to what a prompt shows: ``files`` (paths), ``added``, ``deleted``
-    and ``diff_ref`` (absent when the run changed nothing)."""
+    """Each item's cumulative git summary (``core.runs.item_gits``), cut to what a prompt shows:
+    ``files`` (paths), ``added``, ``deleted`` and ``diff_ref`` (absent when the item changed nothing)."""
     out: Dict[str, Dict[str, Any]] = {}
-    for run in pair_runs(list(entries)):
-        key, g = run["started"].get("item"), ((run["finished"] or {}).get("data") or {}).get("git")
-        if isinstance(key, str) and isinstance(g, dict):
-            files = [f.get("path") if isinstance(f, dict) else f for f in g.get("files") or []]
-            out[key] = {"files": [f for f in files if isinstance(f, str)], "added": int(g.get("added") or 0),
-                        "deleted": int(g.get("deleted") or 0), **({"diff_ref": g["diff_ref"]} if g.get("diff_ref") else {})}
+    for key, g in item_gits(list(entries)).items():
+        files = [f.get("path") if isinstance(f, dict) else f for f in g.get("files") or []]
+        out[key] = {"files": [f for f in files if isinstance(f, str)], "added": int(g.get("added") or 0),
+                    "deleted": int(g.get("deleted") or 0), **({"diff_ref": g["diff_ref"]} if g.get("diff_ref") else {})}
     return out
 
 
@@ -451,6 +448,27 @@ def yield_lines(yielded: Mapping[str, Any], resumed: bool) -> List[str]:
     return out
 
 
+def continuation_lines(yielded: Any, reply: Any) -> List[str]:
+    """What a resumed session is handed on a continuation turn: the yield's return (when the item
+    resumes after a yield), then the person's reply (when one is pending on a prior run); empty
+    without either. Both end the turn the same way, so only the last section keeps ``END_TURN``."""
+    yielded = thaw(yielded)
+    reply = thaw(reply)
+    parts: List[List[str]] = []
+    if yielded is not None:
+        parts.append(yield_lines(yielded, True))
+    if reply and reply.get("pending") and reply.get("ran"):
+        given = reply_lines(reply, True)
+        if given:
+            parts.append(given)
+    out: List[str] = []
+    for i, part in enumerate(parts):
+        if i < len(parts) - 1 and part and part[-1] == END_TURN:
+            part = part[:-1]
+        out += ([""] if out else []) + part
+    return out
+
+
 def input_lines(inputs: Any) -> List[str]:
     """Creator-prefilled form fields (``files``, ``topic``, ...)."""
     inputs = thaw(inputs) or {}
@@ -469,15 +487,16 @@ def input_lines(inputs: Any) -> List[str]:
 
 
 def worker_prompt(ctx: RunContext) -> str:
-    """The first prompt of a worker item's run, whatever its role. A reply turn that resumes the
-    item's session gets only the reply (``reply_lines``)."""
+    """The first prompt of a worker item's run, whatever its role. A continuation that resumes the
+    item's session gets only what is new, in causal order: the yield's return (``yield_lines``), then
+    the person's reply (``reply_lines``), each when present."""
     work = ctx.work or {}
     reply = work.get("reply")
-    if ctx.resume and reply and reply.get("pending") and reply.get("ran"):
-        return "\n".join(reply_lines(reply, True))
     yielded = thaw(work.get("yielded"))
-    if ctx.resume and yielded is not None:
-        return "\n".join(yield_lines(yielded, True))
+    if ctx.resume:
+        cont = continuation_lines(yielded, reply)
+        if cont:
+            return "\n".join(cont)
     lines = task_lines(ctx.task, work.get("task") or {})
     decl = declaration_lines(work.get("goal"), work.get("constraints"), work.get("refs"))
     if decl:
@@ -566,8 +585,9 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
     me = ctx.item or work.get("item")
     items = [it for it in thaw(work.get("items") or []) if it.get("key") != me]
     resumed = bool(ctx.resume and reply.get("ran"))
+    yielded = thaw(work.get("yielded"))
     if resumed:
-        lines = reply_lines(reply, True)
+        lines = continuation_lines(yielded, reply) or reply_lines(reply, True)
         changed = [k for k in thaw(work.get("changed") or [])]
         by_key = {it.get("key"): it for it in items}
         delta = [by_key[k] for k in changed if k in by_key]
@@ -588,6 +608,8 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
     if tl:
         lines.append(tl)
     lines += [""] + reply_lines(reply, False)
+    if yielded is not None:
+        lines += [""] + yield_lines(yielded, False)
     details = "\n".join(lines)
     return read_prompt("planner", "plan_task.md").format(task=ctx.task, item=me, kind="message", details=details,
                                                          required=_ANSWER)
@@ -631,7 +653,7 @@ def director_prompt(ctx: RunContext) -> str:
 
 
 __all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "field_flag", "form_lines",
-           "declaration_lines", "input_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_text",
+           "continuation_lines", "declaration_lines", "input_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_text",
            "summary_lines",
            "reply_lines", "read_prompt", "retry_lines", "retry_note", "step_gits", "step_output_lines",
            "task_lines", "task_total", "thaw", "total_line", "worker_prompt"]

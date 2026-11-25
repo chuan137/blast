@@ -139,3 +139,26 @@ def test_reviewer_comment_turn_uses_the_shared_comment_command():
     cmd = reviewer_spec(comment_budget=0.25).command(comment_ctx(role=REVIEWER))
     assert flag(cmd, "--max-budget-usd") == "0.25" and "<resolution>" in flag(cmd, "--append-system-prompt")
     assert flag(cmd, "--tools") == "Bash,Read,Grep,Glob"
+
+
+def test_hook_owes_nothing_while_the_item_yields_and_a_report_once_its_children_settled(tmp_path, e):
+    # a CLI run: YIELD with no AGENT_STARTED; the stored ``yielding`` says the item waits on its child
+    e.yield_items("t1", "a", [Item("a-sub", "Sub", EXPLORER)], roles=ROLES, author="claude-explorer")
+    t = e.get_blackboard_state()["tasks"]["t1"]
+    assert item_owed(t, "t1", "a") is None
+    e.drop_items("t1", ["a-sub"], reason="not needed")
+    t = e.get_blackboard_state()["tasks"]["t1"]
+    assert "no REPORT" in item_owed(t, "t1", "a")  # the child settled: the item owes its own outcome
+
+
+def test_hook_sees_a_yield_on_a_legacy_board_without_stored_yielding(tmp_path, e):
+    from fakes import legacy_board
+    e.yield_items("t1", "a", [Item("a-sub", "Sub", EXPLORER)], roles=ROLES, author="claude-explorer")
+    legacy_board(tmp_path)
+    t = e.get_blackboard_state()["tasks"]["t1"]
+    assert not any("yielding" in p["changes"] for p in t["patches"])
+    assert item_owed(t, "t1", "a") is None  # the fold gives the YIELD's ``yielding`` back
+    e.drop_items("t1", ["a-sub"], reason="not needed")
+    legacy_board(tmp_path)
+    t = e.get_blackboard_state()["tasks"]["t1"]
+    assert "no REPORT" in item_owed(t, "t1", "a")

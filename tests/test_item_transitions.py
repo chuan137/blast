@@ -316,3 +316,45 @@ def test_a_message_queued_behind_a_director_run_resets_the_turn_when_that_run_fi
     # a worker's queued reply keeps its yields
     w = item(state="running", run="a#5", yields=2, queued=True)
     assert "yields" not in next_state(w, {**done, "item": "a"}, start("a#5"))
+
+
+# -- stored ``yielding`` (docs/design/turn-continuations.md §3.1) -------------------------------
+
+def test_yield_stores_yielding_and_the_resuming_run_clears_it():
+    running = item(**RUNNING)
+    yielded = {**running, **next_state(running, msg("YIELD", "t1.8"))}
+    assert yielded["yielding"] == "t1.8" and yielded["yields"] == 1
+    # the run that yielded finishes: the item waits on its children, still yielding
+    after = {**yielded, **next_state(yielded, finish(), start())}
+    assert after["yielding"] == "t1.8" and after["run"] is None
+    # a comment turn does not consume the yield's return
+    assert "yielding" not in next_state(after, start("t1#9", **COMMENT))
+    # the resume does
+    assert next_state(after, start("t1#10", work={"kind": "item", "yielded": ["c"]}))["yielding"] is None
+
+
+@pytest.mark.parametrize("record", [msg("REPORT", "t1.12"), msg("BLOCKED", "t1.12", reason="x"),
+                                    {"id": "t1.12", "kind": "msg", "action": "DROP", "keys": ["a"]}])
+def test_a_terminal_record_clears_yielding_without_a_run_start(record):
+    # a CLI ``/blast`` run: YIELD then REPORT with no AGENT_STARTED in between
+    waiting = item(yielding="t1.8", yields=1)
+    assert next_state(waiting, record, guard=False)["yielding"] is None
+
+
+def test_a_report_of_the_run_a_reply_is_queued_on_keeps_yielding():
+    running = item(**RUNNING, queued=True, reply="t1.7", yielding="t1.8")
+    assert "yielding" not in next_state(running, msg("REPORT", "t1.12"))
+
+
+def test_a_wake_clears_yielding():
+    director = item(key="planner", role="planner", state="open", yielding="t1.8")
+    wake = {"id": "t1.12", "kind": "msg", "action": "WAKE", "item": "a", "why": {"kind": "drained"}}
+    assert next_state(director, wake, guard=False)["yielding"] is None
+
+
+def test_a_queued_director_reply_keeps_yielding_when_the_run_finishes():
+    started = {**start("planner#5"), "item": "planner", "role": "planner"}
+    running = item(key="planner", role="planner", state="running", run="planner#5", queued=True,
+                   reply="t1.7", yields=1, yielding="t1.8")
+    changes = next_state(running, {**finish("planner#6", "planner#5"), "item": "planner"}, started)
+    assert changes["yields"] is None and "yielding" not in changes

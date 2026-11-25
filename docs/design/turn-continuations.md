@@ -1,6 +1,6 @@
 # Turn Continuations & Multi-Turn Item Outputs
 
-Status: proposed. Unifies how items suspend, resume, and accumulate git diffs across multiple turns while preserving the semantic boundary between internal delegation (`YIELD`) and external input (`HUMAN_REPLY`, `WAKE`). Updates [item-state.md](item-state.md), [item-threads.md](item-threads.md), [step-outputs-and-diff.md](step-outputs-and-diff.md), and [interactive-planner.md](interactive-planner.md). Implementation plan: [turn-continuations-plan.md](turn-continuations-plan.md).
+Status: built (t62); its rules now live in the canonical docs below. Unifies how items suspend, resume, and accumulate git diffs across multiple turns while preserving the semantic boundary between internal delegation (`YIELD`) and external input (`HUMAN_REPLY`, `WAKE`). Updates [item-state.md](item-state.md), [item-threads.md](item-threads.md), [step-outputs-and-diff.md](step-outputs-and-diff.md), and [interactive-planner.md](interactive-planner.md). Implementation plan: [turn-continuations-plan.md](turn-continuations-plan.md).
 
 ---
 

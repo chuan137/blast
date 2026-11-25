@@ -93,6 +93,8 @@ They do take event numbers: the events after an item write are numbered past its
 | `comment_seen` | the last comment a comment turn has answered | comment turn start: `comment`; REPORT, a comment RETRY, any RETRY of a `human` item (null) |
 | `comment_run` | AGENT_STARTED id of the open comment turn, or null | comment turn start; its finish (null) |
 | `comment_failed` | the failed comment turn's AGENT_FINISHED id, or null | a comment turn that fails; one that ends ok, a comment RETRY (null) |
+| `yields` | int: YIELDs of the item (a director's turn budget) | YIELD (+1); WAKE and the finish of a run a director's reply is queued on (null) |
+| `yielding` | the YIELD no run has resumed from yet, or null | YIELD; the next non-comment run start, a REPORT or BLOCKED not of a run a reply is queued on, WAKE, DROP (null) |
 
 `state` is one function of the other fields (`items.stored_state`), first match wins: `done` (`result`; a
 `human` item: `result` or `resolved`), `dropped`, `staged`, `blocked` (`block`), `running` (`run`), `open`.
@@ -101,6 +103,14 @@ So `done` and `blocked` hold while the run that wrote them is still open.
 `attempts` counts at the start, not the finish: the count includes the open run, and a RETRY
 written while a run is still open must leave it at 0. A reply turn (`work.reply`), the resume of an
 item that yielded and a comment turn never count.
+
+`yielding` replaces the record-order scans of `yield_return` and `hooks._yielded`: an item resumes
+from a yield when `yielding` is set and `run` is null (`yield_return` then hands it
+`branch_returns`); a run is yielding when `yielding` is set while `run` is open. The finish of a run
+leaves it set: the item waits for its children to settle. A director's queued reply resets
+`yields` / `wake` / `final` at that finish but keeps `yielding`, so the person's turn starts once the
+children settle, carrying both inputs (item-threads.md, Continuation turns). A patch written
+before the field existed gets it from its cause when folded (`items._legacy_yielding`).
 
 A comment turn is due when the item waits for a person (`items.waits_how`: an open `human` item) and `comment` differs from `comment_seen`: the cursor of
 question-thread-plan.md, stored instead of found. A failed turn leaves `comment_seen` at its
@@ -122,14 +132,15 @@ write path. A write that the table refuses raises `ItemRejected`, as the guards 
 | Event | From | Changes |
 |---|---|---|
 | ITEM (add) | – | `state: open` (`staged` for a staged item), counters 0 |
-| run start (item turn) | `open` | `state: running`, `run`, `session`, `turns+1`, `attempts+1` |
-| run start (reply turn) | the same | as above without `attempts+1` |
+| run start (item turn) | `open` | `state: running`, `run`, `session`, `turns+1`, `attempts+1`, `yielding: null` |
+| YIELD | `open`, `running` | `yields+1`, `yielding` |
+| run start (reply turn, resume after a yield) | the same | as above without `attempts+1` |
 | run start (comment turn) | the same | `comment_run`, `comment_seen`, `turns+1`; state unchanged |
 | run finish | any | `run: null`, `queued: false`, `cost_usd+`, `session`; `attempts-1` after a billing failure; `state` leaves `running`: `open` (the restart gate decides). A REPORT or BLOCKED of the run has moved it already |
 | comment turn finish | any | `comment_run: null`, `cost_usd+`, `comment_failed` (the finish when it failed, else null) |
-| REPORT | any but `done`, `dropped` | `result`, `reply: null`, `comment` / `comment_seen: null`; `state: done` |
+| REPORT | any but `done`, `dropped` | `result`, `reply: null`, `yielding: null`, `comment` / `comment_seen: null`; `state: done` |
 | REPORT, BLOCKED of the run a reply is queued on | `running` | nothing |
-| BLOCKED (gate, harness, reject) | any but `done`, `dropped`, `blocked` | `state: blocked`, `block`, `reply: null` |
+| BLOCKED (gate, harness, reject) | any but `done`, `dropped`, `blocked` | `state: blocked`, `block`, `reply: null`, `yielding: null` |
 | reply | `blocked` | `state: open`, `block: null`, `reply` |
 | reply | `running` | `reply`, `queued: true` |
 | reply | `done` | `state: open`, `result: null`, `reply` (follow-up) |
@@ -140,7 +151,8 @@ write path. A write that the table refuses raises `ItemRejected`, as the guards 
 | reply (`reject`) | a `human` item | nothing: the BLOCKED written with it moves the item |
 | RETRY | `blocked` | `state: open`, `block: null`, `attempts: 0`; `reply` stays; a `human` item: `comment_seen: null` |
 | RETRY (`comment`) | waits for a person, no comment turn running | `comment_seen: null`, `comment_failed: null` |
-| DROP | any but `done`, `dropped` | `state: dropped`; nothing moves it afterwards |
+| WAKE (a director) | any | `result` / `reply` / `yields` / `yielding: null`, `attempts: 0`, `wake`, `final` |
+| DROP | any but `done`, `dropped` | `state: dropped`, `yielding: null`; nothing moves it afterwards |
 | run dropped / dead (scheduler) | `running` | as run finish with outcome `dropped` |
 
 The From column is what `next_state` refuses (ItemRejected) and what the write paths' guards

@@ -85,3 +85,16 @@ def test_read_only_overlap_is_not_shared_but_concurrent_writers_are():
     assert runner._shared(w) and runner._shared(w2) and not runner._shared(r)
     for t in (w, r, w2):
         runner._untrack(t)
+
+
+def test_merge_snapshots_sums_stats_by_path_and_concatenates_turn_patches():
+    prev = {"base_tree": "t0", "tree": "t1", "files": [{"path": "a", "status": "added", "added": 2, "deleted": 0}]}
+    cur = {"base_tree": "t1x", "tree": "t2", "files": [{"path": "a", "status": "modified", "added": 1, "deleted": 1},
+                                                     {"path": "c", "status": "added", "added": 3, "deleted": 0}]}
+    summary, diff = gitsnap.merge_snapshots(prev, "diff a\n", cur, "diff c")
+    assert summary["base_tree"] == "t0" and summary["tree"] == "t2"
+    assert summary["files"] == [{"path": "a", "status": "added", "added": 3, "deleted": 1},
+                                {"path": "c", "status": "added", "added": 3, "deleted": 0}]
+    assert (summary["added"], summary["deleted"]) == (6, 1) and "2 files changed" in summary["stat"]
+    assert diff == "diff a\ndiff c\n"
+    assert gitsnap.merge_snapshots({"base_tree": "t0", "files": []}, "", cur, "d")[1] == "d\n"
