@@ -1457,12 +1457,14 @@ def test_planner_turns_are_chronological_chat_blocks_and_workers_stay_cards():
         {"key": "planner", "role": "planner", "title": "planner", "state": "done", "after": []},
         {"key": "explore", "role": "explorer", "title": "Explore", "state": "done", "after": [], "by": "planner", "under": "t1.3", "added_at": 12},
         {"key": "fix", "role": "implementer", "title": "Fix", "state": "ready", "after": [], "by": "planner", "under": "t1.4", "added_at": 19},
-        {"key": "q1", "role": "human", "title": "Confirm?", "state": "ready", "after": [], "by": "planner", "under": "t1.4", "added_at": 19}],
+        {"key": "q1", "role": "human", "title": "Confirm?", "state": "ready", "after": [], "by": "planner", "under": "t1.4", "added_at": 19},
+        {"key": "ask-done", "role": "human", "title": "Done?", "state": "waiting", "waits_for": "answer", "parent": "planner", "after": [], "added_at": 21}],
         "turns": [{"entries": [
         {"id": "t1.1", "seq": 1, "timestamp": 10, "action": "HUMAN_REPLY", "author": "human", "item": "planner", "kind": "msg", "summary": {"title": "do it", "points": []}},
         {"id": "t1.3", "seq": 2, "timestamp": 15, "action": "REPORT", "author": "planner", "item": "planner", "kind": "msg", "summary": {"title": "planned", "points": []}},
         {"id": "t1.2", "seq": 3, "timestamp": 19, "action": "WAKE", "author": "blast", "item": "planner", "kind": "msg", "why": "idle"},
-        {"id": "t1.4", "seq": 4, "timestamp": 20, "action": "REPORT", "author": "planner", "item": "planner", "kind": "msg", "summary": {"title": "again", "points": []}}]}]}
+        {"id": "t1.4", "seq": 4, "timestamp": 20, "action": "REPORT", "author": "planner", "item": "planner", "kind": "msg", "summary": {"title": "again", "points": []}},
+        {"id": "t1.5", "seq": 5, "timestamp": 21, "action": "YIELD", "author": "planner", "item": "planner", "kind": "msg", "summary": {"title": "planner yields ask-done", "points": []}}]}]}
     res = _node_json(f"""
 const s = storyItems({json.dumps(task)});
 console.log(JSON.stringify({{past: s.past.map(x => x.kind + ':' + (x.e ? x.e.action : x.it.key)),
@@ -1474,7 +1476,7 @@ console.log(JSON.stringify({{past: s.past.map(x => x.kind + ':' + (x.e ? x.e.act
     assert res["past"] == ["planner-msg:HUMAN_REPLY", "planner-reply:REPORT", "block:explore", "planner-reply:REPORT"]
     assert res["logic"] == [False, True]   # answering a person stays visible; autonomous WAKE report is logic (hidden until P)
     assert res["spawned"] == [["explore"], ["fix", "q1"]]   # each item belongs to the planner reply that created it
-    assert res["future"] == ["fix"]   # worker items with under=t1.4 stay top-level cards, never nested under item:planner
+    assert set(res["future"]) == {"fix", "ask-done"}   # planner-yielded human card surfaces at top level, never swallowed by embedded['planner']
     assert res["nested"] == {"msg:t1.4": ["q1"]}   # human questions hang only under the specific planner-reply message, not every turn
 
 

@@ -222,14 +222,33 @@ def is_director_item(item: Any) -> bool:
     return get("role") in DIRECTOR_ROLES and get("key") == get("role")
 
 
+def _routes_done(task: Mapping[str, Any]) -> bool:
+    """Every activated top-level route has reached ``next = done`` with no dead ends or active items."""
+    items = folded(task)
+    dead = [k for k, it in items.items()
+            if stored_state(it) == DONE and it.get("next") not in (None, "", [], {}) and not it.get("next_chosen")]
+    if dead:
+        return False
+    top = [it for it in items.values() if not it.get("parent")]
+    def _as_list(v: Any) -> List[str]:
+        if not v:
+            return []
+        return [v] if isinstance(v, str) else [x for x in v if isinstance(x, str)]
+    ends = [it for it in top if stored_state(it) == DONE and "done" in _as_list(it.get("next_chosen"))]
+    return bool(ends) and all(stored_state(it) in (DONE, "dropped", STAGED) for it in items.values())
+
+
 def drained_waiting(task: Mapping[str, Any], running: Iterable[str] = ()) -> bool:
-    """An interactive task that is waiting on a person: it runs, ``auto`` is off, it has worker items,
-    and every one is done or dropped (the harness does not wake the director: a message does)."""
-    if not is_runnable_task(task) or task.get("auto") or not idle(task, running):
+    """A runnable task parked waiting on a person to review/close or give the next step: it has
+    worker items, every one is done/dropped/staged (``why_idle == drained``), and either ``auto`` is
+    off or all activated routes explicitly reached ``next = done`` (so ``on_idle`` parks at Wait)."""
+    if not is_runnable_task(task) or not idle(task, running):
         return False
     items = items_of(_entries(task))
     workers = [k for k, it in items.items() if not is_director_item(it)]
-    return bool(workers) and why_idle(task).kind == "drained"
+    if not (workers and why_idle(task).kind == "drained"):
+        return False
+    return (not task.get("auto")) or _routes_done(task)
 
 
 def consecutive_auto_wakes(entries: Entries, key: str) -> int:

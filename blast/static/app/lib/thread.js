@@ -798,7 +798,8 @@ export function taskDockModel(task) {
         { act: 'auto', label: '▶ Auto', change: { state: 'resume', auto: true }, kind: '' }] };
   }
   if (auto) {
-    return { state: 'auto', status: 'Planner · Auto driving', placeholder: 'Message planner… (queues after current turn)', input: true, buttons: send, drained: false,
+    return { state: 'auto', status: 'Planner · Auto driving', placeholder: 'Message planner… (queues after current turn)', input: true, buttons: send,
+      drained: !!(task && task.drained_waiting),
       drive: [{ act: 'pause-auto', label: '⏸ Pause auto', change: { auto: false }, kind: '' }] };
   }
   const drive = [{ act: 'auto', label: '▶ Auto', change: { auto: true }, kind: '' }];

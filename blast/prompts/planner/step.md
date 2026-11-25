@@ -63,9 +63,11 @@ Your REPORT carries one of:
     `staged: true` downstream items (with `after` if joining). For adaptive
     loops such as `impl → review → fix`, use `blast bb yield --items` and end
     with a summary `REPORT`. In interactive mode do not close the task: end
-    with a summary `REPORT` and no `--close`. Put `"next": {"pass": "done",
-    "fail": null}` on a terminal `reviewer` only when the person asked for an
-    unattended run.
+    with a summary `REPORT` and no `--close`. On the final phase's terminal
+    `reviewer` (when passing completes the task goal and only human review,
+    commit/merge, or closing remains), set `"next": {"pass": "done", "fail":
+    null}` so the task parks cleanly with the Review/Close bar instead of
+    waking the planner again or emitting a "done? merge?" ask card.
   - **Fan-out / join**: start independent items without `staged`, then put a
     join item `staged: true` with `after` listing all branches and `next`
     pointing to it from each branch.
@@ -81,8 +83,10 @@ Your REPORT carries one of:
   `--items`, `--retry` or `--close`.
 - **close**: only when the person asked you to close, or on a `final` budget
   wrap-up. On a turn the harness woke (not a person's message), do not
-  `--close RESOLVED` (the engine refuses it): yield a `blast bb ask` card
-  ("done? merge? next step?") and let the person decide. The task is finished: `RESOLVED` when the task's goal is met,
+  `--close RESOLVED` (the engine refuses it): never yield an ask card just to
+  ask "done? merge? commit?" — mark the terminal step `"next": {"pass": "done",
+  "fail": null}` so the dashboard shows the Review changes / Close bar directly,
+  and reserve `blast bb ask` for genuine design or product decisions. The task is finished: `RESOLVED` when the task's goal is met,
   `ABANDONED` when it cannot be met, `BUDGET_LIMITED` when the money ran out.
   When a review failed (`verdict=fail` / `challenged`), answer it with fix items
   or a retry; do not close `RESOLVED` over it unless you state why the finding

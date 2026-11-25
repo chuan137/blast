@@ -357,6 +357,7 @@ export function storyItems(task) {
   var topAncestor = function(key) {
     var cur = byKey[key] && byKey[key].it, anc = null, steps = 0;
     while (cur && cur.parent && byKey[cur.parent] && cur.parent !== cur.key && steps++ < 50) {
+      if (isDirectorItem(byKey[cur.parent].it)) break;   // persistent director is chat, not a card container
       anc = cur.parent;
       cur = byKey[anc].it;
     }
@@ -431,6 +432,7 @@ export function storyItems(task) {
     d.entries.forEach(function(e) {
       var ts = e.timestamp || 0;
       if (e.action === 'WAKE') { lastTrigger = 'WAKE'; return; }
+      if (e.action === 'YIELD') return;
       if (e.action === 'HUMAN_REPLY') { lastTrigger = 'HUMAN_REPLY'; past.push({ kind: 'planner-msg', ts: ts, e: e, it: d.it }); }
       else if (e.action === 'REPORT') {
         var mine = spawned.filter(function(w) {
