@@ -759,8 +759,8 @@ console.log(JSON.stringify({{
 
 def test_main_timeline_speakers_event_groups_and_no_link_for_an_item_that_only_ran():
     """Agents are named by their role pill and get no face; a person (human, a HUMAN_REPLY, anything typed via
-    someone) gets one, with "via" kept; consecutive events read as one line, the author named once; a done item's
-    answer counts as 1 reply, while a running item with no replies yet has no thread link."""
+    someone) gets one, with "via" kept; consecutive events read as one line, the author named once; a single-pass
+    done item keeps its answer inline (0 replies, no micro-subthread link), and so does a running item with no replies."""
     res = _run_node("""
 const sp = e => { const s = speakerModel(e); return [s.person, s.name, s.via, s.initials || '', !!s.hue]; };
 const t = { id: 't1', run: 'running', items: [
@@ -785,8 +785,7 @@ console.log(JSON.stringify({
     assert res["human"] == [True, "You", "", "", False]
     assert res["reply"] == [True, "Chuan", "", "CH", False]
     assert res["via"] == [True, "Chuan", "claude", "CH", False]
-    assert res["solo"]["label"] == "1 reply" and [p["name"] for p in res["solo"]["people"]] == ["implementer"]
-    assert res["wip"] is None
+    assert res["solo"] is None and res["wip"] is None
     label, eid, n, icon = res["grp"]
     assert label.count("<b>planner</b>") == 1 and label.count("<b>human</b>") == 1 and label.count(" · ") == 2
     assert eid == "t1#4" and n == 3 and icon == "dot"
@@ -1153,7 +1152,8 @@ console.log(JSON.stringify({{
     # primary report + human reply + reply turn = 3 replies (session divider is not counted)
     assert res["disc"] == ["reply", "session:3", "turn:3"] and res["n"] == 3 and res["counts"][0] == 3
     assert res["hOut"]["kind"] == "reply" and res["hOut"]["text"] == "Use 8080" and res["hOut"]["author"] == "Chuan"
-    assert res["hDisc"] == 0 and res["hN"] == 1 and res["counts"][1] == 1
+    # a question closed by one plain answer is single-pass: the answer is its card's output, not a reply
+    assert res["hDisc"] == 0 and res["hN"] == 0 and res["counts"][1] == 0
 
 
 def test_composer_status_is_only_the_live_reply_pipeline():
@@ -1414,7 +1414,7 @@ console.log(JSON.stringify({{ rows, summary: timelineSummary(t), arts: taskArtif
   withDiff: mk('rev', {{ diff_ref: 'refs/t43/rev.diff', files: ['a'], added: 1, deleted: 0 }}).map(a => [a.path, a.diff, a.item]) }}));
 """)
     rev = res["rows"]["rev"]
-    assert rev["verdict"] == {"v": "pass", "tone": "pass", "icon": "✓"}
+    assert rev["verdict"] == {"k": "verdict", "v": "pass", "tone": "pass", "icon": "✓"}
     assert "chips" not in rev and "longs" not in rev, "findings (and any other output field) stay in the thread, not on the row"
     assert rev["facts"] == [], "a run's numbers (model, duration, cost, turns) are not on the timeline"
     assert rev["accept"] == ""
@@ -1480,35 +1480,34 @@ console.log(JSON.stringify({{past: s.past.map(x => x.kind + ':' + (x.e ? x.e.act
     assert res["nested"] == {"msg:t1.4": ["q1"]}   # human questions hang only under the specific planner-reply message, not every turn
 
 
-def test_planner_is_not_counted_in_done_total_and_task_dock_model_follows_run_and_auto():
-    task = {"id": "t1", "run": "running", "auto": False, "drained_waiting": True,
+def test_planner_is_not_counted_in_done_total_and_task_dock_model_follows_the_single_run_axis():
+    task = {"id": "t1", "run": "running", "director": "none", "drained_waiting": True,
             "items": [{"key": "planner", "role": "planner", "state": "done"}, {"key": "a", "role": "implementer", "state": "done"}],
             "runs": [{"item": "planner", "cost_usd": 1.0}, {"item": "a", "cost_usd": 2.0}]}
     res = _node_json(f"""
 const t = {json.dumps(task)};
 const dock = (o) => taskDockModel(Object.assign({{}}, t, o));
-console.log(JSON.stringify({{sum: timelineSummary(t), inter: dock({{}}), auto: dock({{auto: true}}), paused: dock({{run: 'paused'}}), draft: dock({{run: 'draft'}}),
-  closed: dock({{run: 'closed', outcome: 'RESOLVED'}}), busy: dock({{items: t.items.concat([{{key: 'b', role: 'implementer', state: 'running'}}])}})}}));
+console.log(JSON.stringify({{sum: timelineSummary(t), person: dock({{}}), directed: dock({{director: null}}), paused: dock({{run: 'paused'}}),
+  draft: dock({{run: 'draft'}}), closed: dock({{run: 'closed', outcome: 'RESOLVED'}})}}));
 """)
     assert res["sum"].startswith("1/1 done") and "$3.00" in res["sum"]   # planner out of done/total, in the spend
-    i = res["inter"]
-    assert i["state"] == "interactive" and i["drained"] and i["input"]
-    assert [(d["label"], d["change"]) for d in i["drive"]] == [("▶ Auto", {"auto": True})]
-    assert [d["change"] for d in res["busy"]["drive"]] == [{"auto": True}, {"state": "pause"}]
-    assert res["auto"]["drive"][0]["change"] == {"auto": False} and "queues" in res["auto"]["placeholder"]
-    assert [d["change"] for d in res["paused"]["drive"]] == [{"state": "resume", "auto": False}, {"state": "resume", "auto": True}]
+    p = res["person"]
+    assert p["state"] == "running" and p["drained"] and p["input"] and "you direct" in p["status"]
+    assert [(d["label"], d["change"]) for d in p["drive"]] == [("⏸ Pause", {"state": "pause"})]   # one control per run state
+    assert [d["change"] for d in res["directed"]["drive"]] == [{"state": "pause"}] and "queues" in res["directed"]["placeholder"]
+    assert [(d["label"], d["change"]) for d in res["paused"]["drive"]] == [("▶ Resume", {"state": "resume"})]
     d = res["draft"]
     assert d["state"] == "draft" and d["status"] == "Draft · not started" and d["input"]
-    assert [(x["label"], x["change"]) for x in d["drive"]] == [("▶ Start", {"state": "start"}), ("▶ Auto", {"auto": True})]
+    assert [(x["label"], x["change"]) for x in d["drive"]] == [("▶ Start", {"state": "start"})]
     assert not res["paused"]["input"] and not res["closed"]["input"]
-    assert res["closed"]["drive"][0]["change"] == {"state": "resume", "auto": False} and "RESOLVED" in res["closed"]["status"]
+    assert res["closed"]["drive"][0]["change"] == {"state": "resume"} and "RESOLVED" in res["closed"]["status"]
 
 
 def test_staged_items_sink_to_planned_and_fix_detours_nest_logically_before_later_phases():
     """t62 topology: staged later phases map to planned (with a 'staged' chip) at the bottom of the main timeline,
     and replanned fix -> re-review chains nest as a detour branch under the failed review before Phase 2 in RightTimeline."""
     task = {
-        "id": "t62", "run": "running", "auto": True,
+        "id": "t62", "run": "running", "director": None,
         "items": [
             {"key": "phase1", "title": "Phase 1", "role": "implementer", "state": "done", "after": [], "next": "review1", "next_chosen": "review1"},
             {"key": "review1", "title": "Review 1", "role": "reviewer", "state": "done", "after": ["phase1"],
@@ -1695,3 +1694,116 @@ console.log(JSON.stringify({ dirtyWt, cleanWt, mergedWt, nonWtClean, nonWtDirty,
     assert res["nonWtClean"]["filesCount"] == "1 file" and res["nonWtClean"]["canCommit"] is False and res["nonWtClean"]["primaryAct"] == "close"
     assert res["nonWtDirty"]["filesCount"] == "1 file" and res["nonWtDirty"]["canCommit"] is True and res["nonWtDirty"]["primaryAct"] == "commit"
     assert res["closedTitle"] == "Default declare to draft."
+
+
+# ---- docs/design/branch-routing-and-waterfall.md, Phase 2: one thread continuum, signal-only planner turns ----
+
+def _msg(n, **f):
+    return {"id": f"t1.{n}", "seq": n, "timestamp": float(n), "kind": "msg", **f}
+
+
+def _ev(n, **f):
+    return {"id": f"t1#{n}", "seq": n, "timestamp": float(n), "kind": "event", **f}
+
+
+def test_a_single_pass_item_has_no_replies_and_grows_a_thread_on_a_reply_or_a_child():
+    """Stage A: one run, one REPORT, nothing after: 0 replies, output inline. Stage B: a person's reply or a yielded
+    child promotes the output into the thread (1 + follow-ups)."""
+    def task(extra_entries=(), extra_items=()):
+        entries = [_msg(1, action="ITEM", key="w", title="Work", role="implementer", author="planner"),
+                   _msg(3, action="REPORT", item="w", author="claude-implementer", summary=S("did it"))] + list(extra_entries)
+        events = [_ev(2, action="AGENT_STARTED", item="w", role="implementer", author="claude-implementer"),
+                  _ev(4, action="AGENT_FINISHED", started="t1#2", outcome="ok")]
+        items = [{"key": "w", "title": "Work", "role": "implementer", "state": "done", "after": []}] + list(extra_items)
+        return {"id": "t1", "run": "running", "files": [], "events": events, "turns": [{"entries": entries}], "items": items}
+    atomic = task()
+    replied = task([_msg(5, action="HUMAN_REPLY", item="w", author="Chuan", summary=S("why?"), open=True)])
+    child = task([_msg(5, action="ITEM", key="c", title="Ask", role="human", author="claude-implementer", parent="w")],
+                 [{"key": "c", "title": "Ask", "role": "human", "state": "done", "parent": "w", "after": []}])
+    res = _run_node(f"""
+const pick = t => {{ const th = itemThread(t, 'w'); return [th.outputIsReply, th.messageCount, threadCounts(t).w.count, !!threadLink(t, itemByKey(t, 'w'))]; }};
+console.log(JSON.stringify({{ atomic: pick({json.dumps(atomic)}), replied: pick({json.dumps(replied)}), child: pick({json.dumps(child)}) }}));
+""")
+    assert res["atomic"] == [False, 0, 0, False], "no fake '1 reply' micro-subthread"
+    assert res["replied"] == [True, 2, 2, True]
+    assert res["child"] == [True, 2, 2, True]
+
+
+def _thread_root_task(child_state="running", root_state="ready", close=False):
+    entries = [_msg(1, action="ITEM", key="planner", title="planner", role="planner", author="human"),
+               _msg(2, action="ITEM", key="th", title="Fix the pipeline", role=None, author="claude-planner", by="planner"),
+               _msg(3, action="ITEM", key="ex", title="Explore", role="explorer", parent="th", author="claude-planner"),
+               _msg(4, action="ITEM", key="im", title="Implement", role="implementer", parent="th", author="claude-planner"),
+               _msg(11, action="REPORT", item="ex", author="claude-explorer", summary=S("Root cause: the cache key"))]
+    if close:
+        entries.append(_msg(31, action="REPORT", item="th", author="blast", summary=S("Cache key fixed")))
+    runs = [{"item": "ex", "role": "explorer", "author": "claude-explorer", "started_at": 10, "finished_at": 12, "outcome": "ok"},
+            {"item": "im", "role": "implementer", "author": "claude-implementer", "started_at": 20,
+             "finished_at": 30 if child_state == "done" else None, "outcome": "ok"}]
+    items = [{"key": "planner", "role": "planner", "title": "planner", "state": "done", "after": []},
+             {"key": "th", "role": None, "title": "Fix the pipeline", "state": root_state, "after": [], "by": "planner", "added_at": 2,
+              "thread_git": {"files": ["a.py", "b.py"], "added": 7, "deleted": 2, "steps": 1},
+              "thread_verdict": "pass" if close else None},
+             {"key": "ex", "role": "explorer", "title": "Explore", "state": "done", "after": [], "parent": "th", "added_at": 3},
+             {"key": "im", "role": "implementer", "title": "Implement", "state": child_state, "after": ["ex"], "parent": "th", "added_at": 4}]
+    return {"id": "t1", "run": "running", "files": [], "events": [], "runs": runs, "turns": [{"entries": entries}], "items": items}
+
+
+def test_a_thread_root_sits_at_its_first_step_and_speaks_for_the_planner():
+    """Stage C: a role-less root is one card at its thread's first run, running while a step runs, attributed to
+    the planner with the latest takeaway, the rolled-up diff and its steps as replies; no output of its own."""
+    live, done = _thread_root_task(), _thread_root_task("done", "done", close=True)
+    res = _run_node(f"""
+const out = t => {{
+  const s = storyItems(t), b = s.byKey.th, m = renderStoryBlock(t, b).model, th = itemThread(t, 'th');
+  return {{ past: s.past.filter(x => x.kind === 'block').map(x => x.it.key), future: s.future.map(x => x.it.key),
+    ts: b.ts, st: m.st, role: m.role, body: m.bodyHtml, diff: m.diff, outcome: m.outcome && m.outcome.v,
+    label: m.thread && m.thread.label, outputIsReply: th.outputIsReply, n: th.messageCount }};
+}};
+console.log(JSON.stringify({{ live: out({json.dumps(live)}), done: out({json.dumps(done)}) }}));
+""")
+    live, done = res["live"], res["done"]
+    assert live["past"] == ["th"] and live["future"] == [], "an active thread is in the story, not under Planned"
+    assert live["ts"] == 10 and live["st"] == "running" and live["role"] == "planner"
+    assert "the cache key" in live["body"]  # the explorer's takeaway, rendered as a lead
+    assert live["diff"] == {"item": "", "files": "2 files", "added": 7, "deleted": 2}
+    assert live["label"] == "2 replies" and live["outputIsReply"] is False and live["n"] == 2
+    assert done["st"] == "done" and "Cache key fixed" in done["body"] and done["outcome"] == "pass"
+    assert done["outputIsReply"] is False and done["n"] == 2, "the close REPORT is no synthetic extra reply"
+
+
+def test_planner_wake_turns_fold_only_when_they_plumb_items():
+    """A WAKE turn that dispatched, retried or dropped items is logic (P); a standalone hold / synthesis note, a
+    --close and an answer to a person show."""
+    entries = [_msg(1, action="ITEM", key="planner", title="planner", role="planner", author="human"),
+               _msg(2, action="WAKE", item="planner", author="blast", why="idle"),
+               _msg(3, action="REPORT", item="planner", author="claude-planner", summary=S("added fix")),
+               _msg(5, action="WAKE", item="planner", author="blast", why="route_stop"),
+               _msg(6, action="REPORT", item="planner", author="claude-planner", summary=S("holding: waiting on deploy")),
+               _msg(7, action="WAKE", item="planner", author="blast", why="route_stop"),
+               _msg(8, action="RETRY", item="fix", author="claude-planner"),
+               _msg(9, action="REPORT", item="planner", author="claude-planner", summary=S("retried fix")),
+               _msg(10, action="WAKE", item="planner", author="blast", why="idle"),
+               _msg(11, action="REPORT", item="planner", author="claude-planner", summary=S("all done"), close=True),
+               _msg(12, action="HUMAN_REPLY", item="planner", author="Chuan", summary=S("why?")),
+               _msg(13, action="REPORT", item="planner", author="claude-planner", summary=S("because"))]
+    items = [{"key": "planner", "role": "planner", "title": "planner", "state": "done", "after": []},
+             {"key": "fix", "role": "implementer", "title": "Fix", "state": "done", "after": [], "by": "planner", "added_at": 2.5}]
+    t = {"id": "t1", "run": "running", "events": [], "runs": [], "turns": [{"entries": entries}], "items": items}
+    res = _run_node(f"""
+const s = storyItems({json.dumps(t)});
+console.log(JSON.stringify(s.past.filter(x => x.kind === 'planner-reply').map(x => !!x.logic)));
+""")
+    assert res == [True, False, True, False, False]
+
+
+def test_a_row_verdict_falls_back_to_the_recommendation():
+    res = _run_node("""
+const it = values => ({ key: 'k', role: 'explorer', state: 'done', form: { fields: [], values } });
+console.log(JSON.stringify([rowVerdict(it({ recommendation: 'rework' })), rowVerdict(it({ recommendation: 'proceed' })),
+  rowVerdict(it({ verdict: 'fail', recommendation: 'proceed' })), rowVerdict(it({})),
+  rowVerdict({ key: 'r', role: null, thread_verdict: 'pass' })]));
+""")
+    assert res[0] == {"k": "recommendation", "v": "rework", "tone": "warn", "icon": "!"}
+    assert res[1]["tone"] == "pass" and res[2]["k"] == "verdict" and res[2]["tone"] == "fail"
+    assert res[3] is None and res[4]["v"] == "pass"

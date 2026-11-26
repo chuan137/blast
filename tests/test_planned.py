@@ -661,7 +661,7 @@ def test_a_persons_retry_of_a_blocked_item_restarts_its_attempt_count(home, monk
     for name in ("BLAST_TASK", "BLAST_ITEM", "BLAST_AUTHOR"):
         monkeypatch.delenv(name, raising=False)
     eng = _eng(home)
-    eng.declare_task(None, title="Retry", auto=True)
+    eng.declare_task(None, title="Retry", run="running", director="none")
 
     def act(run):
         if run.n == 1:
@@ -669,7 +669,7 @@ def test_a_persons_retry_of_a_blocked_item_restarts_its_attempt_count(home, monk
         return None                     # neither REPORT nor BLOCKED: a failed attempt
 
     d, agents = _scheduler(home, act)
-    # q waits on a person, so the task never goes idle and no planner steps in.
+    # a person directs the task (director none), so no planner steps in when a blocks.
     eng.add_items("t1", [Item("a", "Flaky", EXPLORER, max_attempts=1), Item("q", "Watch it", "human")],
                   roles=d.roles(), author="human")
     try:
@@ -689,7 +689,7 @@ def test_a_persons_retry_of_a_blocked_item_restarts_its_attempt_count(home, monk
 
 def test_an_interactive_task_runs_the_planner_only_on_a_persons_message(home):
     eng = _eng(home)
-    eng.declare_task(None, title="Talk")                               # run: running, auto: false
+    eng.declare_task(None, title="Talk", run="running", director="none")  # a person directs it
 
     def act(run):
         assert run.role != PLANNER or run.why == {}                    # a reply turn: no wake reason
@@ -704,10 +704,12 @@ def test_an_interactive_task_runs_the_planner_only_on_a_persons_message(home):
         _settle(d)
         assert agents.log == [] and _planner_items(eng) == []          # N = 0: no planner until spoken to
         eng.message_planner("t1", "Compare A and B.")
+        eng.set_task_settings("t1", {"director": "none"})              # a message hands the planner duty: the person takes it back
         assert _scan_until(d, lambda: _reported(eng, PLANNER))
         _settle(d)
         assert agents.log == [PLANNER] and _status(eng) == "OPEN"
         eng.message_planner("t1", "Go with B: explore it.")
+        eng.set_task_settings("t1", {"director": "none"})
         assert _scan_until(d, lambda: _reported(eng, "explore"))
         _settle(d)
     finally:
@@ -717,9 +719,9 @@ def test_an_interactive_task_runs_the_planner_only_on_a_persons_message(home):
     assert _no_handler_errors(eng)
 
 
-def test_turning_auto_on_wakes_the_same_planner_on_a_drained_task(home):
+def test_handing_the_direction_to_the_planner_wakes_the_same_planner_on_a_drained_task(home):
     eng = _eng(home)
-    eng.declare_task(None, title="Hand over")
+    eng.declare_task(None, title="Hand over", run="running", director="none")
 
     def act(run):
         if run.role == PLANNER and run.why.get("kind") == "drained":
@@ -732,9 +734,7 @@ def test_turning_auto_on_wakes_the_same_planner_on_a_drained_task(home):
     try:
         eng.message_planner("t1", "Start with an explorer.")
         assert _scan_until(d, lambda: _reported(eng, "explore"))
-        _settle(d)
-        assert _wakes(eng) == [] and _status(eng) == "OPEN"
-        eng.set_task_settings("t1", {"auto": True})
+        # the message already put the planner on duty (director != none)
         assert _scan_until(d, lambda: _status(eng) == "RESOLVED")
     finally:
         d.stop()

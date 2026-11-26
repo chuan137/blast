@@ -93,7 +93,7 @@ def test_replay_initial_state(home):
     assert (t["id"], t["run"], t["outcome"], t["total_turns"], t["total_entries"]) == (
         "t1", "draft", None, 0, 0)
     assert not {"status", "budget_max_turns"} & set(t)  # TASK_CREATED is an event, not a card
-    assert t["auto"] is False  # a setting (settings.json), off unless set
+    assert "auto" not in t  # no auto setting: run + director say who drives
     assert [e["action"] for e in t["events"]] == ["TASK_CREATED"] and t["label"] == "t1"
     assert state["files"]["refs/t1/b_note.md"]["lines"] == 2
 
@@ -211,7 +211,7 @@ def test_task_config_writes_settings_tags_and_state(server, home):
     assert (t["max_cost_usd"], t["max_attempts"], t["models"]) == (7.5, 2, {"implementer": "opus"})
     assert "ui" in t["tags"] and "auto" not in t["tags"] and t["run"] == "running"
     settings = json.loads((home / "tasks" / "t1" / "settings.json").read_text())
-    assert settings == {"max_attempts": 2, "max_cost_usd": 7.5, "models": {"implementer": "opus"}, "run": "running", "director": "planner"}
+    assert settings == {"max_attempts": 2, "max_cost_usd": 7.5, "models": {"implementer": "opus"}, "run": "running"}
     code, res = call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "pause"})
     assert code == 200 and task(server)["run"] == "paused"
     assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "pause"})[0] == 400  # already paused
@@ -1092,7 +1092,7 @@ def test_auto_start_hands_a_running_manual_task_to_a_director(server, home):
     assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "start", "director": "chair"})[0] == 200
     t = task(server)
     assert (t["run"], t["director"]) == ("running", "chair")
-    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "start"})[0] == 400  # already auto
+    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "start"})[0] == 400  # already running
     assert call(server, "POST", "/api/tasks/config", {"task": "t1", "director": "boss"})[0] == 400
 
 
@@ -1231,16 +1231,17 @@ def _append(home, records):
         f.writelines(json.dumps(r) + "\n" for r in records)
 
 
-def test_state_tasks_carry_auto_and_drained_waiting(server, home):
+def test_state_tasks_carry_director_and_drained_waiting(server, home):
     _append(home, with_patches([item(1, "a"), item(2, "planner", role="planner"),
                                 msg(3, "REPORT", item="a", summary={"title": "done a", "points": []}),
                                 msg(4, "REPORT", item="planner", summary={"title": "planned", "points": []})]))
     assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "start"})[0] == 200  # items exist: no start wake
+    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "director": "none"})[0] == 200
     t = task(server)
-    assert t["auto"] is False and t["drained_waiting"] is True  # runs, finished, no auto: waits on a person
-    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "auto": True})[0] == 200
+    assert t["drained_waiting"] is True  # runs, finished, a person directs it: waits on a person
+    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "director": "planner"})[0] == 200
     t = task(server)
-    assert t["auto"] is True and t["drained_waiting"] is False  # the harness wakes the planner itself
+    assert t["drained_waiting"] is False  # the harness wakes the planner itself
 
 
 def test_work_item_counts_excludes_the_director_item(server, home):
@@ -1251,18 +1252,34 @@ def test_work_item_counts_excludes_the_director_item(server, home):
     assert len(t["items"]) == 3 and t["work_item_counts"] == {"done": 1, "total": 2}
 
 
-def test_ui_start_of_empty_draft_wakes_planner_once_without_auto(server, home):
+def test_ui_start_of_empty_draft_runs_it_and_writes_no_start_wake(server, home):
     assert task(server)["run"] == "draft"
     assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "start"})[0] == 200
     t = task(server)
-    assert t["run"] == "running" and not t.get("auto")
-    board = (home / "tasks" / "t1" / "board.jsonl").read_text()
-    wakes = [json.loads(l) for l in board.splitlines() if '"WAKE"' in l]
-    assert len(wakes) == 1 and wakes[0]["why"]["kind"] == "start"
+    assert t["run"] == "running" and "auto" not in t
+    assert "WAKE" not in (home / "tasks" / "t1" / "board.jsonl").read_text()  # on_idle wakes the directed task
 
 
-def test_ui_auto_from_draft_starts_running_with_auto(server, home):
-    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "auto": True})[0] == 200
-    t = task(server)
-    assert t["run"] == "running" and t["auto"] is True
-    assert "WAKE" not in (home / "tasks" / "t1" / "board.jsonl").read_text()  # on_idle wakes an auto task
+def test_items_view_rolls_up_a_thread_roots_diff_and_terminal_verdict():
+    """branch-routing-and-waterfall.md §3.3A: a role-less root carries its thread's diff stats and the
+    verdict of its latest done step; its own ``git`` stays empty so task totals count each step once."""
+    from blast.dashboard import items_view
+    g1 = {"files": ["a.py"], "added": 3, "deleted": 1, "diff_ref": "refs/t1/fix.diff"}
+    g2 = {"files": ["a.py", "b.py"], "added": 2, "deleted": 0, "diff_ref": "refs/t1/fix2.diff"}
+    records = [
+        item(1, "th", role=None, next="done"),
+        item(2, "fix", role="implementer", parent="th"), item(3, "rv", role="reviewer", parent="th", after=["fix"]),
+        item(4, "fix2", role="implementer", parent="th"), item(5, "solo", role="implementer"),
+        event(1, "AGENT_STARTED", role="implementer", item="fix", pid=1, session_id="s", model="m"),
+        event(2, "AGENT_FINISHED", started="t1#1", outcome="ok", cost_usd=0.1, data={"git": g1}),
+        msg(6, "REPORT", item="fix", summary={"title": "fixed", "points": []}),
+        msg(7, "REPORT", item="rv", summary={"title": "bugs", "points": []}, form={"verdict": "fail"}),
+        event(3, "AGENT_STARTED", role="implementer", item="fix2", pid=1, session_id="s", model="m"),
+        event(4, "AGENT_FINISHED", started="t1#3", outcome="ok", cost_usd=0.1, data={"git": g2}),
+        msg(8, "REPORT", item="fix2", summary={"title": "fixed again", "points": []}),
+    ]
+    view = items_view(with_patches(records), {"director": None}, "running")
+    by = {i["key"]: i for i in view["items"]}
+    assert by["th"]["thread_git"] == {"files": ["a.py", "b.py"], "added": 5, "deleted": 1, "steps": 2}
+    assert by["th"]["thread_verdict"] == "fail" and by["th"]["git"] is None
+    assert "thread_git" not in by["fix"] and "thread_git" not in by["solo"]

@@ -29,7 +29,8 @@ blast bb report \
 </workflow>
 
 <failure_handling>
-* **Delegate or ask first**: Use `blast bb yield` for missing sub-work and `blast bb ask` when a person's decision can unblock you; prefer `ask` over `--blocked`.
+* **Delegate or ask first**: Use `blast bb yield` for missing sub-work of your own role and `blast bb ask` when a person's decision or input is needed to complete your own form; prefer `ask` over `--blocked`.
+  * **NEVER** cross-role `yield` code-writing items when your role only reads, measures, or reviews; report your findings (or a failing verdict) and let the director route the fix.
 * **Report blocked (`report --blocked`)**: Run `--blocked` only when missing prerequisites, broken environments, or evidence prove the goal cannot be met and neither `yield` nor `ask` resolves it.
 
 ```bash

@@ -18,8 +18,8 @@ class Board:
     def __init__(self, max_cost_usd=None, director=None, auto=False):
         self.entries = [{"id": "t1#1", "kind": "event", "action": "TASK_CREATED"}]
         self.max_cost_usd = max_cost_usd
-        self.director = director
-        self.auto = auto
+        # ``auto``: a directed task (its planner on duty); otherwise a person directs it (director none)
+        self.director = director or (None if auto else "none")
 
     def add(self, action, **kw):
         n = sum(1 for e in self.entries if e["kind"] == "msg") + 1
@@ -60,7 +60,7 @@ class Board:
     def task(self):
         return {"task": "t1", "entries": self.entries, "patches": patches_for(self.entries),
                 "max_cost_usd": self.max_cost_usd, "director": self.director,
-                "run": "running", "auto": self.auto}
+                "run": "running"}
 
 
 def fire(board, **kw):
@@ -303,3 +303,69 @@ def test_a_retried_review_answers_its_challenge():
              .verdict("review", "CHALLENGE", "criterion not met"))
     board.add("RETRY", item="review", summary="retry review")
     assert challenges(board.entries) == []  # the retry answers it: a re-review is pending
+
+
+# -- branch-level wake: unrouted_stops / on_route_stop (branch-routing-and-waterfall.md §3.3B) -------
+
+from blast.harness.handlers import on_route_stop, unrouted_stops  # noqa: E402
+
+
+def _ran(board, key="planner"):
+    """The director's run: AGENT_STARTED then AGENT_FINISHED, then its REPORT."""
+    n = sum(1 for e in board.entries if e["kind"] == "event") + 1
+    sid = f"t1#{n}"
+    board.entries.append({"id": sid, "kind": "event", "action": "AGENT_STARTED", "item": key, "work": {}})
+    board.entries.append({"id": f"t1#{n + 1}", "kind": "event", "action": AGENT_FINISHED, "started": sid,
+                          "outcome": "ok", "cost_usd": 0.0})
+    return board.report(key)
+
+
+def _two_threads():
+    """A directed task: the planner ran, then filed ``ex`` (next: null) and a slow ``slow``."""
+    b = _ran(auto().item("planner", role="planner"))
+    return b.item("ex").item("slow")
+
+
+def test_a_stop_while_a_sibling_runs_wakes_the_director_at_once():
+    b = _two_threads().report("ex")
+    stop_id = b.entries[-1]["id"]
+    task = b.task
+    assert not idle(task)                                            # slow is still ready
+    assert unrouted_stops(task) == [{"key": "ex", "id": stop_id, "kind": "stopped"}]
+    w = on_route_stop(task)
+    assert isinstance(w, Wake) and w.role == "planner" and not w.final
+    assert w.why["kind"] == "route_stop" and w.why["basis_id"] == stop_id
+    assert w.why["stops"] == [{"key": "ex", "kind": "stopped"}]
+
+
+def test_a_stop_the_director_already_saw_does_not_wake_it_again():
+    b = _ran(_two_threads().report("ex"))                              # the planner ran after the stop
+    assert unrouted_stops(b.task) == [] and on_route_stop(b.task) is None
+
+
+def test_blocked_and_failed_reviews_are_stops_but_a_consumed_step_is_not():
+    b = _ran(auto().item("planner", role="planner"))
+    b.item("a").item("b", after=["a"]).item("rv", role="explorer").item("bl").item("slow")
+    b.report("a").verdict("rv", "CHALLENGE").blocked("bl")
+    kinds = {s["key"]: s["kind"] for s in unrouted_stops(b.task)}
+    assert kinds == {"rv": "challenged", "bl": "blocked"}             # a is consumed by b's after
+    w = on_route_stop(b.task)
+    assert w.why["challenged"][0]["item"] == "rv" and [x["key"] for x in w.why["blocked"]] == ["bl"]
+
+
+def test_a_step_in_an_open_thread_root_is_a_stop_but_a_yield_child_is_not():
+    b = _ran(auto().item("planner", role="planner"))
+    b.item("th", role=None).item("ex", parent="th").item("p").item("kid", parent="p").item("slow")
+    b.report("ex").report("kid")
+    assert [s["key"] for s in unrouted_stops(b.task)] == ["ex"]
+
+
+def test_route_stop_waits_for_a_busy_or_absent_director_and_skips_person_directed_and_idle_tasks():
+    person = Board()                                                   # director none
+    _ran(person.item("planner", role="planner")).item("ex").item("slow").report("ex")
+    assert on_route_stop(person.task) is None
+    busy = _two_threads().report("ex").wake()                          # the planner is open again
+    assert on_route_stop(busy.task) is None
+    assert on_route_stop(_two_threads().report("ex").task, running=["planner"]) is None
+    drained = _ran(auto().item("planner", role="planner")).item("ex").report("ex")
+    assert idle(drained.task) and on_route_stop(drained.task) is None  # on_idle has an idle task

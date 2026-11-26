@@ -52,7 +52,7 @@ Dashboard (one server serves every project of the home):
                                     "author"?}  -> a person's message to the task's planner (made on the first one)
     POST /api/tasks/config         {"project", "task", "state"? ("start"|"pause"|"resume"), "max_cost_usd"?,
                                     "max_attempts"? (number or null), "models"? ({role: model}),
-                                    "auto"? (bool: the harness wakes the planner on its own),
+                                    "director"? ("planner"|"chair"|"none"),
                                     "add_tags"?, "remove_tags"?, "author"?}  -> one board record per change
 project may be omitted while the home has exactly one project.
 
@@ -639,8 +639,6 @@ class _Handler(BaseHTTPRequestHandler):
         kw: Dict[str, Any] = {k: b[k] for k in ("state", "max_cost_usd", "models", "director", "add_tags", "remove_tags") if k in b}
         if "max_attempts" in b:
             kw["max_attempts"] = b["max_attempts"]
-        if "auto" in b:
-            kw["auto"] = b["auto"]
         self._task_action(p, dashboard.task_config, task=b["task"], author=str(b.get("author", "human")), **kw)
 
     def _task_message(self) -> None:

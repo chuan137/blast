@@ -126,10 +126,10 @@ TASK_APPROVE_MODES = ("none", "writes", "all")
 # ``max_attempts`` (runs per item before giving up; replaces every item's own limit) and ``models``
 # ({role: model} a role runs on unless its item names one) are the task's run settings.
 TASK_FIELDS = ("title", "goal", "constraints", "tags", "max_cost_usd",
-               "max_attempts", "models", "merge", "links", "run", "director", "auto")
+               "max_attempts", "models", "merge", "links", "run", "director")
 # The settings fields among them are copies of what the task's settings.json got: the file is the truth and
 # replay does not fold them (board-messages-events.md, Task state and settings).
-SETTINGS_COPIES = ("max_cost_usd", "max_attempts", "models", "run", "director", "auto")
+SETTINGS_COPIES = ("max_cost_usd", "max_attempts", "models", "run", "director")
 # ``links``: [{"type": one of LINK_TYPES, "task": id}] from this task to another. Only ``blocks`` holds a
 # task back (the target does not start until this task is RESOLVED); part-of and relates are display only.
 LINK_TYPES = ("blocks", "part-of", "relates")

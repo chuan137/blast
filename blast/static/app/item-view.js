@@ -18,6 +18,7 @@ import {
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
   formTone, speakerModel, isMessageBlock, askerOf, askerProcessing, workingLine, storyState, hasCard,
   storyItems, renderStoryBlock, replies as replyLabel, summaryText, summaryTitle, summaryPoints, entriesOf, lastOf,
+  isThreadRoot, threadRootRole, threadStoryState, threadTakeaway,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -347,20 +348,37 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
 
 // The thread root (docs/design/work-item-ui-unification.md §4.1): header + goal matching the main timeline's
 // visual language (no boxed BRIEF chrome); when there is no subthread (`includeOutput`), output sits right below.
+// A thread root's own line under its card: the latest settled takeaway of its steps (or the close note), its
+// rolled-up diff — never a synthetic output of its own; its steps are its thread.
+function ThreadOutcome({ task, item, st, ctx }) {
+  const close = st === 'done' ? lastOf(entriesOf(task).filter((e) => e.item === item.key), 'REPORT') : null;
+  const take = close || threadTakeaway(task, item);
+  const title = take ? cleanLead(summaryTitle(take.summary)) : '';
+  const g = item.thread_git;
+  const diff = g && (g.files || []).length ? html`<button type="button" class="msg-diff" title="Open the task diff in the Changes tab"
+    onClick=${() => ctx.openDiff('')}>± ${plural(g.files.length, 'file')} · <span class="dv-a">+${g.added || 0}</span> <span class="dv-d">−${g.deleted || 0}</span></button>` : null;
+  if (!title && !diff) return null;
+  return html`<div class=${cx('msg-out', 'is-thread', st === 'done' ? 'is-done' : '')}>
+    ${title ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(title))}></div>` : null}
+    ${diff ? html`<div class="msg-attach">${diff}</div>` : null}
+  </div>`;
+}
+
 function ItemFullCard({ task, item, thread, ctx, includeOutput = true }) {
   const human = item.role === 'human';
-  const st = item.state === 'done' ? 'done' : storyState(item);
+  const root = isThreadRoot(item);   // role-less: speaks for its creator (the planner) and reads as its thread
+  const st = item.state === 'done' ? 'done' : root ? threadStoryState(task, item) : storyState(item);
   const tone = STATE_TONE[st] || '';
   const inp = inputOf(item);
   const card = thread.card || {};
   const asker = human ? askerOf(task, item) : null;
-  const who = human ? (item.state === 'done' ? (asker.role || item.added_by || 'agent') + ' asked' : (asker.role || item.added_by || 'agent') + ' asks you') : item.role || 'agent';
-  const hue = ROLE_HUE[human ? asker.role : item.role] || 'var(--text-faint)';
+  const by = root ? threadRootRole(task, item) : item.role;
+  const hue = ROLE_HUE[human ? asker.role : by] || 'var(--text-faint)';
   const after = item.after || [];
   const decl = [];
   if (after.length) decl.push(html`<span key="after">after ${after.map((k, i) => html`<${Fragment} key=${k}>${i ? ', ' : ''}<a class="th-after" href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(k)}>${k}</a><//>`)}</span>`);
   if (item.template) decl.push(html`<span key="template">template ${item.template}</span>`);
-  const speaker = { person: false, name: human ? (asker.role || item.added_by || 'agent') : item.role || 'agent', hue, title: item.role || 'agent' };
+  const speaker = { person: false, name: human ? (asker.role || item.added_by || 'agent') : by || 'agent', hue, title: by || 'agent' };
   const badge = st === 'done' || st === 'running' || (human && st === 'you') ? null : { label: ITEM_MARK[st] || '○', cls: 'is-' + st, title: st };
   const chips = [];
   if (human) chips.push({ label: item.state === 'done' ? 'asked' : 'asks you', cls: 'is-ask' });
@@ -372,8 +390,9 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true }) {
     title: { text: inp.first },
     body: html`<${Nest} task=${task} item=${item} />
       ${inp.body || inp.constraints.length || (inp.refs || []).some((r) => r && r.type !== 'file') || inp.locked.length ? html`<${Brief} inp=${inp} itemKey=${item.key} taskId=${task.id} done=${st === 'done'} ctx=${ctx} />` : null}
-      ${includeOutput && (card.priorAttempts || []).length ? html`<div class="msg-priors">${card.priorAttempts.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
-      ${includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}`,
+      ${root ? html`<${ThreadOutcome} task=${task} item=${item} st=${st} ctx=${ctx} />` : null}
+      ${!root && includeOutput && (card.priorAttempts || []).length ? html`<div class="msg-priors">${card.priorAttempts.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
+      ${!root && includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}`,
   };
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
@@ -400,7 +419,8 @@ export function ItemView({ task, item, thread, composerReason, ctx }) {
   const keys = itemsOf(task).map((i) => i.key);
   const n = thread.messageCount;
   const blocks = thread.discussionBlocks;
-  const isRunning = item.state !== 'done' && storyState(item) === 'running';
+  // a thread root never puts an output of its own in the stream: its steps are its thread
+  const isRunning = item.state !== 'done' && !isThreadRoot(item) && storyState(item) === 'running';
   const outputInStream = !!thread.outputIsReply || isRunning;
   const story = blocks.some((b) => b.kind === 'child') ? storyItems(task) : null;
   const card = thread.card || {};

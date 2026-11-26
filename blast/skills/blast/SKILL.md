@@ -40,7 +40,7 @@ When invoked as `/blast $ARGUMENTS`:
    - Otherwise, do the item's work in this session and end it with `blast bb report <task> --item <key> --summary "<title>" [--point "..."]` (the summary is the commit message, a one-line title plus points; the harness records the diff; `--attach "..."` only for evidence that does not fit) (or `blast bb ask "<card title>" --questions '[...]'` when a person's decision would unblock it; each question carries `background` (why, evidence `file:line`), 2-4 `options` with a one-line `note`, and the `recommended` option, and the dashboard adds an Other input: it yields a `human` question card, the person may discuss it with `blast bb reply` and answers by reporting the card, and your item then resumes in this session with the answer; or `--blocked --reason "..."` when the success criterion cannot be met).
 
 4. **`new [title]` or `declare ...`:**
-   - Choose the right shape under **Putting work on the board** below (quick 1-item task via `blast bb add --new`, steps you file one at a time, or a planner you message or run with `--auto`).
+   - Choose the right shape under **Putting work on the board** below (quick 1-item task via `blast bb add --new ... --running`, steps you file one at a time, or a planner you message or start with `--running`).
    - Choose where it runs (**Where it runs** below): add `--worktree` or not. You decide this when filing; the planner never does.
    - Ask with one `AskUserQuestion` if the goal, the shape or the place is unclear.
 
@@ -66,15 +66,15 @@ its title (`t12 "Rename topics to tasks"`).
 ```bash
 blast bb ls [--all] [--tag t]                        # tasks; blocked and waiting-on-you first
 blast bb ls --items                                   # + one line per item (not dropped): state, role, key, title, elapsed, cost, blocked reason
-blast bb watch [TASK ..] [--until-idle] [--interval S] [--json]   # follow auto tasks: one line per item change/report/block/ask; --until-idle exits 0 idle, 4 if blocked or waiting on a person
-# ls/show/watch/set say 'start (or restart) blast-server' instead of 'the scheduler starts ...' when no live, current server runs auto tasks
+blast bb watch [TASK ..] [--until-idle] [--interval S] [--json]   # follow running tasks: one line per item change/report/block/ask; --until-idle exits 0 idle, 4 if blocked or waiting on a person
+# ls/show/watch/set say 'start (or restart) blast-server' instead of 'the scheduler starts ...' when no live, current server runs running tasks
 blast bb show <task> [--item k] [--full] [--all]     # items, states, reports, spend
-blast bb add --new "Title" --role R [--auto] [--worktree]   # a new 1-item task, no planner
-blast bb declare "Title" [--goal "..."] [--constraint "..."]... [--ref REF]... [--worktree] [--running]   # a draft by default (not started); --running: run=running, auto=false, so the items you add execute
-blast bb declare "Title" --goal "..." --auto [--max-cost 5] [--approve none|writes|all]  # run=running + auto: the harness wakes the planner itself
+blast bb add --new "Title" --role R [--running] [--worktree]   # a new 1-item task, no planner (director none)
+blast bb declare "Title" [--goal "..."] [--constraint "..."]... [--ref REF]... [--worktree] [--running]   # a draft by default (nothing runs); --running: run=running, its items execute and its planner is on duty
+blast bb declare "Title" --goal "..." --running [--max-cost 5] [--approve none|writes|all]  # the harness wakes the planner on start, on a drain and on each route stop
 blast bb add <task> "Title" --role R [--key k] [--after k1,k2] [--goal "..."] [--constraint "..."]... [--ref REF]...
-blast set <task> --run running                       # hand a task to the agents
-blast set <task> --auto on|off                       # wake the planner when the task drains or a route stops
+blast set <task> --run running                       # hand a task to the agents (its planner goes on duty)
+blast set <task> --director none|planner             # none: a person directs it (items run, then it waits); planner: the planner is back on duty
 blast bb msg <task> "<text>" [--fresh] [--ref REF]... # message the task's planner (@key points at an item's report)
 blast set <task> --run paused|running                # pause / resume: nothing new starts
 blast set <task> [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL] [--tag T] [--untag T]   # how it runs; no option shows it
@@ -110,17 +110,20 @@ blast bb add t15 "Add token parser" --role implementer --key parser --after map
 
 Choose who plans the next step:
 
-- **You, with the user:** `bb declare` (no planner), add one step, inspect, add the next.
-  Set `--run running` after the first step is on. A blocked item waits for a person to
-  `retry` or `drop` it.
+- **You, with the user:** `bb declare`, add one step, then `blast set <task> --director none`
+  and `--run running` (with `director: none` the planner never wakes; items run and the task
+  waits for you). Inspect, add the next. A blocked item waits for a person to `retry` or `drop` it.
 - **The planner, interactively:** message it with `blast bb msg <task> "<text>"`. The planner
   is one persistent item per task, created on the first message; it adds the next step(s),
   answers questions with a discussion-only REPORT, and never closes the task unless you ask.
   `@key` in the text points at an item's latest report.
-- **The planner, autonomously:** `blast set <task> --auto on` lets the harness wake the
-  planner whenever the task drains or a route stops (`--auto off` stops waking it). It
-  plans one phase, reports back, and asks you (`blast bb ask`) before closing.
-- **A quick item** (a bug, a chore): `blast bb add --new "Fix typo in README" --role implementer --auto`.
+- **The planner, autonomously:** a running task's planner is on duty: `bb declare ... --running`
+  (or `blast set <task> --run running`, or a first `blast bb msg`) and the harness wakes it on
+  start, when the task drains, and when a route stops (an explorer at `next: null`, a failed
+  review, a blocked item) even while other threads still run. `--director none` takes it off duty.
+  It plans one phase, reports back, and asks you (`blast bb ask`) before closing.
+- **A quick item** (a bug, a chore): `blast bb add --new "Fix typo in README" --role implementer --running`
+  (`director: none`, no planner turns; `--auto` is an alias of `--running`).
 
 Declare an item like a task when the title alone is ambiguous: `--goal "..."`
 for concise context (max 1500 chars; use short paragraphs or `- ` bullets of

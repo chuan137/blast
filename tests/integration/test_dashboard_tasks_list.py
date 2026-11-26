@@ -53,7 +53,7 @@ const search = {json.dumps(state.get("search", ""))};
 const els = {{'nav-view-tasks': {{}}, 'search-input': {{value: search}}, 'nav-count-tasks': {{}}}};
 const document = {{getElementById: id => els[id]}};
 const filteredTasks = () => TASKS_DATA;
-const taskLastActivity = t => t.last || 0, taskLabel = t => 'label', statusDot = s => 'dot-' + s;
+const taskLastActivity = t => t.last || 0, taskLabel = t => 'label', statusDot = t => 'dot-' + t.run;  // statusDot takes the task (format.js)
 const isBlocked = t => t.run !== 'closed' && (t.blocked || []).length > 0;
 const fmtFull = ts => 'T' + ts, shortAge = ts => ts + 's';
 const selectTask = () => 'select', setTasksShowAll = () => 'all';
@@ -79,7 +79,7 @@ def test_a_task_row_carries_what_the_sidebar_shows():
     assert row == {
         "id": "t_abc", "number": 7, "title": "Fix <b>it</b>",  # plain text: the component escapes it
         "tip": "Fix <b>it</b> · label · t_abc\nTags: x, y\nLast activity T100",
-        "dot": "dot-null", "active": True,
+        "dot": "dot-draft", "active": True,
         "waits": 1, "waitsTitle": "Waits for you: review", "runningTitle": "planner working",
         "mode": "", "items": 0, "links": [], "last": 100}
     assert res["fns"] == ["select", "all", "5s"]

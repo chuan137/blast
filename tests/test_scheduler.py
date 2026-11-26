@@ -1209,6 +1209,7 @@ def test_a_container_whose_branch_is_complete_is_closed_by_the_harness_with_the_
     assert grp["next_chosen"] == ["done"]
     [rep] = [e for e in _actions(eng, "t1", "REPORT") if e["item"] == "grp"]
     assert rep["author"] == "blast" and rep["returns"] == grp["form_values"]
+    assert rep["summary"] == ok                                             # the terminal child's takeaway
     assert item_state(state, "spare") == "dropped"                          # the staged leftover goes with the container
 
 
@@ -1319,13 +1320,13 @@ def test_respec_max_running_follows_and_sets_the_default_attempts(home):
     d.stop()
 
 
-# -- run vs auto (docs/design/interactive-planner.md §3.1, §3.3) -----------------------------------
+# -- run vs director (docs/design/interactive-planner.md §3.1, §3.3) -----------------------------------
 
 def test_a_declared_task_runs_its_explorer_then_waits_without_closing_or_waking_a_planner(home):
     eng = _eng(home, "alpha")
-    eng.declare_task(None, title="Interactive", run="running")
+    eng.declare_task(None, title="Interactive", run="running", director="none")
     state = eng.get_blackboard_state("t1")
-    assert (state["run"], state["auto"]) == ("running", False)
+    assert (state["run"], state["director"]) == ("running", "none")
     eng.add_items("t1", [_item("explore")], roles=ROLES, author="human")
     runner = FakeRunner(report=True)
     runner.release.set()
@@ -1375,7 +1376,7 @@ def test_a_started_draft_wakes_its_planner_once_then_waits(home):
     try:
         d.scan()
         assert runner.calls == []  # a draft runs nothing
-        eng.set_task_settings("t1", {"run": "running"})  # Start: auto stays off
+        eng.set_task_settings("t1", {"run": "running"})  # Start: the planner is on duty (director default)
         assert _wait(lambda: (d.scan() or True) and item_state(eng.get_blackboard_state("t1"), PLANNER) == "done")
         for _ in range(3):
             d.scan()
@@ -1384,4 +1385,50 @@ def test_a_started_draft_wakes_its_planner_once_then_waits(home):
     state = eng.get_blackboard_state("t1")
     assert [c[4].item for c in runner.calls] == [PLANNER]  # one step
     assert len([e for e in state["entries"] if e.get("action") == "WAKE"]) == 1
-    assert (state["run"], state["auto"]) == ("running", False)  # never back to draft
+    assert state["run"] == "running"  # never back to draft
+
+
+# -- branch-level wake and thread takeaways (docs/design/branch-routing-and-waterfall.md §3.3) -------
+
+def test_a_closed_thread_root_reports_its_terminal_childs_takeaway(home):
+    eng = _eng(home, "alpha")
+    eng.declare_task(None, title="Thread", run="running", director="none")
+    eng.add_items("t1", [Item("th", "Thread", None, next="done"),
+                         Item("ex", "Explore", EXPLORER, parent="th", next="fix", form=ANSWER),
+                         Item("fix", "Fix", EXPLORER, parent="th", staged=True, next="done", form=ANSWER)],
+                  roles=ROLES, author="human")
+    eng.report_item("t1", "ex", "Cause found.", roles=ROLES, form={"answer": "a"}, next_="fix")
+    eng.report_item("t1", "fix", {"title": "Fixed the race.", "points": ["lock added"]}, roles=ROLES,
+                    form={"answer": "b"}, next_="done")
+    d = Scheduler(home, runner=FakeRunner(), alive=DEAD).subscribe(_spec())
+    try:
+        d.scan()
+    finally:
+        d.stop()
+    [rep] = [e for e in _actions(eng, "t1", "REPORT") if e["item"] == "th"]
+    assert rep["summary"] == {"title": "Fixed the race.", "points": ["lock added"]}
+    assert sorted(rep["returns"]) == ["fix"]
+
+
+def test_a_thread_root_stays_open_when_its_step_stops_and_the_planner_is_woken_while_others_run(home):
+    eng = _eng(home, "alpha")
+    eng.declare_task(None, title="Threads", auto=True)
+    eng.add_items("t1", [Item("th", "Thread A", None, next="done"),
+                         Item("ex", "Explore A", EXPLORER, parent="th", form=ANSWER),
+                         Item("slow", "Thread B", EXPLORER, form=ANSWER)], roles=ROLES, author="human")
+    eng.report_item("t1", "ex", "Found the cause; next step unclear.", roles=ROLES, form={"answer": "a"})
+    stop = _actions(eng, "t1", "REPORT")[-1]["id"]
+    runner = FakeRunner()                                                   # slow stays running
+    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=2)) \
+        .subscribe(_director())
+    try:
+        d.scan()
+        d.scan()
+        state = eng.get_blackboard_state("t1")
+        assert item_state(state, "th") != "done"                            # next: null keeps the root open
+        [wake] = _actions(eng, "t1", "WAKE")
+        assert wake["why"]["kind"] == "route_stop" and wake["why"]["basis_id"] == stop
+        assert wake["why"]["stops"] == [{"key": "ex", "kind": "stopped"}]
+    finally:
+        runner.release.set()
+        d.stop()

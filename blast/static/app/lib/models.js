@@ -49,6 +49,7 @@ export function planNext(task) {
   }
   var ready = its.filter(function(i) { return i.state === 'ready'; });
   if (ready.length) return 'the scheduler starts ' + ready.map(function(i) { return escapeHtml(i.key); }).join(', ');
+  if (task.director === 'none') return its.length ? '' : 'add items with <code>blast bb add</code>';   // a person directs it
   if (!its.length) return task.kind === 'manual' ? 'add items with <code>blast bb add</code>' : 'the planner plans the task';
   if (task.idle) return 'the planner decides what comes next (' + escapeHtml(task.idle) + ')';
   return '';
@@ -97,7 +98,11 @@ function prependOutcome(html, out) {
 
 // opts: { total } the task's Changes total (/api/diff, null while it loads) for the Result card
 export function renderStoryBlock(task, b, opts) {
-  var it = b.it, st = storyState(it), role = it.role || 'agent', runs = b.runs, run = runs[runs.length - 1];
+  // a role-less thread root (docs/design/branch-routing-and-waterfall.md §2, stage C) speaks for its creator
+  // (the planner), reads as its thread's state and shows the thread's latest takeaway, rolled-up diff and replies
+  var root = B.isThreadRoot(b.it);
+  var it = b.it, st = b.st || (root ? B.threadStoryState(task, it) : storyState(it)), role = it.role || 'agent', runs = b.runs, run = runs[runs.length - 1];
+  var speaker = root ? B.threadRootRole(task, it) : role;
   var rep = lastOf(b.entries, 'REPORT'), blk = currentBlock(b.entries), reply = lastOf(b.entries.filter(function(e) { return !e.agent; }), 'HUMAN_REPLY');
   // An item that ran and wrote BLOCKED is auto-dropped when a director closes the task;
   // keep it as 'blocked' so the story shows what it hit instead of striking it through.
@@ -128,7 +133,10 @@ export function renderStoryBlock(task, b, opts) {
   var titleOf = function(summary) { return text(noTitle(summaryTitle(summary))); };
   var body = '', files = [], answer = null, resultTitle = '';
   var card = question && cardOpen(it);   // an open question with a form: its card is drawn in place of the output
-  if (st === 'running') {
+  if (root && st !== 'done' && st !== 'dropped' && st !== 'blocked') {
+    var latest = B.threadTakeaway(task, it);   // an open thread: its latest step's takeaway
+    body = latest ? titleOf(latest.summary) : '';
+  } else if (st === 'running') {
     var note = lastOf(b.entries.filter(function(e) { return !FOLDED[e.action]; }));
     body = note ? escapeHtml(noTitle(summaryTitle(note.summary))) : '';
     // a reopened item (a reply or resume) keeps its prior report above the live indicator until a newer note replaces it
@@ -142,6 +150,9 @@ export function renderStoryBlock(task, b, opts) {
     if (!isResult) body = isLogic ? escapeHtml(noTitle(summaryTitle(rep.summary))) : titleOf(rep.summary);
   } else if (st === 'blocked' && blk) {
     body = titleOf(blk.summary);
+  } else if (root && st !== 'dropped') {
+    var take = B.threadTakeaway(task, it);   // nothing closed it yet: the latest step's takeaway
+    body = take ? titleOf(take.summary) : '';
   } else if (question && st === 'done') {
     // an answered question: the REPORT's summary (above), else the person's last (plain) answer
     var ans = lastOf(b.entries.filter(function(e) { return e.action === 'HUMAN_REPLY' && !e.reject && !e.agent; }));
@@ -172,7 +183,7 @@ export function renderStoryBlock(task, b, opts) {
     // the item's cost comes from the stored fold (the total across its attempts), not summed from runs here
     if (typeof it.cost_usd === 'number' && it.cost_usd > 0) stats.push('$' + it.cost_usd.toFixed(3));
     if (runs.length > 1) stats.push(runs.length + ' attempts');
-  } else if (b.ts && st !== 'planned' && st !== 'you') {
+  } else if (b.ts && (b.threadStart || (st !== 'planned' && st !== 'you'))) {
     meta.push(fmtClock(b.ts));   // no run of its own (a report written outside a run): when it said it
   }
   var bad = run && run.outcome && run.outcome !== 'ok' && st !== 'done';
@@ -192,25 +203,25 @@ export function renderStoryBlock(task, b, opts) {
   if (link && !link.label && !link.note && !link.reply) link = null;
 
   // a done worker's semantic outcome (e.g. verdict=pass|fail) shows as a micro-icon inline before the `↳` text
-  var outcome = st === 'done' && !isResult && !isLogic ? storyOutcome(it) : null;
+  var outcome = st === 'done' && !isResult && !isLogic ? (root ? threadOutcome(it) : storyOutcome(it)) : null;
   if (outcome && body) body = prependOutcome(body, outcome);
   var qa = question && st === 'done' ? humanAnswerParts(it, rep) : null;
   var processing = question && st === 'done' ? askerProcessing(task, it, rep, b.entries) : '';
   var res = isResult ? resultParts(task, (opts || {}).total, entryFiles(rep), task.outcome) : null;
   return { kind: 'story', model: {
-    st: st, ready: isReady, staged: isStaged, result: isResult, res: res, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
+    st: st, ready: isReady, staged: isStaged, result: isResult, res: res, logic: isLogic, hue: ROLE_HUE[speaker] || 'var(--text-faint)',
     key: it.key, eid: 'item:' + it.key, tip: tip, anchors: (b.priorEntries || []).concat(b.entries).map(function(e) { return e.id || ''; }),
     running: st === 'running', mark: mark, stateTip: stateTip,
     title: isResult ? resultTitle || (role === 'planner' ? 'Result' : 'Result · ' + (it.title || it.key)) : (it.title || it.key),
     // a question is not an agent's work: its pill is the agent that asks, in front of the title
-    role: question ? '' : role, model: run ? runModelName(run) : (it.model || ''),
+    role: question ? '' : speaker, model: run ? runModelName(run) : (it.model || ''),
     ask: question ? { name: asker.role || '', hue: asker.role && ROLE_HUE[asker.role] || 'var(--text-sub)',
       verb: st === 'done' ? 'asked' : 'asks you' } : null,
     tag: question ? '' : isResult && resultTitle ? 'result' : tag || '', bad: bad ? run.outcome : '',
     meta: meta.join(' · '), stats: stats.join(' · '), bodyHtml: qa && qa.autoSummary ? '' : body, answer: answer,
     qaAnswers: qa ? qa.answers : null, processing: processing,
     actions: actionsModel,
-    diff: !isResult && it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
+    diff: !isResult && root ? threadDiff(it) : !isResult && it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
     files: files.map(fileModel), thread: link, outcome: outcome,
     embedded: (b.embedded || []).map(function(cb) { return renderStoryBlock(task, cb, opts).model; }),
@@ -222,6 +233,22 @@ export function renderStoryBlock(task, b, opts) {
       session: question ? asker.session : st !== 'running' ? runResumeCommand(run) : '',
     },
   } };
+}
+
+// A thread root's rolled-up diff (items_view `thread_git`: its steps' changes, summed), as a story block's `diff`;
+// the stat opens the task diff (no one step holds it). null when its steps changed nothing.
+export function threadDiff(it) {
+  var g = it && it.thread_git;
+  if (!g || !(g.files || []).length) return null;
+  return { item: '', files: plural(g.files.length, 'file'), added: g.added || 0, deleted: g.deleted || 0 };
+}
+
+// A done thread root's outcome icon: the verdict of its latest-reported done step (items_view `thread_verdict`)
+export function threadOutcome(it) {
+  var v = it && it.thread_verdict;
+  if (v === undefined || v === null || v === '') return null;
+  var s = formShowVal(v), tone = formTone('verdict', s);
+  return tone ? { k: 'verdict', v: s, tone: tone, icon: OUTCOME_ICON[tone] || '' } : null;
 }
 
 // ---- The Result card (docs/design/step-outputs-and-diff.md, Result card) -------------------------

@@ -36,7 +36,13 @@ work-item messages ITEM, DROP, RETRY, WAKE (the set is `MESSAGE_ACTIONS` in `bla
 over-budget closing turn, and the `summary` names the reason. A person's counterpart is `HUMAN_REPLY` on the
 same item (`blast bb msg`, `POST /api/tasks/message`). Both write the director's ITEM first when the task has
 none yet, in the same locked write, and both reopen it to `ready`. A `WAKE` whose `basis_id` the director's
-last `WAKE` already has writes nothing.
+last `WAKE` already has writes nothing. `why.kind` is `start`, `drained`, `stuck` or `over_budget` from
+`on_idle`; `route_stop` from `on_route_stop` (a branch stopped while the task still runs, `basis_id` the
+stop's record); or `thread_reply` (with `scope`: the thread root's key) when a person replies on a `role: None`
+thread root of a directed task, so the director's answer and the steps it adds with that `parent` stay in
+the thread. A `role: None` thread root stays open across such stops, closes only once a child chose
+`next: "done"` and no stop is left unrouted, and reopens when a new non-staged child is added under it
+([interactive-planner.md](interactive-planner.md) §3.3).
 The turn-based kinds (PROPOSE, SPIKE_RESULT, CRITIQUE, DECIDER_CHECK, COMPACT_SUMMARY), the
 ASK / APPROVE / RESOLVE / HOLD / RELEASE records and the TASK_SETTINGS and HARNESS_STEP events are
 not written and not read: `new_record` refuses them and no reader folds them.
@@ -72,21 +78,23 @@ A task is in exactly one state, `run`, kept in its `settings.json` beside the bo
 
 | `run` | meaning | entered by |
 |---|---|---|
-| `idle` | declared; nothing starts, so items can be added first | declaring with `--idle`; a person's `set --run idle` |
-| `running` | the scheduler starts ready items and pending director turns | declaring (the default); a person's `set --run running` |
+| `draft` | declared; nothing starts yet (`idle` in legacy files reads as `draft`) | `bb declare` (default); a person's `set --run draft` |
+| `running` | the scheduler starts ready items, comment turns, and pending director turns | `bb declare --running` (alias `--auto`); `bb add --new ... --running`; messaging a draft (`bb msg`); `set --run running` |
 | `paused` | nothing new starts; runs in flight finish | a person's `set --run paused` |
 | `closed` | the task has ended; nothing new starts; runs in flight finish | `RESOLVE_TASK`, and nothing else |
 
-`auto` (`true` / `false`, default `false`) is a second, independent setting. It decides whether `on_idle`
-wakes the director by itself when the task starts, drains or is stuck; it never changes what `run` allows.
-Only a person sets it (`declare --auto`, `blast set --auto on|off`, the dashboard's Auto control).
-A task that is `running` with `auto: false` waits for a person whenever it drains; it is never closed behind
-their back.
+`run` is the only lifecycle axis: there is no `auto` setting (removed in `t66`; `clean_settings` ignores a
+legacy `auto` key on disk). A `running` task with no `flow` and a `director` other than `"none"` is
+**directed** (`is_directed_task`): its director is on duty, so `on_idle` wakes it when the task starts, drains
+or is stuck, and `on_route_stop` wakes it when one branch stops (a blocked step, a failed review, a dead end,
+or a reactive `next: null`) while other items still run. `director: "none"` (written by `bb add --new`, or
+`blast set --director none`) means a person directs the task: it runs ready items and `next` chains, then
+waits. A person's message puts the planner back on duty. A task is never closed behind a person's back.
 
 While `run` is `closed`, the file also holds `outcome` (`RESOLVED`, `ABANDONED` or
 `BUDGET_LIMITED`): how the task ended. A closed task's file reads, for example,
-`{"run": "closed", "outcome": "BUDGET_LIMITED", "auto": false, "max_cost_usd": 70.0, "director": "planner"}`.
-The same file holds the knobs: `auto`, `max_cost_usd`, `max_attempts`, `director`, `models`.
+`{"run": "closed", "outcome": "BUDGET_LIMITED", "max_cost_usd": 70.0, "director": "planner"}`.
+The same file holds the knobs: `max_cost_usd`, `max_attempts`, `director`, `models`.
 
 - **The file is the truth; the board keeps the history.** Every write to `settings.json` is
   copied onto the board record that caused it: `TASK_CREATED` for the settings a task starts with,
@@ -102,13 +110,13 @@ The same file holds the knobs: `auto`, `max_cost_usd`, `max_attempts`, `director
   outcome `RESOLVED`.
 - **One way in, one way out.** Only `RESOLVE_TASK` enters `closed`, so a closing always has an
   outcome and a summary. `set --run closed` is refused, and so is a `RESOLVE_TASK` on a closed
-  task. Only a person leaves `closed`, with `set --run running|paused|idle` or the dashboard's
+  task. Only a person leaves `closed`, with `set --run running|paused|draft` or the dashboard's
   Resume: the same change that resumes a paused task.
 - **Readers ask the file only.** "Open" means `run != "closed"`; the scheduler starts work only when
-  `run == "running"`, and `on_idle` wakes the director by itself only when `auto` is also true. `/api/state` gives each task `run` and `outcome` (`null` unless closed).
+  `run == "running"`, and `on_idle` / `on_route_stop` wake the director by themselves only when the task is directed (`director != "none"`, no `flow`). `/api/state` gives each task `run` and `outcome` (`null` unless closed).
   `bb ls`, `bb show` and the dashboard label a closed task the same way: `closed · <OUTCOME>`.
 - **Removed:** the task field `status`, the value `EXPLORING`, `changes.status` on `TASK_UPDATED`,
-  the reopening branch of the fold, the dashboard's old derived `auto` (now the stored setting), and the turn budget
+  the reopening branch of the fold, the `auto` setting (the dashboard's `▶ Auto` / `⏸ Pause auto`, `blast set --auto`, the one-shot `start_wake`), and the turn budget
   (`budget_max_turns`), whose turn-based tasks are gone.
 
 ### Rules
@@ -120,8 +128,7 @@ The same file holds the knobs: `auto`, `max_cost_usd`, `max_attempts`, `director
   `settings.json`, never from the board (Task state and settings above).
 - Turn accounting, agent prompts, `bb show`, and anything "the board says" read only
   `kind == "msg"`. Filters key on `kind`, never on action lists.
-- `bb show` prints messages only; `bb show --all` interleaves events. A STEP_START event line
-  renders its step/stage/role/model, never an empty text.
+- `bb show` prints messages only; `bb show --all` interleaves events (`TASK_CREATED`, `TASK_UPDATED`, `AGENT_STARTED`, `AGENT_FINISHED`).
 - Dashboard: message cards from msgs; runs/steps panels from events.
 - Ref files are named after message ids (`refs/t1/t1.3-handoff.md`, stored at `tasks/t1/refs/t1.3-handoff.md`).
 
@@ -134,8 +141,8 @@ Choices made while implementing, beyond the design above:
   split by kind. Turn accounting, the stagnation rule and `get_task_turn_context` read
   `messages`. The board-wide `state["entries"]` maps every record id to its record.
 - **Numbers.** Every task is numbered when it is created (tN, or `number` in TASK_CREATED for
-  a hand-written id), so the NUMBER_TASKS alias record, `b_<8hex>` ids and the positional
-  `tN.k` fallback are gone; `blast bb number` stays as a command with nothing to do.
+  a hand-written id), so the NUMBER_TASKS alias record, `b_<8hex>` ids, `blast bb number`, and the positional
+  `tN.k` fallback are gone.
   Hand-written ids may not contain `#`. `declare_task` returns the TASK_CREATED id (`tN#1`);
   a task's first message is `tN.1`.
 - **Reading of earlier shapes removed.** The topic-era alias map (`upgrade_board_record`), the folding of

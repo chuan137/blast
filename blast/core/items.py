@@ -12,7 +12,7 @@ Record fields used (all messages on the task):
   BLOCKED     item, reason
   HUMAN_REPLY item, text, reject, fresh, open
                                       (``open``: a comment that only discusses)
-  WAKE        item, why, final        (the harness wakes the task's director item, ``auto`` tasks only)
+  WAKE        item, why, final        (the harness wakes the task's director item, directed tasks only)
   RETRY       item
   DROP        keys, reason
   AGENT_STARTED item             (an event: a run of the item began; on a ``human`` item, a comment
@@ -53,7 +53,7 @@ DIRECTOR_ROLES = ("planner", "chair")  # the roles of a task's one persistent di
 HUMAN_ROLE = "human"
 DEFAULT_MAX_ATTEMPTS = 3
 
-AUTO_TAG = "auto"  # the tag of a task the planner runs (``blast bb declare --auto``)
+AUTO_TAG = "auto"  # a retired tag: never a task tag (``blast bb declare --auto`` aliases ``--running``)
 CLOSED = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")  # the statuses that close a task
 REVIEW_VERDICTS = ("ENDORSE", "CHALLENGE")  # a reviewer item's verdict on the work it reviewed
 DEFAULT_PLANNER_AUTHOR = "claude-planner"
@@ -209,10 +209,10 @@ def is_runnable_task(t: Mapping[str, Any]) -> bool:
     return t.get("run") == "running"
 
 
-def is_auto_driven(t: Mapping[str, Any]) -> bool:
+def is_directed_task(t: Mapping[str, Any]) -> bool:
     """Whether ``on_idle`` may wake the task's director on its own (start, drained, stuck, over
-    budget): the task runs and its ``auto`` setting is on."""
-    return is_runnable_task(t) and bool(t.get("auto"))
+    budget): the task runs, is not a flow task and its ``director`` is not ``none`` (a person's)."""
+    return is_runnable_task(t) and not t.get("flow") and t.get("director") != "none"
 
 
 def is_director_item(item: Any) -> bool:
@@ -240,15 +240,16 @@ def _routes_done(task: Mapping[str, Any]) -> bool:
 
 def drained_waiting(task: Mapping[str, Any], running: Iterable[str] = ()) -> bool:
     """A runnable task parked waiting on a person to review/close or give the next step: it has
-    worker items, every one is done/dropped/staged (``why_idle == drained``), and either ``auto`` is
-    off or all activated routes explicitly reached ``next = done`` (so ``on_idle`` parks at Wait)."""
+    worker items, every one is done/dropped/staged (``why_idle == drained``), and either a person
+    directs it (no ``is_directed_task``) or all activated routes explicitly reached ``next = done``
+    (so ``on_idle`` parks at Wait)."""
     if not is_runnable_task(task) or not idle(task, running):
         return False
     items = items_of(_entries(task))
     workers = [k for k, it in items.items() if not is_director_item(it)]
     if not (workers and why_idle(task).kind == "drained"):
         return False
-    return (not task.get("auto")) or _routes_done(task)
+    return (not is_directed_task(task)) or _routes_done(task)
 
 
 def consecutive_auto_wakes(entries: Entries, key: str) -> int:
@@ -890,7 +891,14 @@ def item_changes(items: Mapping[str, Mapping[str, Any]], rec: Mapping[str, Any],
     if act == ITEM:  # the ITEM that adds the item: a later one of the same key changes nothing
         key = rec.get("key")
         new = isinstance(key, str) and not (items.get(key) or {}).get("state")
-        return {key: next_state(None, rec)} if new else {}
+        if not new:
+            return {}
+        out_ = {key: next_state(None, rec)}
+        root = items.get(rec.get("parent")) if isinstance(rec.get("parent"), str) else None
+        if root is not None and not root.get("role") and stored_state(root) == DONE \
+                and not rec.get("staged"):  # a follow-up step reopens its done thread root
+            out_[root["key"]] = {"result": None, "state": OPEN}
+        return out_
     activated: Dict[str, Dict[str, Any]] = {}
     if act == REPORT:  # write-time activation: the staged siblings its ``next`` points at open
         for k in rec.get("activates") or ():
@@ -989,6 +997,7 @@ class _Board:
     people see is ``stored_state`` plus the derived ready / waiting split."""
 
     def __init__(self, task: Mapping[str, Any], running: Iterable[str]):
+        self.task = task
         self.items = folded(task)
         self.running = set(running)
         self.held = held(task)
@@ -1032,10 +1041,18 @@ class _Board:
                 if self.state(k) == "ready" and it.get("role") and (it.get("final") or not self.over_budget)]
 
     def ready_containers(self) -> List[Item]:
-        """The ready items without a role: pure structure containers, which no agent runs; the
-        harness closes them once everything under them is done or dropped."""
+        """The ready items without a role whose branch is complete: pure structure containers (thread
+        roots), which no agent runs; the harness closes them (docs/design/branch-routing-and-waterfall.md
+        §3.3A). A root ``C`` is ready when everything under it is done or dropped; it closes only when
+        some done child chose ``done`` (``branch_returns``) and no child is an unrouted stop
+        (``thread_stops``): a reactive ``next: null`` or a failed review keeps it open for the director."""
         return [Item.from_record(it) for k, it in self.items.items()
-                if self.state(k) == "ready" and not it.get("role")]
+                if self.state(k) == "ready" and not it.get("role") and self._complete(k)]
+
+    def _complete(self, key: str) -> bool:
+        kids = [c for c in self.items.values() if c.get("parent") == key]
+        ends = any(stored_state(c) == DONE and DONE in _as_keys(c.get("next_chosen")) for c in kids)
+        return ends and not thread_stops(self.task, key, self.items)
 
 
 def board(task: Mapping[str, Any], running: Iterable[str] = ()) -> _Board:
@@ -1083,6 +1100,41 @@ def branch_returns(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
         if DONE in ends:
             out[k] = item_result(task, k)
     return out
+
+
+def _as_keys(v: Any) -> List[str]:
+    """A chosen ``next`` (a key, a list or nothing) as a list of keys."""
+    if not v:
+        return []
+    return [v] if isinstance(v, str) else [x for x in v if isinstance(x, str)]
+
+
+def waited_on(items: Mapping[str, Mapping[str, Any]]) -> Set[str]:
+    """The keys some item that is not dropped waits for (its ``after``): a done item they name is
+    consumed by its successor, so it is no stop of its route."""
+    return {a for it in items.values() if stored_state(it) != DROPPED for a in it.get("after") or ()}
+
+
+def unrouted(it: Mapping[str, Any], waits: Set[str]) -> bool:
+    """A done item whose route stops without a successor: its chosen ``next`` is empty (a reactive
+    ``next: null``, a dead end, a failed review routed to nothing) and no sibling waits for it."""
+    return stored_state(it) == DONE and not it.get("next_chosen") and it.get("key") not in waits
+
+
+def thread_stops(task: Mapping[str, Any], key: str,
+                 items: Optional[Mapping[str, Mapping[str, Any]]] = None) -> List[str]:
+    """The children of thread root ``key`` that stopped unrouted (``unrouted``) after the last item
+    was added under it: a stop the director (or a person) answered by adding follow-up steps under
+    the same parent is routed. While one is left the root stays open
+    (docs/design/branch-routing-and-waterfall.md §3.3A)."""
+    items = folded(task) if items is None else items
+    entries = _entries(task)
+    at = {r.get("id"): i for i, r in enumerate(entries)}
+    last_add = max((i for i, r in enumerate(entries) if r.get("action") == ITEM and r.get("parent") == key),
+                   default=-1)
+    waits = waited_on(items)
+    return [k for k, c in items.items() if c.get("parent") == key and unrouted(c, waits)
+            and at.get(c.get("result"), -1) > last_add]
 
 
 def yield_return(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:
@@ -1282,7 +1334,9 @@ def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mappi
     ``creator`` is the item whose report (or yield) creates the batch: only its own prefilled
     ``next`` containing ``done`` lets a new item say ``next: done`` (the new items' scope is the
     creator's own, so they are its siblings), except for ``yielding``: the children of a yield
-    are the creator's own, and ``done`` is how a branch ends.
+    are the creator's own, and ``done`` is how a branch ends. A step under a role-less thread root
+    may always say ``done`` (it ends its thread), and may be added under a done thread root, which
+    reopens (``item_changes``; docs/design/branch-routing-and-waterfall.md §3.3A).
     ``roles`` maps every known role to its ``RoleTraits``."""
     entries = _entries(task)
     board = items_of(entries)
@@ -1309,7 +1363,9 @@ def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mappi
             raise ItemRejected(f"item {it.key!r} is under {it.under!r}, which is no message of the task")
         if it.parent is not None and it.parent not in every:
             raise ItemRejected(f"item {it.key!r} has parent {it.parent!r}, which is no item of the task")
-        if it.parent is not None and states.get(it.parent) in (DONE, DROPPED):
+        root = it.parent is not None and every[it.parent].role is None
+        if it.parent is not None and states.get(it.parent) in (DONE, DROPPED) and not (
+                root and states.get(it.parent) == DONE):  # a done thread root reopens (item_changes)
             raise ItemRejected(f"item {it.key!r}: its parent {it.parent!r} is {states[it.parent]}")
         for a in it.after:
             if a in dropped:
@@ -1321,7 +1377,7 @@ def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mappi
                                    f"(parent {scope(a)!r}, not {it.parent!r}): after stays in one container")
         for t in next_targets(it.next):
             if t == DONE:
-                if not may_done:
+                if not (may_done or root):  # a step of a thread root may end its thread
                     raise ItemRejected(f"item {it.key!r}: only a next its creator prefilled with done may say done")
                 continue
             if t == it.key:
@@ -1420,7 +1476,7 @@ __all__ = [
     "DEFAULT_MAX_ATTEMPTS", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR", "DEFAULT_PLAN_LIMITS",
     "DEFAULT_STEP_ROLES", "DROP", "HUMAN_REPLY", "HUMAN_ROLE", "ITEM", "Item", "ItemLimits",
     "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "REPORT", "RETRY",
-    "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "held", "idle", "is_runnable_task", "is_auto_driven",
+    "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "held", "idle", "is_runnable_task", "is_directed_task",
     "consecutive_auto_wakes", "drained_waiting", "is_director_item", "DIRECTOR_ROLES", "WAKE", "blocked_by_tasks",
     "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
     "open_reply", "bind_form", "item_schema", "next_targets", "depth_of", "pending_reply", "validate_add", "waits_on_person", "why_idle",

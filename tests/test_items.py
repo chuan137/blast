@@ -537,12 +537,14 @@ def test_error_title_of_a_long_line_keeps_status_and_cause_with_balanced_bracket
         assert len(cut) <= limit and balanced(cut), (limit, cut)
 # -- run vs auto, and the wake count (interactive-planner.md §3.1) -------------------------------
 
-def test_runnable_and_auto_driven_split_run_from_auto():
-    from blast.core.items import is_auto_driven, is_runnable_task
-    assert is_runnable_task({"run": "running"}) and not is_auto_driven({"run": "running"})
-    assert is_auto_driven({"run": "running", "auto": True})
+def test_runnable_and_directed_split_run_from_director():
+    from blast.core.items import is_directed_task, is_runnable_task
+    assert is_runnable_task({"run": "running"}) and is_directed_task({"run": "running"})
+    assert is_directed_task({"run": "running", "director": "chair"})
+    assert is_runnable_task({"run": "running", "director": "none"}) and not is_directed_task({"run": "running", "director": "none"})
+    assert not is_directed_task({"run": "running", "flow": "f"})
     for run in ("draft", "paused", "closed"):
-        assert not is_runnable_task({"run": run}) and not is_auto_driven({"run": run, "auto": True})
+        assert not is_runnable_task({"run": run}) and not is_directed_task({"run": run})
 
 
 def test_consecutive_auto_wakes_count_since_a_persons_message():

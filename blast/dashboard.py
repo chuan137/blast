@@ -31,6 +31,7 @@ from .core.errors import TaskClosedError
 from .core.settings import (RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings,
                             model_roles, read_settings, write_settings)
 from .core.projects import PROJECT_ID_RE, TASK_DIR_RE, Project, resolve_task_ref
+from .agents.prompting import task_total
 from .agents.runs import run_summary, running_keys, runs_summary
 from .core.items import (
     HUMAN_ROLE,
@@ -96,8 +97,7 @@ def _new_task(r: Dict[str, Any]) -> Dict[str, Any]:
         "worktree": bool(r.get("worktree")),  # its items run in <root>/.worktrees/<task>
         "max_cost_usd": None,  # the settings file's (apply_settings): the cap on what its runs may spend
         "max_attempts": None,  # the file's: runs per item, over each item's own limit (None: theirs)
-        "auto": False,  # the settings file's: the harness wakes the director on its own
-        "director": None,  # "planner" | "chair" (settings file): the role that directs the task
+        "director": None,  # "planner" | "chair" | "none" (settings file): the role that directs the task (none: a person)
         "models": {},  # the file's: role -> the model its items run on unless they name one
         "title": r.get("title", r["task"]),
         "goal": r.get("goal") or "",
@@ -245,6 +245,36 @@ def work_item_counts(items: List[Dict[str, Any]]) -> Dict[str, int]:
     return {"done": sum(1 for i in work if i.get("state") == "done"), "total": len(work)}
 
 
+def _roll_up_threads(items: List[Dict[str, Any]], entries: List[Dict[str, Any]],
+                     stored: Mapping[str, Mapping[str, Any]]) -> None:
+    """Give each role-less thread root (docs/design/branch-routing-and-waterfall.md §3.3A) what its
+    thread adds up to: ``thread_git`` (``task_total`` over its descendants' diffs: ``files``, ``added``,
+    ``deleted``, ``steps``; None when nothing changed) and ``thread_verdict`` (the ``verdict`` of its
+    latest-reported done step that has one, else None). The root's own ``git`` stays its own (none), so
+    task-wide totals count each step once."""
+    at = {r.get("id"): i for i, r in enumerate(entries)}
+    reported = {r.get("item"): at[r.get("id")] for r in entries if r.get("action") == "REPORT"}
+    kids: Dict[Any, List[Dict[str, Any]]] = {}
+    for it in items:
+        kids.setdefault(it.get("parent"), []).append(it)
+
+    def below(key: str) -> List[Dict[str, Any]]:
+        out = []
+        for c in kids.get(key, []):
+            out += [c] + below(c["key"])
+        return out
+
+    for it in items:
+        if it.get("role"):
+            continue
+        desc = below(it["key"])
+        it["thread_git"] = task_total({c["key"]: c["git"] for c in desc if c.get("git")})
+        verdict = lambda c: (stored.get(c["key"], {}).get("form_values") or {}).get("verdict")  # noqa: E731
+        verdicts = sorted((c for c in desc if c.get("state") == "done" and verdict(c)),
+                          key=lambda c: reported.get(c["key"], -1))
+        it["thread_verdict"] = verdict(verdicts[-1]) if verdicts else None
+
+
 def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optional[str] = None) -> Dict[str, Any]:
     """A task's work items for the dashboard (docs/design/work-items.md, Reading the board):
     ``items`` in board order, each with its ``state`` (core.items), ``waits_for`` ("answer"
@@ -258,7 +288,8 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
     ``records`` holds the task's ITEM_UPDATED patches; ``entries`` leaves them out."""
     patches = [r for r in records if r.get("action") == "ITEM_UPDATED"]
     entries = [r for r in records if r.get("action") != "ITEM_UPDATED"]
-    task = {"entries": entries, "patches": patches, "max_cost_usd": meta.get("max_cost_usd"), "run": run}
+    task = {"entries": entries, "patches": patches, "max_cost_usd": meta.get("max_cost_usd"), "run": run,
+            "director": meta.get("director")}  # drained_waiting reads who directs the task
     items = items_of(entries)
     if not items:
         return {"items": [], "waiting_on_person": [], "blocked": [], "held": None, "idle": None, "drained_waiting": False,
@@ -298,10 +329,10 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
                     "yields": int(fit.get("yields") or 0), "stored": stored_state(fit),
                     "template": it.template, "form": _form_view(it, fit),
                     "git": git.get(key)})
+    _roll_up_threads(out, entries, stored)
     hold = next((r for r in reversed(entries)
                  if r.get("action") == TASK_UPDATED and (r.get("changes") or {}).get("run")), None)
     is_idle = meta.get("run") != "closed" and idle(task, running)
-    task["auto"] = bool(meta.get("auto"))
     return {"items": out, "drained_waiting": meta.get("run") != "closed" and drained_waiting(task, running),
             "work_item_counts": work_item_counts(out), "waiting_on_person": [i["key"] for i in out if i["waits_for"]],
             "blocked": [i["key"] for i in out if i["state"] == "blocked"],  # each waits for a retry or a drop
@@ -653,15 +684,15 @@ TASK_STATES = ("start", "pause", "resume")
 
 def task_config(project: Project, task: str, *, state: Optional[str] = None,
                 max_cost_usd: Any = None, max_attempts: Any = ..., models: Any = None, director: Any = ...,
-                add_tags: Any = None, remove_tags: Any = None, auto: Any = None, author: str = "human") -> Dict[str, Any]:
+                add_tags: Any = None, remove_tags: Any = None, author: str = "human") -> Dict[str, Any]:
     """A person's settings for one task, each change one record of the board.
 
-    ``state``: "start" makes it an auto task (the tag the scheduler looks for), "pause" holds it
+    ``state``: "start" runs it (``run: running``; its planner is on duty unless its director is none), "pause" holds it
     (nothing new starts; runs in flight finish), "resume" releases the hold. ``max_cost_usd``: the
     spend cap, a positive number. ``max_attempts``: runs per item, over each item's own limit
     (None: each item's own). ``models``: {role: model} the task's roles run on unless an item names
     one (a role left out or "" uses its default). ``add_tags`` / ``remove_tags``: tags to add and
-    remove (the auto tag is the task's start control, not a tag to edit). Everything is checked
+    remove (the retired auto tag is not a tag to edit). Everything is checked
     before anything is written.
     Returns the last record written; ValueError when a value is refused or nothing would change."""
     if not task:
@@ -677,8 +708,6 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
         raw["models"] = models
     if director is not ...:
         raw["director"] = director
-    if auto is not None:
-        raw["auto"] = auto
     changes = check_changes(raw)
     tags_add, tags_remove = [], []
     if add_tags or remove_tags:
@@ -687,7 +716,7 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
                 raise ValueError(f"{name} must be a list of tags")
         tags_add, tags_remove = normalize_tags(add_tags), normalize_tags(remove_tags)
         if AUTO_TAG in tags_add or AUTO_TAG in tags_remove:
-            raise ValueError(f"the {AUTO_TAG!r} tag is the task's start control: use start, not a tag")
+            raise ValueError(f"the {AUTO_TAG!r} tag is retired: start a task with state=start, not a tag")
         both = sorted(set(tags_add) & set(tags_remove))
         if both:
             raise ValueError(f"tag(s) both added and removed: {', '.join(both)}")
@@ -709,21 +738,18 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
         except ValueError:
             if not changes and state is None:
                 raise
-    started: Dict[str, Any] = {}  # the diff of a draft -> running start (it may get its one start WAKE)
     if changes or state is not None:
         def build_settings(meta, label, records):
             current = read_settings(project.dir, task)
             apply_settings(meta, current)
             now = {"run": meta["run"], "max_cost_usd": meta.get("max_cost_usd"),
                    "max_attempts": meta.get("max_attempts"), "models": meta.get("models") or {},
-                   "director": meta.get("director"), "auto": bool(meta.get("auto"))}
+                   "director": meta.get("director")}
             want = dict(changes)
-            if changes.get("auto") is True and now["run"] == RUN_DRAFT and state is None:
-                want["run"] = RUN_RUNNING  # auto on starts a draft
             if state is not None:
                 run = now["run"]
-                if state == "start" and (run == RUN_PAUSED or (run == RUN_RUNNING and now["director"])):
-                    raise ValueError("the task already runs automatically" if run == RUN_RUNNING
+                if state == "start" and run in (RUN_PAUSED, RUN_RUNNING):
+                    raise ValueError("the task already runs" if run == RUN_RUNNING
                                      else "the task is paused: resume it")
                 if state == "pause" and run != RUN_RUNNING:
                     raise ValueError("the task is already paused" if run == RUN_PAUSED else
@@ -733,26 +759,16 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
                 if state == "resume" and run not in (RUN_PAUSED, RUN_CLOSED):
                     raise ValueError("the task is not paused or closed")
                 want["run"] = RUN_PAUSED if state == "pause" else RUN_RUNNING
-                if state == "start":
-                    want["director"] = changes.get("director") or now["director"] or "planner"
             # only what differs is a change (a save of an unchanged form writes nothing)
             diff = {k: v for k, v in want.items() if now.get(k) != v and not (v is None and now.get(k) in (None, {}))}
             if not diff:
                 raise ValueError("nothing to change")
-            if now["run"] == RUN_DRAFT and diff.get("run") == RUN_RUNNING:
-                started.update(diff)
             fields = {"author": author, "changes": diff}
             note = {"start": "Started: the planner runs it", "pause": "Paused", "resume": "Resumed"}.get(state)
             if note:
                 fields["reason"] = note
             return EVENT, TASK_UPDATED, fields, lambda: write_settings(project.dir, task, merge_settings(current, diff))
         last = _append_action(project, task, build_settings)
-        if started:  # same as set_task_settings: an empty non-auto draft wakes its director once
-            from .core import BlastEngine
-            eng = BlastEngine(str(project.dir.parent.parent), project=project.id)
-            role = eng._start_wake_role(eng.get_blackboard_state(task), started)
-            if role:
-                eng.start_wake(task, role)
     return last
 
 

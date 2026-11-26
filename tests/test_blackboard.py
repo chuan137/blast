@@ -47,7 +47,7 @@ def test_declare_task_bookend_and_exist_ok(engine):
     state = engine.get_blackboard_state(tid)
     assert state["task"] == tid
     assert "budget_max_turns" not in state and "status" not in state
-    assert state["run"] == "draft" and state["auto"] is False and state["outcome"] is None
+    assert state["run"] == "draft" and "auto" not in state and state["outcome"] is None
 
 
 def test_tags_replay_from_declare_and_tag_entries(engine):
@@ -1089,3 +1089,52 @@ def test_a_final_bare_wake_closes_budget_limited_but_not_resolved(engine):
         engine.report_item(tid, "planner", "Done.", roles=ITEM_ROLES, author="claude-planner", close="RESOLVED")
     engine.report_item(tid, "planner", "Spent.", roles=ITEM_ROLES, author="claude-planner", close="BUDGET_LIMITED")
     assert engine.get_blackboard_state(tid)["outcome"] == "BUDGET_LIMITED"
+
+
+# -- branch routing: hold reports and thread replies (branch-routing-and-waterfall.md §3.3B-C) -------
+
+def test_a_woken_director_may_hold_with_a_summary_only_report_while_other_items_run(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("ex"), _it("slow")], roles=ITEM_ROLES, author="human")
+    engine.report_item(tid, "ex", "found it", roles=ITEM_ROLES, form={"findings": "x"})
+    engine.wake_director(tid, "planner", {"kind": "route_stop", "blocked": [], "basis_id": "x"})
+    engine.report_item(tid, "planner", "Hold ex until slow lands.", roles=ITEM_ROLES, author="claude-planner")
+    t = engine.get_blackboard_state(tid)
+    assert item_state(t, "planner") == "done" and item_state(t, "slow") == "ready"
+
+
+def test_a_reply_in_a_thread_root_wakes_the_planner_scoped_to_it(engine):
+    tid = _items_task(engine)
+    engine.add_items(tid, [_it("th", role=None), _it("ex", parent="th")], roles=ITEM_ROLES, author="human")
+    rid = engine.reply_task(tid, "Also check the linter.", item="th")
+    t = engine.get_blackboard_state(tid)
+    reply = next(e for e in t["entries"] if e["id"] == rid)
+    assert reply["open"] is True                                         # a comment: the root's state stays
+    [wake] = [e for e in t["entries"] if e.get("action") == "WAKE"]
+    assert wake["item"] == "planner" and wake["why"]["kind"] == "thread_reply"
+    assert wake["why"]["scope"] == "th" and wake["why"]["basis_id"] == rid
+    assert "linter" in wake["why"]["reply"]
+    assert item_state(t, "planner") == "ready" and item_state(t, "th") == "waiting"
+    # the answer may be text only, and its steps go under the thread
+    engine.report_item(tid, "planner", "Adding a linter check.", roles=ITEM_ROLES, author="claude-planner",
+                       items=[_it("lint", parent="th")])
+    assert items_of(engine.get_blackboard_state(tid)["entries"])["lint"].parent == "th"
+
+
+def test_a_reply_in_a_thread_root_of_a_person_directed_task_wakes_nobody(engine):
+    engine.declare_task(None, title="Solo", director="none")
+    engine.add_items("t1", [_it("th", role=None), _it("ex", parent="th")], roles=ITEM_ROLES, author="human")
+    engine.reply_task("t1", "Note this.", item="th")
+    assert not [e for e in engine.get_blackboard_state("t1")["entries"] if e.get("action") == "WAKE"]
+
+
+def test_a_message_on_a_running_director_none_task_puts_the_planner_on_duty(engine):
+    from blast.core.items import is_directed_task
+    engine.declare_task(None, title="Chore", director="none")
+    engine.set_task_settings("t1", {"run": "running"})
+    assert not is_directed_task(engine.get_blackboard_state("t1"))
+    engine.message_planner("t1", "Plan the cache.")
+    t = engine.get_blackboard_state("t1")
+    assert t["run"] == "running" and t["director"] != "none" and is_directed_task(t)
+    changes = [e["changes"] for e in t["events"] if e["action"] == "TASK_UPDATED"]
+    assert changes[-1] == {"director": None}

@@ -49,7 +49,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 | 状态 | 含义 | 何时就绪（`ready`） |
 | --- | --- | --- |
 | `staged` | 预建的分支项，尚未被上游 `next` 激活 | 不参与调度；被 `next` 指中后变为 `open` |
-| `open` | 已激活（入口项创建即 `open`，父项 `yield` 后退回 `open`） | 当 `after` 全 `done` 且名下已激活子项（`state != staged`）全 `done`/`dropped` 时：有 `role` 则变为 `ready`；无 `role` 的纯结构容器直接由 harness 机械收尾 |
+| `open` | 已激活（入口项创建即 `open`，父项 `yield` 后退回 `open`） | 当 `after` 全 `done` 且名下已激活子项（`state != staged`）全 `done`/`dropped` 时：有 `role` 则变为 `ready`；无 `role` 的线程根（thread root）仅在某个 `done` 子项选了 `done`、且名下没有 `blocked` 或未路由的停顿时才由 harness 机械收尾（§6.3） |
 | `running` | 正在执行 | — |
 | `done` | 已 `report` 填完表 | — |
 | `blocked` / `dropped` | 错误阻断 / 收尾时被清理的未激活分支 | — |
@@ -70,7 +70,8 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 - **新项（`session` 为空）就绪** $\to$ **启动新 session**。
 - **父项就绪（名下已激活子项全部 `done` 或 `dropped`）**：调度器收集名下走到 `done` 的终点项的结果 `{child_key: {summary, refs, form}}`（形状见 §4「记录字段与表单字段」；中间过渡项和 `dropped` 项不返回），作为本次 `yield` 的返回值交回给 `parent`：
   - **若 `parent` 有 `role`（agent 自己 `yield` 开的分支）**：`parent.session` 已存在，直接 **`--resume` 唤醒父项的老 session**，把返回值喂给它接着填自己的表（这次恢复不扣 `attempts`，由 `max_yields` 防止无限循环）。
-  - **若 `parent` 无 `role`（planner/flow 建的纯结构分组容器）**：不跑 agent，harness 直接把返回值作为容器的输出，把容器标为 `done` 并继续沿容器的 `next` 往前走。
+  - **若 `parent` 无 `role`（planner/flow 建的线程根 / 分组容器）**：不跑 agent。只有当至少一个 `done` 子项的 `next_chosen` 含 `done`，且没有子项 `blocked`、`verdict=fail` 未答复、`next` 落空，或 `done` 但 `next` 为空又无人 `after` 它（未路由的停顿）时，harness 才把返回值作为容器输出、标为 `done`，并在其 `REPORT` 上汇总终点子项的 `summary`、子项 diff 统计和终点 `verdict`，再沿容器的 `next` 往前走。否则线程根保持 `open`，由 `on_route_stop` 唤醒 director 在同一 `parent` 下追加后续步骤。
+  - **线程根重开**：线程根的子项总可预填 `next: done`（结束本线程）；在已 `done` 的线程根下新增非 `staged` 子项时，线程根自动重开为 `open`，直到新链再次走到 `done`。
   - **若 `parent` 为空（顶层路线走到 `done`）**：这条顶层路线结束，等整个任务空闲时由 `on_idle` 收尾关闭。
 
 ### 3.4 提问、审批与评论回合
@@ -114,7 +115,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 - **`REPORT.form` 只含角色字段**：创建者预填值叠加执行者填的值，形成不可变快照。`next` 的 `{choice: next}` 映射因此只在角色字段里找选项值，不会误读记录字段。
 - **项的结果只有一种形状**：`{summary: {title, points}, refs, form}`（交给 agent 的 prompt 里另加 `git`）。上游 `after` 项的结果、`yield` 返回给父项的结果、无 `role` 容器的 `returns`（`{child_key: {summary, refs, form}}`）都用它。纯提问的回答只在 `summary` 里，所以返回值必须带上 `summary`。
 - **零字段表单**：`planner@1`、`human@1` 没有角色字段，report 时 `form` 为 `{}`，结果完全由 `summary` 和 `refs` 承载；看板、CLI 和 prompt 照常显示，只是没有字段行。
-- **提示语各只有一处**：agent 怎么写 `summary`（`--summary` + `--point`）只写在 `worker_common.md` 的说明里；问题卡说明框的提示语由卡片提供。模板不携带 `summary` 的 label。
+- **提示语各只有一处**：agent 怎么写 `summary`（`--summary` + `--point`）只写在 `PROTOCOL.md` / `WORKER.md` 的说明里；问题卡说明框的提示语由卡片提供。模板不携带 `summary` 的 label。
 - **不保留 Generation 1 读取兼容**：旧的 `TASK_CREATED.target`、`ITEM.payload`、纯字符串 `summary` 及表单内的保留字段由 Generation 2 cutover 归档隔离（见 [`projects.md`](projects.md) §4.11 与 [`projects-plan.md`](projects-plan.md) Phase 3），新代码只读写统一后的结构。
 
 ### 角色模板
@@ -134,8 +135,8 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 **1. 线性流水线与返工（`explore → implement → review`）**
 - `explore`（预填 `next=implement`） $\to$ `implement`（预填 `next=review`） $\to$ `review`（预填 `next={pass: merge, fail: null}`）。
-- `review` 发现漏了并发，有三种自然走法：
-  - **走 `yield`（就地返工）**：`review` 直接 `yield` 一个 `review/fix` 子项（`role=implementer, next=done`）；修完后自动唤醒同一个 `review` 的老 session 复查，通过后再 `report` 填 `verdict=pass` 自动激活 `merge`。
+- `review` 发现漏了并发，有两种自然走法：
+  - *(不走 `yield`：`explorer` / `reviewer` 从不跨角色 `yield` `implementer` 子项；返工由 director 路由。)*
   - **走 `next`（同级往后）**：`review` 在 `report` 时填 `verdict=fail`，并顺手新建同级 `fix`（预填 `next=review-2`）和 `review-2`（预填 `next={pass: merge, fail: null}`），覆盖 `next=fix`。预建的 `merge` 一直处于 `staged`，等 `review-2` 通过后激活。
   - **交回 planner**：`review` 只填 `verdict=fail` 不改 `next`，映射自动得出 `next=null`，交由 harness 唤醒 planner 处理。
 
@@ -178,16 +179,16 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 删掉 `TaskHandler` 协议、`TASK_HANDLERS` 注册表、`Planned` / `Fixed` / `Manual` 三个类和 `_human_idle`，收成单个 `on_idle(task)`（内部自己调 `why_idle(task)`，保留 `max_directors` 和 `basis_id` 防重）。
 
-**两个互相独立的设置**（`settings.json`）：
+**单一生命周期轴**（`settings.json`；`auto` 设置已删除，旧文件里的 `auto` 被 `clean_settings` 忽略）：
 
-- `run`（`idle` / `running` / `paused` / `closed`）：调度器是否执行就绪的工作项和待处理的 director 回合。`bb declare` 默认 `running`，`--idle` 先不执行。
-- `auto`（`false` / `true`，默认 `false`）：`on_idle` 是否自动唤醒 director。`--auto` 或 `blast set --auto on|off`。
+- `run`（`draft` / `running` / `paused` / `closed`；旧文件中的 `idle` 读作 `draft`）：调度器是否执行就绪的工作项和待处理的 director 回合。`bb declare` 默认 `draft`（`--running`（别名 `--auto`）或首次发消息 `bb msg` 启动为 `running`）。
+- `director`（`planner` / `chair` / `none`）：`running` 且非 flow、`director != "none"` 的任务即为 **directed**（`is_directed_task`），其 director 自动值守；`none` 表示由人指挥（就绪项和 `next` 链照跑，跑完停下等人）。`bb add --new ... [--running]` 写入 `director: "none"`；人发消息会把 `none` 改回 `planner`。
 
 **一个常驻 director 项**：每个任务至多一个 director 项，key 就是角色名（`planner` 或 `chair`），第一次被用到时才创建（人发消息，或 `on_idle` 唤醒）。不再生成 `planner@init` / `planner@replan-N`。人发的消息是 `HUMAN_REPLY`（`blast bb msg`、`POST /api/tasks/message`），harness 的唤醒是 `WAKE` 消息（带 `why`、`final`，同一 `basis_id` 幂等）；两者都让该项回到 `ready` 并续用同一会话。从未发过消息的任务不会有 director 项。
 
 `on_idle` 决策表（所有任务共用一张）：
 
-| `idle` 原因 | flow 任务 | `auto: false`（交互，默认） | `auto: true`（自主） |
+| `idle` 原因 | flow 任务 | 人指挥（`director: none`） | directed（`is_directed_task`） |
 | --- | --- | --- | --- |
 | 超预算 | 关闭（`BUDGET_LIMITED`） | `Wait`，等人加预算或结项 | `Wake(final)` 收尾（达唤醒上限则关闭为 `BUDGET_LIMITED`） |
 | director 项 `blocked` | - | `Wait` | `Wait` |
@@ -197,13 +198,14 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 | 尚无任何项 | 生成 flow 初始项 | `Wait`，等人加项或发消息 | `Wake(start)` |
 
 - **非 flow 任务永远不会被 `on_idle` 静默关成 `RESOLVED`**：worktree 分支不会自动合并，结项总是明确的决定（人点 Close / `bb resolve`、人要求下的 `--close`，或确定性的 flow）。
-- **`auto: false` 从不自动唤醒 director**，但仍能按需多步驱动：固定的 `next` 链由 harness 跑完后停在 `Wait`；自适应循环由 director 调 `blast bb yield`，子项结束后调度器自动恢复它（即使 `auto: false`），最后不带 `--close` 汇报。
-- **director 的 `REPORT` 规则**：回应人的消息时可以只讨论，也可以加项、`--retry`、`--drop`、`yield` 或 `ask`；回应 `WAKE` 时必须带 `--items`、`--retry`、`--close` 或 `yield` / `ask`；裸 `WAKE` 回合不能 `--close RESOLVED`（要么 yield 一张 `human` 确认卡，要么加下一步），`BUDGET_LIMITED` 和 `ABANDONED` 仍可。
+- **人指挥的任务从不自动唤醒 director**，但仍能按需多步驱动：固定的 `next` 链由 harness 跑完后停在 `Wait`；director 回应人的消息时 `yield` 的子项结束后，调度器自动恢复它，最后不带 `--close` 汇报。
+- **支线级唤醒 `on_route_stop`**：`on_idle` 只在整个任务空闲时调用；任务未空闲时，若某个 `parent` 为空或为 `open` 线程根的工作项出现 director 上次运行后未见过的停顿（`blocked`、`verdict=fail`、`next` 落空，或 `done` 但 `next_chosen` 为空且无人 `after` 它），directed 任务在 director 空闲、未超预算、未达 `max_directors` 时立即 `Wake(route_stop)`（`basis_id` 为最新停顿记录），不必等慢支线或待审批卡。见过的停顿不会重复唤醒。
+- **director 的 `REPORT` 规则**：回应人的消息时可以只讨论，也可以加项、`--retry`、`--drop`、`yield` 或 `ask`；回应 `WAKE` 时必须带 `--items`、`--retry`、`--close` 或 `yield` / `ask`（`route_stop` 唤醒且其他线程仍在跑时，允许只带摘要的 hold `REPORT`）；裸 `WAKE` 回合不能 `--close RESOLVED`（要么 yield 一张 `human` 确认卡，要么加下一步），`BUDGET_LIMITED` 和 `ABANDONED` 仍可。
 - **计数**：连续无人干预的 `WAKE` 受 `DEFAULT_LIMITS.directors` 约束；人的消息清零该计数，也不占 `max_attempts`。每个新的 `HUMAN_REPLY` / `WAKE` 回合重置 `yields` 计数。
 
-**director 设置**：任务设置（`settings.json` 的 `director`，`"planner"` 或 `"chair"`；`blast set --director planner|chair|none`，`/api/tasks/config` 的 `director` 字段）决定谁接管。有效 director 角色：设置里的 `director`；否则任务里有 `chair` 项而没有 `planner` 项时为 `chair`；否则 `planner`。flow 任务不用 director。
+**director 设置**：任务设置（`settings.json` 的 `director`，`"planner"`、`"chair"` 或 `"none"`；`blast set --director planner|chair|none`，`/api/tasks/config` 的 `director` 字段）决定谁接管。有效 director 角色：设置里的 `director`；否则任务里有 `chair` 项而没有 `planner` 项时为 `chair`；否则 `planner`。flow 任务不用 director。
 
-**Dashboard**：时间线底部固定的 `#item-dock` 里是常驻的任务 Composer（给 planner 发消息，支持 `@item` / `[[ref]]`），底栏带一个播放 / 暂停控件：`▶ Auto` / `⏸ Pause auto`（`/api/tasks/config` 的 `auto`）、`Pause` / `▶ Resume`（`state`）、全部完成时的 `Close`。`auto` 只由人切换，harness 从不替人开关。
+**Dashboard**：时间线底部固定的 `#item-dock` 里是常驻的任务 Composer（给 planner 发消息，支持 `@item` / `[[ref]]`），底栏带单轴 `run` 控件，每个 `run` 状态一个按钮：`draft` 时 `▶ Start`，`running` 时 `⏸ Pause`，`paused` 时 `▶ Resume`，`closed` 时 `Resume`。当活跃步骤全部完成等待人验收时，主时间线末尾渲染可展开的 `ChangesCard`（`Review` / `Commit` / `Merge` / `Close`）。harness 从不替人改 `run` 或 `director`（人发消息让 `none` 任务的 planner 上岗除外）。（单轴 `run`、线程根收尾/重开与 `on_route_stop` 的来由见 [branch-routing-and-waterfall.md](branch-routing-and-waterfall.md)。）
 
 *(因为只有创建者预填的 `next` 包含 `done` 的终点项才能结项，中间项及其顺手新建的后续项都不能私自选 `done`，这里不再需要特判 `reviewer` 角色。)*
 

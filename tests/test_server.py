@@ -362,14 +362,14 @@ def test_post_tasks_message_to_a_paused_task_is_409(start_server, tmp_path):
     assert code == 409 and "paused" in res["error"]
 
 
-def test_post_tasks_config_toggles_auto(start_server, tmp_path):
+def test_post_tasks_config_sets_the_director_and_ignores_auto(start_server, tmp_path):
     srv, eng = _task_server(start_server, tmp_path)
-    assert _api(srv, "/api/tasks/config", {"task": "t1", "auto": True})[0] == 200
-    assert eng.get_blackboard_state()["tasks"]["t1"]["auto"] is True
-    assert _api(srv, "/api/tasks/config", {"task": "t1", "auto": True})[0] == 400  # no change
-    assert _api(srv, "/api/tasks/config", {"task": "t1", "auto": "yes"})[0] == 400
-    assert _api(srv, "/api/tasks/config", {"task": "t1", "auto": False})[0] == 200
-    assert eng.get_blackboard_state()["tasks"]["t1"]["auto"] is False
+    assert _api(srv, "/api/tasks/config", {"task": "t1", "director": "none"})[0] == 200
+    assert eng.get_blackboard_state()["tasks"]["t1"]["director"] == "none"
+    assert _api(srv, "/api/tasks/config", {"task": "t1", "director": "none"})[0] == 400  # no change
+    assert _api(srv, "/api/tasks/config", {"task": "t1", "director": "boss"})[0] == 400
+    assert _api(srv, "/api/tasks/config", {"task": "t1", "auto": True})[0] == 400  # gone: nothing to change
+    assert "auto" not in eng.get_blackboard_state()["tasks"]["t1"]
 
 
 def test_post_tasks_commit_and_merge_worktree_end_to_end(start_server, tmp_path):

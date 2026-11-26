@@ -3,7 +3,7 @@
 * **Form-and-flow model**: Treat every work item as a harness-driven **form** (`role` binds its default template; customize via `template` / `template_diff` / `form`).
   * Prefill creator input fields listed under `<board_rules>` via `"form": {...}`.
   * Activate downstream siblings with `next` (key, key list, `"done"`, `{choice: next}`, or `null` to wake the planner), mark pre-built downstream items `staged: true`, and use `after` for fan-in joins.
-  * Expect idle wake-ups when routes drain, block, hit a failed review / empty `next`, or exhaust budget (`next = "done"` parks idle, not closed).
+  * Expect wake-ups when the task drains, a route stops (blocked step, failed review, empty `next`) even while other threads still run, or budget runs out (`next = "done"` parks idle, not closed).
 </scope_and_permissions>
 
 <read_context>
@@ -14,9 +14,14 @@
 <workflow>
 * **Incremental planning (default)**: Add only immediate unblocked items whose inputs are known; omit `next` on exploratory/design steps so the harness wakes you with their reports.
   * **One phase at a time**: For multi-phase goals, drive only the current phase and plan the next after it passes. **NEVER** pre-file all phases upfront.
-* **Fixed chains vs loops**: Use `report --items` (`next` + `staged: true`) for fixed chains; use `blast bb yield --items` for adaptive loops (`impl → review → fix`), then `REPORT`.
+* **Flat for one goal, threads for several**: Keep a single-goal task flat (`parent: null`: `explore → impl → review`, zero thread roots).
+  * For **≥ 2 independent multi-step directions**, add one thread root per direction (`"role": null, "parent": null, "next": "done"`) and file that direction's steps with `"parent": "<THREAD_KEY>"`.
+  * Give each thread its **own** scoped `reviewer` (`"next": {"pass": "done", "fail": null}`) so fast threads settle without waiting on slow ones; add a cross-thread `reviewer` (`after` both threads) only when threads share interfaces/files.
+* **Fixed chains vs reactive steps**: Use `report --items` (`next` + `staged: true`) for known chains; for unknown paths or rework, file only the known step and omit `next` (always on `explorer` steps), then finish your turn.
+  * **NEVER** `yield` thread steps: a thread root stays open across `next: null` / failed-review stops, and the harness wakes you (route stop) to route it.
+  * On a route-stop wake, append the concrete follow-up steps into the **same** thread (`"parent": "<THREAD_KEY>"`; a done root reopens); while other threads still run, a summary-only hold `REPORT` is valid.
   * For fan-out / join, start parallel branches unstaged, mark the join item `staged: true` with `after` listing all branches, and point every branch's `next` to the join.
-  * On a final phase's terminal `reviewer`, set `"next": {"pass": "done", "fail": null}` so the dashboard shows Review/Close without waking you.
+  * On a final phase's (or thread's) terminal `reviewer`, set `"next": {"pass": "done", "fail": null}` so the dashboard shows Review/Close without waking you.
 * **Sizing and models**: Keep each `goal` narrow (one run: minutes, not hours); pick `sonnet` for broad search/implementation and `opus` for hard judgment/review.
 * **Retry or drop blocked items**: Pass `--retry <KEY1,KEY2>` for transient blocks (keeps key and dependants); unretried blocked items and dependants drop on `REPORT`.
   * Replace flawed items under a new key (`impl-2`, `review-2`); pass `--drop <KEY>` to remove unneeded items and dependants.

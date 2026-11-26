@@ -547,6 +547,8 @@ _WHY = {
     "drained": "Every item of the task is done or dropped.",
     "stuck": "The route stopped (blocked items or an empty next, below) and needs your decision.",
     "over_budget": "The task has spent its budget.",
+    "route_stop": "A step stopped (blocked, a failed review or an empty next, below) while other items still run.",
+    "thread_reply": "A person replied inside a thread (below); answer them there.",
 }
 
 _REPORT = {
@@ -560,6 +562,11 @@ _REPORT = {
               "again as it is (it keeps its key and its dependants). Every blocked item you do not retry is "
               "dropped, with its dependants, when the REPORT is written: add replacement or fix items with "
               "`--items`. Or `--close` the task."),
+    "route_stop": ("Route only the stopped thread: add its next steps with `--items` under the same `parent`, "
+                   "`--retry KEY` a blocked item, or post a summary-only REPORT that holds it while the other "
+                   "items run. Every blocked item you do not retry is dropped with its dependants."),
+    "thread_reply": ("Answer the person in the thread: a summary-only REPORT is valid. Steps you add for it take "
+                     "`parent` = the thread's key, so they stay in that thread. Do not `--close` unless asked."),
 }
 
 _FINAL = ("This item is final: your REPORT must close the task, `--close BUDGET_LIMITED`, or `--close RESOLVED` "
@@ -657,6 +664,13 @@ def director_prompt(ctx: RunContext) -> str:
     task_ctx.append(f"Spend: {_money(spend.get('cost_usd') or 0.0)}"
                     + (f" of {_money(cap)}" if cap is not None else " (no budget set)"))
     wake_lines = [f"Why you were started ({kind}): {_WHY.get(kind, '')}".rstrip()]
+    if why.get("scope"):
+        wake_lines.append(f"Thread: `{why['scope']}` (add its steps with parent `{why['scope']}`)")
+    if why.get("reply"):
+        wake_lines.append(f"{why.get('by') or 'A person'} wrote: {why['reply']}")
+    stops = why.get("stops") or []
+    if stops:
+        wake_lines.append("Stopped steps: " + ", ".join(f"`{s.get('key')}` ({s.get('kind')})" for s in stops))
     blocked = why.get("blocked") or []
     if blocked:
         wake_lines.append("Blocked items:")

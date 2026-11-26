@@ -17,11 +17,7 @@ blast bb ref refs/<TASK_ID>/<KEY>.diff
 * **Require checkable evidence**: Accept claims only when backed by verifiable evidence (`file:line`, logs, measured numbers); set `verdict=fail` on bare claims (`"done"`, `"passes"`, `"faster"`).
 * **Separate out-of-scope notes**: Place suggestions outside acceptance criteria under an optional `Note (out of scope)` section at the end of `findings` or `--attach "<TEXT>"`.
   * **NEVER** let out-of-scope notes change `verdict`; a review with only out-of-scope notes **MUST** set `verdict=pass`.
-* **Rework vs fail**: Use `blast bb yield` for a small, concrete fix you intend to re-verify before reporting; otherwise finish with `verdict=fail`.
-
-```bash
-blast bb yield --items '[{"key": "<ITEM_KEY>/<FIX_KEY>", "role": "<ROLE>", "title": "<TITLE>", "goal": "<GOAL>", "constraints": ["<CONSTRAINT>"]}]'
-```
+* **Rework is the director's**: When a fix is needed, finish with `verdict=fail` and name the concrete fix in `findings`; the director routes the rework. **NEVER** `yield` code-writing fix items.
 </workflow>
 
 <failure_handling>

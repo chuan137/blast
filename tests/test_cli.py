@@ -528,10 +528,10 @@ def test_show_a_planner_item(run, engine):
     assert "next: end item planner@t1.7 with one REPORT" in out and "--retry KEY" in out
 
 
-def test_show_without_an_item_on_an_auto_task_points_at_items(run, engine):
+def test_show_without_an_item_on_a_running_task_points_at_items(run, engine):
     _items_task(engine, Item("a", "A", "explorer"))
     code, out, _ = run("bb", "show")
-    assert code == 0 and "next: auto task, items: 2 ready." in out and "bb plan" not in out.split("next:")[1]
+    assert code == 0 and "next: running task, items: 2 ready." in out and "bb plan" not in out.split("next:")[1]
 
 
 # ---------------------------------------------------------------- people: add, approve, reject, reply,
@@ -626,7 +626,7 @@ def test_person_answers_a_human_item_and_its_dependants_become_ready(run, engine
     assert code == 0, err
     assert _last(engine, "REPORT")["item"] == "q"
     assert _state(engine, "q") == "done" and _state(engine, "go") == "ready"
-    assert "next: q is done. auto task, items: 1 ready, 2 done. The scheduler starts go on its next scan." in out
+    assert "next: q is done. running task, items: 1 ready, 2 done. The scheduler starts go on its next scan." in out
     assert run("bb", "report", "t1", "--item", "q", "--summary", "again")[0] != 0                  # already done
 
 
@@ -848,7 +848,7 @@ def test_show_prints_the_items_of_a_task(run, engine):
     _every_state(engine)
     code, out, err = run("bb", "show", "t1")
     assert code == 0, err
-    assert "status blocked  [auto]\n" in out and "turns used" not in out
+    assert "status blocked\n" in out and "turns used" not in out
     assert "goal: land one" in out
     assert "items (approve writes): spent $0.00 of $5.00" in out
     # `role  state  [key] title`, each item's records under it as `who  label  [id] text`
@@ -862,10 +862,19 @@ def test_show_prints_the_items_of_a_task(run, engine):
     assert "  explorer     dropped  [drp] Dropped item\n" in out
     assert "  implementer  staged   [fix] Fix the cache" in out
     assert "  human        waiting  [approve-fix] Approve fix: Fix the cache" in out
-    assert "next: auto task, items: 1 running, 1 ready, 2 waiting, 1 blocked, 1 done, 1 dropped. " \
+    assert "next: running task, items: 1 running, 1 ready, 2 waiting, 1 blocked, 1 done, 1 dropped. " \
            "Waiting for you: t1/approve-fix (an answer)" in out
     data = json.loads(run("bb", "show", "t1", "--json")[1])["items"]
     assert {i["key"]: i["state"] for i in data["items"]}["approve-fix"] == "waiting" and data["approve"] == "writes"
+
+
+def test_show_orders_children_under_their_parent_root_with_an_arrow(run, engine):
+    _items_task(engine, Item("root", "Root", "explorer"), Item("solo", "Solo", "explorer"))
+    engine.add_items("t1", [Item("kid", "Kid", "explorer", parent="root")], roles=ROLES)
+    out = run("bb", "show", "t1")[1]
+    lines = [l for l in out.splitlines() if re.search(r"\[(root|kid|solo)\]", l)]
+    assert [re.search(r"\[(\w+)\]", l).group(1) for l in lines] == ["root", "kid", "solo"]
+    assert "↳ Kid" in lines[1] and "↳" not in lines[0] + lines[2]
 
 
 def test_show_says_held_and_idle(run, engine):
@@ -876,8 +885,8 @@ def test_show_says_held_and_idle(run, engine):
     engine.set_task_settings("t1", {"run": "running"})
     engine.block_item("t1", "a", "dead end")
     code, out, _ = run("bb", "show")
-    assert "idle: stuck, blocked a; the scheduler adds a planner item on its next scan" in out
-    assert "The task is idle (stuck): the scheduler adds a planner item on its next scan." in out
+    assert "idle: stuck, blocked a; the scheduler wakes the planner on its next scan" in out
+    assert "The task is idle (stuck): the scheduler wakes the planner on its next scan." in out
 
 
 def test_show_on_a_task_driven_by_hand_without_items(run, engine):
@@ -895,7 +904,7 @@ def test_declare_auto_and_show_lists_items(run, engine):
     assert engine.get_blackboard_state(tid)["max_cost_usd"] == 2.0
     code, out, _ = run("bb", "show", tid)
     assert code == 0 and "items (approve none): spent $0.00 of $2.00" in out and "(no items yet)" in out
-    assert "next: auto task with no items yet" in out
+    assert "next: running task with no items yet" in out
 
 
 @pytest.mark.parametrize("argv", [
@@ -916,22 +925,25 @@ def test_people_commands_work_outside_an_item_run(run, engine):
     assert code == 0, err
 
 
-def test_add_new_files_a_one_item_task_and_tags_it_auto_last(run, engine):
+def test_add_new_files_a_one_item_task_with_no_director_and_runs_it_with_running(run, engine):
     code, out, err = run("bb", "add", "--new", "Fix typo in README", "--role", "implementer", "--auto")
     assert code == 0, err
     t = engine.get_blackboard_state("t1")
     assert t["run"] == "running" and "auto" not in t["tags"] and t["title"] == "Fix typo in README" and t["goal"] == ""
-    actions = [e.get("action") for e in t["entries"]]
-    assert actions.index("ITEM") < actions.index("TASK_UPDATED")   # the item is on before it starts
+    assert t["director"] == "none"  # no planner on a standalone chore
+    [item] = [i for i in items_of(t["entries"]).values()]
+    assert item.next == "done" and item.role == "implementer"
+    assert run("bb", "add", "--new", "Via running", "--role", "explorer", "--running")[0] == 0
+    assert engine.get_blackboard_state("t2")["run"] == "running"
     assert "task t1: Fix typo in README" in out and "added item fix-typo-in-readme" in out
     code, _, err = run("bb", "add", "--new", "Look around", "--role", "explorer")
     assert code == 0, err
-    assert engine.get_blackboard_state("t2")["run"] == "draft"
+    assert engine.get_blackboard_state("t3")["run"] == "draft"
 
 
 def test_add_task_flags_need_new(run, engine):
     engine.declare_task(None, title="Open", goal="x")
-    for flag in (["--auto"], ["--task-goal", "x"]):
+    for flag in (["--auto"], ["--running"], ["--task-goal", "x"]):
         code, _, err = run("bb", "add", "X", "--role", "explorer", *flag)
         assert code == 2 and "goes with --new" in err, err
     code, _, err = run("bb", "add", "--new", "X", "--role", "explorer", "--after", "a")
@@ -1566,26 +1578,27 @@ def test_a_harness_blocked_planner_shows_its_error_report_and_flags_the_task_blo
     assert t1["flag"] == "blocked" and t1["run"] != "closed" and t1["blocked"] == ["planner@init"]
     engine.retry_item("t1", "planner@init", author="person")  # a RETRY clears the derived flag
     assert json.loads(run("bb", "ls", "--json")[1])[0]["flag"] != "blocked"
-def test_declare_drafts_by_default_and_auto_and_running_are_separate_flags(run, engine):
+def test_declare_drafts_by_default_and_auto_aliases_running(run, engine):
     def settings(task):
         t = engine.get_blackboard_state()["tasks"][task]
-        return t["run"], t["auto"]
-    assert run("bb", "declare", "Draft", "--json")[0] == 0 and settings("t1") == ("draft", False)
-    assert run("bb", "declare", "Driven", "--auto", "--json")[0] == 0 and settings("t2") == ("running", True)
-    assert run("bb", "declare", "Started", "--running", "--json")[0] == 0 and settings("t3") == ("running", False)
+        assert "auto" not in t
+        return t["run"]
+    assert run("bb", "declare", "Draft", "--json")[0] == 0 and settings("t1") == "draft"
+    assert run("bb", "declare", "Driven", "--auto", "--json")[0] == 0 and settings("t2") == "running"
+    assert run("bb", "declare", "Started", "--running", "--json")[0] == 0 and settings("t3") == "running"
     with pytest.raises(SystemExit):  # --idle is gone: a draft is the default
         run("bb", "declare", "Old", "--idle", "--json")
 
 
-def test_set_auto_on_off(run, engine):
+def test_set_director_none_and_no_auto_option(run, engine):
     run("bb", "declare", "Plain", "--json")
-    code, out, err = run("set", "t1", "--auto", "on")
+    code, out, err = run("set", "t1", "--director", "none")
     assert code == 0, err
-    assert engine.get_blackboard_state()["tasks"]["t1"]["auto"] is True and "auto" in out
-    code, out, _ = run("set", "t1", "--auto", "off")
-    assert code == 0 and engine.get_blackboard_state()["tasks"]["t1"]["auto"] is False
+    assert engine.get_blackboard_state()["tasks"]["t1"]["director"] == "none" and "none (a person)" in out
+    code, out, _ = run("set", "t1", "--director", "planner")
+    assert code == 0 and engine.get_blackboard_state()["tasks"]["t1"]["director"] == "planner"
     with pytest.raises(SystemExit):
-        run("set", "t1", "--auto", "maybe")
+        run("set", "t1", "--auto", "on")
 
 
 def test_bb_msg_makes_the_planner_and_messages_it(run, engine):
@@ -1601,18 +1614,17 @@ def test_bb_msg_makes_the_planner_and_messages_it(run, engine):
                           if e["action"] == "HUMAN_REPLY"][-1]["fresh"] is True
 
 
-def test_bb_msg_and_auto_on_start_a_draft(run, engine):
+def test_bb_msg_and_run_running_start_a_draft(run, engine):
     def settings(task):
-        t = engine.get_blackboard_state()["tasks"][task]
-        return t["run"], t["auto"]
+        return engine.get_blackboard_state()["tasks"][task]["run"]
     run("bb", "declare", "Msg", "--json")
-    run("bb", "declare", "Auto", "--json")
-    assert settings("t1") == settings("t2") == ("draft", False)
-    assert run("bb", "msg", "t1", "Plan it.")[0] == 0 and settings("t1") == ("running", False)
-    assert run("set", "t2", "--auto", "on")[0] == 0 and settings("t2") == ("running", True)
+    run("bb", "declare", "Run", "--json")
+    assert settings("t1") == settings("t2") == "draft"
+    assert run("bb", "msg", "t1", "Plan it.")[0] == 0 and settings("t1") == "running"
+    assert run("set", "t2", "--run", "running")[0] == 0 and settings("t2") == "running"
     run("bb", "declare", "Idle word", "--json")
-    assert run("set", "t3", "--run", "running")[0] == 0 and settings("t3") == ("running", False)
-    assert run("set", "t3", "--run", "idle")[0] == 0 and settings("t3") == ("draft", False)  # idle: the old word
+    assert run("set", "t3", "--run", "running")[0] == 0 and settings("t3") == "running"
+    assert run("set", "t3", "--run", "idle")[0] == 0 and settings("t3") == "draft"  # idle: the old word
 
 
 def test_bb_msg_refuses_a_paused_task_and_empty_text(run, engine):
@@ -1630,19 +1642,20 @@ def test_show_and_ls_hint_what_a_person_can_do_on_an_interactive_task(run, engin
     assert code == 0, err
     assert code == 0 and "Plan it." in out  # the planner's turn is inline
     nxt = out.split("next:")[1]
-    assert 'blast bb msg t1' in nxt and "--auto on" in nxt and "blast bb resolve t1" in nxt
-    run("set", "t1", "--auto", "on")
-    assert "--auto off" in run("bb", "show", "t1")[1].split("next:")[1]
+    assert 'blast bb msg t1' in nxt and "--director none" in nxt and "blast bb resolve t1" in nxt
+    run("set", "t1", "--director", "none")
+    assert "--director planner" in run("bb", "show", "t1")[1].split("next:")[1]
 
 
 def test_ls_surfaces_a_drained_interactive_task_as_waiting_on_you(run, engine):
-    engine.declare_task(None, title="Pick a cache", goal="land one")
-    engine.message_planner("t1", {"title": "Plan it", "points": []})
+    engine.declare_task(None, title="Pick a cache", goal="land one", run="running", director="none")
+    engine.message_planner("t1", {"title": "Plan it", "points": []})  # puts the planner on duty
     engine.add_items("t1", [Item("a", "A", "explorer")], roles=ROLES, author="planner")
     engine.report_item("t1", "planner", "planned", roles=ROLES)
     engine.report_item("t1", "a", "done a", roles=ROLES, form={"findings": "x"})
+    engine.set_task_settings("t1", {"director": "none"})  # the person takes the chair back
     code, out, _ = run("bb", "ls")
     assert code == 0 and "waiting on you" in out and "done 1/1" in out  # the planner item is not counted
-    engine.set_task_settings("t1", {"auto": True})
+    engine.set_task_settings("t1", {"director": "planner"})
     assert "waiting on you" not in run("bb", "ls")[1]
     assert json.loads(run("bb", "ls", "--json")[1])[0]["drained_waiting"] is False

@@ -330,6 +330,44 @@ export function isDirectorItem(it) {
   return !!it && (it.role === 'planner' || it.role === 'chair') && it.key === it.role;
 }
 
+// A role-less thread root (docs/design/branch-routing-and-waterfall.md §2, stage C): structure no agent runs;
+// its steps (`parent: <key>`) are its thread.
+export function isThreadRoot(it) {
+  return !!it && !it.role && !isDirectorItem(it);
+}
+
+// The items under `key`: its children, theirs, ... (each once, cycle-safe)
+export function descendantsOf(task, key) {
+  var kids = {}, out = [], seen = {};
+  itemsOf(task).forEach(function(it) {
+    if (it.parent && it.parent !== it.key) (kids[it.parent] = kids[it.parent] || []).push(it);
+  });
+  (function walk(k) {
+    (kids[k] || []).forEach(function(c) { if (!seen[c.key]) { seen[c.key] = 1; out.push(c); walk(c.key); } });
+  })(key);
+  return out;
+}
+
+// Who speaks for a thread root: the role of the director item that filed it, else the planner
+export function threadRootRole(task, it) {
+  var by = it && it.by && itemByKey(task, it.by);
+  return (by && by.role) || 'planner';
+}
+
+// A thread root reads as its thread: running while a step under it runs or is ready; else its own state
+export function threadStoryState(task, it) {
+  var st = storyState(it);
+  if (!isThreadRoot(it) || st === 'done' || st === 'dropped') return st;
+  return descendantsOf(task, it.key).some(function(d) { return d.state === 'running' || d.state === 'ready'; }) ? 'running' : st;
+}
+
+// The latest settled takeaway in a thread root's thread: the newest REPORT one of its steps wrote (null: none yet)
+export function threadTakeaway(task, it) {
+  var keys = {};
+  descendantsOf(task, it.key).forEach(function(d) { if (d.role !== 'human') keys[d.key] = 1; });
+  return lastOf(entriesOf(task).filter(function(e) { return e.action === 'REPORT' && keys[e.item]; })) || null;
+}
+
 export function storyItems(task) {
   var byKey = {}, used = {}, past = [], future = [], nested = {}, embedded = {}, directors = [], n = 0;
   // turns: the item's comment turns; they own the entries they write but are no attempt and date nothing
@@ -365,8 +403,17 @@ export function storyItems(task) {
     return anc;
   };
   Object.keys(byKey).forEach(function(k) {
-    var b = byKey[k], st = storyState(b.it);
+    var b = byKey[k], st = threadStoryState(task, b.it);
     if (isDirectorItem(b.it)) { directors.push(b); return; }
+    if (isThreadRoot(b.it) && !b.runs.length) {
+      // a thread root runs nothing itself: it sits (and shows its time) at its thread's first run, so an
+      // active thread is in the story, not under Planned, and reads as running while a step runs or is ready
+      var under = {};
+      descendantsOf(task, k).forEach(function(d) { under[d.key] = 1; });
+      var first = runs.filter(function(r) { return under[r.item] && !isCommentRun(r); })[0];
+      if (first) { b.firstStart = first.started_at || 0; b.threadStart = true; }
+      b.st = st;
+    }
     var blk = currentBlock(b.entries), retry = lastOf(b.entries, 'RETRY');
     var retriedAfterLastRun = false;
     if (b.runs.length) {
@@ -395,6 +442,8 @@ export function storyItems(task) {
         b.entries = allEntries.filter(function(e) { return (e.timestamp || 0) >= curStart; });
       }
       if (!retriedAfterLastRun) b.ts = b.firstStart;
+    } else if (b.threadStart) {
+      b.ts = b.firstStart;
     } else if (b.entries.length) {
       // what it said with no run of its own (a report or question written outside a run) dates it; else a
       // person answered or blocked it
@@ -418,6 +467,8 @@ export function storyItems(task) {
     if (parent) { (nested[parent] = nested[parent] || []).push(b); return; }
     if (b.runs.length) {
       if (retriedAfterLastRun) { future.push(b); return; }
+    } else if (b.threadStart) {
+      // a started thread stays in the story whatever its root's own state
     } else if (st === 'planned' || st === 'you') { future.push(b); return; }
     else if (st === 'dropped' && !blk) return;  // dropped before it ran: the DROP line says so
     else if (!b.entries.length) { future.push(b); return; }
@@ -431,7 +482,9 @@ export function storyItems(task) {
   directors.forEach(function(d) {
     var spawned = itemsOf(task).filter(function(w) { return w.by === d.it.key && !isDirectorItem(w); });
     var replies = d.entries.filter(function(e) { return e.action === 'REPORT'; });
-    var lastTrigger = null;
+    var lastTrigger = null, sinceTs = -Infinity;
+    // the RETRY / DROP the director wrote in one turn are folded onto their items; they still make it plumbing
+    var plumbing = entriesOf(task).filter(function(x) { return x.action === 'RETRY' || x.action === 'DROP'; });
     d.entries.forEach(function(e) {
       var ts = e.timestamp || 0;
       if (e.action === 'WAKE') { lastTrigger = 'WAKE'; return; }
@@ -442,8 +495,16 @@ export function storyItems(task) {
           var at = w.added_at || 0, next = replies.filter(function(r) { return (r.timestamp || 0) >= at; })[0];
           return next === e;
         }).map(function(w) { return w.key; });
-        past.push({ kind: 'planner-reply', ts: ts, e: e, it: d.it, spawned: mine, logic: lastTrigger !== 'HUMAN_REPLY' });
-        lastTrigger = null;
+        var retried = plumbing.some(function(x) {
+          var xt = x.timestamp || 0;
+          return x.author === e.author && xt > sinceTs && xt <= ts;
+        });
+        // signal vs plumbing (docs/design/branch-routing-and-waterfall.md §3.4): an answer to a person, a --close
+        // and a standalone synthesis / hold note show; a turn that only dispatched, retried or dropped items folds
+        // into the logic lines (P), since the item cards already show what it did
+        past.push({ kind: 'planner-reply', ts: ts, e: e, it: d.it, spawned: mine,
+          logic: lastTrigger !== 'HUMAN_REPLY' && !e.close && (mine.length > 0 || retried) });
+        lastTrigger = null; sinceTs = ts;
       } else past.push({ kind: 'entry', ts: ts, e: e });
     });
   });

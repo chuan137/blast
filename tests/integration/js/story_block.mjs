@@ -89,8 +89,9 @@ delete legacy._threadCounts;
 legacy.items[0].state = 'done'; legacy.items[0].stored = 'done'; legacy.items[0].waits_for = null;
 legacy.turns[0].entries.push({ id: 't1.2', seq: 2, timestamp: 1010, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'p', summary: { title: 'Yes, drop it.', points: [] } });
 sb = await draw(legacy, 'p');
-assert.match(sb.querySelector('.msg-thread-preview .msg-text').textContent, /Yes, drop it/);
-assert.match(sb.querySelector('.msg-replies .msg-reply-count').textContent, /1 reply/);
+// answered once: the answer is the card's output, inline (single-pass: no '1 reply' micro-subthread)
+assert.match(sb.querySelector('.msg-text').textContent, /Yes, drop it/);
+assert.equal(sb.querySelector('.msg-replies'), null);
 assert.match(sb.querySelector('.msg-head').textContent, /planner.*asked/);
 
 // the asker falls back to the item's parent

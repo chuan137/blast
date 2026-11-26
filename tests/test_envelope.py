@@ -105,12 +105,69 @@ def test_a_dropped_child_does_not_hold_the_parent(engine):
 
 
 def test_a_role_less_container_is_ready_for_the_harness_not_an_agent(engine):
-    task(engine, it("grp", role=None), it("c", parent="grp"))
+    task(engine, it("grp", role=None), it("c", parent="grp", next="done"))
     assert keys_ready(engine) == ["c"] and ready_containers(t(engine)) == []
-    engine.report_item("t1", "c", "ok", roles=ROLES)
+    engine.report_item("t1", "c", "ok", roles=ROLES, next_="done")
     assert keys_ready(engine) == []
     assert [i.key for i in ready_containers(t(engine))] == ["grp"]
     assert not board(t(engine)).on_person("grp")
+
+
+def test_a_thread_root_stays_open_across_a_reactive_stop_until_a_follow_up_ends_it(engine):
+    """branch-routing-and-waterfall.md §3.3A: a role-less root closes only once a step chose done and
+    no step is an unrouted stop; the director's follow-up under the same parent routes the stop."""
+    from blast.core.items import thread_stops
+    task(engine, it("th", role=None, next="done"), it("ex", role="explorer", parent="th"))
+    engine.report_item("t1", "ex", "found the cause", roles=ROLES, form={"findings": "x"})
+    assert state(engine, "th") == "ready" and ready_containers(t(engine)) == []   # next: null keeps it open
+    assert thread_stops(t(engine), "th") == ["ex"]
+    engine.add_items("t1", [it("fix", parent="th", next="done")], roles=ROLES)
+    assert thread_stops(t(engine), "th") == []                                    # the follow-up routes it
+    assert ready_containers(t(engine)) == []                                      # fix still runs
+    engine.report_item("t1", "fix", "fixed", roles=ROLES, next_="done")
+    assert [i.key for i in ready_containers(t(engine))] == ["th"]
+
+
+def test_a_thread_root_stays_open_after_a_failed_review(engine):
+    task(engine, it("th", role=None, next="done"),
+         it("rv", role="reviewer", parent="th", next={"pass": "done", "fail": None}))
+    engine.report_item("t1", "rv", "two bugs", roles=ROLES, form={"verdict": "fail", "findings": "x"})
+    assert ready_containers(t(engine)) == []
+    engine.add_items("t1", [it("fix", parent="th", next="rv2"),
+                            it("rv2", role="reviewer", parent="th", staged=True,
+                               next={"pass": "done", "fail": None})], roles=ROLES)
+    engine.report_item("t1", "fix", "fixed", roles=ROLES, next_="rv2")
+    engine.report_item("t1", "rv2", "clean", roles=ROLES, form={"verdict": "pass", "findings": "x"})
+    assert [i.key for i in ready_containers(t(engine))] == ["th"]
+
+
+def test_a_thread_root_with_a_blocked_step_does_not_close(engine):
+    task(engine, it("th", role=None), it("a", parent="th", next="done"), it("b", parent="th", next="done"))
+    engine.report_item("t1", "a", "ok", roles=ROLES, next_="done")
+    engine.block_item("t1", "b", "stuck")
+    assert ready_containers(t(engine)) == []
+
+
+def test_a_step_under_a_thread_root_may_say_done_and_reopens_a_done_root(engine):
+    task(engine, it("th", role=None), it("x", parent="th", next="done"))
+    creator = Item(key="x", title="x", role="explorer", next=None)          # no done in its prefill
+    assert [i.key for i in check(engine, it("y", parent="th", next="done"), creator=creator)] == ["y"]
+    engine.report_item("t1", "x", "ok", roles=ROLES, next_="done")
+    engine.report_item("t1", "th", "closed", roles=ROLES)                   # what the harness does
+    assert state(engine, "th") == "done"
+    engine.add_items("t1", [it("more", parent="th", next="done")], roles=ROLES)
+    assert state(engine, "th") != "done" and stored_state(fold(
+        t(engine)["entries"] + t(engine)["patches"])["th"]) == "open"
+    assert ready_containers(t(engine)) == []                                # until the new chain is done
+    engine.report_item("t1", "more", "ok", roles=ROLES, next_="done")
+    assert [i.key for i in ready_containers(t(engine))] == ["th"]
+
+
+def test_a_done_worker_parent_still_refuses_children(engine):
+    task(engine, it("a"))
+    engine.report_item("t1", "a", "ok", roles=ROLES)
+    with pytest.raises(ItemRejected, match="parent 'a' is done"):
+        check(engine, it("c", parent="a"))
 
 
 def test_a_human_parent_item_is_never_agent_ready(engine):

@@ -62,7 +62,7 @@ from .errors import (
     TaskExistsError,
 )
 from .config import new_task_max_cost
-from .settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings, read_settings, write_settings
+from .settings import DIRECTORS, RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings, read_settings, write_settings
 from .items import (
     AUTO_TAG,
     BLOCKED,
@@ -94,10 +94,13 @@ from .items import (
     item_changes,
     item_state,
     items_of,
+    is_director_item,
+    is_directed_task,
     stored_state,
     unpatched,
     validate_add,
 )
+from .items import board as items_board
 from .items import DEFAULT_LIMITS as DEFAULT_ITEM_LIMITS
 from .items import DONE as DONE_KEY, OPEN, RUNNING, STAGED
 from .forms import FormRejected, default_template_for, resolve_next_value, validate_form
@@ -485,6 +488,7 @@ class BlackboardMixin:
         exist_ok: bool = False,
         tags: Optional[List[str]] = None,
         auto: bool = False,
+        director: Optional[str] = None,
         max_cost_usd: Optional[float] = None,
         approve: str = "none",
         flow: Optional[str] = None,
@@ -500,9 +504,9 @@ class BlackboardMixin:
 
         A task starts ``run: draft`` (its settings file): nothing runs until it is started
         (docs/design/interactive-planner.md §3.1). ``run="running"`` starts it at once: the scheduler
-        runs the items added to it. ``auto=True`` starts it too (``run`` defaults to running) and sets
-        ``auto: true``: the harness wakes the task's director when it starts, drains or is stuck;
-        without it only a person's message (``message_planner``) or the start wake does.
+        runs the items added to it. ``auto=True`` is the legacy spelling of ``run="running"``: there is no
+        ``auto`` setting, a running task with a director (``director`` other than "none") has its planner
+        on duty (``is_directed_task``). ``director="none"`` records a person-directed task (``bb add --new``).
         A running or flow task gets ``max_cost_usd`` (default ``new_task_max_cost``) as its spend cap,
         and so does a draft that names a cap; ``max_cost_usd`` may be given for any task.
 
@@ -524,6 +528,8 @@ class BlackboardMixin:
             raise ValueError(f"a task is declared draft or running, got run={run!r}")
         if auto and run != RUN_RUNNING:
             raise ValueError("an auto task is declared running")
+        if director is not None and director not in DIRECTORS:
+            raise ValueError(f"director must be one of {', '.join(DIRECTORS)}, got {director!r}")
         if flow is not None and (not isinstance(flow, str) or not flow.strip() or any(c.isspace() for c in flow)):
             raise ValueError(f"flow must be a flow name without spaces, got {flow!r}")
         if approve not in TASK_APPROVE_MODES:
@@ -582,18 +588,18 @@ class BlackboardMixin:
                 if metadata:
                     fields["metadata"] = metadata
                 # A task that runs items is capped: running tasks and flow tasks (a draft runs later).
-                if run != RUN_DRAFT or auto or max_cost_usd is not None or flow is not None:
+                if run != RUN_DRAFT or max_cost_usd is not None or flow is not None:
                     fields["max_cost_usd"] = float(max_cost_usd if max_cost_usd is not None
                                                   else new_task_max_cost(self.root))
                 # The starting settings are copied onto the record, written first; then the file.
                 start: Dict[str, Any] = {"run": run}
-                if auto:
-                    start["auto"] = True
+                if director is not None:
+                    start["director"] = director
                 if "max_cost_usd" in fields:
                     start["max_cost_usd"] = fields["max_cost_usd"]
                 fields["run"] = start["run"]
-                if auto:
-                    fields["auto"] = True
+                if director is not None:
+                    fields["director"] = director
                 entry = new_record(EVENT, TASK_CREATED, eid, task, **fields)
                 self._commit(f, state, entry)
                 write_settings(self.project_dir, task, merge_settings(read_settings(self.project_dir, task), start))
@@ -844,9 +850,10 @@ class BlackboardMixin:
             reject, open = mode == "reject", (True if mode == "comment" else open)
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            self._item_of(t, item)  # ItemRejected for an unknown key
+            target = self._item_of(t, item)  # ItemRejected for an unknown key
+            thread = target.role is None and not reject  # a role-less thread root: nobody runs it
             root = root_kind(t, item) is not None
-            discuss = (not reject) and (root if open is None else bool(open))
+            discuss = thread or ((not reject) and (root if open is None else bool(open)))
             found = [parse_ref(r) for r in _reply_refs(summary_text(summary), items_of(t["entries"]))
                      if not r.startswith("@")]
             extra = {"via": via} if via else {}
@@ -860,9 +867,30 @@ class BlackboardMixin:
             if reject:
                 writes.append(self._put(state, task, BLOCKED, author=author, item=item,
                                         summary=summary))
+            if thread:
+                writes += self._wake_for_thread(state, task, t, item, writes[0], author)
             return writes
 
         return self._write_items(task, build)[0]["id"]
+
+    def _wake_for_thread(self, state: Dict[str, Any], task: str, t: Dict[str, Any], root: str,
+                         reply: Dict[str, Any], author: str) -> List[Dict[str, Any]]:
+        """A person spoke inside thread root ``root`` (docs/design/branch-routing-and-waterfall.md §3.3C):
+        the WAKE of the task's director scoped to it (``why.scope``), so its answer and the steps it adds
+        with ``parent: root`` stay in that thread. Nothing when a person directs the task (``director:
+        none``) or the director is busy (running or blocked): then the reply is only the thread's comment."""
+        if t.get("director") == "none" or self.run_state(t) == RUN_CLOSED:
+            return []
+        role = t.get("director") if t.get("director") in DIRECTOR_ROLES else "planner"
+        mine = folded(t).get(role)
+        if mine is not None and (stored_state(mine) not in (OPEN, DONE_KEY) or mine.get("run")):
+            return []
+        writes = self._ensure_director(state, task, t, role, DEFAULT_HARNESS_AUTHOR)
+        why = {"kind": "thread_reply", "scope": root, "basis_id": reply["id"],
+               "reply": summary_text(reply.get("summary")), "by": author}
+        writes.append(self._put(state, task, WAKE, author=DEFAULT_HARNESS_AUTHOR, item=role, why=why,
+                                final=False, summary=summary_of(f"Answer the reply in thread {root}")))
+        return writes
 
     def _ensure_director(self, state: Dict[str, Any], task: str, t: Dict[str, Any], role: str,
                          author: str) -> List[Dict[str, Any]]:
@@ -887,7 +915,8 @@ class BlackboardMixin:
         ``planner``) when the task has none yet, then a HUMAN_REPLY on it. The item reopens (done or
         blocked), queues the message behind a run in flight, or is ready to run it. A closed or
         paused task refuses it (resume it first). A draft starts: the same write puts a TASK_UPDATED
-        ``run: running`` first (``auto`` stays as it is), then the file says running. Returns the
+        ``run: running`` first. A ``director: none`` task, draft or running, gets its planner back in the same
+        write (``director`` cleared), so ``is_directed_task`` holds afterwards. Returns the
         HUMAN_REPLY id."""
         summary = _require_summary(summary)
 
@@ -895,12 +924,18 @@ class BlackboardMixin:
             if t.get("run") == RUN_PAUSED:
                 raise ItemRejected(f"task {task!r} is paused: resume it before messaging its director")
             writes: List[Dict[str, Any]] = []
+            changes: Dict[str, Any] = {}
             if self.run_state(t) == RUN_DRAFT:  # a message starts a draft (docs/design/interactive-planner.md §3.1)
-                started = self._event(state, task, TASK_UPDATED, author=author,
-                                      changes={"run": RUN_RUNNING}, reason="Started by a message")
+                changes["run"] = RUN_RUNNING
+            if t.get("director") == "none":
+                changes["director"] = None  # a message puts the planner on duty, draft or running
+            if changes:
+                started = self._event(state, task, TASK_UPDATED, author=author, changes=changes,
+                                      reason="Started by a message" if "run" in changes
+                                      else "Planner put on duty by a message")
                 self._apply(state, started)
                 writes.append(started)
-            who = role or t.get("director") or "planner"
+            who = role or (t.get("director") if t.get("director") in DIRECTOR_ROLES else None) or "planner"
             writes += self._ensure_director(state, task, t, who, DEFAULT_HARNESS_AUTHOR)
             found = [parse_ref(r) for r in _reply_refs(summary_text(summary), items_of(t["entries"]))
                      if not r.startswith("@")]
@@ -968,8 +1003,8 @@ class BlackboardMixin:
                     for w in writes:  # a closing's copy is on the board; now the file says closed
                         if w.get("action") == "RESOLVE_TASK":
                             self._close_file(task, w["outcome"])
-                        elif w.get("action") == TASK_UPDATED and "run" in (w.get("changes") or {}):
-                            self._run_file(task, w["changes"]["run"])
+                        elif w.get("action") == TASK_UPDATED and ({"run", "director"} & set(w.get("changes") or {})):
+                            self._settings_file(task, w["changes"])
                 return writes
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -1178,12 +1213,9 @@ class BlackboardMixin:
         without the other. ``event=False`` writes the file only (declaring a task already says it
         starts). Returns the event's id (None: nothing changed, or no event asked for).
 
-        Starting a draft (docs/design/interactive-planner.md §3.1): ``auto: true`` on a draft also sets
-        ``run: running``. A draft that starts with ``auto`` off and no items but its director's (no
-        flow, director not removed by the same change) gets one WAKE(kind=start) on its director, so
-        it takes one step and then waits for a person (``start_wake``)."""
+        Starting a draft (docs/design/interactive-planner.md §3.1): ``run: running`` puts the task's
+        director on duty (``on_idle`` wakes it); a ``director: none`` task is run by a person."""
         changes = check_changes(changes)
-        wake_role: Optional[str] = None
         with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
@@ -1194,14 +1226,10 @@ class BlackboardMixin:
                 current = read_settings(self.project_dir, task)
                 now = {"run": self.run_state(t), "max_cost_usd": t.get("max_cost_usd"),
                        "max_attempts": t.get("max_attempts"), "models": t.get("models") or {},
-                       "director": t.get("director"), "auto": bool(t.get("auto"))}
-                if changes.get("auto") is True and now["run"] == RUN_DRAFT and "run" not in changes:
-                    changes = {**changes, "run": RUN_RUNNING}  # auto on starts a draft
+                       "director": t.get("director")}
                 diff = {k: v for k, v in changes.items() if now.get(k) != v and not (v is None and now.get(k) in (None, {}))}
                 if not diff:
                     return None
-                if now["run"] == RUN_DRAFT and diff.get("run") == RUN_RUNNING:
-                    wake_role = self._start_wake_role(t, changes)
                 entry = None
                 if event:  # the copy first, then the file: a crash between leaves the task as before
                     fields: Dict[str, Any] = {"author": author, "changes": diff}
@@ -1212,39 +1240,12 @@ class BlackboardMixin:
                 write_settings(self.project_dir, task, merge_settings(current, diff))
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
-        if wake_role is not None:  # after the lock: the wake takes it again
-            self.start_wake(task, wake_role)
         return entry["id"] if entry else None
 
-    @staticmethod
-    def _start_wake_role(t: Dict[str, Any], changes: Mapping[str, Any]) -> Optional[str]:
-        """The director a draft starting with ``changes`` wakes once (``start_wake``), or None: an
-        ``auto`` task (its ``on_idle`` wakes it), a flow task, one with items besides its director's,
-        or one whose director the same change removes (a person directs it)."""
-        if t.get("flow"):
-            return None
-        if changes.get("auto", bool(t.get("auto"))):
-            return None
-        if "director" in changes and changes["director"] is None:
-            return None
-        if any(it.role not in DIRECTOR_ROLES for it in items_of(t["entries"]).values()):
-            return None
-        director = changes.get("director") or t.get("director")
-        if director in DIRECTOR_ROLES:
-            return director
-        roles = {it.role for it in items_of(t["entries"]).values()}
-        return "chair" if "chair" in roles and "planner" not in roles else "planner"
-
-    def start_wake(self, task: str, role: str = "planner", *, author: str = DEFAULT_HARNESS_AUTHOR) -> Optional[str]:
-        """The one WAKE(kind=start) a draft gets when a person starts it without ``auto``: its
-        director takes one step, then the task waits (``on_idle``) for a person. Written once: a
-        second call finds the director's last WAKE with the same basis and writes nothing (None)."""
-        return self.wake_director(task, role, {"kind": "start", "blocked": [], "basis_id": "start"},
-                                  summary="Plan the task", author=author)
-
-    def _run_file(self, task: str, run: str) -> None:
-        """Write ``run`` to the settings file (the caller holds the board's LOCK_EX)."""
-        write_settings(self.project_dir, task, merge_settings(read_settings(self.project_dir, task), {"run": run}))
+    def _settings_file(self, task: str, changes: Mapping[str, Any]) -> None:
+        """Write the ``run`` / ``director`` of ``changes`` to the settings file (the caller holds the board's LOCK_EX)."""
+        diff = {k: v for k, v in changes.items() if k in ("run", "director")}
+        write_settings(self.project_dir, task, merge_settings(read_settings(self.project_dir, task), diff))
 
     def _close_file(self, task: str, outcome: str) -> None:
         """Write ``run: closed`` and ``outcome`` to the settings file (the caller holds the board's LOCK_EX)."""
@@ -1585,6 +1586,14 @@ class BlackboardMixin:
         return False
 
     @staticmethod
+    def _siblings_active(t: Dict[str, Any], key: str) -> bool:
+        """Some worker item other than director ``key`` is still running, ready or waiting (a person's
+        card included): the task goes on without the director's next step."""
+        b = items_board(t, ())  # an item with an open run reads running from its stored state
+        return any(b.state(k) in ("running", "ready", "waiting") for k, it in b.items.items()
+                   if k != key and it.get("role") and not is_director_item(it))
+
+    @staticmethod
     def _check_director_report(t: Dict[str, Any], item: Item, batch: List[Item], drop: List[str],
                                retry: List[str], closing: Optional[Tuple[str, str, Any]],
                                roles: Mapping[str, RoleTraits]) -> List[str]:
@@ -1596,9 +1605,14 @@ class BlackboardMixin:
         # a reply turn (a person's message the run answers, not one queued behind it) may only
         # discuss; a turn the harness woke must move the task (interactive-planner.md §3.2)
         answering = bool(cur.get("reply")) and not cur.get("queued")
-        if not (batch or retry or closing or answering):
+        # a woken turn may hold (a summary-only REPORT) while other work still runs, or answer a
+        # person's reply in a thread (docs/design/branch-routing-and-waterfall.md §3.3B, §3.3C)
+        wake = cur.get("wake") or {}
+        holding = bool(wake) and (wake.get("kind") == "thread_reply" or BlackboardMixin._siblings_active(t, key))
+        if not (batch or retry or closing or answering or holding):
             raise ItemRejected(f"the report of director item {key!r} must carry items, retry or close "
-                               f"(a text-only report answers a person's message only)")
+                               f"(a text-only report answers a person's message only, or holds while "
+                               f"other items still run)")
         if (closing and closing[0] == "RESOLVED" and cur.get("wake") and not answering
                 and not BlackboardMixin._asked_since_wake(t, key)):
             raise ItemRejected(

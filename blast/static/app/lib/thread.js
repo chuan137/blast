@@ -290,7 +290,12 @@ export function itemThread(task, key) {
     : reportRec && typeof reportRec.seq === 'number' ? reportRec.seq
     : Number.MAX_SAFE_INTEGER;
   const hasTurnReply = !!(primaryTurn && (primaryTurn.report || primaryTurn.blocked));
-  const outputIsReply = hasTurnReply || !!plainAnswer || !!reportRec || !!(item && (item.state === 'done' || item.state === 'blocked'));
+  // The item's own output is one of the thread's messages only once the thread has grown (a reply, an agent
+  // answer or a yielded child): a single-pass item keeps it inline on its card (0 replies, no micro-subthread),
+  // and a role-less thread root has no output of its own — its steps are its thread
+  // (docs/design/branch-routing-and-waterfall.md §3.3A).
+  const hasOwnOutput = hasTurnReply || !!plainAnswer || !!reportRec || !!(item && (item.state === 'done' || item.state === 'blocked'));
+  const outputIsReply = Boolean(item && item.role) && discussionBlocks.some(isMessageBlock) && hasOwnOutput;
   const outputTs = primaryTurn
     ? ((primaryTurn.finish && primaryTurn.finish.timestamp) || (primaryTurn.report && primaryTurn.report.timestamp) || (primaryTurn.blocked && primaryTurn.blocked.timestamp) || primaryTurn.ts || 0)
     : plainAnswer ? (plainAnswer.e.timestamp || 0)
@@ -757,13 +762,19 @@ const runSecs = function(runs) {
 // The glyph of an outcome tone: a verdict's icon on a row, a micro-icon in a message
 export const OUTCOME_ICON = { pass: '✓', fail: '✕', warn: '!' };
 
-// A done item's verdict (pass / fail) for the right timeline row, drawn as an icon: { v, tone, icon } or null.
-// The rest of its output (findings, recommendation, ...) is in the item's thread, not on the row.
+// A done item's outcome for the right timeline row, drawn as an icon: its `verdict` (pass / fail), else its
+// `recommendation` (proceed / rework / stop); a thread root's is its thread's (`thread_verdict`).
+// { k, v, tone, icon } or null. The rest of its output (findings, ...) is in the item's thread, not on the row.
 export function rowVerdict(it) {
-  const v = it.form && it.form.values ? it.form.values.verdict : undefined;
-  if (v === undefined || v === null || v === '') return null;
-  const s = formShowVal(v), tone = formTone('verdict', s);
-  return tone ? { v: s, tone: tone, icon: OUTCOME_ICON[tone] } : null;
+  const vals = (it.form && it.form.values) || {};
+  const pick = [['verdict', vals.verdict], ['recommendation', vals.recommendation], ['verdict', it.thread_verdict]];
+  for (let i = 0; i < pick.length; i++) {
+    const k = pick[i][0], v = pick[i][1];
+    if (v === undefined || v === null || v === '') continue;
+    const s = formShowVal(v), tone = formTone(k, s) || (k === 'recommendation' && s === 'proceed' ? 'pass' : '');
+    if (tone) return { k: k, v: s, tone: tone, icon: OUTCOME_ICON[tone] };
+  }
+  return null;
 }
 
 // The one-line summary over the timeline: "6/6 done · $5.62 · 14m"; '' with no work items.
@@ -780,37 +791,28 @@ export function timelineSummary(task) {
 }
 
 // The docked Task Composer on the main timeline (docs/design/interactive-planner.md §3.6): what the footer says,
-// the play/pause drive buttons (each a /api/tasks/config change), whether the box shows, and the drained strip.
-// { state: 'draft' | 'interactive' | 'auto' | 'paused' | 'closed', status, placeholder, input, drive: [{ act, label, change, kind }],
+// the single-axis `run` control (one button per run state: Start, Pause, Resume), whether the box shows, and the
+// drained strip. { state: 'draft' | 'running' | 'paused' | 'closed', status, placeholder, input, drive: [{ act, label, change, kind }],
 //   drained: bool, buttons: composer buttons }
 export function taskDockModel(task) {
   const run = (task && task.run) || 'running';
-  const auto = !!(task && task.auto);
-  const busy = itemsOf(task).some(function(it) { return !DIRECTOR_ROLES[it.role] && (it.state === 'running' || it.state === 'ready' || it.state === 'waiting'); });
+  const person = !!(task && task.director === 'none');   // a person directs it: the planner wakes only on a message
   const send = [{ act: 'send', label: 'Send', kind: 'primary' }, { act: 'fresh', label: 'Start fresh', kind: 'ghost' }];
   if (run === 'closed') {
     return { state: 'closed', status: 'Closed · ' + ((task && task.outcome) || 'RESOLVED'), placeholder: '', input: false, buttons: [], drained: false,
-      drive: [{ act: 'resume', label: 'Resume', change: { state: 'resume', auto: false }, kind: 'primary' }] };
+      drive: [{ act: 'resume', label: 'Resume', change: { state: 'resume' }, kind: 'primary' }] };
   }
   if (run === 'paused') {
     return { state: 'paused', status: 'Paused · nothing new starts', placeholder: '', input: false, buttons: [], drained: false,
-      drive: [{ act: 'resume', label: '▶ Resume', change: { state: 'resume', auto: false }, kind: 'primary' },
-        { act: 'auto', label: '▶ Auto', change: { state: 'resume', auto: true }, kind: '' }] };
+      drive: [{ act: 'resume', label: '▶ Resume', change: { state: 'resume' }, kind: 'primary' }] };
   }
   if (run === 'draft') {
     return { state: 'draft', status: 'Draft · not started', placeholder: 'Message planner… (a message starts the task)', input: true, buttons: send, drained: false,
-      drive: [{ act: 'start', label: '▶ Start', change: { state: 'start' }, kind: 'primary' },
-        { act: 'auto', label: '▶ Auto', change: { auto: true }, kind: '' }] };
+      drive: [{ act: 'start', label: '▶ Start', change: { state: 'start' }, kind: 'primary' }] };
   }
-  if (auto) {
-    return { state: 'auto', status: 'Planner · Auto driving', placeholder: 'Message planner… (queues after current turn)', input: true, buttons: send,
-      drained: !!(task && task.drained_waiting),
-      drive: [{ act: 'pause-auto', label: '⏸ Pause auto', change: { auto: false }, kind: '' }] };
-  }
-  const drive = [{ act: 'auto', label: '▶ Auto', change: { auto: true }, kind: '' }];
-  if (busy) drive.push({ act: 'pause', label: 'Pause', change: { state: 'pause' }, kind: '' });
-  return { state: 'interactive', status: 'Planner · Interactive', placeholder: 'Message planner… (@item, [[ref]])', input: true, buttons: send,
-    drained: !!(task && task.drained_waiting), drive: drive };
+  return { state: 'running', status: person ? 'Running · you direct it' : 'Planner · on duty',
+    placeholder: person ? 'Message planner… (@item, [[ref]])' : 'Message planner… (queues after current turn)', input: true, buttons: send,
+    drained: !!(task && task.drained_waiting), drive: [{ act: 'pause', label: '⏸ Pause', change: { state: 'pause' }, kind: '' }] };
 }
 
 // The main timeline, compact: a "Plan" line per planner report, then two lines per work item.

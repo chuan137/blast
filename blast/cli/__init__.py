@@ -7,7 +7,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb watch [TASK ..] [--until-idle]      follow items: one line per change
     blast bb show [TASK]                        bounded context for the next turn + what to do next
     blast bb link [TASK] [--blocks T] [--part-of T] [--relates T] [--unlink TYPE=T]   typed task links
-    blast bb declare TITLE [--goal ...] [--constraint ...] [--ref REF] [--tag ...] [--auto [--max-cost 5]]
+    blast bb declare TITLE [--goal ...] [--constraint ...] [--ref REF] [--tag ...] [--running [--max-cost 5]]
                      [--flow NAME] [--approve none|writes|all]
     blast bb resolve  [TASK] --summary TITLE [--point ...] --learning ... [--outcome RESOLVED] [--attach TEXT|@FILE]
     blast bb report   [TASK] [--item KEY] --summary TITLE [--point ...] [--ref REF] [--attach TEXT|@FILE]  end a work item (REPORT)
@@ -57,7 +57,7 @@ title, every other non-empty line a point. Longer material goes in --attach.
 (url), a path (file), pr:128, commit:SHA; a relation prefix such as follow-up:t46 or spec:docs/x.md.
 Text options accept a literal, "-" for stdin, or "@path" to read a file.
 Author defaults to $BLAST_AUTHOR (else "agent"): the agent that decides or resolves signs it.
-Agents only work on tasks tagged auto. An --auto task runs work items (docs/design/work-items.md):
+A running task (--running, alias --auto) runs work items (docs/design/work-items.md):
 records on the task (ITEM, REPORT, BLOCKED, ...) that the scheduler starts when they are ready.
 Each item is one agent run, with the item key in $BLAST_ITEM, that ends with blast bb report
 (or blast bb report --blocked). The planner is the director item: its REPORT adds items,
@@ -105,6 +105,7 @@ from ..core.common import TASK_APPROVE_MODES
 from ..core.settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING
 from ..core.items import (
     in_comment_turn,
+    is_directed_task,
     AUTO_TAG,
     DEFAULT_HARNESS_AUTHOR,
     blocked_items,
@@ -352,7 +353,7 @@ def _state_counts(states: Dict[str, str]) -> str:
 
 
 def _drained_waiting(t: Dict[str, Any]) -> bool:
-    """An interactive (not ``auto``) task whose worker items are all finished: it waits on a person."""
+    """A person-directed task whose worker items are all finished: it waits on a person."""
     return _is_open(t) and drained_waiting(t, running_keys(t["entries"]))
 
 
@@ -380,9 +381,8 @@ def _started(t: Dict[str, Any]) -> bool:
 
 
 def _task_tags(t: Dict[str, Any]) -> List[str]:
-    """The task's tags, led by ``auto`` while its ``auto`` setting is on."""
-    tags = list(t.get("tags") or [])
-    return ["auto"] + tags if t.get("auto") else tags
+    """The task's tags (running a task is the ``run`` setting, not a tag)."""
+    return list(t.get("tags") or [])
 
 
 def _last_of(t: Dict[str, Any], action: str, key: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -406,8 +406,14 @@ def _result_line(t: Dict[str, Any], key: str, state: str) -> Optional[str]:
     return f"{word} {rec.get('id')}: {headline(rec.get('summary') or entry_text(rec))}"
 
 
+def _handler_acts(t: Dict[str, Any]) -> bool:
+    """Whether the scheduler's idle step does something on this started task: a flow's handler runs, or
+    the planner is on duty (``is_directed_task``); a person-directed task just waits."""
+    return _started(t) and (bool(t.get("flow")) or is_directed_task(t))
+
+
 def _handler_word(t: Dict[str, Any]) -> str:
-    return "calls the task handler" if t.get("flow") else "adds a planner item"
+    return "calls the task handler" if t.get("flow") else "wakes the planner"
 
 
 _HOME: Optional[Path] = None  # the blast home of this command, set by main(); None skips the server check
@@ -430,24 +436,25 @@ def _task_hint(t: Dict[str, Any], hints: bool = False) -> str:
     """What happens next on an open item task, or what a person can do."""
     tid = _label(t)
     items = items_of(t["entries"])
-    auto = _started(t)
+    started = _started(t)
     if held(t):
         return (f"{tid} is held: nothing new starts and no planner is added; running items finish. "
                 f"blast set {tid} --run running resumes it.")
     if not items:
-        return (f"auto task with no items yet: "
-                + (_server_problem() or f"the scheduler {_handler_word(t)} on its next scan.") if auto
-                else f"{tid} has no items.")
+        if _handler_acts(t):
+            return (f"running task with no items yet: "
+                    + (_server_problem() or f"the scheduler {_handler_word(t)} on its next scan."))
+        return f"{tid} has no items."
     states = _item_states(t, workers=True)
     where = ", ".join(f"{sum(1 for s in states.values() if s == st)} {st}" for st in STATE_ORDER
                       if st in states.values())
-    out = f"auto task, items: {where}." if auto else f"items: {where}."
+    out = f"running task, items: {where}." if started else f"items: {where}."
     person = _on_person(t)
     if person:
         out += " Waiting for you: " + "; ".join(f"{tid}/{it.key} ({_waits_for(it, t)})" for it in person) + \
                " (blast bb reply to discuss, blast bb report --item KEY --summary to answer, or blast bb reply --mode reject)."
-    if not auto:
-        return out + f" {tid} is not tagged auto: the scheduler does not run it."
+    if not started:
+        return out + f" {tid} is a draft: the scheduler does not run it (blast set {tid} --run running starts it)."
     if hints and t.get("run") == "running":
         out += _interactive_hints(t)
     ready_ = [k for k, s in states.items() if s == "ready"
@@ -461,11 +468,11 @@ def _task_hint(t: Dict[str, Any], hints: bool = False) -> str:
 
 
 def _interactive_hints(t: Dict[str, Any]) -> str:
-    """What a person can do on a running task: message its planner, turn ``auto`` on or off, close it."""
+    """What a person can do on a running task: message its planner, take over or hand back the direction, close it."""
     tid = _label(t)
     lead = f" Waiting on you: all items are finished;" if _drained_waiting(t) else ""
-    drive = (f"blast set {tid} --auto off stops the planner waking on its own" if t.get("auto")
-             else f"blast set {tid} --auto on lets the planner drive")
+    drive = (f"blast set {tid} --director none stops the planner waking on its own" if is_directed_task(t)
+             else f"blast set {tid} --director planner puts the planner on duty")
     return (f"{lead} blast bb msg {tid} \"...\" talks to the planner; {drive}; "
             f"blast bb resolve {tid} closes it.")
 
@@ -733,7 +740,7 @@ def _ls_items_json(t: Dict[str, Any]) -> Dict[str, Any]:
         return {}
     states = _item_states(t, workers=True)
     return {"items": {st: sum(1 for s in states.values() if s == st) for st in STATE_ORDER if st in states.values()},
-            "held": held(t), "drained_waiting": _drained_waiting(t), "auto": bool(t.get("auto")),
+            "held": held(t), "drained_waiting": _drained_waiting(t),
             "waiting_on_person": [it.key for it in _on_person(t)],
             "blocked": [k for k, s in states.items() if s == "blocked"],
             "item_list": _item_rows(t)}
@@ -1214,7 +1221,7 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
         blocked = [b.key for b in why_idle(t).blocked]
         out.append(f"idle: {data['idle']}" + (f", blocked {', '.join(blocked)}" if blocked else "")
                    + ("; " + (_server_problem() or f"the scheduler {_handler_word(t)} on its next scan")
-                      if _started(t) else ""))
+                      if _handler_acts(t) else ""))
     items = data["items"]
     if not items:
         return out + ["  (no items yet)"]
@@ -1251,7 +1258,27 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
                               *(("cyan",) if label in ("", "report") else ())))
 
     order = sorted(items, key=lambda it: added.get(it["key"], len(t["entries"])))
+    kids: Dict[str, List[Dict[str, Any]]] = {}
     for it in order:
+        if it.get("parent") in keys and it["parent"] != it["key"]:
+            kids.setdefault(it["parent"], []).append(it)
+    depth: Dict[str, int] = {}
+    topo: List[Dict[str, Any]] = []
+
+    def walk(it, d) -> None:
+        if it["key"] in depth:
+            return
+        depth[it["key"]] = d
+        topo.append(it)
+        for c in kids.get(it["key"], []):
+            walk(c, d + 1)
+
+    for it in order:
+        if not (it.get("parent") in keys and it["parent"] != it["key"]):
+            walk(it, 0)
+    for it in order:   # a parent cycle: still show every item
+        walk(it, 0)
+    for it in topo:
         at = added.get(it["key"], len(t["entries"]))
         while task_rows and task_rows[0][0] < at:
             emit(task_rows.pop(0)[1])
@@ -1264,7 +1291,8 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
             notes.append(f"group {it['group']}")
         role = f"{it['role'] or '-':<{rw}}"
         first = f"  {style.paint(role, 'magenta')}  {style.state(it['state'], sw)}  {style.paint('[' + it['key'] + ']', 'dim')} "
-        lines = style.wrap(it["title"], indent + " " * (len(it["key"]) + 3), first)
+        arrow = "  " * (depth[it["key"]] - 1) + "↳ " if depth[it["key"]] else ""
+        lines = style.wrap(arrow + it["title"], indent + " " * (len(it["key"]) + 3), first)
         if notes:
             lines[-1] += style.paint(f"  ({'; '.join(notes)})", "yellow")
         out.extend(lines)
@@ -1408,7 +1436,7 @@ def cmd_declare(args, eng: BlastEngine) -> None:
             constraints=args.constraint,
             author=author, summary=_summary(_text(args.summary), args.point, required=False),
             refs=_refs(eng, args.ref),
-            tags=_tags(args.tag), auto=args.auto,
+            tags=_tags(args.tag),
             run="running" if (args.auto or args.running) else None, max_cost_usd=args.max_cost,
             approve=args.approve, flow=args.flow, worktree=args.worktree,
             via=_via(args, author),
@@ -2017,10 +2045,10 @@ def _add_item_dict(args, eng: BlastEngine, key: str, title: str, *, after: List[
 def cmd_add(args, eng):
     """A person adds an item; it runs through the gates like any other. Not gated by approve.
     With ``--new`` the words are the title of a new task that holds just this item;
-    ``--auto`` tags it auto after the item is on, so no scan sees it empty."""
+    ``--running`` (alias ``--auto``) starts the new task with the item already on it."""
     if args.new:
         return _add_new(args, eng)
-    for flag, value in (("--auto", args.auto), ("--task-goal", args.task_goal), ("--max-cost", args.max_cost),
+    for flag, value in (("--auto", args.auto), ("--running", args.running), ("--task-goal", args.task_goal), ("--max-cost", args.max_cost),
                         ("--worktree", args.worktree)):
         if value:
             raise CliError(f"{flag} goes with --new: it creates a new task for this item")
@@ -2043,7 +2071,7 @@ def cmd_add(args, eng):
 
 
 def _add_new(args, eng: BlastEngine) -> None:
-    """``blast bb add --new TITLE --role R [--auto]``: a new task with one item."""
+    """``blast bb add --new TITLE --role R [--running]``: a new task with one item."""
     title = " ".join(args.words or []).strip()
     if not title:
         raise CliError("blast bb add --new needs a TITLE: one line for people")
@@ -2053,6 +2081,7 @@ def _add_new(args, eng: BlastEngine) -> None:
     roles = _roles()
     key = args.key or _derive_key(title, {})
     item = _add_item_dict(args, eng, key, title, after=[], under=None)
+    item.setdefault("next", "done")  # a standalone chore ends where it finishes: no planner reads it
     _check_available([item], roles)
     _check_worktree_arg(args, eng)
     try:
@@ -2060,8 +2089,8 @@ def _add_new(args, eng: BlastEngine) -> None:
         validate_goal(item.get("goal", ""))
         validate_constraints(item.get("constraints"))
         eid = eng.declare_task(None, title=title, goal=_text(args.task_goal) or "", author=author,
-                               tags=_tags(args.tag), auto=False, max_cost_usd=args.max_cost,
-                               approve=args.approve, worktree=args.worktree,
+                               tags=_tags(args.tag), run="running" if (args.auto or args.running) else None, director="none",
+                               max_cost_usd=args.max_cost, approve=args.approve, worktree=args.worktree,
                                via=_via(args, author))
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
@@ -2069,8 +2098,7 @@ def _add_new(args, eng: BlastEngine) -> None:
     args.task = tid
     eng.add_items(tid, [item], roles=roles, author=author)
     extra = [f"task {tid}: {title}", f"added item {key}"]
-    if args.auto:
-        eng.set_task_settings(tid, {"run": RUN_RUNNING}, author=author)
+    if args.auto or args.running:
         extra.append("started: the scheduler runs it")
     rec = next(e for e in reversed(eng.get_blackboard_state()["tasks"][tid]["entries"]) if e.get("key") == key)
     _wrote_item(args, eng, tid, rec["id"], lambda t: _item_hint(t, key), extra)
@@ -2239,7 +2267,7 @@ def _settings_lines(tid: str, v: Dict[str, Any]) -> List[str]:
             f"  run       {v['run']}",
             f"  max-cost  {cap}  (spent ${v['spent_usd']:.2f})",
             f"  attempts  {attempts}",
-            f"  director  {v.get('director') or 'none (a person)'}",
+            f"  director  {'none (a person)' if v.get('director') == 'none' else v.get('director') or 'planner (default)'}",
             f"  models    {models}",
             f"  tags      {', '.join(v['tags']) or '(none)'}"]
 
@@ -2253,9 +2281,7 @@ def cmd_set(args, eng):
     if args.run:
         changes["run"] = _RUN_WORDS[args.run]
     if args.director:
-        changes["director"] = None if args.director == "none" else args.director
-    if getattr(args, "auto", None):
-        changes["auto"] = args.auto == "on"
+        changes["director"] = args.director
     if args.max_cost is not None:
         changes["max_cost_usd"] = args.max_cost
     if args.max_attempts is not None:
@@ -2585,11 +2611,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--constraint", action="append", help="a constraint or acceptance criterion (repeatable)")
     sp.add_argument("--tag", action="append", help="task tag (repeatable or comma-separated)")
     sp.add_argument("--auto", action="store_true",
-                    help="start it in drive mode: the harness wakes the planner when the task starts, drains or "
-                         "is stuck (default: a draft that runs once started: `blast set TASK --run running`, "
-                         "`blast bb msg` or the dashboard's Start)")
+                    help="alias of --running (there is no auto setting: a running task's planner is on duty)")
     sp.add_argument("--running", action="store_true",
-                    help="start it at once without drive mode: its items run, only `blast bb msg` wakes the planner")
+                    help="start it at once: its items run and its planner is on duty (default: a draft, started by "
+                         "`blast set TASK --run running`, `blast bb msg` or the dashboard's Start)")
     sp.add_argument("--max-cost", type=float, metavar="USD",
                     help="what all its agent runs may spend (default 5)")
     sp.add_argument("--flow", metavar="NAME",
@@ -2750,7 +2775,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = bb.add_parser("add", parents=[common], formatter_class=item_cmds,
                        usage="blast bb add [TASK] TITLE --role R [--key K] [--goal TEXT] [--constraint TEXT] [--ref REF] [--template T] "
                              "[--field K=V] [--form-json JSON] [--after K,..] [--next NEXT] [--staged] [--model M]\n"
-                             "       blast bb add --new TITLE --role R [--auto] [--worktree]",
+                             "       blast bb add --new TITLE --role R [--running] [--worktree]",
                        help="add a form work item (a person's; not gated by the task's approve setting)",
                        description="Add a form work item; the scheduler starts it through the gates like any item. "
                                    "The role's default template is bound automatically unless --template or "
@@ -2780,7 +2805,8 @@ def build_parser() -> argparse.ArgumentParser:
                     "for a person hangs under the proposal that raised it")
     sp.add_argument("--new", action="store_true",
                     help="create a new task holding just this item; all words are the title")
-    sp.add_argument("--auto", action="store_true", help="with --new: start the new task so agents run it")
+    sp.add_argument("--auto", action="store_true", help="with --new: alias of --running")
+    sp.add_argument("--running", action="store_true", help="with --new: start the new task so agents run it")
     sp.add_argument("--task-goal", help="with --new: the new task's goal (default: none, the title says it)")
     sp.add_argument("--max-cost", type=float, metavar="USD", help="with --new: what its runs may spend")
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
@@ -2846,7 +2872,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_link)
 
     def add_set(parent, usage_prefix):
-        sp = parent.add_parser("set", parents=[common], usage=f"{usage_prefix} set [TASK] [--run R] [--director D] [--auto on|off] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL] [--tag T] [--untag T] [--reason TEXT]",
+        sp = parent.add_parser("set", parents=[common], usage=f"{usage_prefix} set [TASK] [--run R] [--director D] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL] [--tag T] [--untag T] [--reason TEXT]",
                                help="how a task runs: run state, cost cap, attempts, models, tags (no option: show them)")
         sp.add_argument("task", nargs="?", help="t12, 12, #12, or title words (default: $BLAST_TASK or the only open task)")
         sp.add_argument("--run", choices=sorted(_RUN_WORDS), metavar="{running,paused,draft}",
@@ -2854,9 +2880,6 @@ def build_parser() -> argparse.ArgumentParser:
                              "paused: nothing new starts, running items finish; draft: not started")
         sp.add_argument("--director", choices=["planner", "chair", "none"],
                         help="the role that directs the task when it idles (none: a person does)")
-        sp.add_argument("--auto", choices=["on", "off"],
-                        help="on: the harness wakes the planner when the task starts, drains or is stuck; "
-                             "off: only a person's message does")
         sp.add_argument("--max-cost", type=float, metavar="USD", help="cap on what its runs may spend")
         sp.add_argument("--max-attempts", metavar="N", help="runs per item, over each item's own limit ('each': back to theirs)")
         sp.add_argument("--model", action="append", metavar="ROLE=MODEL",

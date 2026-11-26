@@ -50,7 +50,7 @@ from ..agents.traits import default_role_traits
 from ..core import BlastEngine
 from ..core.common import MSG
 from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks, Item, RoleTraits, branch_returns,
-                          comment_responder, comment_work, comments_due, held, idle, is_comment_run, is_runnable_task,
+                          comment_responder, comment_work, comments_due, folded, held, idle, is_comment_run, is_runnable_task,
                           item_state, items_of, ready, ready_containers, why_idle)
 from ..core.projects import list_projects
 from ..core.runs import pair_runs
@@ -67,7 +67,8 @@ from .admit import (
     run_item_gates,
 )
 from .calls import DEFERRED, DENIED, SKIPPED, AgentCall, Effect, run_entries
-from .handlers import Close, Result, Wait, Wake, on_idle as default_on_idle
+from ..agents import PLANNER
+from .handlers import Close, Result, Wait, Wake, on_idle as default_on_idle, on_route_stop
 from .worktree import WorktreeError, task_cwd
 from .scheduling import (
     BILLING_BACKOFF_INITIAL,
@@ -139,6 +140,22 @@ def _same_item(on_board: Optional[Item], item: Item) -> bool:
 
 def _last_message(entries: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return next((r for r in reversed(entries) if r.get("kind") == MSG), None)
+
+
+def _takeaway(task: Mapping[str, Any], key: str, rets: Mapping[str, Any]) -> Any:
+    """The summary a closed container's REPORT carries (docs/design/branch-routing-and-waterfall.md
+    §3.3A): the takeaway of its terminal child, the one of ``rets`` (``branch_returns``) that reported
+    last, so the main timeline and ``bb show`` read the thread's outcome; a plain line when no child
+    has a summary."""
+    at = {r.get("id"): i for i, r in enumerate(task.get("entries") or ())}
+    items = folded(task)
+    ends = sorted((k for k in rets if (rets[k] or {}).get("summary")),
+                  key=lambda k: at.get((items.get(k) or {}).get("result"), -1))
+    if not ends:
+        return f"{key} is complete."
+    s = rets[ends[-1]]["summary"]
+    return {"title": s.get("title") or f"{key} is complete.", "points": list(s.get("points") or [])} \
+        if isinstance(s, Mapping) else str(s)
 
 
 def _kill_group_of(pid: Any) -> None:
@@ -642,7 +659,9 @@ class Scheduler:
     def _tend(self, project: str, board: BlastEngine, task: str,
               state: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], Set[str]]]:
         """One task's reconcile step; returns its fresh state and running set, or None when it is
-        not an open auto task."""
+        not an open runnable task. An idle task gets ``on_idle``; a busy one whose branch stopped
+        gets ``on_route_stop`` (docs/design/branch-routing-and-waterfall.md §3.3B), when a director
+        role is subscribed."""
         def reload() -> Optional[Dict[str, Any]]:
             return board.get_blackboard_state()["tasks"].get(task)
 
@@ -665,6 +684,15 @@ class Scheduler:
             if state is None or state["run"] == "closed":
                 return None
             running = self._running(project, task, state["entries"])
+        elif self._director_role() is not None and not idle(state, running) \
+                and not self._handler_failed(project, task, state):
+            # a branch stopped while others run: wake the director now, not when the task drains
+            wake = on_route_stop(state, sorted(running), role=PLANNER)
+            if wake is not None and self.apply(project, task, wake):
+                state = reload()
+                if state is None or state["run"] == "closed":
+                    return None
+                running = self._running(project, task, state["entries"])
         return state, running
 
     def _drop_staged(self, eng: BlastEngine, task: str, why: str, *, scope: bool = False,
@@ -681,8 +709,9 @@ class Scheduler:
 
     def _close_containers(self, project: str, board: BlastEngine, task: str, state: Dict[str, Any]) -> int:
         """Close the ready containers (items with no role: no agent runs them): everything they hold
-        is done or dropped, so the harness reports each one with what its branch returned (the filled
-        results of the children that ended it, ``branch_returns``), drops the staged items left in it
+        is done or dropped and its branch ended (``ready_containers``), so the harness reports each one
+        with its terminal child's takeaway as summary (``_takeaway``) and what its branch returned (the
+        filled results of the children that ended it, ``branch_returns``), drops the staged items left in it
         and so activates its ``next``. Closing one may ready its own container, so repeats until none
         is left. Returns how many were closed."""
         closed = 0
@@ -697,7 +726,7 @@ class Scheduler:
                     self._drop_staged(board, task, f"{it.key} is complete", scope=True, parent=it.key)
                     fresh = board.get_blackboard_state()["tasks"][task]
                     rets = branch_returns(fresh, it.key)
-                    board.report_item(task, it.key, f"{it.key} is complete: {len(rets)} branch(es) returned.",
+                    board.report_item(task, it.key, _takeaway(fresh, it.key, rets),
                                       roles=self.roles(), author=DEFAULT_HARNESS_AUTHOR, returns=rets)
                     done_here += 1
                 except Exception as exc:  # noqa: BLE001 - a broken container must not stop the task's scan

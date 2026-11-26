@@ -98,7 +98,7 @@ The changed-file list is not repeated here: the Changes tab owns it. The model i
 - One shared formatter feeds `after_lines` (`prompting.py`) and `blast bb show`:
   `summary`, then `diff: refs/<task>/<key>.diff (N files, +a/-b)` (omitted when the step has no diff), then form fields, then `handoff:` only when present. `bb show` also prints the task total line.
 - Diffs are never inlined in prompts; agents open the ref when they need it.
-- `worker_common.md`: a report is a commit: the summary is the message, the diff is recorded automatically, `--attach` only for evidence that does not fit. Reviewer `step.md`: open the diff ref first. Planner `step.md`: route on summaries and stats.
+- `PROTOCOL.md` / `WORKER.md`: a report is a commit: the summary is the message, the diff is recorded automatically, `--attach` only for evidence that does not fit. `reviewer/ROLE.md`: open the diff ref first. `planner/ROLE.md`: route on summaries and stats.
 - `forms.py` summary advice is commit style (why + takeaway); the 1500-char cap stays.
 - The CLI `--handoff` flag goes away; `--attach` is the single path (see [cli-simplification.md](cli-simplification.md)). Old records with handoff refs still render.
 

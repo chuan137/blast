@@ -9,17 +9,22 @@ docs/design/interactive-planner.md §3.3.
 
 It is pure: it reads its arguments and returns a value. A task with a ``flow`` runs that registered flow
 (``blast.harness.flowspec``, no director). Any other task has one persistent director item (key = its
-role, ``planner`` or ``chair``), which only an ``auto`` task's idle step wakes (``is_auto_driven``); a
+role, ``planner`` or ``chair``), which only a directed task's idle step wakes (``is_directed_task``); a
 person's message wakes it on any task (``message_planner``). No task is closed here behind a person's
 back. The rows, first match wins (``why_idle`` says which):
 
-    why                 flow                         auto: false        auto: true
+    why                 flow                         person-directed     directed
     over budget         Close BUDGET_LIMITED         Wait               Wake final (Close BUDGET_LIMITED at the wake cap)
     director blocked    -                            Wait               Wait
     stuck               Wait                         Wait               Wake stuck
     every route done    next flow step, or Close     Wait               Wait
     drained             next flow step, or Close     Wait               Wake drained
     no items            first flow items             Wait               Wake start
+
+A task that is not idle has one more step, ``on_route_stop``: when a branch stops (a blocked step, a
+failed review, a dead end or a reactive ``next: null``; ``unrouted_stops``) while other items still run,
+a directed task wakes its director at once (``why.kind == "route_stop"``) instead of waiting for the whole
+task to drain (docs/design/branch-routing-and-waterfall.md §3.3B).
 """
 from __future__ import annotations
 
@@ -28,8 +33,9 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 from ..agents import PLANNER
 from ..core.common import TITLE_MAX_CHARS, summary_title
-from ..core.items import (DEFAULT_LIMITS, DONE, STAGED, Item, Why, consecutive_auto_wakes, folded, is_auto_driven,
-                          items_of, stored_state, why_idle)
+from ..core.items import (BLOCKED_STATE, DEFAULT_LIMITS, DIRECTOR_ROLES, DONE, HUMAN_ROLE, OPEN, STAGED, Item, Why,
+                          blocked_items, consecutive_auto_wakes, folded, idle, is_comment_run, is_directed_task,
+                          items_of, over_budget, stored_state, unrouted, waited_on, why_idle)
 from .flowspec import FLOWS, Flow, next_items
 
 RESOLVED, ABANDONED, BUDGET_LIMITED = "RESOLVED", "ABANDONED", "BUDGET_LIMITED"
@@ -144,7 +150,7 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
             flows: Optional[Mapping[str, Flow]] = None) -> Result:
     """What an idle ``task`` needs next (module doc: the table). ``why`` defaults to ``why_idle(task)``.
 
-    A plain task waits for a person unless it is ``auto`` (``is_auto_driven``); then it wakes its one
+    A plain task waits for a person unless it is directed (``is_directed_task``); then it wakes its one
     director item (``role``: the task's ``director``, default ``planner``) with its ``why``, ``final``
     when over budget. ``max_directors`` caps the wakes in a row without a person's message
     (``consecutive_auto_wakes``): at the cap the task waits (over budget: closes BUDGET_LIMITED). It may
@@ -162,7 +168,7 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
         return _flow_idle(task, why, name, FLOWS if flows is None else flows)
     entries = task.get("entries") or ()
     role = director_role(task, role)
-    auto = is_auto_driven(task)
+    directed = is_directed_task(task)
     failed = next((b for b in why.blocked if b.role == role), None)
     if failed is not None:  # waits for a person whatever the budget (docs/design/blocked-item-report.md)
         reason = (failed.reason or "no reason given").splitlines()[0].rstrip(".")
@@ -172,7 +178,7 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     challenged = challenges(entries)
     if kind == "drained" and (ends or challenged):
         kind = "stuck"  # the route stopped without a successor, or a review failed: a decision is needed
-    if not auto:
+    if not directed:
         return Wait(_interactive_reason(task, why, kind, ends, challenged))
     if kind == "drained" and routes_done(task):
         return Wait("All routes finished; review changes and close or add next step.")
@@ -203,9 +209,91 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     return Wake(role=role, why=reason, final=kind == "over_budget", summary=title)
 
 
+def _last_director_start(entries: Sequence[Mapping[str, Any]], role: str) -> int:
+    """Board index of the director's latest AGENT_STARTED that is not a comment turn; -1 if it never ran."""
+    for i in range(len(entries) - 1, -1, -1):
+        r = entries[i]
+        if r.get("action") == "AGENT_STARTED" and r.get("item") == role and not is_comment_run(r):
+            return i
+    return -1
+
+
+def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None) -> List[Dict[str, Any]]:
+    """The route stops the director has not seen (docs/design/branch-routing-and-waterfall.md §3.3B):
+    each worker item whose ``parent`` is None or an open role-less thread root and whose latest
+    terminal REPORT / BLOCKED landed after the director's latest run started, when it is blocked, a
+    failed review or dead end, or done with no chosen ``next`` and no sibling waiting for it. Each
+    as ``{"key", "id", "kind"}`` (``kind``: ``blocked`` | ``challenged`` | ``dead_end`` | ``stopped``),
+    in board order of their records."""
+    entries = list(task.get("entries") or ())
+    role = role or director_role(task)
+    since = _last_director_start(entries, role)
+    items = folded(task)
+    waits = waited_on(items)
+    failed = {c["item"] for c in challenges(entries)}
+    ends = set(dead_ends(task))
+    at = {r.get("id"): i for i, r in enumerate(entries)}
+    out: List[Dict[str, Any]] = []
+    for k, it in items.items():
+        if not it.get("role") or it.get("role") in DIRECTOR_ROLES or it.get("role") == HUMAN_ROLE:
+            continue
+        parent = items.get(it.get("parent")) if it.get("parent") else None
+        if it.get("parent") and (parent is None or parent.get("role") or stored_state(parent) != OPEN):
+            continue  # a yield's child (its parent resumes) or a step of a closed thread
+        st = stored_state(it)
+        rid = it.get("block") if st == BLOCKED_STATE else it.get("result") if st == DONE else None
+        if rid is None or at.get(rid, -1) <= since:
+            continue
+        if st == BLOCKED_STATE:
+            kind = "blocked"
+        elif k in failed and not it.get("next_chosen"):
+            kind = "challenged"
+        elif k in ends:
+            kind = "dead_end"
+        elif unrouted(it, waits):
+            kind = "stopped"
+        else:
+            continue
+        out.append({"key": k, "id": rid, "kind": kind})
+    return sorted(out, key=lambda s: at.get(s["id"], -1))
+
+
+def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role: str = PLANNER,
+                  max_directors: int = DEFAULT_LIMITS.directors) -> Optional[Wake]:
+    """Wake the director for a branch that stopped while other work still runs (spec §3.3B), or None.
+    Only for a task that is not idle (``on_idle`` has the idle task), directed, not over budget, whose
+    director is not running or open and was not woken ``max_directors`` times in a row. ``why.basis_id``
+    is the latest unseen stop's record id, so a stop the director already saw never wakes it again."""
+    if task.get("flow") or not is_directed_task(task) or idle(task, running) or over_budget(task):
+        return None
+    role = director_role(task, role)
+    mine = folded(task).get(role)
+    if role in running or (mine is not None and stored_state(mine) != DONE):
+        return None
+    if consecutive_auto_wakes(task.get("entries") or (), role) >= max_directors:
+        return None
+    stops = unrouted_stops(task, role)
+    if not stops:
+        return None
+    entries = task.get("entries") or ()
+    why: Dict[str, Any] = {"kind": "route_stop", "basis_id": stops[-1]["id"],
+                           "stops": [{"key": s["key"], "kind": s["kind"]} for s in stops],
+                           "blocked": [{"key": b.key, "reason": b.reason, "role": b.role} for b in blocked_items(task)]}
+    ends = [s["key"] for s in stops if s["kind"] == "dead_end"]
+    if ends:
+        why["dead_ends"] = ends
+    challenged = [c for c in challenges(entries) if c["item"] in {s["key"] for s in stops}]
+    if challenged:
+        why["challenged"] = challenged
+    title = "Route the stopped step: " + ", ".join(s["key"] for s in stops)
+    if len(title) > TITLE_MAX_CHARS:
+        title = title[:TITLE_MAX_CHARS - 1].rsplit(",", 1)[0] + "…"
+    return Wake(role=role, why=why, summary=title)
+
+
 def _interactive_reason(task: Mapping[str, Any], why: Why, kind: str, ends: List[str],
                         challenged: List[Dict[str, str]]) -> str:
-    """What an idle task that is not ``auto`` waits for, in one line."""
+    """What an idle task that is not directed waits for, in one line."""
     if kind == "over_budget":
         return "Task reached cost cap; raise budget or close."
     if kind == "stuck":
@@ -242,4 +330,5 @@ def _flow_idle(task: Mapping[str, Any], why: Why, name: str, registry: Mapping[s
     return Close(RESOLVED, f"Flow {name} is done.")
 
 
-__all__ = ["Close", "Result", "Wait", "Wake", "challenges", "dead_ends", "director_role", "on_idle", "routes_done"]
+__all__ = ["Close", "Result", "Wait", "Wake", "challenges", "dead_ends", "director_role", "on_idle", "on_route_stop",
+           "routes_done", "unrouted_stops"]
