@@ -75,18 +75,21 @@ export function StoryBlock({ model: m, ctx }) {
   if (m.bad) chips.push({ label: m.bad, cls: 'is-bad' });
   const th = m.thread;
   if (m.res) m.res.chips.forEach((x) => chips.push({ label: x.label, code: x.sha, cls: cx('is-' + x.kind, x.cls), tip: x.tip }));
-  // a running item says so once, in its `working` chip (models.js tag): no dots badge beside it
-  const badge = m.mark && m.st !== 'done' && !m.running ? { label: m.mark, cls: 'is-' + m.st, title: m.stateTip } : null;
+  // a running item says so once, in its `working` chip (models.js tag): no dots badge beside it; an open question already shows `asks you`
+  const badge = m.mark && m.st !== 'done' && !m.running && !(m.ask && m.st === 'you') ? { label: m.mark, cls: 'is-' + m.st, title: m.stateTip } : null;
   const diff = m.diff ? html`<button type="button" class="msg-diff" data-diff=${m.diff.item} title="Open this diff in the Changes tab"
     onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="dv-a">+${m.diff.added}</span> <span class="dv-d">−${m.diff.deleted}</span></button>` : null;
   const attach = (m.files && m.files.length) || diff || m.res ? html`<div class="msg-attach">
     <${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />${diff}${m.res ? html`<${ResultFoot} res=${m.res} ctx=${ctx} />` : null}</div>` : null;
   const hasReplyBar = !!(th && (th.label || th.note));
-  const usePreview = !m.result && !m.card && (m.bodyHtml || m.running);
+  const hasQa = !!(m.qaAnswers && m.qaAnswers.length);
+  const usePreview = !m.result && !m.card && (m.bodyHtml || hasQa || m.processing || m.running);
   const body = m.result ? html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`
     : m.card ? html`<div class="msg-text is-full msg-card"><${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${true} /></div>`
     : usePreview ? html`<div class="msg-thread-preview">
+      ${hasQa ? html`<div class="msg-text is-full msg-qa-list">${m.qaAnswers.map((a) => html`<span key=${a.name} class="msg-qa-chip" data-qa=${a.name}><i class="msg-qa-ok" aria-hidden="true">✓</i><span class="msg-qa-k">${a.name}:</span> <b class="msg-qa-v">${a.value}</b></span>`)}</div>` : null}
       ${m.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
+      ${m.processing ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${m.processing}</span></div>` : null}
       ${m.running ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">working…</span></div>` : null}
     </div>`
     : html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`;

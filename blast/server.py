@@ -472,7 +472,10 @@ class _Handler(BaseHTTPRequestHandler):
                                                   shared=it["shared"], stat=it["stat"], diff_ref=it["diff_ref"]))
             return
         if not t.get("worktree"):
-            self._json(200, gitstate._diff_result(t["id"], "none", "", items=items))
+            st = gitstate.task_git_state(p.roots, t["id"], False)
+            self._json(200, gitstate._diff_result(t["id"], "none", "", items=items,
+                                                  dirty=bool(st["dirty"]), uncommitted=len(st["files"]),
+                                                  branch=st["branch"], head=st["head"]))
             return
         res = gitstate.task_diff(p.roots, t["id"], t.get("merge"))
         res["items"] = items

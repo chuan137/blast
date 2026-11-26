@@ -1581,3 +1581,117 @@ console.log(JSON.stringify({{
     assert res["rows"][5][3:] == ["planned", "staged"]
     assert res["p2In"] == [["after", "review1b", "next"]]
     assert res["endRows"] == [["r", 0, False], ["f", 1, True], ["ok1", 0, False], ["ok2", 0, False]]
+
+
+def test_question_card_deduplicates_other_surfaces_under_any_director_and_shows_processing_and_result():
+    """t53 lifecycle: a question card yielded by planner or planner@replan-N surfaces on the main thread,
+    deduplicates a redundant 'other' option into the Other placeholder, submits all answered fields,
+    shows live asker processing until the next report, and stays on the main thread with structured answers."""
+    res = _node_json(r"""
+const fields = [
+  { name: 'mechanism', type: 'choice', label: 'Which mechanism?', background: 'See `extractor.py:183`.',
+    options: ['sidecar', 'hook'], recommended: 'sidecar', allow_other: true, required: true, fill: 'person' },
+  { name: 'action', type: 'choice', label: 'Add PROGRESS action?', background: 'Keep out of `ITEM_ACTIONS`.',
+    options: ['new PROGRESS action', 'other'], option_notes: { other: 'Give another name or shape in Other' },
+    recommended: 'new PROGRESS action', allow_other: true, required: true, fill: 'person' },
+  { name: 'interval', type: 'choice', label: 'How often?', background: 'Timeout is 1800s.',
+    options: ['600s', '300s'], recommended: '600s', allow_other: true, required: true, fill: 'person' },
+];
+const mkTask = (askState, plannerState, extraEntries = []) => ({
+  id: 't53', run: 'running', events: [],
+  runs: [{ item: 'planner@replan-2', role: 'planner', started_at: 10, finished_at: 20, outcome: 'ok', active: plannerState === 'running' }],
+  items: [
+    { key: 'planner@replan-2', title: 'Re-plan the task', role: 'planner', state: plannerState, after: [] },
+    { key: 'ask-cp', title: 'Approve checkpoints', role: 'human', state: askState,
+      waits_for: askState === 'done' ? null : 'answer', parent: 'planner@replan-2', by: 'planner@replan-2', after: [],
+      form: { fields, values: askState === 'done' ? { mechanism: 'sidecar', action: 'new PROGRESS action', interval: '600s' } : {} } },
+  ],
+  turns: [{ entries: [
+    { id: 't53.1', seq: 1, timestamp: 15, kind: 'msg', action: 'YIELD', author: 'planner', item: 'planner@replan-2', children: ['ask-cp'] },
+    ...extraEntries,
+  ] }],
+});
+const openTask = mkTask('waiting', 'waiting');
+const sOpen = storyItems(openTask);
+const cm = cardModel(openTask.items[1], '', {});
+const body = submitBody(cm);
+const procTask = mkTask('done', 'running', [
+  { id: 't53.2', seq: 2, timestamp: 30, kind: 'msg', action: 'REPORT', author: 'human', item: 'ask-cp',
+    summary: { title: body.summary, points: [] } },
+]);
+const sProc = storyItems(procTask);
+const mProc = renderStoryBlock(procTask, sProc.byKey['ask-cp']).model;
+const settledTask = mkTask('done', 'done', [
+  { id: 't53.2', seq: 2, timestamp: 30, kind: 'msg', action: 'REPORT', author: 'human', item: 'ask-cp',
+    summary: { title: body.summary, points: [] } },
+  { id: 't53.3', seq: 3, timestamp: 45, kind: 'msg', action: 'REPORT', author: 'planner', item: 'planner@replan-2',
+    summary: { title: 'Added impl step.', points: [] } },
+]);
+const sSettled = storyItems(settledTask);
+const mSettled = renderStoryBlock(settledTask, sSettled.byKey['ask-cp']).model;
+console.log(JSON.stringify({
+  openFuture: sOpen.future.map(b => b.it.key),
+  q2Options: cm.fields[1].options,
+  q2Placeholder: cm.fields[1].other_placeholder,
+  submitBody: body,
+  procPast: sProc.past.filter(b => b.kind === 'block').map(b => b.it.key),
+  procLine: mProc.processing,
+  procQa: mProc.qaAnswers,
+  procBodyHtml: mProc.bodyHtml,
+  settledPast: sSettled.past.filter(b => b.kind === 'block').map(b => b.it.key),
+  settledProc: mSettled.processing,
+}));
+""")
+    assert "ask-cp" in res["openFuture"]
+    assert res["q2Options"] == ["new PROGRESS action"]
+    assert res["q2Placeholder"] == "Give another name or shape"
+    assert res["submitBody"] == {
+        "form": {"mechanism": "sidecar", "action": "new PROGRESS action", "interval": "600s"},
+        "summary": "mechanism: sidecar",
+    }
+    assert "ask-cp" in res["procPast"]
+    assert res["procLine"] == "planner processing your answer…"
+    assert [(a["name"], a["value"]) for a in res["procQa"]] == [
+        ("mechanism", "sidecar"), ("action", "new PROGRESS action"), ("interval", "600s"),
+    ]
+    assert res["procBodyHtml"] == ""
+    assert "ask-cp" in res["settledPast"]
+    assert res["settledProc"] == ""
+
+
+def test_changes_card_model_and_dashboard_close_summary():
+    """changesCardModel accurately distinguishes dirty worktree, clean unmerged worktree, merged worktree,
+    and non-worktree step diffs; closing from dashboard preserves lastStepSummary instead of boilerplate."""
+    res = _node_json(r"""
+const baseTask = {
+  id: 't64', label: 't64', title: 'Draft tasks', run: 'running', worktree: true,
+  turns: [{ entries: [{ id: 't64.2', seq: 2, timestamp: 20, kind: 'msg', action: 'REPORT', item: 'impl', author: 'i',
+    summary: { title: 'Default declare to draft.', points: [] } }] }],
+  events: [], runs: [],
+  items: [
+    { key: 'impl', role: 'implementer', state: 'done', git: { diff_ref: 'refs/t64/impl.diff', files: [{ path: 'a.py', added: 12, deleted: 3 }], added: 12, deleted: 3 } },
+    { key: 'rev', role: 'reviewer', state: 'done', form: { fields: [], values: { verdict: 'pass' } } },
+  ],
+};
+const dirtyWt = changesCardModel(baseTask, { source: 'worktree', state: 'active', branch: 'blast/t64', base: 'main',
+  dirty: true, uncommitted: 2, ahead: 1, files: [{ path: 'a.py', added: 12, deleted: 3 }], added: 12, deleted: 3 });
+const cleanWt = changesCardModel(baseTask, { source: 'worktree', state: 'active', branch: 'blast/t64', base: 'main',
+  dirty: false, uncommitted: 0, ahead: 1, head: 'abcdef1234', files: [{ path: 'a.py', added: 12, deleted: 3 }], added: 12, deleted: 3 });
+const mergedWt = changesCardModel({ ...baseTask, merge: { commit: '9876543210', branch: 'blast/t64', base: 'main' } },
+  { source: 'commit', state: 'merged', branch: 'blast/t64', base: 'main', commit: '9876543210', dirty: false,
+    files: [{ path: 'a.py', added: 12, deleted: 3 }], added: 12, deleted: 3 });
+const nonWtClean = changesCardModel({ ...baseTask, worktree: false },
+  { source: 'none', dirty: false, uncommitted: 0, branch: 'main', head: '11223344', files: [] });
+const nonWtDirty = changesCardModel({ ...baseTask, worktree: false },
+  { source: 'none', dirty: true, uncommitted: 1, branch: 'main', head: '11223344', files: [] });
+const closedRes = renderResolveResult({ ...baseTask, run: 'closed', outcome: 'RESOLVED' },
+  { id: 't64.9', action: 'RESOLVE_TASK', outcome: 'RESOLVED', summary: { title: 'Closed from the dashboard', points: [] } }, {}).model;
+console.log(JSON.stringify({ dirtyWt, cleanWt, mergedWt, nonWtClean, nonWtDirty, closedTitle: closedRes.title }));
+""")
+    assert res["dirtyWt"]["canCommit"] is True and res["dirtyWt"]["canMerge"] is True and res["dirtyWt"]["primaryAct"] == "merge"
+    assert res["dirtyWt"]["review"]["label"] == "review: pass"
+    assert res["cleanWt"]["canCommit"] is False and res["cleanWt"]["canMerge"] is True and res["cleanWt"]["primaryAct"] == "merge"
+    assert res["mergedWt"]["canCommit"] is False and res["mergedWt"]["canMerge"] is False and res["mergedWt"]["primaryAct"] == "close"
+    assert res["nonWtClean"]["filesCount"] == "1 file" and res["nonWtClean"]["canCommit"] is False and res["nonWtClean"]["primaryAct"] == "close"
+    assert res["nonWtDirty"]["filesCount"] == "1 file" and res["nonWtDirty"]["canCommit"] is True and res["nonWtDirty"]["primaryAct"] == "commit"
+    assert res["closedTitle"] == "Default declare to draft."

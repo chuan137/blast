@@ -33,10 +33,26 @@ export function cardModel(item, proposal, edits) {
   const done = item.state === 'done', stored = (item.form && item.form.values) || {};
   const all = item.form.fields || [];
   const fields = all.filter(function(f) { return f.fill === 'person' && !(f.locked && done); }).map(function(f) {
-    const touched = Object.prototype.hasOwnProperty.call(edits, f.name);
-    const base = initial(f);
-    const value = done && !isEmpty(stored[f.name]) ? stored[f.name] : touched ? edits[f.name] : base;
-    return Object.assign({}, f, { value: value, editable: !done && !f.locked, error: done ? '' : fieldError(f, value) });
+    let options = f.options ? f.options.slice() : [];
+    let otherPlaceholder = '';
+    if (f.type === 'choice' && f.allow_other && options.length > 1) {
+      const notes = f.option_notes || {};
+      const kept = [];
+      options.forEach(function(o) {
+        if (/^other$/i.test(String(o).trim()) && f.recommended !== o && (!done || stored[f.name] !== o)) {
+          const n = String(notes[o] || '').replace(/\s+in\s+other\.?$/i, '').trim();
+          if (n && !otherPlaceholder) otherPlaceholder = n;
+        } else {
+          kept.push(o);
+        }
+      });
+      if (kept.length) options = kept;
+    }
+    const norm = f.type === 'choice' ? Object.assign({}, f, { options: options, other_placeholder: otherPlaceholder }) : f;
+    const touched = Object.prototype.hasOwnProperty.call(edits, norm.name);
+    const base = initial(norm);
+    const value = done && !isEmpty(stored[norm.name]) ? stored[norm.name] : touched ? edits[norm.name] : base;
+    return Object.assign({}, norm, { value: value, editable: !done && !norm.locked, error: done ? '' : fieldError(norm, value) });
   });
   const touched = Object.prototype.hasOwnProperty.call(edits, 'summary');
   const sv = touched ? edits.summary : done ? '' : proposal || '';
@@ -68,7 +84,8 @@ export function formValues(model) {
 }
 
 // The body of POST /api/items/report, or null while the card is not valid. `summary` is the note box, else
-// generated from the first answered text or choice field (the one line the board shows for the item).
+// generated from the first answered text or choice field (the one line the board shows for the item; structured
+// multi-field answers live in `form` and render via `humanAnswerParts`).
 export function submitBody(model) {
   if (!model || !model.open || !model.valid) return null;
   const form = formValues(model);

@@ -1,9 +1,10 @@
 // The thread: blocks under one `.stream`. Switching task starts a fresh stream.
 // blocks: [{ key, kind, model }] drawn by a component, or [{ key, html }] still drawn from markup.
 import { h } from 'preact';
-import { useState } from 'preact/hooks';
+import { useState, useEffect, useRef } from 'preact/hooks';
 import { html } from './html.js';
 import { Block } from './html-bridge.js';
+import { Icon } from './icons.js';
 import { DaySep, Message, EventRow } from './blocks.js';
 import { StoryBlock, AgentCard } from './story.js';
 import { NeedsYou } from './right-timeline.js';
@@ -15,40 +16,150 @@ function splitPath(p) {
   return i < 0 ? { name: s, dir: '' } : { name: s.slice(i + 1), dir: s.slice(0, i) };
 }
 
-// Collapsible Changes card at the end of the main timeline when all steps are done and the task is still open.
-function ChangesCard({ model: m }) {
+// Delivery card at the end of the main timeline when all active steps are done and the task waits on the person:
+// 1. Attention needed (Review / Commit / Merge / Close) -> 2. Processing (live status) -> 3. Result (committed / merged).
+export function ChangesCard({ model: m }) {
   const [open, setOpen] = useState(false);
-  const [armed, setArmed] = useState(null);
-  const [busy, setBusy] = useState(false);
+  const [armed, setArmed] = useState(null);   // 'commit' | 'merge' | null
+  const [msg, setMsg] = useState(m.defaultMessage || '');
+  const [busyAct, setBusyAct] = useState(''); // '' | 'commit' | 'merge' | 'close'
+  const [lastResult, setLastResult] = useState(null);
+  const [err, setErr] = useState('');
+  const prevTask = useRef(m.taskId);
+
+  useEffect(() => {
+    if (prevTask.current === m.taskId) return;
+    prevTask.current = m.taskId;
+    setMsg(m.defaultMessage || '');
+    setArmed(null);
+    setBusyAct('');
+    setLastResult(null);
+    setErr('');
+  }, [m.taskId]);
+
   const files = m.files || [];
   const canExpand = files.length > 0;
-  const runAct = (a, confirmed) => {
+  const busy = !!busyAct;
+  const needsMessage = armed === 'commit' || (armed === 'merge' && m.dirty);
+
+  const runAction = async (act, commitMsg) => {
     if (busy) return;
-    if (a.confirm && !confirmed) { setArmed(a); return; }
-    setArmed(null);
-    const out = a.onClick && a.onClick();
-    if (out && typeof out.then === 'function') { setBusy(true); out.finally(() => setBusy(false)); }
+    setErr('');
+    setBusyAct(act);
+    try {
+      const fn = act === 'commit' ? m.onCommit : act === 'merge' ? m.onMerge : m.onClose;
+      const res = fn ? await fn(commitMsg) : null;
+      if (res && res.ok === false) {
+        setErr(res.error || ('Failed to ' + act));
+      } else {
+        setArmed(null);
+        if (act === 'commit') {
+          setLastResult({ kind: 'commit', commit: (res && res.commit) || '', branch: (res && res.branch) || m.branch, message: (res && res.message) || commitMsg || '' });
+        } else if (act === 'merge') {
+          setLastResult({ kind: 'merge', commit: (res && res.commit) || '', branch: (res && res.branch) || m.branch, base: (res && res.base) || m.base });
+        }
+      }
+    } catch (e) {
+      setErr(String((e && e.message) || e || 'Action failed'));
+    } finally {
+      setBusyAct('');
+    }
   };
-  return html`<div class=${cx('cmp-strip', 'is-in-stream', open && 'is-open')}>
-    <div class="cmp-strip-head">
-      ${canExpand
-        ? html`<button type="button" class="cmp-strip-toggle" aria-expanded=${open} onClick=${() => setOpen((v) => !v)}>
+
+  const onArm = (act) => {
+    if (busy) return;
+    setErr('');
+    if (act === 'review') { m.onReview && m.onReview(); return; }
+    if (act === 'close') { runAction('close', ''); return; }
+    setArmed((cur) => (cur === act ? null : act));
+  };
+
+  const confirmArm = () => {
+    if (!armed || busy) return;
+    const trimmed = String(msg || '').trim();
+    if (needsMessage && !trimmed) { setErr('Enter a commit message first.'); return; }
+    runAction(armed, trimmed);
+  };
+
+  const processingText = busyAct === 'commit' ? 'Committing changes' + (m.branch ? ' on ' + m.branch : '') + '…'
+    : busyAct === 'merge' ? 'Merging ' + (m.branch || 'branch') + ' into ' + (m.base || 'main') + '…'
+    : busyAct === 'close' ? 'Closing task…' : '';
+
+  const showCommitResult = !busy && !m.merged && lastResult && lastResult.kind === 'commit';
+  const showMergeResult = !busy && (m.merged || (lastResult && lastResult.kind === 'merge'));
+  const mergedSha = String((lastResult && lastResult.commit) || m.commit || '').slice(0, 7);
+  const tone = busy ? 'processing' : m.merged || showMergeResult ? 'merged' : m.tone || 'ready';
+
+  return html`<section class=${cx('dlv-card', 'cmp-strip', 'is-in-stream', 'is-' + tone, open && 'is-open')} data-changes-card=${m.taskId || ''}>
+    <div class="dlv-head cmp-strip-head">
+      <span class=${cx('dlv-glyph', 'is-' + tone)} aria-hidden="true">
+        ${busy ? html`<${Icon} name="dots" />` : tone === 'attention' ? '!' : '✓'}
+      </span>
+      <div class="dlv-main">
+        <div class="dlv-title-row">
+          <span class="dlv-title cmp-strip-t">${m.headline || m.text || 'All steps finished'}</span>
+          ${m.review ? html`<span class=${cx('msg-chip', m.review.cls)} title=${m.review.tip || null}>${m.review.label}</span>` : null}
+          ${canExpand ? html`<button type="button" class="dlv-stat-btn cmp-strip-toggle" aria-expanded=${open} onClick=${() => setOpen((v) => !v)} title=${open ? 'Hide changed files' : 'Show changed files'}>
             <span class="cmp-strip-chev" aria-hidden="true">${open ? '▾' : '▸'}</span>
-            <span class="cmp-strip-t">${m.text}</span>
+            <span>${m.filesCount || (files.length + (files.length === 1 ? ' file' : ' files'))}</span>
             <span class="cmp-strip-stat"><span class="dv-a">+${m.added || 0}</span> <span class="dv-d">−${m.deleted || 0}</span></span>
-            ${m.state ? html`<span class="cmp-strip-state">${m.state}</span>` : null}
-          </button>`
-        : html`<span class="cmp-strip-t">${m.text}</span>`}
-      <span class="cmp-gap"></span>
-      ${(m.actions || []).map((a) => html`<button type="button" key=${a.act} data-act=${a.act} disabled=${busy}
-        class=${cx('cmp-btn', a.kind === 'primary' ? 'is-primary' : 'is-ghost')} onClick=${() => runAct(a, false)}>${a.label}</button>`)}
+          </button>` : null}
+        </div>
+        ${m.subtitle ? html`<div class="dlv-sub">${m.subtitle}</div>` : null}
+      </div>
+      <div class="dlv-actions">
+        ${m.canReview ? html`<button type="button" data-act="review" disabled=${busy} class="cmp-btn" onClick=${() => onArm('review')}>Review</button>` : null}
+        ${m.canCommit ? html`<button type="button" data-act="commit" disabled=${busy}
+          class=${cx('cmp-btn', m.primaryAct === 'commit' && 'is-primary', armed === 'commit' && 'is-active')} onClick=${() => onArm('commit')}>Commit</button>` : null}
+        ${m.canMerge ? html`<button type="button" data-act="merge" disabled=${busy}
+          class=${cx('cmp-btn', m.primaryAct === 'merge' && 'is-primary', armed === 'merge' && 'is-active')} onClick=${() => onArm('merge')}>Merge</button>` : null}
+        ${m.onClose ? html`<button type="button" data-act="close" disabled=${busy}
+          class=${cx('cmp-btn', m.primaryAct === 'close' ? 'is-primary' : 'is-ghost')} onClick=${() => onArm('close')}>Close</button>` : null}
+      </div>
     </div>
-    ${armed ? html`<div class="cmp-strip-confirm">
-      <span>${armed.confirm}</span>
-      <span class="cmp-gap"></span>
-      <button type="button" class="cmp-btn is-primary" disabled=${busy} onClick=${() => runAct(armed, true)}>Confirm</button>
-      <button type="button" class="cmp-btn is-ghost" disabled=${busy} onClick=${() => setArmed(null)}>Cancel</button>
+
+    ${busy ? html`<div class="dlv-status is-processing" data-dlv-processing=${busyAct} role="status">
+      <${Icon} name="dots" />
+      <span>${processingText}</span>
     </div>` : null}
+
+    ${!busy && err ? html`<div class="dlv-status is-error" role="alert">
+      <span class="dlv-err-ic" aria-hidden="true">✕</span>
+      <span class="dlv-err-t">${err}</span>
+      <button type="button" class="cmp-btn is-ghost" onClick=${() => setErr('')}>Dismiss</button>
+    </div>` : null}
+
+    ${showCommitResult ? html`<div class="dlv-status is-result" data-dlv-result="commit">
+      <span class="dlv-ok-ic" aria-hidden="true">✓</span>
+      <span>Committed ${lastResult.commit ? html`<code>${String(lastResult.commit).slice(0, 7)}</code>` : null}${lastResult.branch ? ' on ' + lastResult.branch : ''}${lastResult.message ? ' — ' + lastResult.message : ''}</span>
+    </div>` : null}
+
+    ${showMergeResult ? html`<div class="dlv-status is-result" data-dlv-result="merge">
+      <span class="dlv-ok-ic" aria-hidden="true">✓</span>
+      <span>Merged ${m.branch ? html`<code>${m.branch}</code> into ` : ''}<code>${m.base || 'main'}</code>${mergedSha ? html` · <code>${mergedSha}</code>` : null}</span>
+    </div>` : null}
+
+    ${!busy && armed ? html`<div class="dlv-drawer cmp-strip-confirm" data-armed=${armed}>
+      ${needsMessage ? html`<div class="dlv-form">
+        <label class="dlv-drawer-l">${armed === 'merge'
+          ? 'Stage uncommitted changes, commit, and merge ' + (m.branch || 'branch') + ' into ' + (m.base || 'main') + ':'
+          : 'Stage and commit all changes' + (m.branch ? ' on ' + m.branch : '') + ':'}</label>
+        <div class="dlv-form-row">
+          <input type="text" class="dlv-msg-in" name="commit_message" value=${msg} placeholder="Commit message…"
+            onInput=${(e) => setMsg(e.target.value)}
+            onKeyDown=${(e) => { if (e.key === 'Enter') { e.preventDefault(); confirmArm(); } else if (e.key === 'Escape') { e.preventDefault(); setArmed(null); } }} />
+          <button type="button" data-act="confirm" class="cmp-btn is-primary" disabled=${!String(msg || '').trim()} onClick=${confirmArm}>
+            ${armed === 'merge' ? 'Commit & Merge' : 'Commit'}</button>
+          <button type="button" data-act="cancel" class="cmp-btn is-ghost" onClick=${() => setArmed(null)}>Cancel</button>
+        </div>
+      </div>` : html`<div class="dlv-confirm-row">
+        <span>Merge <code>${m.branch || 'branch'}</code> into <code>${m.base || 'main'}</code> and remove worktree?</span>
+        <span class="cmp-gap"></span>
+        <button type="button" data-act="confirm" class="cmp-btn is-primary" onClick=${confirmArm}>Merge into ${m.base || 'main'}</button>
+        <button type="button" data-act="cancel" class="cmp-btn is-ghost" onClick=${() => setArmed(null)}>Cancel</button>
+      </div>`}
+    </div>` : null}
+
     ${open && canExpand ? html`<div class="cmp-strip-files">${files.map((f) => {
       const { name, dir } = splitPath(f.path);
       const st = STATUS_MARK[f.status] || 'M';
@@ -60,7 +171,7 @@ function ChangesCard({ model: m }) {
         <span class="cmp-strip-stat">${f.added ? html`<span class="dv-a">+${f.added}</span>` : null}${f.deleted ? html` <span class="dv-d">−${f.deleted}</span>` : null}</span>
       </button>`;
     })}</div>` : null}
-  </div>`;
+  </section>`;
 }
 
 // "Needs you": the items waiting on a person, each a link to its thread. model: lib/thread.js needsYouModel

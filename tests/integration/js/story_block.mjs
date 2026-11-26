@@ -162,7 +162,17 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const emb = rev.querySelector('.msg-embedded');
   assert.ok(emb && emb.querySelector('.qc[data-card="review/verify/ask"]'), 'open human descendant embeds inside top-level ancestor');
   assert.match(emb.querySelector('.msg-head').textContent, /explorer.*asks you/);
-  // once answered, embedded card disappears cleanly
+  // while ancestor worker is still running after human child is answered, the answered child stays visible with its result
+  const yproc = JSON.parse(JSON.stringify(ytask));
+  delete yproc._threadCounts;
+  const procAsk = yproc.items.find(i => i.key === 'review/verify/ask');
+  procAsk.state = 'done'; procAsk.stored = 'done'; procAsk.waits_for = null; procAsk.form.values = { port: '8080', answer: 'yes' };
+  yproc.turns[0].entries.push({ id: 't44.5', seq: 5, timestamp: 1045, kind: 'msg', action: 'REPORT', author: 'human', item: 'review/verify/ask', summary: { title: 'answer: yes', points: [] } });
+  const revProc = await draw(yproc, 'review');
+  const procEmb = revProc.querySelector('.msg-embedded');
+  assert.ok(procEmb && procEmb.querySelector('[data-qa="answer"]'), 'answered question stays visible with structured answer while ancestor worker runs');
+  assert.match(procEmb.querySelector('[data-processing]').textContent, /explorer processing your answer/);
+  // once ancestor worker finishes, embedded card folds cleanly into its subthread
   const ydone = JSON.parse(JSON.stringify(ytask));
   delete ydone._threadCounts;
   const askIt = ydone.items.find(i => i.key === 'review/verify/ask');
@@ -173,5 +183,39 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   assert.equal(revDone.querySelector('.msg-embedded'), null, 'answered descendant is no longer embedded');
   assert.equal(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note'), null, 'no working note once child is done');
   assert.match(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /2 replies/);
+}
+// ChangesCard lifecycle: Attention Needed -> inline commit message -> Processing -> Result
+{
+  let resolveCommit;
+  const commitCalls = [];
+  const baseModel = L.changesCardModel({
+    id: 't64', label: 't64', title: 'Draft tasks', run: 'running', worktree: true,
+    turns: [{ entries: [] }], events: [], runs: [],
+    items: [{ key: 'impl', role: 'implementer', state: 'done', git: { diff_ref: 'r', files: [{ path: 'src/a.py', added: 5, deleted: 1 }], added: 5, deleted: 1 } }],
+  }, { source: 'worktree', state: 'active', branch: 'blast/t64', base: 'main', dirty: true, uncommitted: 1, ahead: 0,
+    files: [{ path: 'src/a.py', status: 'modified', added: 5, deleted: 1 }], added: 5, deleted: 1 });
+  const renderDlv = async (extra = {}) => {
+    ui.renderStream(c, { taskId: 't64', blocks: [{ key: 'changes-card', kind: 'changes', model: {
+      ...baseModel, ...extra,
+      onCommit: (msg) => { commitCalls.push(msg); return new Promise(r => { resolveCommit = r; }); },
+      onMerge: () => Promise.resolve({ ok: true, commit: 'deadbeef1234', branch: 'blast/t64', base: 'main' }),
+      onClose: () => Promise.resolve({ ok: true }),
+    } }], emptyHtml: '', ctx });
+    await tick();
+    return c.querySelector('.dlv-card');
+  };
+  let dlv = await renderDlv();
+  assert.match(dlv.querySelector('.dlv-title').textContent, /Uncommitted changes/);
+  assert.ok(dlv.querySelector('[data-act="commit"]') && dlv.querySelector('[data-act="merge"]'));
+  click(dlv.querySelector('[data-act="commit"]')); await tick();
+  const msgIn = dlv.querySelector('input[name="commit_message"]');
+  assert.ok(msgIn && msgIn.value === 't64: Draft tasks', 'prefills task commit message');
+  click(dlv.querySelector('.dlv-drawer [data-act="confirm"]')); await tick();
+  assert.equal(commitCalls[0], 't64: Draft tasks');
+  assert.match(dlv.querySelector('[data-dlv-processing="commit"]').textContent, /Committing changes on blast\/t64/);
+  resolveCommit({ ok: true, commit: 'abc123456789', branch: 'blast/t64', message: 't64: Draft tasks' });
+  await tick(); await tick();
+  assert.equal(dlv.querySelector('[data-dlv-processing]'), null);
+  assert.match(dlv.querySelector('[data-dlv-result="commit"]').textContent, /Committed abc1234 on blast\/t64/);
 }
 console.log('STORY OK');

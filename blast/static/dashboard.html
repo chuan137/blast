@@ -317,8 +317,9 @@
     .msg:hover { background: var(--bg-elevated); }
     .msg.is-root, .brief.msg { background: var(--bg-elevated);
       box-shadow: inset 0 0 0 1px var(--border-subtle); padding-top: 10px; padding-bottom: 10px; border-radius: 10px; }
-    .msg.st-you, .msg.st-blocked { background: color-mix(in srgb, var(--accent-amber) 7%, transparent); }
-    .msg.st-you:not(.is-root):hover, .msg.st-blocked:not(.is-root):hover { background: color-mix(in srgb, var(--accent-amber) 12%, transparent); }
+    .msg.st-you:not(:has(.qc)), .msg.st-blocked { background: color-mix(in srgb, var(--accent-amber) 7%, transparent); }
+    .msg.st-you:not(.is-root):not(:has(.qc)):hover, .msg.st-blocked:not(.is-root):hover { background: color-mix(in srgb, var(--accent-amber) 12%, transparent); }
+    .msg.st-you:has(.qc):hover { background: transparent; }
     .stream .msg, .stream .evt { position: relative; }
     .msg > .ac-anchor { position: absolute; }   /* jump targets take no grid cell */
     .msg-gutter { display: flex; flex-direction: column; align-items: center; padding-top: 2px; }
@@ -469,10 +470,17 @@
     .msg-out { margin-top: 8px; }
     .msg-out-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 4px; }
     .msg-wait { display: flex; align-items: center; gap: 6px; font-size: var(--fs-meta); line-height: 18px; color: var(--text-faint); }
+    .msg-wait.is-processing { margin-top: 4px; color: var(--accent-blue); font-weight: 500; }
     .msg-wait .dots i { background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
     .msg-wait .dots i:nth-child(2) { animation-delay: .16s; }
     .msg-wait .dots i:nth-child(3) { animation-delay: .32s; }
     @media (prefers-reduced-motion: reduce) { .msg-wait .dots i { animation: none; } }
+    .msg-qa-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 2px 0; }
+    .msg-qa-chip { display: inline-flex; align-items: baseline; gap: 4px; max-width: 100%; padding: 2px 9px; border-radius: 7px;
+      background: var(--bg-surface); border: 1px solid var(--border-subtle); font-size: 12.5px; line-height: 1.45; color: var(--text-sub); }
+    .msg-qa-ok { font-style: normal; font-size: 11px; font-weight: 700; color: var(--accent-green); margin-right: 1px; }
+    .msg-qa-k { color: var(--text-faint); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+    .msg-qa-v { color: var(--text-main); font-weight: 600; overflow-wrap: anywhere; }
     .msg-priors { margin-top: 6px; }
     .th-convo > .msg-priors { margin-left: var(--text-x); }
     .msg-fold-btn { margin-left: auto; font-size: var(--fs-small); color: var(--text-faint); }
@@ -490,7 +498,7 @@
     .msg-sys-btn { color: var(--accent-blue); font-weight: 600; }
     .msg-sys-btn:hover { text-decoration: underline; text-underline-offset: 2px; }
     /* Planned work is one quiet line; staged items read as a muted/dashed blueprint; logic steps dissolve once work steps exist (View menu, P) */
-    .msg.st-planned .msg-text { display: none; }
+    .msg.st-planned > .msg-main > .msg-text:not(.msg-card), .msg.st-planned > .msg-main > .msg-thread-preview { display: none; }
     .msg.st-planned .msg-title { color: var(--text-sub); font-weight: 500; }
     .msg.is-staged { opacity: .72; }
     .msg.is-staged:hover { opacity: 1; }
@@ -839,12 +847,7 @@
     .th-form-field b { color: #b45309; margin-left: 1px; }
     html.dark .th-form-field b { color: var(--accent-amber); }
     .th-form-field i { font-style: normal; color: var(--text-faint); }
-    .qc-foot .qc-discuss { padding: 6px 14px; border-radius: 6px; border: 1px solid var(--border-medium); background: transparent; color: var(--text-sub); font-size: 13px; cursor: pointer; }
-    /* The same left column as the main thread: speakers on one centre line, text from one edge */
-    /* a question's header is one line: the question itself opens the thread below */
     .th-convo { padding: 8px 0 12px; }
-    /* a person's marker: a small head-and-shoulders in the person colour on a soft disc (agents get a filled role dot) */
-    /* a person's name in the thread: the same cyan pill as "you" under an item in the main thread */
     .th-fold { display: flex; align-items: center; gap: 8px; font-size: 13px; white-space: nowrap; height: 28px; cursor: pointer; min-width: 0; }
     .th-fold:hover .th-fold-pv, .th-fold:hover .th-chev { color: var(--text-sub); }
     .th-fold-pv { color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
@@ -852,46 +855,125 @@
     .th-fold-btn { margin-left: auto; color: var(--text-faint); font-size: 11px; }
     .th-ref { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 8%, transparent); border-radius: 4px; padding: 0 4px; }
     /* the form card of an open human item (app/question-card.js) */
-    .qc { margin: 14px 0 6px; padding: 14px 16px; border: 1px solid var(--border-medium); border-radius: 10px; background: var(--surface-1, transparent); }
-    .qc.is-submitted { opacity: .85; }
-    .qc-goal { font-size: 14px; font-weight: 600; line-height: 1.5; margin-bottom: 10px; color: var(--text); }
-    .qc-f { margin: 10px 0; }
-    .qc-l { display: block; font-size: 12px; color: var(--text-sub); margin-bottom: 4px; }
-    .qc-req { color: #b45309; margin-left: 3px; }
+    .qc { margin: 8px 0 6px; padding: 14px 16px; border: 1px solid var(--border-medium); border-left: 3px solid var(--accent-amber);
+      border-radius: 10px; background: var(--bg-surface); box-shadow: 0 1px 3px rgba(0, 0, 0, .05); transition: opacity .15s, border-color .15s; }
+    html.dark .qc { box-shadow: 0 2px 8px rgba(0, 0, 0, .22); }
+    .qc.is-submitting { border-left-color: var(--accent-blue); opacity: .9; }
+    .qc-goal { font-size: 14px; font-weight: 600; line-height: 1.5; margin-bottom: 10px; color: var(--text-main); }
+    .qc-f { margin: 12px 0; }
+    .qc-f:first-child { margin-top: 2px; }
+    .qc-f.is-step + .qc-f.is-step { padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+    .qc-f.qc-summary.is-optional { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-subtle); }
+    .qc-l { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 13.5px; font-weight: 600; line-height: 1.45; color: var(--text-main); margin-bottom: 5px; }
+    .qc-summary.is-optional > .qc-l { font-size: 12px; font-weight: 500; color: var(--text-sub); margin-bottom: 4px; }
+    .qc-step { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 999px;
+      background: var(--bg-elevated); border: 1px solid var(--border-subtle); font-size: 11px; font-weight: 700; color: var(--text-sub); flex-shrink: 0; }
+    .qc-req { color: #b45309; margin-left: -2px; font-weight: 600; }
     html.dark .qc-req { color: var(--accent-amber); }
-    .qc-pre { margin-left: 8px; font-size: 11px; color: var(--accent-blue); }
-    .qc-in { width: 100%; box-sizing: border-box; padding: 7px 9px; font: inherit; font-size: 13.5px; color: var(--text); background: transparent; border: 1px solid var(--border-medium); border-radius: 6px; }
-    .qc-text { resize: vertical; min-height: 64px; }
-    .qc-opts { display: flex; flex-direction: column; gap: 4px; }
-    .qc-opt { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid var(--border-subtle); border-radius: 6px; font-size: 13.5px; cursor: pointer; }
-    .qc-opt.is-on { border-color: var(--accent-blue); }
-    .qc-opt.is-off { cursor: default; }
-    .qc-bg { font-size: 12.5px; color: var(--text-secondary, #888); margin: 2px 0 6px; white-space: pre-wrap; }
-    .qc-ot { display: flex; flex-direction: column; gap: 1px; }
-    .qc-note { font-size: 12px; color: var(--text-secondary, #888); }
-    .qc-other-in { flex: 1; min-width: 0; padding: 2px 6px; }
-    .qc-rec { margin-left: auto; font-size: 11px; color: var(--accent-blue); }
-    .qc-err { font-size: 12px; color: var(--accent-red, #c53030); margin-top: 3px; }
-    .qc-foot { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
-    .qc-submit { padding: 6px 16px; border-radius: 6px; border: 1px solid var(--accent-blue); background: var(--accent-blue); color: #fff; font-size: 13px; cursor: pointer; }
+    .qc-pre { font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: 999px; color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 12%, transparent); }
+    .qc-in { width: 100%; box-sizing: border-box; padding: 7px 10px; font: inherit; font-size: 13px; color: var(--text-main);
+      background: var(--bg-canvas); border: 1px solid var(--border-subtle); border-radius: 7px; outline: none; transition: border-color .15s, background-color .15s; }
+    .qc-in:focus { border-color: var(--accent-blue); background: var(--bg-surface); }
+    .qc-in::placeholder { color: var(--text-faint); }
+    .qc-text { resize: vertical; min-height: 68px; line-height: 1.5; }
+    .qc-note-in { resize: vertical; min-height: 34px; line-height: 1.45; }
+    .qc-opts { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+    .qc-opt { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 8px 11px; border: 1px solid var(--border-subtle);
+      border-radius: 8px; background: var(--bg-canvas); font-size: 13px; cursor: pointer; transition: border-color .12s, background-color .12s; }
+    .qc-opt:hover:not(.is-off) { border-color: var(--border-medium); background: var(--bg-elevated); }
+    .qc-opt.is-on { border-color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 7%, var(--bg-surface)); }
+    .qc-opt.is-off { cursor: default; opacity: .7; }
+    .qc-opt > input[type="radio"], .qc-opt > input[type="checkbox"] { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+    .qc-mark { width: 15px; height: 15px; margin-top: 2px; border-radius: 999px; border: 1.5px solid var(--text-faint); background: var(--bg-surface);
+      display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; transition: border-color .12s, background-color .12s; }
+    .qc-mark.is-multi { border-radius: 4px; }
+    .qc-opt:hover:not(.is-off) .qc-mark { border-color: var(--text-sub); }
+    .qc-opt.is-on .qc-mark { border-color: var(--accent-blue); background: var(--accent-blue); }
+    .qc-opt.is-on .qc-mark:not(.is-multi)::after { content: ''; width: 5px; height: 5px; border-radius: 999px; background: #fff; }
+    .qc-opt.is-on .qc-mark.is-multi::after { content: '✓'; font-size: 10px; font-weight: 700; line-height: 1; color: #fff; }
+    .qc-opt:focus-within .qc-mark { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-blue) 28%, transparent); }
+    .qc-bg { font-size: 12.5px; line-height: 1.58; color: var(--text-sub); margin: 2px 0 8px; }
+    .qc-bg.rich > p:first-child { color: var(--text-sub); font-size: 12.5px; line-height: 1.58; }
+    .qc-bg.rich code { font-size: 11.5px; }
+    .qc-ot { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .qc-oh { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+    .qc-ov { font-weight: 600; color: var(--text-main); line-height: 1.4; }
+    .qc-note { font-size: 12px; line-height: 1.48; color: var(--text-sub); }
+    .qc-note code { padding: 0 3px; border-radius: 4px; background: var(--code-bg); border: 1px solid var(--code-border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--code-fg); }
+    .qc-other { align-items: center; padding-top: 6px; padding-bottom: 6px; }
+    .qc-other .qc-mark { margin-top: 0; }
+    .qc-other-l { font-weight: 500; color: var(--text-sub); flex-shrink: 0; }
+    .qc-other.is-on .qc-other-l { color: var(--text-main); font-weight: 600; }
+    .qc-other-in { flex: 1; min-width: 0; padding: 4px 8px; font-size: 12.5px; background: transparent; border-color: transparent; }
+    .qc-other:hover:not(.is-off) .qc-other-in, .qc-other.is-on .qc-other-in, .qc-other-in:focus { background: var(--bg-surface); border-color: var(--border-medium); }
+    .qc-other.is-on .qc-other-in:focus { border-color: var(--accent-blue); }
+    .qc-rec { font-size: 10.5px; font-weight: 600; line-height: 16px; padding: 0 6px; border-radius: 999px;
+      color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 12%, transparent); }
+    .qc-err { font-size: 12px; color: var(--diff-del-fg); margin-top: 4px; }
+    .qc-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+    .qc-submit { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 15px; border-radius: 7px;
+      border: 1px solid var(--accent-blue); background: var(--accent-blue); color: #fff; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: opacity .15s; }
+    .qc-submit:hover:not(:disabled) { filter: brightness(1.06); }
     .qc-submit:disabled { opacity: .45; cursor: default; }
-    .qc-foot .qc-discuss:hover { color: var(--text-main); border-color: var(--text-faint); }
+    .qc-submit.is-busy { opacity: .88; }
+    .qc-submit .dots i { background: #fff; animation: dot-pulse 1.4s infinite ease-in-out both; }
+    .qc-submit .dots i:nth-child(2) { animation-delay: .16s; }
+    .qc-submit .dots i:nth-child(3) { animation-delay: .32s; }
+    .qc-foot .qc-discuss { height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid var(--border-subtle); background: var(--bg-elevated); color: var(--text-sub); font-size: 12.5px; font-weight: 500; cursor: pointer; }
+    .qc-foot .qc-discuss:hover:not(:disabled) { color: var(--text-main); border-color: var(--border-medium); }
+    .qc-foot .qc-discuss:disabled { opacity: .45; cursor: default; }
+    .qc-status { font-size: 12px; color: var(--text-sub); }
     .qc-done { margin-top: 8px; font-size: 12px; color: var(--text-faint); }
     .th-nest { margin: 0 0 4px; font-size: 12px; color: var(--text-faint); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
     .th-nest-i { color: var(--text-sub); text-decoration: none; margin-right: 8px; }
     .th-nest-i.is-done::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-green); margin-right: 5px; vertical-align: 1px; }
     /* Slack's "N replies" line under the thread's first message: the count, then a rule */
     .cmp-err { font-size: 12px; color: var(--accent-amber); }
-    /* the docked composer */
+    /* the docked composer & delivery card (Review / Commit / Merge / Close) */
     .item-dock { flex-shrink: 0; border-top: 1px solid var(--border-subtle); background: var(--bg-canvas); padding: 10px 24px 14px; }
-    .cmp-strip { border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-surface); margin-bottom: 8px; overflow: hidden; }
-    .cmp-strip.is-in-stream { margin: 14px 0 6px; }
-    .cmp-strip-confirm { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-top: 1px solid var(--border-subtle); background: var(--bg-elevated); font-size: 12px; color: var(--text-sub); }
-    .cmp-strip-head { display: flex; align-items: center; gap: 6px; padding: 5px 8px 5px 10px; font-size: 12.5px; min-height: 32px; }
-    .cmp-strip-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 2px 4px; margin-left: -4px; border-radius: 6px; color: var(--text-main); cursor: pointer; }
-    .cmp-strip-toggle:hover { background: var(--bg-elevated); }
+    .cmp-strip { border: 1px solid var(--border-medium); border-radius: 10px; background: var(--bg-surface); margin-bottom: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0, 0, 0, .04); }
+    .cmp-strip.is-in-stream { margin: 14px 0 8px; }
+    .dlv-card.is-attention { border-left: 3px solid var(--accent-amber); }
+    .dlv-card.is-processing { border-left: 3px solid var(--accent-blue); }
+    .dlv-card.is-merged, .dlv-card.is-ready { border-left: 3px solid var(--accent-green); }
+    .dlv-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; font-size: 13px; min-height: 44px; }
+    .dlv-glyph { width: 22px; height: 22px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 700; flex-shrink: 0; color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 14%, transparent); }
+    .dlv-glyph.is-attention { color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 15%, transparent); }
+    .dlv-glyph.is-processing { color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 14%, transparent); }
+    .dlv-glyph .dots i { background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
+    .dlv-glyph .dots i:nth-child(2) { animation-delay: .16s; }
+    .dlv-glyph .dots i:nth-child(3) { animation-delay: .32s; }
+    .dlv-main { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .dlv-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; min-width: 0; }
+    .dlv-title { font-weight: 600; font-size: 13.5px; color: var(--text-main); }
+    .dlv-sub { font-size: 12px; color: var(--text-sub); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dlv-stat-btn { display: inline-flex; align-items: center; gap: 5px; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--border-subtle);
+      background: var(--bg-canvas); font-size: 12px; color: var(--text-sub); cursor: pointer; }
+    .dlv-stat-btn:hover { background: var(--bg-elevated); color: var(--text-main); border-color: var(--border-medium); }
+    .dlv-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
+    .dlv-actions .cmp-btn.is-active { border-color: var(--accent-blue); color: var(--accent-blue); }
+    .dlv-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 12px; border-top: 1px solid var(--border-subtle); font-size: 12.5px; }
+    .dlv-status code { padding: 0 4px; border-radius: 4px; background: var(--code-bg); border: 1px solid var(--code-border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--code-fg); }
+    .dlv-status.is-processing { background: color-mix(in srgb, var(--accent-blue) 7%, var(--bg-surface)); color: var(--accent-blue); font-weight: 500; }
+    .dlv-status.is-processing .dots i { background: var(--accent-blue); animation: dot-pulse 1.4s infinite ease-in-out both; }
+    .dlv-status.is-processing .dots i:nth-child(2) { animation-delay: .16s; }
+    .dlv-status.is-processing .dots i:nth-child(3) { animation-delay: .32s; }
+    .dlv-status.is-result { background: color-mix(in srgb, var(--accent-green) 7%, var(--bg-surface)); color: var(--text-main); }
+    .dlv-ok-ic { font-weight: 700; color: var(--accent-green); }
+    .dlv-status.is-error { background: color-mix(in srgb, var(--diff-del-fg) 8%, var(--bg-surface)); color: var(--diff-del-fg); }
+    .dlv-err-ic { font-weight: 700; }
+    .dlv-err-t { flex: 1; min-width: 0; }
+    .dlv-drawer { padding: 9px 12px; border-top: 1px solid var(--border-subtle); background: var(--bg-elevated); font-size: 12.5px; color: var(--text-sub); }
+    .dlv-drawer code { padding: 0 4px; border-radius: 4px; background: var(--code-bg); border: 1px solid var(--code-border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--code-fg); }
+    .dlv-form { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+    .dlv-drawer-l { font-size: 12px; color: var(--text-sub); }
+    .dlv-form-row, .dlv-confirm-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; }
+    .dlv-msg-in { flex: 1 1 220px; min-width: 0; height: 28px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--border-medium);
+      background: var(--bg-surface); color: var(--text-main); font-size: 12.5px; outline: none; }
+    .dlv-msg-in:focus { border-color: var(--accent-blue); }
     .cmp-strip-chev { width: 12px; text-align: center; color: var(--text-faint); font-size: 11px; flex-shrink: 0; }
-    .cmp-strip-t { font-weight: 500; color: var(--text-main); white-space: nowrap; }
+    .cmp-strip-t { font-weight: 600; color: var(--text-main); }
     .cmp-strip-stat { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .cmp-strip-stat .dv-a { color: var(--diff-add-fg); }
     .cmp-strip-stat .dv-d { color: var(--diff-del-fg); }
@@ -1837,14 +1919,17 @@
     }
 
     // A form card's Submit (main timeline and item thread alike): one REPORT of the item's form.
-    // true: filed; a string: why the server refused it
+    // true: filed (resolved once live state refreshes, so Submitting… holds smoothly); a string: why the server refused it
     function submitForm(key, body) {
       return fetch('/api/items/report', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(Object.assign({ project: currentProjectId, task: currentTaskId, item: key, author: 'human' }, body)),
       }).then(function(res) {
         return res.json().catch(function() { return {}; }).then(function(b) {
-          if (res.ok) { showToast('✓ submitted ' + key); loadLiveState(); return true; }
+          if (res.ok) {
+            showToast('✓ submitted ' + key);
+            return Promise.resolve(loadLiveState()).then(function() { return true; });
+          }
           return (b.error || 'Failed') + (b.next ? ' — next: ' + b.next : '');
         });
       }).catch(function(err) { return 'Server error: ' + err.message; });
@@ -1975,9 +2060,8 @@
     function fetchChanges(tid, item) {
       var c = changesOf(tid);
       var slot = item ? c.runs : c, k = item || 'total', fk = tid + '|' + k;
-      if (CHANGES_INFLIGHT[fk]) return;
-      CHANGES_INFLIGHT[fk] = true;
-      fetch('/api/diff?' + (currentProjectId ? 'project=' + encodeURIComponent(currentProjectId) + '&' : '') + 'task=' + encodeURIComponent(tid) +
+      if (CHANGES_INFLIGHT[fk]) return CHANGES_INFLIGHT[fk];
+      var req = fetch('/api/diff?' + (currentProjectId ? 'project=' + encodeURIComponent(currentProjectId) + '&' : '') + 'task=' + encodeURIComponent(tid) +
           (item ? '&item=' + encodeURIComponent(item) : ''))
         .then(function(r) { return r.json().then(function(b) { return r.ok ? b : { error: (b && b.error) || 'HTTP ' + r.status }; }); })
         .catch(function() { return { error: 'Could not reach blast-server' }; })
@@ -1986,7 +2070,10 @@
           slot[k] = d;
           if (tid === currentTaskId && rightTab === 'changes') renderActiveView();
           else if (tid === currentTaskId && !item) renderActiveView();
+          return d;
         });
+      CHANGES_INFLIGHT[fk] = req;
+      return req;
     }
     function loadChanges() {
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
@@ -2080,29 +2167,16 @@
         });
       }
       if (task.run !== 'closed' && task.drained_waiting) {
-        var d = resultDiff(task, ropts.total);
-        var actions = [];
-        if (d.files.length) actions.push({ act: 'review', label: 'Review', onClick: function() { rightTab = 'changes'; syncRoute(); renderActiveView(); } });
-        if (isServerMode && d.files.length && d.state !== 'merged') {
-          actions.push({ act: 'commit', label: 'Commit', confirm: 'Commit changes' + (d.branch ? ' on ' + d.branch : '') + '?',
-            onClick: function() { return taskGitAction(task.id, 'commit'); } });
-        }
-        if (isServerMode && task.worktree && d.state !== 'merged') {
-          actions.push({ act: 'merge', label: 'Merge', confirm: 'Merge ' + (d.branch || 'blast/' + task.id) + ' into main and remove worktree?',
-            onClick: function() { return taskGitAction(task.id, 'merge'); } });
-        }
-        if (isServerMode) actions.push({ act: 'close', label: 'Close', onClick: function() { resolveTaskFromDock(task.id); } });
-        blocks.add('changes-card', { kind: 'changes', model: {
-          text: d.files.length ? plural(d.files.length, 'file') : 'All steps finished',
-          added: d.added, deleted: d.deleted, state: d.state === 'merged' ? 'merged' : '', files: d.files, actions: actions,
-          onOpenFile: function(path) {
-            var c = CHANGES[task.id] || (CHANGES[task.id] = { total: null, runs: {}, source: '', focus: { path: '', seq: 0 } });
-            c.source = ''; c.focus = { path: path, seq: (c.focus.seq || 0) + 1 };
-            rightTab = 'changes';
-            if (!c.total) fetchChanges(task.id);
-            syncRoute(); renderActiveView();
-          },
-        } });
+        var cm = changesCardModel(task, ropts.total);
+        blocks.add('changes-card', { kind: 'changes', model: Object.assign({}, cm, {
+          canCommit: isServerMode && cm.canCommit,
+          canMerge: isServerMode && cm.canMerge,
+          onReview: function() { openDiff(''); },
+          onCommit: isServerMode ? function(msg) { return taskGitAction(task.id, 'commit', msg); } : null,
+          onMerge: isServerMode ? function(msg) { return taskGitAction(task.id, 'merge', msg); } : null,
+          onClose: isServerMode ? function() { return resolveTaskFromDock(task.id); } : null,
+          onOpenFile: function(path) { openDiff('', path); },
+        }) });
       }
       blocks.add('tail', renderPlanTail(task));
 
@@ -2420,23 +2494,25 @@
       });
     }
 
-    function taskGitAction(taskId, kind) {
+    function taskGitAction(taskId, kind, message) {
+      var payload = { project: currentProjectId, task: taskId, author: 'human' };
+      if (message) payload.message = message;
       return fetch('/api/tasks/' + kind, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project: currentProjectId, task: taskId, author: 'human' }),
+        body: JSON.stringify(payload),
       }).then(function(res) {
         return res.json().catch(function() { return {}; }).then(function(b) {
           if (res.ok) {
             showToast(kind === 'merge' ? '✓ merged ' + (b.branch || taskId) + ' (' + String(b.commit || '').slice(0, 8) + ')'
               : '✓ committed ' + String(b.commit || '').slice(0, 8));
             delete CHANGES[taskId];
-            loadLiveState();
-          } else {
-            showToast(b.error || ('Failed to ' + kind));
+            return Promise.all([Promise.resolve(loadLiveState()), Promise.resolve(fetchChanges(taskId))]).then(function() {
+              return Object.assign({ ok: true }, b);
+            });
           }
-          return res.ok;
+          return { ok: false, error: b.error || ('Failed to ' + kind) };
         });
-      }).catch(function(e) { showToast(String(e)); return false; });
+      }).catch(function(e) { return { ok: false, error: String((e && e.message) || e) }; });
     }
 
     // POST /api/tasks/message: Send, or Start fresh (the planner begins a new session). True when the server took it.
@@ -2455,12 +2531,16 @@
     }
 
     function resolveTaskFromDock(taskId) {
-      fetch('/api/tasks/resolve', {
+      return fetch('/api/tasks/resolve', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ project: currentProjectId, task: taskId, outcome: 'RESOLVED', summary: 'Closed from the dashboard', author: 'human' }),
       }).then(function(res) { return res.json().catch(function() { return {}; }).then(function(b) {
-        showToast(res.ok ? '✓ closed ' + taskId : b.error || 'Failed'); loadLiveState();
-      }); }).catch(function(err) { showToast('Server error: ' + err.message); });
+        if (res.ok) {
+          showToast('✓ closed ' + taskId);
+          return Promise.resolve(loadLiveState()).then(function() { return { ok: true }; });
+        }
+        return { ok: false, error: b.error || 'Failed to close task' };
+      }); }).catch(function(err) { return { ok: false, error: 'Server error: ' + err.message }; });
     }
 
     // A composer button: POST /api/items/<reply|drop|approve|reject>, or copy the session command.
@@ -3402,9 +3482,9 @@
     }
 
     function loadLiveState() {
-      if (!isServerMode) return;
+      if (!isServerMode) return Promise.resolve();
       const req = ++stateRequest;
-      fetch('/api/state' + projectQuery())
+      return fetch('/api/state' + projectQuery())
         .then(function(r) { return r.json(); })
         .then(function(data) {
           if (req !== stateRequest || !data || !data.tasks) return;  // a newer request (or project) won

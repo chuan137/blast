@@ -181,7 +181,9 @@ def task_total(roots: List[str], task: str, recorded: "Dict[str, Any] | None" = 
         commit = rec
     if not commit and not (st["exists"] and st["dirty"]):
         commit = st.get("merge_commit")  # a live dirty worktree beats an inferred commit
-    extra = {"state": st["state"], "branch": branch, "base": base, "path": st["path"], "commit": commit}
+    extra = {"state": st["state"], "branch": branch, "base": base, "path": st["path"], "commit": commit,
+             "dirty": bool(st["dirty"]), "uncommitted": len(st["files"]),
+             "ahead": int(st["ahead"]), "behind": int(st["behind"]), "head": st["head"]}
     if commit and root:
         has_parent = _git(root, "rev-parse", "--verify", "--quiet", f"{commit}^1") is not None
         diff = _git(root, "diff", f"{commit}^1", commit) if has_parent else _git(root, "show", "--format=", commit)

@@ -1,61 +1,75 @@
 // The form card of an open `role: human` item (docs/design/work-item-forms.md §3.4): its goal, then one input
 // per field the person fills (text, choice, number, ref), a Submit that writes the REPORT. The agent's proposed
-// conclusion prefills the free-text field; the person confirms it by submitting. 
+// conclusion prefills the free-text field; the person confirms it by submitting.
 //
 // props: { task, item, thread, ctx }; ctx.submitForm(itemKey, body) => Promise<boolean> | boolean
 import { useState } from 'preact/hooks';
 import { html } from './html.js';
+import { Icon } from './icons.js';
 import { forms } from './store.js';
 import { cardModel, submitBody } from './lib/cards.js';
+import { renderRich, renderInline } from './lib/index.js';
 
+const raw = (markup) => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const show = (v) => (Array.isArray(v) ? v.join(', ') : String(v === undefined || v === null ? '' : v));
 
 // A choice: one clickable row per option (its note under it, the recommended one marked), then, when the field
 // allows it, an Other row with a free-text input. A value outside the options is the Other text.
-function Choice({ f, set }) {
+function Choice({ f, set, disabled }) {
   const [other, setOther] = useState(false);
+  const locked = disabled || !f.editable;
   const picked = Array.isArray(f.value) ? f.value : f.value ? [f.value] : [];
   const offList = picked.filter((x) => f.options.indexOf(x) < 0);
   const otherOn = f.allow_other && (other || offList.length > 0);
   const notes = f.option_notes || {};
   const toggle = (o) => {
+    if (locked) return;
     if (f.multi) return set(picked.indexOf(o) >= 0 ? picked.filter((x) => x !== o) : picked.concat([o]));
     setOther(false); set(o);
   };
-  const pickOther = () => { setOther(true); if (!f.multi) set(''); };
+  const pickOther = () => { if (locked) return; setOther(true); if (!f.multi) set(''); };
   const text = offList[0] || '';
   const setText = (t) => set(f.multi ? picked.filter((x) => f.options.indexOf(x) >= 0).concat(t ? [t] : []) : t);
-  return html`<div class="qc-opts" role=${f.multi ? 'group' : 'radiogroup'}>${f.options.map((o) => html`<label key=${o}
-      class=${cx('qc-opt', picked.indexOf(o) >= 0 && 'is-on', !f.editable && 'is-off')}>
-      <input type=${f.multi ? 'checkbox' : 'radio'} name=${'qc-' + f.name} value=${o} checked=${picked.indexOf(o) >= 0}
-        disabled=${!f.editable} onChange=${() => toggle(o)} />
-      <span class="qc-ot"><span>${o}</span>${notes[o] ? html`<span class="qc-note">${notes[o]}</span>` : null}</span>${f.recommended === o ? html`<span class="qc-rec">recommended</span>` : null}</label>`)}
-    ${f.allow_other ? html`<label class=${cx('qc-opt', 'qc-other', otherOn && 'is-on', !f.editable && 'is-off')}>
+  return html`<div class="qc-opts" role=${f.multi ? 'group' : 'radiogroup'}>${f.options.map((o) => {
+    const on = picked.indexOf(o) >= 0;
+    return html`<label key=${o} class=${cx('qc-opt', on && 'is-on', locked && 'is-off')}>
+      <input type=${f.multi ? 'checkbox' : 'radio'} name=${'qc-' + f.name} value=${o} checked=${on}
+        disabled=${locked} onChange=${() => toggle(o)} />
+      <span class=${cx('qc-mark', f.multi && 'is-multi')} aria-hidden="true"></span>
+      <span class="qc-ot">
+        <span class="qc-oh"><span class="qc-ov">${o}</span>${f.recommended === o ? html`<span class="qc-rec">recommended</span>` : null}</span>
+        ${notes[o] ? html`<span class="qc-note" dangerouslySetInnerHTML=${raw(renderInline(notes[o]))}></span>` : null}
+      </span></label>`;
+  })}
+    ${f.allow_other ? html`<label class=${cx('qc-opt', 'qc-other', otherOn && 'is-on', locked && 'is-off')}>
       <input type=${f.multi ? 'checkbox' : 'radio'} name=${'qc-' + f.name} value="__other__" checked=${otherOn}
-        disabled=${!f.editable} onChange=${() => (otherOn && f.multi ? (setOther(false), setText('')) : pickOther())} />
-      <span>Other</span>
-      <input class="qc-in qc-other-in" type="text" name=${f.name + '_other'} value=${text} placeholder="your own answer"
-        disabled=${!f.editable} onFocus=${() => { if (!otherOn) pickOther(); }} onInput=${(e) => { setOther(true); setText(e.target.value); }} />
+        disabled=${locked} onChange=${() => (otherOn && f.multi ? (setOther(false), setText('')) : pickOther())} />
+      <span class=${cx('qc-mark', f.multi && 'is-multi')} aria-hidden="true"></span>
+      <span class="qc-other-l">Other</span>
+      <input class="qc-in qc-other-in" type="text" name=${f.name + '_other'} value=${text}
+        placeholder=${f.other_placeholder || 'your own answer'}
+        disabled=${locked} onFocus=${() => { if (!otherOn) pickOther(); }} onInput=${(e) => { setOther(true); setText(e.target.value); }} />
     </label>` : null}</div>`;
 }
 
-function Input({ f, set }) {
-  if (f.type === 'choice') return html`<${Choice} f=${f} set=${set} />`;
+function Input({ f, set, disabled }) {
+  const locked = disabled || !f.editable;
+  if (f.type === 'choice') return html`<${Choice} f=${f} set=${set} disabled=${disabled} />`;
   if (f.type === 'number') {
-    return html`<input class="qc-in" type="number" name=${f.name} value=${show(f.value)} disabled=${!f.editable}
+    return html`<input class="qc-in" type="number" name=${f.name} value=${show(f.value)} disabled=${locked}
       onInput=${(e) => set(e.target.value)} />`;
   }
   if (f.type === 'ref') {
-    return html`<input class="qc-in" type="text" name=${f.name} value=${show(f.value)} disabled=${!f.editable}
+    return html`<input class="qc-in" type="text" name=${f.name} value=${show(f.value)} disabled=${locked}
       placeholder=${f.kind ? f.kind + (f.multi ? 's, separated by commas' : '') : 'a reference'} onInput=${(e) => set(e.target.value)} />`;
   }
-  return html`<textarea class="qc-in qc-text" name=${f.name} rows="3" value=${show(f.value)} disabled=${!f.editable}
+  return html`<textarea class="qc-in qc-text" name=${f.name} rows="3" value=${show(f.value)} disabled=${locked}
     onInput=${(e) => set(e.target.value)}></textarea>`;
 }
 
 // inThread: the card sits in the item's own thread (no [Discuss]); hideGoal: an enclosing card already shows the title.
-// Only an open card is drawn: a submitted one is the enclosing card's `↳` output.
+// Only an open card is drawn: a submitted one transitions through Submitting… into the enclosing card's structured output.
 export function HumanCard({ task, item, thread, ctx, inThread = false, hideGoal = false }) {
   const id = task.id + ':' + item.key;
   const [busy, setBusy] = useState(false);
@@ -65,6 +79,8 @@ export function HumanCard({ task, item, thread, ctx, inThread = false, hideGoal 
   if (!model || !model.open) return null;
   const set = (name) => (v) => forms.set(id, Object.assign({}, forms.peek(id) || {}, { [name]: v }));
   const body = submitBody(model);
+  const multiQ = model.fields.length > 1;
+  const noteRows = model.summary.required || model.summary.prefilled || String(model.summary.value || '').indexOf('\n') >= 0 ? 3 : 1;
   const submit = async () => {
     if (!body || busy) return;
     setBusy(true); setRefused('');
@@ -74,25 +90,28 @@ export function HumanCard({ task, item, thread, ctx, inThread = false, hideGoal 
       else if (typeof r === 'string') setRefused(r);
     } finally { setBusy(false); }
   };
-  return html`<section class=${'qc'} data-card=${item.key}>
+  return html`<section class=${cx('qc', busy && 'is-submitting')} data-card=${item.key} aria-busy=${busy ? 'true' : null}>
     ${hideGoal ? null : html`<div class="qc-goal">${model.goal}</div>`}
-    ${model.fields.map((f) => html`<div key=${f.name} class=${cx('qc-f', f.error && 'has-error')} data-field=${f.name} data-type=${f.type}>
-      <label class="qc-l">${f.label || f.name}${f.required ? html`<span class="qc-req" title="Required">*</span>` : null}
+    ${model.fields.map((f, idx) => html`<div key=${f.name} class=${cx('qc-f', multiQ && 'is-step', f.error && 'has-error')} data-field=${f.name} data-type=${f.type}>
+      <label class="qc-l">${multiQ ? html`<span class="qc-step">${idx + 1}</span>` : null}<span>${f.label || f.name}</span>${f.required ? html`<span class="qc-req" title="Required">*</span>` : null}
         ${f.prefilled ? html`<span class="qc-pre" title="The agent proposed this: edit it, then submit">proposed by the agent</span>` : null}</label>
-      ${f.background ? html`<div class="qc-bg" data-bg=${f.name}>${f.background}</div>` : null}
-      <${Input} f=${f} set=${set(f.name)} />
+      ${f.background ? html`<div class="qc-bg rich" data-bg=${f.name} dangerouslySetInnerHTML=${raw(renderRich(f.background))}></div>` : null}
+      <${Input} f=${f} set=${set(f.name)} disabled=${busy} />
       ${f.error && model.open && edits[f.name] !== undefined ? html`<div class="qc-err">${f.error}</div>` : null}
     </div>`)}
-    <div class=${cx('qc-f', 'qc-summary', !model.summary.value && model.summary.required && 'has-error')} data-field="summary" data-type="text">
+    <div class=${cx('qc-f', 'qc-summary', !model.summary.required && 'is-optional', !model.summary.value && model.summary.required && 'has-error')} data-field="summary" data-type="text">
       <label class="qc-l">${model.summary.required ? 'Your answer' : 'Add a note'}${model.summary.required ? html`<span class="qc-req" title="Required">*</span>` : null}
         ${model.summary.prefilled ? html`<span class="qc-pre" title="The agent proposed this: edit it, then submit">proposed by the agent</span>` : null}</label>
-      <textarea class="qc-in qc-text" name="summary" rows="3" value=${show(model.summary.value)} disabled=${!model.summary.editable}
-        placeholder=${model.summary.required ? '' : 'Optional: why, or anything the agent should know'}
+      <textarea class=${cx('qc-in', noteRows > 1 ? 'qc-text' : 'qc-note-in')} name="summary" rows=${noteRows} value=${show(model.summary.value)}
+        disabled=${busy || !model.summary.editable}
+        placeholder=${model.summary.required ? 'Write your answer…' : 'Optional context or instructions for the agent…'}
         onInput=${(e) => set('summary')(e.target.value)}></textarea>
     </div>
     <div class="qc-foot">
-      <button type="button" class="qc-submit" disabled=${!body || busy} onClick=${submit}>Submit</button>
-      ${inThread ? null : html`<button type="button" class="qc-discuss" onClick=${() => ctx.openItem(item.key, { focus: true })}>Discuss</button>`}
+      <button type="button" class=${cx('qc-submit', busy && 'is-busy')} disabled=${!body || busy} onClick=${submit}>
+        ${busy ? html`<${Icon} name="dots" /><span>Submitting…</span>` : 'Submit'}</button>
+      ${inThread ? null : html`<button type="button" class="qc-discuss" disabled=${busy} onClick=${() => ctx.openItem(item.key, { focus: true })}>Discuss</button>`}
+      ${busy ? html`<span class="qc-status">Recording your answer…</span>` : null}
       ${refused ? html`<span class="qc-err">${refused}</span>` : null}</div>
   </section>`;
 }

@@ -357,7 +357,8 @@ export function storyItems(task) {
   var topAncestor = function(key) {
     var cur = byKey[key] && byKey[key].it, anc = null, steps = 0;
     while (cur && cur.parent && byKey[cur.parent] && cur.parent !== cur.key && steps++ < 50) {
-      if (isDirectorItem(byKey[cur.parent].it)) break;   // persistent director is chat, not a card container
+      var pIt = byKey[cur.parent].it;
+      if (pIt && (pIt.role === 'planner' || pIt.role === 'chair')) break;   // director (persistent or per-wake) never swallows yielded cards
       anc = cur.parent;
       cur = byKey[anc].it;
     }
@@ -401,11 +402,13 @@ export function storyItems(task) {
       b.ts = (said || b.entries[b.entries.length - 1]).timestamp || 0;
     }
     // A yielded child item belongs to its parent's subthread (not the top-level main stream). If it currently
-    // needs human attention (open human question/approval or active blocked child), embed it inside its
-    // top-level ancestor's card until resolved.
+    // needs human attention (open human question/approval or active blocked child), or was just answered while
+    // its top-level worker ancestor is still processing the answer, keep it visible inside that ancestor's card.
     var rootKey = topAncestor(k);
     if (rootKey) {
-      if (st === 'you' || (st === 'blocked' && b.it.state !== 'dropped')) {
+      var rootBlk = byKey[rootKey], rootSt = rootBlk ? storyState(rootBlk.it) : 'done';
+      var rootActive = rootSt !== 'done' && rootBlk && rootBlk.it.state !== 'dropped';
+      if (st === 'you' || (st === 'blocked' && b.it.state !== 'dropped') || (b.it.role === 'human' && st === 'done' && rootActive)) {
         (embedded[rootKey] = embedded[rootKey] || []).push(b);
       }
       return;

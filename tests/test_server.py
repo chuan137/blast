@@ -400,9 +400,16 @@ def test_post_tasks_commit_and_merge_worktree_end_to_end(start_server, tmp_path)
     (wt / "a.txt").write_text("base\nfeature\n")
 
     srv = start_server(FakeEmbedder("served-model"))
+    get_json = lambda path: json.loads(embeddings._DIRECT.open(srv.url + path, timeout=5).read())
+    # Before commit: /api/diff reports dirty working tree
+    d0 = get_json("/api/diff?project=p&task=t1")
+    assert d0["dirty"] is True and d0["uncommitted"] == 1 and d0["ahead"] == 0
     # Commit inside the worktree
     code, res = _api(srv, "/api/tasks/commit", {"project": "p", "task": "t1", "message": "Add feature line"})
     assert code == 200 and res["status"] == "ok" and res["branch"] == "blast/t1", res
+    # After commit: /api/diff reports clean working tree and 1 commit ahead of main
+    d1 = get_json("/api/diff?project=p&task=t1")
+    assert d1["dirty"] is False and d1["uncommitted"] == 0 and d1["ahead"] == 1 and d1["head"] == res["commit"]
     # Clean tree refuses a second commit
     code2, res2 = _api(srv, "/api/tasks/commit", {"project": "p", "task": "t1"})
     assert code2 == 400 and "clean" in res2["error"]

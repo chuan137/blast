@@ -190,6 +190,8 @@ export function renderStoryBlock(task, b, opts) {
   // a done worker's semantic outcome (e.g. verdict=pass|fail) shows as a micro-icon inline before the `↳` text
   var outcome = st === 'done' && !isResult && !isLogic ? storyOutcome(it) : null;
   if (outcome && body) body = prependOutcome(body, outcome);
+  var qa = question && st === 'done' ? humanAnswerParts(it, rep) : null;
+  var processing = question && st === 'done' ? askerProcessing(task, it, rep, b.entries) : '';
   var res = isResult ? resultParts(task, (opts || {}).total, entryFiles(rep), task.outcome) : null;
   return { kind: 'story', model: {
     st: st, ready: isReady, staged: isStaged, result: isResult, res: res, logic: isLogic, hue: ROLE_HUE[role] || 'var(--text-faint)',
@@ -201,7 +203,8 @@ export function renderStoryBlock(task, b, opts) {
     ask: question ? { name: asker.role || '', hue: asker.role && ROLE_HUE[asker.role] || 'var(--text-sub)',
       verb: st === 'done' ? 'asked' : 'asks you' } : null,
     tag: question ? '' : isResult && resultTitle ? 'result' : tag || '', bad: bad ? run.outcome : '',
-    meta: meta.join(' · '), stats: stats.join(' · '), bodyHtml: body, answer: answer,
+    meta: meta.join(' · '), stats: stats.join(' · '), bodyHtml: qa && qa.autoSummary ? '' : body, answer: answer,
+    qaAnswers: qa ? qa.answers : null, processing: processing,
     actions: actionsModel,
     diff: !isResult && it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
@@ -234,15 +237,24 @@ export function taskArtifacts(task, openKey) {
 
 var GIT_STATE = { active: 'unmerged', merged: 'merged', removed: 'not merged', absent: '' };
 
-// The task's change at task scope: { files: [{ path, status, added, deleted }], added, deleted, branch, state,
-// loading }. total: the Changes tab's task total (the same list), else the steps' summaries summed by path.
+// The task's change at task scope: { files: [{ path, status, added, deleted }], added, deleted, branch, base,
+// state, dirty, uncommitted, ahead, head, commit, loading }. total: the Changes tab's task total (when source != 'none'),
+// else the steps' summaries (with live git flags attached when total carried them).
 export function resultDiff(task, total) {
-  if (total && !total.error && Array.isArray(total.files)) {
+  var hasTotal = !!(total && !total.error);
+  var dirty = hasTotal ? !!total.dirty : false;
+  var uncommitted = hasTotal ? (total.uncommitted || 0) : 0;
+  var ahead = hasTotal ? (total.ahead || 0) : 0;
+  var head = (hasTotal && total.head) || '';
+  var base = (hasTotal && total.base) || (task.merge && task.merge.base) || 'main';
+  var mergedCommit = (task.merge && task.merge.commit) || (hasTotal && total.source === 'commit' && total.commit) || '';
+  if (hasTotal && Array.isArray(total.files) && (!total.source || total.source !== 'none')) {
     var files = total.files.map(function(f) {
       return { path: f.path, status: f.binary ? 'binary' : f.status || 'modified', added: f.added || 0, deleted: f.deleted || 0 };
     });
-    return { files: files, added: total.added || 0, deleted: total.deleted || 0, branch: total.branch || '',
-      state: total.source === 'commit' ? 'merged' : GIT_STATE[total.state] || '', loading: false };
+    return { files: files, added: total.added || 0, deleted: total.deleted || 0, branch: total.branch || '', base: base,
+      state: total.source === 'commit' ? 'merged' : GIT_STATE[total.state] || '',
+      dirty: dirty, uncommitted: uncommitted, ahead: ahead, head: head, commit: mergedCommit, loading: false };
   }
   // Step diffs are cumulative on a worktree: take the latest non-director step with files, never a sum.
   var by = {}, order = [], pick = null, DIR = { planner: 1, chair: 1 };
@@ -266,8 +278,9 @@ export function resultDiff(task, total) {
   });
   var fs = order.map(function(p) { return by[p]; });
   return { files: fs, added: fs.reduce(function(n, f) { return n + f.added; }, 0), deleted: fs.reduce(function(n, f) { return n + f.deleted; }, 0),
-    branch: task.merge && task.merge.branch || (task.worktree ? 'blast/' + task.id : ''),
-    state: task.merge ? 'merged' : '', loading: !total };
+    branch: (task.merge && task.merge.branch) || (hasTotal && total.branch) || (task.worktree ? 'blast/' + task.id : ''), base: base,
+    state: task.merge ? 'merged' : (hasTotal ? GIT_STATE[total.state] || '' : ''),
+    dirty: dirty, uncommitted: uncommitted, ahead: ahead, head: head, commit: mergedCommit, loading: !hasTotal };
 }
 
 // A done item's form value, '' when unset
@@ -322,7 +335,100 @@ function pointsHtml(summary) {
   var pts = summaryPoints(summary);
   return pts.length ? renderRich(pts.map(function(p) { return p.charAt(0) === '>' ? p : '- ' + p; }).join('\n')) : '';
 }
-var GENERIC_CLOSE = /^(every route reached done\.?|every item is done or dropped\.?)$/i;
+var GENERIC_CLOSE = /^(every route reached done\.?|every item is done or dropped\.?|closed from the dashboard\.?)$/i;
+
+// Structured person-filled answers on a settled `role: human` card, plus whether `rep.summary` was auto-built from them.
+export function humanAnswerParts(it, rep) {
+  if (!it || it.role !== 'human' || !it.form || !it.form.values) return null;
+  var vals = it.form.values, fields = it.form.fields || [], byName = {};
+  fields.forEach(function(f) { byName[f.name] = f; });
+  var answers = [];
+  fields.forEach(function(f) {
+    if (f.fill !== 'person') return;
+    var v = vals[f.name];
+    if (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) return;
+    answers.push({ name: f.name, label: f.label || f.name, value: formShowVal(v) });
+  });
+  if (!answers.length) return null;
+  var rawTitle = rep ? String(summaryTitle(rep.summary) || '').trim() : '';
+  var firstAuto = answers[0].name + ': ' + answers[0].value;
+  var autoSingle = rawTitle === firstAuto || (answers.length === 1 && rawTitle === answers[0].value);
+  var autoJoined = answers.map(function(a) { return a.name + ': ' + a.value; }).join(' · ');
+  var autoLegacy = answers.map(function(a) { return a.name + ': ' + a.value; }).join('; ');
+  var autoSummary = !rawTitle || autoSingle || rawTitle === autoJoined || rawTitle === autoLegacy;
+  return { answers: answers, autoSummary: autoSummary };
+}
+
+// Live processing text when a settled `role: human` card's asker (`planner` or parent worker) is currently waking or
+// running to act on the person's answer (and has not posted a newer REPORT / BLOCKED since). '' otherwise.
+export function askerProcessing(task, it, rep, itemEntries) {
+  if (!task || !it || it.role !== 'human' || it.state !== 'done' || !isOpen(task) || task.run !== 'running') return '';
+  var asker = askerOf(task, it);
+  if (!asker || !asker.key) return '';
+  var ents = itemEntries || entriesOf(task).filter(function(e) { return e.item === it.key; });
+  var lastAns = rep || lastOf(ents, 'REPORT') || lastOf(ents, 'HUMAN_REPLY');
+  var ansSeq = (lastAns && lastAns.seq) || 0;
+  var ansTs = (lastAns && lastAns.timestamp) || 0;
+  var settledAfter = entriesOf(task).some(function(e) {
+    if (e.item !== asker.key || (e.action !== 'REPORT' && e.action !== 'BLOCKED')) return false;
+    return ansSeq ? (e.seq || 0) > ansSeq : (e.timestamp || 0) > ansTs;
+  });
+  if (settledAfter) return '';
+  var activeRun = (task.runs || []).some(function(r) { return r.item === asker.key && r.active; });
+  var owner = itemByKey(task, asker.key);
+  if (activeRun || (owner && (owner.state === 'running' || owner.state === 'ready'))) {
+    return (asker.role || 'agent') + ' processing your answer…';
+  }
+  return '';
+}
+
+// Model for the Review / Commit / Merge / Close card when a task is drained and waiting on the person.
+export function changesCardModel(task, total) {
+  var d = resultDiff(task, total);
+  var n = d.files.length;
+  var rv = reviewChip(task);
+  var isMerged = d.state === 'merged' || !!d.commit;
+  var wt = !!task.worktree;
+  var defaultMsg = (taskLabel(task) || task.id || 'task') + ': ' + (task.title || 'changes');
+  var tone = 'ready', headline = 'All steps finished', subtitle = '', canCommit = false, canMerge = false;
+  if (isMerged) {
+    tone = 'merged';
+    headline = 'Merged into ' + (d.base || 'main');
+    subtitle = (d.branch ? d.branch + ' · ' : '') + (d.commit ? String(d.commit).slice(0, 7) : '');
+  } else if (wt && d.dirty) {
+    tone = 'attention';
+    headline = 'Uncommitted changes · ready to merge';
+    subtitle = plural(d.uncommitted || n || 1, 'uncommitted file') + (d.branch ? ' on ' + d.branch + ' → ' + (d.base || 'main') : '');
+    canCommit = true;
+    canMerge = true;
+  } else if (wt && (d.ahead > 0 || n > 0 || d.loading)) {
+    tone = 'attention';
+    headline = 'Ready to merge';
+    subtitle = (d.ahead ? plural(d.ahead, 'commit') + ' on ' : '') + (d.branch || 'blast/' + task.id) + ' → ' + (d.base || 'main');
+    canMerge = true;
+  } else if (!wt && d.dirty) {
+    tone = 'attention';
+    headline = 'Uncommitted changes';
+    subtitle = plural(d.uncommitted || n || 1, 'uncommitted file') + (d.branch ? ' on ' + d.branch : '');
+    canCommit = true;
+  } else if (n > 0) {
+    tone = 'ready';
+    headline = 'All changes committed';
+    subtitle = [d.branch, d.head ? String(d.head).slice(0, 7) : ''].filter(Boolean).join(' · ');
+  } else {
+    subtitle = 'Ready to close or message planner for the next step';
+  }
+  var primaryAct = canMerge ? 'merge' : canCommit ? 'commit' : 'close';
+  return {
+    taskId: task.id, worktree: wt, tone: tone, headline: headline, subtitle: subtitle,
+    filesCount: n ? plural(n, 'file') : '', files: d.files, added: d.added, deleted: d.deleted,
+    branch: d.branch || (wt ? 'blast/' + task.id : ''), base: d.base || 'main',
+    dirty: !!d.dirty, uncommitted: d.uncommitted || 0, ahead: d.ahead || 0,
+    head: d.head || '', commit: d.commit || '', merged: isMerged, loading: !!d.loading,
+    review: rv, defaultMessage: defaultMsg,
+    canReview: n > 0, canCommit: canCommit, canMerge: canMerge, primaryAct: primaryAct,
+  };
+}
 export function isGenericClose(summary) {
   var first = summaryTitle(summary);
   return !first || GENERIC_CLOSE.test(first);

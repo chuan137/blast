@@ -16,7 +16,7 @@ import { StoryBlock } from './story.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
-  formTone, speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard,
+  formTone, speakerModel, isMessageBlock, askerOf, askerProcessing, workingLine, storyState, hasCard,
   storyItems, renderStoryBlock, replies as replyLabel, summaryText, summaryTitle, summaryPoints, entriesOf, lastOf,
 } from './lib/index.js';
 
@@ -305,6 +305,7 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
     const sum = out && out.kind === 'turn' && out.turn.report ? out.turn.report.summary : null;
     const oc = sum ? outcomeOf(sum) : null;
     const text = oc ? '' : out ? (out.kind === 'turn' ? '' : out.text) : item.result;
+    const proc = human ? askerProcessing(task, item) : '';
     const stats = statParts(human
       ? [out && out.author ? 'answered by ' + out.author : '']
       : [model, pt && pt.secs !== null ? pt.secs + 's' : '', cost, turns > 1 ? plural(turns, 'turn') : '']);
@@ -312,7 +313,8 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
       ${oc && oc.title ? html`<div class="msg-title" dangerouslySetInnerHTML=${raw(oc.titleHtml)}></div>` : null}
       ${oc && oc.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(oc.bodyHtml)}></div>` : null}
       ${text ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(text))}></div>` : !oc || !oc.title ? html`<div class="msg-muted">Done.</div>` : null}
-      <${FormValues} item=${item} /><${FormTags} item=${item} />${files_}`, stats);
+      <${FormValues} item=${item} /><${FormTags} item=${item} />${files_}
+      ${proc ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${proc}</span></div>` : null}`, stats);
   }
   if (st === 'blocked') {
     // the BLOCKED of this turn, else the item's last BLOCKED (the harness writes it outside a run turn
@@ -356,7 +358,7 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true }) {
   if (after.length) decl.push(html`<span key="after">after ${after.map((k, i) => html`<${Fragment} key=${k}>${i ? ', ' : ''}<a class="th-after" href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(k)}>${k}</a><//>`)}</span>`);
   if (item.template) decl.push(html`<span key="template">template ${item.template}</span>`);
   const speaker = { person: false, name: human ? (asker.role || item.added_by || 'agent') : item.role || 'agent', hue, title: item.role || 'agent' };
-  const badge = st === 'done' || st === 'running' ? null : { label: ITEM_MARK[st] || '○', cls: 'is-' + st, title: st };
+  const badge = st === 'done' || st === 'running' || (human && st === 'you') ? null : { label: ITEM_MARK[st] || '○', cls: 'is-' + st, title: st };
   const chips = [];
   if (human) chips.push({ label: item.state === 'done' ? 'asked' : 'asks you', cls: 'is-ask' });
   if (item.group) chips.push({ label: item.group, tip: 'Feature group' });
