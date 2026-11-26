@@ -290,12 +290,10 @@ export function itemThread(task, key) {
     : reportRec && typeof reportRec.seq === 'number' ? reportRec.seq
     : Number.MAX_SAFE_INTEGER;
   const hasTurnReply = !!(primaryTurn && (primaryTurn.report || primaryTurn.blocked));
-  // The item's own output is one of the thread's messages only once the thread has grown (a reply, an agent
-  // answer or a yielded child): a single-pass item keeps it inline on its card (0 replies, no micro-subthread),
-  // and a role-less thread root has no output of its own — its steps are its thread
-  // (docs/design/branch-routing-and-waterfall.md §3.3A).
+  // The item's own output (its Deliverable) is never one of the thread's replies: replies are only what came
+  // after it — people's replies, agent answers, yielded children — so the count goes 0 -> 1 -> 2 and a
+  // single-pass item shows no "1 reply" (docs/design/branch-routing-and-waterfall.md §3.3A).
   const hasOwnOutput = hasTurnReply || !!plainAnswer || !!reportRec || !!(item && (item.state === 'done' || item.state === 'blocked'));
-  const outputIsReply = Boolean(item && item.role) && discussionBlocks.some(isMessageBlock) && hasOwnOutput;
   const outputTs = primaryTurn
     ? ((primaryTurn.finish && primaryTurn.finish.timestamp) || (primaryTurn.report && primaryTurn.report.timestamp) || (primaryTurn.blocked && primaryTurn.blocked.timestamp) || primaryTurn.ts || 0)
     : plainAnswer ? (plainAnswer.e.timestamp || 0)
@@ -306,15 +304,15 @@ export function itemThread(task, key) {
     : primaryTurn ? (primaryTurn.role || primaryTurn.author || (item && item.role) || 'agent')
     : (human ? 'human' : (item && item.role) || 'agent');
   const card = { primaryTurn: primaryTurn, priorAttempts: priorAttempts, yieldTurns: yieldTurns,
-    outputSeq: outputSeq, outputTs: outputTs, outputAuthor: outputAuthor, outputIsReply: outputIsReply,
+    outputSeq: outputSeq, outputTs: outputTs, outputAuthor: outputAuthor, hasOwnOutput: hasOwnOutput,
     output: primaryTurn ? { kind: 'turn', turn: primaryTurn }
       : plainAnswer ? { kind: 'reply', e: plainAnswer.e, text: plainAnswer.text, author: plainAnswer.e.author || '' }
       : reportRec ? { kind: 'report', e: reportRec.e, text: summaryText(reportRec.e.summary), author: reportRec.e.author || '' }
       : null };
   const discussionCount = discussionBlocks.filter(function(b) { return b.kind !== 'child' && isMessageBlock(b); }).length;
-  const messageCount = discussionBlocks.filter(isMessageBlock).length + (outputIsReply ? 1 : 0);
+  const messageCount = discussionBlocks.filter(isMessageBlock).length;
   return { key: key, brief: brief, turns: turns, replies: replies, blocks: blocks, comments: comments,
-    card: card, discussionBlocks: discussionBlocks, outputIsReply: outputIsReply, messageCount: messageCount,
+    card: card, discussionBlocks: discussionBlocks, hasOwnOutput: hasOwnOutput, messageCount: messageCount,
     childCount: childItems.length, discussionCount: discussionCount,
     // the comment turn in flight, the failed one that is the latest attempt, the conclusion the last agent comment proposes
     commentRunning: lastComment && lastComment.running ? lastComment : null,
@@ -399,9 +397,6 @@ export function threadCounts(task) {
     const th = itemThread(task, k);
     c.count = th.messageCount;
     c.discussionCount = th.discussionCount;
-    c.outputReply = th.outputIsReply;
-    c.outputAuthor = th.card.outputAuthor || '';
-    if (th.outputIsReply && th.card.outputTs) c.lastTs = Math.max(c.lastTs, th.card.outputTs);
     c.children = th.discussionBlocks.filter(function(b) { return b.kind === 'child'; }).map(function(b) { return b.item; });
     th.discussionBlocks.forEach(function(b) { if (b.kind === 'child' && b.ts) c.lastTs = Math.max(c.lastTs, b.ts); });
   });

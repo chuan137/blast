@@ -23,8 +23,8 @@ const draw = async (task, key) => {
 const T = (task) => c.querySelector('.msg.is-root').textContent;
 const q = (sel) => c.querySelector(sel);
 
-// done agent item, one run (stage A, docs/design/branch-routing-and-waterfall.md §2): one root card with its
-// output inline — no fake '1 reply' micro-subthread; the run's numbers sit on the output head
+// done agent item, one run (stage A, docs/design/branch-routing-and-waterfall.md §2): the Brief card, then its
+// Deliverable right below it — no fake '1 reply' micro-subthread; the run's numbers sit on the output head
 let th = await draw(base, 'a');
 assert.equal(c.querySelectorAll('.msg.is-root').length, 1);
 assert.match(q('.msg.is-root .msg-title').textContent, /Phase 0/);
@@ -32,12 +32,15 @@ assert.match(q('.msg.is-root .msg-decl').textContent, /after init.*template impl
 assert.ok(!/brief\s*—/i.test(c.textContent), 'no chat-style BRIEF — signature');
 assert.equal(q('.th-card-in .th-card-eyebrow'), null, 'no boxed BRIEF eyebrow: goal renders plain under header');
 assert.ok(q('.msg.is-root .msg-head').compareDocumentPosition(q('.th-card-in')) & 4, 'goal body follows header');
-assert.equal(c.querySelectorAll('.msg').length, 1, 'one root card, no reply message');
+assert.equal(c.querySelectorAll('.msg').length, 2, 'the Brief card and its Deliverable, no reply message');
+assert.equal(q('.msg.is-root .msg-out'), null, 'the Brief card holds no output');
 assert.equal(th.messageCount, 0, 'a single-pass item has no replies');
 assert.equal(q('.msg-divider'), null);
 assert.match(q('.th-card-in').textContent, /Do the first phase\./);
-const out = q('.msg.is-root .msg-out.is-done');
-assert.ok(out, 'output renders inline on the root card');
+const out = q('.th-view > .th-deliverable > .msg.is-output.is-done');
+assert.ok(out, 'the output renders as the Deliverable right below the Brief card');
+assert.ok(q('.msg.is-root').compareDocumentPosition(out) & 4, 'Deliverable follows the Brief');
+assert.ok(out.compareDocumentPosition(q('.th-convo')) & 4, 'the conversation follows the Deliverable');
 assert.match(out.textContent, /Phase 0 is done/);
 assert.match(out.querySelector('[data-field="verdict"]').textContent, /pass/);
 assert.ok(out.querySelector('.msg-tags [data-field="verdict"]'), 'outcome chips sit in .msg-tags below the body');
@@ -47,33 +50,38 @@ assert.match(findingsSec.querySelector('.rich-h').textContent, /Key findings/);
 assert.equal(findingsSec.querySelectorAll('ul > li > ul > li').length, 1, 'nested sub-bullets render inside top-level bullet');
 assert.equal(out.querySelector('.th-next'), null);
 
-// prior attempts fold above the inline output and are not counted as replies
+// prior attempts fold above the Deliverable and are not counted as replies
 th = await draw(base, 'retry');
 assert.equal(th.messageCount, 0);
-assert.equal(c.querySelectorAll('.th-prior').length, 1);
+assert.equal(c.querySelectorAll('.th-deliverable > .msg-priors .th-prior').length, 1);
 assert.match(q('.th-prior').textContent, /turn 1 · error/);
 assert.equal(q('.msg-divider'), null);
-assert.match(q('.msg.is-root .msg-out.is-done').textContent, /Second try worked/);
+assert.match(q('.th-deliverable > .msg.is-output.is-done').textContent, /Second try worked/);
 
-// blocked, waiting, dropped, running, start (0 replies: status stays in root; a running turn streams below)
+// blocked, waiting, dropped, running, start (0 replies): a blocked or running output is the Deliverable below the
+// Brief; a status with no output yet (waiting, dropped, not started) stays on the card
 await draw(base, 'blk');
 assert.equal(q('.msg-divider'), null);
-assert.match(q('.msg.is-root .msg-out.is-blocked').textContent, /Blocked · no benchmark/);
+assert.match(q('.th-deliverable > .msg.is-output.is-blocked').textContent, /Blocked · no benchmark/);
 await draw(base, 'wait');
 assert.equal(q('.msg-divider'), null);
-assert.match(q('.msg-out').textContent, /Waiting for dependencies…/);
+assert.match(q('.msg.is-root .msg-out').textContent, /Waiting for dependencies…/);
+assert.equal(q('.th-deliverable'), null, 'no Deliverable before any output');
 await draw(base, 'drop');
 assert.equal(q('.msg-divider'), null);
-assert.match(q('.msg-out').textContent, /Dropped/);
+assert.match(q('.msg.is-root .msg-out').textContent, /Dropped/);
+assert.equal(q('.th-deliverable'), null);
 await draw(base, 'run');
 assert.equal(q('.msg-divider'), null);
-assert.match(q('.th-convo > .msg.is-output.is-running .msg-head .msg-stats').textContent, /sonnet-5-5 · turn 1/);
-assert.match(q('.th-convo > .msg.is-output.is-running .msg-wait').textContent, /working…/);
+assert.match(q('.th-deliverable > .msg.is-output.is-running .msg-head .msg-stats').textContent, /sonnet-5-5 · turn 1/);
+assert.match(q('.th-deliverable > .msg.is-output.is-running .msg-wait').textContent, /working…/);
 await draw(base, 'start');
 assert.equal(q('.msg-divider'), null);
-assert.match(q('.msg-out').textContent, /Waiting to start…/);
+assert.match(q('.msg.is-root .msg-out').textContent, /Waiting to start…/);
+assert.equal(q('.th-deliverable'), null);
 
-// a reply reopens a done item: turn 1's output stays visible while ready and during turn 2
+// a reply reopens a done item: turn 1's output stays put as the Deliverable while ready and during turn 2;
+// the reply is the one reply, below it
 {
   const reopen = (state, withTurn2) => {
     const t = JSON.parse(JSON.stringify(base));
@@ -84,8 +92,12 @@ assert.match(q('.msg-out').textContent, /Waiting to start…/);
     return t;
   };
   for (const [state, turn2] of [['ready', false], ['running', true]]) {
-    await draw(reopen(state, turn2), 'a');
-    const o = q('.th-convo > .msg.is-output');
+    const rt = await draw(reopen(state, turn2), 'a');
+    assert.equal(rt.messageCount, 1, state + ': the reply is the one reply; the output is none');
+    assert.equal(q('.msg-divider').textContent.trim(), '1 reply');
+    const o = q('.th-deliverable > .msg.is-output');
+    assert.equal(c.querySelectorAll('.th-convo .msg.is-output').length, 0, state + ': the reply does not move the output');
+    assert.ok(o.compareDocumentPosition(q('.th-convo .msg.is-reply')) & 4, state + ': the reply sits below the Deliverable');
     assert.ok(o && o.classList.contains('is-done'), state + ': primary output stays done');
     assert.match(o.textContent, /Phase 0 is done/, state + ': turn 1 report visible');
     assert.ok(o.querySelector('[data-field="verdict"]'), state + ': turn 1 form values visible');
@@ -109,7 +121,7 @@ assert.equal(q('.qc'), null);
   const withGit = (git) => ({ ...base, items: base.items.map(i => i.key === 'a' ? { ...i, git } : i) });
   await draw(withGit({ files: [{ path: 'a.py', added: 3, deleted: 1 }, { path: 'b.py', added: 1, deleted: 0 }], added: 4, deleted: 1,
     diff_ref: 'refs/t1/a.diff' }), 'a');
-  const b = q('.msg.is-root .msg-out .msg-diff');
+  const b = q('.th-deliverable .msg.is-output .msg-diff');
   assert.ok(b, 'the card offers the diff');
   assert.match(b.textContent, /2 files.*\+4.*−1/);
   b.click();
@@ -168,10 +180,12 @@ assert.equal(q('.qc'), null);
     return thread;
   };
   const pth = await drawSub('review');
-  assert.equal(pth.messageCount, 3, '1 yielded child + 1 resumed output + 1 human reply = 3 replies');
+  assert.equal(pth.messageCount, 2, '1 yielded child + 1 human reply = 2 replies; the resumed output is none');
+  assert.equal(L.threadCounts(t).review.count, 2);
+  assert.equal(q('.th-deliverable'), null, 'a child yielded before the output: the Brief card stays compact');
   assert.equal(q('.th-nest'), null, 'parent card does not repeat child list in Nest');
   assert.equal(q('.th-prior'), null, 'a normal YIELD turn is not mislabeled as a failed priorAttempt');
-  assert.equal(q('.msg-divider').textContent.trim(), '3 replies');
+  assert.equal(q('.msg-divider').textContent.trim(), '2 replies');
   const childEl = q('.msg.is-child[data-child="review/verify"]');
   assert.ok(childEl && childEl.querySelector('.msg-gutter'), 'yielded child renders as a flat .msg row');
   assert.match(childEl.querySelector('a.msg-title').textContent, /Rerun t44 tests/);
@@ -210,12 +224,74 @@ assert.equal(q('.qc'), null);
       { key: 'im', title: 'Implement', role: 'implementer', state: 'ready', after: ['ex'], parent: 'th' },
     ] };
   const rth = await draw(t, 'th');
-  assert.equal(rth.outputIsReply, false); assert.equal(rth.messageCount, 2);
+  assert.equal(rth.messageCount, 2);
+  assert.equal(q('.th-deliverable'), null, 'a thread root has no Deliverable');
   assert.match(q('.msg.is-root .msg-name').textContent, /planner/, 'a thread root speaks for the planner');
   assert.match(q('.msg.is-root .msg-out.is-thread').textContent, /cache key is stale/);
   assert.match(q('.msg.is-root .msg-out.is-thread .msg-diff').textContent, /1 file.*\+3.*−1/);
   assert.equal(c.querySelectorAll('.msg.is-output').length, 0, 'no synthetic output row');
   assert.equal(q('.msg-divider').textContent.trim(), '2 replies');
+}
+// a running item that yielded a child: compact card, the live output at the bottom of .th-convo; a reply queued
+// during the run sorts below the output
+{
+  const t = { id: 't67', run: 'running', files: [],
+    events: [
+      { id: 't67#1', seq: 2, timestamp: 100, kind: 'event', action: 'AGENT_STARTED', item: 'w', role: 'implementer', author: 'i', session_id: 'sw', model: 'sonnet-5-5', work: { kind: 'item' } },
+    ],
+    runs: [{ item: 'w', role: 'implementer', author: 'i', started: 't67#1', started_at: 100, active: true }],
+    turns: [{ entries: [
+      { id: 't67.1', seq: 1, timestamp: 99, kind: 'msg', action: 'ITEM', author: 'blast', key: 'w', title: 'Work', role: 'implementer' },
+      { id: 't67.2', seq: 3, timestamp: 101, kind: 'msg', action: 'ITEM', author: 'i', key: 'w/sub', title: 'Sub step', role: 'explorer', parent: 'w' },
+      { id: 't67.3', seq: 4, timestamp: 105, kind: 'msg', action: 'REPORT', author: 'e', item: 'w/sub', summary: { title: 'Sub done.', points: [] } },
+      { id: 't67.4', seq: 5, timestamp: 106, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'w', summary: { title: 'Also do X', points: [] } },
+    ] }],
+    items: [
+      { key: 'w', title: 'Work', role: 'implementer', state: 'running', after: [], parent: null },
+      { key: 'w/sub', title: 'Sub step', role: 'explorer', state: 'done', after: [], parent: 'w' },
+    ] };
+  const wt = await draw(t, 'w');
+  assert.equal(wt.messageCount, 2, 'the child and the reply; the live output is none');
+  assert.equal(q('.th-deliverable'), null, 'running with a child: compact card');
+  assert.equal(q('.msg.is-root .msg-out'), null);
+  const live = q('.th-convo > .msg.is-output.is-running');
+  assert.ok(live, 'the live output sits in .th-convo');
+  const reply = q('.th-convo .msg.is-reply');
+  assert.ok(reply && wt.discussionBlocks.find(b => b.kind === 'reply').queued, 'the reply is queued on the open run');
+  assert.ok(q('.th-convo .msg.is-child').compareDocumentPosition(live) & 4, 'child before the live output');
+  assert.ok(live.compareDocumentPosition(reply) & 4, 'a queued reply sorts below the output');
+}
+// a done item whose child came before its output, then a reply queued on a later run: the reply stays below
+// the output even though the output is in .th-convo
+{
+  const t = { id: 't68', run: 'running', files: [],
+    events: [
+      { id: 't68#1', seq: 2, timestamp: 100, kind: 'event', action: 'AGENT_STARTED', item: 'w', role: 'implementer', author: 'i', session_id: 'sw', work: { kind: 'item' } },
+      { id: 't68#2', seq: 3, timestamp: 101, kind: 'event', action: 'AGENT_FINISHED', started: 't68#1', outcome: 'ok', session_id: 'sw', data: {} },
+      { id: 't68#3', seq: 6, timestamp: 110, kind: 'event', action: 'AGENT_STARTED', item: 'w', role: 'implementer', author: 'i', session_id: 'sw', resumed: true, work: { kind: 'item' } },
+      { id: 't68#4', seq: 9, timestamp: 120, kind: 'event', action: 'AGENT_FINISHED', started: 't68#3', outcome: 'ok', session_id: 'sw', data: {} },
+    ],
+    runs: [],
+    turns: [{ entries: [
+      { id: 't68.1', seq: 1, timestamp: 99, kind: 'msg', action: 'ITEM', author: 'blast', key: 'w', title: 'Work', role: 'implementer' },
+      { id: 't68.2', seq: 4, timestamp: 102, kind: 'msg', action: 'ITEM', author: 'i', key: 'w/sub', title: 'Sub step', role: 'explorer', parent: 'w' },
+      { id: 't68.3', seq: 5, timestamp: 105, kind: 'msg', action: 'REPORT', author: 'e', item: 'w/sub', summary: { title: 'Sub done.', points: [] } },
+      { id: 't68.4', seq: 7, timestamp: 111, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'w', summary: { title: 'Late thought', points: [] } },
+      { id: 't68.5', seq: 8, timestamp: 115, kind: 'msg', action: 'REPORT', author: 'i', item: 'w', summary: { title: 'All done.', points: [] } },
+    ] }],
+    items: [
+      { key: 'w', title: 'Work', role: 'implementer', state: 'done', after: [], parent: null },
+      { key: 'w/sub', title: 'Sub step', role: 'explorer', state: 'done', after: [], parent: 'w' },
+    ] };
+  const wt = await draw(t, 'w');
+  const rb = wt.discussionBlocks.find(b => b.kind === 'reply');
+  assert.ok(rb.queued && rb.seq < wt.card.outputSeq, 'the reply was written during the run that wrote the output');
+  assert.equal(wt.messageCount, 2);
+  assert.equal(q('.th-deliverable'), null);
+  const out2 = q('.th-convo > .msg.is-output.is-done');
+  assert.ok(out2, 'the output sits in .th-convo');
+  assert.ok(q('.th-convo .msg.is-child').compareDocumentPosition(out2) & 4, 'child before the output');
+  assert.ok(out2.compareDocumentPosition(q('.th-convo .msg.is-reply')) & 4, 'a queued reply sorts below the output');
 }
 console.log('ITEMCARD OK');
 process.exit(0);

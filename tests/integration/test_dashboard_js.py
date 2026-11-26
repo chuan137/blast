@@ -662,10 +662,10 @@ console.log(JSON.stringify({{fix: view('fix'), flaky: view('flaky'), fresh: view
     assert f2["failure"]["outcome"] == "timeout" and f3["resumeFailed"] and not f1["resumeFailed"]
     assert flaky["header"]["meta"] == "3 turns · $0.030 · session sess-f2"  # a turn that resumed nothing names no session
     assert fresh["blocks"] == ["reply:pending:waiting for its turn"] and fresh["header"]["meta"] == "0 turns"
-    # count: all thread messages including the agent's primary output: turn 1 (blocked), turn 2 (report) and the
-    # three replies are messages; turn 3 is still running, so it is not one yet → 5 replies
+    # count: the thread's messages after the primary output: turn 1 (blocked) is a prior attempt, turn 2 (report)
+    # is the Deliverable, no reply; the three replies and a settled answer turn count; turn 3 is still running → 4 replies
     pick = lambda c: {k: c[k] for k in ("turns", "replies", "answers", "pending", "queued", "count", "people")}
-    assert pick(res["counts"]["fix"]) == {"turns": 3, "replies": 3, "answers": 2, "pending": 1, "queued": 1, "count": 5, "people": ["Chuan"]}
+    assert pick(res["counts"]["fix"]) == {"turns": 3, "replies": 3, "answers": 2, "pending": 1, "queued": 1, "count": 4, "people": ["Chuan"]}
     assert res["counts"]["fix"]["lastTs"] == max(e["timestamp"] for e in task["turns"][0]["entries"] + task["events"]
                                                 if e.get("item") == "fix" and e["action"] in ("HUMAN_REPLY", "AGENT_STARTED"))
     assert pick(res["counts"]["fresh"]) == {"turns": 0, "replies": 1, "answers": 0, "pending": 1, "queued": 0, "count": 1, "people": ["Chuan"]}
@@ -1149,8 +1149,8 @@ console.log(JSON.stringify({{
 }}));
 """)
     assert res["prim"] == 2 and res["prior"] == [1] and res["out"] == "turn" and not res["isRoot"]
-    # primary report + human reply + reply turn = 3 replies (session divider is not counted)
-    assert res["disc"] == ["reply", "session:3", "turn:3"] and res["n"] == 3 and res["counts"][0] == 3
+    # human reply + reply turn = 2 replies: the primary report is the Deliverable, no reply (session divider is not counted)
+    assert res["disc"] == ["reply", "session:3", "turn:3"] and res["n"] == 2 and res["counts"][0] == 2
     assert res["hOut"]["kind"] == "reply" and res["hOut"]["text"] == "Use 8080" and res["hOut"]["author"] == "Chuan"
     # a question closed by one plain answer is single-pass: the answer is its card's output, not a reply
     assert res["hDisc"] == 0 and res["hN"] == 0 and res["counts"][1] == 0
@@ -1300,7 +1300,7 @@ console.log(JSON.stringify({pastKeys, story, rows, depths, parentThread: renderS
     assert res["story"]["review-2"] == "09:08 AM" and res["story"]["review-2/suite"] == "09:10 AM"
     assert res["rows"] == res["story"]
     assert res["depths"] == {"review-2": 0, "review-2/suite": 1}  # right timeline keeps indented tree
-    assert res["parentThread"]["label"] == "2 replies"
+    assert res["parentThread"]["label"] == "1 reply"  # the yielded child; the parent's own output is no reply
     assert [p["name"] for p in res["parentThread"]["people"]] == ["reviewer"]
 
 
@@ -1707,8 +1707,8 @@ def _ev(n, **f):
 
 
 def test_a_single_pass_item_has_no_replies_and_grows_a_thread_on_a_reply_or_a_child():
-    """Stage A: one run, one REPORT, nothing after: 0 replies, output inline. Stage B: a person's reply or a yielded
-    child promotes the output into the thread (1 + follow-ups)."""
+    """Stage A: one run, one REPORT, nothing after: 0 replies. Stage B: a person's reply or a yielded child is the
+    first reply; the item's own output never counts (0 -> 1 -> 2), and never adds the item's role as a person."""
     def task(extra_entries=(), extra_items=()):
         entries = [_msg(1, action="ITEM", key="w", title="Work", role="implementer", author="planner"),
                    _msg(3, action="REPORT", item="w", author="claude-implementer", summary=S("did it"))] + list(extra_entries)
@@ -1721,12 +1721,13 @@ def test_a_single_pass_item_has_no_replies_and_grows_a_thread_on_a_reply_or_a_ch
     child = task([_msg(5, action="ITEM", key="c", title="Ask", role="human", author="claude-implementer", parent="w")],
                  [{"key": "c", "title": "Ask", "role": "human", "state": "done", "parent": "w", "after": []}])
     res = _run_node(f"""
-const pick = t => {{ const th = itemThread(t, 'w'); return [th.outputIsReply, th.messageCount, threadCounts(t).w.count, !!threadLink(t, itemByKey(t, 'w'))]; }};
+const pick = t => {{ const th = itemThread(t, 'w'); const l = threadLink(t, itemByKey(t, 'w')); return [th.hasOwnOutput, th.messageCount, threadCounts(t).w.count, !!l, l ? l.people.map(p => p.name) : []]; }};
 console.log(JSON.stringify({{ atomic: pick({json.dumps(atomic)}), replied: pick({json.dumps(replied)}), child: pick({json.dumps(child)}) }}));
 """)
-    assert res["atomic"] == [False, 0, 0, False], "no fake '1 reply' micro-subthread"
-    assert res["replied"] == [True, 2, 2, True]
-    assert res["child"] == [True, 2, 2, True]
+    assert res["atomic"] == [True, 0, 0, False, []], "no fake '1 reply' micro-subthread"
+    assert res["replied"] == [True, 1, 1, True, ["Chuan"]], "the reply is the one reply; the output adds no implementer avatar"
+    assert res["child"] == [True, 1, 1, True, ["you"]], "the child is the one reply; the output adds no implementer avatar"
+
 
 
 def _thread_root_task(child_state="running", root_state="ready", close=False):
@@ -1758,7 +1759,7 @@ const out = t => {{
   const s = storyItems(t), b = s.byKey.th, m = renderStoryBlock(t, b).model, th = itemThread(t, 'th');
   return {{ past: s.past.filter(x => x.kind === 'block').map(x => x.it.key), future: s.future.map(x => x.it.key),
     ts: b.ts, st: m.st, role: m.role, body: m.bodyHtml, diff: m.diff, outcome: m.outcome && m.outcome.v,
-    label: m.thread && m.thread.label, outputIsReply: th.outputIsReply, n: th.messageCount }};
+    label: m.thread && m.thread.label, n: th.messageCount }};
 }};
 console.log(JSON.stringify({{ live: out({json.dumps(live)}), done: out({json.dumps(done)}) }}));
 """)
@@ -1767,9 +1768,9 @@ console.log(JSON.stringify({{ live: out({json.dumps(live)}), done: out({json.dum
     assert live["ts"] == 10 and live["st"] == "running" and live["role"] == "planner"
     assert "the cache key" in live["body"]  # the explorer's takeaway, rendered as a lead
     assert live["diff"] == {"item": "", "files": "2 files", "added": 7, "deleted": 2}
-    assert live["label"] == "2 replies" and live["outputIsReply"] is False and live["n"] == 2
+    assert live["label"] == "2 replies" and live["n"] == 2
     assert done["st"] == "done" and "Cache key fixed" in done["body"] and done["outcome"] == "pass"
-    assert done["outputIsReply"] is False and done["n"] == 2, "the close REPORT is no synthetic extra reply"
+    assert done["n"] == 2, "the close REPORT is no synthetic extra reply"
 
 
 def test_planner_wake_turns_fold_only_when_they_plumb_items():

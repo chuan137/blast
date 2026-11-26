@@ -320,6 +320,14 @@
     .msg.st-you:not(:has(.qc)), .msg.st-blocked { background: color-mix(in srgb, var(--accent-amber) 7%, transparent); }
     .msg.st-you:not(.is-root):not(:has(.qc)):hover, .msg.st-blocked:not(.is-root):hover { background: color-mix(in srgb, var(--accent-amber) 12%, transparent); }
     .msg.st-you:has(.qc):hover { background: transparent; }
+    /* The Deliverable pairs with the Brief card above it: same surface, plus a 3px accent bar for its outcome */
+    .msg.is-output, .msg.is-output:hover { background: var(--bg-elevated); border-radius: 10px; padding-top: 10px; padding-bottom: 10px;
+      box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--border-subtle); }
+    .msg.is-output.is-done, .msg.is-output.is-done:hover { box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--hue, var(--accent-green)); }
+    .msg.is-output.is-blocked, .msg.is-output.is-blocked:hover { background: var(--bg-elevated); box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--accent-amber); }
+    .msg.is-output.is-running { box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--border-medium); }
+    .th-deliverable { padding-top: 8px; }
+    .th-deliverable > .msg-priors { margin-left: var(--text-x); }
     .stream .msg, .stream .evt { position: relative; }
     .msg > .ac-anchor { position: absolute; }   /* jump targets take no grid cell */
     .msg-gutter { display: flex; flex-direction: column; align-items: center; padding-top: 2px; }

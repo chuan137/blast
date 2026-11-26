@@ -267,9 +267,9 @@ function ChildMessage({ task, item, blk, ctx }) {
   return html`<${StoryBlock} model=${model} ctx=${ctx} />`;
 }
 
-// The item's output / resolution: for a single-pass item (N=0, `!inStream`), sits cleanly below the goal inside
-// `ItemFullCard`; when the subthread has yielded children or replies (`inStream`), renders as a flat Slack thread
-// message (`.msg.is-output`) aligned on the same gutter as children and human replies.
+// The item's output / resolution. With no Deliverable yet (`!inStream`: a status or an open HumanCard) it sits
+// inside `ItemFullCard`; once there is one (`inStream`) it renders as its own `.msg.is-output` row, the Deliverable
+// below the Brief or in `.th-convo` by `seq` (ItemView). It is never one of the thread's replies.
 function ItemOutput({ task, item, thread, ctx, inStream }) {
   const human = item.role === 'human';
   const card = thread.card || {}, pt = card.primaryTurn, out = card.output;
@@ -411,29 +411,47 @@ function RunningOut({ t, item, ctx, inStream, sp }) {
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
-// Subthread view: the top holds the starter message (Header + goal; plus pending status / open HumanCard when
-// the item has not answered yet). Once the item has answered (done/blocked) or has yielded children/replies,
-// `.th-convo` renders the entire conversation in strict chronological order using one `.msg` row: folded prior
-// attempts, yielded children, the initiator's Output reply, human replies, and agent comments.
+// Subthread view: Brief, Deliverable, then the conversation (docs/design/work-item-ui-unification.md §4).
+// - No Deliverable yet (planned / waiting / dropped, an open human card) or a role-less thread root: the status
+//   or HumanCard stays inline on the card (`includeOutput`).
+// - A Deliverable and no child yielded before it: the card holds the Brief only, `.th-deliverable` right below
+//   it holds the folded prior attempts and the item's own output, and `.th-convo` the replies; later replies
+//   never move the output.
+// - A child yielded before the output: the card holds the Brief only and `.th-convo` interleaves prior attempts,
+//   replies, children and the output by `seq`; a queued reply always sorts below the output. A running item
+//   with no output yet shows its live output at the bottom.
+// The output is never one of the `n` replies (`thread.messageCount`).
 export function ItemView({ task, item, thread, composerReason, ctx }) {
   const keys = itemsOf(task).map((i) => i.key);
   const n = thread.messageCount;
   const blocks = thread.discussionBlocks;
-  // a thread root never puts an output of its own in the stream: its steps are its thread
-  const isRunning = item.state !== 'done' && !isThreadRoot(item) && storyState(item) === 'running';
-  const outputInStream = !!thread.outputIsReply || isRunning;
-  const story = blocks.some((b) => b.kind === 'child') ? storyItems(task) : null;
+  // a thread root never has an output of its own: its steps are its thread
+  const root = isThreadRoot(item);
+  const isRunning = item.state !== 'done' && !root && storyState(item) === 'running';
+  const hasDeliverable = !root && (!!thread.hasOwnOutput || isRunning);
   const card = thread.card || {};
+  // a run still working on the item's first output: that output lands after everything already said
+  const liveOutput = isRunning && !thread.hasOwnOutput;
+  const outSeq = liveOutput ? Number.MAX_SAFE_INTEGER : card.outputSeq != null ? card.outputSeq : Number.MAX_SAFE_INTEGER;
+  const hasPreOutputChildren = hasDeliverable && blocks.some((b) => b.kind === 'child' && (liveOutput || (b.seq || 0) < outSeq));
+  const story = blocks.some((b) => b.kind === 'child') ? storyItems(task) : null;
+  const priors = card.priorAttempts || [];
   let timeline = blocks;
-  if (outputInStream) {
-    timeline = (card.priorAttempts || []).map((t) => ({ kind: 'prior', seq: (t.start && t.start.seq) || 0, turn: t }))
+  if (hasPreOutputChildren) {
+    const key = (b) => (b.kind === 'reply' && b.queued ? Math.max(b.seq || 0, outSeq + 0.5) : (b.seq || 0));
+    timeline = priors.map((t) => ({ kind: 'prior', seq: (t.start && t.start.seq) || 0, turn: t }))
       .concat(blocks)
-      .concat([{ kind: 'output', seq: card.outputSeq != null ? card.outputSeq : Number.MAX_SAFE_INTEGER }]);
+      .concat([{ kind: 'output', seq: outSeq }]);
     timeline = timeline.map((b, i) => Object.assign({}, b, { _ti: i }))
-      .sort((a, b) => ((a.seq || 0) - (b.seq || 0)) || (a._ti - b._ti));
+      .sort((a, b) => (key(a) - key(b)) || (a._ti - b._ti));
   }
+  const deliverable = hasDeliverable && !hasPreOutputChildren ? html`<div class="th-deliverable">
+      ${priors.length ? html`<div class="msg-priors">${priors.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
+      <${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${true} />
+    </div>` : null;
   return html`<div class="th-view" key=${task.id + '/' + item.key}>
-    <${ItemFullCard} task=${task} item=${item} thread=${thread} ctx=${ctx} includeOutput=${!outputInStream} />
+    <${ItemFullCard} task=${task} item=${item} thread=${thread} ctx=${ctx} includeOutput=${!hasDeliverable} />
+    ${deliverable}
     <div class="th-convo">
       ${n > 0 ? html`<${ReplyCount} n=${n} />` : null}
       ${timeline.map((b, bi) => html`<${Fragment} key=${b.kind + ':' + (b.kind === 'child' ? b.item.key : b.kind === 'output' ? 'out' : b.kind === 'prior' ? 'p' + b.turn.n : b.e ? b.e.id : b.turn ? b.turn.n : b.c ? b.c.id : bi)}>${(() => {

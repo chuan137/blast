@@ -541,10 +541,6 @@ export function threadLink(task, it) {
     seenPpl[name] = 1;
     people.push({ name: name, hue: hue, person: person });
   };
-  if (c.outputReply) {
-    if (it.role === 'human') addPerson(/^human$/i.test(c.outputAuthor || 'human') ? 'you' : c.outputAuthor, 'var(--person)', true);
-    else addPerson(it.role || 'agent', ROLE_HUE[it.role] || 'var(--text-sub)', false);
-  }
   c.people.forEach(function(a) { addPerson(/^human$/i.test(a) ? 'you' : a, 'var(--person)', true); });
   if (c.answers) addPerson(it.role || 'agent', ROLE_HUE[it.role] || 'var(--text-sub)', false);
   (c.children || []).forEach(function(ch) {

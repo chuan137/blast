@@ -183,7 +183,8 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const revDone = await draw(ydone, 'review');
   assert.equal(revDone.querySelector('.msg-embedded'), null, 'answered descendant is no longer embedded');
   assert.equal(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note'), null, 'no working note once child is done');
-  assert.match(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /2 replies/);
+  // zero jump: the reviewer's own output on finishing is no reply, the count stays at its one child
+  assert.match(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /1 reply/);
 }
 // ChangesCard lifecycle: Attention Needed -> inline commit message -> Processing -> Result
 {
