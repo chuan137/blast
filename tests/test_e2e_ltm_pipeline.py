@@ -116,7 +116,7 @@ def gate_model(prompt):
 def writer_model(prompt, n=0):
     """``n``: how many writer calls came before this one."""
     # Supersede whatever existing memory it was shown about the port (only shown ids are honoured).
-    shown = prompt.split("EXISTING MEMORIES:", 1)[1].split("\n\n", 1)[0]
+    shown = prompt.split("<existing_memories>", 1)[1].split("</existing_memories>", 1)[0]
     stale = re.findall(r"^- (\S+) .*8443", shown, re.M)
     return json.dumps({"memories": [{"summary": MEMORY if n == 0 else MEMORY_REWORDED, "category": "postmortem",
                                      "tags": ["gateway", "ports"], "supersedes": stale}]})

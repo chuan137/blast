@@ -35,7 +35,7 @@ from ..core.items import (DEFAULT_PLAN_LIMITS, DEFAULT_PLANNER_AUTHOR, PlanLimit
 from ..reviewer.role import ISOLATION, reviewer_env
 from . import CHAIR, DISCUSSANT, EXPLORER, IMPLEMENTER, PLANNER
 from .prompting import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
-                        read_prompt, worker_prompt)
+                        read_prompt, worker_prompt, worker_system, xml_section)
 from .runner import RoleSpec, RunContext
 from .traits import AVAILABLE_ROLES_ENV
 
@@ -168,11 +168,14 @@ def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS) -> str:
 
 
 def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_PLAN_LIMITS) -> str:
-    return (f"You are {ctx.author}, the planner for blast task {ctx.task}. You run headless: nobody will "
-            f"answer questions except a person, through `blast bb ask \"...\"`. "
-            f"Never modify files.\n\n"
-            f"{read_prompt('planner', 'ROLE.md')}\n\n{read_prompt('PROTOCOL.md')}\n\n"
-            f"## Rules the board enforces\n\n{plan_rules(limits)}")
+    ident = (f"You are {ctx.author}, the planner for blast task {ctx.task}. You run headless: nobody will "
+             f"answer questions except a person, through `blast bb ask \"...\"`. Never modify files.")
+    return "\n\n".join([
+        xml_section("identity", ident),
+        xml_section("role_instructions", read_prompt("planner", "ROLE.md"), role="planner"),
+        xml_section("board_protocol", read_prompt("PROTOCOL.md")),
+        xml_section("board_rules", plan_rules(limits)),
+    ])
 
 
 def planner_prompt(ctx: RunContext) -> str:
@@ -212,12 +215,6 @@ def _item_prompt(ctx: RunContext, role: str) -> str:
     if not is_item_run(ctx):
         raise ValueError(f"the {role} runs work items only")
     return worker_prompt(ctx)
-
-
-def worker_system(ctx: RunContext, role: str) -> str:
-    return (f"You are {ctx.author}, the {role} for blast task {ctx.task}. You run headless: nobody answers "
-            f"in this session, so a question goes to a person with `blast bb ask`.\n\n"
-            f"{read_prompt(role, 'ROLE.md')}\n\n{read_prompt('WORKER.md')}\n\n{read_prompt('PROTOCOL.md')}")
 
 
 # -- explorer ---------------------------------------------------------------------------

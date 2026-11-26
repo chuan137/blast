@@ -70,7 +70,7 @@ def test_item_run_prompt_is_built_from_the_item(engine, tmp_path, monkeypatch):
     ctx = _item_ctx(engine, tmp_path)
     cmd = build_command(ctx)
     prompt, system = cmd[2], cmd[cmd.index("--append-system-prompt") + 1]
-    assert prompt.startswith("Do item `check` on blast task t1 as the reviewer: Check the LRU numbers")
+    assert prompt.startswith('<assignment task="t1" item="check" role="reviewer">\nDo item `check` on blast task t1 as the reviewer: Check the LRU numbers')
     assert "Goal:\n  verify the RSS claim\nConstraints:\n- a verdict per claim" in prompt
     assert f"`lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.\n" in prompt and "    refs: t1.1 (record)" in prompt
     assert cmd[cmd.index("--session-id") + 1] == "sid-1"
@@ -79,7 +79,7 @@ def test_item_run_prompt_is_built_from_the_item(engine, tmp_path, monkeypatch):
     assert cmd[cmd.index("--setting-sources") + 1] == "project" and "Skill" not in cmd[cmd.index("--tools") + 1]
     hook = json.loads(cmd[cmd.index("--settings") + 1])["hooks"]["Stop"][0]["hooks"][0]["command"]
     assert hook.endswith("-m blast.reviewer hook-stop") and sys.executable in hook
-    assert "# Reviewer item" in system and "blast bb record" not in system and "--step" not in system
+    assert '<role_instructions role="reviewer">' in system and "blast bb record" not in system and "--step" not in system
     env = reviewer_env(ctx)
     assert env["BLAST_ITEM"] == "check" and "BLAST_STEP" not in env
 
@@ -114,7 +114,7 @@ def test_reviewer_verdict_is_a_required_form_field_and_out_of_scope_notes_do_not
 def test_reviewer_prompts_judge_only_against_the_target():
     for name in ("ROLE.md",):
         text = (Path(__file__).parent.parent / "blast" / "prompts" / "reviewer" / name).read_text()
-        assert "only against" in text and "never changes the verdict" in text
+        assert "strictly against" in text and "**NEVER** let out-of-scope notes change `verdict`" in text
         assert "verdict=pass" in text and "verdict=fail" in text and ("out-of-scope" in text or "out of scope" in text)
 
 

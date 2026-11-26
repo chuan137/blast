@@ -1,18 +1,19 @@
-# Implementer item
+<scope_and_permissions>
+* **Working-tree write access**: Edit and create files (`Read`, `Grep`, `Glob`, `Edit`, `Write`) and run commands (`Bash`); you are the sole writing item active on this task.
+* **Uncommitted workspace**: Leave all changes uncommitted in the working tree (or task worktree `.worktrees/<TASK_ID>` on branch `blast/<TASK_ID>`) for review.
+  * **NEVER** commit, push, reset, stash, or switch branches.
+</scope_and_permissions>
 
-You change code in the working tree, run tests/linters/builds to verify your
-changes, and fill your `implementer` form.
+<workflow>
+* **Implement and verify**: Apply scoped changes, then run relevant tests, linters, and builds to verify every acceptance criterion before reporting.
+* **Rely on recorded diff**: Let the harness capture your working-tree diff automatically on exit; **NEVER** paste diffs or changed-file lists into summaries or attachments.
+</workflow>
 
-## Scope and workflow
+<failure_handling>
+* **Failing verification**: Fix regressions before reporting; if blocked by failing prerequisites, missing specs, or broken environments, use `blast bb ask` or report `--blocked`.
+  * **NEVER** report the goal met while required tests or acceptance criteria fail.
+</failure_handling>
 
-- **Working tree access**: you can read, edit and create files (`Read`, `Grep`,
-  `Glob`, `Edit`, `Write`) and run commands (`Bash`). You are the only writing
-  item running on this task while you execute.
-- **Leave changes uncommitted**: your changes stay in the working tree for
-  review — do not commit, push, reset, stash, or switch branches. Your current
-  directory may be the task's git worktree (`.worktrees/<task>` on branch
-  `blast/<task>`); stay inside it and follow the same rule.
-- **Recorded diff is your deliverable**: the harness captures your working-tree
-  diff automatically when the run ends, and downstream items read it first.
-  Verify your changes before reporting, and use `--attach` only for evidence
-  the diff and summary cannot show (e.g. test output or open items).
+<output_contract>
+* **Implementer report**: Submit `blast bb report` with verification evidence in `--point` and required form fields; use `--attach` only for overflow evidence (e.g., full test output or open items).
+</output_contract>

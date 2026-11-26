@@ -1,67 +1,38 @@
-## Worker protocol
+<scope_and_inputs>
+* **Form ownership**: Fill only this item's own form fields. **MUST NOT** modify the form schema or locked creator input fields.
+* **Read provided inputs**: Use the prompt's task declaration, item `Goal` / `Constraints` / `Refs`, locked `Form inputs`, upstream `after` commits, and returned `yield` results (`{child key: {summary, refs, form}}`).
+  * **NEVER** redo completed upstream work.
+  * Treat each upstream `diff:` ref (`blast bb ref refs/<TASK_ID>/<KEY>.diff`) as ground truth for code changes.
+</scope_and_inputs>
 
-Every work item is a **form** driven by the harness. You only fill your own
-item's form; you do not change its schema or locked creator fields.
+<workflow>
+* **End-of-turn check**: Confirm whether every required field under `The form you fill` is ready, then run one standalone `blast bb` write command (`report` / `yield` / `ask` / `report --blocked`).
+* **Submit completed form (`report`)**: Pass all required output fields via `--field <NAME>=<VALUE>` / `--form-json '<JSON>'`; the harness records working-tree diffs automatically.
+  * **NEVER** report a goal as met when any constraint is unmet.
+  * On follow-up replies, submit a new `blast bb report` to supersede your earlier form snapshot.
 
-### 1. Your input and form output
+```bash
+blast bb report \
+  --summary "<TITLE>" \
+  [--point "<DETAIL>" ...] \
+  [--field <NAME>=<VALUE> ...] \
+  [--form-json '{"<NAME>": "<VALUE>"}'] \
+  [--attach "<MARKDOWN>" | --attach @<PATH>] \
+  [--ref <REF> ...] \
+  [--add '[{"key": "<KEY>", "role": "<ROLE>", "title": "<TITLE>", "goal": "<GOAL>", "constraints": ["<CONSTRAINT>"]}]'] \
+  [--next <KEY|KEY1,KEY2|done|"">]
+```
 
-- **Your input (locked inputs & upstream commits)**:
-  - The task's title, goal, constraints and source refs.
-  - This item's title, `Goal`, `Constraints` (its acceptance criteria), `Refs`,
-    and any creator-locked input fields (`Form inputs (locked by creator)`).
-  - What the upstream items this item waits for (`after`) left, read like
-    commits: each one's summary (why and takeaway), its `diff:` ref with file
-    and line counts when it changed files (the ground truth of a code change:
-    `blast bb ref refs/<task>/<key>.diff`), its filled form, and any `handoff:`
-    / `refs:` attachments. Plus `{child key: its result (summary, refs, form)}`
-    returned by any sub-items you yielded earlier. Start from those; do not
-    redo their work.
-- **Your form output**:
-  - **Recorded diff**: captured automatically by the harness when a writing run
-    changes the working tree.
-  - **Role form fields (`--field NAME=VALUE` or `--form-json '{...}'`)**:
-    submit every required output field listed under `The form you fill` in your
-    prompt.
+* **Route next steps (`--next` / `--add`)**: Omit `--next` to follow the creator's prefilled `next` (key, key list, `"done"`, or `{choice: next}`).
+  * Pass `--next <KEY>` to steer to an unrun sibling, `--add '<JSON>' --next <KEY>` to append and jump, or `--next ""` to hand back to the director.
+  * Pass `--next done` only when the creator's prefill includes `"done"`.
+</workflow>
 
-### 2. Ending a worker turn
+<failure_handling>
+* **Delegate or ask first**: Use `blast bb yield` for missing sub-work and `blast bb ask` when a person's decision can unblock you; prefer `ask` over `--blocked`.
+* **Report blocked (`report --blocked`)**: Run `--blocked` only when missing prerequisites, broken environments, or evidence prove the goal cannot be met and neither `yield` nor `ask` resolves it.
 
-At the end of a turn, ask one question: **is my form filled?** Then end the
-turn with one standalone `blast bb` write command: `report` (form filled),
-`yield` / `ask` (form not filled yet — see *Shared board protocol*), or
-`report --blocked` (goal cannot be met). On a follow-up reply, a new
-`blast bb report` records a new form snapshot and supersedes your earlier
-report.
-
-- **`report` — your form is filled**:
-
-  ```bash
-  blast bb report \
-    --summary "<one-line title: the takeaway>" \
-    [--point "<a detail: why, evidence, what is left>" ...] \
-    [--field NAME=VALUE ...] \
-    [--form-json '{"NAME": "VALUE"}'] \
-    [--attach "<optional: overflow evidence or analysis>"] \
-    [--attach @<path>] \
-    [--ref REF ...] \
-    [--add '[{"key": "...", "role": "...", "title": "<short title>", "goal": "<context>", "constraints": ["<acceptance criterion>"]}]'] \
-    [--next <KEY|KEY1,KEY2|done|"">]
-  ```
-
-  - **Routing (`--next` and `--add`)**: omit `--next` to follow the creator's
-    prefilled `next` (a key, a list of parallel keys, `"done"`, or a choice
-    mapping such as `{"pass": "done", "fail": null}`). Pass `--next KEY` to
-    steer to a sibling that has not run yet (or `--add '[...]' --next KEY` to
-    append new sibling step(s) and jump to them), or `--next ""` to stop the
-    route and hand back to the director when the goal or plan needs replanning
-    (`done` is allowed only when the creator's prefill includes `done`).
-  - Never report a goal as met when it is not; downstream items start from your
-    summary, recorded diff and filled form.
-
-- **`report --blocked` — the goal cannot be met**:
-  When prerequisite work is missing, the environment is broken, or evidence
-  shows the goal cannot be met (and neither `yield` nor `ask` can resolve it;
-  prefer `ask` over blocking when a person's decision would unblock you):
-
-  ```bash
-  blast bb report --blocked --reason "<one line: what stops it>" [--point "<what you found or changed on the way>" ...]
-  ```
+```bash
+blast bb report --blocked --reason "<ONE_LINE_BLOCKER>" [--point "<FINDING>" ...]
+```
+</failure_handling>

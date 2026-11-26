@@ -20,7 +20,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from ..core import headline
 from ..core.blackboard import _reply_refs
-from ..core.common import summary_points, summary_title
+from ..core.common import summary_points, summary_title, xml_section
 from ..core.items import (BLOCKED, REPORT, RETRY, Item, folded, item_result, item_schema, item_state, items_of, open_reply,
                           run_cost, yield_return)
 from ..core.runs import item_gits
@@ -240,6 +240,19 @@ def read_prompt(*parts: str) -> str:
     return (PROMPTS.joinpath(*parts)).read_text(encoding="utf-8").rstrip("\n")
 
 
+def worker_system(ctx: RunContext, role: str, role_instructions: Optional[str] = None) -> str:
+    """The system prompt of any worker role: identity, role instructions, worker protocol, board protocol."""
+    ident = (f"You are {ctx.author}, the {role} for blast task {ctx.task}. You run headless: nobody answers "
+             f"in this session, so a question goes to a person with `blast bb ask`.")
+    spec = role_instructions if role_instructions is not None else read_prompt(role, "ROLE.md")
+    return "\n\n".join([
+        xml_section("identity", ident),
+        xml_section("role_instructions", spec, role=role),
+        xml_section("worker_protocol", read_prompt("WORKER.md")),
+        xml_section("board_protocol", read_prompt("PROTOCOL.md")),
+    ])
+
+
 def is_item_run(ctx: RunContext) -> bool:
     """A run of a work item, as opposed to a turn of the turn loop on a task driven by hand."""
     return (ctx.work or {}).get("kind") == ITEM_KIND
@@ -255,8 +268,12 @@ def is_comment_turn(ctx: RunContext) -> bool:
 def comment_system(ctx: RunContext) -> str:
     """The system prompt of a comment turn, for any role. It never asks for a REPORT: the turn's
     final message is the comment and the board is not changed."""
-    return (f"You are {ctx.author}, answering a person's comment in the thread of item {ctx.item} of blast "
-            f"task {ctx.task}.\n\n{read_prompt('comment_turn.md')}")
+    ident = (f"You are {ctx.author}, answering a person's comment in the thread of item {ctx.item} of blast "
+             f"task {ctx.task}.")
+    return "\n\n".join([
+        xml_section("identity", ident),
+        xml_section("comment_protocol", read_prompt("comment_turn.md")),
+    ])
 
 
 def comment_prompt(ctx: RunContext) -> str:
@@ -267,34 +284,37 @@ def comment_prompt(ctx: RunContext) -> str:
     work = thaw(ctx.work or {})
     reply = work.get("reply") or {}
     key = work.get("item")
-    out: List[str] = []
+    blocks: List[str] = []
     if not ctx.resume:
+        ctx_lines: List[str] = []
         if work.get("by"):
-            out.append(f"You are starting without the earlier conversation. The question thread is "
-                       f"`{key}`, asked by item `{work['by']}`.")
+            ctx_lines.append(f"You are starting without the earlier conversation. The question thread is "
+                             f"`{key}`, asked by item `{work['by']}`.")
         else:
-            out.append(f"You are starting a new session. The question thread is `{key}`: a person "
-                       f"wrote this question; no item of the task asked it, and you have not worked on this task "
-                       f"in this session. Read what you need from the board before you answer.")
-        out += ["", "The question:", _indent(work.get("question") or "(no text)"), ""]
-    if not ctx.resume and work.get("under"):
-        out += [f"The item hangs under board message `{work['under']}`: read it first with "
-                f"`blast bb ref {work['under']}`."]
-        out += [f"Attached to it: `{r['value']}`, read it with `blast bb ref {r['value']}`."
-                for r in work.get("under_refs") or () if isinstance(r, Mapping) and r.get("value")]
-        out.append("")
+            ctx_lines.append(f"You are starting a new session. The question thread is `{key}`: a person "
+                             f"wrote this question; no item of the task asked it, and you have not worked on this task "
+                             f"in this session. Read what you need from the board before you answer.")
+        ctx_lines += ["", "The question:", _indent(work.get("question") or "(no text)")]
+        if work.get("under"):
+            ctx_lines += ["", f"The item hangs under board message `{work['under']}`: read it first with "
+                          f"`blast bb ref {work['under']}`."]
+            ctx_lines += [f"Attached to it: `{r['value']}`, read it with `blast bb ref {r['value']}`."
+                          for r in work.get("under_refs") or () if isinstance(r, Mapping) and r.get("value")]
+        blocks.append(xml_section("thread_context", ctx_lines, untrusted=True, item=key))
     unanswered = list(reply.get("earlier") or []) + [reply]
-    out.append("New comment:" if len(unanswered) == 1 else "New comments, oldest first:")
+    comment_lines: List[str] = ["New comment:" if len(unanswered) == 1 else "New comments, oldest first:"]
     for c in unanswered:
-        out += ["", f"{c.get('author') or 'a person'} ({c.get('reply')}):", _indent(c.get("text") or "(empty)")]
+        comment_lines += ["", f"{c.get('author') or 'a person'} ({c.get('reply')}):", _indent(c.get("text") or "(empty)")]
     refs = expanded_lines(reply.get("expanded"))
     if refs:
-        out += [""] + refs
+        comment_lines += [""] + refs
+    blocks.append(xml_section("new_comments", comment_lines, untrusted=True))
     if not ctx.resume:
-        out += ["", "Run `blast bb show` to read this item, and `blast bb ref <id>` for any board "
-                    "record (an id such as `t12.3`) or attached file (`refs/<task>/...`), if you need more than this."]
-    out += ["", "Reply once, then stop. Your final message is posted as your comment."]
-    return "\n".join(out)
+        blocks.append(xml_section("read_hints",
+                                  "Run `blast bb show` to read this item, and `blast bb ref <RECORD_ID>` for any board "
+                                  "record (an id such as `t12.3`) or attached file (`refs/<TASK_ID>/...`), if you need more than this."))
+    blocks.append(xml_section("turn_action", "Reply once, then stop. Your final message is posted as your comment."))
+    return "\n\n".join(blocks)
 
 
 def thaw(value: Any) -> Any:
@@ -448,27 +468,6 @@ def yield_lines(yielded: Mapping[str, Any], resumed: bool) -> List[str]:
     return out
 
 
-def continuation_lines(yielded: Any, reply: Any) -> List[str]:
-    """What a resumed session is handed on a continuation turn: the yield's return (when the item
-    resumes after a yield), then the person's reply (when one is pending on a prior run); empty
-    without either. Both end the turn the same way, so only the last section keeps ``END_TURN``."""
-    yielded = thaw(yielded)
-    reply = thaw(reply)
-    parts: List[List[str]] = []
-    if yielded is not None:
-        parts.append(yield_lines(yielded, True))
-    if reply and reply.get("pending") and reply.get("ran"):
-        given = reply_lines(reply, True)
-        if given:
-            parts.append(given)
-    out: List[str] = []
-    for i, part in enumerate(parts):
-        if i < len(parts) - 1 and part and part[-1] == END_TURN:
-            part = part[:-1]
-        out += ([""] if out else []) + part
-    return out
-
-
 def input_lines(inputs: Any) -> List[str]:
     """Creator-prefilled form fields (``files``, ``topic``, ...)."""
     inputs = thaw(inputs) or {}
@@ -486,38 +485,59 @@ def input_lines(inputs: Any) -> List[str]:
     return out
 
 
+def _strip_end_turn(lines: List[str]) -> List[str]:
+    return lines[:-1] if lines and lines[-1] == END_TURN else lines
+
+
+def _continuation_blocks(yielded: Any, reply: Any, *, include_end: bool = True) -> List[str]:
+    """XML-wrapped blocks for a resumed continuation turn: ``<yield_return>``, ``<person_reply>``,
+    and (when ``include_end``) ``<turn_action>``."""
+    yielded = thaw(yielded)
+    reply = thaw(reply)
+    blocks: List[str] = []
+    if yielded is not None:
+        blocks.append(xml_section("yield_return", _strip_end_turn(yield_lines(yielded, True)), untrusted=True))
+    if reply and reply.get("pending") and reply.get("ran"):
+        given = reply_lines(reply, True)
+        if given:
+            blocks.append(xml_section("person_reply", _strip_end_turn(given), untrusted=True))
+    if blocks and include_end:
+        blocks.append(xml_section("turn_action", END_TURN))
+    return blocks
+
+
 def worker_prompt(ctx: RunContext) -> str:
     """The first prompt of a worker item's run, whatever its role. A continuation that resumes the
-    item's session gets only what is new, in causal order: the yield's return (``yield_lines``), then
-    the person's reply (``reply_lines``), each when present."""
+    item's session gets only what is new, in causal order: the yield's return (``<yield_return>``), then
+    the person's reply (``<person_reply>``), each when present."""
     work = ctx.work or {}
     reply = work.get("reply")
     yielded = thaw(work.get("yielded"))
     if ctx.resume:
-        cont = continuation_lines(yielded, reply)
+        cont = _continuation_blocks(yielded, reply)
         if cont:
-            return "\n".join(cont)
-    lines = task_lines(ctx.task, work.get("task") or {})
+            return "\n\n".join(cont)
+    blocks = [xml_section("task_context", task_lines(ctx.task, work.get("task") or {}), untrusted=True)]
     decl = declaration_lines(work.get("goal"), work.get("constraints"), work.get("refs"))
     if decl:
-        lines += ["", "This item:"] + decl
+        blocks.append(xml_section("item_declaration", ["This item:"] + decl, untrusted=True))
     inps = input_lines(work.get("inputs"))
     if inps:
-        lines += [""] + inps
-    lines += [""] + after_lines(work.get("after"))
+        blocks.append(xml_section("form_inputs", inps, untrusted=True))
+    blocks.append(xml_section("upstream_reports", after_lines(work.get("after")), untrusted=True))
     mine = form_lines(work.get("form"), work.get("next"))
     if mine:
-        lines += [""] + mine
+        blocks.append(xml_section("own_form", mine))
     guidance = retry_lines(work.get("retry_note"))
     if guidance:
-        lines += [""] + guidance
+        blocks.append(xml_section("retry_guidance", guidance, untrusted=True))
     given = reply_lines(reply, False)
     if given:
-        lines += [""] + given
+        blocks.append(xml_section("person_reply", given, untrusted=True))
     if yielded is not None:
-        lines += [""] + yield_lines(yielded, False)
+        blocks.append(xml_section("yield_return", yield_lines(yielded, False), untrusted=True))
     return read_prompt("step_task.md").format(task=ctx.task, role=ctx.role, item=ctx.item or work.get("item"),
-                                              title=work.get("title") or "", details="\n".join(lines))
+                                              title=work.get("title") or "", details="\n\n".join(blocks))
 
 
 # -- directors -------------------------------------------------------------------------------
@@ -587,32 +607,38 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
     resumed = bool(ctx.resume and reply.get("ran"))
     yielded = thaw(work.get("yielded"))
     if resumed:
-        lines = continuation_lines(yielded, reply) or reply_lines(reply, True)
+        blocks = _continuation_blocks(yielded, reply, include_end=False)
+        if not blocks:
+            blocks = [xml_section("person_reply", _strip_end_turn(reply_lines(reply, True)), untrusted=True)]
         changed = [k for k in thaw(work.get("changed") or [])]
         by_key = {it.get("key"): it for it in items}
         delta = [by_key[k] for k in changed if k in by_key]
         if delta:
-            lines += ["", "Items that changed since your last turn:"] + [item_line(it) for it in delta]
-        tl = total_line(work.get("total"))
-        if tl and delta:
-            lines.append(tl)
-        lines += ["", _ANSWER]
-        return "\n".join(lines)
+            delta_lines = ["Items that changed since your last turn:"] + [item_line(it) for it in delta]
+            tl = total_line(work.get("total"))
+            if tl:
+                delta_lines.append(tl)
+            blocks.append(xml_section("changed_items", delta_lines, untrusted=True))
+        blocks.append(xml_section("turn_requirement", _ANSWER))
+        return "\n\n".join(blocks)
     spend = work.get("spend") or {}
-    lines = task_lines(ctx.task, work.get("task") or {})
+    task_ctx = task_lines(ctx.task, work.get("task") or {})
     cap = spend.get("max_cost_usd")
-    lines.append(f"Spend: {_money(spend.get('cost_usd') or 0.0)}"
-                 + (f" of {_money(cap)}" if cap is not None else " (no budget set)"))
-    lines += ["", "Items on the task:"] + ([item_line(it) for it in items] or ["(none yet)"])
+    task_ctx.append(f"Spend: {_money(spend.get('cost_usd') or 0.0)}"
+                    + (f" of {_money(cap)}" if cap is not None else " (no budget set)"))
+    item_lines = ["Items on the task:"] + ([item_line(it) for it in items] or ["(none yet)"])
     tl = total_line(work.get("total"))
     if tl:
-        lines.append(tl)
-    lines += [""] + reply_lines(reply, False)
+        item_lines.append(tl)
+    blocks = [
+        xml_section("task_context", task_ctx, untrusted=True),
+        xml_section("task_items", item_lines, untrusted=True),
+        xml_section("person_reply", reply_lines(reply, False), untrusted=True),
+    ]
     if yielded is not None:
-        lines += [""] + yield_lines(yielded, False)
-    details = "\n".join(lines)
-    return read_prompt("planner", "plan_task.md").format(task=ctx.task, item=me, kind="message", details=details,
-                                                         required=_ANSWER)
+        blocks.append(xml_section("yield_return", yield_lines(yielded, False), untrusted=True))
+    return read_prompt("planner", "plan_task.md").format(task=ctx.task, item=me, kind="message",
+                                                         details="\n\n".join(blocks), required=_ANSWER)
 
 
 def director_prompt(ctx: RunContext) -> str:
@@ -626,34 +652,39 @@ def director_prompt(ctx: RunContext) -> str:
     kind: str = why.get("kind") or "start"
     final = bool(work.get("final")) or kind == "over_budget"
     spend = work.get("spend") or {}
-    lines = task_lines(ctx.task, work.get("task") or {})
+    task_ctx = task_lines(ctx.task, work.get("task") or {})
     cap = spend.get("max_cost_usd")
-    lines.append(f"Spend: {_money(spend.get('cost_usd') or 0.0)}"
-                 + (f" of {_money(cap)}" if cap is not None else " (no budget set)"))
-    lines += ["", f"Why you were started ({kind}): {_WHY.get(kind, '')}".rstrip()]
+    task_ctx.append(f"Spend: {_money(spend.get('cost_usd') or 0.0)}"
+                    + (f" of {_money(cap)}" if cap is not None else " (no budget set)"))
+    wake_lines = [f"Why you were started ({kind}): {_WHY.get(kind, '')}".rstrip()]
     blocked = why.get("blocked") or []
     if blocked:
-        lines.append("Blocked items:")
-        lines += [f"- `{b.get('key')}` ({b.get('role')}): {b.get('reason') or 'no reason given'}" for b in blocked]
+        wake_lines.append("Blocked items:")
+        wake_lines += [f"- `{b.get('key')}` ({b.get('role')}): {b.get('reason') or 'no reason given'}" for b in blocked]
     dead = why.get("dead_ends") or []
     if dead:
-        lines.append("Stopped routes (no next step): " + ", ".join(f"`{k}`" for k in dead))
+        wake_lines.append("Stopped routes (no next step): " + ", ".join(f"`{k}`" for k in dead))
     challenged = why.get("challenged") or []
     if challenged:
-        lines.append("Failed reviews:")
-        lines += [f"- `{c.get('item')}`: {c.get('summary') or '(no summary)'}" for c in challenged]
+        wake_lines.append("Failed reviews:")
+        wake_lines += [f"- `{c.get('item')}`: {c.get('summary') or '(no summary)'}" for c in challenged]
     items = [it for it in thaw(work.get("items") or []) if it.get("key") != (ctx.item or work.get("item"))]
-    lines += ["", "Items on the task:"] + ([item_line(it) for it in items] or ["(none yet)"])
+    item_lines = ["Items on the task:"] + ([item_line(it) for it in items] or ["(none yet)"])
     tl = total_line(work.get("total"))
     if tl:
-        lines.append(tl)
+        item_lines.append(tl)
+    blocks = [
+        xml_section("task_context", task_ctx, untrusted=True),
+        xml_section("wake_reason", wake_lines, untrusted=True, kind=kind),
+        xml_section("task_items", item_lines, untrusted=True),
+    ]
     required = _FINAL if final else _REPORT.get(kind, _REPORT["drained"])
     return read_prompt("planner", "plan_task.md").format(
-        task=ctx.task, item=ctx.item or work.get("item"), kind=kind, details="\n".join(lines), required=required)
+        task=ctx.task, item=ctx.item or work.get("item"), kind=kind, details="\n\n".join(blocks), required=required)
 
 
 __all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "field_flag", "form_lines",
-           "continuation_lines", "declaration_lines", "input_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_text",
+           "declaration_lines", "input_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_text",
            "summary_lines",
            "reply_lines", "read_prompt", "retry_lines", "retry_note", "step_gits", "step_output_lines",
-           "task_lines", "task_total", "thaw", "total_line", "worker_prompt"]
+           "task_lines", "task_total", "thaw", "total_line", "worker_prompt", "worker_system", "xml_section"]

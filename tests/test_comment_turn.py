@@ -45,7 +45,7 @@ def test_comment_command_is_read_only_capped_and_never_reports(spec):
     assert not any("report" in a for a in cmd[i + 1:i + 9] if a.startswith("Bash("))
     assert flag(cmd, "--max-budget-usd") == f"{COMMENT_BUDGET_USD:g}" and "--max-turns" not in cmd
     system = flag(cmd, "--append-system-prompt")
-    assert "<resolution>" in system and "Do not run `blast bb report`" in system
+    assert "<resolution>" in system and "**NEVER** run `blast bb report`" in system and "<comment_protocol>" in system
 
 
 def test_comment_command_resumes_or_starts_fresh_and_budget_is_a_parameter():

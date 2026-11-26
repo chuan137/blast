@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
+from ..core.common import xml_section
 from ..core.memory import (
     CATEGORIES,
     MAX_SUMMARY_CHARS,
@@ -38,7 +39,7 @@ PARENT_LINE = "the request below was written by the parent agent, not typed by t
 
 
 def render_turn(turn: Dict[str, Any], max_chars: int) -> str:
-    """A turn as the stages read it: a few facts about it, the request, the transcript."""
+    """A turn as the stages read it: metadata, the request, and the transcript in XML tags."""
     facts = []
     if turn.get("agent"):
         facts.append(f"agent: {turn['agent']}")
@@ -53,11 +54,15 @@ def render_turn(turn: Dict[str, Any], max_chars: int) -> str:
         facts.append(f"tool calls that failed: {turn['tool_errors']}")
     if turn.get("incomplete"):
         facts.append("the turn did not finish (interrupted or still running when captured)")
+    if turn.get("parent_task"):
+        facts.append(PARENT_LINE)
     user = (turn.get("user") or "").strip() or "(no new user message: the agent continued on its own)"
-    parent = PARENT_LINE + "\n\n" if turn.get("parent_task") else ""
-    return (("\n".join(facts) + "\n\n" if facts else "") + parent
-            + f"USER REQUEST:\n{clip(user, 4000)}\n\n"
-            + f"TRANSCRIPT:\n{clip(turn.get('transcript') or '', max_chars)}")
+    blocks = []
+    if facts:
+        blocks.append(xml_section("turn_metadata", facts, untrusted=True))
+    blocks.append(xml_section("user_request", clip(user, 4000), untrusted=True))
+    blocks.append(xml_section("transcript", clip(turn.get("transcript") or "", max_chars), untrusted=True))
+    return "\n\n".join(blocks)
 
 
 # -- gate ----------------------------------------------------------------------------------
@@ -165,8 +170,12 @@ class Writer:
 
     def __call__(self, turn: Dict[str, Any], related: Sequence[Dict[str, Any]],
                  verdict: Optional[Verdict] = None) -> Tuple[List[Memory], float]:
-        prompt = (f"WHY THE GATE KEPT THIS TURN: {verdict.reason if verdict else '(no gate)'}\n\n"
-                  f"EXISTING MEMORIES:\n{_related_block(related)}\n\n{render_turn(turn, self.max_chars)}")
+        reason = verdict.reason if verdict else "(no gate)"
+        prompt = "\n\n".join([
+            xml_section("gate_verdict", reason, untrusted=True),
+            xml_section("existing_memories", _related_block(related), untrusted=True),
+            render_turn(turn, self.max_chars),
+        ])
         text, secs = timed(self.engine, self.system, prompt, self.max_tokens)
         return parse_memories(text, [m["id"] for m in related], self.max_memories), secs
 

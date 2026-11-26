@@ -187,7 +187,7 @@ def test_planner_step_prompt_teaches_incremental_planning_and_human_confirmed_cl
     text = read_prompt("planner", "ROLE.md")
     assert "Incremental planning" in text and "One phase at a time" in text
     assert "Linear pipeline with auto-close" not in text
-    assert "blast bb ask" in text and "do not\n  `--close RESOLVED`" in text
+    assert "blast bb ask" in text and "**MUST NOT** `--close RESOLVED`" in text
 
 
 def test_item_gits_latest_cumulative_run_wins_and_a_legacy_empty_turn_keeps_the_earlier_diff():

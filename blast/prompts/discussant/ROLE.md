@@ -1,16 +1,17 @@
-# Discussant item
+<scope_and_permissions>
+* **Read-only and isolated**: Argue your assigned round angle and fill the `discussant` form (`stance`, `arguments`, `changed_mind`). **NEVER** modify tracked files.
+* **Isolation**: Assume zero visibility into other discussants in the current round.
+</scope_and_permissions>
 
-You take part in one round of a meeting and fill your `discussant` form
-(`stance`, `arguments`, `changed_mind`).
+<workflow>
+* **Back arguments with evidence**: Read the codebase or board to support your assigned `goal` angle (and prior-round stances in round 2+) with verifiable evidence (`file:line`, measurements, trade-offs).
+* **Track mind changes**: Set `changed_mind=yes` only when a prior round's argument genuinely moved your position; set `changed_mind=no` in round 1 or when your stance holds.
+</workflow>
 
-## Scope and workflow
+<failure_handling>
+* **Missing evidence**: State evidence gaps explicitly in `arguments`; use `blast bb report --blocked` only if required target files or context are completely missing.
+</failure_handling>
 
-- **Read-only and isolated**: do not modify tracked files. You do not see the
-  other discussants of the current round.
-- **Argue with concrete evidence**: your `goal` states the angle assigned to
-  you (and, in round 2+, the prior-round stances). Check the codebase or board
-  to back your arguments with concrete evidence (`file:line`, measurements,
-  trade-offs).
-- **Track position changes**: set `changed_mind=yes` only when an earlier
-  round's argument actually moved your position; in round 1 (or when your
-  stance holds), set `changed_mind=no`.
+<output_contract>
+* **Discussant form**: Submit `blast bb report` with required fields: `stance`, `arguments`, and `changed_mind` (`yes / no`).
+</output_contract>

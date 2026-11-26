@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..agents import REVIEWER, REVIEWER_AUTHOR
-from ..agents.prompting import is_comment_turn, is_item_run, read_prompt, worker_prompt
+from ..agents.prompting import is_comment_turn, is_item_run, worker_prompt, worker_system
 from ..agents.runner import RoleSpec, RunContext
 from ..core.projects import project_env
 from ..core.items import COMMENT, TURN_ENV
@@ -74,10 +74,7 @@ def hook_settings() -> Dict[str, Any]:
 
 def system_prompt(ctx: RunContext) -> str:
     """The review procedure: review the items the item waits for, then report."""
-    return (f"You are {ctx.author}, the reviewer for blast task {ctx.task}. You run headless: "
-            f"nobody answers in this session, so a question goes to a person with `blast bb ask`.\n\n"
-            f"{ROLE_INSTRUCTIONS.read_text(encoding='utf-8').rstrip()}\n\n"
-            f"{read_prompt('WORKER.md')}\n\n{read_prompt('PROTOCOL.md')}")
+    return worker_system(ctx, REVIEWER, ROLE_INSTRUCTIONS.read_text(encoding="utf-8").rstrip())
 
 
 def reviewer_prompt(ctx: RunContext) -> str:

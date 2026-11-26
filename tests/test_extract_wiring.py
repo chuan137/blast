@@ -58,8 +58,8 @@ def test_render_turn_reads_new_and_old_turns_alike(tmp_path):
     Extractor(bus, session_id="run", agent="claude", textstream=True).replay(log.path)
     new, old = (next(t for t in _turns(bus) if t["extractor"] == k) for k in ("textstream", "turns"))
     a, b = render_turn(new, 5000), render_turn(old, 5000)  # the transcripts differ by design (reply text vs the full step log)
-    assert a.split("TRANSCRIPT:")[0] == b.split("TRANSCRIPT:")[0] and "USER REQUEST:\nfix the bug" in a
-    assert a.endswith("fixed") and "steps" not in new
+    assert a.split("<transcript>")[0] == b.split("<transcript>")[0] and "<user_request>\nfix the bug" in a
+    assert a.endswith("fixed\n</transcript>") and "steps" not in new
 
 
 # -- review fix 1: the gate reads one extractor only ---------------------------------------------
@@ -87,7 +87,7 @@ def test_gate_sees_each_prompt_once_when_both_extractors_replay(tmp_path):
 
 def test_gate_can_be_switched_to_the_textstream_turns(tmp_path):
     seen, pipe = _gated(tmp_path, extractors=("textstream",))
-    assert pipe.stats["turns"] == 1 and seen[0].endswith("fixed")
+    assert pipe.stats["turns"] == 1 and seen[0].endswith("fixed\n</transcript>")
 
 
 def test_render_turn_says_a_subagent_request_was_written_by_the_parent():
@@ -95,9 +95,9 @@ def test_render_turn_says_a_subagent_request_was_written_by_the_parent():
     sub = render_turn({**base, "source": "subagent", "parent_task": True}, 5000)
     main = render_turn({**base, "source": "main", "parent_task": False}, 5000)
     line = "the request below was written by the parent agent, not typed by the user"
-    assert line in sub and sub.index(line) < sub.index("USER REQUEST:") and line not in main
+    assert line in sub and sub.index(line) < sub.index("<user_request>") and line not in main
     assert render_turn(base, 5000) == main  # turns of the old extractor carry no source: rendered as before
-    assert sub.replace(line + "\n\n", "") == main
+    assert sub.replace("\n" + line, "") == main
 
 
 def test_parent_line_needs_parent_task_not_just_the_subagent_label():

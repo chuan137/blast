@@ -1,6 +1,7 @@
 """Common I/O, locking and ID generation utilities shared across subsystems."""
 import fcntl
 import hashlib
+import html
 import json
 import logging
 import os
@@ -795,6 +796,18 @@ def deterministic_learning_id(
     key = f"{source_id}:r{resolve_seq}:{index}" if resolve_seq is not None else f"{source_id}:{index}"
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
     return f"e_{digest}"
+
+
+def xml_section(tag: str, content: Any, *, untrusted: bool = False, **attrs: Any) -> str:
+    """Wrap text or a line iterable in a flat ``<tag>...</tag>`` XML block (omitting empty attrs).
+    When ``untrusted`` is True, neutralize literal ``<tag>`` / ``</tag>`` occurrences in the body."""
+    body = content if isinstance(content, str) else "\n".join(content)
+    body = body.strip("\n")
+    if untrusted:
+        body = re.sub(rf"</\s*{re.escape(tag)}\s*>", lambda _: f"<\\/{tag}>", body, flags=re.I)
+        body = re.sub(rf"<\s*{re.escape(tag)}(?=[\s>/])", lambda _: f"<\\{tag}", body, flags=re.I)
+    attr_str = "".join(f' {k}="{html.escape(str(v), quote=True)}"' for k, v in attrs.items() if v not in (None, ""))
+    return f"<{tag}{attr_str}>\n{body}\n</{tag}>"
 
 
 # Aliases for compatibility

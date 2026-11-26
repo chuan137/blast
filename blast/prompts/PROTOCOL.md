@@ -1,128 +1,81 @@
-## Shared board protocol
+<environment_and_rules>
+* **Preset environment**: Omit task, item, and `--author` flags on `blast bb` commands; `BLAST_TASK`, `BLAST_AUTHOR`, `BLAST_ITEM`, and `BLAST_HOME` are preset.
+* **Standalone writes**: End each turn with one standalone `blast bb` write command.
+  * **NEVER** chain write commands with `;`, `&&`, `|`, heredocs, or trailing `echo` (chaining fails permission checks).
+  * **NEVER** write progress entries.
+</environment_and_rules>
 
-### 1. Environment, reading, and CLI rules
-
-- **Environment**: `BLAST_TASK`, `BLAST_AUTHOR`, `BLAST_ITEM` and `BLAST_HOME`
-  are already set, so `blast bb` commands need no task, item or `--author`
-  argument.
-- **Standalone write commands**: end each turn with **one** standalone
-  `blast bb` write command — never chain it with `;`, `&&` or `|`, use no
-  heredocs, and put no `echo` after it (chained commands fail the permission
-  check). Do not write progress entries.
-- **Validation errors (exit code 3)**: exit code 3 means a board rule refused
-  the write and nothing was written. Read the message, fix the fields or
-  arguments, and run the command again in this run.
-- **Reading the board and memory** (only when your first prompt is not enough):
+<read_context>
+* **On-demand reads**: Query the board or memory only when the first prompt lacks needed details.
 
 ```bash
-blast bb show --full                  # item, form, upstream reports, task change total
-blast bb ref <id>                     # a board record in full (e.g. an earlier REPORT)
-blast bb ref refs/<task>/<key>.diff   # a step's recorded diff
-blast bb ref refs/<task>/<file>       # an attached log or doc
-blast mem query "..."                 # long-term memory
+blast bb show --full                    # item, form, upstream reports, task change total
+blast bb ref <RECORD_ID>                # board record in full (e.g. earlier REPORT)
+blast bb ref refs/<TASK_ID>/<KEY>.diff  # step recorded diff
+blast bb ref refs/<TASK_ID>/<FILE>      # attached log or doc
+blast mem query "<QUERY>"               # long-term memory
+```
+</read_context>
+
+<workflow_actions>
+* **Delegate (`yield`)**: Delegate sub-items instead of guessing; child items inherit `parent` and default to `next: "done"`.
+  * **NEVER** guess when delegation resolves uncertainty; respect the board's `max_yields` limit.
+  * Resume this same session automatically with `{child key: {summary, refs, form}}` once yielded children finish.
+
+```bash
+blast bb yield --items '[{"key": "<ITEM_KEY>/<SUB_KEY>", "role": "<ROLE>", "title": "<TITLE>", "goal": "<GOAL>", "constraints": ["<CONSTRAINT>"]}]'
 ```
 
-### 2. Shared output fields (summary, refs, attachments)
+* **Ask a person (`ask`)**: Yield a question card when human input unblocks choices, unclear requirements, design approval, credentials, or human-only steps.
+  * **NEVER** ask for facts already available on the board or in the repository.
+  * Provide one `--questions` entry per decision: `id`, `text`, `background` (with `file:line` evidence), 2–4 `options` with one-line `note`, and `recommended`.
+  * Leave `allow_other` enabled (default) so the dashboard renders clickable options plus an `Other` free-text input.
+  * Use the plain `blast bb ask` form only for open-ended questions without discrete options.
+  * End the turn after yielding the card; read-only comment turns may follow without submitting it, and this session resumes once submitted.
 
-- **Summary (`--summary TITLE`, required, plus `--point TEXT`, repeatable)**:
-  the commit message, stored as `{title, points}`. The title is one line (at
-  most 160 chars) stating the takeaway directly; each `--point` is one detail
-  (why, evidence, what is left). The timeline shows the title; the thread,
-  result card, and downstream prompts show the points as a list. The board
-  already displays the item's title, role, state, record id and author — **do
-  not repeat them**; put a list in points, never in the title.
-- **Refs (`--ref REF`, optional, repeatable)**: what the result cites, typed at
-  write: `t46` a task, `t46.2` a record, `e_...` a memory, `https://...` a url,
-  a path a file; a prefix sets the type or a relation (`pr:128`,
-  `commit:c053ee5`, `follow-up:t46`).
-- **Attachments (`--attach "<markdown>"` or `--attach @<path>`, optional,
-  repeatable)**: secondary overflow only — long logs, raw outputs, or
-  supplementary analysis that fit neither `--summary` nor a form field. Never
-  paste diffs or changed file lists into text (the harness records the diff
-  automatically).
+```bash
+blast bb ask "<TITLE>" --questions '[{"id": "<ID>",
+  "text": "<QUESTION>", "background": "<BACKGROUND_WITH_FILE_LINE>",
+  "options": [{"value": "<OPTION>", "note": "<ONE_LINE_CONSEQUENCE>"}],
+  "recommended": "<OPTION>"}]'
 
-### 3. Delegating and asking (`yield` and `ask`)
+blast bb ask "<QUESTION>"
+```
 
-- **`yield` — delegate sub-items before writing your REPORT**:
-  Do not guess. Hand child form items (`parent` is set to your item; children
-  default to `next: "done"`) to the harness and stop:
+* **Follow-up replies**: Answer replies delivered to this session after a `REPORT` / block, then end with a valid role write (`report / yield / ask`, or `report --blocked`).
+</workflow_actions>
 
-  ```bash
-  blast bb yield --items '[{"key": "<you>/<sub-key>", "role": "<role>", "title": "<short title>", "goal": "<context>", "constraints": ["<acceptance criterion>"]}]'
-  ```
+<failure_handling>
+* **Validation refusal (`exit code 3`)**: Read the error message, fix invalid fields or arguments, and re-run the write command in this turn; nothing was written.
+* **Yield limit or unexpected errors**: Treat board refusals (including `max_yields`) as unexecuted writes; adjust arguments, fall back to `ask` / `report`, and **NEVER** stop silently without a board write.
+</failure_handling>
 
-  Once the yielded children finish and fill their forms, **this same session
-  resumes** automatically with `{child key: its filled form}` so you can finish
-  your turn (within the board's `max_yields` limit).
+<output_contract>
+* **Summary (`--summary` / `--point`)**: Pass required one-line `--summary "<TITLE>"` (`max 160 chars`, direct takeaway) and repeatable `--point "<TEXT>"` (one detail: why, evidence, remaining work).
+  * **NEVER** repeat item title, role, state, record id, or author in `--summary`.
+  * **NEVER** put lists in `--summary`; move list items into `--point`.
+* **Refs (`--ref`)**: Pass repeatable `--ref <REF>` to cite tasks (`t46`), records (`t46.2`), memories (`e_...`), URLs, file paths, or prefixed relations (`pr:128`, `commit:c053ee5`, `follow-up:t46`).
+* **Attachments (`--attach`)**: Pass repeatable `--attach "<MARKDOWN>" / --attach @<PATH>` only for overflow logs, raw outputs, or analysis outside `--summary` and form fields.
+  * **NEVER** paste diffs or changed file lists; the harness records diffs automatically.
+* **Item declarations (`--items / yield / --add`)**: Declare each item with concrete field bounds.
+  * `title` — single scannable line (`max 120 chars`; target `≤ 80 chars`).
+  * `goal` — concise context/instructions (`max 1500 chars`; paragraphs or `- ` bullets `max 400 chars` each; put long specs in a `refs` file).
+  * `constraints` — single-line checkable acceptance criteria (`max 240 chars` each; `max 1500 chars` total).
+  * `refs` — optional typed source refs (`type`: `file / task / record / memory / pr / commit / url`):
 
-- **`ask` — a person's decision would unblock you**:
-  When you need a person to decide (a choice between options, an unclear
-  requirement, design approval, missing access or credential, or a step only a
-  person can run — not what the board or repo can already tell you), yield a
-  question card instead of writing a REPORT:
+```json
+[{"type": "file", "value": "docs/x.md", "relation": "spec"}]
+```
 
-  ```bash
-  blast bb ask "<card title: what is being decided>" --questions '[{"id": "env_precedence",
-    "text": "<the question>", "background": "<why it is asked, with evidence: file:line>",
-    "options": [{"value": "<option>", "note": "<its consequence, one line>"}, ...],
-    "recommended": "<one of the option values>"}]'
-  ```
+* **Multi-sentence formatting (`> 2 sentences`)**: Structure text fields and inline `--attach "<TEXT>"` hierarchically; **NEVER** output dense prose walls.
+  * Open multi-part answers with one short lead sentence and group topics under `### Heading` sections (`### Findings`, `### Verification`, `### Open Items`).
+  * Use bold-lead bullets with 2-space nested evidence sub-bullets (`file:line`, commands, numbers, trade-offs), compact Markdown tables for comparisons/metrics, and a one-line closing takeaway on multi-section outputs.
 
-  Every decision is one entry of `--questions` and carries, for a reader who has
-  not seen this session: a `background` (why you ask, with evidence such as
-  `file:line`), 2-4 `options` each with a one-line `note`, and the `recommended`
-  option. The dashboard shows the options as clickable choices plus an Other
-  free-text input (`allow_other`, on by default). Plain `blast bb ask "<question>"`
-  is only for an open-ended question that has no options.
+```markdown
+- **[<SEVERITY>] <TAKEAWAY>** — <EXPLANATION>.
+  - Evidence: `<FILE:LINE>`, <COMMAND_OR_MEASUREMENT>.
+  - Impact / Fix: <CHANGE_AND_WHY>.
+```
 
-  `blast bb ask` yields a question card (a thread of its own) and ends this
-  turn. The person may discuss it with you in comments (each comment turn is
-  read-only and replies once without changing the board or submitting the
-  person's card); when they submit the card, **this same session resumes**
-  automatically with their filled form.
-
-### 4. Follow-up replies and Stop hook
-
-- **Follow-up replies in the same session**: a person may reply on your item
-  after a `REPORT` (or block). That reply is delivered to **this same
-  session**. Answer it and end that turn with a standalone `blast bb` write
-  command (`report`, `yield`, or `ask`).
-- **Stop hook**: after your write command succeeds, reply with one line (the
-  entry id and its headline / decision) and stop. A Stop hook sends you back
-  once if your item still owes the board a write.
-
-### 5. Formatting rules for human scanning
-
-Format every output for a human reader who scans in 3 seconds, reads key points
-in 15 seconds, and drills into evidence on demand:
-
-1. **Declaring items (`--items` / `yield` / `--add`)**: an item is declared
-   like a task:
-   - `title`: a short, scannable line (max 120 chars; aim for ~80).
-   - `goal`: concise context and instructions (max 1500 chars; break into short
-     paragraphs or `- ` bullets of max 400 chars each; put long specs in a file
-     cited via `refs`).
-   - `constraints`: single-line checkable acceptance criteria, one per entry
-     (max 240 chars each, max 1500 chars total).
-   - `refs` (optional): typed source refs,
-     `[{"type": "file", "value": "docs/x.md", "relation": "spec"}]`.
-2. **Multi-sentence form fields and `--attach "<text>"`**:
-   - Whenever a text field or inline attachment has more than 2 sentences, use
-     **hierarchical structure** (never a dense prose wall):
-     - **Lead sentence**: open with one short overview sentence when framing a
-       multi-part answer.
-     - **Section headings (`### Heading`)**: group distinct topics (e.g.
-       `### Findings`, `### Verification`, `### Open Items`).
-     - **Bold-lead bullets with nested sub-bullets**: start each top-level
-       bullet with a bold anchor phrase, and indent supporting evidence
-       (`file:line`, commands, numbers, trade-offs) as 2-space nested
-       sub-bullets:
-       ```markdown
-       - **[<severity/tag>] <short takeaway>** — <one-sentence explanation>.
-         - Evidence: `<file:line>`, <command or measurement>.
-         - Impact / Fix: <what changes and why>.
-       ```
-     - **Tables**: use a compact Markdown table whenever comparing options,
-       mapping commands/fields, or reporting multi-row metrics.
-     - **Closing takeaway**: end with a one-line conclusion or next step when
-       appropriate.
+* **Stop hook**: Reply with one line (entry id and headline / decision) after the write succeeds, then stop; the Stop hook returns once if a write is still owed.
+</output_contract>
