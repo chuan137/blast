@@ -271,8 +271,11 @@ function ChildMessage({ task, item, blk, ctx }) {
 // message (`.msg.is-output`) aligned on the same gutter as children and human replies.
 function ItemOutput({ task, item, thread, ctx, inStream }) {
   const human = item.role === 'human';
-  const st = item.state === 'done' ? 'done' : storyState(item);
   const card = thread.card || {}, pt = card.primaryTurn, out = card.output;
+  // the primary turn's own outcome wins over the item's state: a reply reopens the item (ready/running) without
+  // un-doing turn 1's output
+  const st = pt && pt.report ? 'done' : pt && pt.blocked ? 'blocked'
+    : item.state === 'done' ? 'done' : storyState(item);
   const hasForm = hasCard(item), open = human && item.state !== 'done' && item.state !== 'dropped';
   const rep = pt && pt.report;
   const files = rep ? entryFiles(rep).map(ctx.fileModel) : out && out.e ? entryFiles(out.e).map(ctx.fileModel) : [];
@@ -327,7 +330,7 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
       ${pt && pt.failure ? html`<${Failure} t=${pt} />` : null}${files_}`, stats);
   }
   if (st === 'running') {
-    const run = thread.turns[thread.turns.length - 1] || null;
+    const run = pt || null;
     return html`<${RunningOut} t=${run} item=${item} ctx=${ctx} inStream=${inStream} sp=${sp} />`;
   }
   if (open && hasForm) {

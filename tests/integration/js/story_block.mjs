@@ -218,4 +218,26 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   assert.equal(dlv.querySelector('[data-dlv-processing]'), null);
   assert.match(dlv.querySelector('[data-dlv-result="commit"]').textContent, /Committed abc1234 on blast\/t64/);
 }
+// a done item with a REPORT keeps its headline and files when a reply reopens it (ready, then running)
+{
+  const rep = { id: 'r1', action: 'REPORT', summary: { title: 'Prior report headline', points: [] }, refs: ['docs/out.md'] };
+  const mk = (state, entries) => L.renderStoryBlock(task, { it: { key: 'rx', role: 'implementer', title: 'Rx', state, after: [] },
+    entries, runs: [{ started_at: 1, finished_at: state === 'running' ? null : 2, outcome: 'ok' }] }).model;
+  const done = mk('done', [rep]);
+  assert.match(done.bodyHtml, /Prior report headline/);
+  for (const st of ['ready', 'waiting']) {
+    const m = mk(st, [rep]);
+    assert.equal(m.st, 'planned');
+    assert.match(m.bodyHtml, /Prior report headline/, st + ' keeps the report headline');
+    assert.deepEqual(m.files.length, done.files.length, st + ' keeps the files');
+  }
+  const run = mk('running', [rep]);
+  assert.match(run.bodyHtml, /Prior report headline/, 'running keeps the report headline');
+  assert.equal(run.files.length, done.files.length);
+  ui.renderStream(c, { taskId: 't', blocks: [{ key: 'rx', kind: 'story', model: run }], emptyHtml: '', ctx }); await tick();
+  assert.match(c.querySelector('.msg').textContent, /Prior report headline/);
+  assert.ok(/working/i.test(c.querySelector('.msg').textContent), 'live working indicator remains');
+  const note = mk('running', [rep, { id: 'n1', action: 'NOTE', summary: { title: 'newer progress', points: [] } }]);
+  assert.match(note.bodyHtml, /newer progress/i); assert.doesNotMatch(note.bodyHtml, /Prior report/);
+}
 console.log('STORY OK');

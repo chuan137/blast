@@ -76,6 +76,28 @@ await draw(base, 'start');
 assert.equal(q('.msg-divider'), null);
 assert.match(q('.msg-out').textContent, /Waiting to start…/);
 
+// a reply reopens a done item: turn 1's output stays visible while ready and during turn 2
+{
+  const reopen = (state, withTurn2) => {
+    const t = JSON.parse(JSON.stringify(base));
+    L.itemByKey(t, 'a').state = state;
+    const ents = t.turns[0].entries;
+    ents.push({ id: 't1.90', seq: 90, timestamp: 1500, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'a', summary: { title: 'Please also check B', points: [] } });
+    if (withTurn2) t.events.push({ id: 't1#91', seq: 91, timestamp: 1510, kind: 'event', action: 'AGENT_STARTED', item: 'a', role: 'implementer', author: 'claude-implementer', session_id: 's-a2', model: 'sonnet-5-5' });
+    return t;
+  };
+  for (const [state, turn2] of [['ready', false], ['running', true]]) {
+    await draw(reopen(state, turn2), 'a');
+    const o = q('.th-convo > .msg.is-output');
+    assert.ok(o && o.classList.contains('is-done'), state + ': primary output stays done');
+    assert.match(o.textContent, /Phase 0 is done/, state + ': turn 1 report visible');
+    assert.ok(o.querySelector('[data-field="verdict"]'), state + ': turn 1 form values visible');
+    assert.ok(o.querySelector('.msg-head .msg-time').textContent, state + ': turn 1 timestamp visible');
+    assert.equal(o.querySelector('.msg-wait'), null, state + ': no RunningOut over the primary output');
+    assert.equal(c.querySelectorAll('.msg.is-output.is-running').length, 0, state + ': no running primary output');
+  }
+}
+
 // human items without a form: Waiting for your answer…
 await draw(base, 'hq');
 assert.equal(q('.msg-divider'), null);

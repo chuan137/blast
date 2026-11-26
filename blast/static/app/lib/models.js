@@ -131,6 +131,10 @@ export function renderStoryBlock(task, b, opts) {
   if (st === 'running') {
     var note = lastOf(b.entries.filter(function(e) { return !FOLDED[e.action]; }));
     body = note ? escapeHtml(noTitle(summaryTitle(note.summary))) : '';
+    // a reopened item (a reply or resume) keeps its prior report above the live indicator until a newer note replaces it
+    if (!note && rep && !isLogic) { body = titleOf(rep.summary); files = entryFiles(rep); }
+  } else if (st === 'planned' && rep && !isLogic) {
+    body = titleOf(rep.summary); files = entryFiles(rep);   // reopened to ready/waiting after a reply: the prior report stays
   } else if (st === 'done' && rep) {
     // the Result's headline is its title, its points the body; its files are the handoff, drawn last (resultParts)
     if (isResult) { resultTitle = cleanLead(summaryTitle(rep.summary)); body = resultTitle ? pointsHtml(rep.summary) : text(summaryText(rep.summary)); }
