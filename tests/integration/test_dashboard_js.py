@@ -1479,6 +1479,20 @@ console.log(JSON.stringify({{past: s.past.map(x => x.kind + ':' + (x.e ? x.e.act
     assert set(res["future"]) == {"fix", "ask-done"}   # planner-yielded human card surfaces at top level, never swallowed by embedded['planner']
     assert res["nested"] == {"msg:t1.4": ["q1"]}   # human questions hang only under the specific planner-reply message, not every turn
 
+    # When planner is actively running, storyItems appends a planner-running block that renders as a thinking card
+    task["items"][0]["state"] = "running"
+    task["runs"].append({"item": "planner", "role": "planner", "model": "claude-opus-4-6", "started_at": 25, "active": True})
+    res2 = _node_json(f"""
+const t = {json.dumps(task)};
+const s = storyItems(t);
+const pr = s.past.find(x => x.kind === 'planner-running');
+const m = pr ? renderPlannerRunning(t, pr).model : null;
+console.log(JSON.stringify({{last: s.past[s.past.length - 1].kind, m}}));
+""")
+    assert res2["last"] == "planner-running"
+    assert res2["m"]["st"] == "running" and res2["m"]["running"] is True and res2["m"]["runningText"] == "thinking…"
+    assert res2["m"]["role"] == "planner" and res2["m"]["stats"] == "opus-4-6" and res2["m"]["title"] == ""
+
 
 def test_planner_is_not_counted_in_done_total_and_task_dock_model_follows_the_single_run_axis():
     task = {"id": "t1", "run": "running", "director": "none", "drained_waiting": True,

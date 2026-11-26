@@ -235,6 +235,24 @@ export function renderStoryBlock(task, b, opts) {
   } };
 }
 
+// Live card on the main timeline while a director (planner / chair) is thinking, matching running worker cards.
+export function renderPlannerRunning(task, b) {
+  var it = b.it || {}, run = b.run || null;
+  var role = (run && run.role) || it.role || 'planner';
+  var model = run ? runModelName(run) : (it.model || '');
+  var ts = (run && run.started_at) || b.ts || 0;
+  var tip = ['Thinking', it.key, run && run.session_id ? 'session ' + run.session_id : ''].filter(Boolean).join(' · ');
+  return { kind: 'story', model: {
+    st: 'running', ready: false, staged: false, result: false, res: null, logic: false,
+    hue: ROLE_HUE[role] || 'var(--text-faint)', key: it.key || role, eid: 'item:' + (it.key || role) + ':running',
+    tip: tip, anchors: [], running: true, runningText: 'thinking…', mark: '', stateTip: 'Thinking',
+    title: '', role: role, model: model, ask: null, tag: '', bad: '',
+    meta: ts ? fmtClock(ts) : '', stats: model, bodyHtml: '', answer: null,
+    qaAnswers: null, processing: '', actions: null, diff: null, files: [], thread: null, outcome: null,
+    embedded: [], card: null, acts: null,
+  } };
+}
+
 // A thread root's rolled-up diff (items_view `thread_git`: its steps' changes, summed), as a story block's `diff`;
 // the stat opens the task diff (no one step holds it). null when its steps changed nothing.
 export function threadDiff(it) {

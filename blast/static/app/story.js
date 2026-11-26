@@ -90,7 +90,7 @@ export function StoryBlock({ model: m, ctx }) {
       ${hasQa ? html`<div class="msg-text is-full msg-qa-list">${m.qaAnswers.map((a) => html`<span key=${a.name} class="msg-qa-chip" data-qa=${a.name}><i class="msg-qa-ok" aria-hidden="true">✓</i><span class="msg-qa-k">${a.name}:</span> <b class="msg-qa-v">${a.value}</b></span>`)}</div>` : null}
       ${m.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
       ${m.processing ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${m.processing}</span></div>` : null}
-      ${m.running ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">working…</span></div>` : null}
+      ${m.running ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${m.runningText || 'working…'}</span></div>` : null}
     </div>`
     : html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`;
   const tools = [];
@@ -101,7 +101,7 @@ export function StoryBlock({ model: m, ctx }) {
     speaker, eid: m.eid, anchors: m.anchors, isNew: m.isNew, time: m.meta, timeTitle: m.metaTip, stats: m.stats,
     cls: cx('is-item', 'st-' + m.st, m.ready && 'is-ready', m.staged && 'is-staged', m.result && 'is-result', m.logic && 'is-logic', m.cls),
     attrs: { title: m.tip, ...(m.attrs || {}) }, badge, chips,
-    title: { text: m.title, onOpen: () => ctx.openItem(m.key) },
+    title: m.title ? { text: m.title, onOpen: () => ctx.openItem(m.key) } : null,
     onOpen: () => (th && (th.label || th.reply) ? ctx.openItem(th.key, th.reply ? { focus: !th.label } : undefined) : ctx.openItem(m.key)),
     bodyHtml: m.result ? m.bodyHtml : '', body, attach, tools,
     children: html`${!m.result && hasReplyBar ? html`<${ReplyBar} th=${th} />` : null}

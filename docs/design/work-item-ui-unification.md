@@ -31,7 +31,7 @@ Nov 21, 2026
 2. **互动项（`role: human`）按状态双态渲染，完成后与普通项完全一致**：
    - **未回答（`open`）且带表单（`hasCard(item)`）**：在主页面和 Subthread View 的输出位渲染 `<HumanCard />`（嵌入时抑制 `.qc-goal` 避免重复标题）；若有讨论则紧接表单下方展示 `<n> replies` 回复条。主页提供 `[Submit]` 与 `[Discuss]`；子页只留 `[Submit]`。
    - **未回答（`open`）且无表单（`!hasCard(item)`）**：主页展示目标正文（点击整行进入并聚焦 Composer），子页展示 `Waiting for your answer…`，通过底部 Composer 完成讨论或结项。
-   - **已回答（`done`）**：与普通 Agent 工作项完全统一——主页主楼为 `<asker> asked <title>`，下方 `.msg-thread-preview` 展示你的回答摘要与 `[You] 1 reply`（或含讨论共 `<n> replies`）；主页回复条只在有讨论时出现（`[You] <n> replies`，答案本身不计数）；子页将已提交答案作为 Deliverable（`.msg.is-output`）放在主楼正下方。
+   - **已回答（`done`）**：与普通 Agent 工作项统一——主页主楼为 `<asker> asked <title>`，下方 `.msg-thread-preview` 展示紧凑回答摘要（表单项为 `.msg-qa-chip` 胶囊 + 可选补充说明）；主页回复条只在有讨论时出现（`[You] <n> replies`，答案本身不计数）；子页将已提交答案作为 Deliverable（`.msg.is-output`）放在主楼正下方，带表单字段的提问在子页以只读完整问答（`HumanAnswers`：逐题序号、完整题干、背景说明、各选项与说明/推荐标、已选项高亮或自定义 Other 回答、非选择题完整值，以及用户手写补充说明）呈现，不再退化为简要键值胶囊。
 3. **跨视图计数绝对一致（单一事实源 `itemThread`）**：
    - `turnModel` 识别 `YIELD` 与 `resumed`：只有真正的失败重试折叠为 `priorAttempts`（不计入 `messageCount`）；正常 `yield` 挂起不当作失败重试。
    - 带 `parent` 的 `yield` 子项不作为平级顶层卡片出现在主时间线，而是与人类回复、Agent 评论统一以**扁平 `.msg` 消息**按 `seq` 时间顺序排在 Subthread 流中；**若后代子项正等待人类处理（`open` `role: human` 或活跃 `blocked`），则原地嵌入其顶层父项卡片内（`.msg-embedded`），处理完毕后自动退回父项 Subthread**；**右侧 Timeline 面板保持缩进树形（`is-nested`）作为全局大纲**。

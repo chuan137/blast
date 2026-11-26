@@ -16,7 +16,7 @@ import { StoryBlock } from './story.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
-  formTone, speakerModel, isMessageBlock, askerOf, askerProcessing, workingLine, storyState, hasCard,
+  formTone, speakerModel, isMessageBlock, askerOf, askerProcessing, workingLine, storyState, hasCard, cardModel, humanAnswerParts,
   storyItems, renderStoryBlock, replies as replyLabel, summaryText, summaryTitle, summaryPoints, entriesOf, lastOf,
   isThreadRoot, threadRootRole, threadStoryState, threadTakeaway,
 } from './lib/index.js';
@@ -206,6 +206,72 @@ function FormValues({ item }) {
   </div>`;
 }
 
+// Read-only full Q&A for a settled `role: human` form item in its subthread: renders each question's full prompt,
+// background, options (with option notes, recommended badge, and selected state), or non-choice answer, plus any
+// optional user note.
+function HumanAnswers({ fields, noteText }) {
+  if (!fields || !fields.length) return null;
+  const multiQ = fields.length > 1;
+  const renderAnswer = (f) => {
+    if (f.type === 'choice') {
+      const picked = Array.isArray(f.value) ? f.value : f.value !== undefined && f.value !== null && f.value !== '' ? [f.value] : [];
+      const opts = f.options || [];
+      const notes = f.option_notes || {};
+      const offList = picked.filter((x) => opts.indexOf(x) < 0);
+      if (!opts.length && !offList.length) return html`<div class="msg-muted">No answer</div>`;
+      return html`<div class="th-qa-opts">
+        ${opts.map((o) => {
+          const on = picked.indexOf(o) >= 0;
+          return html`<div key=${o} class=${cx('th-qa-opt', on ? 'is-picked' : 'is-unpicked')}>
+            <span class=${cx('th-qa-mark', on && 'is-picked')} aria-hidden="true">${on ? '✓' : ''}</span>
+            <span class="qc-ot">
+              <span class="qc-oh">
+                <span class="qc-ov">${o}</span>
+                ${f.recommended === o ? html`<span class="qc-rec">recommended</span>` : null}
+                ${on ? html`<span class="th-qa-chosen">selected</span>` : null}
+              </span>
+              ${notes[o] ? html`<span class="qc-note" dangerouslySetInnerHTML=${raw(renderInline(notes[o]))}></span>` : null}
+            </span>
+          </div>`;
+        })}
+        ${offList.map((val) => html`<div key=${'other:' + val} class="th-qa-opt is-picked is-other">
+          <span class="th-qa-mark is-picked" aria-hidden="true">✓</span>
+          <span class="qc-ot">
+            <span class="qc-oh">
+              <span class="qc-ov">${val}</span>
+              <span class="th-qa-chosen">other</span>
+            </span>
+          </span>
+        </div>`)}
+      </div>`;
+    }
+    const empty = f.value === undefined || f.value === null || f.value === '' || (Array.isArray(f.value) && !f.value.length);
+    if (empty) return html`<div class="msg-muted">No answer</div>`;
+    const val = showVal(f.value);
+    const isLong = f.type === 'text' && (val.length > 40 || val.indexOf('\n') >= 0);
+    return html`<div class="th-qa-ans">
+      <span class="th-qa-mark is-picked" aria-hidden="true">✓</span>
+      ${isLong
+        ? html`<div class="th-qa-ans-v msg-text is-full" dangerouslySetInnerHTML=${raw(renderRich(val))}></div>`
+        : html`<div class="th-qa-ans-v">${val}</div>`}
+    </div>`;
+  };
+  return html`<div class="th-qa">
+    ${fields.map((f, idx) => html`<div key=${f.name} class=${cx('th-qa-item', multiQ && 'is-step')} data-field=${f.name} data-type=${f.type}>
+      <div class="th-qa-q">
+        ${multiQ ? html`<span class="qc-step">${idx + 1}</span>` : null}
+        <span class="th-qa-l" dangerouslySetInnerHTML=${raw(renderInline(f.label || f.name))}></span>
+      </div>
+      ${f.background ? html`<div class="qc-bg rich" data-bg=${f.name} dangerouslySetInnerHTML=${raw(renderRich(f.background))}></div>` : null}
+      ${renderAnswer(f)}
+    </div>`)}
+    ${noteText ? html`<div class="th-qa-note">
+      <div class="th-qa-note-l">Note</div>
+      <div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(noteText))}></div>
+    </div>` : null}
+  </div>`;
+}
+
 function PriorAttempt({ t, itemKey, taskId }) {
   const key = 'prior:' + taskId + ':' + itemKey + ':' + t.n;
   const open = !!expand.get(key);
@@ -313,6 +379,15 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
     const stats = statParts(human
       ? [out && out.author ? 'answered by ' + out.author : '']
       : [model, pt && pt.secs !== null ? pt.secs + 's' : '', cost, turns > 1 ? plural(turns, 'turn') : '']);
+    const cm = human && hasForm ? cardModel(item) : null;
+    if (cm && cm.fields.length) {
+      const repForQa = (out && out.e) || (text ? { summary: { title: text } } : null);
+      const qa = humanAnswerParts(item, repForQa);
+      const noteText = qa && qa.autoSummary ? '' : String(text || '').trim();
+      return wrap('is-done', null, html`
+        <${HumanAnswers} fields=${cm.fields} noteText=${noteText} />${files_}
+        ${proc ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${proc}</span></div>` : null}`, stats);
+    }
     return wrap('is-done', null, html`
       ${oc && oc.title ? html`<div class="msg-title" dangerouslySetInnerHTML=${raw(oc.titleHtml)}></div>` : null}
       ${oc && oc.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(oc.bodyHtml)}></div>` : null}

@@ -87,16 +87,50 @@ await tick();
 assert.deepEqual(sent, [['q', { form: { approved: 'yes' }, summary: 'approved: yes' }]]);
 q0.form.fields = saved;
 
-// once the item is done the card is gone: its `↳` output shows what was filed
+// once the item is done the interactive form card is gone: its Deliverable renders the full Q&A (questions,
+// backgrounds, options + selected state, non-choice answers) and any custom note instead of brief pills
 const q = task.items.find(i => i.key === 'q');
 q.state = 'done'; q.stored = 'done'; q.result = 'Use 8080.'; q.form.values = { proto: 'udp', port: 8080, doc: 'docs/ports.md' };
 await draw();
-assert.equal(c.querySelector('.qc'), null, 'no form card on a done item');
+assert.equal(c.querySelector('.qc'), null, 'no interactive form card on a done item');
 const outDone = c.querySelector('.is-output.is-done, .msg-out.is-done');
 assert.ok(outDone, 'the output section');
-assert.match(outDone.textContent, /Use 8080\./);
-assert.match(outDone.querySelector('[data-field="proto"]').textContent, /udp/);
-assert.match(outDone.querySelector('[data-field="port"]').textContent, /8080/);
+assert.ok(outDone.querySelector('.th-qa'), 'settled form item renders full Q&A block');
+assert.equal(outDone.querySelector('.msg-tags'), null, 'no brief FormTags pill fallback');
+assert.equal(outDone.querySelectorAll('.th-qa-item').length, 3, 'all 3 person fields render as Q&A items');
+assert.equal(outDone.querySelectorAll('.th-qa-item .qc-step').length, 3, 'multi-question items show step numbers');
+const protoQa = outDone.querySelector('[data-field="proto"]');
+assert.match(protoQa.querySelector('.th-qa-l').textContent, /Protocol|proto/i, 'choice question label renders');
+assert.equal(protoQa.querySelectorAll('.th-qa-opt').length, 2, 'all choice options render');
+assert.match(protoQa.querySelector('.th-qa-opt.is-picked').textContent, /udp/, 'selected option is highlighted');
+assert.match(protoQa.querySelector('.th-qa-opt.is-unpicked').textContent, /tcp/, 'unselected option stays visible');
+assert.match(protoQa.querySelector('.qc-rec').textContent, /recommended/, 'recommended badge is preserved');
+assert.match(outDone.querySelector('[data-field="port"] .th-qa-ans-v').textContent, /8080/);
+assert.match(outDone.querySelector('[data-field="doc"] .th-qa-ans-v').textContent, /docs\/ports\.md/);
+assert.match(outDone.querySelector('.th-qa-note').textContent, /Use 8080\./, 'explicit user note renders');
 assert.equal(outDone.querySelector('[data-field="summary"]'), null, 'summary is the body, not a field');
+
+// planner bb ask style: choice questions with background, option_notes, custom "Other" answer, and auto-generated
+// summary (suppressed so it does not repeat `scope: ...`)
+q.form.fields = [
+  { name: 'scope', type: 'choice', label: 'Which migration scope?', background: 'Affects `blackboard.jsonl` readers.',
+    options: ['Minimal', 'Full'], option_notes: { Minimal: 'Keep legacy shim', Full: 'Rewrite all readers' },
+    recommended: 'Minimal', allow_other: true, required: true, fill: 'person' },
+  { name: 'target', type: 'choice', label: 'Target branch?', background: 'Where to land the patch.',
+    options: ['main', 'release'], recommended: 'main', allow_other: true, required: true, fill: 'person' },
+];
+q.form.values = { scope: 'Minimal', target: 'feature/v2' };
+q.result = 'scope: Minimal';
+await draw();
+const qa2 = c.querySelector('.is-output.is-done .th-qa');
+assert.ok(qa2, 'planner ask Q&A renders');
+const scopeQa = qa2.querySelector('[data-field="scope"]');
+assert.match(scopeQa.querySelector('.th-qa-l').textContent, /Which migration scope\?/);
+assert.match(scopeQa.querySelector('[data-bg="scope"]').textContent, /blackboard\.jsonl/);
+assert.match(scopeQa.querySelector('.th-qa-opt.is-picked .qc-note').textContent, /Keep legacy shim/);
+assert.match(scopeQa.querySelector('.th-qa-opt.is-unpicked .qc-note').textContent, /Rewrite all readers/);
+const targetQa = qa2.querySelector('[data-field="target"]');
+assert.match(targetQa.querySelector('.th-qa-opt.is-picked.is-other').textContent, /feature\/v2/);
+assert.equal(qa2.querySelector('.th-qa-note'), null, 'auto-generated summary is not duplicated as a Note');
 console.log('CARD OK');
 process.exit(0);

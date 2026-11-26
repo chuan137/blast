@@ -242,4 +242,21 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const note = mk('running', [rep, { id: 'n1', action: 'NOTE', summary: { title: 'newer progress', points: [] } }]);
   assert.match(note.bodyHtml, /newer progress/i); assert.doesNotMatch(note.bodyHtml, /Prior report/);
 }
+// a running planner renders a live "thinking…" card on the main timeline, just like other running roles
+{
+  const pt = { id: 'tp', run: 'running', items: [{ key: 'planner', role: 'planner', title: 'Planner', state: 'running', after: [] }],
+    runs: [{ item: 'planner', role: 'planner', model: 'claude-opus-4-6', started_at: 1000, active: true }],
+    turns: [{ entries: [{ id: 'tp.1', seq: 1, timestamp: 999, kind: 'msg', action: 'HUMAN_REPLY', author: 'human', item: 'planner', summary: { title: 'Plan this', points: [] } }] }] };
+  const s = L.storyItems(pt);
+  const runBlk = s.past.find((x) => x.kind === 'planner-running');
+  assert.ok(runBlk, 'running planner emits a planner-running block in story.past');
+  const out = L.renderPlannerRunning(pt, runBlk);
+  ui.renderStream(c, { taskId: 'tp', blocks: [{ key: 'p:planner:running', kind: out.kind, model: out.model }], emptyHtml: '', ctx }); await tick();
+  const el = c.querySelector('.msg.is-item.st-running');
+  assert.ok(el, 'planner thinking card uses the same running StoryBlock row');
+  assert.match(el.querySelector('.msg-name').textContent, /planner/);
+  assert.equal(el.querySelector('.msg-title'), null, 'no redundant Planner title under planner speaker');
+  assert.match(el.querySelector('.msg-wait').textContent, /thinking…/);
+  assert.match(el.querySelector('.msg-stats').textContent, /opus-4-6/);
+}
 console.log('STORY OK');

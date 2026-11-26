@@ -932,6 +932,29 @@
     .qc-foot .qc-discuss:disabled { opacity: .45; cursor: default; }
     .qc-status { font-size: 12px; color: var(--text-sub); }
     .qc-done { margin-top: 8px; font-size: 12px; color: var(--text-faint); }
+    /* settled human form Q&A in subthread view (app/item-view.js HumanAnswers) */
+    .th-qa { display: flex; flex-direction: column; gap: 12px; margin-top: 4px; }
+    .th-qa-item.is-step + .th-qa-item.is-step { padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+    .th-qa-q { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 13.5px; font-weight: 600; line-height: 1.45; color: var(--text-main); margin-bottom: 4px; }
+    .th-qa-l { min-width: 0; overflow-wrap: anywhere; }
+    .th-qa-opts { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+    .th-qa-opt { display: flex; align-items: flex-start; gap: 9px; padding: 7px 10px; border: 1px solid var(--border-subtle);
+      border-radius: 8px; background: var(--bg-canvas); font-size: 13px; }
+    .th-qa-opt.is-picked { border-color: color-mix(in srgb, var(--accent-green) 55%, var(--border-subtle));
+      background: color-mix(in srgb, var(--accent-green) 8%, var(--bg-surface)); }
+    .th-qa-opt.is-unpicked { opacity: .62; }
+    .th-qa-mark { width: 16px; height: 16px; margin-top: 2px; border-radius: 999px; border: 1.5px solid var(--border-medium); background: var(--bg-surface);
+      display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 10px; font-weight: 700; line-height: 1; }
+    .th-qa-mark.is-picked { border-color: var(--accent-green); background: var(--accent-green); color: #fff; }
+    .th-qa-chosen { font-size: 10.5px; font-weight: 600; line-height: 16px; padding: 0 6px; border-radius: 999px;
+      color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 14%, transparent); }
+    .th-qa-ans { display: flex; align-items: flex-start; gap: 9px; margin-top: 6px; padding: 7px 10px;
+      border: 1px solid color-mix(in srgb, var(--accent-green) 45%, var(--border-subtle)); border-radius: 8px;
+      background: color-mix(in srgb, var(--accent-green) 6%, var(--bg-surface)); font-size: 13px; }
+    .th-qa-ans-v { flex: 1; min-width: 0; color: var(--text-main); font-weight: 500; overflow-wrap: anywhere; }
+    .th-qa-ans-v.msg-text { margin-top: 0; font-weight: 400; }
+    .th-qa-note { padding-top: 10px; border-top: 1px solid var(--border-subtle); }
+    .th-qa-note-l { font-size: var(--fs-small); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 2px; }
     .th-nest { margin: 0 0 4px; font-size: 12px; color: var(--text-faint); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
     .th-nest-i { color: var(--text-sub); text-decoration: none; margin-right: 8px; }
     .th-nest-i.is-done::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-green); margin-right: 5px; vertical-align: 1px; }
@@ -2136,6 +2159,8 @@
           if (out.model.result && task.run === 'closed') { resultOut = { key: key, out: out }; return; }
         } else if (it.kind === 'quiet') {
           out = renderQuietRow(task, it.e); key = it.e.id;
+        } else if (it.kind === 'planner-running') {
+          out = renderPlannerRunning(task, it); key = 'item:' + it.it.key + ':running';
         } else if (it.kind === 'planner-msg' || it.kind === 'planner-reply') {
           // the planner's chat: a person's message and its reply (the items it planned follow as cards)
           key = it.e.id;

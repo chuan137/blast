@@ -507,6 +507,12 @@ export function storyItems(task) {
         lastTrigger = null; sinceTs = ts;
       } else past.push({ kind: 'entry', ts: ts, e: e });
     });
+    var activeRun = d.runs.filter(function(r) { return r.active; }).pop() || null;
+    if (activeRun || d.it.state === 'running') {
+      var lastTs = d.entries.reduce(function(m, e) { return Math.max(m, e.timestamp || 0); }, d.it.added_at || 0);
+      var rts = (activeRun && activeRun.started_at) || lastTs;
+      past.push({ kind: 'planner-running', ts: rts, it: d.it, run: activeRun });
+    }
   });
   timelineOf(task).forEach(function(e) {
     if (used[e.id] || e.action === 'TASK_CREATED') return;
