@@ -371,7 +371,7 @@
     :is(.msg-badge, .msg-chip).is-fail { --c: var(--accent-pink); }
     :is(.msg-badge, .msg-chip):is(.is-off, .is-dropped, .is-planned, .is-tag) { --c: var(--text-faint); }
     /* the title, then the output: one size, full ink */
-    .msg-title { font-size: var(--fs-body); font-weight: 600; line-height: 1.45; color: var(--text-main); overflow-wrap: anywhere; }
+    .msg-title { font-size: var(--fs-body); font-weight: 450; line-height: 1.45; color: var(--text-main); overflow-wrap: anywhere; }
     a.msg-title { display: block; text-decoration: none; cursor: pointer; }
     .msg.is-clickable { cursor: pointer; }
     .msg.st-dropped .msg-title { color: var(--text-faint); text-decoration: line-through; }
@@ -511,7 +511,7 @@
     .msg-sys-btn:hover { text-decoration: underline; text-underline-offset: 2px; }
     /* Planned work is one quiet line; staged items read as a muted/dashed blueprint; logic steps dissolve once work steps exist (View menu, P) */
     .msg.st-planned > .msg-main > .msg-text:not(.msg-card), .msg.st-planned > .msg-main > .msg-thread-preview { display: none; }
-    .msg.st-planned .msg-title { color: var(--text-sub); font-weight: 500; }
+    .msg.st-planned .msg-title { color: var(--text-sub); }
     .msg.is-staged { opacity: .72; }
     .msg.is-staged:hover { opacity: 1; }
     .msg.is-staged .msg-av { background: transparent; color: var(--text-faint); border: 1px dashed var(--border-main); }
@@ -539,7 +539,7 @@
     .rt-list .msg.is-compact .msg-main > :not(.msg-head):not(.msg-title) { order: 2; }
     .rt-list .msg.is-compact .msg-title { font-weight: 400; }
     .msg.is-nested { margin-left: calc(var(--depth, 0) * 14px - 8px); }
-    .msg.is-planned .msg-title { color: var(--text-sub); font-weight: 500; }
+    .msg.is-planned .msg-title { color: var(--text-sub); }
     .rt-fold { width: 16px; padding: 0; font-size: var(--fs-meta); line-height: 1; text-align: center; color: var(--text-sub); cursor: pointer; flex-shrink: 0; }
 
     /* Day dividers: dates live here, so headers carry only the clock */
