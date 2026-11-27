@@ -32,6 +32,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast project init ID [--root DIR] [--repo R ...]
     blast project env set|unset|ls ...  env every agent run inherits (never BLAST_*)
+    blast project lang [LANG] [--unset]  default language of agent output (no argument: show it)
     blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...]
     blast hook session-start | stop              Claude Code hooks (read hook JSON on stdin)
     blast setup claude [--user] [--blast-home H] [--project ID]  configure Claude's BLAST environment
@@ -137,6 +138,7 @@ from ..core.projects import (
     add_repo,
     add_root,
     set_env,
+    set_lang,
     unset_env,
     default_home,
     init_project,
@@ -1054,7 +1056,7 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     item = items_of(t["entries"]).get(key)
     if item is None:
         raise CliError(f"task {tid} has no item {key!r} (blast bb show {tid} lists the task)")
-    work = item_work(item, t, running_keys(t["entries"]))
+    work = item_work(item, t, running_keys(t["entries"]), project_lang=eng.project.lang if eng.project else None)
     state = next(it["state"] for it in work["items"] if it["key"] == key)
     directs = _directs(t, key)
     nxt = next_step(t, None, key)
@@ -2481,7 +2483,8 @@ def _project_line(p: Project, open_count: Optional[int] = None, current: bool = 
     repos_str = ", ".join(p.repos) if p.repos else (p.repo or "-")
     n = "" if open_count is None else f"  {open_count} open"
     roots = ", ".join(p.roots) or "(no roots: --project / $BLAST_PROJECT only)"
-    return f"{'*' if current else ' '} {p.id:<20} repo {repos_str}{n}  roots {roots}"
+    lang = f"  lang {p.lang}" if p.lang else ""
+    return f"{'*' if current else ' '} {p.id:<20} repo {repos_str}{n}{lang}  roots {roots}"
 
 
 def _open_count(home: Path, p: Project) -> int:
@@ -2538,6 +2541,20 @@ def cmd_project_env(args) -> None:
     _emit(args, {"env": dict(p.env)}, [f"{k}={v}" for k, v in sorted(p.env.items())] or ["(no env)"])
 
 
+def cmd_project_lang(args) -> None:
+    home = _home(args)
+    pid = args.id or resolve_project(home, explicit=_project_arg(args))[0].id
+    if args.unset and args.lang:
+        raise CliError("blast project lang: pass LANG or --unset, not both")
+    if args.unset:
+        p = set_lang(home, pid, None)
+    elif args.lang is not None:
+        p = set_lang(home, pid, args.lang)
+    else:
+        p = load_project(home, pid)
+    _emit(args, {"project": p.id, "lang": p.lang}, [p.lang or "(no lang: agents write as they choose)"])
+
+
 def cmd_project_ls(args) -> None:
     home = _home(args)
     try:
@@ -2561,7 +2578,8 @@ def cmd_project_show(args) -> None:
     repos_str = ", ".join(p.repos) if p.repos else (p.repo or "-")
     _emit(args, {"project": p.to_dict(), "dir": str(p.dir), "resolved_by": how},
           [f"{p.id} (from {how})", f"dir       {p.dir}",
-           f"repo      {repos_str}", f"roots     {', '.join(p.roots) or '-'}"])
+           f"repo      {repos_str}", f"roots     {', '.join(p.roots) or '-'}",
+           f"lang      {p.lang or '-'}"])
 
 
 # --------------------------------------------------------------------------- parser
@@ -2960,6 +2978,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("assignment", nargs="*", help="NAME=VALUE (set) or NAME (unset)")
     sp.add_argument("--id", help="project id (default: the current project)")
     sp.set_defaults(fn=cmd_project_env, no_engine=True)
+    sp = proj.add_parser("lang", parents=[common],
+                         help="default language of agent output (an item's lang overrides it); no argument: show it")
+    sp.add_argument("lang", nargs="?", help="a language name, e.g. zh, en, German")
+    sp.add_argument("--unset", action="store_true", help="clear the project's language")
+    sp.add_argument("--id", help="project id (default: the current project)")
+    sp.set_defaults(fn=cmd_project_lang, no_engine=True)
     sp = proj.add_parser("add-repo", parents=[common], help="associate additional LTM repo name(s) with a project")
     sp.add_argument("id")
     sp.add_argument("repos", nargs="+", help="repo name(s) to include in this project's LTM scope")

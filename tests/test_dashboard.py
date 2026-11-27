@@ -1018,7 +1018,7 @@ def test_items_view_carries_parent_next_form_yields_and_the_stored_state(tmp_pat
     assert (pick["parent"], pick["next"], pick["yields"], pick["stored"]) == ("box", "done", 0, "open")
     assert items["box"]["parent"] is None
     names = [f["name"] for f in pick["form"]["fields"]]
-    assert names == [] and pick["form"]["values"] == {} and pick["title"] == "Which port?" and pick["goal"] == ""
+    assert names == ["lang"] and pick["form"]["values"] == {} and pick["title"] == "Which port?" and pick["goal"] == ""
 
 
 def test_item_report_submits_a_person_form_and_refuses_a_bad_one(tmp_path, start_server):
