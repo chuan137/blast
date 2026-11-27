@@ -97,6 +97,8 @@ class Run:
                 kw["form"] = {"findings": summary}
             elif self.role == REVIEWER:
                 kw["form"] = {"verdict": "pass"}
+            elif self.role == IMPLEMENTER:
+                kw["form"] = {"tests": "pytest: 1 passed"}
         return self.eng.report_item(self.task, self.item, summary, roles=self.roles, author=self.author, **kw)
 
     def close_confirmed(self, summary="Done."):

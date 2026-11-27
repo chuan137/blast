@@ -1630,6 +1630,24 @@ def _form_arg(args) -> Dict[str, Any]:
     return form
 
 
+def _save_field_files(eng: BlastEngine, tid: str, key: str, args) -> None:
+    """Keep a copy of each ``--field NAME=@PATH`` file as ``refs/<task>/<key>-<n>-<NAME>.md`` (n = the
+    item's run number, as in ``-<n>-prompt.md``), so a shared draft path another task overwrites loses
+    nothing. A retry is a new run, so it never overwrites an earlier attempt's copy."""
+    pairs = [(p.partition("=")[0].strip(), p.partition("=")[2]) for p in getattr(args, "field", None) or []]
+    files = [(n, v) for n, v in pairs if n and v.startswith("@") and len(v) > 1]
+    if not files:
+        return
+    entries = eng.get_blackboard_state()["tasks"][tid]["entries"]
+    n = max(1, sum(1 for e in entries if e.get("action") == "AGENT_STARTED" and e.get("item") == key))
+    base = key.replace("/", "_")
+    for name, value in files:
+        text = _text(value) or ""
+        path = eng.resolve_ref_path(f"refs/{tid}/{base}-{n}-{name.replace('/', '_')}.md")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+
 def _next_arg(value: Optional[str]) -> Any:
     """--next: None when not given, "" to leave it empty on purpose, a key or ``done``, or keys separated by commas."""
     if value is None:
@@ -1822,6 +1840,7 @@ def cmd_report(args, eng):
     if args.reason is not None:
         raise CliError("--reason goes with --blocked; a REPORT says what was done in --summary")
     form = _form_arg(args)
+    _save_field_files(eng, tid, key, args)
     text = _text(args.summary)
     if not (text or "").strip():
         raise CliError("blast bb report needs --summary TITLE (or --blocked --reason ... when the item cannot be met)")

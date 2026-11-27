@@ -18,7 +18,20 @@ ROLES = {
 
 @pytest.fixture
 def engine(tmp_path):
-    return bound_engine(str(tmp_path), embedder=FakeEmbedder())
+    e = bound_engine(str(tmp_path), embedder=FakeEmbedder())
+    raw = e.report_item
+
+    def report_item(task_id, key, summary, **kw):
+        # implementer reports must fill the required ``tests`` field; most tests here are about control flow
+        # and do not care, so supply a stock value when the item's role demands one and the caller gave none.
+        try:
+            return raw(task_id, key, summary, **kw)
+        except ItemRejected as err:
+            if "tests: required" not in str(err):
+                raise
+            return raw(task_id, key, summary, **{**kw, "form": {**(kw.get("form") or {}), "tests": "n/a (test stub)"}})
+    e.report_item = report_item
+    return e
 
 
 def it(key, role="implementer", **kw):
@@ -569,3 +582,21 @@ def test_halted_after_a_failed_review_opens_its_fix_and_holds_its_after_dependan
     engine.report_item("t1", "review", "bad", roles=ROLES, form={"verdict": "fail", "findings": "races"})
     assert state(engine, "fix") == "ready" and state(engine, "merge") == "waiting"
     assert keys_ready(engine) == ["fix", "par"]
+
+
+def test_an_implementer_report_without_tests_is_refused_and_with_tests_is_stored(tmp_path):
+    from blast.core.forms import FormRejected, get_template, validate_form
+    tpl = get_template("implementer")
+    with pytest.raises(FormRejected, match="tests"):
+        validate_form(tpl, {}, filler="agent")
+    with pytest.raises(FormRejected, match="tests"):
+        validate_form(tpl, {"files": []}, filler="agent")
+    assert validate_form(tpl, {"tests": "uv run pytest -q: 10 passed"}, filler="agent")[0]["tests"].startswith("uv run")
+
+    raw = bound_engine(str(tmp_path), embedder=FakeEmbedder())
+    raw.declare_task(None, title="Envelope")
+    raw.add_items("t1", [it("a")], roles=ROLES)
+    with pytest.raises(ItemRejected, match="tests: required"):
+        raw.report_item("t1", "a", "done", roles=ROLES)
+    raw.report_item("t1", "a", "done", roles=ROLES, form={"tests": "pytest: 3 passed"})
+    assert state(raw, "a") == "done"
