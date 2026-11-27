@@ -1686,3 +1686,35 @@ def test_field_at_missing_file_errors(tmp_path):
     from blast.cli import CliError, _form_arg
     with pytest.raises(CliError, match="cannot read"):
         _form_arg(_field_args(f"findings=@{tmp_path}/nope.md"))
+
+
+def test_report_field_file_stores_content_and_a_per_attempt_copy(run, engine, tmp_path):
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    f = tmp_path / "f.md"
+    f.write_text("first `analysis` $HOME\n", encoding="utf-8")
+    code, _, err = run("bb", "report", "--summary", "One.", "--field", f"findings=@{f}", item="a")
+    assert code == 0, err
+    rep = [e for e in _entries(engine) if e.get("action") == "REPORT"][-1]
+    assert rep["form"]["findings"] == "first `analysis` $HOME\n"  # content, not the path
+    copy = engine.resolve_ref_path("refs/t1/a-1-findings.md")
+    assert copy.read_text(encoding="utf-8") == "first `analysis` $HOME\n"
+    f.write_text("overwritten\n", encoding="utf-8")
+    assert copy.read_text(encoding="utf-8") == "first `analysis` $HOME\n"
+
+
+def test_field_file_copy_of_a_retry_does_not_overwrite_the_earlier_attempt(engine, tmp_path, monkeypatch):
+    from blast.cli import _save_field_files
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    f = tmp_path / "f.md"
+    args = _field_args(f"findings=@{f}")
+    f.write_text("attempt one\n", encoding="utf-8")
+    _save_field_files(engine, "t1", "a", args)
+    entries = engine.get_blackboard_state()["tasks"]["t1"]["entries"]
+    real = engine.get_blackboard_state()
+    starts = [{"action": "AGENT_STARTED", "item": "a"}] * 2
+    monkeypatch.setattr(engine, "get_blackboard_state",
+                        lambda: {"tasks": {"t1": {"entries": entries + starts}}, **{k: v for k, v in real.items() if k != "tasks"}})
+    f.write_text("attempt two\n", encoding="utf-8")
+    _save_field_files(engine, "t1", "a", args)
+    assert engine.resolve_ref_path("refs/t1/a-1-findings.md").read_text(encoding="utf-8") == "attempt one\n"
+    assert engine.resolve_ref_path("refs/t1/a-2-findings.md").read_text(encoding="utf-8") == "attempt two\n"

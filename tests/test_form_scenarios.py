@@ -90,7 +90,7 @@ def test_scenario_1_a_review_yields_a_fix_and_passes_on_resume_which_activates_m
     def script(a, s):
         k = a.item
         if k == "implement":
-            bb(home, "report", "--summary", "Built it.", item=k)
+            bb(home, "report", "--summary", "Built it.", "--field", "tests=pytest: 1 passed", item=k)
         elif k == "review" and a.work.get("yielded") is None:
             bb(home, "yield", "--items", json.dumps([{"key": "fix", "title": "Fix the race", "role": IMPLEMENTER,
                                                      "template": "implementer"}]), item=k)
@@ -98,7 +98,7 @@ def test_scenario_1_a_review_yields_a_fix_and_passes_on_resume_which_activates_m
             seen.append(dict(a.work["yielded"]))
             bb(home, "report", "--summary", "Fixed and rechecked.", "--field", "verdict=pass", item=k)
         elif k == "fix":
-            bb(home, "report", "--summary", "Locked the cache.", item=k)
+            bb(home, "report", "--summary", "Locked the cache.", "--field", "tests=pytest: 1 passed", item=k)
         elif k == "merge":
             bb(home, "report", "--summary", "Merged.", "--field", "findings=merged cleanly", item=k)
 
@@ -106,7 +106,7 @@ def test_scenario_1_a_review_yields_a_fix_and_passes_on_resume_which_activates_m
         lambda: item_state(eng.get_blackboard_state("t1"), "merge") == "done")
     assert list(seen[0]) == ["fix"]
     fix = seen[0]["fix"]
-    assert (dict(fix["summary"])["title"], list(fix["refs"]), dict(fix["form"])) == ("Locked the cache.", [], {})
+    assert (dict(fix["summary"])["title"], list(fix["refs"]), dict(fix["form"])) == ("Locked the cache.", [], {"tests": "pytest: 1 passed"})
     t = eng.get_blackboard_state("t1")
     assert [folded(t)["review"][f] for f in ("attempts", "yields")] == [1, 1]  # the resume cost no attempt
     assert folded(t)["review"]["form_values"]["verdict"] == "pass"

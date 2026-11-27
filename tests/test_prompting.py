@@ -70,7 +70,8 @@ def _task_with_runs(e):
     e.declare_task(None, title="Pick a cache", auto=True)
     e.add_items("t1", [Item("impl", "Swap the cache", "implementer"), Item("audit", "Audit it", EXPLORER),
                        Item("check", "Check it", EXPLORER, after=("impl", "audit"))], roles=ROLES)
-    rep = e.report_item("t1", "impl", "Swap to LRU: it fits the 16 MB cap.", roles=ROLES)
+    rep = e.report_item("t1", "impl", "Swap to LRU: it fits the 16 MB cap.", roles=ROLES,
+                        form={"tests": "pytest: 1 passed"})
     e.report_item("t1", "audit", "No change needed in the config.", refs=[{"type": "file", "value": "refs/audit.md"}], roles=ROLES,
                   form={"findings": "config is fine"})
     t = dict(e.get_blackboard_state()["tasks"]["t1"])
@@ -153,7 +154,7 @@ def _planner_ctx(e, resume, text, ran=True):
     if ran:
         e.start_run("t1", "planner", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60, item="planner")
         e.report_item("t1", "planner", "Filed the audit.", roles=ROLES)
-    e.report_item("t1", "impl", "Swapped to LRU.", roles=ROLES)
+    e.report_item("t1", "impl", "Swapped to LRU.", roles=ROLES, form={"tests": "pytest: 1 passed"})
     e.message_planner("t1", text)
     t = e.get_blackboard_state()["tasks"]["t1"]
     work = RunAssignment(task="t1", cwd="/c", work=item_work(items_of(t["entries"])["planner"], t), item="planner").work
