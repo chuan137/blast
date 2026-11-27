@@ -324,7 +324,7 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
                     "result": text or None, "result_points": points,
                     "attempts": int(fit.get("attempts") or 0), "turns": int(fit.get("turns") or 0),
                     "cost_usd": float(fit.get("cost_usd") or 0.0),
-                    "resolved": fit.get("resolved"),
+                    "resolved": fit.get("resolved"), **({"declined": True} if fit.get("declined") else {}),
                     "parent": it.parent, "next": it.next, "next_chosen": fit.get("next_chosen"),
                     "yields": int(fit.get("yields") or 0), "stored": stored_state(fit),
                     "template": it.template, "form": _form_view(it, fit),

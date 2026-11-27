@@ -320,10 +320,12 @@
     .msg.st-you:not(:has(.qc)), .msg.st-blocked { background: color-mix(in srgb, var(--accent-amber) 7%, transparent); }
     .msg.st-you:not(.is-root):not(:has(.qc)):hover, .msg.st-blocked:not(.is-root):hover { background: color-mix(in srgb, var(--accent-amber) 12%, transparent); }
     .msg.st-you:has(.qc):hover { background: transparent; }
-    /* The Deliverable pairs with the Brief card above it: same surface, plus a 3px accent bar for its outcome */
+    /* The Deliverable pairs with the Brief card above it: same surface, plus a 3px accent bar for its outcome / asking item */
     .msg.is-output, .msg.is-output:hover { background: var(--bg-elevated); border-radius: 10px; padding-top: 10px; padding-bottom: 10px;
-      box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--border-subtle); }
-    .msg.is-output.is-done, .msg.is-output.is-done:hover { box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--hue, var(--accent-green)); }
+      box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--out-hue, var(--border-subtle)); }
+    .msg.is-output.is-open, .msg.is-output.is-open:hover { box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--out-hue, var(--hue, var(--accent-amber))); }
+    .msg.is-output.is-done, .msg.is-output.is-done:hover { box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--out-hue, var(--hue, var(--accent-green))); }
+    .msg.is-output.is-declined, .msg.is-output.is-declined:hover { box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--text-faint); }
     .msg.is-output.is-blocked, .msg.is-output.is-blocked:hover { background: var(--bg-elevated); box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--accent-amber); }
     .msg.is-output.is-running { box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--border-medium); }
     .th-deliverable { padding-top: 8px; }
@@ -486,7 +488,9 @@
     .msg-qa-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 2px 0; }
     .msg-qa-chip { display: inline-flex; align-items: baseline; gap: 4px; max-width: 100%; padding: 2px 9px; border-radius: 7px;
       background: var(--bg-surface); border: 1px solid var(--border-subtle); font-size: 12.5px; line-height: 1.45; color: var(--text-sub); }
+    .msg-qa-chip.is-declined { background: var(--bg-elevated); border-color: var(--border-medium); color: var(--text-sub); }
     .msg-qa-ok { font-style: normal; font-size: 11px; font-weight: 700; color: var(--accent-green); margin-right: 1px; }
+    .msg-qa-no { font-style: normal; font-size: 10.5px; font-weight: 700; color: var(--text-faint); margin-right: 2px; }
     .msg-qa-k { color: var(--text-faint); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
     .msg-qa-v { color: var(--text-main); font-weight: 600; overflow-wrap: anywhere; }
     .msg-priors { margin-top: 6px; }
@@ -862,11 +866,16 @@
     .th-chev { font-size: 10px; color: var(--text-faint); }
     .th-fold-btn { margin-left: auto; color: var(--text-faint); font-size: 11px; }
     .th-ref { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 8%, transparent); border-radius: 4px; padding: 0 4px; }
-    /* the form card of an open human item (app/question-card.js) */
-    .qc { margin: 8px 0 6px; padding: 14px 16px; border: 1px solid var(--border-medium); border-left: 3px solid var(--accent-amber);
-      border-radius: 10px; background: var(--bg-surface); box-shadow: 0 1px 3px rgba(0, 0, 0, .05); transition: opacity .15s, border-color .15s; }
-    html.dark .qc { box-shadow: 0 2px 8px rgba(0, 0, 0, .22); }
-    .qc.is-submitting { border-left-color: var(--accent-blue); opacity: .9; }
+    /* the form card of an open human item (app/question-card.js): Report-style elevated card with 3px role `--hue` bar */
+    .qc { margin: 6px 0 6px; padding: 12px 14px 12px 15px; border: 0; border-radius: 10px;
+      background: var(--bg-elevated);
+      box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--hue, var(--accent-amber));
+      transition: opacity .15s, box-shadow .15s; }
+    html.dark .qc { box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--hue, var(--accent-amber)); }
+    .qc.is-submitting { opacity: .88; }
+    .msg.is-output .qc { margin: 4px 0 0; padding: 0; background: transparent; box-shadow: none; border-radius: 0; }
+    html.dark .msg.is-output .qc { box-shadow: none; }
+    .msg-out.is-discussing { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-top: 6px; }
     .qc-goal { font-size: 14px; font-weight: 600; line-height: 1.5; margin-bottom: 10px; color: var(--text-main); }
     .qc-f { margin: 12px 0; }
     .qc-f:first-child { margin-top: 2px; }
@@ -875,31 +884,31 @@
     .qc-l { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 13.5px; font-weight: 600; line-height: 1.45; color: var(--text-main); margin-bottom: 5px; }
     .qc-summary.is-optional > .qc-l { font-size: 12px; font-weight: 500; color: var(--text-sub); margin-bottom: 4px; }
     .qc-step { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 999px;
-      background: var(--bg-elevated); border: 1px solid var(--border-subtle); font-size: 11px; font-weight: 700; color: var(--text-sub); flex-shrink: 0; }
+      background: var(--bg-surface); border: 1px solid var(--border-subtle); font-size: 11px; font-weight: 700; color: var(--text-sub); flex-shrink: 0; }
     .qc-req { color: #b45309; margin-left: -2px; font-weight: 600; }
     html.dark .qc-req { color: var(--accent-amber); }
-    .qc-pre { font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: 999px; color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 12%, transparent); }
+    .qc-pre { font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: 999px; color: var(--hue, var(--accent-blue)); background: color-mix(in srgb, var(--hue, var(--accent-blue)) 12%, transparent); }
     .qc-in { width: 100%; box-sizing: border-box; padding: 7px 10px; font: inherit; font-size: 13px; color: var(--text-main);
-      background: var(--bg-canvas); border: 1px solid var(--border-subtle); border-radius: 7px; outline: none; transition: border-color .15s, background-color .15s; }
-    .qc-in:focus { border-color: var(--accent-blue); background: var(--bg-surface); }
+      background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 7px; outline: none; transition: border-color .15s, background-color .15s; }
+    .qc-in:focus { border-color: var(--hue, var(--accent-blue)); background: var(--bg-surface); }
     .qc-in::placeholder { color: var(--text-faint); }
     .qc-text { resize: vertical; min-height: 68px; line-height: 1.5; }
     .qc-note-in { resize: vertical; min-height: 34px; line-height: 1.45; }
     .qc-opts { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
     .qc-opt { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 8px 11px; border: 1px solid var(--border-subtle);
-      border-radius: 8px; background: var(--bg-canvas); font-size: 13px; cursor: pointer; transition: border-color .12s, background-color .12s; }
-    .qc-opt:hover:not(.is-off) { border-color: var(--border-medium); background: var(--bg-elevated); }
-    .qc-opt.is-on { border-color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 7%, var(--bg-surface)); }
+      border-radius: 8px; background: var(--bg-surface); font-size: 13px; cursor: pointer; transition: border-color .12s, background-color .12s; }
+    .qc-opt:hover:not(.is-off) { border-color: var(--border-medium); background: color-mix(in srgb, var(--hue, var(--accent-blue)) 4%, var(--bg-surface)); }
+    .qc-opt.is-on { border-color: var(--hue, var(--accent-blue)); background: color-mix(in srgb, var(--hue, var(--accent-blue)) 8%, var(--bg-surface)); }
     .qc-opt.is-off { cursor: default; opacity: .7; }
     .qc-opt > input[type="radio"], .qc-opt > input[type="checkbox"] { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
     .qc-mark { width: 15px; height: 15px; margin-top: 2px; border-radius: 999px; border: 1.5px solid var(--text-faint); background: var(--bg-surface);
       display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; transition: border-color .12s, background-color .12s; }
     .qc-mark.is-multi { border-radius: 4px; }
     .qc-opt:hover:not(.is-off) .qc-mark { border-color: var(--text-sub); }
-    .qc-opt.is-on .qc-mark { border-color: var(--accent-blue); background: var(--accent-blue); }
+    .qc-opt.is-on .qc-mark { border-color: var(--hue, var(--accent-blue)); background: var(--hue, var(--accent-blue)); }
     .qc-opt.is-on .qc-mark:not(.is-multi)::after { content: ''; width: 5px; height: 5px; border-radius: 999px; background: #fff; }
     .qc-opt.is-on .qc-mark.is-multi::after { content: '✓'; font-size: 10px; font-weight: 700; line-height: 1; color: #fff; }
-    .qc-opt:focus-within .qc-mark { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-blue) 28%, transparent); }
+    .qc-opt:focus-within .qc-mark { box-shadow: 0 0 0 2px color-mix(in srgb, var(--hue, var(--accent-blue)) 28%, transparent); }
     .qc-bg { font-size: 12.5px; line-height: 1.58; color: var(--text-sub); margin: 2px 0 8px; }
     .qc-bg.rich > p:first-child { color: var(--text-sub); font-size: 12.5px; line-height: 1.58; }
     .qc-bg.rich code { font-size: 11.5px; }
@@ -914,35 +923,36 @@
     .qc-other.is-on .qc-other-l { color: var(--text-main); font-weight: 600; }
     .qc-other-in { flex: 1; min-width: 0; padding: 4px 8px; font-size: 12.5px; background: transparent; border-color: transparent; }
     .qc-other:hover:not(.is-off) .qc-other-in, .qc-other.is-on .qc-other-in, .qc-other-in:focus { background: var(--bg-surface); border-color: var(--border-medium); }
-    .qc-other.is-on .qc-other-in:focus { border-color: var(--accent-blue); }
+    .qc-other.is-on .qc-other-in:focus { border-color: var(--hue, var(--accent-blue)); }
     .qc-rec { font-size: 10.5px; font-weight: 600; line-height: 16px; padding: 0 6px; border-radius: 999px;
-      color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 12%, transparent); }
+      color: var(--hue, var(--accent-blue)); background: color-mix(in srgb, var(--hue, var(--accent-blue)) 12%, transparent); }
     .qc-err { font-size: 12px; color: var(--diff-del-fg); margin-top: 4px; }
     .qc-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
     .qc-submit { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 15px; border-radius: 7px;
-      border: 1px solid var(--accent-blue); background: var(--accent-blue); color: #fff; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: opacity .15s; }
+      border: 1px solid var(--hue, var(--accent-blue)); background: var(--hue, var(--accent-blue)); color: #fff; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: opacity .15s; }
     .qc-submit:hover:not(:disabled) { filter: brightness(1.06); }
     .qc-submit:disabled { opacity: .45; cursor: default; }
     .qc-submit.is-busy { opacity: .88; }
-    .qc-submit .dots i { background: #fff; animation: dot-pulse 1.4s infinite ease-in-out both; }
-    .qc-submit .dots i:nth-child(2) { animation-delay: .16s; }
-    .qc-submit .dots i:nth-child(3) { animation-delay: .32s; }
-    .qc-foot .qc-discuss { height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid var(--border-subtle); background: var(--bg-elevated); color: var(--text-sub); font-size: 12.5px; font-weight: 500; cursor: pointer; }
+    .qc-submit .dots i, .qc-decline .dots i { background: currentColor; animation: dot-pulse 1.4s infinite ease-in-out both; }
+    .qc-submit .dots i:nth-child(2), .qc-decline .dots i:nth-child(2) { animation-delay: .16s; }
+    .qc-submit .dots i:nth-child(3), .qc-decline .dots i:nth-child(3) { animation-delay: .32s; }
+    .qc-foot .qc-decline, .qc-foot .qc-discuss { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-sub); font-size: 12.5px; font-weight: 500; cursor: pointer; }
     .qc-foot .qc-discuss:hover:not(:disabled) { color: var(--text-main); border-color: var(--border-medium); }
-    .qc-foot .qc-discuss:disabled { opacity: .45; cursor: default; }
+    .qc-foot .qc-decline:hover:not(:disabled) { color: var(--diff-del-fg); border-color: color-mix(in srgb, var(--diff-del-fg) 40%, var(--border-medium)); }
+    .qc-foot .qc-decline:disabled, .qc-foot .qc-discuss:disabled { opacity: .45; cursor: default; }
     .qc-status { font-size: 12px; color: var(--text-sub); }
     .qc-done { margin-top: 8px; font-size: 12px; color: var(--text-faint); }
     /* settled human form Q&A in subthread view (app/item-view.js HumanAnswers) */
     .th-qa { display: flex; flex-direction: column; gap: 12px; margin-top: 4px; }
+    .th-qa-declined { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 2px; }
     .th-qa-item.is-step + .th-qa-item.is-step { padding-top: 12px; border-top: 1px solid var(--border-subtle); }
     .th-qa-q { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 13.5px; font-weight: 600; line-height: 1.45; color: var(--text-main); margin-bottom: 4px; }
     .th-qa-l { min-width: 0; overflow-wrap: anywhere; }
     .th-qa-opts { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
     .th-qa-opt { display: flex; align-items: flex-start; gap: 9px; padding: 7px 10px; border: 1px solid var(--border-subtle);
-      border-radius: 8px; background: var(--bg-canvas); font-size: 13px; }
+      border-radius: 8px; background: var(--bg-surface); font-size: 13px; }
     .th-qa-opt.is-picked { border-color: color-mix(in srgb, var(--accent-green) 55%, var(--border-subtle));
       background: color-mix(in srgb, var(--accent-green) 8%, var(--bg-surface)); }
-    .th-qa-opt.is-unpicked { opacity: .62; }
     .th-qa-mark { width: 16px; height: 16px; margin-top: 2px; border-radius: 999px; border: 1.5px solid var(--border-medium); background: var(--bg-surface);
       display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 10px; font-weight: 700; line-height: 1; }
     .th-qa-mark.is-picked { border-color: var(--accent-green); background: var(--accent-green); color: #fff; }

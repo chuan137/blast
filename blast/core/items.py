@@ -701,7 +701,7 @@ DROPPED = "dropped"
 STORED_STATES = (STAGED, OPEN, RUNNING, DONE, BLOCKED_STATE, DROPPED)
 # The stored fields of an item (ItemFields has them next to the ITEM's own).
 STATE_FIELDS = ("state", "attempts", "turns", "cost_usd", "session", "run", "reply", "queued",
-                "result", "block", "resolved", "comment", "comment_seen", "comment_run",
+                "result", "declined", "block", "resolved", "comment", "comment_seen", "comment_run",
                 "comment_failed", "staged", "yields", "form_values", "next_chosen", "wake", "final", "yielding")
 # the records that can change an item
 ITEM_ACTIONS = frozenset({ITEM, REPORT, YIELD, BLOCKED, HUMAN_REPLY, RETRY, DROP, AGENT_STARTED, AGENT_FINISHED,
@@ -869,6 +869,7 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
     elif act == REPORT:
         if human or not cur.get("queued"):
             new["result"] = rid
+            new["declined"] = True if event.get("declined") else None
             if "form" in event or "next" in event:
                 new["form_values"] = event.get("form")
                 new["next_chosen"] = event.get("next")
@@ -1162,12 +1163,16 @@ def waits_on_person(task: Mapping[str, Any], key: str) -> bool:
 
 def item_result(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
     """An item's result, the one shape everywhere (docs/design/work-item-forms.md §4):
-    ``{"summary", "refs", "form"}``. ``summary`` (``{"title", "points"}``, None without a report) and the
-    typed ``refs`` come from the top level of its latest REPORT, ``form`` from its folded ``form_values`` (role fields only; ``{}`` without a report)."""
+    ``{"summary", "refs", "form"}`` (plus ``"declined": True`` when a person declined a ``human`` card).
+    ``summary`` (``{"title", "points"}``, None without a report) and the typed ``refs`` come from the top
+    level of its latest REPORT, ``form`` from its folded ``form_values`` (role fields only; ``{}`` without a report)."""
     it = folded(task).get(key) or {}
     rec = next((r for r in _entries(task) if r.get("id") == it.get("result")), None) or {}
-    return {"summary": rec.get("summary"), "refs": list(rec.get("refs") or []),
-            "form": dict(it.get("form_values") or {})}
+    out: Dict[str, Any] = {"summary": rec.get("summary"), "refs": list(rec.get("refs") or []),
+                           "form": dict(it.get("form_values") or {})}
+    if rec.get("declined") or it.get("declined"):
+        out["declined"] = True
+    return out
 
 
 def branch_returns(task: Mapping[str, Any], key: str) -> Dict[str, Any]:

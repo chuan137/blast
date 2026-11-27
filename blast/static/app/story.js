@@ -82,12 +82,13 @@ export function StoryBlock({ model: m, ctx }) {
   const attach = (m.files && m.files.length) || diff || m.res ? html`<div class="msg-attach">
     <${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />${diff}${m.res ? html`<${ResultFoot} res=${m.res} ctx=${ctx} />` : null}</div>` : null;
   const hasReplyBar = !!(th && (th.label || th.note));
-  const hasQa = !!(m.qaAnswers && m.qaAnswers.length);
+  const hasQa = !!(m.qaAnswers && m.qaAnswers.length) || !!m.declined;
   const usePreview = !m.result && !m.card && (m.bodyHtml || hasQa || m.processing || m.running);
   const body = m.result ? html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`
     : m.card ? html`<div class="msg-text is-full msg-card"><${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${true} /></div>`
     : usePreview ? html`<div class="msg-thread-preview">
-      ${hasQa ? html`<div class="msg-text is-full msg-qa-list">${m.qaAnswers.map((a) => html`<span key=${a.name} class="msg-qa-chip" data-qa=${a.name}><i class="msg-qa-ok" aria-hidden="true">✓</i><span class="msg-qa-k">${a.name}:</span> <b class="msg-qa-v">${a.value}</b></span>`)}</div>` : null}
+      ${m.declined ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-declined="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Declined</b></span></div>`
+        : hasQa ? html`<div class="msg-text is-full msg-qa-list">${m.qaAnswers.map((a) => html`<span key=${a.name} class="msg-qa-chip" data-qa=${a.name}><i class="msg-qa-ok" aria-hidden="true">✓</i><span class="msg-qa-k">${a.name}:</span> <b class="msg-qa-v">${a.value}</b></span>`)}</div>` : null}
       ${m.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
       ${m.processing ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${m.processing}</span></div>` : null}
       ${m.running ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${m.runningText || 'working…'}</span></div>` : null}

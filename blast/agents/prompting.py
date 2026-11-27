@@ -459,11 +459,15 @@ def yield_lines(yielded: Mapping[str, Any], resumed: bool) -> List[str]:
     """The return of a ``yield`` (``core.items.yield_return``): the results of the children that
     ended the branch, ``{child_key: {summary, refs, form}}``, for the item that yielded them. Resumed, the session knows
     the item and what it asked for; fresh, it is told it yielded earlier."""
+    has_declined = any(isinstance(v, Mapping) and v.get("declined") for v in (yielded or {}).values())
     out = ["The items you yielded are finished." if resumed else
            "You yielded sub-items earlier in this item and they are finished; you have not worked on it in this session.",
            "What the branch returned, as {child key: {summary, refs, form}} (only the children that ended the branch; "
            "its intermediate and dropped items are left out):", "",
            json.dumps(yielded, indent=2, ensure_ascii=False) if yielded else "(nothing: no child ended the branch)", ""]
+    if has_declined:
+        out += ["Items marked \"declined\": true were explicitly declined by the person — do NOT re-ask those questions. "
+                "Proceed using your best judgment and recommended defaults (honoring any note in summary), or report/park clearly if you cannot continue.", ""]
     out.append(END_TURN if resumed else "Take this into account in the item's work.")
     return out
 

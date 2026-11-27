@@ -753,18 +753,25 @@ class _Handler(BaseHTTPRequestHandler):
                 eid = eng.reply_task(tid, text("summary", True), author=author, item=key,
                                      fresh=bool(b.get("fresh")), roles=default_role_traits(), **extra)
             elif action == "report":
-                # the one form submit: a person fills the item's form (docs/design/work-item-forms.md §3.4)
+                # the one form submit: a person fills (or declines) the item's form (docs/design/work-item-forms.md §3.4)
+                declined = b.get("declined")
+                if declined is not None and not isinstance(declined, bool):
+                    raise HTTPError(400, "declined must be true or false")
+                declined = bool(declined)
                 form = b.get("form")
                 if form is not None and not isinstance(form, dict):
                     raise HTTPError(400, "form must be an object {field: value}")
                 nxt = b.get("next")
                 if nxt is not None and not isinstance(nxt, (str, list)):
                     raise HTTPError(400, "next must be a key, a list of keys or done")
-                form = dict(form or {})
+                form = {} if declined else dict(form or {})
                 summary = text("summary", False)
                 if not summary:
-                    raise HTTPError(400, "report needs a summary")
-                if nxt is None:  # free text and no next: one light guess, empty when unsure
+                    if declined:
+                        summary = "Declined"
+                    else:
+                        raise HTTPError(400, "report needs a summary")
+                if nxt is None and not declined:  # free text and no next: one light guess, empty when unsure
                     from .core.nextguess import candidates, guess_next
                     task = eng.get_blackboard_state()["tasks"][tid]
                     cur = items_of(task["entries"]).get(key)
@@ -772,7 +779,7 @@ class _Handler(BaseHTTPRequestHandler):
                         nxt = guess_next(self.server.next_engine, summary_text(summary) if isinstance(summary, dict)
                                          else summary, candidates(task, key))
                 eid = eng.report_item(tid, key, summary, roles=default_role_traits(), author=author,
-                                      form=form or None, next_=nxt)
+                                      form=form or None, next_=nxt, declined=declined)
             elif action == "reject":
                 eid = eng.reply_task(tid, text("reason", True), author=author, item=key, reject=True)
             elif action in ("approve", "resolve"):

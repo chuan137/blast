@@ -305,19 +305,29 @@ export function itemThread(task, key) {
     : (human ? 'human' : (item && item.role) || 'agent');
   const card = { primaryTurn: primaryTurn, priorAttempts: priorAttempts, yieldTurns: yieldTurns,
     outputSeq: outputSeq, outputTs: outputTs, outputAuthor: outputAuthor, hasOwnOutput: hasOwnOutput,
+    declined: !!(item && item.declined) || !!(reportRec && reportRec.e && reportRec.e.declined),
     output: primaryTurn ? { kind: 'turn', turn: primaryTurn }
       : plainAnswer ? { kind: 'reply', e: plainAnswer.e, text: plainAnswer.text, author: plainAnswer.e.author || '' }
-      : reportRec ? { kind: 'report', e: reportRec.e, text: summaryText(reportRec.e.summary), author: reportRec.e.author || '' }
+      : reportRec ? { kind: 'report', e: reportRec.e, text: summaryText(reportRec.e.summary), author: reportRec.e.author || '', declined: !!reportRec.e.declined }
       : null };
   const discussionCount = discussionBlocks.filter(function(b) { return b.kind !== 'child' && isMessageBlock(b); }).length;
   const messageCount = discussionBlocks.filter(isMessageBlock).length;
+  const commentRunning = lastComment && lastComment.running ? lastComment : null;
+  const commentFailed = lastComment && lastComment.failure && !retried ? lastComment : null;
+  const retryWaiting = retried && !!(lastComment && lastComment.failure);
+  const lastCommentStartSeq = lastComment && lastComment.start ? (lastComment.start.seq || 0) : 0;
+  const openComments = personReplies.filter(function(r) { return r.e.open && !r.reject; });
+  const lastOpenComment = openComments[openComments.length - 1] || null;
+  const pendingComment = !!(lastOpenComment && (lastOpenComment.seq || 0) > lastCommentStartSeq);
   return { key: key, brief: brief, turns: turns, replies: replies, blocks: blocks, comments: comments,
     card: card, discussionBlocks: discussionBlocks, hasOwnOutput: hasOwnOutput, messageCount: messageCount,
     childCount: childItems.length, discussionCount: discussionCount,
     // the comment turn in flight, the failed one that is the latest attempt, the conclusion the last agent comment proposes
-    commentRunning: lastComment && lastComment.running ? lastComment : null,
-    commentFailed: lastComment && lastComment.failure && !retried ? lastComment : null,
-    retryWaiting: retried && !!lastComment.failure,
+    commentRunning: commentRunning,
+    commentFailed: commentFailed,
+    retryWaiting: retryWaiting,
+    pendingComment: pendingComment,
+    commentInFlight: !!(commentRunning || retryWaiting || pendingComment),
     proposal: okComments.length ? okComments[okComments.length - 1].resolution : '' };
 }
 

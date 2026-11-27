@@ -424,3 +424,25 @@ def test_post_tasks_commit_and_merge_worktree_end_to_end(start_server, tmp_path)
     assert (repo / "a.txt").read_text() == "base\nfeature\n"
     assert not wt.exists()
     assert eng.get_blackboard_state()["tasks"]["t1"]["merge"]["commit"] == res4["commit"]
+
+
+def test_api_items_report_accepts_declined_on_multi_question_human_card(tmp_path, start_server):
+    from blast.agents.traits import default_role_traits
+    from blast.core.projects import init_project
+
+    init_project(tmp_path, "p", roots=[str(tmp_path)])
+    eng = BlastEngine(tmp_path, project="p")
+    eng.declare_task("t1", title="Decline test")
+    eng.add_items("t1", [{
+        "key": "ask-multi", "title": "Questions", "role": "human", "next": "done",
+        "form": {"fields": [
+            {"name": "a", "type": "choice", "options": ["1", "2"], "required": True, "fill": "person"},
+            {"name": "b", "type": "choice", "options": ["3", "4"], "required": True, "fill": "person"},
+        ]},
+    }], roles=default_role_traits(), author="human")
+    srv = start_server(FakeEmbedder("served-model"))
+    code, res = _api(srv, "/api/items/report", {"project": "p", "task": "t1", "item": "ask-multi", "declined": True})
+    assert code == 200, res
+    state = json.loads(embeddings._DIRECT.open(srv.url + "/api/state?project=p", timeout=5).read())
+    ask_it = next(i for i in state["tasks"][0]["items"] if i["key"] == "ask-multi")
+    assert ask_it["state"] == "done" and ask_it.get("declined") is True and ask_it["form"]["values"] == {}

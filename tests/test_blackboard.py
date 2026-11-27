@@ -1138,3 +1138,37 @@ def test_a_message_on_a_running_director_none_task_puts_the_planner_on_duty(engi
     assert t["run"] == "running" and t["director"] != "none" and is_directed_task(t)
     changes = [e["changes"] for e in t["events"] if e["action"] == "TASK_UPDATED"]
     assert changes[-1] == {"director": None}
+
+
+def test_declining_a_human_question_card_skips_required_fields_resumes_parent_and_does_not_confirm_close(engine):
+    from blast.agents.prompting import yield_lines
+    from blast.core.items import yield_return
+
+    tid = _items_task(engine)
+    engine.wake_director(tid, "planner", {"kind": "start"})
+    ask_card = {
+        "key": "ask-all", "title": "Choose options", "role": "human",
+        "form": {"fields": [
+            {"name": "q1", "type": "choice", "options": ["a", "b"], "required": True, "fill": "person"},
+            {"name": "q2", "type": "choice", "options": ["x", "y"], "required": True, "fill": "person"},
+        ]},
+    }
+    engine.yield_items(tid, "planner", [ask_card], roles=ITEM_ROLES, author="claude-planner")
+    # non-human items cannot be declined
+    engine.add_items(tid, [_it("work")], roles=ITEM_ROLES, author="human")
+    with pytest.raises(ItemRejected, match="only a 'human' item may be declined"):
+        engine.report_item(tid, "work", "Declined", roles=ITEM_ROLES, declined=True)
+    # declining bypasses required person fields, settles the ask child, and wakes the yielding parent with declined: True
+    engine.report_item(tid, "ask-all", "Use defaults.", roles=ITEM_ROLES, author="human", declined=True)
+    t = engine.get_blackboard_state(tid)
+    assert item_state(t, "ask-all") == "done"
+    assert item_state(t, "planner") == "ready"
+    ret = yield_return(t, "planner")
+    assert ret["ask-all"]["declined"] is True
+    assert ret["ask-all"]["form"] == {}
+    assert ret["ask-all"]["summary"]["title"] == "Use defaults."
+    prompt_out = "\n".join(yield_lines(ret, resumed=True))
+    assert "do NOT re-ask" in prompt_out
+    # a declined ask card does NOT satisfy human-confirmed RESOLVED closing on an autonomous WAKE turn
+    with pytest.raises(ItemRejected, match="ask"):
+        engine.report_item(tid, "planner", "Closing anyway.", roles=ITEM_ROLES, author="claude-planner", close="RESOLVED")

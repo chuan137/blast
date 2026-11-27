@@ -1960,21 +1960,23 @@ def cmd_msg(args, eng):
     _wrote(args, eng, tid, eid, [])
 
 
-def _person_report(args, eng, form: Optional[Dict[str, Any]], note: Optional[str], cmd: str) -> None:
+def _person_report(args, eng, form: Optional[Dict[str, Any]], note: Optional[str], cmd: str,
+                   *, declined: bool = False) -> None:
     """A person closes a ``human`` item: a REPORT of it (docs/design/work-item-forms.md §3.4), with
-    ``form`` filled in. There are no APPROVE / RESOLVE records."""
+    ``form`` filled in (or ``declined=True`` to decline all questions). There are no APPROVE / RESOLVE records."""
     tid, words = _item_target(args, eng, args.words, need=0, most=1)
     key = _person_key(eng, tid, words[0] if words else None, cmd)
     it = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
     if it is None or it.role != HUMAN_ROLE:
         raise CliError(f"item {key!r} is no question for a person: only a {HUMAN_ROLE!r} item is closed this way")
-    if form is not None:  # approve: the item's yes/no choice field
+    if form is not None and not declined:  # approve: the item's yes/no choice field
         names = [f["name"] for f in ((it.form or {}).get("fields") or ()) if f.get("type") == "choice"
                  and "yes" in (f.get("options") or ())]
         form = {names[0]: "yes"} if names else None
     author = _author(args, "human")
-    eid = eng.report_item(tid, key, _summary(note or ("approved" if cmd == "approve" else "resolved"), what="--note"),
-                          roles=_roles(), author=author, form=form)
+    default_summary = "Declined" if declined else ("approved" if cmd == "approve" else "resolved")
+    eid = eng.report_item(tid, key, _summary(note or default_summary, what="--note"),
+                          roles=_roles(), author=author, form=None if declined else form, declined=declined)
     _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
 
 
@@ -1984,8 +1986,9 @@ def cmd_approve(args, eng):
 
 
 def cmd_settle(args, eng):
-    """Sugar: a person closes a ``human`` item with a note (a REPORT of it)."""
-    _person_report(args, eng, None, _text(args.note) if getattr(args, "note", None) else None, "settle")
+    """Sugar: a person closes a ``human`` item with a note or --decline (a REPORT of it)."""
+    _person_report(args, eng, None, _text(args.note) if getattr(args, "note", None) else None, "settle",
+                   declined=bool(getattr(args, "decline", False)))
 
 
 def cmd_reject(args, eng):
@@ -2750,14 +2753,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_approve)
 
     sp = bb.add_parser("settle", parents=[common], formatter_class=item_cmds,
-                       usage="blast bb settle [TASK] [KEY] [--note TEXT]",
-                       help="resolve an item that waits for you",
-                       description="Resolve an item that waits for you, with --note as your conclusion: "
-                                   "a human item (a question or an approval card) is closed by a REPORT with the note; "
+                       usage="blast bb settle [TASK] [KEY] [--decline] [--note TEXT]",
+                       help="resolve or decline an item that waits for you",
+                       description="Resolve an item that waits for you, with --note as your conclusion (or --decline "
+                                   "to refuse answering all questions on a human card and resume the asking agent): "
+                                   "a human item is closed by a REPORT; "
                                    "Replies only discuss; without KEY, the task's only item waiting on a person."
                                    "\n\n" + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] [KEY], or TASK/KEY")
-    sp.add_argument("--note", help="your conclusion (text, -, or @file): the answer of an asked item")
+    sp.add_argument("--decline", action="store_true", help="decline to answer all questions on the card and resume the asking agent")
+    sp.add_argument("--note", help="your conclusion or decline note (text, -, or @file)")
     sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session; '' for nobody)")
     sp.set_defaults(fn=cmd_settle)
 

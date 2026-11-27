@@ -36,7 +36,8 @@ assert.match(sb.querySelector('.msg-title').textContent, /Which port\?/);
 const card = sb.querySelector('.qc[data-card="q"]');
 assert.ok(card, 'the form card is drawn on the main timeline');
 assert.equal(card.querySelector('.qc-goal'), null, 'no duplicate goal line');
-assert.ok(card.querySelector('.qc-foot .qc-submit') && card.querySelector('.qc-foot .qc-discuss'), '[Submit] and [Discuss]');
+assert.ok(card.querySelector('.qc-foot .qc-submit') && card.querySelector('.qc-foot .qc-decline') && card.querySelector('.qc-foot .qc-discuss'), '[Submit], [Decline], and [Discuss]');
+assert.match(sb.getAttribute('style') || '', /--hue:/, 'StoryBlock sets --hue from the asking role for the card highlight');
 assert.match(sb.querySelector('.msg-replies .msg-reply-count').textContent, /2 replies/, 'the replies bar uses itemThread.messageCount');
 assert.equal(model(task, 'q').thread.label, '2 replies');
 assert.equal(L.itemThread(task, 'q').messageCount, 2);
@@ -71,6 +72,16 @@ assert.equal(sb.querySelector('.qc'), null, 'no form once answered');
 assert.match(sb.querySelector('.msg-chip.is-ask').textContent, /asked/);
 assert.equal(sb.querySelector('.msg-badge'), null, 'a done item carries no status badge');
 assert.match(sb.querySelector('.msg-text').textContent, /Use 8080 over tcp/);
+
+// declined (REPORT with declined: true): collapses to `<asker> asked` + `✕ Declined` chip + optional custom note
+const dec = JSON.parse(JSON.stringify(task));
+const decIt = dec.items.find(i => i.key === 'q');
+decIt.state = 'done'; decIt.stored = 'done'; decIt.waits_for = null; decIt.declined = true;
+dec.turns[0].entries.push({ id: 't1.9', seq: 9, timestamp: 1100, kind: 'msg', action: 'REPORT', author: 'human', item: 'q', declined: true, summary: { title: 'Declined', points: [] } });
+sb = await draw(dec, 'q');
+assert.equal(sb.querySelector('.qc'), null, 'no form once declined');
+assert.ok(sb.querySelector('[data-declined="1"]'), 'Declined chip renders on the main timeline');
+assert.equal(sb.querySelectorAll('.msg-thread-preview > .msg-text').length, 1, 'generic Declined title is not duplicated under the chip');
 
 // criterion 4: no form, open: the text after the title and a Reply link; answered the old way (HUMAN_REPLY / RESOLVE): `↳ answer`
 const plain = { id: 't1', run: 'running', files: [], events: [],

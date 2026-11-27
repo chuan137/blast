@@ -28,8 +28,14 @@ const card = c.querySelector('.qc[data-card="q"]');
 assert.ok(card, 'an open human item with a form is one card');
 assert.equal(card.querySelector('.qc-goal'), null, 'the enclosing card shows the title: no second goal line');
 assert.match(c.querySelector('.msg.is-root .msg-title').textContent, /Which port\?/);
-assert.ok(card.closest('.is-output.is-open, .msg-out.is-open'), 'the form card is the open item card\'s output');
+const outOpen = card.closest('.msg.is-output.is-open');
+assert.ok(outOpen, 'after discussion finishes, the form card renders as a .msg.is-output.is-open Deliverable');
+assert.equal(c.querySelector('.msg.is-root .qc'), null, 'the form card is no longer pinned inside the top Brief');
+assert.ok(c.querySelector('.th-convo .msg-divider').compareDocumentPosition(outOpen) & 4, 'the open card sits below the discussion divider');
+assert.ok(c.querySelector('.th-convo .msg.is-comment').compareDocumentPosition(outOpen) & 4, 'the open card sits at the bottom of the discussion timeline');
+assert.match(outOpen.getAttribute('style') || '', /--out-hue:/, 'card style echoes the asking item hue');
 assert.equal(card.querySelector('.qc-discuss'), null, 'in its own thread there is no Discuss');
+assert.ok(card.querySelector('.qc-decline'), 'Decline button is offered on the card');
 assert.match(c.querySelector('.msg-divider').textContent, /^2 replies$/, 'a human item counts items in thread');
 assert.deepEqual([...card.querySelectorAll('.qc-f')].map(f => f.dataset.type), ['choice', 'number', 'ref', 'text']);   // the note box is last
 const submit = card.querySelector('.qc-submit');
@@ -40,21 +46,43 @@ assert.equal(summary.value, 'Use 8080.');
 assert.match(card.querySelector('.qc-pre').textContent, /proposed by the agent/);
 assert.equal(sent.length, 0);
 
-// a choice: the recommended option is marked and preselected; a required one with no value disables Submit
+// a choice: the recommended option is marked and preselected; a required one with no value disables Submit, but NOT Decline
 const radios = [...card.querySelectorAll('input[type=radio]')];
 assert.equal(radios.length, 2);
 assert.equal(radios.find(r => r.checked).value, 'tcp');
 assert.match(card.querySelector('.qc-rec').textContent, /recommended/);
 await type(card.querySelector('input[name="port"]'), '');
 assert.ok(card.querySelector('.qc-submit').disabled, 'a required number with no value blocks Submit');
+assert.ok(!card.querySelector('.qc-decline').disabled, 'Decline remains enabled even when required fields are empty');
 assert.match(card.querySelector('[data-field="port"] .qc-err').textContent, /Required/);
-await type(card.querySelector('input[name="port"]'), '8080');
-assert.ok(!card.querySelector('.qc-submit').disabled);
-await type(card.querySelector('input[name="doc"]'), 'docs/ports.md');
 
-card.querySelector('.qc-submit').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+// clicking Decline without editing the note ignores unedited `<resolution>` prefill and sends declined: true
+card.querySelector('.qc-decline').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+await tick();
+assert.deepEqual(sent, [['q', { declined: true, form: {}, summary: 'Declined' }]]);
+sent.length = 0;
+
+// re-populate edits after decline cleared the draft store
+await draw();
+await type(c.querySelector('input[name="port"]'), '8080');
+assert.ok(!c.querySelector('.qc-submit').disabled);
+await type(c.querySelector('input[name="doc"]'), 'docs/ports.md');
+
+c.querySelector('.qc-submit').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 await tick();
 assert.deepEqual(sent, [['q', { form: { proto: 'tcp', port: 8080, doc: 'docs/ports.md' }, summary: 'Use 8080.' }]]);
+
+// while a new comment is pending / in flight, the open form card is hidden during discussion
+{
+  const savedEntries = task.turns[0].entries.slice();
+  task.turns[0].entries.push({ id: 't1.88', seq: 88, timestamp: 2000, kind: 'msg', action: 'HUMAN_REPLY',
+    author: 'Chuan', item: 'q', open: true, summary: { title: 'What about TLS?', points: [] } });
+  await draw();
+  assert.equal(c.querySelector('.qc'), null, 'form card is hidden while a comment awaits the agent');
+  task.turns[0].entries = savedEntries;
+  await draw();
+  assert.ok(c.querySelector('.th-convo .msg.is-output.is-open .qc'), 'form card returns at bottom once comment turn is done');
+}
 
 // a pure question has no fields: the note box is the answer, required; the agent's proposal prefills it
 const q0 = task.items.find(i => i.key === 'q');
@@ -87,31 +115,30 @@ await tick();
 assert.deepEqual(sent, [['q', { form: { approved: 'yes' }, summary: 'approved: yes' }]]);
 q0.form.fields = saved;
 
-// once the item is done the interactive form card is gone: its Deliverable renders the full Q&A (questions,
-// backgrounds, options + selected state, non-choice answers) and any custom note instead of brief pills
+// once the item is done the interactive form card is gone: its Deliverable renders settled Q&A showing ONLY the
+// selected option(s) (never unselected options), non-choice answers, and any custom note instead of brief pills
 const q = task.items.find(i => i.key === 'q');
 q.state = 'done'; q.stored = 'done'; q.result = 'Use 8080.'; q.form.values = { proto: 'udp', port: 8080, doc: 'docs/ports.md' };
 await draw();
 assert.equal(c.querySelector('.qc'), null, 'no interactive form card on a done item');
 const outDone = c.querySelector('.is-output.is-done, .msg-out.is-done');
 assert.ok(outDone, 'the output section');
-assert.ok(outDone.querySelector('.th-qa'), 'settled form item renders full Q&A block');
+assert.ok(outDone.querySelector('.th-qa'), 'settled form item renders Q&A block');
 assert.equal(outDone.querySelector('.msg-tags'), null, 'no brief FormTags pill fallback');
 assert.equal(outDone.querySelectorAll('.th-qa-item').length, 3, 'all 3 person fields render as Q&A items');
 assert.equal(outDone.querySelectorAll('.th-qa-item .qc-step').length, 3, 'multi-question items show step numbers');
 const protoQa = outDone.querySelector('[data-field="proto"]');
 assert.match(protoQa.querySelector('.th-qa-l').textContent, /Protocol|proto/i, 'choice question label renders');
-assert.equal(protoQa.querySelectorAll('.th-qa-opt').length, 2, 'all choice options render');
+assert.equal(protoQa.querySelectorAll('.th-qa-opt').length, 1, 'only the selected choice option renders');
+assert.equal(protoQa.querySelector('.th-qa-opt.is-unpicked'), null, 'unselected options are not shown');
 assert.match(protoQa.querySelector('.th-qa-opt.is-picked').textContent, /udp/, 'selected option is highlighted');
-assert.match(protoQa.querySelector('.th-qa-opt.is-unpicked').textContent, /tcp/, 'unselected option stays visible');
-assert.match(protoQa.querySelector('.qc-rec').textContent, /recommended/, 'recommended badge is preserved');
 assert.match(outDone.querySelector('[data-field="port"] .th-qa-ans-v').textContent, /8080/);
 assert.match(outDone.querySelector('[data-field="doc"] .th-qa-ans-v').textContent, /docs\/ports\.md/);
 assert.match(outDone.querySelector('.th-qa-note').textContent, /Use 8080\./, 'explicit user note renders');
 assert.equal(outDone.querySelector('[data-field="summary"]'), null, 'summary is the body, not a field');
 
 // planner bb ask style: choice questions with background, option_notes, custom "Other" answer, and auto-generated
-// summary (suppressed so it does not repeat `scope: ...`)
+// summary (suppressed so it does not repeat `scope: ...`); only chosen options render
 q.form.fields = [
   { name: 'scope', type: 'choice', label: 'Which migration scope?', background: 'Affects `blackboard.jsonl` readers.',
     options: ['Minimal', 'Full'], option_notes: { Minimal: 'Keep legacy shim', Full: 'Rewrite all readers' },
@@ -127,10 +154,22 @@ assert.ok(qa2, 'planner ask Q&A renders');
 const scopeQa = qa2.querySelector('[data-field="scope"]');
 assert.match(scopeQa.querySelector('.th-qa-l').textContent, /Which migration scope\?/);
 assert.match(scopeQa.querySelector('[data-bg="scope"]').textContent, /blackboard\.jsonl/);
+assert.equal(scopeQa.querySelectorAll('.th-qa-opt').length, 1, 'only the picked option renders');
 assert.match(scopeQa.querySelector('.th-qa-opt.is-picked .qc-note').textContent, /Keep legacy shim/);
-assert.match(scopeQa.querySelector('.th-qa-opt.is-unpicked .qc-note').textContent, /Rewrite all readers/);
+assert.match(scopeQa.querySelector('.qc-rec').textContent, /recommended/, 'recommended badge stays when recommended option was picked');
+assert.doesNotMatch(scopeQa.textContent, /Rewrite all readers/, 'unpicked option note is omitted');
 const targetQa = qa2.querySelector('[data-field="target"]');
+assert.equal(targetQa.querySelectorAll('.th-qa-opt').length, 1, 'only custom Other answer renders');
 assert.match(targetQa.querySelector('.th-qa-opt.is-picked.is-other').textContent, /feature\/v2/);
 assert.equal(qa2.querySelector('.th-qa-note'), null, 'auto-generated summary is not duplicated as a Note');
+
+// declined item renders Declined state cleanly instead of empty Q&A answers
+q.declined = true; q.form.values = {}; q.result = 'Proceed with defaults.';
+await draw();
+const decOut = c.querySelector('.is-output.is-done.is-declined');
+assert.ok(decOut && decOut.querySelector('[data-declined="1"]'), 'declined Deliverable renders');
+assert.equal(decOut.querySelector('.th-qa'), null, 'declined item does not render per-question answers');
+assert.match(decOut.textContent, /Declined/);
+assert.match(decOut.textContent, /Proceed with defaults\./);
 console.log('CARD OK');
 process.exit(0);

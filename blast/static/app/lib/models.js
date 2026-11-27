@@ -132,7 +132,9 @@ export function renderStoryBlock(task, b, opts) {
   // a record's summary {title, points}: the compact line is its title (the points are in the thread)
   var titleOf = function(summary) { return text(noTitle(summaryTitle(summary))); };
   var body = '', files = [], answer = null, resultTitle = '';
-  var card = question && cardOpen(it);   // an open question with a form: its card is drawn in place of the output
+  var qThread = question ? itemThread(task, it.key) : null;
+  var commentBusy = !!(question && cardOpen(it) && qThread && qThread.commentInFlight);
+  var card = question && cardOpen(it) && !commentBusy;   // an open question with a form: drawn unless a comment turn is in flight
   if (root && st !== 'done' && st !== 'dropped' && st !== 'blocked') {
     var latest = B.threadTakeaway(task, it);   // an open thread: its latest step's takeaway
     body = latest ? titleOf(latest.summary) : '';
@@ -157,6 +159,8 @@ export function renderStoryBlock(task, b, opts) {
     // an answered question: the REPORT's summary (above), else the person's last (plain) answer
     var ans = lastOf(b.entries.filter(function(e) { return e.action === 'HUMAN_REPLY' && !e.reject && !e.agent; }));
     body = ans ? titleOf(ans.summary) : '';
+  } else if (question && commentBusy) {
+    body = '';   // discussing in thread: hide the form card while the agent answers
   } else if (question && !card) {
     // an open question without a form: its goal (the title is already the headline)
     var goal = String(it.goal || '').trim();
@@ -206,7 +210,8 @@ export function renderStoryBlock(task, b, opts) {
   var outcome = st === 'done' && !isResult && !isLogic ? (root ? threadOutcome(it) : storyOutcome(it)) : null;
   if (outcome && body) body = prependOutcome(body, outcome);
   var qa = question && st === 'done' ? humanAnswerParts(it, rep) : null;
-  var processing = question && st === 'done' ? askerProcessing(task, it, rep, b.entries) : '';
+  var processing = question && st === 'done' ? askerProcessing(task, it, rep, b.entries)
+    : commentBusy ? ((asker && asker.role) || 'agent') + ' replying…' : '';
   var res = isResult ? resultParts(task, (opts || {}).total, entryFiles(rep), task.outcome) : null;
   return { kind: 'story', model: {
     st: st, ready: isReady, staged: isStaged, result: isResult, res: res, logic: isLogic, hue: ROLE_HUE[speaker] || 'var(--text-faint)',
@@ -219,13 +224,13 @@ export function renderStoryBlock(task, b, opts) {
       verb: st === 'done' ? 'asked' : 'asks you' } : null,
     tag: question ? '' : isResult && resultTitle ? 'result' : tag || '', bad: bad ? run.outcome : '',
     meta: meta.join(' · '), stats: stats.join(' · '), bodyHtml: qa && qa.autoSummary ? '' : body, answer: answer,
-    qaAnswers: qa ? qa.answers : null, processing: processing,
+    qaAnswers: qa ? qa.answers : null, declined: !!(qa && qa.declined), processing: processing,
     actions: actionsModel,
     diff: !isResult && root ? threadDiff(it) : !isResult && it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
     files: files.map(fileModel), thread: link, outcome: outcome,
     embedded: (b.embedded || []).map(function(cb) { return renderStoryBlock(task, cb, opts).model; }),
-    card: card ? { task: task, item: it, thread: itemThread(task, it.key) } : null,
+    card: card ? { task: task, item: it, thread: qThread } : null,
     // the hover actions: reply in the item's thread (where its composer takes one) and copy the session's
     // resume command; a block that already shows its own buttons (it needs you) gets none
     acts: isLogic || needsYou ? null : {
@@ -386,9 +391,15 @@ function pointsHtml(summary) {
 }
 var GENERIC_CLOSE = /^(every route reached done\.?|every item is done or dropped\.?|closed from the dashboard\.?)$/i;
 
-// Structured person-filled answers on a settled `role: human` card, plus whether `rep.summary` was auto-built from them.
+// Structured person-filled answers (or declined status) on a settled `role: human` card, plus whether `rep.summary` was auto-built.
 export function humanAnswerParts(it, rep) {
-  if (!it || it.role !== 'human' || !it.form || !it.form.values) return null;
+  if (!it || it.role !== 'human') return null;
+  if (it.declined || (rep && rep.declined)) {
+    var decTitle = rep ? String(summaryTitle(rep.summary) || '').trim() : String(it.result || '').trim();
+    var autoDec = !decTitle || /^declined(\s+to\s+answer)?\.?$/i.test(decTitle);
+    return { answers: [], declined: true, autoSummary: autoDec };
+  }
+  if (!it.form || !it.form.values) return null;
   var vals = it.form.values, fields = it.form.fields || [], byName = {};
   fields.forEach(function(f) { byName[f.name] = f; });
   var answers = [];

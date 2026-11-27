@@ -1336,6 +1336,7 @@ class BlackboardMixin:
         templates: Optional[Mapping[str, Any]] = None,
         limits: ItemLimits = DEFAULT_ITEM_LIMITS,
         returns: Optional[Mapping[str, Any]] = None,
+        declined: bool = False,
     ) -> str:
         """End item ``key`` with a REPORT: its form is complete.
 
@@ -1390,13 +1391,18 @@ class BlackboardMixin:
             else:
                 drop_names = self._check_director_report(t, item, batch, drop_keys, retry_keys, closing, roles)
 
+            if declined and item.role != HUMAN_ROLE:
+                raise ItemRejected(f"item {key!r} has role {item.role!r}: only a {HUMAN_ROLE!r} item may be declined")
+            if declined and form:
+                raise ItemRejected(f"item {key!r}: a declined report takes no form values")
+
             formd: Optional[Dict[str, Any]] = None
             nxt: Optional[List[str]] = None
             activates: List[str] = []
             batch_ = list(batch)
             if enveloped:
                 formd, nxt, activates, batch_ = self._check_envelope(
-                    t, item, batch, form, next_, summary, templates, directs)
+                    t, item, batch, form, next_, summary, templates, directs, declined=declined)
 
             eid = self._next_id(state, task, MSG)
             extra = before_write(eid) if before_write else []
@@ -1404,6 +1410,8 @@ class BlackboardMixin:
                 "author": author, "item": key, "summary": summary,
                 "refs": merge_refs(validate_refs(refs), extra or []),
             }
+            if declined:
+                fields["declined"] = True
             if returns is not None:
                 fields["returns"] = dict(returns)
             if batch:
@@ -1472,7 +1480,8 @@ class BlackboardMixin:
     @staticmethod
     def _check_envelope(t: Dict[str, Any], item: Item, batch: List[Item], form: Optional[Mapping[str, Any]],
                         explicit_next: Any, summary: Dict[str, Any], templates: Optional[Mapping[str, Any]],
-                        directs: bool) -> Tuple[Optional[Dict[str, Any]], Optional[List[str]], List[str], List[Item]]:
+                        directs: bool, *, declined: bool = False
+                        ) -> Tuple[Optional[Dict[str, Any]], Optional[List[str]], List[str], List[Item]]:
         """The form and ``next`` of a report (see ``report_item``): ``(completed form or None, resolved
         next or None, staged siblings to activate, the batch with its parent and staging set)``.
         ItemRejected when the form breaks its schema or ``next`` is not allowed."""
@@ -1484,12 +1493,15 @@ class BlackboardMixin:
                 schema = base.fields
         formd: Optional[Dict[str, Any]] = None
         if schema is not None:
-            filler = "person" if item.role == HUMAN_ROLE else "agent"
-            values = dict(form or {})
-            try:
-                formd, _warnings = validate_form(schema, values, filler=filler)
-            except FormRejected as e:
-                raise ItemRejected(f"item {key!r}: form refused: {e}")
+            if declined:
+                formd = {}
+            else:
+                filler = "person" if item.role == HUMAN_ROLE else "agent"
+                values = dict(form or {})
+                try:
+                    formd, _warnings = validate_form(schema, values, filler=filler)
+                except FormRejected as e:
+                    raise ItemRejected(f"item {key!r}: form refused: {e}")
         elif item.role is not None or form:
             raise ItemRejected(f"item {key!r} has no form to fill")
         try:
@@ -1602,7 +1614,7 @@ class BlackboardMixin:
                 continue
             for child in r.get("children") or ():
                 it = items.get(child) or {}
-                if it.get("role") == HUMAN_ROLE and stored_state(it) == DONE_KEY:
+                if it.get("role") == HUMAN_ROLE and stored_state(it) == DONE_KEY and not it.get("declined"):
                     return True
         return False
 

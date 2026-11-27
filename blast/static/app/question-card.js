@@ -6,8 +6,8 @@
 import { useState } from 'preact/hooks';
 import { html } from './html.js';
 import { Icon } from './icons.js';
-import { forms } from './store.js';
-import { cardModel, submitBody } from './lib/cards.js';
+import { forms, expand } from './store.js';
+import { cardModel, submitBody, declineBody } from './lib/cards.js';
 import { renderRich, renderInline } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -69,26 +69,34 @@ function Input({ f, set, disabled }) {
 }
 
 // inThread: the card sits in the item's own thread (no [Discuss]); hideGoal: an enclosing card already shows the title.
-// Only an open card is drawn: a submitted one transitions through Submitting… into the enclosing card's structured output.
+// Only an open card is drawn: a submitted or declined one transitions into the enclosing card's structured output.
 export function HumanCard({ task, item, thread, ctx, inThread = false, hideGoal = false }) {
   const id = task.id + ':' + item.key;
-  const [busy, setBusy] = useState(false);
+  const [busyKind, setBusyKind] = useState('');   // '' | 'submit' | 'decline'
   const [refused, setRefused] = useState('');
+  const busy = !!busyKind;
   const edits = forms.get(id) || {};
   const model = cardModel(item, thread && thread.proposal, edits);
   if (!model || !model.open) return null;
   const set = (name) => (v) => forms.set(id, Object.assign({}, forms.peek(id) || {}, { [name]: v }));
   const body = submitBody(model);
+  const decBody = declineBody(model);
   const multiQ = model.fields.length > 1;
   const noteRows = model.summary.required || model.summary.prefilled || String(model.summary.value || '').indexOf('\n') >= 0 ? 3 : 1;
-  const submit = async () => {
-    if (!body || busy) return;
-    setBusy(true); setRefused('');
+  const send = async (kind, payload) => {
+    if (!payload || busy) return;
+    setBusyKind(kind); setRefused('');
     try {
-      const r = await ctx.submitForm(item.key, body);
-      if (r === true) forms.delete(id);
+      const r = await ctx.submitForm(item.key, payload);
+      if (r === true) { forms.delete(id); expand.delete('discuss:' + id); }
       else if (typeof r === 'string') setRefused(r);
-    } finally { setBusy(false); }
+    } finally { setBusyKind(''); }
+  };
+  const submit = () => send('submit', body);
+  const decline = () => send('decline', decBody);
+  const discuss = () => {
+    expand.set('discuss:' + id, true);
+    ctx.openItem(item.key, { focus: true });
   };
   return html`<section class=${cx('qc', busy && 'is-submitting')} data-card=${item.key} aria-busy=${busy ? 'true' : null}>
     ${hideGoal ? null : html`<div class="qc-goal">${model.goal}</div>`}
@@ -108,10 +116,14 @@ export function HumanCard({ task, item, thread, ctx, inThread = false, hideGoal 
         onInput=${(e) => set('summary')(e.target.value)}></textarea>
     </div>
     <div class="qc-foot">
-      <button type="button" class=${cx('qc-submit', busy && 'is-busy')} disabled=${!body || busy} onClick=${submit}>
-        ${busy ? html`<${Icon} name="dots" /><span>Submitting…</span>` : 'Submit'}</button>
-      ${inThread ? null : html`<button type="button" class="qc-discuss" disabled=${busy} onClick=${() => ctx.openItem(item.key, { focus: true })}>Discuss</button>`}
-      ${busy ? html`<span class="qc-status">Recording your answer…</span>` : null}
+      <button type="button" class=${cx('qc-submit', busyKind === 'submit' && 'is-busy')} disabled=${!body || busy} onClick=${submit}>
+        ${busyKind === 'submit' ? html`<${Icon} name="dots" /><span>Submitting…</span>` : 'Submit'}</button>
+      <button type="button" class=${cx('qc-decline', busyKind === 'decline' && 'is-busy')} data-act="decline" disabled=${busy}
+        title=${multiQ ? 'Decline all questions on this card and let the agent proceed' : 'Decline to answer and let the agent proceed'}
+        onClick=${decline}>${busyKind === 'decline' ? html`<${Icon} name="dots" /><span>Declining…</span>` : 'Decline'}</button>
+      ${inThread ? null : html`<button type="button" class="qc-discuss" disabled=${busy} onClick=${discuss}>Discuss</button>`}
+      ${busyKind === 'submit' ? html`<span class="qc-status">Recording your answer…</span>` : null}
+      ${busyKind === 'decline' ? html`<span class="qc-status">Declining…</span>` : null}
       ${refused ? html`<span class="qc-err">${refused}</span>` : null}</div>
   </section>`;
 }

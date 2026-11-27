@@ -16,7 +16,7 @@ import { StoryBlock } from './story.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
-  formTone, speakerModel, isMessageBlock, askerOf, askerProcessing, workingLine, storyState, hasCard, cardModel, humanAnswerParts,
+  formTone, speakerModel, isMessageBlock, askerOf, askerProcessing, workingLine, storyState, hasCard, cardOpen, cardModel, humanAnswerParts,
   storyItems, renderStoryBlock, replies as replyLabel, summaryText, summaryTitle, summaryPoints, entriesOf, lastOf,
   isThreadRoot, threadRootRole, threadStoryState, threadTakeaway,
 } from './lib/index.js';
@@ -206,9 +206,9 @@ function FormValues({ item }) {
   </div>`;
 }
 
-// Read-only full Q&A for a settled `role: human` form item in its subthread: renders each question's full prompt,
-// background, options (with option notes, recommended badge, and selected state), or non-choice answer, plus any
-// optional user note.
+// Read-only settled Q&A for a `role: human` form item in its subthread: renders each question's prompt, background,
+// and ONLY the selected option(s) (with option note / recommended badge, or custom `other` text) or non-choice answer,
+// plus any explicit user note.
 function HumanAnswers({ fields, noteText }) {
   if (!fields || !fields.length) return null;
   const multiQ = fields.length > 1;
@@ -216,24 +216,21 @@ function HumanAnswers({ fields, noteText }) {
     if (f.type === 'choice') {
       const picked = Array.isArray(f.value) ? f.value : f.value !== undefined && f.value !== null && f.value !== '' ? [f.value] : [];
       const opts = f.options || [];
+      const chosenOpts = opts.filter((o) => picked.indexOf(o) >= 0);
       const notes = f.option_notes || {};
       const offList = picked.filter((x) => opts.indexOf(x) < 0);
-      if (!opts.length && !offList.length) return html`<div class="msg-muted">No answer</div>`;
+      if (!chosenOpts.length && !offList.length) return html`<div class="msg-muted">No answer</div>`;
       return html`<div class="th-qa-opts">
-        ${opts.map((o) => {
-          const on = picked.indexOf(o) >= 0;
-          return html`<div key=${o} class=${cx('th-qa-opt', on ? 'is-picked' : 'is-unpicked')}>
-            <span class=${cx('th-qa-mark', on && 'is-picked')} aria-hidden="true">${on ? '✓' : ''}</span>
-            <span class="qc-ot">
-              <span class="qc-oh">
-                <span class="qc-ov">${o}</span>
-                ${f.recommended === o ? html`<span class="qc-rec">recommended</span>` : null}
-                ${on ? html`<span class="th-qa-chosen">selected</span>` : null}
-              </span>
-              ${notes[o] ? html`<span class="qc-note" dangerouslySetInnerHTML=${raw(renderInline(notes[o]))}></span>` : null}
+        ${chosenOpts.map((o) => html`<div key=${o} class="th-qa-opt is-picked">
+          <span class="th-qa-mark is-picked" aria-hidden="true">✓</span>
+          <span class="qc-ot">
+            <span class="qc-oh">
+              <span class="qc-ov">${o}</span>
+              ${f.recommended === o ? html`<span class="qc-rec">recommended</span>` : null}
             </span>
-          </div>`;
-        })}
+            ${notes[o] ? html`<span class="qc-note" dangerouslySetInnerHTML=${raw(renderInline(notes[o]))}></span>` : null}
+          </span>
+        </div>`)}
         ${offList.map((val) => html`<div key=${'other:' + val} class="th-qa-opt is-picked is-other">
           <span class="th-qa-mark is-picked" aria-hidden="true">✓</span>
           <span class="qc-ot">
@@ -333,9 +330,10 @@ function ChildMessage({ task, item, blk, ctx }) {
   return html`<${StoryBlock} model=${model} ctx=${ctx} />`;
 }
 
-// The item's output / resolution. With no Deliverable yet (`!inStream`: a status or an open HumanCard) it sits
-// inside `ItemFullCard`; once there is one (`inStream`) it renders as its own `.msg.is-output` row, the Deliverable
-// below the Brief or in `.th-convo` by `seq` (ItemView). It is never one of the thread's replies.
+// The item's output / resolution. With no Deliverable yet (`!inStream`: a waiting/dropped status) it sits inside
+// `ItemFullCard`; once there is one (`inStream`, including an open `HumanCard` not currently in discussion) it
+// renders as its own `.msg.is-output` row — right below the Brief when N=0, or at the bottom of `.th-convo` after
+// pre-output discussion / yielded children, styled with the item's `--hue` bar. It is never one of the thread's replies.
 function ItemOutput({ task, item, thread, ctx, inStream }) {
   const human = item.role === 'human';
   const card = thread.card || {}, pt = card.primaryTurn, out = card.output;
@@ -344,28 +342,35 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
   const st = pt && pt.report ? 'done' : pt && pt.blocked ? 'blocked'
     : item.state === 'done' ? 'done' : storyState(item);
   const hasForm = hasCard(item), open = human && item.state !== 'done' && item.state !== 'dropped';
+  const asker = human ? askerOf(task, item) : null;
+  const askerHue = human ? ((asker && asker.role && ROLE_HUE[asker.role]) || 'var(--accent-amber)') : (ROLE_HUE[item.role] || 'var(--text-faint)');
   const rep = pt && pt.report;
   const files = rep ? entryFiles(rep).map(ctx.fileModel) : out && out.e ? entryFiles(out.e).map(ctx.fileModel) : [];
   const git = (pt && pt.git) || item.git;
   const sid = pt ? pt.sid : '';
   const rid = (rep && rep.id) || (out && out.e && out.e.id) || '';
-  const finishTs = pt && pt.finish && pt.finish.timestamp ? pt.finish.timestamp : (out && out.e && out.e.timestamp) || (rep && rep.timestamp) || 0;
+  const finishTs = open ? (item.added_at || 0) : pt && pt.finish && pt.finish.timestamp ? pt.finish.timestamp : (out && out.e && out.e.timestamp) || (rep && rep.timestamp) || 0;
   const model = pt && pt.model;
   const turns = item.turns || thread.turns.length;
   const cost = typeof item.cost_usd === 'number' && item.cost_usd > 0 ? '$' + item.cost_usd.toFixed(3) : pt && pt.cost !== null && pt.cost !== undefined ? '$' + pt.cost.toFixed(3) : '';
   const files_ = files.length || (git && (git.files || []).length) ? html`<div class="msg-attach">
     <${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${git} item=${item.key} ctx=${ctx} /></div>` : null;
-  const sp = human
+  const sp = human && open
+    ? { person: false, name: (asker && asker.role) || item.added_by || 'agent', hue: askerHue, title: (asker && asker.role) || item.added_by || 'agent' }
+    : human
     ? { person: true, name: out && out.author && !/^human$/i.test(out.author) ? out.author : 'You', title: (out && out.author) || 'human' }
     : { person: false, name: item.role || 'agent', hue: ROLE_HUE[item.role] || 'var(--text-faint)', title: model || item.role || 'agent' };
-  const wrap = (stCls, headTags, inner, stats) => {
+  const wrap = (stCls, headTags, inner, stats, chips) => {
     if (!inStream) {
       return html`<div class=${cx('msg-out', stCls)}>
         ${headTags ? html`<div class="msg-out-head">${headTags}</div>` : null}
         ${inner}
       </div>`;
     }
-    const model = { speaker: sp.person ? { ...sp, name: sp.name } : sp, cls: cx('is-output', stCls), time: finishTs ? fmtClock(finishTs) : '', timeTitle: finishTs ? fmtFull(finishTs) : '',
+    const model = { speaker: sp.person ? { ...sp, name: sp.name } : sp, cls: cx('is-output', stCls),
+      style: human ? '--out-hue: ' + askerHue : '',
+      chips: chips || null,
+      time: finishTs ? fmtClock(finishTs) : '', timeTitle: finishTs ? fmtFull(finishTs) : '',
       stats: stats || null,
       headExtra: headTags, body: inner,
       tools: sid ? [{ icon: 'copy', title: 'Copy session: ' + sid, act: 'session', onClick: () => ctx.copyText(sid) }] : null };
@@ -377,12 +382,21 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
     const text = oc ? '' : out ? (out.kind === 'turn' ? '' : out.text) : item.result;
     const proc = human ? askerProcessing(task, item) : '';
     const stats = statParts(human
-      ? [out && out.author ? 'answered by ' + out.author : '']
+      ? [out && out.author ? (card.declined || item.declined ? 'declined by ' : 'answered by ') + out.author : '']
       : [model, pt && pt.secs !== null ? pt.secs + 's' : '', cost, turns > 1 ? plural(turns, 'turn') : '']);
+    const repForQa = (out && out.e) || (text ? { summary: { title: text }, declined: !!item.declined } : item.declined ? { declined: true } : null);
+    const qa = human ? humanAnswerParts(item, repForQa) : null;
+    if (qa && qa.declined) {
+      const noteText = qa.autoSummary ? '' : String(text || '').trim();
+      return wrap('is-done is-declined', null, html`
+        <div class="th-qa-declined" data-declined="1">
+          <span class="msg-qa-chip is-declined"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Declined</b></span>
+          ${noteText ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(noteText))}></div>` : null}
+        </div>${files_}
+        ${proc ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${proc}</span></div>` : null}`, stats);
+    }
     const cm = human && hasForm ? cardModel(item) : null;
     if (cm && cm.fields.length) {
-      const repForQa = (out && out.e) || (text ? { summary: { title: text } } : null);
-      const qa = humanAnswerParts(item, repForQa);
       const noteText = qa && qa.autoSummary ? '' : String(text || '').trim();
       return wrap('is-done', null, html`
         <${HumanAnswers} fields=${cm.fields} noteText=${noteText} />${files_}
@@ -410,7 +424,7 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
     return html`<${RunningOut} t=${run} item=${item} ctx=${ctx} inStream=${inStream} sp=${sp} />`;
   }
   if (open && hasForm) {
-    return wrap('is-open', null, html`<${HumanCard} task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${true} hideGoal=${true} />`);
+    return wrap('is-open', null, html`<${HumanCard} task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${true} hideGoal=${true} />`, null, [{ label: 'asks you', cls: 'is-ask' }]);
   }
   if (open || item.waits_for) {
     return wrap('is-waiting', null, html`<div class="msg-muted">Waiting for your answer…</div>`);
@@ -439,7 +453,7 @@ function ThreadOutcome({ task, item, st, ctx }) {
   </div>`;
 }
 
-function ItemFullCard({ task, item, thread, ctx, includeOutput = true }) {
+function ItemFullCard({ task, item, thread, ctx, includeOutput = true, onShowCard = null }) {
   const human = item.role === 'human';
   const root = isThreadRoot(item);   // role-less: speaks for its creator (the planner) and reads as its thread
   const st = item.state === 'done' ? 'done' : root ? threadStoryState(task, item) : storyState(item);
@@ -448,7 +462,7 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true }) {
   const card = thread.card || {};
   const asker = human ? askerOf(task, item) : null;
   const by = root ? threadRootRole(task, item) : item.role;
-  const hue = ROLE_HUE[human ? asker.role : by] || 'var(--text-faint)';
+  const hue = human ? ((asker && asker.role && ROLE_HUE[asker.role]) || 'var(--accent-amber)') : (ROLE_HUE[by] || 'var(--text-faint)');
   const after = item.after || [];
   const decl = [];
   if (after.length) decl.push(html`<span key="after">after ${after.map((k, i) => html`<${Fragment} key=${k}>${i ? ', ' : ''}<a class="th-after" href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(k)}>${k}</a><//>`)}</span>`);
@@ -467,7 +481,8 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true }) {
       ${inp.body || inp.constraints.length || (inp.refs || []).some((r) => r && r.type !== 'file') || inp.locked.length ? html`<${Brief} inp=${inp} itemKey=${item.key} taskId=${task.id} done=${st === 'done'} ctx=${ctx} />` : null}
       ${root ? html`<${ThreadOutcome} task=${task} item=${item} st=${st} ctx=${ctx} />` : null}
       ${!root && includeOutput && (card.priorAttempts || []).length ? html`<div class="msg-priors">${card.priorAttempts.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
-      ${!root && includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}`,
+      ${!root && includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}
+      ${onShowCard ? html`<div class="msg-out is-discussing"><span class="msg-muted">Discussing in thread…</span> <button type="button" class="msg-sys-btn" data-act="show-card" onClick=${onShowCard}>Show question card</button></div>` : null}`,
   };
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
@@ -487,14 +502,15 @@ function RunningOut({ t, item, ctx, inStream, sp }) {
 }
 
 // Subthread view: Brief, Deliverable, then the conversation (docs/design/work-item-ui-unification.md §4).
-// - No Deliverable yet (planned / waiting / dropped, an open human card) or a role-less thread root: the status
-//   or HumanCard stays inline on the card (`includeOutput`).
-// - A Deliverable and no child yielded before it: the card holds the Brief only, `.th-deliverable` right below
-//   it holds the folded prior attempts and the item's own output, and `.th-convo` the replies; later replies
-//   never move the output.
-// - A child yielded before the output: the card holds the Brief only and `.th-convo` interleaves prior attempts,
-//   replies, children and the output by `seq`; a queued reply always sorts below the output. A running item
-//   with no output yet shows its live output at the bottom.
+// - No Deliverable yet (planned / waiting / dropped, or a form-less human item) or a role-less thread root: the status
+//   stays inline on the card (`includeOutput`). While a `human` form item's discussion is actively in flight (just
+//   clicked `[Discuss]` or waiting on the agent's comment turn), the form card is hidden so conversation stays clear.
+// - A Deliverable and nothing preceded it (`N = 0`): the card holds the Brief only, `.th-deliverable` right below it
+//   holds folded prior attempts and `.msg.is-output` (including an open `HumanCard` before discussion), and `.th-convo`
+//   the replies; later replies never move a settled agent output.
+// - Yielded children before an agent output, or pre-answer discussion on a `human` form item: the card holds the Brief
+//   only and `.th-convo` interleaves prior attempts, replies, children and `.msg.is-output` by `seq` — so once a
+//   comment turn finishes on an open `human` item, its `HumanCard` sits at the bottom of `.th-convo` like a report.
 // The output is never one of the `n` replies (`thread.messageCount`).
 export function ItemView({ task, item, thread, composerReason, ctx }) {
   const keys = itemsOf(task).map((i) => i.key);
@@ -502,17 +518,24 @@ export function ItemView({ task, item, thread, composerReason, ctx }) {
   const blocks = thread.discussionBlocks;
   // a thread root never has an output of its own: its steps are its thread
   const root = isThreadRoot(item);
+  const human = item.role === 'human';
+  const openForm = human && cardOpen(item);
+  const discussKey = 'discuss:' + task.id + ':' + item.key;
+  const discussDraft = openForm && blocks.length === 0 && !!expand.get(discussKey);
+  const hideOpenCard = openForm && (!!thread.commentInFlight || discussDraft);
   const isRunning = item.state !== 'done' && !root && storyState(item) === 'running';
-  const hasDeliverable = !root && (!!thread.hasOwnOutput || isRunning);
+  const hasDeliverable = !root && (!!thread.hasOwnOutput || isRunning || (openForm && !hideOpenCard));
   const card = thread.card || {};
-  // a run still working on the item's first output: that output lands after everything already said
-  const liveOutput = isRunning && !thread.hasOwnOutput;
+  // a run still working on its first output, or an open question card after discussion: lands after everything already said
+  const liveOutput = (isRunning && !thread.hasOwnOutput) || openForm;
   const outSeq = liveOutput ? Number.MAX_SAFE_INTEGER : card.outputSeq != null ? card.outputSeq : Number.MAX_SAFE_INTEGER;
-  const hasPreOutputChildren = hasDeliverable && blocks.some((b) => b.kind === 'child' && (liveOutput || (b.seq || 0) < outSeq));
+  const hasPreOutputBlocks = hasDeliverable && (human
+    ? blocks.some((b) => liveOutput || (b.seq || 0) < outSeq)
+    : blocks.some((b) => b.kind === 'child' && (liveOutput || (b.seq || 0) < outSeq)));
   const story = blocks.some((b) => b.kind === 'child') ? storyItems(task) : null;
   const priors = card.priorAttempts || [];
   let timeline = blocks;
-  if (hasPreOutputChildren) {
+  if (hasPreOutputBlocks) {
     const key = (b) => (b.kind === 'reply' && b.queued ? Math.max(b.seq || 0, outSeq + 0.5) : (b.seq || 0));
     timeline = priors.map((t) => ({ kind: 'prior', seq: (t.start && t.start.seq) || 0, turn: t }))
       .concat(blocks)
@@ -520,12 +543,13 @@ export function ItemView({ task, item, thread, composerReason, ctx }) {
     timeline = timeline.map((b, i) => Object.assign({}, b, { _ti: i }))
       .sort((a, b) => (key(a) - key(b)) || (a._ti - b._ti));
   }
-  const deliverable = hasDeliverable && !hasPreOutputChildren ? html`<div class="th-deliverable">
+  const deliverable = hasDeliverable && !hasPreOutputBlocks ? html`<div class="th-deliverable">
       ${priors.length ? html`<div class="msg-priors">${priors.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
       <${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${true} />
     </div>` : null;
   return html`<div class="th-view" key=${task.id + '/' + item.key}>
-    <${ItemFullCard} task=${task} item=${item} thread=${thread} ctx=${ctx} includeOutput=${!hasDeliverable} />
+    <${ItemFullCard} task=${task} item=${item} thread=${thread} ctx=${ctx} includeOutput=${!hasDeliverable && !hideOpenCard}
+      onShowCard=${discussDraft ? () => expand.delete(discussKey) : null} />
     ${deliverable}
     <div class="th-convo">
       ${n > 0 ? html`<${ReplyCount} n=${n} />` : null}
