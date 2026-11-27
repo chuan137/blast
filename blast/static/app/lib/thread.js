@@ -180,6 +180,8 @@ export function itemThread(task, key) {
   // a reply waits for the next attempt of either kind: a run, or a comment turn (the cursor is the last attempt)
   const lastAttempt = starts[starts.length - 1] ? { start: starts[starts.length - 1], finish: finishes[starts[starts.length - 1].id] || null } : null;
 
+  // earlier settled turns stay open while the latest one runs, and fold to one line once it settles
+  const lastSettled = !!(lastTurn && (lastTurn.finish || lastTurn.report || lastTurn.blocked));
   const blocks = [];
   turns.forEach(function(t, i) {
     const prev = i > 0 ? turns[i - 1] : null;
@@ -191,7 +193,7 @@ export function itemThread(task, key) {
       blocks.push({ kind: 'session', seq: t.start.seq, turn: t,
         label: 'turn ' + t.n + ' · ' + what + (t.kind === 'restart' ? ' · automatic restart' : '') });
     }
-    blocks.push({ kind: 'turn', seq: t.start.seq, turn: t, folded: i < turns.length - 1 });
+    blocks.push({ kind: 'turn', seq: t.start.seq, turn: t, folded: i < turns.length - 1 && lastSettled });
   });
   const replies = [];
   loose.forEach(function(e) {
@@ -230,19 +232,22 @@ export function itemThread(task, key) {
   // a RETRY after the last comment turn made it due again: the failure line has nothing left to offer
   const retried = !!lastComment && loose.some(function(r) { return r.action === 'RETRY' && r.seq > lastComment.start.seq; });
   const okComments = comments.filter(function(c) { return c.ok; });
-  // The card (what the item itself produced) and the discussion (what people and the agent said after).
-  // Primary turns: the runs before any person's reply; the last of them is the card's output, the earlier
-  // ones are its prior attempts. A turn after a reply is part of the discussion.
+  // The card (what the item itself produced) and the discussion (what people and the agent said).
+  // The primary turn is the latest run: its outcome is the Deliverable, so a rework turn's headline and form
+  // values always bind together. Earlier runs that failed (no report or block) are its prior attempts; earlier
+  // yielding runs show through their child items; earlier settled runs are messages of the discussion.
   const personReplies = replies.filter(function(r) { return !r.e.agent; });
   // a question closed by one plain (not open) reply (`blast bb reply --answer`): that is the card's answer, not a comment
   const plainAnswer = human ? personReplies.filter(function(r) { return !r.e.open && !r.reject; }).pop() || null : null;
   const firstReply = personReplies.filter(function(r) { return r !== plainAnswer; })[0] || null;
-  const primary = turns.filter(function(t) { return !firstReply || t.start.seq < firstReply.seq; });
-  const primaryTurn = primary[primary.length - 1] || null;
-  const priorAttempts = primary.slice(0, -1).filter(function(t) { return !t.yieldRec; });
-  const yieldTurns = primary.slice(0, -1).filter(function(t) { return !!t.yieldRec; });
+  const primaryTurn = lastTurn;
+  const earlier = turns.slice(0, -1);
+  const settledTurn = function(t) { return !!(t.report || t.blocked); };
+  const priorAttempts = earlier.filter(function(t) { return !t.yieldRec && !settledTurn(t); });
+  const yieldTurns = earlier.filter(function(t) { return !!t.yieldRec && !settledTurn(t); });
   const inCard = {};
-  primary.forEach(function(t) { inCard[t.n] = 1; });
+  priorAttempts.concat(yieldTurns).forEach(function(t) { inCard[t.n] = 1; });
+  if (primaryTurn) inCard[primaryTurn.n] = 1;
   // a human item's report written outside a run (the form's Submit) is its output too
   const reportRec = human ? blocks.filter(function(b) { return b.kind === 'record' && b.e.action === 'REPORT'; }).pop()
     || null : !primaryTurn ? blocks.filter(function(b) { return b.kind === 'record' && b.e.action === 'REPORT' && (!firstReply || b.seq < firstReply.seq); }).pop() || null : null;
@@ -290,9 +295,6 @@ export function itemThread(task, key) {
     : reportRec && typeof reportRec.seq === 'number' ? reportRec.seq
     : Number.MAX_SAFE_INTEGER;
   const hasTurnReply = !!(primaryTurn && (primaryTurn.report || primaryTurn.blocked));
-  // The item's own output (its Deliverable) is never one of the thread's replies: replies are only what came
-  // after it — people's replies, agent answers, yielded children — so the count goes 0 -> 1 -> 2 and a
-  // single-pass item shows no "1 reply" (docs/design/branch-routing-and-waterfall.md §3.3A).
   const hasOwnOutput = hasTurnReply || !!plainAnswer || !!reportRec || !!(item && (item.state === 'done' || item.state === 'blocked'));
   const outputTs = primaryTurn
     ? ((primaryTurn.finish && primaryTurn.finish.timestamp) || (primaryTurn.report && primaryTurn.report.timestamp) || (primaryTurn.blocked && primaryTurn.blocked.timestamp) || primaryTurn.ts || 0)
@@ -311,7 +313,15 @@ export function itemThread(task, key) {
       : reportRec ? { kind: 'report', e: reportRec.e, text: summaryText(reportRec.e.summary), author: reportRec.e.author || '', declined: !!reportRec.e.declined }
       : null };
   const discussionCount = discussionBlocks.filter(function(b) { return b.kind !== 'child' && isMessageBlock(b); }).length;
-  const messageCount = discussionBlocks.filter(isMessageBlock).length;
+  // Gmail's count: every message of the thread, the item's own settled output included — but a thread with
+  // nothing besides that output is no conversation (single-pass: 0, no divider). A role-less thread root has no
+  // output of its own; a running or open output is no message yet.
+  const otherMsg = discussionBlocks.filter(isMessageBlock).length;
+  const settledState = !!(item && (item.state === 'done' || item.state === 'blocked'));
+  const settledOut = Boolean(item && item.role) && (hasTurnReply || !!plainAnswer || !!reportRec
+    || (settledState && !(primaryTurn && !hasTurnReply)));
+  const outputInThread = otherMsg === 0 ? false : settledOut;
+  const messageCount = otherMsg === 0 ? 0 : otherMsg + (outputInThread ? 1 : 0);
   const commentRunning = lastComment && lastComment.running ? lastComment : null;
   const commentFailed = lastComment && lastComment.failure && !retried ? lastComment : null;
   const retryWaiting = retried && !!(lastComment && lastComment.failure);
@@ -321,7 +331,7 @@ export function itemThread(task, key) {
   const pendingComment = !!(lastOpenComment && (lastOpenComment.seq || 0) > lastCommentStartSeq);
   return { key: key, brief: brief, turns: turns, replies: replies, blocks: blocks, comments: comments,
     card: card, discussionBlocks: discussionBlocks, hasOwnOutput: hasOwnOutput, messageCount: messageCount,
-    childCount: childItems.length, discussionCount: discussionCount,
+    otherMsg: otherMsg, outputInThread: outputInThread, childCount: childItems.length, discussionCount: discussionCount,
     // the comment turn in flight, the failed one that is the latest attempt, the conclusion the last agent comment proposes
     commentRunning: commentRunning,
     commentFailed: commentFailed,
@@ -354,8 +364,9 @@ export function pendingLabel(reply, it) {
 // queued: those of them written while that run is still open.
 // Per item: turns, replies (people's), answers (turns after the first reply: an agent answering), pending and
 // queued replies, the people who replied (in order), when the conversation last moved (lastTs), and
-// `count`: the thread's replies, people's plus agents' answers. The item's first run is not a reply,
-// so an item that only ran has no conversation (count 0).
+// `count`: the thread's messages (itemThread's `messageCount`, Gmail-style: the settled output counts once
+// anything else is in the thread), so an item that only ran has no conversation (count 0); `outputInThread` and
+// `outputAuthor` say whether, and by whom, the output is one of them.
 export function threadCounts(task) {
   const out = {}, last = {}, finished = {}, finishOf = {};
   const roleOf = {}, agentReplies = {};
@@ -363,7 +374,7 @@ export function threadCounts(task) {
   itemsOf(task).forEach(function(it) { roleOf[it.key] = it.role; });
   itemsOf(task).forEach(function(it) {
     out[it.key] = { turns: 0, replies: 0, answers: 0, pending: 0, queued: 0, count: 0, discussionCount: 0,
-      children: [], childRunning: '', people: [], lastTs: 0, last: null,
+      children: [], childRunning: '', people: [], lastTs: 0, last: null, outputInThread: false, outputAuthor: '',
       thread: roleOf[it.key] === 'human', openReplies: 0, comments: 0 };
   });
   eventsOf(task).forEach(function(e) { if (e.action === 'AGENT_FINISHED' && e.started) { finished[e.started] = 1; finishOf[e.started] = e; } });
@@ -406,6 +417,8 @@ export function threadCounts(task) {
     // the count is the thread's own: discussion messages plus yielded child items (itemThread is the single source)
     const th = itemThread(task, k);
     c.count = th.messageCount;
+    c.outputInThread = th.outputInThread;
+    c.outputAuthor = th.card.outputAuthor;
     c.discussionCount = th.discussionCount;
     c.children = th.discussionBlocks.filter(function(b) { return b.kind === 'child'; }).map(function(b) { return b.item; });
     th.discussionBlocks.forEach(function(b) { if (b.kind === 'child' && b.ts) c.lastTs = Math.max(c.lastTs, b.ts); });

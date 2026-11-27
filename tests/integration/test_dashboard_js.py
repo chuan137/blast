@@ -632,10 +632,11 @@ const view = k => {{
 console.log(JSON.stringify({{fix: view('fix'), flaky: view('flaky'), fresh: view('fresh'), counts: threadCounts(t)}}));
 """)
     fix, flaky, fresh = res["fix"], res["flaky"], res["fresh"]
-    # turns 2 and 3 resume the same session, so neither gets a divider (its head says "turn N")
+    # turns 2 and 3 resume the same session, so neither gets a divider (its head says "turn N");
+    # earlier settled turns stay unfolded while the latest turn runs
     assert fix["blocks"] == [
-        "turn1:first:blocked:folded", "reply:",
-        "turn2:reply:done:folded", "reply:",
+        "turn1:first:blocked", "reply:",
+        "turn2:reply:done", "reply:",
         "turn3:reply:running", "reply:queued:queued · runs after this turn"]
     t1, t2, t3 = fix["turns"]
     assert t1["blocked"].startswith("test_concurrency") and t2["report"] == "Switched to shard locks" and t2["notes"] == 1
@@ -662,10 +663,10 @@ console.log(JSON.stringify({{fix: view('fix'), flaky: view('flaky'), fresh: view
     assert f2["failure"]["outcome"] == "timeout" and f3["resumeFailed"] and not f1["resumeFailed"]
     assert flaky["header"]["meta"] == "3 turns · $0.030 · session sess-f2"  # a turn that resumed nothing names no session
     assert fresh["blocks"] == ["reply:pending:waiting for its turn"] and fresh["header"]["meta"] == "0 turns"
-    # count: the thread's messages after the primary output: turn 1 (blocked) is a prior attempt, turn 2 (report)
-    # is the Deliverable, no reply; the three replies and a settled answer turn count; turn 3 is still running → 4 replies
+    # count (Gmail-style): turn 3, still running, is the Deliverable and no message yet; turn 1 (blocked) and
+    # turn 2 (report) are settled earlier turns, so they count with the three replies → 5 messages
     pick = lambda c: {k: c[k] for k in ("turns", "replies", "answers", "pending", "queued", "count", "people")}
-    assert pick(res["counts"]["fix"]) == {"turns": 3, "replies": 3, "answers": 2, "pending": 1, "queued": 1, "count": 4, "people": ["Chuan"]}
+    assert pick(res["counts"]["fix"]) == {"turns": 3, "replies": 3, "answers": 2, "pending": 1, "queued": 1, "count": 5, "people": ["Chuan"]}
     assert res["counts"]["fix"]["lastTs"] == max(e["timestamp"] for e in task["turns"][0]["entries"] + task["events"]
                                                 if e.get("item") == "fix" and e["action"] in ("HUMAN_REPLY", "AGENT_STARTED"))
     assert pick(res["counts"]["fresh"]) == {"turns": 0, "replies": 1, "answers": 0, "pending": 1, "queued": 0, "count": 1, "people": ["Chuan"]}
@@ -821,7 +822,7 @@ console.log(JSON.stringify({{
     assert res["open"]["role"] == "" and res["open"]["tag"] == ""
     # no buttons on the timeline: the thread link is the one way in (Resolve and Reject are in the thread)
     assert res["open"]["actions"] is None and res["open"]["acts"] is None and res["open"]["reply"] is True
-    assert res["open"]["thread"] == "1 reply"                    # its reply is a turn of the conversation
+    assert res["open"]["thread"] == "1 message"                  # its reply is a turn of the conversation
     assert res["done"]["ask"]["verb"] == "asked" and res["done"]["answer"] is None and "Use 10k." in res["done"]["body"]   # the legacy HUMAN_REPLY is the `↳` answer
     assert res["done"]["session"] == "cd /r && claude --resume s9"
     assert res["noBy"]["name"] == ""                                 # an older board: no asker is named
@@ -908,7 +909,7 @@ console.log(JSON.stringify({{
     assert res["status"]["text"] == "Unresolved · the agent could not answer · retry or write again"
     assert "fresh:Start fresh" in res["composer"] and res["composer"][-1] == "reply:Reply"   # a lost session offers Start fresh
     assert "resolve:Reply & resolve" in res["composer"]                                     # Reply & resolve sends at once; the note starts from the proposal
-    assert res["link"]["label"] == "4 replies"
+    assert res["link"]["label"] == "4 messages"
     assert res["link"]["last"] == {"who": "Chuan", "text": "Hello?"}
 
 
@@ -969,7 +970,7 @@ console.log(JSON.stringify({{ c: {{count: c.count, answers: c.answers, last: c.l
 """)
     # 3 replies of the person (only the first has an answer) + 1 agent comment = 4 comments
     assert res["c"]["count"] == 4 and res["c"]["answers"] == 1
-    assert res["link"]["label"] == "4 replies"
+    assert res["link"]["label"] == "4 messages"
     assert res["link"]["last"] == {"who": "Chuan", "text": "Hello?"} and res["row"] == 4
 
 
@@ -1001,7 +1002,7 @@ const th = itemThread(t, 'q');
 console.log(JSON.stringify({{ kinds: [...new Set(th.blocks.map(b => b.kind))].sort(), card: !!th.card, root: 'isRoot' in th, link: threadLink(t, itemByKey(t, 'q')).label,
   resolve: composerModel(t, itemByKey(t, 'q'), th).buttons.find(b => b.act === 'resolve').label }}));
 """)
-    assert res["kinds"] == ["comment", "reply"] and not res["root"] and res["card"] and res["link"] == "4 replies"
+    assert res["kinds"] == ["comment", "reply"] and not res["root"] and res["card"] and res["link"] == "4 messages"
     assert res["resolve"] == "Reply & resolve"
 
 
@@ -1148,9 +1149,10 @@ console.log(JSON.stringify({{
   counts: [threadCounts(t).w.count, threadCounts(t).h.count],
 }}));
 """)
-    assert res["prim"] == 2 and res["prior"] == [1] and res["out"] == "turn" and not res["isRoot"]
-    # human reply + reply turn = 2 replies: the primary report is the Deliverable, no reply (session divider is not counted)
-    assert res["disc"] == ["reply", "session:3", "turn:3"] and res["n"] == 2 and res["counts"][0] == 2
+    # the latest run (turn 3) is the Deliverable; the failed turn 1 is its prior attempt
+    assert res["prim"] == 3 and res["prior"] == [1] and res["out"] == "turn" and not res["isRoot"]
+    # Gmail-style: Turn 2 (report) + reply + the settled Turn 3 output = 3 messages (session divider is not counted)
+    assert res["disc"] == ["session:2", "turn:2", "reply"] and res["n"] == 3 and res["counts"][0] == 3
     assert res["hOut"]["kind"] == "reply" and res["hOut"]["text"] == "Use 8080" and res["hOut"]["author"] == "Chuan"
     # a question closed by one plain answer is single-pass: the answer is its card's output, not a reply
     assert res["hDisc"] == 0 and res["hN"] == 0 and res["counts"][1] == 0
@@ -1316,7 +1318,7 @@ console.log(JSON.stringify({pastKeys, story, rows, depths, parentThread: renderS
     assert res["story"]["review-2"] == "09:08 AM" and res["story"]["review-2/suite"] == "09:10 AM"
     assert res["rows"] == res["story"]
     assert res["depths"] == {"review-2": 0, "review-2/suite": 1}  # right timeline keeps indented tree
-    assert res["parentThread"]["label"] == "1 reply"  # the yielded child; the parent's own output is no reply
+    assert res["parentThread"]["label"] == "2 messages"  # the yielded child + the parent's settled output
     assert [p["name"] for p in res["parentThread"]["people"]] == ["reviewer"]
 
 
@@ -1764,8 +1766,8 @@ def _ev(n, **f):
 
 
 def test_a_single_pass_item_has_no_replies_and_grows_a_thread_on_a_reply_or_a_child():
-    """Stage A: one run, one REPORT, nothing after: 0 replies. Stage B: a person's reply or a yielded child is the
-    first reply; the item's own output never counts (0 -> 1 -> 2), and never adds the item's role as a person."""
+    """Stage A: one run, one REPORT, nothing after: 0 messages. Stage B: a person's reply or a yielded child makes it
+    a conversation, and the settled output then counts too (Gmail-style 0 -> 2), adding its author as a participant."""
     def task(extra_entries=(), extra_items=()):
         entries = [_msg(1, action="ITEM", key="w", title="Work", role="implementer", author="planner"),
                    _msg(3, action="REPORT", item="w", author="claude-implementer", summary=S("did it"))] + list(extra_entries)
@@ -1781,9 +1783,9 @@ def test_a_single_pass_item_has_no_replies_and_grows_a_thread_on_a_reply_or_a_ch
 const pick = t => {{ const th = itemThread(t, 'w'); const l = threadLink(t, itemByKey(t, 'w')); return [th.hasOwnOutput, th.messageCount, threadCounts(t).w.count, !!l, l ? l.people.map(p => p.name) : []]; }};
 console.log(JSON.stringify({{ atomic: pick({json.dumps(atomic)}), replied: pick({json.dumps(replied)}), child: pick({json.dumps(child)}) }}));
 """)
-    assert res["atomic"] == [True, 0, 0, False, []], "no fake '1 reply' micro-subthread"
-    assert res["replied"] == [True, 1, 1, True, ["Chuan"]], "the reply is the one reply; the output adds no implementer avatar"
-    assert res["child"] == [True, 1, 1, True, ["you"]], "the child is the one reply; the output adds no implementer avatar"
+    assert res["atomic"] == [True, 0, 0, False, []], "single-pass: no fake '1 message' micro-subthread"
+    assert res["replied"] == [True, 2, 2, True, ["Chuan", "implementer"]], "Output + Reply = 2 messages"
+    assert res["child"] == [True, 2, 2, True, ["you", "implementer"]], "yield child + Output = 2 messages"
 
 
 
@@ -1825,9 +1827,9 @@ console.log(JSON.stringify({{ live: out({json.dumps(live)}), done: out({json.dum
     assert live["ts"] == 10 and live["st"] == "running" and live["role"] == "planner"
     assert "the cache key" in live["body"]  # the explorer's takeaway, rendered as a lead
     assert live["diff"] == {"item": "", "files": "2 files", "added": 7, "deleted": 2}
-    assert live["label"] == "2 replies" and live["n"] == 2
+    assert live["label"] == "2 messages" and live["n"] == 2
     assert done["st"] == "done" and "Cache key fixed" in done["body"] and done["outcome"] == "pass"
-    assert done["n"] == 2, "the close REPORT is no synthetic extra reply"
+    assert done["n"] == 2, "the close REPORT is no synthetic extra message"
 
 
 def test_planner_wake_turns_fold_only_when_they_plumb_items():
