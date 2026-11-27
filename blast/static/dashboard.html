@@ -835,6 +835,12 @@
     .th-view { max-width: 760px; margin: 0 auto; user-select: text; }
     /* thread view: more air between messages */
     .th-view .msg + .msg { margin-top: 18px; }
+    /* the deliverable answers the brief card above it: set it under the brief's text column as a quote,
+       the same rule-and-indent the timeline uses between an item's title and its result */
+    .th-view .th-deliverable > .msg.is-output, .th-view .th-deliverable > .msg.is-output:hover {
+      margin-left: var(--text-x); margin-right: 0; padding-left: 12px; border-radius: 0; background: transparent; box-shadow: inset 2px 0 0 0 var(--border-medium); }
+    .th-view .th-deliverable > .msg.is-output.is-open { background: color-mix(in srgb, var(--accent-amber) 5%, transparent); }
+    .th-view .th-deliverable > .msg.is-output.is-blocked { background: color-mix(in srgb, var(--accent-amber) 9%, transparent); }
     /* the report's first line is its conclusion: a step larger, full ink; the points below sit a shade lighter */
     .th-view :is(.msg.is-output, .msg.is-turn) > .msg-main > .msg-title { margin: 2px 0 8px; font-size: 15.5px; line-height: 1.5; color: var(--text-main); }
     .th-view :is(.msg.is-output, .msg.is-turn) > .msg-main > .msg-text { color: color-mix(in srgb, var(--text-sub) 45%, var(--text-main)); }
