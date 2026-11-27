@@ -766,11 +766,49 @@
     .brief { margin-bottom: 16px; user-select: text; }
     .brief.hidden, .brief.is-item-hidden { display: none; }
     body.view-audit #task-brief, body.view-settings #task-brief { display: none; }
-    .st-h { margin: 20px 0 8px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text-faint); }
-    .st-role { margin-bottom: 4px; text-transform: capitalize; }
-    .st-file { margin: -6px 0 4px; font-family: ui-monospace, monospace; }
-    .st-ro { font-family: ui-monospace, monospace; font-size: 12.5px; color: var(--text-sub); }
-    .ts-reset { margin-left: 10px; font-size: 12px; color: var(--accent-blue, var(--text-sub)); cursor: pointer; }
+    body.view-settings #center-scroll > :has(> #view-settings) { padding: 12px 12px 40px; }
+    .st .ts-hint { color: var(--text-sub); }
+    .st-heading, .st-title { font-weight: 600; color: var(--text-main); }
+    .st-heading { font-size: 15px; }
+    .st-title { font-size: 13px; }
+    .st-group { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border-medium); }
+    .st-section { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+    .st summary { display: flex; align-items: center; gap: 9px; cursor: pointer; border-radius: 4px; }
+    .st summary::before { content: ''; width: 6px; height: 6px; margin-left: 2px; border: solid var(--text-sub); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+    .st details[open] > summary::before { transform: rotate(45deg); }
+    .st summary:hover { color: var(--text-sub); }
+    .st :is(.st-title, .st-heading) + .ts-hint { margin-top: 4px; }
+    .st-file, .st-ro { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+    .st-ro { font-size: 12px; color: var(--text-sub); text-align: right; }
+    .st .ts-row { gap: 6px 16px; padding: 7px 0; }
+    .st .ts-info { flex-basis: 150px; overflow-wrap: anywhere; }
+    .st .ts-ctl { max-width: 100%; }
+    .st .ts-hint + .ts-row { margin-top: 4px; }
+    .st-table-wrap { overflow-x: auto; margin-top: 10px; border: 1px solid var(--border-medium); border-radius: 8px; }
+    .st-roles { width: 100%; min-width: 396px; text-align: left; background: var(--bg-surface); }
+    .st-roles th, .st-roles td { padding: 5px 3px; vertical-align: top; }
+    .st-roles tr > :first-child { padding-left: 6px; }
+    .st-roles thead { background: var(--bg-elevated); color: var(--text-sub); font-size: 11px; }
+    .st-roles tbody tr { border-top: 1px solid var(--border-subtle); }
+    .st-roles tbody th { padding-top: 10px; font-size: 12px; font-weight: 600; text-transform: capitalize; }
+    .st-roles .st-model-reset { width: 38px; min-width: 38px; padding: 9px 7px 5px 4px; text-align: right; }
+    .st-empty { display: inline-block; padding-top: 4px; color: var(--text-sub); }
+    .st-control { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+    .st .ts-ctl .st-control { align-items: flex-end; }
+    .st .ts-input { height: 28px; border-color: var(--border-medium); border-radius: 6px; color-scheme: light; }
+    html.dark .st .ts-input { color-scheme: dark; }
+    .st .ts-input:disabled { color: var(--text-sub); background: var(--bg-elevated); }
+    .st .ts-input:hover:not(:disabled) { border-color: var(--text-sub); }
+    .st .ts-input:focus { border-color: var(--person); }
+    .st .is-set .ts-input { border-color: color-mix(in srgb, var(--person) 65%, var(--border-medium)); }
+    .st .ts-num { width: 96px; }
+    .st-roles .ts-input { padding-inline: 5px; }
+    .st-roles .ts-num { width: 62px; }
+    .st-roles select { width: 100px; text-overflow: ellipsis; }
+    .st .st-source { margin: 0; font-size: 11px; overflow-wrap: anywhere; }
+    .st .ts-reset { font-size: 12px; color: color-mix(in srgb, var(--accent-blue) 70%, var(--text-main)); text-decoration: underline; }
+    .st-audit { display: inline-block; margin-top: 8px; overflow-wrap: anywhere; }
+    .st :is(summary, a, .st-table-wrap):focus-visible { outline: 2px solid var(--person); outline-offset: 2px; }
     .brief-text { margin-top: 1px; font-size: 14px; line-height: 1.65; color: var(--text-body); }
     .brief-text.is-folded { max-height: 6.6em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
     .brief-goal-toggle { display: inline-flex; align-items: center; margin-top: 3px; padding: 0; border: 0; background: none;
@@ -1342,7 +1380,7 @@
         <button id="sidebar-open-btn" onclick="toggleLeftSidebar()" class="icon-btn hidden" title="Show sidebar ([)">
           <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 4.5v15"/></svg>
         </button>
-        <div class="flex items-center gap-2 min-w-0 flex-1 text-[14px]">
+        <div id="task-bar-context" class="flex items-center gap-2 min-w-0 flex-1 text-[14px]">
           <span id="task-title-text" class="bar-title truncate" onclick="if (document.body.classList.contains('item-open')) closeItem();"></span>
           <!-- Task status lives inline with the title: no extra row -->
           <!-- status, plus one short fact: progress, or the agent at work (the rest is in the tooltip) -->
@@ -1352,7 +1390,7 @@
           <!-- the open item (#<task>/<item>): " / Item title  ← Back to timeline" -->
           <span id="item-crumb" class="item-crumb hidden"></span>
         </div>
-
+        <h2 id="settings-title" class="bar-title flex-1 hidden">Settings</h2>
 
         <div id="view-menu-wrap" class="menu-wrap">
           <button id="view-menu-btn" onclick="toggleViewMenu(event)" class="icon-btn" title="View and task actions" aria-haspopup="menu" aria-expanded="false">
@@ -1408,7 +1446,7 @@
           <div id="view-thread"></div>
           <div id="view-timeline" class="hidden"></div>
           <div id="view-audit" class="hidden space-y-4"></div>
-          <div id="view-settings" class="hidden"></div>
+          <section id="view-settings" class="hidden" aria-labelledby="settings-title"></section>
           <div id="view-item" class="hidden"></div>
         </div>
       </div>
@@ -1887,9 +1925,12 @@
       if (mode === 'SETTINGS' && currentViewMode !== 'SETTINGS') viewBeforeSettings = currentViewMode;
       currentViewMode = mode;
       syncRoute();  // a reload or a shared URL stays on this page
+      const settings = mode === 'SETTINGS';
       document.body.classList.toggle('view-audit', mode === 'AUDIT');  // the audit and settings pages have no goal above them
-      document.body.classList.toggle('view-settings', mode === 'SETTINGS');
-      document.getElementById('settings-btn').classList.toggle('is-active', mode === 'SETTINGS');
+      document.body.classList.toggle('view-settings', settings);
+      document.getElementById('settings-btn').classList.toggle('is-active', settings);
+      document.getElementById('task-bar-context').classList.toggle('hidden', settings);
+      document.getElementById('settings-title').classList.toggle('hidden', !settings);
       ['thread', 'timeline', 'audit', 'settings'].forEach(function(m) {
         const on = m.toUpperCase() === mode;
         const btn = document.getElementById('mode-btn-' + m);  // the settings page has no entry in the view menu
@@ -2812,7 +2853,6 @@
     // The server-wide settings page (?view=settings); it loads and saves through /api/settings itself
     function renderSettings() {
       window.blastUI.renderSettings(document.getElementById('view-settings'), {
-        onClose: closeSettings,
         task: TASKS_DATA.find(function(t) { return t.id === currentTaskId; }) || null,
         onAudit: function() { switchViewMode('AUDIT'); },
       });

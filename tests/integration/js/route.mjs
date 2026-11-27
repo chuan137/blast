@@ -87,9 +87,18 @@ w = await open('#' + pick + '?view=settings');
 assert.equal(w.eval('currentViewMode'), 'SETTINGS', 'view=settings opens the settings page');
 assert.ok(!w.document.getElementById('view-settings').classList.contains('hidden'));
 assert.ok(w.document.getElementById('view-audit').classList.contains('hidden'));
+assert.equal(w.document.querySelector('#center-bar #settings-title:not(.hidden)').textContent, 'Settings');
+assert.ok(w.document.querySelector('#center-bar #task-bar-context.hidden'));
+assert.equal(w.document.querySelector('#center-bar [aria-label="Close settings"]'), null);
+w.document.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await settle();
+assert.equal(w.eval('currentViewMode'), 'THREAD');
+assert.ok(w.document.querySelector('#center-bar #settings-title.hidden'));
+assert.ok(w.document.querySelector('#center-bar #task-bar-context:not(.hidden)'));
 w = await open('#' + pick);
 w.document.getElementById('settings-btn').click(); await settle();
 assert.equal(w.location.hash, '#' + pick + '?view=settings', 'the gear opens the settings page and writes the URL');
+w.document.getElementById('settings-btn').click(); await settle();
+assert.equal(w.location.hash, '#' + pick, 'clicking the gear again closes settings');
 // openDiff: one route into the Changes tab. It opens a closed panel, widens it to a reading width, renders every
 // file at once (no per-file click), focuses the named file and writes source + file into the URL; reload restores it.
 w = await open('#t_plan', 1600);
