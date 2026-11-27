@@ -298,3 +298,54 @@ def test_the_changes_tab_replaces_the_worktree_line():
     html = ui_html().decode()
     assert "WORKTREE_PREFIX" not in html and "/api/worktree" not in html and "loadGitState" not in html
     assert "'/api/diff?'" in html and 'id="right-changes"' in html and "renderChanges" in html
+
+
+def _sorted_ids(tasks):
+    node = _node()
+    lib = Path(__file__).parents[2] / "blast/static/app/lib/index.js"
+    script = (f"import * as L from {json.dumps(lib.as_uri())};\n"
+              f"const ts = {json.dumps(tasks)};\nconsole.log(JSON.stringify(L.sortTasksByActivity(ts).map(t => t.id)));")
+    out = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+
+def _task(id, run, created=0, started=None, resolved=None, entry_ts=None):
+    ev = [{"action": "TASK_CREATED", "timestamp": created, "seq": 1}]
+    if started:
+        ev.append({"action": "TASK_UPDATED", "timestamp": started, "seq": 2, "changes": {"run": "running"}})
+    turns = []
+    if resolved:
+        turns = [{"entries": [{"action": "RESOLVE_TASK", "timestamp": resolved, "seq": 3}]}]
+    elif entry_ts:
+        turns = [{"entries": [{"action": "REPORT", "timestamp": entry_ts, "seq": 3}]}]
+    return {"id": id, "run": run, "events": ev, "turns": turns}
+
+
+def test_open_tasks_come_before_closed_ones():
+    got = _sorted_ids([_task("c", "closed", 1, resolved=999), _task("o", "draft", 1)])
+    assert got == ["o", "c"]
+
+
+def test_open_tasks_sort_by_start_time_with_drafts_by_creation():
+    got = _sorted_ids([
+        _task("old_run", "running", 10, started=20),
+        _task("new_draft", "draft", 50),
+        _task("new_run", "running", 5, started=60),
+        _task("paused", "paused", 1, started=30),
+    ])
+    assert got == ["new_run", "new_draft", "paused", "old_run"]
+
+
+def test_closed_tasks_sort_by_end_time_falling_back_to_last_activity():
+    got = _sorted_ids([
+        _task("a", "closed", 1, started=2, resolved=100),
+        _task("b", "closed", 1, started=2, resolved=300),
+        _task("c", "closed", 1, started=2, entry_ts=200),  # no RESOLVE_TASK: last activity
+    ])
+    assert got == ["b", "c", "a"]
+
+
+def test_ties_put_the_later_declared_task_first():
+    got = _sorted_ids([_task("a", "running", 5), _task("b", "running", 5),
+                       _task("x", "closed", 1, resolved=9), _task("y", "closed", 1, resolved=9)])
+    assert got == ["b", "a", "y", "x"]

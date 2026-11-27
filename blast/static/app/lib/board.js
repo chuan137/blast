@@ -28,10 +28,43 @@ export function taskLastActivity(t) {
   return t._last;
 }
 
+// When a task started: its first move to running (TASK_UPDATED run=running) or first run, else its
+// creation (TASK_CREATED) so a draft sorts by when it was declared
+export function taskStartTime(t) {
+  var ev = eventsOf(t), start = 0, created = 0;
+  function earlier(cur, ts) { return cur === 0 || ts < cur ? ts : cur; }
+  ev.forEach(function(e) {
+    if (typeof e.timestamp !== 'number') return;
+    if (e.action === 'TASK_CREATED') created = earlier(created, e.timestamp);
+    else if (e.action === 'TASK_UPDATED') {
+      var r = (e.changes || {}).run;
+      if (r && typeof r === 'object') r = r.to;
+      if (r === 'running') start = earlier(start, e.timestamp);
+    }
+  });
+  (t.runs || []).forEach(function(r) { if (typeof r.started_at === 'number') start = earlier(start, r.started_at); });
+  return start || created || 0;
+}
+
+// When a task ended: its newest RESOLVE_TASK, else its last activity
+export function taskEndTime(t) {
+  var end = 0;
+  entriesOf(t).forEach(function(e) {
+    if (e.action === 'RESOLVE_TASK' && typeof e.timestamp === 'number' && e.timestamp > end) end = e.timestamp;
+  });
+  return end || taskLastActivity(t);
+}
+
+// Sidebar order: open tasks first (newest start first), then closed ones (newest end first)
 export function sortTasksByActivity(tasks) {
   return tasks
-    .map(function(t, i) { return { t: t, i: i, last: taskLastActivity(t) }; })
-    .sort(function(a, b) { return (b.last - a.last) || (b.i - a.i); })  // ties: later-declared first
+    .map(function(t, i) {
+      var closed = t.run === 'closed';
+      return { t: t, i: i, closed: closed, key: closed ? taskEndTime(t) : taskStartTime(t) };
+    })
+    .sort(function(a, b) {
+      return (a.closed - b.closed) || (b.key - a.key) || (b.i - a.i);  // ties: later-declared first
+    })
     .map(function(x) { return x.t; });
 }
 
