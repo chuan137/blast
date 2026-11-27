@@ -23,6 +23,7 @@ const draw = async () => {
 await draw();
 const ok = c.querySelector('.msg.is-comment');
 assert.ok(ok, 'the agent comment is drawn as a comment');
+assert.ok(!ok.classList.contains('is-running'), 'a completed comment has no running halo');
 assert.ok(ok.querySelector('.msg-gutter .msg-avatar'), 'it has the agent avatar');
 assert.ok(!ok.classList.contains('is-person'), 'an agent, not a person');
 assert.match(ok.textContent, /Because 80 needs root\./);
@@ -50,7 +51,9 @@ assert.deepEqual(calls, ['focus', 'retry']);
 const s = task.events[2], f = task.events[3];
 task.events = [{ ...s, id: 't1#50', seq: 50, timestamp: Date.now() / 1000 - 75 }];
 await draw();
+assert.ok(c.querySelector('.msg.is-root.st-you:not(.is-running)'), 'the opening question stays static during a comment');
 const wait = c.querySelector('.msg.is-comment-run');
+assert.ok(wait.classList.contains('is-running'), 'the active comment shows the running halo');
 assert.match(wait.textContent, /working… 1m 1\ds/);
 assert.match(wait.textContent, /taking long/);
 assert.equal(wait.querySelector('.dots'), null);

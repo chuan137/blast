@@ -120,7 +120,7 @@ function Comment({ c, keys, ctx }) {
   const sp = speakerModel({ author: c.author });
   if (c.running) {
     const w = workingLine(c.startTs, Date.now() / 1000);
-    const model = { speaker: sp, compact: true, cls: 'is-comment-run', attrs: { 'data-comment': c.id },
+    const model = { speaker: sp, compact: true, cls: 'is-comment-run is-running', attrs: { 'data-comment': c.id },
       headExtra: html`<span class="msg-time">${w.text}${w.hint ? ' · ' + w.hint : ''}</span>` };
     return html`<${Message} model=${model} ctx=${ctx} />`;
   }

@@ -335,9 +335,19 @@
     .msg.is-compact .msg-avatar { border-radius: 5px; font-size: var(--fs-small); }
     .msg.st-planned .msg-avatar { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hue) 45%, transparent); opacity: .7; }
     .msg.st-dropped .msg-avatar { opacity: .4; }
-    .msg.st-running .msg-avatar, .msg.is-running .msg-avatar { animation: msg-pulse 2.4s ease-in-out infinite; }
-    @keyframes msg-pulse { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--hue) 22%, transparent); } }
-    @media (prefers-reduced-motion: reduce) { .msg.st-running .msg-avatar, .msg.is-running .msg-avatar { animation: none; } }
+    .msg:is(.st-running, .is-running):not(.is-person, .is-root) > .msg-gutter > .msg-avatar { position: relative; }
+    .msg:is(.st-running, .is-running):not(.is-person, .is-root) > .msg-gutter > .msg-avatar::after {
+      content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+      box-shadow: 0 0 0 2px var(--hue), 0 0 5px 2px color-mix(in srgb, var(--hue) 35%, transparent);
+      opacity: .5; animation: msg-halo 1.6s ease-out infinite;
+    }
+    @keyframes msg-halo {
+      from { transform: scale(1); opacity: .8; }
+      to { transform: scale(1.25); opacity: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .msg:is(.st-running, .is-running):not(.is-person, .is-root) > .msg-gutter > .msg-avatar::after { animation: none; }
+    }
     .msg-main { min-width: 0; }
     .msg-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; line-height: 20px; }
     .msg-name { min-width: 0; font-weight: 700; color: var(--hue); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
