@@ -315,19 +315,14 @@
     .msg + .msg { margin-top: 8px; }  /* room between items so each title starts a new block */
     .msg.is-cont { margin-top: 0; padding-top: 1px; padding-bottom: 1px; }
     .msg:hover { background: var(--bg-elevated); }
-    .msg.is-root, .brief.msg { background: var(--bg-elevated);
-      box-shadow: inset 0 0 0 1px var(--border-subtle); padding-top: 10px; padding-bottom: 10px; border-radius: 10px; }
+    .msg.is-root, .brief.msg { background: var(--bg-elevated); padding-top: 10px; padding-bottom: 10px; border-radius: 10px; }
     .msg.st-you:not(:has(.qc)), .msg.st-blocked { background: color-mix(in srgb, var(--accent-amber) 7%, transparent); }
     .msg.st-you:not(.is-root):not(:has(.qc)):hover, .msg.st-blocked:not(.is-root):hover { background: color-mix(in srgb, var(--accent-amber) 12%, transparent); }
     .msg.st-you:has(.qc):hover { background: transparent; }
-    /* The Deliverable pairs with the Brief card above it: same surface, plus a 3px accent bar for its outcome / asking item */
-    .msg.is-output, .msg.is-output:hover { background: var(--bg-elevated); border-radius: 10px; padding-top: 10px; padding-bottom: 10px;
-      box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--out-hue, var(--border-subtle)); }
-    .msg.is-output.is-open, .msg.is-output.is-open:hover { box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--out-hue, var(--hue, var(--accent-amber))); }
-    .msg.is-output.is-done, .msg.is-output.is-done:hover { box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--out-hue, var(--hue, var(--accent-green))); }
-    .msg.is-output.is-declined, .msg.is-output.is-declined:hover { box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--text-faint); }
-    .msg.is-output.is-blocked, .msg.is-output.is-blocked:hover { background: var(--bg-elevated); box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--accent-amber); }
-    .msg.is-output.is-running { box-shadow: inset 0 0 0 1px var(--border-subtle), inset 3px 0 0 0 var(--border-medium); }
+    /* The Deliverable pairs with the Brief card above it: same surface, no outline or edge bar; an open or blocked outcome tints the surface amber */
+    .msg.is-output, .msg.is-output:hover { background: var(--bg-elevated); border-radius: 10px; padding-top: 10px; padding-bottom: 10px; box-shadow: none; }
+    .msg.is-output.is-open, .msg.is-output.is-open:hover { background: color-mix(in srgb, var(--accent-amber) 5%, var(--bg-elevated)); }
+    .msg.is-output.is-blocked, .msg.is-output.is-blocked:hover { background: color-mix(in srgb, var(--accent-amber) 9%, var(--bg-elevated)); }
     .th-deliverable { padding-top: 8px; }
     .th-deliverable > .msg-priors { margin-left: var(--text-x); }
     .stream .msg, .stream .evt { position: relative; }
@@ -420,13 +415,16 @@
     .msg-verdict.is-warn { color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 16%, transparent); }
     /* attachments & form tags: small cards/chips under the body, never crowding the header */
     .msg-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; min-width: 0; }
-    .msg-attach, .sr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 6px; min-width: 0; }
+    .msg-attach, .sr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 16px; margin-top: 6px; min-width: 0; }
     .msg-files, .sr-files { display: contents; }
-    .msg-attach .file-link, .msg-diff, .sr-stat { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 1px 7px; border: 1px solid var(--border-subtle); border-radius: 6px;
+    .msg-diff, .sr-stat { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 1px 7px; border: 1px solid var(--border-subtle); border-radius: 6px;
       background: var(--bg-surface); font-size: var(--fs-small); line-height: 18px; color: var(--text-sub); }
+    /* attached files: a light wrapped list, not a stack of bordered chips */
+    .msg-attach .file-link { max-width: 100%; font-size: var(--fs-meta); line-height: 18px; color: var(--text-faint); }
     .msg-attach .file-link svg { width: 12px; height: 12px; }
     .msg-attach button.file-link, .msg-diff, .sr-stat { cursor: pointer; }
-    .msg-attach button.file-link:hover, .msg-diff:hover, .sr-stat:hover { color: var(--text-main); border-color: var(--text-faint); text-decoration: none; }
+    .msg-attach button.file-link:hover { color: var(--text-main); text-decoration: underline; text-underline-offset: 3px; }
+    .msg-diff:hover, .sr-stat:hover { color: var(--text-main); border-color: var(--text-faint); text-decoration: none; }
     .msg-diff:focus-visible, .sr-stat:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 1px; }
     .msg-diff, .sr-stat { font-variant-numeric: tabular-nums; }
     .sr-stat { flex-wrap: wrap; gap: 2px 8px; text-align: left; }
@@ -835,25 +833,15 @@
     .th-back .kbd, .item-crumb .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; border: 1px solid var(--border-medium); border-radius: 4px; padding: 0 4px; }
     body.item-open #task-status-pill { display: none; }
     .th-view { max-width: 760px; margin: 0 auto; user-select: text; }
-    /* thread view: open layout instead of stacked grey cards; the status keeps a thin left rule */
+    /* thread view: more air between messages */
     .th-view .msg + .msg { margin-top: 18px; }
-    .th-view .msg.is-output { --bar: var(--out-hue, var(--border-medium)); }
-    .th-view .msg.is-output.is-open { --bar: var(--out-hue, var(--hue, var(--accent-amber))); }
-    .th-view .msg.is-output.is-done { --bar: var(--out-hue, var(--hue, var(--accent-green))); }
-    .th-view .msg.is-output.is-declined { --bar: var(--text-faint); }
-    .th-view .msg.is-output.is-blocked { --bar: var(--accent-amber); }
-    .th-view .msg.is-output.is-running { --bar: var(--border-medium); }
-    .th-view .msg.is-output, .th-view .msg.is-output:hover { background: transparent; border-radius: 0; box-shadow: inset 2px 0 0 0 var(--bar); }
     /* the report's first line is its conclusion: a step larger, full ink; the points below sit a shade lighter */
     .th-view :is(.msg.is-output, .msg.is-turn) > .msg-main > .msg-title { margin: 2px 0 8px; font-size: 15.5px; line-height: 1.5; color: var(--text-main); }
     .th-view :is(.msg.is-output, .msg.is-turn) > .msg-main > .msg-text { color: color-mix(in srgb, var(--text-sub) 45%, var(--text-main)); }
     .th-view .msg-text.is-full .rich > * + * { margin-top: 10px; }
     .th-view .msg-text.is-full .rich li + li { margin-top: 8px; }
     .th-view .msg-text.is-full .rich code { padding: 1px 4px; font-size: .88em; }
-    /* attached files: a light wrapped list, not a stack of bordered chips */
-    .th-view .msg-attach { gap: 3px 16px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-subtle); }
-    .th-view .msg-attach .file-link { padding: 0; border: 0; border-radius: 0; background: none; font-size: var(--fs-meta); color: var(--text-faint); }
-    .th-view .msg-attach button.file-link:hover { color: var(--text-main); text-decoration: underline; text-underline-offset: 3px; }
+    .th-view .msg-attach { margin-top: 12px; }
     .is-amber { color: var(--accent-amber) !important; }
     .is-blue { color: var(--accent-blue) !important; }
     .is-green { color: var(--accent-green) !important; }
