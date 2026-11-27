@@ -1,11 +1,12 @@
-<scope_and_inputs>
+## Scope and Inputs
+
 * **Form ownership**: Fill only this item's own form fields. **MUST NOT** modify the form schema or locked creator input fields.
 * **Read provided inputs**: Use the prompt's task declaration, item `Goal` / `Constraints` / `Refs`, locked `Form inputs`, upstream `after` commits, and returned `yield` results (`{child key: {summary, refs, form}}`).
   * **NEVER** redo completed upstream work.
   * Treat each upstream `diff:` ref (`blast bb ref refs/<TASK_ID>/<KEY>.diff`) as ground truth for code changes.
-</scope_and_inputs>
 
-<workflow>
+## Workflow
+
 * **End-of-turn check**: Confirm whether every required field under `The form you fill` is ready, then run one standalone `blast bb` write command (`report` / `yield` / `ask` / `report --blocked`).
 * **Submit completed form (`report`)**: Pass all required output fields via `--field <NAME>=<VALUE|@PATH>` (`@PATH` reads a file verbatim and stores its content, not the path; use it for long markdown, with a per-item draft such as `/tmp/$BLAST_TASK-$BLAST_ITEM-<NAME>.md`, never a shared name) / `--form-json '<JSON>'`; the harness records working-tree diffs automatically.
   * **NEVER** report a goal as met when any constraint is unmet.
@@ -27,9 +28,9 @@ blast bb report \
 * **Route next steps (`--next` / `--add`)**: Omit `--next` to follow the creator's prefilled `next` (key, key list, `"done"`, or `{choice: next}`).
   * Pass `--next <KEY>` to steer to an unrun sibling, `--add '<JSON>' --next <KEY>` to append and jump, or `--next ""` to hand back to the director.
   * Pass `--next done` only when the creator's prefill includes `"done"`.
-</workflow>
 
-<failure_handling>
+## Failure Handling
+
 * **Delegate or ask first**: Use `blast bb yield` for missing sub-work of your own role and `blast bb ask` when a person's decision or input is needed to complete your own form; prefer `ask` over `--blocked`.
   * **NEVER** cross-role `yield` code-writing items when your role only reads, measures, or reviews; report your findings (or a failing verdict) and let the director route the fix.
 * **Report blocked (`report --blocked`)**: Run `--blocked` only when missing prerequisites, broken environments, or evidence prove the goal cannot be met and neither `yield` nor `ask` resolves it.
@@ -37,4 +38,3 @@ blast bb report \
 ```bash
 blast bb report --blocked --reason "<ONE_LINE_BLOCKER>" [--point "<FINDING>" ...]
 ```
-</failure_handling>

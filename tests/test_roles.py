@@ -238,7 +238,7 @@ def test_no_agent_prompt_points_at_the_plan_protocol():
     for role, spec in specs.items():
         c = ctx(role, "t1", {"kind": "item", "item": "x", "title": "X"}, item="x")
         sys_prompt = flag(spec.command(c), "--append-system-prompt")
-        for tag in ("<identity>", f'<role_instructions role="{role}">', "<worker_protocol>", "<board_protocol>", "<environment_and_rules>"):
+        for tag in ("<identity>", f'<role_instructions role="{role}">', "<worker_protocol>", "<board_protocol>", "## Environment and Rules"):
             assert tag in sys_prompt, (role, tag)
         for flag_name in ("--summary", "--field", "--form-json", "--next", "--attach", "blast bb yield",
                           "blast bb ask", "--blocked"):
@@ -648,7 +648,7 @@ def test_all_prompts_and_injected_envelopes_have_balanced_flat_xml():
     from blast.pipeline.stages import render_turn
     from blast.reviewer import reviewer_spec
 
-    def assert_xml(label, text, max_depth):
+    def assert_xml(label, text, max_depth, min_depth=1):
         cleaned = re.sub(r"```.*?```", "", text, flags=re.S)
         cleaned = re.sub(r"`[^`\n]+`", "", cleaned)
         stack, peak = [], 0
@@ -660,10 +660,13 @@ def test_all_prompts_and_injected_envelopes_have_balanced_flat_xml():
             else:
                 assert stack and stack[-1] == tag, (label, tag, stack)
                 stack.pop()
-        assert not stack and 1 <= peak <= max_depth, (label, peak, stack)
+        assert not stack and min_depth <= peak <= max_depth, (label, peak, stack)
 
     for p in sorted(PROMPTS.rglob("*.md")):
-        assert_xml(p.relative_to(PROMPTS).as_posix(), p.read_text(encoding="utf-8"), max_depth=1)
+        # section files are pure Markdown; XML lives only at injection (xml_section) and in the task templates
+        pure = p.name not in ("step_task.md", "plan_task.md")
+        assert_xml(p.relative_to(PROMPTS).as_posix(), p.read_text(encoding="utf-8"),
+                   max_depth=0 if pure else 1, min_depth=0 if pure else 1)
 
     for role, spec in {**{r: SPECS[r]() for r in (EXPLORER, IMPLEMENTER, CHAIR, DISCUSSANT)},
                        REVIEWER: reviewer_spec()}.items():

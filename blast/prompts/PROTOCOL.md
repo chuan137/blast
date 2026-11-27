@@ -1,11 +1,12 @@
-<environment_and_rules>
+## Environment and Rules
+
 * **Preset environment**: Omit task, item, and `--author` flags on `blast bb` commands; `BLAST_TASK`, `BLAST_AUTHOR`, `BLAST_ITEM`, and `BLAST_HOME` are preset.
 * **Standalone writes**: End each turn with one standalone `blast bb` write command.
   * **NEVER** chain write commands with `;`, `&&`, `|`, heredocs, or trailing `echo` (chaining fails permission checks).
   * **NEVER** write progress entries.
-</environment_and_rules>
 
-<read_context>
+## Read Context
+
 * **On-demand reads**: Query the board or memory only when the first prompt lacks needed details.
 
 ```bash
@@ -15,9 +16,9 @@ blast bb ref refs/<TASK_ID>/<KEY>.diff  # step recorded diff
 blast bb ref refs/<TASK_ID>/<FILE>      # attached log or doc
 blast mem query "<QUERY>"               # long-term memory
 ```
-</read_context>
 
-<workflow_actions>
+## Workflow Actions
+
 * **Delegate (`yield`)**: Delegate sub-items instead of guessing; child items inherit `parent` and default to `next: "done"`.
   * **NEVER** guess when delegation resolves uncertainty; respect the board's `max_yields` limit.
   * Resume this same session automatically with `{child key: {summary, refs, form}}` once yielded children finish.
@@ -43,14 +44,14 @@ blast bb ask "<QUESTION>"
 ```
 
 * **Follow-up replies**: Answer replies delivered to this session after a `REPORT` / block, then end with a valid role write (`report / yield / ask`, or `report --blocked`).
-</workflow_actions>
 
-<failure_handling>
+## Failure Handling
+
 * **Validation refusal (`exit code 3`)**: Read the error message, fix invalid fields or arguments, and re-run the write command in this turn; nothing was written.
 * **Yield limit or unexpected errors**: Treat board refusals (including `max_yields`) as unexecuted writes; adjust arguments, fall back to `ask` / `report`, and **NEVER** stop silently without a board write.
-</failure_handling>
 
-<output_contract>
+## Output Contract
+
 * **Summary (`--summary` / `--point`)**: Pass required one-line `--summary "<TITLE>"` (`max 160 chars`, direct takeaway) and repeatable `--point "<TEXT>"` (one detail: why, evidence, remaining work).
   * **NEVER** repeat item title, role, state, record id, or author in `--summary`.
   * **NEVER** put lists in `--summary`; move list items into `--point`.
@@ -78,4 +79,3 @@ blast bb ask "<QUESTION>"
 ```
 
 * **Stop hook**: Reply with one line (entry id and headline / decision) after the write succeeds, then stop; the Stop hook returns once if a write is still owed.
-</output_contract>
