@@ -24,10 +24,10 @@ Nov 21, 2026
 
 1. **每个工作项是一条统一的对话题（Brief + Deliverable + 回复流）**：
    - **Brief（主楼）**：工作项的建项声明（头像 + 角色/发起者 + 标题 + 目标/Brief + 约束/Refs）。
-   - **Deliverable（交付物）**：工作项自身的产出（Agent 自己的最终汇报/阻塞 `REPORT` / `BLOCKED`、`human` 项的已提交答案），由 `ItemOutput` 渲染。它**永远不是 reply**，不计入回复数，也不计入回复条的参与者头像。
-   - **回复（Replies）**：产出之外的所有后续互动——`yield` 出来的子工作项、人类评论与 Agent 后续答复。回复数随之 `0 → 1 → 2` 逐条增长，工作项自身汇报时不跳变。
-   - **主页面（Main Timeline）**只展示顶层工作项（`!parent`）：主楼（头像 + 角色 + 时间 + 标题）下方以轻量左侧竖线块（`.msg-thread-preview`）承接**两行回复预览**——第一行展示当前总结与附件/Diff，第二行展示**参与者迷你头像 + `<n> replies` 链接 + 最新时间 + 实时状态**。顶行 `.msg-head` 不再塞入 `replies` 胶囊。
-   - **Subthread View（`#<task>/<item>`）**顶部展示同一条主楼（`ItemFullCard`：Header + `Inside <parent>` + Title + Brief/Goal；尚无产出时承接等待状态或待填 `<HumanCard />`）；已有产出时，主楼正下方是 Deliverable（`.th-deliverable`：折叠的早期失败尝试 + `.msg.is-output`），再下方 `.th-convo` 以分割线 `── <n> replies ──` 引导回复。若子项在产出**之前**就已 `yield`，主楼保持紧凑（仅 Brief），`.th-convo` 按 `seq` 把早期尝试、子项、Deliverable 与之后的回复排成一条时间线（详见 §4）。
+   - **Deliverable（交付物）**：工作项自身的产出（Agent 自己的最终汇报/阻塞 `REPORT` / `BLOCKED`、`human` 项的已提交答案），由 `ItemOutput` 渲染。它取**最新一轮（latest turn）**的产出（`card.primaryTurn` = 最后一次运行）；早期失败重试折叠为 `priorAttempts`，早期已完成的轮次留在对话流中作为普通消息。当存在其他消息时，已结算的 Deliverable 本身也算一条消息（`outputInThread`），计入消息数与回复条头像；无其他消息（单次完成）时不计数。
+   - **消息（Messages，Gmail 式计数）**：产出之外的所有后续互动——`yield` 出来的子工作项、人类评论、Agent 后续答复与早期已完成的轮次（`otherMsg`）。`otherMsg === 0` 时 `messageCount = 0`；否则 `messageCount = otherMsg + (已结算 Deliverable ? 1 : 0)`。例：Turn 1 + Reply + Turn 2 = 3 条；`yield` 子项 + Output + Reply = 3 条；单次完成 = 0。
+   - **主页面（Main Timeline）**只展示顶层工作项（`!parent`）：主楼（头像 + 角色 + 时间 + 标题）下方以轻量左侧竖线块（`.msg-thread-preview`）承接**两行消息预览**——第一行展示当前总结与附件/Diff，第二行展示**参与者迷你头像 + `<n> messages` 链接（`1 message` / `N messages`，与子页分割线数字一致；`messageCount = 0` 时不显示）+ 最新时间 + 实时状态**。顶行 `.msg-head` 不再塞入消息数胶囊。
+   - **Subthread View（`#<task>/<item>`）**顶部展示同一条主楼（`ItemFullCard`：Header + `Inside <parent>` + Title + Brief/Goal；尚无产出时承接等待状态或待填 `<HumanCard />`）。`otherMsg === 0`（如单次完成）时，主楼正下方是 Deliverable（`.th-deliverable`：折叠的早期失败尝试 + `.msg.is-output`），无分割线。`otherMsg > 0`（或讨论后出现待填表单）时，主楼保持紧凑（仅 Brief），`.th-convo` 以分割线 `── <n> messages ──` 引导按 `seq` 排序的时间线：早期已完成轮次、子项、回复与最新一轮 Deliverable（`outputSeq`），排队中的回复排在 Deliverable 之后（详见 §4）。
 2. **互动项（`role: human`）按统一 Deliverable 生命周期渲染，视觉呼应发起项**：
    - **视觉同构（Report 级卡片样式）**：`HumanCard` 与 `ItemOutput` 共用同一抬升卡片表面（`var(--bg-elevated)`、10px 圆角、1px 细边框）与左侧 3px 角色色条（`--hue` 取发起提问项 `askerOf` 的角色色，如 `planner` 蓝、`explorer` 紫、`implementer` 绿；无发起 Agent 时回退琥珀色），在主时间线与子页中呼应发起提问的 item。
    - **未回答（`open`）且带表单（`hasCard(item)`）**：
@@ -38,14 +38,14 @@ Nov 21, 2026
 3. **跨视图计数绝对一致（单一事实源 `itemThread`）**：
    - `turnModel` 识别 `YIELD` 与 `resumed`：只有真正的失败重试折叠为 `priorAttempts`（不计入 `messageCount`）；正常 `yield` 挂起不当作失败重试。
    - 带 `parent` 的 `yield` 子项不作为平级顶层卡片出现在主时间线，而是与人类回复、Agent 评论统一以**扁平 `.msg` 消息**按 `seq` 时间顺序排在 Subthread 流中；**若后代子项正等待人类处理（`open` `role: human` 或活跃 `blocked`），则原地嵌入其顶层父项卡片内（`.msg-embedded`），处理完毕后自动退回父项 Subthread**；**右侧 Timeline 面板保持缩进树形（`is-nested`）作为全局大纲**。
-   - 主页底栏 `<n> replies` 与子页分割线 `── <n> replies ──` 严格取自 `itemThread(task, key).messageCount`（即 `discussionBlocks.filter(isMessageBlock).length`，不含 Deliverable），保证主页显示的数字与点进子页后看到的回复消息条数 1:1 严格一致。
+   - 主页底栏 `<n> messages` 与子页分割线 `── <n> messages ──` 严格取自 `itemThread(task, key).messageCount`（`otherMsg = discussionBlocks.filter(isMessageBlock).length`；`otherMsg === 0` 时为 `0`，否则 `otherMsg + (已结算 Deliverable ? 1 : 0)`），保证主页数字与子页分割线下已结算的 `.msg` 行数 1:1 严格一致。
 
 ---
 
 ## 3. 主页面（Main Timeline）渲染规范
 
 主页面保持单列流，**仅渲染顶层工作项（`!parent`；含顶层普通项、顶层 `role: human` 项，以及挂在某条消息下（`under`）的 `story.nested` 项），统一走 `StoryBlock`**。带 `parent` 的 `yield` 子项不单独占顶层行：
-- **进行中 / 已完成**：归属父项 Subthread，通过父项回复条 `<n> replies` 进入（若有后代子项正在执行，回复条实时提示 `<role> working…`）。
+- **进行中 / 已完成**：归属父项 Subthread，通过父项消息条 `<n> messages` 进入（若有后代子项正在执行，回复条实时提示 `<role> working…`）。
 - **待人工处理（未回答 `role: human` 或活跃 `blocked` 后代）**：嵌入渲染在对应顶层父项卡片的 `.msg-embedded` 区域内（复用同一 `StoryBlock` / `<HumanCard />`），解决后自动收起回到父项 Subthread。
 
 ### 3.1 普通 Agent 工作项（`role != 'human'`）
@@ -54,12 +54,12 @@ Nov 21, 2026
     Phase 0: remove dead actions and commands
     │ ✓ Phase 0 is done: the HOLD/RELEASE, COMPACT_SUMMARY, HARNESS_STEP...
     │ 📄 refs/t24.13-handoff.md   ± 29 files · +378 −1527
-    │ [I][R][You]  3 replies · 10:08 PM ›
+    │ [I][R][You]  3 messages · 10:08 PM ›
 ```
-- **主楼（Header + Title）**：左侧角色头像 + 角色名 + 时间（hover 显示 model / duration / cost）+ 状态标签（`blocked` / `planned` 等，进行中与已完成均不在顶行堆叠胶囊）+ 完整标题（`item.title`，可点击进入 `#<task>/<item>`）。顶行不放 `replies` 或 `working` 胶囊。
+- **主楼（Header + Title）**：左侧角色头像 + 角色名 + 时间（hover 显示 model / duration / cost）+ 状态标签（`blocked` / `planned` 等，进行中与已完成均不在顶行堆叠胶囊）+ 完整标题（`item.title`，可点击进入 `#<task>/<item>`）。顶行不放消息数或 `working` 胶囊。
 - **回复预览块（`.msg-thread-preview`，两行布局，左侧柔和竖线归组）**：
   - **第 1 行（总结 + 附件/Diff）**：`done` / `blocked` 时展示 `summary.title`（带语义表单微图标 `.msg-verdict`：`✓` / `✕` / `!`）；`running` 时展示最新进度 note 与动态 `••• working…` 标记（`.msg-wait`）；紧跟产出文件链接与 Diff 按钮（`openDiff(item)`）。
-  - **第 2 行（回复条 `.msg-replies`）**：当 `messageCount > 0` 或存在实时状态时展示——参与者迷你头像（最多 4 个）+ 蓝色 `<n> replies` 链接 + 最新回复时间 + 实时状态胶囊（如 `explorer working…` / `1 reply queued`）+ 悬停右箭头 `›`。`planned` 或 `0 replies` 且无进度 note 时不渲染空回复块。
+  - **第 2 行（回复条 `.msg-replies`）**：当 `messageCount > 0` 或存在实时状态时展示——参与者迷你头像（最多 4 个）+ 蓝色 `<n> messages`（`1 message` / `N messages`）链接 + 最新回复时间 + 实时状态胶囊（如 `explorer working…` / `1 reply queued`）+ 悬停右箭头 `›`。`planned` 或 `0 messages` 且无进度 note 时不渲染空回复块。
 - **内嵌待处理子项（`.msg-embedded`）**：若有未回答 `role: human` 或活跃 `blocked` 后代，渲染在回复预览块下方。
 
 ### 3.2 互动工作项（`role: human`，提问 / 审批 / 手工确认）
@@ -74,7 +74,7 @@ Nov 21, 2026
     ┃ ( ) Full rewrite
     ┃ [ Note (optional)…                                                     ]
     ┃ [ Submit ]   [ Decline ]   [ Discuss ]
-    [You][I]  2 replies · 10:06 PM ›
+    [You][I]  2 messages · 10:06 PM ›
 ```
 - 无进行中评论回合（`!commentInFlight`）时，在 `StoryBlock` 的输出位置直接渲染 `<HumanCard inThread=${false} hideGoal=${true} />`（采用与 `.msg.is-output` 相同的抬升底色 + 左侧 3px 发起者角色色条 `--hue`；支持 `choice` / `text` / `number` / `ref`，若子线程已有 `<resolution>` 建议值则自动预填）。若有讨论则紧接卡片下方显示 `.msg-replies`；评论回合等待/运行期间（`commentInFlight`）收起表单卡，展示讨论动态。
 - **`[Submit]`**：调用共享的 `ctx.submitForm(item.key, body)` 直接写 `REPORT`，完成后原地切为状态 B（若是带 `parent` 的子项，在父项处理完毕后退出父项 `.msg-embedded`、归位至父项 Subthread）。
@@ -94,7 +94,7 @@ Nov 21, 2026
 [I] implementer  asked  10:06 PM
     Which migration policy for TASK_SETTINGS?
     │ ✓ policy: Read-only compat
-    │ [You]  1 reply · 10:06 PM ›
+    │ [You][I]  2 messages · 10:06 PM ›
 ```
 - 表单收起，下方 `.msg-thread-preview` 展示已选答案胶囊（`.msg-qa-chip`）或 `Declined` 胶囊与用户补充说明，有讨论时展示 `.msg-replies`。已结项的 `role: human` 卡片自身只表达静态回答/拒绝结果，不再附带 `<role> processing your answer…` 动态提示——后续执行中的 Agent 状态统一由该 Agent 自身的运行卡片（如 `planner` 的 `thinking…` 或父工作项的 `working…`）单独承载。
 
@@ -102,7 +102,7 @@ Nov 21, 2026
 
 ## 4. 单独的 Subthread View（`#<task>/<item>`）渲染规范
 
-所有类型的工作项进入 `#<task>/<item>` 后共用同一结构：Brief（`ItemFullCard`）→ Deliverable（`.th-deliverable`，有产出时）→ 分割线与扁平回复流（`.th-convo`）→ 底部 Composer。
+所有类型的工作项进入 `#<task>/<item>` 后共用同一结构：Brief（`ItemFullCard`）→ 无其他消息（`otherMsg === 0`）时为 Deliverable（`.th-deliverable`），否则为分割线 `── N messages ──` 与按时间排序的扁平消息流（`.th-convo`，Deliverable 位于 `outputSeq`）→ 底部 Composer。下图为 `otherMsg > 0` 的形态；单次完成时 Deliverable 直接紧随 Brief，无分割线。
 
 ```text
 Work-item forms / Phase 0: remove dead actions…          ← Back to timeline [Esc]
@@ -112,13 +112,13 @@ Work-item forms / Phase 0: remove dead actions…          ← Back to timeline 
     Do Phase 0 of docs/design/work-item-forms-plan.md (design §6.2):           (尚无产出时才在此显示
     drop HOLD/RELEASE/COMPACT_SUMMARY/HARNESS_STEP/old debate writes...         等待状态或待填 HumanCard)
 
-┃[I] implementer  10:04 PM                                                   ← [部分 2] Deliverable (.th-deliverable)
-┃   Phase 0 is done: the HOLD/RELEASE, COMPACT_SUMMARY, HARNESS_STEP...        .msg.is-output，与 Brief 同底色，
-┃   • Removed HOLD/RELEASE...                                                  左侧 3px 结果色条；不计入回复数；
-┃   [verdict: pass]  📄 refs/t24.13-handoff.md  ± 29 files · +378 −1527        后续回复不会移动它
+  ── 3 messages ──────────────────────────────────────────────────────────    ← [部分 2+3] 消息流 (.th-convo，按 seq 排序)
+┃[I] implementer  10:04 PM                                                   ← 最新一轮 Deliverable（.msg.is-output）
+┃   Phase 0 is done: the HOLD/RELEASE, COMPACT_SUMMARY, HARNESS_STEP...        与 Brief 同底色，左侧 3px 结果色条；
+┃   • Removed HOLD/RELEASE...                                                  已结算且有其他消息，故计为 1 条，
+┃   [verdict: pass]  📄 refs/t24.13-handoff.md  ± 29 files · +378 −1527        按 outputSeq 排入时间线
 ┃   10:04 PM · sonnet-5-5 · 1 turn · 724s · $2.118 · sid 058806a8 [copy]
 
-  ── 2 replies ──────────────────────────────────────────────────────────    ← [部分 3] 回复流 (.th-convo)
 [Y] You  10:05 PM
     Can we double check if TASK_SETTINGS is still tested in test_old_boards.py?
 
@@ -146,24 +146,24 @@ Work-item forms / Phase 0: remove dead actions…          ← Back to timeline 
 ### 4.2 部分 2 与 3：Deliverable、回复流与单一计数源
 
 `itemThread(task, key)` 是卡片内容、回复流与计数的**唯一事实源**，返回：
-- `card`：主产出信息（`primaryTurn` / `output`、`priorAttempts`、`outputSeq`、`outputTs`、`outputAuthor`、`hasOwnOutput`）。
-- `hasOwnOutput`：布尔值，当工作项已有自身产出时为 `true`（`primaryTurn` 含 `report`/`blocked`、`plainAnswer`、`reportRec`，或 `item.state` 为 `done`/`blocked`）。它只决定是否展示 Deliverable，与计数无关。
+- `card`：主产出信息（`primaryTurn` 恒为**最新一次运行** `turns[turns.length - 1]`，另有 `output`、`priorAttempts`、`outputSeq`、`outputTs`、`outputAuthor`、`hasOwnOutput`、`outputInThread`）。早期失败运行进入 `priorAttempts`；早期已完成的轮次作为 `turn` 留在 `discussionBlocks` 中（最新一轮运行时展开，结算后折叠）。
+- `hasOwnOutput`：布尔值，当工作项已有自身产出时为 `true`（`primaryTurn` 含 `report`/`blocked`、`plainAnswer`、`reportRec`，或 `item.state` 为 `done`/`blocked`）。它决定是否展示 Deliverable；是否计入消息数由 `outputInThread` 决定。
 - `discussionBlocks`：按时间（`seq`）有序混排的其余回复块：
   - 直接 `yield` 子项：`child`（`c.parent === key` 且未在运行前被 `dropped`），在 `.th-convo` 中以 `.msg.is-child`（复用 `StoryBlock`）展现，点击标题可钻入 `#<task>/<child>`。
   - 人类评论/追问/打回：`reply`（作为 `human` 项最终答案的非 `open` `HUMAN_REPLY` 归入 `card.output`，以 `ItemOutput` 渲染）。
   - Agent 评论答疑回合：`comment`（运行中计时、答疑正文与 `<resolution>` 建议框、或失败重试行）。
   - 由人类回复触发的后续 Turn：`turn`（`t.kind === 'reply'`）及其 `session` 分割提示。
   - 重跑/丢弃事件（`event`）、重试耗尽提示（`exhausted`）。
-- `messageCount`：`discussionBlocks.filter(isMessageBlock).length`——Deliverable 永不计入。
+- `outputInThread` 与 `messageCount`（Gmail 式）：`otherMsg = discussionBlocks.filter(isMessageBlock).length`；`settledOut = Boolean(item && item.role) && (hasTurnReply || !!plainAnswer || !!reportRec || (settledState && !(latestTurn && !hasTurnReply)))`。`otherMsg === 0` 时 `outputInThread = false`、`messageCount = 0`；否则 `outputInThread = settledOut`，`messageCount = otherMsg + (outputInThread ? 1 : 0)`。`role: null` 线程根没有输出行，计数 = 子步骤 + 评论。
 - `discussionCount`：不含 `child` 与自身 `output` 的纯讨论消息数（供右侧 Timeline / Changes 面板使用）。
 
 **布局规则**（`ItemView`）：令 `openForm = item.role === 'human' && cardOpen(item)`，`hideOpenCard = openForm && (thread.commentInFlight || discussDraft)`，`hasDeliverable = !isThreadRoot(item) && (thread.hasOwnOutput || isRunning || (openForm && !hideOpenCard))`；对普通项令 `hasPreOutputBlocks` 为 `discussionBlocks` 中存在 `seq < outSeq` 的 `child`，对 `human` 项则为存在任何 `seq < outSeq` 的前置讨论块（待填 `openForm` 时 `outSeq = ∞`）。
 - **`!hasDeliverable`**（`planned` / `waiting` / `dropped`、无表单 `human` 项、讨论进行中的 `human` 表单项、线程根）：静态等待状态留在主楼内（讨论进行中的 `human` 表单项收起卡片）；`.th-convo` 只放回复。
-- **有 Deliverable、无前置块（`N = 0`）**：`ItemFullCard` 只放 Brief（`includeOutput = false`）；紧随其下的 `.th-deliverable` 放折叠的 `priorAttempts` 与 `<ItemOutput inStream={true} />`（含尚无讨论的待填 `.msg.is-output.is-open`、已完成问答 `HumanAnswers` 或普通 Agent 报告）；再下方 `.th-convo` 放 `ReplyCount`（`n > 0` 时）与后续回复。
-- **有前置子项或 `human` 前置讨论块**：`ItemFullCard` 保持紧凑（仅 Brief）；`.th-convo` 先渲染 `ReplyCount`（`n = messageCount`），再把 `priorAttempts`、`discussionBlocks` 与 `ItemOutput`（位于 `outSeq`）按 `seq` 排序——因此在 `human` 子线程讨论回合结束后，待填 `<HumanCard />`（`.msg.is-output.is-open`）自然沉在 `.th-convo` 时间线最下方，提交或 Decline 后原地转为 `.msg.is-output.is-done` 而不跳回顶部。排队中的回复（`b.queued`）排序键为 `max(seq, outSeq + 0.5)`；运行中尚无产出的工作项，其实时输出（`RunningOut`）位于 `.th-convo` 底部。
+- **有 Deliverable、无其他消息（`otherMsg === 0`，`messageCount = 0`）**：`ItemFullCard` 只放 Brief（`includeOutput = false`）；紧随其下的 `.th-deliverable` 放折叠的 `priorAttempts` 与 `<ItemOutput inStream={true} />`（含尚无讨论的待填 `.msg.is-output.is-open`、已完成问答 `HumanAnswers` 或普通 Agent 报告）；不渲染分割线；之后若有 `open` 表单或后续回复，则进入下一条形态。
+- **`otherMsg > 0`（或讨论后出现待填表单）**：`ItemFullCard` 保持紧凑（仅 Brief）；`.th-convo` 先渲染 `ReplyCount`（`── N messages ──`，`n = messageCount`），再把 `priorAttempts`、`discussionBlocks` 与 `ItemOutput`（位于 `outSeq`）按 `seq` 排序——因此在 `human` 子线程讨论回合结束后，待填 `<HumanCard />`（`.msg.is-output.is-open`）自然沉在 `.th-convo` 时间线最下方，提交或 Decline 后原地转为 `.msg.is-output.is-done` 而不跳回顶部。排队中的回复（`b.queued`）按序排在 `outSeq` 之后（不再使用 `max(seq, outSeq + 0.5)` 浮点技巧）；多轮返工（如 Turn 1 + Reply + Turn 2）时 Turn 1 作为已结算消息折叠在后续回复之前，Turn 2 为高亮的 Deliverable 并带自己的表单值，Turn 1 的标题不会与 Turn 2 的表单值混在一起；运行中尚无产出的工作项，其实时输出（`RunningOut`）位于 `.th-convo` 底部。
 - **样式**：`.msg.is-output` 与独立 `.qc` 共享同一套抬升卡片语言——`var(--bg-elevated)` 底色、10px 圆角、1px 淡边框，外加 3px 左侧色条（`is-open` / `human` 项取发起项角色色 `--out-hue` / `--hue`，`is-done` 取角色色/绿色，`is-declined` 取淡中性色，`is-blocked` 琥珀色，`is-running` 淡色）。
-- 当 `messageCount > 0` 时渲染分割线 `── <n> replies ──`；当 `messageCount === 0` 时不渲染分割线。
-- `threadCounts(task)` 直接以 `itemThread(task, k).messageCount` 为 `count`；主产出的作者与时间不并入 `people` 与 `lastTs`，`threadLink` 的参与者头像只来自回复人、Agent 答复与子项。主时间线保留单一的 `<n> replies` 入口（不另设子项徽标）。
+- 当 `otherMsg > 0`（`.th-convo` 存在）时渲染分割线 `── <n> messages ──`（`1 message` / `N messages`）；`messageCount === 0` 时不渲染分割线。
+- `threadCounts(task)` 直接以 `itemThread(task, k).messageCount` 为 `count`；`outputInThread` 为真时，主产出作者（`outputAuthor`）并入 `threadLink.people`（排在回复人与子项之后）；标签为 `1 message` / `N messages`。主时间线保留单一的 `<n> messages` 入口（不另设子项徽标）。
 
 ### 4.3 部分 3：底部 Composer 与实时管线状态
 
@@ -185,8 +185,8 @@ Work-item forms / Phase 0: remove dead actions…          ← Back to timeline 
 | :--- | :--- |
 | `blast/static/app/question-card.js`<br>`blast/static/app/lib/cards.js` | 1. 在现有 `HumanCard` 上新增 `inThread`（`false` 时显示 `[Discuss]` 并调 `ctx.openItem(item.key, { focus: true })`；`true` 时隐藏 `[Discuss]`）与 `hideGoal`（嵌入 `StoryBlock`/`ItemFullCard` 时不渲染 `.qc-goal`，避免重复标题/目标）。<br>2. 仅在 `open` 态渲染 `HumanCard`（`done` 态由外层卡片以 `↳` 展示回答，可精简已提交态渲染分支）。 |
 | `blast/static/app/story.js`<br>`blast/static/app/stream.js`<br>`blast/static/app/lib/models.js` | 1. `StoryBlock` 标题 `<b class="sb-title">` 改为可点击进入 `ctx.openItem(m.key)`。<br>2. `StoryBlock` 统一承接所有工作项：当 `role === 'human'` 且 `open` 且 `hasCard(item)` 时，在输出位置渲染 `<HumanCard inThread=${false} hideGoal=${true} />`；无表单且 `open` 时展示正文摘要 + `↩ Reply`；`done` 时展示 `↳` 回答（合并原 `questionModel` 对旧看板 `HUMAN_REPLY`/`RESOLVE` 回答的读取）。<br>3. `askerOf(task, it)` 兜底 `it.by \|\| it.parent \|\| ''`。<br>4. 从 `story.js`、`stream.js`、`models.js` 删除 `QuestionBlock`、`questionModel`、`PriorBlock`、`renderPriorBlock`。 |
-| `blast/static/app/item-view.js` | 1. 新增 `<ItemFullCard />`（含 `Nest`、声明抬头 `after`/`template`/`added_at`、锁定输入区、折叠的 `priorAttempts`、全状态 `↳` 输出区：主体报告 + 结构化表单字段 + `FileLinks` + Changes 按钮（`openDiff(item)`，无本地展开）+ 尾注执行与交棒 metadata，覆盖表 4.1 全部状态）。<br>2. 删除 `ItemHeader`、`Question`、`QuestionStatus`、`dockStatus` 及 `question`/`root` 三叉布局分支。<br>3. `ItemView` 按 §4.2 布局规则分三种形态：无 Deliverable 时状态留在卡片内；有 Deliverable 时 `.th-deliverable` 紧随 Brief；产出前已 `yield` 子项时在 `.th-convo` 中按 `seq` 排序。仅当 `thread.messageCount > 0` 时渲染 `<ReplyCount n={thread.messageCount} />` 分割线。 |
-| `blast/static/app/lib/thread.js` | 1. 升级 `itemThread(task, key)`：拆分 `card`（`primaryTurn`/`output`、`priorAttempts`）与 `discussionBlocks`，并直接导出 `hasOwnOutput` 与 `messageCount = discussionBlocks.filter(isMessageBlock).length`（Deliverable 不计入）；删除 `isRoot`。<br>2. 将旧看板 `human` 项的结项 `HUMAN_REPLY` 归入 `card` 输出而非 `discussionBlocks`。<br>3. `threadCounts(task)` 直接以 `itemThread(task, k).messageCount` 作为 `count`，删除并行计数器和 `- c.answered` 补丁；主产出不并入 `people` / `lastTs`。<br>4. 将 `questionStatus` 收敛为仅返回实时管线状态的 `composerStatus(it, thread, task)`（或按同一语义精简 `questionStatus` 并在 `composerModel` 中为有表单 `open` `human` 项设置 `[Comment]` 与讨论 placeholder）。 |
+| `blast/static/app/item-view.js` | 1. 新增 `<ItemFullCard />`（含 `Nest`、声明抬头 `after`/`template`/`added_at`、锁定输入区、折叠的 `priorAttempts`、全状态 `↳` 输出区：主体报告 + 结构化表单字段 + `FileLinks` + Changes 按钮（`openDiff(item)`，无本地展开）+ 尾注执行与交棒 metadata，覆盖表 4.1 全部状态）。<br>2. 删除 `ItemHeader`、`Question`、`QuestionStatus`、`dockStatus` 及 `question`/`root` 三叉布局分支。<br>3. `ItemView` 按 `otherMsg` 选择形态（`item-view.js:529`）：`otherMsg === 0` 时 Brief + `.th-deliverable`（无分割线；尚无产出时状态留在卡片内）；`otherMsg > 0`（或讨论后出现待填表单）时紧凑 Brief + `.th-convo`，按 `seq` 排序，`ItemOutput` 位于 `outputSeq`。仅当 `otherMsg > 0`（或讨论后出现待填表单）时渲染 `<ReplyCount n={thread.messageCount} />`（`── N messages ──`）分割线。 |
+| `blast/static/app/lib/thread.js` | 1. 升级 `itemThread(task, key)`：拆分 `card`（`primaryTurn`/`output`、`priorAttempts`）与 `discussionBlocks`，`primaryTurn` 绑定最新一轮，并直接导出 `hasOwnOutput`、`outputInThread` 与 Gmail 式 `messageCount`（`otherMsg === 0 → 0`，否则 `otherMsg + (outputInThread ? 1 : 0)`）；删除 `isRoot`。<br>2. 将旧看板 `human` 项的结项 `HUMAN_REPLY` 归入 `card` 输出而非 `discussionBlocks`。<br>3. `threadCounts(task)` 直接以 `itemThread(task, k).messageCount` 作为 `count`，删除并行计数器和 `- c.answered` 补丁；`outputInThread` 时主产出作者并入 `people`，标签用 `N messages`。<br>4. 将 `questionStatus` 收敛为仅返回实时管线状态的 `composerStatus(it, thread, task)`（或按同一语义精简 `questionStatus` 并在 `composerModel` 中为有表单 `open` `human` 项设置 `[Comment]` 与讨论 placeholder）。 |
 | `blast/static/dashboard.html` | 1. 抽出共享 `submitForm` 挂载到 `STREAM_CTX` 与 `ITEM_CTX`，使主时间线 `[Submit]` 直接可用。<br>2. `story.nested`（行 1881）改调 `renderStoryBlock(task, qb)`，删除行 1861 死分支 `else if (it.kind === 'prior')`。<br>3. `renderItemView`（行 2123–2133）移除 `dockStatus` 和 `thread.isRoot` 判断，Composer `status` 改调实时管线状态函数。<br>4. 补充 `ItemFullCard`（`.th-card`）样式，复用主页 `.sb-out` 的 `↳` 缩进视觉语言，并在 `.qc-foot` 补充 `[Discuss]` 次按钮样式。 |
 
 ### 5.2 显式减法清单（实施时必须删除）
@@ -199,20 +199,24 @@ Work-item forms / Phase 0: remove dead actions…          ← Back to timeline 
 
 ## 6. 验收标准（Acceptance Criteria）
 
-1. **单次完成的普通工作项（`0 replies`）**：
-   - 主页显示 1 个 `StoryBlock`（标题可点 + `↳` 输出摘要 + 文件/diff，无 `replies` 链接）。
+1. **单次完成的普通工作项（`0 messages`）**：
+   - 主页显示 1 个 `StoryBlock`（标题可点 + `↳` 输出摘要 + 文件/diff，无 `messages` 链接）。
    - 点进 `#<task>/<item>` 后，顶部是 `ItemFullCard`（抬头 + 输入区），正下方是 Deliverable（`.th-deliverable` 中的 `.msg.is-output`），不再裂成 `BRIEF — human` 与第二条 `Turn 1` 聊天记录；下方无分割线，直达 Composer。
-2. **经历自动重试但无人类回复的工作项（`Attempt 2+`, `0 replies`）**：
-   - 主页只显示 1 个 `StoryBlock`，无 `replies` 链接、无 `PriorBlock`。
-   - 点进 `#<task>/<item>` 后，早期失败 Turn 折叠在 `.th-deliverable` 内的 Deliverable 上方；下方无 `── replies ──` 分割线。
+2. **经历自动重试但无人类回复的工作项（`Attempt 2+`, `0 messages`）**：
+   - 主页只显示 1 个 `StoryBlock`，无 `messages` 链接、无 `PriorBlock`。
+   - 点进 `#<task>/<item>` 后，早期失败 Turn 折叠在 `.th-deliverable` 内的 Deliverable 上方；下方无 `── N messages ──` 分割线。
 3. **带表单的互动工作项（`role: human`, `hasCard`）**：
    - `open` 时在主页直接渲染内联 `<HumanCard />`（无重复 `.qc-goal`，带 `[Submit]` 与 `[Discuss]`）。
    - 在主页点 `[Submit]`：调用 `submitForm` 写 `REPORT`，原地收起为 `✓ <asker> asked <title>` + `↳ <回答>`。
-   - 在主页点 `[Discuss]`：跳至 `#<task>/<item>` 并聚焦底部输入框；顶部卡片输出区为同一个待填 `<HumanCard />`（无 `[Discuss]` 按钮）；评论回合产出 `<resolution>` 时自动预填，人点 `[Submit]` 完成提交；完成后子页 Brief 下方的 Deliverable 显示已提交答案，下方保留 `── <n> comments ──` 与历史讨论。
+   - 在主页点 `[Discuss]`：跳至 `#<task>/<item>` 并聚焦底部输入框；顶部卡片输出区为同一个待填 `<HumanCard />`（无 `[Discuss]` 按钮）；评论回合产出 `<resolution>` 时自动预填，人点 `[Submit]` 完成提交；完成后子页 Brief 下方的 Deliverable 显示已提交答案，下方保留 `── <n> messages ──` 与历史讨论。
 4. **无表单的 `human` 项（`!hasCard`）**：
    - 主页统一由 `StoryBlock` 渲染（无 `QuestionBlock`），点进子页由 `ItemFullCard` 展示 `Waiting for your answer…`，底部 Composer 保持 `Reply` / `Reply & resolve` / `Reject` 可用；完成后统一展示 `↳` 输出。
 5. **跨视图计数与实时状态一致**：
-   - 主页 `<n> replies` 与子页分割线 `── <n> replies ──` 均来自 `itemThread.messageCount`，在所有边界（纯回复、纯 `yield` 子项、混排）下严格相等，且工作项自身产出永不计入（单次完成为 `0`，每条后续回复 `+1`，自身汇报不跳变）；右侧 Timeline 面板保持按 `parent` 缩进（`is-nested`）且不重复计数。
+   - 主页 `<n> messages` 与子页分割线 `── <n> messages ──` 均来自 `itemThread.messageCount`，且等于分割线下已结算 `.msg` 行数（1:1）。验收场景：
+     - **Turn 1 + Reply + Turn 2 = 3 messages**：Turn 1 折叠在后续回复之上，Turn 2 为高亮 Deliverable（`.msg.is-output`）并带自己的表单值，不混入 Turn 1 标题。
+     - **`yield` 子项 + Output + Reply = 3 messages**。
+     - **单次完成 = 0**：无标签、无分割线，Deliverable 紧随 Brief。
+     - `role: null` 线程根无合成输出行，计数 = 子步骤 + 评论；右侧 Timeline 面板保持按 `parent` 缩进（`is-nested`）且不重复计数。
    - `yield` 子项仅出现在父项 Subthread（以独立 `StoryBlock` 卡片展现），不作为顶层卡片出现在主干流；待人工处理的后代（未回答 `role: human` 或活跃 `blocked`）嵌入其顶层父项卡片的 `.sb-embedded` 区域，处理完毕后自动退回父项 Subthread。
    - 底部 Composer `.cmp-top` 仅在存在实时管线状态（排队等待 Agent、预算耗尽、评论失败、重试中、已恢复）时显示提示，不显示冗余的 `Resolved` / `Dropped` / `awaiting your reply`。
 6. **测试绿灯**：更新 `tests/integration/test_dashboard_js.py`、`tests/integration/test_dashboard_dom.py`、`tests/integration/js/` 并保证全套 `uv run pytest` 通过。

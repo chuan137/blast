@@ -540,8 +540,10 @@ export function commentCount(n) { return n + (n === 1 ? ' comment' : ' comments'
 
 export function replies(n) { return n + (n === 1 ? ' reply' : ' replies'); }
 
+export function messages(n) { return n + (n === 1 ? ' message' : ' messages'); }
+
 // The line under an item once its thread has activity — replies, comments, or yielded child items
-// (Slack's rule: nothing in thread, no link): "3 replies · you, explorer", plus live status when queued or working.
+// (Gmail's count: nothing besides the output, no link): "3 messages · you, explorer", plus live status when queued or working.
 // Counts are cached on the task object (a refresh brings new objects). null: nothing in thread yet.
 // { key, label, people: [{ name, hue, person }], lastTs, note }
 export function threadLink(task, it) {
@@ -565,8 +567,13 @@ export function threadLink(task, it) {
     if (ch.role === 'human') addPerson('you', 'var(--person)', true);
     else addPerson(ch.role || 'agent', ROLE_HUE[ch.role] || 'var(--text-sub)', false);
   });
+  // the item's settled output is one of the thread's messages: its author is a participant too
+  if (c.outputInThread && c.outputAuthor) {
+    if (/^human$/i.test(c.outputAuthor) || it.role === 'human') addPerson(/^human$/i.test(c.outputAuthor) ? 'you' : c.outputAuthor, 'var(--person)', true);
+    else addPerson(c.outputAuthor, ROLE_HUE[c.outputAuthor] || 'var(--text-sub)', false);
+  }
   var q = it.role === 'human';
-  return { key: it.key, label: c.count ? replies(c.count) : '', people: people, lastTs: c.lastTs, note: note,
+  return { key: it.key, label: c.count ? messages(c.count) : '', people: people, lastTs: c.lastTs, note: note,
     last: (q || c.thread) && c.count && c.last && c.last.text ? { who: c.last.person ? (/^human$/i.test(c.last.author) ? 'you' : c.last.author) : c.last.author, text: c.last.text } : null };
 }
 

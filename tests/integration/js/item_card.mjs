@@ -24,7 +24,7 @@ const T = (task) => c.querySelector('.msg.is-root').textContent;
 const q = (sel) => c.querySelector(sel);
 
 // done agent item, one run (stage A, docs/design/branch-routing-and-waterfall.md §2): the Brief card, then its
-// Deliverable right below it — no fake '1 reply' micro-subthread; the run's numbers sit on the output head
+// Deliverable right below it — no fake '1 message' micro-subthread; the run's numbers sit on the output head
 let th = await draw(base, 'a');
 assert.equal(c.querySelectorAll('.msg.is-root').length, 1);
 assert.match(q('.msg.is-root .msg-title').textContent, /Phase 0/);
@@ -32,9 +32,10 @@ assert.match(q('.msg.is-root .msg-decl').textContent, /after init.*template impl
 assert.ok(!/brief\s*—/i.test(c.textContent), 'no chat-style BRIEF — signature');
 assert.equal(q('.th-card-in .th-card-eyebrow'), null, 'no boxed BRIEF eyebrow: goal renders plain under header');
 assert.ok(q('.msg.is-root .msg-head').compareDocumentPosition(q('.th-card-in')) & 4, 'goal body follows header');
-assert.equal(c.querySelectorAll('.msg').length, 2, 'the Brief card and its Deliverable, no reply message');
+assert.equal(c.querySelectorAll('.msg').length, 2, 'the Brief card and its Deliverable, no other message');
 assert.equal(q('.msg.is-root .msg-out'), null, 'the Brief card holds no output');
-assert.equal(th.messageCount, 0, 'a single-pass item has no replies');
+assert.equal(th.messageCount, 0, 'single-pass: 0 messages');
+assert.equal(L.threadLink({ ...base }, L.itemByKey(base, 'a')), null, 'single-pass: no timeline label either');
 assert.equal(q('.msg-divider'), null);
 assert.match(q('.th-card-in').textContent, /Do the first phase\./);
 const out = q('.th-view > .th-deliverable > .msg.is-output.is-done');
@@ -50,7 +51,7 @@ assert.match(findingsSec.querySelector('.rich-h').textContent, /Key findings/);
 assert.equal(findingsSec.querySelectorAll('ul > li > ul > li').length, 1, 'nested sub-bullets render inside top-level bullet');
 assert.equal(out.querySelector('.th-next'), null);
 
-// prior attempts fold above the Deliverable and are not counted as replies
+// prior attempts fold above the Deliverable and are not counted as messages
 th = await draw(base, 'retry');
 assert.equal(th.messageCount, 0);
 assert.equal(c.querySelectorAll('.th-deliverable > .msg-priors .th-prior').length, 1);
@@ -58,7 +59,7 @@ assert.match(q('.th-prior').textContent, /turn 1 · error/);
 assert.equal(q('.msg-divider'), null);
 assert.match(q('.th-deliverable > .msg.is-output.is-done').textContent, /Second try worked/);
 
-// blocked, waiting, dropped, running, start (0 replies): a blocked or running output is the Deliverable below the
+// blocked, waiting, dropped, running, start (0 messages): a blocked or running output is the Deliverable below the
 // Brief; a status with no output yet (waiting, dropped, not started) stays on the card
 await draw(base, 'blk');
 assert.equal(q('.msg-divider'), null);
@@ -80,34 +81,82 @@ assert.equal(q('.msg-divider'), null);
 assert.match(q('.msg.is-root .msg-out').textContent, /Waiting to start…/);
 assert.equal(q('.th-deliverable'), null);
 
-// a reply reopens a done item: turn 1's output stays put as the Deliverable while ready and during turn 2;
-// the reply is the one reply, below it
+// a reply reopens a done item (Gmail-style, docs/design/branch-routing-and-waterfall.md §2): once anything besides
+// the output is in the thread, the output moves into .th-convo as one of its N messages; the latest turn is always
+// the Deliverable, so turn 1's headline never sits over turn 2's form values
 {
-  const reopen = (state, withTurn2) => {
+  const reopen = (state, turn2) => {
     const t = JSON.parse(JSON.stringify(base));
     L.itemByKey(t, 'a').state = state;
     const ents = t.turns[0].entries;
     ents.push({ id: 't1.90', seq: 90, timestamp: 1500, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'a', summary: { title: 'Please also check B', points: [] } });
-    if (withTurn2) t.events.push({ id: 't1#91', seq: 91, timestamp: 1510, kind: 'event', action: 'AGENT_STARTED', item: 'a', role: 'implementer', author: 'claude-implementer', session_id: 's-a2', model: 'sonnet-5-5' });
+    if (turn2) t.events.push({ id: 't1#91', seq: 91, timestamp: 1510, kind: 'event', action: 'AGENT_STARTED', item: 'a', role: 'implementer', author: 'claude-implementer', session_id: 'sid123456789', resumed: true, model: 'sonnet-5-5', work: { kind: 'reply', reply: 't1.90' } });
+    if (turn2 === 'done') {
+      ents.push({ id: 't1.92', seq: 92, timestamp: 1520, kind: 'msg', action: 'REPORT', author: 'claude-implementer', item: 'a', summary: { title: 'B is checked too.', points: [] } });
+      t.events.push({ id: 't1#93', seq: 93, timestamp: 1530, kind: 'event', action: 'AGENT_FINISHED', started: 't1#91', outcome: 'ok', session_id: 'sid123456789', cost_usd: 0.2, data: {} });
+    }
     return t;
   };
-  for (const [state, turn2] of [['ready', false], ['running', true]]) {
-    const rt = await draw(reopen(state, turn2), 'a');
-    assert.equal(rt.messageCount, 1, state + ': the reply is the one reply; the output is none');
-    assert.equal(q('.msg-divider').textContent.trim(), '1 reply');
-    const o = q('.th-deliverable > .msg.is-output');
-    assert.equal(c.querySelectorAll('.th-convo .msg.is-output').length, 0, state + ': the reply does not move the output');
-    assert.ok(o.compareDocumentPosition(q('.th-convo .msg.is-reply')) & 4, state + ': the reply sits below the Deliverable');
-    assert.ok(o && o.classList.contains('is-done'), state + ': primary output stays done');
-    assert.match(o.textContent, /Phase 0 is done/, state + ': turn 1 report visible');
-    assert.ok(o.querySelector('[data-field="verdict"]'), state + ': turn 1 form values visible');
-    assert.ok(o.querySelector('.msg-head .msg-time').textContent, state + ': turn 1 timestamp visible');
-    assert.equal(o.querySelector('.msg-wait'), null, state + ': no RunningOut over the primary output');
-    assert.equal(c.querySelectorAll('.msg.is-output.is-running').length, 0, state + ': no running primary output');
-    assert.match(o.querySelector('.msg-head .msg-stats').textContent, /sonnet-5-5.*\$0\.500/, state + ': the run\'s numbers on its head');
+  const settledRows = () => [...c.querySelectorAll('.th-convo > .msg')].filter(m => !m.classList.contains('is-running'));
+  const label = (t) => L.threadLink({ ...t }, L.itemByKey(t, 'a'));
+  // ready, no turn 2 yet: Output + Reply = 2 messages; the settled turn-1 output sits above the reply
+  {
+    const t = reopen('ready', false);
+    const rt = await draw(t, 'a');
+    assert.equal(rt.messageCount, 2, 'ready: Output + Reply = 2 messages');
+    assert.equal(rt.card.primaryTurn.n, 1);
+    assert.equal(q('.msg-divider').textContent.trim(), '2 messages');
+    assert.equal(label(t).label, '2 messages', 'ready: timeline label matches the divider');
+    assert.equal(settledRows().length, 2, 'ready: N = settled rows under the divider');
+    assert.equal(q('.th-deliverable'), null, 'ready: the Brief card is compact');
+    const o = q('.th-convo > .msg.is-output.is-done');
+    assert.ok(o, 'ready: the output is in .th-convo');
+    assert.ok(o.compareDocumentPosition(q('.th-convo .msg.is-reply')) & 4, 'ready: the reply sits below the output');
+    assert.match(o.textContent, /Phase 0 is done/);
+    assert.ok(o.querySelector('[data-field="verdict"]'), 'ready: form values on the output');
+    assert.match(o.querySelector('.msg-head .msg-stats').textContent, /sonnet-5-5.*\$0\.500/, 'ready: the run\'s numbers on its head');
     o.querySelector('.msg-tools [data-act="session"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    assert.deepEqual(copied.slice(0, 1), ['sid123456789'], 'the output offers its session');
   }
-  assert.deepEqual(copied.slice(0, 1), ['sid123456789'], 'a promoted output offers its session');
+  // running turn 2: turn 1 stays unfolded above the reply, the live output is the Deliverable and no message yet
+  {
+    const t = reopen('running', 'running');
+    const rt = await draw(t, 'a');
+    assert.equal(rt.card.primaryTurn.n, 2, 'running: the latest turn is the Deliverable');
+    assert.equal(rt.messageCount, 2, 'running: Turn 1 + Reply = 2; the live output is none');
+    assert.equal(q('.msg-divider').textContent.trim(), '2 messages');
+    assert.equal(label(t).label, '2 messages');
+    assert.equal(settledRows().length, 2, 'running: N = settled rows under the divider');
+    const t1 = q('.th-convo > .msg.is-turn[data-turn="1"]');
+    assert.ok(t1 && !t1.classList.contains('is-folded'), 'running: turn 1 is unfolded while turn 2 runs');
+    assert.match(t1.textContent, /Phase 0 is done/);
+    const live = q('.th-convo > .msg.is-output.is-running');
+    assert.ok(live, 'running: the live output sits in .th-convo');
+    assert.equal(c.querySelectorAll('.msg.is-output.is-done').length, 0, 'running: no settled output over the live turn');
+    assert.ok(t1.compareDocumentPosition(q('.th-convo .msg.is-reply')) & 4 && q('.th-convo .msg.is-reply').compareDocumentPosition(live) & 4,
+      'running: Turn 1 → Reply → live output');
+  }
+  // done turn 2: Turn 1 + Reply + Turn 2 = 3 messages; turn 1 folds above the reply, turn 2 is the highlighted output
+  {
+    const t = reopen('done', 'done');
+    const rt = await draw(t, 'a');
+    assert.equal(rt.card.primaryTurn.n, 2);
+    assert.equal(rt.messageCount, 3, 'Turn1 + Reply + Turn2 = 3 messages');
+    assert.equal(L.threadCounts(t).a.count, 3);
+    assert.equal(q('.msg-divider').textContent.trim(), '3 messages');
+    assert.equal(label(t).label, '3 messages', 'timeline label matches the divider');
+    assert.deepEqual(label(t).people.map(p => p.name), ['Chuan', 'implementer'], 'the output author is a participant');
+    assert.equal(settledRows().length, 3, 'N = settled rows under the divider');
+    const t1 = q('.th-convo > .msg.is-folded[data-turn="1"]');
+    assert.ok(t1, 'turn 1 folds once turn 2 settles');
+    const o = q('.th-convo > .msg.is-output.is-done');
+    assert.ok(o, 'turn 2 is the Deliverable');
+    assert.match(o.textContent, /B is checked too/);
+    assert.ok(!/Phase 0 is done/.test(o.textContent), 'no turn-1 headline on turn 2\'s output');
+    assert.ok(o.querySelector('[data-field="verdict"]'), 'turn 2 carries the form values');
+    assert.ok(t1.compareDocumentPosition(q('.th-convo .msg.is-reply')) & 4 && q('.th-convo .msg.is-reply').compareDocumentPosition(o) & 4,
+      'Turn 1 → Reply → Turn 2 output');
+  }
 }
 
 // human items without a form: Waiting for your answer…
@@ -180,12 +229,14 @@ assert.equal(q('.qc'), null);
     return thread;
   };
   const pth = await drawSub('review');
-  assert.equal(pth.messageCount, 2, '1 yielded child + 1 human reply = 2 replies; the resumed output is none');
-  assert.equal(L.threadCounts(t).review.count, 2);
+  assert.equal(pth.messageCount, 3, 'yield child + Output + Reply = 3 messages');
+  assert.equal(L.threadCounts(t).review.count, 3);
+  assert.equal(L.threadLink(t, L.itemByKey(t, 'review')).label, '3 messages', 'timeline label matches the divider');
+  assert.equal(c.querySelectorAll('.th-convo > .msg').length, 3, 'N = settled rows under the divider');
   assert.equal(q('.th-deliverable'), null, 'a child yielded before the output: the Brief card stays compact');
   assert.equal(q('.th-nest'), null, 'parent card does not repeat child list in Nest');
   assert.equal(q('.th-prior'), null, 'a normal YIELD turn is not mislabeled as a failed priorAttempt');
-  assert.equal(q('.msg-divider').textContent.trim(), '2 replies');
+  assert.equal(q('.msg-divider').textContent.trim(), '3 messages');
   const childEl = q('.msg.is-child[data-child="review/verify"]');
   assert.ok(childEl && childEl.querySelector('.msg-gutter'), 'yielded child renders as a flat .msg row');
   assert.match(childEl.querySelector('a.msg-title').textContent, /Rerun t44 tests/);
@@ -206,7 +257,7 @@ assert.equal(q('.qc'), null);
   assert.match(q('.th-nest').textContent, /Inside.*Review cost fix/);
 }
 // a role-less thread root (stage C): the planner's card with its thread's takeaway and rolled-up diff, no output
-// of its own; its steps are its replies
+// of its own; its steps are its messages
 {
   const t = { id: 't66', run: 'running', files: [], events: [],
     runs: [{ item: 'ex', role: 'explorer', author: 'e', started_at: 10, finished_at: 12, outcome: 'ok', active: false }],
@@ -230,7 +281,8 @@ assert.equal(q('.qc'), null);
   assert.match(q('.msg.is-root .msg-out.is-thread').textContent, /cache key is stale/);
   assert.match(q('.msg.is-root .msg-out.is-thread .msg-diff').textContent, /1 file.*\+3.*−1/);
   assert.equal(c.querySelectorAll('.msg.is-output').length, 0, 'no synthetic output row');
-  assert.equal(q('.msg-divider').textContent.trim(), '2 replies');
+  assert.equal(q('.msg-divider').textContent.trim(), '2 messages');
+  assert.equal(L.threadLink(t, L.itemByKey(t, 'th')).label, '2 messages');
 }
 // a running item that yielded a child: compact card, the live output at the bottom of .th-convo; a reply queued
 // during the run sorts below the output
@@ -286,7 +338,8 @@ assert.equal(q('.qc'), null);
   const wt = await draw(t, 'w');
   const rb = wt.discussionBlocks.find(b => b.kind === 'reply');
   assert.ok(rb.queued && rb.seq < wt.card.outputSeq, 'the reply was written during the run that wrote the output');
-  assert.equal(wt.messageCount, 2);
+  assert.equal(wt.messageCount, 3, 'child + Output + queued Reply = 3 messages');
+  assert.equal(q('.msg-divider').textContent.trim(), '3 messages');
   assert.equal(q('.th-deliverable'), null);
   const out2 = q('.th-convo > .msg.is-output.is-done');
   assert.ok(out2, 'the output sits in .th-convo');

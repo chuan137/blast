@@ -38,8 +38,8 @@ assert.ok(card, 'the form card is drawn on the main timeline');
 assert.equal(card.querySelector('.qc-goal'), null, 'no duplicate goal line');
 assert.ok(card.querySelector('.qc-foot .qc-submit') && card.querySelector('.qc-foot .qc-decline') && card.querySelector('.qc-foot .qc-discuss'), '[Submit], [Decline], and [Discuss]');
 assert.match(sb.getAttribute('style') || '', /--hue:/, 'StoryBlock sets --hue from the asking role for the card highlight');
-assert.match(sb.querySelector('.msg-replies .msg-reply-count').textContent, /2 replies/, 'the replies bar uses itemThread.messageCount');
-assert.equal(model(task, 'q').thread.label, '2 replies');
+assert.match(sb.querySelector('.msg-replies .msg-reply-count').textContent, /2 messages/, 'the replies bar uses itemThread.messageCount');
+assert.equal(model(task, 'q').thread.label, '2 messages');
 assert.equal(L.itemThread(task, 'q').messageCount, 2);
 
 // the title opens the item's thread
@@ -100,7 +100,7 @@ delete legacy._threadCounts;
 legacy.items[0].state = 'done'; legacy.items[0].stored = 'done'; legacy.items[0].waits_for = null;
 legacy.turns[0].entries.push({ id: 't1.2', seq: 2, timestamp: 1010, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'p', summary: { title: 'Yes, drop it.', points: [] } });
 sb = await draw(legacy, 'p');
-// answered once: the answer is the card's output, inline (single-pass: no '1 reply' micro-subthread)
+// answered once: the answer is the card's output, inline (single-pass: no '1 message' micro-subthread)
 assert.match(sb.querySelector('.msg-text').textContent, /Yes, drop it/);
 assert.equal(sb.querySelector('.msg-replies'), null);
 assert.match(sb.querySelector('.msg-head').textContent, /planner.*asked/);
@@ -169,7 +169,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const s = L.storyItems(ytask);
   assert.deepEqual(s.past.concat(s.future).filter(x => x.kind === 'block').map(x => x.it.key), ['review'], 'only top-level item appears on main stream');
   const rev = await draw(ytask, 'review');
-  assert.match(rev.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /1 reply/);
+  assert.match(rev.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /1 message/);
   assert.equal(rev.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note').textContent, 'explorer working…');
   const emb = rev.querySelector('.msg-embedded');
   assert.ok(emb && emb.querySelector('.qc[data-card="review/verify/ask"]'), 'open human descendant embeds inside top-level ancestor');
@@ -220,8 +220,8 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const revDone = await draw(ydone, 'review');
   assert.equal(revDone.querySelector('.msg-embedded'), null, 'answered descendant is no longer embedded');
   assert.equal(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note'), null, 'no working note once child is done');
-  // zero jump: the reviewer's own output on finishing is no reply, the count stays at its one child
-  assert.match(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /1 reply/);
+  // Gmail-style: once the reviewer settles, its own output joins its one child as a message (child + Output = 2)
+  assert.match(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /2 messages/);
 }
 // ChangesCard lifecycle: Attention Needed -> inline commit message -> Processing -> Result
 {

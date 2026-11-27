@@ -36,7 +36,7 @@ assert.ok(c.querySelector('.th-convo .msg.is-comment').compareDocumentPosition(o
 assert.match(outOpen.getAttribute('style') || '', /--out-hue:/, 'card style echoes the asking item hue');
 assert.equal(card.querySelector('.qc-discuss'), null, 'in its own thread there is no Discuss');
 assert.ok(card.querySelector('.qc-decline'), 'Decline button is offered on the card');
-assert.match(c.querySelector('.msg-divider').textContent, /^2 replies$/, 'a human item counts items in thread');
+assert.match(c.querySelector('.msg-divider').textContent, /^2 messages$/, 'a human item counts items in thread');
 assert.deepEqual([...card.querySelectorAll('.qc-f')].map(f => f.dataset.type), ['choice', 'number', 'ref', 'text']);   // the note box is last
 const submit = card.querySelector('.qc-submit');
 

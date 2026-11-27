@@ -17,7 +17,7 @@ import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
   formTone, speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard, cardOpen, cardModel, humanAnswerParts,
-  storyItems, renderStoryBlock, replies as replyLabel, summaryText, summaryTitle, summaryPoints, entriesOf, lastOf,
+  storyItems, renderStoryBlock, messages as messageLabel, summaryText, summaryTitle, summaryPoints, entriesOf, lastOf,
   isThreadRoot, threadRootRole, threadStoryState, threadTakeaway,
 } from './lib/index.js';
 
@@ -141,9 +141,9 @@ function Comment({ c, keys, ctx }) {
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
-// Slack's divider above a thread's replies: "4 replies" and a rule
+// Gmail's divider above a thread's messages: "── 4 messages ──"
 function ReplyCount({ n }) {
-  return html`<div class="msg-divider"><span>${replyLabel(n)}</span></div>`;
+  return html`<div class="msg-divider"><span>${messageLabel(n)}</span></div>`;
 }
 
 function Record({ e, ctx }) {
@@ -332,13 +332,14 @@ function ChildMessage({ task, item, blk, ctx }) {
 
 // The item's output / resolution. With no Deliverable yet (`!inStream`: a waiting/dropped status) it sits inside
 // `ItemFullCard`; once there is one (`inStream`, including an open `HumanCard` not currently in discussion) it
-// renders as its own `.msg.is-output` row — right below the Brief when N=0, or at the bottom of `.th-convo` after
-// pre-output discussion / yielded children, styled with the item's `--hue` bar. It is never one of the thread's replies.
+// renders as its own `.msg.is-output` row — right below the Brief when nothing else is in the thread, or at its
+// `outputSeq` place in `.th-convo`, styled with the item's `--hue` bar. It binds the latest turn (`card.primaryTurn`),
+// so a rework turn's headline and form values come together; once settled it is one of the thread's N messages.
 function ItemOutput({ task, item, thread, ctx, inStream }) {
   const human = item.role === 'human';
   const card = thread.card || {}, pt = card.primaryTurn, out = card.output;
-  // the primary turn's own outcome wins over the item's state: a reply reopens the item (ready/running) without
-  // un-doing turn 1's output
+  // the latest turn's own outcome wins over the item's state: a reply reopens the item (ready/running) without
+  // un-doing that turn's output
   const st = pt && pt.report ? 'done' : pt && pt.blocked ? 'blocked'
     : item.state === 'done' ? 'done' : storyState(item);
   const hasForm = hasCard(item), open = human && item.state !== 'done' && item.state !== 'dropped';
@@ -501,13 +502,13 @@ function RunningOut({ t, item, ctx, inStream, sp }) {
 // - No Deliverable yet (planned / waiting / dropped, or a form-less human item) or a role-less thread root: the status
 //   stays inline on the card (`includeOutput`). While a `human` form item's discussion is actively in flight (just
 //   clicked `[Discuss]` or waiting on the agent's comment turn), the form card is hidden so conversation stays clear.
-// - A Deliverable and nothing preceded it (`N = 0`): the card holds the Brief only, `.th-deliverable` right below it
-//   holds folded prior attempts and `.msg.is-output` (including an open `HumanCard` before discussion), and `.th-convo`
-//   the replies; later replies never move a settled agent output.
-// - Yielded children before an agent output, or pre-answer discussion on a `human` form item: the card holds the Brief
-//   only and `.th-convo` interleaves prior attempts, replies, children and `.msg.is-output` by `seq` — so once a
-//   comment turn finishes on an open `human` item, its `HumanCard` sits at the bottom of `.th-convo` like a report.
-// The output is never one of the `n` replies (`thread.messageCount`).
+// - A Deliverable and no other message (`otherMsg = 0`): the card holds the Brief only and `.th-deliverable` right
+//   below it holds folded prior attempts and `.msg.is-output` (including an open `HumanCard` before discussion);
+//   no divider.
+// - Any other message (replies, earlier settled turns, children, comments), or an open form after discussion: the
+//   card holds the Brief only and `.th-convo` opens with `── N messages ──`, then interleaves prior attempts, the
+//   discussion and `.msg.is-output` by `seq` (queued replies after the output) — Turn 1 folds above the follow-up
+//   reply, the latest turn is the Deliverable. N (`thread.messageCount`) counts the settled output too.
 export function ItemView({ task, item, thread, composerReason, ctx }) {
   const keys = itemsOf(task).map((i) => i.key);
   const n = thread.messageCount;
@@ -525,19 +526,19 @@ export function ItemView({ task, item, thread, composerReason, ctx }) {
   // a run still working on its first output, or an open question card after discussion: lands after everything already said
   const liveOutput = (isRunning && !thread.hasOwnOutput) || openForm;
   const outSeq = liveOutput ? Number.MAX_SAFE_INTEGER : card.outputSeq != null ? card.outputSeq : Number.MAX_SAFE_INTEGER;
-  const hasPreOutputBlocks = hasDeliverable && (human
-    ? blocks.some((b) => liveOutput || (b.seq || 0) < outSeq)
-    : blocks.some((b) => b.kind === 'child' && (liveOutput || (b.seq || 0) < outSeq)));
+  const hasPreOutputBlocks = hasDeliverable && (thread.otherMsg > 0 || (openForm && blocks.length > 0));
   const story = blocks.some((b) => b.kind === 'child') ? storyItems(task) : null;
   const priors = card.priorAttempts || [];
   let timeline = blocks;
   if (hasPreOutputBlocks) {
-    const key = (b) => (b.kind === 'reply' && b.queued ? Math.max(b.seq || 0, outSeq + 0.5) : (b.seq || 0));
+    const queuedReply = (b) => b.kind === 'reply' && b.queued;
+    const key = (b) => (queuedReply(b) ? Math.max(b.seq || 0, outSeq) : (b.seq || 0));
+    const rank = (b) => (queuedReply(b) ? 2 : b.kind === 'output' ? 1 : 0);
     timeline = priors.map((t) => ({ kind: 'prior', seq: (t.start && t.start.seq) || 0, turn: t }))
       .concat(blocks)
       .concat([{ kind: 'output', seq: outSeq }]);
     timeline = timeline.map((b, i) => Object.assign({}, b, { _ti: i }))
-      .sort((a, b) => (key(a) - key(b)) || (a._ti - b._ti));
+      .sort((a, b) => (key(a) - key(b)) || (rank(a) - rank(b)) || (a._ti - b._ti));
   }
   const deliverable = hasDeliverable && !hasPreOutputBlocks ? html`<div class="th-deliverable">
       ${priors.length ? html`<div class="msg-priors">${priors.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}

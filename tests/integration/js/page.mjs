@@ -145,7 +145,7 @@ if (spec) {
   assert.equal(you.querySelector('.msg-tools'), null, 'and no second reply button');
   const btn = you.querySelector('.msg-main');
   const replyCount = you.querySelector('.msg-replies .msg-reply-count');
-  assert.ok(!replyCount || /^\d+ repl(y|ies)$/.test(replyCount.textContent.trim()), 'a waiting item shows its reply count in the reply bar, or none yet');
+  assert.ok(!replyCount || /^\d+ messages?$/.test(replyCount.textContent.trim()), 'a waiting item shows its message count in the reply bar, or none yet');
   const k = you.dataset.eid.replace('item:', '');
   btn.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
   assert.equal(w.location.hash, '#t_plan/' + k, 'the item thread opens');
