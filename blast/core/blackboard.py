@@ -611,8 +611,8 @@ class BlackboardMixin:
     def record_merge(self, task: str, commit: str, *, base: str = "", branch: str = "",
                      from_sha: str = "", author: str = "harness") -> Optional[str]:
         """Record the commit that merged ``task``'s branch (a TASK_UPDATED event with ``merge``),
-        so its diff stays readable from git after the worktree is gone. Written once: None, and
-        nothing written, when a merge is already recorded. Takes no turn, never reopens the task."""
+        so its diff stays readable from git after the worktree is gone. A merge with a new commit
+        replaces the recorded one; the same commit again writes nothing (None). Takes no turn, never reopens the task."""
         if not isinstance(commit, str) or not commit.strip():
             raise ValueError("commit must be a non-empty string")
         with self._open_board(task) as f:
@@ -621,7 +621,8 @@ class BlackboardMixin:
                 state = self._load_for_write(f, task)
                 if task not in state["tasks"]:
                     raise ValueError(f"unknown task {task!r}")
-                if state["tasks"][task].get("merge"):
+                prev = state["tasks"][task].get("merge")
+                if prev and prev.get("commit") == commit.strip():
                     return None
                 merge = {"commit": commit.strip(), "from": from_sha or None, "base": base or None,
                          "branch": branch or None}

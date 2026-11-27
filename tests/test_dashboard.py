@@ -1171,6 +1171,33 @@ def test_dirty_worktree_beats_an_inferred_commit(git_project):
     assert gitstate.task_total([str(root)], "t1")["source"] == "worktree"
 
 
+def test_second_round_after_merge_shows_live_worktree_then_latest_commit(git_project):
+    from blast.harness import gitstate
+    _, root = git_project
+    wt = root / ".worktrees" / "t1"
+    _sh(root, "worktree", "add", "-b", "blast/t1", str(wt), "HEAD")
+    (wt / "b.txt").write_text("b\n")
+    _sh(wt, "add", "."), _sh(wt, "commit", "-m", "work")
+    _sh(root, "merge", "--no-ff", "-m", "merge 1", "blast/t1")
+    rec1 = {"commit": _sh_out(root, "rev-parse", "HEAD")}
+    tot = gitstate.task_total([str(root)], "t1", rec1)
+    assert tot["source"] == "commit" and tot["commit"] == rec1["commit"]
+    # dirty second round: live diff beats the recorded commit
+    (wt / "late.txt").write_text("l\n")
+    tot = gitstate.task_total([str(root)], "t1", rec1)
+    assert tot["source"] == "worktree" and "late.txt" in {f["path"] for f in tot["files"]}
+    # committed (ahead > 0, clean): still live
+    _sh(wt, "add", "."), _sh(wt, "commit", "-m", "round 2")
+    tot = gitstate.task_total([str(root)], "t1", rec1)
+    assert tot["source"] == "worktree" and tot["ahead"] > 0 and not tot["dirty"]
+    # merge again, record it: the newest commit shows
+    _sh(root, "merge", "--no-ff", "-m", "merge 2", "blast/t1")
+    rec2 = {"commit": _sh_out(root, "rev-parse", "HEAD")}
+    tot = gitstate.task_total([str(root)], "t1", rec2)
+    assert tot["source"] == "commit" and tot["commit"] == rec2["commit"]
+    assert "late.txt" in {f["path"] for f in tot["files"]}
+
+
 def test_zero_commit_branch_with_removed_worktree_has_no_merge(git_project):
     from blast.harness import gitstate
     _, root = git_project
@@ -1283,3 +1310,27 @@ def test_items_view_rolls_up_a_thread_roots_diff_and_terminal_verdict():
     assert by["th"]["thread_git"] == {"files": ["a.py", "b.py"], "added": 5, "deleted": 1, "steps": 2}
     assert by["th"]["thread_verdict"] == "fail" and by["th"]["git"] is None
     assert "thread_git" not in by["fix"] and "thread_git" not in by["solo"]
+
+
+def test_second_merge_replaces_the_recorded_merge(git_project):
+    from blast.dashboard import merge_task_action
+    from blast.harness import gitstate
+    srv, root = git_project
+    project = (Project(id="demo", dir=srv.home / "projects" / "demo", roots=[str(root)]))
+    wt = root / ".worktrees" / "t1"
+    _sh(root, "worktree", "add", "-b", "blast/t1", str(wt), "HEAD")
+    (wt / "b.txt").write_text("b\n")
+    rec1 = merge_task_action(project, "t1", message="round 1", keep_worktree=True)
+    (wt / "c2.txt").write_text("round2\n")
+    rec2 = merge_task_action(project, "t1", message="round 2", keep_worktree=True)
+    assert rec1["commit"] != rec2["commit"]
+    merges = [e["changes"]["merge"] for e in _board(srv) if (e.get("changes") or {}).get("merge")]
+    assert [m["commit"] for m in merges] == [rec1["commit"], rec2["commit"]]
+    from blast.core import BlastEngine
+    eng = BlastEngine(srv.home, project="demo")
+    recorded = eng.get_blackboard_state()["tasks"]["t1"]["merge"]
+    assert recorded["commit"] == rec2["commit"]
+    tot = gitstate.task_total([str(root)], "t1", recorded)
+    assert tot["commit"] == rec2["commit"] and "c2.txt" in {f["path"] for f in tot["files"]}
+    assert eng.record_merge("t1", rec2["commit"]) is None  # same commit: no new record
+    assert len([e for e in _board(srv) if (e.get("changes") or {}).get("merge")]) == 2

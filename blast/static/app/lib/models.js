@@ -300,13 +300,14 @@ export function resultDiff(task, total) {
   var ahead = hasTotal ? (total.ahead || 0) : 0;
   var head = (hasTotal && total.head) || '';
   var base = (hasTotal && total.base) || (task.merge && task.merge.base) || 'main';
-  var mergedCommit = (task.merge && task.merge.commit) || (hasTotal && total.source === 'commit' && total.commit) || '';
+  var live = hasTotal && total.source === 'worktree';  // a second round: the live diff beats an old merge record
+  var mergedCommit = live ? '' : (task.merge && task.merge.commit) || (hasTotal && total.source === 'commit' && total.commit) || '';
   if (hasTotal && Array.isArray(total.files) && (!total.source || total.source !== 'none')) {
     var files = total.files.map(function(f) {
       return { path: f.path, status: f.binary ? 'binary' : f.status || 'modified', added: f.added || 0, deleted: f.deleted || 0 };
     });
     return { files: files, added: total.added || 0, deleted: total.deleted || 0, branch: total.branch || '', base: base,
-      state: total.source === 'commit' ? 'merged' : GIT_STATE[total.state] || '',
+      state: total.source === 'commit' ? 'merged' : live ? 'unmerged' : GIT_STATE[total.state] || '',
       dirty: dirty, uncommitted: uncommitted, ahead: ahead, head: head, commit: mergedCommit, loading: false };
   }
   // Step diffs are cumulative on a worktree: take the latest non-director step with files, never a sum.
@@ -332,7 +333,7 @@ export function resultDiff(task, total) {
   var fs = order.map(function(p) { return by[p]; });
   return { files: fs, added: fs.reduce(function(n, f) { return n + f.added; }, 0), deleted: fs.reduce(function(n, f) { return n + f.deleted; }, 0),
     branch: (task.merge && task.merge.branch) || (hasTotal && total.branch) || (task.worktree ? 'blast/' + task.id : ''), base: base,
-    state: task.merge ? 'merged' : (hasTotal ? GIT_STATE[total.state] || '' : ''),
+    state: task.merge && !live ? 'merged' : (hasTotal ? GIT_STATE[total.state] || '' : ''),
     dirty: dirty, uncommitted: uncommitted, ahead: ahead, head: head, commit: mergedCommit, loading: !hasTotal };
 }
 
@@ -370,7 +371,7 @@ export function resultParts(task, total, own, status) {
   var chips = [];
   var rv = reviewChip(task);
   if (rv) chips.push(rv);
-  var commit = (task.merge && task.merge.commit) || (d.state === 'merged' && total && total.commit) || '';
+  var commit = d.state === 'merged' ? d.commit || (total && total.commit) || '' : '';
   if (commit) chips.push({ kind: 'merge', label: 'merged', sha: String(commit).slice(0, 7), tip: String(commit), cls: 'is-merge' });
   else if (n && d.state === 'unmerged') chips.push({ kind: 'unmerged', label: 'unmerged', cls: 'is-warn' });
   if (status && status !== 'RESOLVED') chips.push({ kind: 'status', label: statusLabel(status).toLowerCase(), cls: 'is-warn' });
@@ -416,6 +417,18 @@ export function humanAnswerParts(it, rep) {
   var autoLegacy = answers.map(function(a) { return a.name + ': ' + a.value; }).join('; ');
   var autoSummary = !rawTitle || autoSingle || rawTitle === autoJoined || rawTitle === autoLegacy;
   return { answers: answers, autoSummary: autoSummary };
+}
+
+// Whether the changes card shows: a drained task waiting on the person (not closed), or a live worktree
+// (dirty or unmerged commits, with files) while nothing runs: a closed or merged task edited again, a paused task.
+export function showChangesCard(task, total) {
+  if (!task) return false;
+  if (task.run !== 'closed' && task.drained_waiting) return true;
+  if (task.active_run) return false;
+  var items = Array.isArray(task.items) ? task.items : [];
+  if (items.some(function(it) { return it && it.state === 'running'; })) return false;
+  if (!total || total.source !== 'worktree' || !Array.isArray(total.files) || !total.files.length) return false;
+  return !!total.dirty || (total.ahead || 0) > 0;
 }
 
 // Model for the Review / Commit / Merge / Close card when a task is drained and waiting on the person.

@@ -177,10 +177,13 @@ def task_total(roots: List[str], task: str, recorded: "Dict[str, Any] | None" = 
     root, branch, base = st.get("root"), st["branch"], st.get("base")
     commit = None
     rec = (recorded or {}).get("commit")
-    if root and rec and _git(root, "rev-parse", "--verify", "--quiet", f"{rec}^{{commit}}") is not None:
+    live = bool(st["exists"] and (st["dirty"] or int(st["ahead"] or 0) > 0))  # a second round after a merge
+    if live:
+        pass  # the live worktree overrides any recorded or inferred merge commit
+    elif root and rec and _git(root, "rev-parse", "--verify", "--quiet", f"{rec}^{{commit}}") is not None:
         commit = rec
-    if not commit and not (st["exists"] and st["dirty"]):
-        commit = st.get("merge_commit")  # a live dirty worktree beats an inferred commit
+    if not commit and not live:
+        commit = st.get("merge_commit")
     extra = {"state": st["state"], "branch": branch, "base": base, "path": st["path"], "commit": commit,
              "dirty": bool(st["dirty"]), "uncommitted": len(st["files"]),
              "ahead": int(st["ahead"]), "behind": int(st["behind"]), "head": st["head"]}

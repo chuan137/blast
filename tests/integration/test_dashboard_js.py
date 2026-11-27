@@ -1241,6 +1241,22 @@ console.log(JSON.stringify({ wt: [wt.added, wt.deleted, wt.files.length], plain:
     assert res["plain"] == [15, 4]
 
 
+def test_result_diff_live_worktree_overrides_an_old_merge_record():
+    """A second round after a merge: total.source 'worktree' means unmerged, with Commit / Merge offered."""
+    res = _run_node("""
+const task = { id: 't', worktree: '/w', merge: { commit: 'abc1234', branch: 'blast/t', base: 'main' }, items: [] };
+const f = [{ path: 'a.py', added: 2, deleted: 1 }];
+const live = resultDiff(task, { source: 'worktree', state: 'active', files: f, added: 2, deleted: 1, dirty: true, uncommitted: 1, branch: 'blast/t', base: 'main' });
+const done = resultDiff(task, { source: 'commit', state: 'merged', commit: 'abc1234', files: f, added: 2, deleted: 1, branch: 'blast/t' });
+const card = changesCardModel(task, { source: 'worktree', state: 'active', files: f, added: 2, deleted: 1, dirty: true, uncommitted: 1, branch: 'blast/t' });
+const parts = resultParts(task, { source: 'worktree', state: 'active', files: f, added: 2, deleted: 1, dirty: true, branch: 'blast/t' }, [], 'RESOLVED');
+console.log(JSON.stringify({ live: [live.state, live.commit, live.added], done: [done.state, done.commit],
+  card: [card.merged, card.canCommit, card.canMerge], chips: parts.chips.map(c => c.label) }));
+""")
+    assert res["live"] == ["unmerged", "", 2] and res["done"] == ["merged", "abc1234"]
+    assert res["card"] == [False, True, True] and res["chips"] == ["unmerged"]
+
+
 def test_result_parts_are_changes_chips_and_files_only():
     """resultParts is concise: { changes, chips, files }; no diff means no changes, and an unmerged diff / a
     non-resolved status become header chips."""
@@ -1709,6 +1725,32 @@ console.log(JSON.stringify({ dirtyWt, cleanWt, mergedWt, nonWtClean, nonWtDirty,
     assert res["nonWtClean"]["filesCount"] == "1 file" and res["nonWtClean"]["canCommit"] is False and res["nonWtClean"]["primaryAct"] == "close"
     assert res["nonWtDirty"]["filesCount"] == "1 file" and res["nonWtDirty"]["canCommit"] is True and res["nonWtDirty"]["primaryAct"] == "commit"
     assert res["closedTitle"] == "Default declare to draft."
+
+
+def test_show_changes_card_on_live_worktree_when_nothing_runs():
+    """The card shows for a drained task, and for any task (closed, paused) whose worktree is live while nothing runs."""
+    res = _node_json(r"""
+const live = { source: 'worktree', dirty: true, ahead: 0, files: [{ path: 'a.py', added: 1, deleted: 0 }] };
+const ahead = { ...live, dirty: false, ahead: 2 };
+const clean = { ...live, dirty: false, ahead: 0 };
+const t = (o) => ({ id: 't1', run: 'paused', items: [{ key: 'a', state: 'done' }], ...o });
+console.log(JSON.stringify({
+  closedLive: showChangesCard(t({ run: 'closed' }), live),
+  pausedAhead: showChangesCard(t({}), ahead),
+  runningLive: showChangesCard(t({ run: 'running' }), live),
+  itemRunning: showChangesCard(t({ items: [{ key: 'a', state: 'running' }] }), live),
+  plannerRunning: showChangesCard(t({ active_run: { role: 'planner' } }), live),
+  cleanNonDrained: showChangesCard(t({}), clean),
+  noFiles: showChangesCard(t({}), { ...live, files: [] }),
+  commitSource: showChangesCard(t({ run: 'closed' }), { source: 'commit', dirty: false, files: live.files }),
+  noTotal: showChangesCard(t({}), null),
+  drained: showChangesCard(t({ run: 'running', drained_waiting: true }), clean),
+  closedDrained: showChangesCard(t({ run: 'closed', drained_waiting: true }), clean),
+}));
+""")
+    assert res["closedLive"] and res["pausedAhead"] and res["runningLive"] and res["drained"]
+    assert not (res["itemRunning"] or res["plannerRunning"] or res["cleanNonDrained"] or res["noFiles"]
+                or res["commitSource"] or res["noTotal"] or res["closedDrained"])
 
 
 # ---- docs/design/branch-routing-and-waterfall.md, Phase 2: one thread continuum, signal-only planner turns ----

@@ -2226,7 +2226,7 @@
           blocks.add('f:' + b.it.key, mark(renderStoryBlock(task, b, ropts), 'item:' + b.it.key));
         });
       }
-      if (task.run !== 'closed' && task.drained_waiting) {
+      if (showChangesCard(task, ropts.total)) {
         var cm = changesCardModel(task, ropts.total);
         blocks.add('changes-card', { kind: 'changes', model: Object.assign({}, cm, {
           canCommit: isServerMode && cm.canCommit,
@@ -2234,7 +2234,7 @@
           onReview: function() { openDiff(''); },
           onCommit: isServerMode ? function(msg) { return taskGitAction(task.id, 'commit', msg); } : null,
           onMerge: isServerMode ? function(msg) { return taskGitAction(task.id, 'merge', msg); } : null,
-          onClose: isServerMode ? function() { return resolveTaskFromDock(task.id); } : null,
+          onClose: isServerMode && task.run !== 'closed' ? function() { return resolveTaskFromDock(task.id); } : null,
           onOpenFile: function(path) { openDiff('', path); },
         }) });
       }
