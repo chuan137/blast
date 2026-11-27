@@ -841,6 +841,10 @@
       margin-left: var(--text-x); margin-right: 0; padding-left: 12px; border-radius: 0; background: transparent; box-shadow: inset 2px 0 0 0 var(--border-medium); }
     .th-view .th-deliverable > .msg.is-output.is-open { background: color-mix(in srgb, var(--accent-amber) 5%, transparent); }
     .th-view .th-deliverable > .msg.is-output.is-blocked { background: color-mix(in srgb, var(--accent-amber) 9%, transparent); }
+    /* quoted text runs a step smaller than the brief: conclusion at body size, points at 13px */
+    .th-view .th-deliverable > .msg.is-output > .msg-main > .msg-title { font-size: var(--fs-body); margin-bottom: 6px; }
+    .th-view .th-deliverable > .msg.is-output > .msg-main > .msg-text,
+    .th-view .th-deliverable > .msg.is-output .th-card-v { font-size: 13px; line-height: 1.6; }
     /* the report's first line is its conclusion: a step larger, full ink; the points below sit a shade lighter */
     .th-view :is(.msg.is-output, .msg.is-turn) > .msg-main > .msg-title { margin: 2px 0 8px; font-size: 15.5px; line-height: 1.5; color: var(--text-main); }
     .th-view :is(.msg.is-output, .msg.is-turn) > .msg-main > .msg-text { color: color-mix(in srgb, var(--text-sub) 45%, var(--text-main)); }
