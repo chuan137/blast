@@ -15,12 +15,19 @@ from ..core import BlastEngine
 from ..core.items import is_comment_run
 from ..core.runs import Run, pair_runs
 from . import proxycost
+from .runtimes import runtime_for
 
 DEFAULT_TIMEOUT = 900.0
 # The runner needs time to kill/reap the process and append AGENT_FINISHED.
 EXPIRY_GRACE = 60.0
 HOST = socket.gethostname()
 Alive = Callable[[Any], bool]
+
+
+def run_runtime(started: Dict[str, Any]) -> str:
+    """The runtime a run ran on (``claude`` / ``codex``), from its AGENT_STARTED's ``model``: a run
+    recorded before runtimes existed, or with no model, ran on Claude."""
+    return runtime_for(started.get("model")).name
 
 
 def pid_alive(pid: Any) -> bool:
@@ -77,7 +84,7 @@ def running_keys(entries: Sequence[Dict[str, Any]], now: Optional[float] = None,
 def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str], *,
                  max_age: Optional[float] = None, model: Optional[str] = None,
                  item: Optional[str] = None, failed: bool = False,
-                 now: Optional[float] = None) -> Optional[Tuple[str, int]]:
+                 now: Optional[float] = None, runtime: Optional[str] = None) -> Optional[Tuple[str, int]]:
     """(session_id, runs in that session) to resume for ``role`` in ``cwd``, or None.
 
     Only a session whose latest run finished ``ok`` is resumed. After an error, timeout
@@ -88,7 +95,9 @@ def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str
     resumed session still hits the prompt cache. ``model``: resume only a session that ran
     on this model (the cache is per model). ``item``: only runs of this work item count (the
     session of a reply turn). ``failed``: resume the latest run's session whatever its outcome
-    (a reply turn: the item's thread is that session; docs/design/item-threads.md).
+    (a reply turn: the item's thread is that session; docs/design/item-threads.md). ``runtime``:
+    resume only a session of this runtime (``run_runtime``): a Claude session is never resumed on
+    Codex, nor the other way round; a latest run on another runtime means a fresh session.
 
     Comment turns (``work.kind == "comment"``) are passed over: they answer a person in a session
     they resume (the item's own when they resumed it), and a failed or fresh one must not make the
@@ -111,6 +120,8 @@ def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str
                 return None
         if model is not None and s.get("model") != model:
             return None
+        if runtime is not None and run_runtime(s) != runtime:
+            return None
         sid = f.get("session_id") or s.get("session_id")
         if not sid:
             return None
@@ -124,11 +135,12 @@ NEVER_STARTED = ("spawn_failed", "resume_failed")  # AGENT_FINISHED subtypes of 
 
 
 def last_comment_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str],
-                         key: str) -> Optional[Tuple[str, int]]:
+                         key: str, *, runtime: Optional[str] = None) -> Optional[Tuple[str, int]]:
     """(session_id, runs in it) of the latest comment turn on question ``key`` by ``role`` in ``cwd``
     that started a process, whatever its outcome, or None: the session of a question no item asked
     (one a person added), which its first turn started fresh. A run that never started a process
-    (no pid, or finished ``spawn_failed`` / ``resume_failed``) never created a session to resume."""
+    (no pid, or finished ``spawn_failed`` / ``resume_failed``) never created a session to resume.
+    ``runtime``: only that runtime's sessions (see ``last_session``)."""
     runs = pair_runs(entries, item=key)
     for run in reversed(runs):
         s, f = run["started"], run["finished"] or {}
@@ -136,6 +148,8 @@ def last_comment_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Opti
             continue
         if s.get("pid") is None or (f.get("data") or {}).get("subtype") in NEVER_STARTED:
             continue
+        if runtime is not None and run_runtime(s) != runtime:
+            return None
         sid = f.get("session_id") or s.get("session_id")
         if sid:
             return sid, sum(1 for r in runs if sid in (r["started"].get("session_id"),

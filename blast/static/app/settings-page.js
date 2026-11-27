@@ -29,7 +29,7 @@ function Control({ row, busy, save }) {
       onChange=${(e) => save(row.key, e.target.value)}>
       ${row.choices.map((m) => html`<option key=${m} value=${m}>${m}</option>`)}</select>`;
   }
-  const whole = Number.isInteger(row.default) && row.key !== 'new_task.max_cost_usd' && row.key !== 'comment_budget_usd';
+  const whole = Number.isInteger(row.default) && row.key !== 'new_task.max_cost_usd' && row.key !== 'comment_budget_usd' && !row.key.startsWith('codex_rates.');
   return html`<input class="ts-input ts-num" type="number" min=${row.min} max=${row.max} step=${whole ? 1 : 'any'} disabled=${locked}
     value=${row.value} key=${row.key + ':' + row.value}
     onChange=${(e) => { const v = Number(e.target.value); if (e.target.value !== '' && !Number.isNaN(v) && v !== row.value) save(row.key, v); }} />`;
@@ -86,6 +86,13 @@ export function SettingsPage({ task, onAudit, onClose, fetcher }) {
           ${byKey.max_attempts.source === 'file' ? html`<a href="#" class="ts-reset" onClick=${(e) => { e.preventDefault(); save('max_attempts', null); }}>reset</a>` : null}
         <//>` : null}
         ${one('comment_budget_usd', 'Comment-turn budget ($)')}
+      </div>
+      <h3 class="st-h">Codex rates</h3>
+      <div class="ts-card">
+        <div class="ts-hint">Codex reports tokens only; its runs' cost is estimated at these USD per 1M tokens and counts toward each task's cost cap. A value set here applies to every Codex model.</div>
+        ${one('codex_rates.input', 'Uncached input ($ / 1M, estimate)')}
+        ${one('codex_rates.cached_input', 'Cached input ($ / 1M, estimate)')}
+        ${one('codex_rates.output', 'Output ($ / 1M, estimate)')}
       </div>
       <h3 class="st-h">New tasks</h3>
       <div class="ts-card">${one('new_task.max_cost_usd', 'Default cost cap ($)')}</div>

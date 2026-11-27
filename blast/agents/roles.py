@@ -23,7 +23,6 @@ The reviewer lives in ``blast.reviewer``. Prompts: blast/prompts/<role>/.
 """
 from __future__ import annotations
 
-import json
 import shlex
 import sys
 from typing import Callable, Dict, Iterable, List, Optional
@@ -32,11 +31,12 @@ from ..core.forms import BUILTIN_TEMPLATES
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.items import (DEFAULT_PLAN_LIMITS, DEFAULT_PLANNER_AUTHOR, PlanLimits,
                           limits_for_roles)
-from ..reviewer.role import ISOLATION, reviewer_env
+from ..reviewer.role import reviewer_env
 from . import CHAIR, DISCUSSANT, EXPLORER, IMPLEMENTER, PLANNER
 from .prompting import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
                         read_prompt, worker_prompt, worker_system, xml_section)
 from .runner import RoleSpec, RunContext
+from .runtimes import ClaudeRuntime, runtime_for
 from .traits import AVAILABLE_ROLES_ENV
 
 EXPLORER_AUTHOR = "claude-explorer"
@@ -94,30 +94,17 @@ def role_env(ctx: RunContext) -> Dict[str, str]:
 
 
 def hook_settings(role: str) -> Dict[str, object]:
-    cmd = f"{shlex.quote(sys.executable)} -m blast.agents hook-stop {role}"
-    return {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": cmd, "timeout": 30}]}]}}
+    return ClaudeRuntime.stop_hook(f"{shlex.quote(sys.executable)} -m blast.agents hook-stop {role}")
 
 
 def claude_command(ctx: RunContext, *, role: str, prompt: str, system: str, tools: str,
                    allowed: List[str], model: Optional[str], claude_bin: str = "claude",
                    hook: Optional[Dict[str, object]] = None,
                    max_budget_usd: Optional[float] = None) -> List[str]:
-    cmd = [
-        claude_bin, "-p", prompt,
-        "--output-format", "json",
-        *ISOLATION,
-        "--settings", json.dumps(hook or hook_settings(role)),
-        "--tools", tools,
-        "--allowed-tools", *allowed,
-        "--permission-mode", "dontAsk",
-        "--append-system-prompt", system,
-    ]
-    cmd += ["--resume", ctx.session_id] if ctx.resume else ["--session-id", ctx.session_id]
-    if model:
-        cmd += ["--model", model]
-    if max_budget_usd:
-        cmd += ["--max-budget-usd", f"{max_budget_usd:g}"]
-    return cmd
+    """The ``claude -p`` command of one run (``ClaudeRuntime.build_command``)."""
+    return runtime_for(model).build_command(ctx, prompt=prompt, system=system, tools=tools, allowed=allowed,
+                                            hook=hook or hook_settings(role), model=model, bin=claude_bin,
+                                            max_budget_usd=max_budget_usd)
 
 
 def comment_command(ctx: RunContext, *, role: str, model: Optional[str], claude_bin: str = "claude",
@@ -126,7 +113,13 @@ def comment_command(ctx: RunContext, *, role: str, model: Optional[str], claude_
     ask a question: ``claude -p`` resuming (or, fresh, starting) the asker's session, read-only
     tools, only read-only board commands allowed (no REPORT), a cost cap, and a system prompt that
     makes the final message the comment. The role's Stop hook is carried; it owes nothing here
-    (``item_owed`` lets a ``human`` item stop)."""
+    (``item_owed`` lets a ``human`` item stop). On Codex (``model`` ``codex`` / ``codex:<model>``) the
+    same call builds a ``codex exec`` turn in the read-only sandbox: ``tools``/``allowed`` have no Codex
+    equivalent and are ignored. Neither has the cost cap ``budget`` (COMMENT_BUDGET_USD): Codex has no
+    budget flag and its cost is only known, as a token-priced estimate, once the turn has finished (the
+    runner records it and it counts toward the task's ``max_cost_usd``). Claude's cap acts inside the turn
+    and no pre-turn check exists to mirror, so a Codex comment turn is bounded by the sandbox, the denylist
+    and the role's timeout, and its estimated spend shows in the task's cost after it."""
     return claude_command(ctx, role=role, prompt=comment_prompt(ctx), system=comment_system(ctx),
                           tools=READ_ONLY_TOOLS, allowed=COMMENT_ALLOWED, model=model, claude_bin=claude_bin,
                           max_budget_usd=budget)
