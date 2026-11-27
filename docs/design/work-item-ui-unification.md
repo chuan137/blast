@@ -96,7 +96,7 @@ Nov 21, 2026
     │ ✓ policy: Read-only compat
     │ [You]  1 reply · 10:06 PM ›
 ```
-- 表单收起，下方 `.msg-thread-preview` 展示已选答案胶囊（`.msg-qa-chip`）或 `Declined` 胶囊与用户补充说明，有讨论时展示 `.msg-replies`。
+- 表单收起，下方 `.msg-thread-preview` 展示已选答案胶囊（`.msg-qa-chip`）或 `Declined` 胶囊与用户补充说明，有讨论时展示 `.msg-replies`。已结项的 `role: human` 卡片自身只表达静态回答/拒绝结果，不再附带 `<role> processing your answer…` 动态提示——后续执行中的 Agent 状态统一由该 Agent 自身的运行卡片（如 `planner` 的 `thinking…` 或父工作项的 `working…`）单独承载。
 
 ---
 

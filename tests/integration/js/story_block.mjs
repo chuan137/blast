@@ -183,7 +183,33 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const revProc = await draw(yproc, 'review');
   const procEmb = revProc.querySelector('.msg-embedded');
   assert.ok(procEmb && procEmb.querySelector('[data-qa="answer"]'), 'answered question stays visible with structured answer while ancestor worker runs');
-  assert.match(procEmb.querySelector('[data-processing]').textContent, /explorer processing your answer/);
+  assert.equal(procEmb.querySelector('[data-processing]'), null, 'settled human card does not duplicate the running worker status');
+  assert.equal(revProc.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note').textContent, 'explorer working…');
+  // inside the parent worker's subthread, a settled/declined human child also shows no duplicate processing line above RunningOut
+  const vTask = {
+    id: 't44v', run: 'running', files: [],
+    events: [{ id: 't44v#1', seq: 1, timestamp: 1000, kind: 'event', action: 'AGENT_STARTED', item: 'explore', role: 'explorer', author: 'e' }],
+    runs: [{ item: 'explore', role: 'explorer', author: 'e', started: 't44v#1', started_at: 1000, finished_at: 0, outcome: '', active: true }],
+    turns: [{ entries: [
+      { id: 't44v.1', seq: 2, timestamp: 1000, kind: 'msg', action: 'ITEM', author: 'blast', key: 'explore', title: 'Live cluster check', role: 'explorer' },
+      { id: 't44v.2', seq: 3, timestamp: 1010, kind: 'msg', action: 'YIELD', author: 'e', item: 'explore', children: ['explore/ask'] },
+      { id: 't44v.3', seq: 4, timestamp: 1011, kind: 'msg', action: 'ITEM', author: 'e', key: 'explore/ask', title: 'Run kubectl?', role: 'human', parent: 'explore', by: 'explore' },
+      { id: 't44v.4', seq: 5, timestamp: 1020, kind: 'msg', action: 'REPORT', author: 'human', item: 'explore/ask', declined: true, summary: { title: 'Run in qa-de-1 instead', points: [] } },
+    ] }],
+    items: [
+      { key: 'explore', title: 'Live cluster check', role: 'explorer', state: 'running', stored: 'running', after: [], parent: null, yields: 1 },
+      { key: 'explore/ask', title: 'Run kubectl?', role: 'human', state: 'done', stored: 'done', declined: true, waits_for: null, by: 'explore', parent: 'explore', after: [],
+        form: { fields: [{ name: 'out', type: 'text', fill: 'person', required: true }], values: {} } },
+    ],
+  };
+  const ic = document.createElement('div'); document.body.appendChild(ic);
+  ui.renderItemView(ic, { task: vTask, item: vTask.items[0], thread: L.itemThread(vTask, 'explore'), composerReason: '', ctx });
+  await tick();
+  assert.ok(ic.querySelector('[data-child="explore/ask"] [data-declined="1"]'), 'declined child card renders in subthread');
+  assert.equal(ic.querySelector('[data-processing]'), null, 'no duplicate processing indicator on settled child card in subthread');
+  assert.equal(ic.querySelectorAll('.msg-wait').length, 1, 'only the parent item RunningOut renders working…');
+  assert.match(ic.querySelector('.is-output.is-running .msg-wait').textContent, /working…/);
+  ui.clear(ic);
   // once ancestor worker finishes, embedded card folds cleanly into its subthread
   const ydone = JSON.parse(JSON.stringify(ytask));
   delete ydone._threadCounts;

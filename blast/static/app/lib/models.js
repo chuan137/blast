@@ -210,8 +210,7 @@ export function renderStoryBlock(task, b, opts) {
   var outcome = st === 'done' && !isResult && !isLogic ? (root ? threadOutcome(it) : storyOutcome(it)) : null;
   if (outcome && body) body = prependOutcome(body, outcome);
   var qa = question && st === 'done' ? humanAnswerParts(it, rep) : null;
-  var processing = question && st === 'done' ? askerProcessing(task, it, rep, b.entries)
-    : commentBusy ? ((asker && asker.role) || 'agent') + ' replying…' : '';
+  var processing = commentBusy ? ((asker && asker.role) || 'agent') + ' replying…' : '';
   var res = isResult ? resultParts(task, (opts || {}).total, entryFiles(rep), task.outcome) : null;
   return { kind: 'story', model: {
     st: st, ready: isReady, staged: isStaged, result: isResult, res: res, logic: isLogic, hue: ROLE_HUE[speaker] || 'var(--text-faint)',
@@ -417,29 +416,6 @@ export function humanAnswerParts(it, rep) {
   var autoLegacy = answers.map(function(a) { return a.name + ': ' + a.value; }).join('; ');
   var autoSummary = !rawTitle || autoSingle || rawTitle === autoJoined || rawTitle === autoLegacy;
   return { answers: answers, autoSummary: autoSummary };
-}
-
-// Live processing text when a settled `role: human` card's asker (`planner` or parent worker) is currently waking or
-// running to act on the person's answer (and has not posted a newer REPORT / BLOCKED since). '' otherwise.
-export function askerProcessing(task, it, rep, itemEntries) {
-  if (!task || !it || it.role !== 'human' || it.state !== 'done' || !isOpen(task) || task.run !== 'running') return '';
-  var asker = askerOf(task, it);
-  if (!asker || !asker.key) return '';
-  var ents = itemEntries || entriesOf(task).filter(function(e) { return e.item === it.key; });
-  var lastAns = rep || lastOf(ents, 'REPORT') || lastOf(ents, 'HUMAN_REPLY');
-  var ansSeq = (lastAns && lastAns.seq) || 0;
-  var ansTs = (lastAns && lastAns.timestamp) || 0;
-  var settledAfter = entriesOf(task).some(function(e) {
-    if (e.item !== asker.key || (e.action !== 'REPORT' && e.action !== 'BLOCKED')) return false;
-    return ansSeq ? (e.seq || 0) > ansSeq : (e.timestamp || 0) > ansTs;
-  });
-  if (settledAfter) return '';
-  var activeRun = (task.runs || []).some(function(r) { return r.item === asker.key && r.active; });
-  var owner = itemByKey(task, asker.key);
-  if (activeRun || (owner && (owner.state === 'running' || owner.state === 'ready'))) {
-    return (asker.role || 'agent') + ' processing your answer…';
-  }
-  return '';
 }
 
 // Model for the Review / Commit / Merge / Close card when a task is drained and waiting on the person.

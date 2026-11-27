@@ -1596,10 +1596,10 @@ console.log(JSON.stringify({{
     assert res["endRows"] == [["r", 0, False], ["f", 1, True], ["ok1", 0, False], ["ok2", 0, False]]
 
 
-def test_question_card_deduplicates_other_surfaces_under_any_director_and_shows_processing_and_result():
-    """t53 lifecycle: a question card yielded by planner or planner@replan-N surfaces on the main thread,
+def test_question_card_deduplicates_other_surfaces_under_any_director_and_avoids_duplicate_processing():
+    """t53/t71 lifecycle: a question card yielded by planner or planner@replan-N surfaces on the main thread,
     deduplicates a redundant 'other' option into the Other placeholder, submits all answered fields,
-    shows live asker processing until the next report, and stays on the main thread with structured answers."""
+    stays static once settled (no duplicate processing spinner), while the running planner owns the live indicator."""
     res = _node_json(r"""
 const fields = [
   { name: 'mechanism', type: 'choice', label: 'Which mechanism?', background: 'See `extractor.py:183`.',
@@ -1610,17 +1610,17 @@ const fields = [
   { name: 'interval', type: 'choice', label: 'How often?', background: 'Timeout is 1800s.',
     options: ['600s', '300s'], recommended: '600s', allow_other: true, required: true, fill: 'person' },
 ];
-const mkTask = (askState, plannerState, extraEntries = []) => ({
+const mkTask = (askState, plannerState, extraEntries = [], directorKey = 'planner@replan-2') => ({
   id: 't53', run: 'running', events: [],
-  runs: [{ item: 'planner@replan-2', role: 'planner', started_at: 10, finished_at: 20, outcome: 'ok', active: plannerState === 'running' }],
+  runs: [{ item: directorKey, role: 'planner', started_at: 10, finished_at: plannerState === 'running' ? 0 : 20, outcome: plannerState === 'running' ? '' : 'ok', active: plannerState === 'running' }],
   items: [
-    { key: 'planner@replan-2', title: 'Re-plan the task', role: 'planner', state: plannerState, after: [] },
+    { key: directorKey, title: 'Re-plan the task', role: 'planner', state: plannerState, after: [] },
     { key: 'ask-cp', title: 'Approve checkpoints', role: 'human', state: askState,
-      waits_for: askState === 'done' ? null : 'answer', parent: 'planner@replan-2', by: 'planner@replan-2', after: [],
+      waits_for: askState === 'done' ? null : 'answer', parent: directorKey, by: directorKey, after: [],
       form: { fields, values: askState === 'done' ? { mechanism: 'sidecar', action: 'new PROGRESS action', interval: '600s' } : {} } },
   ],
   turns: [{ entries: [
-    { id: 't53.1', seq: 1, timestamp: 15, kind: 'msg', action: 'YIELD', author: 'planner', item: 'planner@replan-2', children: ['ask-cp'] },
+    { id: 't53.1', seq: 1, timestamp: 15, kind: 'msg', action: 'YIELD', author: 'planner', item: directorKey, children: ['ask-cp'] },
     ...extraEntries,
   ] }],
 });
@@ -1631,7 +1631,8 @@ const body = submitBody(cm);
 const procTask = mkTask('done', 'running', [
   { id: 't53.2', seq: 2, timestamp: 30, kind: 'msg', action: 'REPORT', author: 'human', item: 'ask-cp',
     summary: { title: body.summary, points: [] } },
-]);
+], 'planner');
+delete procTask.runs[0].started_at;
 const sProc = storyItems(procTask);
 const mProc = renderStoryBlock(procTask, sProc.byKey['ask-cp']).model;
 const settledTask = mkTask('done', 'done', [
@@ -1647,7 +1648,7 @@ console.log(JSON.stringify({
   q2Options: cm.fields[1].options,
   q2Placeholder: cm.fields[1].other_placeholder,
   submitBody: body,
-  procPast: sProc.past.filter(b => b.kind === 'block').map(b => b.it.key),
+  procPastKinds: sProc.past.map(b => b.kind + ':' + (b.it ? b.it.key : '')),
   procLine: mProc.processing,
   procQa: mProc.qaAnswers,
   procBodyHtml: mProc.bodyHtml,
@@ -1662,8 +1663,8 @@ console.log(JSON.stringify({
         "form": {"mechanism": "sidecar", "action": "new PROGRESS action", "interval": "600s"},
         "summary": "mechanism: sidecar",
     }
-    assert "ask-cp" in res["procPast"]
-    assert res["procLine"] == "planner processing your answer…"
+    assert res["procPastKinds"] == ["block:ask-cp", "planner-running:planner"]
+    assert res["procLine"] == ""
     assert [(a["name"], a["value"]) for a in res["procQa"]] == [
         ("mechanism", "sidecar"), ("action", "new PROGRESS action"), ("interval", "600s"),
     ]

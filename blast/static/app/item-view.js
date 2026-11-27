@@ -16,7 +16,7 @@ import { StoryBlock } from './story.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
-  formTone, speakerModel, isMessageBlock, askerOf, askerProcessing, workingLine, storyState, hasCard, cardOpen, cardModel, humanAnswerParts,
+  formTone, speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard, cardOpen, cardModel, humanAnswerParts,
   storyItems, renderStoryBlock, replies as replyLabel, summaryText, summaryTitle, summaryPoints, entriesOf, lastOf,
   isThreadRoot, threadRootRole, threadStoryState, threadTakeaway,
 } from './lib/index.js';
@@ -380,7 +380,6 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
     const sum = out && out.kind === 'turn' && out.turn.report ? out.turn.report.summary : null;
     const oc = sum ? outcomeOf(sum) : null;
     const text = oc ? '' : out ? (out.kind === 'turn' ? '' : out.text) : item.result;
-    const proc = human ? askerProcessing(task, item) : '';
     const stats = statParts(human
       ? [out && out.author ? (card.declined || item.declined ? 'declined by ' : 'answered by ') + out.author : '']
       : [model, pt && pt.secs !== null ? pt.secs + 's' : '', cost, turns > 1 ? plural(turns, 'turn') : '']);
@@ -392,22 +391,19 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
         <div class="th-qa-declined" data-declined="1">
           <span class="msg-qa-chip is-declined"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Declined</b></span>
           ${noteText ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(noteText))}></div>` : null}
-        </div>${files_}
-        ${proc ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${proc}</span></div>` : null}`, stats);
+        </div>${files_}`, stats);
     }
     const cm = human && hasForm ? cardModel(item) : null;
     if (cm && cm.fields.length) {
       const noteText = qa && qa.autoSummary ? '' : String(text || '').trim();
       return wrap('is-done', null, html`
-        <${HumanAnswers} fields=${cm.fields} noteText=${noteText} />${files_}
-        ${proc ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${proc}</span></div>` : null}`, stats);
+        <${HumanAnswers} fields=${cm.fields} noteText=${noteText} />${files_}`, stats);
     }
     return wrap('is-done', null, html`
       ${oc && oc.title ? html`<div class="msg-title" dangerouslySetInnerHTML=${raw(oc.titleHtml)}></div>` : null}
       ${oc && oc.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(oc.bodyHtml)}></div>` : null}
       ${text ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(text))}></div>` : !oc || !oc.title ? html`<div class="msg-muted">Done.</div>` : null}
-      <${FormValues} item=${item} /><${FormTags} item=${item} />${files_}
-      ${proc ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${proc}</span></div>` : null}`, stats);
+      <${FormValues} item=${item} /><${FormTags} item=${item} />${files_}`, stats);
   }
   if (st === 'blocked') {
     // the BLOCKED of this turn, else the item's last BLOCKED (the harness writes it outside a run turn

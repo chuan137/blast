@@ -514,7 +514,7 @@ export function storyItems(task) {
     });
     var activeRun = d.runs.filter(function(r) { return r.active; }).pop() || null;
     if (activeRun || d.it.state === 'running') {
-      var lastTs = d.entries.reduce(function(m, e) { return Math.max(m, e.timestamp || 0); }, d.it.added_at || 0);
+      var lastTs = entriesOf(task).reduce(function(m, e) { return Math.max(m, e.timestamp || 0); }, d.it.added_at || 0);
       var rts = (activeRun && activeRun.started_at) || lastTs;
       past.push({ kind: 'planner-running', ts: rts, it: d.it, run: activeRun });
     }
