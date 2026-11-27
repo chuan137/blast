@@ -154,7 +154,12 @@ export function isHaltedItem(it) {
   if (it.state !== 'done') return false;
   var vals = (it.form && it.form.values) || {};
   if (vals.verdict === 'fail' || vals.recommendation === 'rework' || vals.recommendation === 'stop') return true;
-  return itemNextTargets(it.next).length > 0 && itemNextTargets(it.next_chosen).length === 0;
+  if (itemNextTargets(it.next).length === 0) return false;
+  // next_chosen === 'done' is a deliberate stop, not a halt (items.py is_halted: any non-empty next_chosen)
+  var ch = it.next_chosen;
+  var chosenRaw = typeof ch === 'string' ? ch.trim() !== '' : Array.isArray(ch) ? ch.length > 0
+    : ch && typeof ch === 'object' ? Object.keys(ch).length > 0 : false;
+  return !chosenRaw;
 }
 
 // Map replanned fix/rework chains to the halted trunk item they branch off (`{ fix1: 'review1', review1b: 'review1' }`),

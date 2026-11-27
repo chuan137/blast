@@ -64,7 +64,8 @@ Cleanup: `DIRECTORS` accepts `("planner", "chair", "none")`; `clean_settings` ig
 - **Per-thread review:** Each independent thread carries its **own** scoped `reviewer` (`next: {"pass": "done", "fail": null}`) inside that Subthread so fast threads verify and settle without waiting on slow or approval-gated threads. Add a cross-thread integration `reviewer` (`after: ["thread-a", "thread-b"]`) **only** when threads touch shared interfaces/files.
 - **Reactive (`next: null`) vs. `yield`:**
   - **Known chain:** Pre-wire `impl` (`next: "review"`) + `staged: true` `review` (`next: {"pass": "done", "fail": null}`).
-  - **Unknown path / rework (Reactive, Planner never `yield`s threads):** File **only** the known step (`explorer` with `next: null`). Planner finishes its turn (`done`) immediately. When the step stops at `next: null` (or `review` fails), the thread root stays `open` and `on_route_stop` wakes the Planner to append the next step(s) with the **same** `parent: "<thread_key>"`.
+  - **Multi-step upfront:** Planner may file whole chains/DAGs at once, gating stages with conditional `next` (`reviewer`: `{pass: X, fail: null}`; `explorer`: `{proceed: X, rework: null, stop: null}`). A halted step (see 3.3B) stops only its own branch.
+  - **Unknown path / rework (Reactive, Planner never `yield`s threads):** File **only** the known step (`next: null`). Planner finishes its turn (`done`) immediately. When the step stops at `next: null` (or `review` fails), the thread root stays `open` and `on_route_stop` wakes the Planner to append the next step(s) with the **same** `parent: "<thread_key>"`.
   - **In-step pause (`yield`):** Used when a single worker needs input before its own form can finish (`implementer` calling `blast bb ask` for human approval, or `chair` running `discussant` rounds). `explorer` and `reviewer` never cross-role `yield` `implementer` items.
 
 ---
@@ -86,9 +87,14 @@ Let `last_dir_start` be the board index of the director's latest non-comment `AG
 A worker item `k` whose `parent` is **`None` or an `open` `role: None` thread root** is an **unseen route stop** when its latest terminal `REPORT` / `BLOCKED` is at index `i > last_dir_start` and:
 1. `state(k) == "blocked"`, OR
 2. `k` is in `challenges(entries)` (`verdict == "fail"`) or `dead_ends(task)` (prefilled `next` resolved to empty), OR
+2b. `k` is **halted** (`items.py:is_halted`, mirrors `board.js:isHaltedItem`) and still holds an undropped `after` dependant that its chosen `next` does not name, OR
 3. `state(k) == "done"`, `not next_chosen(k)`, and `k not in waited_on`.
 
-When `not idle(state, running)` and `is_directed_task(state)` and the director is not active, `on_route_stop(state)` wakes the director (`why.basis_id` = latest unseen stop record id) if `unrouted_stops` is non-empty, `not over_budget`, and `consecutive_auto_wakes < max_directors`. While sibling threads remain active, `_check_director_report` permits a summary-only hold `REPORT`; because `last_dir_start > basis_id`, already-seen stops never loop.
+When `not idle(state, running)` and `is_directed_task(state)` and the director is not active, `on_route_stop(state)` wakes the director (`why.basis_id` = latest unseen stop record id) if `unrouted_stops` is non-empty, `not over_budget`, and `consecutive_auto_wakes < max_directors`. **Halted** means: `blocked`, `verdict == "fail"`, `recommendation` in (`rework`, `stop`), or an empty `next_chosen` on a prefilled `next`. A chosen `next` of only `done` is not halted. Halting is **branch-scoped**: `after` dependants of a halted item stay unready unless its chosen `next` names them (a failed review routed to `fix` opens `fix`; `merge` waits), while independent parallel branches keep running.
+
+**Staged auto-drop (`items.py:unreachable_staged`, applied in `blackboard._write_items`):** a `staged` item is dropped automatically ("never activated") when an `after` dependency was dropped, or when every item whose prefilled `next` names it has settled (`done`/`dropped`) without choosing it (failed review, rework/stop, unselected branch). A staged item that no prefilled `next` names stays staged, since a later override may still pick it. Dropping an item also drops staged tails reachable only through it (`dependants()`).
+
+While sibling threads remain active, `_check_director_report` permits a summary-only hold `REPORT`; because `last_dir_start > basis_id`, already-seen stops never loop.
 
 #### C. Human Discussion & Surface-to-Main Rules (1 Rule for All Threads)
 

@@ -369,3 +369,27 @@ def test_route_stop_waits_for_a_busy_or_absent_director_and_skips_person_directe
     assert on_route_stop(_two_threads().report("ex").task, running=["planner"]) is None
     drained = _ran(auto().item("planner", role="planner")).item("ex").report("ex")
     assert idle(drained.task) and on_route_stop(drained.task) is None  # on_idle has an idle task
+
+
+# -- branch-scoped halt (t70) ------------------------------------------------------------------
+
+def test_halted_after_a_rework_with_a_waiter_is_a_stop_and_the_parallel_branch_runs():
+    b = _ran(auto().item("planner", role="planner"))
+    b.item("ex", next="fix").item("fix").item("merge", after=["ex"]).item("slow")
+    b.add("REPORT", item="ex", summary={"title": "rework", "points": []}, form={"recommendation": "rework"},
+          next="fix")
+    task = b.task
+    assert item_state(task, "merge") == "waiting" and item_state(task, "slow") == "ready"
+    assert not idle(task)
+    stops = unrouted_stops(task)
+    assert stops == [{"key": "ex", "id": b.entries[-1]["id"], "kind": "halted"}]
+    w = on_route_stop(task)
+    assert isinstance(w, Wake) and w.why["stops"] == [{"key": "ex", "kind": "halted"}]
+
+
+def test_halted_after_a_passing_report_with_a_waiter_is_no_stop():
+    b = _ran(auto().item("planner", role="planner"))
+    b.item("ex", next="fix").item("fix").item("merge", after=["ex"]).item("slow")
+    b.add("REPORT", item="ex", summary={"title": "ok", "points": []}, form={"recommendation": "proceed"},
+          next="fix")
+    assert unrouted_stops(b.task) == [] and item_state(b.task, "merge") == "ready"

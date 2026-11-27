@@ -342,7 +342,8 @@ def test_a_failing_verdict_maps_to_empty_next_and_activates_nothing(engine):
     engine.report_item("t1", "impl", "ok", roles=ROLES)
     engine.report_item("t1", "review", "bad", roles=ROLES, form={"verdict": "fail", "findings": "races"})
     f = fold(t(engine)["entries"] + t(engine)["patches"])
-    assert f["review"].get("next_chosen") is None and f["merge"]["state"] == "staged"
+    # merge's only activator settled without choosing it: auto-dropped, no zombie staged card
+    assert f["review"].get("next_chosen") is None and f["merge"]["state"] == "dropped"
 
 
 def test_a_form_missing_a_core_field_or_with_a_bad_value_is_refused_and_nothing_written(engine):
@@ -382,12 +383,12 @@ def test_explicit_next_overrides_the_prefill_and_may_clear_it(engine):
     task(engine, it("a", next="b"), it("b", staged=True), it("c", staged=True))
     engine.report_item("t1", "a", "ok", roles=ROLES, next_="c")
     f = fold(t(engine)["entries"] + t(engine)["patches"])
-    assert (f["b"]["state"], f["c"]["state"]) == ("staged", "open")
+    assert (f["b"]["state"], f["c"]["state"]) == ("dropped", "open")  # the branch not taken is dropped
     engine.declare_task(None, title="Second")
     engine.add_items("t2", [it("a", next="b"), it("b", staged=True)], roles=ROLES)
     engine.report_item("t2", "a", "ok", roles=ROLES, next_="")
     f2 = fold(engine.get_blackboard_state("t2")["entries"] + engine.get_blackboard_state("t2")["patches"])
-    assert f2["a"].get("next_chosen") is None and f2["b"]["state"] == "staged"
+    assert f2["a"].get("next_chosen") is None and f2["b"]["state"] == "dropped"
 
 
 def test_report_next_must_be_a_forward_sibling(engine):
@@ -525,3 +526,46 @@ def test_reply_mode_is_checked(engine):
         engine.reply_task("t1", "x", item="q", mode="shout")
     with pytest.raises(ItemRejected, match="contradicts"):
         engine.reply_task("t1", "x", item="q", mode="comment", reject=True)
+
+
+# -- branch-scoped halt and staged auto-drop on the engine (t70) -------------------------------
+
+def _drops(engine):
+    return [e for e in t(engine)["entries"] if e.get("action") == "DROP"]
+
+
+def test_staged_autodrop_a_failed_review_drops_merge_and_its_staged_tail_in_the_same_append(engine):
+    task(engine, it("review", "reviewer", template="reviewer", next={"pass": "merge", "fail": None}),
+         it("merge", staged=True, next="deploy"), it("deploy", staged=True, next="done"), it("par"))
+    engine.report_item("t1", "review", "bad", roles=ROLES, form={"verdict": "fail", "findings": "races"})
+    assert (state(engine, "merge"), state(engine, "deploy"), state(engine, "par")) == ("dropped", "dropped", "ready")
+    drop = _drops(engine)[-1]
+    assert drop["keys"] == ["merge", "deploy"] and "no route" in drop["summary"]["title"]
+    assert not [k for k in ("merge", "deploy") if state(engine, k) == "staged"]
+
+
+def test_staged_autodrop_keeps_a_target_another_open_route_can_still_activate(engine):
+    task(engine, it("review", "reviewer", template="reviewer", next={"pass": "merge", "fail": "fix"}),
+         it("fix", staged=True, next="review2"),
+         it("review2", "reviewer", template="reviewer", staged=True, next={"pass": "merge", "fail": None}),
+         it("merge", staged=True, next="done"))
+    engine.report_item("t1", "review", "bad", roles=ROLES, form={"verdict": "fail", "findings": "races"})
+    assert (state(engine, "fix"), state(engine, "merge")) == ("ready", "staged")  # review2 may still choose it
+    engine.report_item("t1", "fix", "fixed", roles=ROLES)
+    engine.report_item("t1", "review2", "still bad", roles=ROLES, form={"verdict": "fail", "findings": "races"})
+    assert state(engine, "merge") == "dropped"
+
+
+def test_staged_autodrop_when_the_upstream_is_dropped(engine):
+    task(engine, it("a", next="b"), it("b", staged=True, next="c"), it("c", staged=True), it("par"))
+    engine.drop_items("t1", ["a"], "not needed")
+    assert [state(engine, k) for k in ("a", "b", "c", "par")] == ["dropped", "dropped", "dropped", "ready"]
+
+
+def test_halted_after_a_failed_review_opens_its_fix_and_holds_its_after_dependants(engine):
+    task(engine, it("review", "reviewer", template="reviewer", next={"pass": "done", "fail": "fix"}),
+         it("fix", staged=True), it("merge", after=("review",)), it("par"))
+    assert keys_ready(engine) == ["review", "par"]
+    engine.report_item("t1", "review", "bad", roles=ROLES, form={"verdict": "fail", "findings": "races"})
+    assert state(engine, "fix") == "ready" and state(engine, "merge") == "waiting"
+    assert keys_ready(engine) == ["fix", "par"]

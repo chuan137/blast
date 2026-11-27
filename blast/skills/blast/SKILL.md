@@ -26,7 +26,7 @@ allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bas
 </slash_command_dispatch>
 
 <planning_and_worktrees>
-* **Phase-by-phase filing**: Add only steps with known inputs; fan out parallel `explorer` items for independent tracks. **NEVER** file a multi-phase pipeline upfront.
+* **Multi-step filing**: Chains and parallel DAGs may be filed upfront (`next`, `staged: true`, `after`). Gate stages with conditional `next` — reviewer `{pass: X, fail: null}`, explorer `{proceed: X, rework: null, stop: null}` — so a failed branch halts only its own downstream; unreachable staged items are auto-dropped.
 * **Director modes**:
   * **Person**: Declare, add steps, then set `--director none` and `--run running`. Planner never wakes.
   * **Interactive planner**: Run `blast bb msg` (`@<KEY>` cites reports). Planner adds steps, answers discussions, and **NEVER** closes unless asked.

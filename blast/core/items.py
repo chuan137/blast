@@ -591,19 +591,97 @@ def over_budget(task: Mapping[str, Any]) -> bool:
     return cap is not None and run_cost(list(_entries(task))) >= cap
 
 
+def route_targets(spec: Any) -> List[str]:
+    """The item keys a ``next`` (prefilled or chosen) can name: a key, a list of keys or a
+    {choice: next} mapping (every branch), without ``done`` (board.js ``itemNextTargets``)."""
+    if not spec:
+        return []
+    raw = [spec] if isinstance(spec, str) else list(spec.values()) if isinstance(spec, Mapping) \
+        else list(spec) if isinstance(spec, (list, tuple)) else []
+    out: List[str] = []
+    for v in raw:
+        for t in (v if isinstance(v, (list, tuple)) else [v] if v else []):
+            k = str(t or "").strip()
+            if k and k != DONE and k not in out:
+                out.append(k)
+    return out
+
+
+def is_halted(it: Mapping[str, Any]) -> bool:
+    """Whether an item halted its forward route (board.js ``isHaltedItem``): it is blocked, or done
+    with a failed review (``verdict == fail``), a ``rework`` / ``stop`` recommendation, or a prefilled
+    ``next`` the report left empty. Its ``after`` dependants are not ready
+    (docs/design/branch-routing-and-waterfall.md §3.3B); the branch its ``next`` chose still runs."""
+    st = stored_state(it)
+    if st == BLOCKED_STATE:
+        return True
+    if st != DONE:
+        return False
+    vals = it.get("form_values") or {}
+    if str(vals.get("verdict") or "").lower() == "fail" \
+            or str(vals.get("recommendation") or "").lower() in ("rework", "stop"):
+        return True
+    return bool(route_targets(it.get("next"))) and not it.get("next_chosen")
+
+
+def _activators(items: Mapping[str, Mapping[str, Any]]) -> Dict[str, List[str]]:
+    """{key: the other items whose prefilled ``next`` (any branch) names it}."""
+    out: Dict[str, List[str]] = {}
+    for k, it in items.items():
+        for t in route_targets(it.get("next")):
+            if t != k:
+                out.setdefault(t, []).append(k)
+    return out
+
+
 def dependants(task: Mapping[str, Any], keys: Iterable[str]) -> Set[str]:
-    """Every item that depends on ``keys``, directly or not, excluding ``keys`` themselves."""
-    items = items_of(_entries(task))
+    """Every item that depends on ``keys``, directly or not, excluding ``keys`` themselves: through
+    ``after``, and through ``next`` to a staged item only these keys (and their dependants) could
+    activate, so dropping an upstream drops the exclusive branch it would have opened."""
+    items = folded(task)
+    acts = _activators(items)
     start = set(keys)
     found: Set[str] = set()
     grew = True
     while grew:
         grew = False
+        gone = start | found
         for k, it in items.items():
-            if k not in found and k not in start and any(a in start or a in found for a in it.after):
+            if k in gone:
+                continue
+            exclusive = (stored_state(it) == STAGED and bool(acts.get(k))
+                         and all(a in gone for a in acts[k]))
+            if exclusive or any(a in gone for a in it.get("after") or ()):
                 found.add(k)
+                gone.add(k)
                 grew = True
     return found
+
+
+def unreachable_staged(items: Mapping[str, Mapping[str, Any]]) -> List[str]:
+    """The staged items no route can activate any more, in board order (fixpoint): one whose ``after``
+    names a dropped (or unreachable) item, or which some prefilled ``next`` names and every such
+    activator is settled (done or dropped, or itself unreachable) without having chosen it (a failed
+    review, a ``rework`` / ``stop``, the branch not taken, a dropped upstream). A staged item no
+    ``next`` names stays: a later report may still choose it."""
+    acts = _activators(items)
+    gone: Set[str] = set()
+    grew = True
+    while grew:
+        grew = False
+        for k, it in items.items():
+            if k in gone or stored_state(it) != STAGED:
+                continue
+            dead_dep = any(stored_state(items.get(a) or {}) == DROPPED or a in gone for a in it.get("after") or ())
+            who = acts.get(k) or []
+            settled = bool(who) and all(
+                a in gone or stored_state(items[a]) == DROPPED
+                or (stored_state(items[a]) == DONE and k not in route_targets(items[a].get("next_chosen")))
+                for a in who)
+            if dead_dep or settled:
+                gone.add(k)
+                grew = True
+    return [k for k in items if k in gone]
 
 
 # -- item state on the board ----------------------------------------------------------------
@@ -1020,7 +1098,12 @@ class _Board:
                 and not self.held)
 
     def _deps_done(self, it: ItemFields) -> bool:
-        return all(a in self.done for a in it.get("after") or ())
+        """Every ``after`` key is done and none halted its route (``is_halted``), unless the halted
+        item's chosen ``next`` names this item (a failed review routed to its fix still opens the fix)."""
+        key = it.get("key")
+        return all(a in self.done and (not is_halted(self.items[a])
+                                       or key in route_targets(self.items[a].get("next_chosen")))
+                   for a in it.get("after") or ())
 
     def _children_settled(self, it: ItemFields) -> bool:
         """Every activated item under ``it`` (``parent`` is its key, not ``staged``) is done or dropped
@@ -1476,7 +1559,7 @@ __all__ = [
     "DEFAULT_MAX_ATTEMPTS", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR", "DEFAULT_PLAN_LIMITS",
     "DEFAULT_STEP_ROLES", "DROP", "HUMAN_REPLY", "HUMAN_ROLE", "ITEM", "Item", "ItemLimits",
     "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "REPORT", "RETRY",
-    "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "held", "idle", "is_runnable_task", "is_directed_task",
+    "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "is_halted", "route_targets", "unreachable_staged", "held", "idle", "is_runnable_task", "is_directed_task",
     "consecutive_auto_wakes", "drained_waiting", "is_director_item", "DIRECTOR_ROLES", "WAKE", "blocked_by_tasks",
     "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
     "open_reply", "bind_form", "item_schema", "next_targets", "depth_of", "pending_reply", "validate_add", "waits_on_person", "why_idle",

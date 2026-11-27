@@ -557,3 +557,66 @@ def test_consecutive_auto_wakes_count_since_a_persons_message():
     entries += [{"action": "HUMAN_REPLY", "item": "q", "agent": True}, w()]  # an agent's comment does not
     assert consecutive_auto_wakes(entries, "planner") == 1
     assert "WAKE" in MESSAGE_ACTIONS
+
+
+# -- branch-scoped halt and staged auto-drop (t70) ---------------------------------------------
+
+from blast.core.items import folded, is_halted, unreachable_staged  # noqa: E402
+
+
+def _done(b, key, form=None, next_=None, activates=()):
+    kw = {"form": form or {}, "next": next_}
+    if activates:
+        kw["activates"] = list(activates)
+    return b.add("REPORT", item=key, summary={"title": "done", "points": []}, **kw)
+
+
+def test_halted_after_failed_review_holds_its_dependants_but_not_a_parallel_branch():
+    b = Board().item("rv").item("merge", after=["rv"]).item("par").item("tail", after=["par"])
+    _done(b, "rv", {"verdict": "fail"}).report("par")
+    assert is_halted(folded(b.task)["rv"])
+    assert state(b, "merge") == "waiting" and state(b, "tail") == "ready"
+    assert keys(ready(b.task)) == ["tail"]
+
+
+def test_halted_after_a_review_routed_to_its_fix_opens_the_fix_and_holds_merge():
+    b = (Board().item("rv", next={"pass": "merge2", "fail": "fix"})
+         .item("fix", after=["rv"], staged=True).item("merge", after=["rv"]))
+    _done(b, "rv", {"verdict": "fail"}, "fix", activates=["fix"])
+    assert state(b, "fix") == "ready" and state(b, "merge") == "waiting"
+
+
+@pytest.mark.parametrize("form,next_", [({"recommendation": "rework"}, None), ({"recommendation": "stop"}, None),
+                                        ({}, "")])
+def test_halted_after_rework_stop_or_an_empty_chosen_next_holds_the_dependant(form, next_):
+    b = Board().item("ex", next="impl").item("impl", staged=True).item("w", after=["ex"])
+    _done(b, "ex", form, next_)
+    assert is_halted(folded(b.task)["ex"]) and state(b, "w") == "waiting"
+
+
+def test_halted_after_a_blocked_item_and_not_after_a_pass_or_a_done_route():
+    b = Board().item("bl").item("w1", after=["bl"]).item("rv", next={"pass": "done", "fail": "fix"})
+    b.item("fix", staged=True).item("w2", after=["rv"]).blocked("bl")
+    _done(b, "rv", {"verdict": "pass"}, "done")
+    f = folded(b.task)
+    assert is_halted(f["bl"]) and not is_halted(f["rv"])
+    assert state(b, "w1") == "waiting" and state(b, "w2") == "ready"
+
+
+def test_dependants_follow_next_only_to_an_exclusive_staged_target():
+    b = (Board().item("a", next="x").item("x", staged=True).item("y", after=["x"])
+         .item("c", next="z").item("d", next="z").item("z", staged=True))
+    assert dependants(b.task, ["a"]) == {"x", "y"}
+    assert dependants(b.task, ["c"]) == set()                   # d can still activate z
+    assert dependants(b.task, ["c", "d"]) == {"z"}
+
+
+def test_staged_autodrop_finds_the_unreachable_tail_as_a_fixpoint():
+    b = (Board().item("rv", next={"pass": "merge", "fail": None}).item("merge", staged=True, next="deploy")
+         .item("deploy", staged=True).item("note", after=["merge"], staged=True)
+         .item("free", staged=True).item("other", next="keep").item("keep", staged=True))
+    assert unreachable_staged(folded(b.task)) == []
+    _done(b, "rv", {"verdict": "fail"})
+    # merge: its only activator settled without choosing it; deploy and note follow; free has no
+    # activator (a later report may still choose it); keep's activator has not run
+    assert unreachable_staged(folded(b.task)) == ["merge", "deploy", "note"]

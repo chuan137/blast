@@ -185,7 +185,8 @@ def test_fresh_planner_reply_turn_sends_the_whole_task_and_allows_a_discussion_o
 def test_planner_step_prompt_teaches_incremental_planning_and_human_confirmed_closing():
     from blast.agents.prompting import read_prompt
     text = read_prompt("planner", "ROLE.md")
-    assert "Incremental planning" in text and "One phase at a time" in text
+    assert "Multi-step planning" in text and "One phase at a time" not in text
+    assert "NEVER** pre-file" not in text
     assert "Linear pipeline with auto-close" not in text
     assert "blast bb ask" in text and "**MUST NOT** `--close RESOLVED`" in text
 

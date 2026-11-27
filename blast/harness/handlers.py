@@ -35,7 +35,8 @@ from ..agents import PLANNER
 from ..core.common import TITLE_MAX_CHARS, summary_title
 from ..core.items import (BLOCKED_STATE, DEFAULT_LIMITS, DIRECTOR_ROLES, DONE, HUMAN_ROLE, OPEN, STAGED, Item, Why,
                           blocked_items, consecutive_auto_wakes, folded, idle, is_comment_run, is_directed_task,
-                          items_of, over_budget, stored_state, unrouted, waited_on, why_idle)
+                          is_halted, items_of, over_budget, route_targets, stored_state, unrouted, waited_on,
+                          why_idle)
 from .flowspec import FLOWS, Flow, next_items
 
 RESOLVED, ABANDONED, BUDGET_LIMITED = "RESOLVED", "ABANDONED", "BUDGET_LIMITED"
@@ -218,13 +219,23 @@ def _last_director_start(entries: Sequence[Mapping[str, Any]], role: str) -> int
     return -1
 
 
+def _holds(items: Mapping[str, Mapping[str, Any]], key: str) -> bool:
+    """Whether halted item ``key`` holds an ``after`` dependant: one not dropped that its chosen
+    ``next`` does not name (``items._Board._deps_done`` keeps it waiting)."""
+    chosen = route_targets(items[key].get("next_chosen"))
+    return any(key in (c.get("after") or ()) and k not in chosen and stored_state(c) not in (DONE, "dropped")
+               for k, c in items.items())
+
+
 def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None) -> List[Dict[str, Any]]:
     """The route stops the director has not seen (docs/design/branch-routing-and-waterfall.md §3.3B):
     each worker item whose ``parent`` is None or an open role-less thread root and whose latest
     terminal REPORT / BLOCKED landed after the director's latest run started, when it is blocked, a
-    failed review or dead end, or done with no chosen ``next`` and no sibling waiting for it. Each
-    as ``{"key", "id", "kind"}`` (``kind``: ``blocked`` | ``challenged`` | ``dead_end`` | ``stopped``),
-    in board order of their records."""
+    failed review or dead end, done with no chosen ``next`` and no sibling waiting for it, or halted
+    (``is_halted``: a failed review, ``rework`` / ``stop``) while ``after`` dependants its chosen
+    ``next`` does not name wait on it: they stay held, and only this branch stops; unrelated
+    branches keep running. Each as ``{"key", "id", "kind"}`` (``kind``: ``blocked`` | ``challenged`` |
+    ``dead_end`` | ``stopped`` | ``halted``), in board order of their records."""
     entries = list(task.get("entries") or ())
     role = role or director_role(task)
     since = _last_director_start(entries, role)
@@ -252,6 +263,8 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None) -> List[
             kind = "dead_end"
         elif unrouted(it, waits):
             kind = "stopped"
+        elif is_halted(it) and _holds(items, k):
+            kind = "halted"
         else:
             continue
         out.append({"key": k, "id": rid, "kind": kind})

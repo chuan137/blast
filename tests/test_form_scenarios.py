@@ -112,14 +112,14 @@ def test_scenario_1_a_review_yields_a_fix_and_passes_on_resume_which_activates_m
     assert folded(t)["review"]["form_values"]["verdict"] == "pass"
 
 
-def test_scenario_1_a_fail_verdict_with_a_mapping_to_nothing_leaves_merge_staged(home, eng):
+def test_scenario_1_a_fail_verdict_with_a_mapping_to_nothing_drops_the_staged_merge(home, eng):
     eng.add_items("t1", [
         Item("review", "Review", REVIEWER, template="reviewer", next={"pass": "merge", "fail": None}),
         Item("merge", "Merge", EXPLORER, staged=True, next="done")], roles=ROLES, author="human")
     bb(home, "report", "--summary", "Misses a lock.", "--field", "verdict=fail", "--field", "findings=no lock",
        item="review")
     t = eng.get_blackboard_state("t1")
-    assert item_state(t, "review") == "done" and item_state(t, "merge") == "staged"
+    assert item_state(t, "review") == "done" and item_state(t, "merge") == "dropped"
 
 
 def test_scenario_2_the_pr_is_merged_by_a_person_on_a_human_card(home, eng):

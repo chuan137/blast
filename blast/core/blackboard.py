@@ -84,6 +84,7 @@ from .items import (
     is_comment_run,
     root_kind,
     dependants,
+    unreachable_staged,
     fold,
     folded,
     DIRECTOR_ROLES,
@@ -999,7 +1000,9 @@ class BlackboardMixin:
                     raise TaskClosedError(f"task {task!r} is closed ({t['outcome']})")
                 writes = build(state, t)
                 if writes:  # each message, then the item state it changes
-                    self._commit_many(f, state, [e for w in writes for e in [w] + self._set_item(state, task, w)])
+                    out = [e for w in writes for e in [w] + self._set_item(state, task, w)]
+                    out += self._drop_unreachable(state, task, writes)
+                    self._commit_many(f, state, out)
                     for w in writes:  # a closing's copy is on the board; now the file says closed
                         if w.get("action") == "RESOLVE_TASK":
                             self._close_file(task, w["outcome"])
@@ -1008,6 +1011,24 @@ class BlackboardMixin:
                 return writes
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
+
+    @classmethod
+    def _drop_unreachable(cls, state: Dict[str, Any], task: str,
+                          writes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """A DROP (and its patches) of the staged items the write just made unreachable
+        (``items.unreachable_staged`` on the post-write fold: every ``next`` that could activate them
+        settled without choosing them, or an upstream was dropped), so no staged card lingers
+        (docs/design/work-item-forms.md §3.2). Nothing for a write that closes the task: its own
+        cleanup drops every staged item."""
+        t = state["tasks"][task]
+        if t["run"] == RUN_CLOSED or any(w.get("action") == "RESOLVE_TASK" for w in writes):
+            return []
+        left = unreachable_staged(fold(t["entries"] + t["patches"]))
+        if not left:
+            return []
+        drop = cls._put(state, task, DROP, author=DEFAULT_HARNESS_AUTHOR, keys=left,
+                        summary=summary_of("never activated: no route reaches it"))
+        return [drop] + cls._set_item(state, task, drop)
 
     @classmethod
     def _put(cls, state: Dict[str, Any], task: str, action: str, **fields: Any) -> Dict[str, Any]:

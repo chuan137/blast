@@ -1281,7 +1281,8 @@ def test_report_fills_the_form_with_fields_and_json_and_takes_next(run, engine):
 def test_report_next_overrides_and_add_creates_staged_siblings(run, engine):
     _form_task(engine, Item("rev", "Review", "reviewer", template="reviewer", next={"pass": "merge", "fail": None}),
                Item("merge", "Merge", "explorer", staged=True, next="done"))
-    add = json.dumps([{"key": "fix", "title": "Fix the lock", "role": "explorer"}])
+    # the fix routes back to merge, so merge stays reachable (staged), not auto-dropped
+    add = json.dumps([{"key": "fix", "title": "Fix the lock", "role": "explorer", "next": "merge"}])
     code, _, err = run("bb", "report", "--summary", "Needs a fix.", "--field", "verdict=fail", "--add", add,
                        "--next", "fix", item="rev")
     assert code == 0, err

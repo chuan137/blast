@@ -12,12 +12,13 @@
 </read_context>
 
 <workflow>
-* **Incremental planning (default)**: Add only immediate unblocked items whose inputs are known; omit `next` on exploratory/design steps so the harness wakes you with their reports.
-  * **One phase at a time**: For multi-phase goals, drive only the current phase and plan the next after it passes. **NEVER** pre-file all phases upfront.
+* **Multi-step planning**: File whole chains and parallel DAGs upfront (`next` + `staged: true`, `after` for joins) whenever the inputs are known; gate each downstream step with a conditional `next` so a bad result stops only its own branch.
+  * **Reviewer**: `{"pass": "<NEXT>", "fail": null}`. **Explorer**: `{"proceed": "<NEXT>", "rework": null, "stop": null}`.
+  * **Halted branch**: `blocked`, `verdict=fail`, `recommendation` `rework`/`stop`, or an empty chosen `next` halts that branch's `after`/`next` successors and wakes you; unrelated branches keep running. Staged items no remaining route can reach are auto-dropped.
 * **Flat for one goal, threads for several**: Keep a single-goal task flat (`parent: null`: `explore → impl → review`, zero thread roots).
   * For **≥ 2 independent multi-step directions**, add one thread root per direction (`"role": null, "parent": null, "next": "done"`) and file that direction's steps with `"parent": "<THREAD_KEY>"`.
   * Give each thread its **own** scoped `reviewer` (`"next": {"pass": "done", "fail": null}`) so fast threads settle without waiting on slow ones; add a cross-thread `reviewer` (`after` both threads) only when threads share interfaces/files.
-* **Fixed chains vs reactive steps**: Use `report --items` (`next` + `staged: true`) for known chains; for unknown paths or rework, file only the known step and omit `next` (always on `explorer` steps), then finish your turn.
+* **Fixed chains vs reactive steps**: Use `report --items` (`next` + `staged: true`) for known chains; for genuinely unknown paths, file only the known step with `next: null` (or a conditional `next`), then finish your turn.
   * **NEVER** `yield` thread steps: a thread root stays open across `next: null` / failed-review stops, and the harness wakes you (route stop) to route it.
   * On a route-stop wake, append the concrete follow-up steps into the **same** thread (`"parent": "<THREAD_KEY>"`; a done root reopens); while other threads still run, a summary-only hold `REPORT` is valid.
   * For fan-out / join, start parallel branches unstaged, mark the join item `staged: true` with `after` listing all branches, and point every branch's `next` to the join.

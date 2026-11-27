@@ -38,6 +38,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
   - **严格同级**：`after` 和 `next` 只能指向同一任务、同一 `parent` 下的兄弟项（或 `done`），不得跨容器或跨任务引用。（跨任务依赖继续走任务级的 `links: blocks`。）
   - **预填默认 `next`**：创建者建项时预填默认 `next`——可以是单个目标（如 `implement` 预填 `review`，单步项和 `yield` 子项默认 `done`），也可以是按表单 `choice` 字段查表的映射（如 `review` 预填 `{pass: merge, fail: null}`，审批卡预填 `{yes: done, no: null}`）。提交 `report` 时未显式改写就按预填值或映射生效；agent 也可以改指同级尚未跑过的 `staged` 项、顺手新建的同级项（可多个，表示并行），或留空。
   - **受控的 `done` 权**：只有创建者预填的 `next`（单值或映射的某个值）包含 `done` 时，才允许填 `done`；中间项及其顺手新建的后续项不能私自填 `done` 提前结项。
+  - **分支级停止（halted）**：`blocked`、`verdict=fail`、`recommendation` 为 `rework`/`stop`，或预填 `next` 下 `next_chosen` 为空，都视为 halted；其 `after`/`next` 下游保持未就绪（除非所选 `next` 明确指向），并唤醒 planner，而互不相干的并行分支继续运行。只选 `done` 不算 halted。可预先铺设多步链并用条件 `next` 设闸：reviewer `{pass: X, fail: null}`，explorer `{proceed: X, rework: null, stop: null}`。
   - **只往前指**：不能指回已经跑过的项；要再来一轮就新建一个步骤（如 `review-2`）。
   - **空表示需要兜底**：普通任务唤醒 planner，flow 任务停下等人。人只在卡片上输入了文字、没选 `next` 时，用 Haiku 判断一次，判断不了就当空。
 - **`after` 负责汇合（等多项完成）**：一个工作项真正开始跑，必须同时满足三个条件：**已被激活** + **`after` 全部 `done`** + **名下已激活的子项全部 `done` 或 `dropped`**。
@@ -56,7 +57,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 **为什么 `yield` 不需要新状态？** 父项 `yield` 出子项后退回 `open`，只要名下还有未 `done`/`dropped` 的已激活子项，它自然处于 `waiting`；一旦所有已激活子项都 `done` 或 `dropped`，父项零状态转换直接重新变成 `ready`。
 
-**未选中的分支怎么清理？** 运行中不做动态清理（避免在动态补项前误删预建的汇合点）。`staged` 项本来就不阻塞完成，等容器收尾或任务关闭时，把该作用域下剩余的 `staged` 项统一标为 `dropped`。
+**未选中的分支怎么清理？** 运行中自动清理不可达的 `staged` 项（`unreachable_staged`）：当某个 `staged` 项的 `after` 依赖已被 `dropped`，或所有预填 `next` 指向它的项都已 `done`/`dropped` 却没有选择它（review 失败、`rework`/`stop`、未选中的分支）时，harness 自动将其标为 `dropped`，不留僵尸 `staged` 卡。没有任何预填 `next` 指向的 `staged` 项保持原状（之后仍可能被覆写的 `next` 选中）。容器收尾或任务关闭时，剩余的 `staged` 项仍统一标为 `dropped`。
 
 ### 3.3 推进与收尾：`yield` 返回值与 session 选择
 
@@ -199,7 +200,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 - **非 flow 任务永远不会被 `on_idle` 静默关成 `RESOLVED`**：worktree 分支不会自动合并，结项总是明确的决定（人点 Close / `bb resolve`、人要求下的 `--close`，或确定性的 flow）。
 - **人指挥的任务从不自动唤醒 director**，但仍能按需多步驱动：固定的 `next` 链由 harness 跑完后停在 `Wait`；director 回应人的消息时 `yield` 的子项结束后，调度器自动恢复它，最后不带 `--close` 汇报。
-- **支线级唤醒 `on_route_stop`**：`on_idle` 只在整个任务空闲时调用；任务未空闲时，若某个 `parent` 为空或为 `open` 线程根的工作项出现 director 上次运行后未见过的停顿（`blocked`、`verdict=fail`、`next` 落空，或 `done` 但 `next_chosen` 为空且无人 `after` 它），directed 任务在 director 空闲、未超预算、未达 `max_directors` 时立即 `Wake(route_stop)`（`basis_id` 为最新停顿记录），不必等慢支线或待审批卡。见过的停顿不会重复唤醒。
+- **支线级唤醒 `on_route_stop`**：`on_idle` 只在整个任务空闲时调用；任务未空闲时，若某个 `parent` 为空或为 `open` 线程根的工作项出现 director 上次运行后未见过的停顿（`blocked`、`verdict=fail`、halted、`next` 落空，或 `done` 但 `next_chosen` 为空且无人 `after` 它），directed 任务在 director 空闲、未超预算、未达 `max_directors` 时立即 `Wake(route_stop)`（`basis_id` 为最新停顿记录），不必等慢支线或待审批卡。见过的停顿不会重复唤醒。
 - **director 的 `REPORT` 规则**：回应人的消息时可以只讨论，也可以加项、`--retry`、`--drop`、`yield` 或 `ask`；回应 `WAKE` 时必须带 `--items`、`--retry`、`--close` 或 `yield` / `ask`（`route_stop` 唤醒且其他线程仍在跑时，允许只带摘要的 hold `REPORT`）；裸 `WAKE` 回合不能 `--close RESOLVED`（要么 yield 一张 `human` 确认卡，要么加下一步），`BUDGET_LIMITED` 和 `ABANDONED` 仍可。
 - **计数**：连续无人干预的 `WAKE` 受 `DEFAULT_LIMITS.directors` 约束；人的消息清零该计数，也不占 `max_attempts`。每个新的 `HUMAN_REPLY` / `WAKE` 回合重置 `yields` 计数。
 
