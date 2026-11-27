@@ -94,7 +94,7 @@ def write_settings(project_dir: Path, task: str, settings: Mapping[str, Any]) ->
 def model_roles() -> Dict[str, tuple]:
     """role -> the models a task may set for it: the harness roles' own lists, and the planner's."""
     from .items import DEFAULT_STEP_ROLES  # the board's role table; imported late, this module stands alone otherwise
-    return {**{name: tuple(r.models) for name, r in DEFAULT_STEP_ROLES.items()}, "planner": ("haiku", "sonnet", "opus")}
+    return {**{name: tuple(r.models) for name, r in DEFAULT_STEP_ROLES.items()}, "planner": ("haiku", "sonnet", "opus", "codex")}
 
 
 def check_changes(changes: Mapping[str, Any]) -> Dict[str, Any]:
@@ -129,13 +129,14 @@ def check_changes(changes: Mapping[str, Any]) -> Dict[str, Any]:
         elif k == "models":
             if not isinstance(v, dict):
                 raise ValueError("models must be an object of role -> model")
+            from .items import model_allowed  # late, as model_roles: this module stands alone otherwise
             roles, clean = model_roles(), {}
             for role, model in v.items():
                 if role not in roles:
                     raise ValueError(f"unknown role {role!r} (roles: {', '.join(sorted(roles))})")
                 if model in (None, ""):
                     continue
-                if model not in roles[role]:
+                if not model_allowed(model, roles[role]):
                     raise ValueError(f"role {role!r} runs on {', '.join(roles[role])}, not {model!r}")
                 clean[role] = model
             out[k] = clean

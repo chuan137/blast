@@ -5,7 +5,7 @@
      watchfiles restarts it when a .py file under blast/ changes; launchd restarts it if it dies.
      Static files (dashboard.html, app/*.js) are read per request, so editing them needs no restart.
      Install / stop / logs: make install | make uninstall (logs: /tmp/blast-server.log).
-     Binds 127.0.0.1 only; there is no auth. -->
+     Binds 0.0.0.0 (LAN / WireGuard); there is no auth. -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.blast.server</string>
@@ -16,7 +16,7 @@
     <string>--with</string><string>watchfiles</string>
     <string>watchfiles</string>
     <string>--filter</string><string>python</string>
-    <string>blast-server --host 127.0.0.1 --port 8765</string>
+    <string>blast-server --host 0.0.0.0 --port 8765</string>
     <string>blast</string>
   </array>
   <key>WorkingDirectory</key><string>/Users/D067954/Claude/blast</string>

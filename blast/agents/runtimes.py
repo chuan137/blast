@@ -1,0 +1,381 @@
+"""Runtime adapters: how one agent CLI is started and how its output is read
+(docs/design/domain-plugins-and-iceberg.md section 3.2).
+
+A role builds its command through a runtime, and the runner parses the process output through
+the same runtime, so the runner only ever sees one normalised result dict::
+
+    session_id, is_error, subtype, result, usage, total_cost_usd, modelUsage
+
+(the keys of Claude Code's ``--output-format json`` result, which ``runner._usage``,
+``runner._models`` and ``runner.comment_ok`` read). ``runtime_for(model)`` picks the runtime
+from a model name: ``codex`` (or ``codex:<model>``) runs on ``CodexRuntime``, everything else on
+``ClaudeRuntime``.
+
+Besides the command and the parser a runtime says where its process starts (``spawn_cwd``), what
+its environment needs (``prepare_env``), who its runs write as (``author``) and whether its usage
+is cumulative per session (``cumulative_usage``) and whether its cost is estimated from tokens
+(``estimates_cost``: Codex, at ``CODEX_RATES``).
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple, Union
+
+if TYPE_CHECKING:  # runner imports this module
+    from .runner import RunContext
+
+# The child loads none of the caller's Claude Code setup: no MCP servers, no user settings,
+# plugins, hooks or CLAUDE.md (only the project's own settings), no skills.
+ISOLATION = ["--strict-mcp-config", "--setting-sources", "project", "--disable-slash-commands"]
+CLAUDE_MODELS = ("haiku", "sonnet", "opus")
+
+
+class ClaudeRuntime:
+    """``claude -p``: one JSON result object on stdout, a Stop hook passed with ``--settings``."""
+    name = "claude"
+    default_bin = "claude"
+    cumulative_usage = False  # the result's usage is this run's; its total_cost_usd is the session's
+    proxy_capture = True      # its turns go through ``blast wrap``; the capture proxy can recover cost
+    estimates_cost = False    # its result carries a dollar figure
+
+    @staticmethod
+    def author(author: str) -> str:
+        return author
+
+    @staticmethod
+    def spawn_cwd(ctx: "RunContext") -> str:
+        return ctx.cwd
+
+    @staticmethod
+    def prepare_env(ctx: "RunContext", env: Dict[str, str]) -> Dict[str, str]:
+        return env
+
+    @staticmethod
+    def prompt_of(cmd: List[str]) -> Optional[str]:
+        """The verbatim ``-p <prompt>`` argument of a built command, if present."""
+        for i, arg in enumerate(cmd[:-1]):
+            if arg in ("-p", "--print") and not cmd[i + 1].startswith("--"):
+                return cmd[i + 1]
+        return None
+
+    @staticmethod
+    def stop_hook(command: str) -> Dict[str, Any]:
+        """The hook settings that run ``command`` when the agent stops."""
+        return {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command, "timeout": 30}]}]}}
+
+    @staticmethod
+    def hook_args(hook: Dict[str, Any]) -> List[str]:
+        return ["--settings", json.dumps(hook)]
+
+    def build_command(self, ctx: "RunContext", *, prompt: str, system: str, tools: str, allowed: List[str],
+                      hook: Dict[str, Any], model: Optional[str], bin: Optional[str] = None,
+                      max_budget_usd: Optional[float] = None) -> List[str]:
+        cmd = [
+            bin or self.default_bin, "-p", prompt,
+            "--output-format", "json",
+            *ISOLATION,
+            *self.hook_args(hook),
+            "--tools", tools,
+            "--allowed-tools", *allowed,
+            "--permission-mode", "dontAsk",  # anything not allowed is denied, never prompted
+            "--append-system-prompt", system,
+        ]
+        cmd += ["--resume", ctx.session_id] if ctx.resume else ["--session-id", ctx.session_id]
+        if model:
+            cmd += ["--model", model]
+        if max_budget_usd:
+            cmd += ["--max-budget-usd", f"{max_budget_usd:g}"]
+        return cmd
+
+    @staticmethod
+    def parse_result(stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
+        """The finished process's result: its one JSON object (marked ``is_error`` on a nonzero exit,
+        with stderr as the result when it has none), or an error result carrying the output tail."""
+        try:
+            res = json.loads(stdout or "")
+            if isinstance(res, dict):
+                if returncode != 0:
+                    res = {**res, "is_error": True, "subtype": res.get("subtype") or f"exit_{returncode}"}
+                if stderr and not res.get("result"):
+                    res = {**res, "result": stderr[-2000:]}
+                return res
+        except (TypeError, ValueError):
+            pass
+        return {"is_error": True, "subtype": f"exit_{returncode}",
+                "result": (stderr or stdout or "")[-2000:]}
+
+
+CLAUDE = ClaudeRuntime()
+
+
+# -- Codex ------------------------------------------------------------------------------------
+
+CODEX_MODEL = "codex"  # the alias: the local Codex's configured default model (``codex:<model>`` names one)
+# Generated into every run's CODEX_HOME (rules-spike t68.21). A guardrail only: rules are token-prefix
+# denylists that ``bash -c`` and friends bypass; the sandbox (scratch cwd, .git protected) is the boundary.
+CODEX_RULES = (
+    ("git", "commit"), ("git", "push"), ("git", "add"), ("rm",),
+)
+CODEX_RULES_FILE = "blast.rules"
+
+# What a Codex run costs, ESTIMATED: Codex reports tokens only (``turn.completed.usage``), so the
+# runner prices them with this table and marks the run's ``cost_usd`` estimated. USD per 1M tokens as
+# (uncached input, cached input, output). The figures are list-price guesses that drift with the
+# provider's pricing and the account's plan; ``$BLAST_HOME/settings.json`` ``codex_rates.*``
+# (core/config.py) overrides them for every Codex model. A ``codex:<model>`` not listed here is priced
+# at the bare ``codex`` row.
+CODEX_RATES: Dict[str, Tuple[float, float, float]] = {
+    "codex": (1.25, 0.125, 10.0),
+    "codex:gpt-5": (1.25, 0.125, 10.0),
+    "codex:gpt-5-codex": (1.25, 0.125, 10.0),
+    "codex:gpt-5.1": (1.25, 0.125, 10.0),
+    "codex:gpt-5.1-codex": (1.25, 0.125, 10.0),
+    "codex:gpt-5-mini": (0.25, 0.025, 2.0),
+    "codex:gpt-5.1-codex-mini": (0.25, 0.025, 2.0),
+}
+RATE_FIELDS = ("input", "cached_input", "output")
+
+
+def codex_rates(model: Optional[str], overrides: Optional[Mapping[str, float]] = None) -> Tuple[float, float, float]:
+    """The (uncached input, cached input, output) USD per 1M tokens of ``model``: its ``CODEX_RATES`` row,
+    else the bare ``codex`` row; each of ``overrides`` (``input`` / ``cached_input`` / ``output``) replaces its
+    column."""
+    row = CODEX_RATES.get(model or CODEX_MODEL) or CODEX_RATES[CODEX_MODEL]
+    over = overrides or {}
+    return tuple(float(over[f]) if isinstance(over.get(f), (int, float)) and not isinstance(over.get(f), bool)
+                 else row[i] for i, f in enumerate(RATE_FIELDS))  # type: ignore[return-value]
+
+
+def codex_cost(usage: Mapping[str, int], rates: Tuple[float, float, float]) -> float:
+    """The estimated USD of ``usage`` (the runner's ``in`` / ``cache_read`` / ``out`` token counts, ``in``
+    being uncached input) at ``rates``."""
+    rin, rcached, rout = rates
+    return round((usage.get("in", 0) * rin + usage.get("cache_read", 0) * rcached
+                  + usage.get("out", 0) * rout) / 1_000_000, 10)
+
+
+def _toml(value: Any) -> str:
+    """``value`` as a TOML inline value, for a ``codex -c key=value`` override."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value)  # a TOML basic string: JSON's escapes are TOML's
+    if isinstance(value, Mapping):
+        return "{" + ", ".join(f"{k} = {_toml(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml(v) for v in value) + "]"
+    raise TypeError(f"no TOML form for {type(value).__name__}")
+
+
+def codex_rules() -> str:
+    """The execpolicy rules file of a Codex run: forbid committing, pushing, staging and ``rm``."""
+    return "".join(
+        f"prefix_rule(pattern={json.dumps(list(p))}, decision=\"forbidden\", "
+        f"justification={json.dumps('blast: ' + ' '.join(p) + ' is not allowed in a blast run')})\n"
+        for p in CODEX_RULES)
+
+
+class CodexRuntime:
+    """``codex exec --json``: JSONL events on stdout, the Stop hook passed inline with ``-c hooks.Stop``.
+
+    Every run starts in a scratch directory inside BLAST_HOME (``run_dir``) with the sandbox
+    ``workspace-write``: the run dir and BLAST_HOME (the board) are writable, the repository is read
+    by absolute path and stays read-only (board-write option (c), spike t68.10). ``CODEX_HOME`` is
+    ``<run dir>/codex_home`` with the generated rules and a symlink to the user's ``auth.json``; the
+    same dir on resume, since Codex keeps its sessions there."""
+    name = "codex"
+    default_bin = "codex"
+    cumulative_usage = True  # turn.completed usage is the thread's total so far (measured, t68.2)
+    proxy_capture = False
+    estimates_cost = True    # tokens only: the runner prices them at ``codex_rates`` (an estimate)
+
+    @staticmethod
+    def rates(model: Optional[str], overrides: Optional[Mapping[str, float]] = None) -> Tuple[float, float, float]:
+        return codex_rates(model, overrides)
+
+    @staticmethod
+    def estimate_cost(usage: Mapping[str, int], rates: Tuple[float, float, float]) -> float:
+        return codex_cost(usage, rates)
+
+    @staticmethod
+    def author(author: str) -> str:
+        """``claude-reviewer`` -> ``codex-reviewer``."""
+        return "codex-" + author[len("claude-"):] if author.startswith("claude-") else author
+
+    @staticmethod
+    def model_arg(model: Optional[str]) -> Optional[str]:
+        """The ``-m`` of ``model``: none for the bare ``codex`` alias, ``M`` for ``codex:M``."""
+        _, _, m = (model or "").partition(":")
+        return m or None
+
+    @staticmethod
+    def run_dir(ctx: "RunContext") -> Path:
+        """The run's scratch cwd: one per task and role, so every session of the role on the task
+        (a comment turn resuming an item's) finds its CODEX_HOME."""
+        return Path(ctx.home).resolve() / "runs" / ctx.project / ctx.task / ctx.role
+
+    @classmethod
+    def codex_home(cls, ctx: "RunContext") -> Path:
+        return cls.run_dir(ctx) / "codex_home"
+
+    @classmethod
+    def spawn_cwd(cls, ctx: "RunContext") -> str:
+        return str(cls.run_dir(ctx))
+
+    @classmethod
+    def prepare_env(cls, ctx: "RunContext", env: Dict[str, str],
+                    auth: Optional[Path] = None) -> Dict[str, str]:
+        """Create the run dir and its CODEX_HOME (rules file, ``auth.json`` symlink) and point
+        ``CODEX_HOME`` at it."""
+        home = cls.codex_home(ctx)
+        (home / "rules").mkdir(parents=True, exist_ok=True)
+        rules = home / "rules" / CODEX_RULES_FILE
+        text = codex_rules()
+        if not rules.exists() or rules.read_text(encoding="utf-8") != text:
+            tmp = rules.with_name(f".{CODEX_RULES_FILE}.{os.getpid()}.tmp")
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, rules)
+        if auth is None:
+            user_home = env.get("CODEX_HOME") or os.environ.get("CODEX_HOME")
+            auth = Path(user_home or Path.home() / ".codex") / "auth.json"
+        link = home / "auth.json"
+        if Path(auth).resolve() != link.resolve() and not link.is_symlink() and not link.exists():
+            link.symlink_to(Path(auth).expanduser().resolve())
+        return {**env, "CODEX_HOME": str(home)}
+
+    @staticmethod
+    def hook_args(hook: Dict[str, Any]) -> List[str]:
+        """The Claude-shaped hook settings (``ClaudeRuntime.stop_hook``) as inline ``-c`` overrides."""
+        out: List[str] = []
+        for event, value in (hook.get("hooks") or {}).items():
+            out += ["-c", f"hooks.{event}={_toml(value)}"]
+        return ["--dangerously-bypass-hook-trust", *out] if out else []
+
+    @staticmethod
+    def task_prompt(ctx: "RunContext", prompt: str) -> str:
+        """The prompt, led by where the repository is: the shell starts in the scratch run dir."""
+        return (f"The repository is at {ctx.cwd} (an absolute path): read it there. Your shell starts in "
+                f"a scratch directory, so use absolute paths for repository files.\n\n{prompt}")
+
+    def build_command(self, ctx: "RunContext", *, prompt: str, system: str, tools: str = "",
+                      allowed: Optional[List[str]] = None, hook: Optional[Dict[str, Any]] = None,
+                      model: Optional[str] = None, bin: Optional[str] = None,
+                      max_budget_usd: Optional[float] = None) -> List[str]:
+        """``tools``/``allowed`` have no Codex counterpart (sandbox and rules instead) and
+        ``max_budget_usd`` none either (no in-turn cap: the run's cost is estimated after it finishes); they
+        are accepted for the role builders' sake."""
+        exe = bin if bin and Path(bin).name.startswith("codex") else self.default_bin
+        home = json.dumps([str(Path(ctx.home).resolve())])
+        common = ["--json", "--skip-git-repo-check", "--ignore-user-config",
+                  "-c", "approval_policy=never", "-c", "web_search=disabled"]
+        if ctx.resume:
+            cmd = [exe, "exec", "resume", *common, "-c", "sandbox_mode=workspace-write"]
+        else:
+            cmd = [exe, "exec", *common, "-s", "workspace-write", "-C", str(self.run_dir(ctx))]
+        # /tmp and $TMPDIR are writable roots by default; a run writes only the run dir and BLAST_HOME (t69.21)
+        cmd += ["-c", f"sandbox_workspace_write.writable_roots={home}",
+                "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+                "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+                "-c", f"developer_instructions={_toml(system)}",
+                *self.hook_args(hook or {})]
+        m = self.model_arg(model)
+        if m:
+            cmd += ["-m", m]
+        if ctx.resume:
+            cmd.append(ctx.session_id)
+        cmd.append(self.task_prompt(ctx, prompt))
+        return cmd
+
+    @staticmethod
+    def prompt_of(cmd: List[str]) -> Optional[str]:
+        """The prompt of a built command: its last argument."""
+        return cmd[-1] if len(cmd) > 2 and cmd[1] == "exec" else None
+
+    @staticmethod
+    def parse_result(stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
+        """The JSONL events as the normalised result: the last ``agent_message`` is ``result``,
+        ``thread_id`` is ``session_id``, the last ``turn.completed`` usage (the thread's cumulative
+        tokens) is ``usage`` in Claude's key names. ``turn.failed``, an ``error`` event, a nonzero
+        exit or no ``turn.completed`` make it ``is_error``; a nonzero exit with no events and a
+        resume error on stderr is ``resume_failed``. No cost: Codex reports tokens only (the runner
+        estimates one, ``estimate_cost``)."""
+        sid = message = error = None
+        usage: Optional[Dict[str, Any]] = None
+        events = completed = failed = 0
+        for line in (stdout or "").splitlines():
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            events += 1
+            kind = ev.get("type")
+            if kind == "thread.started" and ev.get("thread_id"):
+                sid = str(ev["thread_id"])
+            elif kind == "item.completed":
+                item = ev.get("item") or {}
+                if item.get("type") == "agent_message" and isinstance(item.get("text"), str):
+                    message = item["text"]
+            elif kind == "turn.completed":
+                completed += 1
+                if isinstance(ev.get("usage"), dict):
+                    usage = ev["usage"]
+            elif kind == "turn.failed":
+                failed += 1
+                error = ((ev.get("error") or {}).get("message") if isinstance(ev.get("error"), dict) else None) or error
+            elif kind == "error":
+                failed += 1
+                error = error or ev.get("message")
+        res: Dict[str, Any] = {}
+        if sid:
+            res["session_id"] = sid
+        if usage is not None:
+            u = {k: usage.get(k) for k in ("input_tokens", "cached_input_tokens", "output_tokens")}
+            if all(isinstance(v, int) and not isinstance(v, bool) for v in u.values()):
+                res["usage"] = {"input_tokens": max(0, u["input_tokens"] - u["cached_input_tokens"]),
+                                "cache_read_input_tokens": u["cached_input_tokens"],
+                                "output_tokens": u["output_tokens"]}
+        err_text = (stderr or "").strip()
+        if not events and returncode not in (0, None) and "resume" in err_text.lower():
+            return {**res, "is_error": True, "subtype": "resume_failed", "result": err_text[-2000:]}
+        if failed:
+            subtype = "turn_failed"
+        elif returncode != 0:
+            subtype = f"exit_{returncode}"
+        elif not completed:
+            subtype = "no_result"
+        else:
+            subtype = "success"
+        res.update(is_error=subtype != "success", subtype=subtype)
+        if subtype == "success":
+            res["result"] = message or ""
+        else:
+            res["result"] = error or message or (err_text or stdout or "")[-2000:]
+        return res
+
+
+CODEX = CodexRuntime()
+Runtime = Union[ClaudeRuntime, CodexRuntime]
+
+
+def is_codex(model: Optional[str]) -> bool:
+    return isinstance(model, str) and (model == CODEX_MODEL or model.startswith(CODEX_MODEL + ":"))
+
+
+def runtime_for(model: Optional[str]) -> Runtime:
+    """The runtime that runs ``model``: Codex for ``codex`` and ``codex:<model>``; Claude for its
+    aliases, for any other model id, and when no model is named (Claude Code's own default)."""
+    return CODEX if is_codex(model) else CLAUDE
+
+
+__all__ = ["CLAUDE", "CLAUDE_MODELS", "CODEX", "CODEX_MODEL", "CODEX_RATES", "ClaudeRuntime", "CodexRuntime",
+           "ISOLATION", "RATE_FIELDS", "Runtime", "codex_cost", "codex_rates", "codex_rules", "is_codex",
+           "runtime_for"]

@@ -167,13 +167,26 @@ class StepRole:
     writes: bool  # implementer writes the working tree; explorer and reviewer must not
 
 
+# "codex" (and "codex:<model>", see ``model_allowed``) runs on CodexRuntime, in its read-only sandbox
+# (t68.25), so only the roles that do not write list it; the implementer stays on Claude for now.
 DEFAULT_STEP_ROLES: Dict[str, StepRole] = {
-    "explorer": StepRole(models=("haiku", "sonnet", "opus"), writes=False),
+    "explorer": StepRole(models=("haiku", "sonnet", "opus", "codex"), writes=False),
     "implementer": StepRole(models=("sonnet", "opus"), writes=True),
-    "reviewer": StepRole(models=("haiku", "sonnet", "opus"), writes=False),
-    "chair": StepRole(models=("sonnet", "opus"), writes=False),
-    "discussant": StepRole(models=("haiku", "sonnet", "opus"), writes=False),
+    "reviewer": StepRole(models=("haiku", "sonnet", "opus", "codex"), writes=False),
+    "chair": StepRole(models=("sonnet", "opus", "codex"), writes=False),
+    "discussant": StepRole(models=("haiku", "sonnet", "opus", "codex"), writes=False),
 }
+
+CODEX_MODEL = "codex"  # the same name as runtimes.CODEX_MODEL; core does not import the agents package
+
+
+def model_allowed(model: str, allowed: Iterable[str]) -> bool:
+    """Whether ``model`` is one of ``allowed``, where an allowed ``codex`` also admits ``codex:<model>``
+    (a Codex model id; ``runtimes.is_codex``)."""
+    if model in allowed:
+        return True
+    return (CODEX_MODEL in allowed and isinstance(model, str)
+            and model.startswith(CODEX_MODEL + ":") and len(model) > len(CODEX_MODEL) + 1)
 
 
 @dataclass(frozen=True)
@@ -285,7 +298,9 @@ def _num(c: Any) -> Optional[float]:
 def run_costs(entries: Entries) -> Dict[Any, Optional[float]]:
     """{AGENT_FINISHED id: its incremental cost} over ``entries`` (None: the run has no cost). The runner
     records the per-run delta as ``cost_usd`` (the session's cumulative figure is in
-    ``data.session_total_cost_usd``), so it is read as it stands."""
+    ``data.session_total_cost_usd``), so it is read as it stands. A Codex run reports tokens only: the
+    runner records a token-priced estimate as its ``cost_usd`` (``data.cost_estimated``), which counts toward
+    ``max_cost_usd`` (``over_budget``) like any other; a run with no cost at all (None) counts as 0."""
     return {r.get("id"): _num(r.get("cost_usd")) for r in entries if r.get("action") == AGENT_FINISHED}
 
 
@@ -1510,8 +1525,9 @@ def _check_item(it: Item, roles: Mapping[str, RoleTraits], from_handler: bool) -
         traits = roles.get(it.role) if isinstance(it.role, str) else None
     if traits is None:
         raise ItemRejected(f"item {it.key!r} has unknown role {it.role!r}")
-    if it.model is not None and traits.models is not None and it.model not in traits.models:
-        raise ItemRejected(f"role {it.role!r} does not allow model {it.model!r}")
+    if it.model is not None and traits.models is not None and not model_allowed(it.model, traits.models):
+        raise ItemRejected(f"role {it.role!r} does not allow model {it.model!r}"
+                           f" (models: {', '.join(sorted(traits.models))})")
     if traits.directs and not from_handler:
         raise ItemRejected(f"item {it.key!r}: only the task handler may add {it.role!r} (a director role)")
     if isinstance(it.max_attempts, bool) or not isinstance(it.max_attempts, int) or it.max_attempts < 1:

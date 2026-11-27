@@ -959,9 +959,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-v", "--verbose", action="store_true", help="log every request")
     parser.add_argument("--no-agents", action="store_true",
                         help="run no agents (planner, explorer, reviewer): dashboard and embeddings only")
-    parser.add_argument("--reviewer-model", default=None, help="model for reviewer rounds when the item names none (default: settings.json, else opus)")
+    parser.add_argument("--reviewer-model", default=None, help="model for reviewer rounds when the item names none: haiku, sonnet, opus or codex (default: settings.json, else opus)")
     parser.add_argument("--reviewer-timeout", type=float, default=None, help="seconds per round (default: settings.json, else 600)")
-    parser.add_argument("--planner-model", default=None, help="model for planner runs (default: settings.json, else opus)")
+    parser.add_argument("--planner-model", default=None, help="model for planner runs: haiku, sonnet, opus or codex (default: settings.json, else opus)")
     parser.add_argument("--planner-timeout", type=float, default=None, help="seconds per run (default: settings.json, else 600)")
     parser.add_argument("--explorer-model", default=None,
                         help="model for explorer turns when the item names none (default: settings.json, else sonnet)")

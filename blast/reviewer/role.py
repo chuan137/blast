@@ -9,7 +9,6 @@ the Stop hook is passed with ``--settings``.
 """
 from __future__ import annotations
 
-import json
 import os
 import shlex
 import shutil
@@ -20,13 +19,13 @@ from typing import Any, Dict, List, Optional
 from ..agents import REVIEWER, REVIEWER_AUTHOR
 from ..agents.prompting import is_comment_turn, is_item_run, worker_prompt, worker_system
 from ..agents.runner import RoleSpec, RunContext
+from ..agents.runtimes import ISOLATION, ClaudeRuntime, runtime_for  # noqa: F401 (ISOLATION re-exported)
 from ..core.projects import project_env
 from ..core.items import COMMENT, TURN_ENV
 
 ROLE_INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "ROLE.md"
 TOOLS = "Bash,Read,Grep,Glob"
 ALLOWED = ["Bash(blast bb:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
-ISOLATION = ["--strict-mcp-config", "--setting-sources", "project", "--disable-slash-commands"]
 # Set when the caller is itself a Claude Code session; the child must not inherit them.
 PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT")
 # Set per run, never inherited: a run started from inside another run gets its own item (or none).
@@ -68,8 +67,7 @@ def reviewer_env(ctx: RunContext) -> Dict[str, str]:
 
 def hook_settings() -> Dict[str, Any]:
     """--settings for the child: the Stop hook, run by this same python."""
-    cmd = f"{shlex.quote(sys.executable)} -m blast.reviewer hook-stop"
-    return {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": cmd, "timeout": 30}]}]}}
+    return ClaudeRuntime.stop_hook(f"{shlex.quote(sys.executable)} -m blast.reviewer hook-stop")
 
 
 def system_prompt(ctx: RunContext) -> str:
@@ -85,21 +83,9 @@ def reviewer_prompt(ctx: RunContext) -> str:
 
 
 def build_command(ctx: RunContext, model: Optional[str] = None, claude_bin: str = "claude") -> List[str]:
-    cmd = [
-        claude_bin, "-p", reviewer_prompt(ctx),
-        "--output-format", "json",
-        *ISOLATION,
-        "--settings", json.dumps(hook_settings()),
-        "--tools", TOOLS,
-        "--allowed-tools", *ALLOWED,
-        "--permission-mode", "dontAsk",  # anything not allowed is denied, never prompted
-        "--append-system-prompt", system_prompt(ctx),
-    ]
-    cmd += ["--resume", ctx.session_id] if ctx.resume else ["--session-id", ctx.session_id]
     model = ctx.model or model  # an item may name the reviewer's model
-    if model:
-        cmd += ["--model", model]
-    return cmd
+    return runtime_for(model).build_command(ctx, prompt=reviewer_prompt(ctx), system=system_prompt(ctx), tools=TOOLS,
+                                            allowed=ALLOWED, hook=hook_settings(), model=model, bin=claude_bin)
 
 
 def reviewer_spec(*, model: Optional[str] = DEFAULT_MODEL, timeout: float = DEFAULT_TIMEOUT,

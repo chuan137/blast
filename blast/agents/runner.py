@@ -28,12 +28,13 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
-from ..core import BlastEngine
+from ..core import BlastEngine, config
 from ..core.items import COMMENT, ItemRejected
 from ..core.runs import AGENT_STARTED, item_gits, pair_runs
 from . import gitsnap, proxycost
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, last_comment_session, last_session
+from .runtimes import ClaudeRuntime, runtime_for
 
 log = logging.getLogger("blast.agents")
 
@@ -194,8 +195,12 @@ def kill_group(proc: subprocess.Popen, sig: int = signal.SIGKILL) -> None:
             pass
 
 
-def _wait(proc: subprocess.Popen, timeout: float) -> Tuple[Dict[str, Any], bool]:
-    """Return (structured result, timed_out), always terminating and reaping the group."""
+def _wait(proc: subprocess.Popen, timeout: float,
+          parse: Optional[Callable[[Optional[str], Optional[str], Optional[int]], Dict[str, Any]]] = None,
+          ) -> Tuple[Dict[str, Any], bool]:
+    """Return (structured result, timed_out), always terminating and reaping the group.
+    ``parse`` turns (stdout, stderr, returncode) into the result dict (the runtime's
+    ``parse_result``; default: Claude's)."""
     timed_out = False
     try:
         try:
@@ -208,18 +213,7 @@ def _wait(proc: subprocess.Popen, timeout: float) -> Tuple[Dict[str, Any], bool]
         _reap(proc)
     if timed_out:
         return {"is_error": True, "subtype": "timeout", "result": ""}, True
-    try:
-        res = json.loads(stdout or "")
-        if isinstance(res, dict):
-            if proc.returncode != 0:
-                res = {**res, "is_error": True, "subtype": res.get("subtype") or f"exit_{proc.returncode}"}
-            if stderr and not res.get("result"):
-                res = {**res, "result": stderr[-2000:]}
-            return res, False
-    except (TypeError, ValueError):
-        pass
-    return {"is_error": True, "subtype": f"exit_{proc.returncode}",
-            "result": (stderr or stdout or "")[-2000:]}, False
+    return (parse or ClaudeRuntime.parse_result)(stdout, stderr, proc.returncode), False
 
 
 def _reap(proc: subprocess.Popen) -> None:
@@ -264,11 +258,11 @@ def _cmd_prompt(cmd: List[str]) -> Optional[str]:
 
 
 def _save_prompt(eng: BlastEngine, task: str, item: Optional[str], role: str, entries: List[Dict[str, Any]],
-                 cmd: List[str]) -> Optional[str]:
+                 cmd: List[str], prompt_of: Callable[[List[str]], Optional[str]] = _cmd_prompt) -> Optional[str]:
     """Save the verbatim prompt from ``cmd`` into ``refs/<task>/<name>-<n>-prompt.md`` and return
     its relative ref path, or None if ``cmd`` carries no ``-p`` prompt or saving fails."""
     try:
-        text = _cmd_prompt(cmd)
+        text = prompt_of(cmd)
         if not text:
             return None
         base = (item or role).replace("/", "_")
@@ -285,10 +279,13 @@ def _save_prompt(eng: BlastEngine, task: str, item: Optional[str], role: str, en
 
 def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Popen],
            cmd: Optional[List[str]] = None) -> subprocess.Popen:
+    """Start the run's process: in its runtime's cwd (Codex: the scratch run dir) with the
+    environment the runtime needs (Codex: its own CODEX_HOME), stdin closed."""
     try:
-        env = spec.env(ctx)
+        rt = runtime_for(ctx.model or spec.model)
+        env = rt.prepare_env(ctx, spec.env(ctx))
         built = spec.command(ctx) if cmd is None else cmd
-        return popen(captured(built, env), cwd=ctx.cwd, env=env, stdin=subprocess.DEVNULL,
+        return popen(captured(built, env), cwd=rt.spawn_cwd(ctx), env=env, stdin=subprocess.DEVNULL,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     except Exception as e:
         raise SpawnFailed(str(e)) from e
@@ -328,6 +325,8 @@ def _run(
     out: Dict[str, Any] = {"project": project, "task": task, "role": spec.name, "ran": False}
     eng = BlastEngine(str(home), project=project)
     box: Dict[str, Any] = {}
+    rt = runtime_for(assignment.model or spec.model)  # the run's runtime: its sessions alone may be resumed
+    author = rt.author(spec.author)
 
     base = gitsnap.tree(cwd)
 
@@ -341,12 +340,12 @@ def _run(
         if comment and not by:  # a root (or a question no item asked): the item's own latest session,
             # else its last comment turn's that started a process; with neither, a fresh session
             sess = (None if reply.get("fresh")
-                    else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True)
-                    or last_comment_session(t["entries"], spec.name, cwd, assignment.item))
+                    else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True, runtime=rt.name)
+                    or last_comment_session(t["entries"], spec.name, cwd, assignment.item, runtime=rt.name))
             resume = sess is not None
         elif comment:  # a comment turn on a question: resume the asking item's latest session, unless fresh
             sess = (None if reply.get("fresh")
-                    else last_session(t["entries"], spec.name, cwd, item=by, failed=True))
+                    else last_session(t["entries"], spec.name, cwd, item=by, failed=True, runtime=rt.name))
             if sess is None and not reply.get("fresh"):
                 cannot_resume = (f"question {assignment.item}: the item that asked it ({by or 'none'}) has no "
                                  f"session of {spec.name} in {cwd} to resume; reply with fresh to start a new session")
@@ -355,20 +354,21 @@ def _run(
             # a cold or lost session starts a new one that is handed the whole task
             sess = (None if reply.get("fresh") or not spec.resume
                     else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
-                                      max_age=spec.resume_within,
+                                      max_age=spec.resume_within, runtime=rt.name,
                                       model=(assignment.model or spec.model) if spec.resume_within is not None else None))
             resume = sess is not None
         elif turn or yielded:  # a continuation (a reply turn, a resume after a yield, or both): the item's
             # latest session whatever its outcome, unless the reply asks for a fresh one
             fresh = bool(turn and reply.get("fresh"))
-            sess = None if fresh else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True)
+            sess = None if fresh else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
+                                                    runtime=rt.name)
             if sess is None and turn and not fresh:  # a person expects the session; a lost one after a yield
                 # alone starts fresh, handed the return
                 cannot_resume = (f"item {assignment.item} has no session of {spec.name} in {cwd} to resume; "
                                  f"reply with fresh to start a new session")
             resume = sess is not None
         else:
-            sess = (last_session(t["entries"], spec.name, cwd, max_age=spec.resume_within,
+            sess = (last_session(t["entries"], spec.name, cwd, max_age=spec.resume_within, runtime=rt.name,
                                  model=(assignment.model or spec.model) if spec.resume_within is not None else None)
                     if spec.resume else None)
             resume = sess is not None and sess[1] < spec.max_rounds_per_session
@@ -377,7 +377,7 @@ def _run(
             box["prev_git"] = item_gits(t["entries"]).get(assignment.item)
             box["turn_no"] = 1 + sum(1 for r in pair_runs(t["entries"], item=assignment.item)
                                      if r["finished"] is not None and (r["started"].get("work") or {}).get("kind") != COMMENT)
-        ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=spec.author,
+        ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=author,
                          cwd=cwd, work=work, session_id=sid, resume=resume, model=assignment.model,
                          item=assignment.item)
         fields: Dict[str, Any] = {"pid": None, "session_id": sid, "resumed": resume,
@@ -403,7 +403,8 @@ def _run(
             fields["pid"] = None
             box.update(ctx=ctx, spawn_error=exc if isinstance(exc, SpawnFailed) else SpawnFailed(str(exc)))
             return fields
-        prompt_ref = _save_prompt(eng, task, assignment.item, spec.name, t.get("entries") or [], cmd)
+        prompt_ref = _save_prompt(eng, task, assignment.item, spec.name, t.get("entries") or [], cmd,
+                                  rt.prompt_of)
         if prompt_ref:
             fields["prompt_ref"] = prompt_ref
         box.update(proc=proc, ctx=ctx)
@@ -413,13 +414,13 @@ def _run(
     try:
         if validate is not None or assignment.item is not None:
             started = eng.claim_run(
-                task, spec.name, launch, timeout=spec.timeout, author=spec.author, cwd=cwd,
+                task, spec.name, launch, timeout=spec.timeout, author=author, cwd=cwd,
                 validate=validate or (lambda task_state: True),
                 model=assignment.model, item=assignment.item,
             )
         else:
             started = eng.start_run(
-                task, spec.name, launch, timeout=spec.timeout, author=spec.author, cwd=cwd,
+                task, spec.name, launch, timeout=spec.timeout, author=author, cwd=cwd,
             )
     except BaseException:
         if "proc" in box:
@@ -465,6 +466,7 @@ def _execute(
     turn_no: int = 1,
 ) -> Dict[str, Any]:
     project, task = ctx.project, ctx.task
+    rt = runtime_for(ctx.model or spec.model)
     t0 = time.monotonic()
     key = (project, task, started["id"])
     stopped: Optional[str] = None
@@ -476,7 +478,7 @@ def _execute(
             if live.abandoning.is_set():
                 kill_group(proc, signal.SIGKILL)
         try:
-            res, timed_out = _wait(proc, spec.timeout)
+            res, timed_out = _wait(proc, spec.timeout, rt.parse_result)
         except BaseException as e:
             log.exception("run %s: waiting failed", started["id"])
             eng.finish_run(task, started["id"], "error", session_id=ctx.session_id,
@@ -508,12 +510,19 @@ def _execute(
     billing = outcome == "error" and any(p in result_text.lower() for p in _BILLING_PHRASES)
     usage, models = _usage(res), _models(res)
     recovered = None
-    if cost is None and not usage:  # killed before Claude Code printed its result: ask the capture proxy
+    session_usage = None
+    if rt.cumulative_usage and usage:  # Codex: the thread's tokens so far; this run's are the growth
+        session_usage = dict(usage)
+        if ctx.resume and sid:
+            prior = _prior_session_usage(eng, task, sid)
+            if prior and all(usage.get(k, 0) >= v for k, v in prior.items()):
+                usage = {k: v - prior.get(k, 0) for k, v in usage.items()}
+    if rt.proxy_capture and cost is None and not usage:  # killed before Claude Code printed its result: ask the capture proxy
         recovered = proxycost.recover(eng.root, sid, started.get("timestamp") or time.time() - seconds, time.time())
         if recovered:
             cost, usage, models = recovered["cost_usd"], recovered["usage"], recovered["models"]
     proxy_usage = None
-    if recovered is None and usage:  # the result may undercount what the session spent
+    if rt.proxy_capture and recovered is None and usage:  # the result may undercount what the session spent
         seen = proxycost.recover(eng.root, sid, started.get("timestamp") or time.time() - seconds, time.time())
         proxy_usage = proxycost.fuller_usage(usage, seen)
         if proxy_usage:
@@ -525,6 +534,11 @@ def _execute(
             prior = _prior_session_total(eng, task, sid)
             if prior > 0 and session_total >= prior:
                 cost = round(session_total - prior, 7)
+    estimate = None
+    if rt.estimates_cost and cost is None and usage:  # Codex: price this run's tokens (an estimate)
+        rates = rt.rates(ctx.model or spec.model, _rate_overrides(eng))
+        cost = rt.estimate_cost(usage, rates)
+        estimate = {"cost_estimated": True, "cost_rates": dict(zip(("input", "cached_input", "output"), rates))}
     git = None if is_comment(ctx.work) else _record_git(eng, ctx, started, base, _shared(tok),
                                                            prev_git=prev_git, turn_no=turn_no)  # a comment turn writes nothing
     finished = eng.finish_run(task, started["id"], outcome, session_id=sid, cost_usd=cost,
@@ -538,7 +552,9 @@ def _execute(
                                     **({"usage": usage} if usage else {}),
                                     **({"models": models} if models else {}),
                                     **({"session_total_cost_usd": session_total} if session_total is not None else {}),
+                                    **({"session_usage": session_usage} if session_usage else {}),
                                     **({"billing_error": True} if billing else {}),
+                                    **(estimate or {}),
                                     **(proxycost.recovered_fields(recovered) if recovered else {}),
                                     **({"usage_from": "proxy", "api_calls": seen["calls"]} if proxy_usage else {}),
                                     **({"git": git} if git else {})})
@@ -551,6 +567,17 @@ def _execute(
             "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
             "usage": usage, "models": models, "result": res.get("result"),
             "billing_error": billing}
+
+
+def _rate_overrides(eng: Any) -> Dict[str, float]:
+    """The Codex rates set in ``$BLAST_HOME/settings.json`` (``codex_rates.*``); {} when none is or it is unreadable."""
+    root = getattr(eng, "root", None)
+    if root is None:
+        return {}
+    try:
+        return config.codex_rate_overrides(Path(root))
+    except Exception:
+        return {}
 
 
 def _prior_session_total(eng: Any, task: str, sid: str) -> float:
@@ -572,6 +599,22 @@ def _prior_session_total(eng: Any, task: str, sid: str) -> float:
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             best = max(best, float(v))
     return best
+
+
+def _prior_session_usage(eng: Any, task: str, sid: str) -> Dict[str, int]:
+    """The cumulative tokens of session ``sid`` before this run (a runtime with ``cumulative_usage``,
+    Codex): the ``session_usage`` of its latest earlier AGENT_FINISHED on the task, else {}."""
+    try:
+        entries = eng.get_blackboard_state(task).get("entries") or []
+    except Exception:
+        return {}
+    for r in reversed(entries):
+        if r.get("action") != "AGENT_FINISHED" or r.get("session_id") != sid:
+            continue
+        su = (r.get("data") or {}).get("session_usage")
+        if isinstance(su, dict):
+            return {k: int(v) for k, v in su.items() if isinstance(v, int) and not isinstance(v, bool)}
+    return {}
 
 
 _RESOLUTION = re.compile(r"<resolution>([\s\S]*?)</resolution>", re.I)

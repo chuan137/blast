@@ -72,7 +72,23 @@ KEYS: Dict[str, Key] = {k.key: k for k in [
     Key("max_attempts", "attempts per item (3 unless the item says otherwise; a task's own setting wins)", "int", 3, 1, 20),
     Key("comment_budget_usd", "comment-turn budget (USD)", "float", 1.0, 0, 1e6, open_range=True),
     Key("new_task.max_cost_usd", "cost cap of new tasks (USD)", "float", 5.0, 0, 1e6, open_range=True, effect=EFFECT_DECLARE),
+    # Codex reports tokens only; its runs' cost is estimated at these USD per 1M tokens. The defaults are the
+    # bare ``codex`` row of agents/runtimes.py CODEX_RATES (kept in step by a test); a value set here
+    # overrides that column for every Codex model.
+    Key("codex_rates.input", "Codex uncached input (USD per 1M tokens, estimate)", "float", 1.25, 0, 1e4),
+    Key("codex_rates.cached_input", "Codex cached input (USD per 1M tokens, estimate)", "float", 0.125, 0, 1e4),
+    Key("codex_rates.output", "Codex output (USD per 1M tokens, estimate)", "float", 10.0, 0, 1e4),
 ]}
+
+
+def codex_rate_overrides(home: Path) -> Dict[str, float]:
+    """The Codex rates a person set in settings.json ({"input": x, ...}); {} when none is (the runtime's
+    own per-model table applies)."""
+    out: Dict[str, float] = {}
+    for dotted, (v, source) in resolve(read_config(home)).items():
+        if dotted.startswith("codex_rates.") and source != SOURCE_DEFAULT:
+            out[dotted[len("codex_rates."):]] = float(v)
+    return out
 
 
 class PinnedError(ValueError):
@@ -101,7 +117,8 @@ def _normalise(k: Key, v: Any, *, strict: bool) -> Any:
     if k.type == "model":
         if not isinstance(v, str) or not v:
             raise ValueError(f"{k.key} must be a model name")
-        if strict and v not in model_choices(k.role or ""):
+        from .items import model_allowed  # late: the board's role table (codex also admits codex:<model>)
+        if strict and not model_allowed(v, model_choices(k.role or "")):
             raise ValueError(f"{k.key} must be one of {', '.join(model_choices(k.role or ''))}")
         return v
     if k.type == "int":
