@@ -379,7 +379,7 @@
     .msg-text { position: relative; max-height: calc(1.55em * 6); overflow: hidden; margin-top: 2px; font-size: var(--fs-body); line-height: 1.55; color: var(--text-main); user-select: text; }
     .msg-title + .msg-text { margin-top: 0; }
     /* on the main thread an item's report is greyer than its title (a form card keeps full ink) */
-    .stream .msg.is-item > .msg-main > .msg-text:not(.msg-card) { color: color-mix(in srgb, var(--text-sub) 60%, var(--text-main)); }
+    .stream .msg.is-item > .msg-main > .msg-text:not(.msg-card) { color: var(--text-sub); }
     .msg-text.is-full { max-height: none; overflow: visible; }
     .msg-text .rich p, .msg-text p { margin: 0; }
     .msg-text .rich > * + * { margin-top: 6px; }
@@ -460,7 +460,7 @@
     .msg-embedded > .msg { margin-left: 0; margin-right: 0; }
     .msg-card .qc { margin: 2px 0 0; }
     .msg-thread-preview { margin-top: 6px; padding: 2px 0 2px 12px; border-left: 2px solid var(--border-medium); display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-    .msg-thread-preview > .msg-text { margin-top: 0; font-size: 13.5px; line-height: 1.6; color: color-mix(in srgb, var(--text-sub) 60%, var(--text-main)); }
+    .msg-thread-preview > .msg-text { margin-top: 0; font-size: 13px; line-height: 1.55; color: var(--text-sub); }
     .msg-thread-preview > .msg-text .rich > p:first-child { color: inherit; }
     .msg-thread-preview > .msg-text .rich .hl-lead,
     .msg-thread-preview > .msg-text .rich strong { font-weight: 500; color: inherit; }
