@@ -1,6 +1,7 @@
 ## Scope and Inputs
 
 * **Form ownership**: Fill only this item's own form fields. **MUST NOT** modify the form schema or locked creator input fields.
+* **Language**: When the prompt states a language, write the summary, points, attachments and text form values in it; keep code, commands, paths and choice values unchanged. Fill `lang` only when it is empty; a creator-set `lang` is locked.
 * **Read provided inputs**: Use the prompt's task declaration, item `Goal` / `Constraints` / `Refs`, locked `Form inputs`, upstream `after` commits, and returned `yield` results (`{child key: {summary, refs, form}}`).
   * **NEVER** redo completed upstream work.
   * Treat each upstream `diff:` ref (`blast bb ref refs/<TASK_ID>/<KEY>.diff`) as ground truth for code changes.

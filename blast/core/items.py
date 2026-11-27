@@ -37,7 +37,7 @@ from .common import (
 )
 from .forms import (
     Field, FormRejected, apply_template_diff, check_reserved, default_template_for, get_template,
-    prefill_schema,
+    prefill_schema, with_lang,
 )
 
 ITEM = "ITEM"
@@ -1326,11 +1326,11 @@ def item_schema(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Op
             fields = tuple(Field.from_dict(f) for f in raw)
         except (TypeError, ValueError) as e:
             raise ItemRejected(f"item {item.key!r}: invalid form field: {e}")
-        return fields
+        return with_lang(fields)
     if item.template:
         try:
             base = get_template(item.template, templates)
-            fields = apply_template_diff(base, item.template_diff or {})
+            fields = with_lang(apply_template_diff(base, item.template_diff or {}))
         except (TypeError, ValueError) as e:
             raise ItemRejected(f"item {item.key!r}: {e}")
         if isinstance(item.form, Mapping) and item.form:

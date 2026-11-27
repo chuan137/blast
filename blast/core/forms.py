@@ -134,8 +134,24 @@ class Template:
         return next((f for f in self.fields if f.name == name), None)
 
 
+LANG = "lang"
+# Every form's shared language field: a creator may prefill it (the agent writes its report and form
+# values in that language, and cannot change it); left empty, the agent fills in the language it used.
+LANG_FIELD = Field(LANG, "text", "Language of the report and form values: the creator's prefill binds the agent; "
+                   "left empty, the agent names the language it wrote in.", fill="agent", locked=True)
+
+
+def with_lang(fields: Sequence[Field]) -> Tuple[Field, ...]:
+    """``fields`` with LANG_FIELD appended, unless one is already named ``lang``: a creator's own wins,
+    locked so that a value it prefilled cannot be changed by the agent."""
+    flds = tuple(fields)
+    if not any(f.name == LANG for f in flds):
+        return flds + (LANG_FIELD,)
+    return tuple(replace(f, locked=True) if f.name == LANG and not f.is_locked else f for f in flds)
+
+
 def _role(name: str, *extra: Field) -> Template:
-    return Template(name, 1, tuple(extra))
+    return Template(name, 1, with_lang(extra))
 
 
 BUILTIN_TEMPLATES: Dict[str, Template] = {t.name: t for t in (
@@ -184,7 +200,7 @@ def load_templates(config: Optional[Mapping[str, Any]] = None) -> Dict[str, Temp
     ``config`` maps a template name to ``{"version": int, "fields": [field, ...]}``; a field of an
     existing name replaces it, a new one is added, ``{"name": x, "remove": true}`` drops one. Without
     ``version`` the override bumps the built-in one by one. A name not built in defines a new template
-    with no fields of its own."""
+    with no fields of its own. Every template keeps the shared ``lang`` field (LANG_FIELD)."""
     out = dict(BUILTIN_TEMPLATES)
     for name, spec in (config or {}).items():
         base = out.get(name) or Template(name, 0, ())
@@ -199,7 +215,7 @@ def load_templates(config: Optional[Mapping[str, Any]] = None) -> Dict[str, Temp
         version = spec.get("version", base.version + 1)
         if isinstance(version, bool) or not isinstance(version, int) or version < 1:
             raise ValueError(f"template {name!r}: version must be a positive integer")
-        out[name] = Template(name, version, tuple(by_name.values()))
+        out[name] = Template(name, version, with_lang(tuple(f for f in by_name.values() if f != LANG_FIELD)))  # lang last
     return out
 
 
@@ -226,7 +242,7 @@ def diff_template(base: Template, custom_fields: Sequence[Union[Field, Mapping[s
     mine = {f.name: f for f in base.fields}
     out: Dict[str, Any] = {}
     added = [f.to_dict() for n, f in custom.items() if n not in mine]
-    removed = [n for n in mine if n not in custom]
+    removed = [n for n in mine if n not in custom and n != LANG]  # lang is always re-added (with_lang)
     changed: Dict[str, Dict[str, List[Any]]] = {}
     for n, f in custom.items():
         if n in mine and f != mine[n]:

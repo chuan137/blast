@@ -102,6 +102,7 @@ class Project:
     roots: List[str] = field(default_factory=list)
     created: float = 0.0
     env: Dict[str, str] = field(default_factory=dict)  # inherited by every agent run (never BLAST_*)
+    lang: Optional[str] = None  # default language of agent output; an item's ``lang`` overrides it
 
     def __post_init__(self) -> None:
         self.repos = _norm_repos(self.repos, self.repo)
@@ -125,7 +126,7 @@ class Project:
     def to_dict(self) -> Dict[str, Any]:
         return {"id": self.id, "name": self.name or self.id,
                 "repo": self.repo, "repos": list(self.repos), "roots": list(self.roots), "created": self.created,
-                "env": dict(self.env)}
+                "env": dict(self.env), **({"lang": self.lang} if self.lang else {})}
 
     def ensure_files(self) -> None:
         self.tasks_dir.mkdir(parents=True, exist_ok=True)
@@ -164,6 +165,7 @@ def _read_project(pdir: Path) -> Project:
         repo=data.get("repo"), repos=data.get("repos") or [],
         roots=[str(r) for r in data.get("roots") or []], created=float(data.get("created") or 0),
         env={str(k): str(v) for k, v in (data.get("env") or {}).items()},
+        lang=data.get("lang") if isinstance(data.get("lang"), str) and data.get("lang").strip() else None,
     )
 
 
@@ -289,6 +291,40 @@ def project_env(home: Path, pid: str) -> Dict[str, str]:
     except (ProjectError, OSError, ValueError):
         return {}
     return {k: v for k, v in env.items() if not k.startswith("BLAST_")}
+
+
+LANG_MAX_CHARS = 40
+
+
+def check_lang(lang: Any) -> str:
+    """A language name for agent output: free text (``zh``, ``German``, ``简体中文``), non-empty,
+    one line, at most LANG_MAX_CHARS characters; returned stripped."""
+    if not isinstance(lang, str) or not lang.strip():
+        raise ProjectError("language must be a non-empty name, e.g. zh, en, German")
+    s = lang.strip()
+    if "\n" in s or "\r" in s:
+        raise ProjectError("language must be one line")
+    if len(s) > LANG_MAX_CHARS:
+        raise ProjectError(f"language must be at most {LANG_MAX_CHARS} characters, got {len(s)}")
+    return s
+
+
+def set_lang(home: Path, pid: str, lang: Optional[str]) -> Project:
+    """Set the project's default output language; None clears it."""
+    value = None if lang is None else check_lang(lang)
+    with _registry_lock(home):
+        p = load_project(home, pid)
+        p.lang = value
+        _write_project(p)
+        return p
+
+
+def project_lang(home: Path, pid: str) -> Optional[str]:
+    """The project's default output language; None when unset or the project is gone."""
+    try:
+        return load_project(home, pid).lang
+    except (ProjectError, OSError, ValueError):
+        return None
 
 
 def project_for_path(home: Path, path: Any) -> Optional[Project]:

@@ -52,7 +52,7 @@ from ..core.common import MSG
 from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks, Item, RoleTraits, branch_returns,
                           comment_responder, comment_work, comments_due, folded, held, idle, is_comment_run, is_runnable_task,
                           item_state, items_of, ready, ready_containers, why_idle)
-from ..core.projects import list_projects
+from ..core.projects import list_projects, project_lang
 from ..core.runs import pair_runs
 from .admit import (
     DEFER,
@@ -833,7 +833,7 @@ class Scheduler:
                 return (run_item_gates(self._item_gates(), item, t, frozenset(others)).allowed
                         and self._comment_live(project, task, spec.name, t["entries"], but=item.key) is None)
 
-            assignment = RunAssignment(task=task, cwd=cwd, work=item_work(item, state), item=item.key,
+            assignment = RunAssignment(task=task, cwd=cwd, work=item_work(item, state, project_lang=project_lang(self.home, project)), item=item.key,
                                        model=item.model or (state.get("models") or {}).get(item.role))
             call = self._launch(project, spec, assignment, key, validate_run)
             submitted = True

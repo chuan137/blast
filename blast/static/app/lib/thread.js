@@ -568,7 +568,7 @@ export function composerModel(task, it, thread) {
               { act: 'retry', label: 'Retry', kind: 'primary', title: 'Run the item again with a fresh attempt count (the text is a note)' }] };
   if (DIRECTOR_ROLES[it.role]) return { visible: false, reason: "The planner's item takes no replies: message the planner from the timeline.", buttons: [] };
   const human = it.role === 'human';
-  const card = human && !!(it.form && (it.form.fields || []).length);   // a form card submits and closes it (question-card.js)
+  const card = human && !!(it.form && (it.form.fields || []).filter(function(x) { return x.name !== 'lang'; }).length);   // a form card submits and closes it (question-card.js); the shared lang field does not count
   if (human && it.state === 'done') return { visible: false, reason: 'Answered.', buttons: [] };
   const ran = !!(thread && thread.turns.length);
   const command = thread ? resumeCommand(thread) : '';

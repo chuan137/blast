@@ -4,7 +4,7 @@ import pytest
 
 from blast.core.common import expand_record
 from blast.core.forms import (
-    BUILTIN_TEMPLATES, Field, FormRejected, Template, apply_template_diff, diff_template, get_template,
+    BUILTIN_TEMPLATES, LANG_FIELD, Field, FormRejected, Template, apply_template_diff, diff_template, get_template,
     RESERVED_FIELDS, check_reserved, load_templates, parse_template_id, resolve_next_value, validate_form,
 )
 from blast.core.items import Item
@@ -42,7 +42,7 @@ def test_builtin_templates_hold_role_fields_only():
     assert set(BUILTIN_TEMPLATES) == {"planner", "explorer", "implementer", "reviewer", "chair", "discussant", "human"}
     for t in BUILTIN_TEMPLATES.values():
         assert t.version == 1 and not set(RESERVED_FIELDS) & {f.name for f in t.fields}
-    assert BUILTIN_TEMPLATES["planner"].fields == () and BUILTIN_TEMPLATES["human"].fields == ()
+    assert BUILTIN_TEMPLATES["planner"].fields == (LANG_FIELD,) and BUILTIN_TEMPLATES["human"].fields == (LANG_FIELD,)
     assert BUILTIN_TEMPLATES["reviewer"].id == "reviewer@1"
     assert BUILTIN_TEMPLATES["reviewer"].field("verdict").options == ("pass", "fail")
     assert BUILTIN_TEMPLATES["explorer"].field("findings").required
@@ -71,7 +71,8 @@ def test_config_overrides_fields_adds_removes_and_bumps_the_version():
     r = ts["reviewer"]
     assert r.id == "reviewer@2" and r.field("verdict").options == ("pass", "fail", "partial")
     assert r.field("score").type == "number" and r.field("findings") is None
-    assert ts["triage"].id == "triage@4" and [f.name for f in ts["triage"].fields] == ["severity"]
+    assert ts["triage"].id == "triage@4" and [f.name for f in ts["triage"].fields] == ["severity", "lang"]
+    assert [f.name for f in r.fields][-1] == "lang"  # the shared field stays last after an override
     assert BUILTIN_TEMPLATES["reviewer"].version == 1  # the built-ins are untouched
     assert load_templates(None) == BUILTIN_TEMPLATES
     with pytest.raises(ValueError):

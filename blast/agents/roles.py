@@ -25,9 +25,11 @@ from __future__ import annotations
 
 import shlex
 import sys
+from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
 
-from ..core.forms import BUILTIN_TEMPLATES
+from ..core.forms import BUILTIN_TEMPLATES, LANG
+from ..core.projects import project_lang
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.items import (DEFAULT_PLAN_LIMITS, DEFAULT_PLANNER_AUTHOR, PlanLimits,
                           limits_for_roles)
@@ -133,6 +135,8 @@ def _role_form_note(name: str) -> str:
         return ""
     extra = []
     for f in t.fields:
+        if f.name == LANG:  # every form has it: stated once (PROTOCOL.md, lang_rule)
+            continue
         tag = f.name
         if f.options:
             tag += f"({'/'.join(f.options)})"
@@ -160,6 +164,15 @@ def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS) -> str:
             f"one item with a writing role runs at a time.")
 
 
+def lang_rule(project_lang: Optional[str]) -> str:
+    """One sentence on the shared ``lang`` input of every form, with the project's default language;
+    "" when the project sets none, so the planner's rules stay as they were without a language."""
+    if not (isinstance(project_lang, str) and project_lang.strip()):
+        return ""
+    return (f"Every item's form has an optional `lang` input (the project default, {project_lang.strip()}): prefill it (`\"form\": {{\"lang\": \"...\"}}`) "
+            "only when the item's output must be in another language; the agent then writes in it and cannot change it.")
+
+
 def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_PLAN_LIMITS) -> str:
     ident = (f"You are {ctx.author}, the planner for blast task {ctx.task}. You run headless: nobody will "
              f"answer questions except a person, through `blast bb ask \"...\"`. Never modify files.")
@@ -167,7 +180,8 @@ def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_PLAN_LIMITS) ->
         xml_section("identity", ident),
         xml_section("role_instructions", read_prompt("planner", "ROLE.md"), role="planner"),
         xml_section("board_protocol", read_prompt("PROTOCOL.md")),
-        xml_section("board_rules", plan_rules(limits)),
+        xml_section("board_rules", "\n\n".join(
+            x for x in (plan_rules(limits), lang_rule(project_lang(Path(ctx.home), ctx.project))) if x)),
     ])
 
 

@@ -21,6 +21,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 from ..core import headline
 from ..core.blackboard import _reply_refs
 from ..core.common import summary_points, summary_title, xml_section
+from ..core.forms import LANG
 from ..core.items import (BLOCKED, REPORT, RETRY, Item, folded, item_result, item_schema, item_state, items_of, open_reply,
                           run_cost, yield_return)
 from ..core.runs import item_gits
@@ -31,13 +32,16 @@ ITEM_KIND = "item"  # ``work["kind"]`` of an item run (``harness.scheduler.item_
 COMMENT_KIND = "comment"  # ``work["kind"]`` of a comment turn on a question (a ``human`` item)
 
 
-def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) -> Dict[str, Any]:
+def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
+              project_lang: Optional[str] = None) -> Dict[str, Any]:
     """What an item run is given for its first prompt: the item, the task it is on, the REPORTs
     (summary and refs) of the items it waits for, every item of the task with its state and a
     one-line result, the spend against the task budget, and ``reply``: the person's reply the run
     answers (``_reply``), or None. The task is read as it was when the
     item was started; a director starts only when nothing else runs, so its states are current.
-    ``running``: the running item keys, for the states (``blast bb show`` passes them)."""
+    ``running``: the running item keys, for the states (``blast bb show`` passes them).
+    ``lang``: the language the run writes in, the item's prefilled ``lang`` over ``project_lang``
+    (the project's default), None when neither is set (``effective_lang``)."""
     entries = task.get("entries") or []
     reports = {r.get("item"): r for r in entries if r.get("action") == REPORT}
     blocks = {r.get("item"): r for r in entries if r.get("action") == BLOCKED}
@@ -64,6 +68,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
                if r.get("action") in (REPORT, BLOCKED) and r.get("item") and r.get("item") != item.key]
     note = retry_note(entries, item.key)
     items = []
+    inputs = _creator_inputs(item)
     for key, it in items_of(entries).items():
         state = item_state(task, key, running)
         git = gits.get(key) if state == "done" else None
@@ -80,7 +85,20 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = ()) 
             "items": items, "changed": list(dict.fromkeys(changed)), "retry_note": note, "reply": _reply(task, item.key, reports),
             "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")},
             "total": task_total(gits),
-            "yielded": yielded, "inputs": _creator_inputs(item), "form": _own_form(item), "next": item.next}
+            "yielded": yielded, "inputs": inputs, "form": _own_form(item), "next": item.next,
+            "lang": effective_lang(inputs.get(LANG), project_lang), "lang_locked": _is_text(inputs.get(LANG))}
+
+
+def _is_text(v: Any) -> bool:
+    return isinstance(v, str) and bool(v.strip())
+
+
+def effective_lang(item_lang: Any, project_lang: Any) -> Optional[str]:
+    """The language a run writes in: the item's prefilled ``lang``, else the project's default, else None."""
+    for v in (item_lang, project_lang):
+        if _is_text(v):
+            return v.strip()
+    return None
 
 
 def step_gits(entries: Iterable[Mapping[str, Any]]) -> Dict[str, Dict[str, Any]]:
@@ -472,6 +490,17 @@ def yield_lines(yielded: Mapping[str, Any], resumed: bool) -> List[str]:
     return out
 
 
+def lang_lines(lang: Any, locked: bool) -> List[str]:
+    """The language the run writes in (``item_work``'s ``lang``); [] when none is set."""
+    if not _is_text(lang):
+        return []
+    out = [f"Write in {lang.strip()}: the report summary, points, attachments and every text form value. Keep code, "
+           "commands, file paths, identifiers and choice values (such as `pass`, `proceed`) as they are."]
+    out.append("The creator set the `lang` field; leave it as it is." if locked else
+               f"The `lang` field is empty: fill it with the language you wrote in (`--field lang={lang.strip()}`).")
+    return out
+
+
 def input_lines(inputs: Any) -> List[str]:
     """Creator-prefilled form fields (``files``, ``topic``, ...)."""
     inputs = thaw(inputs) or {}
@@ -528,6 +557,9 @@ def worker_prompt(ctx: RunContext) -> str:
     inps = input_lines(work.get("inputs"))
     if inps:
         blocks.append(xml_section("form_inputs", inps, untrusted=True))
+    lang = lang_lines(work.get("lang"), bool(work.get("lang_locked")))
+    if lang:
+        blocks.append(xml_section("language", lang, untrusted=True))
     blocks.append(xml_section("upstream_reports", after_lines(work.get("after")), untrusted=True))
     mine = form_lines(work.get("form"), work.get("next"))
     if mine:
@@ -646,6 +678,9 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
         xml_section("task_items", item_lines, untrusted=True),
         xml_section("person_reply", reply_lines(reply, False), untrusted=True),
     ]
+    lang = lang_lines(work.get("lang"), bool(work.get("lang_locked")))
+    if lang:
+        blocks.append(xml_section("language", lang, untrusted=True))
     if yielded is not None:
         blocks.append(xml_section("yield_return", yield_lines(yielded, False), untrusted=True))
     return read_prompt("planner", "plan_task.md").format(task=ctx.task, item=me, kind="message",
@@ -696,13 +731,16 @@ def director_prompt(ctx: RunContext) -> str:
         xml_section("wake_reason", wake_lines, untrusted=True, kind=kind),
         xml_section("task_items", item_lines, untrusted=True),
     ]
+    lang = lang_lines(work.get("lang"), bool(work.get("lang_locked")))
+    if lang:
+        blocks.append(xml_section("language", lang, untrusted=True))
     required = _FINAL if final else _REPORT.get(kind, _REPORT["drained"])
     return read_prompt("planner", "plan_task.md").format(
         task=ctx.task, item=ctx.item or work.get("item"), kind=kind, details="\n\n".join(blocks), required=required)
 
 
 __all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "field_flag", "form_lines",
-           "declaration_lines", "input_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_text",
+           "declaration_lines", "effective_lang", "input_lines", "lang_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_text",
            "summary_lines",
            "reply_lines", "read_prompt", "retry_lines", "retry_note", "step_gits", "step_output_lines",
            "task_lines", "task_total", "thaw", "total_line", "worker_prompt", "worker_system", "xml_section"]
