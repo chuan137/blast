@@ -17,6 +17,8 @@ REF_KINDS = ("file", "record", "url", "pr", "commit")
 FILLERS = ("creator", "agent", "person")
 RESERVED_FIELDS = ("title", "goal", "constraints", "summary", "refs")
 PROSE_WALL_CHARS = 350
+STUB_POINTER_CHARS = 160
+_STUB_POINTER_RE = re.compile(r"\bsee\s+(the\s+)?(attach\w*|ref\w*|above|below|report|summary)\b", re.I)
 DONE = "done"
 
 _URL_RE = re.compile(r"^https?://\S+$")
@@ -265,6 +267,11 @@ def _check_scalar(f: Field, v: Any, errors: List[str], warnings: Optional[List[s
                     warnings.append(
                         f"{f.name}: long prose wall ({len(s)} chars without bullets or headings); "
                         "prefer bold-lead bullets (`- **Point** — detail`) and nested sub-bullets")
+            elif len(s) < STUB_POINTER_CHARS and _STUB_POINTER_RE.search(s):
+                if warnings is not None:
+                    warnings.append(
+                        f"{f.name}: looks like a 'see attached' stub; put the full content in the field itself "
+                        "(`--field NAME=@FILE`), not in --attach")
     elif f.type == "choice":
         if f.allow_other and isinstance(v, str) and v.strip():
             return  # Other: the free text is the answer

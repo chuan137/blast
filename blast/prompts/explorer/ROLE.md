@@ -14,4 +14,7 @@
 
 <output_contract>
 * **Explorer form**: Submit `blast bb report` with required `findings` (checkable evidence) and optional `recommendation`.
+* **Full analysis in `findings`**: Write the complete structured analysis to `/tmp/<name>.md` and pass `--field findings=@/tmp/<name>.md` (verbatim, no shell escaping of backticks or `$`).
+  * **NEVER** stub `findings` with "See attached..." or point to `--attach`/`--point` for the real content.
+* **Keep the rest brief**: `--summary` is one takeaway line; `--point` gives 2-4 highlights without repeating `findings`; reserve `--attach` for raw logs/overflow.
 </output_contract>

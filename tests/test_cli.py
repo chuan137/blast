@@ -1660,3 +1660,29 @@ def test_ls_surfaces_a_drained_interactive_task_as_waiting_on_you(run, engine):
     engine.set_task_settings("t1", {"director": "planner"})
     assert "waiting on you" not in run("bb", "ls")[1]
     assert json.loads(run("bb", "ls", "--json")[1])[0]["drained_waiting"] is False
+
+
+def _field_args(*pairs):
+    return build_parser().parse_args(["bb", "report", "--summary", "s", *[a for p in pairs for a in ("--field", p)]])
+
+
+def test_field_at_file_reads_verbatim(tmp_path):
+    from blast.cli import _form_arg
+    md = "## Findings\n- `code` costs $5 and $HOME\n```\n[1, 2]\n```\n"
+    f = tmp_path / "f.md"
+    f.write_text(md, encoding="utf-8")
+    form = _form_arg(_field_args(f"findings=@{f}", "n=3", "xs=[1, 2]", "t=plain"))
+    assert form == {"findings": md, "n": 3, "xs": [1, 2], "t": "plain"}
+
+
+def test_field_at_file_json_content_stays_text(tmp_path):
+    from blast.cli import _form_arg
+    f = tmp_path / "f.json"
+    f.write_text("[1, 2]", encoding="utf-8")
+    assert _form_arg(_field_args(f"findings=@{f}")) == {"findings": "[1, 2]"}
+
+
+def test_field_at_missing_file_errors(tmp_path):
+    from blast.cli import CliError, _form_arg
+    with pytest.raises(CliError, match="cannot read"):
+        _form_arg(_field_args(f"findings=@{tmp_path}/nope.md"))

@@ -1618,6 +1618,9 @@ def _form_arg(args) -> Dict[str, Any]:
         if not eq or not name.strip():
             raise CliError(f"--field {pair!r}: write NAME=VALUE")
         v: Any = value
+        if value.startswith("@") and len(value) > 1:
+            form[name.strip()] = _text(value)  # file content verbatim, never JSON-parsed
+            continue
         if value.startswith(("[", "{")) or re.fullmatch(r"-?\d+(\.\d+)?", value):
             try:
                 v = json.loads(value)
@@ -2652,8 +2655,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--blocked", action="store_true",
                     help="the goal cannot be met: write BLOCKED with --reason instead of a REPORT")
     sp.add_argument("--reason", help="with --blocked: why, the summary's title (text, -, or @file); --point adds details")
-    sp.add_argument("--field", action="append", metavar="NAME=VALUE",
-                    help="fill a field of the item's form (repeatable); summary, refs and the role's fields")
+    sp.add_argument("--field", action="append", metavar="NAME=VALUE|@FILE",
+                    help="fill a field of the item's form (repeatable); NAME=@FILE reads the file verbatim "
+                         "(long markdown, no shell escaping); summary, refs and the role's fields")
     sp.add_argument("--form-json", metavar="JSON|@FILE|-", help="the form as a JSON object {field: value}")
     sp.add_argument("--next", help="which sibling runs next: a key, keys separated by commas, `done`, or '' for nobody "
                                    "(default: the creator's prefilled next)")
@@ -2797,7 +2801,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--template", help="form template id (default: the role's built-in template, e.g. reviewer@1)")
     sp.add_argument("--form-json", metavar="JSON|@FILE|-",
                     help="creator-prefilled form values ({field: value}) or a custom schema ({fields: [...]})")
-    sp.add_argument("--field", action="append", metavar="NAME=VALUE",
+    sp.add_argument("--field", action="append", metavar="NAME=VALUE|@FILE",
                     help="prefill a creator field of the item's form (repeatable, e.g. files='[\"a.py\"]')")
     sp.add_argument("--next", help="default next sibling: a key, comma-separated keys, `done`, or a JSON choice mapping")
     sp.add_argument("--staged", action="store_true",

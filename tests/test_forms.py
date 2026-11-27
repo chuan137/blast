@@ -280,3 +280,11 @@ def test_other_text_answers_a_choice_only_when_allowed():
                 validate_form(schema, {"q": "something else"}, filler="person")
     with pytest.raises(FormRejected):  # blank Other text is no answer
         validate_form((_q(allow_other=True, required=True),), {"q": "   "}, filler="person")
+
+
+def test_see_attached_stub_emits_warning_but_real_content_does_not():
+    for stub in ("See attached findings.", "see the attachment", "See ref for details"):
+        _, warnings = validate_form(reviewer(), {"verdict": "pass", "findings": stub}, filler="agent")
+        assert len(warnings) == 1 and "'see attached' stub" in warnings[0]
+    _, warnings = validate_form(reviewer(), {"verdict": "pass", "findings": "- **Leak** — in `pool.py:3`."}, filler="agent")
+    assert warnings == []
