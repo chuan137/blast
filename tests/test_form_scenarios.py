@@ -79,6 +79,27 @@ def _specs(*names):
     return [_spec(n, max_running=1, max_per_cwd=1) for n in names]
 
 
+@pytest.mark.parametrize("role,required", [
+    (IMPLEMENTER, {}),
+    (REVIEWER, {"verdict": "pass"}),
+])
+def test_test_statistics_and_details_round_trip_without_becoming_required(home, eng, role, required):
+    eng.add_items("t1", [Item("checked", "Check final code", role, template=role)], roles=ROLES, author="human")
+    values = {**required, "tests": "pytest -q: 8 passed, 0 failed; checks final code.",
+              "test_stats": "8 passed, 0 failed"}
+    args = [arg for name, value in values.items() for arg in ("--field", f"{name}={value}")]
+    bb(home, "report", "--summary", "Final code checked.", *args, item="checked")
+    t = eng.get_blackboard_state("t1")
+    assert folded(t)["checked"]["form_values"] == values
+    report = next(e for e in t["entries"] if e["action"] == "REPORT")
+    assert report["form"] == values
+    eng.add_items("t1", [Item("legacy", "Report without statistics", role, template=role)], roles=ROLES, author="human")
+    legacy = {**required, "tests": "Not run: environment unavailable."} if role == IMPLEMENTER else required
+    args = [arg for name, value in legacy.items() for arg in ("--field", f"{name}={value}")]
+    bb(home, "report", "--summary", "Recorded available evidence.", *args, item="legacy")
+    assert folded(eng.get_blackboard_state("t1"))["legacy"]["form_values"] == legacy
+
+
 def test_scenario_1_a_review_yields_a_fix_and_passes_on_resume_which_activates_merge(home, eng):
     eng.add_items("t1", [
         Item("implement", "Implement", IMPLEMENTER, next="review", template="implementer"),

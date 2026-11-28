@@ -17,4 +17,9 @@
 ## Output Contract
 
 * **Implementer report**: Submit `blast bb report` with verification evidence in `--point` and required form fields; use `--attach` only for overflow evidence (e.g., full test output or open items).
-* **Tests field (required)**: Fill `tests` with the commands run on the final code state, pass/fail counts and your verdict (if nothing could run, say why). Pass long output via `--field tests=@/tmp/$BLAST_TASK-$BLAST_ITEM-tests.md` (a draft path of your own, never a shared name).
+* **Test Evidence**: Fill `tests` and, when exposed, `test_stats` from final verification output according to their field descriptions.
+* **Long Test Output**: Pass long `tests` content from your own draft file; NEVER use a shared filename.
+
+```bash
+blast bb report --summary "<TAKEAWAY>" --field tests=@/tmp/$BLAST_TASK-$BLAST_ITEM-tests.md
+```

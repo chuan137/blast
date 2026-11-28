@@ -71,7 +71,7 @@ def test_custom_forms_and_template_diffs_gain_lang_and_a_creator_lang_wins_locke
     diff = diff_template(base, [f for f in base.fields if f.name != "lang"])
     assert diff == {}  # lang is never reported as removed
     removed = Item("r", "R", "reviewer", template="reviewer@1", template_diff={"removed": ["findings", "lang"]})
-    assert [f.name for f in item_schema(removed)] == ["verdict", "lang"]
+    assert [f.name for f in item_schema(removed)] == ["verdict", "tests", "test_stats", "lang"]
 
 
 def test_a_form_without_lang_still_validates():

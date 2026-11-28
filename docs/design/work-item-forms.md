@@ -123,8 +123,9 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 - `planner`：无角色字段（`planner@1` 是零字段表单，report 只写 `summary`）。
 - `explorer`：`findings`（必填）、可选 `recommendation`（`choice`）。
-- `implementer`：`files`（创建者指定的目标文件）、交付 PR 时加 `pr`（`ref: pr`，必填）。
-- `reviewer`：`verdict`（`choice: pass/fail`，必填，取代旧的顶层 `--verdict ENDORSE|CHALLENGE`）、`findings`（通常配合 `next: {pass: merge, fail: null}` 映射，选 `fail` 时自动不会误推给 `merge`）。
+- `implementer`：`files`（创建者指定的目标文件）、交付 PR 时加 `pr`（`ref: pr`，必填），以及必填的 `tests`（最终代码的测试命令、计数、结果或未运行原因）和可选 `test_stats: text`（一行真实测试结果与观测计数）。
+- `reviewer`：`verdict`（`choice: pass/fail`，必填，取代旧的顶层 `--verdict ENDORSE|CHALLENGE`）、`findings`（通常配合 `next: {pass: merge, fail: null}` 映射，选 `fail` 时自动不会误推给 `merge`），以及可选 `tests` / `test_stats`（已核实的上游测试证据与一行统计）。
+- `test_stats` 不推断未知计数或把未运行检查记为通过；无测试运行时写明原因。不改写旧记录，不要求回填该可选字段；默认模板展开时包含新字段，自定义 `form.fields` 不自动添加。主线尾部优先显示 stats，旧报告则只展示 `tests` 首行预览，详细记录仍在 Output，见 [字段呈现合同](work-item-ui-unification.md#33-agent-表单字段与右栏-inputoutput)。
 - `chair` / `discussant`：分别记录会议议题/结论/分歧，与发言立场/论据/`changed_mind`。
 - `human`：只含 `fill: person` 字段，统一渲染成问题卡（§3.4）；`human@1` 本身没有字段，纯提问就是零字段表单。
 

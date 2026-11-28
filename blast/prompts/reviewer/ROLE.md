@@ -35,3 +35,4 @@ blast bb report --blocked --reason "<ONE_LINE_BLOCKER>"
 * **Verdict criteria (`verdict`: `pass / fail`)**: Set `verdict=pass` only when every acceptance criterion is met and every claim holds; otherwise set `verdict=fail`.
 * **Summary format**: Prefix `--summary` with `Pass: <TEXT>` / `Fail: <TEXT>`; **NEVER** prefix with `Review`.
 * **Point per finding**: Pass one `--point` per checked criterion or finding, and populate required form fields (`verdict`, plus `findings` when applicable).
+* **Test Evidence**: Fill `tests` and `test_stats` when exposed; record only verified upstream test evidence according to their field descriptions.

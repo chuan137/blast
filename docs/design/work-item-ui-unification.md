@@ -100,9 +100,10 @@ Nov 21, 2026
 
 ### 3.3 Agent 表单字段与右栏 Input/Output
 
-- `lib/fields.js` 统一值格式化、空值、锁定判断与字段分类。`app/field-value.js` 的 `FieldValue` 分 `compact` 和 `full`；不改模板 schema，不解析 `tests` 计数，也不新增标签页。
+- `lib/fields.js` 统一值格式化、空值、锁定判断与字段分类。`app/field-value.js` 的 `FieldValue` 分 `compact` 和 `full`；不解析 `tests` 计数，也不新增标签页。
 - `compact`：choice 按选项值上色（`pass`/`proceed` 绿、`fail` 粉、`rework`/`stop` 琥珀）；`changed_mind=yes` 琥珀、`no` 中性。`stance`/`decision` 只取首行，以 CSS 省略号截长；PR 为 chip。`findings` 是产出正文，在主线和 Deliverable 中完整展示富文本证据；历史 turn 只读取自己的 REPORT.form，不能借用最新一轮的字段值。其他详细字段不在 Agent 主线或当前 Deliverable 内展开。
 - `CompactFields` 的 `.msg-outcomes` 位于正文后的尾部：无底色、无边框、小号常规字重，语义色与淡色文字混合；主线、Deliverable 和历史 turn 一致。右栏 `FieldValue mode=full` 保持原有完整值和 choice 样式。
+- implementer/reviewer 的默认模板包含可选 `test_stats: text`；模型填写一行真实测试结果与观测计数，未运行时说明原因。主线与 Deliverable 尾部优先显示 `test_stats`；缺失时只展示 `tests` 首行原文预览，不推断或合成统计。完整 `tests` 保留在 Output；不改写旧项或 REPORT 记录，也不要求旧报告回填 stats。绑定默认模板的项随模板展开新可选字段，自定义 `form.fields` 不自动添加。reviewer 的 `tests` 也可选，记录已核实的上游测试证据。
 - 右栏 Timeline 已有的 Input/Output 卡片追加 `kind: field` 行：字段名 + 首行预览，空字段无行。锁定字段属于 Input，非锁定字段属于 Output，但正文 `findings` 不在 Output 重复；文件、prompt、upstream 与 Diff 行保留既有打开行为。
 - 点击字段行在面板内展开全文：text 使用 `renderRich`，choice 保留语义 chip，ref 复用既有引用和文件预览组件。字段行不触发文件打开；只有展开的文件链接触发它。
 - 支持同时展开多个字段，状态用 `expand` 的 `field:<task>:<item>:<name>` 键保存；切换主线/子页或刷新时不串项。主线右栏汇集各项输出字段并标注来源，选中工作项时只显示该项字段。

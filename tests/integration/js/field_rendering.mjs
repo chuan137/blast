@@ -45,7 +45,7 @@ for (const [role, , values, chip, cls] of cases) {
   await draw(role);
   for (const view of [main, thread]) {
     if (chip) assert.ok(view.querySelector('[data-field="' + chip + '"].is-' + cls), role + ': semantic chip in both views');
-    for (const name of ['arguments', 'rationale', 'dissent', 'topic', 'files', 'tests']) {
+    for (const name of ['arguments', 'rationale', 'dissent', 'topic', 'files']) {
       assert.equal(view.querySelector('[data-field="' + name + '"]'), null, name + ': no detailed field outside the panel');
     }
     if (values.findings) assert.equal(view.querySelector('.msg-body-field[data-field="findings"]').textContent.trim(),
@@ -53,6 +53,10 @@ for (const [role, , values, chip, cls] of cases) {
     if (values.findings) assert.ok(view.querySelector('[data-field="findings"]').compareDocumentPosition(view.querySelector('.msg-outcomes')) & 4, 'outcome metadata follows findings');
   }
   assert.equal(main.querySelector('.msg-thread-preview .msg-chip'), null, 'outcome chips never mix with main message content');
+  if (values.tests) for (const view of [main, thread]) {
+    assert.equal(view.querySelector('.msg-outcomes [data-field="tests"] .msg-field-preview').textContent, values.tests.split('\n')[0], 'legacy tests use their verbatim first line, not invented counts');
+    assert.doesNotMatch(view.querySelector('.msg-outcomes').textContent, /8 passed/);
+  }
   if (role === 'discussant') {
     assert.equal(main.querySelector('.msg-field-preview').textContent, values.stance.split('\n')[0]);
     assert.doesNotMatch(main.textContent, /Keep this second line/);
@@ -131,6 +135,27 @@ await draw('implementer');
 assert.match(row('tests').querySelector('.rt-field-body').textContent, /Not run: the test environment is unavailable/, 'legacy reports without a field schema retain the exact test details');
 implementer.form = savedForm;
 expand.delete('field:tFields:implementer:tests');
+const savedTests = implementer.form.values.tests;
+implementer.form.fields.push(field('test_stats'));
+implementer.form.values.test_stats = '8 passed, 0 failed';
+await draw('implementer');
+for (const view of [main, thread]) {
+  assert.match(view.querySelector('.msg-outcomes [data-field="test_stats"]').textContent, /8 passed, 0 failed/);
+  assert.equal(view.querySelector('.msg-outcomes [data-field="tests"]'), null, 'explicit stats replace the legacy preview, not the detailed tests');
+}
+assert.match(row('tests').querySelector('.rt-field-body').textContent, /node field_rendering.mjs/);
+implementer.form.values.test_stats = '';
+await draw('implementer');
+assert.equal(main.querySelector('[data-field="test_stats"]'), null);
+assert.equal(main.querySelector('[data-field="tests"] .msg-field-preview').textContent, '### Tests');
+implementer.form.values.tests = 'Not run: environment unavailable.\nNo test results exist.';
+await draw('implementer');
+assert.match(main.querySelector('[data-field="tests"]').textContent, /Not run: environment unavailable/);
+assert.doesNotMatch(main.querySelector('[data-field="tests"]').textContent, /passed|0 failed/);
+implementer.form.values.tests = '';
+await draw('implementer');
+assert.equal(main.querySelector('[data-field="tests"]'), null, 'empty tests create no summary');
+implementer.form.values.tests = savedTests;
 const all = L.outputContext(task, '', artifacts).filter(r => r.kind === 'field');
 assert.ok(all.some(r => r.item === 'discussant' && r.name === 'arguments'), 'main-view Output retains every item detail with attribution');
 assert.ok(!all.some(r => r.name === 'findings'), 'task-wide Output also excludes findings');

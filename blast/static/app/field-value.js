@@ -19,13 +19,14 @@ export function FieldValue({ f, value, mode = 'compact', ctx }) {
   if (mode === 'full') return html`<div class="msg-text is-full" dangerouslySetInnerHTML=${{ __html: renderRich(text) }}></div>`;
   if (!isCompactField(f)) return null;
   return html`<div class="msg-field-line" data-field=${f.name} title=${text}>
-    <span class="msg-field-name">${f.name}:</span>
+    <span class="msg-field-name">${f.name === 'test_stats' ? 'tests' : f.name}:</span>
     <span class="msg-field-preview" dangerouslySetInnerHTML=${{ __html: renderInline(text.split(/\r?\n/)[0]) }}></span>
   </div>`;
 }
 
 export function CompactFields({ rows, ctx }) {
-  const list = (rows || []).filter(({ f }) => isCompactField(f));
+  let list = (rows || []).filter(({ f, value }) => isCompactField(f) && !isEmpty(value));
+  if (list.some(({ f }) => f.name === 'test_stats')) list = list.filter(({ f }) => f.name !== 'tests');
   if (!list.length) return null;
   const render = (kind) => list.filter(({ f }) => fieldKind(f) === kind)
     .map(({ f, value }) => html`<${FieldValue} key=${f.name} f=${f} value=${value} ctx=${ctx} />`);

@@ -154,6 +154,10 @@ def _role(name: str, *extra: Field) -> Template:
     return Template(name, 1, with_lang(extra))
 
 
+TESTS_FIELD = Field("tests", "text", "Tests run on the final code: commands, pass/fail counts, verdict; if none could run, say why.")
+TEST_STATS_FIELD = Field("test_stats", "text", "Summarize the tests evidence in one line: outcome and measured counts only; if none ran, state not run and why. NEVER infer counts or claim unrun tests passed.")
+
+
 BUILTIN_TEMPLATES: Dict[str, Template] = {t.name: t for t in (
     _role("planner"),
     _role("human"),
@@ -163,10 +167,13 @@ BUILTIN_TEMPLATES: Dict[str, Template] = {t.name: t for t in (
     _role("implementer",
           Field("files", "ref", "Files to change.", multi=True, kind="file", fill="creator"),
           Field("pr", "ref", "The pull request, when the item delivers one.", kind="pr"),
-          Field("tests", "text", "Tests run on the final code: commands, pass/fail counts, verdict; if none could run, say why.", required=True)),
+          replace(TESTS_FIELD, required=True),
+          TEST_STATS_FIELD),
     _role("reviewer",
           Field("verdict", "choice", "pass when every acceptance criterion is met and every claim holds; fail otherwise.", options=("pass", "fail"), required=True, core=True),
-          Field("findings", "text", "Per-criterion verification with evidence; out-of-scope notes go at the end.")),
+          Field("findings", "text", "Per-criterion verification with evidence; out-of-scope notes go at the end."),
+          TESTS_FIELD,
+          TEST_STATS_FIELD),
     _role("chair",
           Field("topic", "text", "What the meeting decides.", fill="creator"),
           Field("decision", "text", "The chosen option or action.", required=True),

@@ -44,7 +44,7 @@ export function fieldRows(item, input = false) {
 export function isCompactField(f) {
   const kind = fieldKind(f);
   return kind === 'status' || (kind === 'ref' && (f.kind === 'pr' || (!f.kind && f.name === 'pr')))
-    || (kind === 'text' && (!f.type || f.type === 'text') && ['stance', 'decision'].includes(f.name));
+    || (kind === 'text' && (!f.type || f.type === 'text') && ['stance', 'decision', 'tests', 'test_stats'].includes(f.name));
 }
 
 export const isBodyField = (f) => f.name === 'findings';
