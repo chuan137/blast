@@ -172,21 +172,23 @@ class StepRole:
 DEFAULT_STEP_ROLES: Dict[str, StepRole] = {
     "explorer": StepRole(models=("haiku", "sonnet", "opus", "codex"), writes=False),
     "implementer": StepRole(models=("sonnet", "opus"), writes=True),
-    "reviewer": StepRole(models=("haiku", "sonnet", "opus", "codex"), writes=False),
+    "reviewer": StepRole(models=("haiku", "sonnet", "opus", "codex", "copilot"), writes=False),
     "chair": StepRole(models=("sonnet", "opus", "codex"), writes=False),
     "discussant": StepRole(models=("haiku", "sonnet", "opus", "codex"), writes=False),
 }
 
 CODEX_MODEL = "codex"  # the same name as runtimes.CODEX_MODEL; core does not import the agents package
+COPILOT_MODEL = "copilot"  # likewise runtimes.COPILOT_MODEL
 
 
 def model_allowed(model: str, allowed: Iterable[str]) -> bool:
-    """Whether ``model`` is one of ``allowed``, where an allowed ``codex`` also admits ``codex:<model>``
-    (a Codex model id; ``runtimes.is_codex``)."""
+    """Whether ``model`` is one of ``allowed``, where an allowed ``codex`` / ``copilot`` also admits
+    ``codex:<model>`` / ``copilot:<model>`` (a model id of that runtime; ``runtimes.is_codex``)."""
     if model in allowed:
         return True
-    return (CODEX_MODEL in allowed and isinstance(model, str)
-            and model.startswith(CODEX_MODEL + ":") and len(model) > len(CODEX_MODEL) + 1)
+    return isinstance(model, str) and any(
+        base in allowed and model.startswith(base + ":") and len(model) > len(base) + 1
+        for base in (CODEX_MODEL, COPILOT_MODEL))
 
 
 @dataclass(frozen=True)

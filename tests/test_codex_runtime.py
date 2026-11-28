@@ -91,7 +91,7 @@ def test_codex_model_naming_is_strict():
 
 
 def test_claude_model_lists_are_unchanged():
-    claude = {r: tuple(m for m in ms if m != "codex") for r, ms in model_roles().items()}
+    claude = {r: tuple(m for m in ms if m not in ("codex", "copilot")) for r, ms in model_roles().items()}
     assert claude == {"explorer": ("haiku", "sonnet", "opus"), "implementer": ("sonnet", "opus"),
                       "reviewer": ("haiku", "sonnet", "opus"), "chair": ("sonnet", "opus"),
                       "discussant": ("haiku", "sonnet", "opus"), "planner": ("haiku", "sonnet", "opus")}

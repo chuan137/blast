@@ -8,7 +8,8 @@ the same runtime, so the runner only ever sees one normalised result dict::
 
 (the keys of Claude Code's ``--output-format json`` result, which ``runner._usage``,
 ``runner._models`` and ``runner.comment_ok`` read). ``runtime_for(model)`` picks the runtime
-from a model name: ``codex`` (or ``codex:<model>``) runs on ``CodexRuntime``, everything else on
+from a model name: ``codex`` (or ``codex:<model>``) runs on ``CodexRuntime``, ``copilot`` (or
+``copilot:<model>``) on ``CopilotRuntime``, everything else on
 ``ClaudeRuntime``.
 
 Besides the command and the parser a runtime says where its process starts (``spawn_cwd``), what
@@ -366,20 +367,145 @@ class CodexRuntime:
         return res
 
 
+# -- Copilot ----------------------------------------------------------------------------------
+
+COPILOT_MODEL = "copilot"  # the alias: Copilot CLI's default model (``copilot:<model>`` names one)
+# Read-only tool surface: the model sees only these tools (no edit/create), and writes are denied outright.
+COPILOT_TOOLS = ("bash", "view", "grep", "glob")
+COPILOT_ALLOWED = ("view", "read", "grep", "glob", "shell(blast bb:*)", "shell(blast mem query:*)")
+# Deny rules beat every allow: a guardrail against mutating commands, on top of the tool list.
+COPILOT_DENIED = ("write", "shell(git commit)", "shell(git push)", "shell(git add)", "shell(rm)")
+
+
+class CopilotRuntime:
+    """``copilot -p --output-format json``: JSONL events on stdout, read-only.
+
+    The run starts in the repository (``ctx.cwd``); only ``bash`` (read-only commands plus
+    ``blast bb`` / ``blast mem query``), ``view``, ``grep`` and ``glob`` exist for the model, and every
+    write is denied, so it suits the roles that never change files (reviewer). The CLI has no
+    system-prompt flag, so the system prompt leads the prompt, and no Stop hook can be passed per run, so
+    ``hook`` is ignored. It reports premium requests, not tokens or dollars: a run carries no usage or cost."""
+    name = "copilot"
+    default_bin = "copilot"
+    cumulative_usage = False
+    proxy_capture = False
+    estimates_cost = False
+
+    @staticmethod
+    def author(author: str) -> str:
+        """``claude-reviewer`` -> ``copilot-reviewer``."""
+        return "copilot-" + author[len("claude-"):] if author.startswith("claude-") else author
+
+    @staticmethod
+    def spawn_cwd(ctx: "RunContext") -> str:
+        return ctx.cwd
+
+    @staticmethod
+    def prepare_env(ctx: "RunContext", env: Dict[str, str]) -> Dict[str, str]:
+        return env
+
+    @staticmethod
+    def model_arg(model: Optional[str]) -> Optional[str]:
+        """The ``--model`` of ``model``: none for the bare ``copilot`` alias, ``M`` for ``copilot:M``."""
+        _, _, m = (model or "").partition(":")
+        return m or None
+
+    @staticmethod
+    def prompt_of(cmd: List[str]) -> Optional[str]:
+        for i, arg in enumerate(cmd[:-1]):
+            if arg in ("-p", "--prompt"):
+                return cmd[i + 1]
+        return None
+
+    def build_command(self, ctx: "RunContext", *, prompt: str, system: str, tools: str = "",
+                      allowed: Optional[List[str]] = None, hook: Optional[Dict[str, Any]] = None,
+                      model: Optional[str] = None, bin: Optional[str] = None,
+                      max_budget_usd: Optional[float] = None) -> List[str]:
+        """``tools``/``allowed``/``hook``/``max_budget_usd`` have no Copilot counterpart (``COPILOT_*``
+        fix the tool surface); they are accepted for the role builders' sake."""
+        exe = bin if bin and Path(bin).name.startswith("copilot") else self.default_bin
+        cmd = [exe, "-p", f"{system}\n\n{prompt}", "--output-format", "json", "--no-ask-user",
+               "--no-custom-instructions", "--disable-builtin-mcps", "--no-auto-update",
+               "--available-tools", *COPILOT_TOOLS]
+        for rule in COPILOT_ALLOWED:
+            cmd.append(f"--allow-tool={rule}")
+        for rule in COPILOT_DENIED:
+            cmd.append(f"--deny-tool={rule}")
+        cmd.append(f"--resume={ctx.session_id}" if ctx.resume else f"--session-id={ctx.session_id}")
+        m = self.model_arg(model)
+        if m:
+            cmd += ["--model", m]
+        return cmd
+
+    @staticmethod
+    def parse_result(stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
+        """The JSONL events as the normalised result: the last non-empty ``assistant.message`` is
+        ``result``, the final ``result`` event's ``sessionId`` is ``session_id`` and its ``exitCode`` (or the
+        process's) decides ``is_error``."""
+        sid = message = None
+        code: Optional[int] = None
+        seen_result = False
+        for line in (stdout or "").splitlines():
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            kind, data = ev.get("type"), ev.get("data") or {}
+            if kind == "session.start" and data.get("sessionId"):
+                sid = str(data["sessionId"])
+            elif kind == "assistant.message" and isinstance(data.get("content"), str) and data["content"]:
+                message = data["content"]
+            elif kind == "result":
+                seen_result = True
+                sid = str(ev.get("sessionId") or sid or "") or None
+                if isinstance(ev.get("exitCode"), int):
+                    code = ev["exitCode"]
+        err_text = (stderr or "").strip()
+        res: Dict[str, Any] = {}
+        if sid:
+            res["session_id"] = sid
+        if not seen_result and returncode not in (0, None) and "resume" in err_text.lower():
+            return {**res, "is_error": True, "subtype": "resume_failed", "result": err_text[-2000:]}
+        if returncode not in (0, None):
+            subtype = f"exit_{returncode}"
+        elif code not in (0, None):
+            subtype = f"exit_{code}"
+        elif not seen_result:
+            subtype = "no_result"
+        else:
+            subtype = "success"
+        res.update(is_error=subtype != "success", subtype=subtype)
+        res["result"] = (message or "") if subtype == "success" else (message or err_text or (stdout or "")[-2000:])
+        return res
+
+
+COPILOT = CopilotRuntime()
+
+
 CODEX = CodexRuntime()
-Runtime = Union[ClaudeRuntime, CodexRuntime]
+Runtime = Union[ClaudeRuntime, CodexRuntime, CopilotRuntime]
 
 
 def is_codex(model: Optional[str]) -> bool:
     return isinstance(model, str) and (model == CODEX_MODEL or model.startswith(CODEX_MODEL + ":"))
 
 
+def is_copilot(model: Optional[str]) -> bool:
+    return isinstance(model, str) and (model == COPILOT_MODEL or model.startswith(COPILOT_MODEL + ":"))
+
+
 def runtime_for(model: Optional[str]) -> Runtime:
-    """The runtime that runs ``model``: Codex for ``codex`` and ``codex:<model>``; Claude for its
-    aliases, for any other model id, and when no model is named (Claude Code's own default)."""
-    return CODEX if is_codex(model) else CLAUDE
+    """The runtime that runs ``model``: Codex for ``codex`` and ``codex:<model>``, Copilot for ``copilot``
+    and ``copilot:<model>``; Claude for its aliases, for any other model id, and when no model is named
+    (Claude Code's own default)."""
+    return CODEX if is_codex(model) else COPILOT if is_copilot(model) else CLAUDE
 
 
-__all__ = ["CLAUDE", "CLAUDE_MODELS", "CODEX", "CODEX_MODEL", "CODEX_RATES", "ClaudeRuntime", "CodexRuntime",
-           "ISOLATION", "RATE_FIELDS", "Runtime", "codex_cost", "codex_rates", "codex_rules", "is_codex",
-           "runtime_for"]
+__all__ = ["CLAUDE", "CLAUDE_MODELS", "CODEX", "CODEX_MODEL", "CODEX_RATES", "COPILOT", "COPILOT_MODEL",
+           "ClaudeRuntime", "CodexRuntime", "CopilotRuntime", "ISOLATION", "RATE_FIELDS", "Runtime",
+           "codex_cost", "codex_rates", "codex_rules", "is_codex", "is_copilot", "runtime_for"]

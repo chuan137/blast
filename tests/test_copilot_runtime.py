@@ -1,0 +1,66 @@
+"""CopilotRuntime (blast/agents/runtimes.py): the reviewer on ``copilot -p``, read-only tool surface."""
+import json
+
+from blast.agents import REVIEWER, REVIEWER_AUTHOR
+from blast.agents.runner import RunContext
+from blast.agents.runtimes import CLAUDE, CODEX, COPILOT, COPILOT_TOOLS, CopilotRuntime, is_copilot, runtime_for
+from blast.core.items import DEFAULT_STEP_ROLES, model_allowed
+from blast.core.settings import model_roles
+from blast.reviewer import role as reviewer_role
+
+
+def _ctx(resume=False, model="copilot:gpt-5"):
+    return RunContext(home="/h", project="p", task="t1", role=REVIEWER, author="copilot-reviewer", cwd="/repo",
+                      work={"kind": "item", "item": "r", "title": "R"}, session_id="s-1", resume=resume,
+                      model=model, item="r")
+
+
+def test_runtime_for_picks_copilot_only_for_its_alias():
+    assert runtime_for("copilot") is COPILOT and runtime_for("copilot:gpt-5") is COPILOT
+    assert runtime_for("codex") is CODEX and runtime_for("opus") is CLAUDE
+    assert not is_copilot("copilotx") and runtime_for("copilotx") is CLAUDE
+    assert CopilotRuntime.author(REVIEWER_AUTHOR) == "copilot-reviewer"
+
+
+def test_only_non_writing_reviewer_admits_copilot():
+    assert "copilot" in model_roles()["reviewer"] and "copilot" not in model_roles()["implementer"]
+    assert model_allowed("copilot:gpt-5", DEFAULT_STEP_ROLES["reviewer"].models)
+    assert not model_allowed("copilot:gpt-5", DEFAULT_STEP_ROLES["implementer"].models)
+    assert not model_allowed("copilot:", ("copilot",))
+
+
+def test_command_restricts_tools_to_reading():
+    cmd = COPILOT.build_command(_ctx(), prompt="P", system="S", model="copilot:gpt-5")
+    assert cmd[0] == "copilot" and cmd[cmd.index("-p") + 1] == "S\n\nP"
+    assert cmd[cmd.index("--available-tools") + 1:cmd.index("--available-tools") + 1 + len(COPILOT_TOOLS)] == list(COPILOT_TOOLS)
+    assert not {"edit", "create", "write"} & set(COPILOT_TOOLS)
+    assert "--deny-tool=write" in cmd and "--allow-tool=shell(blast bb:*)" in cmd
+    assert "--allow-all" not in cmd and "--allow-all-tools" not in cmd and "--yolo" not in cmd
+    assert "--session-id=s-1" in cmd and cmd[cmd.index("--model") + 1] == "gpt-5"
+    assert "--resume=s-1" in COPILOT.build_command(_ctx(resume=True), prompt="P", system="S", model="copilot")
+    assert "--model" not in COPILOT.build_command(_ctx(), prompt="P", system="S", model="copilot")
+    assert COPILOT.prompt_of(cmd) == "S\n\nP"
+
+
+def test_reviewer_builds_a_copilot_command_for_a_copilot_model(monkeypatch):
+    monkeypatch.setattr(reviewer_role, "reviewer_prompt", lambda ctx: "P")
+    monkeypatch.setattr(reviewer_role, "system_prompt", lambda ctx: "S")
+    cmd = reviewer_role.build_command(_ctx(), claude_bin="claude")
+    assert cmd[0] == "copilot" and "--available-tools" in cmd
+
+
+def _events(*evs):
+    return "\n".join(json.dumps(e) for e in evs)
+
+
+def test_parse_result():
+    out = _events({"type": "session.start", "data": {"sessionId": "s"}},
+                  {"type": "assistant.message", "data": {"content": "done"}},
+                  {"type": "assistant.message", "data": {"content": ""}},
+                  {"type": "result", "sessionId": "s", "exitCode": 0})
+    assert COPILOT.parse_result(out, "", 0) == {"session_id": "s", "is_error": False, "subtype": "success",
+                                                "result": "done"}
+    bad = COPILOT.parse_result(out, "", 1)
+    assert bad["is_error"] and bad["subtype"] == "exit_1"
+    assert COPILOT.parse_result("", "boom", 0)["subtype"] == "no_result"
+    assert COPILOT.parse_result("", "cannot resume session", 1)["subtype"] == "resume_failed"
