@@ -3,9 +3,9 @@
 // number, ref). Pure functions of the server's item (`form.fields`, `form.values`) and the person's
 // edits; the component (question-card.js) only draws the model and posts `submitBody`.
 
-export const FIELD_TYPES = ['text', 'choice', 'number', 'ref'];
+import { isEmpty } from './fields.js';
 
-const isEmpty = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length);
+export const FIELD_TYPES = ['text', 'choice', 'number', 'ref'];
 
 // An item that takes a card: a human item with a form (a pure question has zero fields), still open (or
 // submitted: shown read-only).

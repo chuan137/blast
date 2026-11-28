@@ -19,6 +19,7 @@ import {
   formTone, speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard, cardOpen, cardModel, humanAnswerParts,
   storyItems, renderStoryBlock, messages as messageLabel, summaryText, summaryTitle, summaryPoints, entriesOf, lastOf,
   isThreadRoot, threadRootRole, threadStoryState, threadTakeaway,
+  showVal, isEmpty, isLocked, isShort,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -168,25 +169,21 @@ function Nest({ task, item }) {
 // constraints and source refs, then the creator-locked form fields.
 function inputOf(item) {
   const values = (item.form && item.form.values) || {};
-  const isLocked = (f) => (f.locked !== undefined ? !!f.locked : f.fill === 'creator');
   const locked = ((item.form && item.form.fields) || []).filter((f) => isLocked(f) && f.fill !== 'person')
     .map((f) => ({ name: f.label || f.name, value: f.value !== undefined && f.value !== null && f.value !== '' ? f.value : values[f.name] }))
-    .filter((f) => !(f.value === undefined || f.value === null || f.value === '' || (Array.isArray(f.value) && !f.value.length)));
+    .filter((f) => !isEmpty(f.value));
   return { first: String(item.title || item.key).trim(), body: String(item.goal || '').trim(),
     constraints: (item.constraints || []).map((c) => String(c).trim()).filter(Boolean),
     refs: (item.refs || []).filter((r) => r && typeof r === 'object' && r.value), locked };
 }
 
-const showVal = (v) => (Array.isArray(v) ? v.join(', ') : typeof v === 'object' && v ? JSON.stringify(v) : String(v));
-
 // The filled output fields of the form (role fields only): short values as tags, long text as structured sections.
 function formRows(item) {
   const vals = (item.form && item.form.values) || {};
   const rows = Object.keys(vals)
-    .filter((k) => { const v = vals[k]; return !(v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)); })
+    .filter((k) => !isEmpty(vals[k]))
     .map((k) => [k, showVal(vals[k])]);
-  const isShort = ([, v]) => v.length <= 40 && v.indexOf('\n') < 0;
-  return { short: rows.filter(isShort), long: rows.filter((r) => !isShort(r)) };
+  return { short: rows.filter(([, v]) => isShort(v)), long: rows.filter(([, v]) => !isShort(v)) };
 }
 
 // Short outcome values as chips (a quiet row below the body, above attachments); long text as structured sections.
@@ -313,7 +310,7 @@ function Brief({ inp, itemKey, taskId, done, ctx }) {
     ${inlineRefs.length ? html`<div class="th-card-refs"><span class="th-card-k">Refs</span><${RefChips} refs=${inlineRefs} ctx=${ctx} /></div>` : null}
     ${inp.locked.map((f) => {
       const v = showVal(f.value);
-      return v.length <= 60 && v.indexOf('\n') < 0
+      return isShort(v, 60)
         ? html`<div key=${f.name} class="th-card-kv"><span class="th-card-k">${f.name}</span><span class="th-card-v" dangerouslySetInnerHTML=${raw(renderInline(v))}></span></div>`
         : html`<div key=${f.name} class="th-card-sec"><div class="th-card-k">${f.name}</div><div class="th-card-v msg-text is-full" dangerouslySetInnerHTML=${raw(renderRich(v))}></div></div>`;
     })}

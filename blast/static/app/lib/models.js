@@ -4,7 +4,8 @@
 import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
-import { OUTCOME_ICON, fmtSpan, formShowVal, formTone, threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
+import { OUTCOME_ICON, fmtSpan, threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
+import { formShowVal, formTone, isEmpty, isLocked, isShort } from './fields.js';
 import { hasCard, cardOpen } from './cards.js';
 const { FOLDED, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
 const { cleanLead, escapeHtml, hasRef, renderInline, renderLead, renderRich, splitSummary, summaryPoints, summaryText, summaryTitle } = T;
@@ -74,13 +75,13 @@ export { formShowVal, formTone };
 export function storyOutcome(it) {
   var f = it.form; if (!f) return null;
   var vals = f.values || {}, locked = {};
-  (f.fields || []).forEach(function(x) { if (x.locked !== undefined ? x.locked : x.fill === 'creator') locked[x.name] = 1; });
+  (f.fields || []).forEach(function(x) { if (isLocked(x)) locked[x.name] = 1; });
   var keys = Object.keys(vals);
   for (var i = 0; i < keys.length; i++) {
     var k = keys[i], v = vals[k];
-    if (locked[k] || v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) continue;
+    if (locked[k] || isEmpty(v)) continue;
     var s = formShowVal(v);
-    if (s.length > 40 || s.indexOf('\n') >= 0) continue;
+    if (!isShort(s)) continue;
     var tone = formTone(k, s);
     if (tone) return { k: k, v: s, tone: tone, icon: OUTCOME_ICON[tone] || '' };
   }
@@ -408,7 +409,7 @@ export function humanAnswerParts(it, rep) {
   fields.forEach(function(f) {
     if (f.fill !== 'person') return;
     var v = vals[f.name];
-    if (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) return;
+    if (isEmpty(v)) return;
     answers.push({ name: f.name, label: f.label || f.name, value: formShowVal(v) });
   });
   if (!answers.length) return null;

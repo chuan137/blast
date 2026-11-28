@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+const { showVal, isEmpty, isLocked, isShort, fieldKind, tone, formTone } = await import(process.env.STATIC + '/app/lib/fields.js');
+
+assert.equal(showVal(['a', 'b']), 'a, b');
+assert.equal(showVal({ path: 'a.py' }), '{"path":"a.py"}');
+for (const value of [undefined, null, '', []]) assert.ok(isEmpty(value));
+for (const value of [0, false, ['a']]) assert.ok(!isEmpty(value));
+assert.ok(isLocked({ fill: 'creator' }));
+assert.ok(!isLocked({ fill: 'creator', locked: false }));
+assert.ok(isLocked({ fill: 'agent', locked: true }));
+assert.ok(isShort('a'.repeat(40)) && !isShort('a'.repeat(41)));
+assert.ok(isShort('a'.repeat(60), 60) && !isShort('a\nb', 60));
+assert.equal(fieldKind({ name: 'custom', type: 'choice' }), 'status');
+assert.equal(fieldKind({ name: 'files', type: 'ref' }), 'ref');
+assert.equal(fieldKind({ name: 'verdict', type: 'text' }), 'text');
+assert.equal(tone({ name: 'custom', type: 'choice' }, 'proceed'), 'pass');
+assert.equal(tone('verdict', 'fail'), 'fail');
+assert.equal(tone('recommendation', 'rework'), 'warn');
+assert.equal(tone('changed_mind', 'yes'), 'warn');
+assert.equal(tone('changed_mind', 'no'), '');
+assert.equal(tone({ name: 'findings', type: 'text' }, 'pass'), '');
+assert.equal(formTone('recommendation', 'proceed'), '');
+console.log('FIELDS OK');

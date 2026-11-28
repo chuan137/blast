@@ -7,13 +7,8 @@ import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runMod
   isDirectorItem, itemNextTargets, isHaltedItem, detourParents, logicalItemOrder } from './board.js';
 import { escapeHtml, splitSummary, cleanLead, renderRich, summaryText, summaryTitle, refsOfType } from './text.js';
 import { fmtClock, plural } from './format.js';
-
-export function formShowVal(v) { return Array.isArray(v) ? v.join(', ') : typeof v === 'object' && v ? JSON.stringify(v) : String(v); }
-export function formTone(k, v) {
-  if (k === 'verdict') return v === 'pass' ? 'pass' : v === 'fail' ? 'fail' : '';
-  if (k === 'recommendation') return v === 'stop' || v === 'rework' ? 'warn' : '';
-  return '';
-}
+import { formShowVal, formTone } from './fields.js';
+export { formShowVal, formTone } from './fields.js';
 
 // Roles whose items direct the task: they take no replies (core refuses them).
 export const DIRECTOR_ROLES = { planner: 1 };
