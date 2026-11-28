@@ -79,7 +79,9 @@ export function visibleRows(rows, taskId) {
 
 function FieldRow({ row, taskId, openKey, onOpenFile }) {
   const key = 'field:' + taskId + ':' + (row.item || openKey || '') + ':' + row.name;
-  const open = expand.get(key) === true, id = 'rt-' + encodeURIComponent(key);
+  const stored = expand.get(key);
+  const open = stored === undefined ? !!openKey && row.name === 'tests' : stored === true;
+  const id = 'rt-' + encodeURIComponent(key);
   const text = showVal(row.value);
   const ctx = { openFile: onOpenFile, fileModel: (f) => ({ ...f, key: f.path, interactive: !!onOpenFile }) };
   return html`<div class=${cx('rt-field', row.locked && 'is-locked')} data-field=${row.name} data-item=${row.item || openKey} data-locked=${String(!!row.locked)}>

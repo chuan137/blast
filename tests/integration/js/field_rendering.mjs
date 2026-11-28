@@ -21,7 +21,7 @@ const cases = [
   ['chair', [field('topic', 'text', { fill: 'creator', value: 'Locked meeting topic' }), field('decision'), field('rationale'), field('dissent')],
     { topic: 'Locked meeting topic', decision: 'Proceed with the plan.', rationale: '### Rationale\nUse shared fields.', dissent: 'A minority concern.' }, null, null],
   ['implementer', [field('files', 'ref', { fill: 'creator', kind: 'file', value: ['calc.py'] }), field('pr', 'ref', { kind: 'pr' }), field('tests')],
-    { files: ['calc.py'], pr: '128', tests: 'Run the DOM regressions.' }, 'pr', 'pr'],
+    { files: ['calc.py'], pr: '128', tests: '### Tests\n`node field_rendering.mjs`: 8 passed, 0 failed.\n- Checks rich text and inspection.' }, 'pr', 'pr'],
 ];
 const keyOf = role => role === 'chair' ? 'chair-work' : role;
 const items = cases.map(([role, fields, values]) => ({ key: keyOf(role), title: role + ' work', role, state: 'done', stored: 'done', after: [],
@@ -96,6 +96,13 @@ head('findings').click();
 await tick();
 assert.equal(row('findings').querySelector('.rt-field-body'), null);
 await draw('implementer');
+assert.equal(head('tests').getAttribute('aria-expanded'), 'true', 'selected tests show their details without an extra click');
+assert.equal(row('tests').querySelector('.rich-h').textContent, 'Tests');
+assert.match(row('tests').querySelector('.rt-field-body').textContent, /8 passed, 0 failed/);
+head('tests').click(); await tick();
+assert.equal(row('tests').querySelector('.rt-field-body'), null);
+expand.flush();
+assert.equal(JSON.parse(localStorage.getItem(PANELS_KEY)).open['field:tFields:implementer:tests'], false);
 assert.equal(row('files').dataset.locked, 'true');
 head('files').click();
 await tick();
@@ -104,11 +111,21 @@ assert.equal(files.at(-1), 'calc.py', 'expanded ref fields use the existing file
 await draw('reviewer');
 assert.equal(head('findings').getAttribute('aria-expanded'), 'false');
 assert.equal(head('verdict').getAttribute('aria-expanded'), 'true', 'expansion survives switching items');
+await draw('implementer');
+assert.equal(head('tests').getAttribute('aria-expanded'), 'false', 'an explicit tests fold survives switching items');
+const implementer = L.itemByKey(task, 'implementer'), savedForm = implementer.form;
+implementer.form = { values: { tests: 'Not run: the test environment is unavailable.' } };
+expand.delete('field:tFields:implementer:tests');
+await draw('implementer');
+assert.match(row('tests').querySelector('.rt-field-body').textContent, /Not run: the test environment is unavailable/, 'legacy reports without a field schema retain the exact test details');
+implementer.form = savedForm;
+expand.delete('field:tFields:implementer:tests');
 const all = L.outputContext(task, '', artifacts).filter(r => r.kind === 'field');
 assert.ok(all.some(r => r.item === 'discussant' && r.name === 'arguments'), 'main-view Output retains every item detail with attribution');
 ui.renderRightTimeline(panel, { taskId: task.id, openKey: '', rows: [], context: [], outputs: all, onOpenFile: ctx.openFile });
 await tick();
 assert.equal(panel.querySelector('.rt-field[data-item="reviewer"][data-field="verdict"] button').getAttribute('aria-expanded'), 'true');
+assert.equal(panel.querySelector('.rt-field[data-item="implementer"][data-field="tests"] button').getAttribute('aria-expanded'), 'false', 'unselected task-wide tests stay compact');
 ui.renderRightTimeline(panel, { taskId: 'empty', rows: [], context: [], outputs: [] });
 await tick();
 assert.equal(panel.querySelector('.rt-io-card'), null);
