@@ -46,3 +46,9 @@ export function isCompactField(f) {
   return kind === 'status' || (kind === 'ref' && (f.kind === 'pr' || (!f.kind && f.name === 'pr')))
     || (kind === 'text' && (!f.type || f.type === 'text') && ['stance', 'decision'].includes(f.name));
 }
+
+export const isBodyField = (f) => f.name === 'findings';
+
+export function reportFieldRows(item, report) {
+  return fieldRows({ form: { ...item.form, values: report && report.form || {} } });
+}

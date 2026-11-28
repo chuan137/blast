@@ -1,6 +1,6 @@
 import { html } from './html.js';
 import { RefChip, RefChips } from './file-link.js';
-import { fieldKind, isCompactField, isEmpty, renderInline, renderRich, showVal, tone } from './lib/index.js';
+import { fieldKind, isBodyField, isCompactField, isEmpty, renderInline, renderRich, showVal, tone } from './lib/index.js';
 
 export function FieldValue({ f, value, mode = 'compact', ctx }) {
   if (isEmpty(value)) return null;
@@ -35,4 +35,10 @@ export function CompactFields({ rows, ctx }) {
     ${render('text')}
     ${refs.length ? html`<div class="msg-tags">${refs}</div>` : null}
   </div>`;
+}
+
+export function BodyFields({ rows, ctx }) {
+  return (rows || []).filter(({ f }) => isBodyField(f)).map(({ f, value }) => html`<div key=${f.name} class="msg-body-field" data-field=${f.name}>
+    <${FieldValue} f=${f} value=${value} mode="full" ctx=${ctx} />
+  </div>`);
 }

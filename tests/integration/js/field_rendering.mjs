@@ -45,9 +45,11 @@ for (const [role, , values, chip, cls] of cases) {
   await draw(role);
   for (const view of [main, thread]) {
     if (chip) assert.ok(view.querySelector('[data-field="' + chip + '"].is-' + cls), role + ': semantic chip in both views');
-    for (const name of ['findings', 'arguments', 'rationale', 'dissent', 'topic', 'files', 'tests']) {
+    for (const name of ['arguments', 'rationale', 'dissent', 'topic', 'files', 'tests']) {
       assert.equal(view.querySelector('[data-field="' + name + '"]'), null, name + ': no detailed field outside the panel');
     }
+    if (values.findings) assert.equal(view.querySelector('.msg-body-field[data-field="findings"]').textContent.trim(),
+      L.renderRich(values.findings).replace(/<[^>]+>/g, '').trim(), 'findings remain message content in both views');
   }
   if (role === 'discussant') {
     assert.equal(main.querySelector('.msg-field-preview').textContent, values.stance.split('\n')[0]);
@@ -55,7 +57,7 @@ for (const [role, , values, chip, cls] of cases) {
   }
   const outNames = [...panel.querySelectorAll('.rt-out .rt-field')].map(n => n.dataset.field);
   const inNames = [...panel.querySelectorAll('.rt-ctx .rt-field')].map(n => n.dataset.field);
-  assert.deepEqual(outNames, L.fieldRows(L.itemByKey(task, keyOf(role))).map(r => r.f.name));
+  assert.deepEqual(outNames, L.fieldRows(L.itemByKey(task, keyOf(role))).filter(r => !L.isBodyField(r.f)).map(r => r.f.name));
   assert.deepEqual(inNames, L.fieldRows(L.itemByKey(task, keyOf(role)), true).map(r => r.f.name));
 }
 for (const [role, name, value, cls] of [
@@ -78,23 +80,28 @@ assert.equal(main.querySelector('.msg-chip.is-pr code').textContent, '128');
 await draw('reviewer');
 const row = name => panel.querySelector('.rt-field[data-field="' + name + '"]');
 const head = name => row(name).querySelector('button');
-assert.equal(head('findings').getAttribute('aria-expanded'), 'false');
-head('findings').click();
-await tick();
-assert.match(row('findings').querySelector('.rt-field-body .rich-h').textContent, /Evidence/);
+assert.equal(row('findings'), null, 'findings are not duplicated in Output');
 head('verdict').click();
 await tick();
-assert.ok(row('findings').querySelector('.rt-field-body') && row('verdict').querySelector('.rt-field-body'), 'multiple fields stay open');
-assert.equal(expand.peek('field:tFields:reviewer:findings'), true);
+await draw('chair');
+assert.equal(head('rationale').getAttribute('aria-expanded'), 'false');
+head('rationale').click();
+await tick();
+assert.match(row('rationale').querySelector('.rt-field-body .rich-h').textContent, /Rationale/);
+head('dissent').click();
+await tick();
+assert.ok(row('rationale').querySelector('.rt-field-body') && row('dissent').querySelector('.rt-field-body'), 'multiple fields stay open');
+assert.equal(expand.peek('field:tFields:chair-work:rationale'), true);
 expand.flush();
-assert.equal(JSON.parse(localStorage.getItem(PANELS_KEY)).open['field:tFields:reviewer:findings'], true);
+assert.equal(JSON.parse(localStorage.getItem(PANELS_KEY)).open['field:tFields:chair-work:rationale'], true);
+head('rationale').click();
+await tick();
+assert.equal(row('rationale').querySelector('.rt-field-body'), null);
+await draw('reviewer');
 panel.querySelector('.rt-out .is-diff').click();
 panel.querySelector('.rt-out .is-doc').click();
 assert.deepEqual(diffs, ['reviewer']);
 assert.deepEqual(files, ['refs/tFields/evidence.md'], 'opening fields never invokes the file callback');
-head('findings').click();
-await tick();
-assert.equal(row('findings').querySelector('.rt-field-body'), null);
 await draw('implementer');
 assert.equal(head('tests').getAttribute('aria-expanded'), 'true', 'selected tests show their details without an extra click');
 assert.equal(row('tests').querySelector('.rich-h').textContent, 'Tests');
@@ -109,7 +116,7 @@ await tick();
 row('files').querySelector('.file-link').click();
 assert.equal(files.at(-1), 'calc.py', 'expanded ref fields use the existing file viewer');
 await draw('reviewer');
-assert.equal(head('findings').getAttribute('aria-expanded'), 'false');
+assert.equal(row('findings'), null);
 assert.equal(head('verdict').getAttribute('aria-expanded'), 'true', 'expansion survives switching items');
 await draw('implementer');
 assert.equal(head('tests').getAttribute('aria-expanded'), 'false', 'an explicit tests fold survives switching items');
@@ -122,6 +129,7 @@ implementer.form = savedForm;
 expand.delete('field:tFields:implementer:tests');
 const all = L.outputContext(task, '', artifacts).filter(r => r.kind === 'field');
 assert.ok(all.some(r => r.item === 'discussant' && r.name === 'arguments'), 'main-view Output retains every item detail with attribution');
+assert.ok(!all.some(r => r.name === 'findings'), 'task-wide Output also excludes findings');
 ui.renderRightTimeline(panel, { taskId: task.id, openKey: '', rows: [], context: [], outputs: all, onOpenFile: ctx.openFile });
 await tick();
 assert.equal(panel.querySelector('.rt-field[data-item="reviewer"][data-field="verdict"] button').getAttribute('aria-expanded'), 'true');

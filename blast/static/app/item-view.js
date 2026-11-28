@@ -13,14 +13,14 @@ import { Constraints } from './chrome.js';
 import { HumanCard } from './question-card.js';
 import { Message } from './blocks.js';
 import { StoryBlock } from './story.js';
-import { CompactFields } from './field-value.js';
+import { BodyFields, CompactFields } from './field-value.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
   speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard, cardOpen, cardModel, humanAnswerParts,
   storyItems, renderStoryBlock, messages as messageLabel, summaryText, summaryTitle, summaryPoints, entriesOf, lastOf,
   isThreadRoot, threadRootRole, threadStoryState, threadTakeaway,
-  showVal, isEmpty, isShort, fieldRows,
+  showVal, isEmpty, isShort, fieldRows, reportFieldRows,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -64,7 +64,7 @@ function outcomeOf(summary) {
   return { title, titleHtml: title ? renderInline(title) : '', bodyHtml: body };
 }
 
-function Turn({ t, folded, itemKey, taskId, ctx }) {
+function Turn({ t, folded, item, itemKey, taskId, ctx }) {
   const key = 'turn:' + taskId + ':' + itemKey + ':' + t.n;
   const stored = expand.get(key);
   const open = stored !== undefined ? stored : !folded;
@@ -91,6 +91,7 @@ function Turn({ t, folded, itemKey, taskId, ctx }) {
     title: out && out.title ? { html: out.titleHtml } : null,
     bodyHtml: out ? out.bodyHtml : '',
     body: html`${t.blocked ? html`<div class="msg-text is-full msg-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderRich(summaryText(t.blocked.summary)))}></span></div>` : null}
+      <${BodyFields} rows=${reportFieldRows(item, rep)} ctx=${ctx} />
       ${t.failure ? html`<${Failure} t=${t} />` : null}
       ${note ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderInline(summaryTitle(note.summary)))}></div>` : null}
       ${t.outcome === 'ran' && !t.failure ? html`<div class="msg-muted">The run ended without a report.</div>` : null}`,
@@ -314,6 +315,8 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
   const asker = human ? askerOf(task, item) : null;
   const askerHue = human ? ((asker && asker.role && ROLE_HUE[asker.role]) || 'var(--accent-amber)') : (ROLE_HUE[item.role] || 'var(--text-faint)');
   const rep = pt && pt.report;
+  const outputReport = rep || out && out.e;
+  const outputRows = outputReport && outputReport.form ? reportFieldRows(item, outputReport) : fieldRows(item);
   const files = rep ? entryFiles(rep).map(ctx.fileModel) : out && out.e ? entryFiles(out.e).map(ctx.fileModel) : [];
   const git = (pt && pt.git) || item.git;
   const sid = pt ? pt.sid : '';
@@ -372,7 +375,7 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
       ${oc && oc.title ? html`<div class="msg-title" dangerouslySetInnerHTML=${raw(oc.titleHtml)}></div>` : null}
       ${oc && oc.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(oc.bodyHtml)}></div>` : null}
       ${text ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(text))}></div>` : !oc || !oc.title ? html`<div class="msg-muted">Done.</div>` : null}
-      ${!human ? html`<${CompactFields} rows=${fieldRows(item)} ctx=${ctx} />` : null}${files_}`, stats);
+      ${!human ? html`<${BodyFields} rows=${outputRows} ctx=${ctx} /><${CompactFields} rows=${outputRows} ctx=${ctx} />` : null}${files_}`, stats);
   }
   if (st === 'blocked') {
     // the BLOCKED of this turn, else the item's last BLOCKED (the harness writes it outside a run turn
@@ -527,7 +530,7 @@ export function ItemView({ task, item, thread, composerReason, ctx }) {
           return html`<${ChildMessage} task=${task} item=${b.item} blk=${blk} ctx=${ctx} />`;
         }
         if (b.kind === 'session') return html`<div key=${'s' + b.turn.n} class="msg-divider" title=${b.turn.sid}>${b.label}</div>`;
-        if (b.kind === 'turn') return html`<${Turn} key=${'t' + b.turn.n} t=${b.turn} folded=${b.folded} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />`;
+        if (b.kind === 'turn') return html`<${Turn} key=${'t' + b.turn.n} t=${b.turn} folded=${b.folded} item=${item} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />`;
         if (b.kind === 'comment') return html`<${Comment} key=${'c' + b.c.id} c=${b.c} keys=${keys} ctx=${ctx} />`;
         if (b.kind === 'reply') return html`<${Reply} key=${b.e.id} r=${b} item=${item} keys=${keys} ctx=${ctx} />`;
         if (b.kind === 'exhausted') return html`<div key=${b.e.id} class="msg-divider is-warn" title=${summaryText(b.e.summary)}>restarts ran out · ${summaryTitle(b.e.summary) || 'the item is blocked'}${item.role === 'planner' ? ' · Retry or drop it' : ' · the item waits for your reply'}</div>`;

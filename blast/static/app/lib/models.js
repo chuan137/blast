@@ -5,7 +5,7 @@ import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
 import { OUTCOME_ICON, fmtSpan, threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
-import { formShowVal, formTone, isEmpty, isLocked, isShort, fieldRows, isCompactField } from './fields.js';
+import { formShowVal, formTone, isEmpty, isLocked, isShort, fieldRows, reportFieldRows, isBodyField, isCompactField } from './fields.js';
 import { hasCard, cardOpen } from './cards.js';
 const { FOLDED, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
 const { cleanLead, escapeHtml, hasRef, renderInline, renderLead, renderRich, splitSummary, summaryPoints, summaryText, summaryTitle } = T;
@@ -210,7 +210,9 @@ export function renderStoryBlock(task, b, opts) {
   // Worker fields use compact chips; human answers and thread rollups keep their existing outcome icon.
   var outcome = st === 'done' && !isResult && !isLogic ? (root ? threadOutcome(it) : storyOutcome(it)) : null;
   var compact = !question && !root && !isResult;
-  var fields = compact && (st === 'done' || rep) ? fieldRows(it).filter(function(r) { return isCompactField(r.f); }) : [];
+  var outputRows = rep && rep.form ? reportFieldRows(it, rep) : fieldRows(it);
+  var fields = compact && (st === 'done' || rep) ? outputRows.filter(function(r) { return isCompactField(r.f); }) : [];
+  var bodyFields = !question && (st === 'done' || rep) ? outputRows.filter(function(r) { return isBodyField(r.f); }) : [];
   if (outcome && body && !compact) body = prependOutcome(body, outcome);
   var qa = question && st === 'done' ? humanAnswerParts(it, rep) : null;
   var dropDrop = question && it.state === 'dropped' ? B.personDrop(task, it.key) : null;
@@ -232,7 +234,7 @@ export function renderStoryBlock(task, b, opts) {
     actions: actionsModel,
     diff: !isResult && root ? threadDiff(it) : !isResult && it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
-    files: compact ? [] : files.map(fileModel), fields: compact ? fields : null, thread: link, outcome: outcome,
+    files: compact ? [] : files.map(fileModel), fields: compact ? fields : null, bodyFields: bodyFields, thread: link, outcome: outcome,
     embedded: (b.embedded || []).map(function(cb) { return renderStoryBlock(task, cb, opts).model; }),
     card: card ? { task: task, item: it, thread: qThread } : null,
     // the hover actions: reply in the item's thread (where its composer takes one) and copy the session's

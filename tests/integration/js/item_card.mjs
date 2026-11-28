@@ -45,18 +45,15 @@ assert.ok(out.compareDocumentPosition(q('.th-convo')) & 4, 'the conversation fol
 assert.match(out.textContent, /Phase 0 is done/);
 assert.match(out.querySelector('[data-field="verdict"]').textContent, /pass/);
 assert.ok(out.querySelector('.msg-tags [data-field="verdict"]'), 'outcome chips sit in .msg-tags below the body');
-assert.equal(out.querySelector('[data-field="findings"]'), null, 'long fields live in the right panel, not the Deliverable');
-assert.doesNotMatch(out.textContent, /Key findings/);
+const findings = out.querySelector('.msg-body-field[data-field="findings"]');
+assert.match(findings.querySelector('.rich-h').textContent, /Key findings/);
+assert.equal(findings.querySelectorAll('ul > li > ul > li').length, 1, 'findings preserve nested rich text in the message');
 const panel = document.createElement('div'); document.body.appendChild(panel);
 ui.renderRightTimeline(panel, { taskId: base.id, openKey: 'a', rows: [],
   context: L.inputContext(base, 'a'), outputs: L.outputContext(base, 'a', []), onOpenFile() {} });
 await tick();
 const findingsRow = panel.querySelector('.rt-field[data-field="findings"]');
-assert.ok(findingsRow, 'long form field remains accessible in the Output card');
-findingsRow.querySelector('button').click();
-await tick();
-assert.match(findingsRow.querySelector('.rich-h').textContent, /Key findings/);
-assert.equal(findingsRow.querySelectorAll('ul > li > ul > li').length, 1, 'expanded fields preserve nested rich text');
+assert.equal(findingsRow, null, 'findings are not duplicated in Output');
 assert.equal(out.querySelector('.th-next'), null);
 
 // prior attempts fold above the Deliverable and are not counted as messages
@@ -97,10 +94,13 @@ assert.equal(q('.th-deliverable'), null);
     const t = JSON.parse(JSON.stringify(base));
     L.itemByKey(t, 'a').state = state;
     const ents = t.turns[0].entries;
+    ents.find(e => e.action === 'REPORT' && e.item === 'a').form = { ...L.itemByKey(t, 'a').form.values };
     ents.push({ id: 't1.90', seq: 90, timestamp: 1500, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'a', summary: { title: 'Please also check B', points: [] } });
     if (turn2) t.events.push({ id: 't1#91', seq: 91, timestamp: 1510, kind: 'event', action: 'AGENT_STARTED', item: 'a', role: 'implementer', author: 'claude-implementer', session_id: 'sid123456789', resumed: true, model: 'sonnet-5-5', work: { kind: 'reply', reply: 't1.90' } });
     if (turn2 === 'done') {
-      ents.push({ id: 't1.92', seq: 92, timestamp: 1520, kind: 'msg', action: 'REPORT', author: 'claude-implementer', item: 'a', summary: { title: 'B is checked too.', points: [] } });
+      const form = { verdict: 'pass', findings: 'B evidence only.' };
+      ents.push({ id: 't1.92', seq: 92, timestamp: 1520, kind: 'msg', action: 'REPORT', author: 'claude-implementer', item: 'a', form, summary: { title: 'B is checked too.', points: [] } });
+      L.itemByKey(t, 'a').form.values = form;
       t.events.push({ id: 't1#93', seq: 93, timestamp: 1530, kind: 'event', action: 'AGENT_FINISHED', started: 't1#91', outcome: 'ok', session_id: 'sid123456789', cost_usd: 0.2, data: {} });
     }
     return t;
@@ -162,8 +162,14 @@ assert.equal(q('.th-deliverable'), null);
     assert.match(o.textContent, /B is checked too/);
     assert.ok(!/Phase 0 is done/.test(o.textContent), 'no turn-1 headline on turn 2\'s output');
     assert.ok(o.querySelector('[data-field="verdict"]'), 'turn 2 carries the form values');
+    assert.match(o.querySelector('[data-field="findings"]').textContent, /B evidence only/);
+    assert.doesNotMatch(o.textContent, /Key findings/);
     assert.ok(t1.compareDocumentPosition(q('.th-convo .msg.is-reply')) & 4 && q('.th-convo .msg.is-reply').compareDocumentPosition(o) & 4,
       'Turn 1 → Reply → Turn 2 output');
+    t1.click(); await tick();
+    const prior = q('.th-convo > .msg.is-turn[data-turn="1"]');
+    assert.match(prior.querySelector('[data-field="findings"]').textContent, /Key findings/);
+    assert.doesNotMatch(prior.textContent, /B evidence only/, 'historical findings never borrow the latest report values');
   }
 }
 

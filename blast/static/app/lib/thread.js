@@ -7,7 +7,7 @@ import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runMod
   isDirectorItem, itemNextTargets, isHaltedItem, detourParents, logicalItemOrder } from './board.js';
 import { escapeHtml, splitSummary, cleanLead, renderRich, summaryText, summaryTitle, refsOfType } from './text.js';
 import { fmtClock, plural } from './format.js';
-import { formShowVal, formTone, fieldRows } from './fields.js';
+import { formShowVal, formTone, fieldRows, isBodyField } from './fields.js';
 export { formShowVal, formTone } from './fields.js';
 
 // Roles whose items direct the task: they take no replies (core refuses them).
@@ -1047,7 +1047,7 @@ export function outputContext(task, openKey, artifacts) {
       const note = a.kind === 'log' ? 'log' : /handoff/.test(a.path) ? 'handoff' : '';
       out.push({ kind: 'file', path: a.path, label: label, note: note, fileKind: a.kind || 'file' });
     });
-    if (it) fieldRows(it).forEach(function(r) {
+    if (it) fieldRows(it).filter(function(r) { return !isBodyField(r.f); }).forEach(function(r) {
       out.push({ kind: 'field', item: it.key, name: r.f.name, field: r.f, value: r.value, locked: false });
     });
     return out;
@@ -1086,7 +1086,7 @@ export function outputContext(task, openKey, artifacts) {
     out.push({ kind: 'file', path: a.path, label: a.path.split('/').pop(), note: a.item || '', fileKind: a.kind || 'file' });
   });
   if (task) itemsOf(task).forEach(function(it) {
-    fieldRows(it).forEach(function(r) {
+    fieldRows(it).filter(function(r) { return !isBodyField(r.f); }).forEach(function(r) {
       out.push({ kind: 'field', item: it.key, name: r.f.name, field: r.f, value: r.value, locked: false, note: it.title || it.key });
     });
   });
