@@ -30,10 +30,9 @@ export function CompactFields({ rows, ctx }) {
   const render = (kind) => list.filter(({ f }) => fieldKind(f) === kind)
     .map(({ f, value }) => html`<${FieldValue} key=${f.name} f=${f} value=${value} ctx=${ctx} />`);
   const choices = render('status'), refs = render('ref');
-  return html`<div class="msg-fields">
-    ${choices.length ? html`<div class="msg-tags">${choices}</div>` : null}
+  return html`<div class="msg-fields msg-outcomes">
     ${render('text')}
-    ${refs.length ? html`<div class="msg-tags">${refs}</div>` : null}
+    ${choices.length || refs.length ? html`<div class="msg-tags">${choices}${refs}</div>` : null}
   </div>`;
 }
 

@@ -20,7 +20,7 @@ import {
   speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard, cardOpen, cardModel, humanAnswerParts,
   storyItems, renderStoryBlock, messages as messageLabel, summaryText, summaryTitle, summaryPoints, entriesOf, lastOf,
   isThreadRoot, threadRootRole, threadStoryState, threadTakeaway,
-  showVal, isEmpty, isShort, fieldRows, reportFieldRows,
+  showVal, isEmpty, isShort, fieldRows, reportFieldRows, isCompactField,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -81,7 +81,8 @@ function Turn({ t, folded, item, itemKey, taskId, ctx }) {
   const rep = t.report, files = rep ? entryFiles(rep).map(ctx.fileModel) : [];
   const note = t.outcome === 'running' && t.notes.length ? t.notes[t.notes.length - 1] : null;
   const out = rep ? outcomeOf(rep.summary) : null;
-  const hasAttach = files.length || (t.git && (t.git.files || []).length);
+  const outputRows = reportFieldRows(item, rep);
+  const hasAttach = outputRows.some(({ f }) => isCompactField(f)) || files.length || (t.git && (t.git.files || []).length);
   const model = {
     speaker: sp, time: fmtClock(t.ts), timeTitle: fmtFull(t.ts), cls: cx('is-turn', t.outcome === 'running' && 'is-running'),
     attrs: { 'data-turn': t.n, title: t.sid ? 'session ' + t.sid : null },
@@ -91,11 +92,11 @@ function Turn({ t, folded, item, itemKey, taskId, ctx }) {
     title: out && out.title ? { html: out.titleHtml } : null,
     bodyHtml: out ? out.bodyHtml : '',
     body: html`${t.blocked ? html`<div class="msg-text is-full msg-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderRich(summaryText(t.blocked.summary)))}></span></div>` : null}
-      <${BodyFields} rows=${reportFieldRows(item, rep)} ctx=${ctx} />
+      <${BodyFields} rows=${outputRows} ctx=${ctx} />
       ${t.failure ? html`<${Failure} t=${t} />` : null}
       ${note ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderInline(summaryTitle(note.summary)))}></div>` : null}
       ${t.outcome === 'ran' && !t.failure ? html`<div class="msg-muted">The run ended without a report.</div>` : null}`,
-    attach: hasAttach ? html`<div class="msg-attach"><${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${t.git} item=${itemKey} ctx=${ctx} /></div>` : null,
+    attach: hasAttach ? html`<div class="msg-attach"><${CompactFields} rows=${outputRows} ctx=${ctx} /><${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${t.git} item=${itemKey} ctx=${ctx} /></div>` : null,
     stats: turnMeta(t) || null,
     tools: t.sid ? [{ icon: 'copy', title: 'Copy session: ' + t.sid, act: 'session', onClick: () => ctx.copyText(t.sid) }] : null,
   };

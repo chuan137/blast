@@ -50,7 +50,9 @@ for (const [role, , values, chip, cls] of cases) {
     }
     if (values.findings) assert.equal(view.querySelector('.msg-body-field[data-field="findings"]').textContent.trim(),
       L.renderRich(values.findings).replace(/<[^>]+>/g, '').trim(), 'findings remain message content in both views');
+    if (values.findings) assert.ok(view.querySelector('[data-field="findings"]').compareDocumentPosition(view.querySelector('.msg-outcomes')) & 4, 'outcome metadata follows findings');
   }
+  assert.equal(main.querySelector('.msg-thread-preview .msg-chip'), null, 'outcome chips never mix with main message content');
   if (role === 'discussant') {
     assert.equal(main.querySelector('.msg-field-preview').textContent, values.stance.split('\n')[0]);
     assert.doesNotMatch(main.textContent, /Keep this second line/);
@@ -81,6 +83,8 @@ await draw('reviewer');
 const row = name => panel.querySelector('.rt-field[data-field="' + name + '"]');
 const head = name => row(name).querySelector('button');
 assert.equal(row('findings'), null, 'findings are not duplicated in Output');
+assert.ok(main.querySelector('.msg-attach .msg-outcomes'));
+main.querySelector('.msg-attach .msg-diff').click();
 head('verdict').click();
 await tick();
 await draw('chair');
@@ -100,7 +104,7 @@ assert.equal(row('rationale').querySelector('.rt-field-body'), null);
 await draw('reviewer');
 panel.querySelector('.rt-out .is-diff').click();
 panel.querySelector('.rt-out .is-doc').click();
-assert.deepEqual(diffs, ['reviewer']);
+assert.deepEqual(diffs, ['reviewer', 'reviewer'], 'the trailing main Diff and Output Diff use the same Changes callback');
 assert.deepEqual(files, ['refs/tFields/evidence.md'], 'opening fields never invokes the file callback');
 await draw('implementer');
 assert.equal(head('tests').getAttribute('aria-expanded'), 'true', 'selected tests show their details without an extra click');

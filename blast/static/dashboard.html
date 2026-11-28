@@ -435,7 +435,14 @@
     .msg-field-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .msg-field-ref { max-width: 100%; overflow: hidden; }
     .msg-field-ref .ref-chip { padding: 0; border: 0; background: none; color: inherit; font-size: inherit; }
+    .msg-outcomes { margin-top: 6px; max-width: 100%; }
+    .msg-outcomes .msg-tags { margin-top: 0; gap: 10px; }
+    .msg-outcomes .msg-chip { padding: 0; border: 0; background: none; font-size: var(--fs-small); font-weight: 400;
+      color: color-mix(in srgb, var(--c, var(--text-faint)) 40%, var(--text-faint)); }
+    .msg-outcomes .msg-field-line { font-size: var(--fs-meta); color: var(--text-sub); }
+    .msg-outcomes .msg-field-name { color: var(--text-faint); }
     .msg-attach, .sr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 16px; margin-top: 6px; min-width: 0; }
+    .msg-attach > .msg-outcomes { margin-top: 0; }
     .msg-files, .sr-files { display: contents; }
     .msg-diff, .sr-stat { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 1px 7px; border: 1px solid var(--border-subtle); border-radius: 6px;
       background: var(--bg-surface); font-size: var(--fs-small); line-height: 18px; color: var(--text-sub); }
