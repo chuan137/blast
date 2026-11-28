@@ -1112,8 +1112,14 @@ class _Board:
         return "waiting"
 
     def _ready(self, it: ItemFields) -> bool:
-        return (self._deps_done(it) and self._children_settled(it) and it.get("role") != HUMAN_ROLE
-                and not self.held)
+        return ((self._deps_done(it) and it.get("role") != HUMAN_ROLE and not self.held)
+                and (self._children_settled(it) or self._person_spoke(it)))
+
+    def _person_spoke(self, it: ItemFields) -> bool:
+        """A director with a person's message no run has read yet answers now, not once its yielded
+        children settle (an open approval card would otherwise swallow the message)."""
+        return (it.get("role") in DIRECTOR_ROLES and bool(it.get("reply"))
+                and pending_reply(self.task, it.get("key")) is not None)
 
     def _deps_done(self, it: ItemFields) -> bool:
         """Every ``after`` key is done and none halted its route (``is_halted``), unless the halted
@@ -1250,6 +1256,9 @@ def yield_return(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:
     it = folded(task).get(key) or {}
     if not it.get("yielding") or it.get("run"):
         return None
+    b = _Board(task, ())
+    if b._person_spoke(it) and not b._children_settled(it):
+        return None  # woken by a person's message before its children settled: a reply turn, no return yet
     return branch_returns(task, key)
 
 

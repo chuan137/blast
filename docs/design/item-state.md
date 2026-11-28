@@ -108,8 +108,10 @@ item that yielded and a comment turn never count.
 from a yield when `yielding` is set and `run` is null (`yield_return` then hands it
 `branch_returns`); a run is yielding when `yielding` is set while `run` is open. The finish of a run
 leaves it set: the item waits for its children to settle. A director's queued reply resets
-`yields` / `wake` / `final` at that finish but keeps `yielding`, so the person's turn starts once the
-children settle, carrying both inputs (item-threads.md, Continuation turns). A patch written
+`yields` / `wake` / `final` at that finish but keeps `yielding`. A director with such a pending message
+is ready at once, even while its yielded children (say an open approval card) are unsettled; that turn
+is a reply turn with no yield return. When the children are settled the turn carries both inputs
+(item-threads.md, Continuation turns). A patch written
 before the field existed gets it from its cause when folded (`items._legacy_yielding`).
 
 A comment turn is due when the item waits for a person (`items.waits_how`: an open `human` item) and `comment` differs from `comment_seen`: the cursor of

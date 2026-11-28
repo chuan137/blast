@@ -1140,6 +1140,25 @@ def test_a_message_on_a_running_director_none_task_puts_the_planner_on_duty(engi
     assert changes[-1] == {"director": None}
 
 
+def test_a_message_to_a_planner_waiting_on_its_card_runs_it_now_and_only_once(engine):
+    from blast.core.items import yield_return
+    tid = _items_task(engine)
+    engine.wake_director(tid, "planner", {"kind": "start"})
+    card = {"key": "approve", "title": "Approve", "role": "human",
+            "form": {"fields": [{"name": "ok", "type": "choice", "options": ["a", "b"], "required": True, "fill": "person"}]}}
+    engine.yield_items(tid, "planner", [card], roles=ITEM_ROLES, author="claude-planner")
+    assert item_state(engine.get_blackboard_state(tid), "planner") == "waiting"
+    engine.message_planner(tid, "Also consider X.")
+    t = engine.get_blackboard_state(tid)
+    assert item_state(t, "planner") == "ready" and item_state(t, "approve") == "waiting"
+    assert yield_return(t, "planner") is None  # no child finished: nothing to return
+    # the run that read the message yields again: the planner waits on the cards, not on the old message
+    s = engine.start_run(tid, "planner", lambda t, ts: {"pid": os.getpid(), "session_id": "s"}, timeout=60, item="planner")
+    engine.yield_items(tid, "planner", [{**card, "key": "approve-2"}], roles=ITEM_ROLES, author="claude-planner")
+    engine.finish_run(tid, s["id"], "ok")
+    assert item_state(engine.get_blackboard_state(tid), "planner") == "waiting"
+
+
 def test_declining_a_human_question_card_skips_required_fields_resumes_parent_and_does_not_confirm_close(engine):
     from blast.agents.prompting import yield_lines
     from blast.core.items import yield_return
