@@ -85,6 +85,8 @@ class ClaudeRuntime:
         cmd += ["--resume", ctx.session_id] if ctx.resume else ["--session-id", ctx.session_id]
         if model:
             cmd += ["--model", model]
+        if ctx.effort:
+            cmd += ["--effort", ctx.effort]
         if max_budget_usd:
             cmd += ["--max-budget-usd", f"{max_budget_usd:g}"]
         return cmd
@@ -282,6 +284,8 @@ class CodexRuntime:
                 "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
                 "-c", f"developer_instructions={_toml(system)}",
                 *self.hook_args(hook or {})]
+        if ctx.effort:
+            cmd += ["-c", f"model_reasoning_effort={_toml(ctx.effort)}"]
         m = self.model_arg(model)
         if m:
             cmd += ["-m", m]

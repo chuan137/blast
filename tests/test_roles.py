@@ -310,7 +310,9 @@ def e(tmp_path):
 
 def test_items_run_on_their_model_and_the_planner_resumes_a_recent_session(tmp_path, e):
     e.declare_task(None, title="Auto", auto=True)
-    e.add_items("t1", [Item("planner@1", "Plan", PLANNER), Item("a", "A", EXPLORER, model="haiku")],
+    from blast.core.projects import update_project_settings
+    update_project_settings(tmp_path, TEST_PROJECT, models={EXPLORER: "haiku"})
+    e.add_items("t1", [Item("planner@1", "Plan", PLANNER), Item("a", "A", EXPLORER)],
                 roles=ITEM_ROLES, author="blast", from_handler=True)
     seen = []
 
@@ -421,6 +423,7 @@ def _server_specs(*argv, cfg=None):
 
 
 def test_server_runs_every_role_unless_told_not_to():
+    assert _server_specs(cfg={"roles": {"planner": {"effort": "medium"}}})["planner"].effort == "medium"
     assert _server_specs("--no-agents") == {}
     specs = _server_specs("--explorer-max", "3", "--planner-model", "sonnet", "--no-implementer")
     assert set(specs) == {"planner", "explorer", "reviewer", "chair", "discussant"}

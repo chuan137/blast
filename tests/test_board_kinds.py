@@ -37,7 +37,7 @@ def _board(engine):
 
 def _auto_task_with_a_running_item(engine):
     engine.declare_task(None, title="Auto", auto=True)
-    engine.add_items("t1", [Item("look", "Look", "explorer", model="haiku")], roles={"explorer": RoleTraits()})
+    engine.add_items("t1", [Item("look", "Look", "explorer")], roles={"explorer": RoleTraits()})
     engine.claim_run("t1", "explorer", lambda t, ts: {"pid": 999999, "session_id": "s", "model": "haiku"},
                      timeout=60, validate=lambda t: True, item="look")
 

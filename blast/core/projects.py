@@ -102,7 +102,9 @@ class Project:
     roots: List[str] = field(default_factory=list)
     created: float = 0.0
     env: Dict[str, str] = field(default_factory=dict)  # inherited by every agent run (never BLAST_*)
+    models: Dict[str, str] = field(default_factory=dict)
     lang: Optional[str] = None  # default language of agent output; an item's ``lang`` overrides it
+    efforts: Dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.repos = _norm_repos(self.repos, self.repo)
@@ -126,7 +128,8 @@ class Project:
     def to_dict(self) -> Dict[str, Any]:
         return {"id": self.id, "name": self.name or self.id,
                 "repo": self.repo, "repos": list(self.repos), "roots": list(self.roots), "created": self.created,
-                "env": dict(self.env), **({"lang": self.lang} if self.lang else {})}
+                "env": dict(self.env), **({"efforts": self.efforts.copy()} if self.efforts else {}),
+                **({"models": self.models.copy()} if self.models else {}), **({"lang": self.lang} if self.lang else {})}
 
     def ensure_files(self) -> None:
         self.tasks_dir.mkdir(parents=True, exist_ok=True)
@@ -165,6 +168,8 @@ def _read_project(pdir: Path) -> Project:
         repo=data.get("repo"), repos=data.get("repos") or [],
         roots=[str(r) for r in data.get("roots") or []], created=float(data.get("created") or 0),
         env={str(k): str(v) for k, v in (data.get("env") or {}).items()},
+        models=dict(data.get("models") or {}),
+        efforts=dict(data.get("efforts") or {}),
         lang=data.get("lang") if isinstance(data.get("lang"), str) and data.get("lang").strip() else None,
     )
 
@@ -305,6 +310,8 @@ def set_lang(home: Path, pid: str, lang: Optional[str]) -> Project:
 
 def update_project_settings(
     home: Path, pid: str, *, lang: Optional[str] = None, unset_lang: bool = False,
+    models: Optional[Mapping[str, Optional[str]]] = None,
+    efforts: Optional[Mapping[str, Optional[str]]] = None,
     env: Optional[Mapping[str, str]] = None, unset_env_names: Tuple[str, ...] = (),
 ) -> Project:
     """Validate and persist project settings together under the registry lock."""
@@ -320,6 +327,25 @@ def update_project_settings(
             if name not in p.env:
                 raise ProjectError(f"{name} is not set in project {pid!r}")
             del p.env[name]
+        if models is not None:
+            from .settings import check_role_models
+            if not isinstance(models, dict):
+                raise ProjectError("models must map roles to model names")
+            combined = {**p.models, **models}
+            p.models = check_role_models(combined)
+        if efforts is not None:
+            from .config import EFFORTS, ROLES
+            if not isinstance(efforts, dict):
+                raise ProjectError("efforts must map roles to effort levels")
+            for role, effort in efforts.items():
+                if role not in ROLES:
+                    raise ProjectError(f"unknown role {role!r}")
+                if effort is None:
+                    p.efforts.pop(role, None)
+                elif effort in EFFORTS:
+                    p.efforts[role] = effort
+                else:
+                    raise ProjectError(f"{role} effort must be one of {', '.join(EFFORTS)}")
         p.env.update(env_updates)
         if unset_lang or lang is not None:
             p.lang = value

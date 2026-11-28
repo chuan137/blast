@@ -424,8 +424,8 @@ def test_add_rejects_unknown_role_and_disallowed_model():
         add(Board(), mk("a", role="pinned", model="haiku"))
     # a custom role without a built-in template must specify template or form
     with pytest.raises(ItemRejected, match="no default form template"):
-        add(Board(), mk("a", role="pinned", model="opus"))
-    added = add(Board(), mk("a", role="pinned", model="opus", template="explorer"))
+        add(Board(), mk("a", role="pinned"))
+    added = add(Board(), mk("a", role="pinned", template="explorer"))
     assert keys(added) == ["a"] and added[0].template == "explorer@1"
 
 

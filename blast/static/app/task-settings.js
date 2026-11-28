@@ -41,8 +41,6 @@ export function TaskSettings({ task, onConfig }) {
     if (names.length) { setTag(''); save({ add_tags: names }); }
   };
   const tags = (task.tags || []).filter((t) => t !== AUTO);
-  const roles = task.model_roles || {};
-  const defaults = task.model_defaults || {};
   const pct = cap ? Math.min(100, (spent / cap) * 100) : 0;
   return html`
     <div class="ts" key=${task.id}>
@@ -62,17 +60,6 @@ export function TaskSettings({ task, onConfig }) {
         <${Row} label="Attempts per item" hint="Overrides each item's own limit; empty keeps theirs">
           <input class="ts-input ts-num" type="number" min="1" step="1" placeholder="own" value=${task.max_attempts == null ? '' : task.max_attempts} disabled=${busy}
             onChange=${(e) => { const v = parseInt(e.target.value, 10); save({ max_attempts: v > 0 ? v : null }); }} />
-        <//>
-        <${Row} label="Models" hint="By role; an item's own model wins" wide>
-          <div class="ts-models">
-            ${Object.keys(roles).map((role) => html`
-              <label key=${role}><span>${role}</span>
-                <select class=${'ts-input' + ((task.models || {})[role] ? ' is-set' : '')} disabled=${busy} value=${(task.models || {})[role] || ''}
-                  onChange=${(e) => save({ models: { ...(task.models || {}), [role]: e.target.value } })}>
-                  <option value="">${defaults[role] ? `default (${defaults[role]})` : 'default'}</option>
-                  ${roles[role].map((m) => html`<option key=${m} value=${m}>${m}</option>`)}
-                </select></label>`)}
-          </div>
         <//>
         <${Row} label="Tags" hint="Filter and group tasks in the list" wide>
           <div class="ts-tags">

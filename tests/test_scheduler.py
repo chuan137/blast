@@ -179,15 +179,17 @@ def test_scan_starts_open_tasks_across_projects_within_limits(home):
     d.stop()
 
 
-def test_the_tasks_models_run_an_item_that_names_none(home):
+def test_project_models_apply_to_every_item(home):
     eng = _eng(home, "alpha")
-    _item_task(eng, None, "plain", _item("named", model="haiku"))
-    eng.set_task_settings("t1", {"models": {EXPLORER: "opus"}})
+    _item_task(eng, None, "plain", _item("named"))
+    from blast.core.projects import update_project_settings
+    update_project_settings(home, "alpha", models={EXPLORER: "opus"}, efforts={EXPLORER: "high"})
     runner = FakeRunner()
     d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=2))
     d.scan()
     assert _wait(lambda: len(runner.calls) == 2)
-    assert {call[4].item: call[4].model for call in runner.calls} == {"plain": "opus", "named": "haiku"}
+    assert {call[4].effort for call in runner.calls} == {"high"}
+    assert {call[4].item: call[4].model for call in runner.calls} == {"plain": "opus", "named": "opus"}
     runner.release.set()
     assert _wait(lambda: not d.running())
     d.stop()

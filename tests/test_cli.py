@@ -366,7 +366,7 @@ def test_worker_report_may_not_direct(run, engine):
 
 def test_director_report_round_trip(run, engine, tmp_path):
     _items_task(engine)
-    items = [{"key": "lru", "title": "Measure LRU", "role": "explorer", "model": "sonnet",
+    items = [{"key": "lru", "title": "Measure LRU", "role": "explorer",
               "goal": "RSS at 10k", "constraints": ["a log"], "refs": ["follow-up:t2", "docs/x.md"]},
              {"key": "check", "title": "Check LRU", "role": "reviewer", "after": ["lru"], "group": "review"}]
     f = tmp_path / "items.json"
@@ -430,7 +430,7 @@ def test_director_report_round_trip(run, engine, tmp_path):
      "after must be a list of item keys"),
     (["--items", '[{"key": "a", "title": "A", "role": "wizard"}]'], 3, "item 'a' has unknown role 'wizard'"),
     (["--items", '[{"key": "a", "title": "A", "role": "explorer", "model": "gpt"}]'], 3,
-     "role 'explorer' does not allow model 'gpt'"),
+     "configure role models in project settings"),
     (["--items", '[{"key": "a@1", "title": "A", "role": "explorer"}]'], 3, "may not contain '@'"),
     (["--items", '[{"key": "a", "title": "A", "role": "explorer", "after": ["x"]}]'], 3,
      "waits for unknown item 'x'"),
@@ -487,7 +487,7 @@ def test_director_report_refuses_roles_this_server_does_not_run(run, engine, mon
 
 def test_show_a_worker_item(run, engine):
     _items_task(engine, Item("a", "Measure A", "explorer"),
-                Item("b", "Use A", "explorer", model="haiku", after=("a",),
+                Item("b", "Use A", "explorer", after=("a",),
                      goal="compare with A", constraints=("a table",),
                      refs=({"type": "task", "value": "t2", "relation": "follow-up"},)))
     run("bb", "report", "--summary", "A uses 12 MB.\n\nMeasured with bench/rss.py.",
@@ -496,7 +496,7 @@ def test_show_a_worker_item(run, engine):
     code, out, err = run("bb", "show", item="b")
     assert code == 0, err
     assert out.startswith("# t1 item b: Use A\n")
-    assert "role explorer, state ready, template explorer@1, model haiku, after a, max_attempts 3" in out
+    assert "role explorer, state ready, template explorer@1, after a, max_attempts 3" in out
     assert "Goal:\n  compare with A\nConstraints:\n- a table\nRefs" in out and "- t2 (task, follow-up)" in out
     assert f"- `a` (REPORT {rep['id']}):\n" in out
     assert "    A uses 12 MB.\n    - Measured with bench/rss.py.\n    findings: 12 MB\n" in out
@@ -655,13 +655,13 @@ def test_person_adds_items_with_and_without_a_key(run, engine):
     _gated(engine, approve="all")
     code, out, err = run("bb", "add", "Check the LRU numbers twice", "--role", "reviewer", "--after", "lru",
                          "--goal", "both runs", "--constraint", "a table", "--ref", "follow-up:t2",
-                         "--group", "review", "--model", "sonnet")
+                         "--group", "review")
     assert code == 0, err
     rec = _last(engine, "ITEM")
     assert rec["key"] == "check-the-lru-numbers" and rec["author"] == "human" and "payload" not in rec
     assert (rec["title"], rec["goal"], rec["constraints"], rec["refs"]) == (
         "Check the LRU numbers twice", "both runs", ["a table"], [{"type": "task", "value": "t2", "relation": "follow-up"}])
-    assert (rec["after"], rec["group"], rec["model"]) == (["lru"], "review", "sonnet")
+    assert (rec["after"], rec["group"], rec["model"]) == (["lru"], "review", None)
     assert "added item check-the-lru-numbers" in out and "next: check-the-lru-numbers starts when lru is done." in out
     code, _, err = run("bb", "add", "t1", "Check", "the", "LRU", "numbers", "twice", "--role", "reviewer")
     assert code == 0, err
@@ -799,14 +799,16 @@ def test_set_project_settings_are_atomic_and_omit_env_values(run, engine):
 
 def test_set_changes_cost_attempts_and_models_and_refuses_bad_values(run, engine):
     _gated(engine, approve="none")
-    code, out, err = run("set", "--max-cost", "9.5", "--max-attempts", "2", "--model", "implementer=opus",
-                         "--model", "explorer=haiku")
-    assert code == 0, err
-    assert "max-cost  $9.50" in out and "attempts  2" in out and "explorer=haiku, implementer=opus" in out
-    t = engine.get_blackboard_state("t1")
-    assert (t["max_cost_usd"], t["max_attempts"], t["models"]) == (9.5, 2, {"explorer": "haiku", "implementer": "opus"})
-    code, out, _ = run("set", "--model", "explorer=", "--max-attempts", "each")  # back to the defaults
-    assert code == 0 and engine.get_blackboard_state("t1")["models"] == {"implementer": "opus"}
+    assert run("set", "--max-cost", "9.5", "--max-attempts", "2")[0] == 0
+    assert run("set", "--model", "implementer=opus", "--model", "explorer=haiku")[0] == 0
+    assert run("set", "--project", "--effort", "planner=high")[0] == 0
+    assert json.loads(run("set", "--project", "--json")[1])["efforts"] == {"planner": "high"}
+    assert run("set", "--effort", "planner=")[0] == 0
+    assert "efforts" not in json.loads(run("set", "--project", "--json")[1])
+    assert run("set", "--model", "explorer=")[0] == 0
+    assert json.loads(run("set", "--project", "--json")[1])["models"] == {"implementer": "opus"}
+    assert run("set", "--task", "t1", "--model", "explorer=haiku")[0] == 2
+    assert run("set", "--max-attempts", "each")[0] == 0
     assert engine.get_blackboard_state("t1")["max_attempts"] is None
     before = engine.board_file("t1").read_bytes()
     for bad in (("--max-cost", "-1"), ("--max-attempts", "0"), ("--max-attempts", "many"), ("--model", "implementer=gpt"),

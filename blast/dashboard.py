@@ -478,6 +478,8 @@ def settings_view(home: Path, pinned: Optional[Mapping[str, Any]] = None) -> Dic
             row["flag"] = k.flag
         if k.type == "model":
             row["choices"] = list(config.model_choices(k.role or ""))
+        elif k.type == "effort":
+            row["choices"] = list(config.EFFORTS)
         else:
             row["min"], row["max"] = k.min, k.max
         keys.append(row)
@@ -705,7 +707,7 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
     if max_attempts is not ...:
         raw["max_attempts"] = max_attempts
     if models is not None:
-        raw["models"] = models
+        raise ValueError("configure role models in project settings")
     if director is not ...:
         raw["director"] = director
     changes = check_changes(raw)

@@ -793,6 +793,11 @@
     .st .ts-row { gap: 6px 16px; padding: 7px 0; }
     .st .ts-info { flex-basis: 150px; overflow-wrap: anywhere; }
     .st .ts-ctl { max-width: 100%; }
+    .st-actions { position: sticky; bottom: 0; z-index: 1; display: flex; align-items: center;
+      justify-content: flex-end; gap: 12px; margin-top: 16px; padding: 10px 0;
+      border-top: 1px solid var(--border-medium); background: var(--bg-canvas); }
+    .st-actions .ts-err { margin: 0 auto 0 0; overflow-wrap: anywhere; }
+    .st-actions button { flex: 0 0 auto; min-width: min(64px, 100%); max-width: 100%; padding-inline: 6px; }
     .st .ts-hint + .ts-row { margin-top: 4px; }
     .st-table-wrap { overflow-x: auto; margin-top: 10px; border: 1px solid var(--border-medium); border-radius: 8px; }
     .st-roles { width: 100%; min-width: 396px; text-align: left; background: var(--bg-surface); }
@@ -814,7 +819,7 @@
     .st .ts-num { width: 96px; }
     .st-roles .ts-input { padding-inline: 5px; }
     .st-roles .ts-num { width: 62px; }
-    .st-roles select { width: 100px; text-overflow: ellipsis; }
+    .st-roles select { width: 100%; text-overflow: ellipsis; }
     .st .st-source { margin: 0; font-size: 11px; overflow-wrap: anywhere; }
     .st .ts-reset { font-size: 12px; color: color-mix(in srgb, var(--accent-blue) 70%, var(--text-main)); text-decoration: underline; }
     .st-audit { display: inline-block; margin-top: 8px; overflow-wrap: anywhere; }
@@ -1341,7 +1346,7 @@
         <label id="project-pick" class="project-pick hidden" title="Project: each has its own blackboard">
           <span id="project-name" class="truncate"></span>
           <svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>
-          <select id="project-select" onchange="switchProject(this.value)" aria-label="Switch project"></select>
+          <select id="project-select" onchange="selectProject(this)" aria-label="Switch project"></select>
         </label>
         <span id="server-status-pill" class="hidden w-1.5 h-1.5 rounded-full bg-emerald-500" title="Live: updates as agents write"></span>
         <button id="settings-btn" onclick="toggleSettings()" class="icon-btn" style="margin-left:auto" title="Settings (click again or Esc to close)" aria-label="Settings">
@@ -1783,7 +1788,6 @@
         '<span class="font-mono">blast bb declare</span>.</div>');
       window.blastUI.clear(document.getElementById('view-timeline'));
       window.blastUI.clear(document.getElementById('view-audit'));
-      window.blastUI.clear(document.getElementById('view-settings'));
     }
 
     function renderTaskHeader() {
@@ -2860,12 +2864,14 @@
       });
     }
 
+    let saveSettings = null;
+    function registerSettingsSave(save) { saveSettings = save; }
+
     // The settings page loads global defaults and the selected project's configuration.
     function renderSettings() {
       window.blastUI.renderSettings(document.getElementById('view-settings'), {
         project: isServerMode ? currentProjectId : null,
-        task: TASKS_DATA.find(function(t) { return t.id === currentTaskId; }) || null,
-        onAudit: function() { switchViewMode('AUDIT'); },
+        registerSettingsSave: registerSettingsSave,
       });
     }
 
@@ -3563,6 +3569,22 @@
         .catch(function() {});
     }
 
+    async function selectProject(select) {
+      const id = select.value;
+      if (!id || id === currentProjectId) return;
+      select.disabled = true;
+      try {
+        if (saveSettings && !(await saveSettings())) {
+          select.value = currentProjectId;
+          if (currentViewMode !== 'SETTINGS') showToast('Could not save settings');
+          return;
+        }
+        switchProject(id);
+      } finally {
+        select.disabled = false;
+      }
+    }
+
     function switchProject(id) {
       if (!id || id === currentProjectId) return;
       currentProjectId = id;
@@ -3586,6 +3608,7 @@
       renderTasksList();
       renderFilesList();
       renderTaskHeader();
+      if (currentViewMode === 'SETTINGS') renderSettings();
       populateInspectorFiles();
       loadLiveState();
       connectLive();

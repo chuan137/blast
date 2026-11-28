@@ -73,6 +73,7 @@ class RunContext:
     resume: bool
     model: Optional[str] = None  # the work item's model, if the item names one
     item: Optional[str] = None   # the work item key (``BLAST_ITEM``)
+    effort: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,7 @@ class RunAssignment:
     work: Mapping[str, Any]
     item: Optional[str] = None  # the work item key
     model: Optional[str] = None
+    effort: Optional[str] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "work", _freeze(self.work))
@@ -115,6 +117,7 @@ class RoleSpec:
     model: Optional[str] = None    # the role's default model (None: Claude Code's own); a work item may name another
     writes: bool = False           # the role changes the working tree (one writing item runs at a time)
     directs: Optional[str] = None  # the task kind the role directs (set: a director role)
+    effort: Optional[str] = None
 
 
 class LiveRuns:
@@ -379,7 +382,7 @@ def _run(
                                      if r["finished"] is not None and (r["started"].get("work") or {}).get("kind") != COMMENT)
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=author,
                          cwd=cwd, work=work, session_id=sid, resume=resume, model=assignment.model,
-                         item=assignment.item)
+                         item=assignment.item, effort=assignment.effort or spec.effort)
         fields: Dict[str, Any] = {"pid": None, "session_id": sid, "resumed": resume,
                                   "work": {"kind": work.get("kind")}}
         if work.get("entry"):

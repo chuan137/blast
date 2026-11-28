@@ -106,11 +106,11 @@ Tasks that are *running* are run by the agents inside `blast-server`. Tasks that
 not started are never touched.
 
 Running is a setting of the task, not a tag. It lives in the task's settings file,
-`<project>/tasks/<task>/settings.json`, together with the cost cap, attempts per
-item and models per role (the dashboard's Audit page edits all of them):
+`<project>/tasks/<task>/settings.json`, together with the cost cap and attempts per
+item (the dashboard's Audit page edits all of them):
 
 ```json
-{"run": "running", "max_cost_usd": 5, "max_attempts": 3, "models": {"implementer": "opus"}}
+{"run": "running", "max_cost_usd": 5, "max_attempts": 3}
 ```
 
 `run` is `draft`, `running` or `paused`; the file wins over the board. A change
@@ -128,9 +128,18 @@ blast set --run paused                          # pause $BLAST_TASK or the only 
 blast set t15 --run running                     # start it (also: declare --auto, add --new --auto)
 blast set t15 --run paused --reason "lunch"     # nothing new starts; running items finish
 blast set t15 --max-cost 8 --max-attempts 2     # cost cap, runs per item ('each': each item's own)
-blast set t15 --model implementer=opus          # a role's model unless an item names one (ROLE= resets)
+blast set --project --effort planner=high      # low, medium or high; ROLE= restores inheritance
+blast set --project --model implementer=opus    # project role model (ROLE= inherits the global default)
 blast set t15 --tag backlog --untag ui          # tags are board metadata, not settings
 ```
+
+The Settings page saves role models, effort and language in
+`$BLAST_HOME/projects/<id>/project.json`. To change global defaults, edit
+`$BLAST_HOME/settings.json` directly. For example,
+`{"roles":{"planner":{"model":"opus","effort":"high"}}}` supplies defaults for
+projects that inherit them. At startup, `blast-server` checks the file before
+opening its port. An invalid setting stops startup with a diagnostic. A missing
+file uses the built-in defaults.
 
 With several open tasks and no `$BLAST_TASK`, bare `blast set` shows only the
 project settings. Use `--task t15` or the positional `t15` to select a task.

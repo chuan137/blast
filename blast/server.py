@@ -27,8 +27,8 @@ Embeddings (used by RemoteEmbedder):
 Dashboard (one server serves every project of the home):
     GET  /                          inspector UI
     GET  /api/projects              [{"id", "name", "repo", "repos", "roots", "open_tasks"}, ...]
-    GET  /api/projects/config?project=ID   project default agent language
-    POST /api/projects/config?project=ID  {"lang": str | null} sets or clears that default
+    GET  /api/projects/config?project=ID   project role models, efforts and default agent language
+    POST /api/projects/config?project=ID  update lang, models or efforts (null restores inheritance)
     GET  /api/state?project=ID      that project's tasks, folded from its tasks/*/board.jsonl; each
                                     with its work items by state ("items", "waiting_on_person",
                                     "held", "idle"; blast.dashboard.items_view)
@@ -94,7 +94,7 @@ from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
 from .core import config, liveness
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmbedder
-from .core.projects import Project, ProjectError, UnknownProjectError, list_projects, load_project, set_lang
+from .core.projects import PROJECT_FILE, Project, ProjectError, UnknownProjectError, list_projects, load_project, update_project_settings
 from .core.settings import DIRECTORS
 from .core.common import parse_ref
 
@@ -137,7 +137,6 @@ class BlastServer(ThreadingHTTPServer):
         self.stopping = threading.Event()  # ends /api/live streams on shutdown
         self.scheduler: Optional[Any] = None  # blast.harness.scheduler.Scheduler, poked after our writes
         self.pinned: Dict[str, Any] = {}  # settings keys an explicit flag pins (in-process scheduler only)
-        self.reconfigure: Optional[Callable[[], None]] = None  # re-reads settings.json into the scheduler
         self.bus = LocalBus(home)
         self.next_engine: Optional[Any] = None  # light model that guesses a card's ``next`` from free text
         self.pipeline: Optional[Any] = None  # blast.pipeline.PipelineThread when run with --learn
@@ -290,7 +289,6 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/tasks/config": self._task_config,
             "/api/projects/config": self._project_config_change,
             "/api/tasks/message": self._task_message,
-            "/api/settings": self._settings_change,
             "/api/items/reply": lambda: self._item_action("reply"),
             "/api/items/report": lambda: self._item_action("report"),
             "/api/items/approve": lambda: self._item_action("approve"),
@@ -391,20 +389,30 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _project_config(self) -> None:
         p = self.server.project(self._query("project"))
-        self._json(200, {"project": p.id, "lang": p.lang})
+        self._project_config_response(p)
+
+    def _project_config_response(self, p: Project) -> None:
+        self._json(200, {"project": p.id, "file": str(p.dir / PROJECT_FILE), "lang": p.lang,
+                         "models": p.models, "efforts": p.efforts})
 
     def _project_config_change(self) -> None:
         p = self.server.project(self._query("project"))
         body = self._body()
-        if not isinstance(body, dict) or set(body) != {"lang"}:
-            raise HTTPError(400, "expected a lang field")
+        if not isinstance(body, dict) or not body or body.keys() - {"lang", "models", "efforts"}:
+            raise HTTPError(400, "expected lang, models or efforts")
+        if "models" in body and not isinstance(body["models"], dict):
+            raise HTTPError(400, "expected lang or a models object")
+        if "efforts" in body and not isinstance(body["efforts"], dict):
+            raise HTTPError(400, "expected an efforts object")
         try:
-            p = set_lang(self.server.home, p.id, body["lang"])
+            p = update_project_settings(self.server.home, p.id, lang=body.get("lang"),
+                                        unset_lang="lang" in body and body["lang"] is None, models=body.get("models"),
+                                        efforts=body.get("efforts"))
         except UnknownProjectError as e:
             raise HTTPError(404, str(e))
-        except ProjectError as e:
+        except ValueError as e:
             raise HTTPError(400, str(e))
-        self._json(200, {"project": p.id, "lang": p.lang})
+        self._project_config_response(p)
 
     def _state(self) -> None:
         srv = self.server
@@ -416,7 +424,7 @@ class _Handler(BaseHTTPRequestHandler):
         # the file list without the files: a file's text is asked for when it is opened (/api/ref)
         files = dashboard.ref_listing(p, srv.home / "MEMORY.md", referenced)
         # what each role's "default" is on this server (the cached tasks are shared: copy, don't edit)
-        defaults = dashboard.model_defaults(getattr(srv.scheduler, "specs", None))
+        defaults = dashboard.model_defaults(getattr(srv.scheduler, "specs", None)) | p.models
         tasks = [{**t, "model_defaults": defaults} for t in tasks]
         for t in tasks:  # a run in flight: what the proxy has seen it spend so far
             run = t.get("active_run")
@@ -633,26 +641,6 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _settings(self) -> None:
         srv = self.server
-        self._json(200, dashboard.settings_view(srv.home, srv.pinned if srv.scheduler is not None else None))
-
-    def _settings_change(self) -> None:
-        """Write settings.json (everything checked first) and, when the scheduler is in this process, apply it now;
-        otherwise the scheduler's next scan sees the file change."""
-        srv = self.server
-        body = self._body()
-        changes = (body or {}).get("changes") if isinstance(body, dict) else None
-        view = dashboard.settings_view(srv.home, srv.pinned if srv.scheduler is not None else None)
-        pinned = {k["key"] for k in view["keys"] if k["source"] == "flag"}
-        try:
-            checked = config.check_config_changes(changes, pinned)
-        except config.PinnedError as e:
-            raise HTTPError(409, str(e))
-        except ValueError as e:
-            raise HTTPError(400, str(e))
-        config.write_config(srv.home, config.merge_config(config.read_config(srv.home), checked))
-        log.info("settings: %s", ", ".join(f"{k}={'default' if v is None else v}" for k, v in checked.items()))
-        if srv.reconfigure is not None:
-            srv.reconfigure()
         self._json(200, dashboard.settings_view(srv.home, srv.pinned if srv.scheduler is not None else None))
 
     def _task_config(self) -> None:
@@ -944,7 +932,7 @@ def agent_specs(args: argparse.Namespace, cfg: Optional[Dict[str, Any]] = None) 
                               resume_within=v["roles.planner.resume_within"]))
     specs.append(chair_spec(**role("chair"), comment_budget=budget))
     specs.append(discussant_spec(**role("discussant"), comment_budget=budget))
-    return specs
+    return [replace(spec, effort=v[f"roles.{spec.name}.effort"]) for spec in specs]
 
 
 def read_only_rows(args: argparse.Namespace) -> List[Dict[str, Any]]:
@@ -1014,7 +1002,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> None:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    home = blast_home(args.home)
+    try:
+        cfg = config.checked_config(home)
+    except ValueError as error:
+        parser.error(str(error))
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -1036,7 +1030,7 @@ def main(argv=None) -> None:
     else:
         embedder = LocalEmbedder(args.model)
     try:
-        server = make_server(embedder, args.host, args.port, blast_home(args.home))
+        server = make_server(embedder, args.host, args.port, home)
     except OSError as e:
         log.error("cannot bind %s:%d: %s", args.host, args.port, e)
         sys.exit(1)
@@ -1051,7 +1045,7 @@ def main(argv=None) -> None:
     home = server.home
     pinned = pinned_flags(args)
     server.pinned = pinned
-    specs = agent_specs(args, config.read_config(home))
+    specs = agent_specs(args, cfg)
     if specs:
         from .harness.flowspec import load_flow_modules
         from .harness.scheduler import Scheduler
@@ -1065,17 +1059,20 @@ def main(argv=None) -> None:
         def reconfigure() -> None:
             """Rebuild the specs from flags + settings.json and hand them to the scheduler (runs in flight keep theirs)."""
             seen[0] = config.file_mtime(home)
-            cfg = config.read_config(home)
+            try:
+                cfg = config.checked_config(home)
+            except ValueError as error:
+                log.error("keeping previous settings: %s", error)
+                return
             server.scheduler.respec(agent_specs(args, cfg), max_attempts=config.attempts_default(cfg, pinned))
             log.info("settings: applied %s", config.config_path(home))
 
         def on_scan() -> None:
             liveness.beat(home)
-            if config.file_mtime(home) != seen[0]:  # an edit from outside (the dashboard in another process, a hand edit)
+            if config.file_mtime(home) != seen[0]:  # the operator edited the global file
                 reconfigure()
 
-        server.reconfigure = reconfigure
-        server.scheduler.max_attempts = config.attempts_default(config.read_config(home), pinned)
+        server.scheduler.max_attempts = config.attempts_default(cfg, pinned)
         server.scheduler.on_scan = on_scan
         liveness.write(home, agents=True, info={"pinned": pinned, "readonly": read_only_rows(args)})
         server.scheduler.start()

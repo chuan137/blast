@@ -110,9 +110,11 @@ def test_a_task_without_a_run_in_its_file_is_a_draft(engine):
 def test_the_file_overrides_cost_cap_attempts_and_models_of_the_board(engine):
     tid = _task(engine, auto=True, max_cost_usd=5)
     assert engine.get_blackboard_state(tid)["max_cost_usd"] == 5.0
-    engine.set_task_settings(tid, {"max_cost_usd": 9.5, "max_attempts": 2, "models": {"implementer": "opus"}})
+    with pytest.raises(ValueError, match="project settings"):
+        engine.set_task_settings(tid, {"models": {"implementer": "opus"}})
+    engine.set_task_settings(tid, {"max_cost_usd": 9.5, "max_attempts": 2})
     t = engine.get_blackboard_state(tid)
-    assert (t["max_cost_usd"], t["max_attempts"], t["models"]) == (9.5, 2, {"implementer": "opus"})
+    assert (t["max_cost_usd"], t["max_attempts"], t["models"]) == (9.5, 2, {})
     engine.set_task_settings(tid, {"max_attempts": None})
     assert engine.get_blackboard_state(tid)["max_attempts"] is None
 

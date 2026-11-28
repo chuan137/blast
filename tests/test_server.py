@@ -206,16 +206,27 @@ def test_project_language_settings_share_the_cli_config(server, tmp_path, capsys
     init_project(tmp_path, "other", roots=[])
     cli = ["--home", str(tmp_path), "--project", "demo", "set"]
     path = "/api/projects/config?project=demo"
-    assert _settings(server.url, path=path) == (200, {"project": "demo", "lang": None})
+    def response(project):
+        return {"project": project, "file": str(tmp_path / "projects" / project / "project.json"),
+                "models": {}, "efforts": {}}
+
+    demo, other = response("demo"), response("other")
+    assert _settings(server.url, path=path) == (200, {**demo, "lang": None})
     assert main(cli + ["--lang", "English"]) == 0
     capsys.readouterr()
-    assert _settings(server.url, path=path) == (200, {"project": "demo", "lang": "English"})
+    assert _settings(server.url, path=path) == (200, {**demo, "lang": "English"})
     assert _settings(server.url, {"lang": False}, path=path)[0] == 400
-    assert _settings(server.url, {"lang": " 简体中文 "}, path=path) == (200, {"project": "demo", "lang": "简体中文"})
+    assert _settings(server.url, {"lang": " 简体中文 "}, path=path) == (200, {**demo, "lang": "简体中文"})
     assert main(cli + ["--project", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["lang"] == "简体中文"
-    assert _settings(server.url, path="/api/projects/config?project=other") == (200, {"project": "other", "lang": None})
-    assert _settings(server.url, {"lang": None}, path=path) == (200, {"project": "demo", "lang": None})
+    assert _settings(server.url, path="/api/projects/config?project=other") == (200, {**other, "lang": None})
+    assert _settings(server.url, {"lang": None}, path=path) == (200, {**demo, "lang": None})
+    patch = {"models": {"planner": "sonnet"}, "efforts": {"planner": "high"}}
+    assert _settings(server.url, patch, path=path) == (200, {**demo, "lang": None, **patch})
+    assert _settings(server.url, {"lang": "en", "efforts": {"planner": "oops"}}, path=path)[0] == 400
+    assert _settings(server.url, path=path)[1] == {**demo, "lang": None, **patch}
+    assert _settings(server.url, {"efforts": {"planner": None}}, path=path)[1]["efforts"] == {}
+    assert _settings(server.url, path="/api/projects/config?project=other")[1] == {**other, "lang": None}
 
 
 def _row(view, key):
@@ -242,36 +253,12 @@ def test_get_settings_shape_and_defaults(server, tmp_path):
     assert _row(view, "new_task.max_cost_usd")["effect"] == "next declare"
 
 
-def test_post_settings_writes_the_file_returns_the_view_and_null_resets(server, tmp_path):
-    status, view = _settings(server.url, {"changes": {"roles.explorer.model": "opus", "max_attempts": 4}})
-    assert status == 200
-    assert json.loads((tmp_path / "settings.json").read_text()) == {"max_attempts": 4, "roles": {"explorer": {"model": "opus"}}}
-    assert _row(view, "roles.explorer.model")["value"] == "opus" and _row(view, "max_attempts")["source"] == "file"
-    assert _settings(server.url)[1] == view                                    # the GET computes the same live
-    status, view = _settings(server.url, {"changes": {"max_attempts": None}})
-    assert status == 200 and _row(view, "max_attempts")["source"] == "default"
-    assert "max_attempts" not in json.loads((tmp_path / "settings.json").read_text())
-
-
-def test_post_settings_applies_at_once_when_the_scheduler_is_in_process(server):
-    calls = []
-    server.reconfigure = lambda: calls.append(1)
-    assert _settings(server.url, {"changes": {"max_attempts": 5}})[0] == 200
-    assert calls == [1]
-    assert _settings(server.url, {"changes": {"max_attempts": 99}})[0] == 400
-    assert calls == [1]                                                        # a refused change applies nothing
-
-
-def test_post_settings_refuses_unknown_bad_and_empty(server, tmp_path):
-    status, body = _settings(server.url, {"changes": {"nope": 1}})
-    assert status == 400 and "nope" in body["error"]
-    assert _settings(server.url, {"changes": {"roles.explorer.model": "gpt"}})[0] == 400
-    assert _settings(server.url, {"changes": {}})[0] == 400
-    assert _settings(server.url, {})[0] == 400
+def test_global_settings_cannot_be_written_from_dashboard(server, tmp_path):
+    assert _settings(server.url, {"changes": {"max_attempts": 5}})[0] == 404
     assert not (tmp_path / "settings.json").exists()
 
 
-def test_a_key_a_flag_pins_is_409_and_shown_read_only(server, tmp_path):
+def test_a_key_a_flag_pins_is_shown_read_only(server, tmp_path):
     _live_server_json(tmp_path, pinned={"roles.explorer.model": "haiku"},
                       readonly=[{"key": "server.port", "label": "port", "value": 8765, "source": "flag",
                                  "editable": False, "effect": "restart", "hint": ""}])
@@ -280,9 +267,6 @@ def test_a_key_a_flag_pins_is_409_and_shown_read_only(server, tmp_path):
     assert view["server"]["running"] is True
     assert (row["value"], row["source"], row["editable"], row["flag"]) == ("haiku", "flag", False, "--explorer-model")
     assert _row(view, "server.port")["editable"] is False
-    status, body = _settings(server.url, {"changes": {"roles.explorer.model": "opus", "max_attempts": 4}})
-    assert status == 409 and "--explorer-model" in body["error"]
-    assert not (tmp_path / "settings.json").exists()                           # nothing written
 
 
 def test_a_stale_server_json_reports_not_running_and_its_pins_do_not_apply(server, tmp_path):

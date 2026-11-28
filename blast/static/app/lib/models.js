@@ -218,7 +218,7 @@ export function renderStoryBlock(task, b, opts) {
     running: st === 'running', mark: mark, stateTip: stateTip,
     title: isResult ? resultTitle || (role === 'planner' ? 'Result' : 'Result · ' + (it.title || it.key)) : (it.title || it.key),
     // a question is not an agent's work: its pill is the agent that asks, in front of the title
-    role: question ? '' : speaker, model: run ? runModelName(run) : (it.model || ''),
+    role: question ? '' : speaker, model: run ? runModelName(run) : '',
     ask: question ? { name: asker.role || '', hue: asker.role && ROLE_HUE[asker.role] || 'var(--text-sub)',
       verb: st === 'done' ? 'asked' : 'asks you' } : null,
     tag: question ? '' : isResult && resultTitle ? 'result' : tag || '', bad: bad ? run.outcome : '',
@@ -243,7 +243,7 @@ export function renderStoryBlock(task, b, opts) {
 export function renderPlannerRunning(task, b) {
   var it = b.it || {}, run = b.run || null;
   var role = (run && run.role) || it.role || 'planner';
-  var model = run ? runModelName(run) : (it.model || '');
+  var model = run ? runModelName(run) : '';
   var ts = (run && run.started_at) || b.ts || 0;
   var tip = ['Thinking', it.key, run && run.session_id ? 'session ' + run.session_id : ''].filter(Boolean).join(' · ');
   return { kind: 'story', model: {

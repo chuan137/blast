@@ -2,7 +2,7 @@
 
 A flow is built from
 
-    item(key, role, title, *, model=None, goal="", constraints=(), max_attempts=None)   one work item
+    item(key, role, title, *, goal="", constraints=(), max_attempts=None)   one work item
     seq(*parts)                              each part after the one before it
     par(*parts)                              the parts side by side
     retry(part, n)                           ``max_attempts = n`` on the items of ``part``
@@ -89,7 +89,6 @@ class Leaf:
     key: str
     role: str
     title: str
-    model: Optional[str] = None
     max_attempts: Optional[int] = None  # None: the closest retry's, else the default
     template: Optional[str] = None
     form: Optional[Dict[str, Any]] = None
@@ -144,7 +143,7 @@ def _positive(what: str, n: Any) -> int:
     return n
 
 
-def item(key: str, role: str, title: str, *, model: Optional[str] = None,
+def item(key: str, role: str, title: str, *,
          max_attempts: Optional[int] = None, template: Optional[str] = None,
          form: Optional[Dict[str, Any]] = None, next: Any = None, goal: str = "",
          constraints: Sequence[str] = ()) -> Leaf:
@@ -156,7 +155,7 @@ def item(key: str, role: str, title: str, *, model: Optional[str] = None,
         raise ValueError(f"item {key!r}: title must be a non-empty string")
     if max_attempts is not None:
         _positive(f"item {key!r}: max_attempts", max_attempts)
-    return Leaf(_check_name("item key", key), role, title, model, max_attempts,
+    return Leaf(_check_name("item key", key), role, title, max_attempts,
                 template, form, next, goal or "", tuple(constraints or ()))
 
 
@@ -292,7 +291,7 @@ _Node = Union[_KLeaf, _KSeq, _KPar, _KBranch]
 def _keyed(flow: Flow, path: Tuple[str, ...], index: int, root: bool, attempts: Optional[int]) -> _Node:
     if isinstance(flow, Leaf):
         mx = flow.max_attempts or attempts or DEFAULT_MAX_ATTEMPTS
-        return _KLeaf(Item(key="/".join(path + (flow.key,)), title=flow.title, role=flow.role, model=flow.model,
+        return _KLeaf(Item(key="/".join(path + (flow.key,)), title=flow.title, role=flow.role,
                            max_attempts=mx, template=flow.template, form=flow.form,
                            next=flow.next, goal=flow.goal, constraints=flow.constraints))
     if isinstance(flow, Retry):

@@ -52,7 +52,7 @@ from ..core.common import MSG
 from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks, Item, RoleTraits, branch_returns,
                           comment_responder, comment_work, comments_due, folded, held, idle, is_comment_run, is_runnable_task,
                           item_state, items_of, ready, ready_containers, why_idle)
-from ..core.projects import list_projects, project_lang
+from ..core.projects import list_projects, load_project
 from ..core.runs import pair_runs
 from .admit import (
     DEFER,
@@ -833,8 +833,9 @@ class Scheduler:
                 return (run_item_gates(self._item_gates(), item, t, frozenset(others)).allowed
                         and self._comment_live(project, task, spec.name, t["entries"], but=item.key) is None)
 
-            assignment = RunAssignment(task=task, cwd=cwd, work=item_work(item, state, project_lang=project_lang(self.home, project)), item=item.key,
-                                       model=item.model or (state.get("models") or {}).get(item.role))
+            settings = load_project(self.home, project)
+            assignment = RunAssignment(task=task, cwd=cwd, work=item_work(item, state, project_lang=settings.lang), item=item.key,
+                                       model=settings.models.get(spec.name), effort=settings.efforts.get(spec.name))
             call = self._launch(project, spec, assignment, key, validate_run)
             submitted = True
             return call
@@ -923,11 +924,10 @@ class Scheduler:
                 return (run_item_gates(gates, root, t, frozenset(others)).allowed
                         and self._role_live(project, task, spec.name, t["entries"], but=root.key) is None)
 
-            items = items_of(entries)
-            owner = items.get(root.by or "") if root.role == "human" else root
+            settings = load_project(self.home, project)
             assignment = RunAssignment(task=task, cwd=cwd, work=comment_work(state, root.key),
                                        item=root.key,
-                                       model=(owner.model if owner else None) or (state.get("models") or {}).get(owner.role if owner else ""))
+                                       model=settings.models.get(spec.name), effort=settings.efforts.get(spec.name))
             call = self._launch(project, spec, assignment, key, validate_run)
             submitted = True
             return call

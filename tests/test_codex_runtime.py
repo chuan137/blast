@@ -21,7 +21,7 @@ from blast.core import config
 from blast.core.items import (DEFAULT_STEP_ROLES, Item, ItemRejected, model_allowed, over_budget, run_cost,
                              validate_add)
 from blast.core.projects import add_root
-from blast.core.settings import check_changes, model_roles
+from blast.core.settings import check_role_models, model_roles
 from blast.reviewer import role as reviewer_role
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
@@ -57,7 +57,7 @@ def test_codex_is_accepted_on_every_read_only_role_and_in_settings():
     for role in READ_ONLY_ROLES:
         assert "codex" in model_roles()[role], role
         for name in ("codex", "codex:gpt-5"):
-            assert check_changes({"models": {role: name}})["models"] == {role: name}
+            assert check_role_models({role: name}) == {role: name}
             key = f"roles.{role}.model"
             assert config.check_config_changes({key: name}) == {key: name}
     for role, r in DEFAULT_STEP_ROLES.items():
@@ -66,18 +66,19 @@ def test_codex_is_accepted_on_every_read_only_role_and_in_settings():
 
 @pytest.mark.parametrize("role", ["explorer", "reviewer", "chair", "discussant"])
 @pytest.mark.parametrize("name", ["codex", "codex:gpt-5"])
-def test_items_of_read_only_roles_may_name_codex(role, name):
+def test_items_inherit_the_role_model(role, name):
     it = Item(key="a", title="A", role=role, model=name)
-    assert [i.key for i in validate_add(_task(), [it], roles=default_role_traits())] == ["a"]
+    with pytest.raises(ItemRejected, match="project settings"):
+        validate_add(_task(), [it], roles=default_role_traits())
 
 
 @pytest.mark.parametrize("name", ["codex", "codex:gpt-5"])
 def test_implementer_still_rejects_codex_with_a_clear_error(name):
     it = Item(key="a", title="A", role="implementer", model=name)
-    with pytest.raises(ItemRejected, match=r"role 'implementer' does not allow model .*models: opus, sonnet"):
+    with pytest.raises(ItemRejected, match="project settings"):
         validate_add(_task(), [it], roles=default_role_traits())
     with pytest.raises(ValueError, match="implementer"):
-        check_changes({"models": {"implementer": name}})
+        check_role_models({"implementer": name})
     with pytest.raises(ValueError):
         config.check_config_changes({"roles.implementer.model": name})
 
@@ -431,3 +432,13 @@ def test_codex_spend_trips_max_cost_usd(tmp_path, engine, monkeypatch):
     assert second["resumed"] is True and second["cost_usd"] == pytest.approx(est)
     entries = engine.get_blackboard_state("t1")["entries"]
     assert run_cost(entries) == pytest.approx(2 * est) and over_budget(_task(entries, cap=0.2))
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_effort_reaches_both_runtime_commands(tmp_path, resume):
+    ctx = _ctx(tmp_path, resume=resume)
+    ctx.effort = "high"
+    args = dict(prompt="run", system="role", tools="", allowed=[], hook={}, model=None)
+    cmd = CLAUDE.build_command(ctx, **args)
+    assert cmd[cmd.index("--effort") + 1] == "high"
+    assert 'model_reasoning_effort="high"' in CODEX.build_command(ctx, **args)

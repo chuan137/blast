@@ -232,7 +232,7 @@ def explorer_system(ctx: RunContext) -> str:
 
 def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXPLORER_TIMEOUT,
                   claude_bin: str = "claude", comment_budget: float = COMMENT_BUDGET_USD, **kw) -> RoleSpec:
-    """``model`` is the default; an item that names a model runs on that one."""
+    """``model`` is the default; the project can override it for this role."""
     def command(ctx: RunContext) -> List[str]:
         if is_comment_turn(ctx):
             return comment_command(ctx, role=EXPLORER, model=ctx.model or model, claude_bin=claude_bin,

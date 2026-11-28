@@ -92,14 +92,29 @@ def write_settings(project_dir: Path, task: str, settings: Mapping[str, Any]) ->
 
 
 def model_roles() -> Dict[str, tuple]:
-    """role -> the models a task may set for it: the harness roles' own lists, and the planner's."""
+    """role -> the models selectable for it: the harness roles' own lists, and the planner's."""
     from .items import DEFAULT_STEP_ROLES  # the board's role table; imported late, this module stands alone otherwise
     return {**{name: tuple(r.models) for name, r in DEFAULT_STEP_ROLES.items()}, "planner": ("haiku", "sonnet", "opus", "codex")}
 
 
+def check_role_models(models: Mapping[str, Any]) -> Dict[str, str]:
+    if not isinstance(models, dict):
+        raise ValueError("models must be an object of role -> model")
+    from .items import model_allowed  # late, as model_roles: this module stands alone otherwise
+    roles, clean = model_roles(), {}
+    for role, model in models.items():
+        if role not in roles:
+            raise ValueError(f"unknown role {role!r} (roles: {', '.join(sorted(roles))})")
+        if model in (None, ""):
+            continue
+        if not model_allowed(model, roles[role]):
+            raise ValueError(f"role {role!r} runs on {', '.join(roles[role])}, not {model!r}")
+        clean[role] = model
+    return clean
+
+
 def check_changes(changes: Mapping[str, Any]) -> Dict[str, Any]:
-    """``changes`` checked and normalised, or ValueError saying what is wrong. ``max_attempts`` and
-    ``models`` entries of None/"" mean "back to the default"."""
+    """``changes`` checked and normalised, or ValueError saying what is wrong. ``max_attempts`` of None means "back to the default"."""
     out: Dict[str, Any] = {}
     for k, v in changes.items():
         if k == "run":
@@ -127,19 +142,7 @@ def check_changes(changes: Mapping[str, Any]) -> Dict[str, Any]:
                 raise ValueError("max_attempts must be a whole number from 1 to 20 (or none for each item's own)")
             out[k] = v
         elif k == "models":
-            if not isinstance(v, dict):
-                raise ValueError("models must be an object of role -> model")
-            from .items import model_allowed  # late, as model_roles: this module stands alone otherwise
-            roles, clean = model_roles(), {}
-            for role, model in v.items():
-                if role not in roles:
-                    raise ValueError(f"unknown role {role!r} (roles: {', '.join(sorted(roles))})")
-                if model in (None, ""):
-                    continue
-                if not model_allowed(model, roles[role]):
-                    raise ValueError(f"role {role!r} runs on {', '.join(roles[role])}, not {model!r}")
-                clean[role] = model
-            out[k] = clean
+            raise ValueError("configure role models in project settings")
         else:
             raise ValueError(f"unknown setting {k!r} (settings: {', '.join(SETTINGS_FIELDS)})")
     return out

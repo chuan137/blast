@@ -1525,9 +1525,8 @@ def _check_item(it: Item, roles: Mapping[str, RoleTraits], from_handler: bool) -
         traits = roles.get(it.role) if isinstance(it.role, str) else None
     if traits is None:
         raise ItemRejected(f"item {it.key!r} has unknown role {it.role!r}")
-    if it.model is not None and traits.models is not None and not model_allowed(it.model, traits.models):
-        raise ItemRejected(f"role {it.role!r} does not allow model {it.model!r}"
-                           f" (models: {', '.join(sorted(traits.models))})")
+    if it.model is not None:
+        raise ItemRejected("configure role models in project settings")
     if traits.directs and not from_handler:
         raise ItemRejected(f"item {it.key!r}: only the task handler may add {it.role!r} (a director role)")
     if isinstance(it.max_attempts, bool) or not isinstance(it.max_attempts, int) or it.max_attempts < 1:

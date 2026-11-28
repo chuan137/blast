@@ -57,7 +57,9 @@ blast mem query "<QUERY>" [--scope all]
 blast bb declare "<TITLE>" [--goal "<TEXT>"] [--constraint "<TEXT>"]... [--ref <REF>]... [--worktree] [--running] [--max-cost <USD>] [--approve none|writes|all]
 blast bb add --new "<TITLE>" --role <ROLE> [--running] [--worktree]
 blast bb add <TASK> "<TITLE>" --role <ROLE> [--key <KEY>] [--after <K1,K2>] [--goal "<TEXT>"] [--constraint "<TEXT>"]... [--ref <REF>]...
-blast set <TASK> [--run draft|running|paused] [--director none|planner] [--max-cost <USD>] [--max-attempts <N>] [--model <ROLE>=<MODEL>] [--tag <TAG>] [--untag <TAG>]
+blast set --project --effort <ROLE>=high    # low, medium or high; ROLE= restores inheritance
+blast set --project --model <ROLE>=<MODEL>  # ROLE= inherits the global model
+blast set <TASK> [--run draft|running|paused] [--director none|planner] [--max-cost <USD>] [--max-attempts <N>] [--tag <TAG>] [--untag <TAG>]
 blast bb msg <TASK> "<TEXT>" [--fresh] [--ref <REF>]...
 
 # Execute, answer, reply, and manage items

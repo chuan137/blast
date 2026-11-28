@@ -96,3 +96,16 @@ def test_attempts_default_precedence_end_to_end(tmp_path):
     assert gate({}, task_max=3) == DENY
     assert config.attempts_default({}, {"max_attempts": 2}) == 2                # a flag counts as set
     assert config.attempts_default(config.merge_config({"max_attempts": 3}, {"max_attempts": None})) is None  # removed: back to the item's
+
+
+@pytest.mark.parametrize("content", ["{", "[]", '{"roles":{"missing":{}}}', '{"max_attempts":false}',
+                                      '{"roles":{"planner":{"effort":"invalid"}}}'])
+def test_server_refuses_invalid_global_config_before_starting(tmp_path, content, capsys):
+    from blast.server import main
+
+    path = tmp_path / "settings.json"
+    path.write_text(content)
+    with pytest.raises(SystemExit) as error:
+        main(["--home", str(tmp_path), "--no-agents", "--no-embed"])
+    assert error.value.code == 2
+    assert str(path) in capsys.readouterr().err

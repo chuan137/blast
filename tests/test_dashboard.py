@@ -205,13 +205,13 @@ def test_resolve_task(server, home):
 def test_task_config_writes_settings_tags_and_state(server, home):
     code, res = call(server, "POST", "/api/tasks/config", {
         "task": "t1", "max_cost_usd": 7.5, "max_attempts": 2,
-        "models": {"implementer": "opus"}, "add_tags": ["ui", "Infra"], "state": "start"})
+        "add_tags": ["ui", "Infra"], "state": "start"})
     assert code == 200, res
     t = task(server)
-    assert (t["max_cost_usd"], t["max_attempts"], t["models"]) == (7.5, 2, {"implementer": "opus"})
+    assert (t["max_cost_usd"], t["max_attempts"], t["models"]) == (7.5, 2, {})
     assert "ui" in t["tags"] and "auto" not in t["tags"] and t["run"] == "running"
     settings = json.loads((home / "tasks" / "t1" / "settings.json").read_text())
-    assert settings == {"max_attempts": 2, "max_cost_usd": 7.5, "models": {"implementer": "opus"}, "run": "running"}
+    assert settings == {"max_attempts": 2, "max_cost_usd": 7.5, "run": "running"}
     code, res = call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "pause"})
     assert code == 200 and task(server)["run"] == "paused"
     assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "pause"})[0] == 400  # already paused

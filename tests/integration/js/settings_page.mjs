@@ -8,6 +8,7 @@ const ui = globalThis.window.blastUI;
 const tick = async () => { await new Promise(r => setTimeout(r, 150)); for (let i = 0; i < 6; i++) await new Promise(r => setTimeout(r, 0)); };
 const row = (key, label, value, o = {}) => ({ key, label, value, default: value, source: 'default', editable: true, effect: 'next run', min: 1, max: 100, ...o });
 let payload = { keys: [
+  row('roles.planner.model', 'model', 'opus', { choices: ['sonnet', 'opus', 'codex'] }),
   row('roles.explorer.model', 'model', 'sonnet', { choices: ['haiku', 'sonnet', 'opus', 'codex'] }),
   row('roles.explorer.timeout', 'timeout', 900, { source: 'file', default: 600 }),
   row('roles.implementer.model', 'model', 'sonnet', { choices: ['sonnet'], source: 'flag', editable: false, flag: '--implementer-model' }),
@@ -20,97 +21,91 @@ let payload = { keys: [
   row('codex_rates.input', 'input', 1.25, { min: 0 }),
   { key: 'server.port', label: 'port', value: 8765, source: 'flag', editable: false, effect: 'restart', hint: '' },
 ], server: { running: true, pid: 42 }, file: '/h/settings.json' };
-const calls = [];
-const languages = { demo: null, other: 'German' };
-const fetcher = (url, opts) => { calls.push([url, opts && JSON.parse(opts.body)]);
-  if (url.startsWith('/api/projects/config?')) {
-    const project = new URL(url, 'http://localhost').searchParams.get('project');
-    if (opts?.body) languages[project] = JSON.parse(opts.body).lang;
-    return Promise.resolve({ ok: true, json: async () => ({ project, lang: languages[project] }) });
+for (const role of ['planner', 'explorer', 'implementer', 'reviewer', 'chair', 'discussant']) {
+  payload.keys.push(row('roles.' + role + '.effort', 'effort', 'medium', {choices: ['low', 'medium', 'high']}));
+}
+const projects = {
+  demo: { lang: null, models: {}, efforts: {} },
+  other: { lang: 'German', models: {}, efforts: {} },
+};
+const writes = [];
+let fail = false;
+let release;
+let delay = false;
+async function fetcher(url, opts) {
+  if (url === '/api/settings') {
+    assert.ok(!opts);
+    return {ok: true, json: async () => payload};
   }
-  if (opts && opts.body) { const c = JSON.parse(opts.body).changes; payload = { ...payload, keys: payload.keys.map(k => k.key in c ? { ...k, value: c[k.key] === null ? k.default : c[k.key], source: c[k.key] === null ? 'default' : 'file' } : k) }; }
-  return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) }); };
+  const project = new URL(url, 'http://localhost').searchParams.get('project');
+  const current = projects[project];
+  if (opts) {
+    const patch = JSON.parse(opts.body);
+    writes.push([project, patch]);
+    if (fail) return {ok: false, json: async () => ({error: 'Failed to save'})};
+    if (delay) await new Promise(resolve => { release = resolve; });
+    if ('lang' in patch) current.lang = patch.lang;
+    for (const field of ['models', 'efforts']) {
+      for (const [role, value] of Object.entries(patch[field] || {})) {
+        if (value === null) delete current[field][role];
+        else current[field][role] = value;
+      }
+    }
+  }
+  return {ok: true, json: async () => structuredClone({...current, project, file: '/h/projects/' + project + '/project.json'})};
+}
 const c = document.getElementById('c');
-let audit = 0;
-ui.renderSettings(c, { project: 'demo', task: { id: 't1', title: 'Demo' }, onAudit: () => audit++, fetcher });
+let save;
+function render(project) {
+  ui.renderSettings(c, {project, fetcher, registerSettingsSave: callback => { save = callback; }});
+}
+const select = label => c.querySelector('[aria-label="' + label + '"]');
+function edit(label, value) {
+  const node = select(label);
+  node.value = value;
+  node.dispatchEvent(new Event('change', {bubbles: true}));
+}
+const model = 'Project explorer model', effort = 'Project explorer effort', language = 'Default agent language';
+render('demo');
 await tick();
-const text = () => c.textContent;
-for (const s of ['Global defaults', 'Roles', 'Limits', 'New tasks', 'Project and task settings', 'running', '/h/settings.json']) assert.ok(text().includes(s), s);
-assert.ok(text().includes('can override that default'));
-assert.ok(text().includes('applies to tasks declared from now on'));
-const table = c.querySelector('table');
-assert.equal(table.tBodies[0].rows.length, 6);
-assert.deepEqual([...table.tHead.rows[0].cells].map(cell => cell.textContent || cell.getAttribute('aria-label')), ['Role', 'Model', 'Timeout (s)', 'Max at a time', 'Resume within (s)', 'Model reset']);
-// flag-pinned: read-only
-const pinned = table.querySelector('select[aria-label="implementer Model"]');
-assert.ok(pinned.disabled, 'pinned select disabled');
-assert.ok(pinned.closest('td').textContent.includes('--implementer-model'));
-const [rates, server] = c.querySelectorAll('details');
-assert.equal(rates.querySelector('summary').textContent, 'Codex rates');
-assert.equal(server.querySelector('summary').textContent, 'Server (read-only)');
-assert.ok(!rates.open && !server.open);
-assert.ok([...server.querySelectorAll('p')].some(p => p.textContent === 'Agent server: running (pid 42)'));
-assert.ok(!c.querySelector('section').textContent.includes('pid 42'));
-server.querySelector('summary').click();
-assert.ok(server.open && server.textContent.includes('8765'));
-rates.querySelector('summary').click();
-assert.ok(rates.open);
-const rate = rates.querySelector('input');
-rate.value = '1.75'; rate.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+assert.match(c.textContent, /demo\/project.json.*overrides defaults from.*settings.json/);
+assert.doesNotMatch(c.textContent, /Global defaults|Codex rates|Server \(read-only\)/);
+assert.deepEqual([...c.querySelectorAll('thead th')].map(th => th.textContent), ['Role', 'Model', 'Effort']);
+assert.equal(c.querySelectorAll('tbody tr').length, 6);
+assert.deepEqual([...select(language).options].map(o => o.text), ['No default', '中文', 'English']);
+assert.deepEqual([...select(effort).options].map(o => o.text), ['Global default (medium)', 'low', 'medium', 'high']);
+assert.ok(c.querySelector('button').disabled);
+edit(model, 'codex:gpt-6.2-sol');
+edit(effort, 'high');
+edit(language, 'zh');
 await tick();
-assert.deepEqual(calls.at(-1), ['/api/settings', { changes: { 'codex_rates.input': 1.75 } }]);
-assert.ok(rates.open, 'saving keeps the disclosure open');
-// change saves at once
-const sel = c.querySelector('select:not([disabled])');
-assert.deepEqual([...sel.options].map(option => option.value), ['haiku', 'sonnet', 'opus']);
-sel.value = 'opus'; sel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+assert.equal(writes.length, 0);
+fail = true;
+c.querySelector('button').click();
 await tick();
-assert.deepEqual(calls.at(-1), ['/api/settings', { changes: { 'roles.explorer.model': 'opus' } }]);
-// reset link only on changed (file) values
-const explorer = sel.closest('tr');
-const modelReset = explorer.lastElementChild.querySelector('.ts-reset');
-assert.equal(modelReset.getAttribute('aria-label'), 'Reset explorer Model');
-assert.equal(sel.closest('td').querySelector('.ts-reset'), null);
-assert.equal(table.querySelectorAll('.ts-reset').length, 2);
-modelReset.click();
+assert.equal(c.querySelector('[role=alert]').textContent, 'Failed to save');
+assert.equal(select(effort).value, 'high');
+fail = false;
+delay = true;
+const saving = save();
+assert.equal(save(), saving);
+release();
+assert.equal(await saving, true);
+assert.deepEqual(writes.at(-1), ['demo', {models: {explorer: 'codex:gpt-6.2-sol'}, efforts: {explorer: 'high'}, lang: 'zh'}]);
+render('other');
 await tick();
-assert.deepEqual(calls.at(-1), ['/api/settings', { changes: { 'roles.explorer.model': null } }]);
-assert.equal(sel.value, 'sonnet');
-assert.equal(explorer.lastElementChild.querySelector('.ts-reset'), null);
-explorer.querySelector('[aria-label="Reset explorer Timeout (s)"]').click();
+assert.equal(select(language).value, 'German');
+assert.equal(select(effort).value, '');
+assert.equal(select(model).value, '');
+render('demo');
 await tick();
-assert.ok(calls.some(([u, b]) => b?.changes?.['roles.explorer.timeout'] === null));
-// Explicit GPT-6.2 choices are offered to the reviewer, with Codex IDs on the wire.
-const reviewer = table.querySelector('[aria-label="reviewer Model"]');
-const gptModels = ['gpt-6.2-sol', 'gpt-6.2-astra'];
-assert.deepEqual([...reviewer.querySelectorAll('option[value^="codex:"]')].map(option => option.textContent), gptModels);
-assert.equal(table.querySelectorAll('option[value="codex"]:not([hidden])').length, 0);
-assert.equal(table.querySelector('[aria-label="chair Model"]').value, 'codex:gpt-5.1-codex');
-const discussant = table.querySelector('[aria-label="discussant Model"]');
-assert.equal(discussant.value, 'codex');
-assert.ok(discussant.selectedOptions[0].hidden && discussant.selectedOptions[0].disabled);
-reviewer.value = 'codex:gpt-6.2-sol';
-reviewer.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+assert.equal(select(language).value, 'zh');
+assert.equal(select(effort).value, 'high');
+assert.equal(select(model).value, 'codex:gpt-6.2-sol');
+delay = false;
+edit(model, '');
+edit(effort, '');
 await tick();
-assert.deepEqual(calls.at(-1), ['/api/settings', { changes: { 'roles.reviewer.model': 'codex:gpt-6.2-sol' } }]);
-assert.equal(reviewer.selectedOptions[0].textContent, 'gpt-6.2-sol');
-// per-task link
-[...c.querySelectorAll('.ts-reset')].find(a => a.textContent.startsWith('Open Audit')).dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
-assert.equal(audit, 1);
-const language = () => c.querySelector('[aria-label="Default agent language"]');
-assert.equal(language().value, '');
-language().value = 'English';
-language().dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-ui.renderSettings(c, { project: 'demo', task: null, fetcher });
-assert.equal(language().value, 'English');
-language().dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-await tick();
-assert.deepEqual(calls.at(-1), ['/api/projects/config?project=demo', { lang: 'English' }]);
-c.querySelector('[aria-label="Reset Default agent language"]').click();
-await tick();
-assert.deepEqual(calls.at(-1), ['/api/projects/config?project=demo', { lang: null }]);
-assert.equal(language().value, '');
-ui.renderSettings(c, { project: 'other', task: null, fetcher });
-await tick();
-assert.equal(language().value, 'German');
+assert.equal(await save(), true);
+assert.deepEqual(writes.at(-1), ['demo', {models: {explorer: null}, efforts: {explorer: null}}]);
 console.log('SETTINGS OK');

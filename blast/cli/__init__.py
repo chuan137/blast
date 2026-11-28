@@ -21,10 +21,10 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb settle   [TASK] [KEY] [--note TEXT]           alias: bb report on the human item you answer
     blast bb approve  [TASK] [KEY]                         alias: bb report answering yes on an approval card
     blast bb reject   [TASK] [KEY] --reason ...            alias: bb reply --mode reject (it becomes blocked)
-    blast bb add      [TASK] TITLE --role R [--goal ...] [--constraint ...] [--ref REF] [--key K] [--after K,..] [--model M] [--group G]
+    blast bb add      [TASK] TITLE --role R [--goal ...] [--constraint ...] [--ref REF] [--key K] [--after K,..] [--group G]
     blast bb drop     [TASK] KEY.. --summary TITLE [--point ..]  cancel items and their dependants
     blast bb retry    [TASK] KEY                           run a blocked item again
-    blast set         [TASK] [--run running|paused|draft] [--director planner|chair|none] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL]
+    blast set         [TASK] [--run running|paused|draft] [--director planner|chair|none] [--max-cost USD] [--max-attempts N]
                       [--tag T] [--untag T] [--reason ...]   how a task runs (no option: show it); also blast bb set
     blast bb checkpoint [TASK] --summary TITLE [--point ...]
     blast bb merged   [TASK] [--commit SHA]              record the merge of the task's branch (after a hand merge)
@@ -1078,8 +1078,6 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     facts = [f"role {style.paint(item.role or 'container', 'magenta')}", f"state {style.state(state)}"]
     if item.template:
         facts.append(f"template {item.template}")
-    if item.model:
-        facts.append(f"model {item.model}")
     if item.after:
         facts.append(f"after {', '.join(item.after)}")
     if item.next not in (None, "", {}):
@@ -2049,7 +2047,7 @@ def _add_item_dict(args, eng: BlastEngine, key: str, title: str, *, after: List[
     item: Dict[str, Any] = {
         "key": key, "title": title, "goal": _text(getattr(args, "goal", None)) or "",
         "constraints": list(getattr(args, "constraint", None) or []), "refs": _refs(eng, getattr(args, "ref", None)),
-        "role": args.role, "model": args.model, "after": after, "group": args.group, "under": under,
+        "role": args.role, "after": after, "group": args.group, "under": under,
     }
     if getattr(args, "parent", None):
         item["parent"] = args.parent
@@ -2279,20 +2277,18 @@ _RUN_WORDS = {"running": RUN_RUNNING, "start": RUN_RUNNING, "resume": RUN_RUNNIN
 def _settings_view(eng: BlastEngine, tid: str) -> Dict[str, Any]:
     t = eng.get_blackboard_state()["tasks"][tid]
     return {"run": eng.run_state(t), "max_cost_usd": t.get("max_cost_usd"), "spent_usd": round(run_cost(t["entries"]), 4),
-            "max_attempts": t.get("max_attempts"), "director": t.get("director"), "models": dict(t.get("models") or {}),
+            "max_attempts": t.get("max_attempts"), "director": t.get("director"),
             "tags": list(t["tags"])}
 
 
 def _settings_lines(tid: str, v: Dict[str, Any]) -> List[str]:
     cap = f"${v['max_cost_usd']:.2f}" if v["max_cost_usd"] else "none"
     attempts = v["max_attempts"] or "each item's own"
-    models = ", ".join(f"{r}={m}" for r, m in sorted(v["models"].items())) or "the roles' defaults"
     return [f"settings of {tid}:",
             f"  run       {v['run']}",
             f"  max-cost  {cap}  (spent ${v['spent_usd']:.2f})",
             f"  attempts  {attempts}",
             f"  director  {'none (a person)' if v.get('director') == 'none' else v.get('director') or 'planner (default)'}",
-            f"  models    {models}",
             f"  tags      {', '.join(v['tags']) or '(none)'}"]
 
 
@@ -2304,9 +2300,9 @@ def cmd_set(args, eng):
         task = args.task_scope or task
     task_scope = bool(task) or args.task_scope is not None
     task_flags = (args.run, args.director, args.max_cost, args.max_attempts,
-                  args.model, args.tag, args.untag, args.reason, args.author)
+                  args.tag, args.untag, args.reason, args.author)
     project_scope = args.project_sub == "" or args.show_env
-    project_write = args.lang is not None or args.unset_lang or args.env or args.unset_env
+    project_write = args.model or args.effort or args.lang is not None or args.unset_lang or args.env or args.unset_env
     project_only = project_scope or project_write
     task_only = task_scope or any(value is not None for value in task_flags)
     if task_only and project_only:
@@ -2325,7 +2321,18 @@ def cmd_set(args, eng):
             if not sep:
                 raise CliError("--env takes NAME=VALUE")
             env[name] = value
+        def role_values(specs, flag, metavar):
+            values = {}
+            for spec in specs or ():
+                role, sep, value = spec.partition("=")
+                if not sep:
+                    raise CliError(f"{flag} takes ROLE={metavar}")
+                values[role] = value or None
+            return values
+
         p = update_project_settings(eng.root, pid, lang=args.lang,
+                                    models=role_values(args.model, "--model", "MODEL"),
+                                    efforts=role_values(args.effort, "--effort", "LEVEL"),
                                     unset_lang=args.unset_lang, env=env,
                                     unset_env_names=tuple(args.unset_env or ()))
     else:
@@ -2334,6 +2341,12 @@ def cmd_set(args, eng):
     payload = {"project": p.id, "lang": p.lang, "env_names": env_names}
     lines = [f"project settings for {p.id}:", f"  lang      {p.lang or '(unset)'}",
              f"  env       {', '.join(env_names) or '(none)'}"]
+    if p.models:
+        payload["models"] = dict(p.models)
+        lines.extend(f"  {role} model  {model}" for role, model in sorted(p.models.items()))
+    if p.efforts:
+        payload["efforts"] = dict(p.efforts)
+        lines.extend(f"  {role} effort  {level}" for role, level in sorted(p.efforts.items()))
     if args.show_env:
         payload["env"] = dict(p.env)
         lines.extend(f"    {name}={p.env[name]}" for name in env_names)
@@ -2369,14 +2382,6 @@ def cmd_task_set(args, eng):
                 changes["max_attempts"] = int(args.max_attempts)
             except ValueError:
                 raise CliError("--max-attempts takes a whole number, or 'each' for each item's own")
-    if args.model:
-        models = dict(eng.get_blackboard_state()["tasks"][tid].get("models") or {})
-        for spec in args.model:
-            role, eq, model = spec.partition("=")
-            if not eq or not role:
-                raise CliError(f"--model takes ROLE=MODEL (ROLE= for the default), got {spec!r}")
-            models[role.strip()] = model.strip()
-        changes["models"] = models
     add, remove = _tags(args.tag), _tags(args.untag)
     if not (changes or add or remove):
         view = _settings_view(eng, tid)
@@ -2837,7 +2842,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("add", parents=[common], formatter_class=item_cmds,
                        usage="blast bb add [TASK] TITLE --role R [--key K] [--goal TEXT] [--constraint TEXT] [--ref REF] [--template T] "
-                             "[--field K=V] [--form-json JSON] [--after K,..] [--next NEXT] [--staged] [--model M]\n"
+                             "[--field K=V] [--form-json JSON] [--after K,..] [--next NEXT] [--staged]\n"
                              "       blast bb add --new TITLE --role R [--running] [--worktree]",
                        help="add a form work item (a person's; not gated by the task's approve setting)",
                        description="Add a form work item; the scheduler starts it through the gates like any item. "
@@ -2862,7 +2867,6 @@ def build_parser() -> argparse.ArgumentParser:
                     help="stage this item until an upstream item's `next` activates it")
     sp.add_argument("--parent", help="parent container item key")
     sp.add_argument("--after", action="append", metavar="K[,K]", help="keys it waits for (repeat or comma-separate)")
-    sp.add_argument("--model", help="a model the role allows")
     sp.add_argument("--group", help="display-only group label")
     sp.add_argument("--under", metavar="MSG", help="the message (t14.6) this item is a subthread of: a question "
                     "for a person hangs under the proposal that raised it")
@@ -2959,8 +2963,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="the role that directs the task when it idles (none: a person does)")
         sp.add_argument("--max-cost", type=float, metavar="USD", help="cap on what its runs may spend")
         sp.add_argument("--max-attempts", metavar="N", help="runs per item, over each item's own limit ('each': back to theirs)")
-        sp.add_argument("--model", action="append", metavar="ROLE=MODEL",
-                        help="model a role runs on unless its item names one (repeatable; ROLE= for the default)")
+        if project_settings:
+            sp.add_argument("--effort", action="append", metavar="ROLE=LEVEL",
+                            help="project role effort: low, medium or high (ROLE= inherits global)")
+            sp.add_argument("--model", action="append", metavar="ROLE=MODEL", help="project role model (ROLE= inherits global)")
         sp.add_argument("--tag", action="append", help="tag to add (repeatable or comma-separated)")
         sp.add_argument("--untag", action="append", help="tag to remove (repeatable or comma-separated)")
         sp.add_argument("--reason", help="why (text, -, or @file); the thread shows it")

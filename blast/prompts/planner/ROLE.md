@@ -24,7 +24,7 @@
   * On a route-stop wake, append the concrete follow-up steps into the **same** thread (`"parent": "<THREAD_KEY>"`; a done root reopens); while other threads still run, a summary-only hold `REPORT` is valid.
   * For fan-out / join, start parallel branches unstaged, mark the join item `staged: true` with `after` listing all branches, and point every branch's `next` to the join.
   * On a final phase's (or thread's) terminal `reviewer`, set `"next": {"pass": "done", "fail": null}` so the dashboard shows Review/Close without waking you.
-* **Sizing and models**: Keep each `goal` narrow (one run: minutes, not hours); pick `sonnet` for broad search/implementation and `opus` for hard judgment/review.
+* **Sizing**: Keep each goal scoped to one run. Roles inherit their project or global model.
 * **Retry or drop blocked items**: Pass `--retry <KEY1,KEY2>` for transient blocks (keeps key and dependants); unretried blocked items and dependants drop on `REPORT`.
   * Replace flawed items under a new key (`impl-2`, `review-2`); pass `--drop <KEY>` to remove unneeded items and dependants.
 * **Discussion-only reply**: When a person's message needs only an answer, run `blast bb report` with `--summary` and `--point` (no `--items`, `--retry`, or `--close`).
@@ -49,17 +49,17 @@ blast bb merge -m "<MERGE_MESSAGE>"
 ## Output Contract
 
 * **Plan report (`--items` / `--retry` / `--drop`)**: Pass `--items` as inline JSON array, file path, or `-` (stdin); combine with `--retry` and `--drop` in one `REPORT` as needed.
-  * Required fields: `key`, `title`, `role`; optional: `goal`, `constraints`, `refs`, `model`, `after`, `next`, `staged`, `template` (default `<ROLE>@1`), `template_diff`, `form`, `parent`, `max_attempts`, `group`.
+  * Required fields: `key`, `title`, `role`; optional: `goal`, `constraints`, `refs`, `after`, `next`, `staged`, `template` (default `<ROLE>@1`), `template_diff`, `form`, `parent`, `max_attempts`, `group`.
   * **NEVER** pass a `payload` field; put briefs in `title` / `goal` / `constraints` / `refs` and role inputs in `form`.
 
 ```bash
 blast bb report --summary "<ONE_LINE_PLAN>" [--point "<WHY>" ...] --items '[
-  {"key": "<STEP_1>", "role": "<ROLE>", "model": "<MODEL>",
+  {"key": "<STEP_1>", "role": "<ROLE>",
    "title": "<TITLE>", "goal": "<GOAL>",
    "constraints": ["<CONSTRAINT>"],
    "refs": [{"type": "file", "value": "<PATH>", "relation": "spec"}],
    "next": "<STEP_2>"},
-  {"key": "<STEP_2>", "role": "reviewer", "model": "<MODEL>",
+  {"key": "<STEP_2>", "role": "reviewer",
    "title": "<TITLE>", "goal": "<VERIFY_GOAL>",
    "constraints": ["<CONSTRAINT>"],
    "after": ["<STEP_1>"], "staged": true,

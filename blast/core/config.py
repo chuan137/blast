@@ -3,12 +3,12 @@
 One scheduler serves every project, so these are not per task (a task's own file is
 ``core/settings.py``). The file is sparse: it holds only what a person changed, in the shape
 
-    {"roles": {"<role>": {"model": "opus", "timeout": 600, "max_running": 2, "resume_within": 3600}},
+    {"roles": {"<role>": {"model": "opus", "effort": "high", "timeout": 600, "max_running": 2, "resume_within": 3600}},
      "max_attempts": 3, "comment_budget_usd": 1.0, "new_task": {"max_cost_usd": 5.0}}
 
 Precedence for a value: built-in default < settings.json < an explicit ``blast-server`` flag (a flag
 pins its key: it is shown read-only and a change is refused). A task's own settings and an item's
-own fields win over all of these where they apply (roles' models, ``max_attempts``).
+own fields win over all of these where they apply (``max_attempts``). Projects may override role models and effort.
 
 ``KEYS`` is the one table: type, default, bounds, the flag that can pin it and when a change takes
 effect. This module reads, checks and writes the file and nothing else: it imports nothing from the
@@ -17,6 +17,7 @@ board (the role model lists are read late, as ``core/settings.py`` does).
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +25,8 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 CONFIG_FILE = "settings.json"
 ROLES = ("planner", "explorer", "implementer", "reviewer", "chair", "discussant")
+
+EFFORTS = ("low", "medium", "high")
 
 EFFECT_RUN = "next run"            # the next run of the role (or the next gate check) uses it
 EFFECT_DECLARE = "next declare"    # tasks declared from now on; existing tasks keep theirs
@@ -36,7 +39,7 @@ SOURCE_DEFAULT, SOURCE_FILE, SOURCE_FLAG = "default", "file", "flag"
 class Key:
     key: str
     label: str
-    type: str                       # "model" | "float" | "int"
+    type: str                       # "model" | "effort" | "float" | "int"
     default: Any
     min: Optional[float] = None
     max: Optional[float] = None
@@ -57,6 +60,7 @@ def _role_keys() -> List[Key]:
     for r in ROLES:
         out.append(Key(f"roles.{r}.model", f"{r} model", "model", models[r], role=r,
                        flag=f"--{r}-model" if r in flagged else None))
+        out.append(Key(f"roles.{r}.effort", f"{r} effort", "effort", None))
         out.append(Key(f"roles.{r}.timeout", f"{r} timeout (s)", "float", timeouts[r], 60, 7200,
                        flag=f"--{r}-timeout" if r in flagged else None))
         if r in ("explorer", "implementer"):
@@ -114,6 +118,10 @@ def _number(v: Any) -> bool:
 
 def _normalise(k: Key, v: Any, *, strict: bool) -> Any:
     """``v`` as ``k``'s type, or ValueError. Not ``strict`` (reading a hand-edited file): no model list check."""
+    if k.type == "effort":
+        if v not in EFFORTS:
+            raise ValueError(f"{k.key} must be one of {', '.join(EFFORTS)}")
+        return v
     if k.type == "model":
         if not isinstance(v, str) or not v:
             raise ValueError(f"{k.key} must be a model name")
@@ -127,7 +135,7 @@ def _normalise(k: Key, v: Any, *, strict: bool) -> Any:
                 v = int(v)
             else:
                 raise ValueError(f"{k.key} must be a whole number")
-    elif not _number(v):
+    elif not _number(v) or (isinstance(v, float) and not math.isfinite(v)):
         raise ValueError(f"{k.key} must be a number")
     lo, hi = k.min, k.max
     if lo is not None and (v <= lo if k.open_range else v < lo) or hi is not None and (v >= hi if k.open_range else v > hi):
@@ -182,6 +190,34 @@ def read_config(home: Path) -> Dict[str, Any]:
             return clean_config(json.load(f))
     except (OSError, ValueError):
         return {}
+
+
+def checked_config(home: Path) -> Dict[str, Any]:
+    """Read the operator's file, rejecting malformed or unknown settings before startup."""
+    path = config_path(home)
+
+    def validate(node: Any, prefix: str = "") -> None:
+        if not isinstance(node, dict):
+            raise ValueError(f"{prefix or 'settings'} must be an object")
+        for name, value in node.items():
+            key = prefix + name
+            if "." in name:
+                raise ValueError(f"expected nested settings for {key!r}")
+            if key in KEYS:
+                _normalise(KEYS[key], value, strict=True)
+            elif any(k.startswith(key + ".") for k in KEYS):
+                validate(value, key + ".")
+            else:
+                raise ValueError(f"unknown setting {key!r}")
+
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        validate(raw)
+        return clean_config(raw)
+    except FileNotFoundError:
+        return {}
+    except (ValueError, OSError) as error:
+        raise ValueError(f"{path}: {error}") from error
 
 
 def write_config(home: Path, cfg: Mapping[str, Any]) -> None:
