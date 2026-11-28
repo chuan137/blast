@@ -12,7 +12,7 @@ let payload = { keys: [
   row('roles.explorer.model', 'model', 'sonnet', { choices: ['haiku', 'sonnet', 'opus', 'codex'] }),
   row('roles.explorer.timeout', 'timeout', 900, { source: 'file', default: 600 }),
   row('roles.implementer.model', 'model', 'sonnet', { choices: ['sonnet'], source: 'flag', editable: false, flag: '--implementer-model' }),
-  row('roles.reviewer.model', 'model', 'opus', { choices: ['haiku', 'sonnet', 'opus', 'codex'] }),
+  row('roles.reviewer.model', 'model', 'opus', { choices: ['haiku', 'sonnet', 'opus', 'codex', 'copilot'] }),
   row('roles.chair.model', 'model', 'codex:gpt-5.1-codex', { choices: ['opus', 'codex'], source: 'flag', editable: false }),
   row('roles.discussant.model', 'model', 'codex', { choices: ['sonnet', 'codex'], source: 'flag', editable: false }),
   row('lang', 'Default agent language', 'en'),
@@ -76,6 +76,14 @@ assert.deepEqual([...c.querySelectorAll('thead th')].map(th => th.textContent), 
 assert.equal(c.querySelectorAll('tbody tr').length, 6);
 assert.deepEqual([...select(language).options].map(o => o.text), ['Global default (English)', '中文', 'English']);
 assert.deepEqual([...select(effort).options].map(o => o.text), ['Global default (medium)', 'low', 'medium', 'high']);
+const groups = node => [...node.querySelectorAll('optgroup')].map(g => [g.label, [...g.querySelectorAll('option')].map(o => o.value)]);
+const reviewer = select('Project reviewer model');
+assert.deepEqual([...reviewer.children].filter(n => n.tagName === 'OPTION').map(o => o.text), ['Global default (opus)', 'haiku', 'sonnet', 'opus']);
+assert.deepEqual(groups(reviewer).map(([label, values]) => [label, values[0]]), [['Codex', 'codex:gpt-6.2-sol'], ['Copilot', 'copilot:auto']]);
+assert.ok(groups(reviewer)[1][1].every(v => v.startsWith('copilot:')) && groups(reviewer)[1][1].includes('copilot:gpt-6.1-sol'));
+assert.ok(![...reviewer.options].some(o => o.value === 'codex' || o.value === 'copilot'));
+assert.equal(reviewer.querySelector('option[value="copilot:auto"]').text, 'auto');
+assert.deepEqual(groups(select(model)).map(([label]) => label), ['Codex']);
 assert.ok(c.querySelector('button').disabled);
 edit(model, 'codex:gpt-6.2-sol');
 edit(effort, 'high');

@@ -3,7 +3,26 @@ import { html } from './html.js';
 
 const ROLES = ['planner', 'explorer', 'implementer', 'reviewer', 'chair', 'discussant'];
 const CODEX_MODELS = ['codex:gpt-6.2-sol', 'codex:gpt-6.2-astra'];
-const codexModelLabel = (model) => model.replace(/^codex:/, '');
+const COPILOT_MODELS = ['copilot:auto', 'copilot:gpt-6.1-sol', 'copilot:gpt-5.6-sol', 'copilot:claude-opus-5.5', 'copilot:claude-sonnet-5.5'];
+const MODEL_GROUPS = [['Codex', 'codex'], ['Copilot', 'copilot']];
+const modelLabel = (model) => model.replace(/^(codex|copilot):/, '');
+// Bare `codex` / `copilot` stand for their runtime's whole family: the select lists the named models instead.
+const expandModels = (choices) => {
+  if (choices.delete('codex')) CODEX_MODELS.forEach(model => choices.add(model));
+  if (choices.delete('copilot')) COPILOT_MODELS.forEach(model => choices.add(model));
+  return choices;
+};
+const modelOptions = (choices) => {
+  const option = (value) => html`<option key=${value} value=${value}>${modelLabel(value)}</option>`;
+  const all = Array.from(choices);
+  const family = (prefix) => all.filter(m => m === prefix || m.startsWith(prefix + ':'));
+  const grouped = new Set(MODEL_GROUPS.flatMap(([, prefix]) => family(prefix)));
+  return [
+    ...all.filter(m => !grouped.has(m)).map(option),
+    ...MODEL_GROUPS.map(([label, prefix]) => family(prefix).length
+      ? html`<optgroup key=${prefix} label=${label}>${family(prefix).map(option)}</optgroup>` : null),
+  ];
+};
 
 const request = (...args) => fetch(...args);
 
@@ -77,15 +96,15 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
     if (!row) return null;
     const value = patch[field] && Object.hasOwn(patch[field], role)
       ? patch[field][role] || '' : saved[field]?.[role] || '';
-    const choices = new Set(row.choices);
-    if (choices.delete('codex')) CODEX_MODELS.forEach(model => choices.add(model));
+    const models = field === 'models';
+    const choices = models ? expandModels(new Set(row.choices)) : new Set(row.choices);
     if (value) choices.add(value);
     const label = field === 'models' ? 'model' : 'effort';
-    const inherited = row.value ? 'Global default (' + codexModelLabel(row.value) + ')' : 'Runtime default';
+    const inherited = row.value ? 'Global default (' + modelLabel(row.value) + ')' : 'Runtime default';
     return html`<select class="ts-input" aria-label=${'Project ' + role + ' ' + label}
       disabled=${busy} value=${value} onChange=${e => stageRole(field, role, e.currentTarget.value)}>
       <option value="">${inherited}</option>
-      ${Array.from(choices, option => html`<option key=${option} value=${option}>${codexModelLabel(option)}</option>`)}
+      ${models ? modelOptions(choices) : Array.from(choices, option => html`<option key=${option} value=${option}>${option}</option>`)}
     </select>`;
   };
   const languageNames = new Map([['zh', '中文'], ['en', 'English']]);
