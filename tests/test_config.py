@@ -109,3 +109,16 @@ def test_server_refuses_invalid_global_config_before_starting(tmp_path, content,
         main(["--home", str(tmp_path), "--no-agents", "--no-embed"])
     assert error.value.code == 2
     assert str(path) in capsys.readouterr().err
+
+
+def test_default_agent_language_uses_global_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("LANG", "de_DE.UTF-8")
+    monkeypatch.setenv("BLAST_LANG", "de")
+    assert config.default_language(tmp_path) == "en"
+    path = tmp_path / "settings.json"
+    path.write_text('{"lang":"zh"}')
+    assert config.checked_config(tmp_path) == {"lang": "zh"}
+    assert config.default_language(tmp_path) == "zh"
+    path.write_text('{"lang":false}')
+    with pytest.raises(ValueError, match="language"):
+        config.checked_config(tmp_path)

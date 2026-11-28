@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 CONFIG_FILE = "settings.json"
 ROLES = ("planner", "explorer", "implementer", "reviewer", "chair", "discussant")
 
+DEFAULT_LANGUAGE = "en"
 EFFORTS = ("low", "medium", "high")
 
 EFFECT_RUN = "next run"            # the next run of the role (or the next gate check) uses it
@@ -73,6 +74,7 @@ def _role_keys() -> List[Key]:
 
 KEYS: Dict[str, Key] = {k.key: k for k in [
     *_role_keys(),
+    Key("lang", "Default agent language", "language", DEFAULT_LANGUAGE),
     Key("max_attempts", "attempts per item (3 unless the item says otherwise; a task's own setting wins)", "int", 3, 1, 20),
     Key("comment_budget_usd", "comment-turn budget (USD)", "float", 1.0, 0, 1e6, open_range=True),
     Key("new_task.max_cost_usd", "cost cap of new tasks (USD)", "float", 5.0, 0, 1e6, open_range=True, effect=EFFECT_DECLARE),
@@ -118,6 +120,9 @@ def _number(v: Any) -> bool:
 
 def _normalise(k: Key, v: Any, *, strict: bool) -> Any:
     """``v`` as ``k``'s type, or ValueError. Not ``strict`` (reading a hand-edited file): no model list check."""
+    if k.type == "language":
+        from .projects import check_lang
+        return check_lang(v)
     if k.type == "effort":
         if v not in EFFORTS:
             raise ValueError(f"{k.key} must be one of {', '.join(EFFORTS)}")
@@ -292,6 +297,10 @@ def attempts_default(cfg: Mapping[str, Any], pinned: Optional[Mapping[str, Any]]
 
 def values(cfg: Mapping[str, Any], pinned: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     return {k: v for k, (v, _) in resolve(cfg, pinned).items()}
+
+
+def default_language(home: Path) -> str:
+    return read_config(home).get("lang", DEFAULT_LANGUAGE)
 
 
 def new_task_max_cost(home: Path) -> float:

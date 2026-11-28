@@ -29,14 +29,20 @@ class Slots:
         self._leases: Dict[RunKey, Lease] = {}
 
     def try_acquire(self, key: RunKey, role: str, cwd: str,
-                    max_running: int, max_per_cwd: int) -> Optional[Lease]:
+                    max_running: int, max_per_cwd: int, project_limit: Optional[int] = None,
+                    shared_cwd: bool = False) -> Optional[Lease]:
         with self._lock:
             if any(existing[:2] == key[:2]
                    and (existing[2] is None or key[2] is None or existing == key)
                    for existing in self._leases):
                 return None
-            mine = [lease.cwd for lease in self._leases.values() if lease.role == role]
-            if len(mine) >= max_running or mine.count(cwd) >= max_per_cwd:
+            project = [lease for lease in self._leases.values() if lease.key[0] == key[0]]
+            if project_limit is not None and len(project) >= project_limit:
+                return None
+            if sum(lease.role == role for lease in project) >= max_running:
+                return None
+            cwd_leases = self._leases.values() if shared_cwd else project
+            if sum(lease.role == role and lease.cwd == cwd for lease in cwd_leases) >= max_per_cwd:
                 return None
             lease = Lease(key, role, cwd)
             self._leases[key] = lease

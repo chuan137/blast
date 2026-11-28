@@ -221,7 +221,11 @@ def test_project_language_settings_share_the_cli_config(server, tmp_path, capsys
     assert json.loads(capsys.readouterr().out)["lang"] == "简体中文"
     assert _settings(server.url, path="/api/projects/config?project=other") == (200, {**other, "lang": None})
     assert _settings(server.url, {"lang": None}, path=path) == (200, {**demo, "lang": None})
-    patch = {"models": {"planner": "sonnet"}, "efforts": {"planner": "high"}}
+    assert main(cli + ["--max-running", "2"]) == 0
+    assert _settings(server.url, path=path)[1]["max_running"] == 2
+    assert _settings(server.url, {"max_running": False, "lang": "de"}, path=path)[0] == 400
+    assert _settings(server.url, {"max_running": None}, path=path)[1] == {**demo, "lang": None}
+    patch = {"models": {"planner": "sonnet"}, "efforts": {"planner": "high"}, "max_running": 3}
     assert _settings(server.url, patch, path=path) == (200, {**demo, "lang": None, **patch})
     assert _settings(server.url, {"lang": "en", "efforts": {"planner": "oops"}}, path=path)[0] == 400
     assert _settings(server.url, path=path)[1] == {**demo, "lang": None, **patch}

@@ -45,3 +45,19 @@ def test_fair_order_round_robins_projects_and_rotates_cursor():
         ("a", "a1"), ("b", "b1"), ("c", "c1"), ("a", "a2"), ("b", "b2")]
     assert fair_order(items, lambda item: item[0], cursor="a") == [
         ("b", "b1"), ("c", "c1"), ("a", "a1"), ("b", "b2"), ("a", "a2")]
+
+
+def test_project_total_is_shared_by_roles_and_released_independently():
+    slots = Slots()
+    first = slots.try_acquire(("a", "t1", "one"), "planner", "/repo", 1, 1, project_limit=1)
+    assert first
+    assert not slots.try_acquire(("a", "t2", "two"), "explorer", "/repo", 2, 2, project_limit=1)
+    assert slots.try_acquire(("b", "t1", "one"), "planner", "/repo", 1, 1, project_limit=1)
+    slots.release(first)
+    assert slots.try_acquire(("a", "t2", "two"), "explorer", "/repo", 2, 2, project_limit=1)
+
+
+def test_writers_still_share_worktree_exclusion_across_projects():
+    slots = Slots()
+    assert slots.try_acquire(("a", "t1", "one"), "implementer", "/repo", 2, 1, shared_cwd=True)
+    assert not slots.try_acquire(("b", "t2", "two"), "implementer", "/repo", 2, 1, shared_cwd=True)

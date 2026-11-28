@@ -120,6 +120,7 @@ line ("planner started the task").
 ```bash
 blast set                                       # project settings and task settings if a task is clear
 blast set --project                             # project settings only
+blast set --project --max-running 4             # total simultaneous agent runs in this project
 blast set --project --lang en                   # default language for agent output
 blast set --project --env NAME=VALUE            # inherited by project agents
 blast set --task                                # current task settings only
@@ -136,10 +137,17 @@ blast set t15 --tag backlog --untag ui          # tags are board metadata, not s
 The Settings page saves role models, effort and language in
 `$BLAST_HOME/projects/<id>/project.json`. To change global defaults, edit
 `$BLAST_HOME/settings.json` directly. For example,
-`{"roles":{"planner":{"model":"opus","effort":"high"}}}` supplies defaults for
+`{"lang":"en","roles":{"planner":{"model":"opus","effort":"high"}}}` supplies defaults for
 projects that inherit them. At startup, `blast-server` checks the file before
 opening its port. An invalid setting stops startup with a diagnostic. A missing
-file uses the built-in defaults.
+file uses the built-in defaults, including English for agent output.
+A project can select another language. Clearing its language restores the global
+default. Language comes from configuration and item inputs.
+
+Each project has its own concurrency budget, shared by its roles and tasks.
+Use `blast set --project --unset-max-running` to clear its total cap. When unset,
+only the role and working-directory limits apply. A role limit counts runs within
+each project. Writers sharing a working tree still serialize across projects.
 
 With several open tasks and no `$BLAST_TASK`, bare `blast set` shows only the
 project settings. Use `--task t15` or the positional `t15` to select a task.

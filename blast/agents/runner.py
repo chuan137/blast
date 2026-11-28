@@ -108,7 +108,7 @@ class RoleSpec:
     command: Callable[[RunContext], List[str]]
     env: Callable[[RunContext], Dict[str, str]] = field(default=lambda ctx: dict(os.environ))
     timeout: float = DEFAULT_TIMEOUT
-    max_running: int = 1           # across all projects, enforced by the scheduler
+    max_running: int = 1           # per project, enforced by the scheduler
     max_per_cwd: int = 1           # per working directory, enforced by the scheduler
     max_attempts: int = DEFAULT_MAX_ATTEMPTS          # runs per piece of work before giving up until the board moves
     max_rounds_per_session: int = 50

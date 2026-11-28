@@ -15,6 +15,7 @@ let payload = { keys: [
   row('roles.reviewer.model', 'model', 'opus', { choices: ['haiku', 'sonnet', 'opus', 'codex'] }),
   row('roles.chair.model', 'model', 'codex:gpt-5.1-codex', { choices: ['opus', 'codex'], source: 'flag', editable: false }),
   row('roles.discussant.model', 'model', 'codex', { choices: ['sonnet', 'codex'], source: 'flag', editable: false }),
+  row('lang', 'Default agent language', 'en'),
   row('max_attempts', 'attempts', 3),
   row('comment_budget_usd', 'budget', 1),
   row('new_task.max_cost_usd', 'cap', 5, { effect: 'next declare' }),
@@ -44,6 +45,7 @@ async function fetcher(url, opts) {
     writes.push([project, patch]);
     if (fail) return {ok: false, json: async () => ({error: 'Failed to save'})};
     if (delay) await new Promise(resolve => { release = resolve; });
+    if ('max_running' in patch) current.max_running = patch.max_running;
     if ('lang' in patch) current.lang = patch.lang;
     for (const field of ['models', 'efforts']) {
       for (const [role, value] of Object.entries(patch[field] || {})) {
@@ -72,12 +74,14 @@ assert.match(c.textContent, /demo\/project.json.*overrides defaults from.*settin
 assert.doesNotMatch(c.textContent, /Global defaults|Codex rates|Server \(read-only\)/);
 assert.deepEqual([...c.querySelectorAll('thead th')].map(th => th.textContent), ['Role', 'Model', 'Effort']);
 assert.equal(c.querySelectorAll('tbody tr').length, 6);
-assert.deepEqual([...select(language).options].map(o => o.text), ['No default', '中文', 'English']);
+assert.deepEqual([...select(language).options].map(o => o.text), ['Global default (English)', '中文', 'English']);
 assert.deepEqual([...select(effort).options].map(o => o.text), ['Global default (medium)', 'low', 'medium', 'high']);
 assert.ok(c.querySelector('button').disabled);
 edit(model, 'codex:gpt-6.2-sol');
 edit(effort, 'high');
 edit(language, 'zh');
+select('Maximum concurrent runs').value = '3';
+select('Maximum concurrent runs').dispatchEvent(new Event('input', {bubbles: true}));
 await tick();
 assert.equal(writes.length, 0);
 fail = true;
@@ -91,14 +95,16 @@ const saving = save();
 assert.equal(save(), saving);
 release();
 assert.equal(await saving, true);
-assert.deepEqual(writes.at(-1), ['demo', {models: {explorer: 'codex:gpt-6.2-sol'}, efforts: {explorer: 'high'}, lang: 'zh'}]);
+assert.deepEqual(writes.at(-1), ['demo', {models: {explorer: 'codex:gpt-6.2-sol'}, efforts: {explorer: 'high'}, lang: 'zh', max_running: 3}]);
 render('other');
 await tick();
+assert.equal(select('Maximum concurrent runs').value, '');
 assert.equal(select(language).value, 'German');
 assert.equal(select(effort).value, '');
 assert.equal(select(model).value, '');
 render('demo');
 await tick();
+assert.equal(select('Maximum concurrent runs').value, '3');
 assert.equal(select(language).value, 'zh');
 assert.equal(select(effort).value, 'high');
 assert.equal(select(model).value, 'codex:gpt-6.2-sol');

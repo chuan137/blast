@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
 
 from ..core.forms import BUILTIN_TEMPLATES, LANG
+from ..core.config import default_language
 from ..core.projects import project_lang
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.items import (DEFAULT_PLAN_LIMITS, DEFAULT_PLANNER_AUTHOR, PlanLimits,
@@ -181,7 +182,7 @@ def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_PLAN_LIMITS) ->
         xml_section("role_instructions", read_prompt("planner", "ROLE.md"), role="planner"),
         xml_section("board_protocol", read_prompt("PROTOCOL.md")),
         xml_section("board_rules", "\n\n".join(
-            x for x in (plan_rules(limits), lang_rule(project_lang(Path(ctx.home), ctx.project))) if x)),
+            x for x in (plan_rules(limits), lang_rule(project_lang(Path(ctx.home), ctx.project) or default_language(ctx.home))) if x)),
     ])
 
 

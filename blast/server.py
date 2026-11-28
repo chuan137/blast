@@ -393,13 +393,14 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _project_config_response(self, p: Project) -> None:
         self._json(200, {"project": p.id, "file": str(p.dir / PROJECT_FILE), "lang": p.lang,
-                         "models": p.models, "efforts": p.efforts})
+                         "models": p.models, "efforts": p.efforts,
+                         **({"max_running": p.max_running} if p.max_running is not None else {})})
 
     def _project_config_change(self) -> None:
         p = self.server.project(self._query("project"))
         body = self._body()
-        if not isinstance(body, dict) or not body or body.keys() - {"lang", "models", "efforts"}:
-            raise HTTPError(400, "expected lang, models or efforts")
+        if not isinstance(body, dict) or not body or body.keys() - {"lang", "models", "efforts", "max_running"}:
+            raise HTTPError(400, "expected lang, models, efforts or max_running")
         if "models" in body and not isinstance(body["models"], dict):
             raise HTTPError(400, "expected lang or a models object")
         if "efforts" in body and not isinstance(body["efforts"], dict):
@@ -407,7 +408,8 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             p = update_project_settings(self.server.home, p.id, lang=body.get("lang"),
                                         unset_lang="lang" in body and body["lang"] is None, models=body.get("models"),
-                                        efforts=body.get("efforts"))
+                                        efforts=body.get("efforts"), max_running=body.get("max_running"),
+                                        unset_max_running="max_running" in body and body["max_running"] is None)
         except UnknownProjectError as e:
             raise HTTPError(404, str(e))
         except ValueError as e:
@@ -975,7 +977,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--explorer-model", default=None,
                         help="model for explorer turns when the item names none (default: settings.json, else sonnet)")
     parser.add_argument("--explorer-timeout", type=float, default=None, help="seconds per turn (default: settings.json, else 900)")
-    parser.add_argument("--explorer-max", type=int, default=None, help="explorer turns at a time (default: settings.json, else 2)")
+    parser.add_argument("--explorer-max", type=int, default=None, help="explorer turns per project at a time (default: settings.json, else 2)")
     parser.add_argument("--implementer", action="store_true",
                         help="accepted for older launch commands; the implementer runs by default")
     parser.add_argument("--no-implementer", action="store_true",
@@ -986,7 +988,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--implementer-timeout", type=float, default=None,
                         help="seconds per implementer item (default: settings.json, else 1800)")
     parser.add_argument("--implementer-max", type=int, default=None,
-                        help="implementer runs at a time across worktrees (default: settings.json, else 2); one per working tree "
+                        help="implementer runs per project at a time across worktrees (default: settings.json, else 2); one per working tree "
                              "regardless, so tasks without --worktree still write one at a time")
     parser.add_argument("--learn", action="store_true",
                         help="follow the bus's extract channel: gate each agent turn with a light model, "

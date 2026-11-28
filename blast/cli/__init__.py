@@ -95,6 +95,7 @@ from ..harness import gitstate
 from ..agents import proxycost
 from ..agents.runs import run_summary, running_keys
 from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
+from ..core.config import default_language
 from ..core import liveness
 from ..core.common import (
     TITLE_MAX_CHARS, file_ref, parse_ref, split_summary, summary_of, summary_title, task_label,
@@ -1053,7 +1054,8 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     item = items_of(t["entries"]).get(key)
     if item is None:
         raise CliError(f"task {tid} has no item {key!r} (blast bb show {tid} lists the task)")
-    work = item_work(item, t, running_keys(t["entries"]), project_lang=eng.project.lang if eng.project else None)
+    lang = eng.project.lang if eng.project else None
+    work = item_work(item, t, running_keys(t["entries"]), project_lang=lang or default_language(eng.root))
     state = next(it["state"] for it in work["items"] if it["key"] == key)
     directs = _directs(t, key)
     nxt = next_step(t, None, key)
@@ -2302,7 +2304,8 @@ def cmd_set(args, eng):
     task_flags = (args.run, args.director, args.max_cost, args.max_attempts,
                   args.tag, args.untag, args.reason, args.author)
     project_scope = args.project_sub == "" or args.show_env
-    project_write = args.model or args.effort or args.lang is not None or args.unset_lang or args.env or args.unset_env
+    project_write = (args.model or args.effort or args.lang is not None or args.unset_lang or args.env or args.unset_env
+                     or args.max_running is not None or args.unset_max_running)
     project_only = project_scope or project_write
     task_only = task_scope or any(value is not None for value in task_flags)
     if task_only and project_only:
@@ -2333,17 +2336,22 @@ def cmd_set(args, eng):
         p = update_project_settings(eng.root, pid, lang=args.lang,
                                     models=role_values(args.model, "--model", "MODEL"),
                                     efforts=role_values(args.effort, "--effort", "LEVEL"),
+                                    max_running=args.max_running, unset_max_running=args.unset_max_running,
                                     unset_lang=args.unset_lang, env=env,
                                     unset_env_names=tuple(args.unset_env or ()))
     else:
         p = load_project(eng.root, pid)
     env_names = sorted(p.env)
     payload = {"project": p.id, "lang": p.lang, "env_names": env_names}
-    lines = [f"project settings for {p.id}:", f"  lang      {p.lang or '(unset)'}",
+    language = p.lang or f"{default_language(eng.root)} (global default)"
+    lines = [f"project settings for {p.id}:", f"  lang      {language}",
              f"  env       {', '.join(env_names) or '(none)'}"]
     if p.models:
         payload["models"] = dict(p.models)
         lines.extend(f"  {role} model  {model}" for role, model in sorted(p.models.items()))
+    if p.max_running is not None:
+        payload["max_running"] = p.max_running
+        lines.append(f"  max running  {p.max_running}")
     if p.efforts:
         payload["efforts"] = dict(p.efforts)
         lines.extend(f"  {role} effort  {level}" for role, level in sorted(p.efforts.items()))
@@ -2949,6 +2957,9 @@ def build_parser() -> argparse.ArgumentParser:
                             help="with no ID, select project settings; with an ID, select that project")
             sp.add_argument("--task", dest="task_scope", nargs="?", const="", metavar="TASK",
                             help="select task settings, optionally naming the task")
+            limit = sp.add_mutually_exclusive_group()
+            limit.add_argument("--max-running", type=int, metavar="N", help="maximum simultaneous agent runs in this project")
+            limit.add_argument("--unset-max-running", action="store_true", help="clear the project total limit")
             sp.add_argument("--lang", help="set the project's default language for agent output")
             sp.add_argument("--unset-lang", action="store_true", help="clear the project's default language")
             sp.add_argument("--env", action="append", metavar="NAME=VALUE",

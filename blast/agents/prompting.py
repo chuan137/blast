@@ -21,6 +21,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 from ..core import headline
 from ..core.blackboard import _reply_refs
 from ..core.common import summary_points, summary_title, xml_section
+from ..core.config import DEFAULT_LANGUAGE
 from ..core.forms import LANG
 from ..core.items import (BLOCKED, REPORT, RETRY, Item, folded, item_result, item_schema, item_state, items_of, open_reply,
                           run_cost, yield_return)
@@ -41,7 +42,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     item was started; a director starts only when nothing else runs, so its states are current.
     ``running``: the running item keys, for the states (``blast bb show`` passes them).
     ``lang``: the language the run writes in, the item's prefilled ``lang`` over ``project_lang``
-    (the project's default), None when neither is set (``effective_lang``)."""
+    (the resolved default), then English (``effective_lang``)."""
     entries = task.get("entries") or []
     reports = {r.get("item"): r for r in entries if r.get("action") == REPORT}
     blocks = {r.get("item"): r for r in entries if r.get("action") == BLOCKED}
@@ -93,12 +94,12 @@ def _is_text(v: Any) -> bool:
     return isinstance(v, str) and bool(v.strip())
 
 
-def effective_lang(item_lang: Any, project_lang: Any) -> Optional[str]:
-    """The language a run writes in: the item's prefilled ``lang``, else the project's default, else None."""
+def effective_lang(item_lang: Any, project_lang: Any) -> str:
+    """The language a run writes in: the item's prefilled ``lang``, else the resolved project default, else English."""
     for v in (item_lang, project_lang):
         if _is_text(v):
             return v.strip()
-    return None
+    return DEFAULT_LANGUAGE
 
 
 def step_gits(entries: Iterable[Mapping[str, Any]]) -> Dict[str, Dict[str, Any]]:
@@ -319,6 +320,8 @@ def comment_prompt(ctx: RunContext) -> str:
             ctx_lines += [f"Attached to it: `{r['value']}`, read it with `blast bb ref {r['value']}`."
                           for r in work.get("under_refs") or () if isinstance(r, Mapping) and r.get("value")]
         blocks.append(xml_section("thread_context", ctx_lines, untrusted=True, item=key))
+    if work.get("lang"):
+        blocks.append(xml_section("language", f"Write your reply in {work['lang']}.", untrusted=True))
     unanswered = list(reply.get("earlier") or []) + [reply]
     comment_lines: List[str] = ["New comment:" if len(unanswered) == 1 else "New comments, oldest first:"]
     for c in unanswered:

@@ -43,6 +43,10 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
   const save = () => {
     if (pending.current) return pending.current;
     if (!changed) return Promise.resolve(true);
+    if (patch.max_running != null && (!Number.isSafeInteger(patch.max_running) || patch.max_running < 1)) {
+      setError('Enter a positive whole number for maximum concurrent runs.');
+      return Promise.resolve(false);
+    }
     setBusy(true);
     setError('');
     pending.current = readSettings(fetcher, url, patch).then(current => {
@@ -84,7 +88,19 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
       ${Array.from(choices, option => html`<option key=${option} value=${option}>${codexModelLabel(option)}</option>`)}
     </select>`;
   };
-  const languages = new Map([['', 'No default'], ['zh', '中文'], ['en', 'English']]);
+  const languageNames = new Map([['zh', '中文'], ['en', 'English']]);
+  const globalLanguage = rows.lang.value;
+  const languages = new Map([['', 'Global default (' + (languageNames.get(globalLanguage) || globalLanguage) + ')'],
+    ...languageNames]);
+  const limit = Object.hasOwn(patch, 'max_running') ? patch.max_running : saved.max_running;
+  const stageLimit = input => {
+    const value = input.validity.badInput ? NaN : input.value === '' ? null : input.valueAsNumber;
+    setPatch(previous => {
+      const next = {...previous, max_running: value};
+      if (value === (saved.max_running ?? null)) delete next.max_running;
+      return next;
+    });
+  };
   if (saved.lang && !languages.has(saved.lang)) languages.set(saved.lang, saved.lang);
   const language = Object.hasOwn(patch, 'lang') ? patch.lang : saved.lang;
   const stageLanguage = value => setPatch(previous => {
@@ -105,6 +121,13 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
             <td>${roleSelect(role, 'efforts', rows['roles.' + role + '.effort'])}</td></tr>`)}</tbody>
         </table>
       </div>
+    </section>
+    <section class="st-group" aria-label="Project concurrency">
+      <label class="ts-row"><span class="ts-info ts-label">Maximum concurrent runs</span>
+        <input class="ts-input ts-num" aria-label="Maximum concurrent runs" type="number" min="1" step="1"
+          value=${Number.isFinite(limit) ? limit : ''} placeholder="Unlimited" disabled=${busy}
+          onInput=${e => stageLimit(e.currentTarget)} />
+      </label>
     </section>
     <section class="st-group" aria-label="Project language">
       <label class="ts-row"><span class="ts-info ts-label">Default agent language</span>

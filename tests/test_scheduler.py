@@ -169,9 +169,11 @@ def test_scan_starts_open_tasks_across_projects_within_limits(home):
     _item_task(_eng(home, "alpha"), "t15", "b", title="A2")
     _item_task(_eng(home, "beta"), "t19", title="B1")
     runner = FakeRunner()
-    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=1))
+    from blast.core.projects import update_project_settings
+    update_project_settings(home, "alpha", max_running=1)
+    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=2))
     started = d.scan()
-    # One per project root (cwd), two in total, alternating projects: t15 waits for alpha's slot.
+    # Alpha has filled its project limit; beta still gets a slot.
     assert started == [("alpha", "t14"), ("beta", "t19")]
     assert d.scan() == []  # at capacity
     runner.release.set()
@@ -188,6 +190,7 @@ def test_project_models_apply_to_every_item(home):
     d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=2))
     d.scan()
     assert _wait(lambda: len(runner.calls) == 2)
+    assert {call[4].work["lang"] for call in runner.calls} == {"en"}
     assert {call[4].effort for call in runner.calls} == {"high"}
     assert {call[4].item: call[4].model for call in runner.calls} == {"plain": "opus", "named": "opus"}
     runner.release.set()

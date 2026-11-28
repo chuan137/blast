@@ -52,6 +52,7 @@ from ..core.common import MSG
 from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks, Item, RoleTraits, branch_returns,
                           comment_responder, comment_work, comments_due, folded, held, idle, is_comment_run, is_runnable_task,
                           item_state, items_of, ready, ready_containers, why_idle)
+from ..core.config import default_language
 from ..core.projects import list_projects, load_project
 from ..core.runs import pair_runs
 from .admit import (
@@ -818,7 +819,8 @@ class Scheduler:
         if live is not None:
             return self._defer(project, task, item.key, f"{spec.name} comment turn on {live} is running")
         key: RunKey = (project, task, item.key)
-        if not self._reserve(key, spec, cwd):
+        settings = load_project(self.home, project)
+        if not self._reserve(key, spec, cwd, settings.max_running):
             return Refusal(DEFERRED, f"no capacity for {spec.name} (slots full, or this item is already running)")
         running.add(item.key)
         submitted = False
@@ -833,8 +835,8 @@ class Scheduler:
                 return (run_item_gates(self._item_gates(), item, t, frozenset(others)).allowed
                         and self._comment_live(project, task, spec.name, t["entries"], but=item.key) is None)
 
-            settings = load_project(self.home, project)
-            assignment = RunAssignment(task=task, cwd=cwd, work=item_work(item, state, project_lang=settings.lang), item=item.key,
+            work = item_work(item, state, project_lang=settings.lang or default_language(self.home))
+            assignment = RunAssignment(task=task, cwd=cwd, work=work, item=item.key,
                                        model=settings.models.get(spec.name), effort=settings.efforts.get(spec.name))
             call = self._launch(project, spec, assignment, key, validate_run)
             submitted = True
@@ -910,7 +912,8 @@ class Scheduler:
             return self._defer(project, task, root.key, f"a {spec.name} run is live on {task} ({live})")
         self._deferred.pop((project, task, root.key), None)
         key: RunKey = (project, task, root.key)
-        if not self._reserve(key, spec, cwd):
+        settings = load_project(self.home, project)
+        if not self._reserve(key, spec, cwd, settings.max_running):
             return Refusal(DEFERRED, f"no capacity for {spec.name} (slots full, or this item is already running)")
         with self._lock:
             self._comments.add(key)
@@ -924,8 +927,9 @@ class Scheduler:
                 return (run_item_gates(gates, root, t, frozenset(others)).allowed
                         and self._role_live(project, task, spec.name, t["entries"], but=root.key) is None)
 
-            settings = load_project(self.home, project)
-            assignment = RunAssignment(task=task, cwd=cwd, work=comment_work(state, root.key),
+            work = comment_work(state, root.key)
+            work["lang"] = settings.lang or default_language(self.home)
+            assignment = RunAssignment(task=task, cwd=cwd, work=work,
                                        item=root.key,
                                        model=settings.models.get(spec.name), effort=settings.efforts.get(spec.name))
             call = self._launch(project, spec, assignment, key, validate_run)
@@ -952,8 +956,9 @@ class Scheduler:
             _tlog(logging.INFO, project, task, "wrote BLOCKED %s for item %s", blocked_id, item.key)
             self._wake.set()
 
-    def _reserve(self, key: RunKey, spec: RoleSpec, cwd: str) -> bool:
-        lease = self.slots.try_acquire(key, spec.name, cwd, spec.max_running, spec.max_per_cwd)
+    def _reserve(self, key: RunKey, spec: RoleSpec, cwd: str, project_limit: Optional[int] = None) -> bool:
+        lease = self.slots.try_acquire(key, spec.name, cwd, spec.max_running, spec.max_per_cwd,
+                                       project_limit=project_limit, shared_cwd=spec.writes)
         if lease is None:
             return False
         with self._lock:

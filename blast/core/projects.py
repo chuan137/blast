@@ -106,6 +106,8 @@ class Project:
     lang: Optional[str] = None  # default language of agent output; an item's ``lang`` overrides it
     efforts: Dict[str, str] = field(default_factory=dict)
 
+    max_running: Optional[int] = None
+
     def __post_init__(self) -> None:
         self.repos = _norm_repos(self.repos, self.repo)
         self.repo = self.repos[0] if self.repos else None
@@ -128,6 +130,7 @@ class Project:
     def to_dict(self) -> Dict[str, Any]:
         return {"id": self.id, "name": self.name or self.id,
                 "repo": self.repo, "repos": list(self.repos), "roots": list(self.roots), "created": self.created,
+                **({"max_running": self.max_running} if self.max_running is not None else {}),
                 "env": dict(self.env), **({"efforts": self.efforts.copy()} if self.efforts else {}),
                 **({"models": self.models.copy()} if self.models else {}), **({"lang": self.lang} if self.lang else {})}
 
@@ -170,6 +173,7 @@ def _read_project(pdir: Path) -> Project:
         env={str(k): str(v) for k, v in (data.get("env") or {}).items()},
         models=dict(data.get("models") or {}),
         efforts=dict(data.get("efforts") or {}),
+        max_running=check_max_running(data.get("max_running")),
         lang=data.get("lang") if isinstance(data.get("lang"), str) and data.get("lang").strip() else None,
     )
 
@@ -308,10 +312,17 @@ def set_lang(home: Path, pid: str, lang: Optional[str]) -> Project:
     return update_project_settings(home, pid, lang=lang, unset_lang=lang is None)
 
 
+def check_max_running(value: Any) -> Optional[int]:
+    if value is not None and (type(value) is not int or value < 1):
+        raise ProjectError("max_running must be a positive integer")
+    return value
+
+
 def update_project_settings(
     home: Path, pid: str, *, lang: Optional[str] = None, unset_lang: bool = False,
     models: Optional[Mapping[str, Optional[str]]] = None,
     efforts: Optional[Mapping[str, Optional[str]]] = None,
+    max_running: Optional[int] = None, unset_max_running: bool = False,
     env: Optional[Mapping[str, str]] = None, unset_env_names: Tuple[str, ...] = (),
 ) -> Project:
     """Validate and persist project settings together under the registry lock."""
@@ -327,6 +338,8 @@ def update_project_settings(
             if name not in p.env:
                 raise ProjectError(f"{name} is not set in project {pid!r}")
             del p.env[name]
+        if max_running is not None or unset_max_running:
+            p.max_running = check_max_running(max_running)
         if models is not None:
             from .settings import check_role_models
             if not isinstance(models, dict):

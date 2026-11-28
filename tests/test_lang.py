@@ -99,7 +99,7 @@ def test_cli_project_lang_sets_prints_and_unsets(tmp_path, capsys):
     init_project(tmp_path, "p", roots=[])
     home = ["--home", str(tmp_path), "--project", "p"]
     assert main(home + ["set", "--project"]) == 0
-    assert "lang      (unset)" in capsys.readouterr().out
+    assert "lang      en (global default)" in capsys.readouterr().out
     assert main(home + ["set", "--lang", "简体中文"]) == 0
     assert project_lang(tmp_path, "p") == "简体中文"
     capsys.readouterr()
@@ -135,11 +135,11 @@ def test_prompt_states_project_lang_and_asks_to_fill_the_empty_field(tmp_path):
     assert work["lang"] == "zh" and "Write in zh:" in p and "`--field lang=zh`" in p
 
 
-def test_prompt_without_any_lang_renders_no_language_block(tmp_path):
+def test_prompt_without_any_lang_uses_english(tmp_path):
     work, p = _prompt(tmp_path, None, None)
-    assert work["lang"] is None and "<language>" not in p and "Write in" not in p
+    assert work["lang"] == "en" and "Write in en:" in p
     assert "`lang` (text, optional)" in p  # only the optional field listing
-    assert effective_lang("", "  ") is None and effective_lang(None, "en") == "en"
+    assert effective_lang("", "  ") == "en" and effective_lang(None, "en") == "en"
 
 
 def test_planner_board_rules_state_lang_once_with_the_project_default(tmp_path):
@@ -148,7 +148,9 @@ def test_planner_board_rules_state_lang_once_with_the_project_default(tmp_path):
     init_project(tmp_path, "p", roots=[])
     ctx = RunContext(home=Path(tmp_path), project="p", task="t1", role=PLANNER, author="pl", cwd="/c", work={},
                      session_id="s", resume=False, item="planner")
-    assert "optional `lang` input" not in planner_system(ctx)  # nothing set: rules as before
+    assert "the project default, en" in planner_system(ctx)
+    (tmp_path / "settings.json").write_text('{"lang":"German"}')
+    assert "the project default, German" in planner_system(ctx)
     set_lang(tmp_path, "p", "zh")
     assert "the project default, zh" in planner_system(ctx)
 
@@ -177,6 +179,6 @@ def test_planner_prompt_states_project_lang_alone(tmp_path):
     assert "<language>" in p and "Write in zh:" in p and "`--field lang=zh`" in p
 
 
-def test_planner_prompt_without_any_lang_renders_no_language_block(tmp_path):
+def test_planner_prompt_without_any_lang_uses_english(tmp_path):
     p = _planner_prompt(tmp_path, None, None)
-    assert "<language>" not in p and "Write in" not in p
+    assert "Write in en:" in p
