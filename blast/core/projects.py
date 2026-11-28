@@ -266,22 +266,11 @@ def _check_env_name(name: str) -> str:
 
 
 def set_env(home: Path, pid: str, name: str, value: str) -> Project:
-    _check_env_name(name)
-    with _registry_lock(home):
-        p = load_project(home, pid)
-        p.env[name] = str(value)
-        _write_project(p)
-        return p
+    return update_project_settings(home, pid, env={name: value})
 
 
 def unset_env(home: Path, pid: str, name: str) -> Project:
-    with _registry_lock(home):
-        p = load_project(home, pid)
-        if name not in p.env:
-            raise ProjectError(f"{name} is not set in project {pid!r}")
-        del p.env[name]
-        _write_project(p)
-        return p
+    return update_project_settings(home, pid, unset_env_names=(name,))
 
 
 def project_env(home: Path, pid: str) -> Dict[str, str]:
@@ -311,10 +300,29 @@ def check_lang(lang: Any) -> str:
 
 def set_lang(home: Path, pid: str, lang: Optional[str]) -> Project:
     """Set the project's default output language; None clears it."""
-    value = None if lang is None else check_lang(lang)
+    return update_project_settings(home, pid, lang=lang, unset_lang=lang is None)
+
+
+def update_project_settings(
+    home: Path, pid: str, *, lang: Optional[str] = None, unset_lang: bool = False,
+    env: Optional[Mapping[str, str]] = None, unset_env_names: Tuple[str, ...] = (),
+) -> Project:
+    """Validate and persist project settings together under the registry lock."""
+    if unset_lang and lang is not None:
+        raise ProjectError("pass --lang or --unset-lang, not both")
+    value = check_lang(lang) if lang is not None else None
+    env_updates = {_check_env_name(name): str(val) for name, val in (env or {}).items()}
+    if env_updates.keys() & set(unset_env_names):
+        raise ProjectError("cannot set and unset the same environment variable")
     with _registry_lock(home):
         p = load_project(home, pid)
-        p.lang = value
+        for name in dict.fromkeys(unset_env_names):
+            if name not in p.env:
+                raise ProjectError(f"{name} is not set in project {pid!r}")
+            del p.env[name]
+        p.env.update(env_updates)
+        if unset_lang or lang is not None:
+            p.lang = value
         _write_project(p)
         return p
 

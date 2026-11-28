@@ -31,8 +31,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb ref      t12 | t12.3 | t12#2 | e_... | refs/<task>/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast project init ID [--root DIR] [--repo R ...]
-    blast project env set|unset|ls ...  env every agent run inherits (never BLAST_*)
-    blast project lang [LANG] [--unset]  default language of agent output (no argument: show it)
+    blast set --project [--lang LANG | --unset-lang] [--env NAME=VALUE | --unset-env NAME | --show-env]
     blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...]
     blast hook session-start | stop              Claude Code hooks (read hook JSON on stdin)
     blast setup claude [--user] [--blast-home H] [--project ID]  configure Claude's BLAST environment
@@ -137,9 +136,7 @@ from ..core.projects import (
     ProjectError,
     add_repo,
     add_root,
-    set_env,
-    set_lang,
-    unset_env,
+    update_project_settings,
     default_home,
     init_project,
     list_projects,
@@ -2300,6 +2297,59 @@ def _settings_lines(tid: str, v: Dict[str, Any]) -> List[str]:
 
 
 def cmd_set(args, eng):
+    task = args.task
+    if args.task_scope is not None:
+        if task and args.task_scope:
+            raise CliError("pass the task ID once")
+        task = args.task_scope or task
+    task_scope = bool(task) or args.task_scope is not None
+    task_flags = (args.run, args.director, args.max_cost, args.max_attempts,
+                  args.model, args.tag, args.untag, args.reason, args.author)
+    project_scope = args.project_sub == "" or args.show_env
+    project_write = args.lang is not None or args.unset_lang or args.env or args.unset_env
+    project_only = project_scope or project_write
+    task_only = task_scope or any(value is not None for value in task_flags)
+    if task_only and project_only:
+        raise CliError("pass either project or task settings in one invocation")
+    if task_only:
+        args.task = task
+        return cmd_task_set(args, eng)
+
+    pid = eng.project_id
+    if not pid:
+        raise CliError("resolve a project before viewing or updating settings")
+    if project_write:
+        env = {}
+        for assignment in args.env or ():
+            name, sep, value = assignment.partition("=")
+            if not sep:
+                raise CliError("--env takes NAME=VALUE")
+            env[name] = value
+        p = update_project_settings(eng.root, pid, lang=args.lang,
+                                    unset_lang=args.unset_lang, env=env,
+                                    unset_env_names=tuple(args.unset_env or ()))
+    else:
+        p = load_project(eng.root, pid)
+    env_names = sorted(p.env)
+    payload = {"project": p.id, "lang": p.lang, "env_names": env_names}
+    lines = [f"project settings for {p.id}:", f"  lang      {p.lang or '(unset)'}",
+             f"  env       {', '.join(env_names) or '(none)'}"]
+    if args.show_env:
+        payload["env"] = dict(p.env)
+        lines.extend(f"    {name}={p.env[name]}" for name in env_names)
+    if not project_only:
+        try:
+            tid = _resolve_task(eng, None)
+        except CliError:
+            pass
+        else:
+            view = _settings_view(eng, tid)
+            payload.update(task=tid, settings=view)
+            lines += ["", *_settings_lines(tid, view)]
+    _emit(args, payload, lines)
+
+
+def cmd_task_set(args, eng):
     """blast set: one place for how a task runs. Settings go to the task's file (core/settings.py) and
     one TASK_UPDATED line to the thread; tags are board metadata (TASK_UPDATED). No option: show them."""
     tid = _resolve_task(eng, args.task)
@@ -2520,39 +2570,6 @@ def cmd_project_add_repo(args) -> None:
         raise CliError("pass at least one repo name")
     p = add_repo(_home(args), args.id, repos)
     _emit(args, {"project": p.to_dict()}, [_project_line(p)])
-
-
-def cmd_project_env(args) -> None:
-    home = _home(args)
-    pid = args.id or resolve_project(home, explicit=_project_arg(args))[0].id
-    if args.action == "set":
-        if not args.assignment or any("=" not in a for a in args.assignment):
-            raise CliError("blast project env set NAME=VALUE [...]")
-        for a in args.assignment:
-            k, v = a.split("=", 1)
-            p = set_env(home, pid, k, v)
-    elif args.action == "unset":
-        if not args.assignment:
-            raise CliError("blast project env unset NAME [...]")
-        for k in args.assignment:
-            p = unset_env(home, pid, k)
-    else:
-        p = load_project(home, pid)
-    _emit(args, {"env": dict(p.env)}, [f"{k}={v}" for k, v in sorted(p.env.items())] or ["(no env)"])
-
-
-def cmd_project_lang(args) -> None:
-    home = _home(args)
-    pid = args.id or resolve_project(home, explicit=_project_arg(args))[0].id
-    if args.unset and args.lang:
-        raise CliError("blast project lang: pass LANG or --unset, not both")
-    if args.unset:
-        p = set_lang(home, pid, None)
-    elif args.lang is not None:
-        p = set_lang(home, pid, args.lang)
-    else:
-        p = load_project(home, pid)
-    _emit(args, {"project": p.id, "lang": p.lang}, [p.lang or "(no lang: agents write as they choose)"])
 
 
 def cmd_project_ls(args) -> None:
@@ -2917,10 +2934,24 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
     sp.set_defaults(fn=cmd_link)
 
-    def add_set(parent, usage_prefix):
-        sp = parent.add_parser("set", parents=[common], usage=f"{usage_prefix} set [TASK] [--run R] [--director D] [--max-cost USD] [--max-attempts N] [--model ROLE=MODEL] [--tag T] [--untag T] [--reason TEXT]",
-                               help="how a task runs: run state, cost cap, attempts, models, tags (no option: show them)")
+    def add_set(parent, *, project_settings=False):
+        sp = parent.add_parser("set", parents=[] if project_settings else [common],
+                               help="show or update project and task settings" if project_settings
+                               else "show or update task settings")
         sp.add_argument("task", nargs="?", help="t12, 12, #12, or title words (default: $BLAST_TASK or the only open task)")
+        if project_settings:
+            sp.add_argument("--json", action="store_true", help="machine-readable output")
+            sp.add_argument("--project", dest="project_sub", nargs="?", const="", metavar="ID",
+                            help="with no ID, select project settings; with an ID, select that project")
+            sp.add_argument("--task", dest="task_scope", nargs="?", const="", metavar="TASK",
+                            help="select task settings, optionally naming the task")
+            sp.add_argument("--lang", help="set the project's default language for agent output")
+            sp.add_argument("--unset-lang", action="store_true", help="clear the project's default language")
+            sp.add_argument("--env", action="append", metavar="NAME=VALUE",
+                            help="set an environment variable inherited by project agents (repeatable)")
+            sp.add_argument("--unset-env", action="append", metavar="NAME",
+                            help="remove a project environment variable (repeatable)")
+            sp.add_argument("--show-env", action="store_true", help="show project environment variable values")
         sp.add_argument("--run", choices=sorted(_RUN_WORDS), metavar="{running,paused,draft}",
                         help="running: the scheduler runs it (a draft with no items wakes its director once); "
                              "paused: nothing new starts, running items finish; draft: not started")
@@ -2934,10 +2965,10 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--untag", action="append", help="tag to remove (repeatable or comma-separated)")
         sp.add_argument("--reason", help="why (text, -, or @file); the thread shows it")
         sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
-        sp.set_defaults(fn=cmd_set)
+        sp.set_defaults(fn=cmd_set if project_settings else cmd_task_set)
 
-    add_set(bb, "blast bb")
-    add_set(sub, "blast")
+    add_set(bb)
+    add_set(sub, project_settings=True)
 
     sp = bb.add_parser("ref", parents=[common], help="resolve board ids (t12.3, t12#2), e_ ids, refs/ files, or <project>:<ref>")
     sp.add_argument("ref")
@@ -2973,17 +3004,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("id")
     sp.add_argument("dir", nargs="?", help="default: the git root, else cwd")
     sp.set_defaults(fn=cmd_project_add_root, no_engine=True)
-    sp = proj.add_parser("env", parents=[common], help="env inherited by every agent run: set NAME=VALUE | unset NAME | ls")
-    sp.add_argument("action", choices=["set", "unset", "ls"])
-    sp.add_argument("assignment", nargs="*", help="NAME=VALUE (set) or NAME (unset)")
-    sp.add_argument("--id", help="project id (default: the current project)")
-    sp.set_defaults(fn=cmd_project_env, no_engine=True)
-    sp = proj.add_parser("lang", parents=[common],
-                         help="default language of agent output (an item's lang overrides it); no argument: show it")
-    sp.add_argument("lang", nargs="?", help="a language name, e.g. zh, en, German")
-    sp.add_argument("--unset", action="store_true", help="clear the project's language")
-    sp.add_argument("--id", help="project id (default: the current project)")
-    sp.set_defaults(fn=cmd_project_lang, no_engine=True)
     sp = proj.add_parser("add-repo", parents=[common], help="associate additional LTM repo name(s) with a project")
     sp.add_argument("id")
     sp.add_argument("repos", nargs="+", help="repo name(s) to include in this project's LTM scope")

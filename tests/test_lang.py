@@ -97,17 +97,17 @@ def test_project_lang_round_trips_and_old_project_json_loads(tmp_path):
 
 def test_cli_project_lang_sets_prints_and_unsets(tmp_path, capsys):
     init_project(tmp_path, "p", roots=[])
-    home = ["--home", str(tmp_path)]
-    assert main(home + ["project", "lang", "--id", "p"]) == 0
-    assert "(no lang" in capsys.readouterr().out
-    assert main(home + ["project", "lang", "简体中文", "--id", "p"]) == 0
+    home = ["--home", str(tmp_path), "--project", "p"]
+    assert main(home + ["set", "--project"]) == 0
+    assert "lang      (unset)" in capsys.readouterr().out
+    assert main(home + ["set", "--lang", "简体中文"]) == 0
     assert project_lang(tmp_path, "p") == "简体中文"
     capsys.readouterr()
-    assert main(home + ["project", "lang", "--id", "p", "--json"]) == 0
+    assert main(home + ["set", "--project", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["lang"] == "简体中文"
-    assert main(home + ["--project", "p", "project", "show"]) == 0
+    assert main(home + ["project", "show"]) == 0
     assert "lang      简体中文" in capsys.readouterr().out
-    assert main(home + ["project", "lang", "--unset", "--id", "p"]) == 0
+    assert main(home + ["set", "--unset-lang"]) == 0
     assert project_lang(tmp_path, "p") is None
 
 

@@ -753,6 +753,50 @@ def test_person_pauses_and_resumes_a_task_with_set(run, engine):
     assert "The scheduler starts lru, compact on its next scan." in out
 
 
+def test_set_omits_task_settings_when_current_task_is_unclear(run, engine, monkeypatch):
+    code, out, err = run("set")
+    assert code == 0 and "project settings" in out and "settings of t" not in out and not err
+
+    engine.declare_task(None, title="First")
+    code, out, err = run("set")
+    assert code == 0 and "project settings" in out and "settings of t1" in out and not err
+
+    engine.declare_task(None, title="Second")
+    code, out, err = run("set")
+    assert code == 0 and "project settings" in out and "settings of t" not in out and not err
+    code, _, err = run("set", "--run", "paused")
+    assert code == 2 and "several open tasks" in err
+
+    monkeypatch.setenv("BLAST_TASK", "t2")
+    code, out, err = run("set", "--run", "paused")
+    assert code == 0 and "settings of t2" in out and not err
+    code, out, err = run("set", "--task", "t1")
+    assert code == 0 and "settings of t1" in out and "project settings" not in out and not err
+
+
+def test_set_project_settings_are_atomic_and_omit_env_values(run, engine):
+    code, out, err = run("set", "--project", "--lang", "en", "--env", "DEMO=example")
+    assert code == 0 and "en" in out and "DEMO" in out and "example" not in out and not err
+    code, out, err = run("set", "--project", "--json")
+    assert code == 0 and not err
+    assert json.loads(out) == {"project": engine.project_id, "lang": "en", "env_names": ["DEMO"]}
+
+    code, out, err = run("set", "--show-env", "--json")
+    assert code == 0 and not err
+    assert json.loads(out)["env"] == {"DEMO": "example"}
+
+    code, _, err = run("set", "--lang", "de", "--unset-env", "MISSING")
+    assert code == 2 and "MISSING" in err
+    code, _, err = run("set", "--lang", "de", "--run", "paused")
+    assert code == 2 and "either project or task" in err
+    code, out, _ = run("set", "--project", "--json")
+    assert code == 0 and json.loads(out)["lang"] == "en"
+
+    code, out, err = run("set", "--unset-lang", "--unset-env", "DEMO", "--json")
+    assert code == 0 and not err
+    assert json.loads(out) == {"project": engine.project_id, "lang": None, "env_names": []}
+
+
 def test_set_changes_cost_attempts_and_models_and_refuses_bad_values(run, engine):
     _gated(engine, approve="none")
     code, out, err = run("set", "--max-cost", "9.5", "--max-attempts", "2", "--model", "implementer=opus",

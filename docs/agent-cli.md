@@ -115,16 +115,27 @@ item and models per role (the dashboard's Audit page edits all of them):
 
 `run` is `draft`, `running` or `paused`; the file wins over the board. A change
 also leaves one informational `TASK_SETTINGS` event, which the thread shows as a
-line ("planner started the task"). `blast set` is the one command for all of it:
+line ("planner started the task").
 
 ```bash
+blast set                                       # project settings and task settings if a task is clear
+blast set --project                             # project settings only
+blast set --project --lang en                   # default language for agent output
+blast set --project --env NAME=VALUE            # inherited by project agents
+blast set --task                                # current task settings only
 blast set t15                                   # show the task's settings
+blast set --run paused                          # pause $BLAST_TASK or the only open task
 blast set t15 --run running                     # start it (also: declare --auto, add --new --auto)
 blast set t15 --run paused --reason "lunch"     # nothing new starts; running items finish
 blast set t15 --max-cost 8 --max-attempts 2     # cost cap, runs per item ('each': each item's own)
 blast set t15 --model implementer=opus          # a role's model unless an item names one (ROLE= resets)
 blast set t15 --tag backlog --untag ui          # tags are board metadata, not settings
 ```
+
+With several open tasks and no `$BLAST_TASK`, bare `blast set` shows only the
+project settings. Use `--task t15` or the positional `t15` to select a task.
+Project settings list environment variable names. Use `blast set --show-env`
+to see their values.
 
 A board from before the file still works: its `auto` tag runs a task and an
 unreleased `HOLD` pauses it, until the task's settings are first changed. `auto`
