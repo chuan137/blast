@@ -489,6 +489,10 @@ def yield_lines(yielded: Mapping[str, Any], resumed: bool) -> List[str]:
     if has_declined:
         out += ["Items marked \"declined\": true were explicitly declined by the person — do NOT re-ask those questions. "
                 "Proceed using your best judgment and recommended defaults (honoring any note in summary), or report/park clearly if you cannot continue.", ""]
+    if any(isinstance(v, Mapping) and v.get("dropped") for v in (yielded or {}).values()):
+        out += ["Items marked \"dropped\": true were dropped by the person (summary = their reason): they do not want that "
+                "decision made or that work done now. Do NOT proceed with it, re-ask it or use the recommended default: "
+                "report that you stopped, and wait for the person's next message.", ""]
     out.append(END_TURN if resumed else "Take this into account in the item's work.")
     return out
 

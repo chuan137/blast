@@ -15,7 +15,8 @@ const tick = () => new Promise(r => setTimeout(r, 0));
 const c = document.getElementById('c');
 const sent = [];
 const ctx = { openFile() {}, fileModel: f => f, copyText() {}, retryComment() {}, focusComposer() {},
-  submitForm: (key, body) => { sent.push([key, body]); return Promise.resolve(true); } };
+  submitForm: (key, body) => { sent.push([key, body]); return Promise.resolve(true); },
+  dropItem: (key, reason) => { sent.push(['drop', key, reason]); return Promise.resolve(true); } };
 const draw = async () => {
   const it = L.itemByKey(task, 'q'), thread = L.itemThread(task, 'q');
   ui.renderItemView(c, { task, item: it, thread, ctx });
@@ -35,7 +36,8 @@ assert.ok(c.querySelector('.th-convo .msg-divider').compareDocumentPosition(outO
 assert.ok(c.querySelector('.th-convo .msg.is-comment').compareDocumentPosition(outOpen) & 4, 'the open card sits at the bottom of the discussion timeline');
 assert.match(outOpen.getAttribute('style') || '', /--out-hue:/, 'card style echoes the asking item hue');
 assert.equal(card.querySelector('.qc-discuss'), null, 'in its own thread there is no Discuss');
-assert.ok(card.querySelector('.qc-decline'), 'Decline button is offered on the card');
+assert.ok(card.querySelector('.qc-drop'), 'Drop button is offered on the card');
+assert.equal(card.querySelector('.qc-decline'), null, 'there is no Decline any more');
 assert.match(c.querySelector('.msg-divider').textContent, /^2 messages$/, 'a human item counts items in thread');
 assert.deepEqual([...card.querySelectorAll('.qc-f')].map(f => f.dataset.type), ['choice', 'number', 'ref', 'text']);   // the note box is last
 const submit = card.querySelector('.qc-submit');
@@ -46,23 +48,34 @@ assert.equal(summary.value, 'Use 8080.');
 assert.match(card.querySelector('.qc-pre').textContent, /proposed by the agent/);
 assert.equal(sent.length, 0);
 
-// a choice: the recommended option is marked and preselected; a required one with no value disables Submit, but NOT Decline
+// a choice: the recommended option is marked and preselected; a required one with no value disables Submit, but NOT Drop
 const radios = [...card.querySelectorAll('input[type=radio]')];
 assert.equal(radios.length, 2);
 assert.equal(radios.find(r => r.checked).value, 'tcp');
 assert.match(card.querySelector('.qc-rec').textContent, /recommended/);
 await type(card.querySelector('input[name="port"]'), '');
 assert.ok(card.querySelector('.qc-submit').disabled, 'a required number with no value blocks Submit');
-assert.ok(!card.querySelector('.qc-decline').disabled, 'Decline remains enabled even when required fields are empty');
+assert.ok(!card.querySelector('.qc-drop').disabled, 'Drop remains enabled even when required fields are empty');
 assert.match(card.querySelector('[data-field="port"] .qc-err').textContent, /Required/);
 
-// clicking Decline without editing the note ignores unedited `<resolution>` prefill and sends declined: true
-card.querySelector('.qc-decline').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+// Drop opens a reason row (nothing sent yet); Escape closes it; confirming with the box empty drops with no reason
+const tapKey = (el, key) => el.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, bubbles: true }));
+assert.equal(card.querySelector('[data-drop-row]'), null);
+card.querySelector('.qc-drop').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 await tick();
-assert.deepEqual(sent, [['q', { declined: true, form: {}, summary: 'Declined' }]]);
+assert.ok(card.querySelector('[data-drop-row] input[name="drop_reason"]'), 'the reason row opens');
+assert.equal(sent.length, 0);
+tapKey(card.querySelector('input[name="drop_reason"]'), 'Escape');
+await tick();
+assert.equal(card.querySelector('[data-drop-row]'), null, 'Escape closes the reason row');
+card.querySelector('.qc-drop').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+await tick();
+card.querySelector('[data-act="drop-confirm"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+await tick();
+assert.deepEqual(sent, [['drop', 'q', '']]);
 sent.length = 0;
 
-// re-populate edits after decline cleared the draft store
+// re-populate edits after the drop cleared the draft store
 await draw();
 await type(c.querySelector('input[name="port"]'), '8080');
 assert.ok(!c.querySelector('.qc-submit').disabled);

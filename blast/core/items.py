@@ -1213,6 +1213,23 @@ def branch_returns(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
     return out
 
 
+def person_drops(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
+    """``{child_key: {"dropped": True, "summary"}}`` for the children of ``key``'s last YIELD that a person
+    dropped since: the decision "not this, stop", which a director's own ``--drop`` of a stale card is not."""
+    entries = _entries(task)
+    at = _last_index(entries, YIELD, key)
+    if at < 0:
+        return {}
+    kids = set(entries[at].get("children") or ())
+    out: Dict[str, Any] = {}
+    for r in entries[at + 1:]:
+        if r.get("action") == DROP and r.get("author") == HUMAN_ROLE:
+            for k in r.get("keys") or ():
+                if k in kids:
+                    out[k] = {"dropped": True, "summary": r.get("summary") or {}}
+    return out
+
+
 def _as_keys(v: Any) -> List[str]:
     """A chosen ``next`` (a key, a list or nothing) as a list of keys."""
     if not v:
@@ -1251,7 +1268,8 @@ def thread_stops(task: Mapping[str, Any], key: str,
 def yield_return(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:
     """The ``yield`` return handed to item ``key`` when it resumes, or None when it is not a resume:
     its stored ``yielding`` is set (a YIELD no run has resumed from yet) and no run of it is open.
-    ``{}`` is a resume with nothing to return (every child was dropped, or none ended the branch).
+    ``{}`` is a resume with nothing to return (every child was dropped, or none ended the branch); a child
+    a person dropped is returned as ``{"dropped": True, "summary"}`` (``person_drops``).
     Such a start is no attempt (``next_state``, ``item_retry_gate``)."""
     it = folded(task).get(key) or {}
     if not it.get("yielding") or it.get("run"):
@@ -1259,7 +1277,7 @@ def yield_return(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:
     b = _Board(task, ())
     if b._person_spoke(it) and not b._children_settled(it):
         return None  # woken by a person's message before its children settled: a reply turn, no return yet
-    return branch_returns(task, key)
+    return {**branch_returns(task, key), **person_drops(task, key)}
 
 
 def ready(task: Mapping[str, Any], running: Iterable[str] = ()) -> List[Item]:

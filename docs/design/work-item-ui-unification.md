@@ -31,7 +31,7 @@ Nov 21, 2026
 2. **互动项（`role: human`）按统一 Deliverable 生命周期渲染，视觉呼应发起项**：
    - **视觉同构（Report 级卡片样式）**：`HumanCard` 与 `ItemOutput` 共用同一抬升卡片表面（`var(--bg-elevated)`、10px 圆角、1px 细边框）与左侧 3px 角色色条（`--hue` 取发起提问项 `askerOf` 的角色色，如 `planner` 蓝、`explorer` 紫、`implementer` 绿；无发起 Agent 时回退琥珀色），在主时间线与子页中呼应发起提问的 item。
    - **未回答（`open`）且带表单（`hasCard(item)`）**：
-     - **无进行中讨论时**：主页在 `StoryBlock` 输出位渲染 `<HumanCard />`（含 `[Submit]`、`[Decline]`、`[Discuss]`）；子页将 `<HumanCard />`（含 `[Submit]`、`[Decline]`）作为 `.msg.is-output.is-open` 交付卡渲染——`0` 条讨论时紧跟顶部 `ItemFullCard`（`.th-deliverable`），已有讨论回复后则沉到 `.th-convo` 讨论时间线最下方（紧接最新 Agent 评论回复之后、Composer 之上）。
+     - **无进行中讨论时**：主页在 `StoryBlock` 输出位渲染 `<HumanCard />`（含 `[Submit]`、`[Drop]`、`[Discuss]`）；子页将 `<HumanCard />`（含 `[Submit]`、`[Drop]`）作为 `.msg.is-output.is-open` 交付卡渲染——`0` 条讨论时紧跟顶部 `ItemFullCard`（`.th-deliverable`），已有讨论回复后则沉到 `.th-convo` 讨论时间线最下方（紧接最新 Agent 评论回复之后、Composer 之上）。
      - **讨论进行中（`Discuss` 激活未发首评，或 `commentInFlight` 等待/执行 Agent 评论回复）**：子页收起 `<HumanCard />`（首次点 `[Discuss]` 未发消息时提供轻量 `Show form` 切换），主页在 `commentInFlight` 期间同样收起表单并展示回复动态，避免陈旧大卡片霸屏。
    - **未回答（`open`）且无表单（`!hasCard(item)`）**：主页展示目标正文（点击整行进入并聚焦 Composer），子页展示 `Waiting for your answer…`，通过底部 Composer 完成讨论或结项。
    - **已结项（`done`：已提交答案或 `declined`）**：与普通 Agent 工作项统一——主页主楼为 `<asker> asked <title>`，下方 `.msg-thread-preview` 展示紧凑已选答案胶囊（`.msg-qa-chip`）或 `Declined` 标记及用户补充说明；子页在原输出位（无前置讨论时位于 `.th-deliverable`，有前置讨论时按 `outputSeq` 留在讨论流下方）渲染 `.msg.is-output.is-done`：正常回答时 `HumanAnswers` **仅展示已选中的选项**（含对应说明与 `other` 自定义输入，不再罗列未选中的干扰项）与用户补充说明；`declined` 时展示 `Declined` 状态与可选说明。
@@ -73,12 +73,12 @@ Nov 21, 2026
     ┃ (•) Read-only compat [recommended]
     ┃ ( ) Full rewrite
     ┃ [ Note (optional)…                                                     ]
-    ┃ [ Submit ]   [ Decline ]   [ Discuss ]
+    ┃ [ Submit ]   [ Drop ]   [ Discuss ]
     [You][I]  2 messages · 10:06 PM ›
 ```
 - 无进行中评论回合（`!commentInFlight`）时，在 `StoryBlock` 的输出位置直接渲染 `<HumanCard inThread=${false} hideGoal=${true} />`（采用与 `.msg.is-output` 相同的抬升底色 + 左侧 3px 发起者角色色条 `--hue`；支持 `choice` / `text` / `number` / `ref`，若子线程已有 `<resolution>` 建议值则自动预填）。若有讨论则紧接卡片下方显示 `.msg-replies`；评论回合等待/运行期间（`commentInFlight`）收起表单卡，展示讨论动态。
 - **`[Submit]`**：调用共享的 `ctx.submitForm(item.key, body)` 直接写 `REPORT`，完成后原地切为状态 B（若是带 `parent` 的子项，在父项处理完毕后退出父项 `.msg-embedded`、归位至父项 Subthread）。
-- **`[Decline]`**：无需填写必填题，调用共享 `submitForm` 发送 `{ declined: true, form: {}, summary }`，一键拒绝回答卡上全部问题并唤醒发起提问的 Agent 继续推进。
+- **`[Drop]`**：“先不做”。点开后卡下方展开一行原因输入框（可空）加 `[Confirm drop]`（Enter 确认、Esc 收起），调用 `ctx.dropItem(item.key, reason)`，即 `POST /api/items/drop`。卡变 `dropped`；发起提问的 planner 被唤醒，`yield_return` 里该子项为 `{dropped: true, summary: 原因}`（只在 `author: human` 的 DROP 时；director 自己 drop 旧卡不算），prompt 指示它**不得**再问、也不得按推荐值继续，而是汇报已停下并等人的下一条消息。主线保留一行 `✕ Dropped: 原因`（`board.js personDrop`）。想让 Agent 自己定，直接 `[Submit]`（推荐值已预选）。旧的 `declined` 记录仍显示为 `✕ Declined`，后端字段不变。
 - **`[Discuss]`**：调用 `ctx.openItem(item.key, { focus: true, discuss: true })`，跳转至 `#<task>/<item>`、收起顶部卡片并聚焦底部评论框。
 
 #### 状态 A2：未回答（`open`）且无表单（`!hasCard(item)`）

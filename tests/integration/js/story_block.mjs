@@ -36,7 +36,7 @@ assert.match(sb.querySelector('.msg-title').textContent, /Which port\?/);
 const card = sb.querySelector('.qc[data-card="q"]');
 assert.ok(card, 'the form card is drawn on the main timeline');
 assert.equal(card.querySelector('.qc-goal'), null, 'no duplicate goal line');
-assert.ok(card.querySelector('.qc-foot .qc-submit') && card.querySelector('.qc-foot .qc-decline') && card.querySelector('.qc-foot .qc-discuss'), '[Submit], [Decline], and [Discuss]');
+assert.ok(card.querySelector('.qc-foot .qc-submit') && card.querySelector('.qc-foot .qc-drop') && card.querySelector('.qc-foot .qc-discuss'), '[Submit], [Drop], and [Discuss]');
 assert.match(sb.getAttribute('style') || '', /--hue:/, 'StoryBlock sets --hue from the asking role for the card highlight');
 assert.match(sb.querySelector('.msg-replies .msg-reply-count').textContent, /2 messages/, 'the replies bar uses itemThread.messageCount');
 assert.equal(model(task, 'q').thread.label, '2 messages');
@@ -185,6 +185,19 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   assert.ok(procEmb && procEmb.querySelector('[data-qa="answer"]'), 'answered question stays visible with structured answer while ancestor worker runs');
   assert.equal(procEmb.querySelector('[data-processing]'), null, 'settled human card does not duplicate the running worker status');
   assert.equal(revProc.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note').textContent, 'explorer working…');
+  // a card the person dropped ("not now") stays on the main stream with their reason; a director's own DROP of a stale card does not
+  const ydrop = JSON.parse(JSON.stringify(ytask));
+  delete ydrop._threadCounts;
+  const dropAsk = ydrop.items.find(i => i.key === 'review/verify/ask');
+  dropAsk.state = 'dropped'; dropAsk.stored = 'dropped'; dropAsk.waits_for = null;
+  ydrop.turns[0].entries.push({ id: 't44.6', seq: 6, timestamp: 1045, kind: 'msg', action: 'DROP', author: 'human', keys: ['review/verify/ask'], summary: { title: 'not now', points: [] } });
+  const revDrop = await draw(ydrop, 'review');
+  const dropEmb = revDrop.querySelector('.msg-embedded');
+  assert.ok(dropEmb && dropEmb.querySelector('[data-dropped="1"]'), 'a card the person dropped leaves a Dropped line');
+  assert.match(dropEmb.textContent, /Dropped/); assert.match(dropEmb.textContent, /not now/);
+  assert.equal(dropEmb.querySelector('.qc'), null);
+  ydrop.turns[0].entries.find(e => e.action === 'DROP').author = 'claude-planner';
+  assert.equal((await draw(ydrop, 'review')).querySelector('.msg-embedded'), null, 'a stale card the director dropped just goes');
   // inside the parent worker's subthread, a settled/declined human child also shows no duplicate processing line above RunningOut
   const vTask = {
     id: 't44v', run: 'running', files: [],

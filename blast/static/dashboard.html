@@ -1003,13 +1003,17 @@
     .qc-submit:hover:not(:disabled) { filter: brightness(1.06); }
     .qc-submit:disabled { opacity: .45; cursor: default; }
     .qc-submit.is-busy { opacity: .88; }
-    .qc-submit .dots i, .qc-decline .dots i { background: currentColor; animation: dot-pulse 1.4s infinite ease-in-out both; }
-    .qc-submit .dots i:nth-child(2), .qc-decline .dots i:nth-child(2) { animation-delay: .16s; }
-    .qc-submit .dots i:nth-child(3), .qc-decline .dots i:nth-child(3) { animation-delay: .32s; }
-    .qc-foot .qc-decline, .qc-foot .qc-discuss { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-sub); font-size: 12.5px; font-weight: 500; cursor: pointer; }
+    .qc-submit .dots i, .qc-drop-go .dots i { background: currentColor; animation: dot-pulse 1.4s infinite ease-in-out both; }
+    .qc-submit .dots i:nth-child(2), .qc-drop-go .dots i:nth-child(2) { animation-delay: .16s; }
+    .qc-submit .dots i:nth-child(3), .qc-drop-go .dots i:nth-child(3) { animation-delay: .32s; }
+    .qc-foot .qc-drop, .qc-foot .qc-discuss { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-sub); font-size: 12.5px; font-weight: 500; cursor: pointer; }
     .qc-foot .qc-discuss:hover:not(:disabled) { color: var(--text-main); border-color: var(--border-medium); }
-    .qc-foot .qc-decline:hover:not(:disabled) { color: var(--diff-del-fg); border-color: color-mix(in srgb, var(--diff-del-fg) 40%, var(--border-medium)); }
-    .qc-foot .qc-decline:disabled, .qc-foot .qc-discuss:disabled { opacity: .45; cursor: default; }
+    .qc-foot .qc-drop:hover:not(:disabled), .qc-foot .qc-drop.is-on { color: var(--diff-del-fg); border-color: color-mix(in srgb, var(--diff-del-fg) 40%, var(--border-medium)); }
+    .qc-foot .qc-drop:disabled, .qc-foot .qc-discuss:disabled { opacity: .45; cursor: default; }
+    .qc-drop-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+    .qc-drop-in { flex: 1; min-width: 0; }
+    .qc-drop-go { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid color-mix(in srgb, var(--diff-del-fg) 40%, var(--border-medium)); background: var(--bg-surface); color: var(--diff-del-fg); font-size: 12.5px; font-weight: 600; cursor: pointer; flex-shrink: 0; }
+    .qc-drop-go:disabled { opacity: .45; cursor: default; }
     .qc-status { font-size: 12px; color: var(--text-sub); }
     .qc-done { margin-top: 8px; font-size: 12px; color: var(--text-faint); }
     /* settled human form Q&A in subthread view (app/item-view.js HumanAnswers) */
@@ -2048,9 +2052,13 @@
       }).catch(function(err) { return 'Server error: ' + err.message; });
     }
 
+    // A form card's Drop ("not now"): the item is dropped with the person's reason; the planner that yielded it stops and waits
+    function dropItem(key, reason) { return itemComposerAction(currentTaskId, key, 'drop', reason); }
+
     // What thread components call back into
     var STREAM_CTX = {
       submitForm: submitForm,
+      dropItem: dropItem,
       openDiff: function(k, p) { openDiff(k, p); },
       copyText: function(t) { copyText(t); },
       openFile: function(k) { openWorkspaceFile(k); },
@@ -2443,6 +2451,7 @@
       retryComment: function() { return itemComposerAction(currentTaskId, currentItemKey, 'retry_comment', ''); },
       focusComposer: function() { var box = document.querySelector('#item-dock textarea'); if (box) box.focus(); },
       submitForm: submitForm,
+      dropItem: dropItem,
     };
 
     // The one route into a diff (Timeline .msg-diff, the thread's diff button, Right Timeline diff artifacts, Result):

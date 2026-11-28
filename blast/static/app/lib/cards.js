@@ -98,11 +98,3 @@ export function submitBody(model) {
   if (!summary) return null;
   return { form: form, summary: summary };
 }
-
-// The body of POST /api/items/report when a person declines all questions on the card: bypasses required field
-// checks, leaves `form` empty, and carries any person-typed note (ignoring unedited agent `<resolution>` prefill).
-export function declineBody(model) {
-  if (!model || !model.open) return null;
-  const raw = model.summary && !model.summary.prefilled ? String(model.summary.value || '').trim() : '';
-  return { declined: true, form: {}, summary: raw || 'Declined' };
-}

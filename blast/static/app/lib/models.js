@@ -210,6 +210,8 @@ export function renderStoryBlock(task, b, opts) {
   var outcome = st === 'done' && !isResult && !isLogic ? (root ? threadOutcome(it) : storyOutcome(it)) : null;
   if (outcome && body) body = prependOutcome(body, outcome);
   var qa = question && st === 'done' ? humanAnswerParts(it, rep) : null;
+  var dropDrop = question && it.state === 'dropped' ? B.personDrop(task, it.key) : null;
+  var dropped = dropDrop ? { reason: String(summaryTitle(dropDrop.summary) || '').trim() } : null;
   var processing = commentBusy ? ((asker && asker.role) || 'agent') + ' replying…' : '';
   var res = isResult ? resultParts(task, (opts || {}).total, entryFiles(rep), task.outcome) : null;
   return { kind: 'story', model: {
@@ -220,10 +222,10 @@ export function renderStoryBlock(task, b, opts) {
     // a question is not an agent's work: its pill is the agent that asks, in front of the title
     role: question ? '' : speaker, model: run ? runModelName(run) : '',
     ask: question ? { name: asker.role || '', hue: asker.role && ROLE_HUE[asker.role] || 'var(--text-sub)',
-      verb: st === 'done' ? 'asked' : 'asks you' } : null,
+      verb: st === 'done' || dropped ? 'asked' : 'asks you' } : null,
     tag: question ? '' : isResult && resultTitle ? 'result' : tag || '', bad: bad ? run.outcome : '',
     meta: meta.join(' · '), stats: stats.join(' · '), bodyHtml: qa && qa.autoSummary ? '' : body, answer: answer,
-    qaAnswers: qa ? qa.answers : null, declined: !!(qa && qa.declined), processing: processing,
+    qaAnswers: qa ? qa.answers : null, declined: !!(qa && qa.declined), dropped: dropped, processing: processing,
     actions: actionsModel,
     diff: !isResult && root ? threadDiff(it) : !isResult && it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,

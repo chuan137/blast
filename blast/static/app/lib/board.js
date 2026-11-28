@@ -406,6 +406,11 @@ export function threadTakeaway(task, it) {
   return lastOf(entriesOf(task).filter(function(e) { return e.action === 'REPORT' && keys[e.item]; })) || null;
 }
 
+// A card a person dropped ("not now"): the DROP entry they wrote for it (not the director's own DROP of a stale card)
+export function personDrop(task, key) {
+  return lastOf(entriesOf(task).filter(function(e) { return e.action === 'DROP' && e.author === 'human' && (e.keys || []).indexOf(key) >= 0; })) || null;
+}
+
 export function storyItems(task) {
   var byKey = {}, used = {}, past = [], future = [], nested = {}, embedded = {}, directors = [], n = 0;
   // turns: the item's comment turns; they own the entries they write but are no attempt and date nothing
@@ -495,7 +500,8 @@ export function storyItems(task) {
     if (rootKey) {
       var rootBlk = byKey[rootKey], rootSt = rootBlk ? storyState(rootBlk.it) : 'done';
       var rootActive = rootSt !== 'done' && rootBlk && rootBlk.it.state !== 'dropped';
-      if (st === 'you' || (st === 'blocked' && b.it.state !== 'dropped') || (b.it.role === 'human' && st === 'done' && rootActive)) {
+      if (st === 'you' || (st === 'blocked' && b.it.state !== 'dropped') || (b.it.role === 'human' && st === 'done' && rootActive)
+          || (b.it.role === 'human' && b.it.state === 'dropped' && personDrop(task, k))) {
         (embedded[rootKey] = embedded[rootKey] || []).push(b);
       }
       return;
