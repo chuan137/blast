@@ -27,6 +27,8 @@ Embeddings (used by RemoteEmbedder):
 Dashboard (one server serves every project of the home):
     GET  /                          inspector UI
     GET  /api/projects              [{"id", "name", "repo", "repos", "roots", "open_tasks"}, ...]
+    GET  /api/projects/config?project=ID   project default agent language
+    POST /api/projects/config?project=ID  {"lang": str | null} sets or clears that default
     GET  /api/state?project=ID      that project's tasks, folded from its tasks/*/board.jsonl; each
                                     with its work items by state ("items", "waiting_on_person",
                                     "held", "idle"; blast.dashboard.items_view)
@@ -92,7 +94,7 @@ from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
 from .core import config, liveness
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmbedder
-from .core.projects import Project, ProjectError, UnknownProjectError, list_projects, load_project
+from .core.projects import Project, ProjectError, UnknownProjectError, list_projects, load_project, set_lang
 from .core.settings import DIRECTORS
 from .core.common import parse_ref
 
@@ -266,6 +268,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/": self._ui,
             "/health": self._health,
             "/api/projects": self._projects,
+            "/api/projects/config": self._project_config,
             "/api/state": self._state,
             "/api/live": self._live,
             "/api/file": self._file,
@@ -285,6 +288,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/tasks/commit": self._task_commit,
             "/api/tasks/merge": self._task_merge,
             "/api/tasks/config": self._task_config,
+            "/api/projects/config": self._project_config_change,
             "/api/tasks/message": self._task_message,
             "/api/settings": self._settings_change,
             "/api/items/reply": lambda: self._item_action("reply"),
@@ -384,6 +388,23 @@ class _Handler(BaseHTTPRequestHandler):
             tasks, _ = dashboard.cached_fold(p)
             out.append(p.to_dict() | {"open_tasks": sum(1 for t in tasks if t["run"] != "closed")})
         self._json(200, {"projects": out})
+
+    def _project_config(self) -> None:
+        p = self.server.project(self._query("project"))
+        self._json(200, {"project": p.id, "lang": p.lang})
+
+    def _project_config_change(self) -> None:
+        p = self.server.project(self._query("project"))
+        body = self._body()
+        if not isinstance(body, dict) or set(body) != {"lang"}:
+            raise HTTPError(400, "expected a lang field")
+        try:
+            p = set_lang(self.server.home, p.id, body["lang"])
+        except UnknownProjectError as e:
+            raise HTTPError(404, str(e))
+        except ProjectError as e:
+            raise HTTPError(400, str(e))
+        self._json(200, {"project": p.id, "lang": p.lang})
 
     def _state(self) -> None:
         srv = self.server

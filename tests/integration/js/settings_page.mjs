@@ -21,12 +21,18 @@ let payload = { keys: [
   { key: 'server.port', label: 'port', value: 8765, source: 'flag', editable: false, effect: 'restart', hint: '' },
 ], server: { running: true, pid: 42 }, file: '/h/settings.json' };
 const calls = [];
+const languages = { demo: null, other: 'German' };
 const fetcher = (url, opts) => { calls.push([url, opts && JSON.parse(opts.body)]);
+  if (url.startsWith('/api/projects/config?')) {
+    const project = new URL(url, 'http://localhost').searchParams.get('project');
+    if (opts?.body) languages[project] = JSON.parse(opts.body).lang;
+    return Promise.resolve({ ok: true, json: async () => ({ project, lang: languages[project] }) });
+  }
   if (opts && opts.body) { const c = JSON.parse(opts.body).changes; payload = { ...payload, keys: payload.keys.map(k => k.key in c ? { ...k, value: c[k.key] === null ? k.default : c[k.key], source: c[k.key] === null ? 'default' : 'file' } : k) }; }
   return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) }); };
 const c = document.getElementById('c');
 let audit = 0;
-ui.renderSettings(c, { task: { id: 't1', title: 'Demo' }, onAudit: () => audit++, fetcher });
+ui.renderSettings(c, { project: 'demo', task: { id: 't1', title: 'Demo' }, onAudit: () => audit++, fetcher });
 await tick();
 const text = () => c.textContent;
 for (const s of ['Global defaults', 'Roles', 'Limits', 'New tasks', 'Project and task settings', 'running', '/h/settings.json']) assert.ok(text().includes(s), s);
@@ -73,7 +79,7 @@ assert.equal(sel.value, 'sonnet');
 assert.equal(explorer.lastElementChild.querySelector('.ts-reset'), null);
 explorer.querySelector('[aria-label="Reset explorer Timeout (s)"]').click();
 await tick();
-assert.ok(calls.some(([u, b]) => b && b.changes['roles.explorer.timeout'] === null));
+assert.ok(calls.some(([u, b]) => b?.changes?.['roles.explorer.timeout'] === null));
 // Explicit GPT-6.2 choices are offered to the reviewer, with Codex IDs on the wire.
 const reviewer = table.querySelector('[aria-label="reviewer Model"]');
 const gptModels = ['gpt-6.2-sol', 'gpt-6.2-astra'];
@@ -91,4 +97,20 @@ assert.equal(reviewer.selectedOptions[0].textContent, 'gpt-6.2-sol');
 // per-task link
 [...c.querySelectorAll('.ts-reset')].find(a => a.textContent.startsWith('Open Audit')).dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
 assert.equal(audit, 1);
+const language = () => c.querySelector('[aria-label="Default agent language"]');
+assert.equal(language().value, '');
+language().value = 'English';
+language().dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+ui.renderSettings(c, { project: 'demo', task: null, fetcher });
+assert.equal(language().value, 'English');
+language().dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+await tick();
+assert.deepEqual(calls.at(-1), ['/api/projects/config?project=demo', { lang: 'English' }]);
+c.querySelector('[aria-label="Reset Default agent language"]').click();
+await tick();
+assert.deepEqual(calls.at(-1), ['/api/projects/config?project=demo', { lang: null }]);
+assert.equal(language().value, '');
+ui.renderSettings(c, { project: 'other', task: null, fetcher });
+await tick();
+assert.equal(language().value, 'German');
 console.log('SETTINGS OK');

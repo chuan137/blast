@@ -1,8 +1,8 @@
-// Settings page (?view=settings): the server-wide settings. GET /api/settings lists every key with its value,
+// Settings page (?view=settings). GET /api/settings lists the server-wide settings with their values,
 // source (default / file / flag / env), editable flag and when a change takes effect; each control saves on
 // change with POST /api/settings {changes: {key: value|null}} and the answer is the same payload as the GET.
 //
-// props: task (the selected task or null, for the link to its Audit page), onAudit(), fetcher (tests only)
+// props: project ID, selected task (for its Audit link), onAudit(), fetcher (tests only)
 import { useState, useEffect } from 'preact/hooks';
 import { html } from './html.js';
 
@@ -55,8 +55,57 @@ function SettingControl({ row, label, busy, save, inlineReset = true }) {
 
 const show = (v) => (v === null || v === undefined || v === '' ? '—' : String(v));
 
-export function SettingsPage({ task, onAudit, fetcher }) {
-  const f = fetcher || ((...a) => fetch(...a));
+const request = (...args) => fetch(...args);
+
+function ProjectLanguage({ project, fetcher }) {
+  const [lang, setLang] = useState(undefined);
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const url = '/api/projects/config?project=' + encodeURIComponent(project);
+  const read = async (res) => {
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || 'Could not read project settings');
+    setLang(body.lang);
+    setDraft(body.lang ?? '');
+  };
+  useEffect(() => { fetcher(url).then(read).catch((e) => setError(e.message)); }, [url]);
+  const save = async (value) => {
+    setBusy(true);
+    setError('');
+    try {
+      await read(await fetcher(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lang: value }),
+      }));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const label = 'Default agent language';
+  return html`<div>
+    <${Row} label=${label}>
+      <input class="ts-input" type="text" aria-label=${label} value=${draft}
+        placeholder="No default" disabled=${busy || lang === undefined}
+        onInput=${(event) => setDraft(event.currentTarget.value)}
+        onChange=${(event) => {
+          const value = event.currentTarget.value.trim() || null;
+          setDraft(value ?? '');
+          if (value !== lang) save(value);
+        }}
+        onKeyDown=${(event) => { if (event.key === 'Enter' && !event.isComposing) event.currentTarget.blur(); }} />
+      <${ResetSetting} row=${{ editable: true, source: lang ? 'file' : 'default' }} label=${label}
+        busy=${busy} save=${() => save(null)} />
+    <//>
+    <p class="ts-hint">Applies to agent output in ${project}. A work item can override it.</p>
+    ${error ? html`<div class="ts-err" role="alert">${error}</div>` : null}
+  </div>`;
+}
+
+export function SettingsPage({ project, task, onAudit, fetcher = request }) {
+  const f = fetcher;
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -128,6 +177,7 @@ export function SettingsPage({ task, onAudit, fetcher }) {
       <section class="st-group" aria-labelledby="st-project-task">
         <h3 id="st-project-task" class="st-heading">Project and task settings</h3>
         <p class="ts-hint">Each project keeps its configuration in its own <code>project.json</code>. Use a task’s Audit page to manage its run state, cost cap, attempts, director and models.</p>
+        ${project ? html`<${ProjectLanguage} key=${project} project=${project} fetcher=${fetcher} />` : null}
         ${task ? html`<a href="#" class="ts-reset st-audit" onClick=${(e) => { e.preventDefault(); onAudit && onAudit(); }}>Open Audit of ${task.title || task.id}</a>` : html`<p class="ts-hint st-audit">Select a task first</p>`}
       </section>
       <details class="st-group">

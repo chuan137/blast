@@ -188,14 +188,34 @@ class TestDefaultEmbedder:
 
 # -- /api/settings ----------------------------------------------------------------------------
 
-def _settings(url, body=None):
+def _settings(url, body=None, *, path="/api/settings"):
     data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(url + "/api/settings", data=data, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(url + path, data=data, headers={"Content-Type": "application/json"})
     try:
         with embeddings._DIRECT.open(req, timeout=5) as r:
             return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read())
+
+
+def test_project_language_settings_share_the_cli_config(server, tmp_path, capsys):
+    from blast.cli import main
+    from blast.core.projects import init_project
+
+    init_project(tmp_path, "demo", roots=[])
+    init_project(tmp_path, "other", roots=[])
+    cli = ["--home", str(tmp_path), "--project", "demo", "set"]
+    path = "/api/projects/config?project=demo"
+    assert _settings(server.url, path=path) == (200, {"project": "demo", "lang": None})
+    assert main(cli + ["--lang", "English"]) == 0
+    capsys.readouterr()
+    assert _settings(server.url, path=path) == (200, {"project": "demo", "lang": "English"})
+    assert _settings(server.url, {"lang": False}, path=path)[0] == 400
+    assert _settings(server.url, {"lang": " 简体中文 "}, path=path) == (200, {"project": "demo", "lang": "简体中文"})
+    assert main(cli + ["--project", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["lang"] == "简体中文"
+    assert _settings(server.url, path="/api/projects/config?project=other") == (200, {"project": "other", "lang": None})
+    assert _settings(server.url, {"lang": None}, path=path) == (200, {"project": "demo", "lang": None})
 
 
 def _row(view, key):

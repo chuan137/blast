@@ -2860,9 +2860,10 @@
       });
     }
 
-    // The server-wide settings page (?view=settings); it loads and saves through /api/settings itself
+    // The settings page loads global defaults and the selected project's configuration.
     function renderSettings() {
       window.blastUI.renderSettings(document.getElementById('view-settings'), {
+        project: isServerMode ? currentProjectId : null,
         task: TASKS_DATA.find(function(t) { return t.id === currentTaskId; }) || null,
         onAudit: function() { switchViewMode('AUDIT'); },
       });
