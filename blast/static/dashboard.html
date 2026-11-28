@@ -317,6 +317,7 @@
     .msg + .msg { margin-top: 8px; }  /* room between items so each title starts a new block */
     .msg.is-cont { margin-top: 0; padding-top: 1px; padding-bottom: 1px; }
     .msg:hover { background: var(--bg-elevated); }
+    .msg.is-inspected { background: color-mix(in srgb, var(--accent-blue) 7%, var(--bg-surface)); }
     .msg.is-root, .brief.msg { background: var(--bg-elevated); padding-top: 10px; padding-bottom: 10px; border-radius: 10px; }
     .msg.st-you:not(:has(.qc)), .msg.st-blocked { background: color-mix(in srgb, var(--accent-amber) 7%, transparent); }
     .msg.st-you:not(.is-root):not(:has(.qc)):hover, .msg.st-blocked:not(.is-root):hover { background: color-mix(in srgb, var(--accent-amber) 12%, transparent); }
@@ -1777,6 +1778,7 @@
 
     // Select Active Task. keepItem: the route chose the task and the item to open in it.
     function selectTask(tid, keepItem) {
+      if (tid !== currentTaskId || !keepItem) inspectedItemKey = null;
       currentTaskId = tid;
       if (!keepItem) { currentItemKey = null; writeRoute(routeFor(tid, null)); }
       renderTasksList();
@@ -2013,7 +2015,10 @@
       else if (currentViewMode === 'TIMELINE') renderTimeline();
       else if (currentViewMode === 'AUDIT') renderAudit();
       else if (currentViewMode === 'SETTINGS') renderSettings();
-      renderRightPanel(TASKS_DATA.find(function(t) { return t.id === currentTaskId; }), null, null);
+      var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      if (inspectedItemKey && (!task || !itemByKey(task, inspectedItemKey))) inspectedItemKey = null;
+      renderRightPanel(task, inspectedItemKey, null);
+      highlightInspectedItem(false);
       syncJumpLatest();
     }
 
@@ -2338,6 +2343,7 @@
     // Opening an item switches the center to its thread (app/item-view.js) with the composer docked
     // under it (app/composer.js), and the right panel to a Timeline tab (app/right-timeline.js).
     let currentItemKey = null;
+    let inspectedItemKey = null;
     let rightTab = 'timeline';   // 'timeline' | 'files' | 'changes': the right panel's tab, on the main thread and on an item's
     var itemViewState = { key: null, blocks: 0 };
 
@@ -2371,6 +2377,37 @@
       var h = routeFor(task.id, key);
       if (window.location.hash === h) applyItemRoute();
       else window.location.hash = h;  // hashchange applies it, and Back returns here
+    }
+
+    function inspectTimelineItem(key) {
+      var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      if (!task || !itemByKey(task, key)) { showToast('This item is no longer available'); return; }
+      if (currentItemKey) { openItem(key); return; }
+      inspectedItemKey = key;
+      if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
+      else renderActiveView();
+      highlightInspectedItem(true);
+    }
+
+    function highlightInspectedItem(scroll) {
+      document.querySelectorAll('#view-thread .msg.is-inspected').forEach(function(el) { el.classList.remove('is-inspected'); });
+      if (!inspectedItemKey || currentItemKey) return;
+      var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      var it = task && itemByKey(task, inspectedItemKey), el = null;
+      while (it && !el) {
+        el = document.querySelector('#view-thread [data-eid="item:' + it.key + '"]');
+        if (!el) {
+          var records = entriesOf(task).filter(function(e) { return e.item === it.key; });
+          for (var n = records.length - 1; n >= 0 && !el; n--) {
+            var anchor = document.getElementById('entry-' + records[n].id);
+            if (anchor) el = anchor.closest('.msg');
+          }
+        }
+        it = it.parent ? itemByKey(task, it.parent) : null;
+      }
+      if (!el) return;
+      el.classList.add('is-inspected');
+      if (scroll) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
 
     // The URL for a task/item, with the page and right-panel tab that are showing (`?view=audit&tab=files`).
@@ -2409,6 +2446,7 @@
     function closeItem() {
       var key = currentItemKey;
       if (!key) return;
+      inspectedItemKey = key;
       leaveItemRoute();
       renderActiveView();
       var el = document.querySelector('[data-eid="item:' + key + '"]');  // back where the item sits on the timeline
@@ -2546,7 +2584,7 @@
         var arts = taskArtifacts(task, openKey);
         window.blastUI.renderRightTimeline(document.getElementById('right-timeline'), {
           needs: needsYouModel(task), rows: compactTimeline(task, openKey), taskId: task.id, artifacts: arts, context: inputContext(task, openKey), outputs: outputContext(task, openKey, arts), openKey: openKey || '',
-          onOpen: openItem, onOpenFile: openWorkspaceFile, onOpenDiff: openDiff });
+          onOpen: inspectTimelineItem, onOpenFile: openWorkspaceFile, onOpenDiff: openDiff });
       } else {
         window.blastUI.clear(document.getElementById('right-timeline'));
       }

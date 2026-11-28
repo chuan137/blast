@@ -105,6 +105,7 @@ Nov 21, 2026
 - 右栏 Timeline 已有的 Input/Output 卡片追加 `kind: field` 行：字段名 + 首行预览，空字段无行。锁定字段属于 Input，非锁定字段属于 Output；文件、prompt、upstream 与 Diff 行保留既有打开行为。
 - 点击字段行在面板内展开全文：text 使用 `renderRich`，choice 保留语义 chip，ref 复用既有引用和文件预览组件。字段行不触发文件打开；只有展开的文件链接触发它。
 - 支持同时展开多个字段，状态用 `expand` 的 `field:<task>:<item>:<name>` 键保存；切换主线/子页或刷新时不串项。主线右栏汇集各项输出字段并标注来源，选中工作项时只显示该项字段。
+- 主线点击右栏 Timeline 的工作项行只选中、高亮并滚动定位该项，右栏切换到该项的 Input/Output，URL 仍为主线。子项在主线没有独立消息时定位其可见父项，详情仍属于选中的子项。已在子页时点击 Timeline 行切换对应 subthread；消息标题与回复入口保持显式进入子页的行为。
 - 开放 `HumanCard` 和已提交 `HumanAnswers` 的内容及交互不变。运行头像保持 `--hue` 角色色，减少动态效果时禁用 halo 动画但保留静态环；亮暗主题共用现有 token。
 
 ---
