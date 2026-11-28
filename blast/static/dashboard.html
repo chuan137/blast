@@ -542,7 +542,7 @@
     .msg.is-staged .msg-av { background: transparent; color: var(--text-faint); border: 1px dashed var(--border-main); }
     .msg.is-staged .msg-name, .msg.is-staged .msg-title { color: var(--text-faint); font-weight: 400; }
     .msg.is-staged .msg-badge.is-planned { background: transparent; border: 1px dashed var(--border-main); }
-    body:not(.show-logic) .stream:has(.msg:not(.is-logic)) .msg.is-logic, body.hide-logic .msg.is-logic, body.hide-logic .stream .evt { display: none; }
+    body:not(.show-logic) .stream:has(.msg:not(.is-logic)) .msg.is-logic:not(.is-inspected), body.hide-logic .msg.is-logic:not(.is-inspected), body.hide-logic .stream .evt { display: none; }
     .msg.is-logic .msg-title, .msg.is-logic .msg-text { font-size: var(--fs-meta); color: var(--text-faint); font-weight: 400; }
     /* The Changes tab's Timeline: the same row, compact. Avatar 20px; name, time, badge and the title share one line; what follows is one quiet line each. */
     .msg.is-compact .msg-main { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }

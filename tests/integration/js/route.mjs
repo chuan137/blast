@@ -83,12 +83,15 @@ assert.equal(w.eval('currentItemKey'), null, 'inspection never opens a subthread
 assert.equal(w.eval('inspectedItemKey'), inspectKey);
 assert.equal(w.document.querySelector('#view-thread .msg.is-inspected').dataset.eid, 'item:' + inspectKey);
 assert.equal(w.scrolledItem, 'item:' + inspectKey);
+w.document.body.classList.add('hide-logic');
+assert.notEqual(w.getComputedStyle(w.document.querySelector('#view-thread .msg.is-inspected')).display, 'none', 'inspection reveals a hidden logic item without changing the hide-logic preference');
 assert.equal(w.document.querySelector('#right-timeline .rt-row.is-open').dataset.key, inspectKey);
 w.renderActiveView(); await settle();
 assert.equal(w.document.querySelector('#view-thread .msg.is-inspected').dataset.eid, 'item:' + inspectKey, 'refresh keeps the highlight');
 timelineRows().find(row => row.dataset.key === nextKey).click(); await settle();
 assert.equal(w.document.querySelectorAll('#view-thread .msg.is-inspected').length, 1);
 assert.equal(w.document.querySelector('#view-thread .msg.is-inspected').dataset.eid, 'item:' + nextKey);
+assert.equal(w.getComputedStyle(w.document.querySelector('#view-thread [data-eid="item:' + inspectKey + '"]')).display, 'none', 'the earlier logic item hides again after inspecting another item');
 w.openItem(inspectKey); await settle();
 assert.equal(w.eval('currentItemKey'), inspectKey, 'the explicit title/thread action still opens the subview');
 timelineRows().find(row => row.dataset.key === nextKey).click(); await settle();
