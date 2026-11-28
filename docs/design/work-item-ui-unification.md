@@ -26,7 +26,7 @@ Nov 21, 2026
    - **Brief（主楼）**：工作项的建项声明（头像 + 角色/发起者 + 标题 + 目标/Brief + 约束/Refs）。
    - **Deliverable（交付物）**：工作项自身的产出（Agent 自己的最终汇报/阻塞 `REPORT` / `BLOCKED`、`human` 项的已提交答案），由 `ItemOutput` 渲染。它取**最新一轮（latest turn）**的产出（`card.primaryTurn` = 最后一次运行）；早期失败重试折叠为 `priorAttempts`，早期已完成的轮次留在对话流中作为普通消息。当存在其他消息时，已结算的 Deliverable 本身也算一条消息（`outputInThread`），计入消息数与回复条头像；无其他消息（单次完成）时不计数。
    - **消息（Messages，Gmail 式计数）**：产出之外的所有后续互动——`yield` 出来的子工作项、人类评论、Agent 后续答复与早期已完成的轮次（`otherMsg`）。`otherMsg === 0` 时 `messageCount = 0`；否则 `messageCount = otherMsg + (已结算 Deliverable ? 1 : 0)`。例：Turn 1 + Reply + Turn 2 = 3 条；`yield` 子项 + Output + Reply = 3 条；单次完成 = 0。
-   - **主页面（Main Timeline）**只展示顶层工作项（`!parent`）：主楼（头像 + 角色 + 时间 + 标题）下方以轻量左侧竖线块（`.msg-thread-preview`）承接**两行消息预览**——第一行展示当前总结与附件/Diff，第二行展示**参与者迷你头像 + `<n> messages` 链接（`1 message` / `N messages`，与子页分割线数字一致；`messageCount = 0` 时不显示）+ 最新时间 + 实时状态**。顶行 `.msg-head` 不再塞入消息数胶囊。
+   - **主页面（Main Timeline）**只展示顶层工作项（`!parent`）：主楼（头像 + 角色 + 时间 + 标题）下方以 `.msg-thread-preview` 承接结论级字段与一句总结；详细字段和产出文件在右栏 Timeline 的 Input/Output 卡片内。之后展示**参与者迷你头像 + `<n> messages` 链接（`1 message` / `N messages`，与子页分割线数字一致；`messageCount = 0` 时不显示）+ 最新时间 + 实时状态**。顶行 `.msg-head` 不再塞入消息数胶囊。
    - **Subthread View（`#<task>/<item>`）**顶部展示同一条主楼（`ItemFullCard`：Header + `Inside <parent>` + Title + Brief/Goal；尚无产出时承接等待状态或待填 `<HumanCard />`）。`otherMsg === 0`（如单次完成）时，主楼正下方是 Deliverable（`.th-deliverable`：折叠的早期失败尝试 + `.msg.is-output`），无分割线。`otherMsg > 0`（或讨论后出现待填表单）时，主楼保持紧凑（仅 Brief），`.th-convo` 以分割线 `── <n> messages ──` 引导按 `seq` 排序的时间线：早期已完成轮次、子项、回复与最新一轮 Deliverable（`outputSeq`），排队中的回复排在 Deliverable 之后（详见 §4）。
 2. **互动项（`role: human`）按统一 Deliverable 生命周期渲染，视觉呼应发起项**：
    - **视觉同构（Report 级卡片样式）**：`HumanCard` 与 `ItemOutput` 共用同一抬升卡片表面（`var(--bg-elevated)`、10px 圆角、1px 细边框）与左侧 3px 角色色条（`--hue` 取发起提问项 `askerOf` 的角色色，如 `planner` 蓝、`explorer` 紫、`implementer` 绿；无发起 Agent 时回退琥珀色），在主时间线与子页中呼应发起提问的 item。
@@ -52,13 +52,13 @@ Nov 21, 2026
 ```text
 [I] implementer  10:04 PM
     Phase 0: remove dead actions and commands
-    │ ✓ Phase 0 is done: the HOLD/RELEASE, COMPACT_SUMMARY, HARNESS_STEP...
-    │ 📄 refs/t24.13-handoff.md   ± 29 files · +378 −1527
+    │ (pr 128)
+    │ Phase 0 is done: the HOLD/RELEASE, COMPACT_SUMMARY, HARNESS_STEP...
     │ [I][R][You]  3 messages · 10:08 PM ›
 ```
 - **主楼（Header + Title）**：左侧角色头像 + 角色名 + 时间（hover 显示 model / duration / cost）+ 状态标签（`blocked` / `planned` 等，进行中与已完成均不在顶行堆叠胶囊）+ 完整标题（`item.title`，可点击进入 `#<task>/<item>`）。顶行不放消息数或 `working` 胶囊。
 - **回复预览块（`.msg-thread-preview`，两行布局，左侧柔和竖线归组）**：
-  - **第 1 行（总结 + 附件/Diff）**：`done` / `blocked` 时展示 `summary.title`（带语义表单微图标 `.msg-verdict`：`✓` / `✕` / `!`）；`running` 时展示最新进度 note 与动态 `••• working…` 标记（`.msg-wait`）；紧跟产出文件链接与 Diff 按钮（`openDiff(item)`）。
+  - **结论与总结**：已完成（或重开后仍保留已提交产出）的 Agent 工作项用 `CompactFields` 显示 choice chip、`stance`/`decision` 首行与 PR chip，之后显示 `summary.title`。`running` 时保留最新进度 note 与动态 `••• working…` 标记（`.msg-wait`）。文件与详细字段不进入主线；Diff 仍可通过悬停工具和右栏 Changes 打开。
   - **第 2 行（回复条 `.msg-replies`）**：当 `messageCount > 0` 或存在实时状态时展示——参与者迷你头像（最多 4 个）+ 蓝色 `<n> messages`（`1 message` / `N messages`）链接 + 最新回复时间 + 实时状态胶囊（如 `explorer working…` / `1 reply queued`）+ 悬停右箭头 `›`。`planned` 或 `0 messages` 且无进度 note 时不渲染空回复块。
 - **内嵌待处理子项（`.msg-embedded`）**：若有未回答 `role: human` 或活跃 `blocked` 后代，渲染在回复预览块下方。
 
@@ -98,6 +98,15 @@ Nov 21, 2026
 ```
 - 表单收起，下方 `.msg-thread-preview` 展示已选答案胶囊（`.msg-qa-chip`）或 `Declined` 胶囊与用户补充说明，有讨论时展示 `.msg-replies`。已结项的 `role: human` 卡片自身只表达静态回答/拒绝结果，不再附带 `<role> processing your answer…` 动态提示——后续执行中的 Agent 状态统一由该 Agent 自身的运行卡片（如 `planner` 的 `thinking…` 或父工作项的 `working…`）单独承载。
 
+### 3.3 Agent 表单字段与右栏 Input/Output
+
+- `lib/fields.js` 统一值格式化、空值、锁定判断与字段分类。`app/field-value.js` 的 `FieldValue` 分 `compact` 和 `full`；不改模板 schema，不解析 `tests` 计数，也不新增标签页。
+- `compact`：choice 按选项值上色（`pass`/`proceed` 绿、`fail` 粉、`rework`/`stop` 琥珀）；`changed_mind=yes` 琥珀、`no` 中性。`stance`/`decision` 只取首行，以 CSS 省略号截长；PR 为 chip。其他字段不在 Agent 主线或当前 Deliverable 内展开。
+- 右栏 Timeline 已有的 Input/Output 卡片追加 `kind: field` 行：字段名 + 首行预览，空字段无行。锁定字段属于 Input，非锁定字段属于 Output；文件、prompt、upstream 与 Diff 行保留既有打开行为。
+- 点击字段行在面板内展开全文：text 使用 `renderRich`，choice 保留语义 chip，ref 复用既有引用和文件预览组件。字段行不触发文件打开；只有展开的文件链接触发它。
+- 支持同时展开多个字段，状态用 `expand` 的 `field:<task>:<item>:<name>` 键保存；切换主线/子页或刷新时不串项。主线右栏汇集各项输出字段并标注来源，选中工作项时只显示该项字段。
+- 开放 `HumanCard` 和已提交 `HumanAnswers` 的内容及交互不变。运行头像保持 `--hue` 角色色，减少动态效果时禁用 halo 动画但保留静态环；亮暗主题共用现有 token。
+
 ---
 
 ## 4. 单独的 Subthread View（`#<task>/<item>`）渲染规范
@@ -115,8 +124,8 @@ Work-item forms / Phase 0: remove dead actions…          ← Back to timeline 
   ── 3 messages ──────────────────────────────────────────────────────────    ← [部分 2+3] 消息流 (.th-convo，按 seq 排序)
 ┃[I] implementer  10:04 PM                                                   ← 最新一轮 Deliverable（.msg.is-output）
 ┃   Phase 0 is done: the HOLD/RELEASE, COMPACT_SUMMARY, HARNESS_STEP...        与 Brief 同底色，左侧 3px 结果色条；
-┃   • Removed HOLD/RELEASE...                                                  已结算且有其他消息，故计为 1 条，
-┃   [verdict: pass]  📄 refs/t24.13-handoff.md  ± 29 files · +378 −1527        按 outputSeq 排入时间线
+┃   (pass)  (pr 128)                                                         详细字段和文件在右栏 Input/Output；
+┃   ± 29 files · +378 −1527                                                  按 outputSeq 排入时间线
 ┃   10:04 PM · sonnet-5-5 · 1 turn · 724s · $2.118 · sid 058806a8 [copy]
 
 [Y] You  10:05 PM
@@ -135,7 +144,7 @@ Work-item forms / Phase 0: remove dead actions…          ← Back to timeline 
 主楼展示建项时确定的声明信息：
 1. **嵌套定位（`Nest`）**：仅在子项抬头下方显示父项返回链接（`Inside <parent>`）；父项不再重复列出子项清单，其直接子项统一作为独立回复展现在下方 `.th-convo` 中。
 2. **主楼抬头（Header）**：角色头像 + 角色名（`role === 'human'` 时附 `asks you` / `asked`）+ 建项时间 + 分组标签 + 淡色声明副行（`after <k1>, <k2>`、`template <name@v>`）。
-3. **目标正文（`.th-card-in`）**：无外框直接平铺在标题下方（`item.goal`、`item.constraints`、`item.refs` 及创建者锁定字段）；已完成且较长（>320 字符或 >4 行）时默认折叠并提供 `▸ show more` / `▾ show less`。
+3. **目标正文（`.th-card-in`）**：无外框直接平铺在标题下方（`item.goal`、`item.constraints` 及非文件 `item.refs`）；Agent 创建者锁定字段和文件引用放在右栏 Input 卡片。已完成且较长（>320 字符或 >4 行）时默认折叠并提供 `▸ show more` / `▾ show less`。
 4. **尚无 Deliverable 时的等待状态（仅当 `!hasDeliverable && !hideOpenCard` 时显示在主楼内）**：
    - `role === 'human'` & `open` & `!hasCard`：`Waiting for your answer…`。
    - `planned` / `waiting` / `staged` / `dropped`：`Waiting to start…` / `Waiting for dependencies…` / `Staged…` / `Dropped`。
@@ -200,7 +209,7 @@ Work-item forms / Phase 0: remove dead actions…          ← Back to timeline 
 ## 6. 验收标准（Acceptance Criteria）
 
 1. **单次完成的普通工作项（`0 messages`）**：
-   - 主页显示 1 个 `StoryBlock`（标题可点 + `↳` 输出摘要 + 文件/diff，无 `messages` 链接）。
+   - 主页显示 1 个 `StoryBlock`（标题可点 + 结论级字段 + 一句输出摘要，无 `messages` 链接）；详细字段和文件在右栏 Input/Output 内，Diff 从既有 Changes 入口打开。
    - 点进 `#<task>/<item>` 后，顶部是 `ItemFullCard`（抬头 + 输入区），正下方是 Deliverable（`.th-deliverable` 中的 `.msg.is-output`），不再裂成 `BRIEF — human` 与第二条 `Turn 1` 聊天记录；下方无分割线，直达 Composer。
 2. **经历自动重试但无人类回复的工作项（`Attempt 2+`, `0 messages`）**：
    - 主页只显示 1 个 `StoryBlock`，无 `messages` 链接、无 `PriorBlock`。
@@ -220,3 +229,4 @@ Work-item forms / Phase 0: remove dead actions…          ← Back to timeline 
    - `yield` 子项仅出现在父项 Subthread（以独立 `StoryBlock` 卡片展现），不作为顶层卡片出现在主干流；待人工处理的后代（未回答 `role: human` 或活跃 `blocked`）嵌入其顶层父项卡片的 `.sb-embedded` 区域，处理完毕后自动退回父项 Subthread。
    - 底部 Composer `.cmp-top` 仅在存在实时管线状态（排队等待 Agent、预算耗尽、评论失败、重试中、已恢复）时显示提示，不显示冗余的 `Resolved` / `Dropped` / `awaiting your reply`。
 6. **测试绿灯**：更新 `tests/integration/test_dashboard_js.py`、`tests/integration/test_dashboard_dom.py`、`tests/integration/js/` 并保证全套 `uv run pytest` 通过。
+7. **字段不丢失**：reviewer、explorer、discussant、chair、implementer 的相同表单值在主线/子页均只显示结论级字段，右栏保留所有非空字段；展开保持 Markdown、嵌套列表和引用。多字段展开、锁定输入、切换项后状态恢复、空 Input/Output 和文件/Diff 交互均由 `field_rendering.mjs`、`item_card.mjs` 与 `fields.mjs` 验证。

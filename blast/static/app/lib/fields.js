@@ -27,3 +27,22 @@ export function formTone(k, v) {
 }
 
 export { showVal as formShowVal };
+
+export function fieldRows(item, input = false) {
+  const form = item.form || {}, values = form.values || {}, fields = form.fields || [];
+  if (input) {
+    return fields.filter(isLocked).map((f) => ({
+      f, value: !isEmpty(f.value) ? f.value : values[f.name],
+    })).filter(({ value }) => !isEmpty(value));
+  }
+  const schema = new Map(fields.map((f) => [f.name, f]));
+  return Object.entries(values).map(([name, value]) => ({
+    f: schema.get(name) || { name }, value,
+  })).filter(({ f, value }) => !isLocked(f) && !isEmpty(value));
+}
+
+export function isCompactField(f) {
+  const kind = fieldKind(f);
+  return kind === 'status' || (kind === 'ref' && (f.kind === 'pr' || (!f.kind && f.name === 'pr')))
+    || (kind === 'text' && (!f.type || f.type === 'text') && ['stance', 'decision'].includes(f.name));
+}

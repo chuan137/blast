@@ -131,7 +131,7 @@ console.log(JSON.stringify({{
     assert b["planner@init"]["st"] == "done" and "Explorer audits calc.py" in b["planner@init"]["bodyHtml"]
     assert "why" not in b["planner@init"]["bodyHtml"]
     assert b["audit"]["st"] == "done" and "subtracts &lt;b&gt;" in b["audit"]["bodyHtml"]
-    assert [f["path"] for f in b["audit"]["files"]] == ["refs/t4.4-handoff.md"]   # a done step shows its file icons, bare, on its first line
+    assert b["audit"]["files"] == []  # step file references live in the right panel Output card
     assert b["audit"]["meta"] == "12:00 AM" and b["audit"]["stats"] == "10s · $0.020" and b["audit"]["title"] == "Audit calc.py"
     assert b["fix"]["st"] == "running" and b["fix"]["running"] and "diting calc.py" in b["fix"]["bodyHtml"]
     assert b["fix"]["tag"] == "" and b["fix"]["running"] is True

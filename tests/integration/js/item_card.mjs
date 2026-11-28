@@ -45,10 +45,18 @@ assert.ok(out.compareDocumentPosition(q('.th-convo')) & 4, 'the conversation fol
 assert.match(out.textContent, /Phase 0 is done/);
 assert.match(out.querySelector('[data-field="verdict"]').textContent, /pass/);
 assert.ok(out.querySelector('.msg-tags [data-field="verdict"]'), 'outcome chips sit in .msg-tags below the body');
-const findingsSec = out.querySelector('.th-card-sec[data-field="findings"]');
-assert.ok(findingsSec, 'long form field renders as a structured section');
-assert.match(findingsSec.querySelector('.rich-h').textContent, /Key findings/);
-assert.equal(findingsSec.querySelectorAll('ul > li > ul > li').length, 1, 'nested sub-bullets render inside top-level bullet');
+assert.equal(out.querySelector('[data-field="findings"]'), null, 'long fields live in the right panel, not the Deliverable');
+assert.doesNotMatch(out.textContent, /Key findings/);
+const panel = document.createElement('div'); document.body.appendChild(panel);
+ui.renderRightTimeline(panel, { taskId: base.id, openKey: 'a', rows: [],
+  context: L.inputContext(base, 'a'), outputs: L.outputContext(base, 'a', []), onOpenFile() {} });
+await tick();
+const findingsRow = panel.querySelector('.rt-field[data-field="findings"]');
+assert.ok(findingsRow, 'long form field remains accessible in the Output card');
+findingsRow.querySelector('button').click();
+await tick();
+assert.match(findingsRow.querySelector('.rich-h').textContent, /Key findings/);
+assert.equal(findingsRow.querySelectorAll('ul > li > ul > li').length, 1, 'expanded fields preserve nested rich text');
 assert.equal(out.querySelector('.th-next'), null);
 
 // prior attempts fold above the Deliverable and are not counted as messages

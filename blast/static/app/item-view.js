@@ -13,13 +13,14 @@ import { Constraints } from './chrome.js';
 import { HumanCard } from './question-card.js';
 import { Message } from './blocks.js';
 import { StoryBlock } from './story.js';
+import { CompactFields } from './field-value.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
-  formTone, speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard, cardOpen, cardModel, humanAnswerParts,
+  speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard, cardOpen, cardModel, humanAnswerParts,
   storyItems, renderStoryBlock, messages as messageLabel, summaryText, summaryTitle, summaryPoints, entriesOf, lastOf,
   isThreadRoot, threadRootRole, threadStoryState, threadTakeaway,
-  showVal, isEmpty, isLocked, isShort,
+  showVal, isEmpty, isShort, fieldRows,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -165,42 +166,13 @@ function Nest({ task, item }) {
   </div>`;
 }
 
-// The declared input of the item (docs/design/work-item-forms.md §4), as a task declares it too: its title, goal,
-// constraints and source refs, then the creator-locked form fields.
+// The item's declaration. Agent locked fields live in the right Input card; human forms stay unchanged.
 function inputOf(item) {
-  const values = (item.form && item.form.values) || {};
-  const locked = ((item.form && item.form.fields) || []).filter((f) => isLocked(f) && f.fill !== 'person')
-    .map((f) => ({ name: f.label || f.name, value: f.value !== undefined && f.value !== null && f.value !== '' ? f.value : values[f.name] }))
-    .filter((f) => !isEmpty(f.value));
+  const locked = item.role === 'human' ? fieldRows(item, true).filter(({ f }) => f.fill !== 'person')
+    .map(({ f, value }) => ({ name: f.label || f.name, value })) : [];
   return { first: String(item.title || item.key).trim(), body: String(item.goal || '').trim(),
     constraints: (item.constraints || []).map((c) => String(c).trim()).filter(Boolean),
     refs: (item.refs || []).filter((r) => r && typeof r === 'object' && r.value), locked };
-}
-
-// The filled output fields of the form (role fields only): short values as tags, long text as structured sections.
-function formRows(item) {
-  const vals = (item.form && item.form.values) || {};
-  const rows = Object.keys(vals)
-    .filter((k) => !isEmpty(vals[k]))
-    .map((k) => [k, showVal(vals[k])]);
-  return { short: rows.filter(([, v]) => isShort(v)), long: rows.filter(([, v]) => !isShort(v)) };
-}
-
-// Short outcome values as chips (a quiet row below the body, above attachments); long text as structured sections.
-function FormTags({ item }) {
-  const { short } = formRows(item);
-  if (!short.length) return null;
-  return html`<div class="msg-tags">${short.map(([k, v]) => html`<span key=${k} class=${cx('msg-chip', formTone(k, v) && 'is-' + formTone(k, v))} data-field=${k}>${k}: ${v}</span>`)}</div>`;
-}
-function FormValues({ item }) {
-  const { long } = formRows(item);
-  if (!long.length) return null;
-  return html`<div class="th-card-fields">
-    ${long.map(([k, v]) => html`<div key=${k} class="th-card-sec" data-field=${k}>
-      <div class="th-card-k">${k}</div>
-      <div class="th-card-v msg-text is-full" dangerouslySetInnerHTML=${raw(renderRich(v))}></div>
-    </div>`)}
-  </div>`;
 }
 
 // Read-only settled Q&A for a `role: human` form item in its subthread: renders each question's prompt, background,
@@ -239,8 +211,7 @@ function HumanAnswers({ fields, noteText }) {
         </div>`)}
       </div>`;
     }
-    const empty = f.value === undefined || f.value === null || f.value === '' || (Array.isArray(f.value) && !f.value.length);
-    if (empty) return html`<div class="msg-muted">No answer</div>`;
+    if (isEmpty(f.value)) return html`<div class="msg-muted">No answer</div>`;
     const val = showVal(f.value);
     const isLong = f.type === 'text' && (val.length > 40 || val.indexOf('\n') >= 0);
     return html`<div class="th-qa-ans">
@@ -351,8 +322,8 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
   const model = pt && pt.model;
   const turns = item.turns || thread.turns.length;
   const cost = typeof item.cost_usd === 'number' && item.cost_usd > 0 ? '$' + item.cost_usd.toFixed(3) : pt && pt.cost !== null && pt.cost !== undefined ? '$' + pt.cost.toFixed(3) : '';
-  const files_ = files.length || (git && (git.files || []).length) ? html`<div class="msg-attach">
-    <${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${git} item=${item.key} ctx=${ctx} /></div>` : null;
+  const files_ = (human && files.length) || (git && (git.files || []).length) ? html`<div class="msg-attach">
+    ${human ? html`<${FileLinks} files=${files} cls="msg-files" ctx=${ctx} />` : null}<${DiffLink} git=${git} item=${item.key} ctx=${ctx} /></div>` : null;
   const sp = human && open
     ? { person: false, name: (asker && asker.role) || item.added_by || 'agent', hue: askerHue, title: (asker && asker.role) || item.added_by || 'agent' }
     : human
@@ -401,7 +372,7 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
       ${oc && oc.title ? html`<div class="msg-title" dangerouslySetInnerHTML=${raw(oc.titleHtml)}></div>` : null}
       ${oc && oc.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(oc.bodyHtml)}></div>` : null}
       ${text ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(text))}></div>` : !oc || !oc.title ? html`<div class="msg-muted">Done.</div>` : null}
-      <${FormValues} item=${item} /><${FormTags} item=${item} />${files_}`, stats);
+      ${!human ? html`<${CompactFields} rows=${fieldRows(item)} ctx=${ctx} />` : null}${files_}`, stats);
   }
   if (st === 'blocked') {
     // the BLOCKED of this turn, else the item's last BLOCKED (the harness writes it outside a run turn

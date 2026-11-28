@@ -7,6 +7,8 @@
 import { html } from './html.js';
 import { Icon } from './icons.js';
 import { expand } from './store.js';
+import { FieldValue } from './field-value.js';
+import { showVal } from './lib/fields.js';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 
@@ -75,9 +77,29 @@ export function visibleRows(rows, taskId) {
   return out;
 }
 
-function inputRows(list, onOpen, onOpenFile) {
+function FieldRow({ row, taskId, openKey, onOpenFile }) {
+  const key = 'field:' + taskId + ':' + (row.item || openKey || '') + ':' + row.name;
+  const open = expand.get(key) === true, id = 'rt-' + encodeURIComponent(key);
+  const text = showVal(row.value);
+  const ctx = { openFile: onOpenFile, fileModel: (f) => ({ ...f, key: f.path, interactive: !!onOpenFile }) };
+  return html`<div class=${cx('rt-field', row.locked && 'is-locked')} data-field=${row.name} data-item=${row.item || openKey} data-locked=${String(!!row.locked)}>
+    <button type="button" class="rt-art rt-field-head" aria-expanded=${String(open)} aria-controls=${id}
+      title=${row.name + (row.locked ? ' · locked input' : '') + (row.note ? ' · ' + row.note : '')}
+      onClick=${() => expand.set(key, !open)}>
+      <span class="rt-io-ic" aria-hidden="true">${open ? '▾' : '▸'}</span>
+      <span class="rt-field-name">${row.name}</span>
+      <span class="rt-field-preview">${text.split(/\r?\n/)[0]}</span>
+      ${row.locked ? html`<span class="rt-field-lock">locked</span>` : null}
+      ${row.note ? html`<span class="rt-art-from">${row.note}</span>` : null}
+    </button>
+    ${open ? html`<div class="rt-field-body" id=${id}><${FieldValue} f=${row.field || { name: row.name }} value=${row.value} mode="full" ctx=${ctx} /></div>` : null}
+  </div>`;
+}
+
+function inputRows(list, onOpen, onOpenFile, scope) {
   return html`<div class="rt-sec"><span>Input</span><span>${list.length}</span></div>
     <div class="rt-arts rt-ctx">${list.map((c) => {
+      if (c.kind === 'field') return html`<${FieldRow} key=${'field:' + c.item + ':' + c.name} row=${c} ...${scope} onOpenFile=${onOpenFile} />`;
       if (c.kind === 'after') {
         return html`<button type="button" key=${'after:' + c.key} class="rt-art is-after" title=${'Upstream item: ' + c.label}
           onClick=${() => onOpen && onOpen(c.key)}>
@@ -91,9 +113,10 @@ function inputRows(list, onOpen, onOpenFile) {
     })}</div>`;
 }
 
-function outputRows(list, onOpenFile, onOpenDiff) {
+function outputRows(list, onOpenFile, onOpenDiff, scope) {
   return html`<div class="rt-sec"><span>Output</span><span>${list.length}</span></div>
     <div class="rt-arts rt-out">${list.map((o) => {
+      if (o.kind === 'field') return html`<${FieldRow} key=${'field:' + o.item + ':' + o.name} row=${o} ...${scope} onOpenFile=${onOpenFile} />`;
       if (o.kind === 'diff') {
         return html`<button type="button" key=${'diff:' + (o.item || 'task')} class="rt-art is-diff" title="Open diff in Changes tab"
           onClick=${() => onOpenDiff && onOpenDiff(o.item || '')}>
@@ -118,12 +141,12 @@ function fallbackOutputs(artifacts, openKey) {
   }));
 }
 
-function ioCard(context, outList, onOpen, onOpenFile, onOpenDiff) {
+function ioCard(context, outList, onOpen, onOpenFile, onOpenDiff, scope) {
   const inList = context || [];
   if (!inList.length && !outList.length) return null;
   return html`<section class="rt-io-card">
-    ${inList.length ? html`<div class="rt-io-part">${inputRows(inList, onOpen, onOpenFile)}</div>` : null}
-    ${outList.length ? html`<div class="rt-io-part">${outputRows(outList, onOpenFile, onOpenDiff)}</div>` : null}
+    ${inList.length ? html`<div class="rt-io-part">${inputRows(inList, onOpen, onOpenFile, scope)}</div>` : null}
+    ${outList.length ? html`<div class="rt-io-part">${outputRows(outList, onOpenFile, onOpenDiff, scope)}</div>` : null}
   </section>`;
 }
 
@@ -133,7 +156,7 @@ export function RightTimeline({ needs, rows, artifacts, context, outputs, taskId
   const list = visibleRows(rows || [], taskId);
   return html`<div class="rt">
     ${list.length ? html`<div class="rt-list">${list.map((r) => html`<${Row} key=${r.key} r=${r} onOpen=${onOpen} fold=${fold(r)} />`)}</div>` : null}
-    ${ioCard(context, outList, onOpen, onOpenFile, onOpenDiff)}
+    ${ioCard(context, outList, onOpen, onOpenFile, onOpenDiff, { taskId, openKey })}
   </div>`;
 }
 

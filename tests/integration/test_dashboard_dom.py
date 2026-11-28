@@ -189,6 +189,10 @@ def test_shared_field_helpers_preserve_values_and_classify_semantic_choices(run)
     assert "FIELDS OK" in run("fields.mjs")
 
 
+def test_compact_agent_fields_and_right_panel_accordions_share_the_same_values(run):
+    assert "FIELD RENDERING OK" in run("field_rendering.mjs")
+
+
 def test_the_html_bridge_draws_what_innerhtml_would_and_keeps_state(run):
     assert "BRIDGE OK" in run("bridge.mjs")
 

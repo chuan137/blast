@@ -9,6 +9,7 @@ import { Message, SpeakerName } from './blocks.js';
 import { fmtClock } from './lib/index.js';
 import { FileLinks } from './file-link.js';
 import { HumanCard } from './question-card.js';
+import { CompactFields } from './field-value.js';
 
 const raw = (markup) => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
@@ -79,14 +80,15 @@ export function StoryBlock({ model: m, ctx }) {
   const badge = m.mark && m.st !== 'done' && !m.running && !(m.ask && m.st === 'you') ? { label: m.mark, cls: 'is-' + m.st, title: m.stateTip } : null;
   const diff = m.diff ? html`<button type="button" class="msg-diff" data-diff=${m.diff.item} title="Open this diff in the Changes tab"
     onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="dv-a">+${m.diff.added}</span> <span class="dv-d">−${m.diff.deleted}</span></button>` : null;
-  const attach = (m.files && m.files.length) || diff || m.res ? html`<div class="msg-attach">
+  const attach = !m.fields && ((m.files && m.files.length) || diff || m.res) ? html`<div class="msg-attach">
     <${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />${diff}${m.res ? html`<${ResultFoot} res=${m.res} ctx=${ctx} />` : null}</div>` : null;
   const hasReplyBar = !!(th && (th.label || th.note));
   const hasQa = !!(m.qaAnswers && m.qaAnswers.length) || !!m.declined || !!m.dropped;
-  const usePreview = !m.result && !m.card && (m.bodyHtml || hasQa || m.processing || m.running);
+  const usePreview = !m.result && !m.card && (m.bodyHtml || hasQa || m.processing || m.running || (m.fields && m.fields.length));
   const body = m.result ? html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`
     : m.card ? html`<div class="msg-text is-full msg-card"><${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${true} /></div>`
     : usePreview ? html`<div class="msg-thread-preview">
+      <${CompactFields} rows=${m.fields} ctx=${ctx} />
       ${m.dropped ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-dropped="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Dropped</b>${m.dropped.reason ? html`<span class="msg-qa-k">: ${m.dropped.reason}</span>` : null}</span></div>`
         : m.declined ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-declined="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Declined</b></span></div>`
         : hasQa ? html`<div class="msg-text is-full msg-qa-list">${m.qaAnswers.map((a) => html`<span key=${a.name} class="msg-qa-chip" data-qa=${a.name}><i class="msg-qa-ok" aria-hidden="true">✓</i><span class="msg-qa-k">${a.name}:</span> <b class="msg-qa-v">${a.value}</b></span>`)}</div>` : null}

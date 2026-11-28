@@ -28,6 +28,7 @@
   <link rel="modulepreload" href="/static/app/chrome.js">
   <link rel="modulepreload" href="/static/app/composer.js">
   <link rel="modulepreload" href="/static/app/file-link.js">
+  <link rel="modulepreload" href="/static/app/field-value.js">
   <link rel="modulepreload" href="/static/app/files-list.js">
   <link rel="modulepreload" href="/static/app/hooks.js">
   <link rel="modulepreload" href="/static/app/html-bridge.js">
@@ -45,6 +46,7 @@
   <link rel="modulepreload" href="/static/app/timeline.js">
   <link rel="modulepreload" href="/static/app/lib/board.js">
   <link rel="modulepreload" href="/static/app/lib/cards.js">
+  <link rel="modulepreload" href="/static/app/lib/fields.js">
   <link rel="modulepreload" href="/static/app/lib/models.js">
   <link rel="modulepreload" href="/static/app/lib/format.js">
   <link rel="modulepreload" href="/static/app/lib/layout.js">
@@ -425,6 +427,13 @@
     .msg-verdict.is-warn { color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 16%, transparent); }
     /* attachments & form tags: small cards/chips under the body, never crowding the header */
     .msg-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; min-width: 0; }
+    .msg-fields { margin-top: 4px; min-width: 0; }
+    .msg-fields .msg-tags { margin-top: 3px; }
+    .msg-field-line { display: flex; gap: 6px; min-width: 0; margin-top: 3px; font-size: var(--fs-body); line-height: 1.55; color: var(--text-main); }
+    .msg-field-name { flex-shrink: 0; color: var(--text-sub); }
+    .msg-field-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .msg-field-ref { max-width: 100%; overflow: hidden; }
+    .msg-field-ref .ref-chip { padding: 0; border: 0; background: none; color: inherit; font-size: inherit; }
     .msg-attach, .sr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 16px; margin-top: 6px; min-width: 0; }
     .msg-files, .sr-files { display: contents; }
     .msg-diff, .sr-stat { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 1px 7px; border: 1px solid var(--border-subtle); border-radius: 6px;
@@ -1328,6 +1337,13 @@
     .rt-io-ic svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.6; }
     .rt-art-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-main); }
     .rt-art-from { margin-left: auto; color: var(--text-faint); font-size: 11px; white-space: nowrap; flex-shrink: 0; }
+    .rt-field-name { flex-shrink: 0; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-main); }
+    .rt-field-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rt-field-lock { flex-shrink: 0; font-size: 10px; color: var(--text-faint); }
+    .rt-field-head .rt-art-from { max-width: 70px; overflow: hidden; text-overflow: ellipsis; }
+    .rt-field-body { padding: 2px 6px 8px 29px; min-width: 0; overflow-wrap: anywhere; user-select: text; }
+    .rt-field-body .ref-chips { margin-top: 2px; }
+    .rt-field-body .rich pre { max-width: 100%; overflow-x: auto; }
     .rt-io-stat { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
     .rt-io-chev { color: var(--text-faint); font-size: 13px; margin-left: 2px; }
     .quote-pop { position: fixed; z-index: 60; display: inline-flex; align-items: center; gap: 6px; background: var(--text-main); color: var(--bg-surface); border-radius: 7px; padding: 4px 10px; font-size: 11.5px; font-weight: 500; box-shadow: 0 6px 16px rgba(0, 0, 0, .18); }

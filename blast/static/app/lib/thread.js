@@ -7,7 +7,7 @@ import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runMod
   isDirectorItem, itemNextTargets, isHaltedItem, detourParents, logicalItemOrder } from './board.js';
 import { escapeHtml, splitSummary, cleanLead, renderRich, summaryText, summaryTitle, refsOfType } from './text.js';
 import { fmtClock, plural } from './format.js';
-import { formShowVal, formTone } from './fields.js';
+import { formShowVal, formTone, fieldRows } from './fields.js';
 export { formShowVal, formTone } from './fields.js';
 
 // Roles whose items direct the task: they take no replies (core refuses them).
@@ -973,7 +973,7 @@ export function threadArtifacts(it, thread) {
 
 // Input context handed to an item (or task): recorded prompt snapshots, declared source file refs
 // (item refs, locked creator file inputs, task refs), and upstream `after` items.
-// [{ kind: 'prompt'|'ref'|'after', path?, key?, label, note }]
+// [{ kind: 'prompt'|'ref'|'after'|'field', path?, key?, label, note, field?, value?, locked? }]
 export function inputContext(task, openKey) {
   if (!task) return [];
   const out = [], seenPath = {}, seenKey = {};
@@ -1014,19 +1014,12 @@ export function inputContext(task, openKey) {
     (it.refs || []).forEach(function(r) {
       if (r && r.type === 'file' && r.value) addFile('ref', r.value, r.relation || 'ref');
     });
-    // Creator-locked input file fields on the form
-    if (it.form && Array.isArray(it.form.fields)) {
-      it.form.fields.forEach(function(f) {
-        if (!f || f.fill !== 'creator' || f.type !== 'ref') return;
-        const vals = Array.isArray(f.value) ? f.value : (f.value ? [f.value] : []);
-        vals.forEach(function(v) {
-          if (typeof v === 'string' && !/^(https?:|t\d|e_)/.test(v)) addFile('ref', v, f.name);
-        });
-      });
-    }
     // Task-level source file refs (inherited context)
     (task.refs || []).forEach(function(r) {
       if (r && r.type === 'file' && r.value) addFile('ref', r.value, r.relation || 'task');
+    });
+    fieldRows(it, true).forEach(function(r) {
+      out.push({ kind: 'field', item: it.key, name: r.f.name, field: r.f, value: r.value, locked: true });
     });
     return out;
   }
@@ -1038,7 +1031,8 @@ export function inputContext(task, openKey) {
 
 // Output of the open item (or whole task on main view): its diff entry (if any) + its own non-diff
 // artifacts. Does not include other items' artifacts when an item is selected.
-// [{ kind: 'diff', item, files, added, deleted } | { kind: 'file', path, label, note, fileKind }]
+// [{ kind: 'diff', item, files, added, deleted } | { kind: 'file', path, label, note, fileKind }
+//  | { kind: 'field', item, name, field, value, locked }]
 export function outputContext(task, openKey, artifacts) {
   const out = [];
   const arts = (artifacts || []).filter(function(a) { return !a.diff; });
@@ -1052,6 +1046,9 @@ export function outputContext(task, openKey, artifacts) {
       const label = a.path.split('/').pop();
       const note = a.kind === 'log' ? 'log' : /handoff/.test(a.path) ? 'handoff' : '';
       out.push({ kind: 'file', path: a.path, label: label, note: note, fileKind: a.kind || 'file' });
+    });
+    if (it) fieldRows(it).forEach(function(r) {
+      out.push({ kind: 'field', item: it.key, name: r.f.name, field: r.f, value: r.value, locked: false });
     });
     return out;
   }
@@ -1087,6 +1084,11 @@ export function outputContext(task, openKey, artifacts) {
   }
   arts.forEach(function(a) {
     out.push({ kind: 'file', path: a.path, label: a.path.split('/').pop(), note: a.item || '', fileKind: a.kind || 'file' });
+  });
+  if (task) itemsOf(task).forEach(function(it) {
+    fieldRows(it).forEach(function(r) {
+      out.push({ kind: 'field', item: it.key, name: r.f.name, field: r.f, value: r.value, locked: false, note: it.title || it.key });
+    });
   });
   return out;
 }
